@@ -14,17 +14,33 @@ code:
   - frontend/src/stores/systemMaps.ts
   - frontend/src/components/dashboard/DashboardSystemOverview.vue
   - frontend/src/components/system-maps/SystemMapDraftReview.vue
+  - frontend/src/components/system-maps/SystemMapGraphEditor.vue
+  - frontend/src/components/system-maps/SystemMapRevisionSidebar.vue
+  - frontend/src/components/system-maps/SystemMapDiscoveryPanel.vue
+  - frontend/src/components/system-maps/SystemMapRescanDialog.vue
+  - frontend/src/components/system-maps/SystemMapHeaderBar.vue
   - frontend/src/views/DashboardView.vue
+  - frontend/src/views/SystemMapsView.vue
+  - frontend/src/views/SystemMapDetailView.vue
   - frontend/src/lib/api/schema.ts
 unit-tests:
   - backend/tests/unit/api/test_system_maps_routes.py
   - backend/tests/unit/core/test_system_maps_discovery.py
   - backend/tests/unit/core/test_system_map_persistence.py
   - backend/tests/integration/test_system_maps_discovery.py
+  - backend/tests/integration/test_system_maps_revision_lifecycle.py
+  - backend/tests/integration/test_system_maps_discovery_rescan.py
   - frontend/src/__tests__/systemMapsStore.spec.ts
   - frontend/src/__tests__/DashboardSystemOverview.spec.ts
   - frontend/src/__tests__/SystemMapDraftReview.spec.ts
   - frontend/src/__tests__/DashboardView.spec.ts
+  - frontend/src/__tests__/SystemMapsView.spec.ts
+  - frontend/src/__tests__/SystemMapDetailView.spec.ts
+  - frontend/src/__tests__/components/system-maps/SystemMapGraphEditor.spec.ts
+  - frontend/src/__tests__/components/system-maps/SystemMapRevisionSidebar.spec.ts
+  - frontend/src/__tests__/components/system-maps/SystemMapDiscoveryPanel.spec.ts
+  - frontend/src/__tests__/components/system-maps/SystemMapRescanDialog.spec.ts
+  - frontend/src/__tests__/components/system-maps/SystemMapHeaderBar.spec.ts
 bdd: []
 depends-on:
   - feat-lifecycle-maps
@@ -49,6 +65,8 @@ surface is deliberately invisible to ordinary customers and never publishes
 automatically.
 
 ## Behaviours
+
+### Beta 1: Discovery & Draft Persistence (FAR-2244 / FAR-2245)
 
 - [x] The `system_maps` flag is a community-tier `FeatureFlag` registered in
       `INTERNAL_FLAGS` and `DEFAULT_OFF_FLAGS`, so it is off by default and
@@ -132,35 +150,101 @@ automatically.
       token, a malformed flag payload or a probe error
       (`frontend/src/stores/systemMaps.ts`, `frontend/src/views/DashboardView.vue`;
       `systemMapsStore.spec.ts`, `DashboardSystemOverview.spec.ts`)
-- [ ] The draft-review UI is still a placeholder: `fetchDiscovery()` is a
-      deliberate no-op, the "Discover My System" button is disabled, and the
-      review panel renders explanatory copy only. No page ever calls the
-      shipped `POST /api/v1/system-maps/discover` endpoint, even though it is
-      present in the generated contract (`frontend/src/lib/api/schema.ts`), and
-      there is no System Maps publish flow
-      (`frontend/src/stores/systemMaps.ts`, `SystemMapDraftReview.vue`;
-      `systemMapsStore.spec.ts`)
+- [x] The System Maps list view (`SystemMapsView`) renders paginated published
+      maps with create map dialog, action menu (view, edit, discover, delete),
+      and delete confirmation (`frontend/src/views/SystemMapsView.vue`;
+      `SystemMapsView.spec.ts`)
+- [x] The System Map detail view (`SystemMapDetailView`) composes header bar,
+      graph editor, revision sidebar, discovery panel, and rescan dialog
+      (`frontend/src/views/SystemMapDetailView.vue`;
+      `SystemMapDetailView.spec.ts`)
 
-## Known Gaps
+### Beta 2: Revision Lifecycle & Version-Aware Reads (FAR-2288)
 
-- **No System Maps UI wires the discovery endpoint.** The backend discovery and
-  draft persistence ship, and the request/response types are in the generated
-  OpenAPI client, but the dashboard card never issues the request: the store's
-  `fetchDiscovery()` only sets `loaded = true` / `discoveryAvailable = false`,
-  the discovery button is permanently disabled, and the review panel is static
-  copy. This is tracked as the unchecked behaviour above; it needs a UI wiring
-  change (out of scope for a product-map walk).
-- **No BDD coverage.** Discovery, persistence and gating are covered by unit
-  tests and a Postgres integration test, but there is no Gherkin feature file
-  for the System Maps surface.
-- **No dedicated System Maps schema.** Drafts are stored as lifecycle-map rows
+- [x] **Revision CRUD**: Create draft revisions with nodes, relationships, and
+      loop configs; validate bindings against pipelines, connectors, evals, and
+      teams; auto-assign revision numbers (`api/routes/system_maps.py`,
+      `test_system_maps_routes.py`, `test_system_maps_revision_lifecycle.py`)
+- [x] **Publish validation**: Publish endpoint validates acyclicity, loop
+      configs, and pipeline bindings; returns 200 with validation errors in body
+      (wire-contract preservation) instead of 422; cannot publish empty draft
+      or invalid graph (`api/routes/system_maps.py`, `test_system_maps_routes.py`)
+- [x] **Archive revision**: Archives revision, clears map's published_revision_id
+      if it was the active one; cannot archive already-archived (`api/routes/system_maps.py`)
+- [x] **Delete revision**: Soft-deletes draft revisions; blocks deletion of
+      published revisions (must archive first) (`api/routes/system_maps.py`)
+- [x] **Version-aware read model**: Three new endpoints for time-travel reads:
+      `GET /revisions/by-time?at=...` (revision active at timestamp),
+      `GET /revisions/current` (currently published), `GET /revisions/history`
+      (all revisions with effective_from/effective_to and is_current flag)
+      (`api/routes/system_maps.py`, `api/schemas/system_maps.py`,
+      `test_system_maps_routes.py`)
+- [x] **Diff revisions**: `POST /revisions/{rev_id}/diff` compares two revisions
+      (nodes/relationships/loop_configs added/removed/modified); defaults to
+      current draft when target omitted (`api/routes/system_maps.py`,
+      `api/schemas/system_maps.py`, `test_system_maps_routes.py`)
+- [x] **Restore as new**: `POST /revisions/{rev_id}/restore-as-new` creates a
+      new draft from a published/archived revision; rejects draft sources;
+      preserves revision history (`api/routes/system_maps.py`,
+      `api/schemas/system_maps.py`, `test_system_maps_routes.py`)
+- [x] **Cross-tenant isolation**: All revision endpoints enforce organisation
+      scoping via RLS; a caller never sees another org's maps or revisions
+      (`test_system_maps_revision_lifecycle.py`)
+- [x] **Access control preserved**: All Beta 2 endpoints inherit the triple
+      gate (dev mode + feature flag + operator role + system_maps_access grant)
+      (`api/routes/system_maps.py`)
+
+### Beta 2: Discovery Review & Re-scan (FAR-2288)
+
+- [x] **Discovery review panel**: Slide-over panel (`SystemMapDiscoveryPanel`)
+      lists sources inspected, inferred nodes (with accept/reject per node),
+      inferred edges (with accept/reject per edge), skipped sources, and
+      warnings; emits accept/reject/save events (`frontend/src/components/system-maps/SystemMapDiscoveryPanel.vue`,
+      `SystemMapDiscoveryPanel.spec.ts`)
+- [x] **Operator edits preserved on re-scan**: Discovery draft can be edited
+      via graph editor; re-scan produces diff against current draft; operator
+      accepts/rejects individual changes; apply merges accepted changes while
+      preserving unconflicted operator edits (`SystemMapRescanDialog.vue`,
+      `SystemMapRescanDialog.spec.ts`)
+- [x] **Re-scan diff UI**: Modal dialog (`SystemMapRescanDialog`) shows added/
+      removed/ambiguous nodes, relationships, and loop configs with clear
+      visual distinction; ambiguous matches flagged with warning tone
+      (`SystemMapRescanDialog.vue`, `SystemMapRescanDialog.spec.ts`)
+- [x] **Graph editor**: Interactive node/relationship/loop config editor
+      (`SystemMapGraphEditor`) with add/remove node, add/remove relationship,
+      position drag, metadata inline edit; read-only for published/archived
+      revisions (`SystemMapGraphEditor.vue`, `SystemMapGraphEditor.spec.ts`)
+- [x] **Revision sidebar**: Lists all revisions sorted by number descending;
+      shows status badges (published/archived/draft), effective dates;
+      emits select-revision, new-draft, discover events
+      (`SystemMapRevisionSidebar.vue`, `SystemMapRevisionSidebar.spec.ts`)
+- [x] **Header bar**: Context-aware actions: save draft, publish (draft only),
+      archive (published only), rescan, discover, toggle history sidebar;
+      read-only badges for published/archived (`SystemMapHeaderBar.vue`,
+      `SystemMapHeaderBar.spec.ts`)
+
+## Known Gaps (Beta 3)
+
+- **No loop dispatch runtime**: Improvement loop nodes have configuration
+  (`target_signal`, `observation_window`, `action_pipeline`, `budget`,
+  `cooldown`, `outcome_metric`) but no runtime admission/consumption engine
+  executes them. This is tracked in FAR-2236 / FAR-2288 Beta 3.
+- **No per-ticket UI**: System Maps are not yet associated with Linear/Jira
+  tickets or HITL review gates. The revision lifecycle is manual.
+- **No BDD coverage**: Discovery, persistence, revision lifecycle, and
+  version-aware reads are covered by unit/integration tests but no Gherkin
+  feature files exist for the System Maps surface.
+- **No dedicated System Maps schema**: Drafts are stored as lifecycle-map rows
   with a discovery marker until the dedicated System Maps schema (FAR-2236)
   lands, so the surface inherits lifecycle-map content bounds and name
   uniqueness. A name collision with a user-authored lifecycle map is a 409, not
   an automatic suffix.
-- **No MCP discovery tool.** The MCP layer only hides/shows the `system_maps`
+- **No MCP discovery tool**: The MCP layer only hides/shows the `system_maps`
   flag; there is no equivalent of the REST discovery endpoint exposed as an
   agent tool.
+- **No public API exposure**: All endpoints remain behind the internal
+  `system_maps` gate (dev mode + operator + grant). No customer-facing surface
+  exists yet.
 
 ## QA History
 
@@ -175,3 +259,11 @@ automatically.
   remaining gap honestly: the UI never calls the shipped discovery endpoint, so
   the entry stays `partial` with no BDD file. `_ORPHANED_BDD_FEATURES` stays
   empty.
+- 2026-11-02: **FAR-2288 Beta 2 delivery** - added revision lifecycle (create/
+  edit/publish/archive/delete/diff/restore), version-aware read model (by-time/
+  current/history), discovery review panel (accept/reject), re-scan diff dialog,
+  graph editor, revision sidebar, header bar. All backed by Postgres integration
+  tests (`test_system_maps_revision_lifecycle.py`, `test_system_maps_discovery_rescan.py`)
+  and frontend component unit tests. Cross-tenant isolation verified. Access
+  control gates preserved. Product-map entry updated to `partial` with all Beta 2
+  behaviours checked.

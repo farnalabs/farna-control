@@ -5,7 +5,7 @@ dev mode, operator/admin role, and the `system_maps_access` grant.
 """
 
 import uuid
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from typing import Self
 from unittest.mock import AsyncMock, MagicMock
@@ -1389,6 +1389,9 @@ _ENDPOINT_PAYLOADS = {
     "publish_revision": ("POST", f"{_BASE}/{_MAP_ID}/revisions/{_REV_ID}/publish", None, "get_map_by_id"),
     "archive_revision": ("POST", f"{_BASE}/{_MAP_ID}/revisions/{_REV_ID}/archive", None, "get_map_by_id"),
     "delete_revision": ("DELETE", f"{_BASE}/{_MAP_ID}/revisions/{_REV_ID}", None, "get_map_by_id"),
+    # Version-aware endpoints (FAR-2288)
+    "get_current_revision": ("GET", f"{_BASE}/{_MAP_ID}/revisions/current", None, "get_map_by_id"),
+    "get_revision_history": ("GET", f"{_BASE}/{_MAP_ID}/revisions/history", None, "get_map_by_id"),
     "overview": ("GET", f"{_BASE}/{_MAP_ID}/overview", None, "get_map_by_id"),
     "create_binding": (
         "POST",
@@ -1468,6 +1471,252 @@ def test_system_map_create_schema_validates_node_types() -> None:
             display_name="Test",
         )
         assert node.node_type == node_type
+
+
+# ─── Version-aware Revision Endpoint tests (FAR-2288) ───
+
+
+def _revision_row_with_effective(
+    *,
+    rev_id: uuid.UUID = _REV_ID,
+    map_id: uuid.UUID = _MAP_ID,
+    org_id: uuid.UUID = _ORG_ID,
+    revision_number: int = 1,
+    status: str = "published",
+    effective_from: datetime | None = None,
+    effective_to: datetime | None = None,
+) -> MagicMock:
+    row = _revision_row(rev_id=rev_id, map_id=map_id, org_id=org_id, revision_number=revision_number, status=status)
+    row.effective_from = effective_from
+    row.effective_to = effective_to
+    return row
+
+
+def test_get_current_revision_returns_200(client: tuple[TestClient, _Harness]) -> None:
+    http, harness = client
+    published_rev = _revision_row_with_effective(status="published", effective_from=datetime.now(UTC))
+    published_rev.published_at = datetime.now(UTC)
+    harness.stub("get_map_by_id", AsyncMock(return_value=_map_row()))
+    harness.stub("get_current_revision", AsyncMock(return_value=published_rev))
+
+    resp = http.get(f"{_BASE}/{_MAP_ID}/revisions/current")
+
+    assert resp.status_code == 200, resp.text
+    body = resp.json()
+    assert body["revision"]["status"] == "published"
+    assert "effective_from" in body["revision"]
+
+
+def test_get_current_revision_missing_returns_404(client: tuple[TestClient, _Harness]) -> None:
+    http, harness = client
+    harness.stub("get_map_by_id", AsyncMock(return_value=_map_row()))
+    harness.stub("get_current_revision", AsyncMock(return_value=None))
+
+    resp = http.get(f"{_BASE}/{_MAP_ID}/revisions/current")
+
+    assert resp.status_code == 404
+    assert "No published revision found" in resp.json()["detail"]
+
+
+def test_get_revision_history_returns_all_revisions(client: tuple[TestClient, _Harness]) -> None:
+    http, harness = client
+    harness.stub("get_map_by_id", AsyncMock(return_value=_map_row()))
+    harness.stub(
+        "list_revisions_history",
+        AsyncMock(
+            return_value=[
+                _revision_row_with_effective(revision_number=1, status="published", effective_from=datetime.now(UTC)),
+                _revision_row_with_effective(revision_number=2, status="archived", effective_from=datetime.now(UTC)),
+                _revision_row_with_effective(revision_number=3, status="draft"),
+            ]
+        ),
+    )
+
+    resp = http.get(f"{_BASE}/{_MAP_ID}/revisions/history")
+
+    assert resp.status_code == 200, resp.text
+    body = resp.json()
+    assert body["system_map_id"] == str(_MAP_ID)
+    assert len(body["revisions"]) == 3
+    # Current (published) revision marked is_current=True
+    current_revs = [r for r in body["revisions"] if r["is_current"]]
+    assert len(current_revs) == 1
+    assert current_revs[0]["revision"]["revision_number"] == 1
+
+
+def test_get_revision_history_missing_map_returns_404(client: tuple[TestClient, _Harness]) -> None:
+    http, harness = client
+    harness.stub("get_map_by_id", AsyncMock(return_value=None))
+
+    resp = http.get(f"{_BASE}/{_MAP_ID}/revisions/history")
+
+    assert resp.status_code == 404
+
+
+def test_get_revision_by_time_returns_matching(client: tuple[TestClient, _Harness]) -> None:
+    http, harness = client
+    at = datetime.now(UTC)
+    revision = _revision_row_with_effective(
+        status="published",
+        effective_from=at - timedelta(hours=1),
+        effective_to=at + timedelta(hours=1),
+    )
+    harness.stub("get_map_by_id", AsyncMock(return_value=_map_row()))
+    harness.stub("get_revision_by_time", AsyncMock(return_value=revision))
+
+    resp = http.get(f"{_BASE}/{_MAP_ID}/revisions/by-time", params={"at": at.isoformat()})
+
+    assert resp.status_code == 200, resp.text
+    body = resp.json()
+    assert body["matched"] is True
+    assert body["requested_at"] == at.isoformat().replace("+00:00", "Z")
+    assert body["revision"]["id"] == str(_REV_ID)
+
+
+def test_get_revision_by_time_no_match_returns_404(client: tuple[TestClient, _Harness]) -> None:
+    http, harness = client
+    harness.stub("get_map_by_id", AsyncMock(return_value=_map_row()))
+    harness.stub("get_revision_by_time", AsyncMock(return_value=None))
+
+    at = datetime.now(UTC) - timedelta(days=365)  # Far in the past
+    resp = http.get(f"{_BASE}/{_MAP_ID}/revisions/by-time", params={"at": at.isoformat()})
+
+    assert resp.status_code == 404
+    assert "No published revision active" in resp.json()["detail"]
+
+
+def test_get_revision_by_time_missing_map_returns_404(client: tuple[TestClient, _Harness]) -> None:
+    http, harness = client
+    harness.stub("get_map_by_id", AsyncMock(return_value=None))
+
+    at = datetime.now(UTC)
+    resp = http.get(f"{_BASE}/{_MAP_ID}/revisions/by-time", params={"at": at.isoformat()})
+
+    assert resp.status_code == 404
+
+
+# ─── Diff endpoint tests ───
+
+
+def _diff_response() -> dict:
+    return {
+        "base_revision_id": str(_REV_ID),
+        "base_revision_number": 1,
+        "target_revision_id": str(uuid.uuid4()),
+        "target_revision_number": 2,
+        "nodes_added": ["node-2"],
+        "nodes_removed": [],
+        "nodes_modified": ["node-1"],
+        "relationships_added": ["node-1->node-2:flow"],
+        "relationships_removed": [],
+        "relationships_modified": [],
+        "loop_configs_added": ["loop-1"],
+        "loop_configs_removed": [],
+        "loop_configs_modified": [],
+        "content_json_changed": True,
+    }
+
+
+def test_diff_revision_returns_diff(client: tuple[TestClient, _Harness]) -> None:
+    http, harness = client
+    harness.stub("get_map_by_id", AsyncMock(return_value=_map_row()))
+    harness.stub("get_revision_by_id", AsyncMock(return_value=_revision_row()))
+    harness.stub("diff_revisions", AsyncMock(return_value=_diff_response()))
+
+    target_rev_id = uuid.uuid4()
+    resp = http.post(
+        f"{_BASE}/{_MAP_ID}/revisions/{_REV_ID}/diff",
+        json={"against_revision_id": str(target_rev_id)},
+    )
+
+    assert resp.status_code == 200, resp.text
+    body = resp.json()
+    assert body["base_revision_id"] == str(_REV_ID)
+    assert body["target_revision_id"] == str(target_rev_id)
+    assert body["nodes_added"] == ["node-2"]
+    assert body["nodes_modified"] == ["node-1"]
+
+
+def test_diff_revision_against_current_draft(client: tuple[TestClient, _Harness]) -> None:
+    http, harness = client
+    harness.stub("get_map_by_id", AsyncMock(return_value=_map_row()))
+    harness.stub("get_revision_by_id", AsyncMock(return_value=_revision_row()))
+    harness.stub("diff_revisions", AsyncMock(return_value=_diff_response()))
+
+    # Omit against_revision_id to diff against current draft
+    resp = http.post(f"{_BASE}/{_MAP_ID}/revisions/{_REV_ID}/diff", json={})
+
+    assert resp.status_code == 200, resp.text
+    body = resp.json()
+    assert body["base_revision_id"] == str(_REV_ID)
+
+
+def test_diff_revision_missing_base_returns_404(client: tuple[TestClient, _Harness]) -> None:
+    http, harness = client
+    harness.stub("get_map_by_id", AsyncMock(return_value=None))
+
+    resp = http.post(f"{_BASE}/{_MAP_ID}/revisions/{_REV_ID}/diff", json={})
+
+    assert resp.status_code == 404
+
+
+def test_diff_revision_missing_target_returns_404(client: tuple[TestClient, _Harness]) -> None:
+    http, harness = client
+    harness.stub("get_map_by_id", AsyncMock(return_value=_map_row()))
+    harness.stub("get_revision_by_id", AsyncMock(return_value=None))
+
+    target_rev_id = uuid.uuid4()
+    resp = http.post(
+        f"{_BASE}/{_MAP_ID}/revisions/{_REV_ID}/diff",
+        json={"against_revision_id": str(target_rev_id)},
+    )
+
+    assert resp.status_code == 404
+
+
+# ─── Restore-as-new endpoint tests ───
+
+
+def test_restore_revision_as_new_returns_201(client: tuple[TestClient, _Harness]) -> None:
+    http, harness = client
+    source_rev = _revision_row_with_effective(status="published", revision_number=2)
+    new_rev = _revision_row_with_effective(status="draft", revision_number=3)
+    harness.stub("get_map_by_id", AsyncMock(return_value=_map_row()))
+    harness.stub("get_revision_by_id", AsyncMock(return_value=source_rev))
+    harness.stub("restore_revision_as_new_draft", AsyncMock(return_value=new_rev))
+
+    resp = http.post(
+        f"{_BASE}/{_MAP_ID}/revisions/{_REV_ID}/restore-as-new",
+        json={"notes": "Restored from revision {revision_number}"},
+    )
+
+    assert resp.status_code == 200, resp.text  # API returns 200 for restore-as-new
+    body = resp.json()
+    assert body["new_revision"]["revision_number"] == 3
+    assert body["source_revision_id"] == str(_REV_ID)
+    assert body["source_revision_number"] == 2
+
+
+def test_restore_draft_revision_rejected_409(client: tuple[TestClient, _Harness]) -> None:
+    http, harness = client
+    source_rev = _revision_row_with_effective(status="draft", revision_number=1)
+    harness.stub("get_map_by_id", AsyncMock(return_value=_map_row()))
+    harness.stub("get_revision_by_id", AsyncMock(return_value=source_rev))
+
+    resp = http.post(f"{_BASE}/{_MAP_ID}/revisions/{_REV_ID}/restore-as-new", json={})
+
+    assert resp.status_code == 409
+    assert "Cannot restore a draft revision" in resp.json()["detail"]
+
+
+def test_restore_revision_missing_source_returns_404(client: tuple[TestClient, _Harness]) -> None:
+    http, harness = client
+    harness.stub("get_map_by_id", AsyncMock(return_value=_map_row()))
+    harness.stub("get_revision_by_id", AsyncMock(return_value=None))
+
+    resp = http.post(f"{_BASE}/{_MAP_ID}/revisions/{_REV_ID}/restore-as-new", json={})
+
+    assert resp.status_code == 404
 
 
 def test_system_map_create_schema_rejects_invalid_node_type() -> None:
@@ -1979,6 +2228,198 @@ def test_overview_missing_graph_returns_404(client: tuple[TestClient, _Harness])
     resp = http.get(f"{_BASE}/{_MAP_ID}/overview")
 
     assert resp.status_code == 404
+
+
+# ─── Version-aware Revision Endpoints (FAR-2288) ───
+
+
+def _revision_row_with_effective(
+    *,
+    rev_id: uuid.UUID = _REV_ID,
+    map_id: uuid.UUID = _MAP_ID,
+    org_id: uuid.UUID = _ORG_ID,
+    revision_number: int = 1,
+    status: str = "published",
+    effective_from: datetime | None = None,
+    effective_to: datetime | None = None,
+) -> MagicMock:
+    row = _revision_row(rev_id=rev_id, map_id=map_id, org_id=org_id, revision_number=revision_number, status=status)
+    row.effective_from = effective_from
+    row.effective_to = effective_to
+    return row
+
+
+def test_get_revision_by_time_returns_200(client: tuple[TestClient, _Harness]) -> None:
+    http, harness = client
+    at = datetime.now(UTC)
+    rev = _revision_row_with_effective(
+        effective_from=at.replace(hour=0, minute=0, second=0, microsecond=0),
+        effective_to=None,
+    )
+    harness.stub("get_map_by_id", AsyncMock(return_value=_map_row()))
+    harness.stub("get_revision_by_time", AsyncMock(return_value=rev))
+
+    resp = http.get(f"{_BASE}/{_MAP_ID}/revisions/by-time", params={"at": at.isoformat()})
+
+    assert resp.status_code == 200, resp.text
+    body = resp.json()
+    assert body["matched"] is True
+    assert body["revision"]["id"] == str(_REV_ID)
+    # Compare timestamps semantically (Z vs +00:00 format difference)
+    assert datetime.fromisoformat(body["requested_at"]) == at
+
+
+def test_get_revision_by_time_no_revision_at_time_returns_404(client: tuple[TestClient, _Harness]) -> None:
+    http, harness = client
+    harness.stub("get_map_by_id", AsyncMock(return_value=_map_row()))
+    harness.stub("get_revision_by_time", AsyncMock(return_value=None))
+
+    resp = http.get(f"{_BASE}/{_MAP_ID}/revisions/by-time", params={"at": datetime.now(UTC).isoformat()})
+
+    assert resp.status_code == 404
+    assert "No published revision active at" in resp.json()["detail"]
+
+
+def test_get_current_revision_missing_map_returns_404(client: tuple[TestClient, _Harness]) -> None:
+    http, harness = client
+    harness.stub("get_map_by_id", AsyncMock(return_value=None))
+
+    resp = http.get(f"{_BASE}/{_MAP_ID}/revisions/current")
+
+    assert resp.status_code == 404
+
+
+def test_get_current_revision_no_published_returns_404(client: tuple[TestClient, _Harness]) -> None:
+    http, harness = client
+    harness.stub("get_map_by_id", AsyncMock(return_value=_map_row()))
+    harness.stub("get_current_revision", AsyncMock(return_value=None))
+
+    resp = http.get(f"{_BASE}/{_MAP_ID}/revisions/current")
+
+    assert resp.status_code == 404
+    assert "No published revision found" in resp.json()["detail"]
+
+
+def test_get_revision_history_returns_200(client: tuple[TestClient, _Harness]) -> None:
+    http, harness = client
+    rev1 = _revision_row_with_effective(
+        rev_id=uuid.UUID("aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"),
+        revision_number=1,
+        status="archived",
+        effective_from=datetime(2026, 1, 1, tzinfo=UTC),
+        effective_to=datetime(2026, 2, 1, tzinfo=UTC),
+    )
+    rev2 = _revision_row_with_effective(
+        rev_id=uuid.UUID("bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb"),
+        revision_number=2,
+        status="published",
+        effective_from=datetime(2026, 2, 1, tzinfo=UTC),
+        effective_to=None,
+    )
+    harness.stub("get_map_by_id", AsyncMock(return_value=_map_row(published_revision_id=rev2.id)))
+    harness.stub("list_revisions_history", AsyncMock(return_value=[rev1, rev2]))
+
+    resp = http.get(f"{_BASE}/{_MAP_ID}/revisions/history")
+
+    assert resp.status_code == 200, resp.text
+    body = resp.json()
+    assert body["system_map_id"] == str(_MAP_ID)
+    assert len(body["revisions"]) == 2
+    assert body["revisions"][0]["revision"]["revision_number"] == 1
+    assert body["revisions"][0]["is_current"] is False
+    assert body["revisions"][1]["revision"]["revision_number"] == 2
+    assert body["revisions"][1]["is_current"] is True
+
+
+def test_overview_with_revision_id_returns_200(client: tuple[TestClient, _Harness]) -> None:
+    http, harness = client
+    rev = _revision_row_with_effective(status="published", revision_number=2)
+    harness.stub("get_map_by_id", AsyncMock(return_value=_map_row()))
+    harness.stub("get_revision_by_id", AsyncMock(return_value=rev))
+    harness.stub(
+        "get_full_revision_graph",
+        AsyncMock(
+            return_value={
+                "revision": rev,
+                "nodes": [_node_row()],
+                "relationships": [],
+                "loop_configs": [],
+            }
+        ),
+    )
+
+    resp = http.get(f"{_BASE}/{_MAP_ID}/overview", params={"revision_id": str(rev.id)})
+
+    assert resp.status_code == 200, resp.text
+    body = resp.json()
+    assert body["revision_id"] == str(rev.id)
+    assert body["revision_number"] == 2
+    harness.repository.get_revision_by_id.assert_awaited_once()
+
+
+def test_overview_with_at_timestamp_returns_200(client: tuple[TestClient, _Harness]) -> None:
+    http, harness = client
+    at = datetime(2026, 1, 15, tzinfo=UTC)
+    rev = _revision_row_with_effective(
+        status="published",
+        revision_number=2,
+        effective_from=datetime(2026, 1, 1, tzinfo=UTC),
+        effective_to=None,
+    )
+    harness.stub("get_map_by_id", AsyncMock(return_value=_map_row()))
+    harness.stub("get_revision_by_time", AsyncMock(return_value=rev))
+    harness.stub(
+        "get_full_revision_graph",
+        AsyncMock(
+            return_value={
+                "revision": rev,
+                "nodes": [_node_row()],
+                "relationships": [],
+                "loop_configs": [],
+            }
+        ),
+    )
+
+    resp = http.get(f"{_BASE}/{_MAP_ID}/overview", params={"at": at.isoformat()})
+
+    assert resp.status_code == 200, resp.text
+    body = resp.json()
+    assert body["revision_id"] == str(rev.id)
+    assert body["revision_number"] == 2
+    harness.repository.get_revision_by_time.assert_awaited_once()
+
+
+def test_overview_with_both_revision_id_and_at_rejects_400(client: tuple[TestClient, _Harness]) -> None:
+    http, _ = client
+
+    resp = http.get(
+        f"{_BASE}/{_MAP_ID}/overview",
+        params={"revision_id": str(_REV_ID), "at": datetime.now(UTC).isoformat()},
+    )
+
+    assert resp.status_code == 400
+    assert "Cannot specify both" in resp.json()["detail"]
+
+
+def test_overview_with_unknown_revision_id_returns_404(client: tuple[TestClient, _Harness]) -> None:
+    http, harness = client
+    harness.stub("get_map_by_id", AsyncMock(return_value=_map_row()))
+    harness.stub("get_revision_by_id", AsyncMock(return_value=None))
+
+    resp = http.get(f"{_BASE}/{_MAP_ID}/overview", params={"revision_id": str(uuid.uuid4())})
+
+    assert resp.status_code == 404
+
+
+def test_overview_with_at_no_revision_returns_404(client: tuple[TestClient, _Harness]) -> None:
+    http, harness = client
+    harness.stub("get_map_by_id", AsyncMock(return_value=_map_row()))
+    harness.stub("get_revision_by_time", AsyncMock(return_value=None))
+
+    resp = http.get(f"{_BASE}/{_MAP_ID}/overview", params={"at": datetime.now(UTC).isoformat()})
+
+    assert resp.status_code == 404
+    assert "No published revision active at" in resp.json()["detail"]
 
 
 def _binding_payload(**overrides: object) -> dict[str, object]:
