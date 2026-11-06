@@ -181,6 +181,46 @@ describe('DashboardSystemOverview', () => {
     expect(mockPush).not.toHaveBeenCalled()
   })
 
+  it('disables discovery and ignores duplicate calls while discovery is pending', async () => {
+    const { wrapper, store } = mountOverview()
+    store.accessLoaded = true
+    store.systemMapsEnabled = true
+    let resolveDiscovery: (value: { draft_map_id: string }) => void = () => undefined
+    const discoveryPending = new Promise<{ draft_map_id: string }>((resolve) => {
+      resolveDiscovery = resolve
+    })
+    const discover = vi.spyOn(store, 'discover').mockReturnValue(discoveryPending as never)
+    mockPush.mockResolvedValue(undefined)
+    await wrapper.vm.$nextTick()
+
+    const button = wrapper.get('[data-testid="dashboard-system-discover"]')
+    const firstCall = (wrapper.vm as unknown as { discoverSystem: () => Promise<void> }).discoverSystem()
+    await vi.waitFor(() => expect(button.attributes('disabled')).toBe(''))
+    const duplicateCall = (wrapper.vm as unknown as { discoverSystem: () => Promise<void> }).discoverSystem()
+
+    expect(discover).toHaveBeenCalledTimes(1)
+    expect(button.attributes('disabled')).toBe('')
+    resolveDiscovery({ draft_map_id: 'map-10' })
+    await Promise.all([firstCall, duplicateCall])
+
+    expect(button.attributes('disabled')).toBeUndefined()
+    expect(mockPush).toHaveBeenCalledWith('/system-maps/map-10?discovery=1')
+  })
+
+  it('dismisses a discovery error after a failed attempt', async () => {
+    const { wrapper, store } = mountOverview()
+    store.accessLoaded = true
+    store.systemMapsEnabled = true
+    vi.spyOn(store, 'discover').mockRejectedValue(new Error('discovery failed'))
+    await wrapper.vm.$nextTick()
+
+    await wrapper.get('[data-testid="dashboard-system-discover"]').trigger('click')
+    const error = await vi.waitFor(() => wrapper.get('[data-testid="dashboard-system-discover-error"]'))
+    await error.get('[data-testid="error-alert-dismiss"]').trigger('click')
+
+    expect(wrapper.find('[data-testid="dashboard-system-discover-error"]').exists()).toBe(false)
+  })
+
   it('renders observed metrics with interpolated window, rates and localized health', async () => {
     const { wrapper, store } = mountOverview()
     store.overview = overview as never
