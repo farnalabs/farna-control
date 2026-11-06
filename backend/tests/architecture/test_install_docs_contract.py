@@ -53,12 +53,15 @@ def test_quickstart_documents_the_readiness_ok_check() -> None:
 def test_production_docs_document_a_first_run_user() -> None:
     text = _read(_DEPLOYMENT_DOC)
     assert "modulo users add" in text
-    assert "MODULO_USERS=admin@example.com" in text
+    assert "MODULO_USERS=admin:<password>" in text
+    assert "MODULO_USERS=admin@example.com" not in text
 
 
 def test_production_docs_document_a_login_verification() -> None:
     text = _read(_DEPLOYMENT_DOC)
     assert "/api/v1/auth/login" in text
+    assert '"email":"admin"' in text
+    assert '"email":"admin@example.com"' not in text
     assert "401" in text
 
 
