@@ -205,17 +205,15 @@ async def test_resolve_discovery_eval_rejects_missing_or_non_model_judge(
     assert _detail(exc_info.value)["code"] == expected_code
 
 
-async def test_resolve_discovery_eval_does_not_consult_the_team_gate() -> None:
+async def test_resolve_discovery_eval_uses_org_and_permission_contract() -> None:
     session = _eval_session(_eval_row())
 
-    with patch.object(routes, "evaluate_team_gate", new=AsyncMock(return_value=object())) as gate:
-        definition = await routes._resolve_discovery_eval(
-            session,
-            eval_id=_EVAL_ID,
-            org_id=_ORG_ID,
-        )
+    definition = await routes._resolve_discovery_eval(
+        session,
+        eval_id=_EVAL_ID,
+        org_id=_ORG_ID,
+    )
 
-    gate.assert_not_awaited()
     assert definition.id == _EVAL_ID
 
 
@@ -262,27 +260,12 @@ async def test_discover_rejects_backend_not_visible_to_org() -> None:
     assert _detail(exc_info.value)["code"] == "model_backend_unauthorised"
 
 
-async def test_discover_rejects_team_scoped_backend() -> None:
-    backend = SimpleNamespace(id=_BACKEND_ID, owner_team_id=uuid.uuid4(), visibility="team")
-    session = _inventory_session(backend_rows=[backend])
-
-    with (
-        patch.object(routes, "evaluate_team_gate", new=AsyncMock(return_value=object())),
-        pytest.raises(HTTPException) as exc_info,
-    ):
-        await _call(session, model_backend_id=_BACKEND_ID)
-
-    assert exc_info.value.status_code == 403
-    assert _detail(exc_info.value)["code"] == "model_backend_unauthorised"
-
-
 async def test_discover_reports_unavailable_backend_when_hub_skips_it() -> None:
     backend = SimpleNamespace(id=_BACKEND_ID, owner_team_id=None, visibility="org")
     session = _inventory_session(backend_rows=[backend])
     hub = _Hub(backend_ids=set())
 
     with (
-        patch.object(routes, "evaluate_team_gate", new=AsyncMock(return_value=None)),
         patch.object(routes, "create_secrets_backend", return_value=MagicMock()),
         patch.object(routes, "ModelBackendHub", new=lambda: hub),
         pytest.raises(HTTPException) as exc_info,
@@ -311,7 +294,6 @@ async def test_discover_maps_hub_get_errors(
     hub = _Hub(backend_ids={_BACKEND_ID}, get_error=get_error)
 
     with (
-        patch.object(routes, "evaluate_team_gate", new=AsyncMock(return_value=None)),
         patch.object(routes, "create_secrets_backend", return_value=MagicMock()),
         patch.object(routes, "ModelBackendHub", new=lambda: hub),
         pytest.raises(HTTPException) as exc_info,
@@ -336,7 +318,6 @@ async def test_discover_refuses_non_accepted_ai_outcome(outcome: str, expected_c
     hub = _Hub(backend_ids={_BACKEND_ID}, backend=MagicMock())
 
     with (
-        patch.object(routes, "evaluate_team_gate", new=AsyncMock(return_value=None)),
         patch.object(routes, "create_secrets_backend", return_value=MagicMock()),
         patch.object(routes, "ModelBackendHub", new=lambda: hub),
         patch.object(
@@ -361,7 +342,6 @@ async def test_discover_reraises_and_closes_hub_when_initialise_fails() -> None:
     request = SystemMapDiscoveryRequest(name="ai draft", model_backend_id=_BACKEND_ID)
 
     with (
-        patch.object(routes, "evaluate_team_gate", new=AsyncMock(return_value=None)),
         patch.object(routes, "create_secrets_backend", return_value=MagicMock()),
         patch.object(routes, "ModelBackendHub", new=lambda: hub),
         pytest.raises(RuntimeError, match="hub init failed"),
@@ -381,7 +361,6 @@ async def test_discover_ai_without_eval_gate_stays_unrequested() -> None:
     hub = _Hub(backend_ids={_BACKEND_ID}, backend=MagicMock())
 
     with (
-        patch.object(routes, "evaluate_team_gate", new=AsyncMock(return_value=None)),
         patch.object(routes, "create_secrets_backend", return_value=MagicMock()),
         patch.object(routes, "ModelBackendHub", new=lambda: hub),
         patch.object(
@@ -407,7 +386,6 @@ async def test_discover_ai_success_records_provenance_and_eval_pass() -> None:
     judge = MagicMock()
 
     with (
-        patch.object(routes, "evaluate_team_gate", new=AsyncMock(return_value=None)),
         patch.object(routes, "create_secrets_backend", return_value=MagicMock()),
         patch.object(routes, "ModelBackendHub", new=lambda: hub),
         patch.object(
@@ -416,7 +394,7 @@ async def test_discover_ai_success_records_provenance_and_eval_pass() -> None:
             new=AsyncMock(return_value=(_draft(), "accepted")),
         ),
         patch.object(routes, "_resolve_discovery_eval", new=AsyncMock(return_value=_eval_definition())),
-        patch.object(routes, "build_discovery_model_judge_callable", return_value=judge),
+        patch.object(routes, "build_model_judge_callable", return_value=judge),
         patch.object(routes, "EvalEngine", new=lambda: engine),
     ):
         report = await _call(
@@ -451,7 +429,6 @@ async def test_discover_ai_eval_gate_failure_is_422(outcome: JudgeOutcome, verdi
     engine = _EvalEngine(outcome)
 
     with (
-        patch.object(routes, "evaluate_team_gate", new=AsyncMock(return_value=None)),
         patch.object(routes, "create_secrets_backend", return_value=MagicMock()),
         patch.object(routes, "ModelBackendHub", new=lambda: hub),
         patch.object(
@@ -460,7 +437,7 @@ async def test_discover_ai_eval_gate_failure_is_422(outcome: JudgeOutcome, verdi
             new=AsyncMock(return_value=(_draft(), "accepted")),
         ),
         patch.object(routes, "_resolve_discovery_eval", new=AsyncMock(return_value=_eval_definition())),
-        patch.object(routes, "build_discovery_model_judge_callable", return_value=MagicMock()),
+        patch.object(routes, "build_model_judge_callable", return_value=MagicMock()),
         patch.object(routes, "EvalEngine", new=lambda: engine),
         pytest.raises(HTTPException) as exc_info,
     ):

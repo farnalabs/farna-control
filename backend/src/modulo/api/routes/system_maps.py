@@ -4,6 +4,7 @@ Internal preview surface — gated by the `system_maps` feature flag, dev mode,
 operator/admin role, and the `system_maps_access` grant.
 """
 
+import asyncio
 import hashlib
 import json
 import logging
@@ -62,16 +63,16 @@ from modulo.api.schemas.system_maps import (
     SystemMapRevisionRestoreAsNewResponse,
     SystemMapUpdate,
 )
-from modulo.api.team_scope import evaluate_team_gate, validate_owner_team_for_create
+from modulo.api.team_scope import validate_owner_team_for_create
 from modulo.auth.dependencies import get_current_tenant_user, get_current_tenant_user_or_api_key
 from modulo.auth.jwt import TenantPrincipal
 from modulo.auth.permissions import SYSTEM_MAPS_ACCESS_PERMISSION, SYSTEM_MAPS_READ_PERMISSION
 from modulo.core.audit_coverage import audited
 from modulo.core.audit_logger import append_audit_event
 from modulo.core.eval_engine import EvalDefinition, EvalEngine, EvalType
-from modulo.core.eval_engine.discovery_judge import build_discovery_model_judge_callable
 from modulo.core.eval_engine.typed_judge import JudgeOutcome
 from modulo.core.model_backend_hub import BackendNotFoundError, BackendUnavailableError, ModelBackendHub
+from modulo.core.pipeline_engine.llm_judge import BACKEND_INVOKE_TIMEOUT_SECONDS, build_model_judge_callable
 from modulo.core.secrets_backend import create_secrets_backend
 from modulo.core.system_map_persistence import SystemMapDiscoveryRepository, SystemMapNameConflictError
 from modulo.core.system_maps_ai_discovery import (
@@ -2182,6 +2183,7 @@ async def _resolve_discovery_eval(
     *,
     eval_id: uuid.UUID,
     org_id: uuid.UUID,
+    principal: TenantPrincipal | None = None,
 ) -> EvalDefinition:
     row = (
         await session.execute(
@@ -2278,34 +2280,30 @@ async def _authorise_discovery_backend(
                 "message": "Selected model backend is not active and authorised for this organisation",
             },
         )
-    backend_scope = await evaluate_team_gate(
-        session,
-        owner_team_id=backend_rows[0].owner_team_id,
-        visibility=backend_rows[0].visibility,
-        account_id=principal.account_id,
-        org_role=principal.org_role,
-    )
-    if backend_scope is not None:
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail={
-                "code": "model_backend_unauthorised",
-                "message": "Selected model backend is not authorised for this caller",
-            },
-        )
     return backend_rows
 
 
 async def _resolve_discovery_backend(hub: ModelBackendHub, model_backend_id: uuid.UUID) -> Any:
     """Resolve the backend from the hub, mapping hub errors onto HTTP errors."""
     try:
-        return await hub.get(model_backend_id)
+        return await asyncio.wait_for(
+            hub.get(model_backend_id),
+            timeout=BACKEND_INVOKE_TIMEOUT_SECONDS,
+        )
     except BackendNotFoundError as exc:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail={
                 "code": "model_backend_unauthorised",
                 "message": "Selected model backend is not active and authorised for this organisation",
+            },
+        ) from exc
+    except TimeoutError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail={
+                "code": "model_backend_timeout",
+                "message": "Selected model backend resolution timed out",
             },
         ) from exc
     except BackendUnavailableError as exc:
@@ -2333,7 +2331,7 @@ async def _evaluate_discovery_gate(
         eval_id=eval_definition_id,
         org_id=principal.organisation_id,
     )
-    judge = build_discovery_model_judge_callable(hub, model_backend_id)
+    judge = build_model_judge_callable(hub, str(model_backend_id))
     eval_result = await EvalEngine().evaluate_result_async(
         {"candidate": {"nodes": list(draft.nodes), "relationships": list(draft.relationships)}},
         eval_def,

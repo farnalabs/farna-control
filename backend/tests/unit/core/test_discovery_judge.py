@@ -12,9 +12,9 @@ from unittest.mock import patch
 import pytest
 
 from modulo.core.eval_engine import EvalDefinition, EvalType
-from modulo.core.eval_engine.discovery_judge import build_discovery_model_judge_callable
 from modulo.core.eval_engine.typed_judge import JudgeErrorCode, JudgeExecutionError
 from modulo.core.pipeline_engine import llm_judge
+from modulo.core.pipeline_engine.llm_judge import build_model_judge_callable
 
 _BACKEND_ID = uuid.UUID("00000000-0000-0000-0000-000000000001")
 _ORG_ID = uuid.UUID("00000000-0000-0000-0000-000000000002")
@@ -87,7 +87,7 @@ async def test_ajudge_returns_transport_json_and_supports_both_invocation_shapes
         return verdict
 
     with patch.object(llm_judge, "judge_questions", new=_judge_questions):
-        result = await build_discovery_model_judge_callable(hub, _BACKEND_ID).ajudge(
+        result = await build_model_judge_callable(hub, str(_BACKEND_ID)).ajudge(
             {"candidate": {"nodes": [], "relationships": []}},
             _eval_definition(),
         )
@@ -113,7 +113,7 @@ async def test_ajudge_reports_no_native_structured_output() -> None:
         return _Verdict({"outcome": "fail"})
 
     with patch.object(llm_judge, "judge_questions", new=_judge_questions):
-        result = await build_discovery_model_judge_callable(hub, _BACKEND_ID).ajudge(
+        result = await build_model_judge_callable(hub, str(_BACKEND_ID)).ajudge(
             {"candidate": {"nodes": [], "relationships": []}},
             _eval_definition(),
         )
@@ -129,7 +129,7 @@ async def test_ajudge_bounds_the_backend_resolve() -> None:
         patch.object(llm_judge, "BACKEND_INVOKE_TIMEOUT_SECONDS", 0.01),
         pytest.raises(JudgeExecutionError) as exc_info,
     ):
-        await build_discovery_model_judge_callable(hub, _BACKEND_ID).ajudge(
+        await build_model_judge_callable(hub, str(_BACKEND_ID)).ajudge(
             {"candidate": {"nodes": [], "relationships": []}},
             _eval_definition(),
         )
@@ -152,6 +152,6 @@ async def test_ajudge_falls_back_to_the_engine_json_dump_content() -> None:
         "questions": [{"id": "grounded", "type": "noul", "weight": 1.0}],
     }
     with patch.object(llm_judge, "judge_questions", new=_judge_questions):
-        await build_discovery_model_judge_callable(hub, _BACKEND_ID).ajudge(output, _eval_definition(config))
+        await build_model_judge_callable(hub, str(_BACKEND_ID)).ajudge(output, _eval_definition(config))
 
     assert captured["content"] == json.dumps(output, sort_keys=True, default=str)
