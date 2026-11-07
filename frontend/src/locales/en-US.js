@@ -662,7 +662,7 @@ export default {
       "annual": "Annual"
     },
     "LoginView": {
-      "agent_governance_for_your_agentic_sdlc": "Agent governance for your agentic SDLC",
+      "agent_governance_for_your_agentic_sdlc": "Govern the software development lifecycle as AI and automation take on more of the work.",
       "email_placeholder": "admin{'@'}example.com",
       "login_failed": "Login failed:",
       "enter_your_password": "Enter your password",
@@ -1398,6 +1398,11 @@ export default {
       "composite": "Composite",
       "rename_pipeline": "Rename pipeline",
       "fit_to_view": "Fit to View",
+      "arrange_graph": "Arrange graph",
+      "arrange_graph_hint": "Lay this graph out left to right. Updates the canvas now; use Save to persist it.",
+      "undo_arrange": "Undo arrange",
+      "undo_arrange_hint": "Restore the node positions from before the last Arrange graph.",
+      "connection_selected": "Connection selected: {source} to {target}, {type} edge.",
       "new_node_type": "New node type",
       "new_node_type_hint": "Choose the type of node to add to the pipeline",
       "no_limit": "No limit",

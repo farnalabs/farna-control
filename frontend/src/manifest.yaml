@@ -4715,8 +4715,23 @@ elements:
       - testid: pipeline-editor-add-node
         type: button
         dynamic_testid: false
+      - testid: pipeline-editor-arrange-graph
+        type: button
+        dynamic_testid: false
+      - testid: pipeline-editor-undo-arrange
+        type: button
+        dynamic_testid: false
       - testid: pipeline-editor-fit-view
         type: button
+        dynamic_testid: false
+      - testid: pipeline-editor-connection-announcement
+        type: element
+        dynamic_testid: false
+      - testid: pipeline-node-router
+        type: element
+        dynamic_testid: false
+      - testid: pipeline-node-hitl
+        type: element
         dynamic_testid: false
       - testid: pipeline-editor-root
         type: element
@@ -7277,7 +7292,7 @@ features:
             - "No pre-flight / predictive run-cost ESTIMATE — spend limits and ceilings are enforced reactively at run finalization; there is no 'this run will cost ≈X' projection before dispatch"
             - "Cost-probe ledger self-healing (core/cost_controller/probe.py) tracks run-total vs breakdown consistency as an operational probe, not a surfaced admin report"
     feat-dashboard:
-        description: Home dashboard, metrics overview, and trend series
+        description: Delivery governance dashboard, metrics overview, and trend series
         status: covered
         behaviours:
             - "[x] The dashboard renders token spend, eval rate, and run activity widgets"
