@@ -4,6 +4,7 @@ Internal preview surface — gated by the `system_maps` feature flag, dev mode,
 operator/admin role, and the `system_maps_access` grant.
 """
 
+import asyncio
 import hashlib
 import json
 import logging
@@ -62,16 +63,16 @@ from modulo.api.schemas.system_maps import (
     SystemMapRevisionRestoreAsNewResponse,
     SystemMapUpdate,
 )
-from modulo.api.team_scope import evaluate_team_gate, validate_owner_team_for_create
+from modulo.api.team_scope import validate_owner_team_for_create
 from modulo.auth.dependencies import get_current_tenant_user, get_current_tenant_user_or_api_key
 from modulo.auth.jwt import TenantPrincipal
 from modulo.auth.permissions import SYSTEM_MAPS_ACCESS_PERMISSION, SYSTEM_MAPS_READ_PERMISSION
 from modulo.core.audit_coverage import audited
 from modulo.core.audit_logger import append_audit_event
 from modulo.core.eval_engine import EvalDefinition, EvalEngine, EvalType
-from modulo.core.eval_engine.discovery_judge import build_discovery_model_judge_callable
 from modulo.core.eval_engine.typed_judge import JudgeOutcome
 from modulo.core.model_backend_hub import BackendNotFoundError, BackendUnavailableError, ModelBackendHub
+from modulo.core.pipeline_engine.llm_judge import BACKEND_INVOKE_TIMEOUT_SECONDS, build_model_judge_callable
 from modulo.core.secrets_backend import create_secrets_backend
 from modulo.core.system_map_persistence import SystemMapDiscoveryRepository, SystemMapNameConflictError
 from modulo.core.system_maps_ai_discovery import (
@@ -2201,18 +2202,6 @@ async def _resolve_discovery_eval(
                 "message": "Eval gate must be an active org-owned model_judge definition",
             },
         )
-    eval_scope = await evaluate_team_gate(
-        session,
-        owner_team_id=None,
-        visibility="org",
-        account_id=principal.account_id,
-        org_role=principal.org_role,
-    )
-    if eval_scope is not None:
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail={"code": "eval_definition_unauthorised", "message": "Eval gate is not authorised for this caller"},
-        )
     config = dict(row.config_json or {})
     if config.get("answer_contract") != "typed_questions":
         raise HTTPException(
@@ -2397,21 +2386,6 @@ async def discover_system_map(
                         "message": "Selected model backend is not active and authorised for this organisation",
                     },
                 )
-            backend_scope = await evaluate_team_gate(
-                session,
-                owner_team_id=backend_rows[0].owner_team_id,
-                visibility=backend_rows[0].visibility,
-                account_id=principal.account_id,
-                org_role=principal.org_role,
-            )
-            if backend_scope is not None:
-                raise HTTPException(
-                    status_code=status.HTTP_403_FORBIDDEN,
-                    detail={
-                        "code": "model_backend_unauthorised",
-                        "message": "Selected model backend is not authorised for this caller",
-                    },
-                )
             secrets_backend = create_secrets_backend(
                 fernet_key=get_settings().fernet_key,
                 session=session,
@@ -2434,13 +2408,24 @@ async def discover_system_map(
                 )
             try:
                 try:
-                    backend = await hub.get(request.model_backend_id)
+                    backend = await asyncio.wait_for(
+                        hub.get(request.model_backend_id),
+                        timeout=BACKEND_INVOKE_TIMEOUT_SECONDS,
+                    )
                 except BackendNotFoundError as exc:
                     raise HTTPException(
                         status_code=status.HTTP_403_FORBIDDEN,
                         detail={
                             "code": "model_backend_unauthorised",
                             "message": "Selected model backend is not active and authorised for this organisation",
+                        },
+                    ) from exc
+                except TimeoutError as exc:
+                    raise HTTPException(
+                        status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                        detail={
+                            "code": "model_backend_timeout",
+                            "message": "Selected model backend resolution timed out",
                         },
                     ) from exc
                 except BackendUnavailableError as exc:
@@ -2480,7 +2465,7 @@ async def discover_system_map(
                 ai_assisted = True
                 provenance.update(
                     {
-                        "mode": "ai_assisted" if ai_assisted else "deterministic_fallback",
+                        "mode": "ai_assisted",
                         "prompt_version": PROMPT_VERSION,
                         "rubric_version": RUBRIC_VERSION,
                         "selected_backend_id": str(request.model_backend_id),
@@ -2495,7 +2480,7 @@ async def discover_system_map(
                         org_id=principal.organisation_id,
                         principal=principal,
                     )
-                    judge = build_discovery_model_judge_callable(hub, request.model_backend_id)
+                    judge = build_model_judge_callable(hub, str(request.model_backend_id))
                     eval_result = await EvalEngine().evaluate_result_async(
                         {"candidate": {"nodes": list(draft.nodes), "relationships": list(draft.relationships)}},
                         eval_def,
