@@ -235,7 +235,12 @@ def _install_boot_mocks(monkeypatch: pytest.MonkeyPatch, order: list[str], *, mo
     monkeypatch.setattr(
         config_source_module,
         "compose_config",
-        lambda state, secrets: {"DATABASE_URL": "postgresql://x", "REDIS_URL": "redis://x"},
+        lambda state, secrets: {
+            "DATABASE_URL": "postgresql://x",
+            "REDIS_URL": "redis://x",
+            "SECRET_KEY": SECRET_KEY,
+            "FERNET_KEY": FERNET_KEY,
+        },
     )
 
     def recorded_pin(path: object) -> None:
@@ -560,7 +565,7 @@ def test_degrade_within_the_upgrade_window_persists_post_upgrade_context(monkeyp
     assert record.get("pre_upgrade_snapshot") == "/backups/pre-upgrade"
     assert "upgrade watch window" in captured.err
     assert "/backups/pre-upgrade" in captured.err
-    assert "farna-control restore" in captured.err
+    assert "modulo restore" in captured.err
 
 
 def test_saq_children_gated_on_migration_head(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
@@ -621,6 +626,10 @@ def test_saq_children_gated_on_migration_head(monkeypatch: pytest.MonkeyPatch, t
         spec = registered[name]
         condition = spec.start_condition
         assert condition() is True
+        child_env = spec.env_builder({})
+        assert child_env["SECRET_KEY"] == "a" * 32
+        assert child_env["FERNET_KEY"] == FERNET_KEY
+
     assert head_calls["n"] == 1
 
 
@@ -1066,7 +1075,7 @@ def test_post_upgrade_degraded_refusal_carries_snapshot_guidance(monkeypatch: py
     message = str(excinfo.value)
     assert "upgrade watch window" in message
     assert "/backups/pre-upgrade" in message
-    assert "farna-control restore" in message
+    assert "modulo restore" in message
 
 
 def test_clear_degraded_resumes_the_boot(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
