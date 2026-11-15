@@ -81,10 +81,10 @@ def test_post_runs_maps_snapshot_lock_contention_to_retryable_503(client: TestCl
     and states the contention, not a swallowed generic 500."""
     with (
         patch(
-            "farna.api.routes.runs.create_snapshot_from_live_graph",
+            "farna.api.services.run_application.create_snapshot_from_live_graph",
             new=AsyncMock(side_effect=SnapshotLockNotAvailableError("allocation lock busy")),
         ),
-        patch("farna.api.routes.runs.get_pipeline", new=AsyncMock(return_value=MagicMock(id=_PIPELINE_ID))),
+        patch("farna.api.services.run_application.get_pipeline", new=AsyncMock(return_value=MagicMock(id=_PIPELINE_ID))),
         patch("farna.db.rls.set_rls_org", new=AsyncMock()),
         patch("farna.db.rls.set_rls_user_context", new=AsyncMock()),
         patch("farna.db.settings_resolver.resolve_authz_enforce", new=AsyncMock(return_value=False)),
