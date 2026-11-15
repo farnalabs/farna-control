@@ -48,6 +48,7 @@ from farna.api.middleware.sensitive_mask import (
     mask_sensitive_value,
 )
 from farna.api.routes.pipelines import _masked_snapshot_graph
+from farna.api.services import run_application
 from farna.api.services.run_application import ManualRunCommand, create_manual_run, create_rerun_run
 from farna.api.team_scope import resolve_trigger_run_team_scope
 from farna.auth.dependencies import get_current_tenant_user, get_current_tenant_user_or_api_key
@@ -95,10 +96,13 @@ from farna.core.work_item_enrichment import derive_pr_targets, enrich_pr_targets
 from farna.db.capacity import StorageExhaustedError
 from farna.db.crud.node_observation import observe_node
 from farna.db.crud.observability import get_otel_config
+from farna.db.crud.pipeline import get_pipeline
+from farna.db.crud.pipeline_snapshot import create_snapshot_from_live_graph
 from farna.db.crud.row_lock import set_mutation_row_lock_timeout
 from farna.db.crud.run import (
     WorkItemRefsRequiredError,
     count_active_runs_for_org,
+    create_run,
     get_child_run_rollup,
     get_org_run_concurrency_limit,
     get_run,
@@ -155,6 +159,37 @@ _CODE_RUNS_RECOVER_RUN_NODE = "runs.recover_run_node"
 _CODE_RUNS_DIFF_NODE_OUTPUT = "runs.diff_node_output"
 _CODE_RUNS_LIST_RUN_ATTEMPTS = "runs.list_run_attempts"
 _CODE_RUN_STATUS = "run.status"
+
+
+_enforce_trigger_rate_limit = run_application._enforce_trigger_rate_limit
+
+
+async def _validate_run_input_basics(
+    session: AsyncSession,
+    graph_json: dict[str, Any],
+    _snapshot: PipelineSnapshot,
+    input_payload: Any,
+) -> None:
+    """Compatibility seam for callers that still import the route helper."""
+    nodes = graph_json.get("nodes", [])
+    if not nodes:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail="Pipeline graph has no nodes",
+        )
+    target_ids = {str(target_id) for edge in graph_json.get("edges", []) for target_id in [edge.get("target_node_id") if edge.get("target_node_id") is not None else edge.get("target")] if target_id is not None}
+    entry_candidates = [node for node in nodes if str(node.get("id")) not in target_ids]
+    if not entry_candidates:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail="Pipeline graph has no entry node (cycle detected)",
+        )
+    await run_application._require_valid_entry_agent(session, entry_candidates[0])
+    if not isinstance(input_payload, dict):
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail="Input payload must be a JSON object",
+        )
 
 
 _log = logging.getLogger(__name__)
@@ -1586,6 +1621,9 @@ async def trigger_run(
                     input_payload=req.input_payload,
                     work_item_refs=req.work_item_refs,
                 ),
+                get_pipeline_fn=get_pipeline,
+                create_snapshot_fn=create_snapshot_from_live_graph,
+                create_run_fn=create_run,
             )
             run_id = run.id
             # Build the response while the transaction is still open: the
@@ -1728,7 +1766,13 @@ async def trigger_rerun(
             source_run = await get_run(session, run_id, organisation_id=org_id)
             if source_run is None:
                 raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=_MSG_RUN_NOT_FOUND)
-            run = await create_rerun_run(session, principal, source_run)
+            run = await create_rerun_run(
+                session,
+                principal,
+                source_run,
+                get_pipeline_fn=get_pipeline,
+                create_run_fn=create_run,
+            )
             run_id_new = run.id
             # Build the response while the transaction is still open (same
             # autobegin rationale as the manual trigger path); gate_fired

@@ -8,6 +8,7 @@ and run-row creation.
 
 from __future__ import annotations
 
+from collections.abc import Awaitable, Callable
 from copy import deepcopy
 from dataclasses import dataclass
 from typing import Any
@@ -54,7 +55,7 @@ async def _require_valid_entry_agent(session: AsyncSession, entry_node: dict[str
 async def _validate_run_input_basics(
     session: AsyncSession,
     graph_json: dict[str, Any],
-    input_payload: dict[str, Any],
+    input_payload: Any,
 ) -> None:
     """Perform the basic checks required before a run row is inserted."""
     nodes = graph_json.get("nodes", [])
@@ -106,24 +107,30 @@ async def create_manual_run(
     session: AsyncSession,
     principal: TenantPrincipal,
     command: ManualRunCommand,
+    *,
+    get_pipeline_fn: Callable[..., Awaitable[Pipeline | None]] | None = None,
+    create_snapshot_fn: Callable[..., Awaitable[PipelineSnapshot | None]] | None = None,
+    create_run_fn: Callable[..., Awaitable[Run]] | None = None,
+    validate_input_fn: Callable[..., Awaitable[None]] | None = None,
+    rate_limit_fn: Callable[..., Awaitable[str | None]] | None = None,
 ) -> Run:
     """Create a manual run while preserving the caller's transaction and RLS."""
-    pipeline = await get_pipeline(session, command.pipeline_id, organisation_id=principal.organisation_id)
+    pipeline = await (get_pipeline_fn or get_pipeline)(session, command.pipeline_id, organisation_id=principal.organisation_id)
     if pipeline is None:
         raise HTTPException(status_code=404, detail=f"Pipeline {command.pipeline_id} not found")
-    snapshot = await create_snapshot_from_live_graph(
+    snapshot = await (create_snapshot_fn or create_snapshot_from_live_graph)(
         session,
-        pipeline_id=pipeline.id,
+        pipeline_id=command.pipeline_id,
         account_id=principal.account_id,
     )
     if snapshot is None:
         raise HTTPException(status_code=404, detail=f"Pipeline {command.pipeline_id} not found")
-    await _validate_run_input_basics(session, snapshot.graph_json, command.input_payload)
-    rate_limit_key = await _enforce_trigger_rate_limit(session, pipeline, command.input_payload)
-    run = await create_run(
+    await (validate_input_fn or _validate_run_input_basics)(session, snapshot.graph_json, command.input_payload)
+    rate_limit_key = await (rate_limit_fn or _enforce_trigger_rate_limit)(session, pipeline, command.input_payload)
+    run = await (create_run_fn or create_run)(
         session,
         org_id=principal.organisation_id,
-        pipeline_id=pipeline.id,
+        pipeline_id=command.pipeline_id,
         snapshot_id=snapshot.id,
         trigger_type="manual",
         input_payload=command.input_payload,
@@ -140,6 +147,10 @@ async def create_rerun_run(
     session: AsyncSession,
     principal: TenantPrincipal,
     source_run: Run,
+    *,
+    get_pipeline_fn: Callable[..., Awaitable[Pipeline | None]] | None = None,
+    create_run_fn: Callable[..., Awaitable[Run]] | None = None,
+    validate_input_fn: Callable[..., Awaitable[None]] | None = None,
 ) -> Run:
     """Create a rerun pinned to the source run's immutable snapshot."""
     if source_run.status not in TERMINAL_STATUSES:
@@ -149,7 +160,7 @@ async def create_rerun_run(
         )
     if source_run.snapshot_id is None:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Source run has no snapshot to re-execute")
-    pipeline = await get_pipeline(session, source_run.pipeline_id, organisation_id=principal.organisation_id)
+    pipeline = await (get_pipeline_fn or get_pipeline)(session, source_run.pipeline_id, organisation_id=principal.organisation_id)
     if pipeline is None:
         raise HTTPException(status_code=404, detail=f"Pipeline {source_run.pipeline_id} not found")
     snapshot_result = await session.execute(select(PipelineSnapshot).where(PipelineSnapshot.id == source_run.snapshot_id))
@@ -157,8 +168,8 @@ async def create_rerun_run(
     if snapshot is None:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Source run's snapshot is missing")
     copied_payload = deepcopy(source_run.input_payload) if isinstance(source_run.input_payload, dict) else {}
-    await _validate_run_input_basics(session, snapshot.graph_json, copied_payload)
-    run = await create_run(
+    await (validate_input_fn or _validate_run_input_basics)(session, snapshot.graph_json, copied_payload)
+    run = await (create_run_fn or create_run)(
         session,
         org_id=principal.organisation_id,
         pipeline_id=pipeline.id,
