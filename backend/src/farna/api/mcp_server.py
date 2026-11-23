@@ -11563,10 +11563,10 @@ async def get_audit_log(
 
         org_id = _ctx_org_id_val()
         # Plan gate parity with the audit REST surface: reading the audit trail
-        # is the Team-tier ``audit_viewer`` entitlement, enforced there by
-        # ``require_feature``. MCP must enforce it too rather than stay an
-        # unentitled way in (FAR-2119).
-        feat_err = await _require_plan_feature(org_id, get_settings(), "audit_viewer")
+        # is the ``audit_evidence`` entitlement, enforced there by
+        # ``require_entitlement``. MCP must enforce the same entitlement rather
+        # than stay an unentitled way in (FAR-2119, FAR-2665).
+        feat_err = await _require_plan_entitlement(org_id, get_settings(), "audit_evidence")
         if feat_err:
             return feat_err
 
@@ -11973,10 +11973,10 @@ async def list_sso_providers() -> dict[str, Any]:
 
         org_id = _ctx_org_id_val()
         # Plan gate parity with GET /api/v1/admin/sso/providers: SSO
-        # configuration is the ``sso`` entitlement, enforced there by
-        # ``require_feature``. MCP must enforce it too rather than stay an
-        # unentitled way in (FAR-2129).
-        feat_err = await _require_plan_feature(org_id, get_settings(), "sso")
+        # configuration is the ``identity`` entitlement, enforced there by
+        # ``require_entitlement``. MCP must enforce the same entitlement rather
+        # than stay an unentitled way in (FAR-2129, FAR-2665).
+        feat_err = await _require_plan_entitlement(org_id, get_settings(), "identity")
         if feat_err:
             return feat_err
 

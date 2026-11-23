@@ -17,6 +17,12 @@ const mockPlanResponse = {
     { name: 'eval_system', description: 'Eval system', tier: 'team', currently_active: false, depends_on: null },
     { name: 'hitl_reviews', description: 'HITL gates', tier: 'community', currently_active: true, depends_on: null },
   ],
+  // FAR-2665: the entitlement bundle travels in the SAME plan payload.
+  entitlements: [
+    { key: 'identity', name: 'Identity', description: 'SSO, SCIM and team RBAC', granted: true, flags: ['sso', 'scim', 'team_rbac'] },
+    { key: 'audit_evidence', name: 'Audit and evidence', description: 'Audit viewer and retention', granted: false, flags: ['audit_viewer', 'admin_run_retention'] },
+    { key: 'cost_governance', name: 'Cost governance', description: 'Spend limits and cost breakdown', granted: true, flags: ['admin_spend_limits', 'admin_cost_controls', 'admin_cost_breakdown'] },
+  ],
 }
 
 const mockTiersResponse = {
@@ -1115,6 +1121,67 @@ describe('usePlanStore', () => {
       } finally {
         warn.mockRestore()
       }
+    })
+  })
+
+  describe('commercial entitlements (FAR-2665)', () => {
+    it('hasEntitlement is true only for a granted key', async () => {
+      const store = usePlanStore()
+      await store.fetchPlan()
+
+      expect(store.hasEntitlement('identity')).toBe(true)
+      expect(store.hasEntitlement('cost_governance')).toBe(true)
+      // The licence does not grant it, so the gate must close.
+      expect(store.hasEntitlement('audit_evidence')).toBe(false)
+    })
+
+    it('hasEntitlement is false before the plan payload lands (fail closed)', () => {
+      const store = usePlanStore()
+      expect(store.entitlements).toEqual([])
+      expect(store.hasEntitlement('identity')).toBe(false)
+    })
+
+    it.each([
+      ['sso', 'identity'],
+      ['scim', 'identity'],
+      ['team_rbac', 'identity'],
+      ['audit_viewer', 'audit_evidence'],
+      ['admin_run_retention', 'audit_evidence'],
+      ['admin_spend_limits', 'cost_governance'],
+      ['admin_cost_controls', 'cost_governance'],
+      ['admin_cost_breakdown', 'cost_governance'],
+    ])('entitlementForFlag maps %s to %s', async (flag, key) => {
+      const store = usePlanStore()
+      await store.fetchPlan()
+      expect(store.entitlementForFlag(flag)).toBe(key)
+    })
+
+    it('entitlementForFlag returns null for a flag no capability covers', async () => {
+      const store = usePlanStore()
+      await store.fetchPlan()
+      expect(store.entitlementForFlag('hitl_reviews')).toBeNull()
+      expect(store.entitlementForFlag('no_such_flag')).toBeNull()
+    })
+
+    it('isEntitledFlag distinguishes a commercial flag from a Community one', async () => {
+      const store = usePlanStore()
+      await store.fetchPlan()
+
+      expect(store.isEntitledFlag('team_rbac')).toBe(true)
+      expect(store.isEntitledFlag('admin_run_retention')).toBe(true)
+      expect(store.isEntitledFlag('hitl_reviews')).toBe(false)
+      expect(store.isEntitledFlag('unknown_flag')).toBe(false)
+    })
+
+    it('getEntitlementLabel returns the payload name, else falls back to the key', async () => {
+      const store = usePlanStore()
+      await store.fetchPlan()
+
+      expect(store.getEntitlementLabel('identity')).toBe('Identity')
+      expect(store.getEntitlementLabel('audit_evidence')).toBe('Audit and evidence')
+      expect(store.getEntitlementLabel('cost_governance')).toBe('Cost governance')
+      // A key the payload does not describe renders as the raw key, never blank.
+      expect(store.getEntitlementLabel('does_not_exist')).toBe('does_not_exist')
     })
   })
 })
