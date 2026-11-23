@@ -12,13 +12,13 @@ explicit RLS-bypass path: the ONLY thing that can narrow the result is the
 predicate the helper itself builds. Without the predicate the behavioural
 assertion fails, and the statement-level assertion fails with it.
 
-Built-in visibility is pinned in both directions. Native built-ins
-(``source='modulo'``) reach a customer from the in-memory registry merge in
+Built-in visibility is pinned in both directions. Native built-ins reach a
+customer from the in-memory registry merge in
 ``core.library_service.list_primitives`` — they are NOT DB rows in the caller's
 slice — so a plain ``organisation_id =`` clamp cannot hide them. The RLS policy
 on ``library_primitives`` already restricts rows to
 ``organisation_id = current_setting('app.organisation_id')``, so a sentinel-org
-(``MODULO_REGISTRY_ORG_ID``) row is invisible today and must stay invisible.
+row is invisible today and must stay invisible.
 These tests fail if a future clamp hides the built-ins, and they fail if the
 clamp is weakened enough to expose the sentinel partition.
 """
@@ -117,7 +117,7 @@ def _primitive(
         tags=[],
         content_json={},
         # ``ck_library_primitives_source_fields`` requires every registry-style
-        # field to be NULL for local and modulo sources.
+        # field to be NULL for local and built-in sources.
         source_url=None,
         forked_from=None,
         checksum=None,
