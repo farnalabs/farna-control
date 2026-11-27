@@ -72,6 +72,22 @@ function mockApis(over: {
     if (url === '/api/v1/schemas') return { data: { id: 'schema-1' }, error: undefined }
     if (url === '/api/v1/schemas/{schema_id}/versions') return { data: { id: 'ver-1' }, error: undefined }
     if (url === '/api/v1/pipelines') return { data: { id: 'pipe-1', name: 'My Pipeline' }, error: undefined }
+    if (url === '/api/v1/libraries/{primitive_id}/onboarding-pipeline') {
+       return {
+         data: {
+           pipeline_id: 'materialised-pipe-1',
+           pipeline_name: 'Materialised Pipeline',
+           primitive_id: 'lib-1',
+           bundle_version: '1.0',
+           already_installed: false,
+           installed_entities: [{ entity_type: 'pipeline', entity_id: 'materialised-pipe-1' }],
+           readiness: { runnable: true, unmet: [] },
+           connector_checklist: [],
+           warnings: [],
+         },
+         error: undefined,
+       }
+     }
     if (url === '/api/v1/runs') return { data: { id: 'run-1' }, error: undefined }
     return { data: null, error: undefined }
   })
@@ -487,16 +503,42 @@ describe('OnboardingWizard — create pipeline (step 5)', () => {
     expect(wrapper.find('[data-testid="onboarding-wizard-next"]').attributes('disabled')).toBeDefined()
   })
 
-  it('summarises the selected library item', async () => {
-    const wrapper = await advanceToStep4()
-    await nextTick()
-    await wrapper.findAll('[data-testid="onboarding-wizard-library-item"]')[0].trigger('click')
-    await nextTick()
-    await clickNext(wrapper) // step 5
+   it('summarises the selected library item', async () => {
+     const wrapper = await advanceToStep4()
+     await nextTick()
+     await wrapper.findAll('[data-testid="onboarding-wizard-library-item"]')[0].trigger('click')
+     await nextTick()
+     await clickNext(wrapper) // step 5
 
-    expect(wrapper.text()).toContain('Selected library item')
-    expect(wrapper.text()).toContain('Item lib-1')
-  })
+     expect(wrapper.text()).toContain('Selected library item')
+     expect(wrapper.text()).toContain('Item lib-1')
+   })
+
+   it('materialises the selected item through the onboarding endpoint', async () => {
+     const wrapper = await advanceToStep4()
+     await wrapper.findAll('[data-testid="onboarding-wizard-library-item"]')[0].trigger('click')
+     await clickNext(wrapper)
+     await wrapper.find('[data-testid="onboarding-wizard-pipeline-name"]').setValue('  Materialised Pipeline  ')
+     await wrapper.find('[data-testid="onboarding-wizard-pipeline-description"]').setValue('Built from the selected item')
+
+     await wrapper.find('[data-testid="onboarding-wizard-create-pipeline"]').trigger('click')
+     await nextTick()
+
+     const onboardingCall = (api.POST as Mock).mock.calls.find(([url]) => url === '/api/v1/libraries/{primitive_id}/onboarding-pipeline')
+     expect(onboardingCall).toBeDefined()
+     expect(onboardingCall?.[1]).toEqual({
+       params: { path: { primitive_id: 'lib-1' } },
+       body: { name: 'Materialised Pipeline', description: 'Built from the selected item' },
+     })
+     expect(wrapper.vm).toMatchObject({
+       wizardState: {
+         createdPipelineId: 'materialised-pipe-1',
+         createdPipelineName: 'Materialised Pipeline',
+         materialisedBundleVersion: '1.0',
+         materialisedInstalledEntities: [{ entity_type: 'pipeline', entity_id: 'materialised-pipe-1' }],
+       },
+     })
+   })
 })
 
 describe('OnboardingWizard — done (step 6)', () => {
@@ -511,20 +553,106 @@ describe('OnboardingWizard — done (step 6)', () => {
     expect(wrapper.text()).toContain('Published to schema registry')
   })
 
-  it('Run Pipeline Now warns about the empty payload first, then starts the run on confirm', async () => {
-    const wrapper = await advanceToDone()
+   it('Run Pipeline Now warns about the empty payload first, then starts the run on confirm', async () => {
+     const wrapper = await advanceToDone()
 
-    await wrapper.find('[data-testid="onboarding-wizard-run-pipeline-now"]').trigger('click')
-    await nextTick()
-    expect(wrapper.find('[data-testid="onboarding-wizard-run-empty-warning"]').exists()).toBe(true)
-    expect(api.POST).not.toHaveBeenCalledWith('/api/v1/runs', expect.anything())
+     await wrapper.find('[data-testid="onboarding-wizard-run-pipeline-now"]').trigger('click')
+     await nextTick()
+     expect(wrapper.find('[data-testid="onboarding-wizard-run-empty-warning"]').exists()).toBe(true)
+     expect(api.POST).not.toHaveBeenCalledWith('/api/v1/runs', expect.anything())
 
-    await wrapper.find('[data-testid="onboarding-wizard-run-pipeline-now"]').trigger('click')
-    await nextTick()
-    expect(api.POST).toHaveBeenCalledWith('/api/v1/runs', { body: { pipeline_id: 'pipe-1', input_payload: {} } })
-    expect(wrapper.text()).toContain('Pipeline started!')
-    expect(wrapper.find('[data-testid="onboarding-wizard-run-empty-warning"]').exists()).toBe(false)
-  })
+     await wrapper.find('[data-testid="onboarding-wizard-run-pipeline-now"]').trigger('click')
+     await nextTick()
+     expect(api.POST).toHaveBeenCalledWith('/api/v1/runs', { body: { pipeline_id: 'pipe-1', input_payload: {} } })
+     expect(wrapper.text()).toContain('Pipeline started!')
+     expect(wrapper.find('[data-testid="onboarding-wizard-run-empty-warning"]').exists()).toBe(false)
+   })
+
+   it('runs a materialised pipeline immediately without the empty-run warning', async () => {
+     const wrapper = await advanceToStep4()
+     await wrapper.findAll('[data-testid="onboarding-wizard-library-item"]')[0].trigger('click')
+     await clickNext(wrapper)
+     await wrapper.find('[data-testid="onboarding-wizard-pipeline-name"]').setValue('Materialised Pipeline')
+     await wrapper.find('[data-testid="onboarding-wizard-create-pipeline"]').trigger('click')
+     await nextTick()
+     await clickNext(wrapper) // telemetry
+     await clickNext(wrapper) // done
+
+     await wrapper.find('[data-testid="onboarding-wizard-run-pipeline-now"]').trigger('click')
+     await nextTick()
+
+     expect(wrapper.find('[data-testid="onboarding-wizard-run-empty-warning"]').exists()).toBe(false)
+     expect(api.POST).toHaveBeenCalledWith('/api/v1/runs', { body: { pipeline_id: 'materialised-pipe-1', input_payload: {} } })
+     expect(wrapper.text()).toContain('Pipeline started!')
+   })
+
+   it('keeps the materialised pipeline runnable after the library selection is cleared', async () => {
+     const wrapper = await advanceToStep4()
+     await wrapper.findAll('[data-testid="onboarding-wizard-library-item"]')[0].trigger('click')
+     await clickNext(wrapper)
+     await wrapper.find('[data-testid="onboarding-wizard-pipeline-name"]').setValue('Materialised Pipeline')
+     await wrapper.find('[data-testid="onboarding-wizard-create-pipeline"]').trigger('click')
+     await nextTick()
+     await clickNext(wrapper)
+     await clickNext(wrapper)
+
+     const vm = wrapper.vm as unknown as { wizardState: { selectedLibraryItemId: string | null } }
+     vm.wizardState.selectedLibraryItemId = null
+     await nextTick()
+
+     await wrapper.find('[data-testid="onboarding-wizard-run-pipeline-now"]').trigger('click')
+     await nextTick()
+
+     expect(wrapper.find('[data-testid="onboarding-wizard-run-empty-warning"]').exists()).toBe(false)
+     expect(api.POST).toHaveBeenCalledWith('/api/v1/runs', { body: { pipeline_id: 'materialised-pipe-1', input_payload: {} } })
+   })
+
+   it('shows exact readiness details and does not offer Run when materialisation is not runnable', async () => {
+     ;(api.POST as Mock).mockImplementation(async (url: string) => {
+       if (url === '/api/v1/schemas/infer') return { data: inferResponse, error: undefined }
+       if (url === '/api/v1/schemas') return { data: { id: 'schema-1' }, error: undefined }
+       if (url === '/api/v1/schemas/{schema_id}/versions') return { data: { id: 'ver-1' }, error: undefined }
+       if (url === '/api/v1/libraries/{primitive_id}/onboarding-pipeline') {
+         return {
+           data: {
+             pipeline_id: 'blocked-pipe-1',
+             pipeline_name: 'Blocked Pipeline',
+             primitive_id: 'lib-1',
+             bundle_version: '1.0',
+             already_installed: false,
+             installed_entities: [{ entity_type: 'pipeline', entity_id: 'blocked-pipe-1' }],
+             readiness: {
+               runnable: false,
+               unmet: [
+                 { code: 'connector.unbound', detail: "Connector 'github' is not configured and bound in this organisation" },
+                 { code: 'model_backend.missing', detail: 'The organisation has no active model backend' },
+               ],
+             },
+             connector_checklist: [{ connector_type_id: 'github', status: 'pending' }],
+             warnings: ['Re-provision the connector before running.'],
+           },
+           error: undefined,
+         }
+       }
+       return { data: null, error: undefined }
+     })
+     const wrapper = await advanceToStep4()
+     await wrapper.findAll('[data-testid="onboarding-wizard-library-item"]')[0].trigger('click')
+     await clickNext(wrapper)
+     await wrapper.find('[data-testid="onboarding-wizard-pipeline-name"]').setValue('Blocked Pipeline')
+     await wrapper.find('[data-testid="onboarding-wizard-create-pipeline"]').trigger('click')
+     await nextTick()
+     expect((api.POST as Mock).mock.calls.some(([url]) => url === '/api/v1/libraries/{primitive_id}/onboarding-pipeline')).toBe(true)
+     const vm = wrapper.vm as unknown as { wizardState: { materialisedReadiness: { runnable: boolean } | null } }
+     expect(vm.wizardState.materialisedReadiness?.runnable).toBe(false)
+     await clickNext(wrapper)
+     await clickNext(wrapper)
+
+     expect(wrapper.text()).toContain("Connector 'github' is not configured and bound in this organisation")
+     expect(wrapper.text()).toContain('The organisation has no active model backend')
+     expect(wrapper.find('[data-testid="onboarding-wizard-run-pipeline-now"]').exists()).toBe(false)
+     expect(wrapper.text()).toContain('Re-provision the connector before running.')
+   })
 
   it('editing the pipeline description clears the empty-run warning', async () => {
     const wrapper = await advanceToDone()

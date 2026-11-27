@@ -291,7 +291,25 @@
         </div>
         <ErrorAlert v-if="pipelineCreateError" :message="pipelineCreateError" :on-retry="createPipeline" />
         <div v-if="wizardState.createdPipelineId" class="rounded-lg bg-success/10 p-3 text-sm text-success-text">
-          {{ $t('views.OnboardingWizard.pipeline_label') }} "{{ wizardState.pipelineName }}" {{ $t('views.OnboardingWizard.created_suffix') }}.
+          {{ $t('views.OnboardingWizard.pipeline_label') }} "{{ wizardState.createdPipelineName || wizardState.pipelineName }}" {{ $t('views.OnboardingWizard.created_suffix') }}.
+        </div>
+        <div
+          v-if="wizardState.materialisedReadiness && !wizardState.materialisedReadiness.runnable"
+          class="rounded-lg border border-warning/30 bg-warning/10 p-3 text-sm text-warning-text"
+          aria-live="polite"
+        >
+          <p class="font-medium">{{ $t('views.CollectionDetail.not_runnable') }}</p>
+          <ul class="mt-2 list-disc space-y-1 pl-5">
+            <li v-for="requirement in wizardState.materialisedReadiness.unmet" :key="`${requirement.code}-${requirement.detail}`">
+              {{ requirement.detail }}
+            </li>
+          </ul>
+        </div>
+        <div v-if="wizardState.materialisedWarnings.length > 0" class="rounded-lg border border-warning/30 bg-warning/10 p-3 text-sm text-warning-text" aria-live="polite">
+          <p class="font-medium">{{ $t('views.CollectionDetail.install_warnings_title') }}</p>
+          <ul class="mt-2 list-disc space-y-1 pl-5">
+            <li v-for="warning in wizardState.materialisedWarnings" :key="warning">{{ warning }}</li>
+          </ul>
         </div>
       </div>
 
@@ -379,7 +397,7 @@
         </div>
         <h3 class="text-2xl font-bold">{{ $t('views.OnboardingWizard.all_set') }}</h3>
         <p class="text-muted-foreground">
-          {{ $t('views.OnboardingWizard.your_pipeline_has_been_created') }} <strong>{{ wizardState.pipelineName }}</strong>
+          {{ $t('views.OnboardingWizard.your_pipeline_has_been_created') }} <strong>{{ wizardState.createdPipelineName || wizardState.pipelineName }}</strong>
           {{ wizardState.createdPipelineId ? $t('views.OnboardingWizard.and_ready_to_run') : '' }}.
           {{ $t('views.OnboardingWizard.heres_what_was_accomplished') }}
         </p>
@@ -402,11 +420,34 @@
           </li>
           <li v-if="wizardState.createdPipelineId" class="flex items-center gap-2 text-muted-foreground">
             <Check class="h-4 w-4 shrink-0 text-success-text" aria-hidden="true" />
-            {{ $t('views.OnboardingWizard.pipeline_label') }} <strong>{{ wizardState.pipelineName }}</strong> {{ $t('views.OnboardingWizard.created_suffix') }}
+            {{ $t('views.OnboardingWizard.pipeline_label') }} <strong>{{ wizardState.createdPipelineName || wizardState.pipelineName }}</strong> {{ $t('views.OnboardingWizard.created_suffix') }}
           </li>
         </ul>
+        <div
+          v-if="wizardState.materialisedReadiness && !wizardState.materialisedReadiness.runnable"
+          class="rounded-lg border border-warning/30 bg-warning/10 p-3 text-left text-sm text-warning-text"
+          aria-live="polite"
+        >
+          <p class="font-medium">{{ $t('views.CollectionDetail.not_runnable') }}</p>
+          <ul class="mt-2 list-disc space-y-1 pl-5">
+            <li v-for="requirement in wizardState.materialisedReadiness.unmet" :key="`${requirement.code}-${requirement.detail}`">
+              {{ requirement.detail }}
+            </li>
+          </ul>
+        </div>
+        <div v-if="wizardState.materialisedWarnings.length > 0" class="rounded-lg border border-warning/30 bg-warning/10 p-3 text-left text-sm text-warning-text" aria-live="polite">
+          <p class="font-medium">{{ $t('views.CollectionDetail.install_warnings_title') }}</p>
+          <ul class="mt-2 list-disc space-y-1 pl-5">
+            <li v-for="warning in wizardState.materialisedWarnings" :key="warning">{{ warning }}</li>
+          </ul>
+        </div>
         <div class="flex items-center justify-center gap-3 pt-4">
-          <Button v-if="wizardState.createdPipelineId" :disabled="runningPipeline" data-testid="onboarding-wizard-run-pipeline-now" @click="runPipeline">
+          <Button
+            v-if="wizardState.createdPipelineId && (!wizardState.materialisedReadiness || wizardState.materialisedReadiness.runnable)"
+            :disabled="runningPipeline"
+            data-testid="onboarding-wizard-run-pipeline-now"
+            @click="runPipeline"
+          >
             {{ runningPipeline ? $t('views.OnboardingWizard.starting') : $t('views.OnboardingWizard.run_pipeline_now') }}
           </Button>
           <router-link
@@ -474,6 +515,8 @@ import Button from 'primevue/button'
 import Select from '../components/shared/AppSelect.vue'
 
 type ConnectorItem = components['schemas']['ConnectorResponse']
+type Readiness = components['schemas']['LibraryReadinessResponse']
+type OnboardingPipelineResponse = components['schemas']['OnboardingPipelineResponse']
 
 interface DraftSchema {
   name: string
@@ -511,6 +554,11 @@ const wizardState = reactive({
   pipelineDescription: '',
   createdPipelineId: null as string | null,
   createdPipelineName: null as string | null,
+  materialisedReadiness: null as Readiness | null,
+  materialisedWarnings: [] as string[],
+  materialisedBundleVersion: null as string | null,
+  materialisedInstalledEntities: [] as Array<Record<string, unknown>>,
+  pipelineHasMaterialisedGraph: false,
 })
 
 const connectors = ref<ConnectorItem[]>([])
@@ -719,30 +767,60 @@ async function loadLibrary() {
   }
 }
 
+function storeMaterialisedPipeline(data: OnboardingPipelineResponse) {
+  wizardState.createdPipelineId = data.pipeline_id
+  wizardState.createdPipelineName = data.pipeline_name
+  wizardState.materialisedReadiness = data.readiness
+  wizardState.materialisedWarnings = data.warnings ?? []
+  wizardState.materialisedBundleVersion = data.bundle_version
+  wizardState.materialisedInstalledEntities = data.installed_entities
+  // The materialised pipeline has a real graph, so its run needs no
+  // empty-payload confirmation. Keyed on HOW the pipeline was created, not on
+  // the current selection, which the operator can change after creating.
+  wizardState.pipelineHasMaterialisedGraph = true
+}
+
 async function createPipeline() {
   if (!wizardState.pipelineName.trim()) return
   creatingPipeline.value = true
   pipelineCreateError.value = null
   try {
-    const { data, error: err } = await api.POST('/api/v1/pipelines', {
-      body: {
-        name: wizardState.pipelineName.trim(),
-        description: wizardState.pipelineDescription.trim() || null,
-        visibility: 'org',
-        max_concurrent_runs: 10,
-        lock_wait_timeout_seconds: 30,
-        node_timeout_seconds: 300,
-        default_autonomy_level: 'manual_approval',
-        max_duration_seconds: 3600,
-        stale_run_timeout_minutes: 30,
-      },
-    })
-    if (err) {
-      pipelineCreateError.value = `${t('views.OnboardingWizard.failed_to_create_pipeline')} ${formatApiError(err)}`
-    } else if (data) {
-      wizardState.createdPipelineId = data.id
-      wizardState.createdPipelineName = data.name
-      track(ANALYTICS_EVENTS.PIPELINE_CREATED, { pipeline_id: data.id })
+    if (wizardState.selectedLibraryItemId) {
+      const { data, error: err } = await api.POST('/api/v1/libraries/{primitive_id}/onboarding-pipeline', {
+        params: { path: { primitive_id: wizardState.selectedLibraryItemId } },
+        body: {
+          name: wizardState.pipelineName.trim(),
+          description: wizardState.pipelineDescription.trim() || null,
+        },
+      })
+      if (err) {
+        pipelineCreateError.value = `${t('views.OnboardingWizard.failed_to_create_pipeline')} ${formatApiError(err)}`
+      } else if (data) {
+        storeMaterialisedPipeline(data)
+        track(ANALYTICS_EVENTS.PIPELINE_CREATED, { pipeline_id: data.pipeline_id })
+      }
+    } else {
+      const { data, error: err } = await api.POST('/api/v1/pipelines', {
+        body: {
+          name: wizardState.pipelineName.trim(),
+          description: wizardState.pipelineDescription.trim() || null,
+          visibility: 'org',
+          max_concurrent_runs: 10,
+          lock_wait_timeout_seconds: 30,
+          node_timeout_seconds: 300,
+          default_autonomy_level: 'manual_approval',
+          max_duration_seconds: 3600,
+          stale_run_timeout_minutes: 30,
+        },
+      })
+      if (err) {
+        pipelineCreateError.value = `${t('views.OnboardingWizard.failed_to_create_pipeline')} ${formatApiError(err)}`
+      } else if (data) {
+        wizardState.createdPipelineId = data.id
+        wizardState.createdPipelineName = data.name
+        wizardState.pipelineHasMaterialisedGraph = false
+        track(ANALYTICS_EVENTS.PIPELINE_CREATED, { pipeline_id: data.id })
+      }
     }
   } catch (e) {
     pipelineCreateError.value = `${t('views.OnboardingWizard.failed_to_create_pipeline')}${formatApiError(e)}`
@@ -753,7 +831,8 @@ async function createPipeline() {
 
 async function runPipeline() {
   if (!wizardState.createdPipelineId) return
-  if (!confirmEmptyRun.value) {
+  if (wizardState.materialisedReadiness && !wizardState.materialisedReadiness.runnable) return
+  if (!wizardState.pipelineHasMaterialisedGraph && !confirmEmptyRun.value) {
     confirmEmptyRun.value = true
     emptyRunWarning.value = t('views.OnboardingWizard.no_input_empty_run_warning')
     return
