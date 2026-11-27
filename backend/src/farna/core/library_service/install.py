@@ -11,6 +11,15 @@ created entity (schemas, agents, pipelines), populates
 ``collection_install_entity`` child rows, and creates the ``CollectionInstall``
 record with ``status=installed``.
 
+Two public entry points share that one materialisation body:
+
+- :func:`install_collection` installs a published ``library_collection``
+  primitive and raises when it is already installed.
+- :func:`install_library_item` installs a single installable primitive
+  (``library_collection``, ``pipeline_template`` or a legacy ``workflow``) and
+  is idempotent on the installed version — the onboarding wizard's path to a
+  real, materialised pipeline graph (FAR-2838).
+
 Runnability is computed on read (pure function, not stored) — see
 ``runnability.py``.
 """
@@ -43,6 +52,7 @@ __all__ = [
     "agent_entity_fingerprint",
     "compute_entity_fingerprint",
     "install_collection",
+    "install_library_item",
     "snapshot_entity_fingerprints",
 ]
 
@@ -63,6 +73,13 @@ _PIN_TYPE_ORDER: tuple[str, ...] = ("schema", "agent", "workflow", "pipeline_tem
 # Only built-ins qualify: nothing sourced from outside the org may be
 # resolvable as a visible-everywhere primitive.
 _VISIBLE_EVERYWHERE_SOURCES = frozenset({"farna_control"})
+
+# Primitive types ``install_library_item`` knows how to materialise into a
+# runnable pipeline. ``library_collection`` walks its manifest pins,
+# ``pipeline_template`` carries its own embedded agents/graph, and the legacy
+# ``workflow`` content is ``{nodes: [{id, agent}], edges: [], entry}`` — the
+# shape the in-code built-ins (e.g. "Simplest Workflow") still use.
+_INSTALLABLE_PRIMITIVE_TYPES: tuple[str, ...] = ("library_collection", "pipeline_template", "workflow")
 
 # Library-primitive ``content_json["fields"]`` → JSON Schema type conversion.
 _FIELD_TYPE_MAP: dict[str, str] = {
@@ -179,29 +196,35 @@ class PinResolutionError(CollectionInstallError):
     """Raised when a manifest pin cannot be resolved to a visible primitive."""
 
 
-async def _resolve_collection(
+async def _resolve_visible_primitive(
     session: AsyncSession,
     org_id: uuid.UUID,
-    collection_id: uuid.UUID,
+    primitive_id: uuid.UUID,
 ) -> LibraryPrimitive | None:
-    """Return the collection primitive visible to ``org_id``, or None.
+    """Return the primitive visible to ``org_id``, or None.
 
-    The org-scoped DB row wins (unchanged behaviour for genuinely local
-    collections). Otherwise fall back to the library_service resolver, which
-    sees the in-code built-in registry — primitives every org may install
-    (ADR 032 §4). A resolver fallback is only accepted when the row itself is
-    org-owned or comes from a visible-everywhere source; cross-org local rows
-    stay invisible.
+    Resolves ANY primitive type (the collections-only name this helper used to
+    carry is historical): the org-scoped DB row wins (unchanged behaviour for
+    genuinely local primitives). Otherwise fall back to the library_service
+    resolver, which sees the in-code built-in registry — primitives every org
+    may install (ADR 032 §4). A resolver fallback is only accepted when the row
+    itself is org-owned or comes from a visible-everywhere source; cross-org
+    local rows stay invisible.
     """
-    collection = await session.get(LibraryPrimitive, collection_id)
-    if collection is not None and collection.organisation_id == org_id:
-        return collection
-    resolved = await get_primitive(session, org_id, collection_id, explicit_org_filter=org_id)
+    primitive = await session.get(LibraryPrimitive, primitive_id)
+    if primitive is not None and primitive.organisation_id == org_id:
+        return primitive
+    resolved = await get_primitive(session, org_id, primitive_id, explicit_org_filter=org_id)
     if resolved is None:
         return None
     if resolved.organisation_id == org_id or resolved.source in _VISIBLE_EVERYWHERE_SOURCES:
         return resolved
     return None
+
+
+# Backwards-compatible name: the collection install path and its tests call the
+# resolver under its original (collection-specific) name.
+_resolve_collection = _resolve_visible_primitive
 
 
 async def _resolve_pin(
@@ -227,6 +250,37 @@ async def _resolve_pin(
             raise PinResolutionError(f"Pin '{slug}@{version}' does not match the visible primitive version '{prim.version}'")
         return prim
     raise PinResolutionError(f"Pin '{slug}@{version}' does not resolve to a visible primitive in this organisation")
+
+
+async def _resolve_manifest_pins(
+    session: AsyncSession,
+    org_id: uuid.UUID,
+    collection: LibraryPrimitive,
+) -> list[LibraryPrimitive]:
+    """Resolve a collection's manifest pins to their visible primitives.
+
+    Local org collections carry the pins on the ``manifest_pins`` column;
+    built-in collections carry them in ``content_json``. The legacy
+    ``content_json["pins"]`` key (written by an earlier version of the API
+    routes) is accepted as a last resort so already-persisted rows keep
+    resolving; the ``manifest_pins`` COLUMN stays the first source.
+
+    Raises ``PinResolutionError`` for a malformed pin and
+    ``CollectionInstallError`` when the collection pins nothing at all — a
+    collection that installed an empty pipeline is never a silent outcome.
+    """
+    manifest_pins = collection.manifest_pins or (collection.content_json or {}).get("manifest_pins") or (collection.content_json or {}).get("pins") or []
+    resolved_pins: list[LibraryPrimitive] = []
+    for pin in manifest_pins:
+        slug = pin.get("slug", "")
+        version = pin.get("version", "")
+        if not slug or not version:
+            raise PinResolutionError(f"Pin missing slug or version: {pin}")
+        resolved_pins.append(await _resolve_pin(session, org_id, slug, version))
+
+    if not resolved_pins:
+        raise CollectionInstallError("Collection has no manifest pins to install")
+    return resolved_pins
 
 
 def _transient_primitives(prims: list[LibraryPrimitive]) -> list[LibraryPrimitive]:
@@ -430,6 +484,30 @@ def _build_bundle_from_pins(
         else:
             raise CollectionInstallError(f"Collection pin '{pin.name}' (slug '{pin.slug}') has unsupported primitive type '{ptype}' for installation")
 
+    return _assemble_bundle(
+        graph_nodes=graph_nodes,
+        agents=agents,
+        schemas=schemas,
+        edges=edges,
+        redacted_credentials=redacted_credentials,
+    )
+
+
+def _assemble_bundle(
+    *,
+    graph_nodes: list[dict[str, Any]],
+    agents: list[dict[str, Any]],
+    schemas: list[dict[str, Any]],
+    edges: list[dict[str, Any]],
+    redacted_credentials: list[dict[str, Any]],
+) -> dict[str, Any]:
+    """Assemble the top-level bundle ``materialize_import`` consumes.
+
+    ONE bundle skeleton for every synthesized install (collection pins and the
+    legacy workflow shape): the pipeline defaults here are what an installed
+    pipeline inherits, so a second builder emitting its own skeleton would let
+    the two install paths drift apart.
+    """
     return {
         "format_version": BUNDLE_FORMAT_VERSION,
         "pipeline": {
@@ -452,17 +530,97 @@ def _build_bundle_from_pins(
     }
 
 
-def _append_agent_pin(
+async def _build_bundle_from_legacy_workflow(
+    session: AsyncSession,
+    org_id: uuid.UUID,
+    workflow: LibraryPrimitive,
+) -> dict[str, Any]:
+    """Build the bundle for a legacy in-code ``workflow`` primitive.
+
+    The legacy shape (``"Simplest Workflow"`` and friends) stores its graph
+    directly on the primitive: ``{nodes: [{id, agent}], edges: [{source,
+    target}], entry}`` — there is no ``pipeline`` section, so the pin walker
+    yields an EMPTY graph. Each node's ``agent`` slug is resolved through the
+    library resolver (org row first, then the visible-everywhere built-ins) and
+    becomes a real bundle agent entry, exactly the shape a standalone ``agent``
+    pin contributes, with the node bound to it. Edges are remapped onto the
+    freshly generated node ids (HITL gate config preserved).
+
+    A workflow whose content already carries a ``bundle`` or ``pipeline`` key
+    is an export bundle in disguise and delegates to the pin walker.
+
+    Raises ``CollectionInstallError`` naming the offending slug when an agent
+    cannot be resolved — a workflow is never installed with nodes silently
+    missing.
+    """
+    content = workflow.content_json or {}
+    if content.get("bundle") or content.get("pipeline"):
+        return _build_bundle_from_pins([workflow])
+
+    raw_nodes = [node for node in (content.get("nodes") or []) if isinstance(node, dict)]
+    if not raw_nodes:
+        raise CollectionInstallError(f"Workflow '{workflow.name}' has no nodes to install")
+
+    agents: list[dict[str, Any]] = []
+    graph_nodes: list[dict[str, Any]] = []
+    node_id_map: dict[str, str] = {}
+    agent_entries_by_export_id: dict[str, dict[str, Any]] = {}
+
+    for node in raw_nodes:
+        raw_node_id = str(node.get("id") or "")
+        agent_slug = node.get("agent")
+        if not isinstance(agent_slug, str) or not agent_slug:
+            raise CollectionInstallError(f"Workflow '{workflow.name}' node '{raw_node_id or '?'}' has no agent reference; only agent nodes can be installed")
+        agent_primitive = await get_primitive_by_slug(session, org_id, "agent", agent_slug, explicit_org_filter=org_id)
+        if agent_primitive is None or agent_primitive.deleted_at is not None:
+            raise CollectionInstallError(f"Workflow '{workflow.name}' references agent '{agent_slug}', which is not available in this organisation")
+
+        export_agent_id = str(agent_primitive.id)
+        if export_agent_id not in agent_entries_by_export_id:
+            agent_entries_by_export_id[export_agent_id] = _agent_bundle_entry(agent_primitive, {})
+            agents.append(agent_entries_by_export_id[export_agent_id])
+
+        node_id = str(uuid.uuid4())
+        node_id_map[raw_node_id or export_agent_id] = node_id
+        graph_nodes.append(
+            {
+                "id": node_id,
+                "node_type": "agent",
+                "agent_id": export_agent_id,
+                "position": node.get("position") or {"x": 0, "y": 0},
+                "label": agent_primitive.name,
+            }
+        )
+
+    edges = [_template_edge_entry(edge, node_id_map) for edge in (content.get("edges") or []) if isinstance(edge, dict)]
+
+    bundle = _assemble_bundle(
+        graph_nodes=graph_nodes,
+        agents=agents,
+        schemas=[],
+        edges=edges,
+        redacted_credentials=[],
+    )
+    # Carry the declared entry node so the bundle preserves the workflow's
+    # intended start node. The import engine derives the run entry from the
+    # graph itself, so this is provenance, not behaviour.
+    entry_node = content.get("entry")
+    if isinstance(entry_node, str) and entry_node in node_id_map:
+        bundle["pipeline"]["entry_node_id"] = node_id_map[entry_node]
+    return bundle
+
+
+def _agent_bundle_entry(
     pin: LibraryPrimitive,
-    agents: list[dict[str, Any]],
-    graph_nodes: list[dict[str, Any]],
     schema_ids_by_slug: dict[str, str],
-) -> None:
-    """Contribute a standalone ``agent`` pin's definition and graph node.
+) -> dict[str, Any]:
+    """Build one bundle ``agents`` entry from an ``agent`` primitive.
 
     Slug-shaped schema references (``input_schema`` / ``output_schema``) are
-    resolved against the collection's own schema pins so the installed agent
-    points at the freshly materialised schema entities.
+    resolved against the given slug → installed-schema-id map so the installed
+    agent points at the freshly materialised schema entities. Shared by the
+    collection/pin walker and the legacy-workflow builder so both emit the
+    identical field shape.
     """
     content = pin.content_json or {}
     entry: dict[str, Any] = {
@@ -481,7 +639,17 @@ def _append_agent_pin(
         slug_ref = content.get(slug_key)
         if isinstance(slug_ref, str) and slug_ref in schema_ids_by_slug:
             entry[id_key] = schema_ids_by_slug[slug_ref]
-    agents.append(entry)
+    return entry
+
+
+def _append_agent_pin(
+    pin: LibraryPrimitive,
+    agents: list[dict[str, Any]],
+    graph_nodes: list[dict[str, Any]],
+    schema_ids_by_slug: dict[str, str],
+) -> None:
+    """Contribute a standalone ``agent`` pin's definition and graph node."""
+    agents.append(_agent_bundle_entry(pin, schema_ids_by_slug))
 
     node_id = str(uuid.uuid4())
     graph_nodes.append(
@@ -899,6 +1067,128 @@ def _build_connector_checklist(
     return list(seen.values())
 
 
+async def _find_live_install(
+    session: AsyncSession,
+    org_id: uuid.UUID,
+    collection_row_id: uuid.UUID,
+) -> CollectionInstall | None:
+    """Return the LIVE install of a primitive in this organisation, or None.
+
+    No manual ``deleted_at IS NULL`` predicate: since 0309 ``CollectionInstall``
+    inherits ``SoftDeleteMixin``, so the global ``do_orm_execute`` filter
+    already hides soft-deleted (uninstalled) rows — a reinstall after uninstall
+    passes this check, and the partial unique index on
+    (organisation_id, collection_id) WHERE deleted_at IS NULL lets the new row
+    coexist with the retired one.
+    """
+    existing_stmt = select(CollectionInstall).where(
+        CollectionInstall.organisation_id == org_id,
+        CollectionInstall.collection_id == collection_row_id,
+    )
+    return (await session.execute(existing_stmt)).scalar_one_or_none()
+
+
+async def _materialise_install(
+    session: AsyncSession,
+    *,
+    org_id: uuid.UUID,
+    created_by: uuid.UUID,
+    primitive: LibraryPrimitive,
+    collection_row_id: uuid.UUID,
+    resolved_pins: list[LibraryPrimitive],
+    bundle: dict[str, Any],
+    pipeline_name_override: str,
+) -> CollectionInstall:
+    """Create the install provenance row and materialise the bundle.
+
+    The ONE materialisation body shared by :func:`install_collection` and
+    :func:`install_library_item`. Callers have already resolved the primitive,
+    its pins and its bundle, and have refused an install that must not happen
+    (already-installed-version, unpublished collection); this helper does the
+    write: the ``CollectionInstall`` row, the ``materialize_import`` call,
+    entity stamping, the entity child rows, the FAR-759 fingerprint snapshot
+    and the connector checklist.
+    """
+    install_id = uuid.uuid4()
+
+    # Create the provenance row up front and flush it so the
+    # ``collection_install_id`` FK (migration 0223) is satisfied when
+    # ``_stamp_install_id`` autoflushes the agent/pipeline UPDATEs below. The
+    # transaction rolls back the whole install on any later failure.
+    install = CollectionInstall(
+        install_id=install_id,
+        collection_id=collection_row_id,
+        collection_version=primitive.version,
+        organisation_id=org_id,
+        status="installed",
+        registry_sourced=primitive.source == "registry",
+        created_by=created_by,
+    )
+    session.add(install)
+    await session.flush()
+
+    # Call materialize_import (all-or-nothing transaction)
+    warnings: list[str] = []
+    try:
+        result = await materialize_import(
+            session,
+            org_id=org_id,
+            created_by=created_by,
+            bundle=bundle,
+            pipeline_name_override=pipeline_name_override,
+            warnings=warnings,
+        )
+    except Exception:
+        logger.exception(
+            "install: materialize_import failed for primitive %s",
+            primitive.id,
+        )
+        raise
+
+    # Stamp collection_install_id on created entities
+    entities = await _stamp_install_id(session, org_id, install_id, result)
+
+    # Record entities in collection_install_entity
+    _record_entities(session, install_id, entities)
+
+    # FAR-759: install-time provenance snapshot consumed by the upgrade
+    # flow — the resolved pin list (with types), the pin → local entity id
+    # map, and per-entity content fingerprints so a later upgrade can tell
+    # operator-modified entities from unmodified ones.
+    fingerprints = await snapshot_entity_fingerprints(session, org_id, entities)
+    pin_entity_ids = _map_pin_entity_ids(resolved_pins, result)
+
+    # Build connector checklist
+    connector_checklist = _build_connector_checklist(resolved_pins)
+
+    # ADR 032 D2: registry-sourced primitives restrict agent tool/connector
+    # access until an operator explicitly grants access.
+    install.registry_sourced = primitive.source == "registry"
+
+    # Populate the provenance record (row already created + flushed above).
+    install.resolved_manifest = {
+        "schemas": result.get("schemas", {}),
+        "agents": result.get("agents", {}),
+        "pipeline_id": result.get("pipeline_id"),
+        "warnings": warnings,
+        # FAR-759 upgrade snapshot.
+        "pins": [{"slug": p.slug, "version": p.version, "primitive_type": p.primitive_type} for p in resolved_pins],
+        "pin_entity_ids": pin_entity_ids,
+        "entity_fingerprints": fingerprints,
+    }
+    install.connector_checklist = connector_checklist
+    # FAR-1754: the entity list is NOT duplicated onto the parent row. The
+    # ``collection_install_entity`` child rows written by ``_record_entities``
+    # are the single source of truth for what this install wrote; the API
+    # response derives its ``installed_entities`` list from them.
+
+    await session.flush()
+
+    # ``install`` is the ORM instance already added to the session identity map;
+    # the field mutations above were applied in place, so return it directly.
+    return install
+
+
 async def install_collection(
     session: AsyncSession,
     org_id: uuid.UUID,
@@ -912,6 +1202,7 @@ async def install_collection(
     entities, and creates the ``CollectionInstall`` provenance record.
 
     Raises ``CollectionNotPublishedError`` if the collection is not published,
+    ``CollectionInstallError`` if it is already installed,
     ``PinResolutionError`` if a pin cannot be resolved, and propagates any
     ``materialize_import`` errors (which rollback all-or-nothing).
     """
@@ -919,7 +1210,7 @@ async def install_collection(
     # library_service resolver so shipped built-in collections (in-code
     # registry, no DB row in the installing org's RLS slice) are installable
     # per ADR 032 §4.
-    collection = await _resolve_collection(session, org_id, collection_id)
+    collection = await _resolve_visible_primitive(session, org_id, collection_id)
     if collection is None:
         raise CollectionInstallError(f"Collection {collection_id} not found")
     if collection.primitive_type != "library_collection":
@@ -928,23 +1219,7 @@ async def install_collection(
         raise CollectionNotPublishedError(f"Collection '{collection.name}' must be published before installing (current status: {collection.status})")
 
     # 2. Resolve manifest pins
-    # Local org collections carry the pins on the ``manifest_pins`` column;
-    # built-in collections carry them in ``content_json``.
-    # The legacy ``content_json["pins"]`` key (written by an earlier version of
-    # the API routes) is accepted as a last resort so already-persisted rows
-    # keep resolving; the ``manifest_pins`` COLUMN stays the first source.
-    manifest_pins = collection.manifest_pins or (collection.content_json or {}).get("manifest_pins") or (collection.content_json or {}).get("pins") or []
-    resolved_pins: list[LibraryPrimitive] = []
-    for pin in manifest_pins:
-        slug = pin.get("slug", "")
-        version = pin.get("version", "")
-        if not slug or not version:
-            raise PinResolutionError(f"Pin missing slug or version: {pin}")
-        prim = await _resolve_pin(session, org_id, slug, version)
-        resolved_pins.append(prim)
-
-    if not resolved_pins:
-        raise CollectionInstallError("Collection has no manifest pins to install")
+    resolved_pins = await _resolve_manifest_pins(session, org_id, collection)
 
     # 2b. Persist ONLY the collection row when it comes from the in-code
     # registry (built-in items). ``collection_install.collection_id``
@@ -960,96 +1235,96 @@ async def install_collection(
     bundle = _build_bundle_from_pins(resolved_pins)
 
     # 4. Refuse if the collection is already installed in this organisation.
-    # No manual ``deleted_at IS NULL`` predicate: since 0309
-    # ``CollectionInstall`` inherits ``SoftDeleteMixin``, so the global
-    # ``do_orm_execute`` filter already hides soft-deleted (uninstalled) rows —
-    # a reinstall after uninstall passes this check, and the partial unique
-    # index on (organisation_id, collection_id) WHERE deleted_at IS NULL lets
-    # the new row coexist with the retired one.
-    existing_stmt = select(CollectionInstall).where(
-        CollectionInstall.organisation_id == org_id,
-        CollectionInstall.collection_id == collection_row_id,
-    )
-    existing = (await session.execute(existing_stmt)).scalar_one_or_none()
-    if existing is not None:
+    if await _find_live_install(session, org_id, collection_row_id) is not None:
         raise CollectionInstallError(f"Collection '{collection.name}' is already installed in this organisation")
-    install_id = uuid.uuid4()
 
-    # Create the provenance row up front and flush it so the
-    # ``collection_install_id`` FK (migration 0223) is satisfied when
-    # ``_stamp_install_id`` autoflushes the agent/pipeline UPDATEs below. The
-    # transaction rolls back the whole install on any later failure.
-    install = CollectionInstall(
-        install_id=install_id,
-        collection_id=collection_row_id,
-        collection_version=collection.version,
-        organisation_id=org_id,
-        status="installed",
-        registry_sourced=collection.source == "registry",
+    return await _materialise_install(
+        session,
+        org_id=org_id,
         created_by=created_by,
+        primitive=collection,
+        collection_row_id=collection_row_id,
+        resolved_pins=resolved_pins,
+        bundle=bundle,
+        pipeline_name_override=f"Collection: {collection.name}",
     )
-    session.add(install)
-    await session.flush()
 
-    # 5. Call materialize_import (all-or-nothing transaction)
-    warnings: list[str] = []
-    try:
-        result = await materialize_import(
-            session,
-            org_id=org_id,
-            created_by=created_by,
-            bundle=bundle,
-            pipeline_name_override=f"Collection: {collection.name}",
-            warnings=warnings,
-        )
-    except Exception:
-        logger.exception(
-            "install_collection: materialize_import failed for collection %s",
-            collection_id,
-        )
-        raise
 
-    # 6. Stamp collection_install_id on created entities
-    entities = await _stamp_install_id(session, org_id, install_id, result)
+async def install_library_item(
+    session: AsyncSession,
+    org_id: uuid.UUID,
+    created_by: uuid.UUID,
+    primitive_id: uuid.UUID,
+    *,
+    pipeline_name: str | None = None,
+    pipeline_description: str | None = None,
+) -> tuple[CollectionInstall, bool]:
+    """Install one library primitive as a real, materialised pipeline (FAR-2838).
 
-    # 7. Record entities in collection_install_entity
-    _record_entities(session, install_id, entities)
+    The onboarding wizard's entry point: instead of creating an empty pipeline
+    row, it materialises the selected item's bundle graph through the SAME
+    ``materialize_import`` engine the collection install uses — one installer,
+    never a second one.
 
-    # 7b. FAR-759: install-time provenance snapshot consumed by the upgrade
-    # flow — the resolved pin list (with types), the pin → local entity id
-    # map, and per-entity content fingerprints so a later upgrade can tell
-    # operator-modified entities from unmodified ones.
-    fingerprints = await snapshot_entity_fingerprints(session, org_id, entities)
-    pin_entity_ids = _map_pin_entity_ids(resolved_pins, result)
+    Accepted primitive types are ``library_collection`` (all of its manifest
+    pins), ``pipeline_template`` (its embedded agents/graph) and the legacy
+    ``workflow`` shape (``{nodes: [{id, agent}], edges, entry}``). Anything else
+    raises ``CollectionInstallError`` naming the accepted types.
 
-    # 8. Build connector checklist
-    connector_checklist = _build_connector_checklist(resolved_pins)
+    Idempotent per (organisation, primitive, version): a live install of the
+    SAME version returns ``(existing_install, True)`` and creates nothing; a
+    live install of a DIFFERENT version raises ``CollectionInstallError``
+    pointing at the collection upgrade flow. A fresh install returns
+    ``(new_install, False)``.
 
-    # 9. Determine registry provenance (ADR 032 D2).
-    # Registry-sourced collections restrict agent tool/
-    # connector access until an operator explicitly grants access.
-    registry_sourced = collection.source == "registry"
-    install.registry_sourced = registry_sourced
+    The pipeline is named ``pipeline_name`` or the primitive's name, and its
+    description is ``pipeline_description`` when supplied, otherwise the
+    primitive's own description.
+    """
+    # Resolve the primitive with the shared resolver: org-scoped DB row first,
+    # then the visible-everywhere built-in registry (ADR 032 §4).
+    primitive = await _resolve_visible_primitive(session, org_id, primitive_id)
+    if primitive is None:
+        raise CollectionInstallError(f"Library primitive {primitive_id} not found")
+    if primitive.primitive_type not in _INSTALLABLE_PRIMITIVE_TYPES:
+        accepted = ", ".join(_INSTALLABLE_PRIMITIVE_TYPES)
+        raise CollectionInstallError(f"Library primitive '{primitive.name}' has type '{primitive.primitive_type}', which cannot be installed as a pipeline. Accepted types: {accepted}")
+    if primitive.primitive_type == "library_collection" and primitive.status != "published":
+        raise CollectionNotPublishedError(f"Collection '{primitive.name}' must be published before installing (current status: {primitive.status})")
 
-    # 10. Populate the provenance record (row already created + flushed above).
-    install.resolved_manifest = {
-        "schemas": result.get("schemas", {}),
-        "agents": result.get("agents", {}),
-        "pipeline_id": result.get("pipeline_id"),
-        "warnings": warnings,
-        # FAR-759 upgrade snapshot (see step 7b).
-        "pins": [{"slug": p.slug, "version": p.version, "primitive_type": p.primitive_type} for p in resolved_pins],
-        "pin_entity_ids": pin_entity_ids,
-        "entity_fingerprints": fingerprints,
-    }
-    install.connector_checklist = connector_checklist
-    # FAR-1754: the entity list is NOT duplicated onto the parent row. The
-    # ``collection_install_entity`` child rows written by ``_record_entities``
-    # (step 7) are the single source of truth for what this install wrote;
-    # the API response derives its ``installed_entities`` list from them.
+    # Persist the backing row (idempotent on the unique tuple) so the install
+    # FK always targets a row that exists on disk.
+    collection_row_id = await _persist_collection_row(session, org_id, primitive)
 
-    await session.flush()
+    existing = await _find_live_install(session, org_id, collection_row_id)
+    if existing is not None:
+        if existing.collection_version == primitive.version:
+            return existing, True
+        raise CollectionInstallError(f"'{primitive.name}' version {existing.collection_version or 'unknown'} is already installed; use the collection upgrade flow to install version {primitive.version}")
 
-    # ``install`` is the ORM instance already added to the session identity map;
-    # the field mutations above were applied in place, so return it directly.
-    return install
+    if primitive.primitive_type == "library_collection":
+        resolved_pins = await _resolve_manifest_pins(session, org_id, primitive)
+        bundle = _build_bundle_from_pins(resolved_pins)
+    elif primitive.primitive_type == "pipeline_template":
+        resolved_pins = [primitive]
+        bundle = _build_bundle_from_pins([primitive])
+    else:
+        resolved_pins = [primitive]
+        bundle = await _build_bundle_from_legacy_workflow(session, org_id, primitive)
+
+    # The pipeline the operator asked for: their name, and their description
+    # when supplied, falling back to the primitive's own description (the
+    # symmetric default to the name).
+    bundle["pipeline"]["description"] = pipeline_description if pipeline_description is not None else primitive.description
+
+    install = await _materialise_install(
+        session,
+        org_id=org_id,
+        created_by=created_by,
+        primitive=primitive,
+        collection_row_id=collection_row_id,
+        resolved_pins=resolved_pins,
+        bundle=bundle,
+        pipeline_name_override=pipeline_name or primitive.name,
+    )
+    return install, False

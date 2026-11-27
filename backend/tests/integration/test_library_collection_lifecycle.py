@@ -27,8 +27,12 @@ from farna.api.routes.library import (
 from farna.auth.jwt import TenantPrincipal
 from farna.core.library_service._seed_data import BUILTIN_ORG_ID
 from farna.core.library_service.grant import grant_collection_agents
-from farna.core.library_service.install import CollectionInstallError, install_collection
-from farna.core.library_service.runnability import _org_has_model_backend, compute_runnable
+from farna.core.library_service.install import (
+    CollectionInstallError,
+    install_collection,
+    install_library_item,
+)
+from farna.core.library_service.runnability import _org_has_model_backend, compute_readiness, compute_runnable
 from farna.core.library_service.uninstall import uninstall_collection
 from farna.core.library_service.upgrade import (
     NoUpdateAvailableError,
@@ -1180,3 +1184,103 @@ async def test_collection_upgrade_surfaces_delta_reconciles_and_preserves_modifi
     with pytest.raises(UpgradeInstallNotFoundError):
         await detect_collection_update(db_session, org, install_id, collection_v1)
     await db_session.rollback()
+
+
+# ---------------------------------------------------------------------------
+# Test: FAR-2838 onboarding install materialises a REAL pipeline graph
+# ---------------------------------------------------------------------------
+
+# The in-code "Simplest Workflow" built-in (core/library_service/_seed_data.py):
+# a legacy ``workflow`` primitive whose content is
+# ``{nodes: [{id: "spec-implementer", agent: "spec-implementer"}], edges: [], entry}``.
+_SIMPLEST_WORKFLOW_ID = uuid.UUID("00000000-0000-0000-0000-000000000071")
+
+
+async def test_onboarding_install_materialises_the_builtin_workflow_graph(
+    db_engine: AsyncEngine,
+    db_session: AsyncSession,
+    org: uuid.UUID,
+    user: uuid.UUID,
+    model_backend: uuid.UUID,
+) -> None:
+    """FAR-2838: the onboarding entry point installs a real, non-empty graph.
+
+    Before FAR-2838 the wizard POSTed name+description to the pipelines API and
+    got an empty graph. ``install_library_item`` drives the SAME materialiser
+    the collection install uses over the built-in legacy ``workflow`` primitive,
+    so the first pipeline an operator gets has a real agent node — and a repeat
+    call reports ``already_installed`` without creating a second install.
+    """
+    install, already_installed = await install_library_item(
+        db_session,
+        org,
+        user,
+        _SIMPLEST_WORKFLOW_ID,
+        pipeline_name="My First Pipeline",
+        pipeline_description="Materialised by the onboarding wizard",
+    )
+    await db_session.commit()
+
+    assert already_installed is False
+    assert install.status == "installed"
+    assert install.organisation_id == org
+    assert install.collection_version == "1.0"
+
+    manifest = install.resolved_manifest or {}
+    pipeline_id = uuid.UUID(str(manifest["pipeline_id"]))
+    assert manifest["agents"], "the legacy workflow's agent was not materialised"
+
+    async with db_engine.connect() as conn:
+        graph_row = await conn.execute(
+            text("SELECT name, description, graph_nodes_json FROM pipelines WHERE id = :id"),
+            {"id": str(pipeline_id)},
+        )
+        name, description, graph = graph_row.first()
+        assert name == "My First Pipeline"
+        assert description == "Materialised by the onboarding wizard"
+        nodes = graph["nodes"]
+        assert nodes, "the onboarding install produced an EMPTY pipeline graph"
+        node = nodes[0]
+        assert node["node_type"] == "agent"
+        assert node["agent_id"]
+
+        agent_row = await conn.execute(
+            text("SELECT prompt_template FROM agents WHERE id = :id"),
+            {"id": node["agent_id"]},
+        )
+        assert agent_row.scalar_one()
+
+        entity_row = await conn.execute(
+            text("SELECT entity_type FROM collection_install_entity WHERE install_id = :iid"),
+            {"iid": str(install.install_id)},
+        )
+        entity_types = {row[0] for row in entity_row.all()}
+    assert "pipeline" in entity_types
+    assert "agent" in entity_types
+
+    # Readiness is derived from the install facts: one active model backend and
+    # no connector requirements → runnable with no unmet requirement.
+    readiness = await compute_readiness(db_session, install.install_id)
+    assert readiness.runnable is True
+    assert not readiness.unmet
+
+    # A repeat call with the same version is idempotent: it reports the EXISTING
+    # install and creates nothing (no duplicate pipeline).
+    again, second_already_installed = await install_library_item(
+        db_session,
+        org,
+        user,
+        _SIMPLEST_WORKFLOW_ID,
+        pipeline_name="My First Pipeline",
+    )
+    await db_session.commit()
+
+    assert second_already_installed is True
+    assert again.install_id == install.install_id
+
+    async with db_engine.connect() as conn:
+        count_row = await conn.execute(
+            text("SELECT count(*) FROM pipelines WHERE organisation_id = :oid"),
+            {"oid": str(org)},
+        )
+        assert count_row.scalar_one() == 1

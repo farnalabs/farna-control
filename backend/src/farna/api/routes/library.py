@@ -59,13 +59,14 @@ from farna.core.library_service.install import (
     CollectionNotPublishedError,
     PinResolutionError,
     install_collection,
+    install_library_item,
 )
 from farna.core.library_service.primitive_types import (
     COLLECTION_PIN_TYPES,
     MAX_COLLECTION_PINS,
     PRIMITIVE_TYPES,
 )
-from farna.core.library_service.runnability import compute_runnable
+from farna.core.library_service.runnability import Readiness, compute_readiness, compute_runnable
 from farna.core.library_service.uninstall import (
     InstallNotFoundError,
     UninstallError,
@@ -2611,6 +2612,31 @@ class CollectionUninstallRequest(BaseModel):
     install_id: uuid.UUID
 
 
+class ReadinessRequirementResponse(BaseModel):
+    """One unmet runnability requirement (FAR-2838)."""
+
+    code: str
+    detail: str
+
+
+class LibraryReadinessResponse(BaseModel):
+    """Structured runnability verdict for an install (FAR-2838).
+
+    ``runnable`` mirrors the flat ``CollectionInstallResponse.runnable`` field;
+    ``unmet`` names every requirement still missing, so a caller can show the
+    operator what to do next instead of only that the pipeline cannot run.
+    """
+
+    runnable: bool
+    unmet: list[ReadinessRequirementResponse] = Field(default_factory=list)
+
+
+# Public route-module name requested by the library contract. The distinct
+# class name keeps the generated OpenAPI component namespace stable: the health
+# routes already publish a component named ``ReadinessResponse``.
+ReadinessResponse = LibraryReadinessResponse
+
+
 class CollectionInstallResponse(BaseModel):
     install_id: uuid.UUID
     collection_id: uuid.UUID
@@ -2623,6 +2649,7 @@ class CollectionInstallResponse(BaseModel):
     connector_checklist: list[dict[str, Any]] | None = None
     installed_entities: list[dict[str, Any]] | None = None
     runnable: bool = False
+    readiness: ReadinessResponse | None = None
     # FAR-759: cheap update-available surfacing (full delta on the
     # ``.../update`` endpoint).
     update_available: bool = False
@@ -2752,28 +2779,47 @@ class _InstallFacts:
     """The DB-derived facts every install response carries (FAR-1782)."""
 
     runnable: bool
+    readiness: Readiness
     update_available: bool
     available_version: str | None
+
+
+def _readiness_response(readiness: Readiness) -> ReadinessResponse:
+    """Render a runnability verdict for the wire (FAR-2838)."""
+    return ReadinessResponse(
+        runnable=readiness.runnable,
+        unmet=[ReadinessRequirementResponse(code=requirement.code, detail=requirement.detail) for requirement in readiness.unmet],
+    )
 
 
 async def _load_install_facts(session: AsyncSession, install: CollectionInstall) -> _InstallFacts:
     """Compute an install's runnability + update-availability facts.
 
-    FAR-1782: EVERY read behind these facts is org-RLS'd — ``compute_runnable``
-    touches ``model_backends`` and ``_update_info`` reads ``library_primitives``
-    — and the org GUC is set with ``set_config(..., is_local=true)``, i.e. it
-    expires with the transaction that set it. This helper therefore MUST be
-    called INSIDE the endpoint's ``async with session.begin():`` block, while
-    :func:`_set_rls_context` is live: a post-transaction call silently sees
-    zero rows on Postgres (``runnable`` always ``False``, ``update_available``
-    always ``None``) and never errors or logs. The response builder
-    (:func:`_install_response`) is pure precisely so it cannot re-introduce
-    that read.
+    FAR-1782: EVERY read behind these facts is org-RLS'd — ``compute_readiness``
+    / ``compute_runnable`` touch ``model_backends`` and ``_update_info`` reads
+    ``library_primitives`` — and the org GUC is set with
+    ``set_config(..., is_local=true)``, i.e. it expires with the transaction
+    that set it. This helper therefore MUST be called INSIDE the endpoint's
+    ``async with session.begin():`` block, while :func:`_set_rls_context` is
+    live: a post-transaction call silently sees zero rows on Postgres
+    (``runnable`` always ``False``, ``update_available`` always ``None``) and
+    never errors or logs. The response builder (:func:`_install_response`) is
+    pure precisely so it cannot re-introduce that read.
+
+    FAR-2838: the structured ``readiness`` verdict is derived alongside the
+    flat ``runnable`` boolean. ``compute_runnable`` remains the single source of
+    the long-standing ``runnable`` contract, and in production it is itself a
+    thin view over ``compute_readiness``. A runnable install has, by
+    definition, nothing unmet — so the detailed requirement list is only read
+    on the not-runnable path, where the operator actually needs to know what is
+    missing.
     """
     runnable = await compute_runnable(session, install.install_id)
+    readiness = Readiness(runnable=True, unmet=[]) if runnable else await compute_readiness(session, install.install_id)
     update_available, available_version = await _update_info(session, install)
     return _InstallFacts(
         runnable=runnable,
+        readiness=readiness,
         update_available=update_available,
         available_version=available_version,
     )
@@ -2806,6 +2852,7 @@ def _install_response(
         connector_checklist=install.connector_checklist,
         installed_entities=installed_entities,
         runnable=facts.runnable,
+        readiness=_readiness_response(facts.readiness),
         update_available=facts.update_available,
         available_version=facts.available_version,
         created_at=install.created_at,
@@ -2954,6 +3001,212 @@ async def install_collection_endpoint(
     # Compute runnability on read + update-available surfacing (FAR-759); both
     # were derived inside the transaction above (FAR-1782).
     return _install_response(install, installed_entities, facts)
+
+
+# ---------------------------------------------------------------------------
+# Onboarding: materialise the selected library item into a real pipeline
+# (FAR-2838)
+# ---------------------------------------------------------------------------
+
+
+class OnboardingPipelineRequest(BaseModel):
+    """The pipeline the onboarding wizard asks for."""
+
+    name: str = Field(..., min_length=1, max_length=255)
+    description: str | None = Field(default=None, max_length=2000)
+
+
+class OnboardingPipelineResponse(BaseModel):
+    """The materialised pipeline an onboarding install produced.
+
+    ``already_installed`` is True when the same primitive version was already
+    installed (the response then describes that install and nothing new was
+    created). ``readiness`` names every requirement still missing before the
+    pipeline can run.
+    """
+
+    pipeline_id: uuid.UUID
+    pipeline_name: str
+    primitive_id: uuid.UUID
+    bundle_version: str | None
+    already_installed: bool
+    installed_entities: list[dict[str, Any]]
+    readiness: ReadinessResponse
+    connector_checklist: list[dict[str, Any]] | None = None
+    warnings: list[str] = Field(default_factory=list)
+
+
+@dataclass(frozen=True)
+class _OnboardingInstall:
+    """Everything an onboarding response needs, derived inside the transaction."""
+
+    install: CollectionInstall
+    already_installed: bool
+    pipeline_id: uuid.UUID
+    pipeline_name: str
+    installed_entities: list[dict[str, Any]]
+    readiness: Readiness
+
+
+def _onboarding_pipeline_id(installed_entities: list[dict[str, Any]]) -> uuid.UUID:
+    """Return the pipeline entity id from an install's entity list, or raise 500.
+
+    The ``collection_install_entity`` child rows are written by the install
+    itself, so a missing pipeline row is a server-side defect (never caller
+    input) and answers 500 rather than blaming the request.
+    """
+    pipeline_entity = next((entity for entity in installed_entities if entity.get("entity_type") == "pipeline"), None)
+    if pipeline_entity is None:
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="Onboarding install recorded no pipeline entity; the materialised bundle produced no pipeline.",
+        )
+    # ``entity_id`` is a UUID column rendered as a string by
+    # ``_load_installed_entities``, so this parse cannot fail for a real row.
+    return uuid.UUID(str(pipeline_entity["entity_id"]))
+
+
+async def _install_onboarding_pipeline_in_transaction(
+    session: AsyncSession,
+    principal: TenantPrincipal,
+    org_id: uuid.UUID,
+    primitive_id: uuid.UUID,
+    req: OnboardingPipelineRequest,
+) -> _OnboardingInstall:
+    """Install the selected library item and derive its response facts in one transaction.
+
+    Same RLS rule as the collection install: every read (entity child rows,
+    readiness, the freshly created pipeline) happens INSIDE the org-scoped
+    transaction, because the org GUC is transaction-scoped and the fail-closed
+    RLS policies hide every row from a post-transaction read.
+    """
+    async with session.begin():
+        await _set_rls_context(session, principal)
+        install, already_installed = await install_library_item(
+            session,
+            org_id=org_id,
+            created_by=principal.account_id,
+            primitive_id=primitive_id,
+            pipeline_name=req.name,
+            pipeline_description=req.description,
+        )
+        installed_entities = await _load_installed_entities(session, install.install_id)
+        readiness = await compute_readiness(session, install.install_id)
+        pipeline_id = _onboarding_pipeline_id(installed_entities)
+        pipeline = await get_pipeline(session, pipeline_id, organisation_id=org_id)
+        # FAR-1515 MAJOR 4 parity with the collection install: the just
+        # materialised graph runs the same connector-team gate. A rolled-back
+        # install is the correct outcome for a team-private connector binding.
+        if pipeline is not None:
+            await _enforce_imported_connector_team_gate(
+                session,
+                org_id=org_id,
+                owner_team_id=None,
+                bindings=extract_connector_bindings(list(pipeline.graph_nodes_json or [])),
+            )
+    return _OnboardingInstall(
+        install=install,
+        already_installed=already_installed,
+        pipeline_id=pipeline_id,
+        pipeline_name=pipeline.name if pipeline is not None else req.name,
+        installed_entities=installed_entities,
+        readiness=readiness,
+    )
+
+
+@router.post(
+    "/{primitive_id}/onboarding-pipeline",
+    status_code=status.HTTP_201_CREATED,
+    dependencies=[Depends(audited("library_onboarding_pipeline_created", "library_primitive", principal_dep=get_current_tenant_user))],
+)
+@handle_db_errors("library.onboarding_pipeline_endpoint")
+async def onboarding_pipeline_endpoint(
+    primitive_id: uuid.UUID,
+    req: OnboardingPipelineRequest,
+    response: Response,
+    session: AsyncSession = Depends(get_db_session),
+    principal: TenantPrincipal = require_permission("pipeline.create"),
+) -> OnboardingPipelineResponse:
+    """Materialise a library item into a real, runnable pipeline (FAR-2838).
+
+    The onboarding wizard's "create my pipeline" step. Instead of POSTing a
+    name and description to the pipelines API (which produced an EMPTY
+    pipeline), it drives the existing library materialiser over the selected
+    item — a ``library_collection``, a ``pipeline_template`` or a legacy
+    ``workflow`` — so the first pipeline an operator gets has a real graph.
+
+    Idempotent per (organisation, item, version): a repeat call with the same
+    version answers 200 with ``already_installed`` and creates nothing; a
+    different installed version answers 422 directing the caller to the
+    collection upgrade flow.
+
+    Deliberately NOT gated on the ``library_collection`` feature flag: the
+    onboarding path must work on a default organisation, including when the
+    selected item is a built-in workflow or template.
+    """
+    org_id = _require_organisation_id(principal)
+    try:
+        result = await _install_onboarding_pipeline_in_transaction(
+            session,
+            principal,
+            org_id,
+            primitive_id,
+            req,
+        )
+    except GitContentRefError as exc:
+        _log.warning("onboarding_pipeline_endpoint: unpinned git-content agent prompt rejected: %s", exc)
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail=str(exc),
+        ) from None
+    except CollectionNotPublishedError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=str(exc),
+        ) from None
+    except (PinResolutionError, CollectionInstallError) as exc:
+        # Includes the already-installed-version mismatch: the fix is the
+        # collection upgrade flow, not a silent second install.
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail=str(exc),
+        ) from None
+    except ValueError as exc:
+        # An invalid bundle rejected by ``materialize_import`` (unsupported
+        # format version, sandbox-only field on a non-sandbox node). The typed
+        # install errors have their own arms above; a pydantic ValidationError
+        # keeps the shared backstop's mapping.
+        if isinstance(exc, ValidationError):
+            raise
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail=str(exc),
+        ) from None
+    except IntegrityError:
+        _log.exception("library.onboarding_pipeline_endpoint")
+        raise _conflict_error() from None
+    except ProgrammingError:
+        _log.exception("library.onboarding_pipeline_endpoint")
+        raise _not_implemented_error() from None
+    except SQLAlchemyError as exc:
+        raise_session_contract_error(exc, "library.onboarding_pipeline_endpoint")
+        _log.exception("library.onboarding_pipeline_endpoint: SQLAlchemyError")
+        raise _unavailable_error() from None
+
+    if result.already_installed:
+        response.status_code = status.HTTP_200_OK
+
+    return OnboardingPipelineResponse(
+        pipeline_id=result.pipeline_id,
+        pipeline_name=result.pipeline_name,
+        primitive_id=primitive_id,
+        bundle_version=result.install.collection_version,
+        already_installed=result.already_installed,
+        installed_entities=result.installed_entities,
+        readiness=_readiness_response(result.readiness),
+        connector_checklist=result.install.connector_checklist,
+        warnings=list((result.install.resolved_manifest or {}).get("warnings") or []),
+    )
 
 
 @router.post(
