@@ -8,13 +8,15 @@
 
     <ErrorAlert v-else-if="error" class="mb-3" :message="error" :retryable="false">
       <template #actions>
-        <button type="button"
+        <Button type="button"
+          variant="link"
+          size="sm"
           class="underline"
           data-testid="team-notif-retry"
           @click="loadEndpoints"
         >
           Retry
-        </button>
+        </Button>
       </template>
     </ErrorAlert>
 
@@ -71,24 +73,26 @@
               />
               {{ ep.auto_disabled ? "Disabled" : "Active" }}
             </span>
-            <button type="button"
-              class="rounded p-1 text-muted-foreground hover:bg-accent"
+            <Button type="button"
+              variant="secondary-text"
+              icon-only
               data-testid="team-notif-edit"
               title="Edit"
               aria-label="Edit"
               @click="startEdit(ep)"
             >
               <Pencil class="h-4 w-4" />
-            </button>
-            <button type="button"
-              class="rounded p-1 text-muted-foreground hover:text-destructive"
+            </Button>
+            <Button type="button"
+              variant="secondary-text"
+              icon-only
               data-testid="team-notif-test"
               title="Test"
               aria-label="Test"
               @click="test(ep)"
             >
               <Play class="h-4 w-4" />
-            </button>
+            </Button>
             <button type="button"
               class="rounded p-1 text-destructive hover:bg-destructive/10"
               data-testid="team-notif-delete"
@@ -131,20 +135,20 @@
             This will stop all notifications to this URL.
           </p>
           <div class="mt-3 flex items-center gap-2">
-            <button type="button"
+            <Button type="button"
+              variant="danger"
               :disabled="deleting"
               data-testid="team-notif-delete-confirm"
-              class="rounded-lg bg-destructive-fill px-3 py-2 text-sm font-medium text-destructive-foreground hover:bg-destructive-fill/90 disabled:opacity-50"
               @click="deleteEndpoint(ep.id)"
             >
               {{ deleting ? "Deleting..." : "Delete" }}
-            </button>
-            <button type="button"
-              class="rounded-lg border border-input bg-background px-3 py-2 text-sm font-medium hover:bg-accent"
+            </Button>
+            <Button type="button"
+              variant="secondary"
               @click="deleteConfirmId = null"
             >
               Cancel
-            </button>
+            </Button>
           </div>
         </div>
 
@@ -200,14 +204,16 @@
               data-testid="team-notif-events-unavailable"
             >
               {{ $t('components.TeamNotificationEndpoints.event_list_unavailable') }}
-              <button
+              <Button
                 type="button"
+                variant="link"
+                size="sm"
                 class="ml-1 underline"
                 data-testid="team-notif-events-retry"
                 @click="loadAvailableEvents"
               >
                 {{ $t('components.TeamNotificationEndpoints.retry') }}
-              </button>
+              </Button>
             </output>
           </div>
           <div>
@@ -226,13 +232,13 @@
             <Button :disabled="!editForm.url.trim() || saving" data-testid="team-notif-edit-save" @click="saveEdit">
               {{ saving ? "Saving..." : "Save" }}
             </Button>
-            <button type="button"
-              class="rounded-lg border border-input bg-background px-3 py-2 text-sm font-medium hover:bg-accent"
+            <Button type="button"
+              variant="secondary"
               data-testid="team-notif-edit-cancel"
               @click="cancelEdit"
             >
               Cancel
-            </button>
+            </Button>
           </div>
         </div>
       </div>
@@ -286,14 +292,16 @@
             data-testid="team-notif-events-unavailable"
           >
             {{ $t('components.TeamNotificationEndpoints.event_list_unavailable') }}
-            <button
+            <Button
               type="button"
+              variant="link"
+              size="sm"
               class="ml-1 underline"
               data-testid="team-notif-events-retry"
               @click="loadAvailableEvents"
             >
               {{ $t('components.TeamNotificationEndpoints.retry') }}
-            </button>
+            </Button>
           </output>
         </div>
         <div>
@@ -312,25 +320,27 @@
           <Button :disabled="!addForm.url.trim() || adding" data-testid="team-notif-add-save" @click="addEndpoint">
             {{ adding ? "Adding..." : "Add" }}
           </Button>
-          <button type="button"
-            class="rounded-lg border border-input bg-background px-3 py-2 text-sm font-medium hover:bg-accent"
+          <Button type="button"
+            variant="secondary"
             data-testid="team-notif-add-cancel"
             @click="cancelAdd"
           >
             Cancel
-          </button>
+          </Button>
         </div>
       </div>
 
-      <button type="button"
+      <Button type="button"
         v-if="canManage && !showAddForm && !editingId"
-        class="mt-3 flex items-center gap-1 text-sm text-primary-text hover:underline"
+        variant="link"
+        size="sm"
+        class="mt-3 gap-1"
         data-testid="team-notif-add-button"
         @click="openAddForm"
       >
         <Plus class="h-4 w-4" />
         Add webhook
-      </button>
+      </Button>
     </template>
   </div>
 </template>
@@ -339,7 +349,7 @@
 import { ref, computed, onMounted } from "vue";
 import { api } from "../lib/api/client";
 import { useCurrentUser } from "../composables/useCurrentUser";
-import Button from 'primevue/button'
+import Button from './ui/Button.vue'
 import ErrorAlert from './shared/ErrorAlert.vue'
 import LoadingSpinner from './shared/LoadingSpinner.vue'
 import { formatApiError } from "../lib/api/formatError";

@@ -254,18 +254,19 @@
     <div v-if="callbackUrl" class="rounded-lg border border-primary/30 bg-primary/5 p-3">
       <p class="text-xs font-medium text-primary-text">{{ $t('components.SsoProviderForm.callback_url_label') }}</p>
       <p class="mt-1 break-all font-mono text-xs text-muted-foreground">{{ callbackUrl }}</p>
-      <button
+      <Button
         type="button"
-        class="mt-2 inline-flex items-center gap-1 rounded border border-input bg-background px-2 py-1 text-xs font-medium hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+        class="mt-2 gap-1 text-xs"
         data-testid="sso-callback-url-copy"
         :aria-label="$t('components.SsoProviderForm.copy_callback_url')"
         @click="copyCallbackUrl"
+        variant="secondary" size="sm"
       >
         <svg class="h-3.5 w-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
           <rect width="14" height="14" x="8" y="8" rx="2" ry="2"/><path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"/>
         </svg>
         {{ copySuccess ? $t('components.SsoProviderForm.copied') : $t('components.SsoProviderForm.copy_callback_url') }}
-      </button>
+      </Button>
       <output v-if="copySuccess" class="ml-2 text-xs text-primary-text" aria-live="polite" data-testid="sso-callback-url-copied">
         {{ $t('components.SsoProviderForm.copied') }}
       </output>
@@ -444,12 +445,12 @@
       <Button :disabled="!data.name.trim() || saving" @click="onSubmitClick">
         {{ saving ? savingLabel : submitLabel }}
       </Button>
-      <button type="button"
-        class="rounded-lg border border-input bg-background px-4 py-2 text-sm font-medium hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+      <Button type="button"
         @click="$emit('cancel')"
+        variant="secondary"
       >
         {{ $t('components.SsoProviderForm.cancel') }}
-      </button>
+      </Button>
     </div>
   </div>
 </template>
@@ -457,7 +458,7 @@
 <script setup lang="ts">
 import { ref, computed, onBeforeUnmount, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
-import Button from 'primevue/button'
+import Button from './ui/Button.vue'
 import Select from './shared/AppSelect.vue'
 import Notice from './shared/Notice.vue'
 import SsoBrandMark from './SsoBrandMark.vue'

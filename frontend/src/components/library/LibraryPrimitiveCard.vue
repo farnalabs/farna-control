@@ -62,28 +62,31 @@
     </div>
 
     <div class="flex items-center gap-2 mt-auto">
-      <button type="button"
+      <Button type="button"
         v-if="prim.primitive_type === 'pipeline_template' || prim.primitive_type === 'composite'"
-        class="flex-1 px-3 py-2 border border-primary/30 hover:border-primary/60"
+        class="flex-1 border-primary/30 hover:border-primary/60"
         @click="$emit('create-pipeline', prim)"
         data-testid="library-create-pipeline"
+        variant="secondary"
       >
         {{ $t('views.LibraryView.create_pipeline') }}
-      </button>
+      </Button>
 
-      <button type="button"
-        class="flex-1 px-3 py-2 border border-border bg-background text-foreground text-sm font-medium rounded-lg hover:bg-accent transition-colors"
+      <Button type="button"
+        class="flex-1"
         @click="$emit('view-details', prim)"
         data-testid="library-view-details"
+        variant="secondary"
       >
         {{ $t('views.LibraryView.view_details') }}
-      </button>
+      </Button>
     </div>
   </BaseCard>
 </template>
 
 <script setup lang="ts">
 import BaseCard from '../ui/BaseCard.vue'
+import Button from '../ui/Button.vue'
 import ToggleSwitch from '../shared/ToggleSwitch.vue'
 
 export interface LibraryPrimitive {

@@ -75,35 +75,38 @@
             </div>
           </button>
 
-          <button type="button"
+          <Button type="button"
             v-if="!action.completed && !action.skipped"
-            class="shrink-0 text-xs text-muted-foreground hover:text-foreground underline"
+            class="shrink-0 text-xs underline"
             @click.stop="handleSkip(action)"
             data-testid="onboarding-skip-action"
+            variant="secondary-text" size="sm"
           >
             Skip
-          </button>
+          </Button>
         </div>
 
         <div v-if="store.error" class="text-xs text-destructive-text px-3 py-1 rounded bg-destructive/10">
           {{ store.error }}
         </div>
         <div class="flex items-center justify-between pt-3 mt-1 border-t">
-          <button type="button"
+          <Button type="button"
             v-if="store.actions.some(a => !a.completed && !a.skipped)"
-            class="text-xs text-muted-foreground hover:text-foreground underline"
+            class="text-xs underline"
             @click="handleDismiss"
             data-testid="onboarding-dismiss"
+            variant="secondary-text" size="sm"
           >
             Dismiss
-          </button>
-          <button type="button"
-            class="text-xs text-primary-text hover:underline"
+          </Button>
+          <Button type="button"
+            class="text-xs"
             @click="handleSeed"
             data-testid="onboarding-seed-examples"
+            variant="link" size="sm"
           >
             Seed example primitives
-          </button>
+          </Button>
         </div>
     </div>
   </div>
@@ -113,6 +116,7 @@
 import { ref, computed, onMounted } from 'vue'
 import { useRouter } from 'vue-router'
 import { useOnboardingStore, type OnboardingAction } from '../../composables/useOnboarding'
+import Button from '../ui/Button.vue'
 
 const store = useOnboardingStore()
 const router = useRouter()

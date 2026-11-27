@@ -264,4 +264,12 @@ describe('LibraryPrimitiveCard', () => {
     const wrapper = mountCard({ prim: { id: 'prim-1', source: 'farna_control', primitive_type: 'workflow', name: 'Test', description: null, tags: [], forked_from: null, auto_update: false } })
     expect(wrapper.find('[data-testid="library-item-prim-1"]').exists()).toBe(true)
   })
+
+  it('renders the migrated action buttons through the shared Button primitive', () => {
+    const wrapper = mountCard({ prim: { id: 'prim-1', source: 'farna_control', primitive_type: 'pipeline_template', name: 'Test', description: null, tags: [], forked_from: null, auto_update: false } })
+    // The shared Button renders PrimeVue's `p-button` root class; a raw
+    // <button> would not, so this fails if either action regresses.
+    expect(wrapper.find('[data-testid="library-create-pipeline"]').classes()).toContain('p-button')
+    expect(wrapper.find('[data-testid="library-view-details"]').classes()).toContain('p-button')
+  })
 })
