@@ -90,6 +90,7 @@
     "tests/unit/connectors/test_github_errors.py",
     "tests/unit/connectors/test_github_issues.py",
     "tests/unit/connectors/test_github_pull.py",
+    "tests/unit/connectors/test_github_required_check.py",
     "tests/unit/connectors/test_github_resilience.py",
     "tests/unit/connectors/test_github_scopes.py",
     "tests/unit/connectors/test_gitlab.py",
@@ -1991,6 +1992,16 @@
       {
         "fingerprint": "9e1349805631320d",
         "kind": "unused_route"
+      }
+    ],
+    "tests/unit/cli/test_apply_git_content.py::test_write_payload_carries_pinned_sha": [
+      {
+        "fingerprint": "0577bc59c3f2758d",
+        "kind": "missing_write_headers"
+      },
+      {
+        "fingerprint": "875a94c42469b9cd",
+        "kind": "missing_write_headers"
       }
     ],
     "tests/unit/cli/test_apply_owners.py::TestDiffMode::test_diff_detects_cleared_owner": [
@@ -5294,6 +5305,84 @@
     "tests/unit/connectors/test_github.py::test_write_commit_move_binary_file_raises_descriptive_error": [
       {
         "fingerprint": "90b88d975a8f42a7",
+        "kind": "unused_route"
+      }
+    ],
+    "tests/unit/connectors/test_github_required_check.py::test_commit_status_read_failure_leaves_status_unpublished": [
+      {
+        "fingerprint": "f241ee2fbad62ce7",
+        "kind": "unused_route"
+      }
+    ],
+    "tests/unit/connectors/test_github_required_check.py::test_commit_status_rejects_a_blank_branch_before_publishing": [
+      {
+        "fingerprint": "f241ee2fbad62ce7",
+        "kind": "unused_route"
+      }
+    ],
+    "tests/unit/connectors/test_github_required_check.py::test_commit_status_rejects_a_blank_context_before_publishing": [
+      {
+        "fingerprint": "f241ee2fbad62ce7",
+        "kind": "unused_route"
+      }
+    ],
+    "tests/unit/connectors/test_github_required_check.py::test_commit_status_rejects_a_non_string_branch_before_publishing": [
+      {
+        "fingerprint": "f241ee2fbad62ce7",
+        "kind": "unused_route"
+      }
+    ],
+    "tests/unit/connectors/test_github_required_check.py::test_commit_status_rejects_a_non_string_context_before_publishing": [
+      {
+        "fingerprint": "f241ee2fbad62ce7",
+        "kind": "unused_route"
+      }
+    ],
+    "tests/unit/connectors/test_github_required_check.py::test_commit_status_rejects_a_non_string_description_before_publishing": [
+      {
+        "fingerprint": "f241ee2fbad62ce7",
+        "kind": "unused_route"
+      }
+    ],
+    "tests/unit/connectors/test_github_required_check.py::test_commit_status_rejects_a_non_string_target_url_before_publishing": [
+      {
+        "fingerprint": "f241ee2fbad62ce7",
+        "kind": "unused_route"
+      }
+    ],
+    "tests/unit/connectors/test_github_required_check.py::test_commit_status_rejects_a_non_verdict_state_before_publishing": [
+      {
+        "fingerprint": "f241ee2fbad62ce7",
+        "kind": "unused_route"
+      }
+    ],
+    "tests/unit/connectors/test_github_required_check.py::test_commit_status_rejects_a_repo_with_whitespace_before_publishing": [
+      {
+        "fingerprint": "f241ee2fbad62ce7",
+        "kind": "unused_route"
+      }
+    ],
+    "tests/unit/connectors/test_github_required_check.py::test_commit_status_rejects_a_short_sha_before_publishing": [
+      {
+        "fingerprint": "f241ee2fbad62ce7",
+        "kind": "unused_route"
+      }
+    ],
+    "tests/unit/connectors/test_github_required_check.py::test_commit_status_rejects_a_traversal_repo_before_publishing": [
+      {
+        "fingerprint": "f241ee2fbad62ce7",
+        "kind": "unused_route"
+      }
+    ],
+    "tests/unit/connectors/test_github_required_check.py::test_commit_status_rejects_a_traversal_sha_before_publishing": [
+      {
+        "fingerprint": "f241ee2fbad62ce7",
+        "kind": "unused_route"
+      }
+    ],
+    "tests/unit/connectors/test_github_required_check.py::test_commit_status_rejects_an_owner_only_repo_before_publishing": [
+      {
+        "fingerprint": "f241ee2fbad62ce7",
         "kind": "unused_route"
       }
     ],

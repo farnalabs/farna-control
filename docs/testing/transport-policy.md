@@ -176,16 +176,6 @@ python scripts/run_transport_strict.py --all --write-baseline
 python scripts/run_transport_strict.py --all --write-baseline
 ```
 
-### Known pre-existing gap (not baselined on purpose)
-
-A plain `--all` run reports two unbaselined `missing_write_headers` findings in
-`tests/unit/cli/test_apply_git_content.py::test_write_payload_carries_pinned_sha`
-(`POST` / `PATCH` `/api/v1/pipelines` without `Idempotency-Key` - the same
-finding the apply suite already tolerates in 60+ sibling tests). They are NOT
-recorded in this baseline because `scripts/run_check_ratchet_baseline.py` treats
-an ADDED fingerprint as a loosening, and a shrink-only ratchet may only be
-tightened. Closing the gap means the executor sending the header, or exempting
-that write deliberately; both are outside FAR-2702.
 
 `--all` runs every module listed in `modules`, which is slow (the whole respx
 surface). CI never does that: it runs only the modules a PR changed.
