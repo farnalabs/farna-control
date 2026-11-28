@@ -8,16 +8,16 @@
         <template #right>
           <span class="rounded bg-muted px-2 py-1 text-xs font-medium text-muted-foreground" data-testid="system-maps-beta-preview">{{ $t('views.SystemMapsView.beta_preview') }}</span>
           <div v-if="store.hasAccess" class="flex items-center gap-2">
-            <button
-              type="button"
+            <Button
+              variant="secondary"
               class="rounded-md border px-3 py-2 text-sm font-medium disabled:opacity-60"
               :disabled="discovering"
               @click="discoverSystem"
               data-testid="system-maps-discover"
             >
               {{ discovering ? $t('views.SystemMapsView.discovering') : $t('views.SystemMapsView.discover_my_system') }}
-            </button>
-            <button type="button" class="rounded-md bg-primary px-3 py-2 text-sm font-medium text-primary-foreground" @click="openCreateDialog" data-testid="system-maps-create">{{ $t('views.SystemMapsView.create_map') }}</button>
+            </Button>
+            <Button variant="primary" class="rounded-md bg-primary px-3 py-2 text-sm font-medium text-primary-foreground" @click="openCreateDialog" data-testid="system-maps-create">{{ $t('views.SystemMapsView.create_map') }}</Button>
           </div>
           <span v-else-if="store.hasReadAccess" class="rounded bg-muted px-2.5 py-1.5 text-xs text-muted-foreground" data-testid="system-maps-read-only">{{ $t('views.SystemMapsView.read_only') }}</span>
         </template>
@@ -180,6 +180,7 @@ import { useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import { useSystemMapsStore } from '../stores/systemMaps'
 import PageHeader from '../components/shared/PageHeader.vue'
+import Button from '../components/ui/Button.vue'
 import ErrorAlert from '../components/shared/ErrorAlert.vue'
 import EmptyState from '../components/shared/EmptyState.vue'
 import Pagination from '../components/shared/Pagination.vue'

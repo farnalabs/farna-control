@@ -193,14 +193,13 @@
         </DataCard>
 
         <div class="flex items-center justify-between">
-          <button
-            type="button"
+          <Button variant="secondary"
             class="px-6 py-2.5 border border-input bg-background text-foreground text-sm font-medium rounded-lg hover:bg-accent transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background"
             @click="step = 1"
             data-testid="copy-wizard-back-step2"
           >
             {{ $t('views.CopyPipelineWizard.back') }}
-          </button>
+          </Button>
           <Button class="px-6 py-2.5" @click="step = 3" data-testid="copy-wizard-next-step2">
             {{ $t('views.CopyPipelineWizard.next_review') }}
           </Button>
@@ -268,14 +267,13 @@
         </DataCard>
 
         <div class="flex items-center justify-between">
-          <button
-            type="button"
+          <Button variant="secondary"
             class="px-6 py-2.5 border border-input bg-background text-foreground text-sm font-medium rounded-lg hover:bg-accent transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background"
             @click="step = 2"
             data-testid="copy-wizard-back-step3"
           >
             {{ $t('views.CopyPipelineWizard.back') }}
-          </button>
+          </Button>
           <Button :disabled="executing" class="px-6 py-2.5" @click="executeCopy" data-testid="copy-wizard-execute">
             {{ executing ? $t('views.CopyPipelineWizard.copying') : $t('views.CopyPipelineWizard.copy_pipeline') }}
           </Button>
@@ -317,14 +315,13 @@
               <Button class="px-6 py-2.5" @click="openInEditor" data-testid="copy-wizard-open-editor">
                 {{ $t('views.CopyPipelineWizard.open_in_editor') }}
               </Button>
-              <button
-                type="button"
+              <Button variant="secondary"
                 class="px-6 py-2.5 border border-input bg-background text-foreground text-sm font-medium rounded-lg hover:bg-accent transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background"
                 @click="reset"
                 data-testid="copy-wizard-copy-another"
               >
                 {{ $t('views.CopyPipelineWizard.copy_another') }}
-              </button>
+              </Button>
             </div>
           </div>
 
@@ -338,13 +335,13 @@
               <Button class="px-6 py-2.5" @click="executeCopy" data-testid="copy-wizard-retry">
                 {{ $t('views.CopyPipelineWizard.retry') }}
               </Button>
-              <button type="button"
+              <Button variant="secondary"
                 class="px-6 py-2.5 border border-input bg-background text-foreground text-sm font-medium rounded-lg hover:bg-accent transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background"
                 @click="step = 3"
                 data-testid="copy-wizard-back-error"
               >
                 {{ $t('views.CopyPipelineWizard.back_to_review') }}
-              </button>
+              </Button>
             </div>
           </div>
         </BaseCard>
@@ -362,7 +359,7 @@ import PageHeader from '../components/shared/PageHeader.vue'
 import BaseCard from '../components/ui/BaseCard.vue'
 import DataCard from '../components/ui/DataCard.vue'
 import FilterBar from '../components/shared/FilterBar.vue'
-import Button from 'primevue/button'
+import Button from '../components/ui/Button.vue'
 import { useDataFetch } from '../composables/useDataFetch'
 import BackLink from '../components/BackLink.vue'
 import LoadingSpinner from '../components/shared/LoadingSpinner.vue'

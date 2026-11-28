@@ -389,7 +389,7 @@
                 </td>
                 <td class="table-cell-numeric">
                   <div class="flex items-center justify-end gap-1">
-                    <button type="button"
+                    <Button variant="ghost" size="sm" type="button"
                       class="rounded p-1 text-muted-foreground hover:bg-accent"
                       :aria-label="$t('views.AdminAssistantView.edit_skill')"
                       :title="$t('views.AdminAssistantView.edit_skill')"
@@ -397,7 +397,7 @@
                       @click="skillDialogRef?.openEdit(skill)"
                     >
                       <Pencil class="h-4 w-4" />
-                    </button>
+                    </Button>
                     <button type="button"
                       class="rounded p-1 text-destructive hover:bg-destructive/10"
                       :aria-label="$t('views.AdminAssistantView.delete_skill')"

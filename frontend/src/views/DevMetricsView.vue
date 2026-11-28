@@ -19,14 +19,14 @@
             <span :data-value="option.value">{{ option.label }}</span>
           </template>
         </AppSelect>
-        <button type="button"
+        <Button variant="secondary" size="sm"
           class="rounded-lg border border-input bg-background px-3 py-1.5 text-sm hover:bg-accent"
           data-testid="dev-metrics-refresh"
           @click="loadData"
           :disabled="loading"
         >
           {{ loading ? 'Loading...' : 'Refresh' }}
-        </button>
+        </Button>
       </template>
     </PageHeader>
 
@@ -117,6 +117,7 @@ import EmptyState from '../components/shared/EmptyState.vue'
 import ErrorAlert from '../components/shared/ErrorAlert.vue'
 import AppSelect from '../components/shared/AppSelect.vue'
 import StatCard from '../components/ui/StatCard.vue'
+import Button from '../components/ui/Button.vue'
 import DataCard from '../components/ui/DataCard.vue'
 import { useApi } from '../composables/useApi'
 

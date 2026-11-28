@@ -172,25 +172,25 @@
       </div>
 
       <div v-if="displayTotal > pageSize" class="flex justify-center items-center gap-2 mt-8">
-        <button type="button"
+        <Button variant="secondary"
           :disabled="page <= 1"
           class="px-4 py-2 text-sm border border-input bg-background rounded-lg disabled:opacity-30 hover:bg-accent transition-colors"
           @click="prevPage"
           data-testid="library-previous-page"
         >
           {{ $t('views.LibraryView.previous_page') }}
-        </button>
+        </Button>
         <span class="px-4 py-2 text-sm text-muted-foreground">
           {{ $t('views.LibraryView.page_of', { page: page, total: Math.ceil(displayTotal / pageSize) }) }}
         </span>
-        <button type="button"
+        <Button variant="secondary"
           :disabled="page >= Math.ceil(displayTotal / pageSize)"
           class="px-4 py-2 text-sm border border-input bg-background rounded-lg disabled:opacity-30 hover:bg-accent transition-colors"
           @click="nextPage"
           data-testid="library-next-page"
         >
           {{ $t('views.LibraryView.next_page') }}
-        </button>
+        </Button>
     </div>
   </div>
 </template>
@@ -199,7 +199,7 @@
 import { ref, computed, watch, onMounted, onBeforeUnmount } from 'vue'
 import { watchDebounced } from '@vueuse/core'
 import { useRouter, useRoute } from 'vue-router'
-import Button from 'primevue/button'
+import Button from '../components/ui/Button.vue'
 import { SlidersVertical, X } from '@lucide/vue'
 import PageHeader from '../components/shared/PageHeader.vue'
 import PageTabs from '../components/PageTabs.vue'

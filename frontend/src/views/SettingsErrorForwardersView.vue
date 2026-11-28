@@ -212,15 +212,15 @@
             </template>
 
             <div class="flex items-center gap-3 pt-2">
-              <button
-                type="button"
+              <Button
+                variant="secondary"
                 data-testid="error-forwarders-test"
                 :disabled="testing[fwd.forwarder_type]"
                 class="rounded-lg border border-input bg-background px-4 py-2 text-sm font-medium hover:bg-accent disabled:opacity-50"
                 @click="testConnection(fwd)"
               >
                 {{ testing[fwd.forwarder_type] ? $t('views.SettingsErrorForwardersView.testing') : $t('views.SettingsErrorForwardersView.test_connection') }}
-              </button>
+              </Button>
               <Button type="button" data-testid="error-forwarders-save" :disabled="saving[fwd.forwarder_type]" @click="saveConfig(fwd)">
                 {{ saving[fwd.forwarder_type] ? $t('views.SettingsErrorForwardersView.saving') : $t('views.SettingsErrorForwardersView.save') }}
               </Button>
