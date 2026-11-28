@@ -439,6 +439,29 @@ describe('StateTabs', () => {
     defaultPill.unmount()
   })
 
+  it('applies inactiveClass to inactive tabs only, mutually exclusive with activeClass', () => {
+    const replaced = mountTabs({
+      testidPrefix: 'example',
+      tabClass: 'px-3 py-2 text-xs border-b-2',
+      activeClass: 'text-primary-text border-primary',
+      inactiveClass: 'border-transparent text-muted-foreground',
+    })
+
+    expect(tab(replaced, 'example-alpha').classes()).toContain('border-primary')
+    expect(tab(replaced, 'example-alpha').classes()).not.toContain('border-transparent')
+    expect(tab(replaced, 'example-beta').classes()).toContain('border-transparent')
+    expect(tab(replaced, 'example-beta').classes()).not.toContain('border-primary')
+    replaced.unmount()
+
+    // With the default pill, inactiveClass replaces just the inactive half.
+    const defaultPill = mountTabs({ testidPrefix: 'example', inactiveClass: 'bg-background' })
+
+    expect(tab(defaultPill, 'example-alpha').classes()).toContain('bg-accent')
+    expect(tab(defaultPill, 'example-alpha').classes()).not.toContain('bg-background')
+    expect(tab(defaultPill, 'example-beta').classes()).toContain('bg-background')
+    defaultPill.unmount()
+  })
+
   it('keeps the default pill and list classes when the class props are omitted', () => {
     const wrapper = mountTabs({ testidPrefix: 'example' })
 

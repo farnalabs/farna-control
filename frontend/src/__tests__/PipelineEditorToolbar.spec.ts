@@ -224,10 +224,11 @@ describe('PipelineEditorView toolbar & fit-on-load', () => {
     expect(rename.classes()).not.toContain('h-7')
     expect(rename.attributes('aria-label')).toBeTruthy()
 
-    // The destructive toolbar action keeps the outlined-danger combination.
+    // The destructive toolbar action uses the AA-safe text-ink treatment: Aura's
+    // outlined red-500 label is 3.76:1 in light mode, below WCAG AA.
     const remove = wrapper.find('[data-testid="pipeline-editor-delete"]')
-    expect(remove.classes()).toContain('p-button-danger')
-    expect(remove.classes()).toContain('p-button-outlined')
+    expect(remove.classes()).toContain('ui-button-danger-text')
+    expect(remove.classes()).not.toContain('p-button-outlined')
 
     // The keyboard-owned disclosure still lives on the shared Button.
     const toggle = wrapper.find('[data-testid="pipeline-editor-settings-toggle"]')
