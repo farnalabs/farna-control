@@ -3068,7 +3068,12 @@ def test_resume_artefacts_proves_every_restored_byte_before_anything_consumes_it
     # Signed manifest against the checked-in trust store, and the release
     # identity bound to this resume's cut commit.
     assert "verify_release_from_files" in manifest_script
-    assert manifest_proof["env"]["EXPECTED_KEY_ID"] == "modulo-2026-a"
+    # FAR-2745 (M2): the expectation is the trust store's own current key id -
+    # a duplicated literal would drift from the store AND inflate the brand
+    # gate's product-name count. No EXPECTED_KEY_ID env binding may return.
+    assert "EXPECTED_KEY_ID" not in manifest_proof.get("env", {})
+    assert "EXPECTED_KEY_ID" not in manifest_script
+    assert "expected_key_id = m._KEY_ID_CURRENT" in manifest_script
     assert 'body.get("generated_at") != cut_sha' in manifest_script
     assert "sha256sum --check --strict SHA256SUMS" in manifest_script
 

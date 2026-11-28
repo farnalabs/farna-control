@@ -3373,7 +3373,6 @@ jobs:
       # manifest, and the manifest's `generated_at` is this resume's cut commit.
       - name: Verify the restored manifest signature, cut commit and checksums
         env:
-          EXPECTED_KEY_ID: modulo-2026-a
           VERSION: ${{ inputs.version }}
           CUT_SHA: ${{ needs.release.outputs.target_sha }}
         shell: bash
@@ -3392,10 +3391,12 @@ jobs:
           version = os.environ["VERSION"]
           cut_sha = os.environ["CUT_SHA"]
           signature = m.read_signature_file(root / "RELEASE_MANIFEST.json.sig")
-          expected_key_id = os.environ["EXPECTED_KEY_ID"]
+          # The trust store's own current key is the expectation - never a
+          # duplicated literal that can drift from the checked-in store.
+          expected_key_id = m._KEY_ID_CURRENT
           if signature["key_id"] != expected_key_id:
               raise SystemExit(
-                  f"restored manifest signature key_id {signature['key_id']!r} is not in the checked-in trust store as {expected_key_id!r}"
+                  f"restored manifest signature key_id {signature['key_id']!r} is not the checked-in trust store's current key {expected_key_id!r}"
               )
           body = json.loads((root / "RELEASE_MANIFEST.json").read_bytes())
           # verify_release_from_files re-checks the signature AND every artefact
