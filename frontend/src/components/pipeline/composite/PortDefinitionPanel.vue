@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { ref } from "vue";
-import Button from 'primevue/button'
+import Button from '../../ui/Button.vue'
 import Select from '../../shared/AppSelect.vue'
 import ErrorAlert from '../../shared/ErrorAlert.vue'
 import EmptyState from '../../shared/EmptyState.vue'
@@ -166,14 +166,15 @@ async function detectPlaceholders() {
     <div class="flex items-center justify-between">
       <h3 class="text-sm font-semibold">{{ $t('components.pipeline.composite.PortDefinitionPanel.parameter_ports') }}</h3>
       <div class="flex gap-1">
-        <button type="button"
-          class="rounded-md border border-input px-2 py-1 text-xs hover:bg-accent disabled:opacity-50"
+        <Button type="button"
+          class="text-xs"
           title="Scan prompts for {{parameter.*}} placeholders"
           :disabled="detectLoading"
           @click="detectPlaceholders"
+          variant="secondary" size="sm"
         >
           {{ detectLoading ? '...' : 'Detect' }}
-        </button>
+        </Button>
         <button type="button"
           class="rounded-md bg-action-build px-2 py-1 text-xs font-medium text-white hover:bg-action-build-hover"
           @click="openAddForm"
@@ -344,13 +345,14 @@ async function detectPlaceholders() {
         <ErrorAlert v-if="formError" :message="formError" :retryable="false" :compact="true" />
 
         <div class="flex justify-end gap-2">
-          <button type="button"
-            class="rounded-lg border border-input bg-background px-3 py-1.5 text-xs hover:bg-accent"
+          <Button type="button"
+            class="text-xs"
             @click="cancelForm"
+            variant="secondary" size="sm"
           >
             Cancel
-          </button>
-          <Button size="small" @click="savePort">
+          </Button>
+          <Button size="sm" @click="savePort">
             {{ editingIndex !== null ? "Update" : "Add" }}
           </Button>
         </div>

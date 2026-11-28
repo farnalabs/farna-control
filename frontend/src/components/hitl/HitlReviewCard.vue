@@ -9,15 +9,16 @@
         </h3>
         <p v-if="gate.description" class="mt-0.5 truncate text-xs text-muted-foreground">{{ gate.description }}</p>
       </div>
-      <button
+      <Button
         type="button"
         data-testid="hitl-gate-copy-id"
         :aria-label="$t('hitl.gate.copy_review_id')"
-        class="inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-xs font-medium text-primary-text hover:bg-primary/10"
+        class="gap-1"
         @click="copyText(gate.review_id)"
+        variant="link" size="sm"
       >
         <svg xmlns="http://www.w3.org/2000/svg" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="9" width="13" height="13" rx="2" ry="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
-      </button>
+      </Button>
       <span v-if="pipelineName" class="flex-shrink-0 truncate text-xs text-muted-foreground">{{ pipelineName }}</span>
     </div>
 
@@ -84,16 +85,17 @@
     >
       <div v-if="!editingSubject" class="flex items-center justify-between rounded-lg border border-primary/20 bg-primary/5 px-3 py-2">
         <span class="text-xs font-semibold text-muted-foreground">{{ $t('hitl.gate.edit_subject') }}</span>
-        <button
+        <Button
           type="button"
-          class="inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-xs font-medium text-primary-text hover:bg-primary/10"
+          class="gap-1"
           data-testid="hitl-gate-edit-subject"
           :aria-label="$t('hitl.gate.edit_subject')"
           @click="startEditSubject"
+          variant="link" size="sm"
         >
           <svg xmlns="http://www.w3.org/2000/svg" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M17 3a2.85 2.83 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5Z"/><path d="m15 5 4 4"/></svg>
           {{ $t('hitl.gate.edit_subject') }}
-        </button>
+        </Button>
       </div>
       <div v-else class="space-y-2 rounded-lg border border-primary/20 bg-primary/5 p-3">
         <label for="hitl-subject-editor" class="text-xs font-semibold text-muted-foreground">
@@ -117,15 +119,15 @@
           >
             {{ actioning === 'modify-approve' ? $t('hitl.gate.save_and_approving') : $t('hitl.gate.save_and_approve') }}
           </button>
-          <button
+          <Button
             type="button"
             :disabled="Boolean(actioning)"
             data-testid="hitl-gate-cancel-edit"
-            class="rounded-lg border border-input px-4 py-2 text-sm font-medium text-muted-foreground hover:bg-muted"
             @click="cancelEditSubject"
+            variant="secondary"
           >
             {{ $t('hitl.gate.cancel_edit') }}
-          </button>
+          </Button>
         </div>
       </div>
     </div>
@@ -221,15 +223,16 @@
         >
           {{ actioning === 'approve' ? $t('hitl.gate.approving') : $t('hitl.gate.approve') }}
         </button>
-        <button
+        <Button
           type="button"
           :disabled="Boolean(actioning)"
           data-testid="hitl-gate-reject"
-          class="flex-1 rounded-lg bg-destructive-fill px-4 py-2 text-sm font-medium text-destructive-foreground hover:bg-destructive-fill/90 disabled:opacity-50"
+          class="flex-1"
           @click="rejectGate"
+          variant="danger"
         >
           {{ actioning === 'reject' ? $t('hitl.gate.rejecting') : $t('hitl.gate.reject') }}
-        </button>
+        </Button>
       </div>
     </div>
     <!-- FAR-691: the server reports the gate claimed by ANOTHER account and
@@ -291,7 +294,7 @@ import { formatDateShortWithTime } from '../../lib/formatDate'
 import { useHitlReviewState } from '../../composables/useHitlReviewState'
 import { useProductAnalytics } from '../../composables/useProductAnalytics'
 import { ANALYTICS_EVENTS } from '../../composables/productAnalyticsEvents'
-import Button from 'primevue/button'
+import Button from '../ui/Button.vue'
 import HitlBriefing from '../HitlBriefing.vue'
 
 export interface HitlReview {
