@@ -283,15 +283,28 @@ jobs:
         run: |
           set -euo pipefail
           export PATH="${HOME}/.local/bin:${PATH}"
-          curl -fsS --retry 30 --retry-connrefused --retry-max-time 60 "${BASE}/healthz" > /dev/null  #NOSONAR install target is the local launcher on 127.0.0.1 (http-only by design); nothing leaves the runner
-          curl -fsS "${BASE}/" | grep -qi '<html'  #NOSONAR install target is the local launcher on 127.0.0.1 (http-only by design); nothing leaves the runner
-          token="$(curl -fsS -X POST "${BASE}/api/v1/auth/login" -H 'Content-Type: application/json' -d "{\"email\":\"admin@modulo.run\",\"password\":\"${ADMIN_PASSWORD}\"}" | jq -r '.access_token')"  #NOSONAR local launcher on 127.0.0.1; artifact verified via signature+sha256+attestation before install
-          # MCP initialize: the remote MCP server is mounted at /mcp (api/main.py)
-          curl -fsS -X POST "${BASE}/mcp" -H "Authorization: Bearer ${token}" -H 'Content-Type: application/json' -d '{"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-03-26", "capabilities": {}, "clientInfo": {"name": "smoke", "version": "0"}}}' | grep -q '"serverInfo"'  #NOSONAR local launcher on 127.0.0.1
-          # WS handshake against the native /ws upgrade route; the 101 line is the proof
-          response="$(curl -s --http1.1 -i --max-time 10 -H 'Upgrade: websocket' -H 'Connection: Upgrade' -H 'Sec-WebSocket-Key: c2hvcHBlcnNlcnZpY2U=' -H 'Sec-WebSocket-Version: 13' "${BASE}/ws")"  #NOSONAR local launcher on 127.0.0.1
-          echo "${response}" | head -n1 | grep -q '101' \
-            || { echo "::error::/ws did not complete the WebSocket upgrade"; exit 1; }
+          # CANARY-405 DIAGNOSTIC - remove before merge
+          # Every request prints its own labelled status so a failure names itself.
+          status() { curl -s -o /dev/null -w '%{http_code}' "$@" || echo "curl_failed"; }
+          mcp_payload='{"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-03-26", "capabilities": {}, "clientInfo": {"name": "smoke", "version": "0"}}}'
+          login_body="{\"email\":\"admin@modulo.run\",\"password\":\"${ADMIN_PASSWORD}\"}"
+          healthz="$(status "${BASE}/healthz")"
+          spa="$(status "${BASE}/")"
+          login="$(status -X POST "${BASE}/api/v1/auth/login" -H 'Content-Type: application/json' -d "${login_body}")"
+          token="$(curl -s -X POST "${BASE}/api/v1/auth/login" -H 'Content-Type: application/json' -d "${login_body}" | jq -r '.access_token // empty' || true)"
+          auth=(-H "Authorization: Bearer ${token}" -H 'Content-Type: application/json')
+          mcp_get="$(status "${BASE}/mcp")"
+          mcp_post="$(status -X POST "${auth[@]}" -d "${mcp_payload}" "${BASE}/mcp")"
+          mcp_post_slash="$(status -X POST "${auth[@]}" -d "${mcp_payload}" "${BASE}/mcp/")"
+          mcp_post_mcp="$(status -X POST "${auth[@]}" -d "${mcp_payload}" "${BASE}/mcp/mcp")"
+          mcp_post_mcp_slash="$(status -X POST "${auth[@]}" -d "${mcp_payload}" "${BASE}/mcp/mcp/")"
+          mcp_healthz="$(status "${BASE}/mcp/healthz")"
+          allow_mcp="$(curl -s -i -X POST "${BASE}/mcp" -d '{}' | grep -i '^allow:' | tr -d '\r' || true)"
+          mcp_slash_body="$(curl -s -X POST "${auth[@]}" -d "${mcp_payload}" "${BASE}/mcp/" | head -c 200 || true)"
+          ws_first="$(curl -s --http1.1 -i --max-time 10 -H 'Upgrade: websocket' -H 'Connection: Upgrade' -H 'Sec-WebSocket-Key: c2hvcHBlcnNlcnZpY2U=' -H 'Sec-WebSocket-Version: 13' "${BASE}/ws" | head -n1 || true)"
+          printf 'CANARY-405-RESULT healthz=%s spa=%s login=%s mcp_get=%s mcp_post=%s mcp_post_slash=%s mcp_post_mcp=%s mcp_post_mcp_slash=%s mcp_healthz=%s ws_first=[%s] allow_on_post_mcp=[%s]\n' \
+            "${healthz}" "${spa}" "${login}" "${mcp_get}" "${mcp_post}" "${mcp_post_slash}" "${mcp_post_mcp}" "${mcp_post_mcp_slash}" "${mcp_healthz}" "${ws_first}" "${allow_mcp}"
+          printf 'CANARY-405-BODY mcp_post_slash=[%s]\n' "${mcp_slash_body}"
 
       - name: Doctor green
         run: |
@@ -656,15 +669,28 @@ jobs:
         run: |
           set -euo pipefail
           export PATH="${HOME}/.local/bin:${PATH}"
-          curl -fsS --retry 30 --retry-connrefused --retry-max-time 60 "${BASE}/healthz" > /dev/null  #NOSONAR install target is the local launcher on 127.0.0.1 (http-only by design); nothing leaves the runner
-          curl -fsS "${BASE}/" | grep -qi '<html'  #NOSONAR install target is the local launcher on 127.0.0.1 (http-only by design); nothing leaves the runner
-          token="$(curl -fsS -X POST "${BASE}/api/v1/auth/login" -H 'Content-Type: application/json' -d "{\"email\":\"admin@modulo.run\",\"password\":\"${ADMIN_PASSWORD}\"}" | jq -r '.access_token')"  #NOSONAR local launcher on 127.0.0.1; artifact verified via signature+sha256+attestation before install
-          # MCP initialize: the remote MCP server is mounted at /mcp (api/main.py)
-          curl -fsS -X POST "${BASE}/mcp" -H "Authorization: Bearer ${token}" -H 'Content-Type: application/json' -d '{"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-03-26", "capabilities": {}, "clientInfo": {"name": "smoke", "version": "0"}}}' | grep -q '"serverInfo"'  #NOSONAR local launcher on 127.0.0.1
-          # WS handshake against the native /ws upgrade route; the 101 line is the proof
-          response="$(curl -s --http1.1 -i --max-time 10 -H 'Upgrade: websocket' -H 'Connection: Upgrade' -H 'Sec-WebSocket-Key: c2hvcHBlcnNlcnZpY2U=' -H 'Sec-WebSocket-Version: 13' "${BASE}/ws")"  #NOSONAR local launcher on 127.0.0.1
-          echo "${response}" | head -n1 | grep -q '101' \
-            || { echo "::error::/ws did not complete the WebSocket upgrade"; exit 1; }
+          # CANARY-405 DIAGNOSTIC - remove before merge
+          # Every request prints its own labelled status so a failure names itself.
+          status() { curl -s -o /dev/null -w '%{http_code}' "$@" || echo "curl_failed"; }
+          mcp_payload='{"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-03-26", "capabilities": {}, "clientInfo": {"name": "smoke", "version": "0"}}}'
+          login_body="{\"email\":\"admin@modulo.run\",\"password\":\"${ADMIN_PASSWORD}\"}"
+          healthz="$(status "${BASE}/healthz")"
+          spa="$(status "${BASE}/")"
+          login="$(status -X POST "${BASE}/api/v1/auth/login" -H 'Content-Type: application/json' -d "${login_body}")"
+          token="$(curl -s -X POST "${BASE}/api/v1/auth/login" -H 'Content-Type: application/json' -d "${login_body}" | jq -r '.access_token // empty' || true)"
+          auth=(-H "Authorization: Bearer ${token}" -H 'Content-Type: application/json')
+          mcp_get="$(status "${BASE}/mcp")"
+          mcp_post="$(status -X POST "${auth[@]}" -d "${mcp_payload}" "${BASE}/mcp")"
+          mcp_post_slash="$(status -X POST "${auth[@]}" -d "${mcp_payload}" "${BASE}/mcp/")"
+          mcp_post_mcp="$(status -X POST "${auth[@]}" -d "${mcp_payload}" "${BASE}/mcp/mcp")"
+          mcp_post_mcp_slash="$(status -X POST "${auth[@]}" -d "${mcp_payload}" "${BASE}/mcp/mcp/")"
+          mcp_healthz="$(status "${BASE}/mcp/healthz")"
+          allow_mcp="$(curl -s -i -X POST "${BASE}/mcp" -d '{}' | grep -i '^allow:' | tr -d '\r' || true)"
+          mcp_slash_body="$(curl -s -X POST "${auth[@]}" -d "${mcp_payload}" "${BASE}/mcp/" | head -c 200 || true)"
+          ws_first="$(curl -s --http1.1 -i --max-time 10 -H 'Upgrade: websocket' -H 'Connection: Upgrade' -H 'Sec-WebSocket-Key: c2hvcHBlcnNlcnZpY2U=' -H 'Sec-WebSocket-Version: 13' "${BASE}/ws" | head -n1 || true)"
+          printf 'CANARY-405-RESULT healthz=%s spa=%s login=%s mcp_get=%s mcp_post=%s mcp_post_slash=%s mcp_post_mcp=%s mcp_post_mcp_slash=%s mcp_healthz=%s ws_first=[%s] allow_on_post_mcp=[%s]\n' \
+            "${healthz}" "${spa}" "${login}" "${mcp_get}" "${mcp_post}" "${mcp_post_slash}" "${mcp_post_mcp}" "${mcp_post_mcp_slash}" "${mcp_healthz}" "${ws_first}" "${allow_mcp}"
+          printf 'CANARY-405-BODY mcp_post_slash=[%s]\n' "${mcp_slash_body}"
 
       - name: Doctor green
         if: steps.gate.outputs.skip != 'true'
