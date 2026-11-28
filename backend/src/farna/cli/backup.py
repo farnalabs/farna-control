@@ -2022,7 +2022,7 @@ class _RestoreKeys:
 
     Carrying just this instead of the whole Settings object lets a native
     ``--data-dir`` restore resolve the key from the installation's own pinned
-    config (see :func:`_restore_fernet_key`) without constructing Settings at
+    config (see :func:`_resolve_fernet_key`) without constructing Settings at
     all — a native operator's shell exports none of the keys Settings requires,
     so ``get_settings()`` would refuse the run outright.
     """
@@ -2030,14 +2030,18 @@ class _RestoreKeys:
     fernet_key: str
 
 
-def _restore_fernet_key(data_dir: Path | None) -> str:
-    """The FERNET_KEY the TARGET installation runs with.
+def _resolve_fernet_key(data_dir: Path | None) -> str:
+    """The FERNET_KEY this installation runs with (backup and restore).
 
-    The data dir's ``config.env`` is authoritative when it names a key: that is
-    the key the launcher persists and boots with (``install.sh`` writes it
-    there, and it is what the archived ``fernet_key_hash`` is compared
-    against). Without a data-dir key — the compose path, or a data dir that has
-    not been bootstrapped — Settings is the source, exactly as before.
+    Both a ``backup`` (which hashes the key into the manifest) and a
+    ``restore`` (which re-encrypts against it) need the key the installation
+    itself boots with, and neither can assume Settings will construct on a
+    native shell. The data dir's ``config.env`` is authoritative when it names
+    a key: that is the key the launcher persists and boots with (``install.sh``
+    writes it there, and it is what the archived ``fernet_key_hash`` is
+    compared against). Without a data-dir key — the compose/legacy path, or a
+    data dir that has not been bootstrapped — Settings is the source, exactly
+    as before.
     """
     launcher_key = _launcher_config_values(data_dir).get("FERNET_KEY")
     if launcher_key:
@@ -2281,8 +2285,8 @@ def _run_restore(opts: _RestoreOptions) -> None:
     raw_url = _resolve_url(opts.db_url, data_dir=opts.data_dir)
     # The key the restore re-encrypts archived credentials to. Resolved from the
     # data dir's own config when there is one, so a native operator needs
-    # nothing exported (see _restore_fernet_key).
-    keys = _RestoreKeys(fernet_key=_restore_fernet_key(opts.data_dir))
+    # nothing exported (see _resolve_fernet_key).
+    keys = _RestoreKeys(fernet_key=_resolve_fernet_key(opts.data_dir))
     # Resolve the APPLICATION role URL up front. It is pure configuration
     # (``--app-db-url`` / ``DATABASE_URL``), so a typo or an unset value must
     # fail BEFORE the safety dump and the cluster wipe — never after them.
@@ -2692,7 +2696,12 @@ def backup(db_url: str | None, output_dir: Path | None, data_dir: Path | None, i
     launcher refuses with its holder PID.
     """
     raw_url = _resolve_url(db_url, data_dir=data_dir)
-    settings = get_settings()
+    # The only Settings-derived value a backup needs is the key hash. Resolve
+    # it the same way restore resolves its target key — the data dir's own
+    # pinned config first (see _resolve_fernet_key) — because a native
+    # operator's shell exports none of the keys Settings requires, so
+    # get_settings() would refuse the run outright.
+    fernet_key = _resolve_fernet_key(data_dir)
     from farna.launcher.env_safety import scrub_os_environment
 
     scrub_os_environment()
@@ -2784,7 +2793,7 @@ def backup(db_url: str | None, output_dir: Path | None, data_dir: Path | None, i
             "backup_type": "full",
             "db_version": _get_db_version(raw_url),
             "schema_versions": _get_schema_versions(),
-            "fernet_key_hash": _fernet_key_hash(settings.fernet_key),
+            "fernet_key_hash": _fernet_key_hash(fernet_key),
             "file_checksums": {**file_checksums, **ride_along_checksums},
             "launcher_snapshot": launcher_section,
             # FAR-2667: `_run_pg_dump` proved the completion trailer before
