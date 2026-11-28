@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import re
 from pathlib import Path
-from typing import Any
+from typing import Any, ClassVar
 
 import yaml
 
@@ -187,3 +187,66 @@ class TestDocumentedPrerequisites:
         text = _doc_text()
         assert "Commit statuses" in text
         assert "Administration" in text
+
+
+class TestRealApplyPath:
+    """The doc's config must survive the SAME normalisation a real apply runs.
+
+    ``ApplyConfig`` alone is lenient: the real apply path re-validates every node
+    through the API ``PipelineGraphNode`` model (``_normalized_node``) and the
+    shared sandbox managed-inputs validator, both of which can reject a shape the
+    declarative model accepts. A config that only passes ``ApplyConfig`` would
+    install nothing, so pin both seams here.
+    """
+
+    def test_every_node_normalises_through_the_real_apply_model(self) -> None:
+        from farna.cli.apply.pipeline_apply import _normalized_node
+
+        for node in _nodes_by_label(_pipeline()).values():
+            normalised = _normalized_node(node.api_node_payload())
+            assert normalised["node_type"] == node.node_type
+
+    def test_sandbox_gate_passes_managed_inputs_validation(self) -> None:
+        from farna.cli.apply.pipeline_apply import _normalized_node
+        from farna.core.pipeline_engine.sandbox_mode import (
+            _validate_sandbox_managed_inputs_config,
+        )
+
+        gate = _nodes_by_label(_pipeline())["Verdict gate"]
+        normalised = _normalized_node(gate.api_node_payload())
+        # Raises ValueError if the recipe drifts into a managed-input shape the
+        # real apply rejects.
+        _validate_sandbox_managed_inputs_config(normalised)
+
+
+class TestConnectorPayloadMerge:
+    """The empty repo/sha/branch slots in ``data`` are load-bearing.
+
+    The engine's ``_connector_inputs`` routes a run-input key into ``data`` only
+    when the binding already declares that key, otherwise into ``filters``. The
+    publish nodes rely on the empty placeholders so the trigger payload lands in
+    ``data`` where ``commit_status`` reads it. Assert against the real merge.
+    """
+
+    _RUN_INPUT: ClassVar[dict[str, Any]] = {
+        "repo": "octo/repo",
+        "sha": "0123456789abcdef",
+        "branch": "main",
+        "pr_number": 7,
+    }
+
+    def test_publish_payload_lands_in_data_not_filters(self) -> None:
+        from farna.core.pipeline_engine.node_runner import _connector_inputs
+
+        for label in _PUBLISH_LABELS:
+            binding = _nodes_by_label(_pipeline())[label].connector_binding
+            assert binding is not None
+            _resource, filters, data = _connector_inputs(
+                binding.model_dump(mode="json"),
+                {"run_context": {"input": self._RUN_INPUT}},
+            )
+            assert data["repo"] == self._RUN_INPUT["repo"]
+            assert data["sha"] == self._RUN_INPUT["sha"]
+            assert data["branch"] == self._RUN_INPUT["branch"]
+            assert "pr_number" not in data
+            assert filters["pr_number"] == self._RUN_INPUT["pr_number"]

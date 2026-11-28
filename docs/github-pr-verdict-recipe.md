@@ -130,8 +130,11 @@ cannot be the publishable verdict in this shape, and the reason is structural:
 - An eval or guardrail gate with `block` semantics raises `EvalBlockedError` /
   `GuardrailBlockedError` and terminalizes the run as `eval_failed`. No
   downstream node runs, so a "publish failure" node on the same graph never
-  executes. Eval `failure_behaviour` is also internal-only since FAR-1103: it is
-  not writable or readable through the public REST or MCP surface.
+  executes. Eval `failure_behaviour` is also internal-only since FAR-1103: the
+  REST surface neither accepts it on write nor returns it on read, and the MCP
+  surface does not return it either. The one write path that still accepts it is
+  the MCP `create_eval_definition` / `update_eval_definition` tools, which persist
+  it through the shared eval write helper.
 - `warn` and `observe` gates record a result and continue, but eval and guardrail
   results are not exposed in pipeline state, so a conditional edge cannot branch
   on them.
@@ -148,6 +151,50 @@ run **before** the publish node, so no verdict is published for the head commit.
 The merge is still blocked because a required check that was never reported is
 not satisfied, but the pull request shows a missing check rather than a red one
 with a reason. The recipe below does not attach a blocking gate for that reason.
+
+## Security: the gate runs untrusted pull request code
+
+The verdict gate checks out the pull request **head** and runs
+`./scripts/run-checks.sh` from it. That script ships in the pull request under
+review, so the gate executes code the pull request author controls. The node sets
+`git_credentials: scoped`, which installs a credential helper that returns the
+sandbox's GitHub token for `github.com`, and the sandbox has unrestricted egress
+by default. Together, a hostile pull request can read or exfiltrate that token, or
+act through the scoped helper.
+
+This is the sandbox git credential, not the connector token from prerequisite 1.
+The connector token stays on the Farna Control server and never enters the
+sandbox; the git credential the gate clones with does.
+
+Mitigations, in order of value:
+
+- **Use a dedicated, least-privilege token for the sandbox git credential.** Give
+  the sandbox its own token, scoped to the one repository the gate clones, with
+  none of the scopes a check run does not need. Treat that token as exposed the
+  moment an untrusted head runs.
+- **Restrict the trigger to trusted, same-repository heads.** The payload mapping
+  reads the base `repository.full_name` and the head `pull_request.head.sha`, so
+  the trigger accepts fork pull requests as well as same-repository ones. Add an
+  `event_filters` entry that pins the head repository to yours, for example:
+
+  ```text
+  event_filters:
+    action: [opened, synchronize, reopened]
+    pull_request.head.repo.full_name:
+      - <owner>/<repo>
+  ```
+
+  A `pull_request.head.repo.fork: [false]` filter also rejects forks, but it also
+  rejects every pull request on a repository that is itself a fork, so prefer the
+  explicit full-name allowlist.
+- **Pin egress.** Set the gate node's `egress_policy: selected` with an
+  `egress_allowlist` covering only the hosts the checks need (GitHub, your
+  package registry), so a compromised check cannot reach an arbitrary
+  exfiltration endpoint.
+
+The credential available to the check is only as safe as the weakest code the
+gate runs. Do not gate untrusted pull request heads with a token that can write
+to the repository or read branch protection.
 
 ## Declarative config
 
@@ -387,6 +434,14 @@ from advisory. The full reason table and error semantics are in
 
 - GitHub only. No merge is performed or invoked; the recipe publishes a verdict
   and reports enforcement.
+- Fork pull requests are not supported by default. The payload mapping reads the
+  base `repository.full_name` and the head `pull_request.head.sha`, so the
+  shipped trigger accepts fork deliveries as well as same-repository ones, and
+  nothing in the config above rejects a fork. Because the gate then executes the
+  fork author's code with the sandbox git credential available, add the
+  same-repository `event_filters` entry from the security section before running
+  the recipe on any repository that accepts external contributions. Until you do,
+  treat fork pull requests as intentionally unsupported rather than gated.
 - The status is pinned to `pull_request.head.sha`. When the pull request is
   synchronised, GitHub fires a new delivery and the recipe publishes a new status
   for the new head commit.
