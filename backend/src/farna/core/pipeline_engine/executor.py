@@ -140,6 +140,7 @@ from farna.core.pipeline_engine.modulo_saver import ModuloPostgresSaver  # noqa:
 from farna.core.pipeline_engine.node_runner import (
     LEGACY_SYNTHETIC_FAILURE_MARKERS,  # noqa: F401
     SYNTHETIC_FAILURE_MARKER,  # noqa: F401
+    ApprovalRevisionStaleError,  # noqa: F401
     ConnectorNodeFailedError,  # noqa: F401
     OutputSchemaValidationError,  # noqa: F401
     SandboxNodeFailedError,  # noqa: F401
