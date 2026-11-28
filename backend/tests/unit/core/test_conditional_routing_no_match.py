@@ -31,6 +31,7 @@ from farna.core.pipeline_engine.graph_cache import (
     _make_conditional_router,
     build_graph_from_json,
 )
+from farna.db import seed_demo as seed_demo_module
 
 # The seeded Demo Governance Pipeline's risk node, in the order the seed
 # declares it (low-risk edge first, the human-review edge last).
@@ -191,49 +192,67 @@ def test_projection_still_reports_a_missing_root_field() -> None:
 
 
 # ---------------------------------------------------------------------------
+# Function exprefs and pipes do not leak element-scoped names as root fields
+# ---------------------------------------------------------------------------
+
+
+def test_function_expref_is_not_reported_as_a_missing_top_level_field() -> None:
+    """``contains(map(&status, artifacts), 'ok')`` maps over ``artifacts``.
+
+    ``status`` sits inside the ``&status`` expref, which addresses an element of
+    ``artifacts`` — never a root state field — so it must not be named missing.
+    ``artifacts`` is present, so the probe stays silent while the router still
+    fails closed.
+    """
+    conditional = [{"condition_expression": "contains(map(&status, artifacts), 'ok')", "target": "done"}]
+    router = _make_conditional_router(conditional, [], None, source="checker")
+
+    with pytest.raises(NoMatchingConditionError) as exc_info:
+        router({"artifacts": [{"status": "done"}]})
+
+    assert exc_info.value.missing_field is None
+
+
+def test_sort_by_expref_is_not_reported_as_a_missing_top_level_field() -> None:
+    """``sort_by(artifacts, &risk)[0]`` sorts elements by their own ``risk`` field."""
+    conditional = [{"condition_expression": "sort_by(artifacts, &risk)[0]", "target": "done"}]
+    router = _make_conditional_router(conditional, [], None, source="checker")
+
+    with pytest.raises(NoMatchingConditionError) as exc_info:
+        router({"artifacts": []})
+
+    assert exc_info.value.missing_field is None
+
+
+def test_pipe_right_side_is_not_reported_as_a_missing_top_level_field() -> None:
+    """``a | b.c`` evaluates ``b.c`` against ``a``; only ``a`` reads the root state."""
+    conditional = [{"condition_expression": "a | b.c", "target": "done"}]
+    router = _make_conditional_router(conditional, [], None, source="checker")
+
+    with pytest.raises(NoMatchingConditionError) as exc_info:
+        router({"a": {}})
+
+    assert exc_info.value.missing_field is None
+
+
+# ---------------------------------------------------------------------------
 # Compiled graph: the seeded Demo Governance Pipeline shape still works
 # ---------------------------------------------------------------------------
 
 
 def _governance_shape() -> dict[str, Any]:
-    """The risk-routing slice of the seeded Demo Governance Pipeline.
+    """The seeded Demo Governance Pipeline's real snapshot ``graph_json`` (FAR-1248).
 
-    ``risk`` fans out over two conditional edges (no normal/default fallback);
-    the human-review node sits behind the high-risk condition.
+    Derived from :mod:`farna.db.seed_demo` rather than hand-built so this test
+    follows the shipped seed: if its risk routing, edge order or node types
+    change, this moves with them instead of asserting against a shape the
+    product no longer seeds. Agent ids are omitted (routing does not read them);
+    the stub backend runs the agent nodes.
     """
-    return {
-        "nodes": [
-            {"id": "implement", "role": None},
-            {"id": "risk", "role": None},
-            {
-                "id": "review",
-                "node_type": "hitl",
-                "hitl_config": {
-                    "label": "Human review",
-                    "description": "A human must review and approve a high-risk change before the PR is opened.",
-                    "claim_expiry_minutes": 60,
-                    "human_only": True,
-                },
-            },
-            {"id": "open_pr", "role": None},
-        ],
-        "edges": [
-            {"source": "implement", "target": "risk", "type": "normal"},
-            {
-                "source": "risk",
-                "target": "open_pr",
-                "type": "conditional",
-                "condition_expression": "risk_score <= `0.5`",
-            },
-            {
-                "source": "risk",
-                "target": "review",
-                "type": "conditional",
-                "condition_expression": "risk_score > `0.5`",
-            },
-            {"source": "review", "target": "open_pr", "type": "normal"},
-        ],
-    }
+    spec = seed_demo_module._GOVERNANCE_PIPELINE
+    nodes = seed_demo_module._graph_nodes(spec, {})
+    edges = seed_demo_module._edge_rows(uuid.uuid4(), spec)
+    return seed_demo_module._snapshot_graph_json(nodes, edges)
 
 
 async def test_seeded_governance_shape_routes_high_risk_into_review() -> None:
@@ -248,8 +267,10 @@ async def test_seeded_governance_shape_routes_high_risk_into_review() -> None:
     result = await compiled.ainvoke(initial_state, config)
 
     node_ids = [artifact["node_id"] for artifact in result["artifacts"]]
-    assert "review" in node_ids
-    assert "open_pr" not in node_ids
+    review_id = str(seed_demo_module.demo_node_id(seed_demo_module.DEMO_PIPELINE_NAME, "review"))
+    open_pr_id = str(seed_demo_module.demo_node_id(seed_demo_module.DEMO_PIPELINE_NAME, "open_pr"))
+    assert review_id in node_ids
+    assert open_pr_id not in node_ids
 
 
 async def test_seeded_governance_shape_routes_low_risk_straight_to_open_pr() -> None:
@@ -264,8 +285,10 @@ async def test_seeded_governance_shape_routes_low_risk_straight_to_open_pr() -> 
     result = await compiled.ainvoke(initial_state, config)
 
     node_ids = [artifact["node_id"] for artifact in result["artifacts"]]
-    assert "open_pr" in node_ids
-    assert "review" not in node_ids
+    review_id = str(seed_demo_module.demo_node_id(seed_demo_module.DEMO_PIPELINE_NAME, "review"))
+    open_pr_id = str(seed_demo_module.demo_node_id(seed_demo_module.DEMO_PIPELINE_NAME, "open_pr"))
+    assert open_pr_id in node_ids
+    assert review_id not in node_ids
 
 
 def _conditional_only_shape(order: list[dict[str, Any]]) -> dict[str, Any]:

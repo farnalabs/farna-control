@@ -32,6 +32,7 @@ from langgraph.graph import END, StateGraph
 
 from farna.connectors.base import node_routes_binding_to_connector
 from farna.core.node_output_split import DEFAULT_NODE_TYPE
+from farna.core.pipeline_engine.errors import RouterNoMatchError
 from farna.core.pipeline_engine.eval_persist_order import EvalDefDTO
 from farna.core.pipeline_engine.hitl_context import REJECT_DISPOSITION_TERMINATE, resolve_reject_disposition
 from farna.core.pipeline_engine.jmespath_eval import compile_jmespath, evaluate_jmespath_condition
@@ -494,7 +495,7 @@ def _make_gate_terminate_router(
     return _router
 
 
-class NoMatchingConditionError(ValueError):
+class NoMatchingConditionError(ValueError, RouterNoMatchError):
     """No conditional edge matched and no fallback target exists (FAR-2865).
 
     Raised at run time by :func:`_make_conditional_router` rather than silently
@@ -509,6 +510,14 @@ class NoMatchingConditionError(ValueError):
     and ``conditions`` lists every condition expression in declaration order.
     ``missing_field`` names the field a condition referenced that the state did
     not carry, when the evaluator could identify it.
+
+    It subclasses :class:`RouterNoMatchError` (and keeps ``ValueError``) so the
+    executor's existing no-match terminalization maps it to ``router_no_match`` /
+    ``router.no_match`` exactly as it does a Router node no-match. A conditional
+    edge is a routing decision like the Router primitive lowers onto the same
+    machinery; without this the run would terminalize as an unclassified
+    ``failed`` (``harness.unknown``), the inverse of the no-match contract
+    pinned by ``test_execute_router_no_match_not_classed_as_failed``.
     """
 
     def __init__(
@@ -519,6 +528,8 @@ class NoMatchingConditionError(ValueError):
         missing_field: str | None = None,
     ) -> None:
         self.node = node
+        # RouterNoMatchError's terminalization reads ``node_id``.
+        self.node_id = node
         self.conditions = conditions
         self.missing_field = missing_field
         node_part = f"node {node!r}" if node is not None else "a node"
@@ -530,12 +541,22 @@ class NoMatchingConditionError(ValueError):
 def _root_field_names(node: Any) -> list[str]:
     """Path-root field names referenced by a parsed JMESPath AST node.
 
-    Only fields at the ROOT of an expression path are returned: for
-    ``a.b.c`` that is ``a`` alone (``b``/``c`` are nested accessors), and for
+    Only fields that address the ROOT state object are returned: for ``a.b.c``
+    that is ``a`` alone (``b``/``c`` are nested accessors), and for
     ``artifacts[?node_id=='x'].passed`` it is ``artifacts`` alone (``node_id``
     and ``passed`` address elements inside the list, not the run state). That
     keeps the missing-field probe honest — it only ever claims a TOP-LEVEL state
     field is absent.
+
+    Two expression shapes need special handling or they leak element-scoped
+    names as if they were root fields:
+
+    * a ``pipe`` (``a | b.c``) evaluates its right side against the LEFT
+      side's value, so only the left side references the root state (``a``);
+    * a ``function_expression`` (``contains(map(&status, artifacts), 'ok')``)
+      takes its arguments as children, and an ``expref`` argument (``&status``,
+      ``&risk``) addresses an element inside ANOTHER argument's scope, never the
+      root — so exprefs are skipped, not recursed into.
     """
     if not isinstance(node, dict):
         return []
@@ -547,7 +568,21 @@ def _root_field_names(node: Any) -> list[str]:
     if node_type in ("subexpression", "index_expression", "projection", "filter_projection", "value_projection"):
         # Only the first child is the path root; the rest are accessors into it.
         return _root_field_names(children[0]) if children else []
-    names: list[str] = []
+    if node_type == "pipe":
+        # The right side applies to the piped value, not the root state.
+        return _root_field_names(children[0]) if children else []
+    if node_type == "expref":
+        # ``&foo`` is evaluated against an element of another argument.
+        return []
+    if node_type == "function_expression":
+        # Children are the function's arguments; skip element-scoped exprefs.
+        names: list[str] = []
+        for child in children:
+            if isinstance(child, dict) and child.get("type") == "expref":
+                continue
+            names.extend(_root_field_names(child))
+        return names
+    names = []
     for child in children:
         names.extend(_root_field_names(child))
     return names
@@ -598,7 +633,7 @@ def _make_conditional_router(
     2. *default_target* (an explicit ``default_target`` on a conditional edge).
 
     With neither, the router FAILS CLOSED with :class:`NoMatchingConditionError`
-    naming the     node and its condition expressions. It must never route to the
+    naming the node and its condition expressions. It must never route to the
     last-declared conditional target: which edge is last depends on edge order,
     so an unmatched condition could silently skip a human review gate whenever
     the review edge is declared before the fallback target (FAR-2865).

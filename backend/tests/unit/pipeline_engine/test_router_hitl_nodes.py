@@ -12,6 +12,7 @@ import pytest
 
 from farna.core.pipeline_engine.errors import RouterNoMatchError
 from farna.core.pipeline_engine.graph_cache import (
+    NoMatchingConditionError,
     RouterConfigError,
     _register_router_rule_targets,
     _validate_router_config,
@@ -527,6 +528,55 @@ async def test_execute_router_no_match_not_classed_as_failed():
 
     assert mock_finalize.await_args.kwargs["status"] != "failed"
     assert mock_finalize.await_args.kwargs["status"] == "router_no_match"
+
+
+async def test_execute_conditional_no_match_terminalizes_as_router_no_match():
+    """Prove-the-fix (FAR-2865): a conditional edge whose conditions all evaluate
+    false and has no normal/default fallback raises ``NoMatchingConditionError``.
+
+    That error must terminalize exactly like a Router node no-match — status
+    ``router_no_match``, error_code ``router.no_match`` — never an unclassified
+    ``failed`` (``harness.unknown``). Pinned at the ``executor.execute`` level,
+    which the graph/router unit tests do not exercise: without handling, the run
+    would fall through to the generic ``type(exc).__name__`` failure path.
+    """
+    run = _make_run()
+    snapshot = _make_snapshot()
+    session = _make_session(snapshot)
+    factory = _make_session_factory(session)
+    compiled = _mock_compiled_raising(
+        NoMatchingConditionError(
+            node="decider",
+            conditions=["risk_score > `0.5`", "risk_score <= `0.5`"],
+            missing_field="risk_score",
+        )
+    )
+    registry = _mock_registry()
+    settings = MagicMock(saq_run_retries=5)
+
+    with (
+        patch("farna.core.pipeline_engine.executor.async_sessionmaker", return_value=factory),
+        patch("farna.core.pipeline_engine.executor.get_run", return_value=run),
+        patch("farna.core.pipeline_engine.executor.update_run_status", new=AsyncMock()),
+        patch("farna.core.pipeline_engine.executor.finalize_cost", new=AsyncMock()) as mock_finalize,
+        patch("farna.core.pipeline_engine.executor.set_rls_org"),
+        patch("farna.core.pipeline_engine.executor.set_rls_execution_context"),
+        patch("farna.core.pipeline_engine.executor.get_or_compile", return_value=compiled),
+        patch("farna.core.pipeline_engine.executor.get_registry", return_value=registry),
+        patch("farna.core.pipeline_engine.executor.GraphValidator", new=_mock_graph_validator()),
+        patch.object(PipelineExecutor, "_check_capacity", _bypass_capacity),
+        patch("farna.settings.get_settings", return_value=settings),
+    ):
+        executor = PipelineExecutor(MagicMock())
+        # Must NOT raise — the no-match is terminalized, not propagated.
+        await executor.execute(run_id=run.id, org_id=uuid.uuid4(), input_payload={}, claim_token="tok-claim-abc")
+
+    mock_finalize.assert_awaited_once()
+    call_kwargs = mock_finalize.await_args.kwargs
+    assert call_kwargs["status"] == "router_no_match"
+    assert call_kwargs["error_code"] == "router.no_match"
+    assert call_kwargs["is_terminal"] is True
+    registry.close.assert_called_once_with(run.id)
 
 
 # ---------------------------------------------------------------------------
