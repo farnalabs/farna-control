@@ -3454,17 +3454,19 @@ jobs:
   bundle:
     name: Build and sign release bundle
     needs: [release, resume-artefacts]
-    # FAR-2745: skipped ONLY when the resume job proved the exact immutable set
-    # came back from the cache (a rejected/failed restore never reaches here, so
-    # a miss can never be mistaken for a hit). `always()` is required because
-    # resume-artefacts is intentionally skipped on a normal cut/recut; the
-    # release-success guard that `success()` used to imply is therefore stated
-    # explicitly. Every non-resumed cut/recut builds exactly as before.
+    # FAR-2745 (M3): a resume NEVER builds. `inputs.resume != true` makes the
+    # builders unconditionally skipped whenever this run is a resume - whether
+    # the resume job proved the cache or not (a failed resume must not fall back
+    # to a silent rebuild of the notarized DMGs). The proven-hit skip is no
+    # longer needed here: on a proven resume the whole job is already skipped.
+    # `always()` is required because resume-artefacts is skipped on a normal
+    # cut/recut; the release-success guard that `success()` used to imply is
+    # stated explicitly. Every non-resumed cut/recut builds exactly as before.
     if: >-
       always() &&
       (inputs.mode == 'cut' || inputs.mode == 'recut') &&
       needs.release.result == 'success' &&
-      !(inputs.resume == true && needs.resume-artefacts.outputs.proven_hit == 'true')
+      inputs.resume != true
     uses: ./.github/workflows/bundle-release.yml
     with:
       version: ${{ inputs.version }}
@@ -3484,15 +3486,17 @@ jobs:
   linux-deb:
     name: Build and validate the .deb
     needs: [release, bundle, resume-artefacts]
-    # FAR-2745: skipped only on a proven resume cache hit; otherwise exactly as
-    # before (bundle must have succeeded, hence the explicit guard that
-    # `success()` used to imply once `always()` neutralises the skipped need).
+    # FAR-2745 (M3): a resume never builds the .deb; it is restored from the
+    # immutable cache. `inputs.resume != true` skips this on ANY resume (proved
+    # or not), so a failed resume can never trigger a rebuild. On a plain
+    # cut/recut bundle must have succeeded, hence the explicit guard that
+    # `success()` used to imply once `always()` neutralises the skipped need.
     if: >-
       always() &&
       (inputs.mode == 'cut' || inputs.mode == 'recut') &&
       needs.release.result == 'success' &&
       needs.bundle.result == 'success' &&
-      !(inputs.resume == true && needs.resume-artefacts.outputs.proven_hit == 'true')
+      inputs.resume != true
     uses: ./.github/workflows/linux-deb.yml
     with:
       version: ${{ inputs.version }}
@@ -3504,7 +3508,10 @@ jobs:
   windows-native-artifacts:
     name: Build native Windows payload
     needs: release
-    if: (inputs.mode == 'cut' || inputs.mode == 'recut') && inputs.include_windows
+    # FAR-2745 (M3): a resume never builds; a Windows-scoped resume is refused
+    # outright in resume-artefacts (the cached set is Alpha Linux+macOS only),
+    # so the builder must never run on a resume either.
+    if: (inputs.mode == 'cut' || inputs.mode == 'recut') && inputs.include_windows && inputs.resume != true
     permissions:
       contents: read
       id-token: write
@@ -3519,7 +3526,8 @@ jobs:
   windows-installer:
     name: Build and sign Windows installer
     needs: [release, bundle, windows-native-artifacts]
-    if: (inputs.mode == 'cut' || inputs.mode == 'recut') && inputs.include_windows
+    # FAR-2745 (M3): a resume never builds - see windows-native-artifacts.
+    if: (inputs.mode == 'cut' || inputs.mode == 'recut') && inputs.include_windows && inputs.resume != true
     # The reusable workflow declares OIDC and attestation permissions for its
     # non-dry-run signing/attestation jobs. Permissions cannot be elevated
     # across a reusable-workflow boundary, so grant the caller the maximum
@@ -3543,16 +3551,17 @@ jobs:
   macos-installer:
     name: Build and notarize macOS ${{ matrix.architecture }} installer
     needs: [release, bundle, resume-artefacts]
-    # FAR-2745: skipped only on a proven resume cache hit. The notarized DMGs
-    # are the most expensive output in the pipeline, so rebuilding them on a
-    # resume is exactly the waste this path exists to prevent - but an
-    # unproven or missing cache entry never skips them.
+    # FAR-2745 (M3): a resume NEVER rebuilds the notarized DMGs - that is the
+    # single most expensive output and the exact waste this path exists to
+    # prevent. `inputs.resume != true` skips this on ANY resume (proved or not),
+    # so a failed resume can never fall back to a silent rebuild. On a plain
+    # cut/recut it runs exactly as before (bundle must have succeeded).
     if: >-
       always() &&
       (inputs.mode == 'cut' || inputs.mode == 'recut') &&
       needs.release.result == 'success' &&
       needs.bundle.result == 'success' &&
-      !(inputs.resume == true && needs.resume-artefacts.outputs.proven_hit == 'true')
+      inputs.resume != true
     strategy:
       fail-fast: false
       matrix:
