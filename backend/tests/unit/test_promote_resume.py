@@ -118,10 +118,16 @@ def _resolve_resume_violations(script: str) -> list[str]:
         problems.append("has no resume branch")
         return problems
     block = _resume_block(script)
-    if 'if [ "$MODE" != "promote" ]; then' not in block:
-        problems.append("does not reject resume for a non-promote mode")
+    # FAR-2745 extended resume to cut/recut. The promote branch must still be
+    # present, and an unsupported mode (dry-run) must still fail loudly.
+    if 'if [ "$MODE" = "promote" ]; then' not in block:
+        problems.append("does not branch on the promote resume mode")
+    if 'elif [ "$MODE" = "cut" ] || [ "$MODE" = "recut" ]; then' not in block:
+        problems.append("does not accept a cut/recut resume (FAR-2745)")
     if "resume_unsupported_mode" not in block:
-        problems.append("does not fail loudly on a non-promote resume")
+        problems.append("does not fail loudly on an unsupported resume mode")
+    if "A dry-run publishes nothing and must never resume." not in block:
+        problems.append("does not name dry-run as the refused resume mode")
     if '"refs/tags/${GA_TAG}"' not in block:
         problems.append("does not prove the GA tag exists on origin")
     if "git fetch --quiet --force --tags origin" not in block:
@@ -205,7 +211,8 @@ def test_resume_input_exists_and_defaults_false() -> None:
     assert "mode=promote" in resume["description"]
 
 
-def test_resume_is_rejected_for_every_non_promote_mode() -> None:
+def test_resume_is_rejected_for_an_unsupported_mode() -> None:
+    """FAR-2745 widened resume to cut/recut; dry-run is still refused loudly."""
     problems = _resolve_resume_violations(_resolve_job_run())
     assert not problems, "; ".join(problems)
     step = _job_step("resolve-target", RESOLVE_STEP)

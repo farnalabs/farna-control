@@ -11,6 +11,11 @@ name: "Release: Unified Pipeline"
 #              update release/changelog, lift freeze)
 #   dry-run  - Build + verify everything, emit artefacts as CI artefacts, publish NOTHING
 #
+# `resume=true` is not a mode of its own. With mode=cut/recut it reuses the
+# EXISTING RC tag and its already-built immutable artefacts for one exact cut
+# commit instead of minting a new RC tag (FAR-2745); with mode=promote it
+# completes a promote that already pushed the GA tag (FAR-2802).
+#
 # The bundle is built by the reusable `.github/workflows/bundle-release.yml`
 # workflow (FAR-670/FAR-675), never by a second in-repo implementation: the
 # Linux bundle construction remains in bundle-release.yml. The final cross-platform
@@ -34,7 +39,7 @@ name: "Release: Unified Pipeline"
         type: string
         required: false
       target_sha:
-        description: "Optional commit SHA to pin the release to (recut/dry-run only). Must be reachable from origin/main. Empty = origin/main, resolved once and shared by the schema gate and every publishing job. Refused for cut and promote."
+        description: "Optional commit SHA to pin the release to (recut/dry-run), and required for a cut/recut resume. Must be reachable from origin/main. Empty = origin/main, resolved once and shared by the schema gate and every publishing job. Refused for a non-resume cut and for promote."
         type: string
         required: false
       freeze:
@@ -48,7 +53,7 @@ name: "Release: Unified Pipeline"
         required: false
         default: false
       resume:
-        description: "Resume a promote that failed after the GA tag was pushed. Requires mode=promote; re-derives the release identity from the frozen GA tag and the validated RC marker."
+        description: "Resume a failed publication instead of starting a new one. With mode=cut/recut it requires target_sha and reuses the existing v<version>-rcN tag and its immutable artefacts for that exact cut commit. With mode=promote it re-derives the release identity from the frozen GA tag and the validated RC marker."
         type: boolean
         required: false
         default: false
@@ -111,42 +116,125 @@ jobs:
           }
 
           # ---------------------------------------------------------------------
-          # FAR-2802 resume path: a promote that already pushed the GA tag has
-          # no origin/main target - main has moved past the RC and the GA tag is
-          # the frozen release identity. Resolve the target from that tag so the
-          # schema gate, SBOM and attestation jobs inspect the GA commit itself,
-          # never a later main. This is also the earliest input-validation point,
-          # so a resume against any other mode is refused here.
+          # Resume (FAR-2745 for cut/recut, FAR-2802 for promote).
+          #
+          # This is the earliest input-validation point, so every combination
+          # that is not a genuine resume is refused here before any job resolves
+          # a target or reads a tag.
+          #
+          # * cut/recut resume reuses the EXISTING RC for one exact cut commit.
+          #   It requires target_sha and exactly one annotated v<VERSION>-rcN tag
+          #   whose commit is that SHA. It never mints a new RC tag, and a
+          #   different cut commit (a version bump or a recut) is refused.
+          # * promote resume re-derives the release identity from the frozen GA
+          #   tag, because main has moved past the RC and the GA tag is the
+          #   frozen release identity. The schema gate, SBOM and attestation jobs
+          #   then inspect the GA commit itself, never a later main.
           # ---------------------------------------------------------------------
           if [ "${RESUME:-false}" = "true" ]; then
-            if [ "$MODE" != "promote" ]; then
-              fail "resume_unsupported_mode" "resume=true is only valid with mode=promote (got mode '${MODE}'). cut/recut re-cut from main and must never resume a promote."
+            if [ "$MODE" = "promote" ]; then
+              if [ -z "${VERSION:-}" ]; then
+                fail "resume_version_required" "resume=true requires the version input so the frozen GA tag v<VERSION> can be resolved."
+              fi
+              GA_TAG="v${VERSION}"
+              resume_tag_rc=0
+              git ls-remote --exit-code origin "refs/tags/${GA_TAG}" >/dev/null 2>/dev/null || resume_tag_rc=$?
+              case "$resume_tag_rc" in
+                0) ;;
+                2)
+                  fail "resume_tag_missing" "resume=true requires the frozen GA tag ${GA_TAG} to exist on origin; it is absent. A first promote (no GA tag yet) must run without resume."
+                  ;;
+                *)
+                  fail "resume_tag_query_failed" "Could not query the GA tag ${GA_TAG} (git ls-remote rc=${resume_tag_rc}); refusing to resolve a release target from an unknown tag state."
+                  ;;
+              esac
+              if ! git fetch --quiet --force --tags origin; then
+                fail "resume_tag_fetch_failed" "Could not fetch tags from origin; refusing to resolve the GA tag from an unfetched ref."
+              fi
+              if ! RESUME_TARGET="$(git rev-parse --verify "${GA_TAG}^{commit}" 2>/dev/null)"; then
+                fail "resume_tag_unresolvable" "The GA tag ${GA_TAG} exists on origin but does not resolve to a commit locally."
+              fi
+              echo "Resume: resolved the release target from the frozen GA tag ${GA_TAG} at ${RESUME_TARGET}."
+              echo "target_sha=${RESUME_TARGET}" >> "$GITHUB_OUTPUT"
+              echo "target_pinned=true" >> "$GITHUB_OUTPUT"
+              exit 0
+            elif [ "$MODE" = "cut" ] || [ "$MODE" = "recut" ]; then
+              if [ -z "${VERSION:-}" ]; then
+                fail "resume_version_required" "resume=true for mode '${MODE}' requires the version input so the existing v<VERSION>-rcN tag can be identified."
+              fi
+              if [ -z "${REQUESTED_SHA:-}" ]; then
+                fail "resume_target_sha_required" "resume=true for mode '${MODE}' requires target_sha naming the exact cut commit whose existing RC is being resumed. A resume never re-derives the target from a moving branch."
+              fi
+              if ! printf '%s' "$REQUESTED_SHA" | grep -Eq '^[0-9a-fA-F]{7,40}$'; then
+                fail "target_sha_not_a_sha" "target_sha '${REQUESTED_SHA}' is not a commit SHA (expected 7-40 hexadecimal characters). A resume names the exact cut commit, never a branch or a tag."
+              fi
+              if ! git fetch --quiet --force --tags origin; then
+                fail "resume_tag_fetch_failed" "Could not fetch tags from origin; refusing to resume from an unfetched tag state."
+              fi
+              if ! git cat-file -e "${REQUESTED_SHA}^{commit}" 2>/dev/null; then
+                fail "target_sha_missing" "target_sha '${REQUESTED_SHA}' does not name a commit in this repository; a resume must name the exact cut commit that was tagged."
+              fi
+              if ! RESUME_TARGET="$(git rev-parse --verify "${REQUESTED_SHA}^{commit}" 2>/dev/null)"; then
+                fail "target_sha_missing" "target_sha '${REQUESTED_SHA}' does not resolve to a commit; refusing to resume an unspecified release."
+              fi
+              if ! printf '%s' "$RESUME_TARGET" | grep -Eq '^[0-9a-f]{40}$'; then
+                fail "target_sha_not_a_sha" "target_sha '${REQUESTED_SHA}' did not resolve to a full 40-character commit SHA (got '${RESUME_TARGET}')."
+              fi
+              if ! git fetch --quiet origin main; then
+                fail "target_fetch_failed" "Could not fetch origin/main; refusing to resume a target whose main history is unknown."
+              fi
+              if ! git merge-base --is-ancestor "$RESUME_TARGET" origin/main; then
+                if git merge-base --is-ancestor origin/main "$RESUME_TARGET"; then
+                  fail "target_sha_newer_than_main" "target_sha '${REQUESTED_SHA}' (${RESUME_TARGET}) is newer than origin/main. A release can only resume a commit that is already on main."
+                fi
+                fail "target_sha_not_on_main" "target_sha '${REQUESTED_SHA}' (${RESUME_TARGET}) is not on main's history. Only a commit reachable from origin/main can be released."
+              fi
+              GA_TAG="v${VERSION}"
+              resume_ga_rc=0
+              git ls-remote --exit-code origin "refs/tags/${GA_TAG}" >/dev/null 2>/dev/null || resume_ga_rc=$?
+              case "$resume_ga_rc" in
+                0)
+                  fail "resume_version_promoted" "version ${VERSION} is already promoted (${GA_TAG} exists on origin); a resumed ${MODE} never republishes a GA version."
+                  ;;
+                2) ;;
+                *)
+                  fail "resume_ga_tag_query_failed" "Could not query the GA tag ${GA_TAG} (git ls-remote rc=${resume_ga_rc}); refusing to resume on an unknown tag state."
+                  ;;
+              esac
+              resume_rcs=0
+              resume_listing="$(git ls-remote --tags origin "refs/tags/${GA_TAG}-rc*")" || resume_rcs=$?
+              case "$resume_rcs" in
+                0) ;;
+                2)
+                  fail "resume_rc_tag_missing" "version ${VERSION} has no v${VERSION}-rcN tag on origin; there is no RC to resume. Run a cut instead."
+                  ;;
+                *)
+                  fail "resume_rc_tag_query_failed" "Could not query v${VERSION}-rc* tags (git ls-remote rc=${resume_rcs}); refusing to resume on an unknown tag state."
+                  ;;
+              esac
+              RC_NAMES="$(printf '%s\n' "$resume_listing" | awk -F'\t' 'NF == 2 { ref = $2; sub(/\^\{\}$/, "", ref); sub(/^refs\/tags\//, "", ref); print ref }' | sort -u)"
+              if [ -z "$RC_NAMES" ]; then
+                fail "resume_rc_tag_missing" "version ${VERSION} has no v${VERSION}-rcN tag on origin; there is no RC to resume. Run a cut instead."
+              fi
+              RC_COUNT="$(printf '%s\n' "$RC_NAMES" | awk 'NF { n++ } END { print n + 0 }')"
+              if [ "$RC_COUNT" -ne 1 ]; then
+                fail "resume_rc_tag_ambiguous" "version ${VERSION} has ${RC_COUNT} RC tags on origin ($(printf '%s' "$RC_NAMES" | tr '\n' ' ')); a resume requires exactly one, pointing at ${RESUME_TARGET}. A resume is never used across a version bump or a recut."
+              fi
+              RC_TAG="${RC_NAMES}"
+              RC_TAG_COMMIT="$(printf '%s\n' "$resume_listing" | awk -F'\t' -v ref="refs/tags/${RC_TAG}^{}" '$2 == ref { print $1; exit }')"
+              if [ -z "$RC_TAG_COMMIT" ]; then
+                fail "resume_rc_tag_not_annotated" "The RC tag ${RC_TAG} is not an annotated tag; cut/recut publish annotated RC tags, so a resume cannot prove which commit it names."
+              fi
+              if [ "$RC_TAG_COMMIT" != "$RESUME_TARGET" ]; then
+                fail "resume_rc_tag_mismatch" "The RC tag ${RC_TAG} points at ${RC_TAG_COMMIT}, not the requested cut commit ${RESUME_TARGET}. A different cut commit is a different release: a resume never crosses a version bump or a recut."
+              fi
+              echo "Resume (${MODE}): reusing the existing RC tag ${RC_TAG} at ${RESUME_TARGET}."
+              echo "target_sha=${RESUME_TARGET}" >> "$GITHUB_OUTPUT"
+              echo "target_pinned=true" >> "$GITHUB_OUTPUT"
+              exit 0
+            else
+              fail "resume_unsupported_mode" "resume=true is only valid with mode=cut, recut or promote (got mode '${MODE}'). A dry-run publishes nothing and must never resume."
             fi
-            if [ -z "${VERSION:-}" ]; then
-              fail "resume_version_required" "resume=true requires the version input so the frozen GA tag v<VERSION> can be resolved."
-            fi
-            GA_TAG="v${VERSION}"
-            resume_tag_rc=0
-            git ls-remote --exit-code origin "refs/tags/${GA_TAG}" >/dev/null 2>/dev/null || resume_tag_rc=$?
-            case "$resume_tag_rc" in
-              0) ;;
-              2)
-                fail "resume_tag_missing" "resume=true requires the frozen GA tag ${GA_TAG} to exist on origin; it is absent. A first promote (no GA tag yet) must run without resume."
-                ;;
-              *)
-                fail "resume_tag_query_failed" "Could not query the GA tag ${GA_TAG} (git ls-remote rc=${resume_tag_rc}); refusing to resolve a release target from an unknown tag state."
-                ;;
-            esac
-            if ! git fetch --quiet --force --tags origin; then
-              fail "resume_tag_fetch_failed" "Could not fetch tags from origin; refusing to resolve the GA tag from an unfetched ref."
-            fi
-            if ! RESUME_TARGET="$(git rev-parse --verify "${GA_TAG}^{commit}" 2>/dev/null)"; then
-              fail "resume_tag_unresolvable" "The GA tag ${GA_TAG} exists on origin but does not resolve to a commit locally."
-            fi
-            echo "Resume: resolved the release target from the frozen GA tag ${GA_TAG} at ${RESUME_TARGET}."
-            echo "target_sha=${RESUME_TARGET}" >> "$GITHUB_OUTPUT"
-            echo "target_pinned=true" >> "$GITHUB_OUTPUT"
-            exit 0
           fi
 
           # A pin is coherent only for the modes that publish exactly one chosen
@@ -221,7 +309,11 @@ jobs:
         run: |
           set -euo pipefail
           if [ "${RESUME:-false}" = "true" ]; then
-            source="the frozen GA tag v${VERSION} (resume)"
+            if [ "$MODE" = "promote" ]; then
+              source="the frozen GA tag v${VERSION} (resume)"
+            else
+              source="the existing v${VERSION} RC tag at a resumed cut commit (resume)"
+            fi
           elif [ "$TARGET_PINNED" = "true" ]; then
             source="pinned via the target_sha workflow input"
           else
