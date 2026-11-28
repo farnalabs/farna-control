@@ -1420,9 +1420,15 @@ jobs:
           #    it and clobber the assets it is regenerating. macos-staple-retry.yml
           #    sets run-name to 'Retry staple v<version>', so the active runs are
           #    filtered by the version token in the run title.
+          #    gh's --status is SINGLE-VALUED (the last occurrence wins), so
+          #    `--status queued --status in_progress` would return only the
+          #    in-progress runs and make a just-dispatched, still-queued staple
+          #    retry invisible - the realistic window, because macOS runners
+          #    queue for a long time. List recent runs of every status and let
+          #    the Python filter below select the active ones.
           runs_json="$(gh run list --repo "$REPO" \
             --workflow macos-staple-retry.yml \
-            --status queued --status in_progress --limit 100 \
+            --limit 100 \
             --json databaseId,status,displayTitle 2>&1)" || {
               echo "::error::[resume_staple_query_failed] Could not query macos-staple-retry.yml runs; refusing to resume on unknown staple state."
               exit 1

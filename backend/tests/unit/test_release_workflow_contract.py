@@ -3367,6 +3367,11 @@ def test_refuse_resume_step_is_wired_and_fails_closed() -> None:
     assert "macos-staple-retry.yml" in script
     assert "displayTitle" in script
     assert "[resume_staple_in_progress]" in script
+    # FAR-2745 (M1): gh's --status is single-valued (last flag wins), so a
+    # status filter can hide a queued run. The query must return every status
+    # and filter in Python.
+    executed = "\n".join(line for line in script.splitlines() if not line.lstrip().startswith("#"))
+    assert "--status" not in executed
     # Fail closed: an unknown release/staple state refuses rather than proceeding.
     assert "[resume_release_query_failed]" in script
     assert "[resume_staple_query_failed]" in script
@@ -3379,10 +3384,37 @@ def _resume_resumable_stub_bin(tmp_path: Path, *, release_exists: bool, runs_pat
     bin_dir.mkdir()
     release_exit = 0 if release_exists else 1
     release_body = "release exists" if release_exists else "release not found"
-    _write_stub(
-        bin_dir / "gh",
-        f'#!/usr/bin/env bash\nif [ "$1 $2" = "release view" ]; then\n  printf "%s\\n" "{release_body}" >&2\n  exit {release_exit}\nfi\nif [ "$1 $2" = "run list" ]; then\n  cat "$FAKE_RUNS_JSON"\n  exit 0\nfi\nprintf "unexpected gh call: %s\\n" "$*" >&2; exit 99\n',
+    # FAR-2745 (M1): the `run list` stub reproduces gh's REAL single-valued
+    # `--status` semantics (the last occurrence wins) and records its argv, so a
+    # regression back to `--status queued --status in_progress` makes a queued
+    # run invisible exactly as it does in production - and the test says so.
+    stub = (
+        "#!/usr/bin/env bash\n"
+        'printf "%s\\n" "$*" >>"$FAKE_GH_CALLS"\n'
+        'if [ "$1 $2" = "release view" ]; then\n'
+        f'  printf "%s\\n" "{release_body}" >&2\n'
+        f"  exit {release_exit}\n"
+        "fi\n"
+        'if [ "$1 $2" = "run list" ]; then\n'
+        '  status=""\n'
+        '  prev=""\n'
+        '  for arg in "$@"; do\n'
+        '    if [ "$prev" = "--status" ]; then status="$arg"; fi\n'
+        '    prev="$arg"\n'
+        "  done\n"
+        '  FAKE_STATUS="$status" python3 - "$FAKE_RUNS_JSON" <<\'PY\'\n'
+        "import json, os, sys\n"
+        "runs = json.load(open(sys.argv[1], encoding='utf-8'))\n"
+        "status = os.environ.get('FAKE_STATUS') or ''\n"
+        "if status:\n"
+        "    runs = [r for r in runs if r.get('status') == status]\n"
+        "print(json.dumps(runs))\n"
+        "PY\n"
+        "  exit 0\n"
+        "fi\n"
+        'printf "unexpected gh call: %s\\n" "$*" >&2; exit 99\n'
     )
+    _write_stub(bin_dir / "gh", stub)
     _write_stub(bin_dir / "python3", "#!/usr/bin/env bash\nexec " + shlex.quote(Path(sys.executable).as_posix()) + ' "$@"\n')
     return bin_dir
 
@@ -3400,6 +3432,7 @@ def _run_refuse_resume_step(tmp_path: Path, *, release_exists: bool, runs_json: 
         "REPO": "farnalabs/farna-control",
         "VERSION": "1.2.3",
         "FAKE_RUNS_JSON": _posix_path(runs_path),
+        "FAKE_GH_CALLS": _posix_path(tmp_path / "gh-calls.log"),
     }
     return _run_step_with_stubs(script_path, bin_dir, cwd=tmp_path, env=env)
 
@@ -3418,12 +3451,40 @@ def test_refuse_resume_step_refuses_when_the_release_already_exists(tmp_path: Pa
     assert "[resume_release_exists]" in completed.stdout
 
 
-def test_refuse_resume_step_refuses_when_a_staple_for_this_version_is_active(tmp_path: Path) -> None:
-    runs = json.dumps([{"databaseId": 222, "status": "in_progress", "displayTitle": "Retry staple v1.2.3"}])
+@pytest.mark.parametrize("status", ["queued", "in_progress", "requested", "waiting", "pending"])
+def test_refuse_resume_step_refuses_when_a_staple_for_this_version_is_active(tmp_path: Path, status: str) -> None:
+    """FAR-2745 (M1): a QUEUED run must be visible, not just an in-progress one.
+
+    The stub reproduces gh's single-valued ``--status`` semantics, so a
+    regression that filters on ``--status in_progress`` returns nothing for a
+    queued run and this test fails.
+    """
+    runs = json.dumps([{"databaseId": 222, "status": status, "displayTitle": "Retry staple v1.2.3"}])
     completed = _run_refuse_resume_step(tmp_path, release_exists=False, runs_json=runs)
-    assert completed.returncode == 1
+    assert completed.returncode == 1, completed.stdout + completed.stderr
     assert "[resume_staple_in_progress]" in completed.stdout
     assert "222" in completed.stdout
+
+
+def test_refuse_resume_step_never_filters_the_staple_query_by_one_status(tmp_path: Path) -> None:
+    """FAR-2745 (M1): gh's ``--status`` is single-valued, so any filter hides a
+    run in a different state. The step must list every status and let its own
+    Python filter select the active ones."""
+    runs = json.dumps([{"databaseId": 444, "status": "queued", "displayTitle": "Retry staple v1.2.3"}])
+    completed = _run_refuse_resume_step(tmp_path, release_exists=False, runs_json=runs)
+    assert completed.returncode == 1, completed.stdout + completed.stderr
+    assert "[resume_staple_in_progress]" in completed.stdout
+
+    calls = (tmp_path / "gh-calls.log").read_text(encoding="utf-8")
+    run_list_calls = [line for line in calls.splitlines() if line.startswith("run list")]
+    assert run_list_calls, f"the step never queried the staple runs: {calls!r}"
+    for call in run_list_calls:
+        argv = call.split()
+        status_flags = argv.count("--status")
+        # Either no status filter (every status returned) or exactly one query
+        # per status: more than one --status flag on a single invocation would
+        # silently drop all but the last.
+        assert status_flags <= 1, f"gh rejected/misread a multi-valued --status: {call}"
 
 
 def test_refuse_resume_step_ignores_a_staple_for_another_version(tmp_path: Path) -> None:
