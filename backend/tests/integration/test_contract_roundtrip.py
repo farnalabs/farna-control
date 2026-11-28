@@ -16,16 +16,26 @@ the executable proof that a wire key and its declared type agree end-to-end.
 
 Because a fixed sample would never touch the route a PR actually changed, the
 sample is paired with a RATCHET. The inventory is every operation in the app's
-OpenAPI document, each mapped to the module that defines its handler. A route
-that belongs to an API module changed by this PR must either have a round-trip
-case or be listed in ``tests/architecture/contract_roundtrip_baseline.json`` as
-"no case yet". That baseline is shrink-only in practice: a new route in a
-changed module cannot be silently excluded by a gate that never looks at it.
+OpenAPI document, each mapped to the module AND function that defines its
+handler. The ratchet is derived from the DIFF: the changed line ranges of each
+``backend/src/farna/api/`` file this PR touched are resolved to the handler
+functions they fall inside (or added), and a route whose handler changed or is
+new must have a round-trip case. ``tests/architecture/contract_roundtrip_baseline.json``
+lists the routes that predate the mechanism and are unchanged; it can never
+excuse a changed handler.
+
+Module-level granularity was the original design and it was inert: the baseline
+listed 682 of the 685 routes, so "a route in a changed module needs a case"
+either demanded a case for every route in a large module or was vacuous. Handler
+granularity makes the control precise - a one-line edit to the handler behind a
+baselined route is a failure, while an untouched sibling route in the same file
+is not.
 
 A negative case proves the checker actually catches the defect class it exists
 for: a camelCase key where the contract declares snake_case (and vice versa) is
-reported, never silently accepted. A second, pure test proves the ratchet
-predicate itself fails on an uncovered changed route.
+reported, never silently accepted. Further pure tests prove the diff parser, the
+handler resolver and the ratchet predicate itself fail on a changed handler with
+no case.
 
 The limitation is real and documented in ``docs/testing/transport-policy.md``:
 this catches OUR drift. It cannot see a provider changing its payload — that is
@@ -34,9 +44,11 @@ FAR-2703.
 
 from __future__ import annotations
 
+import ast
 import json
 import os
 import re
+import subprocess
 import uuid
 from dataclasses import dataclass
 from pathlib import Path
@@ -50,14 +62,22 @@ from farna.auth.jwt import create_access_token
 pytestmark = pytest.mark.integration
 
 _VALID_32 = "a" * 32
-_SCHEMA_TS = Path(__file__).resolve().parents[3] / "frontend" / "src" / "lib" / "api" / "schema.ts"
+_REPO_ROOT = Path(__file__).resolve().parents[3]
+_SCHEMA_TS = _REPO_ROOT / "frontend" / "src" / "lib" / "api" / "schema.ts"
 _ROUNDTRIP_BASELINE = Path(__file__).resolve().parents[1] / "architecture" / "contract_roundtrip_baseline.json"
 
 #: CI sets this to the newline-separated repo paths of the API files this PR
 #: changed (``backend/src/farna/api/...``). When it is unset no module is
 #: considered changed, so the ratchet is a no-op locally - the pure predicate
-#: test below still proves the rule.
+#: tests below still prove the rule.
 CHANGED_API_FILES_ENV = "FARNA_CONTRACT_CHANGED_API_FILES"
+
+#: CI sets this to the same base revision it diffed for the file list above.
+#: The changed line ranges (and therefore the changed HANDLERS) are derived from
+#: ``git diff --unified=0 <base> HEAD``. Without it the ratchet cannot know which
+#: handler changed and fails closed rather than falling back to module
+#: granularity (which the baseline made inert).
+BASE_REF_ENV = "FARNA_CONTRACT_BASE_REF"
 
 #: Only the API package owns route handlers; a change anywhere else cannot
 #: introduce an uncovered route, and CI diffs exactly this prefix.
@@ -341,19 +361,24 @@ def _openapi_response_schema(app_schema: dict[str, Any], path: str, method: str)
 # ---------------------------------------------------------------------------
 @dataclass(frozen=True, order=True)
 class ApiRoute:
-    """One OpenAPI operation and the module that defines its handler."""
+    """One OpenAPI operation and the module/function that defines its handler."""
 
     method: str  # lowercase, as it appears in the OpenAPI document
     path: str
     module: str  # ``farna.api.routes.foo``, or "" when it cannot be resolved
+    handler: str = ""  # the handler function name, or "" when unresolvable
 
     @property
     def route_id(self) -> str:
         return f"{self.method} {self.path}"
 
+    @property
+    def handler_ref(self) -> str:
+        return f"{self.module or '<unknown>'}.{self.handler or '<unknown>'}"
 
-def _endpoint_modules(routes: Any) -> dict[tuple[str, str], str]:
-    """``{(method, path): module}`` from the live route table.
+
+def _endpoint_map(routes: Any) -> dict[tuple[str, str], tuple[str, str]]:
+    """``{(method, path): (module, handler_name)}`` from the live route table.
 
     FastAPI 0.12x wraps included routers in a lazy ``_IncludedRouter`` whose
     real routes live on ``original_router``; recursing covers that and any
@@ -361,14 +386,16 @@ def _endpoint_modules(routes: Any) -> dict[tuple[str, str], str]:
     """
     from fastapi.routing import APIRoute
 
-    found: dict[tuple[str, str], str] = {}
+    found: dict[tuple[str, str], tuple[str, str]] = {}
 
     def walk(items: Any) -> None:
         for route in items:
             if isinstance(route, APIRoute):
-                module = getattr(route.endpoint, "__module__", "") or ""
+                endpoint = route.endpoint
+                module = getattr(endpoint, "__module__", "") or ""
+                handler = getattr(endpoint, "__name__", "") or ""
                 for method in route.methods:
-                    found[(method.lower(), route.path)] = module
+                    found[(method.lower(), route.path)] = (module, handler)
             elif hasattr(route, "original_router"):
                 walk(route.original_router.routes)
             elif hasattr(route, "routes"):
@@ -379,17 +406,18 @@ def _endpoint_modules(routes: Any) -> dict[tuple[str, str], str]:
 
 
 def api_inventory() -> list[ApiRoute]:
-    """Every operation the app publishes, each mapped to its handler module."""
+    """Every operation the app publishes, each mapped to its handler."""
     from farna.api.main import app
 
     app_schema = app.openapi()
-    modules = _endpoint_modules(app.routes)
+    endpoints = _endpoint_map(app.routes)
     routes: list[ApiRoute] = []
     for path, operations in app_schema["paths"].items():
         for method in operations:
             if method.lower() not in _OPENAPI_METHODS:
                 continue
-            routes.append(ApiRoute(method=method.lower(), path=path, module=modules.get((method.lower(), path), "")))
+            module, handler = endpoints.get((method.lower(), path), ("", ""))
+            routes.append(ApiRoute(method=method.lower(), path=path, module=module, handler=handler))
     return sorted(routes)
 
 
@@ -402,45 +430,171 @@ def _load_roundtrip_baseline() -> set[str]:
     return set(payload["uncovered_routes"])
 
 
-def _module_matches(route_module: str, changed_module: str) -> bool:
-    """True when *route_module* is *changed_module* or lives inside it."""
-    return route_module == changed_module or route_module.startswith(f"{changed_module}.")
-
-
 def ratchet_findings(
     inventory: list[ApiRoute],
     covered: set[str],
     baseline: set[str],
-    changed_modules: set[str],
+    changed_handlers: set[tuple[str, str]],
 ) -> list[str]:
-    """Routes that a changed module owns but neither a case nor the baseline covers.
+    """Routes the round-trip gate must reject.
 
-    Pure by design: the negative test drives it with synthetic data, so the rule
+    Two distinct failures, both named precisely:
+
+    * a route whose HANDLER changed or was added this PR has no case - the
+      baseline cannot excuse it, because the baseline exists only for routes
+      that predate the mechanism and are untouched (this is the finding that
+      module-level granularity could not express);
+    * a route with no case that is neither baselined nor changed - an inventory
+      entry nobody declared (e.g. someone deleted a baseline entry).
+
+    Pure by design: the negative tests drive it with synthetic data, so the rule
     is proven even when a local run changes no API file.
     """
     findings: list[str] = []
     for route in inventory:
-        if route.route_id in covered or route.route_id in baseline:
+        if route.route_id in covered:
             continue
-        if any(_module_matches(route.module, changed) for changed in changed_modules):
-            findings.append(f"{route.route_id} (handler in {route.module or '<unknown>'}): no round-trip case and not in {_ROUNDTRIP_BASELINE.name}")
+        if (route.module, route.handler) in changed_handlers:
+            findings.append(f"{route.route_id} (handler {route.handler_ref} changed or added): no round-trip case")
+        elif route.route_id in baseline:
+            continue
+        else:
+            findings.append(f"{route.route_id} (handler {route.handler_ref} unchanged): no round-trip case and not in {_ROUNDTRIP_BASELINE.name}")
     return findings
 
 
-def changed_api_modules() -> set[str]:
-    """The handler modules this PR touched, from the CI-provided file list."""
+def changed_api_files() -> list[str]:
+    """The repo-relative API source paths this PR touched (CI-provided)."""
     raw = os.environ.get(CHANGED_API_FILES_ENV, "")
-    modules: set[str] = set()
+    files: list[str] = []
     for line in raw.replace(",", "\n").splitlines():
         path = line.strip()
         if not path.startswith(API_SOURCE_PREFIX) or not path.endswith(".py"):
             continue
-        relative = path[len("backend/src/") : -len(".py")]
-        parts = relative.split("/")
-        if parts[-1] == "__init__":
-            parts = parts[:-1]
-        modules.add(".".join(parts))
-    return modules
+        if path not in files:
+            files.append(path)
+    return files
+
+
+def _module_for_file(path: str) -> str:
+    """``backend/src/farna/api/routes/foo.py`` -> ``farna.api.routes.foo``."""
+    relative = path[len("backend/src/") : -len(".py")]
+    parts = relative.split("/")
+    if parts[-1] == "__init__":
+        parts = parts[:-1]
+    return ".".join(parts)
+
+
+def changed_api_modules() -> set[str]:
+    """The handler modules this PR touched, from the CI-provided file list."""
+    return {_module_for_file(path) for path in changed_api_files()}
+
+
+# ---------------------------------------------------------------------------
+# Diff -> changed handlers
+# ---------------------------------------------------------------------------
+_HUNK_RE = re.compile(r"^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@")
+_DIFF_FILE_RE = re.compile(r"^\+\+\+ b/(.+)$")
+
+
+def diff_line_ranges(diff_text: str) -> dict[str, list[tuple[int, int]]]:
+    """New-file changed line ranges per repo-relative path, from a ``-U0`` diff.
+
+    With ``--unified=0`` each hunk is exactly the added/changed region, so the
+    ranges are precise. A pure deletion (``+c,0``) removes lines *after* new
+    line ``c``; recording both ``c`` and ``c+1`` keeps the enclosing handler in
+    scope without flagging an unrelated one.
+    """
+    ranges: dict[str, list[tuple[int, int]]] = {}
+    current: str | None = None
+    for line in diff_text.splitlines():
+        file_match = _DIFF_FILE_RE.match(line)
+        if file_match:
+            current = file_match.group(1)
+            ranges.setdefault(current, [])
+            continue
+        if line.startswith("+++ /dev/null"):
+            current = None
+            continue
+        hunk = _HUNK_RE.match(line)
+        if hunk is None or current is None:
+            continue
+        start = int(hunk.group(1))
+        count = int(hunk.group(2) or 1)
+        if count == 0:
+            ranges[current].append((start, start))
+            ranges[current].append((start + 1, start + 1))
+        else:
+            ranges[current].append((start, start + count - 1))
+    return {path: spans for path, spans in ranges.items() if spans}
+
+
+def _function_spans(source: str) -> list[tuple[str, int, int]]:
+    """``(name, first_line, last_line)`` for every function in *source*.
+
+    Decorators are part of the definition: a change to ``@router.post(...)``
+    changes the route even though the ``def`` line is untouched. Nested
+    definitions are included so a handler that is a closure is still resolvable;
+    a duplicate name only over-approximates, which is the safe direction.
+    """
+    tree = ast.parse(source)
+    spans: list[tuple[str, int, int]] = []
+    for node in ast.walk(tree):
+        if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef):
+            start = min([decorator.lineno for decorator in node.decorator_list] + [node.lineno])
+            spans.append((node.name, start, node.end_lineno or node.lineno))
+    return spans
+
+
+def handlers_touched_by(diff_text: str, sources: dict[str, str]) -> set[tuple[str, str]]:
+    """``(module, handler)`` for every handler the diff changed or added.
+
+    *sources* maps a repo-relative API path to its NEW file content. A path that
+    appears in the diff with no parsed hunk (a mode-only change, or a diff shape
+    this parser does not understand) fails closed: every handler in that file is
+    treated as changed, so the gate demands a case rather than silently passing.
+    """
+    ranges = diff_line_ranges(diff_text)
+    touched: set[tuple[str, str]] = set()
+    for path, source in sources.items():
+        spans = _function_spans(source)
+        path_ranges = ranges.get(path)
+        if not path_ranges:
+            touched.update((_module_for_file(path), name) for name, _start, _end in spans)
+            continue
+        module = _module_for_file(path)
+        for name, start, end in spans:
+            if any(span_start <= end and span_end >= start for span_start, span_end in path_ranges):
+                touched.add((module, name))
+    return touched
+
+
+def _git_diff(base_ref: str, paths: list[str]) -> str:
+    completed = subprocess.run(  # noqa: S603 - fixed argv, no shell; base ref is CI-provided and paths are repo-relative
+        ["git", "diff", "--unified=0", "--no-color", base_ref, "HEAD", "--", *paths],  # noqa: S607 - git on PATH, as every other repo check does
+        cwd=_REPO_ROOT,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert completed.returncode == 0, f"git diff {base_ref} HEAD failed, so the contract ratchet cannot tell which handler changed: {completed.stderr.strip() or completed.stdout.strip()}"
+    return completed.stdout
+
+
+def changed_handlers() -> set[tuple[str, str]]:
+    """The ``(module, handler)`` pairs this PR changed or added.
+
+    Derived from the diff, not from the changed-file list: a file-level signal
+    would demand a case for every route in a large module and is what made the
+    original ratchet inert against a 682-route baseline.
+    """
+    files = changed_api_files()
+    if not files:
+        return set()
+    base_ref = os.environ.get(BASE_REF_ENV, "").strip()
+    assert base_ref, f"{CHANGED_API_FILES_ENV} names changed API files but {BASE_REF_ENV} is unset: without the base revision the ratchet cannot derive which HANDLER changed, and falling back to module granularity is the inert gate this control replaced. CI must pass the same base ref it diffed."
+    sources = {path: (_REPO_ROOT / path).read_text(encoding="utf-8") for path in files if (_REPO_ROOT / path).exists()}
+    return handlers_touched_by(_git_diff(base_ref, files), sources)
 
 
 # ---------------------------------------------------------------------------
@@ -623,52 +777,81 @@ def test_roundtrip_baseline_only_lists_real_uncovered_routes() -> None:
     assert baseline <= set(uncovered), "baseline entries must be routes without a case"
 
 
-def test_ratchet_flags_an_uncovered_route_in_a_changed_module() -> None:
-    """The predicate: changed module + no case + not baselined == failure.
+def test_ratchet_flags_an_uncovered_changed_handler() -> None:
+    """The predicate: changed handler + no case == failure (baseline or not).
 
     Synthetic data on purpose - this proves the rule on every run, including a
     local one where no API file changed.
     """
     inventory = [
-        ApiRoute("get", "/api/v1/touched", "farna.api.routes.touched"),
-        ApiRoute("get", "/api/v1/touched/baselined", "farna.api.routes.touched"),
-        ApiRoute("get", "/api/v1/untouched", "farna.api.routes.untouched"),
+        ApiRoute("get", "/api/v1/touched", "farna.api.routes.touched", "touched_route"),
+        ApiRoute("get", "/api/v1/touched/baselined", "farna.api.routes.touched", "baselined_route"),
+        ApiRoute("get", "/api/v1/untouched", "farna.api.routes.untouched", "untouched_route"),
     ]
-    covered = {"get /api/v1/untouched", "get /api/v1/touched/baselined"}
-    baseline = {"get /api/v1/touched/baselined"}
+    covered = {"get /api/v1/untouched"}
+    baseline = {"get /api/v1/touched", "get /api/v1/touched/baselined"}
 
-    findings = ratchet_findings(inventory, covered, baseline, {"farna.api.routes.touched"})
-    assert findings == ["get /api/v1/touched (handler in farna.api.routes.touched): no round-trip case and not in contract_roundtrip_baseline.json"]
+    changed = {("farna.api.routes.touched", "touched_route")}
+    findings = ratchet_findings(inventory, covered, baseline, changed)
+    assert findings == ["get /api/v1/touched (handler farna.api.routes.touched.touched_route changed or added): no round-trip case"]
 
-    # A package change covers everything beneath it.
-    assert ratchet_findings(inventory, covered, baseline, {"farna.api.routes"}) == findings
-
-    # No changed module: nothing to ratchet.
+    # Nothing changed: the same inventory is fully accounted for by cases and
+    # baseline entries, so an unchanged PR is not blocked by the inventory.
     assert not ratchet_findings(inventory, covered, baseline, set())
+
+
+def test_an_undeclared_uncovered_route_is_flagged() -> None:
+    """A route with no case that is neither changed nor baselined is still named.
+
+    Otherwise deleting a baseline entry for an unchanged route would silently
+    drop it from the control.
+    """
+    inventory = [ApiRoute("get", "/api/v1/undeclared", "farna.api.routes.x", "x_route")]
+
+    findings = ratchet_findings(inventory, set(), set(), set())
+
+    assert findings == ["get /api/v1/undeclared (handler farna.api.routes.x.x_route unchanged): no round-trip case and not in contract_roundtrip_baseline.json"]
+
+
+def test_a_changed_handler_is_not_excused_by_the_baseline() -> None:
+    """Finding: 682 of 685 routes were baselined, so module-level gating was inert.
+
+    Once the ratchet resolves the diff to a HANDLER, a one-line change to the
+    function behind a baselined route must fail. This is the test that would
+    have caught the inert gate.
+    """
+    inventory = [ApiRoute("get", "/api/v1/old", "farna.api.routes.old", "old_route")]
+    baseline = {"get /api/v1/old"}
+
+    findings = ratchet_findings(inventory, set(), baseline, {("farna.api.routes.old", "old_route")})
+
+    assert findings == ["get /api/v1/old (handler farna.api.routes.old.old_route changed or added): no round-trip case"]
 
 
 def test_an_unrelated_sampled_route_does_not_cover_a_changed_route() -> None:
     """A green sample must not vouch for a different route in the same module."""
     inventory = [
-        ApiRoute("get", "/api/v1/touched", "farna.api.routes.touched"),
-        ApiRoute("get", "/api/v1/touched/sampled", "farna.api.routes.touched"),
+        ApiRoute("get", "/api/v1/touched", "farna.api.routes.touched", "touched_route"),
+        ApiRoute("get", "/api/v1/touched/sampled", "farna.api.routes.touched", "sampled_route"),
     ]
     covered = {"get /api/v1/touched/sampled"}
-    findings = ratchet_findings(inventory, covered, set(), {"farna.api.routes.touched"})
+    findings = ratchet_findings(inventory, covered, set(), {("farna.api.routes.touched", "touched_route")})
 
-    assert findings == ["get /api/v1/touched (handler in farna.api.routes.touched): no round-trip case and not in contract_roundtrip_baseline.json"]
+    assert findings == ["get /api/v1/touched (handler farna.api.routes.touched.touched_route changed or added): no round-trip case"]
 
 
-def test_an_explicitly_baselined_route_is_tolerated() -> None:
-    """The baseline is the documented escape hatch, but only route by route."""
+def test_an_unchanged_baselined_route_is_tolerated() -> None:
+    """The baseline covers only routes that predate the mechanism, handler by handler."""
     inventory = [
-        ApiRoute("get", "/api/v1/touched", "farna.api.routes.touched"),
-        ApiRoute("get", "/api/v1/touched/other", "farna.api.routes.touched"),
+        ApiRoute("get", "/api/v1/touched", "farna.api.routes.touched", "touched_route"),
+        ApiRoute("get", "/api/v1/touched/other", "farna.api.routes.touched", "other_route"),
     ]
-    baseline = {"get /api/v1/touched"}
-    findings = ratchet_findings(inventory, set(), baseline, {"farna.api.routes.touched"})
+    baseline = {"get /api/v1/touched", "get /api/v1/touched/other"}
+    changed = {("farna.api.routes.touched", "other_route")}
 
-    assert findings == ["get /api/v1/touched/other (handler in farna.api.routes.touched): no round-trip case and not in contract_roundtrip_baseline.json"]
+    findings = ratchet_findings(inventory, set(), baseline, changed)
+
+    assert findings == ["get /api/v1/touched/other (handler farna.api.routes.touched.other_route changed or added): no round-trip case"]
 
 
 def test_changed_api_modules_reads_the_ci_file_list(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -683,14 +866,94 @@ def test_changed_api_modules_reads_the_ci_file_list(monkeypatch: pytest.MonkeyPa
     assert modules == {"farna.api.routes.agents", "farna.api.routes"}
 
 
-def test_changed_api_routes_are_covered_or_baselined() -> None:
-    """Gate: every route in a changed API module has a case or a baseline entry."""
-    changed = changed_api_modules()
-    if not changed:
-        pytest.skip(f"no {CHANGED_API_FILES_ENV} supplied - no API module changed, so there is nothing to ratchet")
+def test_changed_handlers_are_derived_from_the_diff() -> None:
+    """A hunk is resolved to the handler that encloses it, from the NEW file.
 
-    findings = ratchet_findings(api_inventory(), _covered_route_ids(), _load_roundtrip_baseline(), changed)
-    assert not findings, "A route in a changed API module has no contract round-trip case:\n  " + "\n  ".join(findings) + "\nAdd it to SAMPLED_ROUTES (with a real payload) or, only for a pre-existing gap outside this change's scope, to contract_roundtrip_baseline.json and say why in the PR."
+    This is the mechanism that makes the gate precise: a change to
+    ``route_b``'s body (a one-line ``return``) must name ``route_b`` only, so a
+    sibling route in the same file is not dragged in and a baselined route is
+    not silently excused.
+    """
+    source = "from fastapi import APIRouter\n\nrouter = APIRouter()\n\n\n@router.get('/a')\nasync def route_a():\n    return 1\n\n\n@router.get('/b')\nasync def route_b():\n    return 2\n"
+    diff = "diff --git a/backend/src/farna/api/routes/demo.py b/backend/src/farna/api/routes/demo.py\nindex 1111111..2222222 100644\n--- a/backend/src/farna/api/routes/demo.py\n+++ b/backend/src/farna/api/routes/demo.py\n@@ -13 +13 @@\n-    return 2\n+    return 3\n"
+
+    touched = handlers_touched_by(diff, {"backend/src/farna/api/routes/demo.py": source})
+
+    assert touched == {("farna.api.routes.demo", "route_b")}
+
+
+def test_a_whole_new_handler_is_derived_from_an_added_file() -> None:
+    """An added route's handler is ``+`` lines only, and must still be caught."""
+    source = "from fastapi import APIRouter\n\nrouter = APIRouter()\n\n\n@router.post('/a')\nasync def create_a():\n    return 1\n"
+    diff = (
+        "diff --git a/backend/src/farna/api/routes/demo.py b/backend/src/farna/api/routes/demo.py\n"
+        "new file mode 100644\n"
+        "--- /dev/null\n"
+        "+++ b/backend/src/farna/api/routes/demo.py\n"
+        "@@ -0,0 +1,8 @@\n"
+        "+from fastapi import APIRouter\n"
+        "+\n"
+        "+router = APIRouter()\n"
+        "+\n"
+        "+\n"
+        "+@router.post('/a')\n"
+        "+async def create_a():\n"
+        "+    return 1\n"
+    )
+
+    touched = handlers_touched_by(diff, {"backend/src/farna/api/routes/demo.py": source})
+
+    assert touched == {("farna.api.routes.demo", "create_a")}
+
+
+def test_a_decorator_only_change_names_the_handler() -> None:
+    """Rotating the verb in ``@router.post`` is a route change, not a no-op.
+
+    ``--unified=0`` reports the decorator line; the function's span starts at
+    its first decorator, so a decorator-only hunk must resolve to the handler.
+    """
+    source = "from fastapi import APIRouter\n\nrouter = APIRouter()\n\n\n@router.put('/a')\nasync def replace_a():\n    return 1\n"
+    diff = "diff --git a/backend/src/farna/api/routes/demo.py b/backend/src/farna/api/routes/demo.py\n--- a/backend/src/farna/api/routes/demo.py\n+++ b/backend/src/farna/api/routes/demo.py\n@@ -6 +6 @@\n-@router.post('/a')\n+@router.put('/a')\n"
+
+    touched = handlers_touched_by(diff, {"backend/src/farna/api/routes/demo.py": source})
+
+    assert touched == {("farna.api.routes.demo", "replace_a")}
+
+
+def test_a_change_outside_every_handler_names_none() -> None:
+    """A module-level import edit must not demand a case for its routes."""
+    source = "import json\n\nfrom fastapi import APIRouter\n\nrouter = APIRouter()\n\n\n@router.get('/a')\nasync def route_a():\n    return 1\n"
+    diff = "diff --git a/backend/src/farna/api/routes/demo.py b/backend/src/farna/api/routes/demo.py\n--- a/backend/src/farna/api/routes/demo.py\n+++ b/backend/src/farna/api/routes/demo.py\n@@ -1,0 +2 @@\n+import json\n"
+
+    assert handlers_touched_by(diff, {"backend/src/farna/api/routes/demo.py": source}) == set()
+
+
+def test_an_unparsable_diff_fails_closed_for_that_file() -> None:
+    """No hunk (mode-only change, unknown diff shape) must not mean "nothing changed"."""
+    source = "from fastapi import APIRouter\n\nrouter = APIRouter()\n\n\n@router.get('/a')\nasync def route_a():\n    return 1\n"
+    diff = "diff --git a/backend/src/farna/api/routes/demo.py b/backend/src/farna/api/routes/demo.py\nold mode 100644\nnew mode 100755\n"
+
+    touched = handlers_touched_by(diff, {"backend/src/farna/api/routes/demo.py": source})
+
+    assert touched == {("farna.api.routes.demo", "route_a")}
+
+
+def test_changed_handlers_requires_a_base_ref_when_files_are_named(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Without a base ref the ratchet cannot know which handler changed: fail closed."""
+    monkeypatch.setenv(CHANGED_API_FILES_ENV, "backend/src/farna/api/routes/agents.py")
+    monkeypatch.delenv(BASE_REF_ENV, raising=False)
+
+    with pytest.raises(AssertionError, match=BASE_REF_ENV):
+        changed_handlers()
+
+
+def test_changed_api_routes_are_covered_or_baselined() -> None:
+    """Gate: every route whose handler changed or was added has a round-trip case."""
+    if not changed_api_files():
+        pytest.skip(f"no {CHANGED_API_FILES_ENV} supplied - no API file changed, so there is nothing to ratchet")
+
+    findings = ratchet_findings(api_inventory(), _covered_route_ids(), _load_roundtrip_baseline(), changed_handlers())
+    assert not findings, "A route whose handler changed or was added has no contract round-trip case:\n  " + "\n  ".join(findings) + "\nAdd it to SAMPLED_ROUTES (with a real payload). The baseline only covers routes that predate the mechanism and were not changed in this PR."
 
 
 # ---------------------------------------------------------------------------

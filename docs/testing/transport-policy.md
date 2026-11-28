@@ -35,7 +35,7 @@ A test records a finding when:
 | --- | --- |
 | `unmatched_request` | a request reached the router but matched no registered route. `respx` auto-mocks a 200 for those when `assert_all_mocked=False`, so the test would otherwise pass against an assumption that appears nowhere in the test. |
 | `unused_route` | a registered route was never called before the router stopped. The stub is dead weight and may be pinned to a wire shape the provider no longer returns. |
-| `missing_write_headers` | a non-safe request to our own API (`/api/...`) lacks `Authorization` or `Idempotency-Key`. Third-party provider calls are out of scope: their auth/idempotency conventions belong to FAR-2703. |
+| `missing_write_headers` | a non-safe request to our own API ENDPOINT (`testserver`, `api.test`, `localhost:8000` / `127.0.0.1:8000`, extended via `FARNA_STRICT_TRANSPORT_API_HOSTS`) lacks `Authorization` or `Idempotency-Key`. Third-party provider calls are out of scope: their auth/idempotency conventions belong to FAR-2703. |
 
 Two further properties make the policy an actual control:
 
@@ -57,7 +57,13 @@ ordinary consequence of running a module whose known findings are baselined.
 
 - `Router.record` is the single funnel every matched, unmatched and pass-through
   request passes through and the point where an unmatched request is surfaced
-  with `route=None`. It is also where the write-header check runs.
+  with `route=None`. It is also where the write-header check runs. The check is
+  gated on the request HOST, never the path: n8n, Gitea, Asana and Discord all
+  serve their own API under `/api/`, so a path gate recorded 22 third-party
+  false findings no change to our code could clear. On loopback the PORT is part
+  of the identity, because a self-hosted n8n (`localhost:5678`), Grafana
+  (`:3000`) and SonarQube (`:9000`) share the dev app's host; only the app's own
+  endpoints (`localhost:8000`, `127.0.0.1:8000`) count.
 - `MockRouter.stop` is the single teardown point and still sees the router's
   own routes before `rollback()` resets them. Patching these two class methods
   covers every router, including ones a test builds directly.
@@ -77,7 +83,9 @@ ordinary consequence of running a module whose known findings are baselined.
   `@pytest.mark.transport_allow_live_http`.
 - A test that deliberately exercises a header-free write opts out of the header
   rule with `@pytest.mark.transport_exempt_write_headers`. Both markers are
-  registered in `tests/conftest.py`.
+  registered in `tests/conftest.py`. The six suites that make real HTTP calls on
+  purpose (`test_tier1b_*`, the two Keycloak real-HTTP flows) carry
+  `pytest.mark.transport_allow_live_http` in their module-level `pytestmark`.
 
 `quiet=True` teardown (the test already raised) suppresses `unused_route`
 reporting: a test that failed for another reason is noisy enough.
@@ -144,8 +152,8 @@ Enforcement lives in three places:
 | code | meaning |
 | --- | --- |
 | 0 | no new violation, and pytest exited 0 or 5 (nothing collected) |
-| 1 | a new violation, or pytest exited with any other non-zero code (a real test failure) |
-| 2 | the invocation was unusable: an unresolvable base ref, a failed `git diff`, or modules selected but no report produced |
+| 1 | a new violation, or pytest exited with any other non-zero code (a real test failure). `--write-baseline` also returns 1 instead of recording a failed run |
+| 2 | the invocation was unusable: an unresolvable base ref, a failed `git diff`, or modules selected but no report produced. `--write-baseline` also returns 2 for an explicitly requested module that produced no report rows |
 
 Exit 2 exists because the old runner returned `[]` for a failed `git diff` and
 exited 0: a policy that silently checks nothing is worse than no policy. CI
@@ -158,12 +166,26 @@ never wraps that diff in `|| true`.
 python scripts/run_transport_strict.py --all --shrink-baseline
 
 # record the current findings for the scanned modules (use ONLY for a
-# pre-existing defect deliberately out of scope — say why in the PR)
+# pre-existing defect deliberately out of scope — say why in the PR).
+# Refuses (exit 1) when pytest failed, and (exit 2) when an explicitly named
+# module produced no rows; a baseline-scanned module that produced no rows keeps
+# its existing entries, so nothing is silently deleted.
 python scripts/run_transport_strict.py --all --write-baseline
 
 # regenerate the module inventory too (adds a newly respx-using module)
 python scripts/run_transport_strict.py --all --write-baseline
 ```
+
+### Known pre-existing gap (not baselined on purpose)
+
+A plain `--all` run reports two unbaselined `missing_write_headers` findings in
+`tests/unit/cli/test_apply_git_content.py::test_write_payload_carries_pinned_sha`
+(`POST` / `PATCH` `/api/v1/pipelines` without `Idempotency-Key` - the same
+finding the apply suite already tolerates in 60+ sibling tests). They are NOT
+recorded in this baseline because `scripts/run_check_ratchet_baseline.py` treats
+an ADDED fingerprint as a loosening, and a shrink-only ratchet may only be
+tightened. Closing the gap means the executor sending the header, or exempting
+that write deliberately; both are outside FAR-2702.
 
 `--all` runs every module listed in `modules`, which is slow (the whole respx
 surface). CI never does that: it runs only the modules a PR changed.
@@ -202,18 +224,27 @@ that test the checker could be vacuous.
 ### The ratchet: a changed route cannot dodge the sample
 
 A fixed sample never touches the route a PR actually changed. The inventory is
-every operation in the app's OpenAPI document, each mapped to the module that
-defines its handler (via each `APIRoute.endpoint.__module__`). CI passes the
-`backend/src/farna/api/...` files this PR changed through
-`FARNA_CONTRACT_CHANGED_API_FILES`; the test converts them to modules and fails
-when a route owned by a changed module has neither a round-trip case nor an
-entry in `backend/tests/architecture/contract_roundtrip_baseline.json`.
+every operation in the app's OpenAPI document, each mapped to the MODULE AND
+FUNCTION that defines its handler (via `APIRoute.endpoint.__module__` and
+`__name__`). CI passes the `backend/src/farna/api/...` files this PR changed
+through `FARNA_CONTRACT_CHANGED_API_FILES` and the base revision it diffed
+through `FARNA_CONTRACT_BASE_REF`. The test runs
+`git diff --unified=0 <base> HEAD -- <files>` and resolves every changed line
+range to the handler function that encloses it (decorators included, so rotating
+`@router.post` to `@router.put` counts; a whole new handler arrives as added
+lines). A route whose handler changed or was added must have a round-trip case.
 
-The baseline lists routes with no case yet, `"<method> <path>"` each. It is
-validated every run: every entry must still exist in the OpenAPI document and
-must not be covered by a case (remove it when it gains one). A pure predicate
-test drives the rule with synthetic data, so the behaviour is proven on a local
-run where no API file changed.
+Handler granularity is the point. The first version compared MODULES, and the
+baseline listed 682 of the 685 routes, so the control was inert: it either
+demanded a case for every route in a large module or excused them all.
+`backend/tests/architecture/contract_roundtrip_baseline.json` therefore now
+covers only routes that predate the mechanism and were not touched by the change;
+it can never excuse a changed handler. It is validated every run: every entry
+must still exist in the OpenAPI document and must not be covered by a case
+(remove it when it gains one). Pure tests drive the diff parser, the handler
+resolver and the predicate with synthetic data, so the rule is proven on a local
+run where no API file changed, including the case of a changed handler whose
+route is baselined.
 
 CI runs it in `contract-roundtrip`, named **"Contract round-trip ratchet
 (sampled live routes)"** because it is narrower than "every changed route": the

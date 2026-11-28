@@ -12,10 +12,23 @@ router is instrumented so that a test is recorded as violated when
   (``unused_route`` - the stub is dead weight and may be pinned to a wire
   shape the provider no longer returns), or
 * a write request to our own API is missing ``Authorization`` or
-  ``Idempotency-Key`` (``missing_write_headers``). Only requests whose path
-  starts with ``/api/`` are in scope: third-party provider writes (GitHub,
-  Slack, ...) have their own auth and idempotency conventions and are the
-  subject of FAR-2703, not this policy.
+  ``Idempotency-Key`` (``missing_write_headers``). Two conditions, in this
+  order, define "our own API":
+
+  1. the request HOST (plus the PORT on loopback) must be one of our own
+     endpoints - ``FIRST_PARTY_ANY_PORT_HOSTS`` /
+     ``FIRST_PARTY_LOOPBACK_ENDPOINTS`` / ``ENV_API_HOSTS``; and
+  2. the path must be our REST API surface, ``/api/...``.
+
+  The path was originally the ONLY condition, which was wrong: n8n serves under
+  ``/api/v1/``, Gitea under ``/api/v1/``, Asana under ``/api/1.0/``, Discord
+  under ``/api/v10/`` and GitLab under ``/api/v4/``, so 52 third-party writes
+  were recorded as findings that no change to our code could ever clear (30 of
+  them already baselined). The host gate is what excludes them, and it is
+  checked first so a third-party ``/api/`` path can never match. The path still
+  scopes the rule to the REST API: our own host also serves non-REST surfaces
+  (the ``/mcp/`` JSON-RPC endpoint has its own auth and no idempotency
+  semantics), and those must not be judged by this header contract.
 
 Two further properties make the policy meaningful rather than decorative:
 
@@ -69,6 +82,12 @@ from typing import Any
 ENV_FLAG = "FARNA_STRICT_TRANSPORT"
 ENV_REPORT = "FARNA_STRICT_TRANSPORT_REPORT"
 ENV_BASELINE = "FARNA_STRICT_TRANSPORT_BASELINE"
+#: Record-only mode: findings are still collected and written to the report, but
+#: the pytest hooks never fail a test for one. The runner sets this for
+#: ``--write-baseline`` so regenerating the baseline is not a deadlock (a stale
+#: baseline would otherwise fail the very tests whose findings it must record,
+#: and the runner refuses to write a failed run).
+ENV_RECORD = "FARNA_STRICT_TRANSPORT_RECORD"
 
 UNMATCHED_REQUEST = "unmatched_request"
 UNUSED_ROUTE = "unused_route"
@@ -96,6 +115,31 @@ SESSION_NODEID = "<session>"
 SAFE_METHODS: frozenset[str] = frozenset({"GET", "HEAD", "OPTIONS", "TRACE"})
 
 #: Only our own API's writes must carry the two headers (see module docstring).
+#: Identity is host (plus port on loopback, see below) - never the path:
+#: n8n, Gitea, Asana and Discord all serve their own API under ``/api/``.
+#:
+#: Hosts whose EVERY port is ours: the ASGI test client (``testserver``) and the
+#: CLI apply suite's stand-in for the API (``api.test``, used by 100+ stubs).
+FIRST_PARTY_ANY_PORT_HOSTS: frozenset[str] = frozenset({"testserver", "api.test"})
+
+#: Loopback endpoints of OUR app as ``host:port``. A third-party service
+#: self-hosted on loopback shares the HOST with the dev app - n8n is
+#: ``localhost:5678``, Grafana ``localhost:3000``, SonarQube ``localhost:9000`` -
+#: so on loopback the PORT is part of our identity. Only the app's own port
+#: counts, otherwise every self-hosted connector stub is judged by OUR header
+#: contract (the 22 false findings this gate replaces). ``url.host`` strips the
+#: IPv6 brackets, hence the ``::1:8000`` form.
+FIRST_PARTY_LOOPBACK_ENDPOINTS: frozenset[str] = frozenset({"localhost:8000", "127.0.0.1:8000", "::1:8000"})
+
+#: Extend the own-API set with ``host`` (any port) or ``host:port`` tokens,
+#: comma/space separated, for a deployment addressed by another hostname.
+#: ADDITIVE by design: the defaults above are always in the set, so a missing or
+#: empty env var cannot loosen the policy.
+ENV_API_HOSTS = "FARNA_STRICT_TRANSPORT_API_HOSTS"
+
+#: Our REST API surface on those endpoints. Required IN ADDITION to the host:
+#: the same server also exposes non-REST surfaces (``/mcp/`` JSON-RPC) with
+#: their own auth and no idempotency semantics.
 FIRST_PARTY_PATH_PREFIX = "/api/"
 
 DEFAULT_BASELINE = Path(__file__).resolve().parent / "architecture" / "transport_policy_baseline.json"
@@ -154,6 +198,11 @@ _session_lock = threading.Lock()
 def enabled() -> bool:
     """True when the opt-in env flag is set to a truthy value."""
     return os.environ.get(ENV_FLAG, "").strip().lower() in {"1", "true", "yes", "on"}
+
+
+def record_mode() -> bool:
+    """True when findings are recorded but never fail a test (baseline generation)."""
+    return os.environ.get(ENV_RECORD, "").strip().lower() in {"1", "true", "yes", "on"}
 
 
 def _current() -> list[Violation]:
@@ -226,6 +275,12 @@ def _known_keys() -> set[tuple[str, str, str]]:
 
 def unbaselined(violations: list[Violation]) -> list[Violation]:
     """The findings a run must fail on: everything the baseline does not record."""
+    if record_mode():
+        # Baseline generation: the report is the record, so no finding may fail a
+        # test. Otherwise a stale baseline could never be refreshed - the run
+        # would fail on exactly the findings it is meant to record, and the
+        # runner refuses to write a failed run.
+        return []
     known = _known_keys()
     return [violation for violation in violations if violation.key() not in known]
 
@@ -346,6 +401,20 @@ def drain_violations() -> list[Violation]:
     return violations
 
 
+def discard_violations() -> list[Violation]:
+    """Take the findings so far WITHOUT recording them in the report.
+
+    For a meta-test that drives the mechanism on purpose: its findings are the
+    subject of the assertion, not a defect of the suite. Persisting them would
+    put the test's own fingerprints in the baseline, and the baseline is
+    shrink-only (``scripts/run_check_ratchet_baseline.py`` rejects an added
+    identity), so a self-test must not mint new entries just by existing.
+    """
+    violations = list(_current())
+    _state.violations = []
+    return violations
+
+
 def finish_test() -> list[Violation]:
     """Close the current test: persist its violations and return them."""
     restore_singleton()
@@ -403,15 +472,41 @@ def _is_sentinel(router: object) -> bool:
     return bool(getattr(router, "_farna_strict_sentinel", False))
 
 
+def first_party_endpoints() -> frozenset[str]:
+    """The ``host`` / ``host:port`` tokens whose writes must carry our headers.
+
+    The defaults are always included; ``FARNA_STRICT_TRANSPORT_API_HOSTS`` may
+    only ADD tokens, so a typo or an empty value cannot widen the exemption.
+    """
+    extra = {token.lower().rstrip("/") for token in re.split(r"[,\s]+", os.environ.get(ENV_API_HOSTS, "")) if token}
+    return FIRST_PARTY_ANY_PORT_HOSTS | FIRST_PARTY_LOOPBACK_ENDPOINTS | extra
+
+
+def is_first_party_request(url: object) -> bool:
+    """True when *url* (an httpx URL) addresses our own API."""
+    host = str(getattr(url, "host", "") or "").strip().lower()
+    port = getattr(url, "port", None)
+    endpoints = first_party_endpoints()
+    if host in endpoints:  # an any-port host, or an env-provided bare host
+        return True
+    return f"{host}:{port}" in endpoints
+
+
 def _check_write_headers(request: object) -> None:
     method = str(getattr(request, "method", "")).upper()
     if method in SAFE_METHODS or _write_header_exempt():
         return
     url = getattr(request, "url", None)
+    if url is None or not is_first_party_request(url):
+        # A third-party provider call: Authorization/Idempotency-Key are that
+        # provider's contract, not ours. The HOST is the discriminator - n8n,
+        # Gitea, Asana and Discord all serve their API under /api/, so a path
+        # test alone cannot tell them apart from us.
+        return
     path = getattr(url, "path", "") or ""
     if not path.startswith(FIRST_PARTY_PATH_PREFIX):
-        # A third-party provider call: Authorization/Idempotency-Key are that
-        # provider's contract, not ours.
+        # Our host, but not our REST API: /mcp/ (JSON-RPC, own auth) and any
+        # non-REST surface are out of scope.
         return
     headers = getattr(request, "headers", {})
     missing = [header for header in ("authorization", "idempotency-key") if header not in headers]

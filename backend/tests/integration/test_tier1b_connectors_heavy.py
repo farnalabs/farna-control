@@ -34,7 +34,7 @@ from tests.helpers.testcontainers_harness import (
     start_tier1b_container,
 )
 
-pytestmark = pytest.mark.integration
+pytestmark = [pytest.mark.integration, pytest.mark.transport_allow_live_http]
 
 GITLAB_PROJECT = "root/demo"
 

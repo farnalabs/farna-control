@@ -29,9 +29,11 @@ never the ordinary consequence of running a module with known findings.
 Exit codes:
     0   no violation outside the baseline, and pytest itself exited 0 or 5
     1   a new violation, or pytest exited with any other non-zero code
-        (a real test failure)
+        (a real test failure). ``--write-baseline`` also returns 1 rather than
+        write a baseline from a failed run.
     2   the invocation itself was unusable (unresolvable base ref, failed git
-        diff, or modules selected but no report produced)
+        diff, modules selected but no report produced), or ``--write-baseline``
+        was given an explicitly requested module that produced no report rows.
 """
 
 from __future__ import annotations
@@ -161,7 +163,7 @@ def _report_produced(path: Path) -> bool:
     return path.exists() or any(path.parent.glob(f"{path.name}.*.jsonl"))
 
 
-def _run_pytest(modules: list[Path], report: Path, timeout: int, jobs: int, baseline_path: Path) -> int:
+def _run_pytest(modules: list[Path], report: Path, timeout: int, jobs: int, baseline_path: Path, *, record: bool = False) -> int:
     relative = []
     for module in modules:
         try:
@@ -175,6 +177,14 @@ def _run_pytest(modules: list[Path], report: Path, timeout: int, jobs: int, base
     # about to compare against, or a baselined finding would fail its test and
     # every run over a module with known findings would exit non-zero.
     env["FARNA_STRICT_TRANSPORT_BASELINE"] = str(baseline_path)
+    if record:
+        # Baseline generation must not fail on the findings it is recording: a
+        # stale baseline would fail exactly those tests, and the runner refuses
+        # to write a failed run. In record mode the hooks never fail a test; the
+        # report is still the complete record.
+        env["FARNA_STRICT_TRANSPORT_RECORD"] = "1"
+    else:
+        env.pop("FARNA_STRICT_TRANSPORT_RECORD", None)
     # ``-p no:randomly`` is a no-op when the plugin is absent; it keeps ordering
     # stable when it is present. --jobs > 1 is for local baseline generation
     # only: each xdist worker writes its own report shard, and every finding is
@@ -230,12 +240,19 @@ def _respx_modules() -> list[str]:
     return modules
 
 
-def _write_baseline(path: Path, baseline: dict, report: set[tuple[str, str, str]], scanned_modules: set[str], *, replace: bool) -> None:
+def _write_baseline(path: Path, baseline: dict, report: set[tuple[str, str, str]], scanned_modules: set[str], *, preserve: frozenset[str] = frozenset()) -> None:
     """Write the v2 (fingerprinted) baseline for the scanned modules.
 
     ``report`` is the set of ``(nodeid, kind, fingerprint)`` identities the run
     observed. Every identity is preserved - two dead stubs in one test are two
     entries, which is the whole point of fingerprinting.
+
+    ``preserve`` names scanned modules that produced NO report rows. Their
+    existing entries are kept rather than deleted: a module that produced no
+    rows is indistinguishable from a module that was skipped wholesale, and
+    silently deleting its baseline is how a loosening (or a permanent, unexplained
+    loss) can happen behind a green exit. Removing entries stays the explicit
+    ``--shrink-baseline`` action.
     """
     # Refresh the module inventory too: a new respx-using module must be
     # enumerated for the policy scan to cover it, and a module that stopped
@@ -247,10 +264,10 @@ def _write_baseline(path: Path, baseline: dict, report: set[tuple[str, str, str]
     # fingerprint instead of being lost.
     entries: dict[str, set[tuple[str, str]]] = {node: {(entry["kind"], entry["fingerprint"]) for entry in node_entries if isinstance(entry, dict)} for node, node_entries in baseline.get("violations", {}).items()}
     entries = {node: node_entries for node, node_entries in entries.items() if node_entries}
-    if replace:
-        for node in list(entries):
-            if _module_of(node) in scanned_modules:
-                del entries[node]
+    for node in list(entries):
+        module = _module_of(node)
+        if module in scanned_modules and module not in preserve:
+            del entries[node]
     for node, kind, fingerprint in report:
         if _module_of(node) in scanned_modules:
             entries.setdefault(node, set()).add((kind, fingerprint))
@@ -258,7 +275,9 @@ def _write_baseline(path: Path, baseline: dict, report: set[tuple[str, str, str]
     baseline["violations"] = {node: [{"kind": kind, "fingerprint": fingerprint} for kind, fingerprint in sorted(entries[node])] for node in sorted(entries) if _module_of(node) in known or node.startswith("<")}
     path.write_text(json.dumps(baseline, indent=2, sort_keys=True) + "\n", encoding="utf-8")
     total = sum(len(entries[node]) for node in baseline["violations"])
-    print(f"baseline written: {path} ({len(baseline['modules'])} module(s), {total} violation(s))")
+    preserved = sorted(preserve)
+    extra = f"; preserved entries for {len(preserved)} module(s) that produced no rows" if preserved else ""
+    print(f"baseline written: {path} ({len(baseline['modules'])} module(s), {total} violation(s){extra})")
 
 
 def _resolve_arg(raw: str) -> Path:
@@ -346,14 +365,14 @@ def main(argv: list[str] | None = None) -> int:
         for stale_shard in args.report.parent.glob(f"{args.report.name}.*.jsonl"):
             stale_shard.unlink(missing_ok=True)
         report_path = args.report
-        pytest_rc = _run_pytest(modules, report_path, args.timeout, args.jobs, args.baseline)
+        pytest_rc = _run_pytest(modules, report_path, args.timeout, args.jobs, args.baseline, record=args.write_baseline)
         print(f"report: {report_path}")
         produced = _report_produced(report_path)
         report = _read_report(report_path)
     else:
         with tempfile.TemporaryDirectory(prefix="farna-strict-transport-") as tmp:
             report_path = Path(tmp) / "report.jsonl"
-            pytest_rc = _run_pytest(modules, report_path, args.timeout, args.jobs, args.baseline)
+            pytest_rc = _run_pytest(modules, report_path, args.timeout, args.jobs, args.baseline, record=args.write_baseline)
             produced = _report_produced(report_path)
             report = _read_report(report_path)
 
@@ -368,7 +387,37 @@ def main(argv: list[str] | None = None) -> int:
         return 2
 
     if args.write_baseline:
-        _write_baseline(args.baseline, baseline, report, scanned_modules, replace=True)
+        # Writing the baseline is the ONE operation that can loosen the policy,
+        # so it must never succeed on a run it cannot trust.
+        #
+        # (a) pytest rc outside {0, 5}. Baselined findings never fail their
+        #     test, so anything else is a genuine failure (a broken module, a
+        #     failed assertion, a collection error). Recording its report would
+        #     pin a broken run as the new truth.
+        if pytest_rc not in (0, 5):
+            print(
+                f"::error::--write-baseline refuses to write: pytest exited {pytest_rc} (outside {{0, 5}}), so this report does not describe a healthy run. Fix the failure and regenerate.",
+                file=sys.stderr,
+            )
+            return 1
+        # (b) A module that produced no rows. Replacing a scanned module's
+        #     entries with "nothing" silently deletes them, and an explicitly
+        #     requested module that reported nothing almost always means it was
+        #     skipped wholesale (missing marker, missing env, a typo in the
+        #     selector). Refuse; the caller either fixes the selection or uses
+        #     --shrink-baseline deliberately.
+        modules_with_rows = {_module_of(node) for node, _kind, _fingerprint in report}
+        empty = sorted(scanned_modules - modules_with_rows)
+        if explicitly_requested and empty:
+            print(
+                "::error::--write-baseline refuses to write: explicitly requested module(s) produced no report rows: " + ", ".join(empty) + ". That usually means the module was not collected or was skipped wholesale. Fix the selection, or use --shrink-baseline to drop entries deliberately.",
+                file=sys.stderr,
+            )
+            return 2
+        # A module in a --all / baseline-derived scan that produced no rows
+        # keeps its existing entries: it may simply have no findings, and
+        # deleting them is what --shrink-baseline is for.
+        _write_baseline(args.baseline, baseline, report, scanned_modules, preserve=frozenset(empty))
         return 0
 
     baseline_keys = _baseline_keys(baseline)

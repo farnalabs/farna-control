@@ -272,13 +272,17 @@ def test_ci_contract_roundtrip_diff_fails_closed() -> None:
 # ---------------------------------------------------------------------------
 # Meta-test: prove the instrumentation is live, not merely imported
 # ---------------------------------------------------------------------------
-def test_fingerprint_ratchet_distinguishes_a_second_stub_in_one_test(tmp_path: Path) -> None:
+def test_fingerprint_ratchet_distinguishes_a_second_stub_in_one_test(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """A test with ONE baselined dead stub must fail when it grows a SECOND one.
 
     Keying on ``(nodeid, kind)`` was the original hole: any number of unused
     routes in an already-baselined test passed. The fingerprint makes the second
     stub a distinct identity, so the baseline comparison reports it.
+
+    Record mode (used by ``--write-baseline``) deliberately bypasses the
+    comparison, so it is switched off here: this test pins the comparison itself.
     """
+    monkeypatch.delenv(_transport_strict.ENV_RECORD, raising=False)
     node = "tests/unit/example/test_example.py::test_with_one_baselined_stub"
     first = _transport_strict.Violation(node, _transport_strict.UNUSED_ROUTE, "GET https://a.example/one")
     second = _transport_strict.Violation(node, _transport_strict.UNUSED_ROUTE, "GET https://a.example/two")
@@ -296,6 +300,25 @@ def test_fingerprint_ratchet_distinguishes_a_second_stub_in_one_test(tmp_path: P
         assert _transport_strict.unbaselined([second]) == [second]
     finally:
         _transport_strict.configure_baseline(_transport_strict.DEFAULT_BASELINE)
+
+
+def test_record_mode_never_fails_a_test_for_a_new_finding(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Baseline generation must not be a deadlock.
+
+    ``--write-baseline`` runs pytest in record mode: the runner refuses to write
+    a failed run, so a stale baseline failing exactly the findings it is meant to
+    record would make regeneration impossible. Record mode returns no
+    unbaselined findings; the report is still the complete record.
+    """
+    violation = _transport_strict.Violation("tests/x.py::test_y", _transport_strict.UNUSED_ROUTE, "GET https://x.example/1")
+    baseline_file_path = Path(__file__).resolve().parent / "transport_policy_baseline.json"
+    _transport_strict.configure_baseline(baseline_file_path)
+
+    monkeypatch.delenv(_transport_strict.ENV_RECORD, raising=False)
+    assert _transport_strict.unbaselined([violation]) == [violation]
+
+    monkeypatch.setenv(_transport_strict.ENV_RECORD, "1")
+    assert _transport_strict.unbaselined([violation]) == []
 
 
 def test_sentinel_router_makes_an_unmocked_request_fail() -> None:
@@ -341,6 +364,10 @@ def test_instrumentation_records_every_violation_kind() -> None:
     installed (or never recorded anything), because a report with zero rows also
     satisfies the ratchet. ``install(force=True)`` makes the test independent of
     the opt-in env flag.
+
+    The write is addressed to ``testserver`` under ``/api/`` - our own API host
+    AND our REST surface - because the header rule is gated on the host first
+    and scoped to ``/api/`` second (see the third-party regression test below).
     """
     import httpx
     import respx
@@ -352,9 +379,9 @@ def test_instrumentation_records_every_violation_kind() -> None:
     router.start()
     try:
         router.get("https://meta.example/unused")  # registered, never called
-        router.post("https://meta.example/api/v1/thing", json={"ok": True})
+        router.post("https://testserver/api/v1/thing", json={"ok": True})
         httpx.get("https://meta.example/unmatched", timeout=5)
-        httpx.post("https://meta.example/api/v1/thing", json={"ok": True}, timeout=5)
+        httpx.post("https://testserver/api/v1/thing", json={"ok": True}, timeout=5)
     finally:
         router.stop()
 
@@ -367,3 +394,105 @@ def test_instrumentation_records_every_violation_kind() -> None:
     assert _transport_strict.UNMATCHED_REQUEST in kinds, violations
     assert _transport_strict.UNUSED_ROUTE in kinds, violations
     assert _transport_strict.MISSING_WRITE_HEADERS in kinds, violations
+
+
+def _write_finding_kinds(url: str, method: str = "POST") -> set[str]:
+    """Record the findings from one header-free write to *url*."""
+    import httpx
+    import respx
+
+    _transport_strict.install(force=True)
+    router = respx.MockRouter(assert_all_mocked=False, assert_all_called=False)
+    router.start()
+    try:
+        getattr(router, method.lower())(url, json={"ok": True})
+        getattr(httpx, method.lower())(url, json={"ok": True}, timeout=5)
+    finally:
+        router.stop()
+    # discard, not drain: this is a meta-test driving the mechanism on purpose,
+    # and the baseline is shrink-only, so it must not mint new entries.
+    return {violation.kind for violation in _transport_strict.discard_violations()}
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        # Third-party APIs that happen to serve under /api/ (the original bug).
+        "https://n8n.example.com/api/v1/workflows",
+        "https://gitea.example.com/api/v1/repos/o/r/contents/f.md",
+        "https://app.asana.com/api/1.0/tasks",
+        "https://discord.com/api/v10/channels/1/messages",
+        "https://slack.com/api/chat.postMessage",
+        # Self-hosted connectors on LOOPBACK: same host as the dev app, different
+        # service. These are the findings a host-only gate would still record.
+        "http://localhost:5678/api/v1/workflows",  # n8n
+        "http://localhost:3000/api/health",  # Grafana
+        "http://localhost:9000/api/system/health",  # SonarQube
+    ],
+)
+def test_third_party_write_is_not_required_to_carry_our_headers(url: str) -> None:
+    """Finding (1): third-party providers must never be judged by OUR header rule.
+
+    The classifier used to key on ``path.startswith("/api/")``, so n8n, Gitea,
+    Asana and Discord - which all serve their own API under ``/api/`` - were
+    wrongly required to send ``Authorization`` and ``Idempotency-Key``. That
+    produced 22 findings no change to our code could ever clear. The gate is now
+    the request HOST (plus the PORT on loopback, where a self-hosted n8n shares
+    ``localhost`` with the dev app), which none of these URLs match.
+    """
+    kinds = _write_finding_kinds(url)
+
+    assert _transport_strict.MISSING_WRITE_HEADERS not in kinds, kinds
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "http://testserver/api/v1/runs",
+        "http://localhost:8000/api/v1/runs",
+        "http://127.0.0.1:8000/api/v1/runs",
+        "https://api.test/api/v1/pipelines",
+    ],
+)
+def test_write_to_our_own_api_is_still_required_to_carry_our_headers(url: str) -> None:
+    """The gate must not weaken the check it replaced.
+
+    ``api.test`` matters most: 100+ apply-CLI tests stub OUR API there, so
+    dropping it would silently discard their write-header findings.
+    """
+    kinds = _write_finding_kinds(url)
+
+    assert _transport_strict.MISSING_WRITE_HEADERS in kinds, kinds
+
+
+@pytest.mark.parametrize("url", ["https://api.test/mcp/", "http://testserver/mcp/"])
+def test_non_rest_surface_on_our_own_host_is_out_of_scope(url: str) -> None:
+    """Our host also serves ``/mcp/``: JSON-RPC with its own auth, no idempotency.
+
+    The header contract is our REST API's. Keeping ``/api/`` as the second
+    condition (after the host) is what stops the policy demanding
+    ``Idempotency-Key`` on a JSON-RPC envelope - while the host condition is
+    still what excludes third-party providers, so neither alone is sufficient.
+    """
+    kinds = _write_finding_kinds(url)
+
+    assert _transport_strict.MISSING_WRITE_HEADERS not in kinds, kinds
+
+
+def test_own_api_endpoints_are_never_narrowed_by_the_env_var(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The env var is additive: an empty or unrelated value cannot exempt us."""
+    defaults = _transport_strict.FIRST_PARTY_ANY_PORT_HOSTS | _transport_strict.FIRST_PARTY_LOOPBACK_ENDPOINTS
+
+    monkeypatch.delenv(_transport_strict.ENV_API_HOSTS, raising=False)
+    assert _transport_strict.first_party_endpoints() == defaults
+
+    monkeypatch.setenv(_transport_strict.ENV_API_HOSTS, ", ")
+    assert _transport_strict.first_party_endpoints() == defaults
+
+    monkeypatch.setenv(_transport_strict.ENV_API_HOSTS, "api.internal, App.Example:8443 ")
+    assert _transport_strict.first_party_endpoints() == defaults | {"api.internal", "app.example:8443"}
+
+    # And the extended tokens really are honoured by the request check.
+    monkeypatch.setenv(_transport_strict.ENV_API_HOSTS, "app.example:8443")
+    assert _transport_strict.is_first_party_request(type("U", (), {"host": "app.example", "port": 8443})())
+    assert not _transport_strict.is_first_party_request(type("U", (), {"host": "app.example", "port": 9443})())

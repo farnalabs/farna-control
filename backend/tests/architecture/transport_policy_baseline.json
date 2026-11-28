@@ -5297,200 +5297,28 @@
         "kind": "unused_route"
       }
     ],
-    "tests/unit/connectors/test_gitlab.py::test_health_check_warms_write_scope_cache": [
-      {
-        "fingerprint": "7e36044670479676",
-        "kind": "missing_write_headers"
-      }
-    ],
-    "tests/unit/connectors/test_gitlab.py::test_write_allowed_with_api_scope": [
-      {
-        "fingerprint": "72b6daf1f9df222d",
-        "kind": "missing_write_headers"
-      }
-    ],
-    "tests/unit/connectors/test_gitlab.py::test_write_file_allowed_with_write_repository_scope": [
-      {
-        "fingerprint": "7e36044670479676",
-        "kind": "missing_write_headers"
-      }
-    ],
     "tests/unit/connectors/test_gitlab.py::test_write_file_blocked_without_write_repository_scope": [
       {
         "fingerprint": "b0ceb3db34ef1a12",
         "kind": "unused_route"
       }
     ],
-    "tests/unit/connectors/test_gitlab.py::test_write_file_create_conflict_falls_back_to_update": [
-      {
-        "fingerprint": "3ccaf83f23e1b4fe",
-        "kind": "missing_write_headers"
-      },
-      {
-        "fingerprint": "7e36044670479676",
-        "kind": "missing_write_headers"
-      }
-    ],
-    "tests/unit/connectors/test_gitlab.py::test_write_file_create_conflict_updates_without_sha_when_reprobe_fails": [
-      {
-        "fingerprint": "3ccaf83f23e1b4fe",
-        "kind": "missing_write_headers"
-      },
-      {
-        "fingerprint": "7e36044670479676",
-        "kind": "missing_write_headers"
-      }
-    ],
-    "tests/unit/connectors/test_gitlab.py::test_write_file_create_when_new": [
-      {
-        "fingerprint": "4a4938ad8220af97",
-        "kind": "missing_write_headers"
-      }
-    ],
-    "tests/unit/connectors/test_gitlab.py::test_write_file_delete": [
-      {
-        "fingerprint": "c0e983767b51aa48",
-        "kind": "missing_write_headers"
-      }
-    ],
-    "tests/unit/connectors/test_gitlab.py::test_write_file_delete_defaults_ref": [
-      {
-        "fingerprint": "55b01e0081ed7228",
-        "kind": "missing_write_headers"
-      }
-    ],
-    "tests/unit/connectors/test_gitlab.py::test_write_file_delete_error_response": [
-      {
-        "fingerprint": "55b01e0081ed7228",
-        "kind": "missing_write_headers"
-      }
-    ],
-    "tests/unit/connectors/test_gitlab.py::test_write_file_delete_missing_branch_defaults_main": [
-      {
-        "fingerprint": "55b01e0081ed7228",
-        "kind": "missing_write_headers"
-      }
-    ],
     "tests/unit/connectors/test_gitlab.py::test_write_file_explicit_sha_skips_probe": [
-      {
-        "fingerprint": "7e36044670479676",
-        "kind": "missing_write_headers"
-      },
       {
         "fingerprint": "820602aea49c2127",
         "kind": "unused_route"
       }
     ],
-    "tests/unit/connectors/test_gitlab.py::test_write_file_honors_branch_key": [
-      {
-        "fingerprint": "7e36044670479676",
-        "kind": "missing_write_headers"
-      }
-    ],
     "tests/unit/connectors/test_gitlab.py::test_write_file_unrelated_create_error_is_not_swallowed": [
-      {
-        "fingerprint": "3ccaf83f23e1b4fe",
-        "kind": "missing_write_headers"
-      },
       {
         "fingerprint": "b0ceb3db34ef1a12",
         "kind": "unused_route"
-      }
-    ],
-    "tests/unit/connectors/test_gitlab.py::test_write_file_update_when_exists": [
-      {
-        "fingerprint": "7e36044670479676",
-        "kind": "missing_write_headers"
-      }
-    ],
-    "tests/unit/connectors/test_gitlab.py::test_write_files_batch_commit": [
-      {
-        "fingerprint": "fb0c5d1f05b8f352",
-        "kind": "missing_write_headers"
-      }
-    ],
-    "tests/unit/connectors/test_gitlab.py::test_write_files_custom_branch_message": [
-      {
-        "fingerprint": "fb0c5d1f05b8f352",
-        "kind": "missing_write_headers"
-      }
-    ],
-    "tests/unit/connectors/test_gitlab.py::test_write_files_move_action": [
-      {
-        "fingerprint": "fb0c5d1f05b8f352",
-        "kind": "missing_write_headers"
-      }
-    ],
-    "tests/unit/connectors/test_gitlab.py::test_write_mr": [
-      {
-        "fingerprint": "72b6daf1f9df222d",
-        "kind": "missing_write_headers"
-      }
-    ],
-    "tests/unit/connectors/test_gitlab.py::test_write_mr_approval_request": [
-      {
-        "fingerprint": "cc316b438fb821cb",
-        "kind": "missing_write_headers"
-      }
-    ],
-    "tests/unit/connectors/test_gitlab.py::test_write_mr_approval_request_by_email": [
-      {
-        "fingerprint": "cc316b438fb821cb",
-        "kind": "missing_write_headers"
-      }
-    ],
-    "tests/unit/connectors/test_gitlab.py::test_write_mr_approve": [
-      {
-        "fingerprint": "ddd35df65918223f",
-        "kind": "missing_write_headers"
       }
     ],
     "tests/unit/connectors/test_gitlab.py::test_write_mr_blocked_without_api_scope": [
       {
         "fingerprint": "65bce5ad4d5f5e5f",
         "kind": "unused_route"
-      }
-    ],
-    "tests/unit/connectors/test_gitlab.py::test_write_mr_comment": [
-      {
-        "fingerprint": "c5e9d42a5e6eac45",
-        "kind": "missing_write_headers"
-      }
-    ],
-    "tests/unit/connectors/test_gitlab.py::test_write_mr_labels": [
-      {
-        "fingerprint": "b931ada0699bf965",
-        "kind": "missing_write_headers"
-      }
-    ],
-    "tests/unit/connectors/test_gitlab.py::test_write_mr_merge": [
-      {
-        "fingerprint": "9a2b8659406ceea9",
-        "kind": "missing_write_headers"
-      }
-    ],
-    "tests/unit/connectors/test_gitlab.py::test_write_mr_note": [
-      {
-        "fingerprint": "c5e9d42a5e6eac45",
-        "kind": "missing_write_headers"
-      }
-    ],
-    "tests/unit/connectors/test_gitlab.py::test_write_proceeds_when_scopes_unavailable": [
-      {
-        "fingerprint": "7e36044670479676",
-        "kind": "missing_write_headers"
-      }
-    ],
-    "tests/unit/connectors/test_gitlab.py::test_write_proceeds_when_token_info_network_error": [
-      {
-        "fingerprint": "7e36044670479676",
-        "kind": "missing_write_headers"
-      }
-    ],
-    "tests/unit/connectors/test_gitlab.py::test_write_scope_cache_avoids_reprobe": [
-      {
-        "fingerprint": "7e36044670479676",
-        "kind": "missing_write_headers"
       }
     ],
     "tests/unit/connectors/test_jenkins.py::test_list_runs_missing_pipeline_id": [

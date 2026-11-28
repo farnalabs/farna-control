@@ -34,7 +34,7 @@ from tests.helpers.tier1b_backends import (
     ssrf_loopback_consent,  # noqa: F401 — imported fixture, autouse via module namespace
 )
 
-pytestmark = pytest.mark.integration
+pytestmark = [pytest.mark.integration, pytest.mark.transport_allow_live_http]
 
 # The seed pull is the one network call the ollama fixture makes inside the
 # container, and it can STALL rather than fail (the registry accepts the

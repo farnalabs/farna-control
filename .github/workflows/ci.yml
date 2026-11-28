@@ -1023,8 +1023,10 @@ jobs:
     # AND the generated frontend type (frontend/src/lib/api/schema.ts). This is
     # the executable half of "a stub was never diffed against a real response".
     # The sample is paired with a ratchet over the app's whole OpenAPI
-    # inventory: a route whose handler module this PR changed must have a case
-    # or be listed in tests/architecture/contract_roundtrip_baseline.json.
+    # inventory: the diff's changed line ranges are resolved to HANDLERS, and a
+    # route whose handler changed or was added must have a case. The baseline
+    # (tests/architecture/contract_roundtrip_baseline.json) only lists routes
+    # that predate the mechanism and were not touched by this PR.
     # Neither mechanism detects provider drift (see
     # docs/testing/transport-policy.md).
     if: needs.current-head-gate.outputs.current == 'true'
@@ -1079,6 +1081,7 @@ jobs:
             echo "api_files<<EOF"
             printf '%s\n' "$API_FILES"
             echo "EOF"
+            echo "base=$BASE"
           } >> "$GITHUB_OUTPUT"
       - name: Run contract round-trip
         if: steps.changed.outputs.run == 'true'
@@ -1091,6 +1094,11 @@ jobs:
           # Docker only (available on these runners, like integration-changed).
           TESTCONTAINERS_RYUK_DISABLED: "true"
           FARNA_CONTRACT_CHANGED_API_FILES: ${{ steps.changed.outputs.api_files }}
+          # The same base revision the file list was diffed against: the ratchet
+          # resolves the changed LINE RANGES to changed HANDLERS, so it demands a
+          # case for a route whose handler changed or was added - not for every
+          # route in a touched module (which the 682-route baseline made inert).
+          FARNA_CONTRACT_BASE_REF: ${{ steps.changed.outputs.base }}
 
   tier1b-light:
     # Tier 1b connectors (FAR-934): container-hosted LIGHT set only.
