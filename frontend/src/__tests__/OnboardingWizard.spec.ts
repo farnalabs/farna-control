@@ -765,6 +765,8 @@ describe('OnboardingWizard — done (step 6)', () => {
      await clickNext(wrapper) // telemetry
      await clickNext(wrapper) // done
 
+     expect(wrapper.text()).toContain('and is ready to run')
+
      await wrapper.find('[data-testid="onboarding-wizard-run-pipeline-now"]').trigger('click')
      await nextTick()
 
@@ -805,6 +807,7 @@ describe('OnboardingWizard — done (step 6)', () => {
       await clickNext(wrapper)
 
       expect(wrapper.text()).toContain('This pipeline is not ready to run')
+      expect(wrapper.text()).not.toContain('and is ready to run')
       expect(wrapper.text()).toContain("Connector 'github' is not configured and bound in this organisation")
       expect(wrapper.text()).toContain('The organisation has no active model backend')
       expect(wrapper.find('[data-testid="onboarding-wizard-run-pipeline-now"]').exists()).toBe(false)

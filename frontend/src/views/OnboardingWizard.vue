@@ -398,7 +398,7 @@
         <h3 class="text-2xl font-bold">{{ $t('views.OnboardingWizard.all_set') }}</h3>
         <p class="text-muted-foreground">
           {{ $t('views.OnboardingWizard.your_pipeline_has_been_created') }} <strong>{{ wizardState.createdPipelineName || wizardState.pipelineName }}</strong>
-          {{ wizardState.createdPipelineId ? $t('views.OnboardingWizard.and_ready_to_run') : '' }}.
+          {{ pipelineRunnable ? $t('views.OnboardingWizard.and_ready_to_run') : '' }}.
           {{ $t('views.OnboardingWizard.heres_what_was_accomplished') }}
         </p>
         <ul class="mx-auto max-w-sm space-y-2 text-left text-sm">
@@ -443,7 +443,7 @@
         </div>
         <div class="flex items-center justify-center gap-3 pt-4">
           <Button
-            v-if="wizardState.createdPipelineId && (!wizardState.materialisedReadiness || wizardState.materialisedReadiness.runnable)"
+            v-if="pipelineRunnable"
             :disabled="runningPipeline"
             data-testid="onboarding-wizard-run-pipeline-now"
             @click="runPipeline"
@@ -648,6 +648,14 @@ const selectedInstallableItem = computed(() => {
     : undefined
   return selected && isInstallableItem(selected) ? selected : null
 })
+
+// A materialised pipeline carries a readiness verdict; the legacy empty-pipeline
+// path has none. Both the Done copy and the Run affordance must read the SAME
+// answer, so a pipeline the panel reports as blocked is never claimed as ready.
+const pipelineRunnable = computed(() =>
+  !!wizardState.createdPipelineId
+  && (!wizardState.materialisedReadiness || wizardState.materialisedReadiness.runnable),
+)
 
 function stepCircleClass(i: number): string {
   if (i < currentStep.value) return 'bg-primary text-primary-foreground'
