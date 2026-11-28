@@ -977,38 +977,6 @@
       "entry": "docs/product-map/pipelines/router-hitl-nodes.md",
       "reason": "behaviour text names no test; only code paths (or nothing) are cited"
     },
-    "run-context-01": {
-      "entry": "docs/product-map/core/run-context.md",
-      "reason": "behaviour text names no test; only code paths (or nothing) are cited"
-    },
-    "run-context-02": {
-      "entry": "docs/product-map/core/run-context.md",
-      "reason": "behaviour text names no test; only code paths (or nothing) are cited"
-    },
-    "run-context-03": {
-      "entry": "docs/product-map/core/run-context.md",
-      "reason": "behaviour text names no test; only code paths (or nothing) are cited"
-    },
-    "run-context-04": {
-      "entry": "docs/product-map/core/run-context.md",
-      "reason": "behaviour text names no test; only code paths (or nothing) are cited"
-    },
-    "run-context-05": {
-      "entry": "docs/product-map/core/run-context.md",
-      "reason": "behaviour text names no test; only code paths (or nothing) are cited"
-    },
-    "run-context-06": {
-      "entry": "docs/product-map/core/run-context.md",
-      "reason": "behaviour text names no test; only code paths (or nothing) are cited"
-    },
-    "run-context-07": {
-      "entry": "docs/product-map/core/run-context.md",
-      "reason": "behaviour text names no test; only code paths (or nothing) are cited"
-    },
-    "run-context-08": {
-      "entry": "docs/product-map/core/run-context.md",
-      "reason": "behaviour text names no test; only code paths (or nothing) are cited"
-    },
     "runs-02": {
       "entry": "docs/product-map/build/runs.md",
       "reason": "behaviour text names no test; only code paths (or nothing) are cited"
