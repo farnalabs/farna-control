@@ -1363,9 +1363,17 @@ def test_final_manifest_requires_and_covers_the_deb() -> None:
     assert "linux-deb" in job["needs"]
     assert "needs.linux-deb.result == 'success'" in " ".join(str(job["if"]).split())
     downloads = [step for step in job["steps"] if str(step.get("uses", "")).startswith("actions/download-artifact@")]
-    deb_downloads = [step for step in downloads if step["with"]["name"] == "${{ needs.linux-deb.outputs.deb_artifact }}"]
+    # FAR-2745 (C1): the .deb must be downloaded by its LITERAL artefact name,
+    # never via `needs.linux-deb.outputs.deb_artifact`. On a resume linux-deb is
+    # skipped, so that output is EMPTY, and an empty `name:` makes
+    # actions/download-artifact fetch every artefact into per-artefact
+    # subdirectories - the flat `sha256sum --check sha256` below then never finds
+    # the .deb and no manifest can be produced on a resume.
+    deb_artifact_name = "farna-control-deb-${{ inputs.version }}-amd64"
+    deb_downloads = [step for step in downloads if step["with"]["name"] == deb_artifact_name]
     assert len(deb_downloads) == 1
     assert deb_downloads[0]["with"]["path"] == "deb-artefacts"
+    assert "${{ needs.linux-deb.outputs.deb_artifact }}" not in {step["with"]["name"] for step in downloads}
     script = _step(workflow, "final-release-manifest", "Build final signed manifest after every platform artifact")["run"]
     sums_lines = [line for line in script.splitlines() if "> SHA256SUMS" in line]
     assert len(sums_lines) == 2
@@ -2902,6 +2910,14 @@ def test_release_job_reuses_proven_rc_images_on_resume() -> None:
     for output_name in ("all_in_one_digest", "backend_digest", "frontend_digest", "runner_opencode_digest"):
         assert f"output_name={output_name}" in script, f"the image-reuse step does not emit {output_name}"
     assert 'echo "${output_name}=${digest}" >> "$GITHUB_OUTPUT"' in script
+    # FAR-2745 (M4): the attestation proof binds to release-unified.yml at THIS
+    # cut commit. Without --signer-workflow any builder's attestation would
+    # satisfy the check; without --source-digest any release that ever attested
+    # the same subject digest would. This fails against the old `--repo`-only
+    # invocation.
+    assert "--signer-workflow farnalabs/farna-control/.github/workflows/release-unified.yml" in script
+    assert "--source-digest" in script
+    assert reuse["env"]["CUT_SHA"] == "${{ steps.resume-proof.outputs.cut_sha }}"
     # A skipped rebuild must fail closed, not degrade into a silent pass.
     assert "|| true" not in script
     assert "continue-on-error" not in str(reuse)
@@ -3008,6 +3024,18 @@ def test_resume_artefacts_fails_closed_on_a_cache_miss() -> None:
     assert "continue-on-error" not in step
     assert "|| true" not in script
 
+    # FAR-2745 (M9): the message alone is not the guarantee. A miss fails THIS
+    # job, and only if every builder is gated on `inputs.resume != true` does
+    # that failure leave no builder running - i.e. a failed resume can never fall
+    # back to a silent rebuild of the notarized DMGs. This assertion fails
+    # against the buggy builders (which had no `inputs.resume != true` and keyed
+    # their skip on proven_hit).
+    workflow = _release_workflow()
+    for job_id in _BUILDER_JOBS:
+        builder_condition = str(workflow["jobs"][job_id]["if"])
+        assert "inputs.resume != true" in builder_condition, f"{job_id} could rebuild after a failed resume"
+        assert "proven_hit" not in builder_condition
+
 
 def test_resume_artefacts_proves_every_restored_byte_before_anything_consumes_it() -> None:
     workflow = _release_workflow()
@@ -3052,6 +3080,16 @@ def test_resume_deb_artefact_name_matches_linux_deb() -> None:
     assert "farna-control-deb-${VERSION}-amd64" in linux_deb
     assert _RESUME_ARTEFACT_UPLOADS[1][1] == "farna-control-deb-${{ inputs.version }}-amd64"
 
+    # FAR-2745 (M8): proving the producer name is not enough - the CONSUMER was
+    # the actual defect. final-release-manifest must download the .deb by the
+    # same literal name the producer (and the resume re-upload) use, so a
+    # resumed run where linux-deb is skipped still finds the .deb. This fails
+    # against the buggy consumer, which used the (empty-on-resume) job output.
+    workflow = _release_workflow()
+    consumer_names = {step["with"]["name"] for step in workflow["jobs"]["final-release-manifest"]["steps"] if str(step.get("uses", "")).startswith("actions/download-artifact@")}
+    assert "farna-control-deb-${{ inputs.version }}-amd64" in consumer_names
+    assert "${{ needs.linux-deb.outputs.deb_artifact }}" not in consumer_names
+
 
 def test_resume_artefacts_emits_proven_hit_only_after_the_set_is_complete() -> None:
     workflow = _release_workflow()
@@ -3075,21 +3113,29 @@ def test_resume_artefacts_emits_proven_hit_only_after_the_set_is_complete() -> N
         assert artefact in script, f"the completeness proof does not cover {artefact!r}"
 
 
-@pytest.mark.parametrize("job_id", ["bundle", "linux-deb", "macos-installer"])
-def test_build_jobs_skip_only_on_a_proven_resume_cache_hit(job_id: str) -> None:
-    job = _release_workflow()["jobs"][job_id]
-    needs = job["needs"] if isinstance(job["needs"], list) else [job["needs"]]
-    assert _RESUME_ARTEFACTS_JOB in needs
+_BUILDER_JOBS = ["bundle", "linux-deb", "macos-installer", "windows-native-artifacts", "windows-installer"]
 
+
+@pytest.mark.parametrize("job_id", _BUILDER_JOBS)
+def test_a_resume_never_runs_a_builder(job_id: str) -> None:
+    """FAR-2745 (M3): a resume skips work, never rebuilds the notarized DMGs.
+
+    The previous gate was `!(inputs.resume == true && ... proven_hit == 'true')`.
+    A resume whose prove step FAILED leaves `proven_hit` empty, so that gate was
+    TRUE and the builders ran - silently rebuilding the notarized DMGs, the exact
+    thing the ticket forbids. The gate is now a flat `inputs.resume != true`, so
+    NO resume - proved or not - can reach a builder. This test fails against the
+    old condition (it has no `inputs.resume != true` and keys on proven_hit).
+    """
+    job = _release_workflow()["jobs"][job_id]
     condition = str(job["if"])
-    assert "always()" in condition
-    assert "inputs.resume == true" in condition
-    # The proven hit is the ONLY thing that may skip the build...
-    assert "needs.resume-artefacts.outputs.proven_hit == 'true'" in condition
-    assert "!(" in condition
-    # ...and nothing weaker can: not the job result, not a raw cache-hit flag.
-    assert "needs.resume-artefacts.result" not in condition
-    assert "cache-hit" not in condition
+    # A resume never runs a builder, whether or not it proved the cache.
+    assert "inputs.resume != true" in condition, f"{job_id} can run on a resume"
+    # The proven-hit rebuild path is gone: an empty proven_hit can no longer
+    # fall through to a build.
+    assert "proven_hit" not in condition, f"{job_id} still rebuilds on an unproven resume"
+    # A normal cut/recut still builds (the builder is not skipped unconditionally).
+    assert "inputs.mode == 'cut'" in condition or "inputs.mode == 'recut'" in condition
     assert "continue-on-error" not in job
 
 
@@ -3198,3 +3244,198 @@ def test_resume_never_gates_a_verification_step(job_id: str, step_name: str) -> 
     assert "proven_hit" not in condition
     assert "cache" not in condition
     assert "continue-on-error" not in step
+
+
+# ---------------------------------------------------------------------------
+# FAR-2745 QA fixes: C2 (publish accept a proven-resume skip), M5 (a resume
+# never mutates freeze state) and M6 (refuse a resume when the release is not
+# resumable, and still dispatch the staple retry over a proven-resume skip).
+# ---------------------------------------------------------------------------
+
+
+def _run_publish_dependency_guard(tmp_path: Path, env_overrides: dict[str, str]) -> subprocess.CompletedProcess[str]:
+    guard = _step(_release_workflow(), "publish-release", "Validate publication dependencies")["run"]
+    script_path = tmp_path / "guard.sh"
+    script_path.write_text(guard, encoding="utf-8", newline="\n")
+    base = {
+        "RELEASE_RESULT": "success",
+        "MANIFEST_RESULT": "success",
+        "ATTEST_RESULT": "success",
+        "LINUX_DEB_RESULT": "success",
+        "MACOS_RESULT": "success",
+        "NOTARIZATION_RESULT": "success",
+    }
+    base.update(env_overrides)
+    return subprocess.run(  # noqa: S603 - fixed interpreter running repository-owned workflow text
+        [_bash_executable(), str(script_path)],
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=60,
+        env={**os.environ, **base},
+    )
+
+
+def test_publish_release_accepts_a_proven_resume_skip_of_the_build_jobs(tmp_path: Path) -> None:
+    """FAR-2745 (C2): a proven resume skips linux-deb and macos-installer.
+
+    Their `skipped` result must be accepted ONLY on a proven resume; skipped in
+    any other state (a plain cut/recut, or a resume job that failed / did not
+    prove the cache) still refuses publication. This fails against the old guard,
+    which hard-required `success` for every dependency on every run.
+    """
+    accepted = _run_publish_dependency_guard(
+        tmp_path,
+        {
+            "LINUX_DEB_RESULT": "skipped",
+            "MACOS_RESULT": "skipped",
+            "RESUME": "true",
+            "RESUME_RESULT": "success",
+            "PROVEN_HIT": "true",
+        },
+    )
+    assert accepted.returncode == 0, accepted.stdout + accepted.stderr
+    assert "All publication dependencies succeeded." in accepted.stdout
+
+    refused_cases = {
+        "non-resume-linux-deb-skip": {"LINUX_DEB_RESULT": "skipped"},
+        "non-resume-macos-skip": {"MACOS_RESULT": "skipped"},
+        "failed-resume": {
+            "LINUX_DEB_RESULT": "skipped",
+            "MACOS_RESULT": "skipped",
+            "RESUME": "true",
+            "RESUME_RESULT": "failure",
+            "PROVEN_HIT": "true",
+        },
+        "unproven-resume": {
+            "LINUX_DEB_RESULT": "skipped",
+            "MACOS_RESULT": "skipped",
+            "RESUME": "true",
+            "RESUME_RESULT": "success",
+            "PROVEN_HIT": "",
+        },
+    }
+    for case, overrides in refused_cases.items():
+        refused = _run_publish_dependency_guard(tmp_path, overrides)
+        assert refused.returncode == 1, f"{case} did not refuse"
+        assert "refusing to publish" in refused.stdout, case
+
+
+def test_freeze_cleanup_never_runs_on_a_resume() -> None:
+    """FAR-2745 (M5): a resume creates, moves and deletes nothing.
+
+    In particular it never clears release-freeze, so a FAILED resume can never
+    lift the freeze a normal cut owns. The normal cut/recut behaviour is
+    unchanged: still gated on failure(). This fails against the old condition,
+    which ran freeze-cleanup for a failed resume too.
+    """
+    condition = " ".join(str(_release_workflow()["jobs"]["freeze-cleanup"]["if"]).split())
+    assert "inputs.resume != true" in condition
+    assert "failure()" in condition
+
+
+_REFUSE_RESUME_STEP = "Refuse a resume of a release that is not resumable"
+
+
+def test_refuse_resume_step_is_wired_and_fails_closed() -> None:
+    """FAR-2745 (M6): the resume-resumable gate checks both hazards, fail-closed."""
+    step = _step(_release_workflow(), "release", _REFUSE_RESUME_STEP)
+    condition = str(step.get("if", ""))
+    assert "inputs.resume == true" in condition
+    assert "inputs.mode == 'cut'" in condition
+    assert "inputs.mode == 'recut'" in condition
+    script = step["run"]
+    # An existing release (draft or published) refuses the resume.
+    assert "gh release view" in script
+    assert "bundle-v${VERSION}" in script
+    assert "[resume_release_exists]" in script
+    # A queued/in-progress staple retry for this version refuses the resume,
+    # filtered by the version-bearing run title.
+    assert "gh run list" in script
+    assert "macos-staple-retry.yml" in script
+    assert "displayTitle" in script
+    assert "[resume_staple_in_progress]" in script
+    # Fail closed: an unknown release/staple state refuses rather than proceeding.
+    assert "[resume_release_query_failed]" in script
+    assert "[resume_staple_query_failed]" in script
+    assert "continue-on-error" not in step
+    assert "|| true" not in script
+
+
+def _resume_resumable_stub_bin(tmp_path: Path, *, release_exists: bool, runs_path: Path) -> Path:
+    bin_dir = tmp_path / "stub-bin"
+    bin_dir.mkdir()
+    release_exit = 0 if release_exists else 1
+    release_body = "release exists" if release_exists else "release not found"
+    _write_stub(
+        bin_dir / "gh",
+        f'#!/usr/bin/env bash\nif [ "$1 $2" = "release view" ]; then\n  printf "%s\\n" "{release_body}" >&2\n  exit {release_exit}\nfi\nif [ "$1 $2" = "run list" ]; then\n  cat "$FAKE_RUNS_JSON"\n  exit 0\nfi\nprintf "unexpected gh call: %s\\n" "$*" >&2; exit 99\n',
+    )
+    _write_stub(bin_dir / "python3", "#!/usr/bin/env bash\nexec " + shlex.quote(Path(sys.executable).as_posix()) + ' "$@"\n')
+    return bin_dir
+
+
+def _run_refuse_resume_step(tmp_path: Path, *, release_exists: bool, runs_json: str) -> subprocess.CompletedProcess[str]:
+    step = _step(_release_workflow(), "release", _REFUSE_RESUME_STEP)
+    script_path = tmp_path / "refuse.sh"
+    script_path.write_text(step["run"], encoding="utf-8", newline="\n")
+    runs_path = tmp_path / "runs.json"
+    runs_path.write_text(runs_json, encoding="utf-8", newline="\n")
+    bin_dir = _resume_resumable_stub_bin(tmp_path, release_exists=release_exists, runs_path=runs_path)
+    env = {
+        **os.environ,
+        "GH_TOKEN": "stub-token",
+        "REPO": "farnalabs/farna-control",
+        "VERSION": "1.2.3",
+        "FAKE_RUNS_JSON": _posix_path(runs_path),
+    }
+    return _run_step_with_stubs(script_path, bin_dir, cwd=tmp_path, env=env)
+
+
+def test_refuse_resume_step_proceeds_when_unpublished_and_no_staple_running(tmp_path: Path) -> None:
+    # Only a COMPLETED staple run for this version exists -> no active race.
+    runs = json.dumps([{"databaseId": 111, "status": "completed", "displayTitle": "Retry staple v1.2.3"}])
+    completed = _run_refuse_resume_step(tmp_path, release_exists=False, runs_json=runs)
+    assert completed.returncode == 0, completed.stdout + completed.stderr
+    assert "may proceed" in completed.stdout
+
+
+def test_refuse_resume_step_refuses_when_the_release_already_exists(tmp_path: Path) -> None:
+    completed = _run_refuse_resume_step(tmp_path, release_exists=True, runs_json="[]")
+    assert completed.returncode == 1
+    assert "[resume_release_exists]" in completed.stdout
+
+
+def test_refuse_resume_step_refuses_when_a_staple_for_this_version_is_active(tmp_path: Path) -> None:
+    runs = json.dumps([{"databaseId": 222, "status": "in_progress", "displayTitle": "Retry staple v1.2.3"}])
+    completed = _run_refuse_resume_step(tmp_path, release_exists=False, runs_json=runs)
+    assert completed.returncode == 1
+    assert "[resume_staple_in_progress]" in completed.stdout
+    assert "222" in completed.stdout
+
+
+def test_refuse_resume_step_ignores_a_staple_for_another_version(tmp_path: Path) -> None:
+    runs = json.dumps([{"databaseId": 333, "status": "in_progress", "displayTitle": "Retry staple v9.9.9"}])
+    completed = _run_refuse_resume_step(tmp_path, release_exists=False, runs_json=runs)
+    assert completed.returncode == 0, completed.stdout + completed.stderr
+
+
+def test_dispatch_staple_retry_accepts_a_proven_resume_skip_of_macos_installer() -> None:
+    """FAR-2745 (M6): on a proven resume macos-installer is skipped, but the
+    staple retry must still be dispatched over the restored DMGs."""
+    job = _release_workflow()["jobs"]["dispatch-staple-retry"]
+    needs = job["needs"] if isinstance(job["needs"], list) else [job["needs"]]
+    assert _RESUME_ARTEFACTS_JOB in needs
+    condition = " ".join(str(job["if"]).split())
+    assert "needs.macos-installer.result == 'success'" in condition
+    assert "inputs.resume == true" in condition
+    assert "needs.resume-artefacts.result == 'success'" in condition
+    assert "needs.resume-artefacts.outputs.proven_hit == 'true'" in condition
+
+
+def test_staple_retry_has_a_version_bearing_run_name() -> None:
+    """FAR-2745 (M6): the resume gate filters active staple retries by version,
+    which requires the run name to carry the version."""
+    text = (REPO_ROOT / ".github" / "workflows" / "macos-staple-retry.yml").read_text(encoding="utf-8")
+    assert "run-name:" in text
+    assert "${{ inputs.version }}" in text
