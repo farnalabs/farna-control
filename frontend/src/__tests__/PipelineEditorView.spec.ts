@@ -322,6 +322,65 @@ describe('PipelineEditorView', () => {
     expect(vm.selectedNodeData.capability_scope).toBeNull()
   })
 
+  it('offers an agent picker for an unbound agent node and binds on selection (FAR-2872)', async () => {
+    router.push('/pipelines/test-pipeline-id/editor')
+    await router.isReady()
+    const wrapper = mountEditor()
+    await flushPromises()
+
+    const vm = wrapper.vm as any
+    // A node created from a library workflow whose sibling-agent slug did not
+    // resolve arrives with no agent bound.
+    vm.rawNodes = [
+      { id: 'node-1', node_type: 'agent', label: 'spec-implementer', description: '', position: { x: 0, y: 0 } },
+    ]
+    vm.flowNodes = [{ id: 'node-1', type: 'agent', data: { label: 'spec-implementer', description: '' } }]
+    vm.agents = [{ id: 'agent-9', name: 'Spec Implementer' }]
+    vm.onNodeClick({ node: { id: 'node-1' } })
+    await nextTick()
+
+    // The visible binding control replaces the silent "no agent" dead end.
+    expect(wrapper.find('#pipeline-editor-bind-agent').exists()).toBe(true)
+
+    vm.bindAgentToSelectedNode('agent-9')
+    await nextTick()
+
+    expect(vm.rawNodes[0].agent_id).toBe('agent-9')
+    // Once bound, the picker is replaced by the agent detail block.
+    expect(wrapper.find('#pipeline-editor-bind-agent').exists()).toBe(false)
+  })
+
+  it('translates the missing-agent save failure into plain language, never a raw schema string (FAR-2872)', async () => {
+    router.push('/pipelines/test-pipeline-id/editor')
+    await router.isReady()
+    const wrapper = mountEditor()
+    await flushPromises()
+
+    const vm = wrapper.vm as any
+    vm.rawNodes = [
+      { id: 'node-1', node_type: 'agent', label: 'spec-implementer', description: '', position: { x: 0, y: 0 } },
+    ]
+    vm.flowNodes = [{ id: 'node-1', type: 'agent', data: { label: 'spec-implementer', description: '' } }]
+    vm.pipeline = { id: 'test-pipeline-id', name: 'Simplest Workflow' }
+    vm.runPrompt = 'implement the spec'
+    // The graph write is refused exactly as the backend refuses an unbound
+    // agent node.
+    ;(api.PUT as ReturnType<typeof vi.fn>).mockResolvedValueOnce({
+      data: undefined,
+      error: { detail: 'body.nodes.0: Value error, Agent nodes require an agent' },
+    })
+
+    await vm.triggerRun()
+    await nextTick()
+
+    expect(vm.runError).toBeTruthy()
+    // Names the offending node and explains the fix.
+    expect(vm.runError).toContain('spec-implementer')
+    // Never the raw backend schema message.
+    expect(vm.runError).not.toContain('body.nodes.0')
+    expect(vm.runError).not.toContain('require an agent')
+  })
+
   it('offers only the backend-supported retry policy events and filters unknown values', async () => {
     router.push('/pipelines/test-pipeline-id/editor')
     await router.isReady()
