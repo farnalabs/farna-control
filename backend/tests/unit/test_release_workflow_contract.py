@@ -2929,3 +2929,270 @@ def test_release_process_documents_cut_recut_resume_and_cache_key() -> None:
     assert "gh attestation verify <file> --repo farnalabs/farna-control --signer-workflow farnalabs/farna-control/.github/workflows/release-unified.yml" in docs
     assert "A HELD release is still owned by `macos-staple-retry.yml`" in docs
     assert "never crosses a version bump" in docs
+    # B1: the predicate is the commit, not the tag count.
+    assert "RC tags at *other* commits are ignored" in docs
+    # B2/B3: the durable store's size, exact-key restore and re-upload names.
+    assert "on the order of 1 GB" in docs
+    assert "exact key only - never with `restore-keys`" in docs
+    for artefact_name in (
+        "bundle-artefacts-amd64",
+        "farna-control-deb-<version>-amd64",
+        "macos-installer-<version>-arm64",
+        "macos-installer-<version>-x86_64",
+    ):
+        assert artefact_name in docs, f"the resume path's re-upload name {artefact_name!r} is undocumented"
+    assert "include_windows=true" in docs
+
+
+# ---------------------------------------------------------------------------
+# FAR-2745 part B: the durable artefact store is ONE exact cache key per
+# (version, cut commit). One resume-only job restores and PROVES it, the three
+# expensive build jobs are skipped only on a proven hit, and the attestation job
+# saves the key once (cache keys are immutable).
+# ---------------------------------------------------------------------------
+
+_ARTEFACT_CACHE_KEY = "release-final-artefacts-${{ inputs.version }}-${{ needs.release.outputs.target_sha }}"
+_RESUME_ARTEFACTS_JOB = "resume-artefacts"
+_RESTORE_STEP = "Restore the immutable release artefact set (exact key only)"
+_CACHE_MISS_STEP = "Fail closed when the immutable artefact set is not cached"
+_MANIFEST_PROOF_STEP = "Verify the restored manifest signature, cut commit and checksums"
+_ATTESTATION_PROOF_STEP = "Verify a build provenance attestation for every restored artefact"
+_PROVE_STEP = "Prove the restored artefact set is complete"
+_RESUME_ARTEFACT_UPLOADS = (
+    ("Re-upload the proven Linux bundle as bundle-artefacts-amd64", "bundle-artefacts-amd64"),
+    ("Re-upload the proven .deb under its release artefact name", "farna-control-deb-${{ inputs.version }}-amd64"),
+    ("Re-upload the proven macOS arm64 installer", "macos-installer-${{ inputs.version }}-arm64"),
+    ("Re-upload the proven macOS x86_64 installer", "macos-installer-${{ inputs.version }}-x86_64"),
+)
+
+
+def test_resume_artefacts_job_is_resume_only_and_restores_one_exact_key() -> None:
+    job = _release_workflow()["jobs"][_RESUME_ARTEFACTS_JOB]
+    condition = str(job["if"])
+    assert "inputs.resume == true" in condition
+    assert "inputs.mode == 'cut'" in condition
+    assert "inputs.mode == 'recut'" in condition
+
+    restore = _step(_release_workflow(), _RESUME_ARTEFACTS_JOB, _RESTORE_STEP)
+    assert str(restore["uses"]).startswith("actions/cache/restore@")
+    assert restore["with"]["key"] == _ARTEFACT_CACHE_KEY
+    # Exact key only: a restore-key could hand this run another release's bytes.
+    assert "restore-keys" not in restore["with"]
+    assert "continue-on-error" not in restore
+
+    # proven_hit is a job output so the build jobs can gate on it; it is emitted
+    # by the LAST step of the job (see the completeness pin below).
+    assert job["outputs"]["proven_hit"] == "${{ steps.prove.outputs.proven_hit }}"
+
+
+def test_resume_artefacts_fails_closed_on_a_cache_miss() -> None:
+    step = _step(_release_workflow(), _RESUME_ARTEFACTS_JOB, _CACHE_MISS_STEP)
+    condition = str(step["if"])
+    # Resume mode AND a miss: the fail-closed step must cover a miss, and a hit
+    # must not trip it.
+    assert "inputs.resume == true" in condition
+    assert "steps.restore.outputs.cache-hit != 'true'" in condition
+
+    script = step["run"]
+    for required in (
+        "[resume_artefact_cache_miss]",
+        "release-final-artefacts-${VERSION}-${CUT_SHA}",
+        "10 GB",
+        "evicted",
+        "exit 1",
+    ):
+        assert required in script, f"the cache-miss failure never mentions {required!r}"
+    # A miss is a hard failure, never a warning or a silent rebuild.
+    assert "continue-on-error" not in step
+    assert "|| true" not in script
+
+
+def test_resume_artefacts_proves_every_restored_byte_before_anything_consumes_it() -> None:
+    workflow = _release_workflow()
+    names = [str(step.get("name")) for step in workflow["jobs"][_RESUME_ARTEFACTS_JOB]["steps"]]
+
+    manifest_proof = _step(workflow, _RESUME_ARTEFACTS_JOB, _MANIFEST_PROOF_STEP)
+    attestation_proof = _step(workflow, _RESUME_ARTEFACTS_JOB, _ATTESTATION_PROOF_STEP)
+    for proof in (manifest_proof, attestation_proof):
+        assert "continue-on-error" not in proof
+        assert "|| true" not in str(proof.get("run", ""))
+
+    # The proofs run before any artefact is re-uploaded for a downstream job.
+    first_upload = names.index(_RESUME_ARTEFACT_UPLOADS[0][0])
+    assert names.index(_MANIFEST_PROOF_STEP) < first_upload
+    assert names.index(_ATTESTATION_PROOF_STEP) < first_upload
+
+    manifest_script = manifest_proof["run"]
+    # Signed manifest against the checked-in trust store, and the release
+    # identity bound to this resume's cut commit.
+    assert "verify_release_from_files" in manifest_script
+    assert manifest_proof["env"]["EXPECTED_KEY_ID"] == "modulo-2026-a"
+    assert 'body.get("generated_at") != cut_sha' in manifest_script
+    assert "sha256sum --check --strict SHA256SUMS" in manifest_script
+
+    attestation_script = attestation_proof["run"]
+    assert "gh attestation verify" in attestation_script
+    assert "--repo farnalabs/farna-control" in attestation_script
+    assert "--signer-workflow farnalabs/farna-control/.github/workflows/release-unified.yml" in attestation_script
+
+
+@pytest.mark.parametrize(("step_name", "artefact_name"), _RESUME_ARTEFACT_UPLOADS)
+def test_resume_artefacts_reuploads_the_exact_downstream_artefact_names(step_name: str, artefact_name: str) -> None:
+    step = _step(_release_workflow(), _RESUME_ARTEFACTS_JOB, step_name)
+    assert step["with"]["name"] == artefact_name
+    assert step["with"]["if-no-files-found"] == "error"
+
+
+def test_resume_deb_artefact_name_matches_linux_deb() -> None:
+    # linux-deb.yml names its own artefact `${...}`; the resume upload must use
+    # the identical template or final-release-manifest downloads nothing.
+    linux_deb = (REPO_ROOT / ".github" / "workflows" / "linux-deb.yml").read_text(encoding="utf-8")
+    assert "farna-control-deb-${VERSION}-amd64" in linux_deb
+    assert _RESUME_ARTEFACT_UPLOADS[1][1] == "farna-control-deb-${{ inputs.version }}-amd64"
+
+
+def test_resume_artefacts_emits_proven_hit_only_after_the_set_is_complete() -> None:
+    workflow = _release_workflow()
+    steps = workflow["jobs"][_RESUME_ARTEFACTS_JOB]["steps"]
+    names = [str(step.get("name")) for step in steps]
+    # Last step: nothing can partially prove the set then fail after emitting
+    # the output a consumer skips its rebuild on.
+    assert names[-1] == _PROVE_STEP
+    script = _step(workflow, _RESUME_ARTEFACTS_JOB, _PROVE_STEP)["run"]
+    assert 'echo "proven_hit=true" >> "$GITHUB_OUTPUT"' in script
+    for artefact in (
+        "farna-control-${VERSION}-linux-amd64.tar.gz",
+        "FarnaControl-${VERSION}-macos-arm64.dmg",
+        "FarnaControl-${VERSION}-macos-x86_64.dmg",
+        "farna-control-${VERSION}-compose.tar.gz",
+        "farna-control_${VERSION}_amd64.deb",
+        "SHA256SUMS",
+        "RELEASE_MANIFEST.json",
+        "RELEASE_MANIFEST.json.sig",
+    ):
+        assert artefact in script, f"the completeness proof does not cover {artefact!r}"
+
+
+@pytest.mark.parametrize("job_id", ["bundle", "linux-deb", "macos-installer"])
+def test_build_jobs_skip_only_on_a_proven_resume_cache_hit(job_id: str) -> None:
+    job = _release_workflow()["jobs"][job_id]
+    needs = job["needs"] if isinstance(job["needs"], list) else [job["needs"]]
+    assert _RESUME_ARTEFACTS_JOB in needs
+
+    condition = str(job["if"])
+    assert "always()" in condition
+    assert "inputs.resume == true" in condition
+    # The proven hit is the ONLY thing that may skip the build...
+    assert "needs.resume-artefacts.outputs.proven_hit == 'true'" in condition
+    assert "!(" in condition
+    # ...and nothing weaker can: not the job result, not a raw cache-hit flag.
+    assert "needs.resume-artefacts.result" not in condition
+    assert "cache-hit" not in condition
+    assert "continue-on-error" not in job
+
+
+def test_final_manifest_accepts_skipped_builds_only_under_a_proven_resume() -> None:
+    job = _release_workflow()["jobs"]["final-release-manifest"]
+    needs = job["needs"] if isinstance(job["needs"], list) else [job["needs"]]
+    assert _RESUME_ARTEFACTS_JOB in needs
+
+    condition = " ".join(str(job["if"]).split())
+    # The resumed branch: every skipped build is bound to a SUCCESSFUL resume
+    # job that emitted proven_hit=true.
+    assert ("(inputs.resume == true && needs.resume-artefacts.result == 'success' && needs.resume-artefacts.outputs.proven_hit == 'true' && needs.bundle.result == 'skipped' && needs.linux-deb.result == 'skipped' && needs.macos-installer.result == 'skipped')") in condition
+    # The normal branch: every build must have succeeded, and the resume job is
+    # skipped (it never runs on a plain cut/recut).
+    assert ("(needs.resume-artefacts.result == 'skipped' && needs.bundle.result == 'success' && needs.linux-deb.result == 'success' && needs.macos-installer.result == 'success')") in condition
+    # Both branches are alternatives of one disjunction, so a skipped build can
+    # never satisfy the plain-cut branch.
+    assert condition.count("needs.bundle.result == 'skipped'") == 1
+    assert condition.count("needs.bundle.result == 'success'") == 1
+
+
+def test_attest_artefacts_saves_the_immutable_set_once_per_version_and_commit() -> None:
+    workflow = _release_workflow()
+    job = workflow["jobs"]["attest-artefacts"]
+    names = [str(step.get("name")) for step in job["steps"]]
+
+    probe = _step(workflow, "attest-artefacts", "Probe for an existing immutable artefact cache entry")
+    assert str(probe["uses"]).startswith("actions/cache/restore@")
+    assert probe["with"]["key"] == _ARTEFACT_CACHE_KEY
+    assert probe["with"]["lookup-only"] is True
+
+    save = _step(workflow, "attest-artefacts", "Save the immutable artefact set under its single (version, commit) key")
+    assert str(save["uses"]).startswith("actions/cache/save@")
+    assert save["with"]["key"] == _ARTEFACT_CACHE_KEY
+    # Cache keys are immutable: never attempt to re-save an existing key.
+    assert "steps.cache-probe.outputs.cache-hit != 'true'" in str(save["if"])
+
+    keep = _step(workflow, "attest-artefacts", "Keep the original cached bytes when the key already exists")
+    assert "steps.cache-probe.outputs.cache-hit == 'true'" in str(keep["if"])
+    assert "already cached" in keep["run"]
+
+    # The cache is written from the attested set, never before attestation.
+    assert names.index("Attest the file artefacts") < names.index("Probe for an existing immutable artefact cache entry")
+    assert names.index("Attest the file artefacts") < names.index("Save the immutable artefact set under its single (version, commit) key")
+
+    # The existing attest steps and permissions are untouched.
+    assert job["permissions"] == {
+        "contents": "read",
+        "id-token": "write",
+        "attestations": "write",
+    }
+    attest_files = _step(workflow, "attest-artefacts", "Attest the file artefacts")
+    assert attest_files["with"]["subject-path"] == "release-artefacts/*"
+    assert "continue-on-error" not in attest_files
+
+
+def test_attest_artefacts_cache_key_is_one_version_and_one_commit() -> None:
+    # The key format itself: exactly two interpolations, the version and the
+    # resolved cut commit - never a run id, a timestamp or a tag name.
+    assert _ARTEFACT_CACHE_KEY.startswith("release-final-artefacts-")
+    assert _ARTEFACT_CACHE_KEY.count("${{") == 2
+    assert "${{ inputs.version }}" in _ARTEFACT_CACHE_KEY
+    assert "${{ needs.release.outputs.target_sha }}" in _ARTEFACT_CACHE_KEY
+
+
+@pytest.mark.parametrize(
+    ("job_id", "step_name"),
+    [
+        pytest.param("final-release-manifest", "Stage the validated .deb into the release set", id="deb-checksum"),
+        pytest.param(
+            "final-release-manifest",
+            "Build final signed manifest after every platform artifact",
+            id="signed-manifest-and-sums",
+        ),
+        pytest.param(
+            "verify-notarization-tickets",
+            "Verify a notarization ticket is stapled to every DMG being published",
+            id="ticket-stapled",
+        ),
+        pytest.param("publish-release", "Verify portable release artefacts", id="published-asset-inventory"),
+        pytest.param(
+            "publish-release",
+            "Verify notarization tickets cover the exact bytes being published",
+            id="ticket-covers-published-bytes",
+        ),
+        pytest.param(
+            "publish-release",
+            "Verify final manifest signature against the checked-in trust store",
+            id="manifest-trust-store",
+        ),
+        pytest.param(
+            "publish-release",
+            "Verify the published release assets and manifest signature",
+            id="published-assets",
+        ),
+        pytest.param("publish-release", "Assert the release and bundle tag exist", id="release-tag-post-condition"),
+        pytest.param("attest-artefacts", "Assert the exact macOS DMG is present", id="attestation-dmg-inventory"),
+        pytest.param("attest-artefacts", "Verify image attestations", id="image-attestations"),
+    ],
+)
+def test_resume_never_gates_a_verification_step(job_id: str, step_name: str) -> None:
+    """A resume skips work, never proof: no verification step may become conditional on it."""
+    step = _step(_release_workflow(), job_id, step_name)
+    condition = str(step.get("if", ""))
+    assert "resume" not in condition
+    assert "proven_hit" not in condition
+    assert "cache" not in condition
+    assert "continue-on-error" not in step
