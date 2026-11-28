@@ -758,8 +758,11 @@ jobs:
         if: steps.gate.outputs.skip != 'true'
         run: |
           # ZERO-EGRESS DIAGNOSTIC - remove before merge
-          # Every probe prints its own rc and never aborts the step (no -e).
+          # Every probe prints its own rc and never aborts the step. The runner
+          # starts this shell with `bash -e`, so errexit must be cleared
+          # explicitly (set -u alone does not).
           set -uo pipefail
+          set +e
           export PATH="${HOME}/.local/bin:${PATH}"
           show_checks() {
             jq -r '.checks[]? | select((.ok|not) or .warning) | "CHECK \(.name) ok=\(.ok) warn=\(.warning): \(.detail)"' "$1" 2>/dev/null || tail -c 500 "$1" 2>/dev/null
@@ -779,8 +782,9 @@ jobs:
           show_checks /tmp/nu.json || true
           echo "=== D: active egress attempt inside netns ==="
           unshare -rn sh -c 'ip link set lo up; curl -sS --max-time 5 https://api.github.com -o /dev/null; echo egress_in_ns_rc:$?' || true
-          echo "=== E: host loopback listeners visible from the netns? ==="
-          unshare -rn sh -c 'ip link set lo up; ss -ltn 2>/dev/null | head -n 15; echo listener_count:$?' || true
+          echo "=== E: host loopback reachable from inside the netns? ==="
+          unshare -rn sh -c 'ip link set lo up; ss -ltn 2>/dev/null | head -n 15; echo listener_table_rc:$?' || true
+          unshare -rn sh -c "ip link set lo up; curl -s -o /dev/null -w 'healthz_in_ns=%{http_code}\n' --max-time 3 '${BASE:-http://127.0.0.1:8000}/healthz'; echo curl_in_ns_rc:\$?" || true
           echo "=== F: iptables egress block (sudo for the RULE only; doctor stays unprivileged) ==="
           command -v iptables || echo "iptables: not found"
           sudo -n true; echo "passwordless_sudo_rc:$?"
