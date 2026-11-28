@@ -354,12 +354,24 @@ entities:
         hmac_secret: ${env:GITHUB_WEBHOOK_SECRET}
 ```
 
-The failure edge is written as `output.verdict != 'pass'`, not `== 'fail'`, so a
-missing, empty or malformed verdict publishes `failure`. That is fail-closed: an
-unverifiable pull request must not present a green check. The engine's fallback
-for a source node whose outgoing edges are all conditional is the last
-conditional target, which is also the failure node, so the same outcome holds
-even if neither expression matched.
+The failure edge is written as `output.verdict != 'pass'`, not `== 'fail'`, so
+any verdict that is present but not `pass` publishes `failure`. That is
+fail-closed: an unverifiable pull request never presents a green check. Under the
+default lenient validator mode, an empty, unexpected or wrong-type verdict is a
+non-required violation, so it is warning-only and still reaches the edge; under
+strict mode those values terminalise instead.
+
+A genuinely missing verdict behaves differently. If the gate writes no
+`output.json`, a JSON null, or an object with no `verdict` key, schema validation
+(or the sandbox's unusable-output check) fails the node before any edge is
+evaluated. Neither publish node runs, so no `farna-control/verdict` status is
+reported and the required check is absent rather than red. The merge is still
+blocked, because branch protection does not treat a missing required check as
+satisfied; the operator sees a missing check and the run detail shows the
+validation failure. Dropping `verdict` from `output_schema_json.required` would
+make a missing verdict publish `failure` instead, at the cost of accepting any
+object the gate emits; this recipe keeps the field required and states the
+missing-check outcome.
 
 ## Deploy and wire
 

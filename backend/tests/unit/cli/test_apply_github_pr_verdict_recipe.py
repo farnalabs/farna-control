@@ -13,6 +13,7 @@ import re
 from pathlib import Path
 from typing import Any, ClassVar
 
+import pytest
 import yaml
 
 from farna.cli.apply.models import (
@@ -169,9 +170,33 @@ class TestVerdictBranch:
         assert not evaluate_jmespath_condition(state, edges["success"].condition_expression)
         assert evaluate_jmespath_condition(state, edges["failure"].condition_expression)
 
-    def test_missing_verdict_routes_to_failure(self) -> None:
+    def test_missing_verdict_is_terminal_before_routing(self) -> None:
+        from farna.core.pipeline_engine.node_runner import (
+            OutputSchemaValidationError,
+            _validate_against_schema,
+        )
+
+        gate = _nodes_by_label(_pipeline())["Verdict gate"]
+        schema = gate.output_schema_json
+        assert schema is not None
+        assert schema.get("required") == ["verdict"]
+        # The real gate path validates against this schema before any edge is
+        # evaluated. A required-field violation raises even in lenient mode, so
+        # a missing verdict terminalises the node and neither publish node runs.
+        with pytest.raises(OutputSchemaValidationError):
+            _validate_against_schema({"reason": "no verdict"}, schema, mode="lenient")
+
+    def test_empty_verdict_is_warn_only_and_routes_to_failure(self) -> None:
+        from farna.core.pipeline_engine.node_runner import _validate_against_schema
+
         edges = self._gate_edges()
-        state: dict[str, Any] = {"output": None}
+        gate = _nodes_by_label(_pipeline())["Verdict gate"]
+        schema = gate.output_schema_json
+        assert schema is not None
+        # A present-but-invalid value is a non-required (enum) violation, which
+        # is warning-only under lenient mode, so it reaches the failure edge.
+        _validate_against_schema({"verdict": ""}, schema, mode="lenient")
+        state: dict[str, Any] = {"output": {"verdict": ""}}
         assert not evaluate_jmespath_condition(state, edges["success"].condition_expression)
         assert evaluate_jmespath_condition(state, edges["failure"].condition_expression)
 
