@@ -17,14 +17,22 @@ runnable when:
 Requirement 3 is derived from the GRAPH, not applied unconditionally (FAR-2840):
 a bundle of pure orchestration, deterministic-check or dispatch-only steps
 needs no model at all, so demanding a model backend made such a bundle
-permanently unrunnable even with every connector configured. A node uses a
-model unless its ``node_type`` is one of :data:`NO_MODEL_NODE_TYPES` —
-``manual``, ``hitl``, ``join``, ``router`` or ``dispatch``. Everything else
-(``agent``, ``sandbox_agent``, ``composite``, and an absent/unknown
-``node_type`` — absent defaults to ``agent``) requires a model backend: an
-unknown type must never silently become "no model needed". An install with no
-pipeline entity, or a pipeline with no nodes, imposes no model requirement (an
-empty graph is separately refused by the install guard).
+permanently unrunnable even with every connector configured.
+
+WHETHER a node uses a model is decided by the same SHAPE the engine uses to
+pick its node function, never by ``node_type`` alone: :func:`_node_uses_model`
+mirrors the branch order of ``farna.core.pipeline_engine.graph_cache._make_node_fn``
+and asks the engine's own routing predicate
+(``farna.connectors.base.node_routes_binding_to_connector``) rather than
+re-deriving "does this node reach a connector". Only the engine's non-LLM
+shapes are exempt: a node whose binding the engine routes to a connector, and
+``manual`` / ``router`` / ``join`` / ``dispatch`` (:data:`NO_MODEL_NODE_TYPES`).
+``hitl`` uses a model only when it carries an ``agent_id``; ``sandbox_agent``,
+``agent``, ``composite`` and an absent/unknown ``node_type`` (absent defaults
+to ``agent``) all require a model backend: an unknown type must never silently
+become "no model needed". An install with no pipeline entity, or a pipeline
+with no nodes, imposes no model requirement (an empty graph is separately
+refused by the install guard).
 
 The structured form exists so a caller (the onboarding wizard, the install
 response) can tell the operator WHICH requirement is missing instead of only
@@ -61,16 +69,19 @@ CODE_INSTALL_RETIRED = "install.retired"
 CODE_CONNECTOR_UNBOUND = "connector.unbound"
 CODE_MODEL_BACKEND_MISSING = "model_backend.missing"
 
-#: The node types that use NO model, i.e. that do not make a model call and so
-#: impose no model-backend requirement on their own. The rule itself — and why
-#: every other type (including an absent/unknown one) DOES require a backend —
-#: is declared once, in :func:`_node_uses_model`.
+#: The node types that NEVER use a model, whatever else the node carries:
+#: ``manual`` (an operator step), ``router`` (a pure pass-through decision),
+#: ``join`` (a fan-in aggregation) and ``dispatch`` (a connector-dispatch step,
+#: whose binding the engine routes to a connector). ``hitl`` is deliberately NOT
+#: in here — it is conditionally model-using (a hitl node with an ``agent_id``
+#: builds the LLM node function), so it has its own branch. The rule itself —
+#: and why every other shape (including an absent/unknown one) DOES require a
+#: backend — is declared once, in :func:`_node_uses_model`.
 NO_MODEL_NODE_TYPES: frozenset[str] = frozenset(
     {
         "manual",
-        "hitl",
-        "join",
         "router",
+        "join",
         "dispatch",
     }
 )
@@ -96,41 +107,76 @@ class Readiness:
     unmet: list[ReadinessRequirement] = field(default_factory=list)
 
 
-def _node_uses_model(node_type: object) -> bool:
-    """Return True when a graph node of *node_type* needs a model backend.
+def _node_uses_model(node: object) -> bool:
+    """Return True when a graph node (the whole dict) needs a model backend.
 
-    This is the ONE place the node rule is declared: a node uses a model unless
-    its ``node_type`` is in :data:`NO_MODEL_NODE_TYPES` (``manual``, ``hitl``,
-    ``join``, ``router``, ``dispatch`` — control-flow, operator and
-    connector-dispatch steps that make no model call).
+    This is the ONE place the node rule is declared, and it mirrors the branch
+    ORDER of the engine's node-function factory,
+    ``farna.core.pipeline_engine.graph_cache._make_node_fn`` — which factory the
+    engine picks is what decides whether a model call happens at all, so the
+    readiness verdict has to follow the same shape test rather than read
+    ``node_type`` alone. In the engine's order:
 
-    Everything else — ``agent``, ``sandbox_agent``, ``composite``, and an
-    absent, empty or unrecognised ``node_type`` — requires a model backend. The
-    default is model-USING on purpose: an unknown type must never silently
-    become "no model needed", or a bundle would report runnable and then fail
-    the first time its agent node dispatches. An absent ``node_type`` is the
-    engine's own default and means ``agent``.
+    1. A node that is not a dict is model-USING (conservative: a corrupt node
+       entry cannot be shown model-free, and a corrupt graph must never be
+       mistaken for a model-free one).
+    2. ``sandbox_agent`` builds the sandbox agent function: uses a model.
+    3. ``farna.connectors.base.node_routes_binding_to_connector(node)`` builds
+       the CONNECTOR function: no model. This is the engine's own routing
+       predicate, reused rather than re-derived, so the two cannot drift — it
+       already encodes the two shapes whose binding the engine ignores
+       (``sandbox_agent``, and an ``agent`` node with an ``agent_id``). The
+       import is lazy (inside this helper, never at module import) so this
+       module takes on no import-time dependency on the connectors layer and a
+       module-import cycle stays impossible.
+    4. ``manual``, ``router``, ``join`` and ``dispatch``
+       (:data:`NO_MODEL_NODE_TYPES`) build the manual / pass-through / join /
+       dispatch functions: no model. A ``dispatch`` node with no binding cannot
+       even build (``_make_node_fn`` raises for it), so this rule is
+       deterministic on a shape the install guard or the graph validator
+       rejects rather than a shape-dependent guess.
+    5. ``hitl`` builds the LLM function only when it carries a non-empty
+       ``agent_id``; otherwise it is a manual step. A binding-carrying hitl node
+       has already been matched by step 3, exactly as in the engine.
+    6. Anything else — ``agent``, ``composite``, and an absent, empty or
+       unrecognised ``node_type`` — uses a model. The default is model-USING on
+       purpose: an unknown type must never silently become "no model needed", or
+       a bundle would report runnable and then fail the first time its agent
+       node dispatches. ``composite`` stays on this side for the same reason
+       (its subgraph can hold agent nodes). An absent ``node_type`` is the
+       engine's own default and means ``agent``.
     """
-    normalised = "" if node_type is None else str(node_type).strip()
-    return normalised not in NO_MODEL_NODE_TYPES
+    if not isinstance(node, dict):
+        return True
+    node_type = node.get("node_type") or "agent"
+    if node_type == "sandbox_agent":
+        return True
+    # Lazy import (module-import-cycle safety): the engine's routing predicate
+    # is the ONE shared answer to "does this node's binding reach a connector?".
+    # Consulting the same function here is what keeps this rule from drifting
+    # away from the engine's own branch order.
+    from farna.connectors.base import node_routes_binding_to_connector
+
+    if node_routes_binding_to_connector(node):
+        return False
+    if node_type in NO_MODEL_NODE_TYPES:
+        return False
+    if node_type == "hitl":
+        return bool(node.get("agent_id"))
+    return True
 
 
 def _graph_uses_model(nodes: object) -> bool:
     """Return True when any node in a pipeline graph uses a model.
 
     An empty graph (or a graph that is not a list) has no nodes and therefore
-    imposes no requirement. A malformed (non-dict) node entry is treated as
-    model-USING: it cannot be shown to be model-free, and a corrupt graph must
-    never be mistaken for a model-free one.
+    imposes no requirement. Whether a given node uses a model is decided by
+    :func:`_node_uses_model` — the engine's own shape test — and a malformed
+    (non-dict) node entry there is treated as model-USING.
     """
     if not isinstance(nodes, list):
         return False
-    for node in nodes:
-        if not isinstance(node, dict):
-            return True
-        if _node_uses_model(node.get("node_type")):
-            return True
-    return False
+    return any(_node_uses_model(node) for node in nodes)
 
 
 async def _bundle_uses_model(session: AsyncSession, install_id: uuid.UUID) -> bool:

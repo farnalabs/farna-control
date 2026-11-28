@@ -12,13 +12,18 @@ FAR-2838 adds ``compute_readiness``: the same verdict with one structured
 ``ReadinessRequirement`` per unmet requirement (``compute_runnable`` is a thin
 boolean view over it), so a caller can name what is missing.
 
-FAR-2840 makes the model-backend requirement graph-derived: a node uses a model
-unless its ``node_type`` is in ``NO_MODEL_NODE_TYPES`` (``manual``, ``hitl``,
-``join``, ``router``, ``dispatch``), so a model-free bundle is runnable with
-every connector configured and no model backend at all. The mocked session's
-``execute`` is queued with exactly the reads the code should make — a test that
-expects one read fails loudly if the code makes a second — which pins the
-"model-free bundles never touch ``model_backends``" half of the rule.
+FAR-2840 makes the model-backend requirement graph-derived. WHETHER a node
+uses a model is a SHAPE question, not a ``node_type`` question: the rule
+mirrors the branch order of ``graph_cache._make_node_fn`` and reuses the
+engine's own routing predicate (``farna.connectors.base.node_routes_binding_to_connector``),
+so a node whose binding the engine routes to a connector, ``manual`` /
+``router`` / ``join``, and a ``hitl`` node without an ``agent_id`` impose no
+requirement, while ``sandbox_agent``, ``agent`` (even carrying a binding),
+``hitl`` WITH an ``agent_id``, ``composite`` and an absent/unknown type all do.
+The mocked session's ``execute`` is queued with exactly the reads the code
+should make — a test that expects one read fails loudly if the code makes a
+second — which pins the "model-free bundles never touch ``model_backends``"
+half of the rule.
 """
 
 from __future__ import annotations
@@ -92,6 +97,20 @@ def _graph(*node_types: str | None) -> list[dict]:
             node["node_type"] = node_type
         nodes.append(node)
     return nodes
+
+
+def _node(node_type: str | None = "agent", **fields: object) -> dict:
+    """One complete graph node; ``node_type=None`` omits the key entirely.
+
+    Extra *fields* are set verbatim, so a test can pin a node's SHAPE
+    (``agent_id``, ``connector_binding``), which is what the readiness rule
+    actually reads.
+    """
+    node: dict = {"id": f"node-{node_type}"}
+    if node_type is not None:
+        node["node_type"] = node_type
+    node.update(fields)
+    return node
 
 
 def _session(install: MagicMock | None, *execute_results: MagicMock) -> AsyncMock:
@@ -239,17 +258,28 @@ class TestGraphDerivedModelRequirement:
     """FAR-2840: the model-backend requirement comes from the bundle graph."""
 
     async def test_no_model_graph_is_runnable_without_a_model_backend(self) -> None:
-        """A manual + dispatch + hitl bundle with connectors configured needs no model."""
+        """A manual + dispatch + hitl bundle with connectors configured needs no model.
+
+        The dispatch node carries the ``connector_binding`` its whole job depends
+        on (a binding-less dispatch cannot build at all), and the hitl node
+        carries neither an ``agent_id`` nor a binding, so every node here is one
+        of the engine's non-LLM shapes.
+        """
         session = _session(
             _install(checklist=[{"connector_type_id": "github", "status": "configured+bound"}]),
-            _graphs_result(_graph("manual", "dispatch", "hitl")),
+            _graphs_result(
+                [
+                    _node("manual"),
+                    _node("dispatch", connector_binding={"connector_type_id": "github", "operation": "dispatch"}),
+                    _node("hitl"),
+                ]
+            ),
         )
 
         readiness = await compute_readiness(session, uuid.uuid4())
 
         assert readiness.runnable is True
         assert not readiness.unmet
-        # Only the graph read happened: model_backends was never queried.
         assert session.execute.await_count == 1
 
     async def test_model_graph_still_reports_the_missing_backend(self) -> None:
@@ -360,7 +390,17 @@ class TestGraphDerivedModelRequirement:
 
     @pytest.mark.parametrize("node_type", sorted(NO_MODEL_NODE_TYPES))
     async def test_every_declared_no_model_node_type_needs_no_backend(self, node_type: str) -> None:
-        """The whole documented no-model set is pinned, one type at a time."""
+        """The whole unconditionally model-free set is pinned, one type at a time.
+
+        ``hitl`` is deliberately absent from the set: it is conditionally
+        model-using, so its two shapes are pinned in
+        :class:`TestShapeAccurateModelRequirement` instead.
+
+        A ``dispatch`` node cannot build without a binding (``_make_node_fn``
+        raises), but the readiness verdict for that shape is the documented one
+        all the same — see
+        ``test_dispatch_without_a_binding_keeps_the_documented_verdict``.
+        """
         session = _session(_install(checklist=[]), _graphs_result(_graph(node_type)))
 
         readiness = await compute_readiness(session, uuid.uuid4())
@@ -368,3 +408,143 @@ class TestGraphDerivedModelRequirement:
         assert readiness.runnable is True
         assert not readiness.unmet
         assert session.execute.await_count == 1
+
+
+class TestShapeAccurateModelRequirement:
+    """FAR-2840 follow-up: the rule mirrors ``_make_node_fn``'s branch order.
+
+    A node's model requirement is a SHAPE question: the engine builds the
+    connector function for any node whose binding it routes, before it ever
+    looks at ``manual`` / ``hitl``, and a ``hitl`` node with an ``agent_id``
+    builds the LLM function. Both directions are pinned so the readiness
+    verdict cannot drift from the engine.
+    """
+
+    async def test_connector_node_with_a_binding_needs_no_model_backend(self) -> None:
+        """``connector`` + binding routes to the connector function: no model call."""
+        session = _session(
+            _install(checklist=[{"connector_type_id": "github", "status": "configured+bound"}]),
+            _graphs_result([_node("connector", connector_binding={"connector_type_id": "github"})]),
+        )
+
+        readiness = await compute_readiness(session, uuid.uuid4())
+
+        assert readiness.runnable is True
+        assert not readiness.unmet
+        # Only the graph read happened: model_backends was never queried.
+        assert session.execute.await_count == 1
+
+    async def test_dispatch_node_with_a_binding_needs_no_model_backend(self) -> None:
+        """A buildable ``dispatch`` node routes its binding: no model requirement."""
+        session = _session(
+            _install(checklist=[]),
+            _graphs_result([_node("dispatch", connector_binding={"connector_type_id": "github_actions_ci", "operation": "dispatch"})]),
+        )
+
+        readiness = await compute_readiness(session, uuid.uuid4())
+
+        assert readiness.runnable is True
+        assert not readiness.unmet
+        assert session.execute.await_count == 1
+
+    async def test_dispatch_without_a_binding_keeps_the_documented_verdict(self) -> None:
+        """A binding-less dispatch cannot build, but the readiness rule stays deterministic.
+
+        ``_make_node_fn`` raises for this shape before any factory runs, so there
+        is no graph the engine could execute — the save-time validator and the
+        install guard own that shape. The readiness verdict is still the
+        documented one (``dispatch`` is in ``NO_MODEL_NODE_TYPES``) rather than a
+        guess that depends on which shape reaches the check.
+        """
+        session = _session(_install(checklist=[]), _graphs_result([_node("dispatch")]))
+
+        readiness = await compute_readiness(session, uuid.uuid4())
+
+        assert readiness.runnable is True
+        assert not readiness.unmet
+        assert session.execute.await_count == 1
+
+    async def test_hitl_node_with_an_agent_id_requires_a_model_backend(self) -> None:
+        """The under-requirement the node_type-only cut had: a hitl agent IS a model call."""
+        session = _session(
+            _install(checklist=[]),
+            _graphs_result([_node("hitl", agent_id=str(uuid.uuid4()))]),
+            _backend(present=False),
+        )
+
+        readiness = await compute_readiness(session, uuid.uuid4())
+
+        assert readiness.runnable is False
+        assert [requirement.code for requirement in readiness.unmet] == ["model_backend.missing"]
+
+    async def test_hitl_node_with_a_binding_and_no_agent_id_needs_no_model_backend(self) -> None:
+        """A binding-carrying hitl node is routed to the connector function first."""
+        session = _session(
+            _install(checklist=[]),
+            _graphs_result([_node("hitl", connector_binding={"connector_type_id": "github"})]),
+        )
+
+        readiness = await compute_readiness(session, uuid.uuid4())
+
+        assert readiness.runnable is True
+        assert not readiness.unmet
+        assert session.execute.await_count == 1
+
+    async def test_hitl_node_with_neither_agent_nor_binding_needs_no_model_backend(self) -> None:
+        """A hitl node with no agent and no binding is a manual step."""
+        session = _session(_install(checklist=[]), _graphs_result([_node("hitl")]))
+
+        readiness = await compute_readiness(session, uuid.uuid4())
+
+        assert readiness.runnable is True
+        assert not readiness.unmet
+        assert session.execute.await_count == 1
+
+    async def test_agent_node_with_a_binding_and_an_agent_id_still_requires_a_model(self) -> None:
+        """The routing predicate skips the connector branch for ``agent`` + ``agent_id``."""
+        session = _session(
+            _install(checklist=[]),
+            _graphs_result(
+                [
+                    _node(
+                        "agent",
+                        agent_id=str(uuid.uuid4()),
+                        connector_binding={"connector_type_id": "github"},
+                    )
+                ]
+            ),
+            _backend(present=False),
+        )
+
+        readiness = await compute_readiness(session, uuid.uuid4())
+
+        assert readiness.runnable is False
+        assert [requirement.code for requirement in readiness.unmet] == ["model_backend.missing"]
+
+    async def test_the_rule_consults_the_engines_routing_predicate(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """Patching the engine's predicate flips the verdict for the SAME node.
+
+        This is the drift alarm: if the readiness rule ever re-implements "does
+        this binding reach a connector?" instead of asking the engine, patching
+        ``node_routes_binding_to_connector`` stops changing the verdict and this
+        test fails.
+        """
+        node = _node("connector", connector_binding={"connector_type_id": "github"})
+
+        routed = _session(_install(checklist=[]), _graphs_result([dict(node)]))
+        assert (await compute_readiness(routed, uuid.uuid4())).runnable is True
+        assert routed.execute.await_count == 1
+
+        def _never_routes(candidate: object) -> bool:
+            return False
+
+        monkeypatch.setattr(
+            "farna.connectors.base.node_routes_binding_to_connector",
+            _never_routes,
+        )
+        unrouted = _session(_install(checklist=[]), _graphs_result([dict(node)]), _backend(present=False))
+
+        readiness = await compute_readiness(unrouted, uuid.uuid4())
+
+        assert readiness.runnable is False
+        assert [requirement.code for requirement in readiness.unmet] == ["model_backend.missing"]
