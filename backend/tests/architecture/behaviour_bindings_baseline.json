@@ -41,30 +41,6 @@
       "entry": "docs/product-map/configure/assistant.md",
       "reason": "behaviour text names no test; only code paths (or nothing) are cited"
     },
-    "audit-trail-01": {
-      "entry": "docs/product-map/audit/audit-trail.md",
-      "reason": "behaviour text names no test; only code paths (or nothing) are cited"
-    },
-    "audit-trail-02": {
-      "entry": "docs/product-map/audit/audit-trail.md",
-      "reason": "behaviour text names no test; only code paths (or nothing) are cited"
-    },
-    "audit-trail-04": {
-      "entry": "docs/product-map/audit/audit-trail.md",
-      "reason": "behaviour text names no test; only code paths (or nothing) are cited"
-    },
-    "audit-trail-05": {
-      "entry": "docs/product-map/audit/audit-trail.md",
-      "reason": "behaviour text names no test; only code paths (or nothing) are cited"
-    },
-    "audit-trail-06": {
-      "entry": "docs/product-map/audit/audit-trail.md",
-      "reason": "behaviour text names no test; only code paths (or nothing) are cited"
-    },
-    "audit-trail-08": {
-      "entry": "docs/product-map/audit/audit-trail.md",
-      "reason": "behaviour text names no test; only code paths (or nothing) are cited"
-    },
     "auth-02": {
       "entry": "docs/product-map/auth/auth.md",
       "reason": "behaviour text names no test; only code paths (or nothing) are cited"
