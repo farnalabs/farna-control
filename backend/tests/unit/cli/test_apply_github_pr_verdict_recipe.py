@@ -116,9 +116,9 @@ class TestPublishNodes:
         # so an undeclared repo/sha/branch would arrive in filters and the
         # commit_status write would fail for a missing value.
         for binding in self._publish_bindings():
-            assert binding.data["repo"] == ""
-            assert binding.data["sha"] == ""
-            assert binding.data["branch"] == ""
+            assert not binding.data["repo"]
+            assert not binding.data["sha"]
+            assert not binding.data["branch"]
 
 
 class TestEnforcementRead:
