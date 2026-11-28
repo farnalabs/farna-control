@@ -283,15 +283,55 @@ jobs:
         run: |
           set -euo pipefail
           export PATH="${HOME}/.local/bin:${PATH}"
-          curl -fsS --retry 30 --retry-connrefused --retry-max-time 60 "${BASE}/healthz" > /dev/null  #NOSONAR install target is the local launcher on 127.0.0.1 (http-only by design); nothing leaves the runner
-          curl -fsS "${BASE}/" | grep -qi '<html'  #NOSONAR install target is the local launcher on 127.0.0.1 (http-only by design); nothing leaves the runner
-          token="$(curl -fsS -X POST "${BASE}/api/v1/auth/login" -H 'Content-Type: application/json' -d "{\"email\":\"admin@modulo.run\",\"password\":\"${ADMIN_PASSWORD}\"}" | jq -r '.access_token')"  #NOSONAR local launcher on 127.0.0.1; artifact verified via signature+sha256+attestation before install
-          # MCP initialize: the remote MCP server is mounted at /mcp (api/main.py)
-          curl -fsS -X POST "${BASE}/mcp" -H "Authorization: Bearer ${token}" -H 'Content-Type: application/json' -d '{"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-03-26", "capabilities": {}, "clientInfo": {"name": "smoke", "version": "0"}}}' | grep -q '"serverInfo"'  #NOSONAR local launcher on 127.0.0.1
-          # WS handshake against the native /ws upgrade route; the 101 line is the proof
-          response="$(curl -s --http1.1 -i --max-time 10 -H 'Upgrade: websocket' -H 'Connection: Upgrade' -H 'Sec-WebSocket-Key: c2hvcHBlcnNlcnZpY2U=' -H 'Sec-WebSocket-Version: 13' "${BASE}/ws")"  #NOSONAR local launcher on 127.0.0.1
-          echo "${response}" | head -n1 | grep -q '101' \
-            || { echo "::error::/ws did not complete the WebSocket upgrade"; exit 1; }
+          # Every request prints its own labelled status line, so a failure names
+          # the request that failed instead of an unlabelled `curl: (22)`.
+          status() { curl -s -o /dev/null -w '%{http_code}' "$@" || echo "curl_failed"; }
+          login_body="{\"email\":\"admin@modulo.run\",\"password\":\"${ADMIN_PASSWORD}\"}"
+          mcp_payload='{"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-03-26", "capabilities": {}, "clientInfo": {"name": "smoke", "version": "0"}}}'
+
+          healthz="$(status --retry 30 --retry-connrefused --retry-max-time 60 "${BASE}/healthz")"  #NOSONAR install target is the local launcher on 127.0.0.1 (http-only by design); nothing leaves the runner
+          echo "smoke: GET /healthz -> ${healthz}"
+          [ "${healthz}" = "200" ] || { echo "::error::GET /healthz returned ${healthz} (expected 200)"; exit 1; }
+
+          spa="$(status "${BASE}/")"  #NOSONAR install target is the local launcher on 127.0.0.1 (http-only by design); nothing leaves the runner
+          echo "smoke: GET / -> ${spa}"
+          if ! curl -fsS "${BASE}/" | grep -qi '<html'; then  #NOSONAR install target is the local launcher on 127.0.0.1 (http-only by design); nothing leaves the runner
+            echo "::error::GET / did not serve the SPA (status ${spa})"; exit 1
+          fi
+
+          login="$(status -X POST "${BASE}/api/v1/auth/login" -H 'Content-Type: application/json' -d "${login_body}")"  #NOSONAR local launcher on 127.0.0.1; artifact verified via signature+sha256+attestation before install
+          echo "smoke: POST /api/v1/auth/login -> ${login}"
+          token="$(curl -fsS -X POST "${BASE}/api/v1/auth/login" -H 'Content-Type: application/json' -d "${login_body}" | jq -r '.access_token // empty' || true)"  #NOSONAR local launcher on 127.0.0.1; artifact verified via signature+sha256+attestation before install
+          [ -n "${token}" ] || { echo "::error::POST /api/v1/auth/login returned ${login} with no access_token"; exit 1; }
+
+          # MCP initialize. The server is mounted at /mcp (api/main.py) and the
+          # streamable-HTTP endpoint INSIDE it is "/" (FastMCP's streamable_http_path
+          # in api/mcp_server.py), so the URL carries a trailing slash: POST /mcp/ .
+          # A bare /mcp never reaches the mount - Starlette builds the mount regex
+          # from "<path>/{path:path}" and needs the slash - so it falls through to
+          # the SPA static mount, which answers a POST with 405. json_response=True
+          # means the request must accept application/json.
+          mcp="$(status -X POST "${BASE}/mcp/" -H "Authorization: Bearer ${token}" -H 'Accept: application/json, text/event-stream' -H 'Content-Type: application/json' -d "${mcp_payload}")"  #NOSONAR local launcher on 127.0.0.1; artifact verified via signature+sha256+attestation before install
+          echo "smoke: POST /mcp/ -> ${mcp}"
+          if ! curl -fsS -X POST "${BASE}/mcp/" -H "Authorization: Bearer ${token}" -H 'Accept: application/json, text/event-stream' -H 'Content-Type: application/json' -d "${mcp_payload}" | grep -q '"serverInfo"'; then  #NOSONAR local launcher on 127.0.0.1; artifact verified via signature+sha256+attestation before install
+            echo "::error::POST /mcp/ did not return an MCP initialize result (status ${mcp})"; exit 1
+          fi
+
+          # WS handshake. The only WebSocket route is /api/v1/runs/{run_id}/ws
+          # (api/routes/run_ws.py) - there is no /ws. The handler accepts the socket
+          # BEFORE it looks the run up, so a ws-token plus a run that does not exist
+          # still completes the upgrade (101) and is then closed with 4004.
+          # Sec-WebSocket-Key must be 16 random bytes, base64 (RFC 6455); a shorter
+          # key is rejected with HTTP 400 before any route is consulted.
+          ws_token="$(curl -fsS -X POST "${BASE}/api/v1/auth/ws-token" -H "Authorization: Bearer ${token}" | jq -r '.ws_token // empty' || true)"  #NOSONAR local launcher on 127.0.0.1; artifact verified via signature+sha256+attestation before install
+          echo "smoke: POST /api/v1/auth/ws-token -> $([ -n "${ws_token}" ] && echo issued || echo missing)"
+          [ -n "${ws_token}" ] || { echo "::error::POST /api/v1/auth/ws-token returned no ws_token"; exit 1; }
+          ws_key="$(head -c 16 /dev/urandom | base64)"
+          response="$(curl -s --http1.1 -i --max-time 10 -H 'Upgrade: websocket' -H 'Connection: Upgrade' -H "Sec-WebSocket-Key: ${ws_key}" -H 'Sec-WebSocket-Version: 13' "${BASE}/api/v1/runs/00000000-0000-0000-0000-000000000000/ws?token=${ws_token}" | head -n1 || true)"  #NOSONAR local launcher on 127.0.0.1; artifact verified via signature+sha256+attestation before install
+          echo "smoke: GET /api/v1/runs/<id>/ws -> ${response}"
+          if ! echo "${response}" | grep -q '101'; then
+            echo "::error::/api/v1/runs/{run_id}/ws did not complete the WebSocket upgrade (first line: ${response})"; exit 1
+          fi
 
       - name: Doctor green
         run: |
@@ -656,15 +696,55 @@ jobs:
         run: |
           set -euo pipefail
           export PATH="${HOME}/.local/bin:${PATH}"
-          curl -fsS --retry 30 --retry-connrefused --retry-max-time 60 "${BASE}/healthz" > /dev/null  #NOSONAR install target is the local launcher on 127.0.0.1 (http-only by design); nothing leaves the runner
-          curl -fsS "${BASE}/" | grep -qi '<html'  #NOSONAR install target is the local launcher on 127.0.0.1 (http-only by design); nothing leaves the runner
-          token="$(curl -fsS -X POST "${BASE}/api/v1/auth/login" -H 'Content-Type: application/json' -d "{\"email\":\"admin@modulo.run\",\"password\":\"${ADMIN_PASSWORD}\"}" | jq -r '.access_token')"  #NOSONAR local launcher on 127.0.0.1; artifact verified via signature+sha256+attestation before install
-          # MCP initialize: the remote MCP server is mounted at /mcp (api/main.py)
-          curl -fsS -X POST "${BASE}/mcp" -H "Authorization: Bearer ${token}" -H 'Content-Type: application/json' -d '{"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-03-26", "capabilities": {}, "clientInfo": {"name": "smoke", "version": "0"}}}' | grep -q '"serverInfo"'  #NOSONAR local launcher on 127.0.0.1
-          # WS handshake against the native /ws upgrade route; the 101 line is the proof
-          response="$(curl -s --http1.1 -i --max-time 10 -H 'Upgrade: websocket' -H 'Connection: Upgrade' -H 'Sec-WebSocket-Key: c2hvcHBlcnNlcnZpY2U=' -H 'Sec-WebSocket-Version: 13' "${BASE}/ws")"  #NOSONAR local launcher on 127.0.0.1
-          echo "${response}" | head -n1 | grep -q '101' \
-            || { echo "::error::/ws did not complete the WebSocket upgrade"; exit 1; }
+          # Every request prints its own labelled status line, so a failure names
+          # the request that failed instead of an unlabelled `curl: (22)`.
+          status() { curl -s -o /dev/null -w '%{http_code}' "$@" || echo "curl_failed"; }
+          login_body="{\"email\":\"admin@modulo.run\",\"password\":\"${ADMIN_PASSWORD}\"}"
+          mcp_payload='{"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-03-26", "capabilities": {}, "clientInfo": {"name": "smoke", "version": "0"}}}'
+
+          healthz="$(status --retry 30 --retry-connrefused --retry-max-time 60 "${BASE}/healthz")"  #NOSONAR install target is the local launcher on 127.0.0.1 (http-only by design); nothing leaves the runner
+          echo "smoke: GET /healthz -> ${healthz}"
+          [ "${healthz}" = "200" ] || { echo "::error::GET /healthz returned ${healthz} (expected 200)"; exit 1; }
+
+          spa="$(status "${BASE}/")"  #NOSONAR install target is the local launcher on 127.0.0.1 (http-only by design); nothing leaves the runner
+          echo "smoke: GET / -> ${spa}"
+          if ! curl -fsS "${BASE}/" | grep -qi '<html'; then  #NOSONAR install target is the local launcher on 127.0.0.1 (http-only by design); nothing leaves the runner
+            echo "::error::GET / did not serve the SPA (status ${spa})"; exit 1
+          fi
+
+          login="$(status -X POST "${BASE}/api/v1/auth/login" -H 'Content-Type: application/json' -d "${login_body}")"  #NOSONAR local launcher on 127.0.0.1; artifact verified via signature+sha256+attestation before install
+          echo "smoke: POST /api/v1/auth/login -> ${login}"
+          token="$(curl -fsS -X POST "${BASE}/api/v1/auth/login" -H 'Content-Type: application/json' -d "${login_body}" | jq -r '.access_token // empty' || true)"  #NOSONAR local launcher on 127.0.0.1; artifact verified via signature+sha256+attestation before install
+          [ -n "${token}" ] || { echo "::error::POST /api/v1/auth/login returned ${login} with no access_token"; exit 1; }
+
+          # MCP initialize. The server is mounted at /mcp (api/main.py) and the
+          # streamable-HTTP endpoint INSIDE it is "/" (FastMCP's streamable_http_path
+          # in api/mcp_server.py), so the URL carries a trailing slash: POST /mcp/ .
+          # A bare /mcp never reaches the mount - Starlette builds the mount regex
+          # from "<path>/{path:path}" and needs the slash - so it falls through to
+          # the SPA static mount, which answers a POST with 405. json_response=True
+          # means the request must accept application/json.
+          mcp="$(status -X POST "${BASE}/mcp/" -H "Authorization: Bearer ${token}" -H 'Accept: application/json, text/event-stream' -H 'Content-Type: application/json' -d "${mcp_payload}")"  #NOSONAR local launcher on 127.0.0.1; artifact verified via signature+sha256+attestation before install
+          echo "smoke: POST /mcp/ -> ${mcp}"
+          if ! curl -fsS -X POST "${BASE}/mcp/" -H "Authorization: Bearer ${token}" -H 'Accept: application/json, text/event-stream' -H 'Content-Type: application/json' -d "${mcp_payload}" | grep -q '"serverInfo"'; then  #NOSONAR local launcher on 127.0.0.1; artifact verified via signature+sha256+attestation before install
+            echo "::error::POST /mcp/ did not return an MCP initialize result (status ${mcp})"; exit 1
+          fi
+
+          # WS handshake. The only WebSocket route is /api/v1/runs/{run_id}/ws
+          # (api/routes/run_ws.py) - there is no /ws. The handler accepts the socket
+          # BEFORE it looks the run up, so a ws-token plus a run that does not exist
+          # still completes the upgrade (101) and is then closed with 4004.
+          # Sec-WebSocket-Key must be 16 random bytes, base64 (RFC 6455); a shorter
+          # key is rejected with HTTP 400 before any route is consulted.
+          ws_token="$(curl -fsS -X POST "${BASE}/api/v1/auth/ws-token" -H "Authorization: Bearer ${token}" | jq -r '.ws_token // empty' || true)"  #NOSONAR local launcher on 127.0.0.1; artifact verified via signature+sha256+attestation before install
+          echo "smoke: POST /api/v1/auth/ws-token -> $([ -n "${ws_token}" ] && echo issued || echo missing)"
+          [ -n "${ws_token}" ] || { echo "::error::POST /api/v1/auth/ws-token returned no ws_token"; exit 1; }
+          ws_key="$(head -c 16 /dev/urandom | base64)"
+          response="$(curl -s --http1.1 -i --max-time 10 -H 'Upgrade: websocket' -H 'Connection: Upgrade' -H "Sec-WebSocket-Key: ${ws_key}" -H 'Sec-WebSocket-Version: 13' "${BASE}/api/v1/runs/00000000-0000-0000-0000-000000000000/ws?token=${ws_token}" | head -n1 || true)"  #NOSONAR local launcher on 127.0.0.1; artifact verified via signature+sha256+attestation before install
+          echo "smoke: GET /api/v1/runs/<id>/ws -> ${response}"
+          if ! echo "${response}" | grep -q '101'; then
+            echo "::error::/api/v1/runs/{run_id}/ws did not complete the WebSocket upgrade (first line: ${response})"; exit 1
+          fi
 
       - name: Doctor green
         if: steps.gate.outputs.skip != 'true'
