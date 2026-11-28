@@ -1364,12 +1364,31 @@ jobs:
         if: inputs.mode == 'recut'
         env:
           TARGET_SHA: ${{ needs.resolve-target.outputs.target_sha }}
+          TARGET_PINNED: ${{ needs.resolve-target.outputs.target_pinned }}
         shell: bash
         run: |
           set -euo pipefail
           if [ -z "${TARGET_SHA:-}" ]; then
             echo "::error::No resolved release target to assert main against; refusing to validate a recut against an unspecified commit."
             exit 1
+          fi
+          # The assert only means something when this recut is (a) freezing main,
+          # so `promote` safety 4 can actually require main == the RC, and (b)
+          # tagging a live origin/main sample. Skip it in both other cases rather
+          # than abort a valid recut:
+          #   * freeze=false establishes no freeze and cannot be promoted, so main
+          #     may legitimately advance during the long proof; and
+          #   * a pinned target is an explicit, immutable commit that resolve-target
+          #     already validated as reachable from main (it may be an older commit
+          #     on main), so it deliberately does not track main and the pin is
+          #     tagged as-is.
+          if [ "${{ inputs.freeze }}" != "true" ]; then
+            echo "Freeze disabled (inputs.freeze != true); skipping the main-at-RC assert because no freeze is established and this RC cannot be promoted."
+            exit 0
+          fi
+          if [ "${TARGET_PINNED:-false}" = "true" ]; then
+            echo "Release target ${TARGET_SHA} is pinned; skipping the main-at-RC assert because an explicit pin is an immutable validated commit, not a live origin/main sample."
+            exit 0
           fi
           bash scripts/release-assert-main-at-rc.sh "$TARGET_SHA"
 
@@ -1816,11 +1835,19 @@ jobs:
             echo "::error::The cut checked out ${RC_SHA} but the merged version bump is ${CUT_SHA:-none}; refusing to tag the wrong commit."
             exit 1
           fi
-          # FAR-2831: the freeze established at the bump commit must still be an
-          # RC that main has not moved past. Asserted again here, immediately
-          # before the tag, so the tag and the freeze can never describe a commit
-          # that promote safety 4 has already been made to refuse.
-          bash scripts/release-assert-main-at-rc.sh "$RC_SHA"
+          # FAR-2831: when this cut is establishing a freeze, that freeze sits at
+          # the bump commit, so main must not have moved past it. Asserted again
+          # here, immediately before the tag, so the tag and the freeze can never
+          # describe a commit that promote safety 4 has already been made to
+          # refuse. Gate the assert on inputs.freeze: a cut dispatched with
+          # freeze=false establishes no freeze and cannot be promoted, so main is
+          # allowed to advance during the proof and a default (freeze=false)
+          # dispatch must still tag and publish the RC the docs promise.
+          if [ "${{ inputs.freeze }}" = "true" ]; then
+            bash scripts/release-assert-main-at-rc.sh "$RC_SHA"
+          else
+            echo "Freeze disabled (inputs.freeze != true); skipping the main-at-RC assert because no freeze is established and this RC cannot be promoted."
+          fi
 
           echo "Tagging RC: $RC_TAG at $(git rev-parse --short HEAD)"
           git tag -a "$RC_TAG" -m "Release candidate $RC_TAG"
@@ -1953,8 +1980,15 @@ jobs:
           # tagging. The pre-proof guard above can pass and main can still move
           # during the long schema proof; tagging then would publish an RC that
           # promote safety 4 is already made to refuse. Fail closed, naming both
-          # commits, before any RC tag is created.
-          bash scripts/release-assert-main-at-rc.sh "$RC_SHA"
+          # commits, before any RC tag is created. Only meaningful when this
+          # recut is freezing main (freeze=true) and the target is a live
+          # origin/main sample: a pinned target is an immutable validated commit
+          # and a freeze=false recut cannot be promoted, so both skip the assert.
+          if [ "${{ inputs.freeze }}" = "true" ] && [ "${TARGET_PINNED:-false}" != "true" ]; then
+            bash scripts/release-assert-main-at-rc.sh "$RC_SHA"
+          else
+            echo "Skipping the main-at-RC assert before tagging: freeze disabled or target pinned (this RC is tagged as resolved and cannot be an unpromotable main-advance abort)."
+          fi
           git tag -a "$RC_TAG" -m "Release candidate $RC_TAG"
           git push origin "$RC_TAG"
 

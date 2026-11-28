@@ -12,11 +12,18 @@ manual deploy shipped the newer commit to production mid-validation.
 
 The cut must therefore establish the freeze at the bump merge commit as soon as
 that commit exists - before the schema proof and every build/publication job -
-and it must assert ``origin/main`` still equals the RC commit both when it
-freezes and when it tags, failing closed with a message naming both commits.
+and, when a freeze is being established (``freeze=true``), assert ``origin/main``
+still equals the RC commit both when it freezes and when it tags, failing closed
+with a message naming both commits. A ``freeze=false`` dispatch establishes no
+freeze and cannot be promoted, so it performs no main-equality assert and main
+may advance during its proof. A recut applies the same rule to its resolved
+target, except that an explicit ``target_sha`` pin is an immutable validated
+commit and is tagged as resolved rather than asserted against main.
 
-These tests parse the workflow YAML; they do not execute it. The step-level
-rehearsals live in ``tests/unit/test_deploy_workflow_rehearsal.py``.
+These tests parse the workflow YAML; they do not execute it. The executable
+rehearsals that run the assert helper, the create-only freeze lease and the
+early-freeze finalizer live in
+``tests/unit/test_deploy_workflow_rehearsal.py``.
 """
 
 from __future__ import annotations
@@ -227,6 +234,19 @@ def test_tag_and_freeze_fail_closed_when_main_has_moved_past_the_rc() -> None:
     assert f'{MAIN_ASSERT_INVOCATION} "$RC_SHA"' in cut_run
     assert cut_run.index(MAIN_ASSERT_INVOCATION) < cut_run.index('git tag -a "$RC_TAG"')
 
+    # The tag-time assert must be gated on a freeze being established. A cut or
+    # recut dispatched with freeze=false establishes no freeze and cannot be
+    # promoted, so main may legitimately advance during the long proof; the
+    # assert must not abort that default dispatch (docs/release-process.md).
+    freeze_gate = 'if [ "${{ inputs.freeze }}" = "true" ]; then'
+    assert freeze_gate in cut_run
+    assert cut_run.index(freeze_gate) < cut_run.index(MAIN_ASSERT_INVOCATION)
+
+    recut_run = _run_text(steps[_step_index(steps, "recut")])
+    recut_gate = 'if [ "${{ inputs.freeze }}" = "true" ] && [ "${TARGET_PINNED:-false}" != "true" ]; then'
+    assert recut_gate in recut_run
+    assert recut_run.index(recut_gate) < recut_run.index(MAIN_ASSERT_INVOCATION)
+
 
 @pytest.mark.parametrize(
     ("condition", "accepted", "match"),
@@ -316,3 +336,33 @@ def test_recut_asserts_main_before_the_long_proof_and_before_tagging() -> None:
     recut_run = _run_text(steps[_step_index(steps, "recut")])
     assert f'{MAIN_ASSERT_INVOCATION} "$RC_SHA"' in recut_run
     assert recut_run.index(MAIN_ASSERT_INVOCATION) < recut_run.index('git tag -a "$RC_TAG"')
+
+
+def test_recut_target_guard_never_rejects_a_valid_pinned_target() -> None:
+    """A pinned recut must tag its validated target, not be rejected on main.
+
+    ``resolve-target`` accepts a ``target_sha`` that is an ancestor of
+    ``origin/main`` (the input advertises pinning), so a pinned target is an
+    explicit, immutable commit that deliberately does not track main. The
+    pre-proof guard must therefore skip the main-equality assert for a pin, and
+    only assert an unpinned target when a freeze is being established (a
+    ``freeze=false`` recut cannot be promoted and lets main advance during the
+    proof). Both skips must precede the assert so neither case is aborted.
+    """
+    steps = _release_steps()
+    guard = steps[_step_index(steps, "recut-target-guard")]
+
+    assert guard["env"]["TARGET_PINNED"] == "${{ needs.resolve-target.outputs.target_pinned }}"
+    guard_run = _run_text(guard)
+
+    freeze_skip = 'if [ "${{ inputs.freeze }}" != "true" ]; then'
+    pinned_skip = 'if [ "${TARGET_PINNED:-false}" = "true" ]; then'
+    assert freeze_skip in guard_run
+    assert pinned_skip in guard_run
+
+    assert guard_run.index(freeze_skip) < guard_run.index(MAIN_ASSERT_INVOCATION)
+    assert guard_run.index(pinned_skip) < guard_run.index(MAIN_ASSERT_INVOCATION)
+    # The pinned skip exits before it can ever reach the main-equality assert,
+    # so a pinned recut is tagged as resolved rather than rejected.
+    pinned_block = guard_run[guard_run.index(pinned_skip) :]
+    assert "exit 0" in pinned_block[: pinned_block.index(MAIN_ASSERT_INVOCATION)]
