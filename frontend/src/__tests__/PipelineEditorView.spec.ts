@@ -322,7 +322,7 @@ describe('PipelineEditorView', () => {
     expect(vm.selectedNodeData.capability_scope).toBeNull()
   })
 
-  it('offers an agent picker for an unbound agent node and binds on selection (FAR-2872)', async () => {
+  it('offers an agent picker for an unbound agent node and binds via the rendered Select (FAR-2872)', async () => {
     router.push('/pipelines/test-pipeline-id/editor')
     await router.isReady()
     const wrapper = mountEditor()
@@ -340,14 +340,88 @@ describe('PipelineEditorView', () => {
     await nextTick()
 
     // The visible binding control replaces the silent "no agent" dead end.
-    expect(wrapper.find('#pipeline-editor-bind-agent').exists()).toBe(true)
+    const bindContainer = wrapper.find('#pipeline-editor-bind-agent')
+    expect(bindContainer.exists()).toBe(true)
 
-    vm.bindAgentToSelectedNode('agent-9')
+    // Drive the RENDERED control exactly as a user does: emit the Select's
+    // update event rather than calling the handler directly, so the template
+    // wiring is exercised too.
+    const bindSelect = bindContainer.findComponent({ name: 'Select' })
+    expect(bindSelect.exists()).toBe(true)
+    expect(bindSelect.props('disabled')).toBe(false)
+    bindSelect.vm.$emit('update:modelValue', 'agent-9')
     await nextTick()
 
     expect(vm.rawNodes[0].agent_id).toBe('agent-9')
     // Once bound, the picker is replaced by the agent detail block.
     expect(wrapper.find('#pipeline-editor-bind-agent').exists()).toBe(false)
+
+    // The binding flows into the graph SAVE payload, not only local state.
+    await vm.saveGraph()
+    const savedNode = (vi.mocked(api.PUT).mock.calls[0][1] as any).body.nodes[0]
+    expect(savedNode.agent_id).toBe('agent-9')
+  })
+
+  it('does not let a run-only role fake a local agent binding (FAR-2872)', async () => {
+    // `runner` holds run.trigger but not pipeline.graph.update, so the editor's
+    // graph-write switch is read-only: the picker is disabled and a bind is a
+    // no-op that could never persist.
+    const operatorToken = getAccessToken()
+    vi.mocked(getAccessToken).mockReturnValue(`h.${btoa(JSON.stringify({ org_role: 'runner' }))}.s`)
+    try {
+      router.push('/pipelines/test-pipeline-id/editor')
+      await router.isReady()
+      const wrapper = mountEditor()
+      await flushPromises()
+
+      const vm = wrapper.vm as any
+      vm.rawNodes = [
+        { id: 'node-1', node_type: 'agent', label: 'spec-implementer', description: '', position: { x: 0, y: 0 } },
+      ]
+      vm.flowNodes = [{ id: 'node-1', type: 'agent', data: { label: 'spec-implementer', description: '' } }]
+      vm.agents = [{ id: 'agent-9', name: 'Spec Implementer' }]
+      vm.onNodeClick({ node: { id: 'node-1' } })
+      await nextTick()
+
+      const bindSelect = wrapper.find('#pipeline-editor-bind-agent').findComponent({ name: 'Select' })
+      expect(bindSelect.props('disabled')).toBe(true)
+
+      vm.bindAgentToSelectedNode('agent-9')
+      await nextTick()
+      expect(vm.rawNodes[0].agent_id).toBeUndefined()
+    } finally {
+      // Hand the operator token back to `getAccessToken` for the tests that
+      // follow in this file (clearAllMocks keeps the implementation).
+      vi.mocked(getAccessToken).mockReturnValue(operatorToken)
+    }
+  })
+
+  it('does not require an agent for a sandbox_agent node (FAR-2872)', async () => {
+    router.push('/pipelines/test-pipeline-id/editor')
+    await router.isReady()
+    const wrapper = mountEditor()
+    await flushPromises()
+
+    const vm = wrapper.vm as any
+    // A sandbox node is valid without an agent: it requires a template_id.
+    vm.rawNodes = [
+      {
+        id: 'node-1',
+        node_type: 'sandbox_agent',
+        template_id: 'opencode',
+        label: 'Sandbox',
+        description: '',
+        position: { x: 0, y: 0 },
+      },
+    ]
+    vm.flowNodes = [{ id: 'node-1', type: 'agent', data: { label: 'Sandbox', description: '' } }]
+    vm.onNodeClick({ node: { id: 'node-1' } })
+    await nextTick()
+
+    // The agent picker is for `agent` nodes only.
+    expect(wrapper.find('#pipeline-editor-bind-agent').exists()).toBe(false)
+    // And the run refusal never names a valid sandbox node as missing an agent.
+    expect(vm.unboundAgentNodeLabels()).toEqual([])
   })
 
   it('translates the missing-agent save failure into plain language, never a raw schema string (FAR-2872)', async () => {
