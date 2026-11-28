@@ -1050,10 +1050,10 @@ jobs:
       target_sha: ${{ steps.rc-output.outputs.target_sha }}
       target_pinned: ${{ steps.rc-output.outputs.target_pinned }}
       ga_tag: ${{ steps.promote.outputs.ga_tag }}
-      all_in_one_digest: ${{ steps.publish_images.outputs.all_in_one_digest || steps.retag_images.outputs.all_in_one_digest }}
-      backend_digest: ${{ steps.publish_images.outputs.backend_digest || steps.retag_images.outputs.backend_digest }}
-      frontend_digest: ${{ steps.publish_images.outputs.frontend_digest || steps.retag_images.outputs.frontend_digest }}
-      runner_opencode_digest: ${{ steps.publish_images.outputs.runner_opencode_digest || steps.retag_images.outputs.runner_opencode_digest }}
+      all_in_one_digest: ${{ steps.publish_images.outputs.all_in_one_digest || steps.resume_images.outputs.all_in_one_digest || steps.retag_images.outputs.all_in_one_digest }}
+      backend_digest: ${{ steps.publish_images.outputs.backend_digest || steps.resume_images.outputs.backend_digest || steps.retag_images.outputs.backend_digest }}
+      frontend_digest: ${{ steps.publish_images.outputs.frontend_digest || steps.resume_images.outputs.frontend_digest || steps.retag_images.outputs.frontend_digest }}
+      runner_opencode_digest: ${{ steps.publish_images.outputs.runner_opencode_digest || steps.resume_images.outputs.runner_opencode_digest || steps.retag_images.outputs.runner_opencode_digest }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -1092,7 +1092,10 @@ jobs:
       # -----------------------------------------------------------------------
       - name: Validate prior release cut state (cut only)
         id: validate-cut-state
-        if: inputs.mode == 'cut'
+        # FAR-2745: a resumed cut already owns its RC tag, so the fresh-cut
+        # identity proof (which requires every release tag to be absent) does not
+        # apply. The resume-proof step below replaces it for a resume.
+        if: inputs.mode == 'cut' && inputs.resume != true
         env:
           GH_TOKEN: ${{ github.token }}
           VERSION: ${{ inputs.version }}
@@ -1210,7 +1213,9 @@ jobs:
       # -----------------------------------------------------------------------
       - name: Establish release publication hold (cut only)
         id: publication-hold
-        if: inputs.mode == 'cut'
+        # FAR-2745: a resume publishes from an RC that already exists; it never
+        # pushes a version bump, so it must not create (or trip over) the hold.
+        if: inputs.mode == 'cut' && inputs.resume != true
         env:
           GH_TOKEN: ${{ github.token }}
           RELEASE_MARKER_TOKEN: ${{ secrets.RELEASE_MARKER_TOKEN }}
@@ -1256,7 +1261,9 @@ jobs:
 
       - name: Prepare exact cut commit through protected main (cut only)
         id: cut-commit
-        if: inputs.mode == 'cut'
+        # FAR-2745: a resumed cut already merged its version bump and tagged the
+        # merge commit; it must not open or merge a second bump PR.
+        if: inputs.mode == 'cut' && inputs.resume != true
         env:
           # FAR-2213: release PR creation and PR-driving dispatches must use the
           # trusted bot PAT. The checkout github.token remains the branch-push
@@ -1362,6 +1369,89 @@ jobs:
           fi
           echo "cut_sha=$CUT_SHA" >> "$GITHUB_OUTPUT"
 
+      # -----------------------------------------------------------------------
+      # FAR-2745 resume: prove, in this job, the exact RC tag the run is reusing.
+      # resolve-target already refused every inconsistent combination; this step
+      # re-proves the identity against the release job's own checkout so a
+      # downstream attestation can never be built from an unproven tag. It
+      # creates, moves and deletes nothing: the tag must already exist.
+      # -----------------------------------------------------------------------
+      - name: Prove the existing RC tag for a resumed cut or recut
+        id: resume-proof
+        if: (inputs.mode == 'cut' || inputs.mode == 'recut') && inputs.resume == true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          MODE: ${{ inputs.mode }}
+          VERSION: ${{ inputs.version }}
+          # resolve-target proved this is a commit reachable from origin/main and
+          # that no GA tag exists; re-proving that here would re-read a moving
+          # branch. The tag identity itself IS re-proved below.
+          TARGET_SHA: ${{ needs.resolve-target.outputs.target_sha }}
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          fail() {
+            echo "::error::[$1] $2"
+            exit 1
+          }
+          if [ -z "${VERSION:-}" ]; then
+            fail "resume_version_required" "resume=true requires the version input so the existing v<VERSION>-rcN tag can be identified."
+          fi
+          if [ -z "${TARGET_SHA:-}" ]; then
+            fail "resume_target_sha_required" "resume=true requires the resolved cut commit; refusing to reuse an unspecified target."
+          fi
+          if ! printf '%s' "$TARGET_SHA" | grep -Eq '^[0-9a-f]{40}$'; then
+            fail "target_sha_not_a_sha" "The resolved cut commit '${TARGET_SHA}' is not a full 40-character commit SHA."
+          fi
+          if ! git fetch --quiet --force --tags origin; then
+            fail "resume_tag_fetch_failed" "Could not fetch tags from origin; refusing to resume from an unfetched tag state."
+          fi
+          resume_rcs=0
+          resume_listing="$(git ls-remote --tags origin "refs/tags/v${VERSION}-rc*")" || resume_rcs=$?
+          case "$resume_rcs" in
+            0) ;;
+            2)
+              fail "resume_rc_tag_missing" "version ${VERSION} has no v${VERSION}-rcN tag on origin; there is no RC to resume."
+              ;;
+            *)
+              fail "resume_rc_tag_query_failed" "Could not query v${VERSION}-rc* tags (git ls-remote rc=${resume_rcs}); refusing to resume on an unknown tag state."
+              ;;
+          esac
+          RC_NAMES="$(printf '%s\n' "$resume_listing" | awk -F'\t' 'NF == 2 { ref = $2; sub(/\^\{\}$/, "", ref); sub(/^refs\/tags\//, "", ref); print ref }' | sort -u)"
+          if [ -z "$RC_NAMES" ]; then
+            fail "resume_rc_tag_missing" "version ${VERSION} has no v${VERSION}-rcN tag on origin; there is no RC to resume."
+          fi
+          RC_COUNT="$(printf '%s\n' "$RC_NAMES" | awk 'NF { n++ } END { print n + 0 }')"
+          if [ "$RC_COUNT" -ne 1 ]; then
+            fail "resume_rc_tag_ambiguous" "version ${VERSION} has ${RC_COUNT} RC tags on origin ($(printf '%s' "$RC_NAMES" | tr '\n' ' ')); a resume requires exactly one, pointing at ${TARGET_SHA}. A resume is never used across a version bump or a recut."
+          fi
+          RC_TAG="${RC_NAMES}"
+          RC_TAG_COMMIT="$(printf '%s\n' "$resume_listing" | awk -F'\t' -v ref="refs/tags/${RC_TAG}^{}" '$2 == ref { print $1; exit }')"
+          if [ -z "$RC_TAG_COMMIT" ]; then
+            fail "resume_rc_tag_not_annotated" "The RC tag ${RC_TAG} is not an annotated tag; cut/recut publish annotated RC tags, so a resume cannot prove which commit it names."
+          fi
+          if [ "$RC_TAG_COMMIT" != "$TARGET_SHA" ]; then
+            fail "resume_rc_tag_mismatch" "The RC tag ${RC_TAG} points at ${RC_TAG_COMMIT}, not the requested cut commit ${TARGET_SHA}. A different cut commit is a different release: a resume never crosses a version bump or a recut."
+          fi
+          if ! git cat-file -e "${TARGET_SHA}^{commit}" 2>/dev/null; then
+            if ! git fetch --quiet origin "$TARGET_SHA"; then
+              fail "resume_target_fetch_failed" "Could not fetch the resumed cut commit ${TARGET_SHA}; refusing to publish a tree this job did not fetch."
+            fi
+          fi
+          if ! git cat-file -e "${TARGET_SHA}^{commit}" 2>/dev/null; then
+            fail "resume_target_missing" "The resumed cut commit ${TARGET_SHA} is not present in the release checkout; refusing to publish an unspecified tree."
+          fi
+          if ! git checkout --detach "$TARGET_SHA"; then
+            fail "resume_checkout_failed" "Could not check out the resumed cut commit ${TARGET_SHA}; refusing to publish from any other tree."
+          fi
+          if [ "$(git rev-parse HEAD)" != "$TARGET_SHA" ]; then
+            fail "resume_checkout_mismatch" "The release job checked out $(git rev-parse HEAD) but the resumed cut commit is ${TARGET_SHA}; refusing to publish the wrong commit."
+          fi
+          echo "::notice::Resume (${MODE}): reusing the existing RC tag ${RC_TAG} at ${TARGET_SHA}. No tag is created, moved or deleted."
+          echo "rc_tag=${RC_TAG}" >> "$GITHUB_OUTPUT"
+          echo "cut_sha=${TARGET_SHA}" >> "$GITHUB_OUTPUT"
+
       - name: Assert schema-freshness gate green on exact cut/recut commit
         id: schema-freshness
         if: inputs.mode == 'cut' || inputs.mode == 'recut'
@@ -1369,6 +1459,10 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           MODE: ${{ inputs.mode }}
           CUT_SHA: ${{ steps.cut-commit.outputs.cut_sha }}
+          # FAR-2745: a resumed cut skips the bump-PR preparation step, so its
+          # exact commit comes from the proven RC tag instead. Read both through
+          # env and select explicitly - never an `||` chain across skipped steps.
+          RESUME_CUT_SHA: ${{ steps.resume-proof.outputs.cut_sha }}
           # FAR-2752: the single resolved target. `cut` proves its own merged
           # bump commit (CUT_SHA); a recut proves exactly the commit it will
           # tag, resolved once by resolve-target. This step never re-resolves
@@ -1378,7 +1472,7 @@ jobs:
         run: |
           set -euo pipefail
           if [ "$MODE" = "cut" ]; then
-            TARGET_SHA="${CUT_SHA:-}"
+            TARGET_SHA="${CUT_SHA:-${RESUME_CUT_SHA:-}}"
             if [ -z "$TARGET_SHA" ]; then
               echo "::error::Cut preparation produced no exact merged commit SHA."
               exit 1
@@ -1765,7 +1859,9 @@ jobs:
       # -----------------------------------------------------------------------
       - name: Cut release candidate and freeze main
         id: cut
-        if: inputs.mode == 'cut'
+        # FAR-2745: a resume reuses the existing RC tag. It never mints a new one
+        # and never moves the freeze, so this step is skipped entirely.
+        if: inputs.mode == 'cut' && inputs.resume != true
         env:
           GH_TOKEN: ${{ github.token }}
           RELEASE_MARKER_TOKEN: ${{ secrets.RELEASE_MARKER_TOKEN }}
@@ -1879,7 +1975,10 @@ jobs:
       # -----------------------------------------------------------------------
       - name: Recut from current main
         id: recut
-        if: inputs.mode == 'recut'
+        # FAR-2745: a resumed recut reuses the existing RC tag for its cut commit
+        # instead of tagging the next RC, so it never creates a tag or moves the
+        # freeze here.
+        if: inputs.mode == 'recut' && inputs.resume != true
         env:
           GH_TOKEN: ${{ github.token }}
           RELEASE_MARKER_TOKEN: ${{ secrets.RELEASE_MARKER_TOKEN }}
@@ -2448,18 +2547,28 @@ jobs:
         if: inputs.mode == 'recut'
         env:
           RC_TAG: ${{ steps.recut.outputs.rc_tag }}
+          # FAR-2745: a resumed recut created no tag in this run; the proven
+          # existing tag is the checkout source.
+          RESUME_RC_TAG: ${{ steps.resume-proof.outputs.rc_tag }}
         shell: bash
         run: |
           set -euo pipefail
-          git checkout --detach "$RC_TAG"
-          echo "Publishing from RC commit $(git rev-parse --short HEAD) tagged ${RC_TAG}"
+          TAG="${RESUME_RC_TAG:-${RC_TAG:-}}"
+          if [ -z "$TAG" ]; then
+            echo "::error::No RC tag is available to publish a recut from; refusing to publish an unspecified commit."
+            exit 1
+          fi
+          git checkout --detach "$TAG"
+          echo "Publishing from RC commit $(git rev-parse --short HEAD) tagged ${TAG}"
 
       # -----------------------------------------------------------------------
       # Publish container images (cut and recut)
       # -----------------------------------------------------------------------
       - name: Publish container images to GHCR
         id: publish_images
-        if: inputs.mode == 'cut' || inputs.mode == 'recut'
+        # FAR-2745: a resume reuses the images already published at the existing
+        # RC tag (proved by the resume-images step below) and never rebuilds them.
+        if: (inputs.mode == 'cut' || inputs.mode == 'recut') && inputs.resume != true
         env:
           GH_TOKEN: ${{ github.token }}
           RC_TAG: ${{ steps.cut.outputs.rc_tag || steps.recut.outputs.rc_tag }}
@@ -2572,6 +2681,73 @@ jobs:
             fi
             echo "${output_name}=${digest}" >> "$GITHUB_OUTPUT"
             echo "$img=ghcr.io/$image_name@$digest"
+           done
+
+      # -----------------------------------------------------------------------
+      # FAR-2745 resume: reuse the images that already exist at the existing RC
+      # tag. A resume must never rebuild the expensive/immutable outputs, so each
+      # image must be present AND its build provenance must verify against the
+      # resolved digest. Anything else fails closed - a missing or unproven image
+      # is never silently rebuilt.
+      # -----------------------------------------------------------------------
+      - name: Reuse the existing RC images after proving them (resume only)
+        id: resume_images
+        if: (inputs.mode == 'cut' || inputs.mode == 'recut') && inputs.resume == true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ inputs.version }}
+          RC_TAG: ${{ steps.resume-proof.outputs.rc_tag }}
+          REGISTRY_USER: ${{ github.actor }}
+          IMAGE_NAMESPACE: farnalabs/farna-control
+        shell: bash
+        run: |
+          set -euo pipefail
+          TAG="${RC_TAG}"
+          if [ -z "$TAG" ]; then
+            echo "::error::No proven RC tag is available to resume; refusing to reuse images from an unknown tag."
+            exit 1
+          fi
+          case "$TAG" in
+            v"${VERSION}"-rc[0-9]*) ;;
+            *)
+              echo "::error::resume tag '${TAG}' is not an immutable v${VERSION}-rcN tag; refusing to reuse images."
+              exit 1
+              ;;
+          esac
+
+          echo "${GH_TOKEN}" | docker login ghcr.io -u "$REGISTRY_USER" --password-stdin
+
+          for img in all-in-one backend frontend runner-opencode; do
+            case "$img" in
+              all-in-one) image_name="$IMAGE_NAMESPACE"; output_name=all_in_one_digest ;;
+              backend) image_name="$IMAGE_NAMESPACE/backend"; output_name=backend_digest ;;
+              frontend) image_name="$IMAGE_NAMESPACE/frontend"; output_name=frontend_digest ;;
+              runner-opencode) image_name="$IMAGE_NAMESPACE/runner-opencode"; output_name=runner_opencode_digest ;;
+              *)
+                echo "::error::unsupported image key during resume: $img"
+                exit 1
+                ;;
+            esac
+
+            reference="ghcr.io/$image_name:$TAG"
+            inspect_rc=0
+            inspect_out="$(docker buildx imagetools inspect "$reference" --format '{{json .Manifest.Digest}}' 2>&1)" || inspect_rc=$?
+            if [ "$inspect_rc" -ne 0 ]; then
+              echo "::error::Resume requires ${reference} to already exist, but it could not be inspected (exit ${inspect_rc}): $(printf '%s' "$inspect_out" | tr '\n' ' ')"
+              exit 1
+            fi
+            digest="$(printf '%s' "$inspect_out" | tr -d '"')"
+            if [[ ! "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+              echo "::error::Resume found an invalid digest for ${reference}: '${digest}' - refusing to reuse unproven image bytes."
+              exit 1
+            fi
+            subject="oci://ghcr.io/$image_name@$digest"
+            if ! gh attestation verify "$subject" --repo "${GITHUB_REPOSITORY}"; then
+              echo "::error::Resume cannot prove build provenance for ${subject}; refusing to reuse it. Fix the failing stage or cut a new RC - never resume over unproven bytes."
+              exit 1
+            fi
+            echo "${output_name}=${digest}" >> "$GITHUB_OUTPUT"
+            echo "Reused $img: ${subject} (attestation verified)"
           done
 
       # -----------------------------------------------------------------------
@@ -2582,10 +2758,20 @@ jobs:
         if: inputs.mode == 'cut' || inputs.mode == 'recut'
         env:
           GH_TOKEN: ${{ github.token }}
-          RC_TAG: ${{ steps.cut.outputs.rc_tag || steps.recut.outputs.rc_tag }}
+          CUT_RC_TAG: ${{ steps.cut.outputs.rc_tag }}
+          RECUT_RC_TAG: ${{ steps.recut.outputs.rc_tag }}
+          # FAR-2745: a resume created no tag in this run; the proven existing
+          # tag is the dispatch identity. Read the three through env and select
+          # in the shell rather than an `||` chain across skipped steps.
+          RESUME_RC_TAG: ${{ steps.resume-proof.outputs.rc_tag }}
         shell: bash
         run: |
           set -euo pipefail
+          RC_TAG="${RESUME_RC_TAG:-}${CUT_RC_TAG:-}${RECUT_RC_TAG:-}"
+          if [ -z "$RC_TAG" ]; then
+            echo "::error::No RC tag is available to deploy and validate; refusing to dispatch an unspecified release."
+            exit 1
+          fi
 
           # The release freeze pauses merges only. It must not prevent the
           # forced deploy that puts this RC into the production soak.
@@ -2957,12 +3143,16 @@ jobs:
           MODE: ${{ inputs.mode }}
           CUT_RC_TAG: ${{ steps.cut.outputs.rc_tag }}
           RECUT_RC_TAG: ${{ steps.recut.outputs.rc_tag }}
+          # FAR-2745: a resumed run created no tag above; its proven existing RC
+          # tag and exact cut commit are the published identity.
+          RESUME_RC_TAG: ${{ steps.resume-proof.outputs.rc_tag }}
           CUT_SHA: ${{ steps.cut.outputs.cut_sha }}
+          RESUME_CUT_SHA: ${{ steps.resume-proof.outputs.cut_sha }}
           TARGET_SHA: ${{ needs.resolve-target.outputs.target_sha }}
           TARGET_PINNED: ${{ needs.resolve-target.outputs.target_pinned }}
         run: |
           set -euo pipefail
-          rc_tag="${CUT_RC_TAG:-}${RECUT_RC_TAG:-}"
+          rc_tag="${RESUME_RC_TAG:-}${CUT_RC_TAG:-}${RECUT_RC_TAG:-}"
           echo "rc_tag=${rc_tag}" >> "$GITHUB_OUTPUT"
           # FAR-2752: the published target must be the commit the RC tag actually
           # points at. `cut` tags the merge commit of its version-bump PR - a
@@ -2971,11 +3161,12 @@ jobs:
           # origin/main sample. A recut (and only a recut) publishes the single
           # resolved target it validated, which may be pinned.
           if [ "${MODE:-}" = "cut" ]; then
-            if [ -z "${CUT_SHA:-}" ]; then
+            cut_sha="${CUT_SHA:-${RESUME_CUT_SHA:-}}"
+            if [ -z "${cut_sha:-}" ]; then
               echo "::error::cut produced no exact merged commit SHA to record as the release target."
               exit 1
             fi
-            target_sha="${CUT_SHA}"
+            target_sha="${cut_sha}"
             target_pinned="false"
           else
             target_sha="${TARGET_SHA:-}"
