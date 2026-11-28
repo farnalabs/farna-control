@@ -74,7 +74,8 @@ SQLite is not an install path: it is used only by the automated test suite.
 ## Native Single-Install Bundle (Linux)
 
 The native installer (`scripts/install.sh`) distributes a self-contained
-bundle: the backend, a bundled CPython runtime, PostgreSQL 16, Redis 8, and
+bundle: the backend, a bundled CPython runtime, PostgreSQL 16 (the lowest
+tested major of the supported 16–18 server range), Redis 8, and
 the built SPA, laid out under `~/.local/opt/farna-control/` with the
 `farna-control` command on `PATH`. The table below is
 the honest v1 envelope (ADR 031; recenter on what `bundle-v*` artifacts
@@ -256,16 +257,31 @@ grows with run history.
 
 ## Supported Databases
 
+Farna Control supports PostgreSQL 16, 17 and 18. **This is the authoritative
+statement of the supported version range.** Each supported major is proven
+nightly by the PostgreSQL supported-version matrix (`.github/workflows/postgres-version-matrix.yml`),
+which runs the migration, schema and integration suites against every major; the
+per-PR merge train runs PostgreSQL 16 only, and any regression on a supported
+major fails the nightly run.
+
+The bundled Docker Compose stack ships PostgreSQL 16 (the lowest tested major)
+and the native installer bundles PostgreSQL 16, so a self-hosted deployment may
+point `DATABASE_URL` at any PostgreSQL server in the 16–18 range (including a
+managed 17 or 18 instance) without standing up a second database engine. Newer
+majors are untested and not yet supported.
+
 | Database | Version | Status | Production Ready | Notes |
 |----------|---------|--------|-----------------|-------|
-| **PostgreSQL** | 16+ | **Supported** | **Yes** | The only supported runtime and production database |
+| **PostgreSQL** | 16, 17, 18 | **Supported** | **Yes** | The only supported runtime and production database; every major is proven nightly by the PostgreSQL supported-version matrix |
 | **SQLite** | 3.x | Test-only | **No** | Used by the automated test suite (in-memory `create_all`), behind the test-only `FARNA_CONTROL_ALLOW_SQLITE=1` opt-in; not deployable |
 | **MySQL** | 8+ | Not supported | **No** | `FARNA_CONTROL_DB=mysql` is rejected at startup; there is no production path |
 | **MariaDB** | 11+ | Not supported | **No** | `FARNA_CONTROL_DB=mariadb` is rejected at startup; there is no production path |
 
 ### Why only PostgreSQL
 
-PostgreSQL 16 is the only supported runtime database (ADR 068).
+PostgreSQL is the only supported runtime database. The supported server versions
+are 16, 17 and 18 (ADR 068, amended by the PostgreSQL supported-version decision
+to cover the tested range rather than a single major).
 
 - **The tenant boundary is PostgreSQL row-level security.** RLS is what isolates
   one organisation's rows from another's. SQLite (test-only) has no equivalent, so
@@ -286,8 +302,8 @@ the test-only `FARNA_CONTROL_ALLOW_SQLITE=1` opt-in is set alongside a SQLite
 
 ### PostgreSQL Requirements
 
-- **Version**: 16 or later
-- **Extensions**: none required; `gen_random_uuid()` is built into PostgreSQL 16+ (core since PG 13)
+- **Version**: PostgreSQL 16, 17 or 18 (the tested supported range; newer majors are untested and not yet supported)
+- **Extensions**: none required; `gen_random_uuid()` is core since PG 13, so it is present on every supported major
 - **Connection**: Async via `asyncpg` driver
 - **TLS**: `sslmode=require` (or stronger) recommended for production; the
   `sslmode` in the database URL is honored. Accepted values: `disable`,
@@ -301,7 +317,7 @@ the test-only `FARNA_CONTROL_ALLOW_SQLITE=1` opt-in is set alongside a SQLite
 
 | Service | Version | Required | Purpose |
 |---------|---------|----------|---------|
-| PostgreSQL | 16+ | **Yes** (production) | Primary data store |
+| PostgreSQL | 16, 17, 18 | **Yes** (production) | Primary data store |
 | Redis | 8+ | **Yes** (production) | SAQ task queue, rate limiting, event broker |
 | Python | 3.12-3.14 | Yes | Application runtime (`requires-python = ">=3.12,<3.15"`; the Docker images build on 3.14) |
 | `uv` | 0.11.13 | Yes | Python package manager (exact pin in `backend/Dockerfile` and `deploy/docker/Dockerfile.all-in-one`) |

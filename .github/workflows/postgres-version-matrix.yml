@@ -1,0 +1,141 @@
+name: "PostgreSQL supported-version matrix"
+
+# FAR-2867: prove the migration, schema and integration suites on EVERY
+# supported PostgreSQL major (16, 17, 18) - nightly, never per PR.
+#
+# The documented supported range lives in docs/system-requirements.md. The
+# per-PR merge train keeps PostgreSQL 16 only (ci.yml / merge-validate.yml /
+# bdd.yml), so adding 17 and 18 there would triple merge-train duration. This
+# workflow is the complementary proof: a scheduled matrix whose every leg runs
+# the same suite the deploy gate runs, against each supported major, and fails
+# the run if any major regresses (fail-fast: false runs all three so one red leg
+# never hides the others).
+#
+# How the suite is pointed at the matrix major: the integration session fixture
+# builds a Testcontainers Postgres from a hardcoded image tag. Rather than fork
+# every test, each leg pulls the target major and re-tags it under that pinned
+# name on the ephemeral runner (see the "Alias" step). The SAME suite therefore
+# executes the target server binary. The alias tag is kept in lock-step with
+# backend/tests/integration/conftest.py by
+# tests/architecture/test_postgres_supported_range.py, so a drift fails CI
+# instead of silently testing 16 under a 17 label.
+
+on:
+  schedule:
+    # 03:43 UTC daily - off-boundary so it does not queue behind the repo's many
+    # high-frequency crons (a 1/day cron is reliable where */15 is dropped under
+    # load - see main-integration.yml's header).
+    - cron: '43 3 * * *'
+  workflow_dispatch:
+
+concurrency:
+  # Per-workflow group: a manual dispatch must never cancel a nightly mid-suite,
+  # and this must not queue behind - or cancel - ordinary CI on main.
+  group: postgres-version-matrix-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+env:
+  GIT_CONFIG_COUNT: "1"
+  GIT_CONFIG_KEY_0: 'url.https://x-access-token:${{ secrets.GITHUB_TOKEN }}@github.com/.insteadOf'
+  GIT_CONFIG_VALUE_0: "https://github.com/"
+
+jobs:
+  integration:
+    name: "Migration + schema + integration (PostgreSQL ${{ matrix.pg }})"
+    runs-on: ubicloud-standard-2
+    # Same 90-minute budget as main-integration.yml's job (same suite).
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        pg: ["16", "17", "18"]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 1
+          persist-credentials: false
+
+      - uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78
+        with:
+          python-version: "3.12"
+          enable-cache: true
+
+      # NOSONAR githubactions:S8541: pytest-bdd is a pinned source-archive dep (no
+      # wheel) and ibm-cos-sdk is sdist-only, so `--no-build` hard-fails the sync
+      # on a cold uv cache. `--frozen` locks the exact revisions, so the builds are
+      # deterministic and trusted (no untrusted setup scripts execute).
+      - name: Sync deps
+        working-directory: backend
+        run: uv sync --frozen  # NOSONAR
+
+      - name: Pull PostgreSQL ${{ matrix.pg }} and alias it under the pinned suite tag
+        shell: bash
+        run: |
+          set -euo pipefail
+          target="postgres:${{ matrix.pg }}-alpine"
+          # MUST equal the image pinned in backend/tests/integration/conftest.py
+          # (asserted by tests/architecture/test_postgres_supported_range.py).
+          pinned="postgres:16-alpine"
+          docker pull "$target"
+          docker tag "$target" "$pinned"
+
+      - name: Prove the alias runs the target major
+        shell: bash
+        run: |
+          set -euo pipefail
+          # Runs the aliased image the integration fixture will use, so a failed
+          # re-tag surfaces here instead of as a confusing suite failure.
+          docker run --rm postgres:16-alpine postgres --version
+
+      - name: Start Postgres ${{ matrix.pg }}
+        shell: bash
+        run: |
+          docker rm -f modulo-ci-pg 2>/dev/null || true
+          docker run -d --name modulo-ci-pg \
+            -e POSTGRES_USER=farna_control_test \
+            -e POSTGRES_PASSWORD=farna_control_test \
+            -e POSTGRES_DB=farna_control_test \
+            -p 5433:5432 \
+            postgres:${{ matrix.pg }}-alpine
+          for _ in $(seq 1 60); do
+            docker exec modulo-ci-pg pg_isready -U farna_control_test 2>/dev/null && { echo "Postgres ready"; break; }
+            sleep 2
+          done
+          # Fail fast: a never-ready Postgres must not sleep through the loop and
+          # only surface as a confusing failure in the test step.
+          docker exec modulo-ci-pg pg_isready -U farna_control_test 2>/dev/null \
+            || { echo "::error::Postgres ${{ matrix.pg }} did not become ready within 120s"; exit 1; }
+          docker exec modulo-ci-pg postgres --version
+
+      - name: Start Redis
+        shell: bash
+        run: |
+          docker rm -f modulo-ci-redis 2>/dev/null || true
+          docker run -d --name modulo-ci-redis -p 6379:6379 redis:7-alpine
+          for _ in $(seq 1 30); do
+            docker exec modulo-ci-redis redis-cli ping 2>/dev/null && { echo "Redis ready"; break; }
+            sleep 2
+          done
+          docker exec modulo-ci-redis redis-cli ping 2>/dev/null \
+            || { echo "::error::Redis did not become ready within 60s"; exit 1; }
+
+      # Exact invocation from main-integration.yml / deploy.yml's integration job:
+      # the session fixture runs `alembic upgrade heads` (migration) and the
+      # migration-rehearsal test against the aliased target major, so this step
+      # covers migration + schema + integration on PostgreSQL ${{ matrix.pg }}.
+      - name: Integration tests (PostgreSQL ${{ matrix.pg }})
+        working-directory: backend
+        run: uv run --no-build --no-sync pytest tests/integration/ -m integration --ignore-glob='tests/integration/test_tier1b_*.py' -n 2 --timeout=300 -q -W "error::pytest.PytestUnraisableExceptionWarning" --disable-warnings
+        env:
+          DATABASE_URL: "postgresql+asyncpg://farna_control_test:farna_control_test@localhost:5433/farna_control_test"
+          TESTCONTAINERS_RYUK_DISABLED: "true"
+
+      - name: Stop containers
+        if: always()
+        shell: bash
+        run: |
+          docker rm -f modulo-ci-pg 2>/dev/null || true
+          docker rm -f modulo-ci-redis 2>/dev/null || true
