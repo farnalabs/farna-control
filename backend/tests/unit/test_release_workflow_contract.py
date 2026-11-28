@@ -2895,6 +2895,12 @@ def test_release_job_reuses_proven_rc_images_on_resume() -> None:
     workflow = _release_workflow()
     publish = _step(workflow, "release", "Publish container images to GHCR")
     assert "inputs.resume != true" in str(publish.get("if", ""))
+    # FAR-2853 publishes the runner image in its own earlier step. A resume must
+    # skip that too: the cut/recut steps that mint RC_TAG are themselves skipped
+    # on a resume, so an unguarded rebuild would push new bytes under an empty
+    # tag and replace the very image the reuse step below has to prove.
+    publish_runner = _step(workflow, "release", "Publish runner image and bake its digest")
+    assert "inputs.resume != true" in str(publish_runner.get("if", ""))
 
     reuse = _step(workflow, "release", _RESUME_IMAGES_STEP)
     condition = str(reuse.get("if", ""))
@@ -2940,9 +2946,20 @@ def test_release_job_image_digest_outputs_survive_resume() -> None:
     assert outputs["rc_tag"] == "${{ steps.rc-output.outputs.rc_tag }}"
     assert outputs["target_sha"] == "${{ steps.rc-output.outputs.target_sha }}"
     assert outputs["target_pinned"] == "${{ steps.rc-output.outputs.target_pinned }}"
-    for digest_output in ("all_in_one_digest", "backend_digest", "frontend_digest", "runner_opencode_digest"):
+    # FAR-2853 publishes the runner image in its own step so its digest can be
+    # baked into the Bundled Runner template before the remaining images are
+    # built, so that one digest comes from publish_runner_image; every other
+    # digest still comes from publish_images. A resume supplies all four from
+    # the proven existing RC tag.
+    producing_step = {
+        "all_in_one_digest": "steps.publish_images.outputs",
+        "backend_digest": "steps.publish_images.outputs",
+        "frontend_digest": "steps.publish_images.outputs",
+        "runner_opencode_digest": "steps.publish_runner_image.outputs",
+    }
+    for digest_output, producer in producing_step.items():
         expression = outputs[digest_output]
-        assert "steps.publish_images.outputs" in expression
+        assert producer in expression
         assert "steps.resume_images.outputs" in expression
 
 
