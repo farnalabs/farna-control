@@ -24,6 +24,9 @@ import pytest
 from farna.core.library_service import install as install_mod
 from farna.core.library_service.install import (
     CollectionInstallError,
+    CollectionNotPublishedError,
+    LibraryItemInstallResult,
+    PinResolutionError,
     _build_bundle_from_legacy_workflow,
     install_library_item,
 )
@@ -43,6 +46,7 @@ def _prim(
     source: str = "farna_control",
     content_json: dict[str, Any] | None = None,
     deleted_at: str | None = None,
+    status: str | None = None,
 ) -> LibraryPrimitive:
     return LibraryPrimitive(
         id=pid,
@@ -56,6 +60,7 @@ def _prim(
         version=version,
         content_json=content_json or {},
         deleted_at=deleted_at,
+        status=status,
     )
 
 
@@ -182,7 +187,7 @@ async def _install(
     existing: MagicMock | None,
     pipeline_name: str | None = None,
     pipeline_description: str | None = None,
-) -> tuple[Any, bool]:
+) -> LibraryItemInstallResult:
     """Run ``install_library_item`` with the DB-facing seams patched out."""
     session = _session()
     with (
@@ -208,10 +213,11 @@ class TestInstallLibraryItemIdempotency:
         existing.collection_version = primitive.version
 
         with patch.object(install_mod, "materialize_import", new=AsyncMock()) as materialise:
-            install, already_installed = await _install(primitive, existing=existing)
+            result = await _install(primitive, existing=existing)
 
-        assert already_installed is True
-        assert install is existing
+        assert result.already_installed is True
+        assert result.install is existing
+        assert result.primitive_type == "workflow"
         materialise.assert_not_awaited()
 
     async def test_installed_different_version_points_at_the_upgrade_flow(self) -> None:
@@ -269,14 +275,16 @@ class TestInstallLibraryItemMaterialisation:
             patch.object(install_mod, "_record_entities", new=MagicMock()),
             patch.object(install_mod, "snapshot_entity_fingerprints", new=AsyncMock(return_value={})),
         ):
-            install, already_installed = await _install(
+            result = await _install(
                 workflow,
                 existing=None,
                 pipeline_name="Onboarding Pipeline",
                 pipeline_description="Created by the wizard",
             )
 
-        assert already_installed is False
+        install = result.install
+        assert result.already_installed is False
+        assert result.primitive_type == "workflow"
         assert install.status == "installed"
         assert install.collection_id == workflow.id
         assert install.collection_version == workflow.version
@@ -334,11 +342,201 @@ class TestInstallLibraryItemMaterialisation:
             patch.object(install_mod, "_record_entities", new=MagicMock()),
             patch.object(install_mod, "snapshot_entity_fingerprints", new=AsyncMock(return_value={})),
         ):
-            install, already_installed = await _install(primitive, existing=None)
+            result = await _install(primitive, existing=None)
 
-        assert already_installed is False
+        assert result.already_installed is False
+        assert result.primitive_type == "pipeline_template"
         bundle = materialise.await_args.kwargs["bundle"]
         assert len(bundle["agents"]) == 1
         assert bundle["agents"][0]["name"] == "Reviewer"
         assert bundle["pipeline"]["graph_nodes_json"][0]["agent_id"] == bundle["agents"][0]["id"]
-        assert install.collection_version == primitive.version
+        assert result.install.collection_version == primitive.version
+
+
+def _collection(
+    content_json: dict[str, Any],
+    *,
+    status: str | None = "published",
+    name: str = "Team Review Collection",
+    slug: str = "team-review-collection",
+) -> LibraryPrimitive:
+    return _prim(
+        uuid.uuid4(),
+        primitive_type="library_collection",
+        name=name,
+        slug=slug,
+        content_json=content_json,
+        status=status,
+    )
+
+
+class TestEmptyPipelineGraphGuard:
+    """MAJOR A: a bundle that assembles no graph nodes is refused, never installed."""
+
+    async def test_schema_only_collection_is_rejected(self) -> None:
+        """A collection that pins only a schema would install an empty pipeline."""
+        schema = _prim(uuid.uuid4(), primitive_type="schema", name="A Schema", slug="a-schema")
+        collection = _collection({"pins": [{"slug": "a-schema", "version": "1.0"}]})
+
+        with (
+            patch.object(install_mod, "_resolve_manifest_pins", new=AsyncMock(return_value=[schema])),
+            patch.object(install_mod, "materialize_import", new=AsyncMock()) as materialise,
+            pytest.raises(CollectionInstallError, match="empty pipeline") as excinfo,
+        ):
+            await _install(collection, existing=None)
+
+        # The message names the item so the 422 is actionable.
+        assert "Team Review Collection" in str(excinfo.value)
+        assert "contains a workflow" in str(excinfo.value)
+        materialise.assert_not_awaited()
+
+    async def test_pipeline_template_with_no_graph_is_rejected(self) -> None:
+        """A template whose content carries no graph nodes installs nothing useful."""
+        template = _prim(
+            uuid.uuid4(),
+            primitive_type="pipeline_template",
+            name="Empty Template",
+            slug="empty-template",
+            content_json={},
+        )
+
+        with (
+            patch.object(install_mod, "materialize_import", new=AsyncMock()) as materialise,
+            pytest.raises(CollectionInstallError, match="empty pipeline"),
+        ):
+            await _install(template, existing=None)
+
+        materialise.assert_not_awaited()
+
+    async def test_non_empty_legacy_graph_is_not_rejected(self) -> None:
+        """The guard passes a legacy workflow that resolves to a real graph."""
+        implementer = _agent_primitive("spec-implementer")
+        workflow = _legacy_workflow({"nodes": [{"id": "n", "agent": "spec-implementer"}], "edges": []})
+        materialise = AsyncMock(return_value={"schemas": {}, "agents": {}, "pipeline_id": str(uuid.uuid4())})
+
+        with (
+            patch.object(install_mod, "get_primitive_by_slug", new=AsyncMock(return_value=implementer)),
+            patch.object(install_mod, "materialize_import", new=materialise),
+            patch.object(install_mod, "_stamp_install_id", new=AsyncMock(return_value=[])),
+            patch.object(install_mod, "_record_entities", new=MagicMock()),
+            patch.object(install_mod, "snapshot_entity_fingerprints", new=AsyncMock(return_value={})),
+        ):
+            result = await _install(workflow, existing=None)
+
+        assert result.already_installed is False
+        assert materialise.await_args.kwargs["bundle"]["pipeline"]["graph_nodes_json"]
+
+
+class TestCollectionDispatch:
+    """MAJOR D: the ``library_collection`` dispatch walks its resolved pins."""
+
+    async def test_collection_dispatches_its_manifest_pins(self) -> None:
+        agent = _agent_primitive("spec-implementer", name="Spec Implementer")
+        collection = _collection({"pins": [{"slug": "spec-implementer", "version": "1.0"}]})
+        materialise = AsyncMock(return_value={"schemas": {}, "agents": {}, "pipeline_id": str(uuid.uuid4())})
+
+        with (
+            patch.object(install_mod, "_resolve_manifest_pins", new=AsyncMock(return_value=[agent])) as resolve_pins,
+            patch.object(install_mod, "materialize_import", new=materialise),
+            patch.object(install_mod, "_stamp_install_id", new=AsyncMock(return_value=[])),
+            patch.object(install_mod, "_record_entities", new=MagicMock()),
+            patch.object(install_mod, "snapshot_entity_fingerprints", new=AsyncMock(return_value={})),
+        ):
+            result = await _install(collection, existing=None, pipeline_name="Pinned Pipeline")
+
+        assert result.primitive_type == "library_collection"
+        assert result.already_installed is False
+        resolve_pins.assert_awaited_once()
+        bundle = materialise.await_args.kwargs["bundle"]
+        assert [agent_entry["name"] for agent_entry in bundle["agents"]] == ["Spec Implementer"]
+        nodes = bundle["pipeline"]["graph_nodes_json"]
+        assert len(nodes) == 1
+        assert nodes[0]["agent_id"] == str(agent.id)
+
+    async def test_collection_that_is_not_published_is_refused(self) -> None:
+        collection = _collection({"pins": [{"slug": "spec-implementer", "version": "1.0"}]}, status="draft")
+
+        with (
+            patch.object(install_mod, "materialize_import", new=AsyncMock()) as materialise,
+            pytest.raises(CollectionNotPublishedError, match="must be published"),
+        ):
+            await _install(collection, existing=None)
+
+        materialise.assert_not_awaited()
+
+
+class TestResolveManifestPins:
+    async def test_pin_without_a_version_raises(self) -> None:
+        collection = _collection({"pins": [{"slug": "a-schema"}]})
+
+        with pytest.raises(PinResolutionError, match="missing slug or version"):
+            await install_mod._resolve_manifest_pins(AsyncMock(), _ORG_ID, collection)
+
+    async def test_collection_with_no_pins_raises(self) -> None:
+        with pytest.raises(CollectionInstallError, match="no manifest pins"):
+            await install_mod._resolve_manifest_pins(AsyncMock(), _ORG_ID, _collection({}))
+
+
+class TestResolveVisiblePrimitive:
+    """The shared resolver's org-row and visible-everywhere fallback arms."""
+
+    async def test_org_owned_row_wins_without_registry_fallback(self) -> None:
+        primitive = _prim(uuid.uuid4())
+        session = AsyncMock()
+        session.get = AsyncMock(return_value=primitive)
+        registry = AsyncMock(return_value=None)
+
+        with patch.object(install_mod, "get_primitive", new=registry):
+            resolved = await install_mod._resolve_visible_primitive(session, _ORG_ID, primitive.id)
+
+        assert resolved is primitive
+        registry.assert_not_awaited()
+
+    async def test_visible_everywhere_registry_row_is_accepted(self) -> None:
+        session = AsyncMock()
+        session.get = AsyncMock(return_value=None)
+        builtin = _prim(uuid.uuid4(), source="farna_control")
+        builtin.organisation_id = uuid.uuid4()
+
+        with patch.object(install_mod, "get_primitive", new=AsyncMock(return_value=builtin)):
+            resolved = await install_mod._resolve_visible_primitive(session, _ORG_ID, builtin.id)
+
+        assert resolved is builtin
+
+    async def test_cross_org_local_row_stays_invisible(self) -> None:
+        session = AsyncMock()
+        session.get = AsyncMock(return_value=None)
+        foreign = _prim(uuid.uuid4(), source="local")
+        foreign.organisation_id = uuid.uuid4()
+
+        with patch.object(install_mod, "get_primitive", new=AsyncMock(return_value=foreign)):
+            resolved = await install_mod._resolve_visible_primitive(session, _ORG_ID, foreign.id)
+
+        assert resolved is None
+
+
+class TestMaterialiseFailure:
+    async def test_failure_is_logged_and_reraised(self, caplog: pytest.LogCaptureFixture) -> None:
+        """A materialize_import failure must propagate (all-or-nothing), not be swallowed."""
+        implementer = _agent_primitive("spec-implementer")
+        workflow = _legacy_workflow({"nodes": [{"id": "n", "agent": "spec-implementer"}], "edges": []})
+        materialise = AsyncMock(side_effect=ValueError("invalid bundle"))
+
+        with (
+            patch.object(install_mod, "get_primitive_by_slug", new=AsyncMock(return_value=implementer)),
+            patch.object(install_mod, "materialize_import", new=materialise),
+            pytest.raises(ValueError, match="invalid bundle"),
+        ):
+            await _install(workflow, existing=None)
+
+        assert "materialize_import failed" in caplog.text
+
+
+class TestInstallCollectionNotFound:
+    async def test_missing_collection_raises(self) -> None:
+        """The collection entry point refuses an unresolvable primitive (parity guard)."""
+        with (
+            patch.object(install_mod, "_resolve_visible_primitive", new=AsyncMock(return_value=None)),
+            pytest.raises(CollectionInstallError, match="not found"),
+        ):
+            await install_mod.install_collection(_session(), _ORG_ID, _USER_ID, uuid.uuid4())

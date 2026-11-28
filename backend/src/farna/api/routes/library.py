@@ -8,7 +8,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Any, Literal, Self, TypeGuard, cast
 
-from fastapi import APIRouter, Depends, File, HTTPException, Query, Response, UploadFile, status
+from fastapi import APIRouter, Depends, File, HTTPException, Query, Request, Response, UploadFile, status
 from pydantic import BaseModel, Field, ValidationError, model_validator
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError, ProgrammingError, SQLAlchemyError
@@ -58,6 +58,7 @@ from farna.core.library_service.install import (
     CollectionInstallError,
     CollectionNotPublishedError,
     PinResolutionError,
+    _resolve_visible_primitive,
     install_collection,
     install_library_item,
 )
@@ -3066,6 +3067,19 @@ def _onboarding_pipeline_id(installed_entities: list[dict[str, Any]]) -> uuid.UU
     return uuid.UUID(str(pipeline_entity["entity_id"]))
 
 
+async def _onboarding_item_type(session: AsyncSession, org_id: uuid.UUID, primitive_id: uuid.UUID) -> str | None:
+    """Resolve the selected item's primitive type for pre-write feature gating.
+
+    Read-only: the onboarding route gates a ``library_collection`` install on
+    the same ``library_collection`` flag as the collection routes, and that gate
+    MUST run before any write. The install service resolves the primitive again
+    for the write itself, but it is the same row (a PK/unique-index read) so the
+    second resolve is cheap.
+    """
+    primitive = await _resolve_visible_primitive(session, org_id, primitive_id)
+    return primitive.primitive_type if primitive is not None else None
+
+
 async def _install_onboarding_pipeline_in_transaction(
     session: AsyncSession,
     principal: TenantPrincipal,
@@ -3082,7 +3096,13 @@ async def _install_onboarding_pipeline_in_transaction(
     """
     async with session.begin():
         await _set_rls_context(session, principal)
-        install, already_installed = await install_library_item(
+        # MAJOR B (FAR-2838): a ``library_collection`` install is feature-gated
+        # exactly like the collection routes. Resolve the item type and apply
+        # the existing gate BEFORE any write; ``pipeline_template`` and the
+        # legacy ``workflow`` stay ungated so onboarding works on a default org.
+        if await _onboarding_item_type(session, org_id, primitive_id) == "library_collection":
+            await _require_library_collection_flag(org_id)
+        result = await install_library_item(
             session,
             org_id=org_id,
             created_by=principal.account_id,
@@ -3090,25 +3110,31 @@ async def _install_onboarding_pipeline_in_transaction(
             pipeline_name=req.name,
             pipeline_description=req.description,
         )
+        install = result.install
         installed_entities = await _load_installed_entities(session, install.install_id)
         readiness = await compute_readiness(session, install.install_id)
         pipeline_id = _onboarding_pipeline_id(installed_entities)
         pipeline = await get_pipeline(session, pipeline_id, organisation_id=org_id)
+        if pipeline is None:
+            # MINOR 6: the pipeline entity behind this install can no longer be
+            # loaded as a live pipeline (it was soft-deleted). Reusing the
+            # install would hand back a dead pipeline id under a harmless-looking
+            # name fallback, so refuse it clearly instead.
+            raise CollectionInstallError("The installed pipeline for this bundle has been deleted; uninstall the collection and reinstall it")
         # FAR-1515 MAJOR 4 parity with the collection install: the just
         # materialised graph runs the same connector-team gate. A rolled-back
         # install is the correct outcome for a team-private connector binding.
-        if pipeline is not None:
-            await _enforce_imported_connector_team_gate(
-                session,
-                org_id=org_id,
-                owner_team_id=None,
-                bindings=extract_connector_bindings(list(pipeline.graph_nodes_json or [])),
-            )
+        await _enforce_imported_connector_team_gate(
+            session,
+            org_id=org_id,
+            owner_team_id=None,
+            bindings=extract_connector_bindings(list(pipeline.graph_nodes_json or [])),
+        )
     return _OnboardingInstall(
         install=install,
-        already_installed=already_installed,
+        already_installed=result.already_installed,
         pipeline_id=pipeline_id,
-        pipeline_name=pipeline.name if pipeline is not None else req.name,
+        pipeline_name=pipeline.name,
         installed_entities=installed_entities,
         readiness=readiness,
     )
@@ -3117,12 +3143,19 @@ async def _install_onboarding_pipeline_in_transaction(
 @router.post(
     "/{primitive_id}/onboarding-pipeline",
     status_code=status.HTTP_201_CREATED,
+    responses={
+        status.HTTP_200_OK: {
+            "model": OnboardingPipelineResponse,
+            "description": "The same primitive version was already installed; nothing was created (``already_installed`` is true).",
+        }
+    },
     dependencies=[Depends(audited("library_onboarding_pipeline_created", "library_primitive", principal_dep=get_current_tenant_user))],
 )
 @handle_db_errors("library.onboarding_pipeline_endpoint")
 async def onboarding_pipeline_endpoint(
     primitive_id: uuid.UUID,
     req: OnboardingPipelineRequest,
+    request: Request,
     response: Response,
     session: AsyncSession = Depends(get_db_session),
     principal: TenantPrincipal = require_permission("pipeline.create"),
@@ -3140,9 +3173,10 @@ async def onboarding_pipeline_endpoint(
     different installed version answers 422 directing the caller to the
     collection upgrade flow.
 
-    Deliberately NOT gated on the ``library_collection`` feature flag: the
-    onboarding path must work on a default organisation, including when the
-    selected item is a built-in workflow or template.
+    A ``library_collection`` install is gated on the ``library_collection``
+    feature flag exactly like the collection routes; a ``pipeline_template`` or
+    a legacy ``workflow`` stays ungated so onboarding works on a default
+    organisation.
     """
     org_id = _require_organisation_id(principal)
     try:
@@ -3194,6 +3228,10 @@ async def onboarding_pipeline_endpoint(
         raise _unavailable_error() from None
 
     if result.already_installed:
+        # MINOR 3: this request wrote nothing (the same version is already
+        # installed), so do not record a "created" success event. The audited
+        # dependency still records the attempt on a failure path.
+        request.state.audit_no_change = True
         response.status_code = status.HTTP_200_OK
 
     return OnboardingPipelineResponse(

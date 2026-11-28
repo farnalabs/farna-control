@@ -6580,9 +6580,10 @@ export interface paths {
          *     different installed version answers 422 directing the caller to the
          *     collection upgrade flow.
          *
-         *     Deliberately NOT gated on the ``library_collection`` feature flag: the
-         *     onboarding path must work on a default organisation, including when the
-         *     selected item is a built-in workflow or template.
+         *     A ``library_collection`` install is gated on the ``library_collection``
+         *     feature flag exactly like the collection routes; a ``pipeline_template`` or
+         *     a legacy ``workflow`` stays ungated so onboarding works on a default
+         *     organisation.
          */
         post: operations["onboarding_pipeline_endpoint_api_v1_libraries__primitive_id__onboarding_pipeline_post"];
         delete?: never;
@@ -38723,6 +38724,15 @@ export interface operations {
             };
         };
         responses: {
+            /** @description The same primitive version was already installed; nothing was created (``already_installed`` is true). */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OnboardingPipelineResponse"];
+                };
+            };
             /** @description Successful Response */
             201: {
                 headers: {

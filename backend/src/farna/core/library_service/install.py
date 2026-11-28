@@ -31,6 +31,7 @@ import json
 import logging
 import uuid
 from collections.abc import Callable
+from dataclasses import dataclass
 from typing import Any
 
 from sqlalchemy import inspect as sa_inspect
@@ -49,6 +50,7 @@ from farna.db.models.schema import Schema, SchemaVersion
 from farna.db.rls import set_rls_org
 
 __all__ = [
+    "LibraryItemInstallResult",
     "agent_entity_fingerprint",
     "compute_entity_fingerprint",
     "install_collection",
@@ -194,6 +196,21 @@ class CollectionNotPublishedError(CollectionInstallError):
 
 class PinResolutionError(CollectionInstallError):
     """Raised when a manifest pin cannot be resolved to a visible primitive."""
+
+
+@dataclass(frozen=True)
+class LibraryItemInstallResult:
+    """Outcome of :func:`install_library_item`.
+
+    ``primitive_type`` is the resolved primitive type that was installed
+    (``library_collection``, ``pipeline_template`` or ``workflow``); the route
+    uses it to apply type-specific feature gating to the install it just drove
+    (FAR-2838 MAJOR B).
+    """
+
+    install: CollectionInstall
+    already_installed: bool
+    primitive_type: str
 
 
 async def _resolve_visible_primitive(
@@ -528,6 +545,19 @@ def _assemble_bundle(
         # collection-install path runs through the identical warning mechanism.
         "redacted_credentials": redacted_credentials,
     }
+
+
+def _reject_empty_pipeline_graph(bundle: dict[str, Any], item_name: str) -> None:
+    """Refuse a bundle that would install a pipeline with no graph nodes.
+
+    A schema-only collection, a ``pipeline_template`` whose content carries no
+    graph, or any other bundle that assembles no nodes must fail loudly: an
+    "installed" pipeline with an empty graph is unusable and the operator never
+    asked for it (FAR-2838 MAJOR A). Naming the item makes the 422 actionable.
+    """
+    graph_nodes = (bundle.get("pipeline") or {}).get("graph_nodes_json") or []
+    if not graph_nodes:
+        raise CollectionInstallError(f"'{item_name}' would install an empty pipeline; choose a bundle that contains a workflow")
 
 
 async def _build_bundle_from_legacy_workflow(
@@ -1258,7 +1288,7 @@ async def install_library_item(
     *,
     pipeline_name: str | None = None,
     pipeline_description: str | None = None,
-) -> tuple[CollectionInstall, bool]:
+) -> LibraryItemInstallResult:
     """Install one library primitive as a real, materialised pipeline (FAR-2838).
 
     The onboarding wizard's entry point: instead of creating an empty pipeline
@@ -1271,15 +1301,20 @@ async def install_library_item(
     ``workflow`` shape (``{nodes: [{id, agent}], edges, entry}``). Anything else
     raises ``CollectionInstallError`` naming the accepted types.
 
+    A bundle that assembles NO graph nodes is refused with
+    ``CollectionInstallError`` naming the item — an installed pipeline with an
+    empty graph is never a silent outcome (MAJOR A).
+
     Idempotent per (organisation, primitive, version): a live install of the
-    SAME version returns ``(existing_install, True)`` and creates nothing; a
-    live install of a DIFFERENT version raises ``CollectionInstallError``
-    pointing at the collection upgrade flow. A fresh install returns
-    ``(new_install, False)``.
+    SAME version returns ``LibraryItemInstallResult(..., already_installed=True)``
+    and creates nothing; a live install of a DIFFERENT version raises
+    ``CollectionInstallError`` pointing at the collection upgrade flow. A fresh
+    install returns ``LibraryItemInstallResult(..., already_installed=False)``.
 
     The pipeline is named ``pipeline_name`` or the primitive's name, and its
     description is ``pipeline_description`` when supplied, otherwise the
-    primitive's own description.
+    primitive's own description. The result carries the resolved
+    ``primitive_type`` so the caller can apply type-specific feature gating.
     """
     # Resolve the primitive with the shared resolver: org-scoped DB row first,
     # then the visible-everywhere built-in registry (ADR 032 §4).
@@ -1299,7 +1334,7 @@ async def install_library_item(
     existing = await _find_live_install(session, org_id, collection_row_id)
     if existing is not None:
         if existing.collection_version == primitive.version:
-            return existing, True
+            return LibraryItemInstallResult(install=existing, already_installed=True, primitive_type=primitive.primitive_type)
         raise CollectionInstallError(f"'{primitive.name}' version {existing.collection_version or 'unknown'} is already installed; use the collection upgrade flow to install version {primitive.version}")
 
     if primitive.primitive_type == "library_collection":
@@ -1311,6 +1346,10 @@ async def install_library_item(
     else:
         resolved_pins = [primitive]
         bundle = await _build_bundle_from_legacy_workflow(session, org_id, primitive)
+
+    # A bundle with no graph nodes would install an unusable, empty pipeline —
+    # refuse it before any write (MAJOR A).
+    _reject_empty_pipeline_graph(bundle, primitive.name)
 
     # The pipeline the operator asked for: their name, and their description
     # when supplied, falling back to the primitive's own description (the
@@ -1327,4 +1366,4 @@ async def install_library_item(
         bundle=bundle,
         pipeline_name_override=pipeline_name or primitive.name,
     )
-    return install, False
+    return LibraryItemInstallResult(install=install, already_installed=False, primitive_type=primitive.primitive_type)

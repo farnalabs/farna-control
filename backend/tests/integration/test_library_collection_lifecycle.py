@@ -1211,7 +1211,7 @@ async def test_onboarding_install_materialises_the_builtin_workflow_graph(
     so the first pipeline an operator gets has a real agent node — and a repeat
     call reports ``already_installed`` without creating a second install.
     """
-    install, already_installed = await install_library_item(
+    result = await install_library_item(
         db_session,
         org,
         user,
@@ -1221,7 +1221,9 @@ async def test_onboarding_install_materialises_the_builtin_workflow_graph(
     )
     await db_session.commit()
 
-    assert already_installed is False
+    install = result.install
+    assert result.already_installed is False
+    assert result.primitive_type == "workflow"
     assert install.status == "installed"
     assert install.organisation_id == org
     assert install.collection_version == "1.0"
@@ -1266,7 +1268,7 @@ async def test_onboarding_install_materialises_the_builtin_workflow_graph(
 
     # A repeat call with the same version is idempotent: it reports the EXISTING
     # install and creates nothing (no duplicate pipeline).
-    again, second_already_installed = await install_library_item(
+    again = await install_library_item(
         db_session,
         org,
         user,
@@ -1275,8 +1277,8 @@ async def test_onboarding_install_materialises_the_builtin_workflow_graph(
     )
     await db_session.commit()
 
-    assert second_already_installed is True
-    assert again.install_id == install.install_id
+    assert again.already_installed is True
+    assert again.install.install_id == install.install_id
 
     async with db_engine.connect() as conn:
         count_row = await conn.execute(
