@@ -74,6 +74,7 @@ from farna.api.hitl_answer_validation import (
     validate_hitl_answer,
 )
 from farna.api.models.problem import ProblemException, ProblemType
+from farna.api.pagination_params import validate_page
 from farna.auth.dependencies import get_current_tenant_user
 from farna.auth.jwt import CLIENT_KIND_BROWSER, TenantPrincipal
 from farna.core.audit_coverage import audited
@@ -1803,6 +1804,7 @@ async def list_org_reviews(
     mirrors the repo's standard list convention (items/total/page/page_size,
     as the runs list uses) with the existing ``ReviewResponse`` items.
     """
+    validate_page(page)
     decision_filters = _review_decision_filters(status_filter)
 
     # Pending-work fence (FAR-612/FAR-604): the undecided family must match

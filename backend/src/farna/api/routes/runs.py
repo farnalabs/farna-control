@@ -49,6 +49,7 @@ from farna.api.middleware.sensitive_mask import (
     is_sensitive_key,
     mask_sensitive_value,
 )
+from farna.api.pagination_params import invalid_cursor_http_exception, validate_page
 from farna.api.routes.pipelines import _masked_snapshot_graph
 from farna.api.run_scope import load_run_in_scope, run_visible_to_principal
 from farna.api.team_scope import resolve_trigger_run_team_scope
@@ -1054,6 +1055,7 @@ async def list_runs_endpoint(
     # other run read).
     user: TenantPrincipal = require_permission_any_credential(_CODE_RUN_LIST),
 ) -> dict[str, Any]:
+    validate_page(page)
     try:
         query = _ListRunsQuery(
             pipeline_id=pipeline_id,
@@ -1067,17 +1069,15 @@ async def list_runs_endpoint(
             batch_id=batch_id,
         )
         return await _run_with_retry(lambda: _do_list_runs(factory, user, query))
-    except ValueError:
+    except ValueError as exc:
         # Malformed cursor (CursorPaginator.decode_cursor raises ValueError) —
         # only mappable to 422 when a cursor was actually supplied; a
         # non-cursor ValueError must not be mis-mapped to a client error.
-        if cursor is None:
+        mapped_cursor_error = invalid_cursor_http_exception(exc, cursor_supplied=cursor is not None)
+        if mapped_cursor_error is None:
             raise
         _log.warning("runs.list_runs_endpoint: invalid cursor")
-        raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
-            detail="Invalid cursor value",
-        ) from None
+        raise mapped_cursor_error from None
     except IntegrityError:
         _log.exception("runs.list_runs_endpoint")
         raise HTTPException(

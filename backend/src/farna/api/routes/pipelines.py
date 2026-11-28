@@ -60,6 +60,7 @@ from farna.api.middleware.sensitive_mask import (
     resolve_and_reject_mask_sentinels,
 )
 from farna.api.models.team_visibility import TeamVisibilityMixin
+from farna.api.pagination_params import invalid_cursor_http_exception, validate_page
 from farna.api.team_scope import (
     TeamScopedResource,
     resolve_pipeline_team_scope,
@@ -3225,6 +3226,7 @@ async def list_pipelines_endpoint(
     # API keys; roles are clamped to the key's live membership.
     principal: TenantPrincipal = require_permission_any_credential(_CODE_PIPELINE_LIST),
 ) -> PipelineListResponse:
+    validate_page(page)
     try:
         async with session.begin():
             await _set_rls_context(session, principal)
@@ -3242,6 +3244,13 @@ async def list_pipelines_endpoint(
                 team_id=getattr(principal, "team_id", None),
                 organisation_id=principal.organisation_id,
             )
+    except ValueError as exc:
+        # Only a supplied cursor the keyset paginator refuses is a client
+        # error; any other ValueError keeps its existing handling.
+        mapped_cursor_error = invalid_cursor_http_exception(exc, cursor_supplied=cursor is not None)
+        if mapped_cursor_error is None:
+            raise
+        raise mapped_cursor_error from None
     except ProgrammingError as exc:
         _raise_db_migration_error(exc)
 
@@ -5925,6 +5934,7 @@ async def list_snapshot_endpoint(
     version. Both are optional, so the unfiltered history every existing
     caller reads is unchanged.
     """
+    validate_page(page)
     try:
         async with session.begin():
             await _set_rls_context(session, principal)

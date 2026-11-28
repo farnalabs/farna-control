@@ -35,6 +35,7 @@ from farna.api.dependencies import (
     require_permission_any_credential,
 )
 from farna.api.models.team_visibility import TeamVisibilityMixin
+from farna.api.pagination_params import validate_page
 from farna.api.run_scope import team_boundary_blocked
 from farna.auth.dependencies import get_current_tenant_user, get_current_tenant_user_or_api_key
 from farna.auth.jwt import TenantPrincipal
@@ -687,6 +688,7 @@ async def list_model_backends_endpoint(
 ) -> ModelBackendListResponse:
     if include_in_dev:
         require_in_dev_operator(principal, "model_backend.list.in_dev")
+    validate_page(page)
     try:
         async with session.begin():
             await set_rls_org(session, principal.organisation_id)
@@ -1228,6 +1230,7 @@ async def list_pipeline_references_endpoint(
     session: AsyncSession = Depends(get_db_session),
     principal: TenantPrincipal = require_permission(_PERM_MODEL_BACKEND_LIST),
 ) -> PipelineReferenceListResponse:
+    validate_page(page)
     try:
         async with session.begin():
             await set_rls_org(session, principal.organisation_id)
