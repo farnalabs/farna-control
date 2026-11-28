@@ -4,13 +4,14 @@
     <div>
       <div class="flex items-center justify-between gap-2">
         <span class="block text-xs font-medium">{{ $t('views.PipelineEditorView.commands') }}</span>
-        <button
+        <Button
           type="button"
-          class="shrink-0 rounded border border-input bg-background px-2 py-0.5 text-[11px] hover:bg-accent"
+          class="shrink-0 text-[11px]"
           :aria-label="$t('views.PipelineEditorView.commands_add')"
           data-testid="pipeline-editor-node-command-add"
           @click="addRow"
-        >{{ $t('views.PipelineEditorView.commands_add') }}</button>
+          variant="secondary" size="sm"
+        >{{ $t('views.PipelineEditorView.commands_add') }}</Button>
       </div>
       <p class="mt-0.5 text-[11px] text-muted-foreground">
         {{ $t('views.PipelineEditorView.commands_list_hint') }}
@@ -100,6 +101,7 @@
 import { computed, ref, watch } from 'vue'
 import Field from '../ui/Field.vue'
 import Input from '../ui/Input.vue'
+import Button from '../ui/Button.vue'
 
 const DEFAULT_JOINER = ' && '
 

@@ -18,8 +18,40 @@ Events handled (all idempotent, keyed on the Stripe event id):
   * ``checkout.session.completed`` — acknowledged but NEVER fulfilled; the
     first payment is signalled by the matching ``invoice.paid``.
 
-The heavy work (license generation + email) runs as a FastAPI BackgroundTask so
-the response returns 200 immediately; Stripe treats a 2xx as delivered.
+Delivery contract (FAR-2864)
+----------------------------
+A 2xx tells Stripe the event is finished, so a paid purchase is answered 2xx
+only once its key has been emailed (or the event needs no key). Fulfilment is
+awaited by the request:
+
+  * delivered now, or already delivered on an earlier delivery -> 200;
+  * generation or email failed -> 503 ``licence_not_delivered``; the event stays
+    unclaimed and Stripe's redelivery (up to three days in live mode) retries;
+  * still running after :data:`_FULFILMENT_RESPONSE_WAIT_SECONDS`, or another
+    delivery holds the event's lease -> 503 ``fulfilment_in_progress``. The
+    running attempt is NOT cancelled (cancelling mid-send would leave the
+    outcome unknown); it records delivery or reports its own failure, and a
+    later redelivery sees which;
+  * no customer email on the invoice -> 200, because redelivery cannot add one;
+    the operator is told the buyer has no key.
+
+Which invoices buy a term (FAR-2863)
+------------------------------------
+``billing_reason`` on the invoice decides:
+
+  * ``subscription_cycle`` (renewal) -> a key for exactly the period of the
+    invoice's non-proration subscription line, ``renewal_mode`` ``auto``. The
+    original ``starts_at`` is still in the subscription metadata and is
+    ignored. Invoice-level ``period_start`` / ``period_end`` are NOT the term
+    paid for and are never read. No single usable line period -> 422
+    ``renewal_period_unusable``;
+  * ``subscription_update``, ``subscription_threshold``,
+    ``automatic_pending_invoice_item_invoice``, ``upcoming`` -> no key (a
+    proration or usage charge is not a new term): 200 plus an operator alert to
+    check it;
+  * everything else (``subscription_create``, ``manual``, ``quote_accept``, the
+    legacy ``subscription``, or no value) -> a first purchase: the chosen-start
+    rules below apply and the term is 12 months.
 
 Operator alerts
 ---------------
@@ -27,16 +59,22 @@ Fulfilment is deliberately narrow (one event mints a licence), but the OPERATOR
 must see every commercially meaningful event — a card-testing probe once reached
 3-D Secure and nobody noticed until it was found by accident. So a fixed set of
 event types (:data:`_ALERT_EVENTS`) additionally emails ``ALERT_EMAIL_TO``
-through the same SMTP path the readiness/watchdog alerts use. An alert is always
-ADDITIVE: it never changes what an event fulfils, and it never changes the
-response.
+through the same SMTP path the readiness/watchdog alerts use. An alert never
+changes what an event fulfils or the response.
+
+An ``invoice.paid`` alert is sent according to the outcome. It reads as a sale
+only once the key is delivered (or already was). A buyer left without a key, or
+an invoice that needs a human check, raises an ``ACTION REQUIRED`` alert. That
+one is deduped separately from the sale alert, so redeliveries do not repeat it
+and it never suppresses the later sale alert, which says the earlier failure is
+resolved. An ``ACTION REQUIRED`` alert that cannot be sent is logged at error
+level, and an unsent one stays unclaimed so a redelivery tries it again.
 
 Three rules keep the alerts safe:
 
-  * **A delivery failure is not a webhook failure.** The alert is a background
-    task whose body can never raise, so a broken SMTP server leaves the 200 (and
-    therefore Stripe's "delivered") untouched; the failure is logged with the
-    event id and type.
+  * **An alert failure is not a webhook failure.** Sending an alert can never
+    raise, so a broken SMTP server leaves the response as the event's own
+    outcome decided it; the failure is logged with the event id and type.
   * **Test-mode events never alert.** A ``livemode`` event is real money; a
     test-mode one is sandbox noise and must never page an operator as though it
     were a sale (see :func:`_is_live_event`).
@@ -46,14 +84,16 @@ Three rules keep the alerts safe:
 
 Chosen licence start (FAR-2146)
 -------------------------------
-A purchase may state when its licence should begin, as ``starts_at`` in the
-checkout/subscription metadata (an ISO 8601 date such as ``2027-03-12``). The
-value is validated HERE, before the background task is queued: a past date, one
-more than 90 days ahead, or an unparseable value is rejected with 422 and a
-machine-readable ``error`` code (``starts_at_in_past`` /
-``starts_at_too_far_ahead`` / ``starts_at_malformed``), never silently clamped.
-The job is left unclaimed, so the rejection is visible in Stripe's webhook log
-rather than becoming a licence that begins on the wrong day.
+A first purchase may state when its licence should begin, as ``starts_at`` in
+the checkout/subscription metadata (an ISO 8601 date such as ``2027-03-12``).
+The value is validated HERE, before fulfilment: a past date, one more than 90
+days ahead, or an unparseable value is rejected with 422 and a machine-readable
+``error`` code (``starts_at_in_past`` / ``starts_at_too_far_ahead`` /
+``starts_at_malformed``), never silently clamped. Both date rules are judged at
+the time the payment event was created, so a redelivery days later reaches the
+same verdict as the first attempt. The event is left unclaimed, so the rejection
+is visible in Stripe's webhook log rather than becoming a licence that begins on
+the wrong day.
 """
 
 from __future__ import annotations
@@ -65,6 +105,7 @@ import html
 import json
 import logging
 from collections.abc import Iterator
+from datetime import UTC, datetime, timedelta
 from typing import Annotated, Any
 
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request, status
@@ -83,6 +124,9 @@ from farna.core.email_service import EmailSendingError, send_email
 from farna.core.event_dedup import claim_event_id, is_event_claimed
 from farna.core.license import DEFAULT_RENEWAL_MODE, RENEWAL_MODE_AUTO
 from farna.core.stripe_fulfilment import (
+    BillingPeriod,
+    FulfilmentInProgressError,
+    LicenceNotDeliveredError,
     StartsAtRejectedError,
     fulfil_team_purchase,
     resolve_starts_at,
@@ -114,6 +158,29 @@ _EVENT_EARLY_FRAUD_WARNING = "radar.early_fraud_warning.created"
 # signal; ``checkout.session.completed`` is ack-only (see the route handler).
 _FULFILMENT_EVENTS = frozenset({_EVENT_INVOICE_PAID})
 
+#: The ``Invoice.billing_reason`` of a renewal.
+_BILLING_REASON_RENEWAL = "subscription_cycle"
+
+#: Reasons for a paid invoice that buys no new term (see the module docstring).
+#: Anything not listed here or above is treated as a first purchase.
+_BILLING_REASONS_WITHOUT_NEW_TERM = frozenset({"subscription_update", "subscription_threshold", "automatic_pending_invoice_item_invoice", "upcoming"})
+
+#: The longest billed period a renewal key is minted for: the product is sold
+#: annually, so anything longer means the line was misread or mispriced.
+_MAX_RENEWAL_PERIOD = timedelta(days=400)
+
+#: How long the response waits for fulfilment before answering 503 and leaving
+#: the attempt running. Kept short so Stripe does not time the delivery out.
+_FULFILMENT_RESPONSE_WAIT_SECONDS = 10.0
+
+#: Machine-readable ``error`` codes of the webhook's non-2xx fulfilment answers.
+_ERROR_NOT_DELIVERED = "licence_not_delivered"
+_ERROR_IN_PROGRESS = "fulfilment_in_progress"
+_ERROR_RENEWAL_PERIOD = "renewal_period_unusable"
+
+#: Strong references to running attempts: one can outlive its request.
+_fulfilment_attempts: set[asyncio.Task[None]] = set()
+
 #: Every event type that additionally emails the operator, mapped to the human
 #: framing used as the subject line's tail. ``invoice.paid`` reads as a SALE,
 #: never as an incident. Deliberately generous — volume is not the concern, a
@@ -133,6 +200,10 @@ _ALERT_SUBJECT_KIND = {
 #: The alertable types. Derived from the subject map so the two can never drift
 #: (a type added to one is a type in both).
 _ALERT_EVENTS = frozenset(_ALERT_SUBJECT_KIND)
+
+#: The subject framing of an ``ACTION REQUIRED`` alert. All of them concern a
+#: paid invoice with no delivered key, which must never be titled as a sale.
+_ACTION_REQUIRED_KIND = "Invoice paid, no licence delivered"
 
 #: Where each alertable object carries the money. Stripe names the same amount
 #: differently per object (``amount_paid`` on an Invoice, ``amount_total`` on a
@@ -295,6 +366,65 @@ def _extract_starts_at(event: dict[str, Any]) -> str | None:
         if isinstance(raw, str) and raw.strip():
             return raw.strip()
     return None
+
+
+def _purchased_at(event: dict[str, Any]) -> datetime | None:
+    """When the payment event was created (never later than now), or ``None``."""
+    created = event.get("created")
+    if not isinstance(created, int) or isinstance(created, bool) or created <= 0:
+        return None
+    now = datetime.now(UTC)
+    return datetime.fromtimestamp(min(created, int(now.timestamp())), UTC)
+
+
+def _is_term_line(line: dict[str, Any]) -> bool:
+    """Is this invoice line the subscription's own charge for a period?
+
+    Stripe API 2025-03-31.basil and later describe that in ``line.parent``;
+    earlier versions used top-level ``type`` / ``proration``. Prorations and
+    one-off invoice items are not a term, and an absent ``proration`` flag is
+    not assumed to be false.
+    """
+    parent = line.get("parent")
+    if isinstance(parent, dict):
+        if parent.get("type") != "subscription_item_details":
+            return False
+        details = parent.get("subscription_item_details")
+        return isinstance(details, dict) and details.get("proration") is False
+    return line.get("type") == "subscription" and line.get("proration") is False
+
+
+def _line_period(line: dict[str, Any]) -> BillingPeriod | None:
+    """A line's ``period`` as a plausible billed period, or ``None``."""
+    period = line.get("period")
+    if not isinstance(period, dict):
+        return None
+    start = _int_field(period, "start")
+    end = _int_field(period, "end")
+    if start is None or end is None or start <= 0 or not 0 < end - start <= _MAX_RENEWAL_PERIOD.total_seconds():
+        return None
+    try:
+        return BillingPeriod(start=datetime.fromtimestamp(start, UTC), end=datetime.fromtimestamp(end, UTC))
+    except (OverflowError, OSError, ValueError):
+        return None
+
+
+def _renewal_period(obj: dict[str, Any]) -> BillingPeriod | None:
+    """The period a renewal invoice charged for, or ``None`` if it cannot be told.
+
+    Read from the subscription line items, which Stripe writes: invoice-level
+    ``period_start`` / ``period_end`` bound when items could be added to the
+    invoice (on a renewal, the cycle just ended). Metadata is never consulted.
+    Missing, malformed or disagreeing line periods all return ``None``; the
+    event only carries the first page of lines, so a term line beyond it also
+    reads as missing.
+    """
+    lines = obj.get("lines")
+    data = lines.get("data") if isinstance(lines, dict) else None
+    if not isinstance(data, list):
+        return None
+    periods = {_line_period(line) for line in data if isinstance(line, dict) and _is_term_line(line)}
+    return periods.pop() if len(periods) == 1 else None
 
 
 def _extract_customer(event: dict[str, Any]) -> tuple[str | None, str]:
@@ -602,21 +732,27 @@ def _alert_detail_lines(event: dict[str, Any]) -> list[tuple[str, str]]:
     return details
 
 
-def _render_event_alert(settings: Settings, event: dict[str, Any], note: str | None = None) -> tuple[str, str, str]:
+def _render_event_alert(
+    settings: Settings,
+    event: dict[str, Any],
+    note: str | None = None,
+    *,
+    action_required: bool = False,
+) -> tuple[str, str, str]:
     """Render one event's ``(subject, body_html, body_text)``.
 
-    ``note`` carries something the event itself cannot say — today, that a paid
-    invoice's licence was REFUSED — and both the subject and the body flag it,
+    ``note`` carries something the event itself cannot say, such as that a paid
+    invoice's licence was not delivered. ``action_required`` flags the subject,
     so an operator never reads a blocked purchase as a completed sale.
     """
     event_type = event["type"]
-    kind = _ALERT_SUBJECT_KIND[event_type]
+    kind = _ACTION_REQUIRED_KIND if action_required else _ALERT_SUBJECT_KIND[event_type]
     details = _alert_detail_lines(event)
     if note:
         details.append(("Note", note))
     values = dict(details)
 
-    subject_prefix = "[Farna Control Billing] ACTION REQUIRED" if note else "[Farna Control Billing]"
+    subject_prefix = "[Farna Control Billing] ACTION REQUIRED" if action_required else "[Farna Control Billing]"
     subject_parts = [f"{subject_prefix} {kind}"]
     if "Amount" in values:
         # The readable figure only — the minor-unit form belongs in the body.
@@ -639,10 +775,35 @@ def _render_event_alert(settings: Settings, event: dict[str, Any], note: str | N
     return subject, body_html, body_text
 
 
-async def _deliver_event_alert(settings: Settings, event: dict[str, Any], note: str | None = None) -> None:
-    """Send one operator alert, or explain in the log why none was sent."""
+def _action_alert_id(event_id: str) -> str:
+    """The dedup id of an event's ``ACTION REQUIRED`` alert."""
+    return f"{event_id}:action_required"
+
+
+async def _is_alert_claimed(settings: Settings, alert_id: str) -> bool:
+    return await is_event_claimed(
+        settings,
+        alert_id,
+        key_prefix=_ALERT_KEY_PREFIX,
+        fallback=_alerted_event_ids,
+        log_namespace=_ALERT_DEDUP_LOG_NAMESPACE,
+    )
+
+
+async def _deliver_event_alert(
+    settings: Settings,
+    event: dict[str, Any],
+    note: str | None = None,
+    *,
+    action_required: bool = False,
+) -> bool:
+    """Send one operator alert, or explain in the log why none was sent.
+
+    Returns True when the operator has this alert (sent now or earlier).
+    """
     event_id = str(event.get("id") or "")
     event_type = str(event.get("type") or "")
+    alert_id = _action_alert_id(event_id) if action_required else event_id
 
     if not alerting_enabled_for_environment(settings):
         _log.info(
@@ -651,42 +812,36 @@ async def _deliver_event_alert(settings: Settings, event: dict[str, Any], note: 
             event_type,
             settings.environment,
         )
-        return
+        return False
     recipients = alert_recipients(settings)
     if not (settings.smtp_host and recipients):
         _log.info("stripe.alert.skipped_unconfigured event_id=%s event=%s", event_id, event_type)
-        return
+        return False
     if not _is_live_event(event, settings):
         _log.info("stripe.alert.skipped_test_mode event_id=%s event=%s livemode=%r", event_id, event_type, event.get("livemode"))
-        return
-    if await is_event_claimed(
-        settings,
-        event_id,
-        key_prefix=_ALERT_KEY_PREFIX,
-        fallback=_alerted_event_ids,
-        log_namespace=_ALERT_DEDUP_LOG_NAMESPACE,
-    ):
+        return False
+    if await _is_alert_claimed(settings, alert_id):
         _log.info("stripe.alert.duplicate event_id=%s event=%s", event_id, event_type)
-        return
+        return True
 
-    subject, body_html, body_text = _render_event_alert(settings, event, note)
+    subject, body_html, body_text = _render_event_alert(settings, event, note, action_required=action_required)
     try:
         delivered = await asyncio.to_thread(send_email, settings, recipients, subject, body_html, body_text)
     except EmailSendingError:
         _log.exception("stripe.alert.send_failed event_id=%s event=%s", event_id, event_type)
-        return
+        return False
     except asyncio.CancelledError:
         raise
     except Exception:
         _log.exception("stripe.alert.send_failed_unexpected event_id=%s event=%s", event_id, event_type)
-        return
+        return False
     if not delivered:
         _log.error("stripe.alert.send_failed event_id=%s event=%s — email service declined the send", event_id, event_type)
-        return
+        return False
 
     await claim_event_id(
         settings,
-        event_id,
+        alert_id,
         key_prefix=_ALERT_KEY_PREFIX,
         ttl_seconds=_ALERT_CLAIM_TTL_SECONDS,
         fallback=_alerted_event_ids,
@@ -699,107 +854,223 @@ async def _deliver_event_alert(settings: Settings, event: dict[str, Any], note: 
         logger=_log,
         log_event="stripe.alert.stamp_print_failed",
     )
+    return True
 
 
-async def _send_event_alert(settings: Settings, event: dict[str, Any], note: str | None = None) -> None:
+async def _send_event_alert(
+    settings: Settings,
+    event: dict[str, Any],
+    note: str | None = None,
+    *,
+    action_required: bool = False,
+) -> None:
     """Email the operator about one Stripe event. NEVER raises.
 
-    Runs as a BACKGROUND task so the 200 has already been sent: the webhook's
-    contract is "delivered", and a slow or broken SMTP server must never turn a
-    delivery into a Stripe-retried failure. Every failure is logged with the
-    event id and type so the miss is visible.
+    A slow or broken SMTP server must not change what the webhook answers. Every
+    failure is logged with the event id and type so the miss is visible, and an
+    ``ACTION REQUIRED`` alert that did not reach the operator is logged at error
+    level with its note.
     """
     event_id = str(event.get("id") or "")
     event_type = str(event.get("type") or "")
+    delivered = False
     try:
-        await _deliver_event_alert(settings, event, note)
+        delivered = await _deliver_event_alert(settings, event, note, action_required=action_required)
     except asyncio.CancelledError:
         raise
     except Exception:
         _log.exception("stripe.alert.failed event_id=%s event=%s", event_id, event_type)
+    if action_required and not delivered:
+        _log.error(
+            "stripe.alert.action_required_not_sent event_id=%s event=%s note=%s",
+            event_id,
+            event_type,
+            note,
+        )
 
 
-async def _send_event_alert_bounded(settings: Settings, event: dict[str, Any], note: str | None = None) -> None:
-    """Deliver the error-path alert without holding the response open.
+async def _send_sale_alert(settings: Settings, event: dict[str, Any]) -> None:
+    """The alert for a delivered purchase, closing any earlier failure warning."""
+    note = None
+    try:
+        if await _is_alert_claimed(settings, _action_alert_id(str(event.get("id") or ""))):
+            note = "Resolved: an earlier attempt failed, and the licence key has now been delivered."
+    except asyncio.CancelledError:
+        raise
+    except Exception:
+        _log.exception("stripe.alert.failed event_id=%s", event.get("id"))
+    await _send_event_alert(settings, event, note)
 
-    The refused-``starts_at`` path raises a 422, which drops the queued
-    background task, so this alert has to run inline. It is BOUNDED rather than
-    fully detached: the response waits at most ``_INLINE_ALERT_TIMEOUT_SECONDS``
-    for the send, and a slow or retrying SMTP server is logged and abandoned
-    (Stripe's retry re-runs the whole path and can alert again).
+
+async def _send_event_alert_bounded(settings: Settings, event: dict[str, Any], note: str) -> None:
+    """Deliver an ``ACTION REQUIRED`` alert without holding the response open.
+
+    A non-2xx response drops queued background tasks, so a refusal's alert has
+    to run inline. It is BOUNDED: the response waits at most
+    ``_INLINE_ALERT_TIMEOUT_SECONDS``, and a slow or retrying SMTP server is
+    logged and abandoned (Stripe's redelivery runs the whole path again).
     """
     event_id = str(event.get("id") or "")
     event_type = str(event.get("type") or "")
     try:
-        await asyncio.wait_for(_send_event_alert(settings, event, note), timeout=_INLINE_ALERT_TIMEOUT_SECONDS)
+        await asyncio.wait_for(
+            _send_event_alert(settings, event, note, action_required=True),
+            timeout=_INLINE_ALERT_TIMEOUT_SECONDS,
+        )
     except TimeoutError:
         _log.error(
-            "stripe.alert.inline_timeout event_id=%s event=%s timeout=%ss",
+            "stripe.alert.inline_timeout event_id=%s event=%s timeout=%ss note=%s",
             event_id,
             event_type,
             _INLINE_ALERT_TIMEOUT_SECONDS,
+            note,
         )
+
+
+async def _refuse_paid_invoice(settings: Settings, event: dict[str, Any], reason: str, detail: str) -> HTTPException:
+    """Alert that a paid invoice was refused a licence; returns the 422 to raise."""
+    await _send_event_alert_bounded(
+        settings,
+        event,
+        f"The licence was NOT issued and the buyer has NO new key: the invoice was paid but was rejected ({reason}). Redelivery cannot change the invoice, so the customer must be fulfilled manually.",
+    )
+    return HTTPException(
+        status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+        detail={"error": reason, "detail": detail},
+    )
+
+
+async def _fulfil_and_report(settings: Settings, event: dict[str, Any], fulfilment: dict[str, Any]) -> None:
+    """One fulfilment attempt, which tells the operator if it fails.
+
+    The report lives in the attempt, not in the request, so a failure that
+    arrives after the response stopped waiting is still reported.
+    """
+    try:
+        await fulfil_team_purchase(settings, **fulfilment)
+    except (FulfilmentInProgressError, asyncio.CancelledError):
+        raise
+    except Exception as exc:
+        reason = exc.reason if isinstance(exc, LicenceNotDeliveredError | StartsAtRejectedError) else "unexpected_error"
+        _log.exception("stripe.webhook.licence_not_delivered event_id=%s reason=%s", event.get("id"), reason)
+        await _send_event_alert(
+            settings,
+            event,
+            f"The licence was NOT delivered: the buyer has NO key yet ({reason}). Stripe redelivers the event (for up to three days in live mode) and each redelivery tries again. This warning is not repeated; a later New sale alert confirms delivery. If none arrives, fulfil the customer manually.",
+            action_required=True,
+        )
+        raise
+
+
+def _forget_attempt(task: asyncio.Task[None]) -> None:
+    _fulfilment_attempts.discard(task)
+    if not task.cancelled():
+        # Already logged by the attempt; retrieving it stops asyncio reporting
+        # it again when nobody was left waiting.
+        task.exception()
+
+
+def _retry_later(error: str, detail: str) -> HTTPException:
+    return HTTPException(
+        status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+        detail={"error": error, "detail": detail},
+    )
+
+
+async def _await_fulfilment(settings: Settings, event: dict[str, Any], fulfilment: dict[str, Any]) -> None:
+    """Return once the key is delivered; otherwise raise the 503 Stripe retries."""
+    task = asyncio.create_task(_fulfil_and_report(settings, event, fulfilment))
+    _fulfilment_attempts.add(task)
+    task.add_done_callback(_forget_attempt)
+    # ``wait`` (not ``wait_for``): giving up on the response must not cancel a
+    # send that may already be on the wire.
+    done, _ = await asyncio.wait({task}, timeout=_FULFILMENT_RESPONSE_WAIT_SECONDS)
+    if not done:
+        _log.warning("stripe.webhook.fulfilment_still_running event_id=%s", event["id"])
+        raise _retry_later(_ERROR_IN_PROGRESS, "Fulfilment is still running; redeliver the event later.")
+    try:
+        task.result()
+    except FulfilmentInProgressError as exc:
+        raise _retry_later(_ERROR_IN_PROGRESS, "Another delivery of this event is being fulfilled.") from exc
+    except Exception as exc:
+        raise _retry_later(_ERROR_NOT_DELIVERED, "The licence key was not delivered; redeliver the event later.") from exc
 
 
 async def _dispatch_fulfilment(background_tasks: BackgroundTasks, settings: Settings, event: dict[str, Any]) -> None:
-    """Queue fulfilment for a paid ``invoice.paid`` event, or refuse a bad start."""
+    """Fulfil a paid ``invoice.paid`` event, raising unless Stripe may stop."""
     event_type = event["type"]
-    customer_email, org_name = _extract_customer(event)
-    if not customer_email:
-        _log.warning(
-            "stripe.webhook.no_customer_email event=%s event_id=%s — no fulfilment attempted",
-            event_type,
-            event["id"],
-        )
-        return
-    renewal_mode = _renewal_mode_for(event)
-    starts_at = _extract_starts_at(event)
-    # Validate the customer-chosen start AT THE BOUNDARY (FAR-2146), so a bad
-    # date is reported synchronously to the caller instead of disappearing into
-    # a background task. Nothing is minted and the event is not claimed: the
-    # rejection is explicit rather than a silent clamp to "now" or to the
-    # 90-day horizon.
-    try:
-        resolve_starts_at(starts_at)
-    except StartsAtRejectedError as exc:
-        _log.exception(
-            "stripe.webhook.starts_at_rejected event=%s event_id=%s reason=%s value=%r detail=%s",
-            event_type,
-            event["id"],
-            exc.reason,
-            exc.value,
-            exc.detail,
-        )
-        # The 422 response drops the queued background task, yet this is
-        # exactly the case an operator must hear about: the invoice was PAID
-        # and no licence was issued. Deliver the alert here instead, bounded so
-        # a slow SMTP server cannot hold the 422 open — the alert never raises,
-        # and the event-id dedupe means Stripe's retries cannot duplicate it.
-        await _send_event_alert_bounded(
+    obj = _event_object(event)
+    billing_reason = obj.get("billing_reason")
+    if not isinstance(billing_reason, str):
+        billing_reason = None
+    if billing_reason in _BILLING_REASONS_WITHOUT_NEW_TERM:
+        _log.warning("stripe.webhook.no_new_term event_id=%s billing_reason=%s", event["id"], billing_reason)
+        background_tasks.add_task(
+            _send_event_alert,
             settings,
             event,
-            note=f"The licence was NOT issued: the invoice was paid but the chosen licence start was rejected ({exc.reason}). The customer must be fulfilled manually.",
+            f"No licence was issued: a {billing_reason} invoice is not treated as buying a new term. Check it, and issue a key manually if the customer is owed one.",
+            action_required=True,
         )
-        raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
-            detail={"error": exc.reason, "detail": exc.detail},
-        ) from exc
+        return
+    customer_email, org_name = _extract_customer(event)
+    if not customer_email:
+        _log.error(
+            "stripe.webhook.no_customer_email event=%s event_id=%s — paid invoice, no licence delivered",
+            event_type,
+            event["id"],
+        )
+        background_tasks.add_task(
+            _send_event_alert,
+            settings,
+            event,
+            "The licence was NOT delivered: the buyer has NO key, because the paid invoice has no customer email. This is not retried; the customer must be fulfilled manually.",
+            action_required=True,
+        )
+        return
+
+    fulfilment: dict[str, Any] = {"event_id": event["id"], "customer_email": customer_email, "org_name": org_name}
+    if billing_reason == _BILLING_REASON_RENEWAL:
+        period = _renewal_period(obj)
+        if period is None:
+            _log.error("stripe.webhook.renewal_period_unusable event_id=%s", event["id"])
+            raise await _refuse_paid_invoice(
+                settings,
+                event,
+                _ERROR_RENEWAL_PERIOD,
+                "The renewal invoice carries no single usable subscription line period, so no licence was issued.",
+            )
+        fulfilment.update(renewal_mode=RENEWAL_MODE_AUTO, billing_period=period)
+    else:
+        starts_at = _extract_starts_at(event)
+        purchased_at = _purchased_at(event)
+        # Validate the customer-chosen start AT THE BOUNDARY (FAR-2146), so a
+        # bad date is reported to the caller. Nothing is minted and the event
+        # is not claimed: the rejection is explicit rather than a silent clamp
+        # to "now" or to the 90-day horizon.
+        try:
+            resolve_starts_at(starts_at, now=purchased_at)
+        except StartsAtRejectedError as exc:
+            _log.exception(
+                "stripe.webhook.starts_at_rejected event=%s event_id=%s reason=%s value=%r detail=%s",
+                event_type,
+                event["id"],
+                exc.reason,
+                exc.value,
+                exc.detail,
+            )
+            raise await _refuse_paid_invoice(settings, event, exc.reason, exc.detail) from exc
+        fulfilment.update(renewal_mode=_renewal_mode_for(event), starts_at=starts_at, purchased_at=purchased_at)
+
     _log.info(
-        "stripe.webhook.fulfilling event=%s event_id=%s renewal_mode=%s starts_at=%s",
+        "stripe.webhook.fulfilling event=%s event_id=%s billing_reason=%s renewal_mode=%s",
         event_type,
         event["id"],
-        renewal_mode,
-        starts_at,
+        billing_reason,
+        fulfilment["renewal_mode"],
     )
-    background_tasks.add_task(
-        fulfil_team_purchase,
-        settings,
-        event_id=event["id"],
-        customer_email=customer_email,
-        org_name=org_name,
-        renewal_mode=renewal_mode,
-        starts_at=starts_at,
-    )
+    await _await_fulfilment(settings, event, fulfilment)
+    background_tasks.add_task(_send_sale_alert, settings, event)
 
 
 # FAR-1516: signature-verified ingress with no tenant at the request boundary
@@ -848,11 +1119,10 @@ async def stripe_webhook(
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid event payload")
 
     event_type = event["type"]
-    if event_type in _ALERT_EVENTS:
-        # Queue the operator alert FIRST. Background tasks run in order and a
-        # task that raises skips the rest, so the alert must never sit behind
-        # the fulfilment work it is reporting on. Unlisted (unknown or
-        # unsubscribed) types get no alert and keep the log-and-200 behaviour.
+    if event_type in _ALERT_EVENTS and event_type not in _FULFILMENT_EVENTS:
+        # A fulfilment event's alert depends on its outcome, so
+        # _dispatch_fulfilment sends it. Unlisted (unknown or unsubscribed)
+        # types get no alert and keep the log-and-200 behaviour.
         background_tasks.add_task(_send_event_alert, settings, event)
 
     if event_type == _EVENT_CHECKOUT_COMPLETED:

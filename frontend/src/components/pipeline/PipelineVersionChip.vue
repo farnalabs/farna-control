@@ -58,14 +58,15 @@
           <dd class="break-all text-right font-medium">{{ snapshot.notes || $t('components.PipelineVersionChip.no_value') }}</dd>
         </div>
       </dl>
-      <button
+      <Button
         type="button"
-        class="mt-2 w-full rounded-md border border-input bg-background px-2 py-1 text-left text-xs font-medium hover:bg-accent"
+        class="mt-2 w-full text-left text-xs"
         data-testid="pipeline-editor-version-chip-open-timeline"
         @click="emit('open-timeline')"
+        variant="secondary" size="sm"
       >
         {{ $t('components.PipelineVersionChip.open_timeline') }}
-      </button>
+      </Button>
     </dialog>
   </div>
 </template>
@@ -75,6 +76,7 @@ import { computed, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { formatDateShort } from '../../lib/formatDate'
 import { shortId } from '../../utils/format'
+import Button from '../ui/Button.vue'
 import { createdKindLabel } from '../../lib/pipelineVersion'
 
 /** Shape the chip consumes — structurally satisfied by SnapshotDetailResponse. */

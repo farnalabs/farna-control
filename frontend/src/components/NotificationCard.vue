@@ -64,25 +64,25 @@
          focus-within, and no-hover pointers) — not by `hidden`+`group-hover`,
          which left these controls out of the tab order entirely. -->
     <div class="notification-actions absolute right-2 top-2 gap-1">
-      <button
+      <Button variant="secondary-text" size="sm"
         type="button"
         data-testid="notification-review-later"
-        class="rounded px-2 py-1 text-[11px] font-medium text-muted-foreground hover:bg-muted hover:text-foreground transition-colors"
+        class="text-[11px]"
         :aria-label="$t('components.NotificationCard.review_later')"
         @click="$emit('review-later', notification.id)"
       >
         {{ $t('components.NotificationCard.review_later') }}
-      </button>
-      <button
+      </Button>
+      <Button variant="secondary-text" size="sm"
         type="button"
         data-testid="notification-dismiss"
-        class="rounded px-2 py-1 text-[11px] font-medium text-muted-foreground hover:bg-muted hover:text-destructive transition-colors"
+        class="text-[11px]"
         :aria-expanded="showDismiss"
         :aria-label="$t('components.NotificationCard.dismiss_this_notification')"
         @click="showDismiss = true"
       >
         {{ $t('components.NotificationCard.dismiss_this_notification') }}
-      </button>
+      </Button>
     </div>
   </div>
   <DismissDialog
@@ -100,6 +100,7 @@ import { useI18n } from "vue-i18n";
 import type { NotificationResponse } from "../lib/api/notifications";
 import { dismissNotification } from "../lib/api/notifications";
 import DismissDialog from "./DismissDialog.vue";
+import Button from "./ui/Button.vue";
 import { formatRelativeTime } from "../lib/formatDate";
 import { Info } from "@lucide/vue";
 import { runStatusLabel, cancelReasonLabel } from "../utils/runUtils";
