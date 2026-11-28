@@ -18,7 +18,7 @@ bdd:
   - backend/tests/bdd/features/pipelines/run_context.feature
   - backend/tests/bdd/steps/test_run_context.py
 depends-on: []
-status: partial
+status: covered
 ---
 
 # Run Context
@@ -34,17 +34,17 @@ telemetry emits gate-outcome events for observability.
       an absent payload seeds an empty `input`; the payload is nested under the
       `input` key and coexists with the defaults (a same-named default is **not**
       overridden by input)
-      <!-- behaviour: run-context-01 | tests: none -->
+      <!-- behaviour: run-context-01 | tests: backend/tests/unit/core/run_context/test_run_context_bdd.py::test_seeds_defaults_and_input, backend/tests/unit/core/run_context/test_run_context_bdd.py::test_seeded_context_has_empty_input_when_no_payload, backend/tests/unit/core/run_context/test_run_context_bdd.py::test_input_overrides_defaults -->
 - [x] Seeded state always carries a resolvable `artifacts` key
-      <!-- behaviour: run-context-02 | tests: none -->
+      <!-- behaviour: run-context-02 | tests: backend/tests/unit/core/run_context/test_run_context_bdd.py::test_seeded_state_has_artifacts_key -->
 - [x] `context_setter`-role nodes can write to the context and append a write log
-      <!-- behaviour: run-context-03 | tests: none -->
+      <!-- behaviour: run-context-03 | tests: backend/tests/unit/core/run_context/test_run_context_bdd.py::test_context_setter_can_write, backend/tests/unit/core/run_context/test_run_context_bdd.py::test_context_setter_creates_write_log -->
 - [x] Non-setter node roles (`agent`, `runner`, untyped) are refused write access
-      <!-- behaviour: run-context-04 | tests: none -->
+      <!-- behaviour: run-context-04 | tests: backend/tests/unit/core/run_context/test_run_context_bdd.py::test_agent_cannot_write_run_context, backend/tests/unit/core/run_context/test_run_context_bdd.py::test_runner_cannot_write_run_context, backend/tests/unit/core/run_context/test_run_context_bdd.py::test_no_role_node_cannot_write_run_context -->
 - [x] Reserved keys are stripped from context writes (with a warning) and a
       reserved-only write produces no write log; `cancellable_node` is resilient to
       DB check failures (fail-open with a logged warning)
-      <!-- behaviour: run-context-05 | tests: none -->
+      <!-- behaviour: run-context-05 | tests: backend/tests/unit/core/run_context/test_decorator_resilience.py::test_reserved_key_is_stripped, backend/tests/unit/core/run_context/test_decorator_resilience.py::test_only_reserved_keys_returns_no_write_log, backend/tests/unit/core/run_context/test_decorator_resilience.py::test_reserved_key_attempt_logs_warning, backend/tests/unit/core/run_context/test_decorator_resilience.py::test_db_check_exception_does_not_crash, backend/tests/unit/core/run_context/test_decorator_resilience.py::test_db_check_failure_logs_warning -->
 - [x] Autonomy level resolution is clamped to the pipeline's ceiling: a
       run-context recommendation may always **lower** the effective level but is
       capped at the pinned `max_autonomy_level` (when unset, the effective
@@ -52,13 +52,13 @@ telemetry emits gate-outcome events for observability.
       autonomy - the FAR-1163 S0 fix for the context-setter escalation hole),
       with a safe manual-approval fallback when the default/recommendation is
       unset or invalid
-      <!-- behaviour: run-context-06 | tests: none -->
+      <!-- behaviour: run-context-06 | tests: backend/tests/unit/core/run_context/test_autonomy.py::test_run_context_recommendation_cannot_raise_without_ceiling, backend/tests/unit/core/run_context/test_autonomy.py::test_run_context_recommendation_lowers_freely, backend/tests/unit/core/run_context/test_autonomy.py::test_ceiling_allows_raise_up_to_ceiling, backend/tests/unit/core/run_context/test_autonomy.py::test_safe_fallback_when_nothing_configured, backend/tests/unit/core/run_context/test_autonomy.py::test_pipeline_default_invalid_uses_safe_fallback, backend/tests/unit/core/run_context/test_autonomy.py::test_run_context_recommendation_invalid_falls_back_to_pipeline_default -->
 - [x] Autonomy telemetry emits the expected gate-outcome event payload; failures are
       fail-open and a missing session factory is a no-op
-      <!-- behaviour: run-context-07 | tests: none -->
+      <!-- behaviour: run-context-07 | tests: backend/tests/unit/core/run_context/test_autonomy_telemetry.py::test_emits_event_with_expected_payload, backend/tests/unit/core/run_context/test_autonomy_telemetry.py::test_noop_when_session_factory_missing, backend/tests/unit/core/run_context/test_autonomy_telemetry.py::test_failure_is_fail_open -->
 - [x] `should_skip_hitl_review` / `should_notify_on_complete` derive from the effective
       autonomy level
-      <!-- behaviour: run-context-08 | tests: none -->
+      <!-- behaviour: run-context-08 | tests: backend/tests/unit/core/run_context/test_autonomy.py::test_skip_hitl_review, backend/tests/unit/core/run_context/test_autonomy.py::test_notify -->
 
 ## Known Gaps
 
@@ -67,6 +67,20 @@ telemetry emits gate-outcome events for observability.
   is the boundary.
 
 ## QA History
+
+- 2026-11-28: **Improve Architecture product-map walk** - bound all eight
+  `feat-core-run-context` behaviours (`run-context-01` to `run-context-08`) to
+  their proving unit tests, which had shipped but carried `tests: none` since
+  bindings were introduced. Seeding/defaults/artifacts bind to
+  `test_run_context_bdd.py` (`TestSeedContext`); the role-gated write guard and
+  reserved-key protection bind to `test_run_context_bdd.py`
+  (`TestContextSetterWrite`, `TestNonSetterWriteRejected`) and
+  `test_decorator_resilience.py` (reserved-key stripping plus the fail-open
+  `cancellable_node` DB-check path); ceiling-clamped autonomy resolution and the
+  HITL/notify derivation bind to `test_autonomy.py`; telemetry payload/fail-open
+  behaviour binds to `test_autonomy_telemetry.py`. The frontmatter `status` is now
+  derived `covered` (was `partial`); the unbound-behaviours baseline shrank by
+  eight. No behavior change - graph accuracy only.
 
 - 2026-10-10: **qa-iterate product-map pass** - corrected claims drifted from
   the shipped code. The seeding and context-setter write guard are implemented
