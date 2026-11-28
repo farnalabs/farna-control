@@ -886,8 +886,8 @@ class TestBootstrap:
         monkeypatch.delenv("FARNA_CONTROL_SYSTEM_DATABASE_URL", raising=False)
         with patch("farna.db.bootstrap_role.asyncpg.connect", new=AsyncMock(return_value=fake)):
             await bootstrap_roles(
-                "postgresql+asyncpg://admin:secret@db:5432/modulo",
-                "postgresql+asyncpg://farna_control_app:apppw@db:5432/modulo",
+                "postgresql+asyncpg://admin:secret@db:5432/farna_control",
+                "postgresql+asyncpg://farna_control_app:apppw@db:5432/farna_control",
             )
 
         joined = "\n".join(fake.executed)

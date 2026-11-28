@@ -567,14 +567,14 @@ async def _apply_role_ddl(
     #
     # The LangGraph checkpointer tables are the live example: ``checkpoints``,
     # ``checkpoint_blobs``, ``checkpoint_writes`` and ``checkpoint_migrations``
-    # are created by ``ModuloPostgresSaver.setup()`` inside the backend lifespan
-    # (``core.pipeline_engine.modulo_saver``, called from ``api.main``), i.e.
-    # AFTER this bootstrap ran on a fresh install. So on a brand-new database
-    # nothing granted them: the app role owned them (and therefore worked),
-    # every other role was denied, and ``saq-system`` logged ``permission denied
-    # for table checkpoints`` every 5 minutes from the stale-run-recovery sweep
-    # — whose zero-progress arm reads ``checkpoints`` — until the next restart
-    # (and never at all on a container that never restarts).
+    # are created by the checkpointer saver's ``setup()`` inside the backend
+    # lifespan (the saver module under ``core/pipeline_engine``, initialised
+    # from ``api.main``), i.e. AFTER this bootstrap ran on a fresh install. So
+    # on a brand-new database nothing granted them: the app role owned them (and
+    # therefore worked), every other role was denied, and ``saq-system`` logged
+    # ``permission denied for table checkpoints`` every 5 minutes from the
+    # stale-run-recovery sweep — whose zero-progress arm reads ``checkpoints`` —
+    # until the next restart (and never at all on a container that never restarts).
     #
     # Scoping the defaults to the app role is the place that cannot rot:
     #   * a fresh install is covered on the boot that CREATES the table, with no
