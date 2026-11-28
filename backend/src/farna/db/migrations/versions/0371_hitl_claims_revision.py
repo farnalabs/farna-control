@@ -28,12 +28,12 @@ in-flight gate is never retro-invalidated by the deploy.
 
 Downgrade
 ---------
-Drops the column, restoring the exact pre-0370 shape. Pre-release migration
+Drops the column, restoring the exact pre-0371 shape. Pre-release migration
 chain (no customer data migration); this is DATA LOSS for any revision stamped
 or approved after the migration.
 
-Revision ID: 0370_hitl_claims_revision
-Revises: 0369_pipeline_family_owner_team
+Revision ID: 0371_hitl_claims_revision
+Revises: 0370_redact_error_detail_tracebacks
 Create Date: 2026-11-27
 """
 
@@ -42,8 +42,8 @@ from __future__ import annotations
 import sqlalchemy as sa
 from alembic import op
 
-revision: str = "0370_hitl_claims_revision"
-down_revision: str | None = "0369_pipeline_family_owner_team"
+revision: str = "0371_hitl_claims_revision"
+down_revision: str | None = "0370_redact_error_detail_tracebacks"
 branch_labels = None
 depends_on = None
 

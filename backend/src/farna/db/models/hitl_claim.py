@@ -88,7 +88,7 @@ class HitlClaim(OrgScoped):
     # another. NULL for legacy gates that fired before this column existed (and
     # for gates whose run row is unresolvable) — the resume check treats NULL
     # as "cannot validate" and skips rather than fabricating a revision.
-    # Mirrors migration 0370.
+    # Mirrors migration 0371.
     revision: Mapped[str | None] = mapped_column(String(64), nullable=True)
     # Full resume payload persisted at decision time (B1) - the same dict the
     # web routes pass to executor.resume. Survives SAQ job loss so a recovered
