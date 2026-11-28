@@ -1,0 +1,431 @@
+# GitHub PR verdict recipe
+
+A runnable recipe (FAR-2862) that turns a pull request event into a Farna Control
+delivery verdict published to GitHub as the **required** status check
+`farna-control/verdict`, and reports whether that check is actually enforced or
+advisory on the branch the pull request merges into.
+
+It composes two operations the GitHub connector already ships (the contract is
+`docs/github-required-status-check.md`):
+
+1. `write("commit_status")` publishes the verdict as a commit status, pinned to
+   the pull request's head commit.
+2. `query("branch_protection")` reads the merge target branch's protection rule
+   and reports whether that context is required, as enforced or advisory.
+
+A published status that is not marked required blocks nothing, so the recipe
+reads enforcement as a first-class step instead of assuming it.
+
+## What the recipe runs
+
+```
+pull_request (opened / synchronize / reopened)
+        |
+        v
+read required-check enforcement   (query branch_protection on pull_request.base.ref)
+        |
+        v
+verdict gate                      (sandbox_agent: checks the pull request head)
+        |
+        +-- verdict == pass --> publish success  (write commit_status, state=success)
+        |
+        +-- verdict != pass --> publish failure  (write commit_status, state=failure)
+```
+
+Ordering is deliberate. The enforcement read runs first, so a token that lacks
+branch-protection read permission fails before any status is published (the
+connector also reads before it publishes when `branch` is supplied, so a retry
+can never duplicate a real side effect). The two publish nodes each pass
+`branch`, so the write re-reads enforcement and returns it beside the published
+check.
+
+## Prerequisites
+
+All four are required for the check to gate merging.
+
+### 1. A GitHub connector instance with a token that can write statuses and read branch protection
+
+Create a GitHub connector whose credential is a token for the repository:
+
+| Operation | Classic PAT scope | Fine-grained PAT permission |
+|---|---|---|
+| Publish a commit status (`write`) | `repo` (or `public_repo` on a public repo) | Commit statuses: read and write |
+| Read branch protection (`query`) | `repo`, and the token's user must have admin on the repository | Administration: read, plus admin on the repository |
+
+GitHub's branch-protection read requires admin on the repository; a token with
+only code/status permissions gets HTTP 403. On GitHub's free plan, branch
+protection on a private repository is not available, so the read can also 403
+regardless of token scope. Leave the connector's `allowed_operations` empty
+(unrestricted) or grant both `query` and `write`, otherwise the binding is
+refused by the connector ACL at save time.
+
+The recipe references the instance by `instance_id`. Copy the id after creating
+it and replace the placeholder in the config below.
+
+### 2. Mark the check required on the merge target branch
+
+Branch protection is read and enforced from the rule for the branch the pull
+request merges **into**, not the branch it came from. Add the rule to the target
+branch (usually `main`):
+
+- UI: repository **Settings, Branches**, edit the rule for the target branch (or
+  **Add branch protection rule**), enable **Require status checks to pass before
+  merging**, search for `farna-control/verdict`, select it, save.
+- API: `PATCH /repos/{owner}/{repo}/branches/{branch}/protection/required_status_checks`
+  with `{"strict": <bool>, "contexts": [..., "farna-control/verdict"]}`.
+
+The context only appears in the picker after Farna Control has published at
+least one status for a commit on the repository, so run the recipe once, then
+add the rule.
+
+### 3. Do not let administrators bypass the required check
+
+A repository administrator (or the owner of the token used to publish) is
+exempt from required status checks unless **Do not allow bypassing the above
+settings** is on. The branch-protection API field is `enforce_admins: true`.
+Without it, a pull request authored or merged by an admin can merge while the
+check is missing or red. Whether a non-admin contributor is blocked without it
+has not been tested as part of this recipe; treat `enforce_admins` as required
+rather than assuming the exemption only covers admins.
+
+### 4. The check name is fixed
+
+The context is `farna-control/verdict`, exposed as
+`farna.connectors.github.REQUIRED_CHECK_CONTEXT` and pinned by a unit test.
+Branch protection stores that exact string, so renaming it un-blocks merges
+until the rule is updated. Keep the `context` value in the config as written.
+
+Two operational prerequisites round these out:
+
+- **A sandbox runtime and git credentials for the gate.** The gate runs in a
+  `sandbox_agent` node, so the deployment needs a working sandbox provider.
+  Cloning a private repository needs `git_credentials: scoped` (it provisions a
+  credential helper limited to `github.com`) and outbound access to GitHub.
+- **A webhook secret.** The trigger config references
+  `${env:GITHUB_WEBHOOK_SECRET}`; the CLI resolves it from the process
+  environment and blocks the entity when it is unset. Use the same value as the
+  GitHub webhook secret.
+
+## Why the base branch, not the head branch
+
+A commit status is attached to a commit. GitHub enforces a required status
+check from the protection rule of the branch the merge would create a commit on,
+which is the pull request's **base** branch. Protecting the head branch, or
+reading enforcement for the head branch, tells you nothing about the merge: the
+check can be required on a branch the pull request never merges into and the
+merge still goes through. The trigger therefore maps:
+
+- `branch` from `pull_request.base.ref` (the merge target), and
+- `sha` from `pull_request.head.sha` (the commit the status must be pinned to).
+
+A status published against the head branch's name is still attached to the head
+SHA, so it shows in the pull request; the point is that the **enforcement read
+and the branch-protection rule** must both name the base branch.
+
+## The verdict gates
+
+The publishable verdict comes from the gate node. The product's blocking gates
+cannot be the publishable verdict in this shape, and the reason is structural:
+
+- An eval or guardrail gate with `block` semantics raises `EvalBlockedError` /
+  `GuardrailBlockedError` and terminalizes the run as `eval_failed`. No
+  downstream node runs, so a "publish failure" node on the same graph never
+  executes. Eval `failure_behaviour` is also internal-only since FAR-1103: it is
+  not writable or readable through the public REST or MCP surface.
+- `warn` and `observe` gates record a result and continue, but eval and guardrail
+  results are not exposed in pipeline state, so a conditional edge cannot branch
+  on them.
+
+So the gate node itself produces the verdict: it checks out the pull request
+head, runs the repository's own checks (tests, lint, type-check, security scan),
+and writes a verdict object to `/home/user/output.json`. The engine exposes that
+object as the node's `output`, so the branch is a plain JMESPath test on
+`output.verdict`.
+
+If you also want the product's hard stops, attach a `policy_gate` or a `block`
+guardrail to the gate node. Understand the consequence: a gate block stops the
+run **before** the publish node, so no verdict is published for the head commit.
+The merge is still blocked because a required check that was never reported is
+not satisfied, but the pull request shows a missing check rather than a red one
+with a reason. The recipe below does not attach a blocking gate for that reason.
+
+## Declarative config
+
+Save this as `github-pr-verdict.yaml` and apply it with
+`farna-control apply -f github-pr-verdict.yaml` (see
+`docs/product-map/configure/apply.md`). Replace the connector `instance_id`
+placeholder and the check commands with the repository's own.
+
+```yaml
+api_version: farna.dev/v1
+
+entities:
+  pipelines:
+    - name: GitHub PR verdict
+      description: >-
+        Publishes a Farna Control delivery verdict as the required
+        farna-control/verdict commit status on a pull request head, and reports
+        whether that check is enforced or advisory on the merge target branch.
+      graph:
+        nodes:
+          - id: 11111111-1111-1111-1111-111111111101
+            node_type: connector
+            label: Read required-check enforcement
+            position: {x: 0, y: 0}
+            connector_binding:
+              type: github
+              instance_id: 99999999-9999-9999-9999-999999999999
+              operation: query
+              resource: branch_protection
+              # repo and branch are supplied by the trigger payload; context
+              # defaults to farna-control/verdict, restated here so the read is
+              # explicit.
+              filters:
+                context: farna-control/verdict
+
+          - id: 11111111-1111-1111-1111-111111111102
+            node_type: sandbox_agent
+            label: Verdict gate
+            position: {x: 320, y: 0}
+            template_id: opencode
+            agent_prompt: >-
+              Check out the pull request head, run the repository checks, and
+              write a pass or fail verdict to /home/user/output.json.
+            agent_commands:
+              # One command string, deliberately: a list is joined with " && ",
+              # so a failing check would abort the chain before the verdict is
+              # written and a failing verdict would never publish. "set +e" plus
+              # explicit exit-code capture keeps the verdict write reaching
+              # output.json for both outcomes, and a failed clone or checkout
+              # becomes a fail verdict instead of running checks on an empty tree.
+              - |
+                set +e
+                git clone --no-checkout "https://github.com/{{ input.repo }}.git" /home/user/pr
+                clone_rc=$?
+                git -C /home/user/pr fetch --depth 1 origin "{{ input.sha }}"
+                fetch_rc=$?
+                git -C /home/user/pr checkout "{{ input.sha }}"
+                checkout_rc=$?
+                rc=1
+                if [ "$clone_rc" -eq 0 ] && [ "$fetch_rc" -eq 0 ] && [ "$checkout_rc" -eq 0 ]; then
+                  ( cd /home/user/pr && ./scripts/run-checks.sh )
+                  rc=$?
+                fi
+                if [ "$rc" -eq 0 ]; then verdict=pass; else verdict=fail; fi
+                printf '{"verdict":"%s","reason":"repository checks exited %s"}\n' "$verdict" "$rc" > /home/user/output.json
+                exit 0
+            git_credentials: scoped
+            timeout_seconds: 1800
+            output_schema_json:
+              type: object
+              required: [verdict]
+              properties:
+                verdict:
+                  type: string
+                  enum: [pass, fail]
+                reason:
+                  type: string
+
+          - id: 11111111-1111-1111-1111-111111111103
+            node_type: connector
+            label: Publish success
+            position: {x: 640, y: -120}
+            connector_binding:
+              type: github
+              instance_id: 99999999-9999-9999-9999-999999999999
+              operation: write
+              resource: commit_status
+              # repo / sha / branch are placeholders so the trigger payload
+              # overrides them into data; the connector reads repo, sha, state,
+              # branch and context from data, never from filters.
+              data:
+                repo: ""
+                sha: ""
+                branch: ""
+                state: success
+                context: farna-control/verdict
+                description: Farna Control delivery verdict passed
+
+          - id: 11111111-1111-1111-1111-111111111104
+            node_type: connector
+            label: Publish failure
+            position: {x: 640, y: 120}
+            connector_binding:
+              type: github
+              instance_id: 99999999-9999-9999-9999-999999999999
+              operation: write
+              resource: commit_status
+              data:
+                repo: ""
+                sha: ""
+                branch: ""
+                state: failure
+                context: farna-control/verdict
+                description: Farna Control delivery verdict failed
+
+        edges:
+          - id: 11111111-1111-1111-1111-111111111201
+            source_node_id: 11111111-1111-1111-1111-111111111101
+            target_node_id: 11111111-1111-1111-1111-111111111102
+            edge_type: normal
+
+          - id: 11111111-1111-1111-1111-111111111202
+            source_node_id: 11111111-1111-1111-1111-111111111102
+            target_node_id: 11111111-1111-1111-1111-111111111103
+            edge_type: conditional
+            condition_expression: "output.verdict == 'pass'"
+
+          - id: 11111111-1111-1111-1111-111111111203
+            source_node_id: 11111111-1111-1111-1111-111111111102
+            target_node_id: 11111111-1111-1111-1111-111111111104
+            edge_type: conditional
+            condition_expression: "output.verdict != 'pass'"
+
+  triggers:
+    - pipeline: GitHub PR verdict
+      name: pull-request
+      trigger_type: webhook
+      # A webhook trigger refuses a delivery at the cap (429), so leave headroom
+      # for concurrent pull requests rather than 1.
+      max_concurrent_runs: 5
+      config_json:
+        # The payload-presence filter: a GitHub pull_request delivery carries a
+        # pull_request object.
+        accepted_events:
+          - pull_request
+        event_filters:
+          action:
+            - opened
+            - synchronize
+            - reopened
+        # target key: dotted source path in the GitHub payload
+        payload_mapping:
+          repo: repository.full_name
+          sha: pull_request.head.sha
+          branch: pull_request.base.ref
+          pr_number: pull_request.number
+        hmac_secret: ${env:GITHUB_WEBHOOK_SECRET}
+```
+
+The failure edge is written as `output.verdict != 'pass'`, not `== 'fail'`, so a
+missing, empty or malformed verdict publishes `failure`. That is fail-closed: an
+unverifiable pull request must not present a green check. The engine's fallback
+for a source node whose outgoing edges are all conditional is the last
+conditional target, which is also the failure node, so the same outcome holds
+even if neither expression matched.
+
+## Deploy and wire
+
+1. Create the GitHub connector and copy its `instance_id` into both publish
+   nodes and the enforcement node.
+2. `export GITHUB_WEBHOOK_SECRET=...` with the same value you will paste into
+   GitHub, then run `farna-control apply -f github-pr-verdict.yaml`. Use
+   `farna-control apply -f github-pr-verdict.yaml --plan` first to see the
+   create/update decisions without writing.
+3. Read the trigger id from the apply output (or `GET /api/v1/triggers`), then add
+   a GitHub repository webhook (**Settings, Webhooks, Add webhook**):
+   - Payload URL: `https://<your-deployment>/api/v1/triggers/<trigger_id>/webhook`
+   - Content type: `application/json`
+   - Secret: the same `GITHUB_WEBHOOK_SECRET`
+   - Events: **Let me select individual events**, then **Pull requests** only.
+4. Run one pull request so at least one status exists, then add the required
+   check rule on the target branch (prerequisite 2).
+
+Farna Control accepts GitHub's own signature scheme on this endpoint: a request
+that carries no Farna Control timestamp header is authenticated with
+`X-Hub-Signature-256` over the raw body, using the trigger's `hmac_secret`. No
+relay or header rewrite is needed.
+
+## What the operator sees
+
+**Enforced.** The enforcement node's output, and the `enforcement` object on each
+publish result, reports `state: enforced`, `enforced: true`,
+`status_checks_required: true` and `reason: required`. The published check gates
+the merge.
+
+**Advisory.** The status is still attached to the commit and visible in the pull
+request's checks list, but branch protection does not wait for it, so a red
+`farna-control/verdict` does not stop the merge. The read says so, with the
+reason:
+
+| `state` | `reason` | Meaning |
+|---|---|---|
+| `advisory` | `not_required` | Protection exists and requires status checks, but not this context. |
+| `advisory` | `status_checks_not_required` | The branch is protected but "Require status checks to pass" is off. |
+| `advisory` | `branch_not_protected` | No protection rule on the branch. |
+| `advisory` | `required_by_app_only` | Required only through a GitHub App pinned entry, which a plain commit status cannot satisfy. |
+| `unknown` | `protection_unreadable` | A 200 whose configuration could not be interpreted. Fail closed on this, do not read it as advisory. |
+
+Treat `unknown` as not enforced and fix the read; it is deliberately distinct
+from advisory. The full reason table and error semantics are in
+`docs/github-required-status-check.md`.
+
+## Failure behaviour
+
+- **A failing verdict publishes `failure`.** The gate always writes its verdict
+  before the node ends (`set +e`, then an explicit exit-code capture), and the
+  failure edge catches any non-pass value, so a failing run of the checks reaches
+  the `failure` publish node.
+- **A publish failure is not swallowed.** The publish node is a connector `write`
+  node with no `warn` wrapper: a malformed value (for example an empty `sha` if
+  the payload mapping did not resolve) raises before any network call, and a
+  rejected or failed HTTP call raises through the node, failing the run. The
+  status is either published or the run fails loudly; there is no best-effort
+  path where a missing status looks like success.
+- **A missing read permission fails before publishing.** With `branch` supplied,
+  the connector reads branch protection first. A token that can write statuses
+  but not read protection fails on the read before the status is posted, so a
+  retry cannot duplicate a real side effect.
+- **A terminal block leaves the check absent.** If you attach a `block` gate and
+  it fires, the run ends as `eval_failed` before the publish node. No status is
+  reported for that commit. Expected behaviour, from branch protection's
+  semantics: a required check that is present in the rule but has no status is
+  not satisfied, so the merge stays blocked. The operator sees a missing check
+  rather than a red one; the run detail shows the blocking reason.
+
+## Scope and limits
+
+- GitHub only. No merge is performed or invoked; the recipe publishes a verdict
+  and reports enforcement.
+- The status is pinned to `pull_request.head.sha`. When the pull request is
+  synchronised, GitHub fires a new delivery and the recipe publishes a new status
+  for the new head commit.
+- The `description` on each publish node is static. Connector `data` accepts the
+  static binding values plus the trigger payload keys, not an upstream node's
+  output, so the verdict reason cannot be interpolated into the status
+  description. The reason lives in the gate node's output and the run detail.
+- This doc has not been exercised end to end against a live GitHub repository as
+  part of writing it. The behaviour above follows from the connector's contract
+  (`docs/github-required-status-check.md`) and branch protection's documented
+  semantics; it is stated as expected behaviour, not as an observed run.
+
+## Why this is a config recipe and not a library template
+
+The repository's first-class pipeline template is a `LibraryPrimitive` with
+`primitive_type="pipeline_template"`, seeded from
+`backend/src/farna/core/library_service/_seed_data.py` and materialised by
+`backend/src/farna/core/library_service/install.py`. It cannot express this
+recipe today:
+
+- `_template_node_entry` copies only `id`, `node_type`, `position`, `label`,
+  `agent_id` and `output_schema_id`. It drops `connector_binding` (so no publish
+  or enforcement node), `router_config`, `hitl_config`, `policy_gate` and the
+  sandbox fields.
+- `_template_edge_entry` preserves `hitl_review_config` but drops
+  `condition_expression`, so the success/failure branch is lost.
+- The REST instantiate route
+  (`backend/src/farna/api/routes/templates.py`) has its own resolver,
+  `_resolve_template_nodes`, which also drops connector bindings and allocates
+  agent ids without creating `Agent` rows.
+- A template carries no trigger, so the pull request trigger would still be
+  manual.
+
+A first-class recipe needs, in the template materialiser: pass-through of
+`connector_binding` and `condition_expression` (or `router_config`) on nodes and
+edges, a declared trigger (or a documented "create the trigger" step that the
+template can own), and a way to prompt for the connector instance id at install.
+Until then, the error you would get from a seeded template is the worst kind: it
+installs cleanly and silently produces a graph with no publish nodes. The
+declarative `farna-control apply` config above is the runnable form today; it is
+kept valid by `backend/tests/unit/cli/test_apply_github_pr_verdict_recipe.py`,
+which loads this document's config through the real `ApplyConfig` model.

@@ -228,6 +228,16 @@ Failing loudly on an unreadable configuration is deliberate: reporting
 "advisory" when the token simply could not read the rule would hide exactly the
 misconfiguration this feature exists to expose.
 
+## Runnable pull-request recipe
+
+For a complete declarative pipeline that receives GitHub pull-request webhooks,
+runs a verdict gate, publishes `farna-control/verdict` against the pull-request
+head SHA, and reads enforcement from the merge-target branch, see
+[`github-pr-verdict-recipe.md`](./github-pr-verdict-recipe.md). The recipe also
+explains why the existing `pipeline_template` library materialiser cannot yet
+carry connector bindings, conditional expressions, or triggers, so the
+`farna-control apply` form is the runnable form today.
+
 ## Scope
 
 - GitHub only (Gitea/Forgejo and GitLab are out of scope for this slice).
