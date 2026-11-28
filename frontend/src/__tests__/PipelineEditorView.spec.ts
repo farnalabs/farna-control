@@ -450,6 +450,53 @@ describe('PipelineEditorView', () => {
     expect(vm.runError).toBeTruthy()
     // Names the offending node and explains the fix.
     expect(vm.runError).toContain('spec-implementer')
+    // One node selects the singular branch: singular verb AND singular noun.
+    expect(vm.runError).toContain('has no agent')
+    expect(vm.runError).toContain('on the node, then run again')
+    // Never the raw backend schema message.
+    expect(vm.runError).not.toContain('body.nodes.0')
+    expect(vm.runError).not.toContain('require an agent')
+  })
+
+  it('pluralises the missing-agent refusal when several nodes are unbound (FAR-2872)', async () => {
+    router.push('/pipelines/test-pipeline-id/editor')
+    await router.isReady()
+    const wrapper = mountEditor()
+    await flushPromises()
+
+    const vm = wrapper.vm as any
+    // Two unbound `agent` nodes: the count argument must select the plural
+    // branch, so both the verb ("have") and the noun ("nodes") change.
+    vm.rawNodes = [
+      { id: 'node-1', node_type: 'agent', label: 'spec-implementer', description: '', position: { x: 0, y: 0 } },
+      { id: 'node-2', node_type: 'agent', label: 'spec-reviewer', description: '', position: { x: 0, y: 0 } },
+    ]
+    vm.flowNodes = [
+      { id: 'node-1', type: 'agent', data: { label: 'spec-implementer', description: '' } },
+      { id: 'node-2', type: 'agent', data: { label: 'spec-reviewer', description: '' } },
+    ]
+    vm.pipeline = { id: 'test-pipeline-id', name: 'Simplest Workflow' }
+    vm.runPrompt = 'implement the spec'
+    ;(api.PUT as ReturnType<typeof vi.fn>).mockResolvedValueOnce({
+      data: undefined,
+      error: { detail: 'body.nodes.0: Value error, Agent nodes require an agent' },
+    })
+
+    await vm.triggerRun()
+    await nextTick()
+
+    expect(vm.runError).toBeTruthy()
+    // Both offending nodes are named.
+    expect(vm.runError).toContain('spec-implementer')
+    expect(vm.runError).toContain('spec-reviewer')
+    // Multiple nodes select the plural branch: plural verb AND plural noun.
+    expect(vm.runError).toContain('have no agent')
+    expect(vm.runError).toContain('on the nodes, then run again')
+    // The singular phrasing must NOT be used; this fails if `count` regresses
+    // (no count leaves the raw "singular | plural" message) or the plural
+    // branch is deleted.
+    expect(vm.runError).not.toContain('has no agent')
+    expect(vm.runError).not.toContain(' | ')
     // Never the raw backend schema message.
     expect(vm.runError).not.toContain('body.nodes.0')
     expect(vm.runError).not.toContain('require an agent')

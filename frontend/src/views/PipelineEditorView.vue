@@ -2507,9 +2507,10 @@ type ButtonInstance = InstanceType<typeof Button>
 // same bound and still surface an error if the request stalls.
 const TOGGLE_REQUEST_TIMEOUT_MS = 30000
 
-// FAR-2872: the graph-write validation message that means an agent/sandbox node
-// has no agent bound. Matched so the Run action can replace it with plain
-// language instead of surfacing the raw schema string.
+// FAR-2872: the graph-write validation message that means an `agent` node has
+// no agent bound. Matched so the Run action can replace it with plain language
+// instead of surfacing the raw schema string. A sandbox_agent node never
+// triggers it: it requires a template_id, not an agent.
 const AGENT_REQUIRED_MESSAGE = /require an agent/i
 
 const { t } = useI18n()
