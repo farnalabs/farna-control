@@ -48,6 +48,7 @@ from farna.core.pipeline_engine.errors import RouterNoMatchError
 from farna.core.pipeline_engine.eval_persist_order import EvalDefDTO
 from farna.core.pipeline_engine.event_broker import RunEventBroker
 from farna.core.pipeline_engine.node_runner import (
+    ApprovalRevisionStaleError,
     ConnectorNodeFailedError,
     OutputSchemaValidationError,
     SandboxNodeFailedError,
@@ -445,6 +446,27 @@ class StreamingMixin(_ExecutorHost):
                 broker,
                 "eval_failed",
                 "eval_blocked",
+                _ref("_sanitize_detail")(exc, limit=None),
+                node_token_usage,
+            )
+        if isinstance(exc, ApprovalRevisionStaleError):
+            # FAR-2837: the human's approval was bound to a revision the run has
+            # since left. Fail LOUD and terminal (never silently apply an
+            # approval for code the approver never saw); re-triggering grounds a
+            # fresh gate for the new revision.
+            _log.warning(
+                "pipeline.approval_revision_stale",
+                extra={
+                    "run_id": str(run_id),
+                    "review_id": getattr(exc, "review_id", None),
+                    "approved_revision": getattr(exc, "approved_revision", None),
+                    "current_revision": getattr(exc, "current_revision", None),
+                },
+            )
+            return _terminal_outcome(
+                broker,
+                "failed",
+                "hitl.approval_stale",
                 _ref("_sanitize_detail")(exc, limit=None),
                 node_token_usage,
             )
