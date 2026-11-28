@@ -754,6 +754,53 @@ jobs:
           farna-control doctor --json | tee doctor.json > /dev/null
           echo "doctor OK (exit 0, green)"
 
+      - name: ZERO-EGRESS DIAGNOSTIC - remove before merge
+        if: steps.gate.outputs.skip != 'true'
+        run: |
+          # ZERO-EGRESS DIAGNOSTIC - remove before merge
+          # Every probe prints its own rc and never aborts the step (no -e).
+          set -uo pipefail
+          export PATH="${HOME}/.local/bin:${PATH}"
+          show_checks() {
+            jq -r '.checks[]? | select((.ok|not) or .warning) | "CHECK \(.name) ok=\(.ok) warn=\(.warning): \(.detail)"' "$1" 2>/dev/null || tail -c 500 "$1" 2>/dev/null
+          }
+          echo "=== A1: unshare -n (plain netns) ==="
+          unshare -n true; echo "unshare -n: $?"
+          echo "=== A2: unshare -rn (user+net ns) ==="
+          unshare -rn true; echo "unshare -rn: $?"
+          echo "=== A3: bring lo up inside unshare -rn ==="
+          unshare -rn sh -c 'ip link set lo up 2>&1; ip -br addr; echo lo_set:$?'
+          echo "=== B: doctor inside netns, loopback DOWN ==="
+          unshare -rn sh -c 'farna-control doctor --json >/tmp/nd.json 2>/tmp/nd.err; echo doctor_down_rc:$?; cat /tmp/nd.err' || true
+          unshare -rn sh -c 'true' || true
+          show_checks /tmp/nd.json || true
+          echo "=== C: doctor inside netns, loopback UP ==="
+          unshare -rn sh -c 'ip link set lo up && farna-control doctor --json >/tmp/nu.json 2>/tmp/nu.err; echo doctor_up_rc:$?; cat /tmp/nu.err' || true
+          show_checks /tmp/nu.json || true
+          echo "=== D: active egress attempt inside netns ==="
+          unshare -rn sh -c 'ip link set lo up; curl -sS --max-time 5 https://api.github.com -o /dev/null; echo egress_in_ns_rc:$?' || true
+          echo "=== E: host loopback listeners visible from the netns? ==="
+          unshare -rn sh -c 'ip link set lo up; ss -ltn 2>/dev/null | head -n 15; echo listener_count:$?' || true
+          echo "=== F: iptables egress block (sudo for the RULE only; doctor stays unprivileged) ==="
+          command -v iptables || echo "iptables: not found"
+          sudo -n true; echo "passwordless_sudo_rc:$?"
+          sudo iptables -N FARNA_ZEO 2>/dev/null || sudo iptables -F FARNA_ZEO
+          sudo iptables -A FARNA_ZEO ! -o lo -j REJECT; echo "rule_append_rc:$?"
+          sudo iptables -I OUTPUT 1 -j FARNA_ZEO; echo "rule_insert_rc:$?"
+          echo "--- egress while blocked (MUST fail) ---"
+          curl -sS --max-time 5 https://api.github.com -o /dev/null; echo "blocked_egress_rc:$?"
+          echo "--- doctor while egress blocked (MUST be 0) ---"
+          farna-control doctor --json >/tmp/od.json 2>/tmp/od.err; echo "blocked_doctor_rc:$?"; cat /tmp/od.err
+          show_checks /tmp/od.json || true
+          echo "--- loopback still reachable while blocked ---"
+          curl -s -o /dev/null -w 'healthz_http=%{http_code}\n' "${BASE:-http://127.0.0.1:8000}/healthz"; echo "loopback_curl_rc:$?"
+          echo "--- restore egress ---"
+          sudo iptables -D OUTPUT -j FARNA_ZEO; echo "rule_delete_rc:$?"
+          sudo iptables -F FARNA_ZEO; echo "chain_flush_rc:$?"
+          sudo iptables -X FARNA_ZEO; echo "chain_delete_rc:$?"
+          curl -sS --max-time 5 https://api.github.com -o /dev/null; echo "restored_egress_rc:$?"
+          exit 0
+
       - name: Zero-egress proof (doctor under unshare -n)
         if: steps.gate.outputs.skip != 'true'
         run: |
