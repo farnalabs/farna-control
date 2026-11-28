@@ -205,7 +205,7 @@
           <SkeletonBlock v-for="n in 4" :key="n" height-class="h-24 w-full" />
         </div>
         <ErrorAlert v-else-if="libraryError" :message="libraryError" :on-retry="loadLibrary" />
-        <EmptyState v-else-if="libraryItems.length === 0" variant="bare" :title="$t('views.OnboardingWizard.no_library_items')" />
+        <EmptyState v-else-if="installableLibraryItems.length === 0" variant="bare" :title="$t('views.OnboardingWizard.no_library_items')" />
         <div v-else class="space-y-2">
           <div class="flex items-center gap-3">
             <input id="onboardingwizard-library-search"
@@ -221,7 +221,7 @@
   v-model="libraryTypeFilter"
   :placeholder="$t('views.OnboardingWizard.all_types')"
   data-testid="onboarding-wizard-library-type-filter"
-  :options="[{ value: 'pipeline_template', label: $t('views.OnboardingWizard.pipeline_templates') }, { value: 'agent', label: $t('views.OnboardingWizard.agents') }, { value: 'schema', label: $t('views.OnboardingWizard.schemas') }, { value: 'integration', label: $t('views.OnboardingWizard.integrations') }]"
+  :options="[{ value: 'library_collection', label: $t('views.OnboardingWizard.library_collections') }, { value: 'pipeline_template', label: $t('views.OnboardingWizard.pipeline_templates') }, { value: 'workflow', label: $t('views.OnboardingWizard.workflows') }]"
   option-label="label"
   option-value="value"
 >
@@ -279,10 +279,10 @@
             :placeholder="$t('views.OnboardingWizard.pipeline_description_placeholder')"
           />
         </div>
-        <div v-if="wizardState.selectedLibraryItemId && selectedLibraryItem" class="rounded-lg bg-muted p-3">
+        <div v-if="selectedInstallableItem" class="rounded-lg bg-muted p-3">
           <p class="text-xs text-muted-foreground">{{ $t('views.OnboardingWizard.selected_library_item') }}</p>
-          <p class="text-sm font-medium">{{ selectedLibraryItem.name }}</p>
-          <p v-if="selectedLibraryItem.description" class="text-xs text-muted-foreground">{{ selectedLibraryItem.description }}</p>
+          <p class="text-sm font-medium">{{ selectedInstallableItem.name }}</p>
+          <p v-if="selectedInstallableItem.description" class="text-xs text-muted-foreground">{{ selectedInstallableItem.description }}</p>
         </div>
         <div class="flex items-center gap-2">
           <Button :disabled="!wizardState.pipelineName.trim() || creatingPipeline" data-testid="onboarding-wizard-create-pipeline" @click="createPipeline">
@@ -298,7 +298,7 @@
           class="rounded-lg border border-warning/30 bg-warning/10 p-3 text-sm text-warning-text"
           aria-live="polite"
         >
-          <p class="font-medium">{{ $t('views.CollectionDetail.not_runnable') }}</p>
+          <p class="font-medium">{{ $t('views.OnboardingWizard.not_ready_to_run') }}</p>
           <ul class="mt-2 list-disc space-y-1 pl-5">
             <li v-for="requirement in wizardState.materialisedReadiness.unmet" :key="`${requirement.code}-${requirement.detail}`">
               {{ requirement.detail }}
@@ -428,7 +428,7 @@
           class="rounded-lg border border-warning/30 bg-warning/10 p-3 text-left text-sm text-warning-text"
           aria-live="polite"
         >
-          <p class="font-medium">{{ $t('views.CollectionDetail.not_runnable') }}</p>
+          <p class="font-medium">{{ $t('views.OnboardingWizard.not_ready_to_run') }}</p>
           <ul class="mt-2 list-disc space-y-1 pl-5">
             <li v-for="requirement in wizardState.materialisedReadiness.unmet" :key="`${requirement.code}-${requirement.detail}`">
               {{ requirement.detail }}
@@ -581,6 +581,16 @@ interface LibraryPrimitive {
   tags: string[]
   visibility: string
 }
+
+// Only these primitive types can be materialised into a pipeline by the
+// onboarding endpoint (backend `_INSTALLABLE_PRIMITIVE_TYPES`); anything else
+// is a 422. The wizard must therefore never offer — or send — the rest.
+const INSTALLABLE_PRIMITIVE_TYPES = ['library_collection', 'pipeline_template', 'workflow'] as const
+
+function isInstallableItem(item: LibraryPrimitive): boolean {
+  return (INSTALLABLE_PRIMITIVE_TYPES as readonly string[]).includes(item.primitive_type)
+}
+
 const libraryItems = ref<LibraryPrimitive[]>([])
 const loadingLibrary = ref(false)
 const libraryError = ref<string | null>(null)
@@ -618,8 +628,10 @@ const canProceed = computed(() => {
   }
 })
 
+const installableLibraryItems = computed(() => libraryItems.value.filter(isInstallableItem))
+
 const filteredLibraryItems = computed(() => {
-  let items = libraryItems.value
+  let items = installableLibraryItems.value
   if (libraryTypeFilter.value) {
     items = items.filter(i => i.primitive_type === libraryTypeFilter.value)
   }
@@ -630,9 +642,11 @@ const filteredLibraryItems = computed(() => {
   return items
 })
 
-const selectedLibraryItem = computed(() => {
-  if (!wizardState.selectedLibraryItemId) return null
-  return libraryItems.value.find(i => i.id === wizardState.selectedLibraryItemId) ?? null
+const selectedInstallableItem = computed(() => {
+  const selected = wizardState.selectedLibraryItemId
+    ? libraryItems.value.find(i => i.id === wizardState.selectedLibraryItemId)
+    : undefined
+  return selected && isInstallableItem(selected) ? selected : null
 })
 
 function stepCircleClass(i: number): string {
@@ -785,9 +799,10 @@ async function createPipeline() {
   creatingPipeline.value = true
   pipelineCreateError.value = null
   try {
-    if (wizardState.selectedLibraryItemId) {
+    const installable = selectedInstallableItem.value
+    if (installable) {
       const { data, error: err } = await api.POST('/api/v1/libraries/{primitive_id}/onboarding-pipeline', {
-        params: { path: { primitive_id: wizardState.selectedLibraryItemId } },
+        params: { path: { primitive_id: installable.id } },
         body: {
           name: wizardState.pipelineName.trim(),
           description: wizardState.pipelineDescription.trim() || null,
@@ -819,6 +834,13 @@ async function createPipeline() {
         wizardState.createdPipelineId = data.id
         wizardState.createdPipelineName = data.name
         wizardState.pipelineHasMaterialisedGraph = false
+        // The empty-pipeline path must not inherit a previous materialised
+        // verdict: a stale readiness would hide Run on a pipeline that has no
+        // graph to be blocked on.
+        wizardState.materialisedReadiness = null
+        wizardState.materialisedWarnings = []
+        wizardState.materialisedBundleVersion = null
+        wizardState.materialisedInstalledEntities = []
         track(ANALYTICS_EVENTS.PIPELINE_CREATED, { pipeline_id: data.id })
       }
     }
