@@ -187,7 +187,7 @@
             <div class="flex flex-wrap items-center justify-end gap-2">
               <button
                 type="button"
-                v-if="isNonTerminalStatus(row.status as string)"
+                v-if="canCancelRun && isNonTerminalStatus(row.status as string)"
                 :disabled="cancellingIds.has(row.run_id as string)"
                 :data-testid="`runs-list-cancel-${row.run_id}`"
                 class="inline-flex items-center gap-1 whitespace-nowrap rounded-lg border border-destructive/50 bg-destructive/10 px-2 py-1 text-xs font-medium text-destructive-text hover:bg-destructive/20 disabled:opacity-50"
@@ -200,7 +200,7 @@
               </button>
               <button
                 type="button"
-                v-if="isTerminalStatus(row.status as string) && row.pipeline_id"
+                v-if="canRerunRun && isTerminalStatus(row.status as string) && row.pipeline_id"
                 :disabled="rerunningIds.has(row.run_id as string)"
                 :data-testid="`runs-list-rerun-${row.run_id}`"
                 :aria-label="$t('views.RunsListView.rerun')"
@@ -269,6 +269,7 @@ import RunErrorTag from '../components/shared/RunErrorTag.vue'
 import RunWarningsBadge from '../components/shared/RunWarningsBadge.vue'
 import { ref, computed, watch, onUnmounted, onMounted } from 'vue'
 import { useRoute, useRouter, type LocationQuery } from 'vue-router'
+import { useRunSurfacePermissions } from '../composables/useRunSurfacePermissions'
 import { fetchRuns, requestRunCancellation, requestRunRerun, type RunListItem, type FetchRunsParams } from '../lib/api/runs'
 import { useI18n } from 'vue-i18n'
 import { useDataFetch } from '../composables/useDataFetch'
@@ -290,6 +291,7 @@ const route = useRoute()
 const router = useRouter()
 const { currencyCode, loadCurrency } = useOrgCurrency()
 const { t } = useI18n()
+const { canCancelRun, canRerunRun } = useRunSurfacePermissions()
 
 // Single source of truth for the table layout: DataTable renders its real
 // header from this array and the STATE-3 loading skeleton takes its column

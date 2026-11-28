@@ -5739,6 +5739,9 @@ elements:
       - testid: run-attempt-history-row
         type: element
         dynamic_testid: false
+      - testid: hitl-gate-role-note
+        type: element
+        dynamic_testid: false
       - testid: hitl-gate-card
         type: element
         dynamic_testid: false
@@ -6361,6 +6364,9 @@ elements:
         type: button
         dynamic_testid: false
     /settings/hitl-review:
+      - testid: hitl-review-read-only-note
+        type: element
+        dynamic_testid: false
       - testid: hitl-review-decider-note
         type: element
         dynamic_testid: false
@@ -6423,6 +6429,9 @@ elements:
         dynamic_testid: false
       - testid: hitl-review-bulk-outcomes-dismiss
         type: button
+        dynamic_testid: false
+      - testid: hitl-gate-role-note
+        type: element
         dynamic_testid: false
       - testid: hitl-gate-card
         type: element
@@ -7675,6 +7684,7 @@ features:
             - "[x] The org review endpoint (GET /api/v1/hitl/pending) lists claimed-but-undecided gates alongside unclaimed ones (include_claimed=True) so a claimed gate stays visible and actionable on /settings/hitl-review instead of vanishing on refresh; batched run->snapshot->label lookups resolve per-gate labels there, degrading gracefully to shortId when snapshot/graph data is unavailable"
             - "[x] Same-account re-claim: claiming a gate already held by YOUR account succeeds and re-issues a fresh claim token (claim token lives only in frontend state, so a page reload must not deadlock the reviewer); claiming a gate held by ANOTHER account still 409s"
             - "[x] A shared HitlReviewCard component (frontend/src/components/hitl/HitlReviewCard.vue) drives claim/approve/reject in BOTH the run-detail HITL section and the /settings/hitl-review expanded row, including a Re-claim button that recovers an action token after a page reload"
+            - "[x] The run list, run detail and HITL review pages offer each action only to an org role the endpoint behind it admits (FAR-2881): stop, re-run, prompt reveal and claim need runner; approve, approve-with-modification and reject (including bulk reject) need operator. A role that cannot claim gets no selection checkboxes, and an open gate says why actions are missing, while the gate briefing and run information stay visible. Team-based rules (a gate's required team, a run's team boundary) are not visible in the access token, so those controls stay and the server's refusal is shown (run-surface-role-gates.spec.ts, test_run_surface_role_floor.py)"
             # FAR-691 batch A: claimant display names + stale-token drop + silent refetch
             - "[x] Both pending-gate endpoints batch-resolve claimant display names (one accounts select per list, display_name falling back to email, None when the account row is gone) and stamp a server-side claimed_by_me from the principal; the shared card prefers the display name over the raw account UUID and shows 'You' for the caller's own claim"
             - "[x] A session claim token is dropped as stale when the server reports the gate claimed by ANOTHER account (claimed_by set + claimed_by_me=false): the card renders the claimed-by-other state with no approve/reject and no re-claim (the backend 409s foreign claims); an ABSENT claimed_by_me (older cached payloads) keeps the FAR-686 behaviour"
