@@ -87,6 +87,7 @@ def _validate_term_inputs(
     renewal_mode: str,
     expires_from: datetime | None,
     starts_at: datetime | None,
+    period_end: datetime | None,
 ) -> None:
     """Reject the term inputs a payload must never be minted from."""
     if not isinstance(renewal_mode, str) or renewal_mode not in RENEWAL_MODES:
@@ -97,6 +98,8 @@ def _validate_term_inputs(
         raise LicenseSigningError("starts_at must be timezone-aware (e.g. datetime.now(UTC) or a parsed ISO 8601 value with an offset); the signed claim is read against an aware now")
     if starts_at is not None and expires_from is not None:
         raise LicenseSigningError("starts_at and expires_from are mutually exclusive: starts_at states the chosen licence window, expires_from continues a previous licence's window — supplying both would make one silently win")
+    if period_end is not None and (starts_at is None or period_end.tzinfo is None or period_end <= starts_at):
+        raise LicenseSigningError("period_end must be a timezone-aware instant after starts_at, and requires starts_at")
 
 
 def _resolve_term_base(
@@ -126,6 +129,7 @@ def build_team_payload(
     issued_at: datetime | None = None,
     expires_from: datetime | None = None,
     starts_at: datetime | None = None,
+    period_end: datetime | None = None,
 ) -> dict[str, Any]:
     """Build the signed license payload for a team customer.
 
@@ -180,6 +184,11 @@ def build_team_payload(
     would make one of the two silently win. ``starts_at`` must be
     timezone-aware for the same reason as ``expires_from``.
 
+    ``period_end`` states the exact expiry of a billed period (FAR-2863): a
+    renewal is minted for the period the invoice charged for, so the expiry is
+    that instant and not ``starts_at + term_months``. It requires
+    ``starts_at``; ``term_months`` then only fills the ``term`` claim.
+
     The signer does NOT floor ``starts_at`` at ``now`` (unlike
     ``expires_from``): flooring would silently move a legitimately chosen
     same-day start into the future. Future-only is enforced where the date
@@ -187,11 +196,11 @@ def build_team_payload(
     (``core.stripe_fulfilment.resolve_starts_at``) rejects a past date and one
     more than 90 days ahead rather than clamping either.
     """
-    _validate_term_inputs(renewal_mode, expires_from, starts_at)
+    _validate_term_inputs(renewal_mode, expires_from, starts_at, period_end)
     resolved_org_id = org_id or str(uuid.uuid5(uuid.NAMESPACE_DNS, f"modulo:{org_name}"))
     issued = issued_at or datetime.now(UTC)
     base = _resolve_term_base(starts_at, expires_from, issued)
-    expiry = _add_months(base, term_months)
+    expiry = period_end if period_end is not None else _add_months(base, term_months)
     if expiry <= base:
         raise LicenseSigningError(f"term_months must advance the expiry beyond starts_at, got {term_months}")
     payload: dict[str, Any] = {
@@ -221,6 +230,7 @@ def generate_team_license(
     issued_at: datetime | None = None,
     expires_from: datetime | None = None,
     starts_at: datetime | None = None,
+    period_end: datetime | None = None,
 ) -> str:
     """Generate an Ed25519-signed team license key for *org_name*.
 
@@ -252,5 +262,6 @@ def generate_team_license(
         issued_at=issued_at,
         expires_from=expires_from,
         starts_at=starts_at,
+        period_end=period_end,
     )
     return encode_license_key(payload, key)
