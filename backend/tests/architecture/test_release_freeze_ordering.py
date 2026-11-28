@@ -21,9 +21,11 @@ rehearsals live in ``tests/unit/test_deploy_workflow_rehearsal.py``.
 
 from __future__ import annotations
 
+import re
 from pathlib import Path
 from typing import Any
 
+import pytest
 import yaml
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
@@ -91,6 +93,31 @@ def _run_text(step: dict[str, Any]) -> str:
     return run
 
 
+#: A bare ``--force`` (not ``--force-with-lease``). The early freeze must be
+#: create-only; a bare force push could fast-forward an existing marker.
+_BARE_FORCE = re.compile(r"--force(?!-)")
+
+
+def _assert_truthy_boolean_input(condition: str, input_name: str) -> None:
+    """Assert a step condition tests a boolean input in its boolean form.
+
+    GitHub preserves a ``workflow_dispatch`` ``type: boolean`` input as a
+    boolean, and expression ``==`` coerces mismatched types (``true`` -> 1,
+    ``'true'`` -> NaN), so ``inputs.foo == 'true'`` is always false and the step
+    never runs. The condition must use the bare boolean (``inputs.foo``) or a
+    boolean comparison (``inputs.foo == true``). This also rejects the inverse
+    (``!inputs.foo`` / ``== false`` / ``!= true``) so a future inversion is
+    caught rather than silently shipping a step that can never run.
+    """
+    expression = condition.strip()
+    needle = re.escape(f"inputs.{input_name}")
+    assert re.search(rf"(?<![\w.])inputs\.{re.escape(input_name)}\b", expression), f"{input_name} is not tested in condition: {condition!r}"
+    assert re.search(rf"!\s*{needle}\b", expression) is None, f"{input_name} is negated, so the condition can never select the release: {condition!r}"
+    assert re.search(rf"{needle}\s*(==|!=)\s*['\"]", expression) is None, f"{input_name} is compared to a string literal; a boolean input is preserved as a boolean, so this never matches: {condition!r}"
+    assert re.search(rf"{needle}\s*==\s*false\b", expression) is None, f"{input_name} is compared to boolean false: {condition!r}"
+    assert re.search(rf"{needle}\s*!=\s*true\b", expression) is None, f"{input_name} is negated with != true: {condition!r}"
+
+
 def _transitive_needs(jobs: dict[str, Any], job_id: str) -> set[str]:
     seen: set[str] = set()
     pending = [job_id]
@@ -116,14 +143,21 @@ def test_freeze_is_established_at_the_cut_commit_before_long_release_work() -> N
     # a fresh origin/main sample.
     assert freeze["env"]["CUT_SHA"] == "${{ steps.cut-commit.outputs.cut_sha }}"
     assert "inputs.mode == 'cut'" in freeze["if"]
-    assert "inputs.freeze == 'true'" in freeze["if"]
+    # A workflow_dispatch boolean input is preserved as a boolean, so the
+    # string comparison ``inputs.freeze == 'true'`` never matches and the step
+    # never runs. Require the boolean form and reject the bug and its inverse.
+    _assert_truthy_boolean_input(freeze["if"], "freeze")
 
     freeze_run = _run_text(freeze)
     assert 'git branch -f release-freeze "$CUT_SHA"' in freeze_run
     assert "refs/heads/release-freeze:refs/heads/release-freeze" in freeze_run
-    # Create-only. The ruleset-protected force pushes are the existing marker
-    # MOVES; a new force push here would widen that budget without review.
-    assert "--force" not in freeze_run
+    # Create-only: never a bare force push (which would fast-forward and
+    # displace an existing marker), and the push asserts the ref was absent via
+    # an empty expected lease value.
+    assert "--force-with-lease=refs/heads/release-freeze:" in freeze_run
+    assert _BARE_FORCE.search(freeze_run) is None, "the early freeze must be create-only, never a bare force push that could displace another release's freeze"
+    # An existing freeze fails the cut loudly instead of being taken over.
+    assert "refs/heads/release-freeze already exists" in freeze_run
 
     # It runs after the commit exists and before every long or publishing step
     # of the release job.
@@ -192,3 +226,93 @@ def test_tag_and_freeze_fail_closed_when_main_has_moved_past_the_rc() -> None:
     cut_run = _run_text(steps[_step_index(steps, CUT_STEP_ID)])
     assert f'{MAIN_ASSERT_INVOCATION} "$RC_SHA"' in cut_run
     assert cut_run.index(MAIN_ASSERT_INVOCATION) < cut_run.index('git tag -a "$RC_TAG"')
+
+
+@pytest.mark.parametrize(
+    ("condition", "accepted", "match"),
+    [
+        # Boolean form (bare and compared to boolean true) is accepted.
+        (
+            "inputs.mode == 'cut' && inputs.freeze && steps.cut-commit.outcome == 'success'",
+            True,
+            "",
+        ),
+        ("inputs.mode == 'cut' && inputs.freeze == true", True, ""),
+        # The bug: a boolean input compared to the string form never matches.
+        ("inputs.mode == 'cut' && inputs.freeze == 'true'", False, "compared to a string literal"),
+        ('inputs.mode == "cut" && inputs.freeze != "true"', False, "compared to a string literal"),
+        # Inversions must be caught rather than silently shipping a never-run step.
+        ("inputs.mode == 'cut' && !inputs.freeze", False, "is negated"),
+        ("inputs.mode == 'cut' && inputs.freeze == false", False, "compared to boolean false"),
+        ("inputs.mode == 'cut' && inputs.freeze != true", False, "negated with"),
+        # A condition that does not test the input at all is not coverage of it.
+        ("inputs.mode == 'cut'", False, "is not tested"),
+    ],
+    ids=[
+        "accepts-bare-boolean",
+        "accepts-boolean-equals-true",
+        "rejects-string-true",
+        "rejects-string-not-true",
+        "rejects-negated",
+        "rejects-equals-false",
+        "rejects-not-equals-true",
+        "rejects-missing-input",
+    ],
+)
+def test_boolean_input_guard_rejects_the_string_form_and_its_inverse(condition: str, accepted: bool, match: str) -> None:
+    """Mutation-style check on the guard: the original defect and its inverse fail.
+
+    This pins the CONTRACT (tests a boolean input in boolean form), not the
+    current text of the workflow, so a regression fails here rather than only
+    surfacing as a release step that never runs.
+    """
+    if accepted:
+        _assert_truthy_boolean_input(condition, "freeze")
+        return
+    with pytest.raises(AssertionError, match=re.escape(match)):
+        _assert_truthy_boolean_input(condition, "freeze")
+
+
+def test_no_step_condition_compares_a_dispatch_input_to_a_string_boolean() -> None:
+    """Systematic sweep: no step condition compares any input to 'true'/'false'.
+
+    Every workflow_dispatch boolean input is preserved as a boolean, so such a
+    comparison never matches regardless of which input it names.
+    """
+    string_boolean = re.compile(r"inputs\.[A-Za-z0-9_-]+\s*(?:==|!=)\s*[\"'](?:true|false)[\"']")
+    offenders: list[str] = []
+    for job_id, job in _workflow()["jobs"].items():
+        job_condition = str(job.get("if", ""))
+        if string_boolean.search(job_condition):
+            offenders.append(f"{job_id} (job if): {job_condition}")
+        for step in job.get("steps", []) or []:
+            condition = str(step.get("if", ""))
+            if string_boolean.search(condition):
+                offenders.append(f"{job_id} / {step.get('name')}: {condition}")
+    assert not offenders, "boolean inputs compared to the string form never match:\n" + "\n".join(offenders)
+
+
+def test_recut_asserts_main_before_the_long_proof_and_before_tagging() -> None:
+    """A recut closes the same window: main must equal the resolved target.
+
+    The guard runs before the long schema proof (fail fast rather than after up
+    to an hour) and again immediately before the RC tag, so a commit merged
+    during the proof can never be tagged as an unpromotable RC.
+    """
+    steps = _release_steps()
+    guard_index = _step_index(steps, "recut-target-guard")
+    guard = steps[guard_index]
+
+    assert "inputs.mode == 'recut'" in guard["if"]
+    assert guard["env"]["TARGET_SHA"] == "${{ needs.resolve-target.outputs.target_sha }}"
+    guard_run = _run_text(guard)
+    assert f'{MAIN_ASSERT_INVOCATION} "$TARGET_SHA"' in guard_run
+
+    # Before the long proof and before the tag step.
+    assert guard_index < _step_index(steps, "schema-freshness")
+    assert guard_index < _step_index(steps, "recut")
+
+    # And re-asserted immediately before the tag is created.
+    recut_run = _run_text(steps[_step_index(steps, "recut")])
+    assert f'{MAIN_ASSERT_INVOCATION} "$RC_SHA"' in recut_run
+    assert recut_run.index(MAIN_ASSERT_INVOCATION) < recut_run.index('git tag -a "$RC_TAG"')
