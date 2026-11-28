@@ -11,6 +11,12 @@ Fail-open by design: a Redis error reports "not seen" (and logs), preferring a
 duplicate email/fulfilment retry over silently dropping the event. The check
 and the claim are separate calls so a caller can send first and claim only on
 success, leaving a failed send unmarked for Stripe's retry.
+
+Because "handled" is only recorded after the work succeeds, it cannot stop two
+CONCURRENT deliveries from both doing the work. :func:`acquire_lease` /
+:func:`release_lease` cover that window: a short-lived, owner-checked in-flight
+marker that is released when the work ends (success or failure) and that
+expires on its own if the process dies mid-way.
 """
 
 from __future__ import annotations
@@ -18,7 +24,9 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import logging
-from collections.abc import MutableSet
+import time
+import uuid
+from collections.abc import MutableMapping, MutableSet
 
 from redis.asyncio import Redis
 
@@ -28,6 +36,10 @@ _log = logging.getLogger(__name__)
 
 _CONNECT_TIMEOUT_SECONDS = 2.0
 _SOCKET_TIMEOUT_SECONDS = 2.0
+
+#: Delete the lease only while it still carries the caller's token, so a holder
+#: whose lease already expired can never release the next holder's.
+_RELEASE_LEASE_SCRIPT = "if redis.call('get', KEYS[1]) == ARGV[1] then return redis.call('del', KEYS[1]) end return 0"
 
 
 def _client(settings: Settings) -> Redis | None:
@@ -116,3 +128,80 @@ async def claim_event_id(
         return False
     fallback.add(event_id)
     return True
+
+
+async def acquire_lease(
+    settings: Settings,
+    event_id: str,
+    *,
+    key_prefix: str,
+    ttl_seconds: int,
+    fallback: MutableMapping[str, tuple[str, float]],
+    log_namespace: str,
+) -> str | None:
+    """Take the in-flight lease on *event_id*.
+
+    Returns the owner token to hand back to :func:`release_lease`, or ``None``
+    when someone else holds the lease. ``fallback`` maps event id to
+    ``(token, monotonic expiry)`` and serves when Redis is unavailable
+    (single process only).
+    """
+    token = uuid.uuid4().hex
+    # See is_event_claimed: construction failure must fall back, never raise.
+    try:
+        redis = _client(settings)
+    except Exception:
+        _log.warning("%s.redis_client_failed event_id=%s", log_namespace, event_id, exc_info=True)
+        redis = None
+    if redis is not None:
+        try:
+            acquired = await redis.set(f"{key_prefix}{event_id}", token, nx=True, ex=ttl_seconds)
+            return token if acquired else None
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            _log.warning("%s.redis_lease_failed event_id=%s", log_namespace, event_id, exc_info=True)
+        finally:
+            with contextlib.suppress(Exception):
+                await redis.aclose()
+    held = fallback.get(event_id)
+    now = time.monotonic()
+    if held is not None and held[1] > now:
+        return None
+    fallback[event_id] = (token, now + ttl_seconds)
+    return token
+
+
+async def release_lease(
+    settings: Settings,
+    event_id: str,
+    token: str,
+    *,
+    key_prefix: str,
+    fallback: MutableMapping[str, tuple[str, float]],
+    log_namespace: str,
+) -> None:
+    """Release the lease *token* holds on *event_id*.
+
+    A Redis failure is logged and swallowed: the lease then expires on its own.
+    """
+    held = fallback.get(event_id)
+    if held is not None and held[0] == token:
+        del fallback[event_id]
+        return
+    try:
+        redis = _client(settings)
+    except Exception:
+        _log.warning("%s.redis_client_failed event_id=%s", log_namespace, event_id, exc_info=True)
+        return
+    if redis is None:
+        return
+    try:
+        await redis.eval(_RELEASE_LEASE_SCRIPT, 1, f"{key_prefix}{event_id}", token)
+    except asyncio.CancelledError:
+        raise
+    except Exception:
+        _log.warning("%s.redis_lease_release_failed event_id=%s", log_namespace, event_id, exc_info=True)
+    finally:
+        with contextlib.suppress(Exception):
+            await redis.aclose()

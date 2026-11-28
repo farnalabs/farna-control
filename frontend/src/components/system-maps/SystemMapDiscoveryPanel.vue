@@ -88,8 +88,8 @@
         </div>
       </div>
        <footer class="border-t px-4 py-3 flex justify-end gap-2">
-         <button type="button" class="rounded border px-3 py-1.5 text-sm" @click="$emit('close')" data-testid="system-map-discovery-cancel">{{ $t('common.cancel') }}</button>
-         <button type="button" class="rounded bg-primary px-3 py-1.5 text-sm text-primary-foreground disabled:opacity-50" :disabled="!canSave" @click="onSave" :data-testid="`system-map-discovery-save`">{{ $t('views.SystemMapDetailView.apply_changes') }}</button>
+         <Button variant="secondary" size="sm" type="button" @click="$emit('close')" data-testid="system-map-discovery-cancel">{{ $t('common.cancel') }}</Button>
+         <Button type="button" :disabled="!canSave" @click="onSave" :data-testid="`system-map-discovery-save`">{{ $t('views.SystemMapDetailView.apply_changes') }}</Button>
        </footer>
     </dialog>
   </div>
@@ -98,6 +98,7 @@
 import { computed, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import ErrorAlert from '../shared/ErrorAlert.vue'
+import Button from '../ui/Button.vue'
 import type { DiscoveryReport, DiscoverySelection } from '../../stores/systemMaps'
 
 const props = defineProps<{ discovery: DiscoveryReport | null; dataTestId?: string; backendNames?: Record<string, string>; evalIdentity?: string }>()

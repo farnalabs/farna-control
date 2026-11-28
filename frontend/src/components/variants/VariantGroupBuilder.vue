@@ -198,16 +198,18 @@
                     </Select>
                   </td>
                   <td class="table-cell-numeric whitespace-nowrap">
-                    <button
+                    <UiButton
                       type="button"
+                      variant="secondary-text"
+                      size="sm"
                       :data-testid="`variant-builder-duplicate-${i}`"
                       :disabled="variants.length >= MAX_VARIANTS"
-                      class="mr-2 text-xs text-muted-foreground hover:text-foreground disabled:cursor-not-allowed disabled:opacity-50"
+                      class="mr-2 text-xs"
                       :aria-label="$t('views.variantCreator.duplicate')"
                       @click="duplicateVariant(i)"
                     >
                       {{ $t('views.variantCreator.duplicate') }}
-                    </button>
+                    </UiButton>
                     <button
                       type="button"
                       :data-testid="`variant-builder-remove-${i}`"
@@ -292,6 +294,7 @@ import { ref, computed, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import { api } from '../../lib/api/client'
+import UiButton from '../ui/Button.vue'
 import type { components } from '../../lib/api/client'
 import { useDataFetch } from '../../composables/useDataFetch'
 import LoadingSpinner from '../shared/LoadingSpinner.vue'

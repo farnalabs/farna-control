@@ -78,12 +78,11 @@
               : "Create Category"
         }}
       </Button>
-      <button type="button"
-        class="rounded-lg border border-input bg-background px-4 py-2 text-sm font-medium hover:bg-accent"
+      <Button variant="secondary" type="button"
         @click="emit('cancelled')"
       >
         Cancel
-      </button>
+      </Button>
     </div>
   </div>
 </template>
@@ -92,7 +91,7 @@
 import { ref, reactive, computed, watch } from "vue";
 import { api } from "../lib/api/client";
 import { formatApiError } from "../lib/api/formatError";
-import Button from 'primevue/button'
+import Button from './ui/Button.vue'
 import Select from './shared/AppSelect.vue'
 
 export interface NodeCategoryForm {
