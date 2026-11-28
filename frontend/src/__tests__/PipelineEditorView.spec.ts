@@ -492,9 +492,12 @@ describe('PipelineEditorView', () => {
     // Multiple nodes select the plural branch: plural verb AND plural noun.
     expect(vm.runError).toContain('have no agent')
     expect(vm.runError).toContain('on the nodes, then run again')
-    // The singular phrasing must NOT be used; this fails if `count` regresses
-    // (no count leaves the raw "singular | plural" message) or the plural
-    // branch is deleted.
+    // The singular phrasing must NOT be used. Which assertion catches which
+    // regression matters: vue-i18n 11 falls back to the SINGULAR branch when
+    // `count` is omitted (no pipe is left in the output), so it is the plural
+    // `toContain('have no agent')` above that fails if `count` regresses. The
+    // pipe guard below only catches a raw, unformatted message (both branches
+    // still joined); it cannot catch a missing `count`.
     expect(vm.runError).not.toContain('has no agent')
     expect(vm.runError).not.toContain(' | ')
     // Never the raw backend schema message.
