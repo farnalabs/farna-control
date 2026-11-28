@@ -35,12 +35,14 @@ from farna.db.models import (
     Journey,
     Node,
     NodeObservation,
+    PipelineEdge,
     Run,
     RunAttempt,
     RunEvidence,
     RunNodeOutput,
     SuiteRun,
     SystemMapNode,
+    Trigger,
 )
 
 # ---------------------------------------------------------------------------
@@ -96,6 +98,13 @@ MODELS_WITH_OWNER_TEAM_ID_NO_VISIBILITY: list[tuple[type[Any], str]] = [
         Node,
         "Node access derives from its parent pipeline (ADR 070 §4); deprecated composite-template store, no own visibility column",
     ),
+    # ADR 070 Phase 1A - the pipeline family markers. These two are the pipeline
+    # children whose ownership follows exactly one pipeline (live definition, not
+    # history), so they carry the parent's team for the Phase 1B predicate. A
+    # trigger/edge is exactly as visible as its pipeline, and ``pipelines`` keeps
+    # the visibility column - the child must not grow a second one.
+    (Trigger, "Trigger access derives from its parent pipeline (ADR 070 Phase 1A); no own visibility column"),
+    (PipelineEdge, "PipelineEdge access derives from its parent pipeline (ADR 070 Phase 1A); no own visibility column"),
 ]
 
 # ---------------------------------------------------------------------------
@@ -465,8 +474,8 @@ _EXPECTED_OWNER_MEMBERSHIP_CALL_SITES: frozenset[str] = frozenset(
         "library.copy_to_adapt_endpoint",
         "library.confirm_import_endpoint",
         "library.create_collection_endpoint",
-        "mcp_server._apply_owner_team_pipeline",
-        "mcp_server._apply_owner_team_simple",
+        "mcp_tools_pipelines._apply_owner_team_pipeline",
+        "mcp_tools_pipelines._apply_owner_team_simple",
     }
 )
 
@@ -481,6 +490,12 @@ def _owner_membership_call_sites() -> set[str]:
     found: set[str] = set()
     sources = [(p, p.stem) for p in sorted((api_dir / "routes").glob("*.py"))]
     sources.append((api_dir / "mcp_server.py", "mcp_server"))
+    # The behaviour-preserving split moved pipeline-ownership helpers (and their
+    # owner-membership validator calls) out of the ``mcp_server`` monolith into
+    # ``api/mcp_tools/*``. Scan those modules too, under a distinct
+    # ``mcp_tools_<stem>`` namespace so a tool module cannot collide with a
+    # ``routes`` module of the same stem.
+    sources.extend((p, f"mcp_tools_{p.stem}") for p in sorted((api_dir / "mcp_tools").glob("*.py")))
     for path, module_name in sources:
         tree = ast.parse(path.read_text(encoding="utf-8"))
         for node in ast.walk(tree):
