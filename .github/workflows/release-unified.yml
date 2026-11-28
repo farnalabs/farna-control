@@ -279,7 +279,7 @@ jobs:
       # Checkout only provides a git remote for `gh` repo inference; the proof
       # talks to the GitHub API and `gh` authenticates via GH_TOKEN, so no
       # repository credentials may be persisted on disk.
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - name: Ensure schema freshness CI on the exact commit
@@ -348,6 +348,16 @@ jobs:
               if not repo:
                   fail("GITHUB_REPOSITORY is unset; refusing to look for CI runs in an unknown repository.")
               max_attempts = max(1, -(-max_wait_seconds // poll_seconds))
+              raw_backoff = os.environ.get("SCHEMA_GATE_DELETE_RETRY_BACKOFF_SECONDS", "2")
+              try:
+                  delete_retry_backoff_seconds = int(raw_backoff)
+              except ValueError:
+                  fail(
+                      "SCHEMA_GATE_DELETE_RETRY_BACKOFF_SECONDS must be an integer, got: "
+                      + repr(raw_backoff) + "."
+                  )
+              if delete_retry_backoff_seconds < 0:
+                  fail("SCHEMA_GATE_DELETE_RETRY_BACKOFF_SECONDS must not be negative.")
 
               def list_tags(prefix):
                   listing = gh("api", "--paginate", "--slurp", "repos/" + repo + "/git/matching-refs/tags/" + prefix)
@@ -355,11 +365,41 @@ jobs:
                       return None
                   return tag_names(listing.stdout)
 
+              def tag_is_absent(detail):
+                  # GitHub reports a missing ref as 404 "Not Found" or 422
+                  # "Reference does not exist" (observed via the git/refs DELETE
+                  # endpoint). Both mean there is nothing to delete - never a
+                  # leaked tag and never a reason to warn an operator.
+                  return "Not Found" in detail or "404" in detail or "Reference does not exist" in detail
+
+
               def delete_tag(name):
-                  result = gh("api", "-X", "DELETE", "repos/" + repo + "/git/refs/tags/" + name)
-                  detail = (result.stderr or "") + (result.stdout or "")
-                  if result.returncode != 0 and "Not Found" not in detail and "404" not in detail:
-                      print("::warning::Could not delete the temporary CI-verification tag " + name + "; delete it manually.")
+                  # Delete-and-verify. A non-zero DELETE is benign only when the
+                  # ref is genuinely absent; otherwise the tag may still be on
+                  # origin, and a leaked ci-verify-* tag is not inert: an
+                  # unfiltered tag lookup could pick it as the changelog base.
+                  # Re-read the remote after a failed attempt, back off briefly,
+                  # retry once, and RETURN a loud diagnostic if it survives (the
+                  # caller decides whether that replaces an original error).
+                  for attempt in (1, 2):
+                      result = gh("api", "-X", "DELETE", "repos/" + repo + "/git/refs/tags/" + name)
+                      if result.returncode == 0:
+                          return None
+                      detail = (result.stderr or "") + (result.stdout or "")
+                      if tag_is_absent(detail):
+                          return None
+                      remaining = list_tags(tag_prefix)
+                      if remaining is not None and name not in remaining:
+                          return None
+                      if attempt == 1 and delete_retry_backoff_seconds > 0:
+                          time.sleep(delete_retry_backoff_seconds)
+                  return (
+                      "Could not delete the temporary CI-verification tag " + name
+                      + " from origin after a retry; it is still present. A leaked "
+                      + "ci-verify-* tag can be mistaken for the changelog base by an "
+                      + "unfiltered tag lookup, so refusing to continue. Remove it with: "
+                      + "gh api -X DELETE repos/" + repo + "/git/refs/tags/" + name
+                  )
 
               def sweep_stale_tags():
                   # A tag leaked by an earlier attempt for this exact commit (a
@@ -373,14 +413,17 @@ jobs:
                       return
                   for name in names:
                       if name != tag:
-                          delete_tag(name)
+                          problem = delete_tag(name)
+                          if problem:
+                              fail(problem)
 
               def delete_temporary_tag():
                   # Always attempt deletion, even when no create response was
                   # observed: a POST whose response was lost still creates the
-                  # tag server-side.
-                  delete_tag(tag)
+                  # tag server-side. Returns a diagnostic when it survives.
+                  return delete_tag(tag)
 
+              proof_succeeded = False
               try:
                   sweep_stale_tags()
                   deadline = time.monotonic() + max_wait_seconds
@@ -546,8 +589,21 @@ jobs:
                           + str(max_wait_seconds) + "s): " + last_state + "."
                       )
                       time.sleep(min(poll_seconds, remaining))
+              except SystemExit as exc:
+                  # A clean proof exit is remembered so a cleanup failure below
+                  # can fail the job; a failing exit keeps its own diagnostic.
+                  if exc.code in (0, None):
+                      proof_succeeded = True
+                  raise
               finally:
-                  delete_temporary_tag()
+                  cleanup_problem = delete_temporary_tag()
+                  if cleanup_problem:
+                      # Always loud, but never replace a diagnostic that is
+                      # already propagating: print the cleanup error and only
+                      # raise when the proof itself had succeeded.
+                      print("::error::" + cleanup_problem)
+                      if proof_succeeded:
+                          raise SystemExit(1)
 
 
           if __name__ == "__main__":
@@ -740,7 +796,7 @@ jobs:
           fi
 
       - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
 
       - name: Build all images (no push)
         # Mapped through the step env block (S7630): GitHub expressions inside a
@@ -808,7 +864,7 @@ jobs:
           PY
 
       - name: Upload SBOM as artefact
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: sbom-cyclonedx
           path: sbom.json
@@ -905,7 +961,7 @@ jobs:
       all_in_one_digest: ${{ steps.publish_images.outputs.all_in_one_digest || steps.retag_images.outputs.all_in_one_digest }}
       backend_digest: ${{ steps.publish_images.outputs.backend_digest || steps.retag_images.outputs.backend_digest }}
       frontend_digest: ${{ steps.publish_images.outputs.frontend_digest || steps.retag_images.outputs.frontend_digest }}
-      runner_opencode_digest: ${{ steps.publish_images.outputs.runner_opencode_digest || steps.retag_images.outputs.runner_opencode_digest }}
+      runner_opencode_digest: ${{ steps.publish_runner_image.outputs.runner_opencode_digest || steps.retag_images.outputs.runner_opencode_digest }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -1305,6 +1361,16 @@ jobs:
               if not repo:
                   fail("GITHUB_REPOSITORY is unset; refusing to look for CI runs in an unknown repository.")
               max_attempts = max(1, -(-max_wait_seconds // poll_seconds))
+              raw_backoff = os.environ.get("SCHEMA_GATE_DELETE_RETRY_BACKOFF_SECONDS", "2")
+              try:
+                  delete_retry_backoff_seconds = int(raw_backoff)
+              except ValueError:
+                  fail(
+                      "SCHEMA_GATE_DELETE_RETRY_BACKOFF_SECONDS must be an integer, got: "
+                      + repr(raw_backoff) + "."
+                  )
+              if delete_retry_backoff_seconds < 0:
+                  fail("SCHEMA_GATE_DELETE_RETRY_BACKOFF_SECONDS must not be negative.")
 
               def list_tags(prefix):
                   listing = gh("api", "--paginate", "--slurp", "repos/" + repo + "/git/matching-refs/tags/" + prefix)
@@ -1312,11 +1378,41 @@ jobs:
                       return None
                   return tag_names(listing.stdout)
 
+              def tag_is_absent(detail):
+                  # GitHub reports a missing ref as 404 "Not Found" or 422
+                  # "Reference does not exist" (observed via the git/refs DELETE
+                  # endpoint). Both mean there is nothing to delete - never a
+                  # leaked tag and never a reason to warn an operator.
+                  return "Not Found" in detail or "404" in detail or "Reference does not exist" in detail
+
+
               def delete_tag(name):
-                  result = gh("api", "-X", "DELETE", "repos/" + repo + "/git/refs/tags/" + name)
-                  detail = (result.stderr or "") + (result.stdout or "")
-                  if result.returncode != 0 and "Not Found" not in detail and "404" not in detail:
-                      print("::warning::Could not delete the temporary CI-verification tag " + name + "; delete it manually.")
+                  # Delete-and-verify. A non-zero DELETE is benign only when the
+                  # ref is genuinely absent; otherwise the tag may still be on
+                  # origin, and a leaked ci-verify-* tag is not inert: an
+                  # unfiltered tag lookup could pick it as the changelog base.
+                  # Re-read the remote after a failed attempt, back off briefly,
+                  # retry once, and RETURN a loud diagnostic if it survives (the
+                  # caller decides whether that replaces an original error).
+                  for attempt in (1, 2):
+                      result = gh("api", "-X", "DELETE", "repos/" + repo + "/git/refs/tags/" + name)
+                      if result.returncode == 0:
+                          return None
+                      detail = (result.stderr or "") + (result.stdout or "")
+                      if tag_is_absent(detail):
+                          return None
+                      remaining = list_tags(tag_prefix)
+                      if remaining is not None and name not in remaining:
+                          return None
+                      if attempt == 1 and delete_retry_backoff_seconds > 0:
+                          time.sleep(delete_retry_backoff_seconds)
+                  return (
+                      "Could not delete the temporary CI-verification tag " + name
+                      + " from origin after a retry; it is still present. A leaked "
+                      + "ci-verify-* tag can be mistaken for the changelog base by an "
+                      + "unfiltered tag lookup, so refusing to continue. Remove it with: "
+                      + "gh api -X DELETE repos/" + repo + "/git/refs/tags/" + name
+                  )
 
               def sweep_stale_tags():
                   # A tag leaked by an earlier attempt for this exact commit (a
@@ -1330,14 +1426,17 @@ jobs:
                       return
                   for name in names:
                       if name != tag:
-                          delete_tag(name)
+                          problem = delete_tag(name)
+                          if problem:
+                              fail(problem)
 
               def delete_temporary_tag():
                   # Always attempt deletion, even when no create response was
                   # observed: a POST whose response was lost still creates the
-                  # tag server-side.
-                  delete_tag(tag)
+                  # tag server-side. Returns a diagnostic when it survives.
+                  return delete_tag(tag)
 
+              proof_succeeded = False
               try:
                   sweep_stale_tags()
                   deadline = time.monotonic() + max_wait_seconds
@@ -1503,8 +1602,21 @@ jobs:
                           + str(max_wait_seconds) + "s): " + last_state + "."
                       )
                       time.sleep(min(poll_seconds, remaining))
+              except SystemExit as exc:
+                  # A clean proof exit is remembered so a cleanup failure below
+                  # can fail the job; a failing exit keeps its own diagnostic.
+                  if exc.code in (0, None):
+                      proof_succeeded = True
+                  raise
               finally:
-                  delete_temporary_tag()
+                  cleanup_problem = delete_temporary_tag()
+                  if cleanup_problem:
+                      # Always loud, but never replace a diagnostic that is
+                      # already propagating: print the cleanup error and only
+                      # raise when the proof itself had succeeded.
+                      print("::error::" + cleanup_problem)
+                      if proof_succeeded:
+                          raise SystemExit(1)
 
 
           if __name__ == "__main__":
@@ -2253,6 +2365,80 @@ jobs:
       # -----------------------------------------------------------------------
       # Publish container images (cut and recut)
       # -----------------------------------------------------------------------
+      # FAR-2853: publish the runner image FIRST, resolve its manifest digest,
+      # and bake that digest into the Bundled Runner template constant in this
+      # CI checkout before the all-in-one / backend images are built. Those
+      # images embed BUNDLED_RUNNER_IMAGE_REF; building them before the digest
+      # is known would ship the all-zero placeholder and break every dispatch
+      # on the seeded profile for the whole release.
+      - name: Publish runner image and bake its digest
+        id: publish_runner_image
+        if: inputs.mode == 'cut' || inputs.mode == 'recut'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RC_TAG: ${{ steps.cut.outputs.rc_tag || steps.recut.outputs.rc_tag }}
+          REGISTRY_USER: ${{ github.actor }}
+          IMAGE_NAMESPACE: farnalabs/farna-control
+        shell: bash
+        run: |
+          set -euo pipefail
+          TAG="${RC_TAG}"
+          RUNNER_IMAGE_NAME="$IMAGE_NAMESPACE/runner-opencode"
+
+          # Log in to GHCR
+          echo "${GH_TOKEN}" | docker login ghcr.io -u "$REGISTRY_USER" --password-stdin
+
+          echo "Building and pushing runner-opencode with tag $TAG..."
+          docker buildx build \
+            "." \
+            --file "deploy/docker/runner-opencode.Dockerfile" \
+            --platform linux/amd64 \
+            --push \
+            --tag "ghcr.io/$RUNNER_IMAGE_NAME:$TAG" \
+            --cache-from type=gha,scope="runner-opencode" \
+            --cache-to type=gha,mode=max,scope="runner-opencode"
+
+          echo "Smoke check: ghcr.io/$RUNNER_IMAGE_NAME:$TAG"
+          docker run --rm --entrypoint opencode "ghcr.io/$RUNNER_IMAGE_NAME:$TAG" --version
+
+          RUNNER_DIGEST="$(docker buildx imagetools inspect "ghcr.io/$RUNNER_IMAGE_NAME:$TAG" --format '{{json .Manifest.Digest}}' | tr -d '"')"
+          if [[ ! "$RUNNER_DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+            echo "::error::missing or invalid runner-opencode manifest digest for ghcr.io/$RUNNER_IMAGE_NAME:$TAG: '$RUNNER_DIGEST'"
+            exit 1
+          fi
+          echo "runner_opencode_digest=$RUNNER_DIGEST" >> "$GITHUB_OUTPUT"
+          echo "runner-opencode=ghcr.io/$RUNNER_IMAGE_NAME@$RUNNER_DIGEST"
+
+          # Build-time injection into THIS checkout only. The released image
+          # bakes the real pinned digest; origin/main keeps the placeholder
+          # default (nothing is committed or pushed back).
+          TEMPLATE_FILE="backend/src/farna/db/bundled_runner_template.py"
+          SHIPPED_REF="ghcr.io/$RUNNER_IMAGE_NAME@$RUNNER_DIGEST"
+          python3 - "$TEMPLATE_FILE" "$SHIPPED_REF" <<'PY'
+          import pathlib
+          import re
+          import sys
+
+          path = pathlib.Path(sys.argv[1])
+          shipped = sys.argv[2]
+          source = path.read_text(encoding="utf-8")
+          pattern = re.compile(r'(?m)^BUNDLED_RUNNER_IMAGE_REF\s*=\s*"[^"]*"')
+          new_source, count = pattern.subn(f'BUNDLED_RUNNER_IMAGE_REF = "{shipped}"', source)
+          if count != 1:
+              raise SystemExit(f"FAR-2853: expected exactly one BUNDLED_RUNNER_IMAGE_REF assignment in {path}, found {count}")
+          path.write_text(new_source, encoding="utf-8")
+          print(f"Injected BUNDLED_RUNNER_IMAGE_REF={shipped}")
+          PY
+
+          # Release gate: refuse to build/publish the all-in-one and backend
+          # images if the shipped reference is still the placeholder, is not a
+          # @sha256 pin, or does not name the runner-opencode repository.
+          python3 scripts/check_released_runner_image_ref.py
+
+      # -----------------------------------------------------------------------
+      # Publish the remaining images (the runner image and its digest are
+      # already published and baked above).
+      # -----------------------------------------------------------------------
       - name: Publish container images to GHCR
         id: publish_images
         if: inputs.mode == 'cut' || inputs.mode == 'recut'
@@ -2266,10 +2452,11 @@ jobs:
           set -euo pipefail
           TAG="${RC_TAG}"
 
-          # Log in to GHCR
+          # Log in to GHCR (docker config persists across steps; explicit here
+          # so this step stands alone if reordered).
           echo "${GH_TOKEN}" | docker login ghcr.io -u "$REGISTRY_USER" --password-stdin
 
-          for img in all-in-one backend frontend runner-opencode; do
+          for img in all-in-one backend frontend; do
             case "$img" in
               all-in-one)
                 context="."
@@ -2286,17 +2473,11 @@ jobs:
                 dockerfile="frontend/Dockerfile.prod"
                 image_name="$IMAGE_NAMESPACE/frontend"
                 ;;
-               runner-opencode)
-                 context="."
-                 dockerfile="deploy/docker/runner-opencode.Dockerfile"
-                 image_name="$IMAGE_NAMESPACE/runner-opencode"
-                 ;;
-               *)
-                 echo "::error::unsupported image key: $img"
-                 exit 1
-                 ;;
-             esac
-
+              *)
+                echo "::error::unsupported image key: $img"
+                exit 1
+                ;;
+            esac
 
             echo "Building and pushing $img with tag $TAG..."
 
@@ -2336,30 +2517,25 @@ jobs:
                 # workaround.
                 docker run --rm --add-host backend:127.0.0.1 --entrypoint nginx "$IMAGE" -t
                 ;;
-               runner-opencode)
-                 docker run --rm --entrypoint opencode "$IMAGE" --version
-                 ;;
-               *)
-                 echo "::error::unsupported image key during smoke check: $img"
-                 exit 1
-                 ;;
-             esac
-
+              *)
+                echo "::error::unsupported image key during smoke check: $img"
+                exit 1
+                ;;
+            esac
           done
 
-           # Resolve the immutable manifest digest for every published image.
-           # The tag is only a lookup key; attestations target these digests.
-           for img in all-in-one backend frontend runner-opencode; do
-             case "$img" in
-               all-in-one) image_name="$IMAGE_NAMESPACE"; output_name=all_in_one_digest ;;
-               backend) image_name="$IMAGE_NAMESPACE/backend"; output_name=backend_digest ;;
-               frontend) image_name="$IMAGE_NAMESPACE/frontend"; output_name=frontend_digest ;;
-               runner-opencode) image_name="$IMAGE_NAMESPACE/runner-opencode"; output_name=runner_opencode_digest ;;
-               *)
-                 echo "::error::unsupported image key during digest lookup: $img"
-                 exit 1
-                 ;;
-             esac
+          # Resolve the immutable manifest digest for the remaining images.
+          # The tag is only a lookup key; attestations target these digests.
+          for img in all-in-one backend frontend; do
+            case "$img" in
+              all-in-one) image_name="$IMAGE_NAMESPACE"; output_name=all_in_one_digest ;;
+              backend) image_name="$IMAGE_NAMESPACE/backend"; output_name=backend_digest ;;
+              frontend) image_name="$IMAGE_NAMESPACE/frontend"; output_name=frontend_digest ;;
+              *)
+                echo "::error::unsupported image key during digest lookup: $img"
+                exit 1
+                ;;
+            esac
 
             digest="$(docker buildx imagetools inspect "ghcr.io/$image_name:$TAG" --format '{{json .Manifest.Digest}}' | tr -d '"')"
             if [[ ! "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]; then
@@ -2933,19 +3109,19 @@ jobs:
         with:
           ref: ${{ needs.release.outputs.rc_tag }}
           persist-credentials: false
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: bundle-artefacts-amd64
           path: release-artefacts
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: macos-installer-${{ inputs.version }}-arm64
           path: release-artefacts
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: macos-installer-${{ inputs.version }}-x86_64
           path: release-artefacts
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         if: inputs.include_windows
         with:
           name: windows-installer-${{ inputs.version }}
@@ -2953,7 +3129,7 @@ jobs:
       # FAR-2579 - the validated .deb. Downloaded beside (not into)
       # release-artefacts so only the package itself joins the release set; its
       # own .sha256 is checked here and the release SHA256SUMS below covers it.
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: ${{ needs.linux-deb.outputs.deb_artifact }}
           path: deb-artefacts
@@ -3078,7 +3254,7 @@ jobs:
 
           PY
           (cd release-artefacts && sha256sum --check SHA256SUMS)
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: final-release-artefacts-${{ inputs.version }}
           path: release-artefacts
@@ -3130,7 +3306,7 @@ jobs:
       arm64_sha256: ${{ steps.verify.outputs.arm64_sha256 }}
       x86_64_sha256: ${{ steps.verify.outputs.x86_64_sha256 }}
     steps:
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: final-release-artefacts-${{ inputs.version }}
           path: release-artefacts
@@ -3264,7 +3440,7 @@ jobs:
           ref: ${{ needs.release.outputs.rc_tag }}
 
       - name: Download final Linux + macOS release artefacts
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: final-release-artefacts-${{ inputs.version }}
           path: release-artefacts
@@ -4564,7 +4740,7 @@ jobs:
           PY
 
       - name: Upload the SBOM artefact
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: sbom-cyclonedx
           path: sbom.json
@@ -4595,35 +4771,35 @@ jobs:
       attestations: write
     steps:
       - name: Download the SBOM artefact
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: sbom-cyclonedx
           path: release-artefacts
 
       - name: Download the final cross-platform release artefact
         if: inputs.mode == 'cut' || inputs.mode == 'recut'
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: final-release-artefacts-${{ inputs.version }}
           path: release-artefacts
 
       - name: Download the macOS arm64 installer artefact
         if: inputs.mode == 'cut' || inputs.mode == 'recut'
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: macos-installer-${{ inputs.version }}-arm64
           path: release-artefacts
 
       - name: Download the macOS x86_64 installer artefact
         if: inputs.mode == 'cut' || inputs.mode == 'recut'
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: macos-installer-${{ inputs.version }}-x86_64
           path: release-artefacts
 
       - name: Download the Windows installer artefact
         if: (inputs.mode == 'cut' || inputs.mode == 'recut') && inputs.include_windows
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: windows-installer-${{ inputs.version }}
           path: release-artefacts
