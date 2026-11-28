@@ -81,7 +81,7 @@
           <div class="flex min-w-0 items-center gap-1.5" role="group" :aria-label="$t('views.PipelineEditorView.toolbar_identity')" data-testid="pipeline-editor-toolbar-group-identity">
             <h2 class="truncate text-sm font-semibold">{{ pipeline?.name || $t('views.PipelineEditorView.pipeline_editor') }}</h2>
             <Button
-              v-if="!isViewing"
+              v-if="!isViewing && canUpdatePipeline"
               type="button"
               variant="secondary-text"
               size="xs"
@@ -137,7 +137,7 @@
           <!-- Group: graph file actions -->
           <div class="flex items-center gap-1.5" role="group" :aria-label="$t('views.PipelineEditorView.toolbar_primary_actions')" data-testid="pipeline-editor-toolbar-group-file">
             <Button
-              v-if="!isViewing"
+              v-if="!graphReadOnly"
               type="button"
               variant="secondary"
               size="xs"
@@ -157,7 +157,7 @@
             >
               {{ $t('views.PipelineEditorView.versions') }}
             </Button>
-            <div v-if="!isViewing" class="relative" @click.stop @keydown.enter.stop @keydown.space.prevent.stop>
+            <div v-if="!isViewing && canCreatePipeline" class="relative" @click.stop @keydown.enter.stop @keydown.space.prevent.stop>
               <Button
                 ref="saveAsDropdownTriggerRef"
                 type="button"
@@ -200,7 +200,9 @@
                whole pipeline-settings group and the node palette are absent,
                because a disabled button is one state change away from a
                data-loss path. Only read/inspect controls stay mounted. -->
-          <template v-if="!isViewing">
+          <!-- FAR-2855: each write group also needs the role its endpoint
+               requires (see usePipelineEditorPermissions). -->
+          <template v-if="!isViewing && canRunPipeline">
             <span :class="groupDividerClass" />
             <!-- Group: run -->
             <div class="flex items-center gap-1.5" role="group" :aria-label="$t('views.PipelineEditorView.toolbar_run_actions')" data-testid="pipeline-editor-toolbar-group-run">
@@ -220,6 +222,9 @@
               <span v-if="saveGraphError" class="max-w-40 truncate text-xs text-destructive" :title="saveGraphError" data-testid="pipeline-editor-save-error">{{ saveGraphError }}</span>
             </div>
           </template>
+          <!-- FAR-2855: the settings are governance information, so every role
+               sees them; a role without `pipeline.update` gets them with every
+               control that writes disabled or absent. -->
           <template v-if="!isViewing">
           <span :class="groupDividerClass" />
           <!-- Group: pipeline settings -->
@@ -247,7 +252,7 @@
               @keydown.escape="onSettingsControlsKeydown"
             >
             <Button
-              v-if="!pipeline?.archived_at"
+              v-if="canUpdatePipeline && !pipeline?.archived_at"
               ref="firstSettingsControlRef"
               type="button"
               variant="secondary"
@@ -256,7 +261,7 @@
               @click="handleArchive"
             >{{ $t('views.PipelineEditorView.archive') }}</Button>
             <Button
-              v-else
+              v-else-if="canUpdatePipeline"
               type="button"
               variant="secondary"
               size="xs"
@@ -272,7 +277,7 @@
                  never a pause toggle. The two conditions are mutually
                  exclusive, so exactly one of the pair renders when it should. -->
             <Button
-              v-if="pipeline && !pipeline.archived_at && pipeline.run_enabled !== false"
+              v-if="canUpdatePipeline && pipeline && !pipeline.archived_at && pipeline.run_enabled !== false"
               type="button"
               variant="secondary"
               size="xs"
@@ -280,7 +285,7 @@
               @click="handlePause"
             >{{ $t('views.PipelineEditorView.pause') }}</Button>
             <Button
-              v-else-if="pipeline && !pipeline.archived_at && pipeline.run_enabled === false"
+              v-else-if="canUpdatePipeline && pipeline && !pipeline.archived_at && pipeline.run_enabled === false"
               type="button"
               variant="secondary"
               size="xs"
@@ -290,9 +295,9 @@
               @click="handleResume"
             >{{ $t('views.PipelineEditorView.resume') }}</Button>
             <Button
+              v-if="canDeletePipeline"
               type="button"
-              variant="danger"
-              outlined
+              variant="danger-text"
               size="xs"
               data-testid="pipeline-editor-delete"
               @click="showDeleteConfirm = true"
@@ -305,6 +310,7 @@
                 min="0"
                 :placeholder="$t('views.PipelineEditorView.no_limit')"
                 class="w-20 rounded-md border border-input bg-background px-1.5 py-1 text-xs"
+                :disabled="!canUpdatePipeline"
                 @change="updateMaxDuration"
                 data-testid="pipeline-editor-max-duration"
               />
@@ -321,6 +327,7 @@
                 :placeholder="$t('views.PipelineEditorView.no_limit')"
                 aria-describedby="pipeline-spend-circuit-breaker-help"
                 class="w-24 rounded-md border border-input bg-background px-1.5 py-1 text-xs"
+                :disabled="!canUpdatePipeline"
                 @change="updateCircuitBreakerThreshold"
                 data-testid="pipeline-editor-circuit-breaker-threshold"
               />
@@ -360,6 +367,7 @@
                 option-value="value"
                 :title="$t('views.PipelineEditorView.max_autonomy_level_hint')"
                 :label="$t('views.PipelineEditorView.max_autonomy_level')"
+                :disabled="!canUpdatePipeline"
                 @update:model-value="updateMaxAutonomyLevel"
                 data-testid="pipeline-editor-max-autonomy"
               >
@@ -407,6 +415,7 @@
                   :max-level="pipeline?.max_autonomy_level ?? null"
                   :earned-level="pipeline?.earned_autonomy_level ?? null"
                   :earned-updated-at="pipeline?.earned_autonomy_updated_at ?? null"
+                  :can-manage="canUpdatePipeline"
                   @changed="onAutonomyChanged"
                 />
                 <div class="mt-3 flex justify-end">
@@ -447,6 +456,7 @@
                 :title="$t('views.PipelineEditorView.owner_team_hint')"
                 :label="$t('views.PipelineEditorView.owner_team_label')"
                 :pt="{ label: { 'aria-describedby': 'pipeline-owner-team-help' } }"
+                :disabled="!canUpdatePipeline"
                 @update:model-value="updateOwnerTeam"
                 data-testid="pipeline-editor-owner-team"
               >
@@ -499,6 +509,7 @@
                 :title="$t('views.PipelineEditorView.environment_profile_hint')"
                 :label="$t('views.PipelineEditorView.environment_profile_label')"
                 :pt="{ label: { 'aria-describedby': 'pipeline-environment-profile-help' } }"
+                :disabled="!canUpdatePipeline"
                 @update:model-value="updateEnvironmentProfile"
                 data-testid="pipeline-editor-environment-profile"
               >
@@ -541,6 +552,7 @@
                 :placeholder="$t('views.PipelineEditorView.hitl_review_window_inherit')"
                 :aria-describedby="'pipeline-hitl-review-window-help'"
                 class="w-24 rounded-md border border-input bg-background px-1.5 py-1 text-xs"
+                :disabled="!canUpdatePipeline"
                 @change="updateHitlReviewWindow"
                 data-testid="pipeline-editor-hitl-review-window"
               />
@@ -566,6 +578,7 @@
                 :placeholder="$t('views.PipelineEditorView.queue_timeout_never')"
                 :aria-describedby="'pipeline-queue-timeout-help'"
                 class="w-24 rounded-md border border-input bg-background px-1.5 py-1 text-xs"
+                :disabled="!canUpdatePipeline"
                 @change="updateQueueTimeout"
                 data-testid="pipeline-editor-queue-timeout"
               />
@@ -619,6 +632,7 @@
                       value="all"
                       v-model="retryPolicyMode"
                       class="h-4 w-4"
+                      :disabled="!canUpdatePipeline"
                       data-testid="pipeline-editor-retry-mode-all"
                     />
                     {{ $t('views.PipelineEditorView.retry_policy_mode_all') }}
@@ -629,6 +643,7 @@
                       value="specific"
                       v-model="retryPolicyMode"
                       class="h-4 w-4"
+                      :disabled="!canUpdatePipeline"
                       data-testid="pipeline-editor-retry-mode-specific"
                     />
                     {{ $t('views.PipelineEditorView.retry_policy_mode_specific') }}
@@ -645,6 +660,7 @@
                       :value="opt.value"
                       v-model="retryPolicyEvents"
                       class="h-4 w-4"
+                      :disabled="!canUpdatePipeline"
                       :data-testid="`pipeline-editor-retry-event-${opt.value}`"
                     />
                     {{ $t(opt.labelKey) }}
@@ -661,6 +677,7 @@
                     min="0"
                     max="5"
                     class="w-14 rounded-md border border-input bg-background px-1.5 py-1 text-xs"
+                    :disabled="!canUpdatePipeline"
                     data-testid="pipeline-editor-retry-policy-max"
                   />
                 </div>
@@ -687,6 +704,7 @@
                     max="300"
                     step="1"
                     class="w-14 rounded-md border border-input bg-background px-1.5 py-1 text-xs"
+                    :disabled="!canUpdatePipeline"
                     data-testid="pipeline-editor-retry-policy-delay"
                   />
                 </div>
@@ -702,6 +720,7 @@
                     max="10"
                     step="0.1"
                     class="w-14 rounded-md border border-input bg-background px-1.5 py-1 text-xs"
+                    :disabled="!canUpdatePipeline"
                     data-testid="pipeline-editor-retry-policy-multiplier"
                   />
                 </div>
@@ -743,6 +762,7 @@
                     {{ $t('views.PipelineEditorView.cancel') }}
                   </Button>
                   <Button
+                    v-if="canUpdatePipeline"
                     type="button"
                     size="sm"
                     :disabled="retryPolicySaving || retryPolicySaveBlocked"
@@ -760,7 +780,7 @@
           <span :class="groupDividerClass" />
           <!-- Group: canvas tools -->
           <div class="flex items-center gap-1.5" role="group" :aria-label="$t('views.PipelineEditorView.toolbar_canvas_actions')" data-testid="pipeline-editor-toolbar-group-canvas">
-            <template v-if="!isViewing">
+            <template v-if="!graphReadOnly">
               <Select
                 v-model="newNodeType"
                 :options="nodeTypeOptions"
@@ -866,6 +886,7 @@
           <p class="mt-0.5">{{ $t('views.PipelineEditorView.historic_banner_body') }}</p>
           <div class="mt-1.5 flex flex-wrap items-center gap-2">
             <Button
+              v-if="canEditGraph"
               type="button"
               variant="secondary"
               size="xs"
@@ -1005,10 +1026,13 @@
             </div>
           </div>
           <div class="flex flex-wrap items-center justify-center gap-2 pointer-events-auto">
-            <Button size="sm" type="button" class="text-xs" @click="openRenameDialog">{{ $t('views.PipelineEditorView.rename') }}</Button>
+            <Button v-if="canUpdatePipeline" size="sm" type="button" class="text-xs" data-testid="pipeline-editor-empty-rename" @click="openRenameDialog">{{ $t('views.PipelineEditorView.rename') }}</Button>
+            <template v-if="canUpdatePipeline">
             <Button v-if="!pipeline?.archived_at" type="button" variant="secondary" size="sm" data-testid="pipeline-editor-empty-archive" @click="handleArchive">{{ $t('views.PipelineEditorView.archive') }}</Button>
             <Button v-else type="button" variant="secondary" size="sm" data-testid="pipeline-editor-empty-unarchive" @click="handleUnarchive">{{ $t('views.PipelineEditorView.unarchive') }}</Button>
-            <Button type="button" variant="danger" :outlined="true" size="sm" data-testid="pipeline-editor-empty-delete" @click="showDeleteConfirm = true">{{ $t('common.delete') }}</Button>
+            </template>
+            <Button v-if="canDeletePipeline" type="button" variant="danger-text" size="sm" data-testid="pipeline-editor-empty-delete" @click="showDeleteConfirm = true">{{ $t('common.delete') }}</Button>
+            <template v-if="canEditGraph">
             <Select
               v-model="newNodeType"
               :options="nodeTypeOptions"
@@ -1022,6 +1046,7 @@
             <Button variant="secondary" size="sm" type="button" class="text-xs" data-testid="pipeline-editor-empty-add-node" @click="addNode()">{{ $t('views.PipelineEditorView.add_node') }}</Button>
             <Button type="button" variant="secondary" size="sm" data-testid="pipeline-editor-empty-show-me" @click="startEmptyStateWalkthrough">{{ $t('views.PipelineEditorView.empty_state_show_me') }}</Button>
             <Button type="button" variant="secondary" size="sm" data-testid="pipeline-editor-empty-template" @click="openTemplateLibrary">{{ $t('views.PipelineEditorView.empty_state_start_from_template') }}</Button>
+            </template>
           </div>
         </div>
         <!-- eslint-disable-next-line vuejs-accessibility/no-static-element-interactions --><!-- palette keyboard region: Escape works from any palette control, including the option buttons -->
@@ -1138,10 +1163,11 @@
             </div>
           </dialog>
         </div>
-        <!-- FAR-1812: in the historic view the canvas is pan/zoom/select only
-             — node drag, edge creation/updating and keyboard delete are
-             switched OFF (undefined keeps each control's default in the
-             latest editor). The v-model binds displayNodes/displayEdges,
+        <!-- FAR-1812 / FAR-2855: in the historic view, and for a role that
+             cannot update the graph, the canvas is pan/zoom/select only —
+             node drag, edge creation and keyboard delete are switched OFF
+             (undefined keeps the delete key's default for an editor).
+             Dragging an existing edge onto another node is not supported. The v-model binds displayNodes/displayEdges,
              which resolve to the FROZEN snapshot graph while viewing and to
              the editable live graph otherwise. -->
         <VueFlow
@@ -1152,14 +1178,13 @@
           :default-edge-options="defaultEdgeOptions"
            :fit-view-on-init="false"
            :only-render-visible-elements="displayNodes.length >= PIPELINE_EDITOR_VIRTUALIZATION_THRESHOLD"
-           :source-position="Position.Right"
-          :target-position="Position.Left"
-          :nodes-draggable="!isViewing"
-          :nodes-connectable="!isViewing"
+          :nodes-draggable="!graphReadOnly"
+          :nodes-connectable="!graphReadOnly"
           :nodes-focusable="true"
           :edges-focusable="true"
-          :edges-updatable="!isViewing"
-          :delete-key-code="isViewing ? null : undefined"
+          :edges-updatable="false"
+          :delete-key-code="graphReadOnly ? null : undefined"
+          @connect="onConnect"
           @node-click="onNodeClick"
           @edge-click="onEdgeClick"
           @pane-click="onPaneClick"
@@ -1248,7 +1273,7 @@
             <label for="pipeline-editor-node-label" class="text-muted-foreground text-xs uppercase tracking-wider">{{ $t('views.PipelineEditorView.label') }}</label>
             <input id="pipeline-editor-node-label"
               v-model="selectedNodeData.label"
-              :readonly="isViewing"
+              :readonly="graphReadOnly"
               class="w-full rounded-lg border border-input bg-background px-3 py-2 text-sm font-medium mt-1"
               :placeholder="$t('views.PipelineEditorView.enter_node_label')"
               @input="syncNodeToFlow"
@@ -1259,7 +1284,7 @@
             <label for="pipeline-editor-node-desc" class="text-muted-foreground text-xs uppercase tracking-wider">{{ $t('views.PipelineEditorView.description') }}</label>
             <textarea id="pipeline-editor-node-desc"
               v-model="selectedNodeData.description"
-              :readonly="isViewing"
+              :readonly="graphReadOnly"
               class="w-full rounded-lg border border-input bg-background px-3 py-2 text-sm mt-1"
               :placeholder="$t('views.PipelineEditorView.optional_description')"
               rows="2"
@@ -1290,7 +1315,7 @@
               <AppSelect
                 id="pipeline-editor-connector-node-instance"
                 class="mt-1 w-full"
-                :disabled="isViewing"
+                :disabled="graphReadOnly"
                 :model-value="selectedNodeData.connector_binding?.instance_id || ''"
                 :options="connectorNodeInstanceOptions"
                 option-label="label"
@@ -1309,7 +1334,7 @@
               <AppSelect
                 id="pipeline-editor-connector-node-operation"
                 class="mt-1 w-full"
-                :disabled="isViewing"
+                :disabled="graphReadOnly"
                 :model-value="selectedNodeData.connector_binding?.operation || 'query'"
                 :options="connectorNodeOperationOptions"
                 option-label="label"
@@ -1328,7 +1353,7 @@
               <input
                 id="pipeline-editor-connector-node-resource"
                 class="mt-1 w-full rounded-lg border border-input bg-background px-2 py-1.5 text-sm"
-                :readonly="isViewing"
+                :readonly="graphReadOnly"
                 :value="selectedNodeData.connector_binding?.resource || ''"
                 :placeholder="$t('views.PipelineEditorView.connector_node_resource_placeholder')"
                 data-testid="pipeline-editor-connector-node-resource"
@@ -1342,7 +1367,7 @@
                 id="pipeline-editor-connector-node-filters"
                 class="mt-1 w-full rounded-lg border border-input bg-background px-2 py-1.5 font-mono text-xs"
                 rows="3"
-                :readonly="isViewing"
+                :readonly="graphReadOnly"
                 :value="connectorNodeFiltersText"
                 data-testid="pipeline-editor-connector-node-filters"
                 @input="onConnectorNodeJsonInput('filters', $event)"
@@ -1354,7 +1379,7 @@
                 id="pipeline-editor-connector-node-data"
                 class="mt-1 w-full rounded-lg border border-input bg-background px-2 py-1.5 font-mono text-xs"
                 rows="3"
-                :readonly="isViewing"
+                :readonly="graphReadOnly"
                 :value="connectorNodeDataText"
                 data-testid="pipeline-editor-connector-node-data"
                 @input="onConnectorNodeJsonInput('data', $event)"
@@ -1400,7 +1425,7 @@
                 <AppSelect
                   :model-value="selectedNodeParamSetId ?? null"
                   :label="$t('views.PipelineEditorView.param_set')"
-                  :disabled="isViewing"
+                  :disabled="graphReadOnly"
                   class="w-full"
                   :options="paramSetOptions"
                   option-label="label"
@@ -1423,7 +1448,7 @@
                     v-if="paramDefByKey(pkey)?.type === 'string' && paramDefByKey(pkey)?.multiline"
                     :id="'pipelineeditorview-override-' + pkey"
                     v-model="selectedNodeOverrides[pkey]"
-                    :readonly="isViewing"
+                    :readonly="graphReadOnly"
                     class="w-full rounded-lg border border-input bg-background px-2 py-1 text-xs"
                     rows="2"
                   />
@@ -1432,7 +1457,7 @@
                     :id="'pipelineeditorview-override-' + pkey"
                     v-model="selectedNodeOverrides[pkey]"
                     type="text"
-                    :readonly="isViewing"
+                    :readonly="graphReadOnly"
                     class="w-full rounded-lg border border-input bg-background px-2 py-1 text-xs"
                   />
                   <input
@@ -1440,14 +1465,14 @@
                     :id="'pipelineeditorview-override-' + pkey"
                     v-model.number="selectedNodeOverrides[pkey]"
                     type="number"
-                    :disabled="isViewing"
+                    :disabled="graphReadOnly"
                     class="w-full rounded-lg border border-input bg-background px-2 py-1 text-xs"
                   />
                   <AppSelect
                     v-else-if="paramDefByKey(pkey)?.type === 'boolean'"
                     :id="'pipelineeditorview-override-' + pkey"
                     :model-value="selectedNodeOverrides[pkey] ?? null"
-                    :disabled="isViewing"
+                    :disabled="graphReadOnly"
                     class="w-full"
                     size="small"
                     :options="BOOLEAN_OVERRIDE_OPTIONS"
@@ -1464,7 +1489,7 @@
                     v-else-if="paramDefByKey(pkey)?.type === 'select'"
                     :id="'pipelineeditorview-override-' + pkey"
                     :model-value="selectedNodeOverrides[pkey] ?? null"
-                    :disabled="isViewing"
+                    :disabled="graphReadOnly"
                     class="w-full"
                     size="small"
                     :options="selectOverrideOptions(pkey)"
@@ -1481,7 +1506,7 @@
                     v-else-if="paramDefByKey(pkey)?.type === 'model_backend_ref'"
                     :id="'pipelineeditorview-override-' + pkey"
                     :model-value="selectedNodeOverrides[pkey] ?? null"
-                    :disabled="isViewing"
+                    :disabled="graphReadOnly"
                     class="w-full"
                     size="small"
                     :options="modelBackendOverrideOptions"
@@ -1498,7 +1523,7 @@
                     v-else-if="paramDefByKey(pkey)?.type === 'schema_ref'"
                     :id="'pipelineeditorview-override-' + pkey"
                     :model-value="selectedNodeOverrides[pkey] ?? null"
-                    :disabled="isViewing"
+                    :disabled="graphReadOnly"
                     class="w-full"
                     size="small"
                     :options="schemaOverrideOptions"
@@ -1514,7 +1539,7 @@
                   <span v-else class="text-xs text-muted-foreground">—</span>
                 </div>
                 <Button
-                  v-if="!isViewing"
+                  v-if="!graphReadOnly && canCreateParamSet"
                   type="button"
                   variant="action-link"
                   size="xs"
@@ -1544,7 +1569,7 @@
                       type="checkbox"
                       :value="c.id"
                       v-model="nodeCapabilityScope.allowed_connectors"
-                      :disabled="isViewing"
+                      :disabled="graphReadOnly"
                       class="h-4 w-4"
                       :data-testid="`pipeline-editor-scope-connector-${c.id}`"
                     />
@@ -1562,7 +1587,7 @@
                   <span v-for="t in nodeCapabilityScope.allowed_tools" :key="t" class="inline-flex items-center gap-1 rounded bg-muted px-1.5 py-0.5 text-[11px]">
                     {{ t }}
                     <button
-                      v-if="!isViewing"
+                      v-if="!graphReadOnly"
                       type="button"
                       class="text-muted-foreground hover:text-foreground"
                       :aria-label="$t('views.PipelineEditorView.capability_scope_remove_tool', { name: t })"
@@ -1571,7 +1596,7 @@
                     >&times;</button>
                   </span>
                 </div>
-                <div v-if="!isViewing" class="mt-1 flex gap-1">
+                <div v-if="!graphReadOnly" class="mt-1 flex gap-1">
                   <input
                     v-model="capabilityToolInput"
                     :placeholder="$t('views.PipelineEditorView.capability_scope_tool_placeholder')"
@@ -1596,7 +1621,7 @@
                   <span v-for="k in nodeCapabilityScope.context_scope" :key="k" class="inline-flex items-center gap-1 rounded bg-muted px-1.5 py-0.5 text-[11px]">
                     {{ k }}
                     <button
-                      v-if="!isViewing"
+                      v-if="!graphReadOnly"
                       type="button"
                       class="text-muted-foreground hover:text-foreground"
                       :aria-label="$t('views.PipelineEditorView.capability_scope_remove_context', { name: k })"
@@ -1605,7 +1630,7 @@
                     >&times;</button>
                   </span>
                 </div>
-                <div v-if="!isViewing" class="mt-1 flex gap-1">
+                <div v-if="!graphReadOnly" class="mt-1 flex gap-1">
                   <input
                     v-model="capabilityContextInput"
                     :placeholder="$t('views.PipelineEditorView.capability_scope_context_placeholder')"
@@ -1624,7 +1649,7 @@
                 </div>
               </div>
               <!-- Reset to unrestricted -->
-              <div v-if="!isViewing" class="flex items-center justify-between gap-2">
+              <div v-if="!graphReadOnly" class="flex items-center justify-between gap-2">
                 <span v-if="!doesNodeHaveCapabilityScope(selectedNodeData)" class="text-[11px] text-muted-foreground">{{ $t('views.PipelineEditorView.capability_scope_unrestricted') }}</span>
                 <Button
                   type="button"
@@ -1648,7 +1673,7 @@
                    while viewing a historic version the frozen commands render
                    as a plain read-only list (same shape the non-sandbox nodes
                    use below). -->
-              <dd v-if="!isViewing" class="mt-1">
+              <dd v-if="!graphReadOnly" class="mt-1">
                 <SandboxCommandsEditor
                   v-model:commands="selectedNodeData.agent_commands"
                   v-model:joiner="selectedNodeData.commands_concatenation_string"
@@ -1691,7 +1716,7 @@
                   <input
                     v-model="singlePrPerRun"
                     type="checkbox"
-                    :disabled="isViewing"
+                    :disabled="graphReadOnly"
                     class="mt-0.5 size-3.5 shrink-0 accent-node-port"
                     :aria-label="$t('views.PipelineEditorView.single_pr_per_run')"
                     aria-describedby="single-pr-per-run-help"
@@ -1724,7 +1749,7 @@
                  no Save, no add/remove rows, and no live-state read either
                  (the frozen view must not present live agent config as if it
                  were frozen). -->
-            <AgentRunnerBindings v-if="!isViewing" :agent-id="selectedNodeData.agent_id" />
+            <AgentRunnerBindings v-if="!isViewing" :agent-id="selectedNodeData.agent_id" :read-only="!canManageRunnerBindings" />
             <div v-if="selectedNodeData.context_files && Object.keys(selectedNodeData.context_files).length > 0">
               <dt class="text-muted-foreground text-xs uppercase tracking-wider">{{ $t('views.PipelineEditorView.context_files') }}</dt>
               <dd><ul class="list-inside list-disc text-xs text-muted-foreground"><li v-for="(content, fpath) in selectedNodeData.context_files" :key="fpath">{{ fpath }} <span class="text-[10px] opacity-60">({{ content.length }} bytes)</span></li></ul></dd>
@@ -1756,7 +1781,7 @@
           </div>
 
         </dl>
-        <div v-if="!isViewing" class="mt-6 space-y-2">
+        <div v-if="!graphReadOnly" class="mt-6 space-y-2">
           <Button v-if="selectedNodeData.node_type === 'manual'" type="button" class="w-full" data-testid="pipeline-editor-convert-to-agent" @click="openAgentPicker">
             {{ $t('views.PipelineEditorView.convert_to_agent') }}
           </Button>
@@ -1817,7 +1842,7 @@
               <Select
   :aria-label="$t('views.PipelineEditorView.edge_type')"
   v-model="edgeForm.edge_type"
-  :disabled="isViewing"
+  :disabled="graphReadOnly"
   append-to="body"
   :placeholder="$t('views.PipelineEditorView.normal')"
   class="w-full"
@@ -1837,7 +1862,7 @@
               <input
                 id="pipelineeditorview-field-16"
                 v-model="edgeForm.condition_expression"
-                :readonly="isViewing"
+                :readonly="graphReadOnly"
                 class="w-full rounded-lg border border-input bg-background px-3 py-2 text-sm font-mono"
                 :placeholder="$t('views.PipelineEditorView.jmespath_expression_placeholder')"
                 :disabled="edgeForm.edge_type !== 'conditional' && edgeForm.edge_type !== 'loop'"
@@ -1851,7 +1876,7 @@
                 v-model.number="edgeForm.max_iterations"
                 type="number"
                 min="0"
-                :disabled="isViewing"
+                :disabled="graphReadOnly"
                 :aria-label="$t('views.PipelineEditorView.max_iterations')"
                 class="w-full rounded-lg border border-input bg-background px-3 py-2 text-sm"
                 :placeholder="$t('views.PipelineEditorView.max_iterations_placeholder')"
@@ -1865,7 +1890,7 @@
               <input
                 id="pipelineeditorview-field-17"
                 v-model="edgeForm.routing_label"
-                :readonly="isViewing"
+                :readonly="graphReadOnly"
                 class="w-full rounded-lg border border-input bg-background px-3 py-2 text-sm font-mono"
                 :placeholder="$t('views.PipelineEditorView.routing_label_placeholder')"
               />
@@ -1880,7 +1905,7 @@
             <input id="pipelineeditorview-field-15"
               v-model="edgeForm.hitl_enabled"
               type="checkbox"
-              :disabled="isViewing"
+              :disabled="graphReadOnly"
               class="h-4 w-4 rounded border-gray-300 text-primary-text focus:ring-primary"
             />
             <span class="ml-2 text-xs text-muted-foreground">{{ $t('views.PipelineEditorView.enabled') }}</span>
@@ -1891,7 +1916,7 @@
             <label for="pipelineeditorview-field-14" class="mb-1 block text-xs font-medium text-muted-foreground">{{ $t('views.PipelineEditorView.label') }}</label>
             <input id="pipelineeditorview-field-14"
               v-model="edgeForm.label"
-              :readonly="isViewing"
+              :readonly="graphReadOnly"
               class="w-full rounded-lg border border-input bg-background px-3 py-2 text-sm"
               :placeholder="$t('views.PipelineEditorView.hitl_label_placeholder')"
             />
@@ -1902,7 +1927,7 @@
             </label>
             <textarea id="pipelineeditorview-field-13"
               v-model="edgeForm.description"
-              :readonly="isViewing"
+              :readonly="graphReadOnly"
               class="w-full rounded-lg border border-input bg-background px-3 py-2 text-sm"
               :placeholder="$t('views.PipelineEditorView.hitl_description_placeholder')"
               :aria-invalid="hitlDescriptionTooShort ? 'true' : undefined"
@@ -1917,7 +1942,7 @@
               type="number"
               min="1"
               max="1440"
-              :disabled="isViewing"
+              :disabled="graphReadOnly"
               class="w-full rounded-lg border border-input bg-background px-3 py-2 text-sm"
             />
           </div>
@@ -1925,7 +1950,7 @@
             <input :aria-label="$t('views.PipelineEditorView.aria_checkbox')"
               v-model="edgeForm.human_only"
               type="checkbox"
-              :disabled="isViewing"
+              :disabled="graphReadOnly"
               class="h-4 w-4 rounded border-gray-300 text-primary-text focus:ring-primary"
             />
             <span class="text-xs text-muted-foreground">{{ $t('views.PipelineEditorView.human_only_block_llm_auto_approval') }}</span>
@@ -1956,7 +1981,7 @@
   id="pipelineeditorview-field-11"
   :aria-label="$t('views.PipelineEditorView.condition_type')"
   v-model="edgeForm.condition_type"
-  :disabled="isViewing"
+  :disabled="graphReadOnly"
   append-to="body"
   :placeholder="$t('views.PipelineEditorView.none_always_gate')"
   class="w-full"
@@ -1973,7 +1998,7 @@
             <label for="pipelineeditorview-field-10" class="mb-1 block text-xs font-medium text-muted-foreground">{{ $t('views.PipelineEditorView.jmespath_condition') }}</label>
             <input id="pipelineeditorview-field-10"
               v-model="edgeForm.condition"
-              :readonly="isViewing"
+              :readonly="graphReadOnly"
               class="w-full rounded-lg border border-input bg-background px-3 py-2 text-sm font-mono"
               :placeholder="$t('views.PipelineEditorView.jmespath_condition_placeholder')"
             />
@@ -1986,7 +2011,7 @@
               <label for="pipelineeditorview-field-9" class="mb-1 block text-xs font-medium text-muted-foreground">{{ $t('views.PipelineEditorView.eval_name') }}</label>
               <input id="pipelineeditorview-field-9"
                 v-model="edgeForm.eval_name"
-                :readonly="isViewing"
+                :readonly="graphReadOnly"
                 class="w-full rounded-lg border border-input bg-background px-3 py-2 text-sm font-mono"
                 :placeholder="$t('views.PipelineEditorView.eval_name_placeholder')"
               />
@@ -2000,7 +2025,7 @@
                   min="0"
                   max="1"
                   step="0.01"
-                  :disabled="isViewing"
+                  :disabled="graphReadOnly"
                   class="w-full rounded-lg border border-input bg-background px-3 py-2 text-sm"
                 />
               </div>
@@ -2010,7 +2035,7 @@
   id="pipelineeditorview-field-7"
   :aria-label="$t('views.PipelineEditorView.operator')"
   v-model="edgeForm.eval_operator"
-  :disabled="isViewing"
+  :disabled="graphReadOnly"
   append-to="body"
   :placeholder="$t('views.PipelineEditorView.eval_operator_placeholder')"
   class="w-full"
@@ -2029,7 +2054,7 @@
             </p>
           </div>
           <div class="flex gap-2 pt-2">
-            <Button v-if="!isViewing" type="button" data-testid="pipeline-editor-save-edge" class="flex-1" :disabled="savingEdge" @click="saveEdgeConfig">
+            <Button v-if="!graphReadOnly" type="button" data-testid="pipeline-editor-save-edge" class="flex-1" :disabled="savingEdge" @click="saveEdgeConfig">
               {{ savingEdge ? $t('views.PipelineEditorView.saving') : $t('views.PipelineEditorView.save_edge') }}
             </Button>
           </div>
@@ -2362,6 +2387,7 @@
       ref="timelineRef"
       :pipeline-id="pipelineId"
       :current-version="currentVersionSnapshot"
+      :can-restore="canEditGraph"
       @close="showVersionTimeline = false"
       @view="requestViewSnapshot"
       @restore="openRestoreConfirm"
@@ -2373,12 +2399,14 @@ import { ref, computed, reactive, watch, nextTick, onMounted, onBeforeUnmount, m
 import { useMediaQuery } from '@vueuse/core'
 import { useI18n } from 'vue-i18n'
 import { useRoute, useRouter } from 'vue-router'
-import { VueFlow, useVueFlow, MarkerType, Position } from '@vue-flow/core'
+import { VueFlow, useVueFlow, MarkerType, type Connection } from '@vue-flow/core'
 import { Background } from '@vue-flow/background'
 import '@vue-flow/core/dist/style.css'
 import '@vue-flow/core/dist/theme-default.css'
 import { useDataFetch } from '../composables/useDataFetch'
 import { FOCUSABLE_SELECTOR, trapTabInElement } from '../composables/useFocusTrap'
+import { usePipelineRestore } from '../composables/usePipelineRestore'
+import { usePipelineVersionQuery } from '../composables/usePipelineVersionQuery'
 import { formatApiError, throwOnError } from '../lib/api/formatError'
 import { usePlanStore } from '../stores/planStore'
 
@@ -2406,15 +2434,7 @@ import { NODE_REGISTRY, PIPELINE_CONNECTORS_KEY, PIPELINE_TEAM_NAMES_KEY } from 
 import { projectCanvasEdge, projectGraphNode } from '../types/pipeline-graph-projection'
 import { shortId } from '../utils/format'
 import { doesNodeHaveCapabilityScope } from '../utils/pipeline-graph'
-import {
-  isBlockingSeverity,
-  readBreakingChanges,
-  readChangeClassCounts,
-  readImpactedNodes,
-  severityLabel as resolveSeverityLabel,
-  type SnapshotBreakingChange,
-  type SnapshotDiffPayload,
-} from '../lib/pipelineSnapshotDiff'
+import { isBlockingSeverity, type SnapshotDiffPayload } from '../lib/pipelineSnapshotDiff'
 import { formatDateShort } from '../lib/formatDate'
 import { formatCompactDuration, worstCaseForEvent, type WorstCase } from '../lib/worstCase'
 import { withTimeout } from '../lib/requestTimeout'
@@ -2422,6 +2442,7 @@ import { CANVAS_EDGE_STROKE, PIPELINE_EDITOR_VIRTUALIZATION_THRESHOLD } from '..
 import {
   layoutNodes,
   layoutNodesIncrementalWithBaseline,
+  type GraphNodeInput,
   type ProvenanceMap,
 } from '../utils/graph-layout'
 import { api } from '../lib/api/client'
@@ -2431,6 +2452,8 @@ import { invalidFolderListMessage, isFolderList, type FolderItem } from '../lib/
 import type { LocationQueryRaw } from 'vue-router'
 import { useApi } from '../composables/useApi'
 import { useCurrentUser } from '../composables/useCurrentUser'
+import { usePipelineEditorPermissions } from '../composables/usePipelineEditorPermissions'
+import { randomUuid } from '../lib/randomId'
 import { useProductAnalytics } from '../composables/useProductAnalytics'
 import { spotlight } from '../composables/useSpotlight'
 import { ANALYTICS_EVENTS } from '../composables/productAnalyticsEvents'
@@ -2507,8 +2530,8 @@ const canvasPaletteQuery = ref('')
 const canvasPaletteIndex = ref(0)
 const canvasPaletteInputRef = ref<HTMLInputElement | null>(null)
 const keyboardConnectSourceId = ref<string | null>(null)
-// Only read actions survive in the historic (read-only) view: every write
-// command is a mutation of the live graph, which that view must never offer.
+// Only read actions survive when the graph is read-only (historic view, or a
+// role that cannot update it): every write command mutates the live graph.
 const canvasCommands = computed(() => {
   const writeCommands = [
     { id: 'add-node', label: t('views.PipelineEditorView.canvas_command_add_node'), shortcut: 'A' },
@@ -2520,7 +2543,7 @@ const canvasCommands = computed(() => {
     { id: 'fit', label: t('views.PipelineEditorView.canvas_command_fit'), shortcut: '' },
     { id: 'timeline', label: t('views.PipelineEditorView.canvas_command_timeline'), shortcut: '' },
   ]
-  return isViewing.value ? readCommands : [...writeCommands, ...readCommands]
+  return graphReadOnly.value ? readCommands : [...writeCommands, ...readCommands]
 })
 const filteredCanvasCommands = computed(() => {
   const query = canvasPaletteQuery.value.trim().toLowerCase()
@@ -2559,7 +2582,7 @@ function nodeComponent(nodeType: string) {
   return NODE_COMPONENTS[nodeType] ?? AgentNode
 }
 
-const { fitView, onPaneReady, addEdges } = useVueFlow()
+const { fitView, onPaneReady, findNode } = useVueFlow()
 
 // Vue Flow renders edge geometry from these presentation options; semantic
 // edge metadata lives on each edge's `data` and is never affected.
@@ -2573,6 +2596,13 @@ const defaultEdgeOptions = {
     height: 16,
     color: CANVAS_EDGE_STROKE,
   },
+  // FAR-2816: Vue Flow 1.48.2 writes the focusable edge's `tabIndex` attribute
+  // with a capital I. SVG attribute names are case-sensitive, so `tabindex`
+  // never exists on the rendered <g>, browsers do not put the edge in the tab
+  // order, and `.focus()` is a no-op. `domAttributes` is spread onto that same
+  // <g> AFTER Vue Flow's own attributes and is written verbatim, so this adds
+  // the correctly-cased attribute the browser needs.
+  domAttributes: { tabindex: '0' },
 }
 
 // Layout ownership is frontend provenance (FAR-2420), not inferred from
@@ -2673,8 +2703,31 @@ async function runInitialFitView() {
     console.warn('[PipelineEditorView] initial fitView failed; retry paths remain armed', error)
   }
 }
-onPaneReady(() => { void runInitialFitView() })
-watch(() => flowNodes.value.length, (len) => { if (len > 0) void runInitialFitView() })
+/**
+ * FAR-2815: keep edge badges visible over node cards.
+ *
+ * Vue Flow renders the edge-label layer BEFORE the nodes layer and gives
+ * neither a z-index, so a label that lands over a card (a loop edge's midpoint
+ * sits mid-graph) is painted underneath that card and disappears. The layer is
+ * `pointer-events: none`, so raising it only changes paint order. Node cards
+ * are elevated to z-index 1000 when selected (`elevateNodesOnSelect`), hence
+ * 1001. Re-applied on pane-ready because Vue Flow remounts on pipeline switch.
+ */
+function liftEdgeLabelsAboveNodes(): void {
+  const labels = canvasRef.value?.querySelector<HTMLElement>('.vue-flow__edge-labels')
+  if (labels) labels.style.zIndex = '1001'
+}
+
+onPaneReady(() => {
+  void runInitialFitView()
+  liftEdgeLabelsAboveNodes()
+})
+watch(() => flowNodes.value.length, (len) => {
+  if (len > 0) {
+    void runInitialFitView()
+    liftEdgeLabelsAboveNodes()
+  }
+})
 
 const agents = ref<any[]>([])
 const connectors = ref<any[]>([])
@@ -2801,6 +2854,19 @@ const { orgRole, isSystemAdmin } = useCurrentUser()
 // Mirrors the backend reset gate: POST /admin/costs/circuit-breaker/{id}/reset
 // requires the org-admin `cost.manage` permission (no plan gate).
 const canResetCircuitBreaker = computed(() => orgRole.value === 'admin')
+// FAR-2855: which write controls this role may use. `graphReadOnly` is the one
+// switch for everything that changes the graph: the historic view is read-only
+// for everyone, the latest view for a role without `pipeline.graph.update`.
+const {
+  canRunPipeline,
+  canEditGraph,
+  canUpdatePipeline,
+  canDeletePipeline,
+  canCreatePipeline,
+  canCreateParamSet,
+  canManageRunnerBindings,
+} = usePipelineEditorPermissions()
+const graphReadOnly = computed(() => isViewing.value || !canEditGraph.value)
 
 // FAR-1257: per-pipeline HITL review window override (seconds; 60..604800).
 // '' = no override (inherit the org default). Empty on save sends an explicit
@@ -2816,6 +2882,7 @@ function syncHitlReviewWindowFromPipeline() {
 }
 
 async function updateHitlReviewWindow() {
+  if (!canUpdatePipeline.value) return
   const raw = String(hitlReviewWindowInput.value ?? '').trim()
   let seconds: number | null
   if (raw === '') {
@@ -2862,6 +2929,7 @@ function syncQueueTimeoutFromPipeline() {
 }
 
 async function updateQueueTimeout() {
+  if (!canUpdatePipeline.value) return
   const raw = String(queueTimeoutInput.value ?? '').trim()
   let seconds: number | null
   if (raw === '') {
@@ -3455,6 +3523,7 @@ async function onAutonomyChanged() {
 }
 
 async function saveRetryPolicy() {
+  if (!canUpdatePipeline.value) return
   if (retryPolicySaving.value) return
   retryPolicyError.value = null
   const max = Math.min(5, Math.max(0, Number(retryPolicyMaxRetries.value) || 0))
@@ -3765,7 +3834,7 @@ const connectorNodeOperationOptions = computed(() => [
 ])
 
 function onConnectorNodeInstanceChange(value: unknown): void {
-  if (isViewing.value) return
+  if (graphReadOnly.value) return
   const id = String(value)
   const binding = ensureConnectorNodeBinding()
   if (!binding) return
@@ -3776,14 +3845,14 @@ function onConnectorNodeInstanceChange(value: unknown): void {
 }
 
 function onConnectorNodeOperationChange(selected: unknown): void {
-  if (isViewing.value) return
+  if (graphReadOnly.value) return
   const binding = ensureConnectorNodeBinding()
   if (!binding) return
   binding.operation = selected === 'write' ? 'write' : 'query'
 }
 
 function onConnectorNodeResourceInput(event: Event): void {
-  if (isViewing.value) return
+  if (graphReadOnly.value) return
   const value = (event.target as HTMLInputElement).value
   const binding = ensureConnectorNodeBinding()
   if (!binding) return
@@ -3792,7 +3861,7 @@ function onConnectorNodeResourceInput(event: Event): void {
 }
 
 function onConnectorNodeJsonInput(field: 'filters' | 'data', event: Event): void {
-  if (isViewing.value) return
+  if (graphReadOnly.value) return
   const text = (event.target as HTMLTextAreaElement).value
   if (field === 'filters') connectorNodeFiltersText.value = text
   else connectorNodeDataText.value = text
@@ -3844,7 +3913,7 @@ const outOfScopeConnectors = computed(() => {
 })
 
 function syncCapabilityScopeToNode() {
-  if (isViewing.value) return
+  if (graphReadOnly.value) return
   if (!selectedNodeData.value) return
   const cs = nodeCapabilityScope
   const hasAny = cs.allowed_connectors.length > 0 || cs.allowed_tools.length > 0 || cs.context_scope.length > 0
@@ -3887,7 +3956,7 @@ function resetCapabilityScope() {
 }
 
 function syncNodeToFlow() {
-  if (isViewing.value) return
+  if (graphReadOnly.value) return
   if (!selectedNodeData.value) return
   const fn = flowNodes.value.find((n: any) => n.id === selectedNodeData.value.id)
   if (fn) {
@@ -3994,6 +4063,7 @@ function onParamSetChange(value?: unknown) {
 }
 
 async function saveAsNewParamSet() {
+  if (!canCreateParamSet.value) return
   const schema = agentParamSchema(selectedNodeData.value?.agent_id)
   if (!schema) return
   const name = prompt('Name for new parameter set:')
@@ -4136,6 +4206,44 @@ function hasPlacedPositions(nodes: any[]): boolean {
   })
 }
 
+/**
+ * The size Vue Flow measured for a rendered node, if it has measured it yet.
+ *
+ * FAR-2815: the backend graph carries no pixel dimensions and the cards size to
+ * their own content (bounded only by a maximum width), so a layout fed only the backend fields
+ * falls back to graph-layout's 200x100 defaults. A wider or taller real card
+ * then lands on top of its neighbour when the ranks are spaced for 200x100.
+ * Vue Flow stores the measured box on the live node, which is the only truthful
+ * source for the arrangement.
+ */
+function measuredNodeSize(id: string): { width?: number; height?: number } {
+  const dimensions = findNode(id)?.dimensions
+  const width = dimensions?.width
+  const height = dimensions?.height
+  return {
+    width: typeof width === 'number' && width > 0 ? width : undefined,
+    height: typeof height === 'number' && height > 0 ? height : undefined,
+  }
+}
+
+/**
+ * Layout input for every node: measured canvas size when known, otherwise the
+ * node's own (usually absent) dimensions so graph-layout applies its defaults.
+ */
+function layoutNodeInputs(nodes: any[]): GraphNodeInput[] {
+  return nodes.map((node) => {
+    const measured = measuredNodeSize(node.id)
+    return {
+      id: node.id,
+      node_type: node.node_type,
+      label: node.label,
+      width: measured.width ?? node.width,
+      height: measured.height ?? node.height,
+      position: node.position,
+    }
+  })
+}
+
 function computeGraphLayout(): Record<string, PositionSnapshot> {
   // Validate the source graph before layout so malformed/unknown fields cannot
   // be carried into a generated arrangement.
@@ -4144,13 +4252,7 @@ function computeGraphLayout(): Record<string, PositionSnapshot> {
     edges: rawEdges.value.map(buildEdgePayload),
   })
   const laidOut = layoutNodes(
-    rawNodes.value.map((node: any) => ({
-      id: node.id,
-      node_type: node.node_type,
-      label: node.label,
-      width: node.width,
-      height: node.height,
-    })),
+    layoutNodeInputs(rawNodes.value),
     rawEdges.value.map((edge: any) => ({
       source: edge.source_node_id,
       target: edge.target_node_id,
@@ -4212,7 +4314,7 @@ function applyGeneratedLayoutIfUnplaced(): void {
 
 /** Explicit Arrange graph: replace the arrangement and restore generated ownership. */
 async function arrangeGraph(): Promise<void> {
-  if (isViewing.value || rawNodes.value.length === 0) return
+  if (graphReadOnly.value || rawNodes.value.length === 0) return
   // Capture the pre-Arrange generated layout and provenance for incremental undo
   const preArrangeGeneratedLayout = { ...lastGeneratedLayout.value }
   const preArrangeProvenance = { ...nodeProvenance.value }
@@ -4224,15 +4326,10 @@ async function arrangeGraph(): Promise<void> {
     generatedLayout: preArrangeGeneratedLayout,
     provenance: preArrangeProvenance,
   }
-  // Build nodes input for layoutNodesIncremental
-  const nodesInput = rawNodes.value.map((node: any) => ({
-    id: node.id,
-    node_type: node.node_type,
-    label: node.label,
-    width: node.width,
-    height: node.height,
-    position: node.position,
-  }))
+  // Build nodes input for layoutNodesIncremental. Measured canvas sizes are
+  // included (FAR-2815): without them the layout spaces ranks and rows for its
+  // 200x100 defaults and a real, wider card overlaps its neighbour.
+  const nodesInput = layoutNodeInputs(rawNodes.value)
   const edgesInput = rawEdges.value.map((edge: any) => ({
     source: edge.source_node_id,
     target: edge.target_node_id,
@@ -4266,7 +4363,7 @@ async function arrangeGraph(): Promise<void> {
 
 /** One-step local undo for the last Arrange graph action. */
 function undoArrangeGraph(): void {
-  if (isViewing.value || !arrangeUndo.value) return
+  if (graphReadOnly.value || !arrangeUndo.value) return
   const undo = arrangeUndo.value
   rawNodes.value = restorePositions(rawNodes.value, undo.raw)
   flowNodes.value = restorePositions(flowNodes.value, undo.flow)
@@ -4280,7 +4377,7 @@ function undoArrangeGraph(): void {
 
 /** Copy Vue Flow's live drag positions into the graph payload. */
 function syncNodePositionsFromFlow(): void {
-  if (isViewing.value) return
+  if (graphReadOnly.value) return
   const flowById = new Map(flowNodes.value.map((node: any) => [node.id, node]))
   rawNodes.value = rawNodes.value.map((node: any) => {
     const flowNode = flowById.get(node.id)
@@ -4291,7 +4388,7 @@ function syncNodePositionsFromFlow(): void {
 }
 
 function onNodeDragStop(): void {
-  if (isViewing.value) return
+  if (graphReadOnly.value) return
   const beforeDrag = snapshotPositions(rawNodes.value)
   syncNodePositionsFromFlow()
   // Mark dragged nodes as user provenance
@@ -4463,7 +4560,7 @@ function onNodeClick(event: any) {
   connectionAnnouncement.value = ''
   const node = event.node
   if (!node) return
-  if (keyboardConnectSourceId.value && keyboardConnectSourceId.value !== node.id && !isViewing.value) {
+  if (keyboardConnectSourceId.value && keyboardConnectSourceId.value !== node.id && !graphReadOnly.value) {
     connectNodes(keyboardConnectSourceId.value, node.id)
     keyboardConnectSourceId.value = null
   }
@@ -4578,7 +4675,7 @@ function buildHitlReviewConfig(): any {
 }
 
 async function saveEdgeConfig() {
-  if (isViewing.value) return
+  if (graphReadOnly.value) return
   if (!selectedEdgeData.value) return
   // FAR-613: a HITL gate must explain WHY it exists — the backend rejects
   // saves whose gate config carries no usable description (min 20 trimmed
@@ -4710,7 +4807,7 @@ function announceCanvas(message: string): void {
 }
 
 function startKeyboardConnect(): void {
-  if (isViewing.value) return
+  if (graphReadOnly.value) return
   const sourceId = focusedGraphNodeId() ?? selectedNodeData.value?.id ?? null
   if (!sourceId) {
     announceCanvas(t('views.PipelineEditorView.canvas_connect_no_source'))
@@ -4720,9 +4817,14 @@ function startKeyboardConnect(): void {
   announceCanvas(t('views.PipelineEditorView.canvas_connect_started'))
 }
 
+/** A drag from one node's source handle to another node's target handle. */
+function onConnect(connection: Connection): void {
+  connectNodes(connection.source, connection.target)
+}
+
 /** Create the edge through the same raw/flow model a mouse connection uses. */
 function connectNodes(sourceId: string, targetId: string): void {
-  if (isViewing.value || sourceId === targetId) return
+  if (graphReadOnly.value || sourceId === targetId) return
   const duplicate = rawEdges.value.some(
     (edge: any) => edge.source_node_id === sourceId && edge.target_node_id === targetId,
   )
@@ -4730,7 +4832,7 @@ function connectNodes(sourceId: string, targetId: string): void {
     announceCanvas(t('views.PipelineEditorView.canvas_connect_duplicate'))
     return
   }
-  const id = `edge-${Date.now()}`
+  const id = randomUuid()
   const edge = {
     id,
     source_node_id: sourceId,
@@ -4744,9 +4846,9 @@ function connectNodes(sourceId: string, targetId: string): void {
     target_port: 'in',
   }
   rawEdges.value = [...rawEdges.value, edge]
-  addEdges({ source: sourceId, target: targetId })
-  // The flow store owns the canonical visual edge after addEdges; retain the
-  // backend metadata on the raw graph for the existing save path.
+  // The canvas edge is projected from the backend edge so it carries the same
+  // id and data; one created by Vue Flow's `addEdges` has neither, and its
+  // properties panel then never opens (FAR-2855).
   flowEdges.value = flowEdges.value.some((flowEdge: any) => flowEdge.source === sourceId && flowEdge.target === targetId)
     ? flowEdges.value
     : [...flowEdges.value, convertBackendEdge(edge, flowEdges.value.length)]
@@ -4755,7 +4857,7 @@ function connectNodes(sourceId: string, targetId: string): void {
 
 /** Shift+Arrow keyboard nudge; a normal arrow moves focus between nodes. */
 function nudgeFocusedNode(key: string): void {
-  if (isViewing.value) return
+  if (graphReadOnly.value) return
   const id = focusedGraphNodeId() ?? selectedNodeData.value?.id ?? null
   if (!id) return
   const dx = key === 'ArrowRight' ? 1 : key === 'ArrowLeft' ? -1 : 0
@@ -4783,7 +4885,7 @@ function nudgeFocusedNode(key: string): void {
 }
 
 function toggleSelectedEdgeHitl(): void {
-  if (isViewing.value) return
+  if (graphReadOnly.value) return
   if (!selectedEdgeData.value) {
     announceCanvas(t('views.PipelineEditorView.canvas_toggle_hitl_no_edge'))
     return
@@ -4905,6 +5007,25 @@ function handleCanvasArrow(event: KeyboardEvent): void {
 }
 
 /**
+ * FAR-2816: Enter/Space on a focused canvas edge opens its properties.
+ *
+ * Vue Flow puts the edge in the tab order (see `defaultEdgeOptions`) but only a
+ * pointer click emits `edge-click`, so a keyboard user could focus an edge and
+ * get no further. The edge's <g> carries Vue Flow's `data-id`, which is enough
+ * to route the key press through the same click path.
+ */
+function activateFocusedCanvasEdge(event: KeyboardEvent): boolean {
+  if (event.key !== 'Enter' && event.key !== ' ' && event.key !== 'Spacebar') return false
+  const target = event.target instanceof Element ? event.target : null
+  const edgeId = target?.closest('.vue-flow__edge')?.getAttribute('data-id')
+  if (!edgeId) return false
+  if (!inspectSourceEdges.value.some((edge: any) => edge.id === edgeId)) return false
+  event.preventDefault()
+  onEdgeClick({ edge: { id: edgeId } })
+  return true
+}
+
+/**
  * Canvas-scoped key handling. Deliberately ignores events originating in an
  * editable control (the palette input has its own handler) so typing a node
  * label can never trigger a shortcut.
@@ -4920,6 +5041,7 @@ function onCanvasKeydown(event: KeyboardEvent): void {
   // Modified key presses belong to the browser/OS (Ctrl+A, Cmd+E, ...), not the
   // canvas shortcuts below.
   if (event.ctrlKey || event.metaKey || event.altKey) return
+  if (activateFocusedCanvasEdge(event)) return
   switch (event.key) {
     case 'Escape':
       handleCanvasEscape(event)
@@ -5191,8 +5313,8 @@ function openTemplateLibrary() {
 }
 
 function addNode(nodeType: 'agent' | 'router' | 'hitl' | 'connector' = newNodeType.value) {
-  if (isViewing.value) return
-  const id = `node-${Date.now()}`
+  if (graphReadOnly.value) return
+  const id = randomUuid()
   const newNode = {
     id,
     type: nodeType,
@@ -5240,7 +5362,7 @@ function openSaveAsComposite() {
 }
 
 async function handleSaveAsComposite() {
-  if (isViewing.value) return
+  if (isViewing.value || !canCreatePipeline.value) return
   if (!saveAsName.value || saveAsSelectedNodeIds.value.length === 0) return
   saving.value = true
   saveAsError.value = null
@@ -5268,7 +5390,7 @@ function onAgentChange() {
 }
 
 async function convertToAgent() {
-  if (isViewing.value) return
+  if (graphReadOnly.value) return
   if (!canConvert.value || !selectedNodeData.value) return
   convertError.value = null
   try {
@@ -5301,6 +5423,7 @@ async function convertToAgent() {
 }
 
 async function revertToManual() {
+  if (graphReadOnly.value) return
   if (revertSnapshotId.value === '__all__' || !selectedNodeData.value) return
   revertError.value = null
   revertLoading.value = true
@@ -5360,6 +5483,7 @@ function openRenameDialog() {
 }
 
 async function handleRename() {
+  if (!canUpdatePipeline.value) return
   if (!renameName.value.trim()) return
   renaming.value = true
   renameError.value = null
@@ -5379,6 +5503,7 @@ async function handleRename() {
 }
 
 async function handleArchive() {
+  if (!canUpdatePipeline.value) return
   try {
     pipeline.value = throwOnError(await withTimeout((signal) => api.POST('/api/v1/pipelines/{pipeline_id}/archive', {
       params: { path: { pipeline_id: pipelineId } },
@@ -5390,6 +5515,7 @@ async function handleArchive() {
 }
 
 async function handleUnarchive() {
+  if (!canUpdatePipeline.value) return
   try {
     pipeline.value = throwOnError(await withTimeout((signal) => api.POST('/api/v1/pipelines/{pipeline_id}/unarchive', {
       params: { path: { pipeline_id: pipelineId } },
@@ -5404,6 +5530,7 @@ async function handleUnarchive() {
 // through the inline toolbar error (not `pageError`, which replaces the whole
 // editor and would drop the open graph over a failed toggle).
 async function handlePause() {
+  if (!canUpdatePipeline.value) return
   try {
     pipeline.value = throwOnError(await withTimeout((signal) => api.POST('/api/v1/pipelines/{pipeline_id}/pause', {
       params: { path: { pipeline_id: pipelineId } },
@@ -5416,6 +5543,7 @@ async function handlePause() {
 }
 
 async function handleResume() {
+  if (!canUpdatePipeline.value) return
   try {
     pipeline.value = throwOnError(await withTimeout((signal) => api.POST('/api/v1/pipelines/{pipeline_id}/resume', {
       params: { path: { pipeline_id: pipelineId } },
@@ -5428,6 +5556,7 @@ async function handleResume() {
 }
 
 async function handleDelete() {
+  if (!canDeletePipeline.value) return
   deleteError.value = null
   try {
     await withTimeout((signal) => api.DELETE('/api/v1/pipelines/{pipeline_id}', {
@@ -5441,6 +5570,7 @@ async function handleDelete() {
 }
 
 async function updateMaxDuration() {
+  if (!canUpdatePipeline.value) return
   const val = maxDurationInput.value && maxDurationInput.value > 0 ? maxDurationInput.value : undefined
   try {
     await withTimeout((signal) => api.PATCH('/api/v1/pipelines/{pipeline_id}', {
@@ -5456,6 +5586,7 @@ async function updateMaxDuration() {
 }
 
 async function updateCircuitBreakerThreshold() {
+  if (!canUpdatePipeline.value) return
   const raw = circuitBreakerInput.value
   const empty = raw === '' || raw === null || raw === undefined
   const parsed = empty ? null : Number(raw)
@@ -5478,6 +5609,7 @@ async function updateCircuitBreakerThreshold() {
 }
 
 async function resetCircuitBreaker() {
+  if (!canResetCircuitBreaker.value) return
   resettingCircuitBreaker.value = true
   try {
     await withTimeout((signal) => api.POST('/api/v1/admin/costs/circuit-breaker/{pipeline_id}/reset', {
@@ -5497,6 +5629,7 @@ async function resetCircuitBreaker() {
 }
 
 async function updateMaxAutonomyLevel(selected: unknown) {
+  if (!canUpdatePipeline.value) return
   const raw = String(selected ?? '')
   const val = raw === '' ? null : raw
   maxAutonomyInput.value = val
@@ -5573,7 +5706,9 @@ provide(PIPELINE_CONNECTORS_KEY, connectors)
 
 const ownerTeamError = computed(() => {
   if (ownerTeamUpdateError.value) return ownerTeamUpdateError.value
-  if (ownerTeamLoadError.value) {
+  // FAR-2855: a list that cannot be read only matters to someone choosing from
+  // it; a read-only user still sees the stored value.
+  if (ownerTeamLoadError.value && canUpdatePipeline.value) {
     return t('views.PipelineEditorView.owner_team_load_failed', { error: ownerTeamLoadError.value })
   }
   return null
@@ -5603,6 +5738,7 @@ function ownerTeamLabelForId(id: string): string {
 }
 
 async function updateOwnerTeam(selected: unknown) {
+  if (!canUpdatePipeline.value) return
   const raw = String(selected ?? '')
   const val = raw === '' ? null : raw
   ownerTeamInput.value = raw
@@ -5684,7 +5820,7 @@ const environmentProfileSelectOptions = computed(() => [
 const environmentProfileError = computed(() => {
   if (environmentProfileUpdateError.value) return environmentProfileUpdateError.value
   const loadError = environmentProfilesStore.error
-  if (showEnvironmentProfileControl.value && loadError) {
+  if (showEnvironmentProfileControl.value && loadError && canUpdatePipeline.value) {
     return t('views.PipelineEditorView.environment_profile_load_failed', { error: loadError })
   }
   return null
@@ -5720,6 +5856,7 @@ watch(
 )
 
 async function updateEnvironmentProfile(selected: unknown) {
+  if (!canUpdatePipeline.value) return
   const raw = String(selected ?? '')
   // '' clears (explicit null on the wire); anything else binds that profile.
   const val = raw === '' ? null : raw
@@ -5891,7 +6028,7 @@ function buildEdgePayload(e: any): any {
 }
 
 async function saveGraph() {
-  if (isViewing.value) return
+  if (graphReadOnly.value) return
   savingGraph.value = true
   saveGraphError.value = null
   const ownershipToCommit = draftLayoutOwnership.value
@@ -5930,7 +6067,7 @@ async function saveGraph() {
 }
 
 async function triggerRun() {
-  if (isViewing.value) return
+  if (isViewing.value || !canRunPipeline.value) return
   if (!pipeline.value) return
   const trimmedPrompt = runPrompt.value.trim()
   if (!trimmedPrompt) {
@@ -5944,7 +6081,9 @@ async function triggerRun() {
   running.value = true
   runError.value = null
   try {
-    await saveGraph()
+    // FAR-2855: a runner may start a run but not update the graph, so only a
+    // graph editor's run saves the canvas first.
+    if (canEditGraph.value) await saveGraph()
     if (saveGraphError.value) {
       runError.value = t('views.PipelineEditorView.failed_to_save_graph', { error: saveGraphError.value })
       return
@@ -6027,191 +6166,21 @@ const pipelineLoadError = ref<string | null>(null)
 // early-returns while isViewing holds.
 // ---------------------------------------------------------------------------
 
-function readQueryValue(value: unknown): string | null {
-  const raw = Array.isArray(value) ? value.at(0) : value
-  return typeof raw === 'string' && raw.length > 0 ? raw : null
-}
-
-const snapshotParam = computed(() => readQueryValue(route.query.snapshot))
-const versionParam = computed(() => readQueryValue(route.query.version))
-const historicRequested = computed(() => snapshotParam.value !== null || versionParam.value !== null)
-
-// FAR-1818: version compare mode. `?compare=<uuid>` — the KEY's presence is
-// what selects the mode, and an empty/absent id means "compare against the
-// latest version". The base side is the resolved `?snapshot=` version (or its
-// `?version=` alias), so the canonical deep link is
-// `?snapshot=<base>&compare=<other>`. Kept separate from the historic-view
-// refs: entering compare never hydrates the editable graph.
-const compareRequested = computed(() => route.query.compare !== undefined)
-const compareParam = computed(() => readQueryValue(route.query.compare))
-
-// The latest saved version (the snapshot list is version-DESCENDING and
-// loadCatalog filters version 0) — the default "compare against" target.
-const latestSnapshotId = computed<string | null>(() => snapshots.value.at(0)?.id ?? null)
-
-/** `?version=<n>`: the positive integer, -1 when malformed, null when absent. */
-const requestedVersion = computed(() => {
-  const raw = versionParam.value
-  if (raw === null) return null
-  return /^\d+$/.test(raw) ? Number(raw) : -1
-})
-
-// --- `?version=<n>` alias resolution ---------------------------------------
-// The alias resolves against the server's version-DESCENDING snapshot list
-// (`GET /{pipeline_id}/snapshots`), which is PAGINATED (page_size caps at
-// 100, default 20). Resolving only the first loaded page made a deep link
-// like `?version=3` on a long-lived pipeline report "This version is no
-// longer available" for a version that exists — a false statement on the
-// exact promise the feature exists to keep. The search here is BOUNDED by
-// construction:
-//
-//   * page 1 at SNAPSHOT_PAGE_SIZE — a single request covers the top
-//     100 versions (every pipeline up to 100 versions), and
-//   * for deeper versions, a binary search over the remaining pages — at
-//     most log2(pageCount) further requests, hard-capped at
-//     SNAPSHOT_LOOKUP_MAX_PROBES (12 probes = 409,600 versions; exhausting
-//     the budget throws rather than guessing "missing").
-//
-// The `?snapshot=<uuid>` path never enters this code — no extra request, no
-// latency change for the canonical link. Nothing depends on loadCatalog's
-// page-1 list, so a partial or failed catalog load cannot make an existing
-// deep version read as missing either.
-//
-// FAR-1816/1817: SNAPSHOT_PAGE_SIZE is the shared window this lookup and the
-// timeline fetch (lib/pipelineVersion). The chip no longer uses it (FAR-1895:
-// it resolves through a server-filtered query), so the number is NOT a
-// chip/timeline parity guarantee — that parity is structural (see
-// currentVersionSnapshot below and PipelineSnapshotTimeline's groupHistory).
-const SNAPSHOT_LOOKUP_MAX_PROBES = 12
-
-type VersionLookupStatus = 'idle' | 'loading' | 'found' | 'absent' | 'failed'
-const versionLookupStatus = ref<VersionLookupStatus>('idle')
-const versionLookupId = ref<string | null>(null)
-// Monotonic token: a search superseded by a newer query change (or a page
-// reload) must never write its result over the newer one.
-let versionLookupToken = 0
-
-async function fetchSnapshotLookupPage(
-  page: number,
-): Promise<{ items: components['schemas']['SnapshotResponse'][]; total: number }> {
-  const { data, error } = await withTimeout((signal) =>
-    api.GET('/api/v1/pipelines/{pipeline_id}/snapshots', {
-      params: { path: { pipeline_id: pipelineId }, query: { page, page_size: SNAPSHOT_PAGE_SIZE } },
-      signal,
-    }),
-  )
-  if (error || !data) throw new Error(`snapshot list page ${page} could not be loaded`)
-  const items = data.items ?? []
-  // `total` is always sent by the server; fall back to the page's own length
-  // so a response without it degrades to "one page", never to NaN bounds.
-  const total = Number.isFinite(data.total) ? data.total : items.length
-  return { items, total }
-}
-
-/**
- * Find `version` in the server's version-DESC snapshot ordering.
- *
- * Returns the snapshot id, or null when the version is PROVABLY absent
- * (it lies outside the existing version range, or the page whose range
- * contains it has no such row — the list is sorted, so absence on that page
- * is absence everywhere). Throws when the search could not complete: a
- * failed search must never masquerade as "this version is no longer
- * available".
- */
-async function findSnapshotIdByVersion(version: number): Promise<string | null> {
-  const find = (items: components['schemas']['SnapshotResponse'][]) =>
-    items.find((s) => s.snapshot_version === version) ?? null
-  const pageOne = await fetchSnapshotLookupPage(1)
-  const onFirst = find(pageOne.items)
-  if (onFirst) return onFirst.id
-  if (pageOne.items.length === 0) return null // no snapshots at all
-  // Sorted version-DESC: page 1 spans [newest … oldest-on-page-1].
-  if (version > pageOne.items.at(0)!.snapshot_version) return null // newer than the newest
-  if (version >= pageOne.items.at(-1)!.snapshot_version) {
-    return null // inside page 1's range, not present — absent
-  }
-  // Below page 1: binary search the remaining pages by the range each spans.
-  let lo = 2
-  let hi = Math.ceil(pageOne.total / SNAPSHOT_PAGE_SIZE)
-  let probes = 0
-  while (lo <= hi) {
-    if (probes >= SNAPSHOT_LOOKUP_MAX_PROBES) {
-      throw new Error('version alias search exceeded its probe budget')
-    }
-    probes += 1
-    const mid = Math.floor((lo + hi) / 2)
-    const page = await fetchSnapshotLookupPage(mid)
-    // Versions saved while this search runs push every older version DOWN
-    // the ranking — refresh `hi` from each page's live total so a stale
-    // bound can never truncate the search below the target's new rank (a
-    // false "no longer available" of exactly the kind this search exists to
-    // prevent). Termination is unaffected: `probes` still caps the loop.
-    hi = Math.max(hi, Math.ceil(page.total / SNAPSHOT_PAGE_SIZE))
-    if (page.items.length === 0) {
-      hi = mid - 1 // past the end (list shrank) — search earlier
-      continue
-    }
-    const hit = find(page.items)
-    if (hit) return hit.id
-    if (version > page.items.at(0)!.snapshot_version) {
-      hi = mid - 1 // belongs above this page
-      continue
-    }
-    if (version < page.items.at(-1)!.snapshot_version) {
-      lo = mid + 1 // belongs below this page
-      continue
-    }
-    return null // inside this page's range, not present — absent
-  }
-  return null
-}
-
-/**
- * Resolve the current `?version=<n>` alias. No-op for the canonical
- * `?snapshot=` link (which needs no list at all), for an absent alias, and
- * for a malformed one (versionMissing derives that case directly, with no
- * request). A completed search records found/absent; a FAILED one lands on
- * pageError — an accurate load error — never on the graceful miss, because
- * "no longer available" would be false when the search itself failed.
- */
-async function resolveVersionAlias(): Promise<void> {
-  const token = ++versionLookupToken
-  const version = requestedVersion.value
-  if (snapshotParam.value !== null || versionParam.value === null || version === null || version <= 0) {
-    versionLookupId.value = null
-    versionLookupStatus.value = 'idle'
-    return
-  }
-  versionLookupId.value = null
-  versionLookupStatus.value = 'loading'
-  try {
-    const id = await findSnapshotIdByVersion(version)
-    if (token !== versionLookupToken) return
-    versionLookupId.value = id
-    versionLookupStatus.value = id ? 'found' : 'absent'
-  } catch (e: unknown) {
-    if (token !== versionLookupToken) return
-    console.warn('Failed to resolve the ?version= alias', e)
-    versionLookupStatus.value = 'failed'
-    pageError.value = t('views.PipelineEditorView.version_load_failed', { error: formatApiError(e) })
-  }
-}
-
-// Re-resolve whenever the alias (or its precedence against `?snapshot=`)
-// changes: entering a version, switching versions, or leaving to latest.
-// NOT immediate — mount is covered by the fetcher below, which AWAITS this
-// same routine, so `loading` spans the search and the spinner never gaps.
-// reloadPage (ErrorAlert's retry) re-runs it for the same reason: a failed
-// search must be retryable from the error it produced.
-watch([snapshotParam, versionParam], () => {
-  void resolveVersionAlias()
-})
-
-const resolvedSnapshotId = computed<string | null>(() => {
-  if (snapshotParam.value !== null) return snapshotParam.value
-  if (versionLookupStatus.value !== 'found') return null
-  return versionLookupId.value
-})
+// The query-derived version state and the bounded `?version=` alias lookup
+// live in usePipelineVersionQuery (extracted verbatim). `?snapshot=` still
+// wins over the alias; a failed search still lands on pageError.
+const {
+  snapshotParam,
+  versionParam,
+  historicRequested,
+  compareRequested,
+  compareParam,
+  latestSnapshotId,
+  requestedVersion,
+  versionLookupStatus,
+  resolveVersionAlias,
+  resolvedSnapshotId,
+} = usePipelineVersionQuery({ route, pipelineId, snapshots, pageError })
 
 type VersionDetailStatus = 'idle' | 'loading' | 'ready' | 'missing' | 'failed'
 const versionDetailStatus = ref<VersionDetailStatus>('idle')
@@ -6546,6 +6515,10 @@ function openVersionTimeline(): void {
 // never rewritten), and the server's own guards still refuse a weakening
 // restore. The dialog shows the old-vs-latest change summary from the diff
 // endpoint and names the consequences before the user confirms.
+//
+// The dialog STATE stays here (its markup binds it, and the component specs
+// read/write it); usePipelineRestore owns the behaviour - the change summary,
+// its sequence guard, the refusal copy and the rollback orchestration.
 const showRestoreConfirm = ref(false)
 const restoreLoading = ref(false)
 const restoreError = ref<string | null>(null)
@@ -6566,57 +6539,6 @@ const restoreDiffError = ref<string | null>(null)
 // a bare "Change summary" title that reads as "nothing will change".
 const restoreDiffIsCurrent = ref(false)
 const restoreDiffNoBaseline = ref(false)
-// M6: sequence guard so an earlier dialog's diff cannot land after a later one.
-let restoreDiffRequestSeq = 0
-
-interface RestoreDiffSummary {
-  nodesRestored: number
-  nodesRemoved: number
-  nodesModified: number
-  edgesRestored: number
-  edgesRemoved: number
-  edgesModified: number
-  impacted: number
-  breaking: SnapshotBreakingChange[]
-  /** True when restoring would change ANYTHING (see the predicate below). */
-  hasChanges: boolean
-}
-
-const restoreDiffSummary = computed<RestoreDiffSummary | null>(() => {
-  const d = restoreDiff.value
-  if (!d) return null
-  // FAR-1893: the change-class enumeration, the semantic readers and the
-  // severity label all come from the shared module. Only this dialog's LAYOUT
-  // (the list of counts) stays local.
-  const counts = readChangeClassCounts(d)
-  const breaking = readBreakingChanges(d)
-  const impacted = readImpactedNodes(d).length
-  // Deliberately broader than the compare view's `hasStructuralChanges`
-  // (structural only): this dialog answers "does restoring this version
-  // change anything at all?", so a semantic-only difference (an impacted node
-  // or a breaking port change) still means "not identical". Both predicates
-  // are expressed from the same shared counts, so neither can drift on the
-  // structural half.
-  const hasChanges = counts.hasChanges || impacted > 0 || breaking.length > 0
-  return {
-    nodesRestored: counts.nodesAdded,
-    nodesRemoved: counts.nodesRemoved,
-    nodesModified: counts.nodesModified,
-    edgesRestored: counts.edgesAdded,
-    edgesRemoved: counts.edgesRemoved,
-    edgesModified: counts.edgesModified,
-    impacted,
-    breaking,
-    hasChanges,
-  }
-})
-
-/** Shared severity rule (neutral namespace), injected with this view's `t`. */
-function restoreSeverityLabel(severity?: string): string {
-  return resolveSeverityLabel(severity, t)
-}
-
-const timelineRef = ref<InstanceType<typeof PipelineSnapshotTimeline> | null>(null)
 
 function setRestoreNotice(message: string): void {
   restoreNotice.value = message
@@ -6644,123 +6566,40 @@ function restoreSuccessNotice(restored: number | null, created: number | null): 
   return t('views.PipelineEditorView.historic_restore_success_generic')
 }
 
-async function loadRestoreDiff(): Promise<void> {
-  const seq = ++restoreDiffRequestSeq
-  restoreDiff.value = null
-  restoreDiffError.value = null
-  restoreDiffIsCurrent.value = false
-  restoreDiffNoBaseline.value = false
-  const target = restoreTargetId.value
-  // The newest snapshot is the closest representation of the live/current
-  // config. Without it (or when the target IS the current snapshot) there is
-  // nothing to compare — but that outcome must still be stated explicitly
-  // (C2), never left as an empty box.
-  const latest = snapshots.value.at(0)?.id as string | undefined
-  if (!target || !latest) {
-    restoreDiffNoBaseline.value = true
-    return
-  }
-  if (target === latest) {
-    restoreDiffIsCurrent.value = true
-    return
-  }
-  restoreDiffLoading.value = true
-  try {
-    const { data, error } = await withTimeout((signal) =>
-      api.POST('/api/v1/pipelines/{pipeline_id}/snapshots/diff', {
-        params: { path: { pipeline_id: pipelineId } },
-        body: { snapshot_a_id: latest, snapshot_b_id: target },
-        signal,
-      }),
-    )
-    // C2/M6: an earlier dialog's response must not land after a later one.
-    if (seq !== restoreDiffRequestSeq) return
-    if (error) {
-      console.warn('[PipelineEditorView] failed to load restore diff', formatApiError(error))
-      restoreDiffError.value = formatApiError(error)
-      return
-    }
-    restoreDiff.value = data ?? null
-  } catch (e: unknown) {
-    if (seq !== restoreDiffRequestSeq) return
-    console.warn('[PipelineEditorView] failed to load restore diff', formatApiError(e))
-    restoreDiffError.value = formatApiError(e)
-  } finally {
-    if (seq === restoreDiffRequestSeq) restoreDiffLoading.value = false
-  }
-}
+const timelineRef = ref<InstanceType<typeof PipelineSnapshotTimeline> | null>(null)
 
-/**
- * FAR-1816: turn a restore refusal into human language. The server refuses a
- * restore that would weaken a HITL gate, strip a node-bound guardrail, or pin
- * another team's connector — those must read as plain sentences, never the raw
- * server string. Any UNCLASSIFIED refusal gets generic human copy too (the
- * detail is logged for diagnostics); the raw server text is never rendered.
- */
-function describeRestoreRefusal(err: unknown): string {
-  const raw = formatApiError(err)
-  if (/connector_team_mismatch/i.test(raw)) {
-    return t('views.PipelineEditorView.historic_restore_blocked_connector')
-  }
-  if (/gate weakening denied/i.test(raw)) {
-    return t('views.PipelineEditorView.historic_restore_blocked_hitl')
-  }
-  if (/guardrail/i.test(raw)) {
-    return t('views.PipelineEditorView.historic_restore_blocked_guardrail')
-  }
-  // M8: never surface the raw server string as user-facing copy.
-  console.warn('[PipelineEditorView] restore refused', raw)
-  return t('views.PipelineEditorView.historic_restore_failed_generic')
-}
-
-async function openRestoreConfirm(snapshotId?: string, snapshotVersion?: number): Promise<void> {
-  // Reuse the same unsaved-changes guard the "view historic version" path
-  // runs: restoring replaces the live graph, so unsaved edits must not be
-  // silently discarded.
-  if (isGraphDirty.value && !(await confirmLeaveUnsaved())) return
-  restoreTargetId.value = snapshotId ?? resolvedSnapshotId.value
-  restoreTargetVersion.value = snapshotVersion ?? viewSnapshot.value?.snapshot_version ?? null
-  restoreError.value = null
-  restoreDiff.value = null
-  restoreDiffError.value = null
-  showRestoreConfirm.value = true
-  void loadRestoreDiff()
-}
-
-async function confirmRestore(): Promise<void> {
-  const snapshotId = restoreTargetId.value ?? resolvedSnapshotId.value
-  if (!snapshotId) return
-  const restoredVersion = restoreTargetVersion.value ?? viewSnapshot.value?.snapshot_version ?? null
-  restoreLoading.value = true
-  restoreError.value = null
-  try {
-    const { data, error } = await withTimeout((signal) =>
-      api.POST('/api/v1/pipelines/{pipeline_id}/snapshots/{snapshot_id}/rollback', {
-        params: { path: { pipeline_id: pipelineId, snapshot_id: snapshotId } },
-        signal,
-      }),
-    )
-    if (error) {
-      restoreError.value = describeRestoreRefusal(error)
-      return
-    }
-    const createdVersion = (data as { snapshot_version?: number } | null)?.snapshot_version ?? null
-    showRestoreConfirm.value = false
-    setRestoreNotice(restoreSuccessNotice(restoredVersion, createdVersion))
-    // A restore replays this version into the LIVE graph and creates a new
-    // version from it — reload the graph, the catalog (for the version chip)
-    // and the timeline (so the new version shows as a rollback entry), then
-    // land back in the latest editor with the historic banner gone.
-    await loadGraph()
-    await loadCatalog()
-    await timelineRef.value?.reload()
-    viewLatest()
-  } catch (e: unknown) {
-    restoreError.value = describeRestoreRefusal(e)
-  } finally {
-    restoreLoading.value = false
-  }
-}
+const {
+  restoreDiffSummary,
+  restoreSeverityLabel,
+  loadRestoreDiff,
+  openRestoreConfirm,
+  confirmRestore,
+} = usePipelineRestore({
+  pipelineId,
+  snapshots,
+  resolvedSnapshotId,
+  viewSnapshot,
+  isGraphDirty,
+  confirmLeaveUnsaved,
+  loadGraph,
+  loadCatalog,
+  viewLatest,
+  timelineRef,
+  setRestoreNotice,
+  restoreSuccessNotice,
+  state: {
+    showRestoreConfirm,
+    restoreLoading,
+    restoreError,
+    restoreTargetId,
+    restoreTargetVersion,
+    restoreDiff,
+    restoreDiffLoading,
+    restoreDiffError,
+    restoreDiffIsCurrent,
+    restoreDiffNoBaseline,
+  },
+})
 
 // --- Copy link (banner action) --------------------------------------------
 const linkCopied = ref(false)

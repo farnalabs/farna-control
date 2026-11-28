@@ -98,8 +98,20 @@ describe('AssistantPanel docked height (FAR-2547)', () => {
 
     expect(tabs[0].attributes('aria-selected')).toBe('true')
     expect(tabs[0].classes()).toContain('text-primary-text')
+    // The active and inactive halves are now mutually exclusive: the inactive
+    // border colour lives in `inactive-class`, so it can never over-beat the
+    // active border through Tailwind's emitted order.
+    expect(tabs[0].classes()).toContain('border-primary')
+    expect(tabs[0].classes()).not.toContain('border-transparent')
     expect(tabs[1].attributes('aria-selected')).toBe('false')
     expect(tabs[1].classes()).not.toContain('text-primary-text')
+    expect(tabs[1].classes()).toContain('border-transparent')
+    expect(tabs[1].classes()).not.toContain('border-primary')
+    // Every tab controls a real tabpanel that points back at it.
+    expect(tabs[0].attributes('aria-controls')).toBe('assistant-tab-panel-chat')
+    const panel = wrapper.get('#assistant-tab-panel-chat')
+    expect(panel.attributes('role')).toBe('tabpanel')
+    expect(panel.attributes('aria-labelledby')).toBe('assistant-tab-chat')
 
     await tabs[1].trigger('click')
     expect(wrapper.findAll('[role="tab"]')[1].attributes('aria-selected')).toBe('true')

@@ -38,8 +38,8 @@
  * Variant map (PrimeVue flags):
  *   primary        -> default severity, solid
  *   secondary      -> severity="secondary" + outlined
- *   secondary-text -> severity="secondary" + text (the secondary severity at
- *                     rest: Aura surface.500 / surface.400)
+ *   secondary-text -> severity="secondary" + text (the secondary severity's
+ *                     ink, see the token route below)
  *   ghost          -> text
  *   link           -> PrimeVue's `link` flag (transparent hover, underlined
  *                     label on hover) - deliberately distinct from `text`
@@ -67,8 +67,12 @@
  * specificity instead (`.p-button.ui-button-*` vs `.p-button`).
  *
  * `secondary-text` is the text-button form of `secondary`: it keeps the
- * secondary severity's resting colour instead of the primary one. `link` is the
- * underlined-on-hover action the `text` flag does not render.
+ * secondary severity's resting colour instead of the primary one. The secondary
+ * severity's label ink is routed through `--muted-foreground` via the token
+ * bridge (`src/lib/primevue-theme.ts`), for BOTH the outlined (`secondary`) and
+ * text (`secondary-text`) variants: Aura's own surface-scale value measured
+ * 4.39:1 on the light `bg-muted/30` card, below the WCAG AA floor (FAR-2764).
+ * `link` is the underlined-on-hover action the `text` flag does not render.
  *
  * The `warning` variant is solid (PrimeVue `severity="warn"`), using the Aura
  * warn background/colour token pair. An outlined warning action is reachable
@@ -176,6 +180,8 @@ const VARIANT_CLASS: Record<ButtonVariant, string | undefined> = {
   'secondary-text': undefined,
   ghost: undefined,
   link: undefined,
+  // Solid danger only: an OUTLINED danger keeps PrimeVue's severity ink, so it
+  // must not receive the solid fill class (see `variantClass` below).
   danger: undefined,
   warning: undefined,
   'danger-text': 'ui-button-danger-text',
@@ -189,7 +195,12 @@ const severity = computed(() => variantFlags.value.severity)
 const outlined = computed(() => props.outlined ?? variantFlags.value.outlined)
 const text = computed(() => variantFlags.value.text)
 const link = computed(() => variantFlags.value.link)
-const variantClass = computed(() => VARIANT_CLASS[props.variant])
+const variantClass = computed(() => {
+  // A SOLID danger button paints with the AA-safe fill tokens; the outlined
+  // form keeps PrimeVue's severity styling (its ink is not this fill).
+  if (props.variant === 'danger') return outlined.value ? undefined : 'ui-button-danger'
+  return VARIANT_CLASS[props.variant]
+})
 
 // Both compact sizes render PrimeVue `small` (the 0.75rem label); `xs` adds the
 // class that pins its own 1.75rem row and padding (see the style block).
@@ -310,23 +321,50 @@ defineExpose({ el, focus })
 }
 
 /* Destructive ink with a destructive/10 hover tint (the delete/remove icon
-   action). A PrimeVue severity tint would use Aura's own red scale, not ours. */
+   action). A PrimeVue severity tint would use Aura's own red scale, not ours.
+   The ink is `--destructive-text`, the text-SAFE token (WCAG AA on the panel
+   fill), not `--destructive`, so a labelled use stays legible. */
 .p-button.ui-button-danger-text {
   background: transparent;
   border-color: transparent;
-  color: hsl(var(--destructive));
+  color: hsl(var(--destructive-text));
 }
 
 .p-button.ui-button-danger-text:not(:disabled):hover {
   background: hsl(var(--destructive) / 0.1);
   border-color: transparent;
-  color: hsl(var(--destructive));
+  color: hsl(var(--destructive-text));
 }
 
 .p-button.ui-button-danger-text:not(:disabled):active {
   background: hsl(var(--destructive) / 0.1);
   border-color: transparent;
-  color: hsl(var(--destructive));
+  color: hsl(var(--destructive-text));
+}
+
+/* Solid danger (confirmation confirms). Aura's red-500 fill with white ink is
+   3.76:1 in light mode, below WCAG AA; `--destructive-fill` /
+   `--destructive-foreground` is the AA-safe pair `style.css` documents for a
+   text-bearing destructive fill, so every solid danger button is safe by
+   construction rather than only the sites that remember the token classes. */
+.p-button.ui-button-danger {
+  background: hsl(var(--destructive-fill));
+  border-color: hsl(var(--destructive-fill));
+  color: hsl(var(--destructive-foreground));
+}
+
+.p-button.ui-button-danger:not(:disabled):hover {
+  background: hsl(var(--destructive-fill));
+  border-color: hsl(var(--destructive-fill));
+  color: hsl(var(--destructive-foreground));
+  filter: brightness(0.95);
+}
+
+.p-button.ui-button-danger:not(:disabled):active {
+  background: hsl(var(--destructive-fill));
+  border-color: hsl(var(--destructive-fill));
+  color: hsl(var(--destructive-foreground));
+  filter: brightness(0.9);
 }
 
 /* Default foreground ink with an accent hover - the confirmation pair's

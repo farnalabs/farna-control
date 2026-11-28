@@ -56,6 +56,7 @@
           @click="exportTranscript"
           title="Export Transcript"
           :aria-label="$t('components.assistant.export_transcript')"
+          data-testid="assistant-tabbar-export"
         >
           <template #icon>
             <svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true" focusable="false">
@@ -74,6 +75,7 @@
           @click="store.setPanelState('docked')"
           title="Dock"
           :aria-label="$t('components.assistant.dock_panel')"
+          data-testid="assistant-tabbar-dock"
         >
           <template #icon>
             <svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true" focusable="false">
@@ -90,6 +92,7 @@
           @click="store.setPanelState('floating')"
           title="Undock"
           :aria-label="$t('components.assistant.undock_panel')"
+          data-testid="assistant-tabbar-undock"
         >
           <template #icon>
             <svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true" focusable="false">
@@ -108,6 +111,7 @@
           @click="store.setPanelState('maximised')"
           title="Maximise"
           :aria-label="$t('components.assistant.maximise')"
+          data-testid="assistant-tabbar-maximise"
         >
           <template #icon>
             <svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true" focusable="false">
@@ -123,6 +127,7 @@
           @click="store.setPanelState('docked')"
           title="Minimise"
           :aria-label="$t('components.assistant.minimise')"
+          data-testid="assistant-tabbar-minimise"
         >
           <template #icon>
             <svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true" focusable="false">
@@ -138,6 +143,7 @@
           @click="store.setPanelState('closed')"
           title="Close"
           :aria-label="$t('components.assistant.close_panel')"
+          data-testid="assistant-tabbar-close"
         >
           <template #icon>
             <svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true" focusable="false">
@@ -177,19 +183,42 @@
             class="assistant-chat-tabs"
             :tabs="assistantTabs"
             :ariaLabel="$t('components.assistant.AssistantPanel.assistant')"
+            id-prefix="assistant-tab"
+            testid-prefix="assistant-tab"
+            panel-id-prefix="assistant-tab-panel"
             list-class="flex items-center border-b px-2"
-            tab-class="px-3 py-2 text-xs font-medium transition-colors motion-reduce:transition-none border-b-2 border-transparent text-muted-foreground hover:text-foreground"
+            tab-class="px-3 py-2 text-xs font-medium transition-colors motion-reduce:transition-none border-b-2"
             active-class="text-primary-text border-primary"
+            inactive-class="border-transparent text-muted-foreground hover:text-foreground"
           />
-          <AssistantChat v-show="activeTab === 'chat'" ref="chatRef" />
-          <AssistantSkillManager v-if="activeTab === 'skills'" />
+          <AssistantChat
+            v-show="activeTab === 'chat'"
+            id="assistant-tab-panel-chat"
+            ref="chatRef"
+            role="tabpanel"
+            aria-labelledby="assistant-tab-chat"
+          />
+          <AssistantSkillManager
+            v-if="activeTab === 'skills'"
+            id="assistant-tab-panel-skills"
+            role="tabpanel"
+            aria-labelledby="assistant-tab-skills"
+          />
           <div
             v-show="activeTab === 'sessions'"
+            id="assistant-tab-panel-sessions"
             class="flex-1 overflow-auto p-2"
+            role="tabpanel"
+            aria-labelledby="assistant-tab-sessions"
           >
             <AssistantSessionDrawer @select-session="activeTab = 'chat'" />
           </div>
-          <AssistantContextSources v-show="activeTab === 'sources'" />
+          <AssistantContextSources
+            v-show="activeTab === 'sources'"
+            id="assistant-tab-panel-sources"
+            role="tabpanel"
+            aria-labelledby="assistant-tab-sources"
+          />
       </div>
     </div>
 

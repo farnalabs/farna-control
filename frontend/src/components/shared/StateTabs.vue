@@ -144,6 +144,13 @@ const props = withDefaults(
      * tab is active).
      */
     activeClass?: string
+    /**
+     * The class applied to the inactive tabs only. Mutually exclusive with
+     * `activeClass`, so a caller's strip never has to rely on stylesheet order
+     * to decide which colour wins (e.g. `border-transparent` in `tabClass`
+     * over-beating `border-primary` in `activeClass`).
+     */
+    inactiveClass?: string
   }>(),
   {
     size: 'default',
@@ -231,12 +238,13 @@ function panelFor(tab: StateTab): string | undefined {
 function resolveTabClass(tab: StateTab): string[] {
   const active = isActive(tab)
   if (props.tabClass !== undefined) {
-    return active && props.activeClass ? [props.tabClass, props.activeClass] : [props.tabClass]
+    if (active) return props.activeClass ? [props.tabClass, props.activeClass] : [props.tabClass]
+    return props.inactiveClass ? [props.tabClass, props.inactiveClass] : [props.tabClass]
   }
   return [
     BASE_CLASS,
     SIZE_CLASS[props.size],
-    active ? (props.activeClass ?? ACTIVE_CLASS) : INACTIVE_CLASS,
+    active ? (props.activeClass ?? ACTIVE_CLASS) : (props.inactiveClass ?? INACTIVE_CLASS),
   ]
 }
 
