@@ -498,6 +498,11 @@ class TestCollectionFeatureFlag:
         resp = client.post(f"/api/v1/libraries/collections/{uuid.uuid4()}/publish")
         assert resp.status_code == 404
 
+    def test_version_create_flag_disabled_returns_404(self) -> None:
+        client, _ = _build_client_flag(_principal(), enabled=False)
+        resp = client.post(f"/api/v1/libraries/collections/{uuid.uuid4()}/versions")
+        assert resp.status_code == 404
+
 
 # ---------------------------------------------------------------------------
 # FAR-2839: install / uninstall are ungated (authoring-only flag)
@@ -615,6 +620,60 @@ class TestCollectionInstallIsNotGated:
             json={"name": "Bespoke", "slug": "bespoke"},
         )
         assert resp.status_code == 404
+
+
+class TestCollectionUpdateAndUpgradeAreNotGated:
+    """Update preview and upgrade are CONSUMPTION, so the flag never gates them.
+
+    A default organisation that installed a shipped collection must be able to
+    see that a newer published version exists and apply it (FAR-2839), for the
+    same reason it can install and uninstall it.
+    """
+
+    def test_update_preview_succeeds_with_the_flag_disabled(self) -> None:
+        client, _ = _build_client_flag(_principal(), enabled=False)
+        report = {
+            "update_available": False,
+            "current_version": "1.0",
+            "available_version": None,
+            "available_version_id": None,
+            "delta": None,
+            "warnings": [],
+        }
+        with patch(
+            "farna.api.routes.library.detect_collection_update",
+            new_callable=AsyncMock,
+            return_value=report,
+        ):
+            resp = client.get(
+                f"/api/v1/libraries/collections/{uuid.uuid4()}/installs/{uuid.uuid4()}/update",
+            )
+        assert resp.status_code == 200, resp.text
+        assert resp.json()["update_available"] is False
+
+    def test_upgrade_succeeds_with_the_flag_disabled(self) -> None:
+        client, _ = _build_client_flag(_principal(), enabled=False)
+        install_id = uuid.uuid4()
+        report = {
+            "install_id": str(install_id),
+            "from_version": "1.0",
+            "to_version": "1.1",
+            "reconciled": [{"slug": "s1", "entity_type": "schema", "entity_id": str(uuid.uuid4())}],
+            "preserved": [],
+            "reported": [],
+            "warnings": [],
+        }
+        with patch(
+            "farna.api.routes.library.upgrade_collection",
+            new_callable=AsyncMock,
+            return_value=report,
+        ):
+            resp = client.post(
+                f"/api/v1/libraries/collections/{uuid.uuid4()}/installs/{install_id}/upgrade",
+            )
+        assert resp.status_code == 200, resp.text
+        assert resp.json()["install_id"] == str(install_id)
+        assert resp.json()["to_version"] == "1.1"
 
 
 # ---------------------------------------------------------------------------
