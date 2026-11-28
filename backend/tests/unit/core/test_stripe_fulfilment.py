@@ -1,5 +1,7 @@
 """Tests for farna.core.stripe_fulfilment — idempotent purchase fulfilment."""
 
+import asyncio
+import threading
 from collections.abc import Generator
 from datetime import UTC, datetime, timedelta
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -18,10 +20,16 @@ from farna.core.license import (
 from farna.core.license_signing import LicenseSigningError, _add_months
 from farna.core.registry.crypto import generate_keypair
 from farna.core.stripe_fulfilment import (
+    REASON_LICENCE_EMAIL_FAILED,
+    REASON_LICENCE_GENERATION_FAILED,
     REASON_STARTS_AT_IN_PAST,
     REASON_STARTS_AT_MALFORMED,
     REASON_STARTS_AT_TOO_FAR_AHEAD,
+    BillingPeriod,
+    FulfilmentInProgressError,
+    LicenceNotDeliveredError,
     StartsAtRejectedError,
+    _leases,
     _licence_email_html,
     _licence_email_text,
     _processed_event_ids,
@@ -51,9 +59,11 @@ def _make_settings() -> Settings:
 @pytest.fixture(autouse=True)
 def _reset_key_and_events() -> Generator[None, None, None]:
     _processed_event_ids.clear()
+    _leases.clear()
     set_public_key(_TEST_PUB)
     yield
     _processed_event_ids.clear()
+    _leases.clear()
     set_public_key(_LICENSE_PUBLIC_KEY_HEX)
 
 
@@ -134,20 +144,23 @@ class TestFulfilTeamPurchase:
     async def test_email_failure_leaves_event_unclaimed_for_retry(self) -> None:
         """Transient SMTP failure must NOT claim the event (FAR-180): the key is
         only emailed, never persisted, so a claimed-but-unemailed event would be
-        permanently lost. A failed send returns None with the event unclaimed,
-        and a later Stripe retry re-attempts the email successfully."""
+        permanently lost. A failed send raises with the event unclaimed
+        (FAR-2864), and a later Stripe retry re-attempts it successfully."""
         settings = _make_settings()
-        with patch(
-            "farna.core.stripe_fulfilment.send_email",
-            new=MagicMock(side_effect=EmailSendingError("smtp down")),
-        ) as mock_fail:
-            first = await fulfil_team_purchase(
+        with (
+            patch(
+                "farna.core.stripe_fulfilment.send_email",
+                new=MagicMock(side_effect=EmailSendingError("smtp down")),
+            ) as mock_fail,
+            pytest.raises(LicenceNotDeliveredError) as raised,
+        ):
+            await fulfil_team_purchase(
                 settings,
                 event_id="evt_retry",
                 customer_email="bob@acme.com",
                 org_name="Acme",
             )
-        assert first is None
+        assert raised.value.reason == REASON_LICENCE_EMAIL_FAILED
         assert mock_fail.call_count == 1
         # Event NOT claimed — a Stripe retry must be able to re-attempt.
         assert "evt_retry" not in _processed_event_ids
@@ -167,7 +180,7 @@ class TestFulfilTeamPurchase:
         validation = parse_and_verify(second)
         assert validation.valid is True
 
-    async def test_license_generation_failure_returns_none_and_does_not_claim(self) -> None:
+    async def test_license_generation_failure_raises_and_does_not_claim(self) -> None:
         settings = _make_settings()
         with (
             patch(
@@ -175,14 +188,15 @@ class TestFulfilTeamPurchase:
                 side_effect=LicenseSigningError("no key"),
             ),
             patch("farna.core.stripe_fulfilment.send_email", new=MagicMock()) as mock_send,
+            pytest.raises(LicenceNotDeliveredError) as raised,
         ):
-            result = await fulfil_team_purchase(
+            await fulfil_team_purchase(
                 settings,
                 event_id="evt_3",
                 customer_email="bob@acme.com",
                 org_name="Acme",
             )
-        assert result is None
+        assert raised.value.reason == REASON_LICENCE_GENERATION_FAILED
         mock_send.assert_not_called()
         # Event NOT claimed — a Stripe retry can still fulfil it later.
         assert "evt_3" not in _processed_event_ids
@@ -199,7 +213,7 @@ class TestFulfilTeamPurchase:
         is a different authority, so ``parse_and_verify`` rejects it. Emailing
         such a key would deliver a licence the product rejects on upload, and
         claiming the event would tell Stripe the purchase was fulfilled — so the
-        failure path must fail CLOSED (return None, no email, no claim) and let
+        failure path must fail CLOSED (raise, no email, no claim) and let
         Stripe re-attempt once the deployment is corrected.
         """
         settings = _make_settings()
@@ -212,8 +226,9 @@ class TestFulfilTeamPurchase:
                     new=MagicMock(return_value=True),
                 ) as mock_send,
                 caplog.at_level("ERROR", logger="farna.core.stripe_fulfilment"),
+                pytest.raises(LicenceNotDeliveredError),
             ):
-                result = await fulfil_team_purchase(
+                await fulfil_team_purchase(
                     settings,
                     event_id="evt_unverifiable",
                     customer_email="bob@acme.com",
@@ -221,7 +236,6 @@ class TestFulfilTeamPurchase:
                 )
         finally:
             set_public_key(_TEST_PUB)
-        assert result is None
         mock_send.assert_not_called()
         assert "evt_unverifiable" not in _processed_event_ids
         # FAR-2099: the misconfigured-keypair warning carries the SAME
@@ -474,3 +488,118 @@ class TestFulfilmentWithChosenStart:
         assert start in html_body
         assert "It becomes active on" in html_body
         assert f"It becomes active on {start}" in text_body
+
+
+# ---------------------------------------------------------------------------
+# FAR-2863 / FAR-2864 — renewal periods, leases and redelivery
+# ---------------------------------------------------------------------------
+
+
+async def _fulfil(event_id: str, **kwargs: object) -> str | None:
+    return await fulfil_team_purchase(
+        _make_settings(),
+        event_id=event_id,
+        customer_email="bob@acme.com",
+        org_name="Acme",
+        **kwargs,
+    )
+
+
+_SEND = "farna.core.stripe_fulfilment.send_email"
+
+
+class TestRenewalPeriod:
+    async def test_the_key_covers_exactly_the_billed_period(self) -> None:
+        start = datetime.now(UTC) - timedelta(days=1)
+        end = start + timedelta(days=366)
+
+        with patch(_SEND, new=MagicMock(return_value=True)) as mock_send:
+            key = await _fulfil(
+                "evt_period",
+                billing_period=BillingPeriod(start=start, end=end),
+                starts_at="2000-01-01",
+            )
+
+        assert key is not None
+        data = parse_and_verify(key).license_data
+        assert data is not None
+        assert data.starts_at == start.isoformat()
+        assert data.expires_at == end.isoformat()
+        assert data.term == 12
+        assert "It becomes active on" not in mock_send.call_args.args[4]
+
+    def test_a_short_period_is_never_rounded_down_to_a_zero_term(self) -> None:
+        start = datetime(2027, 1, 1, tzinfo=UTC)
+
+        assert BillingPeriod(start=start, end=start + timedelta(days=3)).months == 1
+
+
+class TestRedeliveryAndConcurrency:
+    async def test_a_start_valid_when_paid_is_still_valid_on_a_later_retry(self) -> None:
+        paid_at = datetime.now(UTC) - timedelta(days=2)
+
+        key = await _fulfil("evt_late", starts_at=paid_at.date().isoformat(), purchased_at=paid_at, send_key_email=False)
+
+        assert key is not None
+
+    async def test_repeat_mints_for_one_event_share_a_licence_id(self) -> None:
+        """An at-least-once repeat is recognisably the same licence."""
+        first = await _fulfil("evt_same", send_key_email=False)
+        _processed_event_ids.clear()
+        second = await _fulfil("evt_same", send_key_email=False)
+        other = await _fulfil("evt_other_id", send_key_email=False)
+
+        assert first is not None
+        assert second is not None
+        assert other is not None
+        ids = [parse_and_verify(key).license_data.licence_id for key in (first, second, other)]
+        assert ids[0] == ids[1]
+        assert ids[0] != ids[2]
+
+    async def test_a_concurrent_delivery_neither_sends_nor_reports_delivery(self) -> None:
+        sending = threading.Event()
+        finish = threading.Event()
+
+        def _slow_send(*_args: object) -> bool:
+            sending.set()
+            return finish.wait(timeout=30)
+
+        with patch(_SEND, new=MagicMock(side_effect=_slow_send)) as mock_send:
+            first = asyncio.create_task(_fulfil("evt_concurrent"))
+            try:
+                assert await asyncio.to_thread(sending.wait, 30)
+                with pytest.raises(FulfilmentInProgressError):
+                    await _fulfil("evt_concurrent")
+                assert "evt_concurrent" not in _processed_event_ids
+            finally:
+                finish.set()
+            assert await first is not None
+            assert await _fulfil("evt_concurrent") is None
+
+        assert mock_send.call_count == 1
+
+    @pytest.mark.parametrize("failure", [EmailSendingError("smtp down"), RuntimeError("boom"), asyncio.CancelledError()])
+    async def test_the_lease_is_released_however_the_attempt_ends(self, failure: BaseException) -> None:
+        with (
+            patch("farna.core.stripe_fulfilment.email_team_license", new=AsyncMock(side_effect=failure)),
+            pytest.raises(type(failure)),
+        ):
+            await _fulfil("evt_release")
+
+        assert "evt_release" not in _leases
+        assert "evt_release" not in _processed_event_ids
+
+    async def test_a_lease_abandoned_by_a_crash_expires(self) -> None:
+        _leases["evt_crashed"] = ("dead-holder", 0.0)
+
+        assert await _fulfil("evt_crashed", send_key_email=False) is not None
+
+    async def test_delivery_by_the_previous_holder_is_seen_under_the_lease(self) -> None:
+        with (
+            patch("farna.core.stripe_fulfilment._is_event_claimed", new=AsyncMock(side_effect=[False, True])),
+            patch(_SEND, new=MagicMock()) as mock_send,
+        ):
+            assert await _fulfil("evt_handover") is None
+
+        mock_send.assert_not_called()
+        assert "evt_handover" not in _leases

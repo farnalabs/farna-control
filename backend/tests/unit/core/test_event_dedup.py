@@ -5,7 +5,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
-from farna.core.event_dedup import claim_event_id, is_event_claimed
+from farna.core.event_dedup import acquire_lease, claim_event_id, is_event_claimed, release_lease
 from farna.settings import Settings
 
 _VALID_32 = "a" * 32
@@ -226,3 +226,85 @@ class TestRedis:
                 fallback=fallback,
                 log_namespace="stripe.test",
             )
+
+
+async def _acquire(settings: Settings, leases: dict[str, tuple[str, float]], ttl: int = 60) -> str | None:
+    return await acquire_lease(settings, "evt_l", key_prefix=_PREFIX, ttl_seconds=ttl, fallback=leases, log_namespace="stripe.test")
+
+
+async def _release(settings: Settings, leases: dict[str, tuple[str, float]], token: str) -> None:
+    await release_lease(settings, "evt_l", token, key_prefix=_PREFIX, fallback=leases, log_namespace="stripe.test")
+
+
+class TestLease:
+    async def test_local_lease_excludes_until_its_owner_releases_it(self) -> None:
+        settings = _make_settings()
+        leases: dict[str, tuple[str, float]] = {}
+
+        token = await _acquire(settings, leases)
+        assert token is not None
+        assert await _acquire(settings, leases) is None
+        await _release(settings, leases, "not-the-owner")
+        assert await _acquire(settings, leases) is None
+        await _release(settings, leases, token)
+        assert await _acquire(settings, leases) is not None
+
+    async def test_redis_lease_is_set_nx_with_the_ttl_and_released_by_owner(self) -> None:
+        client = _redis_client()
+        client.eval = AsyncMock(return_value=1)
+        settings = _make_settings("redis://localhost:6379/0")
+        with patch("farna.core.event_dedup.Redis.from_url", new=MagicMock(return_value=client)):
+            token = await _acquire(settings, {})
+            assert token is not None
+            client.set.assert_awaited_once_with("stripe:test:evt_l", token, nx=True, ex=60)
+            await _release(settings, {}, token)
+
+        script, key_count, key, owner = client.eval.await_args.args
+        assert "get" in script
+        assert (key_count, key, owner) == (1, "stripe:test:evt_l", token)
+
+    async def test_redis_lease_held_elsewhere_is_refused(self) -> None:
+        client = _redis_client()
+        client.set.return_value = None
+        with patch("farna.core.event_dedup.Redis.from_url", new=MagicMock(return_value=client)):
+            assert await _acquire(_make_settings("redis://localhost:6379/0"), {}) is None
+
+    async def test_redis_errors_fall_back_and_never_raise(self) -> None:
+        client = _redis_client()
+        client.set.side_effect = ConnectionError("down")
+        client.eval = AsyncMock(side_effect=ConnectionError("down"))
+        settings = _make_settings("redis://localhost:6379/0")
+        leases: dict[str, tuple[str, float]] = {}
+        with patch("farna.core.event_dedup.Redis.from_url", new=MagicMock(return_value=client)):
+            token = await _acquire(settings, leases)
+            assert token is not None
+            assert await _acquire(settings, leases) is None
+            await _release(settings, leases, token)
+            await _release(settings, leases, "unknown-token")
+
+        assert not leases
+
+    async def test_a_malformed_redis_url_falls_back(self) -> None:
+        settings = _make_settings("redis://localhost:6379/0")
+        leases: dict[str, tuple[str, float]] = {}
+        with patch("farna.core.event_dedup.Redis.from_url", new=MagicMock(side_effect=ValueError("bad url"))):
+            token = await _acquire(settings, leases)
+            assert token is not None
+            await _release(settings, leases, token)
+            await _release(settings, leases, token)
+
+        assert not leases
+
+    @pytest.mark.parametrize("operation", ["set", "eval"])
+    async def test_cancellation_propagates(self, operation: str) -> None:
+        client = _redis_client()
+        client.eval = AsyncMock(return_value=1)
+        getattr(client, operation).side_effect = asyncio.CancelledError
+        settings = _make_settings("redis://localhost:6379/0")
+
+        async def _round_trip() -> None:
+            await _acquire(settings, {})
+            await _release(settings, {}, "token")
+
+        with patch("farna.core.event_dedup.Redis.from_url", new=MagicMock(return_value=client)), pytest.raises(asyncio.CancelledError):
+            await _round_trip()
