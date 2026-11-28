@@ -60,6 +60,7 @@ from farna.api.middleware.sensitive_mask import (
     resolve_and_reject_mask_sentinels,
 )
 from farna.api.models.team_visibility import TeamVisibilityMixin
+from farna.api.pagination_params import invalid_cursor_http_exception, validate_page
 from farna.api.team_scope import (
     TeamScopedResource,
     resolve_pipeline_team_scope,
@@ -3225,6 +3226,10 @@ async def list_pipelines_endpoint(
     # API keys; roles are clamped to the key's live membership.
     principal: TenantPrincipal = require_permission_any_credential(_CODE_PIPELINE_LIST),
 ) -> PipelineListResponse:
+    # FAR-2860: both query parameters are caller-controlled. Validate them
+    # before the transaction so a bad cursor/page is a typed 400 and never a
+    # database error (or an uncaught ValueError) reported as a 5xx.
+    validate_page(page)
     try:
         async with session.begin():
             await _set_rls_context(session, principal)
@@ -3242,6 +3247,11 @@ async def list_pipelines_endpoint(
                 team_id=getattr(principal, "team_id", None),
                 organisation_id=principal.organisation_id,
             )
+    except ValueError as exc:
+        mapped_cursor_error = invalid_cursor_http_exception(exc) if cursor is not None else None
+        if mapped_cursor_error is None:
+            raise
+        raise mapped_cursor_error from None
     except ProgrammingError as exc:
         _raise_db_migration_error(exc)
 

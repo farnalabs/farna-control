@@ -26,6 +26,7 @@ from farna.api.middleware.sensitive_mask import (
     merge_masked_config_json,
 )
 from farna.api.models.team_visibility import TeamVisibilityMixin
+from farna.api.pagination_params import invalid_cursor_http_exception, validate_page
 from farna.api.team_scope import validate_owner_team_for_create, validate_team_transition_for_update
 from farna.auth.dependencies import get_current_tenant_user
 from farna.auth.jwt import TenantPrincipal
@@ -466,6 +467,10 @@ async def list_connectors_endpoint(
 ) -> ConnectorListResponse:
     if include_in_dev:
         require_in_dev_operator(principal, "connector.list.in_dev")
+    # FAR-2860: caller-controlled paging input is validated before the query, so
+    # a bad cursor/page is a typed 400 rather than an uncaught ValueError (500)
+    # or an overflowing offset surfaced as a 503 "database unavailable".
+    validate_page(page)
     try:
         async with session.begin():
             await set_rls_org(session, principal.organisation_id)
@@ -477,6 +482,11 @@ async def list_connectors_endpoint(
                 cursor=cursor,
                 excluded_tiers=[] if include_in_dev else None,
             )
+    except ValueError as exc:
+        mapped_cursor_error = invalid_cursor_http_exception(exc) if cursor is not None else None
+        if mapped_cursor_error is None:
+            raise
+        raise mapped_cursor_error from None
     except IntegrityError:
         logger.exception(_CODE_CONNECTORS_LIST_CONNECTORS_ENDPOINT)
         raise HTTPException(
