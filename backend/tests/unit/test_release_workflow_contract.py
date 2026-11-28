@@ -1326,7 +1326,10 @@ def test_release_builds_the_deb_from_the_release_bundle() -> None:
     workflow = _release_workflow()
     job = workflow["jobs"]["linux-deb"]
     assert job["uses"] == "./.github/workflows/linux-deb.yml"
-    assert set(job["needs"]) == {"release", "bundle"}
+    # FAR-2745: `resume-artefacts` is an additional need so the job can be
+    # skipped on a PROVEN resume cache hit (pinned separately); the deb is still
+    # built from `bundle`, never from anywhere else.
+    assert set(job["needs"]) == {"release", "bundle", "resume-artefacts"}
     condition = " ".join(str(job["if"]).split())
     assert "inputs.mode == 'cut' || inputs.mode == 'recut'" in condition
     assert "needs.bundle.result == 'success'" in condition
