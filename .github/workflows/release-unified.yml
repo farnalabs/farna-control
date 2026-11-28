@@ -5359,6 +5359,65 @@ jobs:
           # tarball plus its manifest/checksum files for cut/recut.
           subject-path: release-artefacts/*
 
+      # -----------------------------------------------------------------------
+      # FAR-2745 (B3): store the immutable final artefact set ONCE per
+      # (version, cut commit), after attestation, so a later resume restores
+      # those bytes and proves them instead of rebuilding the notarized DMGs.
+      # Cache keys are immutable: a key that already exists is never
+      # overwritten, so a re-run must never attempt to save it again.
+      # -----------------------------------------------------------------------
+      - name: Stage the immutable final artefact set for the resume cache
+        if: inputs.mode == 'cut' || inputs.mode == 'recut'
+        shell: bash
+        env:
+          VERSION: ${{ inputs.version }}
+        run: |
+          set -euo pipefail
+          mkdir -p release-final-artefacts
+          # Exactly the final cross-platform set final-release-manifest produced
+          # - never the SBOM or the Beta Windows installer, which are not part
+          # of a resumable Alpha release.
+          for artefact in \
+            "farna-control-${VERSION}-linux-amd64.tar.gz" \
+            "FarnaControl-${VERSION}-macos-arm64.dmg" \
+            "FarnaControl-${VERSION}-macos-x86_64.dmg" \
+            "farna-control-${VERSION}-compose.tar.gz" \
+            "farna-control_${VERSION}_amd64.deb" \
+            SHA256SUMS \
+            RELEASE_MANIFEST.json \
+            RELEASE_MANIFEST.json.sig; do
+            test -s "release-artefacts/${artefact}"
+            cp -- "release-artefacts/${artefact}" "release-final-artefacts/${artefact}"
+          done
+
+      - name: Probe for an existing immutable artefact cache entry
+        id: cache-probe
+        if: inputs.mode == 'cut' || inputs.mode == 'recut'
+        uses: actions/cache/restore@0400d5f644dc74513175e3cd8d07132dd4860809 # v4.2.4
+        with:
+          # lookup-only checks the exact key without downloading anything.
+          key: release-final-artefacts-${{ inputs.version }}-${{ needs.release.outputs.target_sha }}
+          path: release-final-artefacts
+          lookup-only: true
+
+      - name: Save the immutable artefact set under its single (version, commit) key
+        id: cache-save
+        if: (inputs.mode == 'cut' || inputs.mode == 'recut') && steps.cache-probe.outputs.cache-hit != 'true'
+        uses: actions/cache/save@0400d5f644dc74513175e3cd8d07132dd4860809 # v4.2.4
+        with:
+          key: release-final-artefacts-${{ inputs.version }}-${{ needs.release.outputs.target_sha }}
+          path: release-final-artefacts
+
+      - name: Keep the original cached bytes when the key already exists
+        if: (inputs.mode == 'cut' || inputs.mode == 'recut') && steps.cache-probe.outputs.cache-hit == 'true'
+        shell: bash
+        env:
+          VERSION: ${{ inputs.version }}
+          CUT_SHA: ${{ needs.release.outputs.target_sha }}
+        run: |
+          set -euo pipefail
+          echo "::notice::release-final-artefacts-${VERSION}-${CUT_SHA} is already cached; keeping the original attested bytes and not re-saving the key."
+
       - name: Validate image digest outputs
         if: inputs.mode == 'cut' || inputs.mode == 'recut' || inputs.mode == 'promote'
         env:
