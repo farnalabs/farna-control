@@ -2910,14 +2910,26 @@ def test_release_job_reuses_proven_rc_images_on_resume() -> None:
     for output_name in ("all_in_one_digest", "backend_digest", "frontend_digest", "runner_opencode_digest"):
         assert f"output_name={output_name}" in script, f"the image-reuse step does not emit {output_name}"
     assert 'echo "${output_name}=${digest}" >> "$GITHUB_OUTPUT"' in script
-    # FAR-2745 (M4): the attestation proof binds to release-unified.yml at THIS
-    # cut commit. Without --signer-workflow any builder's attestation would
-    # satisfy the check; without --source-digest any release that ever attested
-    # the same subject digest would. This fails against the old `--repo`-only
-    # invocation.
+    # FAR-2745 (C1): the reused bytes are pinned by the immutable RC tag and the
+    # signer, NOT by a source digest. The digest is read from the immutable
+    # v<version>-rcN tag (whose identity resume-proof re-proved), and
+    # --signer-workflow proves release-unified.yml produced the attestation.
+    # --source-digest is deliberately ABSENT: an attestation's recorded source
+    # digest is the ATTESTING RUN's github.sha (the main commit at dispatch),
+    # never the version-bump merge commit that becomes the cut commit, so the
+    # flag can never match on a cut resume and aborted every one of them.
     assert "--signer-workflow farnalabs/farna-control/.github/workflows/release-unified.yml" in script
-    assert "--source-digest" in script
-    assert reuse["env"]["CUT_SHA"] == "${{ steps.resume-proof.outputs.cut_sha }}"
+    # Assert on executed lines, not the explanatory comments that name the flag.
+    executed = "\n".join(line for line in script.splitlines() if not line.lstrip().startswith("#"))
+    assert "--source-digest" not in executed
+    # The digest comes from the tag, and the tag is the proven existing RC tag.
+    assert 'reference="ghcr.io/$image_name:$TAG"' in script
+    assert 'case "$TAG" in' in script
+    assert 'v"${VERSION}"-rc[0-9]*' in script
+    assert reuse["env"]["RC_TAG"] == "${{ steps.resume-proof.outputs.rc_tag }}"
+    # Nothing in this step may bind to the cut commit any more.
+    assert "CUT_SHA" not in reuse.get("env", {})
+    assert "CUT_SHA" not in script
     # A skipped rebuild must fail closed, not degrade into a silent pass.
     assert "|| true" not in script
     assert "continue-on-error" not in str(reuse)

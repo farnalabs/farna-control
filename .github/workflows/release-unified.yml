@@ -2781,9 +2781,6 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           VERSION: ${{ inputs.version }}
           RC_TAG: ${{ steps.resume-proof.outputs.rc_tag }}
-          # FAR-2745 (M4): the cut commit the images were built at, threaded in
-          # so the attestation proof binds to the exact source this release cut.
-          CUT_SHA: ${{ steps.resume-proof.outputs.cut_sha }}
           REGISTRY_USER: ${{ github.actor }}
           IMAGE_NAMESPACE: farnalabs/farna-control
         shell: bash
@@ -2801,13 +2798,6 @@ jobs:
               exit 1
               ;;
           esac
-          # FAR-2745 (M4): the attestation proof needs the exact cut commit the
-          # images were built at, so a proven digest can be tied to THIS release
-          # cut rather than to any run that ever attested the same subject.
-          if [ -z "${CUT_SHA:-}" ]; then
-            echo "::error::No proven cut commit is available to bind the image attestations to; refusing to reuse images."
-            exit 1
-          fi
 
           echo "${GH_TOKEN}" | docker login ghcr.io -u "$REGISTRY_USER" --password-stdin
 
@@ -2836,16 +2826,19 @@ jobs:
               exit 1
             fi
             subject="oci://ghcr.io/$image_name@$digest"
-            # FAR-2745 (M4): prove not only that SOME attestation exists, but
-            # that release-unified.yml produced it for THIS cut commit. Without
-            # --signer-workflow any builder's attestation would satisfy the
-            # check; without --source-digest any release that ever attested the
-            # same subject digest would.
+            # FAR-2745 (C1): the reused bytes are pinned by the immutable tag and
+            # the signer, NOT by a source digest. The digest is read from the
+            # v<version>-rcN tag whose identity resume-proof re-proved, and
+            # --signer-workflow proves release-unified.yml produced the
+            # attestation. --source-digest is deliberately absent: an
+            # attestation's recorded source digest is the ATTESTING RUN's
+            # github.sha (the main commit at dispatch), never the version-bump
+            # merge commit that becomes the cut commit, so it can never equal
+            # the cut commit and would fail every cut resume.
             if ! gh attestation verify "$subject" \
               --repo "${GITHUB_REPOSITORY}" \
-              --signer-workflow farnalabs/farna-control/.github/workflows/release-unified.yml \
-              --source-digest "${CUT_SHA}"; then
-              echo "::error::Resume cannot prove release-unified.yml build provenance for ${subject} at cut commit ${CUT_SHA}; refusing to reuse it. Fix the failing stage or cut a new RC - never resume over unproven bytes."
+              --signer-workflow farnalabs/farna-control/.github/workflows/release-unified.yml; then
+              echo "::error::Resume cannot prove release-unified.yml build provenance for ${subject}; refusing to reuse it. Fix the failing stage or cut a new RC - never resume over unproven bytes."
               exit 1
             fi
             echo "${output_name}=${digest}" >> "$GITHUB_OUTPUT"
