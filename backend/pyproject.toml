@@ -114,6 +114,9 @@ dependencies = [
     "redis>=8.1,<9",
     "saq[web]==0.26.5",
     "aiohttp>=3.14.3",
+    # Time zone database for zoneinfo where the OS ships none (Windows). The
+    # licence start-date limit is judged on the seller calendar (FAR-2876).
+    "tzdata>=2024.1",
 ]
 
 [project.urls]

@@ -126,6 +126,24 @@ def _invoice_event_with_subscription(event_id: str, subscription: str | None) ->
     return event
 
 
+def _first_purchase_with_parent(event_id: str, parent: object) -> dict:
+    """A first-purchase ``invoice.paid`` in the 2025-03-31.basil and later shape.
+
+    No top-level ``subscription``: Stripe states what raised the invoice in
+    ``parent``.
+    """
+    event = _invoice_event(event_id)
+    obj = event["data"]["object"]
+    obj["billing_reason"] = "subscription_create"
+    obj["parent"] = parent
+    obj["lines"] = {"data": [{"parent": {"type": "subscription_item_details", "subscription_item_details": {"proration": False}}}]}
+    return event
+
+
+def _subscription_parent(subscription: object) -> dict:
+    return {"type": "subscription_details", "subscription_details": {"subscription": subscription, "metadata": {}}}
+
+
 @pytest.fixture
 def client() -> Generator[TestClient, None, None]:
     app.dependency_overrides[get_settings] = _make_stripe_settings
@@ -344,6 +362,57 @@ class TestRenewalModeFromEvent:
         data = parse_and_verify(license_key).license_data
         assert data is not None
         assert data.renewal_mode == RENEWAL_MODE_MANUAL
+
+    @pytest.mark.parametrize("subscription", ["sub_123", {"id": "sub_123", "object": "subscription"}])
+    def test_subscription_invoice_in_the_parent_shape_mints_auto_renewal(self, fulfilment_client: TestClient, subscription: object) -> None:
+        """FAR-2875: newer API versions name the subscription only under ``parent``."""
+        license_key = self._fulfil(
+            fulfilment_client,
+            _first_purchase_with_parent("evt_parent_sub", _subscription_parent(subscription)),
+        )
+
+        data = parse_and_verify(license_key).license_data
+        assert data is not None
+        assert data.renewal_mode == RENEWAL_MODE_AUTO
+
+    @pytest.mark.parametrize(
+        "parent",
+        [
+            None,
+            "not-a-dict",
+            {"type": "quote_details", "quote_details": {"quote": "qt_1"}, "subscription_details": None},
+            {"type": "quote_details", "subscription_details": {"subscription": "sub_123"}},
+            {"type": "subscription_details", "subscription_details": None},
+            _subscription_parent(None),
+            _subscription_parent(""),
+            _subscription_parent({"object": "subscription"}),
+        ],
+        ids=[
+            "no-parent",
+            "parent-not-an-object",
+            "quote-parent",
+            "wrong-parent-type",
+            "no-subscription-details",
+            "null-subscription",
+            "blank-subscription",
+            "expanded-without-id",
+        ],
+    )
+    def test_an_invoice_whose_parent_names_no_subscription_mints_manual_renewal(self, fulfilment_client: TestClient, parent: object) -> None:
+        event = _first_purchase_with_parent("evt_parent_none", parent)
+        event["data"]["object"]["billing_reason"] = "manual"
+
+        license_key = self._fulfil(fulfilment_client, event)
+
+        data = parse_and_verify(license_key).license_data
+        assert data is not None
+        assert data.renewal_mode == RENEWAL_MODE_MANUAL
+
+    @pytest.mark.parametrize("shape", ["legacy", "parent"])
+    def test_the_operator_alert_names_the_subscription_in_both_shapes(self, shape: str) -> None:
+        event = _invoice_event_with_subscription("evt_alert_sub", "sub_123") if shape == "legacy" else _first_purchase_with_parent("evt_alert_sub", _subscription_parent("sub_123"))
+
+        assert ("Subscription", "sub_123") in stripe_webhook._alert_detail_lines(event)
 
 
 class TestWebhookDisabled:
