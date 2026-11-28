@@ -1271,3 +1271,36 @@ class TestTrendQueriesOrgLevelScope:
         # Org-level values only — NOT the org+team sum (14 runs / $7.00).
         assert counts["run_count"] == self._ORG_RUN_COUNT
         assert spend["total_spend_usd"] == 5.0
+
+
+class TestAdminDashboardSummaryAlias:
+    """GET /api/v1/admin/dashboard/summary (FAR-2861).
+
+    The admin alias used to call the public ROUTE HANDLER as a plain function.
+    That left the handler's FastAPI defaults unresolved: ``days`` arrived as the
+    ``Query`` object, so the ``1 <= days <= 90`` check raised
+    ``TypeError: '<=' not supported between instances of 'int' and 'Query'`` and
+    the authenticated fuzz recorded a 500. It now calls the shared builder with
+    explicit arguments.
+    """
+
+    def test_alias_returns_the_summary_payload(self) -> None:
+        try:
+            client = _client_for_session(_make_mock_session())
+            response = client.get("/api/v1/admin/dashboard/summary")
+        finally:
+            app.dependency_overrides.clear()
+
+        assert response.status_code == 200
+        body = response.json()
+        assert "total_runs" in body
+        assert "run_counts_by_status" in body
+
+    def test_alias_rejects_non_admin(self) -> None:
+        try:
+            client = _client_for_session(_make_mock_session(), org_role="viewer")
+            response = client.get("/api/v1/admin/dashboard/summary")
+        finally:
+            app.dependency_overrides.clear()
+
+        assert response.status_code == 403

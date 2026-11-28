@@ -2612,3 +2612,16 @@ def test_patch_connector_row_gone_at_write_time_returns_404(client: TestClient) 
 
     assert resp.status_code == 404, resp.text
     assert resp.json()["detail"] == "Connector not found"
+
+
+def test_list_rejects_an_invalid_cursor_with_422(client: TestClient) -> None:
+    """FAR-2861: ``?cursor=notacursor`` is a client error (422), not a 500.
+
+    ``CursorPaginator.decode_cursor`` raises ``ValueError("Invalid cursor
+    value")``; this route's local ``except Exception`` arm used to collapse it
+    into a 500 (the authenticated fuzz's ``GET /api/v1/connectors?cursor=notacursor``
+    finding).
+    """
+    resp = client.get("/api/v1/connectors?cursor=notacursor")
+    assert resp.status_code == 422
+    assert resp.json()["detail"] == "Invalid cursor"

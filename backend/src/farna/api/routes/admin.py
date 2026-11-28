@@ -33,6 +33,7 @@ from farna.api.db_error_handling import handle_db_errors, raise_lock_timeout_con
 from farna.api.dependencies import (
     deny_break_glass_mint,
     get_db_session,
+    get_plan_context,
     require_entitlement,
     require_permission,
     require_system_or_org_admin,
@@ -48,7 +49,7 @@ from farna.core.audit_coverage import audited
 from farna.core.audit_logger import append_audit_event
 from farna.core.eval_engine.okr import track_okr_progress
 from farna.core.eval_engine.regression import VALID_TRENDS, detect_regressions
-from farna.core.feature_flags import resolve_plan_context
+from farna.core.feature_flags import PlanContext, resolve_plan_context
 from farna.core.hitl_manager.overdue_warning import get_overdue_claims
 from farna.core.lifecycle_map.journeys import dismiss_journey, restore_journey
 from farna.core.principals import is_service_account
@@ -2575,11 +2576,16 @@ async def admin_delete_team(
 async def admin_dashboard_summary(
     current_user: TenantPrincipal = Depends(get_current_tenant_user),
     session: AsyncSession = Depends(get_db_session),
+    plan: PlanContext = Depends(get_plan_context),
 ) -> dict[str, object]:
     _require_admin(current_user, "view dashboard summary")
-    from farna.api.routes.dashboard import dashboard_summary as _dashboard_summary
+    from farna.api.routes.dashboard import build_dashboard_summary
 
-    return await _dashboard_summary(session=session, principal=current_user)
+    # Call the shared builder, never the route handler: the handler's
+    # ``days: Query(...)`` default is a FastAPI marker, not a value, so calling
+    # it as a plain function left ``days`` as a Query object and the alias
+    # answered 500 on every request.
+    return await build_dashboard_summary(session=session, principal=current_user, plan=plan, days=None)
 
 
 # ── SAQ Queue Metrics (API-only, plan F7) ─────────────────────────────────

@@ -3495,3 +3495,16 @@ class TestBenignSignaturesSurface:
         ``error_detail_contains`` would match any detail for that code."""
         with pytest.raises(ValidationError, match="accept ONLY the keys"):
             PipelineUpdate.model_validate({"benign_signatures": [{"error_code": "agent.failed", "detail_contains": "rebase conflict"}]})
+
+
+def test_list_rejects_an_invalid_cursor_with_422(client: TestClient) -> None:
+    """FAR-2861: ``?cursor=notacursor`` is a client error (422), not a 500.
+
+    ``CursorPaginator.decode_cursor`` raises ``ValueError("Invalid cursor
+    value")`` for a malformed opaque cursor. The route used to let it reach the
+    generic handler, which answered 500 (the authenticated fuzz's
+    ``GET /api/v1/pipelines?cursor=notacursor`` finding).
+    """
+    resp = client.get("/api/v1/pipelines?cursor=notacursor")
+    assert resp.status_code == 422
+    assert resp.json()["detail"] == "Invalid cursor"

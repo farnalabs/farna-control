@@ -457,7 +457,9 @@ async def _response_in_tx(session: AsyncSession, ci: ConnectorInstance) -> Conne
 @router.get("", responses={401: {"description": "Unauthorized"}})
 @handle_db_errors(_CODE_CONNECTORS_LIST_CONNECTORS_ENDPOINT)
 async def list_connectors_endpoint(
-    page: int = Query(1, ge=1),
+    # Bounded: ``page`` becomes a SQL OFFSET, and an unbounded int overflows
+    # asyncpg's int8 binding with a 503 instead of the 422 a client error earns.
+    page: int = Query(1, ge=1, le=1_000_000),
     page_size: int = Query(20, ge=1, le=100),
     cursor: str | None = Query(default=None),
     include_in_dev: bool = Query(default=False, description="Include in_dev tier items (default excludes them)"),
@@ -477,6 +479,14 @@ async def list_connectors_endpoint(
                 cursor=cursor,
                 excluded_tiers=[] if include_in_dev else None,
             )
+    except ValueError as exc:
+        # ``CursorPaginator.decode_cursor`` raises exactly this for a malformed
+        # opaque cursor. That is a client error (422), not a server fault: the
+        # fuzzer's ``?cursor=notacursor`` used to fall through to this route's
+        # generic 500 arm. Any other ValueError still propagates unchanged.
+        if str(exc) != "Invalid cursor value":
+            raise
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail="Invalid cursor") from None
     except IntegrityError:
         logger.exception(_CODE_CONNECTORS_LIST_CONNECTORS_ENDPOINT)
         raise HTTPException(

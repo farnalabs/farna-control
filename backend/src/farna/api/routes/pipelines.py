@@ -3216,7 +3216,10 @@ def _pipeline_list_item(pipeline: Pipeline) -> PipelineResponse:
 @handle_db_errors("pipelines.list")
 async def list_pipelines_endpoint(
     session: Annotated[AsyncSession, Depends(get_db_session)],
-    page: Annotated[int, Query(ge=1)] = 1,
+    # Bounded: ``page`` becomes a SQL OFFSET (``(page - 1) * page_size``), and an
+    # unbounded int overflows asyncpg's int8 binding with a 503. 1e6 * 100 is
+    # still far inside int64, and far beyond any real page.
+    page: Annotated[int, Query(ge=1, le=1_000_000)] = 1,
     page_size: Annotated[int, Query(ge=1, le=100)] = 20,
     cursor: Annotated[str | None, Query()] = None,
     include_archived: Annotated[bool, Query()] = False,
@@ -3242,6 +3245,14 @@ async def list_pipelines_endpoint(
                 team_id=getattr(principal, "team_id", None),
                 organisation_id=principal.organisation_id,
             )
+    except ValueError as exc:
+        # ``CursorPaginator.decode_cursor`` raises exactly this for a malformed
+        # opaque cursor. That is a client error (422), not a server fault: the
+        # fuzzer's ``?cursor=notacursor`` used to fall through to the generic
+        # 500 handler. Any other ValueError still propagates unchanged.
+        if str(exc) != "Invalid cursor value":
+            raise
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail="Invalid cursor") from None
     except ProgrammingError as exc:
         _raise_db_migration_error(exc)
 

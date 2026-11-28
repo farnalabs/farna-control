@@ -676,7 +676,9 @@ def _to_response(
 @router.get("", responses={401: {"description": "Unauthorized"}})
 @handle_db_errors(_CODE_MODEL_BACKENDS_LIST_MODEL)
 async def list_model_backends_endpoint(
-    page: int = Query(1, ge=1),
+    # Bounded: ``page`` becomes a SQL OFFSET, and an unbounded int overflows
+    # asyncpg's int8 binding with a 503 instead of the 422 a client error earns.
+    page: int = Query(1, ge=1, le=1_000_000),
     page_size: int = Query(20, ge=1, le=100),
     include_in_dev: bool = Query(default=False, description="Include in_dev tier items (default excludes them)"),
     session: AsyncSession = Depends(get_db_session),
@@ -1223,7 +1225,9 @@ async def get_model_backend_endpoint(
 @handle_db_errors(_CODE_MODEL_BACKENDS_PIPELINE_REFS)
 async def list_pipeline_references_endpoint(
     backend_id: uuid.UUID,
-    page: int = Query(1, ge=1),
+    # Bounded: ``page`` becomes a SQL OFFSET, and an unbounded int overflows
+    # asyncpg's int8 binding with a 503 instead of the 422 a client error earns.
+    page: int = Query(1, ge=1, le=1_000_000),
     page_size: int = Query(20, ge=1, le=100),
     session: AsyncSession = Depends(get_db_session),
     principal: TenantPrincipal = require_permission(_PERM_MODEL_BACKEND_LIST),

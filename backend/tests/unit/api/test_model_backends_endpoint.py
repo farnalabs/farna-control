@@ -2200,3 +2200,15 @@ def test_get_does_not_report_an_ignored_legacy_endpoint_for_an_incapable_provide
     body = resp.json()
     assert body["base_url"] is None
     assert "base_url" not in body["default_params"]
+
+
+def test_list_rejects_a_page_that_would_overflow_int64(client: TestClient) -> None:
+    """FAR-2861: a huge ``page`` is a client error (422), not a 503.
+
+    ``page`` becomes ``(page - 1) * page_size`` and is bound as a Postgres
+    ``BIGINT`` offset. Unbounded, asyncpg raised ``DataError: value out of int64
+    range`` and the route answered 503 after ~10s (the authenticated fuzz's
+    ``?page=99999999999999999999999999`` finding).
+    """
+    resp = client.get("/api/v1/model-backends?page=99999999999999999999999999")
+    assert resp.status_code == 422

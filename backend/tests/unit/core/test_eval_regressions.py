@@ -326,17 +326,28 @@ class TestDetectRegressionsDirect:
         pipeline_id = uuid.UUID("00000000-0000-0000-0000-000000000030")
         await detect_regressions(session, _ORG_ID, days=7, pipeline_id=pipeline_id)
 
-        bound = session.execute.call_args[0][1]
+        query, bound = session.execute.call_args[0]
+        assert "CAST(:pipeline_id AS uuid)" in str(query)
         assert bound["pipeline_id"] == pipeline_id
 
-    async def test_pipeline_id_none_bound(self) -> None:
-        """Without pipeline_id the query param is bound as None."""
+    async def test_pipeline_id_none_is_cast_so_asyncpg_can_infer_the_type(self) -> None:
+        """The None pipeline filter must still pin the parameter's SQL type.
+
+        Regression (FAR-2861): the query used to bind ``pipeline_id=None`` into
+        ``(:pipeline_id IS NULL OR r.pipeline_id = :pipeline_id)`` with no cast.
+        asyncpg could not infer the type of the parameter
+        (``AmbiguousParameterError``), which SQLAlchemy surfaced as a
+        ``ProgrammingError`` and the route answered as a 501 after a ~20s
+        prepare/retry — the authenticated fuzz's ``/admin/evals/regressions``
+        timeout. The explicit cast is what makes the None binding preparable.
+        """
         session = _make_mock_session()
         session.execute.return_value = _make_result(all_value=[])
 
         await detect_regressions(session, _ORG_ID, days=7)
 
-        bound = session.execute.call_args[0][1]
+        query, bound = session.execute.call_args[0]
+        assert "CAST(:pipeline_id AS uuid)" in str(query)
         assert bound["pipeline_id"] is None
 
     # ── trend filter ────────────────────────────────────────────────────
