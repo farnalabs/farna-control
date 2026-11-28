@@ -2657,3 +2657,150 @@ def test_release_holds_a_pending_notarization_instead_of_publishing_it() -> None
     verify_script = next(step["run"] for step in verify["steps"] if step.get("id") == "verify")
     assert 'xcrun stapler validate "$dmg"' in verify_script
     assert 'tickets_verified="false"' in verify_script
+
+
+# ---------------------------------------------------------------------------
+# FAR-2745: a failed cut/recut publication is RESUMED from the existing RC tag
+# and its already-built immutable artefacts, never by minting a new RC and
+# never by rebuilding the notarized bytes. These are structural pins: the real
+# guards are executed in tests/unit/test_promote_resume.py and the release-job
+# guards in tests/unit/test_deploy_workflow_rehearsal.py.
+# ---------------------------------------------------------------------------
+
+_RESUME_INPUT_DOC = "docs/release-process.md"
+_RESUME_PROOF_STEP = "Prove the existing RC tag for a resumed cut or recut"
+_RESUME_IMAGES_STEP = "Reuse the existing RC images after proving them (resume only)"
+
+
+def _dispatch_inputs() -> dict[str, Any]:
+    workflow = _release_workflow()
+    dispatch = workflow.get("on") or workflow.get(True)
+    assert isinstance(dispatch, dict), "release-unified.yml has no workflow_dispatch trigger"
+    return dict(dispatch["workflow_dispatch"]["inputs"])
+
+
+def test_resume_input_is_documented_for_cut_and_recut() -> None:
+    resume = _dispatch_inputs()["resume"]
+    assert resume["type"] == "boolean"
+    assert resume["default"] is False
+    description = str(resume["description"])
+    # The promote resume keeps its wording; the cut/recut resume is named too.
+    assert "mode=promote" in description
+    assert "mode=cut/recut" in description
+    assert "target_sha" in description
+
+    header = _release_workflow_text().split("jobs:", 1)[0]
+    assert "resume=true" in header
+    assert "FAR-2745" in header
+
+
+def test_resume_guard_refuses_every_non_genuine_cut_or_recut_resume() -> None:
+    workflow = _release_workflow()
+    script = _step(workflow, "resolve-target", "Resolve the target commit (pin or origin/main)")["run"]
+
+    assert 'elif [ "$MODE" = "cut" ] || [ "$MODE" = "recut" ]; then' in script
+    for failure_code in (
+        "resume_target_sha_required",
+        "resume_version_promoted",
+        "resume_rc_tag_missing",
+        "resume_rc_tag_ambiguous",
+        "resume_rc_tag_not_annotated",
+        "resume_rc_tag_mismatch",
+        "resume_rc_tag_query_failed",
+    ):
+        assert failure_code in script, f"resolve-target never refuses with '{failure_code}'"
+    # An unsupported mode (dry-run) is still refused loudly, with its own reason.
+    assert "resume_unsupported_mode" in script
+    assert "A dry-run publishes nothing and must never resume." in script
+
+
+@pytest.mark.parametrize(
+    "step_name",
+    [
+        "Validate prior release cut state (cut only)",
+        "Establish release publication hold (cut only)",
+        "Prepare exact cut commit through protected main (cut only)",
+        "Cut release candidate and freeze main",
+        "Recut from current main",
+    ],
+)
+def test_release_job_skips_bump_and_tag_steps_on_resume(step_name: str) -> None:
+    condition = str(_step(_release_workflow(), "release", step_name).get("if", ""))
+    assert "inputs.resume != true" in condition
+    assert "inputs.mode == 'cut'" in condition or "inputs.mode == 'recut'" in condition
+
+
+def test_release_job_proves_the_existing_rc_tag_on_resume() -> None:
+    step = _step(_release_workflow(), "release", _RESUME_PROOF_STEP)
+    condition = str(step.get("if", ""))
+    assert "inputs.resume == true" in condition
+    assert "inputs.mode == 'cut'" in condition
+    assert "inputs.mode == 'recut'" in condition
+    assert step.get("shell") == "bash"
+
+    script = step["run"]
+    for failure_code in (
+        "resume_rc_tag_missing",
+        "resume_rc_tag_ambiguous",
+        "resume_rc_tag_not_annotated",
+        "resume_rc_tag_mismatch",
+        "resume_checkout_mismatch",
+    ):
+        assert failure_code in script, f"the resume proof never refuses with '{failure_code}'"
+    assert 'git ls-remote --tags origin "refs/tags/v${VERSION}-rc*"' in script
+    assert 'git checkout --detach "$TARGET_SHA"' in script
+    assert 'echo "rc_tag=${RC_TAG}" >> "$GITHUB_OUTPUT"' in script
+    assert 'echo "cut_sha=${TARGET_SHA}" >> "$GITHUB_OUTPUT"' in script
+    # A resume proves an existing tag; it must never create or move one.
+    assert "git tag" not in script
+    assert "git push" not in script
+
+
+def test_release_job_reuses_proven_rc_images_on_resume() -> None:
+    workflow = _release_workflow()
+    publish = _step(workflow, "release", "Publish container images to GHCR")
+    assert "inputs.resume != true" in str(publish.get("if", ""))
+
+    reuse = _step(workflow, "release", _RESUME_IMAGES_STEP)
+    condition = str(reuse.get("if", ""))
+    assert "inputs.resume == true" in condition
+    assert "inputs.mode == 'cut'" in condition
+    assert "inputs.mode == 'recut'" in condition
+
+    script = reuse["run"]
+    assert "docker buildx imagetools inspect" in script
+    assert "gh attestation verify" in script
+    assert "oci://" in script
+    assert "^sha256:[0-9a-f]{64}$" in script
+    for output_name in ("all_in_one_digest", "backend_digest", "frontend_digest", "runner_opencode_digest"):
+        assert f"output_name={output_name}" in script, f"the image-reuse step does not emit {output_name}"
+    assert 'echo "${output_name}=${digest}" >> "$GITHUB_OUTPUT"' in script
+    # A skipped rebuild must fail closed, not degrade into a silent pass.
+    assert "|| true" not in script
+    assert "continue-on-error" not in str(reuse)
+
+
+def test_release_job_image_digest_outputs_survive_resume() -> None:
+    outputs = _release_workflow()["jobs"]["release"]["outputs"]
+    assert outputs["rc_tag"] == "${{ steps.rc-output.outputs.rc_tag }}"
+    assert outputs["target_sha"] == "${{ steps.rc-output.outputs.target_sha }}"
+    assert outputs["target_pinned"] == "${{ steps.rc-output.outputs.target_pinned }}"
+    for digest_output in ("all_in_one_digest", "backend_digest", "frontend_digest", "runner_opencode_digest"):
+        expression = outputs[digest_output]
+        assert "steps.publish_images.outputs" in expression
+        assert "steps.resume_images.outputs" in expression
+
+
+def test_release_process_documents_cut_recut_resume_and_cache_key() -> None:
+    docs = (REPO_ROOT / _RESUME_INPUT_DOC).read_text(encoding="utf-8")
+
+    assert "### Resuming a failed cut or recut publication" in docs
+    assert "-f mode=cut -f version=0.4.0 -f target_sha=<cut-commit> -f resume=true" in docs
+    assert "never mints a new tag" in docs
+    # The durable store and its single key are the part-B contract.
+    assert "release-final-artefacts-<version>-<cut-sha>" in docs
+    assert "10 GB" in docs
+    assert "generated_at" in docs
+    assert "gh attestation verify <file> --repo farnalabs/farna-control --signer-workflow farnalabs/farna-control/.github/workflows/release-unified.yml" in docs
+    assert "A HELD release is still owned by `macos-staple-retry.yml`" in docs
+    assert "never crosses a version bump" in docs
