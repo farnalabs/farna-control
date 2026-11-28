@@ -3652,9 +3652,17 @@ jobs:
       # FAR-2579 - the validated .deb. Downloaded beside (not into)
       # release-artefacts so only the package itself joins the release set; its
       # own .sha256 is checked here and the release SHA256SUMS below covers it.
+      #
+      # FAR-2745 (C1): download by the LITERAL artefact name the producer
+      # (linux-deb.yml, and the resume job's re-upload) always uses, never by
+      # `needs.linux-deb.outputs.deb_artifact`. On a resume `linux-deb` is
+      # skipped, so that output is EMPTY, and an empty `name:` makes
+      # actions/download-artifact fetch EVERY artefact into per-artefact
+      # subdirectories - the flat `sha256sum --check sha256` below would then
+      # never find the .deb and no manifest could ever be produced.
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
-          name: ${{ needs.linux-deb.outputs.deb_artifact }}
+          name: farna-control-deb-${{ inputs.version }}-amd64
           path: deb-artefacts
       - name: Stage the validated .deb into the release set
         env:
@@ -3889,7 +3897,11 @@ jobs:
   # ---------------------------------------------------------------------------
   publish-release:
     name: Create GitHub Release
-    needs: [release, final-release-manifest, attest-artefacts, linux-deb, macos-installer, verify-notarization-tickets]
+    # FAR-2745 (C2): `resume-artefacts` is a need so the dependency guard can see
+    # whether this run is a PROVEN resume (its result and proven_hit output),
+    # which is the only state in which a skipped linux-deb / macos-installer is
+    # legitimate. On a normal cut/recut that job is skipped and does not matter.
+    needs: [release, resume-artefacts, final-release-manifest, attest-artefacts, linux-deb, macos-installer, verify-notarization-tickets]
     # FAR-2573: the ticket gate above is a hard need. If it could not run to a
     # conclusion the publication state is UNKNOWN, so the job fails closed in
     # its dependency guard; if it ran and found no ticket, publication is HELD
@@ -3936,24 +3948,60 @@ jobs:
           LINUX_DEB_RESULT: ${{ needs.linux-deb.result }}
           MACOS_RESULT: ${{ needs.macos-installer.result }}
           NOTARIZATION_RESULT: ${{ needs.verify-notarization-tickets.result }}
+          # FAR-2745 (C2): a proven resume skips the two build jobs, so their
+          # `skipped` result is acceptable ONLY here - bound to a SUCCESSFUL
+          # resume job that emitted proven_hit=true. Any other state must still
+          # be `success`.
+          RESUME: ${{ inputs.resume }}
+          RESUME_RESULT: ${{ needs.resume-artefacts.result }}
+          PROVEN_HIT: ${{ needs.resume-artefacts.outputs.proven_hit }}
         shell: bash
         run: |
           set -euo pipefail
           # macos-installer is a reusable workflow call; its conclusion is the
           # called workflow's overall conclusion. On a healthy run the API
-          # reports 'success'. Accept only 'success' for every dependency.
+          # reports 'success'.
           #
           # verify-notarization-tickets must also have succeeded: if it could
           # not report a verdict, the ticket state is UNKNOWN and publishing
           # unverified bytes is exactly the FAR-2573 defect. A missing ticket is
           # a *reported* 'false' from that job, never a failed result.
-          for job in "release=$RELEASE_RESULT" "final-release-manifest=$MANIFEST_RESULT" "attest-artefacts=$ATTEST_RESULT" "linux-deb=$LINUX_DEB_RESULT" "macos-installer=$MACOS_RESULT" "verify-notarization-tickets=$NOTARIZATION_RESULT"; do
+          #
+          # FAR-2745 (C2): `linux-deb` and `macos-installer` are DELIBERATELY
+          # skipped on a proven resume - their proven bytes were restored from
+          # the immutable cache by `resume-artefacts` instead of rebuilt. So
+          # their result may be `skipped` ONLY when the resume job itself
+          # SUCCEEDED with proven_hit=true; otherwise it must be `success`, and
+          # a failed resume satisfies neither. Mirror this two-branch shape in
+          # final-release-manifest.
+          is_proven_resume=false
+          if [ "${RESUME:-false}" = "true" ] && [ "${RESUME_RESULT:-}" = "success" ] && [ "${PROVEN_HIT:-}" = "true" ]; then
+            is_proven_resume=true
+          fi
+
+          # Jobs that must always have succeeded, resume or not.
+          for job in "release=$RELEASE_RESULT" "final-release-manifest=$MANIFEST_RESULT" "attest-artefacts=$ATTEST_RESULT" "verify-notarization-tickets=$NOTARIZATION_RESULT"; do
             name="${job%%=*}"
             result="${job#*=}"
             if [ "$result" != "success" ]; then
               echo "::error::Publication dependency '$name' did not succeed (result: $result) - refusing to publish."
               exit 1
             fi
+          done
+
+          # Build jobs that a PROVEN resume legitimately skips.
+          for job in "linux-deb=$LINUX_DEB_RESULT" "macos-installer=$MACOS_RESULT"; do
+            name="${job%%=*}"
+            result="${job#*=}"
+            if [ "$result" = "success" ]; then
+              continue
+            fi
+            if [ "$result" = "skipped" ] && [ "$is_proven_resume" = "true" ]; then
+              echo "Publication dependency '$name' is skipped by a proven resume (its proven bytes were restored from the immutable artefact cache)."
+              continue
+            fi
+            echo "::error::Publication dependency '$name' did not succeed (result: $result) - refusing to publish."
+            exit 1
           done
           echo "All publication dependencies succeeded."
 
