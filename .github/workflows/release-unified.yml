@@ -1381,6 +1381,75 @@ jobs:
           echo "cut_sha=$CUT_SHA" >> "$GITHUB_OUTPUT"
 
       # -----------------------------------------------------------------------
+      # FAR-2745 (M6): a resume may only complete an UNPUBLISHED cut/recut.
+      # Refuse when publication already happened (a GitHub Release - draft or
+      # not - exists for bundle-v<version>) or is happening right now (a
+      # macos-staple-retry run for this version is queued or in progress).
+      # Fail closed: an unknown publication/staple state is a refusal, never a
+      # proceed. This runs before the RC-tag proof and before any mutation.
+      # -----------------------------------------------------------------------
+      - name: Refuse a resume of a release that is not resumable
+        id: resume-resumable
+        if: (inputs.mode == 'cut' || inputs.mode == 'recut') && inputs.resume == true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          VERSION: ${{ inputs.version }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          RELEASE_TAG="bundle-v${VERSION}"
+
+          # 1. An existing GitHub Release (published OR draft) proves this cut
+          #    already reached publication. A resume completes an unpublished
+          #    cut/recut and must never publish over an existing release.
+          release_rc=0
+          release_out="$(gh release view "$RELEASE_TAG" --repo "$REPO" 2>&1)" || release_rc=$?
+          if [ "$release_rc" -eq 0 ]; then
+            echo "::error::[resume_release_exists] GitHub Release '${RELEASE_TAG}' already exists (published or draft). A resume completes an UNPUBLISHED cut/recut and never republishes an existing release. Repair it with macos-staple-retry.yml, or cut a new RC."
+            exit 1
+          fi
+          if ! grep -qiE 'release not found|not found \(http 404\)' <<<"$release_out"; then
+            echo "::error::[resume_release_query_failed] Could not confirm whether GitHub Release '${RELEASE_TAG}' exists (gh release view exit ${release_rc}); refusing to resume on unknown publication state: $(printf '%s' "$release_out" | tr '\n' ' ')"
+            exit 1
+          fi
+          echo "No GitHub Release exists for ${RELEASE_TAG}; the cut/recut is still unpublished."
+
+          # 2. A queued or in-progress macos-staple-retry run for this version is
+          #    actively publishing a HELD release; a concurrent resume would race
+          #    it and clobber the assets it is regenerating. macos-staple-retry.yml
+          #    sets run-name to 'Retry staple v<version>', so the active runs are
+          #    filtered by the version token in the run title.
+          runs_json="$(gh run list --repo "$REPO" \
+            --workflow macos-staple-retry.yml \
+            --status queued --status in_progress --limit 100 \
+            --json databaseId,status,displayTitle 2>&1)" || {
+              echo "::error::[resume_staple_query_failed] Could not query macos-staple-retry.yml runs; refusing to resume on unknown staple state."
+              exit 1
+            }
+          active_ids="$(printf '%s' "$runs_json" | python3 -c '
+          import json, os, sys
+          try:
+              runs = json.load(sys.stdin)
+          except json.JSONDecodeError as exc:
+              sys.exit("unparseable run list: %s" % exc)
+          needle = "v" + os.environ["VERSION"]
+          active = []
+          for run in runs:
+              if run.get("status") not in ("queued", "in_progress", "requested", "waiting", "pending"):
+                  continue
+              title = run.get("displayTitle") or ""
+              if needle in title.split():
+                  active.append(str(run.get("databaseId")))
+          print(" ".join(active))
+          ')"
+          if [ -n "$active_ids" ]; then
+            echo "::error::[resume_staple_in_progress] macos-staple-retry.yml is actively publishing v${VERSION} (run ids: ${active_ids}). A resume must not race the staple retry that publishes a HELD release. Wait for it to finish (or fail) before resuming."
+            exit 1
+          fi
+          echo "No macos-staple-retry run is publishing v${VERSION}; the resume may proceed."
+
+      # -----------------------------------------------------------------------
       # FAR-2745 resume: prove, in this job, the exact RC tag the run is reusing.
       # resolve-target already refused every inconsistent combination; this step
       # re-proves the identity against the release job's own checkout so a
@@ -2712,6 +2781,9 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           VERSION: ${{ inputs.version }}
           RC_TAG: ${{ steps.resume-proof.outputs.rc_tag }}
+          # FAR-2745 (M4): the cut commit the images were built at, threaded in
+          # so the attestation proof binds to the exact source this release cut.
+          CUT_SHA: ${{ steps.resume-proof.outputs.cut_sha }}
           REGISTRY_USER: ${{ github.actor }}
           IMAGE_NAMESPACE: farnalabs/farna-control
         shell: bash
@@ -2729,6 +2801,13 @@ jobs:
               exit 1
               ;;
           esac
+          # FAR-2745 (M4): the attestation proof needs the exact cut commit the
+          # images were built at, so a proven digest can be tied to THIS release
+          # cut rather than to any run that ever attested the same subject.
+          if [ -z "${CUT_SHA:-}" ]; then
+            echo "::error::No proven cut commit is available to bind the image attestations to; refusing to reuse images."
+            exit 1
+          fi
 
           echo "${GH_TOKEN}" | docker login ghcr.io -u "$REGISTRY_USER" --password-stdin
 
@@ -2757,8 +2836,16 @@ jobs:
               exit 1
             fi
             subject="oci://ghcr.io/$image_name@$digest"
-            if ! gh attestation verify "$subject" --repo "${GITHUB_REPOSITORY}"; then
-              echo "::error::Resume cannot prove build provenance for ${subject}; refusing to reuse it. Fix the failing stage or cut a new RC - never resume over unproven bytes."
+            # FAR-2745 (M4): prove not only that SOME attestation exists, but
+            # that release-unified.yml produced it for THIS cut commit. Without
+            # --signer-workflow any builder's attestation would satisfy the
+            # check; without --source-digest any release that ever attested the
+            # same subject digest would.
+            if ! gh attestation verify "$subject" \
+              --repo "${GITHUB_REPOSITORY}" \
+              --signer-workflow farnalabs/farna-control/.github/workflows/release-unified.yml \
+              --source-digest "${CUT_SHA}"; then
+              echo "::error::Resume cannot prove release-unified.yml build provenance for ${subject} at cut commit ${CUT_SHA}; refusing to reuse it. Fix the failing stage or cut a new RC - never resume over unproven bytes."
               exit 1
             fi
             echo "${output_name}=${digest}" >> "$GITHUB_OUTPUT"
@@ -4821,13 +4908,21 @@ jobs:
   # ---------------------------------------------------------------------------
   dispatch-staple-retry:
     name: Dispatch macOS staple retry
-    needs: [publish-release, macos-installer]
+    # FAR-2745 (M6): resume-artefacts is a need so a proven resume - where
+    # macos-installer is legitimately skipped - still dispatches the staple
+    # retry over the restored DMGs the run just published.
+    needs: [publish-release, macos-installer, resume-artefacts]
     if: >-
       always() &&
       (inputs.mode == 'cut' || inputs.mode == 'recut') &&
       needs.publish-release.result == 'success' &&
       needs.publish-release.outputs.published == 'true' &&
-      needs.macos-installer.result == 'success'
+      (
+        needs.macos-installer.result == 'success' ||
+        (inputs.resume == true &&
+         needs.resume-artefacts.result == 'success' &&
+         needs.resume-artefacts.outputs.proven_hit == 'true')
+      )
     runs-on: ubicloud-standard-2
     timeout-minutes: 5
     permissions:
@@ -5571,7 +5666,12 @@ jobs:
     # `needs.preflight.result == 'success'` keeps it out of a run whose
     # discovery gate never passed: such a run created no freeze of its own, so
     # clearing anything here could only touch another release's state.
-    if: always() && (inputs.mode == 'cut' || inputs.mode == 'recut') && needs.preflight.result == 'success' && failure()
+    #
+    # FAR-2745 (M5): `inputs.resume != true` keeps a resume out ENTIRELY. A
+    # resume creates, moves and deletes nothing - in particular it never clears
+    # release-freeze, so a FAILED resume can never lift the freeze a normal cut
+    # owns. Freeze state is mutated only by a normal cut/recut, exactly as before.
+    if: always() && (inputs.mode == 'cut' || inputs.mode == 'recut') && needs.preflight.result == 'success' && inputs.resume != true && failure()
     runs-on: ubicloud-standard-2
     timeout-minutes: 10
     permissions:

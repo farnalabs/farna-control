@@ -1,5 +1,12 @@
 name: "macOS: Retry notarization stapling"
 
+# FAR-2745 (M6): a version-bearing run name so release-unified.yml can tell an
+# in-flight staple retry for a specific release apart from any other run when it
+# refuses a concurrent resume (`gh run list --json displayTitle`). Without a
+# run-name a workflow_dispatch run's title carries no version. For the scheduled
+# backstop `inputs.version` is empty, so the title is just "Retry staple".
+run-name: "Retry staple v${{ inputs.version }}"
+
 # FAR-2480 - Apple CloudKit ticket delivery lags notarization.
 #
 # `notarytool submit` permanently records a successful notarization, but the
