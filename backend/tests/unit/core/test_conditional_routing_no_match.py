@@ -3,8 +3,11 @@
 ``_make_conditional_router`` used to return the LAST conditional edge's target
 when no condition matched and there was no normal or default fallback. Which
 edge is last depends on the order the edges were declared, so an unmatched
-condition could silently skip a human review gate — reproduced on the seeded
-Demo Governance Pipeline.
+condition could silently skip a human review gate. The skip is order-dependent,
+not a property of the seeded Demo Governance Pipeline: in that seed's declared
+order the last edge is the review edge, so the old fallback routed *to* review;
+had the review edge been declared earlier, the same fallback would have skipped
+it.
 
 These tests pin the recorded scope decision:
 
@@ -154,6 +157,39 @@ def test_nested_accessor_is_not_reported_as_a_missing_top_level_field() -> None:
     assert exc_info.value.missing_field is None
 
 
+def test_wildcard_projection_is_not_reported_as_a_missing_top_level_field() -> None:
+    """``artifacts[*].status`` addresses list elements; the root is ``artifacts``."""
+    conditional = [{"condition_expression": "artifacts[*].status == 'ok'", "target": "done"}]
+    router = _make_conditional_router(conditional, [], None, source="checker")
+
+    with pytest.raises(NoMatchingConditionError) as exc_info:
+        router({"artifacts": []})
+
+    assert exc_info.value.missing_field is None
+
+
+def test_flatten_projection_is_not_reported_as_a_missing_top_level_field() -> None:
+    """``artifacts[].passed`` addresses list elements; the root is ``artifacts``."""
+    conditional = [{"condition_expression": "artifacts[].passed", "target": "done"}]
+    router = _make_conditional_router(conditional, [], None, source="checker")
+
+    with pytest.raises(NoMatchingConditionError) as exc_info:
+        router({"artifacts": []})
+
+    assert exc_info.value.missing_field is None
+
+
+def test_projection_still_reports_a_missing_root_field() -> None:
+    """A projection whose root field really is absent must still name it."""
+    conditional = [{"condition_expression": "results[*].status == 'ok'", "target": "done"}]
+    router = _make_conditional_router(conditional, [], None, source="checker")
+
+    with pytest.raises(NoMatchingConditionError) as exc_info:
+        router({"artifacts": []})
+
+    assert exc_info.value.missing_field == "results"
+
+
 # ---------------------------------------------------------------------------
 # Compiled graph: the seeded Demo Governance Pipeline shape still works
 # ---------------------------------------------------------------------------
@@ -200,8 +236,20 @@ def _governance_shape() -> dict[str, Any]:
     }
 
 
-def test_seeded_governance_shape_still_compiles() -> None:
-    assert build_graph_from_json(_governance_shape()) is not None
+async def test_seeded_governance_shape_routes_high_risk_into_review() -> None:
+    compiled = build_graph_from_json(_governance_shape())
+    initial_state: dict[str, Any] = {
+        "run_context": {"cancelled": False, "input": {}},
+        "artifacts": [],
+        "risk_score": 0.9,
+    }
+    config = {"configurable": {"thread_id": str(uuid.uuid4())}}
+
+    result = await compiled.ainvoke(initial_state, config)
+
+    node_ids = [artifact["node_id"] for artifact in result["artifacts"]]
+    assert "review" in node_ids
+    assert "open_pr" not in node_ids
 
 
 async def test_seeded_governance_shape_routes_low_risk_straight_to_open_pr() -> None:

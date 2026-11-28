@@ -499,8 +499,11 @@ class NoMatchingConditionError(ValueError):
 
     Raised at run time by :func:`_make_conditional_router` rather than silently
     routing to whichever conditional edge happens to be declared last: edge
-    order is not a routing decision, and returning ``compiled[-1]`` could skip
-    a human review gate on the seeded Demo Governance Pipeline.
+    order is not a routing decision. The skip is order-dependent, not a property
+    of the seeded Demo Governance Pipeline — in that seed's declared order the
+    last edge is the review edge, so the old ``compiled[-1]`` fallback routed
+    *to* review; had the review edge been declared earlier, the same fallback
+    would have skipped it.
 
     ``node`` is the source node whose outgoing conditional edges were evaluated
     and ``conditions`` lists every condition expression in declaration order.
@@ -541,7 +544,7 @@ def _root_field_names(node: Any) -> list[str]:
     if node_type == "field":
         value = node.get("value")
         return [value] if isinstance(value, str) else []
-    if node_type in ("subexpression", "index_expression", "filter_projection", "value_projection"):
+    if node_type in ("subexpression", "index_expression", "projection", "filter_projection", "value_projection"):
         # Only the first child is the path root; the rest are accessors into it.
         return _root_field_names(children[0]) if children else []
     names: list[str] = []
@@ -595,9 +598,10 @@ def _make_conditional_router(
     2. *default_target* (an explicit ``default_target`` on a conditional edge).
 
     With neither, the router FAILS CLOSED with :class:`NoMatchingConditionError`
-    naming the node and its condition expressions. It must never route to the
+    naming the     node and its condition expressions. It must never route to the
     last-declared conditional target: which edge is last depends on edge order,
-    so an unmatched condition could silently skip a human review gate (FAR-2865).
+    so an unmatched condition could silently skip a human review gate whenever
+    the review edge is declared before the fallback target (FAR-2865).
     """
     compiled: list[tuple[str, str]] = []
     for edge in conditional_edges:
