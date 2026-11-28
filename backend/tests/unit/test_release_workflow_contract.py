@@ -2713,6 +2713,128 @@ def test_resume_guard_refuses_every_non_genuine_cut_or_recut_resume() -> None:
     assert "resume_unsupported_mode" in script
     assert "A dry-run publishes nothing and must never resume." in script
 
+    # FAR-2745 (B1): the RC-tag predicate keys on the COMMIT, never on how many
+    # RC tags the version has. An earlier recut leaves rc1, rc2, ... at OTHER
+    # commits, and those must not refuse a resume of this one - only two tags at
+    # the SAME commit is ambiguous.
+    assert "RC_AT_TARGET_COUNT" in script
+    assert "awk -v sha=\"$RESUME_TARGET\" 'NF == 2 && $2 == sha { print $1 }'" in script
+    # The old count-based refusal is gone: "exactly one RC tag exists for the
+    # version" silently breaks every resume after a recut.
+    assert "a resume requires exactly one" not in script
+
+    # The release job re-proves the same predicate against its own checkout, so
+    # the two guards cannot drift.
+    proof = _step(workflow, "release", _RESUME_PROOF_STEP)["run"]
+    assert "RC_AT_TARGET_COUNT" in proof
+    assert "awk -v sha=\"$TARGET_SHA\" 'NF == 2 && $2 == sha { print $1 }'" in proof
+    assert "a resume requires exactly one" not in proof
+
+
+_RESUME_TARGET_COMMIT = "c" * 40
+
+
+def _resume_rc_listing(entries: tuple[tuple[str, str], ...]) -> str:
+    """Render `git ls-remote --tags` output for annotated RC tags.
+
+    Each entry is (tag name, commit the tag dereferences to); every annotated
+    tag produces the object line plus its `^{}` peeled-commit line, which is
+    exactly what the resume predicate reads.
+    """
+    lines: list[str] = []
+    for index, (name, commit) in enumerate(entries):
+        object_sha = f"{index + 1:040x}"
+        lines.append(f"{object_sha}\trefs/tags/{name}")
+        lines.append(f"{commit}\trefs/tags/{name}^{{}}")
+    return "\n".join(lines) + "\n"
+
+
+def _run_resolve_target_resume_guard(tmp_path: Path, listing: str) -> tuple[subprocess.CompletedProcess[str], str]:
+    """Execute the real resolve-target guard against a stubbed tag state.
+
+    This is the executable half of the pin: the predicate is bash + awk, so a
+    text assertion cannot prove that rc1/rc2 at older commits still resolves a
+    resume for rc3's commit, nor that two tags at one commit is refused.
+    """
+    script = _step(_release_workflow(), "resolve-target", "Resolve the target commit (pin or origin/main)")["run"]
+    script_path = tmp_path / "resolve-target.sh"
+    script_path.write_text(script, encoding="utf-8", newline="\n")
+    listing_path = tmp_path / "rc-listing.txt"
+    listing_path.write_text(listing, encoding="utf-8", newline="\n")
+    output_path = tmp_path / "github-output.txt"
+    output_path.write_text("", encoding="utf-8")
+    bin_dir = tmp_path / "stub-bin"
+    bin_dir.mkdir()
+    _write_stub(
+        bin_dir / "git",
+        "#!/usr/bin/env bash\n"
+        'case "$1" in\n'
+        "  ls-remote)\n"
+        '    case "$*" in\n'
+        "      *--exit-code*) exit 2 ;;\n"
+        '      *) cat "$FAKE_RC_LISTING" ;;\n'
+        "    esac\n"
+        "    ;;\n"
+        "  fetch) exit 0 ;;\n"
+        "  cat-file) exit 0 ;;\n"
+        '  rev-parse) printf "%s\\n" "$FAKE_TARGET_SHA" ;;\n'
+        "  merge-base) exit 0 ;;\n"
+        '  *) printf "unexpected git call: %s\\n" "$*" >&2; exit 1 ;;\n'
+        "esac\n",
+    )
+    env = {
+        **os.environ,
+        "GITHUB_OUTPUT": str(output_path),
+        "MODE": "cut",
+        "VERSION": "1.2.3",
+        "RESUME": "true",
+        "REQUESTED_SHA": _RESUME_TARGET_COMMIT,
+        "FAKE_TARGET_SHA": _RESUME_TARGET_COMMIT,
+        "FAKE_RC_LISTING": str(listing_path),
+    }
+    completed = _run_step_with_stubs(script_path, bin_dir, cwd=tmp_path, env=env)
+    return completed, output_path.read_text(encoding="utf-8")
+
+
+def test_resume_accepts_multiple_rc_tags_when_exactly_one_is_at_the_target_commit(tmp_path: Path) -> None:
+    listing = _resume_rc_listing(
+        (
+            ("v1.2.3-rc1", "1" * 40),
+            ("v1.2.3-rc2", "2" * 40),
+            ("v1.2.3-rc3", _RESUME_TARGET_COMMIT),
+        )
+    )
+    completed, output = _run_resolve_target_resume_guard(tmp_path, listing)
+
+    assert completed.returncode == 0, completed.stdout + completed.stderr
+    assert f"target_sha={_RESUME_TARGET_COMMIT}" in output
+    assert "target_pinned=true" in output
+    # The newest tag at the target commit is the identity reused, not rc1/rc2.
+    assert "v1.2.3-rc3" in completed.stdout
+
+
+def test_resume_refuses_two_rc_tags_at_the_same_commit(tmp_path: Path) -> None:
+    listing = _resume_rc_listing(
+        (
+            ("v1.2.3-rc1", "1" * 40),
+            ("v1.2.3-rc2", _RESUME_TARGET_COMMIT),
+            ("v1.2.3-rc3", _RESUME_TARGET_COMMIT),
+        )
+    )
+    completed, _output = _run_resolve_target_resume_guard(tmp_path, listing)
+
+    assert completed.returncode != 0
+    assert "[resume_rc_tag_ambiguous]" in completed.stdout
+
+
+def test_resume_refuses_rc_tags_that_only_point_at_other_commits(tmp_path: Path) -> None:
+    listing = _resume_rc_listing((("v1.2.3-rc1", "1" * 40), ("v1.2.3-rc2", "2" * 40)))
+    completed, _output = _run_resolve_target_resume_guard(tmp_path, listing)
+
+    assert completed.returncode != 0
+    assert "[resume_rc_tag_mismatch]" in completed.stdout
+    assert "resume_rc_tag_ambiguous" not in completed.stdout
+
 
 @pytest.mark.parametrize(
     "step_name",

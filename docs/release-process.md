@@ -142,7 +142,7 @@ gh workflow run "Release: Unified Pipeline" -f mode=recut -f version=0.4.0 -f ta
 The resume identity is **version + cut commit + the existing RC tag**, nothing else:
 
 - `target_sha` is required and must be the cut commit - a full 40-character commit reachable from `origin/main`.
-- Exactly one `v<version>-rcN` tag may exist for the version, it must be an annotated tag, and it must point at `target_sha`. No RC tag, more than one RC tag, or a tag at a different commit fails closed.
+- An annotated `v<version>-rcN` tag must point at `target_sha`, and exactly one such tag may do so. RC tags at *other* commits are ignored: an earlier recut or version bump leaves `rc1`, `rc2`, ... on origin, and those belong to different releases, so they never block a resume of this commit. No annotated RC tag at `target_sha` fails closed, and two tags at that *same* commit fail closed as ambiguous (the resume could not say which tag it is reusing).
 - The GA tag `v<version>` must be absent. A promoted version is never resumed, and a resume never crosses a version bump or a recut: a different cut commit is a different release and is refused.
 - `resume=true` is refused for `dry-run`, which publishes nothing and never resumes.
 

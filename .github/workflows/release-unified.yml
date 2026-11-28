@@ -123,9 +123,11 @@ jobs:
           # a target or reads a tag.
           #
           # * cut/recut resume reuses the EXISTING RC for one exact cut commit.
-          #   It requires target_sha and exactly one annotated v<VERSION>-rcN tag
-          #   whose commit is that SHA. It never mints a new RC tag, and a
-          #   different cut commit (a version bump or a recut) is refused.
+          #   It requires target_sha and an annotated v<VERSION>-rcN tag whose
+          #   commit is that SHA; RC tags at OTHER commits (an earlier recut) are
+          #   ignored, and two tags at the SAME commit is refused as ambiguous.
+          #   It never mints a new RC tag, and a different cut commit (a version
+          #   bump or a recut) is refused.
           # * promote resume re-derives the release identity from the frozen GA
           #   tag, because main has moved past the RC and the GA tag is the
           #   frozen release identity. The schema gate, SBOM and attestation jobs
@@ -216,18 +218,27 @@ jobs:
               if [ -z "$RC_NAMES" ]; then
                 fail "resume_rc_tag_missing" "version ${VERSION} has no v${VERSION}-rcN tag on origin; there is no RC to resume. Run a cut instead."
               fi
-              RC_COUNT="$(printf '%s\n' "$RC_NAMES" | awk 'NF { n++ } END { print n + 0 }')"
-              if [ "$RC_COUNT" -ne 1 ]; then
-                fail "resume_rc_tag_ambiguous" "version ${VERSION} has ${RC_COUNT} RC tags on origin ($(printf '%s' "$RC_NAMES" | tr '\n' ' ')); a resume requires exactly one, pointing at ${RESUME_TARGET}. A resume is never used across a version bump or a recut."
+              # FAR-2745 (B1): the resume identity is the COMMIT, never the tag
+              # count. An earlier recut or version bump leaves rc1, rc2, ... on
+              # origin, and those tags belong to different cut commits - they are
+              # irrelevant to a resume of THIS commit and must never block it.
+              # The only ambiguity is two RC tags at the SAME commit, because the
+              # resume could not then say which tag it is reusing. Only annotated
+              # tags count: cut/recut publish annotated RC tags, and each
+              # `refs/tags/<name>^{}` line carries the commit it dereferences to.
+              RC_TAG_COMMITS="$(printf '%s\n' "$resume_listing" | awk -F'\t' '{ ref = $2; if (ref ~ /\^\{\}$/) { sha = $1; sub(/\^\{\}$/, "", ref); sub(/^refs\/tags\//, "", ref); print ref " " sha } }' | sort -u)"
+              RC_AT_TARGET="$(printf '%s\n' "$RC_TAG_COMMITS" | awk -v sha="$RESUME_TARGET" 'NF == 2 && $2 == sha { print $1 }' | sort -u)"
+              RC_AT_TARGET_COUNT="$(printf '%s\n' "$RC_AT_TARGET" | awk 'NF { n++ } END { print n + 0 }')"
+              if [ "$RC_AT_TARGET_COUNT" -eq 0 ]; then
+                if [ -z "$RC_TAG_COMMITS" ]; then
+                  fail "resume_rc_tag_not_annotated" "None of the v${VERSION}-rc* tags on origin ($(printf '%s' "$RC_NAMES" | tr '\n' ' ')) is an annotated tag; cut/recut publish annotated RC tags, so a resume cannot prove which commit they name."
+                fi
+                fail "resume_rc_tag_mismatch" "No v${VERSION}-rc* tag on origin points at the requested cut commit ${RESUME_TARGET} (found: $(printf '%s' "$RC_TAG_COMMITS" | tr '\n' ' ')). A different cut commit is a different release: a resume never crosses a version bump or a recut."
               fi
-              RC_TAG="${RC_NAMES}"
-              RC_TAG_COMMIT="$(printf '%s\n' "$resume_listing" | awk -F'\t' -v ref="refs/tags/${RC_TAG}^{}" '$2 == ref { print $1; exit }')"
-              if [ -z "$RC_TAG_COMMIT" ]; then
-                fail "resume_rc_tag_not_annotated" "The RC tag ${RC_TAG} is not an annotated tag; cut/recut publish annotated RC tags, so a resume cannot prove which commit it names."
+              if [ "$RC_AT_TARGET_COUNT" -gt 1 ]; then
+                fail "resume_rc_tag_ambiguous" "version ${VERSION} has ${RC_AT_TARGET_COUNT} RC tags on origin ($(printf '%s' "$RC_AT_TARGET" | tr '\n' ' ')) pointing at the same cut commit ${RESUME_TARGET}; a resume cannot say which tag it is reusing. Delete the duplicate tag or cut a new RC."
               fi
-              if [ "$RC_TAG_COMMIT" != "$RESUME_TARGET" ]; then
-                fail "resume_rc_tag_mismatch" "The RC tag ${RC_TAG} points at ${RC_TAG_COMMIT}, not the requested cut commit ${RESUME_TARGET}. A different cut commit is a different release: a resume never crosses a version bump or a recut."
-              fi
+              RC_TAG="$(printf '%s\n' "$RC_AT_TARGET" | awk 'NF { print; exit }')"
               echo "Resume (${MODE}): reusing the existing RC tag ${RC_TAG} at ${RESUME_TARGET}."
               echo "target_sha=${RESUME_TARGET}" >> "$GITHUB_OUTPUT"
               echo "target_pinned=true" >> "$GITHUB_OUTPUT"
@@ -1422,18 +1433,22 @@ jobs:
           if [ -z "$RC_NAMES" ]; then
             fail "resume_rc_tag_missing" "version ${VERSION} has no v${VERSION}-rcN tag on origin; there is no RC to resume."
           fi
-          RC_COUNT="$(printf '%s\n' "$RC_NAMES" | awk 'NF { n++ } END { print n + 0 }')"
-          if [ "$RC_COUNT" -ne 1 ]; then
-            fail "resume_rc_tag_ambiguous" "version ${VERSION} has ${RC_COUNT} RC tags on origin ($(printf '%s' "$RC_NAMES" | tr '\n' ' ')); a resume requires exactly one, pointing at ${TARGET_SHA}. A resume is never used across a version bump or a recut."
+          # FAR-2745 (B1): same commit-keyed predicate as resolve-target. Older
+          # RC tags at other commits (an earlier recut) are irrelevant; two tags
+          # at the SAME commit is the ambiguity that refuses a resume.
+          RC_TAG_COMMITS="$(printf '%s\n' "$resume_listing" | awk -F'\t' '{ ref = $2; if (ref ~ /\^\{\}$/) { sha = $1; sub(/\^\{\}$/, "", ref); sub(/^refs\/tags\//, "", ref); print ref " " sha } }' | sort -u)"
+          RC_AT_TARGET="$(printf '%s\n' "$RC_TAG_COMMITS" | awk -v sha="$TARGET_SHA" 'NF == 2 && $2 == sha { print $1 }' | sort -u)"
+          RC_AT_TARGET_COUNT="$(printf '%s\n' "$RC_AT_TARGET" | awk 'NF { n++ } END { print n + 0 }')"
+          if [ "$RC_AT_TARGET_COUNT" -eq 0 ]; then
+            if [ -z "$RC_TAG_COMMITS" ]; then
+              fail "resume_rc_tag_not_annotated" "None of the v${VERSION}-rc* tags on origin ($(printf '%s' "$RC_NAMES" | tr '\n' ' ')) is an annotated tag; cut/recut publish annotated RC tags, so a resume cannot prove which commit they name."
+            fi
+            fail "resume_rc_tag_mismatch" "No v${VERSION}-rc* tag on origin points at the requested cut commit ${TARGET_SHA} (found: $(printf '%s' "$RC_TAG_COMMITS" | tr '\n' ' ')). A different cut commit is a different release: a resume never crosses a version bump or a recut."
           fi
-          RC_TAG="${RC_NAMES}"
-          RC_TAG_COMMIT="$(printf '%s\n' "$resume_listing" | awk -F'\t' -v ref="refs/tags/${RC_TAG}^{}" '$2 == ref { print $1; exit }')"
-          if [ -z "$RC_TAG_COMMIT" ]; then
-            fail "resume_rc_tag_not_annotated" "The RC tag ${RC_TAG} is not an annotated tag; cut/recut publish annotated RC tags, so a resume cannot prove which commit it names."
+          if [ "$RC_AT_TARGET_COUNT" -gt 1 ]; then
+            fail "resume_rc_tag_ambiguous" "version ${VERSION} has ${RC_AT_TARGET_COUNT} RC tags on origin ($(printf '%s' "$RC_AT_TARGET" | tr '\n' ' ')) pointing at the same cut commit ${TARGET_SHA}; a resume cannot say which tag it is reusing. Delete the duplicate tag or cut a new RC."
           fi
-          if [ "$RC_TAG_COMMIT" != "$TARGET_SHA" ]; then
-            fail "resume_rc_tag_mismatch" "The RC tag ${RC_TAG} points at ${RC_TAG_COMMIT}, not the requested cut commit ${TARGET_SHA}. A different cut commit is a different release: a resume never crosses a version bump or a recut."
-          fi
+          RC_TAG="$(printf '%s\n' "$RC_AT_TARGET" | awk 'NF { print; exit }')"
           if ! git cat-file -e "${TARGET_SHA}^{commit}" 2>/dev/null; then
             if ! git fetch --quiet origin "$TARGET_SHA"; then
               fail "resume_target_fetch_failed" "Could not fetch the resumed cut commit ${TARGET_SHA}; refusing to publish a tree this job did not fetch."
