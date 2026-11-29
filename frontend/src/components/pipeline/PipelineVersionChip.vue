@@ -2,12 +2,12 @@
   <!-- FAR-1812: version indicator chip. Shows `v{n}` only (no content hash —
        a hash would need a new DB column plus a backfill for no user-visible
        gain, ADR 061). Opens on hover AND on keyboard focus so the metadata is
-       reachable without a pointer; the popover is a child of this wrapper so
+       reachable without a pointer; the panel is a child of this wrapper so
        moving into it never closes the panel (mouseleave/focusout only fire
        when the pointer/focus leaves the whole wrapper). The wrapper itself
-       is not interactive — its inner button is — so the container-level
-       hover/focus handlers are exempted the same way the editor's modal
-       backdrop is. -->
+       is not interactive — its inner MenuButton trigger is — so the
+       container-level hover/focus handlers are exempted the same way the
+       editor's modal backdrop is. -->
   <!-- eslint-disable-next-line vuejs-accessibility/no-static-element-interactions -->
   <div
     ref="wrapperRef"
@@ -18,56 +18,56 @@
     @focusout="onFocusOut"
     @keydown="onKeydown"
   >
-    <button
-      type="button"
-      :class="chipClass"
-      :aria-expanded="open"
+    <MenuButton
+      v-model:open="open"
       aria-haspopup="dialog"
+      panel-role="dialog"
+      :panel-label="$t('components.PipelineVersionChip.popover_aria', { version: snapshot.snapshot_version })"
+      :class="chipClass"
+      :toggle-on-click="false"
+      panel-class="absolute left-0 top-full z-30 mt-1 block w-64 rounded-lg border bg-card p-3 text-xs shadow-lg"
+      panel-testid="pipeline-editor-version-chip-popover"
       :aria-label="$t('components.PipelineVersionChip.chip_aria', { version: snapshot.snapshot_version })"
       data-testid="pipeline-editor-version-chip"
-      @click="show"
     >
-      v{{ snapshot.snapshot_version }}
-    </button>
-    <dialog
-      v-if="open"
-      open
-      :aria-label="$t('components.PipelineVersionChip.popover_aria', { version: snapshot.snapshot_version })"
-      class="absolute left-0 top-full z-30 mt-1 block w-64 rounded-lg border bg-card p-3 text-xs shadow-lg"
-      data-testid="pipeline-editor-version-chip-popover"
-    >
-      <dl class="space-y-1">
-        <div class="flex items-baseline justify-between gap-2">
-          <dt class="text-muted-foreground">{{ $t('components.PipelineVersionChip.created_label') }}</dt>
-          <dd class="text-right font-medium">{{ createdLabel }}</dd>
-        </div>
-        <div class="flex items-baseline justify-between gap-2">
-          <dt class="text-muted-foreground">{{ $t('components.PipelineVersionChip.kind_label') }}</dt>
-          <dd class="text-right font-medium" data-testid="pipeline-editor-version-chip-kind">{{ kindLabel }}</dd>
-        </div>
-        <div class="flex items-baseline justify-between gap-2">
-          <dt class="text-muted-foreground">{{ $t('components.PipelineVersionChip.author_label') }}</dt>
-          <dd class="text-right font-medium" data-testid="pipeline-editor-version-chip-author">{{ authorLabel }}</dd>
-        </div>
-        <div class="flex items-baseline justify-between gap-2">
-          <dt class="text-muted-foreground">{{ $t('components.PipelineVersionChip.tag_label') }}</dt>
-          <dd class="break-all text-right font-medium">{{ snapshot.tag || $t('components.PipelineVersionChip.no_value') }}</dd>
-        </div>
-        <div class="flex items-baseline justify-between gap-2">
-          <dt class="text-muted-foreground">{{ $t('components.PipelineVersionChip.notes_label') }}</dt>
-          <dd class="break-all text-right font-medium">{{ snapshot.notes || $t('components.PipelineVersionChip.no_value') }}</dd>
-        </div>
-      </dl>
-      <Button
-        type="button"
-        class="mt-2 w-full text-left text-xs"
-        data-testid="pipeline-editor-version-chip-open-timeline"
-        @click="emit('open-timeline')"
-        variant="secondary" size="sm"
-      >
-        {{ $t('components.PipelineVersionChip.open_timeline') }}
-      </Button>
-    </dialog>
+      <template #trigger>
+        v{{ snapshot.snapshot_version }}
+      </template>
+
+      <template #panel>
+        <dl class="space-y-1">
+          <div class="flex items-baseline justify-between gap-2">
+            <dt class="text-muted-foreground">{{ $t('components.PipelineVersionChip.created_label') }}</dt>
+            <dd class="text-right font-medium">{{ createdLabel }}</dd>
+          </div>
+          <div class="flex items-baseline justify-between gap-2">
+            <dt class="text-muted-foreground">{{ $t('components.PipelineVersionChip.kind_label') }}</dt>
+            <dd class="text-right font-medium" data-testid="pipeline-editor-version-chip-kind">{{ kindLabel }}</dd>
+          </div>
+          <div class="flex items-baseline justify-between gap-2">
+            <dt class="text-muted-foreground">{{ $t('components.PipelineVersionChip.author_label') }}</dt>
+            <dd class="text-right font-medium" data-testid="pipeline-editor-version-chip-author">{{ authorLabel }}</dd>
+          </div>
+          <div class="flex items-baseline justify-between gap-2">
+            <dt class="text-muted-foreground">{{ $t('components.PipelineVersionChip.tag_label') }}</dt>
+            <dd class="break-all text-right font-medium">{{ snapshot.tag || $t('components.PipelineVersionChip.no_value') }}</dd>
+          </div>
+          <div class="flex items-baseline justify-between gap-2">
+            <dt class="text-muted-foreground">{{ $t('components.PipelineVersionChip.notes_label') }}</dt>
+            <dd class="break-all text-right font-medium">{{ snapshot.notes || $t('components.PipelineVersionChip.no_value') }}</dd>
+          </div>
+        </dl>
+        <Button
+          type="button"
+          class="mt-2 w-full text-left text-xs"
+          data-testid="pipeline-editor-version-chip-open-timeline"
+          @click="emit('open-timeline')"
+          variant="secondary" size="sm"
+        >
+          {{ $t('components.PipelineVersionChip.open_timeline') }}
+        </Button>
+      </template>
+    </MenuButton>
   </div>
 </template>
 
@@ -77,6 +77,7 @@ import { useI18n } from 'vue-i18n'
 import { formatDateShort } from '../../lib/formatDate'
 import { shortId } from '../../utils/format'
 import Button from '../ui/Button.vue'
+import MenuButton from '../ui/MenuButton.vue'
 import { createdKindLabel } from '../../lib/pipelineVersion'
 
 /** Shape the chip consumes — structurally satisfied by SnapshotDetailResponse. */
