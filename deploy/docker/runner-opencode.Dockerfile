@@ -100,10 +100,15 @@ WORKDIR /home/user
 ENV HOME=/home/user \
     PATH=/usr/local/bin:/usr/bin:/bin
 
-# The workspace entrypoint is `sleep infinity` (the provider keeps the
-# container alive for exec sessions). tini keeps signal handling correct for
-# the sleep process, so containers are cleanly stoppable mid-exec.
-ENTRYPOINT ["/usr/bin/tini", "--", "sleep", "infinity"]
+# The workspace keep-alive command is `sleep infinity` (the provider keeps the
+# container alive for exec sessions). tini stays in ENTRYPOINT as PID 1 so
+# signal handling is correct, while the keep-alive lives in CMD: Docker
+# concatenates ENTRYPOINT with any runtime-provided Cmd, and the provider
+# creates containers with `Cmd: ["sleep", "infinity"]`. Putting the keep-alive
+# in both would run `tini -- sleep infinity sleep infinity` (FAR-1770), which
+# exits 1. A bare `docker run <image>` still stays alive via this CMD.
+ENTRYPOINT ["/usr/bin/tini", "--"]
+CMD ["sleep", "infinity"]
 
 LABEL org.opencontainers.image.base.name="debian:12-slim" \
     org.opencontainers.image.description="Farna Control Bundled Runner workspace image (opencode)" \

@@ -240,8 +240,10 @@ class TestRealApplyPath:
         gate = _nodes_by_label(_pipeline())["Verdict gate"]
         normalised = _normalized_node(gate.api_node_payload())
         # The recipe's gate has no managed workspace inputs, so the real
-        # validator accepts it (returns None). Assert the pass explicitly rather
-        # than relying on the absence of an exception.
+        # validator accepts it (returns None) - it raises ValueError if the
+        # recipe drifts into a managed-input shape the real apply rejects.
+        # Assert the pass explicitly rather than relying on the absence of an
+        # exception.
         assert _validate_sandbox_managed_inputs_config(normalised) is None
 
         # Prove the seam has teeth: a managed-inputs shape the real apply rejects
