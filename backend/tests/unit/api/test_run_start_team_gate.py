@@ -181,12 +181,26 @@ def _record() -> MagicMock:
     record.id = _RECORD_ID
     record.run_id = _RUN_ID
     record.review_id = "review-1"
+    record.rejection_reason = "wrong"
     record.account_id = _USER_ID
     record.feedback_status = "pending"
     record.feedback_handler_type = "ai_correction"
     record.eval_gap = False
     record.correction_run_id = None
     return record
+
+
+def _batch_detail() -> dict[str, Any]:
+    return {
+        "batch_id": str(_BATCH_ID),
+        "name": "control comparison",
+        "pipeline_id": str(_PIPELINE_ID),
+        "pipeline_name": None,
+        "status": "pending",
+        "created_at": "",
+        "updated_at": "",
+        "runs": [],
+    }
 
 
 class _Surface(NamedTuple):
@@ -244,7 +258,7 @@ def _surfaces() -> dict[str, _Surface]:
             {
                 f"{batches}.get_batch_state": SimpleNamespace(variant_group_id=_GROUP_ID, input_payload={}),
                 f"{batches}.get_variant_group": _group(),
-                f"{batches}._load_batch_detail": {},
+                f"{batches}._load_batch_detail": _batch_detail(),
             },
             {f"{batches}.run_variant_batch": [{"frozen_snapshot": {"batch_id": str(_BATCH_ID)}}]},
         ),

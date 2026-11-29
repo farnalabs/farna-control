@@ -10,6 +10,7 @@ from collections.abc import Collection
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
+from pydantic import BaseModel
 from sqlalchemy import case, func, select
 
 from farna.api.db_error_handling import handle_db_errors
@@ -48,6 +49,48 @@ _CODE_DELETE = "variant_batches.delete"
 _CODE_RE_FIRE = "variant_batches.refire"
 
 MSG_BATCH_NOT_FOUND = "Variant batch not found"
+
+
+# ---------------------------------------------------------------------------
+# Response models
+# ---------------------------------------------------------------------------
+
+
+class VariantBatchRunEvalResponse(BaseModel):
+    eval_id: str
+    node_id: str | None
+    passed: bool
+    score: float | None
+    detail: str | None
+
+
+class VariantBatchRunResponse(BaseModel):
+    run_id: str
+    variant_name: str
+    snapshot_label: str | None
+    input_label: str | None
+    run_status: str
+    pass_rate: float | None
+    # ``float``, not ``Decimal``: the wire value is a JSON number, and a
+    # ``Decimal`` field would serialise it as a string.
+    total_cost_usd: float | None
+    total_tokens: int | None
+    # Per-node dicts, plus an integer ``node_count`` entry when truncated.
+    node_token_usage: dict[str, Any] | None
+    eval_results: list[VariantBatchRunEvalResponse]
+    node_outputs: dict[str, Any] | None
+
+
+class VariantBatchDetailResponse(BaseModel):
+    batch_id: str
+    name: str
+    # Empty string when neither the state row nor a run names a pipeline.
+    pipeline_id: str
+    pipeline_name: str | None
+    status: str
+    created_at: str
+    updated_at: str
+    runs: list[VariantBatchRunResponse]
 
 
 # ---------------------------------------------------------------------------
@@ -533,7 +576,7 @@ async def delete_batch(
 
 @router.post(
     "/{batch_id}/re-fire",
-    response_model=None,
+    response_model=VariantBatchDetailResponse,
     dependencies=[Depends(audited("variant_batch_refired", "variant_batch", principal_dep=get_current_tenant_user))],
 )
 @handle_db_errors(_CODE_RE_FIRE)

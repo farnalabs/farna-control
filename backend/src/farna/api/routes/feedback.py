@@ -86,6 +86,18 @@ class CreateFeedbackRequest(BaseModel):
     feedback_handler_type: str = "human"
 
 
+class FeedbackCreatedResponse(BaseModel):
+    id: str
+    run_id: str
+    review_id: str
+    rejected_by: str
+    rejection_reason: str
+    feedback_status: str
+    feedback_handler_type: str
+    eval_gap: bool | None
+    correction_run_id: str | None
+
+
 class UpdateStatusRequest(BaseModel):
     status: str
 
@@ -154,6 +166,7 @@ def _serialise_record(r: Any, pipeline_name: str | None = None, producing_node_n
 
 @router.post(
     "/runs/{run_id}/feedback",
+    response_model=FeedbackCreatedResponse,
     status_code=status.HTTP_201_CREATED,
     dependencies=[Depends(audited("feedback_created", "feedback", principal_dep=get_current_tenant_user))],
 )
