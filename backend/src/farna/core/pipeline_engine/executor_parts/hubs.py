@@ -509,7 +509,13 @@ class HubsMixin:
                 run_input=final_run.input_payload,
                 error_detail=final_run.error_detail,
             )
-            hub = await self._init_connector_hub(org_id)
+            # Pass the run's SNAPSHOT graph so the fresh hub applies the SAME
+            # deny-by-default fetch scope the run-start path computes (FAR-435).
+            # The pin-mismatch paths return before run-start initialised the
+            # cached scope, so without the graph the hub would decrypt every
+            # active connector in the organisation instead of only those the
+            # graph's capability scope grants. The snapshot is already loaded.
+            hub = await self._init_connector_hub(org_id, graph_json=snapshot.graph_json)
             if hub is None:
                 _log.error(
                     "pipeline.terminal_verdict_no_connector_hub",

@@ -538,6 +538,13 @@ async def test_finalize_publishes_the_terminal_verdict_from_the_frozen_snapshot(
     assert payload.data["context"] == "farna-control/verdict"
     assert "no-secrets" in payload.data["description"]
     hub.get.assert_called_once_with(instance_id)
+    # FAR-2888 MAJOR 3: the fresh hub is built from the run's SNAPSHOT graph, so
+    # it applies the same deny-by-default fetch scope the run-start path does
+    # rather than decrypting every active connector in the organisation.
+    executor._init_connector_hub.assert_awaited_once_with(  # type: ignore[attr-defined]
+        _ORG_ID,
+        graph_json=snapshot.graph_json,
+    )
     teardown.assert_awaited_once_with(hub)
     log.exception.assert_not_called()
     log.error.assert_not_called()
@@ -786,6 +793,13 @@ async def test_resume_policy_pin_mismatch_publishes_after_the_phase_one_commit()
     assert returned is halted
     # The publish observed the Phase 1 transaction already committed.
     assert observed == [True]
+    # FAR-2888 MAJOR 3: the resume pin path returns before run-start initialised
+    # the cached scope, so the publisher must pass the snapshot graph itself for
+    # the hub to be scoped rather than org-wide.
+    executor._init_connector_hub.assert_awaited_once_with(  # type: ignore[attr-defined]
+        _ORG_ID,
+        graph_json=snapshot.graph_json,
+    )
     write.assert_awaited_once()
     payload = write.await_args.args[0]
     assert payload.data["state"] == "failure"

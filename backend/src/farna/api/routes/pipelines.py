@@ -6246,6 +6246,13 @@ def _make_rollback_post_lock_gate(
     the sync because ``rollback_to_snapshot`` (db layer) cannot import
     api (import-linter db-does-not-import-api), exactly as
     the REST graph-write endpoints own theirs.
+
+    FAR-2888: the gate ALSO validates the pipeline's persisted
+    ``run_context_defaults.terminal_verdict`` against the graph the rollback is
+    about to restore (the rollback does not change the defaults). Rolling back
+    to a pre-publisher graph would otherwise strand the opt-in on a node that no
+    longer exists, so the rollback is refused with the same 422 every graph
+    write raises rather than silently clearing the config.
     """
 
     async def _gate(target: PipelineSnapshot, pipeline: Pipeline) -> None:
@@ -6281,6 +6288,16 @@ def _make_rollback_post_lock_gate(
                     "agent_ids": [str(agent_id) for agent_id in synced],
                 },
             )
+        # FAR-2888: a rollback rewrites ``pipeline.graph_nodes_json`` from the
+        # target snapshot but leaves ``run_context_defaults`` unchanged. Rolling
+        # back to a graph that predates the terminal-verdict publisher would
+        # leave the opt-in naming a node the restored graph no longer has, and
+        # the runtime publisher could only reject it at terminalization. Refuse
+        # with the SAME 422 every other graph write raises — never silently
+        # clear the operator's config. Deliberately BEFORE the connector-only
+        # early return below: a restored graph with no connector bindings is
+        # exactly the shape that strands the opt-in.
+        _reject_invalid_terminal_verdict(pipeline.run_context_defaults, nodes=snapshot_nodes)
         stored_bindings = extract_connector_bindings(snapshot_nodes)
         if not stored_bindings:
             return

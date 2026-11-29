@@ -777,7 +777,12 @@ class RunExecuteMixin(_ExecutorHost):
         # it - then return the halted run before any graph work. Failure-isolated
         # in the publisher, so a failed publish never alters the committed status.
         if pin_run is not None:
-            await self._publish_terminal_verdict(org_id=org_id, run_id=run_id, final_run=pin_run)
+            # Defence in depth (FAR-2888): only the committed blocked pair
+            # publishes. The pin gate raises rather than returning a row whose
+            # fenced write did not land, so this can only ever be that pair —
+            # but a stand-in caller must not bypass the rule.
+            if pin_run.status == "eval_failed" and pin_run.error_code == "eval_blocked":
+                await self._publish_terminal_verdict(org_id=org_id, run_id=run_id, final_run=pin_run)
             return pin_run
 
         run, snapshot, graph_json, node_type_map = result
@@ -983,9 +988,15 @@ class RunExecuteMixin(_ExecutorHost):
             # ``isawaitable`` mirrors the same guard ``streaming``/``runtime_retry``
             # use for collaborators that may be sync (a partial test double), so a
             # non-awaitable stand-in never crashes the early-return path.
-            publish = self._publish_terminal_verdict(org_id=org_id, run_id=run_id, final_run=pin_run)
-            if isawaitable(publish):
-                await publish
+            #
+            # Defence in depth (FAR-2888): publish ONLY for the committed blocked
+            # pair. The pin gate already raises instead of returning a row it did
+            # not land, but a stand-in or a future caller must not be able to
+            # publish a failure verdict for some other terminal outcome.
+            if pin_run.status == "eval_failed" and pin_run.error_code == "eval_blocked":
+                publish = self._publish_terminal_verdict(org_id=org_id, run_id=run_id, final_run=pin_run)
+                if isawaitable(publish):
+                    await publish
             return pin_run
 
         variant_config_snapshot = run.variant_config_snapshot

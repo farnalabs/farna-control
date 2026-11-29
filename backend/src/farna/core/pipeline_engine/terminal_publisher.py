@@ -162,10 +162,13 @@ def assert_terminal_verdict_valid(
     defaults or the graph they resolve against: REST create, the ``PATCH``
     defaults path, the full-replace graph write (``PUT /{id}/graph`` and the
     ``graph_json`` form of ``PATCH``), the node-conversion save chokepoint
-    (``_save_locked_graph``) and the MCP full-graph write. A present-but-malformed
-    config raises :class:`TerminalVerdictConfigError` naming what is wrong, so a
-    config the runtime publisher could only reject at terminalization is refused
-    at save time instead. An absent config is a no-op.
+    (``_save_locked_graph``), the MCP full-graph write, the MCP connector-bind
+    path (``bind_connector_to_node``, which rewrites one node's binding while
+    keeping the pipeline's defaults) and the snapshot rollback (which rewrites
+    the graph while keeping the defaults). A present-but-malformed config raises
+    :class:`TerminalVerdictConfigError` naming what is wrong, so a config the
+    runtime publisher could only reject at terminalization is refused at save
+    time instead. An absent config is a no-op.
 
     Thin named wrapper over :func:`resolve_terminal_verdict_target`: the rules
     live in ONE place, so the REST gate, the MCP gate and the runtime publisher

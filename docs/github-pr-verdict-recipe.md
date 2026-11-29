@@ -213,9 +213,12 @@ The contract, in full:
   does), then set the defaults, or send the graph and the defaults in one
   `PATCH /api/v1/pipelines/{id}`. The same gate runs on EVERY graph write — the
   REST full-replace (`PUT /{id}/graph`), the `graph_json` form of `PATCH
-  /{id}`, the node-conversion save (`convert-to-agent` / `revert-to-manual`) and
-  the MCP full-graph replacement — so an edit that removes or re-types the
-  publisher node is refused while the opt-in is still set.
+  /{id}`, the node-conversion save (`convert-to-agent` / `revert-to-manual`), the
+  MCP full-graph replacement, the MCP connector-bind path and the snapshot
+  rollback — so an edit that removes, re-types or re-binds the publisher node is
+  refused while the opt-in is still set. The MCP bind and the rollback keep the
+  pipeline's `run_context_defaults`, so a write that would strand the opt-in is
+  refused rather than silently clearing the config.
 - **Snapshot, not live pipeline.** The publisher reads the graph and the setting
   from the run's frozen `pipeline_snapshots` row. Editing the pipeline after a
   run started never changes what that run published.

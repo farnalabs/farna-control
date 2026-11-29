@@ -14,7 +14,7 @@ from __future__ import annotations
 
 import asyncio
 import uuid
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, contextmanager
 from decimal import Decimal
 from types import SimpleNamespace
 from typing import Any, Self
@@ -879,3 +879,181 @@ async def test_publish_terminal_verdict_propagates_cancellation() -> None:
             run_id=uuid.uuid4(),
             final_run=_run_row(),
         )
+
+
+# ---------------------------------------------------------------------------
+# FAR-2888: the policy-gate pin halt must be gated on the COMMITTED terminal
+# pair. ``_check_policy_gate_pin`` ignored the fenced ``update_run_status``
+# return, so a stale claim token or a pending-cancellation run (both of which
+# make the WHERE clause reject the write) still came back as a "halted" row and
+# the callers published a failure verdict for a run that was not blocked.
+#
+# These drive the REAL ``_check_policy_gate_pin`` (never a stubbed pin method)
+# and the REAL fenced ``update_run_status`` against a real SQLite engine. The
+# production fenced SQL uses ``now()`` and ``GREATEST`` (SQLite has neither) and
+# binds ``str(uuid)`` — while SQLAlchemy's SQLite ``Uuid`` stores the hyphenless
+# hex form — so the test registers the two scalar functions and passes a UUID
+# subclass whose ``str()`` is the hex form (the same SQLite accommodation noted
+# in ``test_run_classification``). Every predicate in the fence — the claim
+# token and ``cancellation_requested = false`` — is still evaluated by SQLite.
+# ---------------------------------------------------------------------------
+
+
+class _HexUUID(uuid.UUID):
+    """A UUID whose ``str()`` is hyphenless, matching SQLite's Uuid storage."""
+
+    def __str__(self) -> str:
+        return self.hex
+
+
+@asynccontextmanager
+async def _fenced_sqlite_engine() -> Any:
+    from datetime import UTC, datetime
+
+    from sqlalchemy import event
+    from sqlalchemy.ext.asyncio import create_async_engine
+    from sqlalchemy.pool import StaticPool
+
+    from farna.db.models.base import Base
+    from farna.db.models.run import Run
+
+    engine = create_async_engine("sqlite+aiosqlite://", poolclass=StaticPool, echo=False)
+
+    @event.listens_for(engine.sync_engine, "connect")
+    def _register_functions(dbapi_connection: Any, _record: Any) -> None:
+        dbapi_connection.create_function("now", 0, lambda: datetime.now(UTC).strftime("%Y-%m-%d %H:%M:%S.%f"))
+        dbapi_connection.create_function("GREATEST", -1, lambda *values: max(values))
+
+    async with engine.begin() as conn:
+        await conn.run_sync(lambda sync_conn: Base.metadata.create_all(sync_conn, tables=[Run.__table__]))
+    try:
+        yield engine
+    finally:
+        await engine.dispose()
+
+
+async def _seed_fenced_run(
+    maker: Any,
+    run_id: uuid.UUID,
+    *,
+    org_id: uuid.UUID,
+    claim_token: str,
+    cancellation_requested: bool,
+) -> None:
+    from farna.db.models.run import Run
+
+    async with maker() as session, session.begin():
+        session.add(
+            Run(
+                id=run_id,
+                organisation_id=org_id,
+                pipeline_id=uuid.uuid4(),
+                snapshot_id=uuid.uuid4(),
+                trigger_type="manual",
+                status="running",
+                run_number=1,
+                input_hash="a" * 64,
+                langgraph_thread_id=f"thread-{run_id}",
+                claim_token=claim_token,
+                # Explicit: the column's server default is the TEXT 'false',
+                # which SQLite compares as text, never as the boolean 0 the
+                # production fence requires.
+                cancellation_requested=cancellation_requested,
+            )
+        )
+        await session.flush()
+
+
+def _pin_snapshot() -> SimpleNamespace:
+    return SimpleNamespace(
+        id=uuid.uuid4(),
+        pipeline_id=uuid.uuid4(),
+        snapshot_version=3,
+        policy_gate_pins_fingerprint="f" * 64,
+        policy_gate_pins_json=[],
+    )
+
+
+def _pin_executor(maker: Any) -> PipelineExecutor:
+    executor = PipelineExecutor(MagicMock())
+    executor._session_factory = maker  # type: ignore[assignment]
+    executor._execute_load_and_validate = AsyncMock(return_value=(MagicMock(), MagicMock(), _pin_snapshot(), {"nodes": []}, {}))  # type: ignore[method-assign]
+    executor._publish_terminal_verdict = AsyncMock()  # type: ignore[method-assign]
+    return executor
+
+
+@contextmanager
+def _pin_boundary() -> Any:
+    with (
+        patch.object(executor_mod, "set_rls_org", new=AsyncMock()),
+        patch.object(executor_mod, "set_rls_execution_context", new=AsyncMock()),
+        patch.object(executor_mod, "set_mutation_row_lock_timeout", new=AsyncMock()),
+        patch.object(
+            executor_mod,
+            "_verify_policy_gate_pin_fingerprint",
+            return_value=(True, "policy gate 'fast-lane' changed since snapshot"),
+        ),
+        patch("farna.db.crud.run._classify_terminal_run", new=AsyncMock()),
+    ):
+        yield
+
+
+@pytest.mark.asyncio
+async def test_pin_gate_refuses_a_stale_claim_token_and_does_not_publish() -> None:
+    from sqlalchemy.ext.asyncio import async_sessionmaker
+
+    from farna.core.pipeline_engine.executor import RetryBudgetGateRefusedError
+
+    async with _fenced_sqlite_engine() as engine:
+        maker = async_sessionmaker(engine, expire_on_commit=False, autobegin=False)
+        org_id = uuid.uuid4()
+        run_id = _HexUUID(str(uuid.uuid4()))
+        await _seed_fenced_run(maker, run_id, org_id=org_id, claim_token="tok-owner", cancellation_requested=False)
+        executor = _pin_executor(maker)
+
+        with _pin_boundary(), pytest.raises(RetryBudgetGateRefusedError) as raised:
+            await executor.execute(run_id=run_id, org_id=org_id, input_payload={}, claim_token="tok-stale")
+
+        assert raised.value.reason == "superseded claim token"
+        executor._publish_terminal_verdict.assert_not_awaited()  # type: ignore[attr-defined]
+
+
+@pytest.mark.asyncio
+async def test_pin_gate_refuses_a_cancellation_pending_run_and_does_not_publish() -> None:
+    from sqlalchemy.ext.asyncio import async_sessionmaker
+
+    from farna.core.pipeline_engine.executor import RetryBudgetGateRefusedError
+
+    async with _fenced_sqlite_engine() as engine:
+        maker = async_sessionmaker(engine, expire_on_commit=False, autobegin=False)
+        org_id = uuid.uuid4()
+        run_id = _HexUUID(str(uuid.uuid4()))
+        await _seed_fenced_run(maker, run_id, org_id=org_id, claim_token="tok-owner", cancellation_requested=True)
+        executor = _pin_executor(maker)
+
+        with _pin_boundary(), pytest.raises(RetryBudgetGateRefusedError) as raised:
+            await executor.execute(run_id=run_id, org_id=org_id, input_payload={}, claim_token="tok-owner")
+
+        assert raised.value.reason == "cancellation pending"
+        executor._publish_terminal_verdict.assert_not_awaited()  # type: ignore[attr-defined]
+
+
+@pytest.mark.asyncio
+async def test_pin_gate_publishes_exactly_once_for_a_landed_mismatch() -> None:
+    from sqlalchemy.ext.asyncio import async_sessionmaker
+
+    async with _fenced_sqlite_engine() as engine:
+        maker = async_sessionmaker(engine, expire_on_commit=False, autobegin=False)
+        org_id = uuid.uuid4()
+        run_id = _HexUUID(str(uuid.uuid4()))
+        await _seed_fenced_run(maker, run_id, org_id=org_id, claim_token="tok-owner", cancellation_requested=False)
+        executor = _pin_executor(maker)
+
+        with _pin_boundary():
+            halted = await executor.execute(run_id=run_id, org_id=org_id, input_payload={}, claim_token="tok-owner")
+
+        assert halted.status == "eval_failed"
+        assert halted.error_code == "eval_blocked"
+        executor._publish_terminal_verdict.assert_awaited_once()  # type: ignore[attr-defined]
+        published = executor._publish_terminal_verdict.await_args.kwargs["final_run"]  # type: ignore[attr-defined]
+        assert published is halted

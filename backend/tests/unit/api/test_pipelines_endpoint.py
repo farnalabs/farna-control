@@ -3733,3 +3733,108 @@ async def test_save_locked_graph_rejects_a_conversion_that_drops_the_terminal_ve
     assert "terminal_verdict" in exc.value.detail
     assert "not a node in the pipeline graph" in exc.value.detail
     save.assert_not_awaited()
+
+
+# ---------------------------------------------------------------------------
+# FAR-2888: a snapshot rollback must not strand the terminal-verdict opt-in
+#
+# ``rollback_to_snapshot`` rewrites ``pipeline.graph_nodes_json`` from the target
+# snapshot while leaving ``run_context_defaults`` unchanged. Rolling back to a
+# graph that predates the configured publisher would leave the opt-in naming a
+# node the restored graph no longer has, so the post-lock gate refuses with the
+# same 422 every other graph write raises (never silently clearing the config).
+# ---------------------------------------------------------------------------
+
+
+def _publisher_node_for_rollback(node_id: str) -> dict[str, Any]:
+    return {
+        "id": node_id,
+        "node_type": "connector",
+        "connector_binding": {
+            "type": "github",
+            "instance_id": str(uuid.uuid4()),
+            "operation": "write",
+            "resource": "commit_status",
+            "data": {"repo": "", "sha": ""},
+        },
+    }
+
+
+def _rollback_gate(session: Any):
+    from farna.api.routes.pipelines import _make_rollback_post_lock_gate
+
+    return _make_rollback_post_lock_gate(
+        session,
+        principal=SimpleNamespace(account_id=uuid.uuid4()),
+        pipeline_id=_PIPELINE_ID,
+    )
+
+
+@pytest.mark.asyncio
+async def test_rollback_gate_refuses_a_snapshot_that_strands_the_terminal_verdict() -> None:
+    pipeline = _make_pipeline()
+    pipeline.run_context_defaults = {"terminal_verdict": {"node_id": "publish-verdict"}}
+    # The restored graph does not contain the configured publisher.
+    target = SimpleNamespace(graph_json={"nodes": [{"id": "agent-node", "node_type": "agent"}], "edges": []})
+    gate = _rollback_gate(_make_mock_session())
+
+    with (
+        patch("farna.api.routes.pipelines._sync_agent_row_commands", new=AsyncMock(return_value=[])),
+        pytest.raises(HTTPException) as raised,
+    ):
+        await gate(target, pipeline)
+
+    assert raised.value.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT
+    assert "terminal_verdict" in raised.value.detail
+    assert "not a node in the pipeline graph" in raised.value.detail
+
+
+@pytest.mark.asyncio
+async def test_rollback_gate_refuses_a_snapshot_whose_publisher_is_not_commit_status() -> None:
+    """A restored publisher whose resource is not ``commit_status`` would also be skipped at run time."""
+    pipeline = _make_pipeline()
+    pipeline.run_context_defaults = {"terminal_verdict": {"node_id": "publish-verdict"}}
+    node = _publisher_node_for_rollback("publish-verdict")
+    node["connector_binding"]["resource"] = "pr"
+    target = SimpleNamespace(graph_json={"nodes": [node], "edges": []})
+    gate = _rollback_gate(_make_mock_session())
+
+    with (
+        patch("farna.api.routes.pipelines._sync_agent_row_commands", new=AsyncMock(return_value=[])),
+        pytest.raises(HTTPException) as raised,
+    ):
+        await gate(target, pipeline)
+
+    assert raised.value.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT
+    assert "only supported verdict resource is 'commit_status'" in raised.value.detail
+
+
+@pytest.mark.asyncio
+async def test_rollback_gate_allows_a_snapshot_that_keeps_the_publisher() -> None:
+    """Control: a rollback that restores the configured publisher is admitted."""
+    pipeline = _make_pipeline()
+    pipeline.run_context_defaults = {"terminal_verdict": {"node_id": "publish-verdict"}}
+    target = SimpleNamespace(graph_json={"nodes": [_publisher_node_for_rollback("publish-verdict")], "edges": []})
+    gate = _rollback_gate(_make_mock_session())
+
+    with (
+        patch("farna.api.routes.pipelines._sync_agent_row_commands", new=AsyncMock(return_value=[])),
+        patch("farna.api.routes.pipelines._enforce_connector_team_bindings", new=AsyncMock()),
+    ):
+        admitted = await gate(target, pipeline)
+
+    assert admitted is None
+
+
+@pytest.mark.asyncio
+async def test_rollback_gate_allows_a_pipeline_without_the_opt_in() -> None:
+    """Control: no ``terminal_verdict`` means no gate to satisfy, even to a publisher-less graph."""
+    pipeline = _make_pipeline()
+    pipeline.run_context_defaults = {}
+    target = SimpleNamespace(graph_json={"nodes": [{"id": "agent-node", "node_type": "agent"}], "edges": []})
+    gate = _rollback_gate(_make_mock_session())
+
+    with patch("farna.api.routes.pipelines._sync_agent_row_commands", new=AsyncMock(return_value=[])):
+        admitted = await gate(target, pipeline)
+
+    assert admitted is None

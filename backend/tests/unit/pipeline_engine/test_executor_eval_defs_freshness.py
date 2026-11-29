@@ -490,9 +490,12 @@ async def test_execute_terminalizes_on_pin_fingerprint_mismatch() -> None:
     factory = _make_session_factory(session)
     terminal_run = MagicMock()
     terminal_run.status = "eval_failed"
+    terminal_run.error_code = "eval_blocked"
 
     org_id = uuid.uuid4()
-    update_mock = AsyncMock()
+    # The fenced write's RETURN is now authoritative (FAR-2888): a rejected
+    # WHERE clause returns None, so a landed mismatch is the returned row.
+    update_mock = AsyncMock(return_value=terminal_run)
     load_defs = AsyncMock()
     capacity = AsyncMock()
 
@@ -574,9 +577,11 @@ async def test_resume_terminalizes_on_pin_fingerprint_mismatch() -> None:
     factory = _make_session_factory(session)
     terminal_run = MagicMock()
     terminal_run.status = "eval_failed"
+    terminal_run.error_code = "eval_blocked"
 
     org_id = uuid.uuid4()
-    update_mock = AsyncMock()
+    # The fenced write's RETURN is now authoritative (FAR-2888).
+    update_mock = AsyncMock(return_value=terminal_run)
     load_defs = AsyncMock()
 
     with (
@@ -622,17 +627,20 @@ async def test_check_policy_gate_pin_raises_when_run_vanishes_after_terminalize(
     snapshot.snapshot_version = 1
 
     executor = PipelineExecutor(MagicMock())
+    # The fenced write is rejected (None) and the authoritative re-read — a
+    # ``session.get(..., populate_existing=True)`` — finds no row.
+    session = AsyncMock()
+    session.get = AsyncMock(return_value=None)
     with (
         patch(
             "farna.core.pipeline_engine.executor._verify_policy_gate_pin_fingerprint",
             MagicMock(return_value=(True, "mismatch")),
         ),
-        patch("farna.core.pipeline_engine.executor.update_run_status", new=AsyncMock()),
-        patch("farna.core.pipeline_engine.executor.get_run", AsyncMock(return_value=None)),
+        patch("farna.core.pipeline_engine.executor.update_run_status", new=AsyncMock(return_value=None)),
         pytest.raises(RunNotFoundError),
     ):
         await executor._check_policy_gate_pin(
-            AsyncMock(),
+            session,
             run_id=run.id,
             org_id=uuid.uuid4(),
             snapshot=snapshot,
