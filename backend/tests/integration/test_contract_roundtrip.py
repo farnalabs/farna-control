@@ -840,7 +840,7 @@ def api_inventory() -> list[ApiRoute]:
 
 
 def _covered_route_ids() -> set[str]:
-    return {f"{sample['method'].lower()} {sample['path']}" for sample in ALL_SAMPLED_ROUTES}
+    return {f"{sample['method'].lower()} {sample['path']}" for sample in (*ALL_SAMPLED_ROUTES, *SHAPED_SAMPLED_ROUTES)}
 
 
 def _load_roundtrip_baseline() -> set[str]:
@@ -1552,3 +1552,482 @@ async def test_live_response_matches_openapi_and_generated_type(
     assert props, f"{type_name} has no top-level properties in the generated frontend type"
     frontend_problems = frontend_wire_mismatches(text, f'components["schemas"]["{type_name}"]', body)
     assert not frontend_problems, f"live body disagrees with generated frontend type {type_name}:\n  " + "\n  ".join(frontend_problems)
+
+
+# ---------------------------------------------------------------------------
+# Shaped responses: lists, empty 204 bodies and event streams (FAR-2923)
+# ---------------------------------------------------------------------------
+# The cases above all describe a single JSON object. These three shapes need
+# their own rules:
+#
+# * ``list``: the generated frontend type keeps its array, the response is a
+#   non-empty JSON array (an empty one would check no item at all) and every
+#   item is checked against both contracts.
+# * ``empty``: both contracts declare a 204 with no content, and the live
+#   response has that status and a zero-length body.
+# * ``stream``: both contracts declare ``text/event-stream`` and nothing else,
+#   the live response carries that content type, and every frame is one declared
+#   ``event:`` line plus one ``data:`` JSON object with exactly the declared
+#   keys. The live case never calls a model: ``fake_stream_model`` replaces it.
+#
+# A sample declares ``path``, ``method``, ``operation_id`` and
+# ``response_shape``; ``request_path`` and ``request_json`` as above (POST, PUT
+# and PATCH need a body); ``expected_status`` (default 200, always 204 for
+# ``empty``); and a representative ``sample_response`` for ``list`` (a list) and
+# ``stream`` (the raw event text). A ``stream`` sample also declares
+# ``stream_events`` (``{event: {data key: JSON type}}``),
+# ``stream_required_events`` (each must appear) and ``stream_terminal_event``
+# (appears exactly once, last).
+SHAPED_SAMPLED_ROUTES: tuple[dict[str, Any], ...] = ()
+
+_EVENT_STREAM = "text/event-stream"
+_JSON = "application/json"
+_TS_LIST_RE = re.compile(r'components\["schemas"\]\["[^"]+"\]\[\]')
+_TS_CONTENT_LINE_RE = re.compile(r'^\s*"([^"]+/[^"]+)": (.+);$', re.MULTILINE)
+
+
+def _ts_block(text: str, header_pattern: str) -> str | None:
+    """The brace-balanced body opened by the first line matching *header_pattern*."""
+    header = re.search(header_pattern, text, re.MULTILINE)
+    if header is None:
+        return None
+    opening = header.end() - 1
+    depth = 0
+    for index in range(opening, len(text)):
+        if text[index] == "{":
+            depth += 1
+        elif text[index] == "}":
+            depth -= 1
+            if depth == 0:
+                return text[opening + 1 : index]
+    return None
+
+
+def _ts_response_content(text: str, operation_id: str, status_code: int) -> dict[str, str] | None:
+    """``{media type: generated type}`` for exactly one status of one operation.
+
+    ``{}`` means the generated type declares ``content?: never``. ``None`` means
+    the operation or status is absent, or its content has a shape this parser
+    does not understand, so a caller can never mistake that for "no content".
+    Unlike :func:`_ts_operation_response_type` this never reads past the named
+    status block, so a 204 is not described by the 422 error that follows it.
+    """
+    operation = _ts_block(text, rf"^    {re.escape(operation_id)}: \{{")
+    if operation is None:
+        return None
+    responses = _ts_block(operation, r"^\s*responses: \{")
+    if responses is None:
+        return None
+    response = _ts_block(responses, rf"^\s*{status_code}: \{{")
+    if response is None:
+        return None
+    if re.search(r"^\s*content\?: never;$", response, re.MULTILINE):
+        return {}
+    content = _ts_block(response, r"^\s*content: \{")
+    if content is None:
+        return None
+    return dict(_TS_CONTENT_LINE_RE.findall(content)) or None
+
+
+def _shaped_status(sample: dict[str, Any]) -> int:
+    return int(sample.get("expected_status", 204 if sample["response_shape"] == "empty" else 200))
+
+
+def _list_contract_mismatches(app_schema: dict[str, Any], declared: dict[str, Any], generated: dict[str, str]) -> list[str]:
+    problems: list[str] = []
+    node = _resolve_ref(app_schema, declared.get(_JSON, {}).get("schema", {}))
+    if node.get("type") != "array":
+        problems.append(f"list: the OpenAPI success response is not a JSON array (type {node.get('type')!r})")
+    expression = generated.get(_JSON, "")
+    if not _TS_LIST_RE.fullmatch(expression):
+        problems.append(f"list: the generated frontend type is not an array of a named schema ({expression!r})")
+    return problems
+
+
+def _stream_contract_mismatches(sample: dict[str, Any], declared: dict[str, Any], generated: dict[str, str]) -> list[str]:
+    problems: list[str] = []
+    if set(declared) != {_EVENT_STREAM}:
+        problems.append(f"stream: the OpenAPI success response must declare only {_EVENT_STREAM}, it declares {sorted(declared)}")
+    if set(generated) != {_EVENT_STREAM}:
+        problems.append(f"stream: the generated frontend type must declare only {_EVENT_STREAM}, it declares {sorted(generated)}")
+    events = sample.get("stream_events", {})
+    terminal = sample.get("stream_terminal_event")
+    if terminal not in events:
+        problems.append(f"stream: stream_terminal_event {terminal!r} is not one of the declared stream_events")
+    unknown = sorted(set(sample.get("stream_required_events", ())) - set(events))
+    if unknown:
+        problems.append(f"stream: stream_required_events names undeclared events {unknown}")
+    return problems
+
+
+def shaped_contract_mismatches(sample: dict[str, Any], app_schema: dict[str, Any], ts_text: str) -> list[str]:
+    """Every way a shaped sample disagrees with what the two contracts declare."""
+    shape = sample.get("response_shape")
+    if shape not in {"list", "empty", "stream"}:
+        return [f"unknown response_shape {shape!r}"]
+    method = sample["method"]
+    operation = app_schema["paths"].get(sample["path"], {}).get(method)
+    if operation is None:
+        return ["route missing from the OpenAPI schema"]
+    if operation.get("operationId") != sample["operation_id"]:
+        return [f"operationId is {operation.get('operationId')!r}, the sample expects {sample['operation_id']!r}"]
+
+    status_code = _shaped_status(sample)
+    if (shape == "empty") != (status_code == 204) or not 200 <= status_code < 300:
+        return [f"{shape}: expected_status {status_code} does not fit this shape"]
+    response = operation["responses"].get(str(status_code))
+    if response is None:
+        return [f"the OpenAPI schema declares no {status_code} response"]
+    generated = _ts_response_content(ts_text, sample["operation_id"], status_code)
+    if generated is None:
+        return [f"no readable generated frontend type for the {status_code} response"]
+    declared = response.get("content", {})
+
+    problems: list[str] = []
+    if method in {"post", "put", "patch"} and not sample.get("request_json"):
+        problems.append("a sampled write route needs a representative request payload")
+    if shape == "list":
+        problems.extend(_list_contract_mismatches(app_schema, declared, generated))
+    elif shape == "stream":
+        problems.extend(_stream_contract_mismatches(sample, declared, generated))
+    else:
+        if declared:
+            problems.append(f"empty: the OpenAPI 204 response declares content {sorted(declared)}")
+        if generated:
+            problems.append(f"empty: the generated frontend type declares content {sorted(generated)}")
+    return problems
+
+
+def _event_data_mismatches(pointer: str, declared: dict[str, str], raw: str) -> list[str]:
+    try:
+        data = json.loads(raw)
+    except json.JSONDecodeError:
+        return [f"{pointer}: data is not valid JSON ({raw!r})"]
+    if not isinstance(data, dict):
+        return [f"{pointer}: data is not a JSON object ({raw!r})"]
+    if set(data) != set(declared):
+        return [f"{pointer}: data keys {sorted(data)} differ from the declared keys {sorted(declared)}"]
+    return [f"{pointer}.{key}: expected {kind}, got {type(data[key]).__name__}" for key, kind in declared.items() if not _json_type_matches(kind, data[key])]
+
+
+def sse_mismatches(sample: dict[str, Any], body: str) -> list[str]:
+    """Every way an event-stream body breaks the sample's declared event format."""
+    if not body:
+        return ["the stream carried no events"]
+    if not body.endswith("\n\n"):
+        return ["the final event is not terminated by a blank line"]
+    problems: list[str] = []
+    names: list[str] = []
+    for index, frame in enumerate(body[:-2].split("\n\n")):
+        pointer = f"event[{index}]"
+        lines = frame.split("\n")
+        if len(lines) != 2 or not lines[0].startswith("event: ") or not lines[1].startswith("data: "):
+            problems.append(f"{pointer}: not one 'event:' line followed by one 'data:' line ({frame!r})")
+            continue
+        name = lines[0].removeprefix("event: ")
+        names.append(name)
+        declared = sample["stream_events"].get(name)
+        if declared is None:
+            problems.append(f"{pointer}: undeclared event {name!r} ({lines[1]})")
+            continue
+        problems.extend(_event_data_mismatches(f"{pointer} {name}", declared, lines[1].removeprefix("data: ")))
+    problems.extend(f"required event {required!r} never appeared" for required in sample.get("stream_required_events", ()) if required not in names)
+    terminal = sample["stream_terminal_event"]
+    if names.count(terminal) != 1 or names[-1] != terminal:
+        problems.append(f"the stream must end with exactly one {terminal!r} event, got {names}")
+    return problems
+
+
+def shaped_response_mismatches(sample: dict[str, Any], response: Any, app_schema: dict[str, Any], ts_text: str) -> list[str]:
+    """Every way an ``httpx.Response`` disagrees with a shaped sample's contract.
+
+    The live case and the database-free self-tests both go through here.
+    """
+    status_code = _shaped_status(sample)
+    if response.status_code != status_code:
+        return [f"expected status {status_code}, got {response.status_code}: {response.text}"]
+    shape = sample["response_shape"]
+    if shape == "empty":
+        return [f"empty: the 204 response carried a body ({response.content!r})"] if response.content else []
+
+    media_type = response.headers.get("content-type", "").split(";")[0].strip().lower()
+    expected_media_type = _EVENT_STREAM if shape == "stream" else _JSON
+    if media_type != expected_media_type:
+        return [f"{shape}: expected content type {expected_media_type}, got {media_type!r}"]
+    if shape == "stream":
+        return sse_mismatches(sample, response.text)
+
+    try:
+        body = response.json()
+    except json.JSONDecodeError:
+        return [f"list: the body is not valid JSON ({response.text!r})"]
+    if not isinstance(body, list):
+        return [f"list: expected a JSON array, got {type(body).__name__}"]
+    if not body:
+        return ["list: the array is empty, so no item was checked; the case needs at least one row"]
+    node = app_schema["paths"][sample["path"]][sample["method"]]["responses"][str(status_code)]["content"][_JSON]["schema"]
+    expression = (_ts_response_content(ts_text, sample["operation_id"], status_code) or {}).get(_JSON)
+    if expression is None:
+        return ["list: no generated frontend type for the response"]
+    return [*wire_mismatches(app_schema, node, body), *frontend_wire_mismatches(ts_text, expression, body)]
+
+
+def _representative_response(sample: dict[str, Any]) -> Any:
+    from httpx import Response
+
+    status_code = _shaped_status(sample)
+    if sample["response_shape"] == "list":
+        return Response(status_code, json=sample["sample_response"])
+    if sample["response_shape"] == "stream":
+        return Response(status_code, content=sample["sample_response"].encode(), headers={"content-type": f"{_EVENT_STREAM}; charset=utf-8"})
+    return Response(status_code)
+
+
+def test_shaped_samples_match_their_declared_contract() -> None:
+    """Every shaped sample fits both contracts, checked without a database."""
+    from farna.api.main import app
+
+    app_schema = app.openapi()
+    ts_text = _frontend_schema_text()
+    problems: list[str] = []
+    for sample in SHAPED_SAMPLED_ROUTES:
+        found = shaped_contract_mismatches(sample, app_schema, ts_text)
+        if not found:
+            found = shaped_response_mismatches(sample, _representative_response(sample), app_schema, ts_text)
+        problems.extend(f"{sample['method'].upper()} {sample['path']}: {problem}" for problem in found)
+    assert not problems, "\n".join(problems)
+
+
+# Self-tests on synthetic contracts that mirror the generator's indentation.
+_SHAPE_TS = """export interface components {
+    schemas: {
+        Item: {
+            id: string;
+            count: number;
+        };
+        ProblemDetail: {
+            detail: string;
+        };
+    };
+}
+export interface operations {
+    list_items: {
+        responses: {
+            /** @description Successful Response */
+            200: {
+                content: {
+                    "application/json": components["schemas"]["Item"][];
+                };
+            };
+        };
+    };
+    delete_item: {
+        responses: {
+            /** @description Successful Response */
+            204: {
+                content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                content: {
+                    "application/json": components["schemas"]["ProblemDetail"];
+                };
+            };
+        };
+    };
+    stream_items: {
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["Item"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                content: {
+                    "text/event-stream": string;
+                };
+            };
+        };
+    };
+}
+"""
+
+_ITEM_REF = {"$ref": "#/components/schemas/Item"}
+
+
+def _shape_app_schema() -> dict[str, Any]:
+    return {
+        "paths": {
+            "/items": {"get": {"operationId": "list_items", "responses": {"200": {"content": {_JSON: {"schema": {"type": "array", "items": _ITEM_REF}}}}}}},
+            "/items/{item_id}": {"delete": {"operationId": "delete_item", "responses": {"204": {"description": "Successful Response"}}}},
+            "/items/stream": {"post": {"operationId": "stream_items", "responses": {"200": {"content": {_EVENT_STREAM: {"schema": {"type": "string"}}}}}}},
+        },
+        "components": {"schemas": {"Item": {"type": "object", "required": ["id", "count"], "properties": {"id": {"type": "string"}, "count": {"type": "integer"}}}}},
+    }
+
+
+_LIST_SHAPE: dict[str, Any] = {"path": "/items", "method": "get", "operation_id": "list_items", "response_shape": "list", "sample_response": [{"id": "a", "count": 1}]}
+_EMPTY_SHAPE: dict[str, Any] = {"path": "/items/{item_id}", "method": "delete", "operation_id": "delete_item", "response_shape": "empty"}
+_TOKEN_FRAME = 'event: token\ndata: {"token": "a"}\n\n'
+_DONE_FRAME = 'event: done\ndata: {"message_id": "m"}\n\n'
+_STREAM_SHAPE: dict[str, Any] = {
+    "path": "/items/stream",
+    "method": "post",
+    "operation_id": "stream_items",
+    "response_shape": "stream",
+    "request_json": {"id": "a", "count": 1},
+    "stream_events": {"token": {"token": "string"}, "done": {"message_id": "string"}},
+    "stream_required_events": ("token",),
+    "stream_terminal_event": "done",
+    "sample_response": _TOKEN_FRAME + _DONE_FRAME,
+}
+
+
+@pytest.mark.parametrize("sample", [_LIST_SHAPE, _EMPTY_SHAPE, _STREAM_SHAPE], ids=["list", "empty", "stream"])
+def test_shape_rules_accept_a_right_response(sample: dict[str, Any]) -> None:
+    schema = _shape_app_schema()
+    assert not shaped_contract_mismatches(sample, schema, _SHAPE_TS)
+    assert not shaped_response_mismatches(sample, _representative_response(sample), schema, _SHAPE_TS)
+
+
+@pytest.mark.parametrize(
+    ("body", "expected"),
+    [
+        ([{"id": "a", "count": 1}, {"id": "b", "count": "2"}], "response[1].count: expected integer"),
+        ([{"id": "a", "count": 1}, {"id": "b", "count": "2"}], "response[1].count: expected generated frontend type number"),
+        ([{"id": "a"}], "response[0].count: required by generated frontend type"),
+        ([{"id": "a", "count": 1, "extra": True}], "response[0].extra: present in the response"),
+        ({"id": "a", "count": 1}, "expected a JSON array"),
+        ([], "the array is empty"),
+    ],
+    ids=["item-type-openapi", "item-type-frontend", "missing-key", "undeclared-key", "not-a-list", "no-items"],
+)
+def test_list_rule_rejects_a_wrong_response(body: Any, expected: str) -> None:
+    from httpx import Response
+
+    problems = shaped_response_mismatches(_LIST_SHAPE, Response(200, json=body), _shape_app_schema(), _SHAPE_TS)
+    assert any(expected in problem for problem in problems), problems
+
+
+@pytest.mark.parametrize(
+    ("status_code", "body", "expected"),
+    [(204, b"{}", "carried a body"), (204, b" ", "carried a body"), (200, b"", "expected status 204, got 200")],
+    ids=["json-body", "whitespace-body", "wrong-status"],
+)
+def test_empty_rule_rejects_a_wrong_response(status_code: int, body: bytes, expected: str) -> None:
+    from httpx import Response
+
+    problems = shaped_response_mismatches(_EMPTY_SHAPE, Response(status_code, content=body), _shape_app_schema(), _SHAPE_TS)
+    assert any(expected in problem for problem in problems), problems
+
+
+@pytest.mark.parametrize(
+    ("content_type", "body", "expected"),
+    [
+        ("application/json", _TOKEN_FRAME + _DONE_FRAME, "expected content type text/event-stream"),
+        (_EVENT_STREAM, "", "carried no events"),
+        (_EVENT_STREAM, _TOKEN_FRAME + _DONE_FRAME.rstrip("\n"), "not terminated by a blank line"),
+        (_EVENT_STREAM, 'data: {"token": "a"}\n\n' + _DONE_FRAME, "not one 'event:' line"),
+        (_EVENT_STREAM, "event: token\ndata: not-json\n\n" + _DONE_FRAME, "data is not valid JSON"),
+        (_EVENT_STREAM, 'event: token\ndata: ["a"]\n\n' + _DONE_FRAME, "data is not a JSON object"),
+        (_EVENT_STREAM, 'event: token\ndata: {"text": "a"}\n\n' + _DONE_FRAME, "differ from the declared keys"),
+        (_EVENT_STREAM, 'event: token\ndata: {"token": 7}\n\n' + _DONE_FRAME, "token: expected string, got int"),
+        (_EVENT_STREAM, _TOKEN_FRAME + 'event: error\ndata: {"detail": "x"}\n\n' + _DONE_FRAME, "undeclared event 'error'"),
+        (_EVENT_STREAM, _DONE_FRAME, "required event 'token' never appeared"),
+        (_EVENT_STREAM, _TOKEN_FRAME, "must end with exactly one 'done' event"),
+        (_EVENT_STREAM, _DONE_FRAME + _TOKEN_FRAME, "must end with exactly one 'done' event"),
+        (_EVENT_STREAM, _TOKEN_FRAME + _DONE_FRAME + _DONE_FRAME, "must end with exactly one 'done' event"),
+    ],
+    ids=["content-type", "no-events", "unterminated", "no-event-line", "bad-json", "not-object", "wrong-key", "wrong-type", "error-event", "missing-required", "no-terminal", "terminal-not-last", "terminal-twice"],
+)
+def test_stream_rule_rejects_a_wrong_response(content_type: str, body: str, expected: str) -> None:
+    from httpx import Response
+
+    response = Response(200, content=body.encode(), headers={"content-type": content_type})
+    problems = shaped_response_mismatches(_STREAM_SHAPE, response, _shape_app_schema(), _SHAPE_TS)
+    assert any(expected in problem for problem in problems), problems
+
+
+@pytest.mark.parametrize(
+    ("sample", "old", "new", "expected"),
+    [
+        (_LIST_SHAPE, '["Item"][];', '["Item"];', "not an array of a named schema"),
+        (_EMPTY_SHAPE, "content?: never;", 'content: {\n                    "application/json": unknown;\n                };', "frontend type declares content"),
+        (_STREAM_SHAPE, '"text/event-stream": string;', '"application/json": unknown;', "frontend type must declare only"),
+    ],
+    ids=["list", "empty", "stream"],
+)
+def test_shape_rules_reject_a_wrong_generated_type(sample: dict[str, Any], old: str, new: str, expected: str) -> None:
+    problems = shaped_contract_mismatches(sample, _shape_app_schema(), _SHAPE_TS.replace(old, new))
+    assert any(expected in problem for problem in problems), problems
+
+
+@pytest.mark.parametrize(
+    ("sample", "status_code", "content", "expected"),
+    [
+        (_LIST_SHAPE, "200", {_JSON: {"schema": _ITEM_REF}}, "not a JSON array"),
+        (_EMPTY_SHAPE, "204", {_JSON: {"schema": _ITEM_REF}}, "204 response declares content"),
+        (_STREAM_SHAPE, "200", {_JSON: {"schema": {}}}, "OpenAPI success response must declare only"),
+    ],
+    ids=["list", "empty", "stream"],
+)
+def test_shape_rules_reject_a_wrong_openapi_declaration(sample: dict[str, Any], status_code: str, content: dict[str, Any], expected: str) -> None:
+    schema = _shape_app_schema()
+    schema["paths"][sample["path"]][sample["method"]]["responses"][status_code]["content"] = content
+    problems = shaped_contract_mismatches(sample, schema, _SHAPE_TS)
+    assert any(expected in problem for problem in problems), problems
+
+
+def test_shape_rules_read_the_real_generated_contract() -> None:
+    """The parsers work on the real generator output, not only on synthetic text."""
+    from farna.api.main import app
+
+    app_schema = app.openapi()
+    ts_text = _frontend_schema_text()
+    listing = {"path": "/api/v1/me/assistant/skills", "method": "get", "operation_id": "list_user_skills_api_v1_me_assistant_skills_get", "response_shape": "list"}
+    deletion = {"path": "/api/v1/me/assistant/skills/{skill_id}", "method": "delete", "operation_id": "delete_user_skill_api_v1_me_assistant_skills__skill_id__delete", "response_shape": "empty"}
+
+    assert not shaped_contract_mismatches(listing, app_schema, ts_text)
+    assert not shaped_contract_mismatches(deletion, app_schema, ts_text)
+    assert _ts_response_content(ts_text, listing["operation_id"], 200) == {_JSON: 'components["schemas"]["SkillResponse"][]'}
+
+
+class _FakeStreamModel:
+    """Stands in for the chat model, so a live stream case never calls a provider."""
+
+    supports_tools = False
+
+    async def stream(self, messages: Any, tools: Any = None) -> Any:
+        from langchain_core.messages import AIMessageChunk
+
+        for token in ("contract ", "round-trip"):
+            yield AIMessageChunk(content=token)
+
+
+@pytest.fixture
+def fake_stream_model(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Replace the one place the streaming route builds a provider client."""
+    from farna.api.routes import assistant
+
+    monkeypatch.setattr(assistant, "_build_backend", lambda *_args, **_kwargs: _FakeStreamModel())
+
+
+@pytest.mark.parametrize("sample", SHAPED_SAMPLED_ROUTES, ids=[route["operation_id"] for route in SHAPED_SAMPLED_ROUTES])
+async def test_live_shaped_response_matches_its_contract(
+    sample: dict[str, Any],
+    integration_client: AsyncClient,
+    write_org: tuple[uuid.UUID, uuid.UUID],
+    fake_stream_model: None,
+) -> None:
+    """Call the real endpoint, in a fresh org, and check the live shaped response."""
+    from farna.api.main import app
+
+    org_id, account_id = write_org
+    headers = {"Authorization": f"Bearer {_token(org_id, account_id)}"}
+    url = sample.get("request_path", sample["path"])
+    body = {"json": sample["request_json"]} if "request_json" in sample else {}
+    response = await integration_client.request(sample["method"].upper(), url, headers=headers, **body)
+
+    problems = shaped_response_mismatches(sample, response, app.openapi(), _frontend_schema_text())
+    assert not problems, f"{sample['method'].upper()} {url} disagrees with its contract:\n  " + "\n  ".join(problems)
