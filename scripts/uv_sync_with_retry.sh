@@ -42,7 +42,7 @@ case "${MAX_ATTEMPTS}" in
   *)
     # A digits-only string; reject zero (and anything below one) here so the
     # override cannot make the retry loop empty and skip uv silently.
-    if [ "${MAX_ATTEMPTS}" -lt 1 ]; then
+    if [[ "${MAX_ATTEMPTS}" -lt 1 ]]; then
       echo "::error::UV_SYNC_MAX_ATTEMPTS must be at least 1 (got '${MAX_ATTEMPTS}')." >&2
       exit 1
     fi
@@ -61,10 +61,10 @@ for attempt in $(seq 1 "${MAX_ATTEMPTS}"); do
   : > "${LOG}"
   uv sync "$@" 2>&1 | tee "${LOG}"
   RC=${PIPESTATUS[0]}
-  if [ "${RC}" -eq 0 ]; then
+  if [[ "${RC}" -eq 0 ]]; then
     exit 0
   fi
-  if [ "${attempt}" -ge "${MAX_ATTEMPTS}" ]; then
+  if [[ "${attempt}" -ge "${MAX_ATTEMPTS}" ]]; then
     echo "::error::uv sync failed after ${MAX_ATTEMPTS} attempts (exit ${RC})."
     exit "${RC}"
   fi
