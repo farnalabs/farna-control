@@ -18,24 +18,30 @@ and failure-log sanitization: seed failures never surface SQLAlchemy bind
 parameters (which embed the demo account's bcrypt password hash).
 """
 
+import copy
 import logging
 import re
 import uuid
 from collections.abc import AsyncGenerator
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
-from unittest.mock import AsyncMock
+from typing import Any
+from unittest.mock import AsyncMock, patch
 
 import pytest
+from langgraph.checkpoint.memory import InMemorySaver
 from sqlalchemy import delete, func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
+import farna.core.pipeline_engine.graph_cache as graph_cache_module
 import farna.db.seed_demo as seed_demo_module
 from farna.api.routes.pipelines import PipelineGraphNode, PipelineGraphUpdate, _graph_response
 from farna.auth.passwords import hash_password, verify_password
 from farna.core.demo import DEMO_ORG_SLUG
 from farna.core.graph_validator import GraphValidator
+from farna.core.pipeline_engine.executor import _graph_is_interactive
+from farna.core.pipeline_engine.graph_cache import build_graph_from_json
 from farna.db.crud import pipeline as pipeline_crud
 from farna.db.crud.run_node_outputs import read_run_node_outputs_raw, replace_run_node_outputs
 from farna.db.models.account import Account
@@ -2111,14 +2117,101 @@ async def test_governance_pipeline_mirrors_the_intro_video_flow(session: AsyncSe
     }
     assert routes == {
         ("Implement", "PR risk level"): ("normal", None),
-        ("PR risk level", "Open PR"): ("conditional", "risk_score <= `0.5`"),
-        ("PR risk level", "Human review"): ("conditional", "risk_score > `0.5`"),
+        ("PR risk level", "Open PR"): ("conditional", "output.risk_score <= `0.5`"),
+        ("PR risk level", "Human review"): ("conditional", "output.risk_score > `0.5`"),
         ("Human review", "Open PR"): ("normal", None),
     }
 
     ticket_ready = (await session.execute(select(Trigger).where(Trigger.name == "Ticket ready"))).scalar_one()
     assert ticket_ready.pipeline_id == pipeline.id
     assert ticket_ready.trigger_type == "webhook"
+
+
+def _stub_governance_agent_factory(risk_node_id: str, risk_score: float) -> Any:
+    """Fake agent-node factory standing in for the demo's (unbound) model backend.
+
+    The seeded demo agents have no model backend bound, so a real agent call
+    cannot run. The stub writes the SAME state shape a completed node writes —
+    ``{"output": {"risk_score": ...}}`` — which is exactly what the seeded edge
+    conditions must read.
+    """
+
+    def _factory(node_def: dict[str, Any], **_kwargs: Any) -> Any:
+        node_id = str(node_def["id"])
+
+        async def _fn(state: dict[str, Any]) -> dict[str, Any]:
+            if node_id == risk_node_id:
+                return {"output": {"risk_score": risk_score, "summary": f"Risk {risk_score:.2f}."}}
+            return {}
+
+        return _fn
+
+    return _factory
+
+
+def _with_conditional_edge_order(graph_json: dict[str, Any], *, small_risk_first: bool) -> dict[str, Any]:
+    """Deep copy of *graph_json* with the two risk conditional edges in a chosen order.
+
+    The conditional router evaluates edges in list order, so pinning BOTH
+    orders proves the conditions are mutually exclusive (a 0.18 never falls
+    through to the human-review edge and vice versa) rather than order-lucky.
+    """
+    reordered = copy.deepcopy(graph_json)
+    conditional = [edge for edge in reordered["edges"] if edge.get("type") == "conditional"]
+    assert len(conditional) == 2
+    small = next(edge for edge in conditional if "<=" in str(edge.get("condition_expression")))
+    big = next(edge for edge in conditional if ">" in str(edge.get("condition_expression")))
+    normal = [edge for edge in reordered["edges"] if edge.get("type") != "conditional"]
+    reordered["edges"] = [*normal, *([small, big] if small_risk_first else [big, small])]
+    return reordered
+
+
+@pytest.mark.parametrize("small_risk_first", [True, False], ids=["low-risk-edge-first", "high-risk-edge-first"])
+@pytest.mark.parametrize(("risk_score", "expect_pause"), [(0.68, True), (0.18, False)], ids=["risky", "safe"])
+async def test_governance_seeded_graph_pauses_once_exactly_where_the_sample_data_does(
+    session: AsyncSession,
+    monkeypatch: pytest.MonkeyPatch,
+    small_risk_first: bool,
+    risk_score: float,
+    expect_pause: bool,
+) -> None:
+    """FAR-2866 acceptance: the SEEDED graph pauses at one gate for 0.68 and none for 0.18.
+
+    Builds the seeded v1 snapshot graph (not a hand-written copy) and runs it
+    with an in-memory checkpointer, so the test pins the seed's edge conditions
+    AND the agent-less HITL node's single pause together, in either conditional
+    edge order. The one pause is claimed under the edge-gate id
+    (``hitl_review_<review>_<open_pr>``) — not the bare Human review node id,
+    which was the duplicate manual pause.
+    """
+    await _run_seed(session, monkeypatch, _demo_settings())
+    pipeline = await _pipeline_by_name(session, seed_demo_module.DEMO_PIPELINE_NAME)
+    snapshot = await _snapshot_for(session, pipeline)
+    risk_node_id = seed_demo_module.demo_node_id(seed_demo_module.DEMO_PIPELINE_NAME, "risk")
+    review_node_id = seed_demo_module.demo_node_id(seed_demo_module.DEMO_PIPELINE_NAME, "review")
+    open_pr_node_id = seed_demo_module.demo_node_id(seed_demo_module.DEMO_PIPELINE_NAME, "open_pr")
+    gate_id = f"hitl_review_{review_node_id}_{open_pr_node_id}"
+
+    graph_json = _with_conditional_edge_order(snapshot.graph_json, small_risk_first=small_risk_first)
+
+    # The STORED graph (before any compile mutates its edges) must be
+    # recognised as interactive, so a compile-cache hit still attaches the
+    # checkpointer the interrupt needs.
+    assert _graph_is_interactive(graph_json) is True
+
+    with patch.object(graph_cache_module, "make_node_fn", _stub_governance_agent_factory(risk_node_id, risk_score)):
+        compiled = build_graph_from_json(graph_json)
+    compiled.checkpointer = InMemorySaver()
+
+    config = {"configurable": {"thread_id": f"far-2866-{small_risk_first}-{risk_score}"}}
+    result = await compiled.ainvoke({}, config)
+    interrupts = tuple(result.get("__interrupt__") or ())
+
+    if expect_pause:
+        assert len(interrupts) == 1
+        assert interrupts[0].value["review_id"] == gate_id
+    else:
+        assert not interrupts
 
 
 def test_demo_node_ids_are_deterministic_uuids() -> None:

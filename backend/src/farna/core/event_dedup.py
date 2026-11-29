@@ -17,6 +17,11 @@ CONCURRENT deliveries from both doing the work. :func:`acquire_lease` /
 :func:`release_lease` cover that window: a short-lived, owner-checked in-flight
 marker that is released when the work ends (success or failure) and that
 expires on its own if the process dies mid-way.
+
+What this process wrote locally while Redis was unavailable stays authoritative
+for it after Redis recovers: Redis never saw it, so its "not there" is not
+evidence that the event is unhandled. This protects the same process only;
+another process, or this one after a restart, has no record of it.
 """
 
 from __future__ import annotations
@@ -26,7 +31,7 @@ import contextlib
 import logging
 import time
 import uuid
-from collections.abc import MutableMapping, MutableSet
+from collections.abc import Iterator, MutableMapping, MutableSet
 
 from redis.asyncio import Redis
 
@@ -40,6 +45,39 @@ _SOCKET_TIMEOUT_SECONDS = 2.0
 #: Delete the lease only while it still carries the caller's token, so a holder
 #: whose lease already expired can never release the next holder's.
 _RELEASE_LEASE_SCRIPT = "if redis.call('get', KEYS[1]) == ARGV[1] then return redis.call('del', KEYS[1]) end return 0"
+
+#: Most event ids a process-local claim record keeps.
+_LOCAL_RECORD_MAX_IDS = 10_000
+
+
+class LocalClaimRecord(MutableSet[str]):
+    """The event ids this process has recorded as handled, oldest forgotten first.
+
+    The bound caps memory while Redis is unavailable or not configured.
+    Forgetting an id can only allow that event to be handled again; it can never
+    suppress one that was not handled.
+    """
+
+    def __init__(self, max_size: int = _LOCAL_RECORD_MAX_IDS) -> None:
+        self._max_size = max_size
+        self._ids: dict[str, None] = {}
+
+    def __contains__(self, event_id: object) -> bool:
+        return event_id in self._ids
+
+    def __iter__(self) -> Iterator[str]:
+        return iter(self._ids)
+
+    def __len__(self) -> int:
+        return len(self._ids)
+
+    def add(self, value: str) -> None:
+        self._ids[value] = None
+        while len(self._ids) > self._max_size:
+            del self._ids[next(iter(self._ids))]
+
+    def discard(self, value: str) -> None:
+        self._ids.pop(value, None)
 
 
 def _client(settings: Settings) -> Redis | None:
@@ -64,9 +102,12 @@ async def is_event_claimed(
 ) -> bool:
     """Read-only check for whether *event_id* has already been handled.
 
-    Does NOT claim. A Redis failure reports "not seen" so a retried event may
-    be handled again rather than dropped silently.
+    Does NOT claim. A local record answers first; otherwise Redis does, and a
+    Redis failure reports "not seen" so a retried event may be handled again
+    rather than dropped silently.
     """
+    if event_id in fallback:
+        return True
     # Client construction is part of the fail-open path: Redis.from_url raises
     # ValueError on a malformed REDIS_URL, and that must fall back to the local
     # set rather than abort the caller's fulfilment/alert work.
@@ -85,6 +126,7 @@ async def is_event_claimed(
         finally:
             with contextlib.suppress(Exception):
                 await redis.aclose()
+    # Read again: a claim may have been recorded while Redis was being tried.
     return event_id in fallback
 
 
@@ -100,8 +142,11 @@ async def claim_event_id(
     """Atomically claim *event_id*. True if newly claimed, False if already seen.
 
     Called only AFTER a successful send so a transient failure leaves the
-    event unclaimed and Stripe's retry can re-attempt.
+    event unclaimed and Stripe's retry can re-attempt. An id already in the
+    local record is not new, but is still written to a reachable Redis so other
+    processes learn of it.
     """
+    recorded_here = event_id in fallback
     # See is_event_claimed: construction failure must fall back, never raise.
     try:
         redis = _client(settings)
@@ -116,7 +161,7 @@ async def claim_event_id(
                 nx=True,
                 ex=ttl_seconds,
             )
-            return bool(claimed)
+            return bool(claimed) and not recorded_here
         except asyncio.CancelledError:
             raise
         except Exception:
@@ -128,6 +173,11 @@ async def claim_event_id(
         return False
     fallback.add(event_id)
     return True
+
+
+def _is_leased_locally(fallback: MutableMapping[str, tuple[str, float]], event_id: str) -> bool:
+    held = fallback.get(event_id)
+    return held is not None and held[1] > time.monotonic()
 
 
 async def acquire_lease(
@@ -144,8 +194,10 @@ async def acquire_lease(
     Returns the owner token to hand back to :func:`release_lease`, or ``None``
     when someone else holds the lease. ``fallback`` maps event id to
     ``(token, monotonic expiry)`` and serves when Redis is unavailable
-    (single process only).
+    (single process only). A live local lease still excludes once Redis is back.
     """
+    if _is_leased_locally(fallback, event_id):
+        return None
     token = uuid.uuid4().hex
     # See is_event_claimed: construction failure must fall back, never raise.
     try:
@@ -164,11 +216,10 @@ async def acquire_lease(
         finally:
             with contextlib.suppress(Exception):
                 await redis.aclose()
-    held = fallback.get(event_id)
-    now = time.monotonic()
-    if held is not None and held[1] > now:
+    # Checked again: another attempt may have leased it while Redis was tried.
+    if _is_leased_locally(fallback, event_id):
         return None
-    fallback[event_id] = (token, now + ttl_seconds)
+    fallback[event_id] = (token, time.monotonic() + ttl_seconds)
     return token
 
 

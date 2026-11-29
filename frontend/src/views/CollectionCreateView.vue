@@ -14,29 +14,25 @@
       />
       <form class="space-y-4" @submit.prevent="submit">
         <div>
-          <label for="collection-name" class="block text-sm font-medium mb-1">
-            {{ $t('views.LibraryView.collection_name') }}
-          </label>
-          <input
-            id="collection-name"
-            v-model="name"
-            class="w-full rounded-lg border border-input bg-background px-3 py-2 text-sm"
-            required
-            data-testid="collection-name"
-          />
+          <Field id="collection-name" :label="$t('views.LibraryView.collection_name')">
+            <Input
+              v-model="name"
+              class="w-full rounded-lg border border-input bg-background px-3 py-2 text-sm"
+              required
+              data-testid="collection-name"
+            />
+          </Field>
         </div>
         <div>
-          <label for="collection-slug" class="block text-sm font-medium mb-1">
-            {{ $t('views.LibraryView.collection_slug') }}
-          </label>
-          <input
-            id="collection-slug"
-            v-model="slug"
-            class="w-full rounded-lg border border-input bg-background px-3 py-2 text-sm"
-            pattern="[a-z0-9-]+"
-            required
-            data-testid="collection-slug"
-          />
+          <Field id="collection-slug" :label="$t('views.LibraryView.collection_slug')">
+            <Input
+              v-model="slug"
+              class="w-full rounded-lg border border-input bg-background px-3 py-2 text-sm"
+              pattern="[a-z0-9-]+"
+              required
+              data-testid="collection-slug"
+            />
+          </Field>
         </div>
         <div>
           <label for="collection-description" class="block text-sm font-medium mb-1">
@@ -81,7 +77,7 @@
             <label class="sr-only" :for="`pin-slug-${i}`">
               {{ $t('views.LibraryView.collection_pin_slug') }}
             </label>
-            <input
+            <Input
               :id="`pin-slug-${i}`"
               v-model="pin.slug"
               :placeholder="$t('views.LibraryView.collection_pin_slug')"
@@ -90,7 +86,7 @@
             <label class="sr-only" :for="`pin-version-${i}`">
               {{ $t('views.LibraryView.collection_pin_version') }}
             </label>
-            <input
+            <Input
               :id="`pin-version-${i}`"
               v-model="pin.version"
               :placeholder="$t('views.LibraryView.collection_pin_version')"
@@ -127,6 +123,8 @@ import Button from 'primevue/button'
 import PageHeader from '../components/shared/PageHeader.vue'
 import AppSelect from '../components/shared/AppSelect.vue'
 import ErrorAlert from '../components/shared/ErrorAlert.vue'
+import Field from '../components/ui/Field.vue'
+import Input from '../components/ui/Input.vue'
 import { api } from '../lib/api/client'
 import { formatApiError } from '../lib/api/formatError'
 

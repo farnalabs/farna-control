@@ -679,33 +679,29 @@ jobs:
         shell: bash
         run: |
           # Bound per-pass batch size so one pass's collection/merge/validation
-          # cost cannot grow without bound as the backlog grows (a growing batch
-          # is what tipped the ~29-min sequential baseline past the 30-min job
-          # cap). Oldest-first order is preserved (prs.json is createdAt-sorted);
-          # PRs beyond the cap simply wait for the next pass (hourly cron or
-          # the Housekeeper dispatch / cron / self-chain). Per-PR merge semantics
-          # are unchanged: every PR in the batch still runs the full combined
-          # backend+frontend validation and the freeze/TOCTOU guards before
-          # `gh pr merge`.
+          # cost cannot grow without bound as the backlog grows. Oldest-first
+          # order is preserved (prs.json is createdAt-sorted); PRs beyond the cap
+          # wait for the next pass (hourly cron or the Housekeeper dispatch /
+          # self-chain). Per-PR merge semantics are unchanged: every PR in the
+          # batch passes through the combined-branch validation and the
+          # freeze/TOCTOU guards before `gh pr merge`.
           #
-          # ONE per pass (was 12). The combined-branch re-validation is the
-          # thing that fails on a batch and takes the whole batch down with it
-          # (a semantic conflict between two individually-green PRs, a
-          # two-migration head collision, a red combined run that the Branch
-          # Fixer then has to untangle). With one PR in the batch a validation
-          # failure is attributable to exactly that PR, so the queue never
-          # converts one bad PR into a batch-wide stall. Throughput is bought
-          # back by the cadence (hourly cron + Housekeeper + self-chain) and by
-          # the merge train (merge-validate.yml, behind MERGE_TRAIN_ENABLED)
-          # running the gates in parallel, not by widening the batch.
-          BATCH_LIMIT=1
+          # SIX per pass (FAR-2906; was 1, and 12 before that). The cap counts
+          # PRs ACCEPTED onto the merge-queue branch, not PRs examined: one that
+          # is skipped here (not APPROVED at queue time, merge conflict,
+          # migration collision, nothing to merge) uses no slot, so stuck old
+          # PRs cannot starve the ones behind them. Combined validation runs
+          # once per pass, so its cost barely changes with the batch size; the
+          # per-PR merge and post-merge work fits well inside the job timeout.
+          #
+          # Known limit: only the migration-heads gate isolates an offender
+          # after batching. A red lockfile check, lint, type check, build or
+          # unit run fails the WHOLE batch without naming the PR, and
+          # oldest-first re-selects it until the offender is fixed, loses its
+          # approval or is closed.
+          BATCH_LIMIT=6
           TOTAL_APPROVED=$(jq 'length' /tmp/prs.json 2>/dev/null || echo 0)
-          if [ "$TOTAL_APPROVED" -gt "$BATCH_LIMIT" ]; then
-            echo "Approved PRs ready: $TOTAL_APPROVED - merging the oldest $BATCH_LIMIT this pass; $((TOTAL_APPROVED - BATCH_LIMIT)) wait for the next cycle."
-            jq ".[0:$BATCH_LIMIT]" /tmp/prs.json > /tmp/prs_batch.json
-          else
-            cp /tmp/prs.json /tmp/prs_batch.json
-          fi
+          echo "Approved PRs ready: $TOTAL_APPROVED - batching at most $BATCH_LIMIT this pass, oldest first."
 
           merged_prs=""
           conflict_prs=""
@@ -958,6 +954,12 @@ jobs:
           fi
 
           while IFS= read -r pr; do
+            # The batch is full once BATCH_LIMIT PRs are ON the branch.
+            if [ "$(echo "$merged_prs" | wc -w)" -ge "$BATCH_LIMIT" ]; then
+              echo "Batch is full ($BATCH_LIMIT PRs) - the remaining approved PRs wait for the next cycle."
+              break
+            fi
+
             NUM=$(echo "$pr" | jq -r '.number')
             TITLE=$(echo "$pr" | jq -r '.title')
 
@@ -1223,7 +1225,7 @@ jobs:
                 echo "::warning::PR #$NUM: could not resolve the conflicted head SHA - the merge-conflict notification for this PR will not be deduped (fail open)."
               fi
             fi
-          done < <(jq -c '.[]' /tmp/prs_batch.json)
+          done < <(jq -c '.[]' /tmp/prs.json)
 
           merged_prs=$(echo "$merged_prs" | xargs)
           conflict_prs=$(echo "$conflict_prs" | xargs)
@@ -1694,7 +1696,7 @@ jobs:
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         if: steps.collect.outputs.pr_count != '0'
         with:
-          node-version: "22"
+          node-version: "26"
           cache: pnpm
           cache-dependency-path: frontend/pnpm-lock.yaml
 
@@ -2457,7 +2459,15 @@ jobs:
               -f context=merge-gate/verified \
               -f description="Merge queue verified PR #${NUM}" > /dev/null; then
               echo "::error::PR #${NUM}: failed to post the required merge-gate/verified status on head ${HEAD_OID} - refusing to merge (the status is the gate; fail closed)."
-              exit 1
+              if [ -z "$GH_MERGED" ]; then
+                exit 1
+              fi
+              # Earlier PRs in this batch are already on main. Aborting here
+              # would skip their ticket closing and the main CI/deploy dispatch,
+              # so leave this PR unmerged instead; the job's final step still
+              # fails the run.
+              FAILED="$FAILED $NUM"
+              continue
             fi
             echo "  PR #${NUM}: posted merge-gate/verified on ${HEAD_OID}"
 

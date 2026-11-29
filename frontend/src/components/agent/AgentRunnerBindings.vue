@@ -3,6 +3,7 @@ import { computed, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import Button from 'primevue/button'
 import Select from '../shared/AppSelect.vue'
+import Input from '../ui/Input.vue'
 import { api } from '../../lib/api/client'
 
 const props = defineProps<{
@@ -181,7 +182,7 @@ watch(
             data-testid="pipeline-editor-runner-binding-backend"
           />
         </label>
-        <input
+        <Input
           v-model="newTargetVar"
           :placeholder="$t('views.PipelineEditorView.runner_bindings_target_placeholder')"
           :aria-label="$t('views.PipelineEditorView.runner_bindings_target')"
@@ -189,7 +190,7 @@ watch(
           data-testid="pipeline-editor-runner-binding-target-input"
           @keydown.enter.prevent="addRow"
         />
-        <input
+        <Input
           v-model="newSourceField"
           :placeholder="$t('views.PipelineEditorView.runner_bindings_source_placeholder')"
           :aria-label="$t('views.PipelineEditorView.runner_bindings_source')"

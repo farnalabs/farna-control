@@ -41,30 +41,6 @@
       "entry": "docs/product-map/configure/assistant.md",
       "reason": "behaviour text names no test; only code paths (or nothing) are cited"
     },
-    "audit-trail-01": {
-      "entry": "docs/product-map/audit/audit-trail.md",
-      "reason": "behaviour text names no test; only code paths (or nothing) are cited"
-    },
-    "audit-trail-02": {
-      "entry": "docs/product-map/audit/audit-trail.md",
-      "reason": "behaviour text names no test; only code paths (or nothing) are cited"
-    },
-    "audit-trail-04": {
-      "entry": "docs/product-map/audit/audit-trail.md",
-      "reason": "behaviour text names no test; only code paths (or nothing) are cited"
-    },
-    "audit-trail-05": {
-      "entry": "docs/product-map/audit/audit-trail.md",
-      "reason": "behaviour text names no test; only code paths (or nothing) are cited"
-    },
-    "audit-trail-06": {
-      "entry": "docs/product-map/audit/audit-trail.md",
-      "reason": "behaviour text names no test; only code paths (or nothing) are cited"
-    },
-    "audit-trail-08": {
-      "entry": "docs/product-map/audit/audit-trail.md",
-      "reason": "behaviour text names no test; only code paths (or nothing) are cited"
-    },
     "auth-02": {
       "entry": "docs/product-map/auth/auth.md",
       "reason": "behaviour text names no test; only code paths (or nothing) are cited"
@@ -1931,7 +1907,7 @@
     "costs-14": "55fe9e71c4b1ebf8",
     "costs-15": "7d6e5c5258988879",
     "costs-16": "1f560eed8cbe1d6b",
-    "dashboard-01": "11e74b444f9d9ff2",
+    "dashboard-01": "f2fe22413bee0913",
     "dashboard-02": "5df6ae1c65986cf4",
     "dashboard-03": "a9a097b7b490b98e",
     "dashboard-04": "2e1a991260b3741f",
@@ -2173,7 +2149,7 @@
     "license-09": "c9b29c2003a3a9fa",
     "license-10": "f46bb97a6aea9f76",
     "license-11": "d21f69d6659e1f4c",
-    "license-12": "fede287d1a431c2b",
+    "license-12": "fa830d341e5e3790",
     "license-13": "6b001b8d09d87cf2",
     "license-14": "5f8520173ad3d930",
     "license-15": "160693916a441b4a",

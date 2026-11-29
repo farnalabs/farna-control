@@ -198,7 +198,12 @@ trust-anchor caveat) are documented in
       `subscription_cycle` renewal mints a key for the invoice's subscription line
       period, ignoring the original `starts_at` (422 `renewal_period_unusable` when
       there is no single usable period); proration-type invoices mint nothing
-      (FAR-2863),
+      (FAR-2863). A first purchase is marked auto-renewing when the invoice names a
+      subscription, under `parent.subscription_details` or the older top-level
+      `subscription` (FAR-2875); its chosen `starts_at` may be up to 90 days after
+      the payment date in Pacific/Auckland, as the checkout counts it (FAR-2876).
+      A delivery this process recorded while Redis was unavailable stays delivered
+      for it after Redis recovers (FAR-2878),
       `checkout.session.completed` is acknowledged but NEVER fulfils (the FAR-180
       single-fulfilment guard against a double-issued license), an event without a
       customer email or of an unrelated type is acknowledged without dispatch, and the

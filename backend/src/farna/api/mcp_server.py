@@ -3,7 +3,7 @@
 Mounted at `/mcp` as a Starlette sub-application inside FastAPI.
 
 Auth: API key bearer token (`Authorization: Bearer mk_<key>`).
-      Validated by McpAuthMiddleware before the request reaches FastMCP.
+      Validated by McpAuthMiddleware before the request reaches the MCP server.
       org_id and role are stored in a ContextVar for tool handlers.
 
 Dual-layer enforcement:
@@ -40,7 +40,7 @@ from jwt import InvalidTokenError as JWTError
 # (the dedicated regression test was removed with the library sync package).
 import pydantic.root_model  # noqa: F401  # isort: skip
 
-from mcp.server.fastmcp import FastMCP
+from mcp.server.mcpserver import MCPServer
 from sqlalchemy.exc import IntegrityError, OperationalError, ProgrammingError, SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from starlette.applications import Starlette
@@ -150,7 +150,7 @@ from farna.core.dispatch import dispatch_run  # noqa: F401
 from farna.core.documentation_indexer import DocumentationIndex
 
 # ContextVars populated by McpAuthMiddleware before each request.
-# Propagation: this server runs FastMCP in stateless HTTP mode, where each request
+# Propagation: this server runs the MCP server in stateless HTTP mode, where each request
 # spawns a fresh per-request server task *from the already-authenticated request
 # coroutine* (StreamableHTTPSessionManager._handle_stateless_request calls
 # task_group.start(...) at request time). asyncio/anyio copy the caller's context
@@ -2178,15 +2178,14 @@ class McpAuthMiddleware(BaseHTTPMiddleware):
 
 
 # ---------------------------------------------------------------------------
-# FastMCP server
+# MCP server (mcp v2: MCPServer, formerly FastMCP)
 # ---------------------------------------------------------------------------
 
-mcp = FastMCP(
+# Transport configuration moved off the server constructor in mcp v2 and is
+# passed to ``streamable_http_app()`` in ``build_mcp_asgi_app`` below.
+mcp = MCPServer(
     name="Farna Control",
     instructions=("Farna Control is agent governance for your agentic SDLC. Use create_pipeline to define new pipelines, trigger_pipeline to fire runs, get_run_status to track them, get_run_output to inspect node outputs, and review_hitl to handle human-in-the-loop gates."),
-    stateless_http=True,
-    json_response=True,
-    streamable_http_path="/",
 )
 
 
@@ -3708,7 +3707,11 @@ def _mcp_exception_handler(request: Request, exc: Exception) -> JSONResponse:
 
 def build_mcp_asgi_app() -> Starlette:
     """Return the MCP Starlette app wrapped with auth middleware."""
-    inner = mcp.streamable_http_app()
+    inner = mcp.streamable_http_app(
+        streamable_http_path="/",
+        json_response=True,
+        stateless_http=True,
+    )
 
     # Mount an in-sub-app health check for orchestrators / load balancers.
     health_route = Route("/healthz", _mcp_healthz, methods=["GET"])

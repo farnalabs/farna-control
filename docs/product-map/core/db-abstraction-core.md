@@ -27,7 +27,8 @@ status: partial
 
 # Database Abstraction Core
 
-The data layer (ADR 002): PostgreSQL 16 as the only supported runtime database,
+The data layer (ADR 002): PostgreSQL (tested server versions 16, 17 and 18) as
+the only supported runtime database engine,
 with SQLite used only by the automated test suite, repository + session plumbing,
 and org-scoped tenant context injection.
 
