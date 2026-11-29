@@ -24,7 +24,7 @@
     <template v-else>
       <div class="flex flex-col gap-3 sm:flex-row sm:items-center">
         <div class="relative w-full sm:w-72">
-          <input
+          <Input
             v-model="search"
             type="text"
             :placeholder="$t('views.RunnersProfilesTab.search_profiles')"
@@ -130,10 +130,11 @@
             >
               {{ testResult.profileId === row.profile.id && testResult.running ? $t('views.RunnersProfilesTab.testing') : $t('views.RunnersProfilesTab.test_connection') }}
             </Button>
-            <button
+            <Button
               v-if="!row.isTemplate"
               type="button"
-              class="ml-auto rounded p-1 text-destructive hover:bg-destructive/10 transition-colors"
+              variant="danger-text"
+              class="ml-auto rounded p-1 transition-colors"
               data-testid="envprofile-list-delete"
               :aria-label="$t('views.RunnersProfilesTab.delete_profile')"
               @click="confirmDelete(row.profile)"
@@ -141,7 +142,7 @@
               <svg class="h-4 w-4" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true" focusable="false">
                 <path d="M3 6h18" /><path d="M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6" /><path d="M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2" />
               </svg>
-            </button>
+            </Button>
             <button
               v-else
               type="button"
@@ -240,6 +241,7 @@ import ErrorAlert from '../../components/shared/ErrorAlert.vue'
 import Notice from '../../components/shared/Notice.vue'
 import EmptyState from '../../components/shared/EmptyState.vue'
 import BaseCard from '../../components/ui/BaseCard.vue'
+import Input from '../../components/ui/Input.vue'
 import { useEnvironmentProfilesStore, type EnvironmentProfileSummary } from '../../stores/environmentProfiles'
 import { getAuthHeaders, api } from '../../lib/api/client'
 import { formatApiError } from '../../lib/api/formatError'
