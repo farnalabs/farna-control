@@ -1821,7 +1821,7 @@ async def test_no_output_json_message_is_bounded_for_huge_stdout():
         await fn(_run_state())
 
     message = str(excinfo.value)
-    # log tail (1024) + stderr (1536) + stdout (1024) caps + headers/markers.
+    # log tail (1024) + stderr (1024) + stdout (2048) + raw (384) caps + headers.
     # The WHOLE message must stay under 5000 so it survives BOTH the
     # sanitizer's hard cap and the executor's terminal-fail write surface
     # (`_sanitize_detail("...: " + msg, limit=5000)`) + the String(5000)
@@ -1969,6 +1969,91 @@ def test_no_output_json_message_survives_executor_terminal_fail_surface():
     assert "--- sandbox log tail ---" in stored
     assert "--- stderr tail ---" in stored
     assert "--- stdout tail ---" in stored
+
+
+async def test_no_output_json_records_the_transient_signal_at_raise():
+    """FAR-2929: an early no-output WITH a completed agent step records the raw
+    transient evidence on the raised failure so the retry policy can allow one
+    extra attempt — and the model-fallback tail (on stderr) is retained."""
+    from farna.core.pipeline_engine.retry_policy import (
+        NO_OUTPUT_TRANSIENT_MAX_BUDGET_FRACTION,
+        NO_OUTPUT_TRANSIENT_SIGNAL_ATTR,
+        _no_output_signal_is_transient,
+    )
+
+    node_def = _base_node_def(timeout_seconds=30)
+    fn = make_sandbox_agent_fn(node_def)
+    step = '{"type":"step_finish","part":{"tokens":{"input":10,"output":5,"total":15},"cost":0.0}}'
+    fallback = "MODEL_FALLBACK: opencode-go/deepseek-v4.1-flash -> free rung exhausted"
+    sandbox = await _completed_sandbox(0, stdout=f"reading AGENTS.md\n{step}\n", stderr=fallback)
+    sandbox.sandbox_id = "sbx-signal"
+
+    with (
+        patch("e2b.AsyncSandbox.create", new=AsyncMock(return_value=sandbox)),
+        patch("farna.core.pipeline_engine.node_runner._read_log_tail_via_provider", new=AsyncMock(return_value="")),
+        pytest.raises(SandboxNodeFailedError) as excinfo,
+    ):
+        await fn(_run_state())
+
+    signal = getattr(excinfo.value, NO_OUTPUT_TRANSIENT_SIGNAL_ATTR)
+    assert signal["partial_step"] is True
+    assert signal["budget_fraction"] is not None
+    assert signal["budget_fraction"] <= NO_OUTPUT_TRANSIENT_MAX_BUDGET_FRACTION
+    assert _no_output_signal_is_transient(excinfo.value) is True
+    # The stderr fallback tail survives in the failure message.
+    assert fallback in str(excinfo.value)
+
+
+async def test_no_output_json_without_a_step_is_not_transient():
+    """A no-output death whose stream has no completed step records
+    ``partial_step=False`` — the policy keeps the deterministic cap."""
+    from farna.core.pipeline_engine.retry_policy import NO_OUTPUT_TRANSIENT_SIGNAL_ATTR, _no_output_signal_is_transient
+
+    node_def = _base_node_def(timeout_seconds=30)
+    fn = make_sandbox_agent_fn(node_def)
+    sandbox = await _completed_sandbox(0, stdout="hanging before the first model step\n")
+    sandbox.sandbox_id = "sbx-nostep"
+
+    with (
+        patch("e2b.AsyncSandbox.create", new=AsyncMock(return_value=sandbox)),
+        patch("farna.core.pipeline_engine.node_runner._read_log_tail_via_provider", new=AsyncMock(return_value="")),
+        pytest.raises(SandboxNodeFailedError) as excinfo,
+    ):
+        await fn(_run_state())
+
+    signal = getattr(excinfo.value, NO_OUTPUT_TRANSIENT_SIGNAL_ATTR)
+    assert signal["partial_step"] is False
+    assert _no_output_signal_is_transient(excinfo.value) is False
+
+
+def test_no_output_message_retains_the_fallback_and_stdout_tail_in_the_capped_detail():
+    """FAR-2929: the fallback log tail and the agent stdout tail survive the
+    terminal cap detail (not truncated to uselessness, message under 5000)."""
+    from farna.core.pipeline_engine.node_runner import _build_no_output_message
+    from farna.core.pipeline_engine.retry_policy import _attempt_capped_failure_detail
+
+    fallback_marker = "MODEL_FALLBACK_FATAL_AT_END"
+    stdout_marker = "AGENT_STDOUT_TAIL_MARKER"
+    message = _build_no_output_message(
+        exit_code=0,
+        stdout_raw=("o" * 20_000) + stdout_marker,
+        stderr_raw=("f" * 20_000) + fallback_marker,
+        sandbox_id="sbx-fallback",
+        read_raw="",
+        log_tail="l" * 20_000,
+    )
+    assert len(message) < 5_000
+    assert fallback_marker in message
+    assert stdout_marker in message
+
+    detail = _attempt_capped_failure_detail(
+        "sandbox.no_output_json",
+        SandboxNodeFailedError(message),
+        3,
+        3,
+    )
+    assert fallback_marker in detail
+    assert stdout_marker in detail
 
 
 async def test_read_log_tail_via_provider_returns_empty_without_api_key(monkeypatch):

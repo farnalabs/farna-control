@@ -16,7 +16,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import random
-from typing import Any
+from typing import Any, Self
 
 from langgraph.errors import NodeCancelledError
 from opentelemetry import metrics as _otel_metrics
@@ -150,6 +150,61 @@ _NEVER_RETRYABLE_PROVIDER_CODES: frozenset[str] = frozenset(
         "model_disabled",
     }
 )
+
+
+# ---------------------------------------------------------------------------
+# FAR-2929: transient no-output allowance for the sandbox no-output class.
+# ---------------------------------------------------------------------------
+# The registry caps ``sandbox.no_output_json`` at TWO executions because a
+# no-output death is USUALLY deterministic — the retrying run re-hits the same
+# wall. The Prompt-to-PR incident (FAR-2929 / run ``bac480f0``) was not: the
+# sandbox exited after ONE tool-call step, ~2.5 minutes into a 55-minute node
+# budget, with ``deadline_triage`` empty (no deadline kill) and only 338 output
+# tokens. That is the signature of a transient model/sandbox fault (a
+# model-fallback drop, an E2B CPU throttle), and re-running it can succeed.
+#
+# The runner records the RAW evidence on the raised failure — whether the agent
+# completed at least one step and what fraction of the node budget the attempt
+# consumed (``NO_OUTPUT_TRANSIENT_SIGNAL_ATTR``). The POLICY lives here: a
+# no-output death is transient only when the agent completed a step AND the
+# sandbox ended well inside its budget; only then is ONE extra (third)
+# execution allowed. A fault that consumed the budget, or produced no step at
+# all, keeps the registry's deterministic two-execution cap.
+#
+#: Attribute on the raised sandbox failure under which the runner records the
+#: raw no-output transient signal (``{"partial_step": bool,
+#: "budget_fraction": float | None}``). The runner attaches it with ``setattr``
+#: because ``sandbox_errors`` is a deliberately dependency-free shared module
+#: (its ``SandboxNodeFailedError`` is imported by the API layer); the policy
+#: owns the NAME so the writer and the reader cannot drift.
+NO_OUTPUT_TRANSIENT_SIGNAL_ATTR = "no_output_transient_signal"
+#: The most of the node budget a TRANSIENT no-output death may have spent.
+#: Half is generous against the observed ~5% and still refuses a genuine
+#: full-budget timeout, which must keep the deterministic cap.
+NO_OUTPUT_TRANSIENT_MAX_BUDGET_FRACTION = 0.5
+#: Total EXECUTION allowance for a transient no-output death: one extra
+#: attempt over the registry's deterministic cap of two.
+NO_OUTPUT_TRANSIENT_ATTEMPT_CAP = 3
+
+
+class _FailureClassCode(str):
+    """A canonical failure-class code that also carries the transient signal.
+
+    The executor's requeue callback (``_can_fenced_requeue``) receives only the
+    failure's canonical code — the frozen signature has no slot for the raised
+    exception. A ``str`` subclass lets ONE bit (the transient no-output verdict)
+    ride alongside the code without a second parameter AND without changing the
+    value the run records: the subclass IS the canonical dotted code, so every
+    DB / SSE / analytics write serialises it unchanged. A plain ``str`` that
+    loses the subclass degrades safely to the registry's deterministic cap.
+    """
+
+    transient_retry: bool
+
+    def __new__(cls, value: str, *, transient_retry: bool) -> Self:
+        obj = super().__new__(cls, value)
+        obj.transient_retry = transient_retry
+        return obj
 
 
 # ---------------------------------------------------------------------------
@@ -913,12 +968,22 @@ def _failure_class_attempt_cap(code: str | None) -> int | None:
     exactly like ``_is_non_retryable_error_code``, so an exception-class name
     (``SandboxNodeFailedError``) is judged as its canonical code
     (``sandbox.no_output_json``).
+
+    FAR-2929: the ``sandbox.no_output_json`` cap is raised by one execution
+    (deterministic two -> transient three) when the code object carries the
+    transient verdict (``_FailureClassCode.transient_retry``). The verdict is
+    produced by ``sandbox_failure_error_code`` from the raw signal the runner
+    records on the failure, so this function stays pure over its input; a plain
+    string (no verdict) keeps the registry's deterministic cap.
     """
     if not code:
         return None
-    spec = ERROR_CODE_REGISTRY.get(LEGACY_ALIASES.get(code, code))
+    canonical = LEGACY_ALIASES.get(code, code)
+    spec = ERROR_CODE_REGISTRY.get(canonical)
     if spec is None:
         return None
+    if spec.max_attempts is not None and canonical == _CODE_SANDBOX_NO_OUTPUT_JSON and getattr(code, "transient_retry", False):
+        return max(spec.max_attempts, NO_OUTPUT_TRANSIENT_ATTEMPT_CAP)
     return spec.max_attempts
 
 
@@ -1017,11 +1082,69 @@ def _attempt_capped_failure_detail(
     cannot recover. Callers use it ONLY when the cap is the binding reason —
     a run whose transport budget is also spent keeps the (accurate)
     retries-exhausted wording.
+
+    FAR-2929: ``_attempt_cap_reason`` replaces the bare "deterministic fault"
+    sentence with the ACTUAL evidence — the budget share consumed, whether the
+    agent completed a step, and (for a transient no-output) that the third
+    attempt WAS granted before the allowance ran out. A failure carrying no
+    signal keeps the original deterministic wording.
     """
     return _sanitize_detail(
-        (f"Sandbox node failed; not retried after {execution_attempt_count} attempt(s): the failure class {capped_code} is capped at {attempt_cap} attempt(s) because a further attempt re-hits the same deterministic fault: " + str(exc)),
+        (f"Sandbox node failed; not retried after {execution_attempt_count} attempt(s): the failure class {capped_code} is capped at {attempt_cap} attempt(s) because {_attempt_cap_reason(capped_code, exc, attempt_cap)}: " + str(exc)),
         limit=5000,
     )
+
+
+def _no_output_signal(exc: Any) -> dict[str, Any] | None:
+    """The raw no-output transient signal recorded on *exc*, or ``None``.
+
+    The runner attaches ``{"partial_step": bool, "budget_fraction": float |
+    None}`` at the no-output raise site. Anything else (absent / wrong shape)
+    reads as no signal — the deterministic cap then applies, which is the safe
+    default. Never raises.
+    """
+    signal = getattr(exc, NO_OUTPUT_TRANSIENT_SIGNAL_ATTR, None)
+    return signal if isinstance(signal, dict) else None
+
+
+def _no_output_signal_is_transient(exc: Any) -> bool:
+    """True when a no-output death looks transient (FAR-2929).
+
+    Transient means BOTH: the agent completed at least one step (it ran, then
+    something interrupted it) AND the sandbox ended within
+    ``NO_OUTPUT_TRANSIENT_MAX_BUDGET_FRACTION`` of its node budget (it was not
+    a genuine full-budget timeout). A missing or unknown signal means NOT
+    transient — a fault we cannot prove transient keeps the deterministic cap.
+    """
+    signal = _no_output_signal(exc)
+    if signal is None or signal.get("partial_step") is not True:
+        return False
+    fraction = signal.get("budget_fraction")
+    if isinstance(fraction, bool) or not isinstance(fraction, (int, float)):
+        return False
+    return 0.0 <= float(fraction) <= NO_OUTPUT_TRANSIENT_MAX_BUDGET_FRACTION
+
+
+def _attempt_cap_reason(capped_code: str, exc: Exception, attempt_cap: int) -> str:
+    """WHY the class's attempt cap bound the decision (FAR-2929).
+
+    Never the bare old cap text: for a no-output death it names the evidence
+    that made the fault deterministic (budget spent, no completed step), or —
+    when the third attempt WAS granted — that the transient allowance has now
+    been exhausted too. Any other capped class, or a failure carrying no
+    signal, keeps the original deterministic wording.
+    """
+    signal = _no_output_signal(exc)
+    canonical = LEGACY_ALIASES.get(capped_code, capped_code)
+    if canonical != _CODE_SANDBOX_NO_OUTPUT_JSON or signal is None:
+        return "a further attempt re-hits the same deterministic fault"
+    fraction = signal.get("budget_fraction")
+    spent = "an unknown share" if isinstance(fraction, bool) or not isinstance(fraction, (int, float)) else f"{float(fraction):.0%}"
+    if _no_output_signal_is_transient(exc):
+        return f"the sandbox ended early ({spent} of its node budget) with at least one completed agent step, so a transient retry was allowed; that allowance of {attempt_cap} attempt(s) is now exhausted"
+    if signal.get("partial_step") is True:
+        return f"the sandbox consumed {spent} of its node budget, so the no-output fault is deterministic and a further attempt re-hits the same wall"
+    return f"the agent completed no step and the sandbox consumed {spent} of its node budget, so the no-output fault is deterministic"
 
 
 def sandbox_failure_error_code(exc: Any) -> str:
@@ -1038,11 +1161,23 @@ def sandbox_failure_error_code(exc: Any) -> str:
     only for the BASE class or a subclass the alias table does not map —
     never to ``harness.unknown``, which would be a regression for an
     unclassified sandbox failure.
+
+    FAR-2929: for the capped no-output class, the returned code is a
+    ``_FailureClassCode`` carrying the transient verdict read from the raw
+    signal the runner recorded on *exc*. The string VALUE is unchanged (so the
+    run's error code, analytics bucketing and read surfaces are identical);
+    only the policy's cap lookup reads the extra bit.
     """
-    return LEGACY_ALIASES.get(type(exc).__name__, _CODE_SANDBOX_NO_OUTPUT_JSON)
+    code = LEGACY_ALIASES.get(type(exc).__name__, _CODE_SANDBOX_NO_OUTPUT_JSON)
+    if code == _CODE_SANDBOX_NO_OUTPUT_JSON and _no_output_signal_is_transient(exc):
+        return _FailureClassCode(code, transient_retry=True)
+    return code
 
 
 __all__ = [
+    "NO_OUTPUT_TRANSIENT_ATTEMPT_CAP",
+    "NO_OUTPUT_TRANSIENT_MAX_BUDGET_FRACTION",
+    "NO_OUTPUT_TRANSIENT_SIGNAL_ATTR",
     "_ERROR_CODE_AGENT_FAILED",
     "_ERROR_CODE_EVAL_BLOCKED",
     "_ERROR_CODE_HARNESS_IDEMPOTENCY_GATE",
@@ -1059,7 +1194,9 @@ __all__ = [
     "_RETRY_BACKOFF_JITTER_FRACTION",
     "_RETRY_POLICY_EVENTS",
     "RunRetryPolicyError",
+    "_FailureClassCode",
     "_attempt_cap_reached",
+    "_attempt_cap_reason",
     "_attempt_capped_failure_detail",
     "_attempt_consumed_node_budget",
     "_attempt_elapsed_seconds",
@@ -1069,6 +1206,8 @@ __all__ = [
     "_failure_class_attempt_cap",
     "_failure_event_matches",
     "_graph_has_script_mode",
+    "_no_output_signal",
+    "_no_output_signal_is_transient",
     "_non_retryable_failure_detail",
     "_publish_script_side_effect_unknown",
     "_redispatch_after_policy",

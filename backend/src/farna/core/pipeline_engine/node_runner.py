@@ -147,6 +147,7 @@ from farna.core.pipeline_engine.llm_judge import (
     resolve_model_judge_callable,
     run_coroutine_sync,
 )
+from farna.core.pipeline_engine.retry_policy import NO_OUTPUT_TRANSIENT_SIGNAL_ATTR
 from farna.core.pipeline_engine.sandbox_errors import (
     SandboxNodeFailedError as SandboxNodeFailedError,  # noqa: PLC0414 - explicit re-export
 )
@@ -656,10 +657,17 @@ _MAX_ERROR_MSG = 500
 # hard cap (5000 chars) AND the executor's terminal-fail write surface
 # (`_sanitize_detail(..., limit=5000)`) and the `runs.error_detail`
 # Text column (widened from String(5000) by migration 0199), so the diagnostic is never truncated away.
+#
+# FAR-2929: the agent STDOUT tail is widened (1024 -> 2048) and the raw
+# read-back snippet narrowed (512 -> 384). The model-fallback log the
+# pipeline command now tails is written through the command's merged
+# stdout/stderr into the drained log, so its tail arrives in the stdout
+# section — 1024 chars could cut a multi-line fallback ladder mid-way.
+# Worst case (all sections full) is ~4.7 KB, still under the 5000-char surface.
 _NO_OUTPUT_LOG_TAIL = 1024
-_NO_OUTPUT_STDERR_TAIL = 1536
-_NO_OUTPUT_STDOUT_TAIL = 1024
-_NO_OUTPUT_RAW_SNIPPET = 512
+_NO_OUTPUT_STDERR_TAIL = 1024
+_NO_OUTPUT_STDOUT_TAIL = 2048
+_NO_OUTPUT_RAW_SNIPPET = 384
 
 _OUTPUT_READ_TIMEOUT = 30.0  # max seconds to wait for sandbox output after command times out
 # FAR-487: the E2B sandbox LIFETIME must outlast the runner's command timeout.
@@ -1196,6 +1204,70 @@ def _attach_recovered_token_usage(exc: BaseException, raw_output: str | None) ->
     recovered = _recover_token_usage_from_raw_output(raw_output)
     if recovered:
         setattr(exc, RECOVERED_TOKEN_USAGE_ATTR, recovered)
+
+
+#: FAR-2929: the opencode JSONL event type that closes one model step.
+_STEP_FINISH_EVENT_TYPE = "step_finish"
+
+
+def _agent_produced_a_step(raw_output: str | None) -> bool:
+    """True when the retained agent stream carries at least one ``step_finish``.
+
+    The opencode CLI emits one JSONL ``step_finish`` event per completed model
+    step, so its PRESENCE is the evidence that the agent actually ran before it
+    died (the FAR-2929 incident showed exactly one step, then an exit). An
+    empty / non-agent stream proves nothing ran.
+
+    Cheap substring pre-filter, then a JSON parse per candidate line — bounded
+    by the retention window and fail-open (a malformed line is skipped; this
+    never raises and never changes the failure).
+    """
+    if not isinstance(raw_output, str):
+        return False
+    for line in raw_output.splitlines():
+        if _STEP_FINISH_EVENT_TYPE not in line:
+            continue
+        try:
+            event = json.loads(line)
+        except (TypeError, ValueError):
+            continue
+        if isinstance(event, dict) and event.get("type") == _STEP_FINISH_EVENT_TYPE:
+            return True
+    return False
+
+
+def _attach_no_output_transient_signal(
+    exc: BaseException,
+    *,
+    stdout_raw: str | None,
+    elapsed_seconds: float | None,
+    sandbox_timeout: int | None,
+) -> None:
+    """Record the raw transient evidence on a no-output failure (FAR-2929).
+
+    The retry policy owns the THRESHOLD (what counts as "well inside the node
+    budget"); this records the raw measurements so the policy can decide:
+    whether the agent completed at least one step, and the fraction of the node
+    budget the attempt consumed (``elapsed / sandbox_timeout``). Attached with
+    ``setattr`` because ``sandbox_errors`` is a deliberately dependency-free
+    shared module (its exception is imported by the API layer), the same
+    pattern FAR-1994 uses for recovered token usage.
+
+    Fail-open: an unknown elapsed time or a non-positive budget records
+    ``budget_fraction = None``, which the policy reads as NOT transient — the
+    deterministic cap stays.
+    """
+    fraction: float | None = None
+    if isinstance(elapsed_seconds, (int, float)) and not isinstance(elapsed_seconds, bool) and isinstance(sandbox_timeout, int) and not isinstance(sandbox_timeout, bool) and sandbox_timeout > 0:
+        fraction = max(0.0, float(elapsed_seconds) / float(sandbox_timeout))
+    setattr(
+        exc,
+        NO_OUTPUT_TRANSIENT_SIGNAL_ATTR,
+        {
+            "partial_step": _agent_produced_a_step(stdout_raw),
+            "budget_fraction": fraction,
+        },
+    )
 
 
 def recovered_reported_token_usage(exc: BaseException) -> dict[str, int]:
@@ -13456,7 +13528,13 @@ async def _sandbox_reject_unusable_output(
         # is present-but-malformed must be found). pr_url is extracted
         # from the FULL pre-truncation source, then raw_output is
         # truncated for storage (inside the builder).
-        _raw_parts = [p for p in (_normalize_marker_text(raw_output), agent_stdout_raw) if p]
+        #
+        # FAR-2929: the captured STDERR is included too. The pipeline command
+        # tails the model-fallback log onto stderr, and stderr is where a
+        # non-redirected provider keeps the agent's fatal lines; dropping it
+        # here dropped the whole diagnostic from the retained marker the moment
+        # the sandbox was destroyed.
+        _raw_parts = [p for p in (_normalize_marker_text(raw_output), agent_stdout_raw, agent_stderr_raw) if p]
         _raw_combined = "\n".join(_raw_parts)
         if output_json is None:
             _parse_error = output_read_error or "output.json is empty or JSON null"
@@ -13524,6 +13602,16 @@ async def _sandbox_reject_unusable_output(
                 node_id=node_id,
             )
             _attach_recovered_token_usage(_no_output_failure, _raw_combined)
+            # FAR-2929: record the raw transient evidence (one completed step?
+            # how much of the node budget spent?) so the retry policy can allow
+            # one extra attempt for a transient early no-output without
+            # widening the deterministic two-attempt cap.
+            _attach_no_output_transient_signal(
+                _no_output_failure,
+                stdout_raw=agent_stdout_raw,
+                elapsed_seconds=_state.elapsed,
+                sandbox_timeout=sandbox_timeout,
+            )
             raise _no_output_failure
         # Parseable non-dict output: retain the marker, do NOT raise —
         # fall through to the shared shaping path below.

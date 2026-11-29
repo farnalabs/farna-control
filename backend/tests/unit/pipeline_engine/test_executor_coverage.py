@@ -85,15 +85,21 @@ from farna.core.pipeline_engine.executor import (
 from farna.core.pipeline_engine.executor_parts.support import _public_exception_message
 from farna.core.pipeline_engine.node_runner import (
     ConnectorNodeFailedError,
+    SandboxNodeFailedError,
     SupersededNodeError,
     _build_sandbox_node_envelope,
     _SandboxNodeOutput,
     make_connector_fn,
 )
 from farna.core.pipeline_engine.retry_policy import (
+    NO_OUTPUT_TRANSIENT_ATTEMPT_CAP,
+    NO_OUTPUT_TRANSIENT_MAX_BUDGET_FRACTION,
+    NO_OUTPUT_TRANSIENT_SIGNAL_ATTR,
     _failure_event_matches,
+    _FailureClassCode,
     _get_otel_meter,
     _retry_delay_bucket,
+    sandbox_failure_error_code,
 )
 from farna.core.pipeline_engine.runaway_protection import RunawayRunError
 
@@ -1595,6 +1601,99 @@ def test_attempt_capped_failure_detail_never_claims_retries_exhausted():
     assert "capped at 2 attempt(s)" in detail
     assert "sandbox.no_output_json" in detail
     assert "agent produced no output for 600s" in detail
+
+
+# ---------------------------------------------------------------------------
+# FAR-2929 — transient no-output allowance (one extra attempt over the cap)
+# ---------------------------------------------------------------------------
+
+
+def _no_output_failure_with_signal(*, partial_step: bool, budget_fraction: float | None) -> SandboxNodeFailedError:
+    """A no-output failure carrying the runner's raw transient signal."""
+    exc = SandboxNodeFailedError("agent produced no output", node_id="node-a")
+    setattr(exc, NO_OUTPUT_TRANSIENT_SIGNAL_ATTR, {"partial_step": partial_step, "budget_fraction": budget_fraction})
+    return exc
+
+
+def test_transient_no_output_raises_the_cap_to_three():
+    """FAR-2929: an early no-output WITH a completed step is transient, so the
+    registry's deterministic two-execution cap is raised by exactly one."""
+    exc = _no_output_failure_with_signal(partial_step=True, budget_fraction=0.05)
+    code = sandbox_failure_error_code(exc)
+    assert _failure_class_attempt_cap(code) == NO_OUTPUT_TRANSIENT_ATTEMPT_CAP
+    # The VALUE is unchanged — the run's recorded error code must not drift.
+    assert code == "sandbox.no_output_json"
+    assert isinstance(code, _FailureClassCode)
+
+
+def test_deterministic_no_output_keeps_the_two_attempt_cap():
+    """A full-budget death, or one with no completed step, stays deterministic."""
+    full_budget = _no_output_failure_with_signal(partial_step=True, budget_fraction=0.99)
+    no_step = _no_output_failure_with_signal(partial_step=False, budget_fraction=0.05)
+    unknown = SandboxNodeFailedError("agent produced no output", node_id="node-a")
+    assert _failure_class_attempt_cap(sandbox_failure_error_code(full_budget)) == 2
+    assert _failure_class_attempt_cap(sandbox_failure_error_code(no_step)) == 2
+    assert _failure_class_attempt_cap(sandbox_failure_error_code(unknown)) == 2
+
+
+def test_transient_no_output_threshold_is_inclusive_at_the_boundary():
+    at_bound = _no_output_failure_with_signal(partial_step=True, budget_fraction=NO_OUTPUT_TRANSIENT_MAX_BUDGET_FRACTION)
+    past_bound = _no_output_failure_with_signal(partial_step=True, budget_fraction=NO_OUTPUT_TRANSIENT_MAX_BUDGET_FRACTION + 0.01)
+    assert _failure_class_attempt_cap(sandbox_failure_error_code(at_bound)) == NO_OUTPUT_TRANSIENT_ATTEMPT_CAP
+    assert _failure_class_attempt_cap(sandbox_failure_error_code(past_bound)) == 2
+
+
+def test_can_fenced_requeue_grants_three_executions_for_transient_no_output():
+    """Attempts 1 and 2 both requeue (three total executions); attempt 3 is out."""
+    code = sandbox_failure_error_code(_no_output_failure_with_signal(partial_step=True, budget_fraction=0.05))
+    granted = [count for count in range(1, 7) if _can_fenced_requeue(count, 5, False, False, True, True, failure_class_code=code)]
+    assert granted == [1, 2]
+
+
+def test_can_fenced_requeue_keeps_one_retry_for_deterministic_no_output():
+    """CONTROL: the same failure without the transient signal stays at one retry."""
+    code = sandbox_failure_error_code(_no_output_failure_with_signal(partial_step=True, budget_fraction=0.99))
+    granted = [count for count in range(1, 7) if _can_fenced_requeue(count, 5, False, False, True, True, failure_class_code=code)]
+    assert granted == [1]
+
+
+def test_transient_signal_never_bypasses_the_non_retryable_provider_gate():
+    """FAR-1800 is untouched: a non-retryable provider refusal still refuses on
+    the FIRST attempt, even when a transient no-output class code rides along."""
+    code = sandbox_failure_error_code(_no_output_failure_with_signal(partial_step=True, budget_fraction=0.05))
+    assert _can_fenced_requeue(0, 5, False, False, True, True, error_code="model.insufficient_funds", failure_class_code=code) is False
+
+
+def test_attempt_capped_failure_detail_names_the_transient_allowance():
+    """FAR-2929: at the third-attempt terminal the detail says a transient
+    retry WAS allowed and that its allowance is spent — not the bare cap text."""
+    exc = _no_output_failure_with_signal(partial_step=True, budget_fraction=0.05)
+    detail = _attempt_capped_failure_detail("sandbox.no_output_json", exc, 3, NO_OUTPUT_TRANSIENT_ATTEMPT_CAP)
+    assert "capped at 3 attempt(s)" in detail
+    assert "after 3 attempt(s)" in detail
+    assert "a transient retry was allowed" in detail
+    assert "allowance of 3 attempt(s) is now exhausted" in detail
+    assert "retries exhausted" not in detail
+
+
+def test_attempt_capped_failure_detail_names_the_deterministic_evidence():
+    """FAR-2929: a full-budget death explains WHY it was deterministic."""
+    full_budget = _attempt_capped_failure_detail(
+        "sandbox.no_output_json",
+        _no_output_failure_with_signal(partial_step=True, budget_fraction=0.99),
+        2,
+        2,
+    )
+    assert "consumed 99% of its node budget" in full_budget
+    assert "deterministic" in full_budget
+    no_step = _attempt_capped_failure_detail(
+        "sandbox.no_output_json",
+        _no_output_failure_with_signal(partial_step=False, budget_fraction=0.12),
+        2,
+        2,
+    )
+    assert "completed no step" in no_step
+    assert "12% of its node budget" in no_step
 
 
 # ---------------------------------------------------------------------------
