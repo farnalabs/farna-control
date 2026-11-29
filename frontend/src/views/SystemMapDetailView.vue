@@ -54,7 +54,7 @@
         <div v-if="diffResult" class="m-3 rounded-lg border bg-card p-3 text-sm" data-testid="system-map-revision-diff-result">
           <div class="flex items-center justify-between gap-2">
             <h2 class="font-semibold">{{ $t('views.SystemMapDetailView.diff') }}</h2>
-            <button type="button" class="rounded border px-2 py-1 text-xs" data-testid="system-map-revision-diff-dismiss" @click="diffResult = null">{{ $t('common.dismiss') }}</button>
+            <Button variant="secondary" size="sm" class="rounded border px-2 py-1 text-xs" data-testid="system-map-revision-diff-dismiss" @click="diffResult = null">{{ $t('common.dismiss') }}</Button>
           </div>
           <p class="mt-1 text-xs text-muted-foreground">
             {{ $t('views.SystemMapDetailView.revision', { number: diffResult.base_revision_number }) }} →
@@ -164,6 +164,7 @@ import { useSystemMapsStore, NODE_TYPES, RELATIONSHIP_TYPES } from '../stores/sy
 import type { AttributionBindingCreate, DiscoverySelection, SystemMapNode, SystemMapRelationship, SystemMapRevisionDiff } from '../stores/systemMaps'
 import BackLink from '../components/BackLink.vue'
 import ErrorAlert from '../components/shared/ErrorAlert.vue'
+import Button from '../components/ui/Button.vue'
 import HeaderBar from '../components/system-maps/SystemMapHeaderBar.vue'
 import GraphEditor from '../components/system-maps/SystemMapGraphEditor.vue'
 import RevisionSidebar from '../components/system-maps/SystemMapRevisionSidebar.vue'

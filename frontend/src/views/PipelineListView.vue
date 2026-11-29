@@ -336,16 +336,15 @@
         @confirm="handleRename"
       >
           <div class="space-y-4">
-            <div>
-              <label for="pipelinelistview-field-1" class="mb-1 block text-sm font-medium">{{ $t('views.PipelineListView.name') }}</label>
-              <input id="pipelinelistview-field-1"
+            <Field id="pipelinelistview-field-1" :label="$t('views.PipelineListView.name')">
+              <Input
                 v-model="renameName"
                 class="w-full rounded-lg border border-input bg-background px-3 py-2 text-sm"
                 :placeholder="$t('views.PipelineListView.pipeline_name_placeholder')"
                 data-testid="pipeline-list-rename-name"
                 @keyup.enter="handleRename"
               />
-            </div>
+            </Field>
             <!-- retry = click Save again; no separate loader -->
             <ErrorAlert v-if="renameError" :message="renameError" :retryable="false" :compact="true" />
           </div>
@@ -409,6 +408,8 @@ import { useI18n } from 'vue-i18n'
 import PageHeader from '../components/shared/PageHeader.vue'
 import CardTable from '../components/ui/CardTable.vue'
 import DataCard from '../components/ui/DataCard.vue'
+import Field from '../components/ui/Field.vue'
+import Input from '../components/ui/Input.vue'
 import TableSkeleton from '../components/shared/TableSkeleton.vue'
 import FilterBar from '../components/shared/FilterBar.vue'
 import FolderTree from '../components/pipelines/FolderTree.vue'

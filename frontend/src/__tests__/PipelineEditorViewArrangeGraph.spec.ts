@@ -79,7 +79,7 @@ vi.mock('../lib/api/client', () => {
   const ok = () => Promise.resolve({ data: {}, error: undefined })
   return {
     api: { GET: vi.fn(get), POST: vi.fn(ok), PATCH: vi.fn(ok), PUT: vi.fn(ok), DELETE: vi.fn(ok) },
-    getAccessToken: vi.fn().mockReturnValue('mock-token'),
+    getAccessToken: vi.fn().mockReturnValue(`h.${btoa(JSON.stringify({ org_role: 'operator' }))}.s`),
   }
 })
 
@@ -144,14 +144,16 @@ interface Rect {
 /** Rendered node rectangles, read from the transform Vue Flow applies. */
 function renderedNodes(root: HTMLElement): Rect[] {
   return Array.from(root.querySelectorAll<HTMLElement>('.vue-flow__node[data-id]'), (element) => {
-    const translate = /translate\(\s*(-?[\d.]+)px\s*,\s*(-?[\d.]+)px\s*\)/.exec(
+    // jsdom 31 (cssstyle) serialises `translate(Xpx, 0px)` as `translate(Xpx)`,
+    // dropping a zero Y, so the second component is optional and defaults to 0.
+    const translate = /translate\(\s*(-?[\d.]+)px(?:\s*,\s*(-?[\d.]+)px)?\s*\)/.exec(
       element.style.transform,
     )
     expect(translate, `node ${element.dataset.id} carries a translate transform`).not.toBeNull()
     return {
       id: element.dataset.id!,
       x: Number(translate![1]),
-      y: Number(translate![2]),
+      y: translate![2] === undefined ? 0 : Number(translate![2]),
     }
   })
 }

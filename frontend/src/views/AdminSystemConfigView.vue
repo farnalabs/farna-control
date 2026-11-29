@@ -3,15 +3,15 @@
   <div class="page-wide">
     <PageHeader :title="$t('views.AdminSystemConfigView.system_admin_config')" :subtitle="$t('views.AdminSystemConfigView.deploymentwide_system_configuration_system_admin_only')">
       <template #right>
-        <button
-          type="button"
+        <Button
+          variant="secondary"
           class="rounded-lg border border-input bg-background px-4 py-2 text-sm font-medium hover:bg-accent disabled:opacity-50"
           :disabled="loading"
           data-testid="admin-system-config-refresh"
           @click="loadConfig"
         >
           {{ $t('views.AdminSystemConfigView.refresh') }}
-        </button>
+        </Button>
       </template>
     </PageHeader>
 
@@ -63,6 +63,7 @@
 
 <script setup lang="ts">
 import PageHeader from '../components/shared/PageHeader.vue'
+import Button from '../components/ui/Button.vue'
 import JsonViewer from '../components/shared/JsonViewer.vue'
 import FeatureGate from '../components/FeatureGate.vue'
 import { Ref, ref, watch } from 'vue'

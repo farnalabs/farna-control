@@ -42,9 +42,10 @@
           </Select>
         </label>
 
-        <label class="flex items-center gap-2 text-sm">
+        <label for="variant-builder-name" class="flex items-center gap-2 text-sm">
           <span class="text-muted-foreground">{{ $t('views.variantCreator.comparison_name') }}</span>
-          <input
+          <Input
+            id="variant-builder-name"
             v-model="comparisonName"
             data-testid="variant-builder-name"
             type="text"
@@ -55,12 +56,12 @@
       </div>
 
       <div v-if="selectedPipelineId" class="space-y-1">
-        <label class="flex items-center gap-2 text-sm">
-          <input
+        <label for="variant-builder-degraded-evals" class="flex items-center gap-2 text-sm">
+          <Checkbox
+            bare
             id="variant-builder-degraded-evals"
             v-model="degradedEvals"
             data-testid="variant-builder-degraded-evals"
-            type="checkbox"
             class="h-4 w-4 rounded border-input"
             aria-describedby="variant-builder-degraded-evals-help"
           />
@@ -137,7 +138,7 @@
                   class="align-top hover:bg-muted/30"
                 >
                   <td class="table-cell">
-                    <input
+                    <Input
                       v-model="v.label"
                       :data-testid="`variant-builder-label-${i}`"
                       type="text"
@@ -198,16 +199,18 @@
                     </Select>
                   </td>
                   <td class="table-cell-numeric whitespace-nowrap">
-                    <button
+                    <UiButton
                       type="button"
+                      variant="secondary-text"
+                      size="sm"
                       :data-testid="`variant-builder-duplicate-${i}`"
                       :disabled="variants.length >= MAX_VARIANTS"
-                      class="mr-2 text-xs text-muted-foreground hover:text-foreground disabled:cursor-not-allowed disabled:opacity-50"
+                      class="mr-2 text-xs"
                       :aria-label="$t('views.variantCreator.duplicate')"
                       @click="duplicateVariant(i)"
                     >
                       {{ $t('views.variantCreator.duplicate') }}
-                    </button>
+                    </UiButton>
                     <button
                       type="button"
                       :data-testid="`variant-builder-remove-${i}`"
@@ -292,6 +295,9 @@ import { ref, computed, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import { api } from '../../lib/api/client'
+import UiButton from '../ui/Button.vue'
+import Checkbox from '../ui/Checkbox.vue'
+import Input from '../ui/Input.vue'
 import type { components } from '../../lib/api/client'
 import { useDataFetch } from '../../composables/useDataFetch'
 import LoadingSpinner from '../shared/LoadingSpinner.vue'

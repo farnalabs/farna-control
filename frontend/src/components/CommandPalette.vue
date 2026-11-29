@@ -11,13 +11,13 @@
     >
       <div class="flex items-center gap-2 border-b px-4">
         <SvgIcon name="Search" class="h-4 w-4 shrink-0 text-muted-foreground" />
-        <input
+        <Input
           id="commandpalette-search-input"
           ref="inputRef"
           v-model="query"
           :aria-label="$t('components.AppLayout.search_pages')"
           :placeholder="$t('components.CommandPalette.search_placeholder')"
-          class="h-12 flex-1 bg-transparent text-sm outline-none placeholder:text-muted-foreground"
+          class="h-12 flex-1 rounded-none border-0 bg-transparent p-0 text-sm shadow-none outline-none placeholder:text-muted-foreground focus:ring-0"
           @keydown.down.prevent="selectedIndex = Math.min(selectedIndex + 1, filteredItems.length - 1)"
           @keydown.up.prevent="selectedIndex = Math.max(selectedIndex - 1, 0)"
           @keydown.enter.prevent="navigate"
@@ -59,6 +59,7 @@ import { useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import { getNavGroups, getVisibleNavGroups } from '../config/navigation'
 import SvgIcon from './SvgIcon.vue'
+import Input from './ui/Input.vue'
 import { useNavVisibilityContext } from '../composables/useNavVisibilityContext'
 
 interface SearchItem {
@@ -81,7 +82,7 @@ const navContext = useNavVisibilityContext()
 const isOpen = ref(false)
 const query = ref('')
 const selectedIndex = ref(0)
-const inputRef = ref<HTMLInputElement | null>(null)
+const inputRef = ref<InstanceType<typeof Input> | null>(null)
 const dialogRef = ref<HTMLDialogElement | null>(null)
 
 // Sections are the manifest's sidebar-group labels (FAR-2605: pipelines,
@@ -183,7 +184,10 @@ async function open() {
   // second showModal() on an already-open dialog throws InvalidStateError.
   const dialog = dialogRef.value
   if (dialog && !dialog.open) dialog.showModal()
-  inputRef.value?.focus()
+  // The wrapper's root element IS the single native input (PrimeVue renders a
+  // bare <input>), so focusing the root focuses the field.
+  const input = inputRef.value?.$el as HTMLElement | undefined
+  input?.focus()
 }
 
 function close() {

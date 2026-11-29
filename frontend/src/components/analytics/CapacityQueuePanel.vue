@@ -20,15 +20,15 @@
         >
           {{ verdictLabel }}
         </output>
-        <button
+        <Button variant="secondary" size="sm"
           type="button"
-          class="rounded-md border border-border px-2.5 py-1 text-xs font-medium transition-colors hover:bg-muted"
+          class="text-xs"
           data-testid="capacity-refresh"
           :disabled="store.capacityLoading"
           @click="store.fetchCapacity()"
         >
           {{ $t('views.AnalyticsView.capacity_refresh') }}
-        </button>
+        </Button>
       </template>
     </CardHeader>
 
@@ -183,6 +183,7 @@
 <script setup lang="ts">
 import { computed, onMounted, watch } from "vue";
 import BaseCard from "../ui/BaseCard.vue";
+import Button from "../ui/Button.vue";
 import { useI18n } from "vue-i18n";
 import CardHeader from "../ui/CardHeader.vue";
 import { DataTable, type Column, type DataTableRow } from "../ui/data-table";

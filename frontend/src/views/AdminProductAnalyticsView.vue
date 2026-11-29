@@ -98,16 +98,17 @@
                 data-testid="instance-switch-toggle"
                 @update:model-value="onToggle"
               />
-              <button
+              <Button
                 v-if="hasExplicitOperatorValue"
-                type="button"
+                variant="secondary"
+                size="sm"
                 class="rounded-lg border border-input px-3 py-1.5 text-sm transition-colors hover:bg-accent"
                 data-testid="instance-switch-reset"
                 :disabled="saving"
                 @click="onReset"
               >
                 {{ $t('views.AdminProductAnalyticsView.use_licence_default') }}
-              </button>
+              </Button>
             </div>
             <p v-if="saveError" class="text-sm text-destructive" data-testid="instance-switch-error" aria-live="assertive">
               {{ saveError }}
@@ -126,6 +127,7 @@ import PageHeader from '../components/shared/PageHeader.vue'
 import Badge from '../components/ui/Badge.vue'
 import DataCard from '../components/ui/DataCard.vue'
 import Checkbox from '../components/ui/Checkbox.vue'
+import Button from '../components/ui/Button.vue'
 import LoadingSpinner from '../components/shared/LoadingSpinner.vue'
 import ErrorAlert from '../components/shared/ErrorAlert.vue'
 import Notice from '../components/shared/Notice.vue'

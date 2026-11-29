@@ -72,15 +72,15 @@
               <Button type="button" :disabled="saving" @click="saveSettings" data-testid="settings-email-save">
                 {{ saving ? $t('views.SettingsEmailView.saving') : $t('views.SettingsEmailView.save') }}
               </Button>
-              <button
-                type="button"
+              <Button
+                variant="secondary"
                 :disabled="testing"
                 data-testid="settings-email-test"
                 class="rounded-lg border border-input bg-background px-4 py-2 text-sm font-medium hover:bg-accent disabled:opacity-50"
                 @click="testSettings"
               >
                 {{ testing ? $t('views.SettingsEmailView.testing') : $t('views.SettingsEmailView.test_email') }}
-              </button>
+              </Button>
             </div>
           </div>
         </DataCard>

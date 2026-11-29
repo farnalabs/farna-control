@@ -23,6 +23,7 @@ from farna.api.constants import (
 )
 from farna.api.db_error_handling import handle_db_errors, raise_session_contract_error
 from farna.api.dependencies import get_db_session, require_feature, require_permission
+from farna.api.pagination_params import validate_page
 from farna.auth.dependencies import get_current_tenant_user
 from farna.auth.jwt import TenantPrincipal
 from farna.core.audit_coverage import audited
@@ -205,6 +206,7 @@ async def list_profiles(
     session: AsyncSession = Depends(get_db_session),
     principal: TenantPrincipal = require_permission("environment_profile.list"),
 ) -> ProfileListResponse:
+    validate_page(page)
     try:
         async with session.begin():
             await set_rls_org(session, principal.organisation_id)

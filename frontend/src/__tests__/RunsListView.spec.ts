@@ -84,7 +84,7 @@ vi.mock('../lib/api/client', () => {
       PATCH: vi.fn().mockResolvedValue({ data: null, error: undefined }),
       DELETE: vi.fn().mockResolvedValue({ data: null, error: undefined }),
     },
-    getAccessToken: vi.fn().mockReturnValue('mock-token'),
+    getAccessToken: vi.fn().mockReturnValue(`h.${btoa(JSON.stringify({ org_role: 'operator' }))}.s`),
   }
 })
 

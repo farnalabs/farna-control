@@ -68,7 +68,7 @@
             >
               <Background :gap="20" :size="1" />
               <template #node-agent="nodeProps">
-                <div class="rounded-lg border-2 border-library-wizard/60 bg-library-wizard/10 px-4 py-3 shadow-sm">
+                <div :class="['break-words rounded-lg border-2 border-library-wizard/60 bg-library-wizard/10 px-4 py-3 shadow-sm', PIPELINE_NODE_MAX_WIDTH_CLASS]">
                   <div class="font-brand-mono text-[11px] font-medium lowercase tracking-wide text-library-wizard-soft">{{ $t('views.LibraryPipelineWizard.agent') }}</div>
                   <div class="text-sm font-semibold text-foreground">{{ nodeProps.data.label }}</div>
                 </div>
@@ -155,13 +155,13 @@
           <Button :disabled="creating" class="px-6 py-2.5" @click="createPipeline" data-testid="library-wizard-create">
             {{ creating ? $t('views.LibraryPipelineWizard.creating') : $t('views.LibraryPipelineWizard.create_pipeline') }}
           </Button>
-          <button type="button"
+          <Button variant="secondary"
             class="px-6 py-2.5 border border-input bg-background text-foreground text-sm font-medium rounded-lg hover:bg-accent transition-colors"
             @click="router.push({ name: 'library' })"
             data-testid="library-wizard-cancel"
           >
             {{ $t('views.LibraryPipelineWizard.cancel') }}
-          </button>
+          </Button>
         </div>
 
         <Notice
@@ -189,7 +189,7 @@ import { useRoute, useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import PageHeader from '../components/shared/PageHeader.vue'
 import CardSkeleton from '../components/ui/CardSkeleton.vue'
-import Button from 'primevue/button'
+import Button from '../components/ui/Button.vue'
 import { useDataFetch } from '../composables/useDataFetch'
 import ErrorAlert from '../components/shared/ErrorAlert.vue'
 import Notice from '../components/shared/Notice.vue'
@@ -203,6 +203,7 @@ import { Background } from '@vue-flow/background'
 import '@vue-flow/core/dist/style.css'
 import '@vue-flow/core/dist/theme-default.css'
 import { layoutNodes } from '../utils/graph-layout'
+import { PIPELINE_NODE_MAX_WIDTH_CLASS } from '../components/pipeline/nodes/NodeRegistry'
 import { CANVAS_EDGE_STROKE } from '../constants/canvas'
 import { api } from '../lib/api/client'
 import { formatApiError } from '../lib/api/formatError'

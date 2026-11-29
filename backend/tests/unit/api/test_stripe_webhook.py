@@ -17,6 +17,7 @@ from datetime import UTC, datetime, timedelta
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+from fastapi import BackgroundTasks, HTTPException
 from fastapi.testclient import TestClient
 
 from farna.api.main import app
@@ -29,7 +30,7 @@ from farna.core.license import (
     set_public_key,
 )
 from farna.core.registry.crypto import generate_keypair
-from farna.core.stripe_fulfilment import _processed_event_ids
+from farna.core.stripe_fulfilment import FulfilmentInProgressError, LicenceNotDeliveredError, _processed_event_ids
 from farna.settings import Settings, get_settings
 from tests.unit.api.mock_session import configure_mock_session
 
@@ -123,6 +124,24 @@ def _invoice_event_with_subscription(event_id: str, subscription: str | None) ->
     event = _invoice_event(event_id)
     event["data"]["object"]["subscription"] = subscription
     return event
+
+
+def _first_purchase_with_parent(event_id: str, parent: object) -> dict:
+    """A first-purchase ``invoice.paid`` in the 2025-03-31.basil and later shape.
+
+    No top-level ``subscription``: Stripe states what raised the invoice in
+    ``parent``.
+    """
+    event = _invoice_event(event_id)
+    obj = event["data"]["object"]
+    obj["billing_reason"] = "subscription_create"
+    obj["parent"] = parent
+    obj["lines"] = {"data": [{"parent": {"type": "subscription_item_details", "subscription_item_details": {"proration": False}}}]}
+    return event
+
+
+def _subscription_parent(subscription: object) -> dict:
+    return {"type": "subscription_details", "subscription_details": {"subscription": subscription, "metadata": {}}}
 
 
 @pytest.fixture
@@ -344,6 +363,57 @@ class TestRenewalModeFromEvent:
         assert data is not None
         assert data.renewal_mode == RENEWAL_MODE_MANUAL
 
+    @pytest.mark.parametrize("subscription", ["sub_123", {"id": "sub_123", "object": "subscription"}])
+    def test_subscription_invoice_in_the_parent_shape_mints_auto_renewal(self, fulfilment_client: TestClient, subscription: object) -> None:
+        """FAR-2875: newer API versions name the subscription only under ``parent``."""
+        license_key = self._fulfil(
+            fulfilment_client,
+            _first_purchase_with_parent("evt_parent_sub", _subscription_parent(subscription)),
+        )
+
+        data = parse_and_verify(license_key).license_data
+        assert data is not None
+        assert data.renewal_mode == RENEWAL_MODE_AUTO
+
+    @pytest.mark.parametrize(
+        "parent",
+        [
+            None,
+            "not-a-dict",
+            {"type": "quote_details", "quote_details": {"quote": "qt_1"}, "subscription_details": None},
+            {"type": "quote_details", "subscription_details": {"subscription": "sub_123"}},
+            {"type": "subscription_details", "subscription_details": None},
+            _subscription_parent(None),
+            _subscription_parent(""),
+            _subscription_parent({"object": "subscription"}),
+        ],
+        ids=[
+            "no-parent",
+            "parent-not-an-object",
+            "quote-parent",
+            "wrong-parent-type",
+            "no-subscription-details",
+            "null-subscription",
+            "blank-subscription",
+            "expanded-without-id",
+        ],
+    )
+    def test_an_invoice_whose_parent_names_no_subscription_mints_manual_renewal(self, fulfilment_client: TestClient, parent: object) -> None:
+        event = _first_purchase_with_parent("evt_parent_none", parent)
+        event["data"]["object"]["billing_reason"] = "manual"
+
+        license_key = self._fulfil(fulfilment_client, event)
+
+        data = parse_and_verify(license_key).license_data
+        assert data is not None
+        assert data.renewal_mode == RENEWAL_MODE_MANUAL
+
+    @pytest.mark.parametrize("shape", ["legacy", "parent"])
+    def test_the_operator_alert_names_the_subscription_in_both_shapes(self, shape: str) -> None:
+        event = _invoice_event_with_subscription("evt_alert_sub", "sub_123") if shape == "legacy" else _first_purchase_with_parent("evt_alert_sub", _subscription_parent("sub_123"))
+
+        assert ("Subscription", "sub_123") in stripe_webhook._alert_detail_lines(event)
+
 
 class TestWebhookDisabled:
     def test_returns_404_when_stripe_not_configured(self, disabled_client: TestClient) -> None:
@@ -484,6 +554,444 @@ class TestChosenStartsAt:
         assert data is not None
         assert data.starts_at == f"{starts_at}T00:00:00+00:00"
         assert datetime.fromisoformat(data.expires_at) > datetime.fromisoformat(data.starts_at)
+
+
+# ---------------------------------------------------------------------------
+# FAR-2863 — renewal invoices
+# ---------------------------------------------------------------------------
+
+
+def _renewal_event(event_id: str, *, shape: str = "parent") -> tuple[dict, datetime, datetime]:
+    """A ``subscription_cycle`` invoice still carrying the ORIGINAL ``starts_at``.
+
+    ``shape`` picks the Stripe API generation: ``parent`` is 2025-03-31.basil and
+    later, ``legacy`` is the earlier top-level ``type`` / ``proration`` fields.
+    Invoice-level ``period_start`` / ``period_end`` describe the PREVIOUS cycle,
+    as they do on a real renewal; only the line period states the term paid for.
+    """
+    start = datetime.now(UTC).replace(microsecond=0) - timedelta(hours=1)
+    end = start + timedelta(days=365)
+    original = (start - timedelta(days=365)).date().isoformat()
+    line: dict = {"period": {"start": int(start.timestamp()), "end": int(end.timestamp())}}
+    if shape == "parent":
+        line["parent"] = {"type": "subscription_item_details", "subscription_item_details": {"proration": False}}
+    else:
+        line.update({"type": "subscription", "proration": False})
+    event = _invoice_event(event_id)
+    event["created"] = int(time.time())
+    event["data"]["object"].update(
+        {
+            "billing_reason": "subscription_cycle",
+            "period_start": int((start - timedelta(days=365)).timestamp()),
+            "period_end": int(start.timestamp()),
+            "lines": {"object": "list", "data": [line], "has_more": False},
+            "parent": {"type": "subscription_details", "subscription_details": {"metadata": {"starts_at": original}}},
+        }
+    )
+    return event, start, end
+
+
+def _term_line(start: object, end: object) -> dict:
+    return {"type": "subscription", "proration": False, "period": {"start": start, "end": end}}
+
+
+def _post_with_mail(client: TestClient, event: dict) -> tuple[object, MagicMock]:
+    body = json.dumps(event).encode()
+    with patch("farna.core.stripe_fulfilment.send_email", new=MagicMock(return_value=True)) as mock_send:
+        resp = _post(client, body, _sign(body))
+    return resp, mock_send
+
+
+class TestRenewalInvoice:
+    @pytest.fixture(autouse=True)
+    def _clear_alert_dedupe(self) -> Generator[None, None, None]:
+        stripe_webhook._alerted_event_ids.clear()
+        yield
+        stripe_webhook._alerted_event_ids.clear()
+
+    @pytest.fixture
+    def alert_client(self) -> Generator[TestClient, None, None]:
+        app.dependency_overrides[get_settings] = lambda: _alert_settings()
+        try:
+            yield TestClient(app)
+        finally:
+            app.dependency_overrides.clear()
+
+    @pytest.mark.parametrize("shape", ["parent", "legacy"])
+    def test_a_renewal_with_the_original_past_starts_at_mints_the_new_term(self, fulfilment_client: TestClient, shape: str) -> None:
+        event, start, end = _renewal_event(f"evt_renewal_{shape}", shape=shape)
+        body = json.dumps(event).encode()
+
+        with patch("farna.core.stripe_fulfilment.send_email", new=MagicMock(return_value=True)) as mock_send:
+            resp = _post(fulfilment_client, body, _sign(body))
+
+        assert resp.status_code == 200, resp.text
+        data = parse_and_verify(_minted_key(mock_send)).license_data
+        assert data is not None
+        assert datetime.fromisoformat(data.starts_at or "") == start
+        assert datetime.fromisoformat(data.expires_at) == end
+        assert data.renewal_mode == RENEWAL_MODE_AUTO
+
+    def test_invoice_level_period_and_metadata_cannot_move_the_term(self, fulfilment_client: TestClient) -> None:
+        event, _start, end = _renewal_event("evt_renewal_meta")
+        obj = event["data"]["object"]
+        obj["metadata"] = {"starts_at": _future_date(89), "expires_at": "2099-01-01"}
+        obj["period_end"] = int(datetime(2099, 1, 1, tzinfo=UTC).timestamp())
+
+        resp, mock_send = _post_with_mail(fulfilment_client, event)
+
+        assert resp.status_code == 200, resp.text
+        data = parse_and_verify(_minted_key(mock_send)).license_data
+        assert data is not None
+        assert datetime.fromisoformat(data.expires_at) == end
+
+    @pytest.mark.parametrize("shape", ["parent", "legacy"])
+    def test_proration_lines_do_not_set_the_term(self, fulfilment_client: TestClient, shape: str) -> None:
+        event, _start, end = _renewal_event(f"evt_renewal_prorated_{shape}", shape=shape)
+        lines = event["data"]["object"]["lines"]["data"]
+        proration = json.loads(json.dumps(lines[0]))
+        proration["period"]["end"] += 86400 * 20
+        if shape == "parent":
+            proration["parent"]["subscription_item_details"]["proration"] = True
+        else:
+            proration["proration"] = True
+        invoice_item = {"period": proration["period"], "parent": {"type": "invoice_item_details"}}
+        lines[:0] = [proration, invoice_item]
+
+        resp, mock_send = _post_with_mail(fulfilment_client, event)
+
+        assert resp.status_code == 200, resp.text
+        data = parse_and_verify(_minted_key(mock_send)).license_data
+        assert data is not None
+        assert datetime.fromisoformat(data.expires_at) == end
+
+    @pytest.mark.parametrize(
+        "lines",
+        [
+            None,
+            {"data": "not-a-list"},
+            {"data": []},
+            {"data": ["not-a-line"]},
+            {"data": [_term_line(1_800_000_000, None)]},
+            {"data": [_term_line("1800000000", 1_831_536_000)]},
+            {"data": [_term_line(True, 1_831_536_000)]},
+            {"data": [_term_line(0, 86400)]},
+            {"data": [_term_line(1_831_536_000, 1_800_000_000)]},
+            {"data": [_term_line(1_800_000_000, 1_900_000_000)]},
+            {"data": [_term_line(10**18, 10**18 + 86400)]},
+            {"data": [_term_line(1_800_000_000, 1_831_536_000), _term_line(1_800_000_000, 1_802_592_000)]},
+            {"data": [_term_line(1_800_000_000, 1_831_536_000), _term_line(1_800_000_000, None)]},
+            {"data": [{"period": {"start": 1_800_000_000, "end": 1_831_536_000}, "type": "subscription"}]},
+            {"data": [{"period": "2027", "type": "subscription", "proration": False}]},
+            {"data": [{**_term_line(1_800_000_000, 1_831_536_000), "parent": {"type": "subscription_item_details"}}]},
+        ],
+        ids=[
+            "no-lines",
+            "lines-not-a-list",
+            "empty-lines",
+            "line-not-an-object",
+            "no-end",
+            "string-start",
+            "bool-start",
+            "zero-start",
+            "end-before-start",
+            "too-long",
+            "out-of-range",
+            "disagreeing-lines",
+            "one-line-malformed",
+            "no-proration-flag",
+            "period-not-an-object",
+            "parent-without-details",
+        ],
+    )
+    def test_a_renewal_without_one_usable_period_is_refused_and_alerted(self, alert_client: TestClient, lines: object) -> None:
+        event, _start, _end = _renewal_event("evt_renewal_unusable")
+        event["data"]["object"]["lines"] = lines
+        body = json.dumps(_live(event)).encode()
+
+        with (
+            patch(_FULFIL_MODULE, new=AsyncMock()) as mock_fulfil,
+            patch(_ALERT_SEND, new=MagicMock(return_value=True)) as mock_send,
+        ):
+            resp = _post(alert_client, body, _sign(body))
+
+        assert resp.status_code == 422, resp.text
+        assert resp.json()["code"] == "renewal_period_unusable"
+        mock_fulfil.assert_not_awaited()
+        _recipients, subject, _html, text = _sent(mock_send)
+        assert "ACTION REQUIRED" in subject
+        assert "NO new key" in text
+
+    @pytest.mark.parametrize(
+        "billing_reason",
+        ["subscription_update", "subscription_threshold", "automatic_pending_invoice_item_invoice", "upcoming"],
+    )
+    def test_an_invoice_that_buys_no_new_term_mints_nothing_and_asks_for_a_check(self, alert_client: TestClient, billing_reason: str) -> None:
+        event = _live(_invoice_event(f"evt_{billing_reason}"))
+        event["data"]["object"]["billing_reason"] = billing_reason
+        body = json.dumps(event).encode()
+
+        with (
+            patch(_FULFIL_MODULE, new=AsyncMock()) as mock_fulfil,
+            patch(_ALERT_SEND, new=MagicMock(return_value=True)) as mock_send,
+        ):
+            resp = _post(alert_client, body, _sign(body))
+
+        assert resp.status_code == 200, resp.text
+        mock_fulfil.assert_not_awaited()
+        _recipients, subject, _html, text = _sent(mock_send)
+        assert "ACTION REQUIRED" in subject
+        assert f"a {billing_reason} invoice is not treated as buying a new term" in text
+
+    @pytest.mark.parametrize("billing_reason", ["subscription_create", "manual", "quote_accept", "subscription", 7])
+    def test_first_purchase_date_checks_still_apply(self, client: TestClient, billing_reason: object) -> None:
+        past = (datetime.now(UTC) - timedelta(days=2)).date().isoformat()
+        event = _invoice_event_with_starts_at("evt_first_past", past)
+        event["created"] = int(time.time())
+        event["data"]["object"]["billing_reason"] = billing_reason
+        body = json.dumps(event).encode()
+
+        with patch(_FULFIL_MODULE, new=AsyncMock()) as mock_fulfil:
+            resp = _post(client, body, _sign(body))
+
+        assert resp.status_code == 422, resp.text
+        assert resp.json()["code"] == "starts_at_in_past"
+        mock_fulfil.assert_not_awaited()
+
+    def test_a_redelivered_first_purchase_is_judged_at_payment_time(self, fulfilment_client: TestClient) -> None:
+        """A start of "today" must survive a retry that arrives days later."""
+        paid_at = datetime.now(UTC) - timedelta(days=2)
+        event = _invoice_event_with_starts_at("evt_retried_first", paid_at.date().isoformat())
+        event["created"] = int(paid_at.timestamp())
+        event["data"]["object"]["billing_reason"] = "subscription_create"
+
+        resp, mock_send = _post_with_mail(fulfilment_client, event)
+
+        assert resp.status_code == 200, resp.text
+        mock_send.assert_called_once()
+
+    @pytest.mark.parametrize("created", [None, True, 0, "1800000000"])
+    def test_an_unusable_created_time_judges_the_start_against_now(self, created: object) -> None:
+        assert stripe_webhook._purchased_at({"created": created}) is None
+
+    def test_a_future_created_time_is_clamped_to_now(self) -> None:
+        purchased_at = stripe_webhook._purchased_at({"created": 10**12})
+
+        assert purchased_at is not None
+        assert purchased_at <= datetime.now(UTC)
+
+
+# ---------------------------------------------------------------------------
+# FAR-2864 — a 2xx only for a delivered key
+# ---------------------------------------------------------------------------
+
+_KEY_SEND = "farna.core.stripe_fulfilment.send_email"
+
+
+def _delivery_settings(**overrides: object) -> Settings:
+    return _alert_settings(license_private_key=_KP["private_key"], **overrides)
+
+
+class TestUndeliveredPurchase:
+    @pytest.fixture(autouse=True)
+    def _isolate_state(self) -> Generator[None, None, None]:
+        stripe_webhook._alerted_event_ids.clear()
+        _processed_event_ids.clear()
+        set_public_key(_KP["public_key"])
+        yield
+        set_public_key(_LICENSE_PUBLIC_KEY_HEX)
+        _processed_event_ids.clear()
+        stripe_webhook._alerted_event_ids.clear()
+
+    @pytest.fixture
+    def delivery_client(self) -> Generator[TestClient, None, None]:
+        app.dependency_overrides[get_settings] = lambda: _delivery_settings()
+        try:
+            yield TestClient(app)
+        finally:
+            app.dependency_overrides.clear()
+
+    def test_a_failed_key_email_is_retried_until_delivered_with_one_warning(self, delivery_client: TestClient) -> None:
+        from farna.core.email_service import EmailSendingError
+
+        body = json.dumps(_live(_invoice_event("evt_undelivered"))).encode()
+
+        with (
+            patch(_KEY_SEND, new=MagicMock(side_effect=EmailSendingError("smtp down"))),
+            patch(_ALERT_SEND, new=MagicMock(return_value=True)) as warnings,
+        ):
+            first = _post(delivery_client, body, _sign(body))
+            second = _post(delivery_client, body, _sign(body))
+
+        assert first.status_code == 503, first.text
+        assert first.json()["code"] == "licence_not_delivered"
+        assert second.status_code == 503, second.text
+        assert "evt_undelivered" not in _processed_event_ids
+        _recipients, subject, _html, text = _sent(warnings)
+        assert subject.startswith("[Farna Control Billing] ACTION REQUIRED Invoice paid, no licence delivered")
+        assert "New sale" not in subject
+        assert "the buyer has NO key yet (licence_email_failed)" in text
+        assert "FARNA_CONTROL_LICENSE_KEY=" not in text
+
+        with (
+            patch(_KEY_SEND, new=MagicMock(return_value=True)) as key_send,
+            patch(_ALERT_SEND, new=MagicMock(return_value=True)) as sale,
+        ):
+            third = _post(delivery_client, body, _sign(body))
+            fourth = _post(delivery_client, body, _sign(body))
+
+        assert third.status_code == 200, third.text
+        assert fourth.status_code == 200, fourth.text
+        key_send.assert_called_once()
+        _recipients, subject, _html, text = _sent(sale)
+        assert subject.startswith("[Farna Control Billing] New sale")
+        assert "Note: Resolved: an earlier attempt failed" in text
+
+    def test_a_key_that_cannot_be_generated_is_not_acknowledged(self, delivery_client: TestClient) -> None:
+        body = json.dumps(_live(_invoice_event("evt_no_signing"))).encode()
+        set_public_key(generate_keypair()["public_key"])
+
+        with (
+            patch(_KEY_SEND, new=MagicMock()) as key_send,
+            patch(_ALERT_SEND, new=MagicMock(return_value=True)) as warnings,
+        ):
+            resp = _post(delivery_client, body, _sign(body))
+
+        assert resp.status_code == 503, resp.text
+        key_send.assert_not_called()
+        assert "(licence_generation_failed)" in _sent(warnings)[3]
+
+    def test_an_unexpected_error_is_not_acknowledged_and_is_reported(self, delivery_client: TestClient) -> None:
+        body = json.dumps(_live(_invoice_event("evt_boom"))).encode()
+
+        with (
+            patch(_FULFIL_MODULE, new=AsyncMock(side_effect=RuntimeError("boom"))),
+            patch(_ALERT_SEND, new=MagicMock(return_value=True)) as warnings,
+        ):
+            resp = _post(delivery_client, body, _sign(body))
+
+        assert resp.status_code == 503, resp.text
+        assert "(unexpected_error)" in _sent(warnings)[3]
+
+    def test_a_delivery_held_elsewhere_is_retried_without_a_warning(self, delivery_client: TestClient) -> None:
+        body = json.dumps(_live(_invoice_event("evt_held"))).encode()
+
+        with (
+            patch(_FULFIL_MODULE, new=AsyncMock(side_effect=FulfilmentInProgressError("evt_held"))),
+            patch(_ALERT_SEND, new=MagicMock(return_value=True)) as warnings,
+        ):
+            resp = _post(delivery_client, body, _sign(body))
+
+        assert resp.status_code == 503, resp.text
+        assert resp.json()["code"] == "fulfilment_in_progress"
+        warnings.assert_not_called()
+
+    def test_an_unsendable_warning_is_logged_at_error_and_tried_again(self, delivery_client: TestClient, caplog: pytest.LogCaptureFixture) -> None:
+        from farna.core.email_service import EmailSendingError
+
+        body = json.dumps(_live(_invoice_event("evt_all_down"))).encode()
+        down = EmailSendingError("smtp down")
+
+        with (
+            patch(_KEY_SEND, new=MagicMock(side_effect=down)),
+            patch(_ALERT_SEND, new=MagicMock(side_effect=down)) as warnings,
+            caplog.at_level("ERROR", logger="farna.api.routes.stripe_webhook"),
+        ):
+            assert _post(delivery_client, body, _sign(body)).status_code == 503
+            assert _post(delivery_client, body, _sign(body)).status_code == 503
+
+        assert warnings.call_count == 2
+        assert "stripe.alert.action_required_not_sent event_id=evt_all_down" in caplog.text
+
+    def test_a_warning_with_no_alert_channel_is_logged_at_error(self, caplog: pytest.LogCaptureFixture) -> None:
+        app.dependency_overrides[get_settings] = lambda: _delivery_settings(smtp_host="")
+        body = json.dumps(_live(_invoice_event("evt_no_channel"))).encode()
+        try:
+            with caplog.at_level("ERROR", logger="farna.api.routes.stripe_webhook"):
+                resp = _post(TestClient(app), body, _sign(body))
+        finally:
+            app.dependency_overrides.clear()
+
+        assert resp.status_code == 503, resp.text
+        assert "stripe.alert.action_required_not_sent event_id=evt_no_channel" in caplog.text
+
+    def test_a_paid_invoice_without_an_email_warns_that_the_buyer_has_no_key(self, delivery_client: TestClient) -> None:
+        body = json.dumps(_live(_invoice_event("evt_no_address", email=None))).encode()
+
+        with patch(_ALERT_SEND, new=MagicMock(return_value=True)) as warnings:
+            resp = _post(delivery_client, body, _sign(body))
+
+        assert resp.status_code == 200, resp.text
+        _recipients, subject, _html, text = _sent(warnings)
+        assert "ACTION REQUIRED" in subject
+        assert "the buyer has NO key, because the paid invoice has no customer email" in text
+
+    @pytest.mark.parametrize(("send_result", "status_code", "outcome"), [(True, 200, "success"), (False, 503, "error")])
+    def test_the_audit_outcome_follows_delivery(self, delivery_client: TestClient, send_result: bool, status_code: int, outcome: str) -> None:
+        body = json.dumps(_invoice_event("evt_audited")).encode()
+
+        with (
+            patch(_KEY_SEND, new=MagicMock(return_value=send_result)),
+            patch("farna.core.audit_coverage._emit_system", new=AsyncMock()) as emit,
+        ):
+            resp = _post(delivery_client, body, _sign(body))
+
+        assert resp.status_code == status_code, resp.text
+        assert emit.await_args.kwargs["payload"]["outcome"] == outcome
+
+
+class TestSlowFulfilment:
+    """The response stops waiting; the attempt is never cancelled."""
+
+    @pytest.mark.parametrize("failure", [None, LicenceNotDeliveredError("licence_email_failed")])
+    async def test_a_slow_attempt_answers_503_then_finishes_and_reports(self, failure: Exception | None) -> None:
+        release = asyncio.Event()
+        finished: list[str] = []
+
+        async def _slow(*_args: object, **_kwargs: object) -> str:
+            await release.wait()
+            finished.append("ran-to-completion")
+            if failure is not None:
+                raise failure
+            return "key"
+
+        with (
+            patch(_FULFIL_MODULE, new=_slow),
+            patch.object(stripe_webhook, "_FULFILMENT_RESPONSE_WAIT_SECONDS", 0.01),
+            patch.object(stripe_webhook, "_send_event_alert", new=AsyncMock()) as alert,
+        ):
+            with pytest.raises(HTTPException) as raised:
+                await stripe_webhook._dispatch_fulfilment(BackgroundTasks(), _alert_settings(), _invoice_event("evt_slow"))
+            assert raised.value.status_code == 503
+            assert raised.value.detail["error"] == "fulfilment_in_progress"
+            alert.assert_not_awaited()
+            attempts = list(stripe_webhook._fulfilment_attempts)
+            release.set()
+            await asyncio.wait(attempts, timeout=30)
+            await asyncio.sleep(0)
+
+        assert finished == ["ran-to-completion"]
+        assert alert.await_count == (0 if failure is None else 1)
+        assert not stripe_webhook._fulfilment_attempts
+
+    async def test_a_cancelled_attempt_is_forgotten(self) -> None:
+        task = asyncio.create_task(asyncio.sleep(10))
+        stripe_webhook._fulfilment_attempts.add(task)
+        task.cancel()
+        await asyncio.wait({task}, timeout=30)
+
+        stripe_webhook._forget_attempt(task)
+
+        assert task not in stripe_webhook._fulfilment_attempts
+
+    async def test_a_broken_resolution_lookup_still_sends_the_sale_alert(self) -> None:
+        with (
+            patch.object(stripe_webhook, "_is_alert_claimed", new=AsyncMock(side_effect=RuntimeError("boom"))),
+            patch.object(stripe_webhook, "_send_event_alert", new=AsyncMock()) as alert,
+        ):
+            await stripe_webhook._send_sale_alert(_alert_settings(), _invoice_event("evt_lookup"))
+
+        assert alert.await_args.args[2] is None
 
 
 # ---------------------------------------------------------------------------
@@ -825,8 +1333,8 @@ class TestOperatorAlerts:
     def test_alert_failure_still_returns_200_and_still_fulfils(self, alert_client: TestClient) -> None:
         """A broken SMTP server must not turn delivery into a Stripe failure.
 
-        The alert is queued BEFORE the fulfilment task, so this also proves a
-        raising alert task cannot skip the fulfilment behind it.
+        A delivered purchase answers 200 whether or not the operator could be
+        told about it.
         """
         from farna.core.email_service import EmailSendingError
 
@@ -854,7 +1362,10 @@ class TestOperatorAlerts:
             assert _post(alert_client, body, _sign(body)).status_code == 200
 
         # Stripe's retry of the same event id must still alert.
-        with patch(_ALERT_SEND, new=MagicMock(return_value=True)) as mock_send:
+        with (
+            patch(_FULFIL_MODULE, new=AsyncMock(return_value="key")),
+            patch(_ALERT_SEND, new=MagicMock(return_value=True)) as mock_send,
+        ):
             assert _post(alert_client, body, _sign(body)).status_code == 200
 
         _sent(mock_send)
@@ -939,7 +1450,7 @@ class TestOperatorAlerts:
         assert resp.status_code == 422, resp.text
         mock_fulfil.assert_not_awaited()
         _recipients, subject, _html, text = _sent(mock_send)
-        assert subject.startswith("[Farna Control Billing] ACTION REQUIRED New sale")
+        assert subject.startswith("[Farna Control Billing] ACTION REQUIRED Invoice paid, no licence delivered")
         assert "Note: The licence was NOT issued" in text
 
     def test_a_refused_starts_at_does_not_wait_for_a_hung_smtp_server(self, alert_client: TestClient) -> None:

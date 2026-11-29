@@ -64,15 +64,16 @@
             <span v-if="isRemoved(element.id)" class="text-xs font-medium text-destructive-text">
               {{ $t('views.DeterminationView.review_derived_removed') }}
             </span>
-            <button
+            <Button
               type="button"
-              class="rounded border px-2 py-1 text-xs"
+              class="text-xs"
               :aria-pressed="isRemoved(element.id)"
               :data-testid="`determination-review-remove-${element.id}`"
               @click="toggleRemoved(element.id)"
+              variant="secondary" size="sm"
             >
               {{ isRemoved(element.id) ? $t('views.DeterminationView.review_derived_restore') : $t('views.DeterminationView.review_derived_remove') }}
-            </button>
+            </Button>
           </div>
           <Field
             :id="statementId(element.id)"
@@ -184,33 +185,32 @@
     </section>
 
     <div class="flex flex-wrap gap-2">
-      <button
+      <Button
         type="button"
-        class="rounded-md bg-primary px-3 py-2 text-sm font-medium text-primary-foreground disabled:opacity-50"
         :disabled="!canApprove"
         data-testid="determination-review-approve"
         @click="submit('approve')"
       >
         {{ loading ? $t('views.DeterminationView.review_recording') : $t('views.DeterminationView.review_approve') }}
-      </button>
-      <button
+      </Button>
+      <Button
         type="button"
-        class="rounded-md border border-destructive px-3 py-2 text-sm font-medium text-destructive-text disabled:opacity-50"
         :disabled="!canReject"
         data-testid="determination-review-reject"
         @click="onRejectClick"
+        variant="danger" outlined
       >
         {{ $t('views.DeterminationView.review_reject') }}
-      </button>
-      <button
+      </Button>
+      <Button
         type="button"
-        class="rounded-md border px-3 py-2 text-sm font-medium disabled:opacity-50"
         :disabled="!canNeedsReview"
         data-testid="determination-review-needs-review"
         @click="submit('needs_review')"
+        variant="secondary"
       >
         {{ $t('views.DeterminationView.review_needs_review') }}
-      </button>
+      </Button>
     </div>
     </div>
   </DataCard>
@@ -220,6 +220,7 @@
 import { computed, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import AppSelect from '../shared/AppSelect.vue'
+import Button from '../ui/Button.vue'
 import ErrorAlert from '../shared/ErrorAlert.vue'
 import DataCard from '../ui/DataCard.vue'
 import Checkbox from '../ui/Checkbox.vue'

@@ -28,15 +28,16 @@
          <p class="font-medium text-foreground">{{ spotlight.message.value }}</p>
          <div class="mt-2 flex items-center justify-between gap-2">
            <p class="text-xs text-muted-foreground">{{ $t('components.onboarding.SpotlightOverlay.dismiss_hint') }}</p>
-           <button
+           <Button
              v-if="spotlight.hasNext.value"
              type="button"
-             class="shrink-0 rounded-md border border-input bg-background px-2 py-1 text-xs font-medium hover:bg-accent"
+             class="shrink-0 text-xs"
              data-testid="spotlight-next"
              @click="spotlight.next"
+             variant="secondary" size="sm"
            >
              {{ $t('components.onboarding.SpotlightOverlay.next') }}
-           </button>
+           </Button>
          </div>
        </div>
     </div>
@@ -57,6 +58,7 @@
 <script setup lang="ts">
 import { computed, ref, watch, onMounted, onUnmounted } from 'vue'
 import { spotlight } from '../../composables/useSpotlight'
+import Button from '../ui/Button.vue'
 
 const elementRect = ref<DOMRect | null>(null)
 

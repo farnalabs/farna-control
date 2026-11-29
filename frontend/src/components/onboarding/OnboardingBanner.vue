@@ -1,47 +1,50 @@
 <template>
   <div v-if="store.isActive" class="onboarding-banner">
-    <button
-      type="button"
+    <Disclosure
+      :open="expanded"
+      controls="onboarding-banner-checklist"
+      chevron="down"
       class="flex w-full items-center gap-3 px-6 py-4 border-b border-l-4 border-l-primary bg-gradient-to-r from-primary/5 to-primary/10 bg-card hover:bg-accent/50 transition-colors"
-      :aria-expanded="expanded"
-      @click="expanded = !expanded"
       data-testid="onboarding-banner-trigger"
+      @update:open="expanded = $event"
     >
-      <div class="relative h-10 w-10 shrink-0">
-        <svg class="h-10 w-10 -rotate-90" viewBox="0 0 32 32" aria-hidden="true" focusable="false">
-          <circle cx="16" cy="16" r="14" fill="none" stroke="hsl(var(--border))" stroke-width="3" />
-          <circle
-            cx="16" cy="16" r="14"
-            fill="none"
-            stroke="hsl(var(--primary))"
-            stroke-width="3"
-            stroke-linecap="round"
-            :stroke-dasharray="circumference"
-            :stroke-dashoffset="dashOffset"
-          />
+      <template #trigger="{ rotationClass }">
+        <div class="relative h-10 w-10 shrink-0">
+          <svg class="h-10 w-10 -rotate-90" viewBox="0 0 32 32" aria-hidden="true" focusable="false">
+            <circle cx="16" cy="16" r="14" fill="none" stroke="hsl(var(--border))" stroke-width="3" />
+            <circle
+              cx="16" cy="16" r="14"
+              fill="none"
+              stroke="hsl(var(--primary))"
+              stroke-width="3"
+              stroke-linecap="round"
+              :stroke-dasharray="circumference"
+              :stroke-dashoffset="dashOffset"
+            />
+          </svg>
+          <span class="absolute inset-0 flex items-center justify-center text-xs font-semibold text-primary-text">
+            {{ Math.round(store.progressPct) }}%
+          </span>
+        </div>
+        <div class="min-w-0 flex-1">
+          <p class="text-base font-semibold">{{ $t('components.onboarding.OnboardingBanner.set_up_modulo') }}</p>
+          <p class="text-xs text-muted-foreground">
+            {{ store.completedCount }} of {{ store.totalActions }} actions completed
+            <template v-if="store.currentAction"> — Next: {{ store.currentAction.title }}</template>
+          </p>
+        </div>
+        <svg
+          class="h-4 w-4 shrink-0 text-muted-foreground transition-transform"
+          :class="rotationClass"
+          xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
+          aria-hidden="true" focusable="false"
+        >
+          <polyline points="6 9 12 15 18 9" />
         </svg>
-        <span class="absolute inset-0 flex items-center justify-center text-xs font-semibold text-primary-text">
-          {{ Math.round(store.progressPct) }}%
-        </span>
-      </div>
-      <div class="min-w-0 flex-1">
-        <p class="text-base font-semibold">{{ $t('components.onboarding.OnboardingBanner.set_up_modulo') }}</p>
-        <p class="text-xs text-muted-foreground">
-          {{ store.completedCount }} of {{ store.totalActions }} actions completed
-          <template v-if="store.currentAction"> — Next: {{ store.currentAction.title }}</template>
-        </p>
-      </div>
-      <svg
-        class="h-4 w-4 shrink-0 text-muted-foreground transition-transform"
-        :class="{ 'rotate-180': expanded }"
-        xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
-        aria-hidden="true" focusable="false"
-      >
-        <polyline points="6 9 12 15 18 9" />
-      </svg>
-    </button>
+      </template>
+    </Disclosure>
 
-    <div v-if="expanded" class="border-b bg-card px-4 py-3 space-y-1" data-testid="onboarding-banner-checklist">
+    <div v-if="expanded" id="onboarding-banner-checklist" class="border-b bg-card px-4 py-3 space-y-1" data-testid="onboarding-banner-checklist">
         <p class="text-xs font-semibold text-muted-foreground uppercase tracking-wider mb-2">{{ $t('components.onboarding.OnboardingBanner.recommended_actions') }}</p>
         <div
           v-for="action in store.actions"
@@ -75,35 +78,38 @@
             </div>
           </button>
 
-          <button type="button"
+          <Button type="button"
             v-if="!action.completed && !action.skipped"
-            class="shrink-0 text-xs text-muted-foreground hover:text-foreground underline"
+            class="shrink-0 text-xs underline"
             @click.stop="handleSkip(action)"
             data-testid="onboarding-skip-action"
+            variant="secondary-text" size="sm"
           >
             Skip
-          </button>
+          </Button>
         </div>
 
         <div v-if="store.error" class="text-xs text-destructive-text px-3 py-1 rounded bg-destructive/10">
           {{ store.error }}
         </div>
         <div class="flex items-center justify-between pt-3 mt-1 border-t">
-          <button type="button"
+          <Button type="button"
             v-if="store.actions.some(a => !a.completed && !a.skipped)"
-            class="text-xs text-muted-foreground hover:text-foreground underline"
+            class="text-xs underline"
             @click="handleDismiss"
             data-testid="onboarding-dismiss"
+            variant="secondary-text" size="sm"
           >
             Dismiss
-          </button>
-          <button type="button"
-            class="text-xs text-primary-text hover:underline"
+          </Button>
+          <Button type="button"
+            class="text-xs"
             @click="handleSeed"
             data-testid="onboarding-seed-examples"
+            variant="link" size="sm"
           >
             Seed example primitives
-          </button>
+          </Button>
         </div>
     </div>
   </div>
@@ -113,6 +119,8 @@
 import { ref, computed, onMounted } from 'vue'
 import { useRouter } from 'vue-router'
 import { useOnboardingStore, type OnboardingAction } from '../../composables/useOnboarding'
+import Button from '../ui/Button.vue'
+import Disclosure from '../ui/Disclosure.vue'
 
 const store = useOnboardingStore()
 const router = useRouter()

@@ -956,17 +956,28 @@ class TestReassignTeamResources:
         assert resp.json()["reassigned"] == 0
 
     def test_reassign_flips_visibility_to_org(self, client: TestClient) -> None:
-        """Every reassign UPDATE must also set visibility='org'.
+        """Every resource-table UPDATE must also set visibility='org'.
 
         The four resource tables carry a check constraint
         ``'visibility = org OR owner_team_id IS NOT NULL'``; clearing
         ``owner_team_id`` without flipping ``visibility`` would violate it and
         the reassignment would fail with a misleading 409.
+
+        The pipeline children (ADR 070 Phase 1A) follow in the same request:
+        they have no ``visibility`` column, so their UPDATE clears only
+        ``owner_team_id``, scoped to this organisation and team, and their rows
+        are not counted as reassigned resources.
         """
-        updates: list[str] = []
-        counts = iter([1, 1, 1, 1])
+        resource_tables = {"pipelines", "connector_instances", "model_backends", "library_primitives"}
+        child_tables = {"pipeline_edges", "triggers"}
+        updates: dict[str, Update] = {}
+        update_count = 0
+        # Four resource tables first, then the children, whose larger counts
+        # would show up in ``reassigned`` if they were ever added to it.
+        counts = iter([1, 1, 1, 1, 5, 7])
 
         async def _execute(stmt, *args: object, **kwargs: object):
+            nonlocal update_count
             if "authz_enforce" in str(stmt):
                 result = MagicMock()
                 result.scalar_one_or_none.return_value = None
@@ -976,7 +987,8 @@ class TestReassignTeamResources:
                 result.scalar_one_or_none.return_value = MagicMock()
                 return result
             if isinstance(stmt, Update):
-                updates.append(str(stmt))
+                update_count += 1
+                updates[stmt.table.name] = stmt
                 result = MagicMock()
                 result.rowcount = next(counts, 0)
                 return result
@@ -991,10 +1003,17 @@ class TestReassignTeamResources:
         resp = client.post(self.URL)
         assert resp.status_code == 200
         assert resp.json()["reassigned"] == 4
-        assert len(updates) == 4
-        for stmt in updates:
-            assert "visibility" in stmt
-            assert "org" in stmt
+        assert set(updates) == resource_tables | child_tables
+        assert update_count == len(resource_tables | child_tables)
+        for table, stmt in updates.items():
+            values = {column.key: bind.value for column, bind in stmt._values.items()}
+            expected: dict[str, str | None] = {"owner_team_id": None}
+            if table in resource_tables:
+                expected["visibility"] = "org"
+            assert values == expected, table
+            params = stmt.compile().params
+            assert params["organisation_id_1"] == _ORG_ID, table
+            assert params["owner_team_id_1"] == _TEAM_ID, table
 
     def test_reassign_unknown_team_returns_404(self, client: TestClient) -> None:
         session = self._reassign_session(team_exists=False, rowcounts=[])

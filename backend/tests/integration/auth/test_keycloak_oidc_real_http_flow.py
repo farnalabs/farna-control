@@ -44,7 +44,7 @@ from tests.integration.auth._keycloak_harness import (
     walk_oidc_redirect_params,
 )
 
-pytestmark = pytest.mark.integration
+pytestmark = [pytest.mark.integration, pytest.mark.transport_allow_live_http]
 
 _PUBLIC_BASE = HARNESS_PUBLIC_BASE
 _FRONTEND_BASE = HARNESS_FRONTEND_BASE

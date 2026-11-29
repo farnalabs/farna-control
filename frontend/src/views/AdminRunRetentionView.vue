@@ -150,14 +150,14 @@
             </div>
           </div>
           <div class="mt-3 flex items-center gap-2">
-            <button
-              type="button"
+            <Button
+              variant="secondary"
               class="rounded-lg border border-input bg-background px-4 py-2 text-sm font-medium hover:bg-accent focus:outline-none focus:ring-2 focus:ring-ring"
               data-testid="admin-run-retention-reset"
               @click="resetFilters"
             >
               {{ $t('views.AdminRunRetentionView.reset') }}
-            </button>
+            </Button>
           </div>
       </DataCard>
 

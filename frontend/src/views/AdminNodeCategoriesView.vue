@@ -113,13 +113,13 @@
           <Button :disabled="deleting" variant="danger" data-testid="admin-node-categories-delete-confirm" @click="deleteCategory">
             {{ deleting ? $t('common.deleting') : $t('common.delete') }}
           </Button>
-          <button type="button"
+          <Button variant="secondary"
             class="rounded-lg border border-input bg-background px-4 py-2 text-sm font-medium hover:bg-accent"
             data-testid="admin-node-categories-delete-cancel"
             @click="deleteConfirmCategoryId = null"
           >
             {{ $t('common.cancel') }}
-          </button>
+          </Button>
         </div>
         <div v-if="deleteError" class="mt-2 text-sm text-destructive-text">{{ deleteError }}</div>
       </div>

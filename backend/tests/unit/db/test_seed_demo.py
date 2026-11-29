@@ -18,24 +18,30 @@ and failure-log sanitization: seed failures never surface SQLAlchemy bind
 parameters (which embed the demo account's bcrypt password hash).
 """
 
+import copy
 import logging
 import re
 import uuid
 from collections.abc import AsyncGenerator
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
-from unittest.mock import AsyncMock
+from typing import Any
+from unittest.mock import AsyncMock, patch
 
 import pytest
+from langgraph.checkpoint.memory import InMemorySaver
 from sqlalchemy import delete, func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
+import farna.core.pipeline_engine.graph_cache as graph_cache_module
 import farna.db.seed_demo as seed_demo_module
 from farna.api.routes.pipelines import PipelineGraphNode, PipelineGraphUpdate, _graph_response
 from farna.auth.passwords import hash_password, verify_password
 from farna.core.demo import DEMO_ORG_SLUG
 from farna.core.graph_validator import GraphValidator
+from farna.core.pipeline_engine.executor import _graph_is_interactive
+from farna.core.pipeline_engine.graph_cache import build_graph_from_json
 from farna.db.crud import pipeline as pipeline_crud
 from farna.db.crud.run_node_outputs import read_run_node_outputs_raw, replace_run_node_outputs
 from farna.db.models.account import Account
@@ -306,11 +312,11 @@ async def test_seed_demo_eval_results_anchor_to_most_recent_runs(session: AsyncS
         return set(result.scalars())
 
     # Results are selected by the current three-day fixture window, not by run
-    # number: PR Review has the day-1/day-2 samples, while governance has today's
-    # two samples. Older historical runs stay available as run history but do not
+    # number: PR Review has the day-1 samples, while governance has today's two
+    # samples plus the day-2 run waiting at its review gate. Older historical runs stay available as run history but do not
     # make the dashboard's rolling eval card appear current.
-    assert await eval_run_numbers("Review completeness") == {3, 4, 6}
-    assert await eval_run_numbers("PR risk quality") == {1, 2}
+    assert await eval_run_numbers("Review completeness") == {3, 4}
+    assert await eval_run_numbers("PR risk quality") == {1, 2, 6}
 
 
 async def test_seed_converges_demo_eval_results_to_current_fixture_time(session: AsyncSession, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -2111,14 +2117,101 @@ async def test_governance_pipeline_mirrors_the_intro_video_flow(session: AsyncSe
     }
     assert routes == {
         ("Implement", "PR risk level"): ("normal", None),
-        ("PR risk level", "Open PR"): ("conditional", "risk_score <= `0.5`"),
-        ("PR risk level", "Human review"): ("conditional", "risk_score > `0.5`"),
+        ("PR risk level", "Open PR"): ("conditional", "output.risk_score <= `0.5`"),
+        ("PR risk level", "Human review"): ("conditional", "output.risk_score > `0.5`"),
         ("Human review", "Open PR"): ("normal", None),
     }
 
     ticket_ready = (await session.execute(select(Trigger).where(Trigger.name == "Ticket ready"))).scalar_one()
     assert ticket_ready.pipeline_id == pipeline.id
     assert ticket_ready.trigger_type == "webhook"
+
+
+def _stub_governance_agent_factory(risk_node_id: str, risk_score: float) -> Any:
+    """Fake agent-node factory standing in for the demo's (unbound) model backend.
+
+    The seeded demo agents have no model backend bound, so a real agent call
+    cannot run. The stub writes the SAME state shape a completed node writes —
+    ``{"output": {"risk_score": ...}}`` — which is exactly what the seeded edge
+    conditions must read.
+    """
+
+    def _factory(node_def: dict[str, Any], **_kwargs: Any) -> Any:
+        node_id = str(node_def["id"])
+
+        async def _fn(state: dict[str, Any]) -> dict[str, Any]:
+            if node_id == risk_node_id:
+                return {"output": {"risk_score": risk_score, "summary": f"Risk {risk_score:.2f}."}}
+            return {}
+
+        return _fn
+
+    return _factory
+
+
+def _with_conditional_edge_order(graph_json: dict[str, Any], *, small_risk_first: bool) -> dict[str, Any]:
+    """Deep copy of *graph_json* with the two risk conditional edges in a chosen order.
+
+    The conditional router evaluates edges in list order, so pinning BOTH
+    orders proves the conditions are mutually exclusive (a 0.18 never falls
+    through to the human-review edge and vice versa) rather than order-lucky.
+    """
+    reordered = copy.deepcopy(graph_json)
+    conditional = [edge for edge in reordered["edges"] if edge.get("type") == "conditional"]
+    assert len(conditional) == 2
+    small = next(edge for edge in conditional if "<=" in str(edge.get("condition_expression")))
+    big = next(edge for edge in conditional if ">" in str(edge.get("condition_expression")))
+    normal = [edge for edge in reordered["edges"] if edge.get("type") != "conditional"]
+    reordered["edges"] = [*normal, *([small, big] if small_risk_first else [big, small])]
+    return reordered
+
+
+@pytest.mark.parametrize("small_risk_first", [True, False], ids=["low-risk-edge-first", "high-risk-edge-first"])
+@pytest.mark.parametrize(("risk_score", "expect_pause"), [(0.68, True), (0.18, False)], ids=["risky", "safe"])
+async def test_governance_seeded_graph_pauses_once_exactly_where_the_sample_data_does(
+    session: AsyncSession,
+    monkeypatch: pytest.MonkeyPatch,
+    small_risk_first: bool,
+    risk_score: float,
+    expect_pause: bool,
+) -> None:
+    """FAR-2866 acceptance: the SEEDED graph pauses at one gate for 0.68 and none for 0.18.
+
+    Builds the seeded v1 snapshot graph (not a hand-written copy) and runs it
+    with an in-memory checkpointer, so the test pins the seed's edge conditions
+    AND the agent-less HITL node's single pause together, in either conditional
+    edge order. The one pause is claimed under the edge-gate id
+    (``hitl_review_<review>_<open_pr>``) — not the bare Human review node id,
+    which was the duplicate manual pause.
+    """
+    await _run_seed(session, monkeypatch, _demo_settings())
+    pipeline = await _pipeline_by_name(session, seed_demo_module.DEMO_PIPELINE_NAME)
+    snapshot = await _snapshot_for(session, pipeline)
+    risk_node_id = seed_demo_module.demo_node_id(seed_demo_module.DEMO_PIPELINE_NAME, "risk")
+    review_node_id = seed_demo_module.demo_node_id(seed_demo_module.DEMO_PIPELINE_NAME, "review")
+    open_pr_node_id = seed_demo_module.demo_node_id(seed_demo_module.DEMO_PIPELINE_NAME, "open_pr")
+    gate_id = f"hitl_review_{review_node_id}_{open_pr_node_id}"
+
+    graph_json = _with_conditional_edge_order(snapshot.graph_json, small_risk_first=small_risk_first)
+
+    # The STORED graph (before any compile mutates its edges) must be
+    # recognised as interactive, so a compile-cache hit still attaches the
+    # checkpointer the interrupt needs.
+    assert _graph_is_interactive(graph_json) is True
+
+    with patch.object(graph_cache_module, "make_node_fn", _stub_governance_agent_factory(risk_node_id, risk_score)):
+        compiled = build_graph_from_json(graph_json)
+    compiled.checkpointer = InMemorySaver()
+
+    config = {"configurable": {"thread_id": f"far-2866-{small_risk_first}-{risk_score}"}}
+    result = await compiled.ainvoke({}, config)
+    interrupts = tuple(result.get("__interrupt__") or ())
+
+    if expect_pause:
+        assert len(interrupts) == 1
+        assert interrupts[0].value["review_id"] == gate_id
+    else:
+        assert not interrupts
 
 
 def test_demo_node_ids_are_deterministic_uuids() -> None:
@@ -2256,6 +2349,112 @@ async def test_human_review_run_records_the_approval(session: AsyncSession, monk
 
     assert (blobs.outputs or {})[review_id]["decision"] == "approved"
     assert review_id not in (run.node_token_usage or {})
+
+
+async def test_every_awaiting_run_is_on_a_pipeline_that_has_its_gate(session: AsyncSession, monkeypatch: pytest.MonkeyPatch) -> None:
+    """An approval can only wait on a pipeline with an approval step (FAR-2856)."""
+    await _run_seed(session, monkeypatch, _demo_settings())
+    awaiting_numbers = {spec[0] for spec in seed_demo_module._DEMO_RUN_SPECS if spec[1] == "awaiting_human"}
+    runs = list((await session.execute(select(Run).where(Run.status == "awaiting_human"))).scalars())
+    assert awaiting_numbers, "the demo declares no awaiting run - this check would be vacuous"
+    assert {run.run_number for run in runs} == awaiting_numbers
+
+    for run in runs:
+        snapshot = (await session.execute(select(PipelineSnapshot).where(PipelineSnapshot.id == run.snapshot_id))).scalar_one()
+        claim = (await session.execute(select(HitlClaim).where(HitlClaim.run_id == run.id, HitlClaim.decision.is_(None)))).scalar_one()
+        assert snapshot.pipeline_id == run.pipeline_id
+        assert claim.pipeline_id == run.pipeline_id
+
+        nodes = {node["id"]: node for node in snapshot.graph_json["nodes"]}
+        gate_edges = {f"hitl_review_{edge['source']}_{edge['target']}": edge for edge in snapshot.graph_json["edges"]}
+        assert claim.review_id in gate_edges, f"run {run.run_number} waits on a gate its pipeline does not have"
+        assert nodes[gate_edges[claim.review_id]["source"]]["node_type"] == "hitl"
+
+        # Steps before the gate ran; the gate is pending and nothing follows it.
+        blobs = await read_run_node_outputs_raw(session, run_id=run.id, organisation_id=run.organisation_id)
+        telemetry = blobs.telemetry or {}
+        assert {nodes[node_id]["label"] for node_id in telemetry} == {"Implement", "PR risk level"}
+        assert set(blobs.outputs or {}) == set(telemetry)
+        assert set(run.node_token_usage or {}) == set(telemetry)
+        assert {entry["status"] for entry in telemetry.values()} == {"complete"}
+        risk_id = seed_demo_module.demo_node_id(seed_demo_module.DEMO_PIPELINE_NAME, "risk")
+        assert (blobs.outputs or {})[risk_id]["risk_score"] > float(seed_demo_module._RISK_THRESHOLD)
+        assert run.completed_at is None
+
+
+async def test_reseed_corrects_awaiting_run_seeded_on_a_gateless_pipeline(session: AsyncSession, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture) -> None:
+    """A database seeded by the old specs is corrected in place by the next seed (FAR-2856)."""
+    current_specs = seed_demo_module._DEMO_RUN_SPECS
+    legacy_specs = [(*spec[:3], seed_demo_module.PR_REVIEW_PIPELINE_NAME, *spec[4:]) if spec[0] == 6 else spec for spec in current_specs]
+    monkeypatch.setattr(seed_demo_module, "_DEMO_RUN_SPECS", legacy_specs)
+    await _run_seed(session, monkeypatch, _demo_settings())
+
+    run = (await session.execute(select(Run).where(Run.run_number == 6))).scalar_one()
+    run_id = run.id
+    claim = (await session.execute(select(HitlClaim).where(HitlClaim.run_id == run_id))).scalar_one()
+    claim_id = claim.id
+    review_id = claim.review_id
+    assert claim.pipeline_id == run.pipeline_id
+    legacy_result = (await session.execute(select(EvalResult).where(EvalResult.run_id == run_id))).scalar_one()
+    legacy_result_id = legacy_result.id
+    # A result the seed did not write, on the same eval and run, must survive.
+    foreign_result = EvalResult(
+        organisation_id=legacy_result.organisation_id,
+        eval_id=legacy_result.eval_id,
+        run_id=run_id,
+        node_id=None,
+        eval_definition_version=legacy_result.eval_definition_version,
+        passed=True,
+        outcome="pass",
+        score=1.0,
+        judge_result_json={"source": "operator"},
+        detail="Recorded outside the demo seed.",
+        observed=True,
+        evaluated_at=_DEMO_FIXTURE_NOW,
+        resolution="accepted",
+    )
+    session.add(foreign_result)
+    await session.commit()
+    foreign_result_id = foreign_result.id
+
+    monkeypatch.setattr(seed_demo_module, "_DEMO_RUN_SPECS", current_specs)
+    await _run_seed(session, monkeypatch, _demo_settings())
+    session.expire_all()
+
+    governance = await _pipeline_by_name(session, seed_demo_module.DEMO_PIPELINE_NAME)
+    snapshot = await _snapshot_for(session, governance)
+    corrected = (await session.execute(select(Run).where(Run.run_number == 6))).scalar_one()
+    assert corrected.id == run_id
+    assert (corrected.pipeline_id, corrected.snapshot_id) == (governance.id, snapshot.id)
+    fact = (await session.execute(select(RunDailyFact).where(RunDailyFact.run_id == run_id))).scalar_one()
+    assert (fact.pipeline_id, fact.pipeline_name) == (governance.id, governance.name)
+
+    corrected_claim = (await session.execute(select(HitlClaim).where(HitlClaim.run_id == run_id))).scalar_one()
+    assert (corrected_claim.id, corrected_claim.review_id) == (claim_id, review_id)
+    assert corrected_claim.pipeline_id == governance.id
+    assert corrected_claim.decision is None
+
+    blobs = await read_run_node_outputs_raw(session, run_id=run_id, organisation_id=corrected.organisation_id)
+    node_ids = {node["id"] for node in snapshot.graph_json["nodes"]}
+    assert set(blobs.telemetry or {}) <= node_ids
+    assert set(blobs.outputs or {}) <= node_ids
+    assert set(corrected.node_token_usage or {}) <= node_ids
+
+    # The old eval's synthetic result is gone; the only cross-pipeline row left is the one the seed did not write.
+    mismatch_query = select(EvalResult.id).join(Eval, Eval.id == EvalResult.eval_id).where(EvalResult.run_id == run_id, Eval.pipeline_id != governance.id)
+    assert list((await session.execute(mismatch_query)).scalars()) == [foreign_result_id]
+    all_results_query = select(EvalResult.id).where(EvalResult.run_id == run_id)
+    remaining_ids = set((await session.execute(all_results_query)).scalars())
+    assert legacy_result_id not in remaining_ids
+
+    # Idempotent: a further seed neither moves nor retires anything again.
+    caplog.clear()
+    with caplog.at_level(logging.INFO, logger="farna.db.seed_demo"):
+        await _run_seed(session, monkeypatch, _demo_settings())
+    messages = {record.getMessage() for record in caplog.records}
+    assert "demo_seed.hitl_claim_pipeline_converged" not in messages
+    assert "demo_seed.eval_result_retired" not in messages
+    assert set((await session.execute(all_results_query)).scalars()) == remaining_ids
 
 
 async def test_second_seed_rewrites_no_run_trace(session: AsyncSession, monkeypatch: pytest.MonkeyPatch) -> None:

@@ -60,11 +60,15 @@
         </Field>
 
         <div>
-          <label class="flex cursor-pointer items-center gap-2 text-sm">
-            <input v-model="config.verify_tls" type="checkbox" class="h-4 w-4 rounded border-input" data-testid="rest-connector-verify-tls" />
+          <Checkbox
+            v-model="config.verify_tls"
+            class="flex cursor-pointer items-center gap-2 text-sm"
+            control-class="h-4 w-4 rounded border-input"
+            data-testid="rest-connector-verify-tls"
+          >
             <span class="font-medium">{{ $t('connectors.rest.verify_tls') }}</span>
             <span class="text-muted-foreground">{{ $t('connectors.rest.verify_tls_help') }}</span>
-          </label>
+          </Checkbox>
         </div>
 
         <div>
@@ -478,6 +482,7 @@ function validateConnectorConfig(input: ConnectorValidationInput): Record<string
 import { computed, reactive, ref, watch, onMounted } from 'vue'
 import { useI18n } from 'vue-i18n'
 import AppSelect from '../shared/AppSelect.vue'
+import Checkbox from '../ui/Checkbox.vue'
 import Field from '../ui/Field.vue'
 import Input from '../ui/Input.vue'
 import Textarea from '../ui/Textarea.vue'

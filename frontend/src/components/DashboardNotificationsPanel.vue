@@ -1,47 +1,56 @@
 <template>
   <div class="dashboard-notifications rounded-lg border bg-background">
-    <button
-      type="button"
-      data-testid="notifications-panel-toggle"
+    <!-- The panel toggle is the shared Disclosure: it owns aria-expanded /
+         aria-controls and the chevron rotation; the trigger slot keeps this
+         panel's row layout and unread badge. `chevron="down"` is chosen only
+         so the scoped `rotation-class` is `rotate-180` when open - the resting
+         chevron here points up, which `right`/`down` do not name. -->
+    <Disclosure
+      :open="!collapsed"
+      controls="notifications-panel-content"
+      chevron="down"
       class="flex w-full items-center justify-between px-4 py-3 text-sm font-medium text-foreground hover:bg-muted/50 transition-colors"
-      :aria-expanded="!collapsed"
-      aria-controls="notifications-panel-content"
-      @click="toggleCollapsed"
+      data-testid="notifications-panel-toggle"
+      @update:open="toggleCollapsed"
     >
-      <div class="flex items-center gap-2">
-        <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" class="text-muted-foreground" aria-hidden="true"><path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.73 21a2 2 0 0 1-3.46 0"/></svg>
-        <span>{{ $t('components.DashboardNotificationsPanel.notifications') }}</span>
-        <output v-if="unreadCount > 0" class="inline-flex h-5 min-w-[20px] items-center justify-center rounded-full bg-destructive-fill px-1.5 text-[11px] font-bold text-destructive-foreground" :aria-label="`${unreadCount} unread notifications`">{{ unreadCount }}</output>
-      </div>
-      <svg
-        xmlns="http://www.w3.org/2000/svg"
-        width="14"
-        height="14"
-        viewBox="0 0 24 24"
-        fill="none"
-        stroke="currentColor"
-        stroke-width="2"
-        class="transition-transform duration-200"
-        :class="{ 'rotate-180': !collapsed }"
-        aria-hidden="true"
-      >
-        <polyline points="6 15 12 9 18 15" />
-      </svg>
-    </button>
+      <template #trigger="{ rotationClass }">
+        <div class="flex items-center gap-2">
+          <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" class="text-muted-foreground" aria-hidden="true"><path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.73 21a2 2 0 0 1-3.46 0"/></svg>
+          <span>{{ $t('components.DashboardNotificationsPanel.notifications') }}</span>
+          <output v-if="unreadCount > 0" class="inline-flex h-5 min-w-[20px] items-center justify-center rounded-full bg-destructive-fill px-1.5 text-[11px] font-bold text-destructive-foreground" :aria-label="`${unreadCount} unread notifications`">{{ unreadCount }}</output>
+        </div>
+        <svg
+          xmlns="http://www.w3.org/2000/svg"
+          width="14"
+          height="14"
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          stroke-width="2"
+          class="transition-transform duration-200"
+          :class="rotationClass"
+          aria-hidden="true"
+        >
+          <polyline points="6 15 12 9 18 15" />
+        </svg>
+      </template>
+    </Disclosure>
     <div v-if="!collapsed" id="notifications-panel-content" class="border-t px-4 py-3">
       <!-- FAR-1926: "Dismiss all" clears the whole live list (for this user
            only), so it sits in the expanded content header, above the list it
            applies to, with visible progress and result. -->
       <div class="flex flex-wrap items-center justify-between gap-x-2 gap-y-1 pb-2">
-        <button
+        <Button
           type="button"
+          variant="secondary"
+          size="sm"
           data-testid="panel-dismiss-all"
-          class="order-1 rounded border border-input bg-background px-2.5 py-1.5 text-xs font-medium text-muted-foreground hover:bg-muted transition-colors disabled:cursor-not-allowed disabled:opacity-50"
+          class="order-1 text-xs"
           :disabled="dismissingAll || total === 0"
           @click="onDismissAll"
         >
           {{ dismissingAll ? $t('components.DashboardNotificationsPanel.dismissing_all') : $t('components.DashboardNotificationsPanel.dismiss_all') }}
-        </button>
+        </Button>
         <!-- Failure, success and no-op are MUTUALLY EXCLUSIVE outcomes of
              this panel's own attempt; dismissAllError is a local ref (never
              shared store state, QA FAR-1926) so a failure here cannot leak
@@ -97,26 +106,30 @@
             {{ $t('components.DashboardNotificationsPanel.page_x_of_y', { current: page, total: totalPages }) }}
           </p>
           <div class="flex items-center gap-1">
-            <button
+            <Button
               type="button"
+              variant="secondary"
+              size="sm"
               data-testid="panel-prev-page"
-              class="rounded border px-2 py-1 text-xs font-medium text-muted-foreground hover:bg-muted transition-colors disabled:opacity-50"
+              class="text-xs"
               :disabled="page <= 1"
               :aria-label="$t('components.DashboardNotificationsPanel.previous_page')"
               @click="prevPage"
             >
               &lsaquo;
-            </button>
-            <button
+            </Button>
+            <Button
               type="button"
+              variant="secondary"
+              size="sm"
               data-testid="panel-next-page"
-              class="rounded border px-2 py-1 text-xs font-medium text-muted-foreground hover:bg-muted transition-colors disabled:opacity-50"
+              class="text-xs"
               :disabled="page >= totalPages"
               :aria-label="$t('components.DashboardNotificationsPanel.next_page')"
               @click="nextPage"
             >
               &rsaquo;
-            </button>
+            </Button>
           </div>
         </div>
       </template>
@@ -140,6 +153,8 @@ import { registerHandler } from "../stores/syncRegistry";
 import { useNotificationsStore } from "../stores/notifications";
 import { eventBus } from "../composables/useEventStream";
 import NotificationCard from "./NotificationCard.vue";
+import Button from "./ui/Button.vue";
+import Disclosure from "./ui/Disclosure.vue";
 import { formatApiError } from "../lib/api/formatError";
 import LoadingSpinner from "./shared/LoadingSpinner.vue";
 

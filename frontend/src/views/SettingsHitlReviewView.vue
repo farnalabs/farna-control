@@ -4,6 +4,10 @@
     <p class="mb-4 text-sm text-muted-foreground" data-testid="hitl-review-decider-note">
       {{ $t('views.SettingsHitlReviewView.human_only_decider_note') }}
     </p>
+    <!-- FAR-2881: explains the missing selection boxes and actions. -->
+    <p v-if="!canClaimReview" class="mb-4 text-sm text-muted-foreground" data-testid="hitl-review-read-only-note">
+      {{ $t('views.SettingsHitlReviewView.read_only_note') }}
+    </p>
     <FilterBar
       :search="{ placeholder: $t('views.SettingsHitlReviewView.search_placeholder') }"
       :search-value="searchQuery"
@@ -84,6 +88,7 @@
           {{ bulkClaiming ? $t('views.SettingsHitlReviewView.bulk_claiming') : $t('views.SettingsHitlReviewView.bulk_claim') }}
         </Button>
         <Button
+          v-if="canRejectReview"
           variant="danger"
           size="sm"
           :disabled="bulkClaiming || bulkRejecting || showBulkRejectInput"
@@ -202,14 +207,13 @@
       class="rounded-lg border border-ink-700 bg-ink-800 p-8 text-center"
     >
       <p class="text-ink-50 font-semibold">{{ $t('views.SettingsHitlReviewView.error_state') }}</p>
-      <button
-        type="button"
+      <Button variant="secondary"
         data-testid="hitl-review-retry"
         class="mt-4 rounded-lg border border-ink-700 bg-ink-800 px-3 py-1.5 text-sm text-ink-300 transition-colors hover:bg-ink-700 hover:text-ink-100"
         @click="loadGates"
       >
         {{ $t('views.SettingsHitlReviewView.error_retry') }}
-      </button>
+      </Button>
     </div>
     <template v-else>
       <EmptyState
@@ -227,6 +231,7 @@
         class="hidden items-center gap-4 px-4 pb-2 text-xs font-medium uppercase tracking-wider text-muted-foreground md:flex"
       >
         <Checkbox
+          v-if="canClaimReview"
           :model-value="allSelected"
           :aria-label="$t('views.SettingsHitlReviewView.bulk_select_all')"
           class="h-4 w-4 flex-shrink-0"
@@ -265,6 +270,7 @@
           :class="{ 'border-b': expandedKey === expandKey(gate) }"
         >
           <Checkbox
+            v-if="canClaimReview"
             :model-value="isSelected(gate)"
             :aria-label="$t('views.SettingsHitlReviewView.bulk_select_gate', { id: shortId(gate.review_id) })"
             class="h-4 w-4 flex-shrink-0"
@@ -399,6 +405,7 @@ import Input from '../components/ui/Input.vue'
 import Textarea from '../components/ui/Textarea.vue'
 import { usePlanStore } from '../stores/planStore'
 import { useHitlReviewState } from '../composables/useHitlReviewState'
+import { useRunSurfacePermissions } from '../composables/useRunSurfacePermissions'
 import { formatApiError } from '../lib/api/formatError'
 import { claimFailureMessage } from '../lib/hitlClaimFailure'
 import { formatDateShortWithTime } from '../lib/formatDate'
@@ -406,6 +413,9 @@ import { shortId } from '../utils/format'
 import Select from '../components/shared/AppSelect.vue'
 
 const planStore = usePlanStore()
+// Selection exists only to serve the bulk actions, and claiming is the lowest
+// of them, so a role that cannot claim gets no selection at all.
+const { canClaimReview, canRejectReview } = useRunSurfacePermissions()
 const { t } = useI18n()
 
 interface GateItem {

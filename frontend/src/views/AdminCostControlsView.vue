@@ -109,28 +109,52 @@
            <template #default>
             <div class="space-y-3">
               <label for="admincostcontrolsview-field-7" class="flex items-center gap-3 rounded-lg border p-3" data-testid="cc-threshold-50">
-                <input id="admincostcontrolsview-field-7" type="checkbox" :checked="settings.alertThresholds.includes(50)" @change="toggleThreshold(50)" class="h-4 w-4 rounded border-muted-foreground" />
+                <Checkbox
+                  bare
+                  id="admincostcontrolsview-field-7"
+                  class="h-4 w-4 rounded border-muted-foreground"
+                  :model-value="settings.alertThresholds.includes(50)"
+                  @update:model-value="toggleThreshold(50)"
+                />
                 <div>
                   <p class="text-sm font-medium">{{ $t('views.AdminCostControlsView.caution_50') }}</p>
                   <p class="text-xs text-muted-foreground">{{ $t('views.AdminCostControlsView.notify_when_half_budget_consumed') }}</p>
                 </div>
               </label>
               <label for="admincostcontrolsview-field-6" class="flex items-center gap-3 rounded-lg border p-3" data-testid="cc-threshold-75">
-                <input id="admincostcontrolsview-field-6" type="checkbox" :checked="settings.alertThresholds.includes(75)" @change="toggleThreshold(75)" class="h-4 w-4 rounded border-muted-foreground" />
+                <Checkbox
+                  bare
+                  id="admincostcontrolsview-field-6"
+                  class="h-4 w-4 rounded border-muted-foreground"
+                  :model-value="settings.alertThresholds.includes(75)"
+                  @update:model-value="toggleThreshold(75)"
+                />
                 <div>
                   <p class="text-sm font-medium">{{ $t('views.AdminCostControlsView.warning_75') }}</p>
                   <p class="text-xs text-muted-foreground">{{ $t('views.AdminCostControlsView.notify_when_three_quarters_consumed') }}</p>
                 </div>
               </label>
               <label for="admincostcontrolsview-field-5" class="flex items-center gap-3 rounded-lg border p-3" data-testid="cc-threshold-90">
-                <input id="admincostcontrolsview-field-5" type="checkbox" :checked="settings.alertThresholds.includes(90)" @change="toggleThreshold(90)" class="h-4 w-4 rounded border-muted-foreground" />
+                <Checkbox
+                  bare
+                  id="admincostcontrolsview-field-5"
+                  class="h-4 w-4 rounded border-muted-foreground"
+                  :model-value="settings.alertThresholds.includes(90)"
+                  @update:model-value="toggleThreshold(90)"
+                />
                 <div>
                   <p class="text-sm font-medium">{{ $t('views.AdminCostControlsView.critical_90') }}</p>
                   <p class="text-xs text-muted-foreground">{{ $t('views.AdminCostControlsView.notify_when_budget_nearly_exhausted') }}</p>
                 </div>
               </label>
               <label for="admincostcontrolsview-field-4" class="flex items-center gap-3 rounded-lg border p-3" data-testid="cc-threshold-100">
-                <input id="admincostcontrolsview-field-4" type="checkbox" :checked="settings.alertThresholds.includes(100)" @change="toggleThreshold(100)" class="h-4 w-4 rounded border-muted-foreground" />
+                <Checkbox
+                  bare
+                  id="admincostcontrolsview-field-4"
+                  class="h-4 w-4 rounded border-muted-foreground"
+                  :model-value="settings.alertThresholds.includes(100)"
+                  @update:model-value="toggleThreshold(100)"
+                />
                 <div>
                   <p class="text-sm font-medium">{{ $t('views.AdminCostControlsView.exceeded_100') }}</p>
                   <p class="text-xs text-muted-foreground">{{ $t('views.AdminCostControlsView.notify_when_budget_exceeded') }}</p>
@@ -155,7 +179,14 @@
                 </p>
               </div>
               <label for="admincostcontrolsview-field-3" class="relative inline-flex cursor-pointer items-center" data-testid="cc-circuit-breaker">
-                <input id="admincostcontrolsview-field-3" type="checkbox" class="peer sr-only" :aria-label="$t('views.AdminCostControlsView.auto_stop_on_budget_exceeded')" :checked="settings.circuitBreakerEnabled" @change="toggleCircuitBreaker" />
+                <Checkbox
+                  bare
+                  id="admincostcontrolsview-field-3"
+                  class="peer sr-only"
+                  :aria-label="$t('views.AdminCostControlsView.auto_stop_on_budget_exceeded')"
+                  :model-value="settings.circuitBreakerEnabled"
+                  @update:model-value="toggleCircuitBreaker"
+                />
                 <div class="peer h-6 w-11 rounded-full bg-muted-foreground/30 after:absolute after:start-[2px] after:top-[2px] after:h-5 after:w-5 after:rounded-full after:border after:border-muted after:bg-background after:transition-all peer-checked:bg-primary peer-checked:after:translate-x-full" />
               </label>
             </div>
@@ -255,6 +286,7 @@ import { usePlanStore } from '../stores/planStore'
 import FeatureGate from '../components/FeatureGate.vue'
 import LoadingSpinner from '../components/shared/LoadingSpinner.vue'
 import DataCard from '../components/ui/DataCard.vue'
+import Checkbox from '../components/ui/Checkbox.vue'
 import Field from '../components/ui/Field.vue'
 import Input from '../components/ui/Input.vue'
 import StatCard from '../components/ui/StatCard.vue'

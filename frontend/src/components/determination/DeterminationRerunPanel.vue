@@ -41,15 +41,14 @@
         {{ $t('views.DeterminationView.rerun_corrections_pending_none') }}
       </p>
 
-      <button
+      <Button
         type="button"
-        class="rounded-md bg-primary px-3 py-2 text-sm font-medium text-primary-foreground disabled:opacity-60"
         :disabled="loading"
         data-testid="determination-rerun-run"
         @click="emit('rerun')"
       >
         {{ loading ? $t('views.DeterminationView.rerun_running') : $t('views.DeterminationView.rerun_run') }}
-      </button>
+      </Button>
 
       <div
         v-if="loading"
@@ -401,6 +400,7 @@
 import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
 import LoadingSpinner from '../shared/LoadingSpinner.vue'
+import Button from '../ui/Button.vue'
 import ErrorAlert from '../shared/ErrorAlert.vue'
 import Notice from '../shared/Notice.vue'
 import DataCard from '../ui/DataCard.vue'
