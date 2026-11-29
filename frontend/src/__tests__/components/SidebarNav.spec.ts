@@ -104,11 +104,25 @@ function storedPrefs(): Record<string, boolean> {
 
 // Only links the user can actually SEE. A collapsed `SidebarGroup` keeps its
 // items mounted under `v-show` (display:none), so a raw `findAll` still finds
-// them — the acceptance criterion is about a *visible* affordance.
+// them — the acceptance criterion is about a *visible* affordance. `v-show`
+// hides a subgroup by setting `display: none` inline on its section, so walk
+// the ancestor chain for that marker. (jsdom 31 returns an empty declaration
+// from `getComputedStyle` for a detached node, so `isVisible()` cannot be
+// trusted on these unattached mounts.)
+function shownThroughVShow(element: Element, root: Element): boolean {
+  let node: Element | null = element
+  while (node) {
+    if ((node as HTMLElement).style?.display === 'none') return false
+    if (node === root) break
+    node = node.parentElement
+  }
+  return true
+}
+
 function linkHrefs(wrapper: ReturnType<typeof mountSidebar>['wrapper']) {
   return wrapper
     .findAll('a[data-testid="router-link-stub"]')
-    .filter((link) => link.isVisible())
+    .filter((link) => shownThroughVShow(link.element, wrapper.element))
     .map((link) => link.attributes('href'))
 }
 
