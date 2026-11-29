@@ -258,30 +258,35 @@ grows with run history.
 ## Supported Databases
 
 Farna Control supports PostgreSQL 16, 17 and 18. **This is the authoritative
-statement of the supported version range.** Each supported major is proven
-nightly by the PostgreSQL supported-version matrix (`.github/workflows/postgres-version-matrix.yml`),
-which runs the migration, schema and integration suites against every major; the
-per-PR merge train runs PostgreSQL 16 only, and any regression on a supported
-major fails the nightly run.
+statement of the supported version range**; ADR 070
+(`adr/070-supported-postgresql-range.md`) defines it and amends ADR 068, which
+establishes PostgreSQL as the only supported engine. The nightly PostgreSQL
+supported-version matrix (`.github/workflows/postgres-version-matrix.yml`)
+runs the schema, Alembic-migration and integration suites against each of 16,
+17 and 18 on its own server, so a regression in those suites on a supported
+major fails that night's run. The per-PR merge train still runs PostgreSQL 16
+only, and the suites that remain single-major in CI are PostgreSQL 16 only:
+backup/restore (`backup-restore-nightly.yml`), the BDD suite (`bdd.yml`) and
+the schemathesis contract run (`schemathesis-nightly.yml`).
 
 The bundled Docker Compose stack ships PostgreSQL 16 (the lowest tested major)
 and the native installer bundles PostgreSQL 16, so a self-hosted deployment may
 point `DATABASE_URL` at any PostgreSQL server in the 16–18 range (including a
-managed 17 or 18 instance) without standing up a second database engine. Newer
-majors are untested and not yet supported.
+managed 17 or 18 instance) without standing up a second database engine. Majors
+newer than 18 are untested and not yet supported.
 
 | Database | Version | Status | Production Ready | Notes |
 |----------|---------|--------|-----------------|-------|
-| **PostgreSQL** | 16, 17, 18 | **Supported** | **Yes** | The only supported runtime and production database; every major is proven nightly by the PostgreSQL supported-version matrix |
+| **PostgreSQL** | 16, 17, 18 | **Supported** | **Yes — 16, 17, 18** | The only supported runtime and production database engine. 16 is the bundled default and the baseline every suite runs (including backup/restore, BDD and schemathesis); 17 and 18 are covered by the nightly schema, migration and integration matrix |
 | **SQLite** | 3.x | Test-only | **No** | Used by the automated test suite (in-memory `create_all`), behind the test-only `FARNA_CONTROL_ALLOW_SQLITE=1` opt-in; not deployable |
 | **MySQL** | 8+ | Not supported | **No** | `FARNA_CONTROL_DB=mysql` is rejected at startup; there is no production path |
 | **MariaDB** | 11+ | Not supported | **No** | `FARNA_CONTROL_DB=mariadb` is rejected at startup; there is no production path |
 
 ### Why only PostgreSQL
 
-PostgreSQL is the only supported runtime database. The supported server versions
-are 16, 17 and 18 (ADR 068, amended by the PostgreSQL supported-version decision
-to cover the tested range rather than a single major).
+PostgreSQL is the only supported runtime database engine (ADR 068). The
+supported server versions are 16, 17 and 18 (ADR 070,
+`adr/070-supported-postgresql-range.md`).
 
 - **The tenant boundary is PostgreSQL row-level security.** RLS is what isolates
   one organisation's rows from another's. SQLite (test-only) has no equivalent, so

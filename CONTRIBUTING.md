@@ -90,7 +90,9 @@ with the following defaults:
 `POSTGRES_PASSWORD=farna_control` instead and pairs it with the matching
 `DATABASE_URL`, so keep the password and the URL in step with each other.
 
-PostgreSQL 16 is the only supported runtime database (ADR 068). There is no
+PostgreSQL is the only supported runtime database engine, and the tested server
+versions are 16, 17 and 18 (ADR 068 establishes the engine; ADR 070,
+`adr/070-supported-postgresql-range.md`, amends it with this range). There is no
 MariaDB/MySQL option: `FARNA_CONTROL_DB` rejects those values at startup. SQLite
 is used only by the automated test suite and CI tooling, behind the test-only
 `FARNA_CONTROL_ALLOW_SQLITE=1` opt-in (see "Running the test suite" below).
@@ -450,7 +452,9 @@ see [CI/CD](#cicd).
 
 ### Running the test suite
 
-PostgreSQL 16 is the only supported runtime database (ADR 068). SQLite is the
+PostgreSQL is the only supported runtime database engine, and the tested server
+versions are 16, 17 and 18 (ADR 068; ADR 070,
+`adr/070-supported-postgresql-range.md`, amends it with this range). SQLite is the
 test-suite backend only, and the Settings guard inspects the DSN: a SQLite
 `DATABASE_URL` is refused unless BOTH `FARNA_CONTROL_DB=sqlite` and the
 test-only `FARNA_CONTROL_ALLOW_SQLITE=1` are set. Never set that opt-in in a

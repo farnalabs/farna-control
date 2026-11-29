@@ -86,9 +86,17 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          # Runs the aliased image the integration fixture will use, so a failed
-          # re-tag surfaces here instead of as a confusing suite failure.
-          docker run --rm postgres:16-alpine postgres --version
+          # Run the aliased image the integration fixture will use and PROVE it
+          # reports the matrix major. Printing the banner alone is not proof: a
+          # failed re-tag would silently run PostgreSQL 16 under a 17/18 label.
+          actual="$(docker run --rm postgres:16-alpine postgres --version)"
+          echo "$actual"
+          got="$(printf '%s' "$actual" | sed -E 's/.*PostgreSQL\) ([0-9]+).*/\1/')"
+          if [ "$got" != "${{ matrix.pg }}" ]; then
+            echo "::error::The aliased postgres:16-alpine image runs major '$got', expected '${{ matrix.pg }}' - the re-tag did not take"
+            exit 1
+          fi
+          echo "Aliased tag runs PostgreSQL $got as expected"
 
       - name: Start Postgres ${{ matrix.pg }}
         shell: bash

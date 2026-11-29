@@ -447,13 +447,31 @@ def _run_pg_dump(raw_url: str, output: Path, timeout: int = 300) -> None:
     :func:`farna.db.plain_dump.dump_plain_sql`, which the pre-upgrade snapshot
     also calls — a pipeline written twice drifts, and the two producers must
     agree on what a usable dump is.
+
+    The client is version-checked first (:func:`_assert_pg_dump_supports_server`)
+    so an older bundled client fails early, before a partial dump, against a 17
+    or 18 server.
     """
     from farna.db import plain_dump
 
     try:
-        plain_dump.dump_plain_sql(raw_url, output, timeout_seconds=timeout)
+        pg_dump_exe = _assert_pg_dump_supports_server(raw_url)
+        plain_dump.dump_plain_sql(raw_url, output, pg_dump=pg_dump_exe, timeout_seconds=timeout)
     except ValueError as exc:
         raise RuntimeError(f"pg_dump failed: {exc}") from exc
+
+
+def _assert_pg_dump_supports_server(raw_url: str) -> str:
+    """Return a pg_dump client at least as new as the target server.
+
+    The shipped client is PostgreSQL 16; a 17 or 18 server needs a client at
+    least as new or pg_dump refuses part-way. Delegates to the launcher's shared
+    guard so the backup command and the pre-upgrade snapshot enforce the same
+    rule, and so a matching versioned system client is used when discoverable.
+    """
+    from farna.launcher.upgrade import assert_pg_dump_supports_server
+
+    return assert_pg_dump_supports_server(raw_url, shutil.which("pg_dump") or "pg_dump")
 
 
 def assert_plain_dump_complete(dump_path: Path) -> None:

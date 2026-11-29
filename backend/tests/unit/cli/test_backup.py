@@ -392,6 +392,34 @@ class TestRunPgDump:
 
         assert mock_run.call_args[1]["timeout"] == 600
 
+    def test_run_pg_dump_uses_the_version_checked_client(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        """FAR-2867: the client chosen by the version guard is the one executed."""
+        from farna.cli import backup as backup_module
+        from farna.db import plain_dump
+
+        captured: dict[str, Any] = {}
+        monkeypatch.setattr(backup_module, "_assert_pg_dump_supports_server", lambda _url: "/opt/pg18/bin/pg_dump")
+
+        def _dump(_url: str, output: Path, **kwargs: Any) -> int:
+            captured["pg_dump"] = kwargs.get("pg_dump")
+            output.write_bytes(_COMPLETE_DUMP)
+            return len(_COMPLETE_DUMP)
+
+        monkeypatch.setattr(plain_dump, "dump_plain_sql", _dump)
+        _run_pg_dump("postgresql://user:pass@localhost/db", tmp_path / "dump.sql")
+        assert captured["pg_dump"] == "/opt/pg18/bin/pg_dump"
+
+    def test_run_pg_dump_surfaces_an_older_client_before_dumping(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        """An older client fails early with the guard's actionable message."""
+        from farna.cli import backup as backup_module
+
+        def _guard(_url: str) -> str:
+            raise RuntimeError("pg_dump 16 (client) is OLDER than the PostgreSQL 18 server it must dump")
+
+        monkeypatch.setattr(backup_module, "_assert_pg_dump_supports_server", _guard)
+        with pytest.raises(RuntimeError, match="OLDER than the PostgreSQL 18 server"):
+            _run_pg_dump("postgresql://user:pass@localhost/db", tmp_path / "dump.sql")
+
 
 class TestStripUnsupportedPreambleSettings:
     """The FAR-2667 compatibility rewrite streams the body instead of reading

@@ -40,6 +40,37 @@ _REPO_ROOT = Path(__file__).resolve().parent.parent.parent.parent
 _SUPPORTED_MAJORS = ("16", "17", "18")
 _SUPPORTED_RANGE_TEXT = "PostgreSQL 16, 17 and 18"
 
+# Product docs that must never re-assert the retired single-major claim or an
+# unbounded "16+" range now that 16, 17 and 18 are the supported range.
+_CONTRADICTION_DOCS = (
+    _REPO_ROOT / "README.md",
+    _REPO_ROOT / "CONTRIBUTING.md",
+    _REPO_ROOT / "docs" / "system-requirements.md",
+    _REPO_ROOT / "docs" / "configuration-reference.md",
+    _REPO_ROOT / "docs" / "troubleshooting.md",
+    _REPO_ROOT / "docs" / "deployment.md",
+    _REPO_ROOT / "docs" / "deployment-journey.md",
+    _REPO_ROOT / "docs" / "architecture.md",
+    _REPO_ROOT / "docs" / "operations" / "admin-bypass.md",
+    _REPO_ROOT / "docs" / "operations" / "backup.md",
+    _REPO_ROOT / "docs" / "public-launch-checklist.md",
+    _REPO_ROOT / "docs" / "product-map" / "core" / "db-abstraction-core.md",
+)
+
+# Scoped deliberately to the RETIRED wording, so a statement that the bundled
+# stack SHIPS PostgreSQL 16 (which is true) is never flagged.
+_SINGLE_MAJOR_PATTERNS = (
+    re.compile(r"PostgreSQL 16 is the only supported", re.IGNORECASE),
+    re.compile(r"Postgres 16 is the only supported", re.IGNORECASE),
+    re.compile(r"PostgreSQL 16 as the only supported", re.IGNORECASE),
+    re.compile(r"Postgres 16 as the only supported", re.IGNORECASE),
+    re.compile(r"PostgreSQL 16, which is the only supported", re.IGNORECASE),
+    re.compile(r"PostgreSQL 16\+"),
+    re.compile(r"Postgres 16\+"),
+    re.compile(r"PostgreSQL 16 or later", re.IGNORECASE),
+    re.compile(r"Postgres 16 or later", re.IGNORECASE),
+)
+
 _SYSTEM_REQUIREMENTS = _REPO_ROOT / "docs" / "system-requirements.md"
 _CONFIGURATION_REFERENCE = _REPO_ROOT / "docs" / "configuration-reference.md"
 _MATRIX_WORKFLOW = _REPO_ROOT / ".github" / "workflows" / "postgres-version-matrix.yml"
@@ -81,8 +112,45 @@ def test_system_requirements_states_the_authoritative_range() -> None:
 def test_configuration_reference_drops_the_single_major_claim_and_links_out() -> None:
     text = _read(_CONFIGURATION_REFERENCE)
     assert "PostgreSQL 16 is the only supported" not in text
+    assert "16+" not in text
     assert _SUPPORTED_RANGE_TEXT in text
     assert "(./system-requirements.md)" in text
+
+
+def test_system_requirements_cites_adr_070_for_the_range() -> None:
+    text = _read(_SYSTEM_REQUIREMENTS)
+    assert "070-supported-postgresql-range.md" in text
+    assert "ADR 070" in text
+    assert "ADR 068" in text
+    assert "amends ADR 068" in text
+
+
+def test_configuration_reference_cites_adr_070_for_the_range() -> None:
+    text = _read(_CONFIGURATION_REFERENCE)
+    assert "070-supported-postgresql-range.md" in text
+    assert "ADR 070" in text
+    assert "ADR 068" in text
+
+
+def test_system_requirements_scopes_the_nightly_matrix_precisely() -> None:
+    """The nightly matrix covers schema/migration/integration on 16-18; the
+    overclaim that ANY regression on a supported major fails the run is gone,
+    and the suites that stay 16-only are named explicitly."""
+    text = _read(_SYSTEM_REQUIREMENTS)
+    assert "any regression on a supported major fails the nightly run" not in text
+    lowered = text.lower()
+    for covered in ("schema", "migration", "integration"):
+        assert covered in lowered
+    for single_major in ("backup/restore", "bdd", "schemathesis"):
+        assert single_major in lowered
+
+
+def test_product_docs_reject_the_retired_single_major_and_unbounded_range_claims() -> None:
+    for path in _CONTRADICTION_DOCS:
+        text = _read(path)
+        for pattern in _SINGLE_MAJOR_PATTERNS:
+            match = pattern.search(text)
+            assert match is None, f"{path.relative_to(_REPO_ROOT)} still carries the retired claim {pattern.pattern!r}"
 
 
 def test_matrix_workflow_runs_every_supported_major_on_a_schedule() -> None:
@@ -111,6 +179,27 @@ def test_matrix_alias_tag_matches_the_suite_image() -> None:
     fixture_match = re.search(r'PostgresContainer\(\s*"([^"]+)"', conftest, re.DOTALL)
     assert fixture_match is not None, "integration conftest no longer pins a PostgresContainer image"
     assert alias_match.group(1) == fixture_match.group(1)
+
+
+def test_matrix_proves_the_aliased_image_runs_the_target_major() -> None:
+    """The alias step must PROVE the major, not print a banner.
+
+    It pulls ``postgres:<matrix.pg>-alpine`` and the prove step runs the aliased
+    image, compares the reported major to ``${{ matrix.pg }}`` and exits 1 on a
+    mismatch. Without the comparison a failed re-tag silently tests 16 under a
+    17/18 label.
+    """
+    text = _read(_MATRIX_WORKFLOW)
+    steps = yaml.safe_load(text)["jobs"]["integration"]["steps"]
+    alias = next((step for step in steps if str(step.get("name", "")).startswith("Pull PostgreSQL")), None)
+    assert alias is not None, "matrix workflow no longer pulls the target image"
+    assert 'target="postgres:${{ matrix.pg }}-alpine"' in alias["run"]
+    prove = next((step for step in steps if step.get("name") == "Prove the alias runs the target major"), None)
+    assert prove is not None, "matrix workflow no longer proves the aliased major"
+    run = prove["run"]
+    assert "postgres --version" in run
+    assert "${{ matrix.pg }}" in run
+    assert "exit 1" in run
 
 
 def test_renovate_holds_postgres_to_the_range_for_review() -> None:
