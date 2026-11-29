@@ -296,7 +296,13 @@ def test_list_libraries_multi_type_whitespace_normalized(client: TestClient) -> 
 
 def test_list_libraries_separator_only_primitive_types_narrow_to_visible_types(client: TestClient) -> None:
     """A separator-only value must never clear the type filter (FAR-2200 review)."""
-    mock_list = _stub_list_call(client=client, primitive_types=",  ,")
+    # The admin fixture carries no explicit grant, so whether it retains the
+    # internal lifecycle-map grant depends on the ambient dev-mode setting. Pin
+    # dev mode off so this asserts the non-privileged narrowing path regardless
+    # of what set FARNA_CONTROL_DEV_MODE in the same pytest process (the
+    # integration conftest sets it globally when both modules share a run).
+    with patch("farna.api.routes.library.get_settings", return_value=MagicMock(dev_mode=False)):
+        mock_list = _stub_list_call(client=client, primitive_types=",  ,")
 
     assert mock_list.await_args is not None
     call_kwargs = mock_list.await_args.kwargs
