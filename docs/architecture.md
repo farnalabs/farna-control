@@ -389,6 +389,8 @@ Versioned JSON Schema definitions (Draft 2020-12). Schemas are org-scoped, versi
 
 Manages the local library of reusable primitives (agents, schemas, workflows, integrations). Copy-to-adapt via `CopyToAdaptWizard` UI component (ownership picker + optional binding step).
 
+Pipeline-template materialisation (the seeded/library install path, `POST /api/v1/pipelines/from-template/{id}` and `POST /api/v1/libraries/{id}/create-pipeline`) copies every live graph-node and graph-edge field the template declares onto the installed pipeline: connector bindings, router/HITL config, sandbox fields, conditional-edge `condition_expression` and ports. Two deliberate exceptions are `policy_gate` (evals and gates are not cloned, so a declared block is stripped with a recorded warning, FAR-1666) and `agent_id` (a template binds agents by `agent_index`, never by an instance-scoped id). A template **cannot materialise triggers**: a template that declares a non-empty `triggers` list is refused at install/create time rather than installed silently without a trigger that would never fire — create the trigger after install, or use `farna-control apply`.
+
 ### Declarative Configuration CLI (`farna/cli/apply/`) – FAR-681
 
 `farna-control apply -f <config.yaml>` applies an org's schemas (+ versions), model backends, pipelines and triggers to a live deployment from one YAML file (`api_version: farna.dev/v1`), driven by `FARNA_CONTROL_URL` + `FARNA_CONTROL_API_KEY` (bearer `mk_` org key). Planning is name-based upsert (RLS-bound to the key's org): each entity chooses created / updated / unchanged / blocked from a canonical managed-field hash, so rerun is idempotent and runtime state (`next_fire_at`, `streak_epoch`, ...) never causes drift. Keys: entities apply in dependency order with per-entity containment; secrets are refs-only (`${env:VAR}` / `secretref://<key>` -- inline literals are a validation error; the server masks stored secrets, so `--refresh-secrets` re-sends trigger configs whose secrets rotated); backend writes are health-check-verified; `--dry-run/--plan` reports without writing; `--diff` is a read-only drift report (plan-shaped, labelled `mode=drift`, with graph node/edge breakdown for drifted pipelines) used as a CI gate -- exit 0 when the org matches the config, exit 1 on drift (created/updated/blocked), and real apply exits 1 on any blocked/failed entity.
@@ -1286,6 +1288,14 @@ The adapter is pure (constructs new objects), so extra wire keys are dropped.
 5. If the field is UI-relevant, add it to `projectGraphNode`/`projectGraphEdge`.
 6. If the field is UI-only (layout, styling), add it to `CanvasNodeUiState`
    instead - it does not belong in the wire contract.
+7. For a **node** field, add it to `TEMPLATE_GRAPH_NODE_FIELDS` (carried
+   verbatim by template materialisation) in
+   `backend/src/farna/core/library_service/install.py`. The coverage guard test
+   in `backend/tests/unit/core/library_service/test_install_coverage.py` fails
+   until the new field is accounted for (it treats `id`, `agent_id` and
+   `output_schema_id` as synthesised/remapped, and `policy_gate` as carried then
+   stripped by the import engine). An **edge** field is added to
+   `TEMPLATE_GRAPH_EDGE_FIELDS` the same way.
 
 Coverage: `[tool.coverage.run]` in `backend/pyproject.toml` measures **branch** coverage
 (not just line coverage) over `src/farna`, and `[tool.coverage.report]` sets

@@ -26,6 +26,7 @@ Runnability is computed on read (pure function, not stored) — see
 
 from __future__ import annotations
 
+import copy
 import hashlib
 import json
 import logging
@@ -82,6 +83,118 @@ _VISIBLE_EVERYWHERE_SOURCES = frozenset({"farna_control"})
 # ``workflow`` content is ``{nodes: [{id, agent}], edges: [], entry}`` — the
 # shape the in-code built-ins (e.g. "Simplest Workflow") still use.
 _INSTALLABLE_PRIMITIVE_TYPES: tuple[str, ...] = ("library_collection", "pipeline_template", "workflow")
+
+# Live graph-node fields a library template may declare that template
+# materialisation copies VERBATIM onto the installed pipeline node.
+#
+# Three live fields are synthesised/remapped rather than copied: ``id`` and
+# ``output_schema_id`` are regenerated per install, and ``agent_id`` is bound
+# from the template's ``agent_index`` (a template binds agents by position,
+# never by an instance-scoped id). ``policy_gate`` IS carried into the bundle so
+# the shared import engine strips it with its recorded warning (FAR-1666: evals
+# and gates are not cloned). Adding a field to the live graph model means adding
+# it here — the coverage guard test
+# (tests/unit/core/library_service/test_install_coverage.py) fails otherwise.
+TEMPLATE_GRAPH_NODE_FIELDS: frozenset[str] = frozenset(
+    {
+        "node_type",
+        "position",
+        "connector_binding",
+        "input_schema_pin",
+        "output_schema_pin",
+        "output_schema_json",
+        "capability_scope",
+        "label",
+        "role",
+        "autonomy_recommendation",
+        "idempotent",
+        "composite_ref",
+        "composite_parameter_values",
+        "composite_input_mapping",
+        "composite_output_mapping",
+        "parameter_set_id",
+        "parameter_overrides",
+        "template_id",
+        "mode",
+        "agent_commands",
+        "commands_concatenation_string",
+        "agent_prompt",
+        "script_command",
+        "model_class",
+        "egress_policy",
+        "egress_allowlist",
+        "resource_limits",
+        "read_only",
+        "git_credentials",
+        "wallclock_budget_seconds",
+        "delivery_sentinel",
+        "single_pr_per_run",
+        "env_vars",
+        "context_files",
+        "timeout_seconds",
+        "schema_profile",
+        "description",
+        "stall_timeout_seconds",
+        "enable_heartbeat",
+        "watch_log_path",
+        "stdout_percentage_delta",
+        "watch_globs",
+        "router_config",
+        "hitl_config",
+        # Kept in the bundle so materialize_import strips it with its existing
+        # FAR-1666 warning/audit semantics; template install must not drop the
+        # declaration silently before the shared importer sees it.
+        "policy_gate",
+        "fan_out",
+        "collect",
+        "aggregate",
+        "join_partial_policy",
+        "inputs",
+        "outputs",
+        "stdout_retention_mode",
+        "stdout_max_bytes",
+        "workspace_inputs",
+        "await_completion",
+        "wait_timeout",
+    }
+)
+
+# Live graph-edge fields copied verbatim onto the installed pipeline edge.
+TEMPLATE_GRAPH_EDGE_FIELDS: frozenset[str] = frozenset({"edge_type", "condition_expression", "hitl_review_config", "source_port", "target_port"})
+
+# A library template cannot materialise triggers: the install engine creates a
+# pipeline/agents/schemas/edges, never Trigger rows, so a declared trigger would
+# be ignored and never fire. A template that declares one is refused loudly.
+TRIGGERS_UNSUPPORTED_MESSAGE = "pipeline templates cannot materialise trigger configuration; install the pipeline first, then create its trigger (or use `farna-control apply`)"
+
+
+def copy_template_node_fields(node: dict[str, Any]) -> dict[str, Any]:
+    """Return the live graph-node fields a template node declares, verbatim.
+
+    Identity and schema references are omitted (the caller sets them). A
+    ``policy_gate`` block is carried so the shared import engine strips it with
+    its own warning/audit (FAR-1666). A new live graph field must be added to
+    :data:`TEMPLATE_GRAPH_NODE_FIELDS`, or the coverage guard test fails.
+    """
+    return {key: copy.deepcopy(value) for key, value in node.items() if key in TEMPLATE_GRAPH_NODE_FIELDS}
+
+
+def copy_template_edge_fields(edge: dict[str, Any]) -> dict[str, Any]:
+    """Return the live graph-edge fields a template edge declares, verbatim."""
+    return {key: copy.deepcopy(value) for key, value in edge.items() if key in TEMPLATE_GRAPH_EDGE_FIELDS}
+
+
+def template_declares_triggers(content: dict[str, Any]) -> bool:
+    """True when a template declares any non-empty trigger configuration.
+
+    The template materialisers cannot create ``Trigger`` rows, so a template
+    that declares triggers must be refused (with
+    :data:`TRIGGERS_UNSUPPORTED_MESSAGE`) instead of installed silently without
+    a trigger that would never fire. Any truthy value counts — a malformed
+    declaration (for example a dict) is refused too, never dropped quietly.
+    """
+    return bool(content.get("triggers"))
+
 
 # Library-primitive ``content_json["fields"]`` → JSON Schema type conversion.
 _FIELD_TYPE_MAP: dict[str, str] = {
@@ -761,8 +874,13 @@ def _append_pipeline_template_pin(
     export ids), the template's graph nodes reference them via
     ``agent_index`` → the export id (which ``materialize_import`` rewires),
     and the template's edges are emitted as real pipeline edges with their
-    HITL gate configs preserved.
+    live graph fields (HITL gate config, condition expression, ports) preserved.
+
+    A template that declares triggers is refused here: the install engine
+    creates no ``Trigger`` rows, so the trigger would be silently lost.
     """
+    if template_declares_triggers(content):
+        raise CollectionInstallError(f"Pipeline template '{pin.name}' declares triggers; {TRIGGERS_UNSUPPORTED_MESSAGE}")
     template_agents = content.get("agents", [])
     template_nodes = content.get("graph_nodes", [])
     template_edges = content.get("edges", [])
@@ -825,18 +943,24 @@ def _template_node_entry(
     export_agent_ids: list[str],
     schema_ids_by_slug: dict[str, str],
 ) -> dict[str, Any]:
-    """Build one bundle graph node from a template graph node."""
-    new_node: dict[str, Any] = {
-        "id": node_id_map.get(node.get("id", ""), node.get("id", "")) or str(uuid.uuid4()),
-        "node_type": node.get("node_type", "agent"),
-        "position": node.get("position", {"x": 0, "y": 0}),
-        "label": node.get("label", ""),
-    }
+    """Build one bundle graph node from a template graph node.
+
+    Every live graph-node field the template declares is carried verbatim
+    (connector bindings, router/HITL config, sandbox fields, ...); identity and
+    schema references are synthesised/remapped, and ``policy_gate`` is left to
+    the import engine's deliberate strip.
+    """
+    new_node = copy_template_node_fields(node)
+    new_node["id"] = node_id_map.get(node.get("id", ""), node.get("id", "")) or str(uuid.uuid4())
+    new_node.setdefault("node_type", "agent")
+    new_node.setdefault("position", {"x": 0, "y": 0})
+    new_node.setdefault("label", "")
     agent_index = node.get("agent_index")
-    if agent_index is not None and 0 <= agent_index < len(export_agent_ids):
+    if isinstance(agent_index, int) and not isinstance(agent_index, bool) and 0 <= agent_index < len(export_agent_ids):
         new_node["agent_id"] = export_agent_ids[agent_index]
-    if node.get("output_schema_id") and node["output_schema_id"] in schema_ids_by_slug:
-        new_node["output_schema_id"] = schema_ids_by_slug[node["output_schema_id"]]
+    output_schema_id = node.get("output_schema_id")
+    if output_schema_id:
+        new_node["output_schema_id"] = schema_ids_by_slug.get(output_schema_id, output_schema_id)
     return new_node
 
 
@@ -850,17 +974,19 @@ def _append_template_edges(
 
 
 def _template_edge_entry(edge: dict[str, Any], node_id_map: dict[str, str]) -> dict[str, Any]:
-    """Build one bundle pipeline edge from a template edge."""
+    """Build one bundle pipeline edge from a template edge.
+
+    Carries every live graph-edge field the template declares (conditional
+    expression, HITL gate config, ports) and remaps the endpoints onto the
+    freshly materialised node ids.
+    """
     source = edge.get("source_node_id", edge.get("source", ""))
     target = edge.get("target_node_id", edge.get("target", ""))
-    new_edge: dict[str, Any] = {
-        "id": str(uuid.uuid4()),
-        "source_node_id": node_id_map.get(source, source),
-        "target_node_id": node_id_map.get(target, target),
-        "edge_type": edge.get("edge_type", "normal"),
-    }
-    if edge.get("hitl_review_config"):
-        new_edge["hitl_review_config"] = edge["hitl_review_config"]
+    new_edge = copy_template_edge_fields(edge)
+    new_edge["id"] = str(uuid.uuid4())
+    new_edge["source_node_id"] = node_id_map.get(source, source)
+    new_edge["target_node_id"] = node_id_map.get(target, target)
+    new_edge.setdefault("edge_type", "normal")
     return new_edge
 
 
@@ -1439,6 +1565,10 @@ async def install_library_item(
         raise CollectionInstallError(f"Library primitive '{primitive.name}' has type '{primitive.primitive_type}', which cannot be installed as a pipeline. Accepted types: {accepted}")
     if primitive.primitive_type == "library_collection" and primitive.status != "published":
         raise CollectionNotPublishedError(f"Collection '{primitive.name}' must be published before installing (current status: {primitive.status})")
+    if primitive.primitive_type == "pipeline_template" and template_declares_triggers(primitive.content_json or {}):
+        # Refuse before any write: the materialiser creates no Trigger rows, so
+        # installing would silently produce a pipeline whose trigger never fires.
+        raise CollectionInstallError(f"Pipeline template '{primitive.name}' declares triggers; {TRIGGERS_UNSUPPORTED_MESSAGE}")
 
     # Persist the backing row (idempotent on the unique tuple) so the install
     # FK always targets a row that exists on disk.

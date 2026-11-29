@@ -21,6 +21,11 @@ from farna.api.pagination_params import validate_page
 from farna.auth.dependencies import get_current_tenant_user
 from farna.auth.jwt import TenantPrincipal
 from farna.core.audit_coverage import audited
+from farna.core.library_service.install import (
+    TRIGGERS_UNSUPPORTED_MESSAGE,
+    copy_template_node_fields,
+    template_declares_triggers,
+)
 from farna.db.crud.pipeline import (
     ManualNodeOutputSchemaError,
     create_pipeline,
@@ -185,6 +190,11 @@ def _resolve_template_nodes(
     ``policy_gate`` block from the source nodes through the shared helper so
     the persisted graph can never hold an INERT declaration, and record what
     was dropped.
+
+    Every other live graph-node field the template declares is carried verbatim
+    (connector bindings, router/HITL config, sandbox fields, ...) through the
+    shared ``copy_template_node_fields`` helper, so the template path cannot
+    silently drop a field the live graph model supports.
     """
     graph_nodes, dropped_policy_gates = strip_declared_policy_gates(graph_nodes)
     if dropped_policy_gates:
@@ -195,32 +205,23 @@ def _resolve_template_nodes(
     resolved_nodes: list[dict[str, Any]] = []
     for node in graph_nodes:
         agent_idx = node.get("agent_index", -1)
-        resolved_id_str = str(uuid.uuid4())
+        is_agent = isinstance(agent_idx, int) and not isinstance(agent_idx, bool) and agent_idx >= 0 and agent_idx in agent_ids
+        resolved_node = copy_template_node_fields(node)
+        resolved_node["id"] = str(uuid.uuid4())
+        resolved_node.setdefault("position", {"x": 100, "y": 100})
 
-        if agent_idx >= 0 and agent_idx in agent_ids:
-            resolved_nodes.append(
-                {
-                    "id": resolved_id_str,
-                    "node_type": node.get("node_type", "agent"),
-                    "agent_id": str(agent_ids[agent_idx]),
-                    "label": node.get("label", agent_configs[agent_idx].get("name", "")),
-                    "position": node.get("position", {"x": 100, "y": 100}),
-                }
-            )
+        if is_agent:
+            resolved_node["node_type"] = node.get("node_type", "agent")
+            resolved_node["agent_id"] = str(agent_ids[agent_idx])
+            resolved_node.setdefault("label", agent_configs[agent_idx].get("name", ""))
         else:
-            resolved_node: dict[str, Any] = {
-                "id": resolved_id_str,
-                "node_type": node.get("node_type", "manual"),
-                "label": node.get("label", "Manual Step"),
-                "position": node.get("position", {"x": 100, "y": 100}),
-            }
+            resolved_node["node_type"] = node.get("node_type", "manual")
+            resolved_node.setdefault("label", "Manual Step")
             if resolved_node["node_type"] == "manual":
                 # FAR-889: carry every output-schema form through so the
                 # write-path guard accepts template manual gates.
                 resolved_node["output_schema_id"] = node.get("output_schema_id")
-                resolved_node["output_schema_pin"] = node.get("output_schema_pin")
-                resolved_node["output_schema_json"] = node.get("output_schema_json")
-            resolved_nodes.append(resolved_node)
+        resolved_nodes.append(resolved_node)
     return resolved_nodes
 
 
@@ -295,6 +296,14 @@ async def create_pipeline_from_template_endpoint(
             )
 
         content = template.content_json or {}
+        # A template cannot materialise triggers (this route creates no Trigger
+        # rows), so a template that declares one is refused loudly rather than
+        # installed with a trigger that would never fire.
+        if template_declares_triggers(content):
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail=f"Pipeline template '{template.name}' declares triggers; {TRIGGERS_UNSUPPORTED_MESSAGE}.",
+            )
         agent_configs: list[dict[str, Any]] = content.get("agents", [])
         graph_nodes: list[dict[str, Any]] = content.get("graph_nodes", [])
         edges: list[dict[str, Any]] = content.get("edges", [])
