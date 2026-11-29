@@ -130,7 +130,7 @@ manifest `features:` registry.
       names the drain, so the background origins keep catching the base type
       while REST/MCP callers no longer read "triggers are paused for
       organisation None".
-      <!-- behaviour: deployment-drain-10 | tests: backend/tests/unit/api/test_db_error_handling.py, backend/tests/unit/api/test_runs_endpoint.py::test_trigger_run_deployment_drain_returns_typed_409, backend/tests/unit/api/test_runs_rerun_endpoint.py::test_rerun_deployment_drain_returns_typed_409, backend/tests/unit/api/test_triggers_routes_coverage.py::test_test_trigger_deployment_drain_returns_typed_409, backend/tests/unit/api/test_mcp_server_coverage_gaps.py::TestTriggerPipelinePaths::test_deployment_drain_error_mapping, backend/tests/unit/db/test_journey_create_run.py::TestDeploymentDrainAdmission -->
+      <!-- behaviour: deployment-drain-10 | tests: backend/tests/unit/api/test_db_error_handling.py, backend/tests/unit/api/test_runs_endpoint.py::test_trigger_run_deployment_drain_returns_typed_409, backend/tests/unit/api/test_runs_rerun_endpoint.py::test_rerun_deployment_drain_returns_typed_409, backend/tests/unit/api/test_triggers_routes_coverage.py::test_test_trigger_deployment_drain_returns_typed_409, backend/tests/unit/api/test_mcp_server_coverage_gaps.py::test_deployment_drain_error_mapping, backend/tests/unit/db/test_journey_create_run.py::test_active_drain_refuses_sandbox_graph -->
 - [x] The production deploy composes the control: it enters the drain before
       pre-deploy migrations, waits for `active_sandbox_runs` to converge, and
       clears the drain after the deploy; a genuine control failure refuses the
