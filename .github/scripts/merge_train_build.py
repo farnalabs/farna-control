@@ -1,22 +1,22 @@
 #!/usr/bin/env python3
-"""Merge-train build (phase 1 of the merge train).
+"""Merge-train build.
 
 Given the train manifest written by merge_train_admit.py, this builds the train
 branch from the base branch, squash-merges the admitted PRs in order, runs the
 uv.lock freshness check and the migration-heads hard gate with per-PR attribution,
 and writes a state JSON for the merge job.
 
-Phase 1 notes
--------------
-- This DUPLICATES the migration-heads / lock logic that lives inline in the
-  existing merge-queue.yml `queue` job. Duplication is deliberate for phase 1:
-  the old job is left byte-identical (except its flag guard) until the train is
-  proven, then deleted at rollout step 3.
-- On a migration-head failure the script attributes each offending head to the
-  PR that introduced it, DROPS those PR(s) and rebuilds, exactly as the queue
-  does, so one malformed PR cannot hold the rest of the train hostage.
-- Bisection on a VALIDATION failure (a red combined branch with no attributable
-  PR) is PHASE 2; see the TODO in merge-queue.yml's `merge` job failure path.
+This is the workflow's ONLY merge path: the legacy `queue` job was deleted, so the
+migration-heads / lock logic here is the single implementation (it no longer
+duplicates an inline copy).
+
+On a migration-head failure the script attributes each offending head to the
+PR that introduced it, DROPS those PR(s) and rebuilds, exactly as the merge gate
+requires, so one malformed PR cannot hold the rest of the train hostage.
+
+Bisection on a VALIDATION failure (a red combined branch with no attributable
+PR) is not implemented yet; see the TODO in the merge job's validation-failure
+triage step in merge-queue.yml.
 
 Exit code: 0 when the branch is ready to validate, 1 when the build failed. The
 state file is written on BOTH the success and the failure path so the merge job
@@ -62,6 +62,17 @@ def git(*args: str, cwd: str | None = None, check: bool = False) -> subprocess.C
 
 def run(argv: list[str], cwd: str, timeout: int = 1800) -> subprocess.CompletedProcess:
     return subprocess.run(argv, cwd=cwd, capture_output=True, text=True, timeout=timeout, check=False)
+
+
+def _record_base_sha(state: dict, repo_root: str) -> str:
+    """Record the SHA the train branch is cut from into ``state["base_sha"]``.
+
+    The merge job refuses to land a train whose recorded base no longer equals
+    ``origin/main``, and proves the landed tree against the validated one, so the
+    base must be captured from the exact commit ``checkout -B`` uses, after the
+    fetch that precedes it."""
+    state["base_sha"] = git("rev-parse", ORIGIN_MAIN, cwd=repo_root, check=True).stdout.strip()
+    return state["base_sha"]
 
 
 def commit_squash(message: str, cwd: str) -> None:
@@ -607,6 +618,7 @@ def main() -> int:
         "success": False,
         "branch_ref": args.branch,
         "base_ref": ORIGIN_MAIN,
+        "base_sha": "",
         "merged_prs": [],
         "excluded_prs": [],
         "admitted_prs": [int(p["number"]) for p in admitted],
@@ -617,6 +629,7 @@ def main() -> int:
 
     try:
         git("fetch", "origin", "main", cwd=repo_root)
+        _record_base_sha(state, repo_root)
         git("checkout", "-B", args.branch, ORIGIN_MAIN, cwd=repo_root, check=True)
 
         prefix_holder, main_head, problem = main_migration_graph(repo_root)

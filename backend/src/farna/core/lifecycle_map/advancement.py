@@ -62,6 +62,23 @@ the caller's organisation; on generic backends, the ORM stage lookup carries an
 explicit ``organisation_id`` filter. All SQL is parameterised ``text()`` — no
 string interpolation (repo rule).
 
+Team scope (FAR-2918)
+---------------------
+Journey access is NOT decided by the parent lifecycle map alone. A journey row
+is canonical per ``(organisation_id, kind, ref)`` and is shared by every team
+that ever worked the item, so the map gate an endpoint performs (plus RLS, which
+is org-wide for this table) does not decide whose journey a given ref resolves
+to. Callers therefore pass ``owner_team_scope`` when the credential carries a
+team boundary: it constrains both the existence check
+(:func:`confirm_reported_refs`) and the advance statement (``_ADVANCE_SQL``) to
+journeys owned by NULL or that team. ``None`` leaves behaviour org-wide.
+
+Note: no production writer stamps ``journeys.owner_team_id`` today (migration
+0365 deliberately does not backfill it and no mint path sets it), so every
+existing row is NULL-owned and the per-ref predicate is a forward guard rather
+than a currently-discriminating filter. It is enforced anyway because the
+column is the row's ownership truth the moment any writer starts populating it.
+
 Ref canonicalisation
 --------------------
 Each raw entry is run through ``validate_ref_entry`` (``farna.db.lifecycle_refs``),
@@ -79,7 +96,7 @@ import uuid
 from datetime import UTC, datetime
 from typing import Any
 
-from sqlalchemy import DateTime, bindparam, select, text
+from sqlalchemy import DateTime, Uuid, bindparam, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from farna.core.runtime_config.mint_budget import consume_agent_mint_budget
@@ -182,7 +199,24 @@ _ADVANCE_SQL = text(
     # tombstone (``dismissed_at`` set) is never re-advanced, re-minted, or
     # re-stamped by ANY source on the mint chokepoint, no matter which path
     # carried the ref. This is the authoritative gate (not a TOCTOU read).
-    "WHERE journeys.dismissed_at IS NULL"
+    "WHERE journeys.dismissed_at IS NULL "
+    # FAR-2918 — per-ref team scope. The UPSERT's conflict key is
+    # ``(organisation_id, kind, ref)`` only, so without this predicate a
+    # team-scoped credential whose own map gate passed could still advance a
+    # journey row the SAME work item minted from another team's run.
+    #
+    # The equality arm leads on purpose: it gives Postgres the ``uuid`` column
+    # type to infer the parameter from, so the bind is unambiguously typed
+    # whether or not a scope is supplied (this statement already relies on
+    # declared bind types once — see the ``:evidence_ts`` note below, FAR-665).
+    # The ``:owner_team_scope IS NULL`` arm keeps every existing caller's
+    # behaviour unchanged: with no scope the predicate is satisfied on its own
+    # (terminal finalise, ``run_terminal_advance``, reconcile). With a scope,
+    # an org-level journey row (``owner_team_id IS NULL``) stays visible to
+    # every credential, matching the shared boundary predicate.
+    "AND (journeys.owner_team_id = :owner_team_scope "
+    "OR journeys.owner_team_id IS NULL "
+    "OR :owner_team_scope IS NULL)"
 ).bindparams(
     # FAR-665: declare the :evidence_ts bind as a tz-aware DateTime so
     # SQLAlchemy converts per backend. On Postgres the parameter is inferred
@@ -194,6 +228,12 @@ _ADVANCE_SQL = text(
     # processor renders exactly the storage format the ORM uses for
     # ``journeys.updated_at``, keeping the like-for-like string comparison.
     bindparam("evidence_ts", type_=DateTime(timezone=True)),
+    # FAR-2918: declare the :owner_team_scope bind as ``Uuid()`` so its type is
+    # explicit rather than left to per-backend inference, routing it through the
+    # dialect's UUID processor on both backends (native uuid on Postgres, the
+    # ORM's stored form on SQLite) — the same "declare the bind type" approach
+    # FAR-665 applied to ``:evidence_ts`` above.
+    bindparam("owner_team_scope", type_=Uuid()),
 )
 
 # FAR-794 slice 2b: the rank-guarded provenance UPSERT for caller/derived refs
@@ -328,6 +368,8 @@ async def confirm_reported_refs(
     session: AsyncSession,
     organisation_id: uuid.UUID,
     entries: list[dict[str, Any]],
+    *,
+    owner_team_scope: uuid.UUID | None = None,
 ) -> tuple[list[dict[str, Any]], int]:
     """Confirm which reported entries match an existing journey row.
 
@@ -346,23 +388,33 @@ async def confirm_reported_refs(
     else is counted as unmatched and never persisted. Returns
     ``(confirmed_entries, unmatched_count)``. The caller owns the RLS org
     context and an active transaction.
+
+    *owner_team_scope* (FAR-2918) confines the existence check to journey rows
+    the credential may write: a row owned by another team is treated as
+    NONEXISTENT (counted unmatched) so it can never be confirmed and then
+    advanced. ``None`` (the default) leaves the check org-wide and byte-identical
+    for the finalise-side and reconcile callers; an org-level journey row
+    (``owner_team_id IS NULL``) always confirms.
     """
     confirmed: list[dict[str, Any]] = []
     unmatched = 0
     for entry in entries:
-        exists = (
-            await session.execute(
-                select(Journey.id).where(
-                    Journey.organisation_id == organisation_id,
-                    Journey.kind == entry["kind"],
-                    Journey.ref == entry["ref"],
-                    # FAR-795 slice C: a dismissed journey is treated as
-                    # NONEXISTENT for every existence check — a citation of a
-                    # dismissed work item cannot resurrect it.
-                    Journey.dismissed_at.is_(None),
-                )
-            )
-        ).scalar_one_or_none()
+        conditions = [
+            Journey.organisation_id == organisation_id,
+            Journey.kind == entry["kind"],
+            Journey.ref == entry["ref"],
+            # FAR-795 slice C: a dismissed journey is treated as
+            # NONEXISTENT for every existence check — a citation of a
+            # dismissed work item cannot resurrect it.
+            Journey.dismissed_at.is_(None),
+        ]
+        if owner_team_scope is not None:
+            # FAR-2918: the per-ref arm of the credential's team boundary. The
+            # journey UPSERT's conflict key carries no team, so this is the
+            # layer that stops a team-A key confirming a journey row minted
+            # from a team-B run.
+            conditions.append((Journey.owner_team_id.is_(None)) | (Journey.owner_team_id == owner_team_scope))
+        exists = (await session.execute(select(Journey.id).where(*conditions))).scalar_one_or_none()
         if exists is not None:
             confirmed.append(entry)
         else:
@@ -427,10 +479,15 @@ async def _mint_or_advance_ref(
     stage: LifecycleMapStage | None,
     run_count_delta: int,
     evidence_ts: datetime,
+    owner_team_scope: uuid.UUID | None,
 ) -> int:
     """Execute the mint (non-advancing) or advance statement for one ref.
 
-    Returns 0 for the mint path, 1 when a journey advanced.
+    Returns 0 for the mint path, 1 when a journey advanced. *owner_team_scope*
+    is threaded into the advance statement only (minting is never a
+    team-scoped write: a mint cannot touch an existing row, FAR-2918); when it
+    is set, a row owned by another team is refused by the statement's predicate
+    and reports 0, so it never counts as advanced.
     """
     provenance = _persisted_provenance(canonical.get("source"))
     params = _ref_params(organisation_id, canonical)
@@ -458,13 +515,16 @@ async def _mint_or_advance_ref(
             "position": stage.position if stage is not None else None,
             "run_count_delta": run_count_delta,
             "evidence_ts": evidence_ts,
+            "owner_team_scope": owner_team_scope,
         },
     )
     # FAR-795 slice C: the advance statement carries a dismissal predicate
     # (``WHERE journeys.dismissed_at IS NULL``) — an arm that refused the
     # write (tombstone row) reports rowcount 0 and must NOT count as "a
     # journey advanced" (the reconcile sweep's advanced counter and the
-    # HOUSEKEEPING readout both consume this number).
+    # HOUSEKEEPING readout both consume this number). FAR-2918's team predicate
+    # refuses the same way, so an out-of-scope journey is excluded from the
+    # advanced count too.
     return int(getattr(result, "rowcount", 0) or 0)  # raw-SQL Result exposes rowcount at runtime
 
 
@@ -480,6 +540,8 @@ async def advance_journeys(
     is_replay: bool = False,
     variant_group_id: uuid.UUID | None = None,
     explicit_stage: LifecycleMapStage | None = None,
+    *,
+    owner_team_scope: uuid.UUID | None = None,
 ) -> int:
     """Advance ``journeys`` rows for every canonical work-item ref of a run.
 
@@ -504,13 +566,19 @@ async def advance_journeys(
         run_created_at: The run's ``created_at``.
         is_replay: History-only replay run — never advances.
         variant_group_id: Variant run — never advances.
-        explicit_stage: A pre-resolved lifecycle-map stage row supplied by the
-            caller (external-stage self-reports that cannot attribute a
-            ``pipeline_id``). The caller owns resolving it org-scoped and
-            map-scoped against ``lifecycle_map_stages``. Used only when
-            pipeline resolution yields no stage — a pipeline-resolved stage
-            always takes precedence. ``None`` (the default) preserves the
-            pipeline-only behaviour.
+         explicit_stage: A pre-resolved lifecycle-map stage row supplied by the
+             caller (external-stage self-reports that cannot attribute a
+             ``pipeline_id``). The caller owns resolving it org-scoped and
+             map-scoped against ``lifecycle_map_stages``. Used only when
+             pipeline resolution yields no stage — a pipeline-resolved stage
+             always takes precedence. ``None`` (the default) preserves the
+             pipeline-only behaviour.
+         owner_team_scope: Optional owner-team boundary for a self-report
+             caller. When set, each advance statement accepts only a journey
+             whose owner is NULL or equal to this team. ``None`` preserves the
+             org-wide behaviour of terminal finalise, ``run_terminal_advance``
+             and reconcile callers.
+
 
     Returns:
         The number of journeys advanced (evidence + possibly ``run_count``
@@ -554,6 +622,7 @@ async def advance_journeys(
             stage=stage,
             run_count_delta=run_count_delta,
             evidence_ts=evidence_ts,
+            owner_team_scope=owner_team_scope,
         )
     return advanced
 

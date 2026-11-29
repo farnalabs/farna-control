@@ -248,7 +248,22 @@ class TestRealApplyPath:
         assert not normalised["workspace_inputs"]
         # Raises ValueError if the recipe drifts into a managed-input shape the
         # real apply rejects; it returns None when the shape is accepted.
+        # Assert the pass explicitly rather than relying on the absence of an
+        # exception.
         assert _validate_sandbox_managed_inputs_config(normalised) is None
+
+        # Prove the seam has teeth: a managed-inputs shape the real apply rejects
+        # (a dest that escapes /home/user/) must raise, so the pass above is a
+        # real validation and not a no-op import. The gate's own agent_commands
+        # carry a literal ``git clone`` (tolerated only while it declares no
+        # managed inputs), so the control drops it to reach the dest check.
+        drifted = {
+            **normalised,
+            "agent_commands": ["echo verdict"],
+            "workspace_inputs": [{"url": "https://github.com/o/r.git", "ref": {"kind": "branch"}, "dest": "/tmp/escape"}],
+        }
+        with pytest.raises(ValueError, match="outside /home/user/"):
+            _validate_sandbox_managed_inputs_config(drifted)
 
 
 class TestConnectorPayloadMerge:

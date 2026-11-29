@@ -8,7 +8,6 @@
 .env.prod.example	2
 .github/scripts/merge_train_build.py	2
 .github/scripts/test-restart-wedged-app-machines.sh	3
-.github/workflows/backup-restore-nightly.yml	1
 .github/workflows/bdd.yml	13
 .github/workflows/branch-fixer.yml	1
 .github/workflows/bundle-release.yml	1
@@ -31,7 +30,6 @@
 .github/workflows/publish-images.yml	1
 .github/workflows/rc-validate.yml	10
 .github/workflows/release-unified.yml	7
-.github/workflows/schemathesis-nightly.yml	7
 .github/workflows/windows-artifacts.yml	7
 .github/workflows/windows-installer.yml	5
 .gitignore	1

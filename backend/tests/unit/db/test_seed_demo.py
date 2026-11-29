@@ -2127,19 +2127,23 @@ async def test_governance_pipeline_mirrors_the_intro_video_flow(session: AsyncSe
     assert ticket_ready.trigger_type == "webhook"
 
 
-def _stub_governance_agent_factory(risk_node_id: str, risk_score: float) -> Any:
+def _stub_governance_agent_factory(risk_node_id: str, risk_score: float, *, executed: list[str] | None = None) -> Any:
     """Fake agent-node factory standing in for the demo's (unbound) model backend.
 
     The seeded demo agents have no model backend bound, so a real agent call
     cannot run. The stub writes the SAME state shape a completed node writes —
     ``{"output": {"risk_score": ...}}`` — which is exactly what the seeded edge
-    conditions must read.
+    conditions must read. When *executed* is supplied it records the id of every
+    node whose body actually ran, so a test can prove which route was taken
+    rather than inferring it from the absence of an interrupt.
     """
 
     def _factory(node_def: dict[str, Any], **_kwargs: Any) -> Any:
         node_id = str(node_def["id"])
 
         async def _fn(state: dict[str, Any]) -> dict[str, Any]:
+            if executed is not None:
+                executed.append(node_id)
             if node_id == risk_node_id:
                 return {"output": {"risk_score": risk_score, "summary": f"Risk {risk_score:.2f}."}}
             return {}
@@ -2199,7 +2203,8 @@ async def test_governance_seeded_graph_pauses_once_exactly_where_the_sample_data
     # checkpointer the interrupt needs.
     assert _graph_is_interactive(graph_json) is True
 
-    with patch.object(graph_cache_module, "make_node_fn", _stub_governance_agent_factory(risk_node_id, risk_score)):
+    executed_nodes: list[str] = []
+    with patch.object(graph_cache_module, "make_node_fn", _stub_governance_agent_factory(risk_node_id, risk_score, executed=executed_nodes)):
         compiled = build_graph_from_json(graph_json)
     compiled.checkpointer = InMemorySaver()
 
@@ -2210,8 +2215,10 @@ async def test_governance_seeded_graph_pauses_once_exactly_where_the_sample_data
     if expect_pause:
         assert len(interrupts) == 1
         assert interrupts[0].value["review_id"] == gate_id
+        assert open_pr_node_id not in executed_nodes, "a paused run must not reach Open PR before the decision"
     else:
         assert not interrupts
+        assert open_pr_node_id in executed_nodes, "the safe route must reach Open PR, proving it took the risk <= 0.50 edge rather than stalling on a fallback"
 
 
 def test_demo_node_ids_are_deterministic_uuids() -> None:
