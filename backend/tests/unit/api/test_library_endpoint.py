@@ -668,12 +668,18 @@ async def test_resolve_agent_id_for_slug_requires_exactly_one_match() -> None:
     agent.id = uuid.uuid4()
 
     with (
-        patch("farna.api.routes.library.get_primitive_by_slug", new=AsyncMock(return_value=primitive)),
+        patch("farna.api.routes.library.get_primitive_by_slug", new=AsyncMock(return_value=primitive)) as slug_mock,
         patch("farna.api.routes.library.list_agents_by_name", new=AsyncMock(return_value=[agent])) as list_mock,
     ):
         resolved = await _resolve_agent_id_for_slug(session, org_id, "spec-implementer")
 
     assert resolved == agent.id
+    # The slug lookup is hard-clamped to the caller's org, not merely RLS-scoped:
+    # a BYPASSRLS session would otherwise let another org's same-slug primitive
+    # resolve (defence in depth, matching install.py / upgrade.py).
+    slug_mock.assert_awaited_once()
+    assert slug_mock.await_args is not None
+    assert slug_mock.await_args.kwargs["explicit_org_filter"] == org_id
     list_mock.assert_awaited_once()
     assert list_mock.await_args is not None
     assert list_mock.await_args.kwargs["name"] == "Spec Implementer"

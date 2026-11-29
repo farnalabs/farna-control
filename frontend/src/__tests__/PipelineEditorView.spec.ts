@@ -343,13 +343,16 @@ describe('PipelineEditorView', () => {
     const bindContainer = wrapper.find('#pipeline-editor-bind-agent')
     expect(bindContainer.exists()).toBe(true)
 
-    // Drive the RENDERED control exactly as a user does: emit the Select's
-    // update event rather than calling the handler directly, so the template
-    // wiring is exercised too.
-    const bindSelect = bindContainer.findComponent({ name: 'Select' })
-    expect(bindSelect.exists()).toBe(true)
-    expect(bindSelect.props('disabled')).toBe(false)
-    bindSelect.vm.$emit('update:modelValue', 'agent-9')
+    // Drive the RENDERED control exactly as a user does: locate the shipped
+    // Select by its registered product-map test id, then emit its update event
+    // rather than calling the handler directly, so the template wiring is
+    // exercised too.
+    const bindSelect = wrapper
+      .findAllComponents({ name: 'Select' })
+      .find(component => component.attributes('data-testid') === 'pipeline-editor-bind-agent-select')
+    expect(bindSelect, 'expected the agent picker Select').toBeDefined()
+    expect(bindSelect!.props('disabled')).toBe(false)
+    bindSelect!.vm.$emit('update:modelValue', 'agent-9')
     await nextTick()
 
     expect(vm.rawNodes[0].agent_id).toBe('agent-9')
@@ -383,8 +386,11 @@ describe('PipelineEditorView', () => {
       vm.onNodeClick({ node: { id: 'node-1' } })
       await nextTick()
 
-      const bindSelect = wrapper.find('#pipeline-editor-bind-agent').findComponent({ name: 'Select' })
-      expect(bindSelect.props('disabled')).toBe(true)
+      const bindSelect = wrapper
+        .findAllComponents({ name: 'Select' })
+        .find(component => component.attributes('data-testid') === 'pipeline-editor-bind-agent-select')
+      expect(bindSelect, 'expected the agent picker Select').toBeDefined()
+      expect(bindSelect!.props('disabled')).toBe(true)
 
       vm.bindAgentToSelectedNode('agent-9')
       await nextTick()

@@ -2246,8 +2246,14 @@ async def _resolve_agent_id_for_slug(
     installed the agent yet) and ambiguous matches both return ``None`` — the
     editor's picker and run pre-check are the fallback for those cases. Never
     guess by picking the first name match.
+
+    The slug lookup is clamped to the caller's organisation with
+    ``explicit_org_filter``: the positional ``org_id`` only sets the RLS
+    context, so on an RLS-bypassing session it would constrain nothing and a
+    same-slug primitive from another org could resolve. The sibling install and
+    upgrade paths clamp the same way (``install.py`` / ``upgrade.py``).
     """
-    primitive = await get_primitive_by_slug(session, org_id, "agent", slug)
+    primitive = await get_primitive_by_slug(session, org_id, "agent", slug, explicit_org_filter=org_id)
     if primitive is None:
         return None
     primitive_name = getattr(primitive, "name", None)

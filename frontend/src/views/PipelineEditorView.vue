@@ -1400,6 +1400,7 @@
               <dt class="text-muted-foreground text-xs uppercase tracking-wider">{{ $t('views.PipelineEditorView.bind_agent_label') }}</dt>
               <dd class="mt-1">
                 <Select
+                  data-testid="pipeline-editor-bind-agent-select"
                   :aria-label="$t('views.PipelineEditorView.bind_agent_label')"
                   :placeholder="$t('views.PipelineEditorView.bind_agent_placeholder')"
                   :disabled="graphReadOnly"
