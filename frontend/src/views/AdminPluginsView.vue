@@ -75,8 +75,9 @@
                   </td>
                   <td class="table-cell-numeric">
                     <div class="flex items-center justify-end gap-1">
-                      <button
+                      <Button
                         type="button"
+                        variant="ghost"
                         class="rounded p-1 text-muted-foreground hover:bg-accent"
                         data-testid="admin-plugins-expand"
                         :aria-label="$t('views.AdminPluginsView.expand_plugin_details')"
@@ -91,7 +92,7 @@
                         >
                           <polyline points="6 9 12 15 18 9" />
                         </svg>
-                      </button>
+                      </Button>
                     </div>
                   </td>
                 </tr>
