@@ -394,13 +394,34 @@ def _node_started_policy_allows(row: Any) -> tuple[bool, str]:
     counting a capacity-demoted or resume claim as an execution.
     """
     from farna.core.pipeline_engine.executor import _retry_after_policy
-    from farna.core.retry_budget import retry_executions_consumed
+    from farna.core.retry_budget import (
+        retry_budget_exhausted,
+        retry_executions_consumed,
+        retry_max_executions,
+    )
 
     policy = getattr(row, "retry_policy", None)
     if not isinstance(policy, dict) or not policy:
         return True, ""
     on = policy.get("on")
     if not (isinstance(on, list) and on):
+        # No event COVERAGE declared, so the coverage veto does not apply —
+        # but an EXPLICIT ``max_retries`` is still a budget, and
+        # ``farna.core.retry_budget`` is the one authority on it: the GUI's
+        # saved "no retries" panel (``{"on": [], "max_retries": 0}``) and any
+        # ``{"max_retries": N}`` authorise ``1 + N`` executions of the graph.
+        # The sibling zero-node gate already refuses at the same ceiling
+        # (``cron_helpers._policy_allows_nodeless_redispatch``: "ANY non-empty
+        # policy is a budget"), so without this read the node-started arm
+        # granted one fresh re-execution per worker restart, forever.
+        if "max_retries" in policy and retry_budget_exhausted(
+            policy,
+            execution_attempt_count=getattr(row, "execution_attempt_count", 0),
+        ):
+            attempt = retry_executions_consumed(
+                execution_attempt_count=getattr(row, "execution_attempt_count", 0),
+            )
+            return False, f"retry budget exhausted (attempt {attempt} >= max executions {retry_max_executions(policy)})"
         return True, ""
     budget = _retry_after_policy(policy, "failed", WORKER_LOST_ERROR_CODE)
     if budget is None:

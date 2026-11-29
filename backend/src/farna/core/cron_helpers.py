@@ -1075,14 +1075,16 @@ def compute_next_fire(
     """Compute the next fire time in *timezone* and return canonical UTC.
 
     If *after* is ``None``, the current UTC time is used. Naive values are
-    interpreted as UTC for backwards compatibility. ``croniter`` defines DST
-    handling: nonexistent local times advance to the first valid instant and
-    ambiguous local times use the first occurrence.
+    interpreted as UTC for backwards compatibility. DST handling: a
+    nonexistent local time advances to the first valid instant, and an
+    ambiguous local time (a fall-back fold) is served ONCE — see
+    :func:`_skip_repeated_fold_minute`.
     """
     base = after or datetime.now(UTC)
     if base.tzinfo is None:
         base = base.replace(tzinfo=UTC)
-    local_base = base.astimezone(ZoneInfo(timezone))
+    tz = ZoneInfo(timezone)
+    local_base = base.astimezone(tz)
     cron = croniter(cron_expression, local_base)
     next_dt = cron.get_next(datetime)
     if not isinstance(next_dt, datetime):
@@ -1090,7 +1092,58 @@ def compute_next_fire(
         raise TypeError(msg)
     if next_dt.tzinfo is None:
         next_dt = next_dt.replace(tzinfo=local_base.tzinfo)
+    next_dt = _skip_repeated_fold_minute(cron_expression, next_dt, local_base, tz)
     return next_dt.astimezone(UTC)
+
+
+def _skip_repeated_fold_minute(
+    cron_expression: str,
+    next_dt: datetime,
+    local_base: datetime,
+    tz: ZoneInfo,
+) -> datetime:
+    """Do not serve a fall-back wall minute twice (Vixie cron semantics).
+
+    A wall time inside a DST fold occurs twice. ``croniter`` returns the FIRST
+    occurrence when the base precedes the fold, but the SECOND one when the
+    base already lies inside the repeated hour — which is exactly where the
+    scheduler sits one tick AFTER it fired the first occurrence
+    (``_advance_cron_next_fire`` / ``_advance_catchup_epoch`` both advance
+    from ``now``). The consequence was a duplicate fire: a daily
+    ``30 1 * * *`` trigger in ``America/New_York`` fired at 05:30Z and again
+    at 06:30Z on 2026-11-01, and an hourly trigger fired local 01:00 twice
+    (once at +01:00, once at +00:00).
+
+    Unix cron never re-runs a job for a repeated wall time, and this module's
+    contract is "ambiguous local times use the first occurrence". So when the
+    candidate is the SECOND occurrence (``fold == 1``) of the very wall minute
+    the base is already inside, the wall time has been served — take the match
+    after it instead.
+
+    Scoping: the comparison is to the wall MINUTE, so it never touches a
+    distinct wall time. A base that is not inside the candidate's minute (the
+    common case, and every UTC trigger, where ``fold`` is always 0) is
+    returned unchanged. Residual: a tick delayed past the fired minute (more
+    than one minute late) is no longer "inside" the fold minute, so the second
+    occurrence can still be selected — that is a late-tick artefact, not the
+    duplicate this guards.
+    """
+    local_next = next_dt.astimezone(tz)
+    if local_next.fold != 1:
+        return next_dt
+    if (local_next.date(), local_next.hour, local_next.minute) != (
+        local_base.date(),
+        local_base.hour,
+        local_base.minute,
+    ):
+        return next_dt
+    following = croniter(cron_expression, local_next).get_next(datetime)
+    if not isinstance(following, datetime):
+        msg = f"croniter returned unexpected type: {type(following)}"
+        raise TypeError(msg)
+    if following.tzinfo is None:
+        following = following.replace(tzinfo=local_next.tzinfo)
+    return following
 
 
 def compute_next_send(cron_expression: str, after: datetime | None = None) -> datetime:
