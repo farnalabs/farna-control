@@ -94,10 +94,22 @@ _OPENAPI_METHODS = frozenset({"get", "put", "post", "delete", "options", "head",
 #: The sample. Every entry must keep a response model AND a generated
 #: frontend type; ``test_sampled_routes_have_a_generated_frontend_type``
 #: enforces that, so a route that loses either drops out loudly.
+#:
+#: The GET entries are also called live against Postgres (see
+#: ``test_live_response_matches_openapi_and_generated_type``). A non-GET entry
+#: is validated deterministically - its response schema and generated frontend
+#: type are checked against ``SAMPLE_PAYLOADS`` - because a POST that takes a
+#: path parameter and a request body needs request fixtures the tiny live sample
+#: deliberately does not build. It is still a round-trip case for the ratchet.
 SAMPLED_ROUTES: tuple[dict[str, str], ...] = (
     {"path": "/api/v1/me", "method": "get", "operation_id": "me_api_v1_me_get"},
     {"path": "/api/v1/auth/me", "method": "get", "operation_id": "me_api_v1_auth_me_get"},
     {"path": "/api/v1/me/settings", "method": "get", "operation_id": "get_user_settings_api_v1_me_settings_get"},
+    {
+        "path": "/api/v1/lifecycle-maps/{lifecycle_map_id}/journeys/self-report",
+        "method": "post",
+        "operation_id": "self_report_journeys_endpoint_api_v1_lifecycle_maps__lifecycle_map_id__journeys_self_report_post",
+    },
 )
 
 #: A representative, well-formed payload per sampled route. Shared by the
@@ -125,6 +137,11 @@ SAMPLE_PAYLOADS: dict[str, dict[str, Any]] = {
         "must_change_password": False,
     },
     "/api/v1/me/settings": {},
+    "/api/v1/lifecycle-maps/{lifecycle_map_id}/journeys/self-report": {
+        "accepted": 0,
+        "rejected": 0,
+        "unmatched": 0,
+    },
 }
 
 _TS_PROP_RE = re.compile(r"([A-Za-z_$][\w$]*)(\?)?:")
@@ -219,7 +236,15 @@ def _ts_operation_response_type(text: str, operation_id: str) -> str | None:
     start = text.find(f"    {operation_id}: {{")
     if start < 0:
         return None
-    window = text[start : start + 6000]
+    window = text[start : start + 40000]
+    # Anchor on the ``responses`` section: a POST operation declares its
+    # ``requestBody`` content type BEFORE ``responses``, so an unanchored search
+    # would return the request schema (e.g. ``JourneySelfReportRequest``) rather
+    # than the 200 response schema. The first JSON content type after
+    # ``responses:`` is the 200 body.
+    responses_start = window.find("responses: {")
+    if responses_start >= 0:
+        window = window[responses_start:]
     match = re.search(r'"application/json": components\["schemas"\]\["([^"]+)"\]', window)
     return match.group(1) if match else None
 
@@ -688,9 +713,10 @@ def test_sampled_routes_validate_a_representative_payload() -> None:
 
     app_schema = app.openapi()
     problems = []
-    for path, payload in SAMPLE_PAYLOADS.items():
-        node = _openapi_response_schema(app_schema, path, "get")
-        problems.extend(f"{path}: {problem}" for problem in wire_mismatches(app_schema, node, payload))
+    for sample in SAMPLED_ROUTES:
+        payload = SAMPLE_PAYLOADS[sample["path"]]
+        node = _openapi_response_schema(app_schema, sample["path"], sample["method"])
+        problems.extend(f"{sample['path']}: {problem}" for problem in wire_mismatches(app_schema, node, payload))
     assert not problems, "\n".join(problems)
 
 
@@ -1023,6 +1049,11 @@ async def test_live_response_matches_openapi_and_generated_type(
 ) -> None:
     """Call the real endpoint and check the live body against both contracts."""
     from farna.api.main import app
+
+    if sample["method"] != "get":
+        pytest.skip(
+            f"{sample['method'].upper()} {sample['path']} takes a path parameter and a request body, so its contract is pinned deterministically above (schema + generated type + sample payload) rather than by the live GET sample, which does not build the request state it needs.",
+        )
 
     response = await integration_client.get(
         sample["path"],
