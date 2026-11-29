@@ -56,6 +56,7 @@ vi.mock('../lib/api/client', () => ({
 }))
 
 import AdminCostControlsView from '../views/AdminCostControlsView.vue'
+import Checkbox from '../components/ui/Checkbox.vue'
 import Select from '../components/shared/AppSelect.vue'
 
 describe('AdminCostControlsView', () => {
@@ -293,7 +294,17 @@ describe('AdminCostControlsView', () => {
   it('sends alert_thresholds when toggling a threshold', async () => {
     const wrapper = await mountView()
     mockPut.mockClear()
-    const input = wrapper.find('[data-testid="cc-threshold-100"] input')
+
+    // The thresholds are rendered by the shared bare Checkbox primitive, and the
+    // caller's sizing class lands on the native control (not dropped by the
+    // wrapper). Without the primitive the flip below never reaches the view.
+    const control = wrapper.find('[data-testid="cc-threshold-100"]')
+    const checkbox = control.findComponent(Checkbox)
+    expect(checkbox.exists()).toBe(true)
+    expect(checkbox.props('bare')).toBe(true)
+
+    const input = control.find('input')
+    expect(input.classes()).toContain('h-4')
     ;(input.element as HTMLInputElement).checked = true
     await input.trigger('change')
     await flushPromises()

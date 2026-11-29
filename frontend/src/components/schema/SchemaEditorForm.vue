@@ -7,36 +7,33 @@
       elevation="sm"
     >
       <div class="space-y-4">
-        <div>
-          <label for="schemaeditorview-field-8" class="mb-1 block text-sm font-medium">{{ $t('views.SchemaEditorView.name') }}</label>
-          <input id="schemaeditorview-field-8"
+        <Field id="schemaeditorview-field-8" :label="$t('views.SchemaEditorView.name')">
+          <Input
             v-model="name"
             type="text"
             data-testid="schema-editor-name"
-            class="input-base"
+            class="w-full rounded-lg border border-input bg-background px-3 py-2 text-sm ring-offset-background focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
             :placeholder="$t('views.SchemaEditorView.name_placeholder')"
           />
-        </div>
-        <div>
-          <label for="schemaeditorview-field-7" class="mb-1 block text-sm font-medium">{{ $t('views.SchemaEditorView.description') }}</label>
-          <input id="schemaeditorview-field-7"
+        </Field>
+        <Field id="schemaeditorview-field-7" :label="$t('views.SchemaEditorView.description')">
+          <Input
             v-model="description"
             type="text"
             data-testid="schema-editor-description"
-            class="input-base"
+            class="w-full rounded-lg border border-input bg-background px-3 py-2 text-sm ring-offset-background focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
             :placeholder="$t('views.SchemaEditorView.description_placeholder')"
           />
-        </div>
-        <div>
-          <label for="schemaeditorview-field-6" class="mb-1 block text-sm font-medium">{{ $t('views.SchemaEditorView.version') }}</label>
-          <input id="schemaeditorview-field-6"
+        </Field>
+        <Field id="schemaeditorview-field-6" :label="$t('views.SchemaEditorView.version')">
+          <Input
             v-model="version"
             type="text"
             data-testid="schema-editor-version"
-            class="input-base"
+            class="w-full rounded-lg border border-input bg-background px-3 py-2 text-sm ring-offset-background focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
             :placeholder="$t('views.SchemaEditorView.version_placeholder')"
           />
-        </div>
+        </Field>
       </div>
     </DataCard>
 
@@ -74,6 +71,8 @@
 
 <script setup lang="ts">
 import DataCard from '../ui/DataCard.vue'
+import Field from '../ui/Field.vue'
+import Input from '../ui/Input.vue'
 import Button from 'primevue/button'
 import EmptyState from '../shared/EmptyState.vue'
 import { createField, type SchemaField } from '../../utils/schema-definition'
