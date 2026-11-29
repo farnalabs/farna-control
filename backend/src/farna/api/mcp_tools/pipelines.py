@@ -28,7 +28,8 @@ import asyncio
 import copy
 import json
 import uuid
-from collections.abc import Callable
+from collections.abc import AsyncIterator, Callable
+from contextlib import asynccontextmanager
 from decimal import Decimal
 from typing import Any, NamedTuple, cast
 
@@ -76,6 +77,7 @@ from farna.api.mcp_tools._patch_surface import (
     validate_current_auth,
 )
 from farna.api.middleware.sensitive_mask import mask_pipeline_graph_node
+from farna.api.team_scope import TeamBoundaryViolationError
 from farna.auth.permissions import grants_permit
 from farna.auth.team_rbac import org_role_level
 from farna.core.exceptions import SnapshotLockNotAvailableError
@@ -818,6 +820,27 @@ class _OwnerTeamScopeDeniedError(Exception):
     """A team-scoped credential tried to move another team's resource (raised before any write)."""
 
 
+@asynccontextmanager
+async def _typed_team_boundary_refusal() -> AsyncIterator[None]:
+    """Translate the shared typed team-boundary refusal into the tool's own arm.
+
+    FAR-2880: ``validate_owner_team_for_create`` /
+    ``validate_team_transition_for_update`` /
+    ``_assert_team_transition_allowed`` raise the shared
+    ``TeamBoundaryViolationError`` for a credential outside its own team
+    boundary. Left alone it reaches the tool's generic ``FastAPIHTTPException``
+    arm and becomes ``validation_failed``, while the CURRENT-owner guard
+    (``_OwnerTeamScopeDeniedError``) returns the established
+    ``team_boundary_violation`` envelope. Catching the TYPED exception — never a
+    message match — and raising the tool's own arm makes both directions name
+    the refusal identically. Every other ``HTTPException`` propagates unchanged.
+    """
+    try:
+        yield
+    except TeamBoundaryViolationError:
+        raise _OwnerTeamScopeDeniedError from None
+
+
 async def _apply_owner_team_pipeline(s: AsyncSession, principal: Any, resource_id: uuid.UUID, new_team: uuid.UUID | None, org_id: uuid.UUID) -> tuple[uuid.UUID | None, uuid.UUID | None] | None:
     """Move a pipeline to *new_team* through the REST PATCH gates; None when not found."""
     from farna.api.routes.pipelines import (
@@ -829,6 +852,11 @@ async def _apply_owner_team_pipeline(s: AsyncSession, principal: Any, resource_i
 
     try:
         locked = await _reapply_team_gate_inside_mutation_txn(s, principal, resource_id)
+    except TeamBoundaryViolationError:
+        # FAR-2880: the CURRENT owner is outside the credential's team boundary
+        # (the locked-row gate raises the shared typed error). Name it with the
+        # tool's own arm so both directions return ``team_boundary_violation``.
+        raise _OwnerTeamScopeDeniedError from None
     except FastAPIHTTPException as exc:
         if exc.status_code == 404:
             return None
@@ -838,8 +866,10 @@ async def _apply_owner_team_pipeline(s: AsyncSession, principal: Any, resource_i
     if new_team is not None and new_team != previous:
         from farna.api.team_scope import validate_owner_team_for_create
 
-        await validate_owner_team_for_create(s, principal, new_team)
-    await _assert_team_transition_allowed(s, principal, locked, updates)
+        async with _typed_team_boundary_refusal():
+            await validate_owner_team_for_create(s, principal, new_team)
+    async with _typed_team_boundary_refusal():
+        await _assert_team_transition_allowed(s, principal, locked, updates)
     await _enforce_stored_bindings_on_team_change(s, principal, locked, updates, ownership_changed=new_team != previous, graph_replaced=False)
     pipeline = await update_pipeline_row(s, resource_id, updates, org_id=org_id, account_id=principal.account_id)
     if pipeline is None:
@@ -877,15 +907,17 @@ async def _apply_owner_team_simple(
     if _team_scoped_key_mismatch(previous):
         raise _OwnerTeamScopeDeniedError
     if new_team is not None and new_team != previous:
-        await validate_owner_team_for_create(s, principal, new_team)
-    await validate_team_transition_for_update(
-        s,
-        principal,
-        current_owner_team_id=previous,
-        current_visibility=row.visibility,
-        new_owner_team_id=new_team,
-        new_visibility=row.visibility,
-    )
+        async with _typed_team_boundary_refusal():
+            await validate_owner_team_for_create(s, principal, new_team)
+    async with _typed_team_boundary_refusal():
+        await validate_team_transition_for_update(
+            s,
+            principal,
+            current_owner_team_id=previous,
+            current_visibility=row.visibility,
+            new_owner_team_id=new_team,
+            new_visibility=row.visibility,
+        )
     updates: dict[str, Any] = {"owner_team_id": new_team}
     if resource_type == "connector":
         from farna.api.routes.connectors import _reject_re_scope_that_breaks_a_bound_pipeline
@@ -1005,6 +1037,11 @@ async def set_resource_owner_team(
             "error": "pipeline_has_active_runs",
             "detail": (f"{exc.active_run_count} run(s) still in progress; cannot change ownership while any run is active"),
         }
+    except TeamBoundaryViolationError:
+        # FAR-2880: the shared validators' typed team-boundary refusal is the
+        # SAME decision as the current-owner arm, so it must carry the same
+        # envelope — not collapse into ``validation_failed``.
+        return _team_scope_error(resource_type, resource_id)
     except FastAPIHTTPException as exc:
         return {"error": "validation_failed", "detail": str(exc.detail)}
     except ProgrammingError:

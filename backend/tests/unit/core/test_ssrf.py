@@ -33,6 +33,29 @@ from cryptography.x509.oid import NameOID
 
 from farna.core import ssrf
 
+# These tests exercise the REAL pinned transport against loopback servers they
+# spawn themselves (TLS handshake, connect-to-pinned-IP, redirect refusal). The
+# traffic never leaves the machine, but it is genuinely unmocked httpx traffic,
+# so the autouse ``assert_all_mocked`` sentinel router would otherwise fail every
+# one of them.
+pytestmark = pytest.mark.transport_allow_live_http
+
+
+@pytest.fixture(autouse=True)
+def _default_ssrf_policy(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Pin the SSRF allowlist to its empty default for every test in this module.
+
+    These tests assert the DEFAULT deny policy (loopback and other private
+    literals are blocked). ``SSRF_ALLOW_PRIVATE_RANGES`` is process-global, and
+    the Tier-1b container suites set a *session-scoped* loopback opt-in via a
+    session ``MonkeyPatch``. When pytest runs this module after one of those in
+    the same process (as the changed-module strict-transport job does), that
+    opt-in leaks here and silently un-blocks loopback. Clear it per test so the
+    assertion does not depend on ambient state. Tests that exercise an
+    allowlist set the variable themselves and are unaffected.
+    """
+    monkeypatch.delenv("SSRF_ALLOW_PRIVATE_RANGES", raising=False)
+
 
 class _StreamingResponse:
     def __init__(self, chunks: list[bytes], headers: dict[str, str] | None = None) -> None:

@@ -40,11 +40,12 @@ from farna.db.models.account import Account
 from farna.db.models.hitl_claim import HitlClaim
 from farna.db.models.organisation import Organisation
 from farna.db.models.pipeline import Pipeline
-from farna.db.models.run import HITL_ACTIONABLE_RUN_STATUSES, Run
+from farna.db.models.run import Run
 from farna.db.models.team import Team
 from farna.db.models.team_membership import TeamMembership
 from farna.db.rls import set_rls_org, set_rls_user_context
 from farna.db.soft_delete import include_soft_deleted
+from farna.lifecycle import HITL_ACTIONABLE_RUN_STATUSES
 from farna.settings import Settings, get_settings
 
 logger = logging.getLogger(__name__)

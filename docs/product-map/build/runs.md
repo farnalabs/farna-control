@@ -14,6 +14,7 @@ code:
   - backend/src/farna/core/pipeline_execution.py
   - backend/src/farna/core/exceptions.py
   - backend/src/farna/db/models/run.py
+  - backend/src/farna/lifecycle.py
   - backend/src/farna/db/migrations/versions/0350_baseline_schema.py
   - backend/src/farna/db/models/run_attempt.py
   - backend/src/farna/db/crud/run_attempts.py
@@ -64,6 +65,45 @@ listing, stats and heatmaps, run detail with terminal status and guardrail/gate
 summaries, cancellation, node-level output and IO inspection, workspace events and
 leases, live event polling, node recovery / observation / guardrail-override /
 prompt-reveal actions, and error-state recovery BDD (`failed_state` / `recovery`).
+
+## Run lifecycle state model
+
+`backend/src/farna/lifecycle.py` is the single source of truth for the
+run statuses and the legal transitions between them (`TRANSITIONS`:
+`(from_status, action, to_status)`, each action documented on one line). Every
+derived status set is a projection of that table — `ACTIVE_RUN_STATUSES`,
+`EXECUTING_STATUSES` / `PIPELINE_CAPACITY_STATUSES`, `LIVE_STATUSES`,
+`TRIGGER_SLOT_HOLDING_STATUSES`, `HITL_CLAIMABLE_RUN_STATUSES`,
+`HITL_ACTIONABLE_RUN_STATUSES`, `REDISPATCHABLE_STATUSES` and
+`ONGOING_ACTIVE_STATUSES` - so two consumers
+can no longer disagree about what "executing" means (the 26-hour capacity
+incident was exactly that disagreement).
+
+A non-terminal run is in exactly one class: `queued` (`pending`), `in_flight`
+(`running`, `claimed`), `recovering` (`unknown`, holds its slot but is not fresh
+work) or `parked` (`awaiting_human`, `hitl_parked`). A terminal status has no
+outgoing transition except a declared `reopens_terminal` operator-recovery edge
+(only `failed` / `eval_failed` may be re-opened, and only back into `running` /
+`pending`); every non-terminal status has at least one.
+
+Every entry into execution is capacity-admitted against the pipeline's
+`max_concurrent_runs`: the executor's `_check_capacity` on a queued claim, the
+HITL claim route's `evaluate_gate_claim_admission` on a gate claim
+(`awaiting_human` -> `claimed`), and — FAR-2705 — the capacity predicate inside
+the RESUME claim UPDATE (`claim_resume_run_async`). A resume refused at cap
+matches no row, so the run keeps its committed decision in
+`awaiting_human`/`hitl_parked` and `dispatcher_reconcile` re-dispatches the
+resume once a slot frees (a committed human decision is queued, never failed).
+
+The table is pinned by `backend/tests/unit/core/test_run_lifecycle.py` (frozen
+literal snapshots of every documented projection, the parsed `ck_runs_status`
+constraint asserted equal to the vocabulary, and the proof that a seventh
+non-terminal status — or a projection that drops one — fails the pins) and
+exercised against the real functions by the Hypothesis state machine in
+`backend/tests/integration/test_run_lifecycle_stateful.py` (its own isolated
+database, non-superuser RLS, real capacity admission and the real
+`dispatcher_reconcile` tick). The PR run uses a small deterministic budget; a
+larger budget runs nightly in `.github/workflows/lifecycle-stateful-nightly.yml`.
 
 ## Behaviors
 

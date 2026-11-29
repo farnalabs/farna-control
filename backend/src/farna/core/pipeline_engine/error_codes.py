@@ -93,6 +93,17 @@ _CODE_NODE_RUNAWAY = "node.runaway"
 # from ``connector.*`` because no connector call failed: the substrate simply
 # stayed non-terminal for the whole window.
 _CODE_DISPATCH_WAIT_TIMEOUT = "dispatch.wait_timeout"
+# FAR-2895: the code the executor ACTUALLY writes when a routing decision has
+# no match. ``run_execute``/``streaming`` terminalize a ``RouterNoMatchError``
+# (a Router node with no matching rule and no default) by writing this literal
+# into ``runs.error_code`` alongside status ``router_no_match``. FAR-2865's
+# ``NoMatchingConditionError`` subclasses ``RouterNoMatchError``, so a
+# conditional edge that matches NO condition and has no normal/default route
+# writes the SAME literal. Registering it here is what stops both cases
+# resolving through ``harness.unknown`` / "Unknown error". A missing fallback
+# route is a pipeline-graph configuration fault: deterministic (a retry
+# re-hits the same wall) and operator-actionable.
+_CODE_ROUTER_NO_MATCH = "router.no_match"
 _CODE_EVAL_BLOCKED = "eval.blocked"
 _CODE_CONTRACT_SCHEMA = "contract.schema"
 _CODE_SANDBOX_RATE_LIMITED = "sandbox.rate_limited"
@@ -623,6 +634,21 @@ ERROR_CODE_REGISTRY: dict[str, ErrorCodeSpec] = {
         alert_severity="warning",
         guidance=("Dispatched substrate run did not reach a terminal status within the node's wait_timeout; never retried (a retry would fire a second external job)."),
     ),
+    # --- pipeline routing codes ------------------------------------------
+    # FAR-2895: the literal the executor writes for a routing no-match (see
+    # ``run_execute.py``/``streaming.py``: ``error_code = "router.no_match"``
+    # for a ``RouterNoMatchError``, which FAR-2865's ``NoMatchingConditionError``
+    # subclasses). Registered so the written code presents its own cause
+    # instead of the ``harness.unknown`` fallback. ``error_class="config"``
+    # (not a new class) because the failure is a pipeline-graph
+    # misconfiguration: no normal edge and no default_target leaves an
+    # unmatched condition with no defined route.
+    _CODE_ROUTER_NO_MATCH: ErrorCodeSpec(
+        error_class="config",
+        retryable=False,
+        alert_severity="warning",
+        guidance=("No conditional edge or router rule matched and the node has no normal or default target; add an unconditional outgoing edge or an explicit default_target so every run has a defined route."),
+    ),
     # --- run-level codes -------------------------------------------------
     "run.superseded": ErrorCodeSpec(
         error_class="run",
@@ -967,6 +993,21 @@ LEGACY_ALIASES: dict[str, str] = {
     # ``dispatch.wait_timeout`` entry so it never resolves through the
     # ``harness.unknown`` fallback and never presents as a retryable timeout.
     "DispatchWaitTimeoutError": _CODE_DISPATCH_WAIT_TIMEOUT,
+    # FAR-2895: the executor writes the dotted literal ``router.no_match`` for
+    # a ``RouterNoMatchError`` (a Router node no-match) and, via FAR-2865's
+    # ``RouterNoMatchError`` subclass, a conditional-edge no-match. The dotted
+    # spelling is a registry key above, so it passes through unchanged. These
+    # aliases cover the OTHER two spellings that can reach ``runs.error_code``
+    # for the same failure and both canonicalize to that SAME registered code:
+    #   * ``router_no_match`` — the raw status spelling older rows / callers
+    #     may carry as an error code;
+    #   * ``NoMatchingConditionError`` — the raw class name the executor's
+    #     generic catch publishes if FAR-2865's exception ever escapes the
+    #     typed ``except RouterNoMatchError`` handler (e.g. a LangGraph wrapper
+    #     that does not preserve the subclass). Whichever path fires, the code
+    #     resolves to ``router.no_match`` — never ``harness.unknown``.
+    "router_no_match": _CODE_ROUTER_NO_MATCH,
+    "NoMatchingConditionError": _CODE_ROUTER_NO_MATCH,
     # Run-level.
     "executor_superseded": "run.superseded",
     # FAR-1329: the age-bound wedge terminalizer writes ``no_progress`` — its

@@ -25,6 +25,7 @@ from farna.api.db_error_handling import (
     raise_session_contract_error,
 )
 from farna.api.dependencies import get_db_session, require_permission, require_permission_any_credential
+from farna.api.pagination_params import validate_page
 from farna.auth.dependencies import get_current_tenant_user
 from farna.auth.jwt import TenantPrincipal
 from farna.core.audit_coverage import audited
@@ -398,6 +399,7 @@ async def list_agents_endpoint(
     # below the agent.list floor.
     principal: TenantPrincipal = require_permission_any_credential(_CODE_AGENT_LIST),
 ) -> AgentListResponse:
+    validate_page(page)
     try:
         async with session.begin():
             await set_rls_org(session, principal.organisation_id)

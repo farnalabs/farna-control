@@ -39,6 +39,7 @@ from farna.core.hitl_manager import (
     GateNotFoundError,
     RunNotAwaitingError,
 )
+from farna.core.run_admission import GATE_ACTION_RESUME, GateClaimAdmission
 from farna.settings import Settings, get_settings
 from tests.unit.api.mock_session import configure_mock_session
 
@@ -106,6 +107,111 @@ def _gate_mock(*, claim_token: str | None = "tok-123") -> MagicMock:
 
 def _claim_gate(http: TestClient) -> object:
     return http.post(f"/api/v1/runs/{_RUN_ID}/hitl/gate-1/claim", json={"expiry_minutes": 15})
+
+
+@pytest.fixture(autouse=True)
+def _gate_claim_capacity_admits(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Default the gate-claim capacity admission to "admitted" in this module.
+
+    FAR-2705 added a production admission read to the claim route
+    (``evaluate_gate_claim_admission``): at a pipeline cap a claim is refused
+    with a 409 instead of over-admitting the pipeline. These tests assert the
+    claim's own semantics over a mocked session (which cannot answer that read),
+    so the admission is stubbed to admit here; its refusal path is pinned
+    explicitly by ``test_claim_gate_at_capacity_returns_409_without_claiming``
+    below and end-to-end by the run-lifecycle stateful integration test.
+    """
+
+    async def _admit(_session: object, *, run_id: uuid.UUID, org_id: uuid.UUID, **_kwargs: object) -> GateClaimAdmission:
+        return GateClaimAdmission(allowed=True, used=0, limit=1)
+
+    monkeypatch.setattr("farna.api.routes.hitl.evaluate_gate_claim_admission", _admit)
+
+
+def test_claim_gate_at_capacity_returns_409_without_claiming(client: tuple[TestClient, AsyncMock]) -> None:
+    """FAR-2705: a claim at the pipeline cap is refused and writes NOTHING.
+
+    Reproduces the reported leak at the route boundary: ``claimed`` is
+    capacity-holding, so a claim that would take the pipeline past its
+    ``max_concurrent_runs`` must 409 (the run stays ``awaiting_human``) rather
+    than flip the run and over-admit the pipeline.
+    """
+    http, _session = client
+    with (
+        patch(
+            "farna.api.routes.hitl.evaluate_gate_claim_admission",
+            new=AsyncMock(return_value=GateClaimAdmission(allowed=False, used=2, limit=2)),
+        ),
+        patch("farna.api.routes.hitl.HITLManager.claim", new=AsyncMock()) as claim,
+        patch("farna.api.routes.hitl.transition_run", new=AsyncMock()) as transition,
+    ):
+        resp = _claim_gate(http)
+
+    assert resp.status_code == 409, resp.text
+    assert "concurrency limit" in resp.json()["detail"]
+    claim.assert_not_awaited()
+    transition.assert_not_awaited()
+
+
+@pytest.mark.parametrize(
+    ("path", "payload", "manager_attr"),
+    [
+        (f"/api/v1/runs/{_RUN_ID}/hitl/gate-1/approve", {"claim_token": "tok"}, "approve"),
+        (
+            f"/api/v1/runs/{_RUN_ID}/hitl/gate-1/approve-with-modification",
+            {"claim_token": "tok", "modified_output": {"value": 1}},
+            "approve_with_modification",
+        ),
+        (
+            f"/api/v1/runs/{_RUN_ID}/hitl/gate-1/deliver-manual",
+            {"claim_token": "tok", "output": {"value": 1}},
+            "deliver_manual",
+        ),
+        (
+            f"/api/v1/runs/{_RUN_ID}/manual/gate-1/submit",
+            {"claim_token": "tok", "output": {"value": 1}},
+            "approve",
+        ),
+    ],
+)
+def test_a_resuming_decision_at_capacity_returns_409_without_recording(
+    client: tuple[TestClient, AsyncMock],
+    path: str,
+    payload: dict[str, object],
+    manager_attr: str,
+) -> None:
+    """FAR-2705: EVERY resuming decision is capacity-admitted before it commits.
+
+    The second half of the reported leak: a ``hitl_parked`` run's gate is
+    claimable without a slot, and a decision used to commit and then resume the
+    run into ``running`` — a third capacity-holding run at cap 2. All four
+    resuming paths (approve / approve-with-modification / deliver-manual /
+    submit-manual) must therefore evaluate the RESUME's capacity (the same
+    shared helper the claim uses, ``action=GATE_ACTION_RESUME``) inside the
+    decision transaction: at cap the shared 409 is returned and NOTHING is
+    written — the manager is never called, so the gate stays undecided, and no
+    resume is attempted.
+    """
+    http, _session = client
+    admission = AsyncMock(return_value=GateClaimAdmission(allowed=False, used=2, limit=2))
+    with (
+        patch("farna.api.routes.hitl.evaluate_gate_claim_admission", new=admission),
+        patch("farna.api.routes.hitl.HITLManager.approve", new=AsyncMock()) as approve,
+        patch("farna.api.routes.hitl.HITLManager.approve_with_modification", new=AsyncMock()) as approve_modified,
+        patch("farna.api.routes.hitl.HITLManager.deliver_manual", new=AsyncMock()) as deliver,
+        patch("farna.api.routes.hitl._build_resume_executor") as build,
+    ):
+        resp = http.post(path, json=payload)
+
+    assert resp.status_code == 409, resp.text
+    detail = resp.json()["detail"]
+    assert "concurrency limit" in detail
+    assert "decision was not recorded" in detail
+    targeted = {"approve": approve, "approve_with_modification": approve_modified, "deliver_manual": deliver}[manager_attr]
+    targeted.assert_not_awaited()
+    build.assert_not_called()
+    # The admission asked the RESUME question — not the claim one.
+    assert admission.await_args.kwargs["action"] == GATE_ACTION_RESUME
 
 
 # ---------------------------------------------------------------------------

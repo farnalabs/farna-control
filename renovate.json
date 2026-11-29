@@ -106,7 +106,7 @@
       "automerge": false
     },
     {
-      "description": "Major updates merge on green: the merge train's full suite is the gate, so a major no longer waits for a human. The rules below are the exceptions: js-yaml, fast-uri and postgres majors are disabled outright (enabled: false); pytest, Python, primevue/@primevue/themes and @primeuix/styled are capped with allowedVersions, so an out-of-range major is never proposed; and @sentry/vue, mcp and github-actions majors are held for manual review (automerge: false).",
+      "description": "Major updates merge on green: the merge train's full suite is the gate, so a major no longer waits for a human. The rules below are the exceptions: js-yaml and fast-uri majors are disabled outright (enabled: false); postgres majors are capped to the tested supported range (>=16 <19 - docs/system-requirements.md) and held for review; pytest, Python, primevue/@primevue/themes and @primeuix/styled are capped with allowedVersions, so an out-of-range major is never proposed; and @sentry/vue and github-actions majors are held for manual review (automerge: false); mcp majors follow this global rule because mcp v2 was validated against the real MCP transport (FAR-2869).",
       "matchUpdateTypes": [
         "major"
       ],
@@ -184,14 +184,15 @@
       "allowedVersions": "<1"
     },
     {
-      "description": "Hold postgres below a major bump. postgres:16-alpine is the image in deploy/compose/docker-compose.prod.yml as well as every test and CI database, so a major bump changes the production database image, not just CI. PostgreSQL 16 is the only supported runtime database (ADR 068), and a green run on a newer major does not validate 16. Expanding supported PostgreSQL versions is tracked in a separate ticket; until that lands this stays held.",
+      "description": "Hold postgres to the tested supported range (16, 17 and 18 - docs/system-requirements.md). allowedVersions blocks an out-of-range major (19+) from ever being proposed, while an in-range major bump (16 -> 17/18) is still held for review rather than merged unattended: it changes the bundled production database image, not just CI, and a green run on one major does not validate the others. The nightly PostgreSQL supported-version matrix proves 16/17/18 before the range is widened.",
       "matchPackageNames": [
         "postgres"
       ],
       "matchUpdateTypes": [
         "major"
       ],
-      "enabled": false
+      "allowedVersions": ">=16 <19",
+      "automerge": false
     },
     {
       "description": "Hold @sentry/vue major updates for manual review. Sentry fails silently, so a green build proves the least here; validation that the new major actually reports errors is tracked separately, and this hold comes off when it passes.",
@@ -205,18 +206,7 @@
       "dependencyDashboardApproval": true
     },
     {
-      "description": "Hold mcp major updates for manual review. mcp is the MCP server SDK, where a protocol change can pass tests and still break tool calls at runtime; validation is tracked separately, so a human signs off on the major until then.",
-      "matchPackageNames": [
-        "mcp"
-      ],
-      "matchUpdateTypes": [
-        "major"
-      ],
-      "automerge": false,
-      "dependencyDashboardApproval": true
-    },
-    {
-      "description": "Hold GitHub Actions major updates for manual review. The 'GitHub Actions majors' grouping rule exists so a batch of action majors arrives as one reviewable change, not to merge unattended: a third-party action major carries supply-chain risk that a green build cannot fully validate (the same reasoning as the @sentry/vue and mcp holds), and exempting it from the global major-automerge rule is what keeps that grouping PR human-reviewed. This rule sits after the global major-automerge rule so its automerge:false wins.",
+      "description": "Hold GitHub Actions major updates for manual review. The 'GitHub Actions majors' grouping rule exists so a batch of action majors arrives as one reviewable change, not to merge unattended: a third-party action major carries supply-chain risk that a green build cannot fully validate (the same reasoning as the @sentry/vue hold), and exempting it from the global major-automerge rule is what keeps that grouping PR human-reviewed. This rule sits after the global major-automerge rule so its automerge:false wins.",
       "matchManagers": [
         "github-actions"
       ],

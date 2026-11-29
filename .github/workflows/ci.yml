@@ -634,7 +634,7 @@ jobs:
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         if: needs.changes.outputs.frontend == 'true'
         with:
-          node-version: "22"
+          node-version: "26"
           cache: pnpm
           cache-dependency-path: frontend/pnpm-lock.yaml
       - run: pnpm install --frozen-lockfile --ignore-scripts
@@ -672,7 +672,7 @@ jobs:
           version: 11.29.0
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
-          node-version: "22"
+          node-version: "26"
           cache: pnpm
           cache-dependency-path: frontend/pnpm-lock.yaml
       - name: Install backend deps
@@ -945,6 +945,162 @@ jobs:
         # --timeout=300 can never fire before the runner kills the job silently.
         run: uv run --no-build --no-sync pytest tests/integration/test_break_glass_gate.py tests/integration/test_trigger_streak_engine_sql.py -q --tb=short --timeout=300 --timeout-method=thread -W "error::pytest.PytestUnraisableExceptionWarning" --disable-warnings
 
+  transport-policy:
+    # FAR-2702: the strict respx transport policy is a ratchet. It runs over the
+    # test modules THIS change touches (never the full 3,000-test respx surface)
+    # and fails on a violation the baseline does not already record:
+    #   * a request that matches no registered route (silently auto-mocked by
+    #     respx when assert_all_mocked is off), or
+    #   * a registered route that was never called, or
+    #   * a write to /api/ without Authorization + Idempotency-Key.
+    # Findings are keyed by (nodeid, kind, detail fingerprint) and baselined
+    # findings do NOT fail their test, so the runner can treat ANY pytest rc
+    # outside {0, 5} as a real failure. The baseline
+    # (backend/tests/architecture/transport_policy_baseline.json) is shrink-only
+    # and is itself compared against the base revision by
+    # scripts/run_check_ratchet_baseline.py (so a PR cannot loosen it).
+    # docs/testing/transport-policy.md is the reference.
+    if: needs.current-head-gate.outputs.current == 'true'
+    needs: [current-head-gate]
+    name: Strict transport policy (changed test modules)
+    runs-on: ubicloud-standard-2
+    defaults:
+      run:
+        working-directory: backend
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78
+        with:
+          python-version: "3.12"
+          enable-cache: true
+      - run: bash ../scripts/uv_sync_with_retry.sh --frozen  # NOSONAR githubactions:S8541: --frozen pins the source-archive deps (pytest-bdd) to exact revisions.
+      - name: Run strict transport policy over changed modules
+        # The runner writes its report to a stable path so the ratchet step
+        # below reads the SAME findings. Run from the repo root: the runner
+        # resolves `backend/tests/...` pathspecs against git.
+        working-directory: .
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ "$GITHUB_EVENT_NAME" = "pull_request" ]; then
+            # actions/checkout checks out the PR merge commit; its first parent
+            # is the base branch (same reasoning as integration-changed above).
+            if git rev-parse -q --verify "HEAD^2" >/dev/null 2>&1; then
+              BASE="HEAD^"
+            else
+              BASE="origin/$GITHUB_BASE_REF"
+            fi
+          else
+            BASE="HEAD^"
+          fi
+          python scripts/run_transport_strict.py \
+            --base-ref "$BASE" \
+            --timeout 300 \
+            --report "$RUNNER_TEMP/transport-strict-report.jsonl"
+          # Defence in depth: the runner returns 2 when it cannot produce a
+          # report, but CI must never treat a silently absent report as a pass.
+          test -f "$RUNNER_TEMP/transport-strict-report.jsonl" || {
+            echo "::error::strict transport runner produced no report; the policy did not run."
+            exit 1
+          }
+      - name: Ratchet (architecture gate over the same report)
+        # ALWAYS: it must run even when the runner step failed, so a missing or
+        # partially written report is reported as the gate's own failure. The
+        # runner always writes the report (an empty one when no test module
+        # changed), so a missing file means the runner did not run. The
+        # architecture test fails - not skips - on that.
+        if: always()
+        shell: bash
+        env:
+          FARNA_STRICT_TRANSPORT_REPORT: ${{ runner.temp }}/transport-strict-report.jsonl
+        run: uv run --no-sync pytest tests/architecture/test_transport_policy.py -q --tb=short --timeout=300 -W "error::pytest.PytestUnraisableExceptionWarning" -W "error::ResourceWarning" --disable-warnings
+
+  contract-roundtrip:
+    # FAR-2702: call a small, explicit sample of GET routes through the ASGI app
+    # against Postgres and check each LIVE response against the OpenAPI schema
+    # AND the generated frontend type (frontend/src/lib/api/schema.ts). This is
+    # the executable half of "a stub was never diffed against a real response".
+    # The sample is paired with a ratchet over the app's whole OpenAPI
+    # inventory: the diff's changed line ranges are resolved to HANDLERS, and a
+    # route whose handler changed or was added must have a case. The baseline
+    # (tests/architecture/contract_roundtrip_baseline.json) only lists routes
+    # that predate the mechanism and were not touched by this PR.
+    # Neither mechanism detects provider drift (see
+    # docs/testing/transport-policy.md).
+    if: needs.current-head-gate.outputs.current == 'true'
+    needs: [current-head-gate]
+    name: Contract round-trip ratchet (sampled live routes)
+    runs-on: ubicloud-standard-2
+    defaults:
+      run:
+        working-directory: backend
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78
+        with:
+          python-version: "3.12"
+          enable-cache: true
+      - run: bash ../scripts/uv_sync_with_retry.sh --frozen  # NOSONAR githubactions:S8541: --frozen pins the source-archive deps (pytest-bdd) to exact revisions.
+      - name: Detect changed API route / schema files
+        id: changed
+        shell: bash
+        # Repo root: the pathspecs below are repo-relative (see integration-changed).
+        working-directory: .
+        run: |
+          set -euo pipefail
+          if [ "$GITHUB_EVENT_NAME" = "pull_request" ]; then
+            if git rev-parse -q --verify "HEAD^2" >/dev/null 2>&1; then
+              BASE="HEAD^"
+            else
+              BASE="origin/$GITHUB_BASE_REF"
+            fi
+          else
+            BASE="HEAD^"
+          fi
+          # NO `|| true`: a failed diff must fail this job, not turn the
+          # contract ratchet into a silent skip.
+          CHANGED="$(git diff --name-only "$BASE" HEAD -- 'backend/src/farna/api/' 'frontend/src/lib/api/schema.ts' 'backend/tests/integration/test_contract_roundtrip.py' 'backend/tests/architecture/contract_roundtrip_baseline.json')"
+          if [ -n "$CHANGED" ]; then
+            echo "run=true" >> "$GITHUB_OUTPUT"
+            echo "Changed API contract files:"
+            printf '%s\n' "$CHANGED" | sed 's/^/  /'
+          else
+            echo "run=false" >> "$GITHUB_OUTPUT"
+            echo "No API route/schema files changed - skipping."
+          fi
+          # The handler modules this PR changed, for the round-trip ratchet.
+          # Same diff, but API source only: the ratchet asks which ROUTES these
+          # files define, and maps them through each endpoint's __module__.
+          API_FILES="$(git diff --name-only "$BASE" HEAD -- 'backend/src/farna/api/')"
+          {
+            echo "api_files<<EOF"
+            printf '%s\n' "$API_FILES"
+            echo "EOF"
+            echo "base=$BASE"
+          } >> "$GITHUB_OUTPUT"
+      - name: Run contract round-trip
+        if: steps.changed.outputs.run == 'true'
+        shell: bash
+        run: |
+          uv run --no-build --no-sync pytest tests/integration/test_contract_roundtrip.py \
+            -q --tb=short --timeout=300 -W "error::pytest.PytestUnraisableExceptionWarning" -W "error::ResourceWarning" --disable-warnings
+        env:
+          # Testcontainers provisions its own Postgres; the round-trip needs
+          # Docker only (available on these runners, like integration-changed).
+          TESTCONTAINERS_RYUK_DISABLED: "true"
+          FARNA_CONTRACT_CHANGED_API_FILES: ${{ steps.changed.outputs.api_files }}
+          # The same base revision the file list was diffed against: the ratchet
+          # resolves the changed LINE RANGES to changed HANDLERS, so it demands a
+          # case for a route whose handler changed or was added - not for every
+          # route in a touched module (which the 682-route baseline made inert).
+          FARNA_CONTRACT_BASE_REF: ${{ steps.changed.outputs.base }}
+
   notify-pr-failure:
     name: Trigger Branch Fixer
     # The `manual-delivery` label must only suppress the webhook dispatch step
@@ -966,7 +1122,7 @@ jobs:
     # which is itself a failure. `copy-consistency` (FAR-2778) is a product job
     # with no `if:`, so it runs - and can fail - on every pull_request and must
     # stay listed here.
-    needs: [current-head-gate, changes, backend-lint, uv-lock-check, backend-affected-tests, frontend-lint, schema-freshness, gitleaks, copy-consistency, migration-heads-check, e2e-route-methods-check, break-glass-deploy-gate]
+    needs: [current-head-gate, changes, backend-lint, uv-lock-check, backend-affected-tests, frontend-lint, schema-freshness, gitleaks, copy-consistency, migration-heads-check, e2e-route-methods-check, transport-policy, contract-roundtrip, break-glass-deploy-gate]
     runs-on: ubicloud-standard-2
     permissions:
       actions: write
@@ -1398,7 +1554,7 @@ jobs:
     # (`github.event_name == 'pull_request' && ...`) never runs on a push or
     # dispatch to main, so it cannot fail there.
     if: (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main' && always()
-    needs: [current-head-gate, changes, backend-lint, uv-lock-check, backend-affected-tests, frontend-lint, schema-freshness, gitleaks, copy-consistency, migration-heads-check, e2e-route-methods-check, break-glass-deploy-gate]
+    needs: [current-head-gate, changes, backend-lint, uv-lock-check, backend-affected-tests, frontend-lint, schema-freshness, gitleaks, copy-consistency, migration-heads-check, e2e-route-methods-check, transport-policy, contract-roundtrip, break-glass-deploy-gate]
     runs-on: ubicloud-standard-2
     permissions:
       actions: write

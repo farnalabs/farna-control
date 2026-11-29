@@ -1950,3 +1950,37 @@ class TestFAR707BenignOutcomes:
         predicate = "run_daily_facts.benign IS NULL OR run_daily_facts.benign IS false"
         baseline = self._compile(_query()).count(predicate)
         assert self._compile(_query(dimension=AnalyticsDimension.TRIGGER_TYPE)).count(predicate) == baseline
+
+
+class TestFAR2895ConditionalNoMatch:
+    """FAR-2895: the routing no-match code reconciles across analytics.
+
+    The value the executor ACTUALLY stores for this path is ``router.no_match``
+    (not a raw exception class name); FAR-2865's ``NoMatchingConditionError``
+    subclasses ``RouterNoMatchError`` and lands the same literal.
+    """
+
+    WRITTEN_CODE = "router.no_match"
+    RAW_STATUS = "router_no_match"
+    RAW_CLASS_NAME = "NoMatchingConditionError"
+    ALL_SPELLINGS = frozenset({WRITTEN_CODE, RAW_STATUS, RAW_CLASS_NAME})
+
+    def test_error_code_dimension_canonicalizes_the_written_code(self) -> None:
+        row = SimpleNamespace(error_code=self.WRITTEN_CODE)
+        assert _row_dimension_key(row, AnalyticsDimension.ERROR_CODE) == self.WRITTEN_CODE
+
+    def test_error_code_filter_matches_every_spelling(self) -> None:
+        stmt, params = build_facts_query(_query(error_code=self.WRITTEN_CODE))
+        assert set(params["error_codes"]) == self.ALL_SPELLINGS
+        sql = str(stmt.compile(dialect=postgresql.dialect()))
+        for spelling in self.ALL_SPELLINGS:
+            assert spelling not in sql, "variants must be bound, never interpolated"
+
+    def test_written_code_is_not_bucketed_into_the_unknown_slice(self) -> None:
+        from farna.core.pipeline_engine.error_codes import known_error_codes
+
+        assert known_error_codes() >= self.ALL_SPELLINGS
+        # The aggregate "Unknown error" filter is a NOT IN over every known
+        # spelling, so each spelling must appear in the EXCLUDE set.
+        _stmt, params = build_facts_query(_query(error_code="harness.unknown"))
+        assert set(params["error_codes"]) >= self.ALL_SPELLINGS

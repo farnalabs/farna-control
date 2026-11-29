@@ -34,6 +34,7 @@ from farna.api.dependencies import (
     require_permission,
     require_permission_any_credential,
 )
+from farna.api.pagination_params import validate_page
 from farna.api.schemas.system_maps import (
     AttributionBindingCreate,
     AttributionBindingResponse,
@@ -293,6 +294,7 @@ async def list_system_maps_endpoint(
 ) -> SystemMapListResponse:
     """List published maps for org (pagination, filtering by name/owner_team_id)."""
     _reject_team_scoped_key(principal)
+    validate_page(page)
     try:
         async with session.begin():
             await set_rls_org(session, principal.organisation_id)
