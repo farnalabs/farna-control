@@ -690,6 +690,23 @@ def _split_ts_union(type_expr: str) -> list[str]:
     return parts
 
 
+def _ts_literal_value(type_expr: str) -> tuple[bool, Any]:
+    """Return ``(True, value)`` for a TS literal type, else ``(False, None)``.
+
+    ``openapi-typescript`` emits an enum as a union of quoted string literals
+    (``"pending" | "running" | ...``) and a ``const`` as a ``true``/``false`` or
+    numeric literal. Those branches constrain the value; treating them as
+    unconstrained primitives let any payload satisfy an enum.
+    """
+    if len(type_expr) >= 2 and type_expr[0] == type_expr[-1] and type_expr[0] in {'"', "'"}:
+        return True, type_expr[1:-1]
+    if type_expr in {"true", "false"}:
+        return True, type_expr == "true"
+    if re.fullmatch(r"-?\d+(?:\.\d+)?", type_expr):
+        return True, float(type_expr) if "." in type_expr else int(type_expr)
+    return False, None
+
+
 def _ts_value_matches_primitive(type_expr: str, value: Any) -> bool:
     type_expr = type_expr.strip().replace(" | undefined", "")
     if type_expr in {"unknown", "any", "never"}:
@@ -698,6 +715,9 @@ def _ts_value_matches_primitive(type_expr: str, value: Any) -> bool:
         return {"string": isinstance(value, str), "number": isinstance(value, (int, float)) and not isinstance(value, bool), "boolean": isinstance(value, bool)}[type_expr]
     if type_expr in {"null", "undefined"}:
         return value is None
+    is_literal, literal = _ts_literal_value(type_expr)
+    if is_literal:
+        return type(value) is type(literal) and value == literal
     return True
 
 
@@ -1278,6 +1298,15 @@ def test_generated_frontend_type_check_resolves_leaf_enum_refs() -> None:
     holder = 'components["schemas"]["Holder"]'
     assert not frontend_wire_mismatches(text, holder, {"state": "on", "nested": {"count": 1}})
 
+    # A quoted literal is a constraint, not an unconstrained primitive: an
+    # invalid enum member must be reported, not silently accepted.
+    problems = frontend_wire_mismatches(text, holder, {"state": "banana", "nested": {"count": 1}})
+    assert any("state" in problem and "matches none" in problem for problem in problems), problems
+
+    # A non-string cannot satisfy a quoted string literal enum either.
+    problems = frontend_wire_mismatches(text, holder, {"state": 3, "nested": {"count": 1}})
+    assert any("state" in problem and "matches none" in problem for problem in problems), problems
+
     # The nested object behind the leaf sibling is still validated.
     problems = frontend_wire_mismatches(text, holder, {"state": "off", "nested": {"count": "many"}})
     assert any("nested.count" in problem and "number" in problem for problem in problems), problems
@@ -1292,6 +1321,28 @@ def test_generated_frontend_type_check_resolves_leaf_enum_refs() -> None:
     empty_text = '        Holder: {\n            empty: components["schemas"]["Empty"];\n        };\n        Empty: {\n        };\n'
     problems = frontend_wire_mismatches(empty_text, holder, {"empty": {}})
     assert any("Empty" in problem and "missing or has no properties" in problem for problem in problems), problems
+
+
+def test_generated_frontend_type_check_rejects_invalid_enum_members() -> None:
+    """A live value outside an enum's generated members is a wire mismatch.
+
+    The generated schema declares ``AnalyticsStatus`` as a quoted literal
+    union. Before the literal check, every branch of that union matched any
+    value, so an invalid status (``"banana"`` or a number) passed silently and
+    the contract gate could not catch an enum drift.
+    """
+    text = _frontend_schema_text()
+    status = 'components["schemas"]["AnalyticsStatus"]'
+
+    assert not frontend_wire_mismatches(text, status, "complete")
+
+    problems = frontend_wire_mismatches(text, status, "banana")
+    assert problems, "an invalid enum member must be reported"
+    assert "matches none" in problems[0], problems
+
+    problems = frontend_wire_mismatches(text, status, 7)
+    assert problems, "a non-string must not satisfy a string literal enum"
+    assert "matches none" in problems[0], problems
 
 
 # ---------------------------------------------------------------------------
