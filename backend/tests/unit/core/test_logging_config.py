@@ -189,6 +189,56 @@ def test_configure_logging_runs_without_error(monkeypatch: pytest.MonkeyPatch) -
         root_logger.setLevel(before_level)
 
 
+class TestRedisMaintenanceNotificationNoise:
+    """FAR-2798: redis-py's per-connect MAINT_NOTIFICATIONS DEBUG must not flood the log.
+
+    ``redis:8-alpine`` does not implement ``CLIENT MAINT_NOTIFICATIONS``, so
+    redis-py 8.x (RESP3 by default) logs a DEBUG failure on every connection
+    attempt. That DEBUG is the only logging call in
+    ``redis/asyncio/connection.py``; a genuine failure is raised as an
+    exception, so suppressing the DEBUG logger level keeps real errors visible.
+    """
+
+    _LOGGER = "redis.asyncio.connection"
+    _MSG = "Failed to enable maintenance notifications: unknown subcommand 'MAINT_NOTIFICATIONS'. Try CLIENT HELP."
+
+    def test_suppressed_connect_debug_but_warnings_still_log(self) -> None:
+        redis_logger = logging.getLogger(self._LOGGER)
+        root_logger = logging.getLogger()
+        before_logger_level = redis_logger.level
+        before_handlers = set(root_logger.handlers)
+        stream = io.StringIO()
+        capture = logging.StreamHandler(stream)
+        capture.setFormatter(logging.Formatter("%(message)s"))
+        try:
+            configure_logging()
+            # Replace configure_logging()'s root handlers with this test's
+            # capture so the assertions read only what is emitted here.
+            for existing in list(root_logger.handlers):
+                if existing not in before_handlers:
+                    root_logger.removeHandler(existing)
+            root_logger.addHandler(capture)
+            # The noise only exists because the root logger runs at DEBUG.
+            assert root_logger.level == logging.DEBUG
+
+            assert redis_logger.getEffectiveLevel() == logging.WARNING
+
+            redis_logger.debug(self._MSG)
+            capture.flush()
+            assert "MAINT_NOTIFICATIONS" not in stream.getvalue()
+
+            # A real connection failure must still reach the log at WARNING+.
+            redis_logger.warning("Redis connection failed")
+            capture.flush()
+            assert "Redis connection failed" in stream.getvalue()
+        finally:
+            root_logger.removeHandler(capture)
+            for handler in list(root_logger.handlers):
+                if handler not in before_handlers:
+                    root_logger.removeHandler(handler)
+            redis_logger.setLevel(before_logger_level)
+
+
 def test_known_sensitive_keys_redacted_in_extra() -> None:
     """Test that all known sensitive field patterns are caught."""
     sensitive = {

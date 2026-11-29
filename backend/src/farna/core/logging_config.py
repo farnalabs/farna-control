@@ -275,6 +275,18 @@ def configure_logging() -> None:
     root_logger.addHandler(handler)
     root_logger.addHandler(ErrorTrackingLogHandler())
 
+    # redis-py 8.x attempts `CLIENT MAINT_NOTIFICATIONS` on EVERY RESP3 connect
+    # (RESP3 is its default) and, when the server does not implement it, logs a
+    # DEBUG failure per connection. `redis:8-alpine` does not implement it, so
+    # the log floods with one line per connection attempt. That DEBUG is the
+    # ONLY logging call in redis-py's ``redis/asyncio/connection.py`` (8.1.0),
+    # so dropping this logger to WARNING silences the noise and nothing else:
+    # a genuine connection failure is raised as ``redis.exceptions.ConnectionError``
+    # and logged by the caller, never written through this logger. Applied
+    # before the env overrides below so an explicit
+    # FARNA_CONTROL_LOG_LEVEL_REDIS_ASYNCIO_CONNECTION still wins.
+    logging.getLogger("redis.asyncio.connection").setLevel(logging.WARNING)
+
     _apply_per_module_levels()
 
 
