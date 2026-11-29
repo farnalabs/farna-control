@@ -9,6 +9,12 @@ pins a PostgreSQL version in agreement with it:
   links through to the authority);
 - the nightly supported-version matrix (a job runs 16, 17 and 18, and it is a
   scheduled/dispatch workflow, never a per-PR one);
+- the nightlies that exercise a single suite: backup/restore runs its full round
+  trip on every supported major with a matching-major PGDG client, and
+  schemathesis keeps its five-group base on 16 but adds a bounded representative
+  leg on 17 and 18, so the documented per-major proof matches the workflows;
+- the suites that legitimately stay 16-only (BDD) are named as such in the docs,
+  never implied to be covered;
 - the image tag the matrix aliases its target major under equals the tag the
   integration fixture actually pulls, so the matrix cannot silently test 16
   while labelling itself 18;
@@ -55,6 +61,7 @@ _CONTRADICTION_DOCS = (
     _REPO_ROOT / "docs" / "operations" / "backup.md",
     _REPO_ROOT / "docs" / "public-launch-checklist.md",
     _REPO_ROOT / "docs" / "product-map" / "core" / "db-abstraction-core.md",
+    _REPO_ROOT / "docs" / "product-map" / "infra" / "backup-restore.md",
 )
 
 # Scoped deliberately to the RETIRED wording, so a statement that the bundled
@@ -69,14 +76,26 @@ _SINGLE_MAJOR_PATTERNS = (
     re.compile(r"Postgres 16\+"),
     re.compile(r"PostgreSQL 16 or later", re.IGNORECASE),
     re.compile(r"Postgres 16 or later", re.IGNORECASE),
+    # A nightly suite described as running on a single major. `\s+` spans the
+    # line wrap the docs use ("on Postgres 16\n  only").
+    re.compile(r"on Postgres(?:QL)? 16\s+only", re.IGNORECASE),
+    # Belt and braces: a gate described as testing a "throwaway Postgres 16"
+    # cannot be proving 17/18.
+    re.compile(r"throwaway Postgres(?:QL)? 16\b", re.IGNORECASE),
 )
 
 _SYSTEM_REQUIREMENTS = _REPO_ROOT / "docs" / "system-requirements.md"
 _CONFIGURATION_REFERENCE = _REPO_ROOT / "docs" / "configuration-reference.md"
 _MATRIX_WORKFLOW = _REPO_ROOT / ".github" / "workflows" / "postgres-version-matrix.yml"
+_BACKUP_WORKFLOW = _REPO_ROOT / ".github" / "workflows" / "backup-restore-nightly.yml"
+_SCHEMATHESIS_WORKFLOW = _REPO_ROOT / ".github" / "workflows" / "schemathesis-nightly.yml"
 _CONFTEST = _REPO_ROOT / "backend" / "tests" / "integration" / "conftest.py"
 _RENOVATE = _REPO_ROOT / "renovate.json"
 _BUNDLE_PINS = _REPO_ROOT / "scripts" / "bundle-versions.env"
+
+# The five schemathesis contract groups. All five stay on the 16 base; a single
+# representative group carries the non-16 legs (FAR-2893).
+_SCHEMATHESIS_GROUPS = ["pipelines", "schemas", "libraries", "connectors", "model-backends"]
 
 _COMPOSE_FILES = (
     _REPO_ROOT / "docker-compose.yml",
@@ -133,16 +152,80 @@ def test_configuration_reference_cites_adr_071_for_the_range() -> None:
 
 
 def test_system_requirements_scopes_the_nightly_matrix_precisely() -> None:
-    """The nightly matrix covers schema/migration/integration on 16-18; the
-    overclaim that ANY regression on a supported major fails the run is gone,
-    and the suites that stay 16-only are named explicitly."""
+    """The docs distinguish every nightly suite by the majors it exercises."""
     text = _read(_SYSTEM_REQUIREMENTS)
+    normalised = " ".join(text.split())
+    lowered = normalised.lower()
     assert "any regression on a supported major fails the nightly run" not in text
-    lowered = text.lower()
     for covered in ("schema", "migration", "integration"):
         assert covered in lowered
-    for single_major in ("backup/restore", "bdd", "schemathesis"):
-        assert single_major in lowered
+    # Backup/restore is no longer listed as single-major; its sentence names the
+    # full range and the matching-major client requirement in the same breath.
+    assert "the suites that remain single-major in ci are postgresql 16 only" not in lowered
+    assert re.search(r"backup/restore gate \([^)]*\) runs its full round trip on postgresql 16, 17 and 18", lowered)
+    assert "matching-major" in lowered
+    # Schemathesis names the bounded non-16 leg and BDD names its 16-only status.
+    # Anchored to the whole intended sentence rather than the "all five groups on
+    # PostgreSQL 16" fragment, so an overclaim ("all five groups on PostgreSQL
+    # 16, 17 and 18") cannot satisfy it by substring.
+    assert re.search(
+        r"schemathesis contract run \(`schemathesis-nightly\.yml`\) runs all five "
+        r"groups on postgresql 16 and the `pipelines` group on postgresql 17 and 18",
+        lowered,
+    )
+    assert re.search(r"bdd \(`bdd\.yml`\) remains postgresql 16-only", lowered)
+
+
+def _workflow_matrix(path: Path) -> tuple[dict[str, object], dict[str, object]]:
+    data = yaml.safe_load(_read(path))
+    job = next(iter(data["jobs"].values()))
+    return job, job["strategy"]["matrix"]
+
+
+def test_backup_restore_covers_every_supported_major_with_matching_client() -> None:
+    """Backup/restore must execute once per server major with its client major."""
+    job, matrix = _workflow_matrix(_BACKUP_WORKFLOW)
+    assert matrix["pg"] == list(_SUPPORTED_MAJORS)
+    assert job["timeout-minutes"] == 30
+    # fail-fast false so one red major cannot cancel the others unnoticed.
+    assert job["strategy"]["fail-fast"] is False
+    service = job["services"]["postgres"]
+    assert service["image"] == "postgres:${{ matrix.pg }}-alpine"
+    install = next(step for step in job["steps"] if step.get("name") == "Install matching Postgres client tools (PGDG)")
+    install_run = install["run"]
+    assert "apt.postgresql.org" in install_run
+    assert '"postgresql-client-${{ matrix.pg }}"' in install_run
+    # pg_wrapper picks the newest installed client, so the matrix client's bin
+    # directory must be moved to the front of PATH or the gate may run a
+    # different client major than the server it claims to prove.
+    assert "/usr/lib/postgresql/${{ matrix.pg }}/bin" in install_run
+    assert "$GITHUB_PATH" in install_run
+    prove = next(step for step in job["steps"] if step.get("name", "").startswith("Prove the installed client major"))
+    prove_run = prove["run"]
+    assert "command -v pg_dump" in prove_run
+    assert "/usr/lib/postgresql/${{ matrix.pg }}/bin/pg_dump" in prove_run
+    assert "pg_dump --version" in prove_run
+    assert "${{ matrix.pg }}" in prove_run
+    assert "exit 1" in prove_run
+    gate = next(step for step in job["steps"] if step.get("name") == "Run the backup / restore / upgrade gate")
+    assert "verify_backup_restore.py" in gate["run"]
+
+
+def test_schemathesis_keeps_five_group_base_and_adds_non_16_representatives() -> None:
+    """Every group remains on 16; pipelines is also proven on 17 and 18."""
+    job, matrix = _workflow_matrix(_SCHEMATHESIS_WORKFLOW)
+    assert matrix["group"] == _SCHEMATHESIS_GROUPS
+    assert matrix["pg"] == ["16"]
+    assert matrix["include"] == [
+        {"group": "pipelines", "pg": "17"},
+        {"group": "pipelines", "pg": "18"},
+    ]
+    assert job["strategy"]["fail-fast"] is False
+    start = next(step for step in job["steps"] if step.get("name", "").startswith("Start Postgres"))
+    assert "postgres:${{ matrix.pg }}-alpine" in start["run"]
+    fuzz = next(step for step in job["steps"] if step.get("name") == "Schemathesis API fuzz testing")
+    assert "test_schemathesis.py" in fuzz["run"]
+    assert fuzz["env"]["SCHEMA_GROUP"] == "${{ matrix.group }}"
 
 
 def test_product_docs_reject_the_retired_single_major_and_unbounded_range_claims() -> None:

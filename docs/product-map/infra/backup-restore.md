@@ -153,8 +153,10 @@ operator-facing contract lives in `docs/operations/backup.md`.
       <!-- behaviour: backup-restore-11 | tests: backend/tests/unit/scripts/test_backup_prune.py, backend/tests/unit/scripts/test_backup_prune_classify_one.py -->
 - [x] `.github/workflows/backup-restore-nightly.yml` runs
       `scripts/verify_backup_restore.py` daily at 04:30 UTC and on manual
-      dispatch. Against a throwaway Postgres 16 it seeds real rows, creates and
-      seeds the three checkpoint tables, runs `farna-control backup` and
+      dispatch, once per supported major (PostgreSQL 16, 17 and 18) with a
+      matching-major PGDG `pg_dump`/`psql`. Against a throwaway server of each
+      major it seeds real rows, creates and seeds the three checkpoint tables,
+      runs `farna-control backup` and
       `farna-control restore` into a second empty database, asserts the seeded
       rows and checkpoint rows survived, re-asserts the app role is
       `NOBYPASSRLS` with its grants, then proves `alembic downgrade -1` moves off
@@ -423,9 +425,10 @@ operator-facing contract lives in `docs/operations/backup.md`.
 - `scripts/backup-prune.py` prunes only the encrypted
   `modulo-backup-*.tar.gz.enc` archives. It does not prune `farna-control
   backup` directories, which the operator must delete.
-- The nightly gate proves the backup/restore/downgrade path on Postgres 16
-  only, and it deliberately resets cluster-scoped runtime roles, so it must
-  never be pointed at a shared database server.
+- The nightly gate proves the backup/restore/downgrade path on PostgreSQL 16,
+  17 and 18, each leg with a matching-major client, and it deliberately resets
+  cluster-scoped runtime roles, so it must never be pointed at a shared
+  database server.
 - Restore requires the running release's migration heads to be a superset of
   the archive's recorded heads. A dump from a newer release than the binary
   doing the restore is refused, so a rollback-and-restore must use the matching

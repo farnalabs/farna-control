@@ -220,10 +220,10 @@ response against:
 2. the generated frontend type in `frontend/src/lib/api/schema.ts` (live keys
    are declared; required generated props are present).
 
-`SAMPLED_ROUTES` is the live sample: three GET routes (`/api/v1/me`,
-`/api/v1/auth/me`, `/api/v1/me/settings`) plus a few write routes are called
-live against Postgres, so what this adds is an *executed* response, not a mocked
-one.
+The sample covers the three stable GET routes (`/api/v1/me`, `/api/v1/auth/me`,
+`/api/v1/me/settings`) plus a few write routes, including the template
+materialisation POST routes, called live against Postgres. What this adds is an
+*executed* response, not a mocked one.
 
 `CONTRACT_SAMPLED_ROUTES` is the deterministic-only sample: a mutation route
 that would need seeded state (a collection + install, or a lifecycle map +
@@ -273,7 +273,7 @@ route is baselined.
 
 CI runs it in `contract-roundtrip`, named **"Contract round-trip ratchet
 (sampled live routes)"** because it is narrower than "every changed route": the
-live call is a small `SAMPLED_ROUTES` sample, while a
+live call is still a deliberately small `SAMPLED_ROUTES` sample, while a
 `CONTRACT_SAMPLED_ROUTES` entry is validated deterministically without a live
 call. The ratchet is what guarantees a changed route is either covered or
 explicitly declared uncovered.

@@ -2,8 +2,9 @@
 
 A test that fakes the transport can only prove our own assumption. This module
 closes one narrow, high-value loop: for a small, explicitly listed sample of
-routes it calls the REAL endpoint through the ASGI app against Postgres and
-checks the LIVE response against two independent statements of the contract:
+routes (GET reads plus the POST materialisers a changed handler must cover) it
+calls the REAL endpoint through the ASGI app against Postgres and checks the
+LIVE response against two independent statements of the contract:
 
 1. the app's own OpenAPI schema (the same document ``/openapi.json`` serves and
    ``frontend/src/lib/api/schema.ts`` is generated from), and
@@ -130,6 +131,13 @@ SAMPLED_ROUTES: tuple[dict[str, Any], ...] = (
         "expected_status": 201,
     },
     {
+        "path": "/api/v1/pipelines/from-template/{template_id}",
+        "method": "post",
+        "operation_id": "create_pipeline_from_template_endpoint_api_v1_pipelines_from_template__template_id__post",
+        "expected_status": 201,
+        "seed_template": True,
+    },
+    {
         # FAR-2919 changed ``create_profile`` (the owner-team gate).
         "path": "/api/v1/environment-profiles",
         "method": "post",
@@ -211,6 +219,12 @@ SAMPLE_PAYLOADS: dict[str, dict[str, Any]] = {
         "must_change_password": False,
     },
     "/api/v1/me/settings": {},
+    "/api/v1/pipelines/from-template/{template_id}": {
+        "pipeline_id": "00000000-0000-0000-0000-000000000004",
+        "pipeline_name": "Template pipeline",
+        "agent_count": 0,
+        "edge_count": 0,
+    },
     # CONTRACT-ONLY samples below. Payloads carry the required wire keys only;
     # optional fields are omitted so the check proves the declared response
     # shape, not a particular populated row.
@@ -603,11 +617,16 @@ def _frontend_schema_text() -> str:
     return _SCHEMA_TS.read_text(encoding="utf-8")
 
 
-def _openapi_response_schema(app_schema: dict[str, Any], path: str, method: str) -> dict[str, Any]:
+def _openapi_response_schema(app_schema: dict[str, Any], path: str, method: str, status: str = "200") -> dict[str, Any]:
     operation = app_schema["paths"][path][method]
     responses = operation["responses"]
-    # A mutation route may declare 201 (create/install) rather than 200; take the
-    # first 2xx JSON response, preferring 200 when present.
+    # A mutation route may declare 201 (create/install) rather than 200. Honour
+    # an explicit caller-supplied status when the route declares it, otherwise
+    # take the first 2xx JSON response, preferring 200 when present.
+    if status != "200" and status in responses:
+        content = responses[status].get("content", {}).get("application/json")
+        if content:
+            return content["schema"]
     codes = ["200", *sorted(code for code in responses if code.startswith("2") and code != "200")]
     for code in codes:
         content = responses.get(code, {}).get("content", {}).get("application/json")
@@ -946,13 +965,15 @@ def test_sampled_routes_validate_a_representative_payload() -> None:
     for sample in ALL_SAMPLED_ROUTES:
         path = sample["path"]
         payload = SAMPLE_PAYLOADS[path]
-        node = _openapi_response_schema(app_schema, path, sample["method"])
+        node = _openapi_response_schema(app_schema, path, sample["method"], sample.get("expected_status", sample.get("status", "200")))
         problems.extend(f"{sample['method'].upper()} {path}: {problem}" for problem in wire_mismatches(app_schema, node, payload))
     for sample in SAMPLED_ROUTES:
         # Every live write sample must carry a representative request payload;
         # a deterministic-only entry lives in CONTRACT_SAMPLED_ROUTES and is not
-        # required to carry one because it is never called live.
-        if sample["method"] != "get" and not sample.get("request_json"):
+        # required to carry one because it is never called live. A route that
+        # seeds its own row through the real API (``seed_template``) also needs
+        # no request body.
+        if sample["method"] != "get" and not sample.get("request_json") and not sample.get("seed_template"):
             problems.append(f"{sample['path']}: a sampled write route needs a representative request payload")
     assert not problems, "\n".join(problems)
 
@@ -1279,18 +1300,47 @@ def _token(org_id: uuid.UUID, user_id: uuid.UUID) -> str:
     )
 
 
+async def _seed_template_primitive(engine: Any, org_id: uuid.UUID, account_id: uuid.UUID) -> uuid.UUID:
+    """Commit a ``pipeline_template`` primitive the instantiate routes can materialise.
+
+    The two changed POST routes both load a template by id, so the live case
+    needs a real row. An empty content graph is a valid template (zero agents,
+    zero edges) and keeps the response deterministic.
+    """
+    from sqlalchemy.ext.asyncio import async_sessionmaker
+
+    from farna.db.models.library_primitive import LibraryPrimitive
+
+    factory = async_sessionmaker(engine, expire_on_commit=False)
+    async with factory() as session:
+        primitive = LibraryPrimitive(
+            organisation_id=org_id,
+            source="local",
+            primitive_type="pipeline_template",
+            name="Round-trip Template",
+            slug=f"roundtrip-{uuid.uuid4().hex}",
+            author="tester",
+            version="1.0.0",
+            content_json={},
+            account_id=account_id,
+        )
+        session.add(primitive)
+        await session.commit()
+        return primitive.id
+
+
 @pytest.mark.parametrize("sample", SAMPLED_ROUTES, ids=[route["operation_id"] for route in SAMPLED_ROUTES])
 async def test_live_response_matches_openapi_and_generated_type(
     sample: dict[str, Any],
     integration_client: AsyncClient,
     test_org: uuid.UUID,
     test_user: uuid.UUID,
+    db_engine: Any,
     write_org: tuple[uuid.UUID, uuid.UUID],
 ) -> None:
     """Call the real endpoint and check the live body against both contracts."""
     from farna.api.main import app
 
-    url = sample.get("request_path", sample["path"])
     # A write sample needs a real, freshly materialised row and therefore its
     # own seeded org with the one model backend the companion agent requires;
     # the read samples run against the shared ``test_org``.
@@ -1298,6 +1348,13 @@ async def test_live_response_matches_openapi_and_generated_type(
         org_id, account_id = test_org, test_user
     else:
         org_id, account_id = write_org
+
+    if sample.get("seed_template"):
+        template_id = await _seed_template_primitive(db_engine, org_id, account_id)
+        url = sample["path"].replace("{primitive_id}", str(template_id)).replace("{template_id}", str(template_id))
+    else:
+        url = sample.get("request_path", sample["path"])
+
     headers = {"Authorization": f"Bearer {_token(org_id, account_id)}"}
     if "{profile_id}" in url:
         # A write route whose path names an existing row needs one. Create it
@@ -1313,14 +1370,15 @@ async def test_live_response_matches_openapi_and_generated_type(
     if sample["method"] == "get":
         response = await integration_client.get(url, headers=headers)
     else:
-        response = await integration_client.request(sample["method"].upper(), url, headers=headers, json=sample["request_json"])
+        request_kwargs = {"json": sample["request_json"]} if sample.get("request_json") is not None else {}
+        response = await integration_client.request(sample["method"].upper(), url, headers=headers, **request_kwargs)
     expected_status = sample.get("expected_status", 200)
     assert response.status_code == expected_status, f"{sample['method'].upper()} {url} -> {response.status_code}: {response.text}"
 
     body = response.json()
     app_schema = app.openapi()
 
-    problems = wire_mismatches(app_schema, _openapi_response_schema(app_schema, sample["path"], sample["method"]), body)
+    problems = wire_mismatches(app_schema, _openapi_response_schema(app_schema, sample["path"], sample["method"], str(expected_status)), body)
     assert not problems, f"{sample['method'].upper()} {sample['path']} disagrees with the OpenAPI schema:\n  " + "\n  ".join(problems) + "\n\nLive body: " + json.dumps(body, indent=2, sort_keys=True)
 
     text = _frontend_schema_text()

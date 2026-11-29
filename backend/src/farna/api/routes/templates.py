@@ -21,6 +21,20 @@ from farna.api.pagination_params import validate_page
 from farna.auth.dependencies import get_current_tenant_user
 from farna.auth.jwt import TenantPrincipal
 from farna.core.audit_coverage import audited
+from farna.core.library_service.install import (
+    TRIGGERS_UNSUPPORTED_MESSAGE,
+    ConnectorBindingUnresolvedError,
+    copy_template_node_fields,
+    materialise_connector_bindings,
+    remap_template_node_references,
+    template_declares_triggers,
+)
+from farna.core.team_visibility import (
+    ConnectorBindingMissingError,
+    connector_team_mismatch_detail,
+    extract_connector_bindings,
+    find_connector_team_mismatches,
+)
 from farna.db.crud.pipeline import (
     ManualNodeOutputSchemaError,
     create_pipeline,
@@ -185,6 +199,11 @@ def _resolve_template_nodes(
     ``policy_gate`` block from the source nodes through the shared helper so
     the persisted graph can never hold an INERT declaration, and record what
     was dropped.
+
+    Every other live graph-node field the template declares is carried verbatim
+    (connector bindings, router/HITL config, sandbox fields, ...) through the
+    shared ``copy_template_node_fields`` helper, so the template path cannot
+    silently drop a field the live graph model supports.
     """
     graph_nodes, dropped_policy_gates = strip_declared_policy_gates(graph_nodes)
     if dropped_policy_gates:
@@ -193,34 +212,30 @@ def _resolve_template_nodes(
             "; ".join(dropped_policy_gates),
         )
     resolved_nodes: list[dict[str, Any]] = []
+    # One fresh id per template node, keyed by its template id, so nested
+    # Router/HITL references can be remapped onto the same ids the nodes get.
+    node_id_map: dict[str, str] = {node["id"]: str(uuid.uuid4()) for node in graph_nodes if isinstance(node, dict) and isinstance(node.get("id"), str) and node["id"]}
     for node in graph_nodes:
         agent_idx = node.get("agent_index", -1)
-        resolved_id_str = str(uuid.uuid4())
+        is_agent = isinstance(agent_idx, int) and not isinstance(agent_idx, bool) and agent_idx >= 0 and agent_idx in agent_ids
+        resolved_node = copy_template_node_fields(node)
+        template_node_id = node.get("id")
+        resolved_node["id"] = (node_id_map.get(template_node_id) if isinstance(template_node_id, str) else None) or str(uuid.uuid4())
+        remap_template_node_references(resolved_node, node_id_map)
+        resolved_node.setdefault("position", {"x": 100, "y": 100})
 
-        if agent_idx >= 0 and agent_idx in agent_ids:
-            resolved_nodes.append(
-                {
-                    "id": resolved_id_str,
-                    "node_type": node.get("node_type", "agent"),
-                    "agent_id": str(agent_ids[agent_idx]),
-                    "label": node.get("label", agent_configs[agent_idx].get("name", "")),
-                    "position": node.get("position", {"x": 100, "y": 100}),
-                }
-            )
+        if is_agent:
+            resolved_node["node_type"] = node.get("node_type", "agent")
+            resolved_node["agent_id"] = str(agent_ids[agent_idx])
+            resolved_node.setdefault("label", agent_configs[agent_idx].get("name", ""))
         else:
-            resolved_node: dict[str, Any] = {
-                "id": resolved_id_str,
-                "node_type": node.get("node_type", "manual"),
-                "label": node.get("label", "Manual Step"),
-                "position": node.get("position", {"x": 100, "y": 100}),
-            }
+            resolved_node["node_type"] = node.get("node_type", "manual")
+            resolved_node.setdefault("label", "Manual Step")
             if resolved_node["node_type"] == "manual":
                 # FAR-889: carry every output-schema form through so the
                 # write-path guard accepts template manual gates.
                 resolved_node["output_schema_id"] = node.get("output_schema_id")
-                resolved_node["output_schema_pin"] = node.get("output_schema_pin")
-                resolved_node["output_schema_json"] = node.get("output_schema_json")
-            resolved_nodes.append(resolved_node)
+        resolved_nodes.append(resolved_node)
     return resolved_nodes
 
 
@@ -272,6 +287,41 @@ async def _persist_template_edges(
 _TEMPLATE_CREATE_PERMISSION = require_permission("pipeline.create")
 
 
+async def _enforce_connector_team_gate(
+    session: AsyncSession,
+    *,
+    org_id: uuid.UUID,
+    owner_team_id: uuid.UUID | None,
+    bindings: list[dict[str, Any]],
+) -> None:
+    """Refuse a from-template graph that pins another team's private connector.
+
+    FAR-1515 MAJOR 4 parity with every other graph-save path: the connector
+    bindings this route persists are the same ones the REST/MCP graph writers
+    gate, so a team pipeline must not inherit another team's team-private
+    connector. The team-visibility predicates are imported from
+    ``farna.core.team_visibility`` (never from the library routes module — a
+    route module is not an importable service). An empty binding list has
+    nothing to judge.
+    """
+    if not bindings:
+        return
+    try:
+        mismatches = await find_connector_team_mismatches(
+            session,
+            org_id=org_id,
+            pipeline_owner_team_id=owner_team_id,
+            connector_bindings=bindings,
+        )
+    except ConnectorBindingMissingError as exc:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from None
+    if mismatches:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=connector_team_mismatch_detail(mismatches),
+        )
+
+
 @router.post(
     "/pipelines/from-template/{template_id}",
     status_code=status.HTTP_201_CREATED,
@@ -295,6 +345,14 @@ async def create_pipeline_from_template_endpoint(
             )
 
         content = template.content_json or {}
+        # A template cannot materialise triggers (this route creates no Trigger
+        # rows), so a template that declares one is refused loudly rather than
+        # installed with a trigger that would never fire.
+        if template_declares_triggers(content):
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail=f"Pipeline template '{template.name}' declares triggers; {TRIGGERS_UNSUPPORTED_MESSAGE}.",
+            )
         agent_configs: list[dict[str, Any]] = content.get("agents", [])
         graph_nodes: list[dict[str, Any]] = content.get("graph_nodes", [])
         edges: list[dict[str, Any]] = content.get("edges", [])
@@ -309,6 +367,16 @@ async def create_pipeline_from_template_endpoint(
             await set_rls_org(session, principal.organisation_id)
             await set_rls_user_context(session, principal.account_id, principal.org_role)
 
+            resolved_nodes = _resolve_template_nodes(graph_nodes, agent_configs, agent_ids)
+            # FAR-2887: a template's connector binding names a TYPE, never a
+            # live instance here. Resolve to an ACTIVE instance in this org and
+            # rewrite to the live ``ConnectorBinding`` shape BEFORE any write; an
+            # unresolvable type is a loud 422 (arm below), so a foreign binding
+            # is never persisted.
+            await materialise_connector_bindings(session, principal.organisation_id, resolved_nodes, item_name=template.name)
+            # FAR-889: reject manual nodes without output schemas at write time.
+            enforce_manual_node_output_schemas(resolved_nodes)
+
             pipeline = await create_pipeline(
                 session,
                 org_id=principal.organisation_id,
@@ -317,10 +385,16 @@ async def create_pipeline_from_template_endpoint(
                 description=template.description or f"Created from template: {template.name}",
             )
 
-            resolved_nodes = _resolve_template_nodes(graph_nodes, agent_configs, agent_ids)
-            # FAR-889: reject manual nodes without output schemas at write time.
-            enforce_manual_node_output_schemas(resolved_nodes)
             pipeline.graph_nodes_json = resolved_nodes
+            # FAR-1515 MAJOR 4 parity: the materialised graph must not pin a
+            # team-private connector from another team; the named 409 rolls the
+            # whole create back.
+            await _enforce_connector_team_gate(
+                session,
+                org_id=principal.organisation_id,
+                owner_team_id=pipeline.owner_team_id,
+                bindings=extract_connector_bindings(resolved_nodes),
+            )
 
             persisted_edges = await _persist_template_edges(
                 session,
@@ -357,6 +431,14 @@ async def create_pipeline_from_template_endpoint(
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
             detail=str(exc),
         ) from exc
+    except ConnectorBindingUnresolvedError as exc:
+        # FAR-2887: the template bound a connector type this organisation has no
+        # active instance for — refuse clearly (422) rather than persist a
+        # binding the live write model rejects and the node could never resolve.
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail=str(exc),
+        ) from None
     except Exception as e:
         logger.exception(_CODE_TEMPLATES_CREATE_PIPELINE_TEMPLATE)
         raise HTTPException(  # NOSONAR S8415 - response documented by the shared error handler
