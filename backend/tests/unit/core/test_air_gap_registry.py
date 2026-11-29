@@ -21,13 +21,17 @@ import pytest
 from farna.core.air_gap import (
     AIR_GAP_CAPABLE_CONNECTOR_TYPES,
     AIR_GAP_CAPABLE_MODEL_PROVIDERS,
+    AIR_GAP_CAPABLE_PROVIDER_TYPES,
     AIR_GAP_CATEGORIES,
     AIR_GAP_KNOWN_GAPS,
     AIR_GAP_MODE_KEY,
+    air_gap_provider_type_filter,
     is_air_gap_mode_enabled,
+    provider_type_is_air_gap_capable,
 )
 from farna.core.connector_hub import buildable_connector_type_ids
 from farna.core.runtime_config.store import RuntimeConfigStore, get_runtime_config_store
+from farna.db.models.environment_profile import PROVIDER_TYPES
 
 _EXPECTED_CATEGORIES = frozenset(
     {
@@ -116,6 +120,92 @@ class TestRegistry:
     def test_secrets_is_a_known_gap(self) -> None:
         assert not AIR_GAP_CATEGORIES["secrets"]
         assert "secrets" in AIR_GAP_KNOWN_GAPS
+
+
+class TestProviderTypes:
+    """FAR-1784: the execution-substrate capability set.
+
+    The set is CURATED and must stay inside the model's ``PROVIDER_TYPES``
+    vocabulary (the same constant the CHECK constraint and the API pattern
+    derive from), or a filtered listing could name a value no profile can hold.
+    """
+
+    def test_capable_provider_types_are_in_the_model_vocabulary(self) -> None:
+        unknown = AIR_GAP_CAPABLE_PROVIDER_TYPES - PROVIDER_TYPES
+        assert not unknown, f"air-gap registry names unknown environment provider_type(s): {sorted(unknown)}"
+
+    def test_vendor_hosted_e2b_is_excluded(self) -> None:
+        assert "e2b" not in AIR_GAP_CAPABLE_PROVIDER_TYPES
+        assert provider_type_is_air_gap_capable("e2b") is False
+
+    def test_customer_operated_substrates_are_included(self) -> None:
+        # runner_docker (Bundled Runner on the operator's Docker engine) and
+        # kubernetes (operator cluster) are mandated in by the brief.
+        assert "runner_docker" in AIR_GAP_CAPABLE_PROVIDER_TYPES
+        assert "kubernetes" in AIR_GAP_CAPABLE_PROVIDER_TYPES
+
+    def test_local_tiers_are_in_perimeter_not_dev_shims(self) -> None:
+        """``local`` runs subprocesses on the instance host; ``local_docker``
+        is the deprecated alias of the operator's Docker engine.
+
+        Evidence recorded in ``farna.core.air_gap``: build_hub always registers
+        ``local`` as the host-process tier, and the hub resolves
+        ``local_docker`` to the same ``DockerRuntimeProvider`` as
+        ``runner_docker``; neither calls a vendor API.
+        """
+        assert "local" in AIR_GAP_CAPABLE_PROVIDER_TYPES
+        assert "local_docker" in AIR_GAP_CAPABLE_PROVIDER_TYPES
+
+    @pytest.mark.parametrize(
+        ("value", "expected"),
+        [
+            ("runner_docker", True),
+            ("RUNNER_DOCKER", True),
+            ("  kubernetes ", True),
+            ("local", True),
+            ("local_docker", True),
+            ("e2b", False),
+            ("docker", False),
+            ("", False),
+            ("unknown", False),
+        ],
+        ids=[
+            "runner-docker",
+            "runner-docker-upper",
+            "kubernetes-padded",
+            "local",
+            "local-docker-alias",
+            "e2b-excluded",
+            "docker-hub-alias-not-a-stored-type",
+            "empty",
+            "unknown",
+        ],
+    )
+    def test_predicate_answers_only_capability(self, value: str, expected: bool) -> None:
+        # The predicate is mode-independent: it answers "in-perimeter?", not
+        # "is the mode on".
+        assert provider_type_is_air_gap_capable(value) is expected
+
+
+class TestProviderTypeFilter:
+    """The ONE mode-aware helper every environment-profile consumer uses."""
+
+    def test_off_mode_yields_no_filter(self) -> None:
+        # ``None`` means "do not filter", so off-mode listings are
+        # byte-identical to the pre-FAR-1784 behaviour.
+        assert air_gap_provider_type_filter() is None
+
+    def test_on_mode_yields_exactly_the_capable_set(self) -> None:
+        get_runtime_config_store().set_override(AIR_GAP_MODE_KEY, "true")
+        assert air_gap_provider_type_filter() == AIR_GAP_CAPABLE_PROVIDER_TYPES
+
+    def test_on_mode_filter_admits_only_in_perimeter_substrates(self) -> None:
+        get_runtime_config_store().set_override(AIR_GAP_MODE_KEY, "yes")
+        allowed = air_gap_provider_type_filter()
+        assert allowed is not None
+        assert allowed <= PROVIDER_TYPES
+        assert "e2b" not in allowed
+        assert allowed
 
 
 class TestToggleParsing:

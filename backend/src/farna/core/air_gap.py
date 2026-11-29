@@ -18,10 +18,17 @@ The toggle lives in the process-global runtime-config store
 in-memory and per-process, so this is an instance setting with no migration and
 no change to the anonymous connector catalogue's auth contract.
 
-Filtering is instance-level and only applies to the *catalogue* surfaces
-(which types/providers a user can newly create). Already-created instances are
-never hidden by this slice: hiding a provider must not invalidate a stored
-backend.
+Filtering is instance-level. It applies to the *catalogue* surfaces (which
+connector types / model providers a user can newly create) and to the
+environment-profile listings that offer an execution substrate (the profiles
+list and the runners read model). Already-created connector instances and model
+backends are never hidden by this slice: hiding a provider must not invalidate a
+stored backend. A stored environment profile on a substrate the mode rejects is
+likewise not deleted or invalidated — it is omitted from those listings while
+the mode is on and reappears when it is off.
+
+``GET /api/v1/admin/air-gap/readiness`` reports the same curated registry per
+category (what the instance CAN offer in-perimeter, never what is configured).
 """
 
 from __future__ import annotations
@@ -129,6 +136,40 @@ AIR_GAP_CAPABLE_MODEL_PROVIDERS: frozenset[str] = frozenset(
     }
 )
 
+#: Environment-profile ``provider_type`` values whose execution substrate runs
+#: inside the customer's own perimeter. Vocabulary verified against
+#: ``farna.db.models.environment_profile.PROVIDER_TYPES`` (the model CHECK's
+#: single source of truth; the registry guard test pins this set against it):
+#:
+#: - ``runner_docker`` — the Bundled Runner: a Docker container on the
+#:   operator's own engine (local socket or ``DOCKER_HOST``); no vendor API.
+#: - ``kubernetes`` — ``KubernetesRuntimeProvider`` against the operator's
+#:   cluster (operator-supplied kubeconfig / in-cluster service account); no
+#:   vendor API.
+#: - ``local`` — ``LocalRuntimeProvider`` executes commands as subprocesses on
+#:   the host running the instance: no network dependency and no credential at
+#:   all. NOT a test/dev-only shim: ``build_hub`` always registers it as the
+#:   host-process fallback tier and its module docstring names single-VPS /
+#:   self-hosted deployments as genuine targets.
+#: - ``local_docker`` — the deprecated compatibility alias of ``runner_docker``
+#:   (``LocalDockerRuntimeProvider`` delegates to the same
+#:   ``DockerRuntimeProvider``, and the hub resolves the type to it). It remains
+#:   an accepted stored value in the model vocabulary and is in-perimeter for
+#:   the same reason ``runner_docker`` is, so excluding it would hide a
+#:   customer-operated substrate.
+#:
+#: Excluded: ``e2b`` — ``E2BRuntimeProvider`` dispatches to the vendor-hosted
+#: E2B sandbox API (``FARNA_CONTROL_E2B_API_KEY``); the substrate is outside the
+#: perimeter and cannot run air-gapped.
+AIR_GAP_CAPABLE_PROVIDER_TYPES: frozenset[str] = frozenset(
+    {
+        "local",
+        "local_docker",
+        "runner_docker",
+        "kubernetes",
+    }
+)
+
 #: Capability grouped by the eight registration categories the air-gap
 #: readiness surface reports on (the readiness API itself is a later slice).
 #: ``models`` maps model-provider ids; every other category maps connector-type
@@ -224,3 +265,35 @@ def filter_model_provider_ids(providers: Iterable[str]) -> list[str]:
     if not is_air_gap_mode_enabled():
         return list(providers)
     return [provider for provider in providers if provider in AIR_GAP_CAPABLE_MODEL_PROVIDERS]
+
+
+def provider_type_is_air_gap_capable(value: str) -> bool:
+    """Return True when an environment-profile ``provider_type`` is in-perimeter.
+
+    The pure predicate: it answers only "does this substrate run inside the
+    customer's perimeter", never "is the mode on". Consumers that must honour
+    the switch use :func:`air_gap_provider_type_filter`, so the mode decision
+    has exactly one home and every consumer agrees.
+
+    Case/whitespace-insensitive to match the provider hub's own normalisation
+    of the stored value.
+    """
+    return value.strip().lower() in AIR_GAP_CAPABLE_PROVIDER_TYPES
+
+
+def air_gap_provider_type_filter() -> frozenset[str] | None:
+    """The provider-type allowlist for every environment-profile read.
+
+    ``None`` when air-gap mode is off — callers pass it straight through as
+    "no filter", so listings are byte-identical to the pre-FAR-1784 behaviour.
+    When the mode is on it is ``AIR_GAP_CAPABLE_PROVIDER_TYPES``: ONE set, used
+    by every consumer (the profiles list and the runners read model), so no
+    surface can drift from another. Callers apply it in the query before
+    pagination (never fetch-all-and-filter), so ``total`` stays coherent.
+    """
+    if not is_air_gap_mode_enabled():
+        return None
+    # Derived THROUGH the predicate so the registry and the capability answer
+    # cannot disagree: any future normalisation change in
+    # ``provider_type_is_air_gap_capable`` lands in the filter automatically.
+    return frozenset(provider_type for provider_type in AIR_GAP_CAPABLE_PROVIDER_TYPES if provider_type_is_air_gap_capable(provider_type))
