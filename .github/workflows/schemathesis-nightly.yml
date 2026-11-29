@@ -18,7 +18,7 @@ permissions:
 
 jobs:
   schemathesis-fuzz:
-    name: API fuzz testing (${{ matrix.group }})
+    name: API fuzz testing (${{ matrix.group }}, PostgreSQL ${{ matrix.pg }})
     runs-on: ubicloud-standard-2
     timeout-minutes: 90
     strategy:
@@ -29,7 +29,24 @@ jobs:
         # all groups in one job exceeded the ephemeral runner's usable window
         # (~10 min infra kill, exit 143). Splitting per group keeps each job
         # short enough to complete.
+        #
+        # FAR-2893: the supported range is 16-18 (docs/system-requirements.md,
+        # ADR 071). All five groups stay on PostgreSQL 16 (the bundled baseline
+        # and the per-PR major); `include` adds ONE representative group
+        # (pipelines) on 17 and on 18, so the contract run is exercised against
+        # every supported server major without tripling nightly duration. The
+        # non-16 legs are bounded deliberately - the other four groups' fuzz
+        # surface is not PG-version-shaped, and the schema/migration/integration
+        # matrix (postgres-version-matrix.yml) already runs every suite on
+        # 17/18. tests/architecture/test_postgres_supported_range.py pins the
+        # 16 base and at least one non-16 leg per remaining major.
         group: [pipelines, schemas, libraries, connectors, model-backends]
+        pg: ["16"]
+        include:
+          - group: pipelines
+            pg: "17"
+          - group: pipelines
+            pg: "18"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -37,19 +54,25 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
       - uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78
-      - name: Start Postgres
+      - name: Start Postgres ${{ matrix.pg }}
         working-directory: backend
         shell: bash
         run: |
+          docker rm -f modulo-ci-pg 2>/dev/null || true
           docker run -d --name modulo-ci-pg \
             -e POSTGRES_USER=farna_control_test \
             -e POSTGRES_PASSWORD=farna_control_test \
             -e POSTGRES_DB=farna_control_test \
-            -p 5433:5432 postgres:16-alpine
+            -p 5433:5432 postgres:${{ matrix.pg }}-alpine
           for _ in $(seq 1 30); do
             docker exec modulo-ci-pg pg_isready -U farna_control_test 2>/dev/null && { echo "Postgres ready"; break; }
             sleep 2
           done
+          # Fail fast: a never-ready server must not sleep through the loop and
+          # surface later as a confusing test failure.
+          docker exec modulo-ci-pg pg_isready -U farna_control_test 2>/dev/null \
+            || { echo "::error::PostgreSQL ${{ matrix.pg }} did not become ready within 60s"; exit 1; }
+          docker exec modulo-ci-pg postgres --version
       - name: Start Redis
         working-directory: backend
         shell: bash
