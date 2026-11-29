@@ -222,8 +222,11 @@ for (const storageName of ['localStorage', 'sessionStorage'] as const) {
   const storage = fromWindow && typeof fromWindow.getItem === 'function' ? fromWindow : new InMemoryStorage()
   try {
     Object.defineProperty(globalThis, storageName, { value: storage, configurable: true, writable: true })
-  } catch {
+  } catch (err) {
     // Non-configurable on this runtime; leave the existing binding untouched.
+    // Log it rather than swallow it, so a runtime that cannot be polyfilled
+    // surfaces a diagnosable warning instead of a silent `undefined` failure.
+    console.warn(`[test-setup] could not install the ${storageName} polyfill:`, err)
   }
 }
 
