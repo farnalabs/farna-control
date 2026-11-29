@@ -4829,6 +4829,12 @@ elements:
       - testid: pipeline-editor-folder-error
         type: element
         dynamic_testid: false
+      - testid: pipeline-editor-run-model-backends-link
+        type: link
+        dynamic_testid: false
+      - testid: pipeline-editor-bind-agent-model-backends-link
+        type: link
+        dynamic_testid: false
       - testid: pipeline-editor-save
         type: button
         dynamic_testid: false
