@@ -279,6 +279,9 @@ def test_acceptance_command_matches_the_documented_rig_invocation() -> None:
         "-q",
         "--tb=short",
         "--timeout=900",
+        "-W",
+        "error::pytest.PytestUnraisableExceptionWarning",
+        "--disable-warnings",
     ]
 
 
