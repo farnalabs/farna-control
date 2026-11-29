@@ -5559,7 +5559,8 @@ def test_early_freeze_finalizer_clears_the_recorded_commit(tmp_path: Path) -> No
 
     assert result.returncode == 0, result.stdout + result.stderr
     assert "Cleared the early release freeze" in result.stdout
-    assert not _git(repo, "ls-remote", "origin", "refs/heads/release-freeze")
+    freeze = _git(repo, "ls-remote", "origin", "refs/heads/release-freeze")
+    assert not freeze, "the finalizer must delete the freeze marker from origin"
 
 
 @pytest.mark.posix_only

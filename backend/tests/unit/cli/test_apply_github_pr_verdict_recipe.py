@@ -245,6 +245,7 @@ class TestRealApplyPath:
         # future edit that adds managed inputs (which rule (a) would reject
         # alongside the literal git clone in agent_commands) fails here.
         assert normalised["node_type"] == "sandbox_agent"
+        assert normalised["agent_commands"], "the gate must carry its command script"
         assert not normalised["workspace_inputs"]
         # Raises ValueError if the recipe drifts into a managed-input shape the
         # real apply rejects; it returns None when the shape is accepted.
