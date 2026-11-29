@@ -1597,6 +1597,22 @@ async def _replace_pipeline_graph_txn(
         # resolved against the stored graph before the write commits — the
         # same parity routes/pipelines.py applies on REST graph writes.
         nodes = merge_masked_graph_nodes(nodes, list(pipeline.graph_nodes_json or []))
+        # FAR-2888: a full-graph replacement must keep the pipeline's
+        # terminal-verdict opt-in resolvable against the graph it persists. The
+        # MCP surface is a graph-write path like REST's PUT /graph, so it runs
+        # the SAME save-time gate via the shared helper (the API route module is
+        # not importable here without a cycle). A replacement that removes or
+        # re-types the configured publisher is refused rather than stranded, so
+        # the run never silently publishes nothing.
+        from farna.core.pipeline_engine.terminal_publisher import (
+            TerminalVerdictConfigError,
+            assert_terminal_verdict_valid,
+        )
+
+        try:
+            assert_terminal_verdict_valid({"nodes": nodes}, locked_pipeline.run_context_defaults)
+        except TerminalVerdictConfigError as exc:
+            return {"error": "validation_failed", "detail": f"run_context_defaults: {exc}"}
         try:
             mismatches = await find_connector_team_mismatches(
                 s,

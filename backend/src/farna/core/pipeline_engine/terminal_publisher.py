@@ -152,6 +152,28 @@ def resolve_terminal_verdict_target(
     )
 
 
+def assert_terminal_verdict_valid(
+    graph_json: Any,
+    run_context_defaults: Any,
+) -> None:
+    """Validate a pipeline's ``run_context_defaults.terminal_verdict`` (FAR-2888).
+
+    The ONE save-time gate shared by every write path that can change either the
+    defaults or the graph they resolve against: REST create, the ``PATCH``
+    defaults path, the full-replace graph write (``PUT /{id}/graph`` and the
+    ``graph_json`` form of ``PATCH``), the node-conversion save chokepoint
+    (``_save_locked_graph``) and the MCP full-graph write. A present-but-malformed
+    config raises :class:`TerminalVerdictConfigError` naming what is wrong, so a
+    config the runtime publisher could only reject at terminalization is refused
+    at save time instead. An absent config is a no-op.
+
+    Thin named wrapper over :func:`resolve_terminal_verdict_target`: the rules
+    live in ONE place, so the REST gate, the MCP gate and the runtime publisher
+    can never disagree about what a valid target is.
+    """
+    resolve_terminal_verdict_target(graph_json, run_context_defaults)
+
+
 def _one_line(text: str) -> str:
     return _WHITESPACE.sub(" ", text).strip()
 

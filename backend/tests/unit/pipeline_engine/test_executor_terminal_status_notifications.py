@@ -658,3 +658,165 @@ async def test_finalize_verdict_publish_skipped_for_a_non_blocked_eval_failure()
         )
 
     write.assert_not_awaited()
+
+
+# ---------------------------------------------------------------------------
+# FAR-2888: a policy-gate pin-mismatch hard stop publishes after its commit
+#
+# The pin check terminalizes the run (``eval_failed`` / ``eval_blocked``) and
+# returns from ``execute`` / ``resume`` BEFORE finalize, so it never reaches the
+# shared finalization tail. The terminal verdict must STILL be published, and
+# only after the terminalizing transaction committed.
+# ---------------------------------------------------------------------------
+
+
+def _make_tracking_session_factory(snapshot: Any, committed: dict[str, bool]) -> MagicMock:
+    """A session factory whose ``begin().__aexit__`` records a committed write."""
+    session = AsyncMock(spec=AsyncSession)
+
+    def _begin() -> Any:
+        @asynccontextmanager
+        async def _cm() -> Any:
+            yield None
+            committed["value"] = True
+
+        return _cm()
+
+    session.begin = MagicMock(side_effect=_begin)
+    result = MagicMock()
+    result.scalars.return_value.first.return_value = snapshot
+    session.execute = AsyncMock(return_value=result)
+
+    @asynccontextmanager
+    async def _ctx() -> Any:
+        yield session
+
+    return MagicMock(side_effect=lambda: _ctx())
+
+
+def _recording_verdict_hub(committed: dict[str, bool]) -> tuple[MagicMock, AsyncMock, list[bool]]:
+    """A hub whose ``write`` records whether the block had committed yet."""
+    observed: list[bool] = []
+
+    async def _write(payload: Any) -> dict[str, Any]:
+        observed.append(committed["value"])
+        return {"check": {"state": payload.data.get("state")}}
+
+    connector = MagicMock()
+    connector.write = AsyncMock(side_effect=_write)
+    hub = MagicMock()
+    hub.get = MagicMock(return_value=connector)
+    return hub, connector.write, observed
+
+
+@pytest.mark.asyncio
+async def test_execute_policy_pin_mismatch_publishes_the_terminal_verdict() -> None:
+    instance_id = uuid.uuid4()
+    snapshot = _verdict_snapshot(instance_id=instance_id)
+    hub, write = _recording_hub()
+    executor = _executor_with_verdict_publisher(snapshot, hub)
+    halted = _run_row(
+        status="eval_failed",
+        error_code="eval_blocked",
+        input_payload={"repo": "acme/thing", "sha": "deadbeef"},
+        error_detail="policy gate 'fast-lane' changed since snapshot",
+    )
+    executor._execute_load_and_validate = AsyncMock(return_value=(MagicMock(), MagicMock(), snapshot, {"nodes": []}, {}))  # type: ignore[method-assign]
+    executor._execute_policy_gate_pin = AsyncMock(return_value=halted)  # type: ignore[method-assign]
+
+    with _publisher_boundary(teardown=AsyncMock(), log=MagicMock()):
+        returned = await executor.execute(run_id=uuid.uuid4(), org_id=_ORG_ID, input_payload={})
+
+    assert returned is halted
+    write.assert_awaited_once()
+    payload = write.await_args.args[0]
+    assert payload.resource == "commit_status"
+    assert payload.data["state"] == "failure"
+    assert payload.data["repo"] == "acme/thing"
+    assert payload.data["sha"] == "deadbeef"
+    assert "fast-lane" in payload.data["description"]
+
+
+@pytest.mark.asyncio
+async def test_execute_policy_pin_mismatch_publish_failure_leaves_committed_status() -> None:
+    hub, write = _recording_hub()
+    write.side_effect = RuntimeError("connector down")
+    executor = _executor_with_verdict_publisher(_verdict_snapshot(instance_id=uuid.uuid4()), hub)
+    halted = _run_row(status="eval_failed", error_code="eval_blocked", error_detail="pin mismatch")
+    executor._execute_load_and_validate = AsyncMock(return_value=(MagicMock(), MagicMock(), MagicMock(), {}, {}))  # type: ignore[method-assign]
+    executor._execute_policy_gate_pin = AsyncMock(return_value=halted)  # type: ignore[method-assign]
+    log = MagicMock()
+
+    with _publisher_boundary(teardown=AsyncMock(), log=log):
+        returned = await executor.execute(run_id=uuid.uuid4(), org_id=_ORG_ID, input_payload={})
+
+    assert returned is halted
+    assert returned.status == "eval_failed"
+    assert returned.error_code == "eval_blocked"
+    write.assert_awaited_once()
+    assert log.exception.call_args.args[0] == "pipeline.terminal_verdict_publish_failed"
+
+
+@pytest.mark.asyncio
+async def test_resume_policy_pin_mismatch_publishes_after_the_phase_one_commit() -> None:
+    snapshot = _verdict_snapshot(instance_id=uuid.uuid4())
+    committed: dict[str, bool] = {"value": False}
+    hub, write, observed = _recording_verdict_hub(committed)
+    executor = PipelineExecutor(MagicMock())
+    executor._session_factory = _make_tracking_session_factory(snapshot, committed)  # type: ignore[assignment]
+    executor._init_connector_hub = AsyncMock(return_value=hub)  # type: ignore[method-assign]
+    halted = _run_row(
+        status="eval_failed",
+        error_code="eval_blocked",
+        input_payload={},
+        error_detail="policy gate 'fast-lane' changed since snapshot",
+    )
+    executor._resume_load_and_validate = AsyncMock(return_value=(halted, None, None, None))  # type: ignore[method-assign]
+
+    with _publisher_boundary(teardown=AsyncMock(), log=MagicMock()):
+        returned = await executor.resume(
+            run_id=uuid.uuid4(),
+            org_id=_ORG_ID,
+            resume_data={},
+            claim_token=None,
+            expected_claim_status=None,
+            check_sandbox_capacity=False,
+        )
+
+    assert returned is halted
+    # The publish observed the Phase 1 transaction already committed.
+    assert observed == [True]
+    write.assert_awaited_once()
+    payload = write.await_args.args[0]
+    assert payload.data["state"] == "failure"
+    assert "fast-lane" in payload.data["description"]
+
+
+@pytest.mark.asyncio
+async def test_resume_policy_pin_mismatch_publish_failure_leaves_committed_status() -> None:
+    snapshot = _verdict_snapshot(instance_id=uuid.uuid4())
+    committed: dict[str, bool] = {"value": False}
+    hub, write, _observed = _recording_verdict_hub(committed)
+    write.side_effect = RuntimeError("connector down")
+    executor = PipelineExecutor(MagicMock())
+    executor._session_factory = _make_tracking_session_factory(snapshot, committed)  # type: ignore[assignment]
+    executor._init_connector_hub = AsyncMock(return_value=hub)  # type: ignore[method-assign]
+    halted = _run_row(status="eval_failed", error_code="eval_blocked", error_detail="pin mismatch")
+    executor._resume_load_and_validate = AsyncMock(return_value=(halted, None, None, None))  # type: ignore[method-assign]
+    log = MagicMock()
+
+    with _publisher_boundary(teardown=AsyncMock(), log=log):
+        returned = await executor.resume(
+            run_id=uuid.uuid4(),
+            org_id=_ORG_ID,
+            resume_data={},
+            claim_token=None,
+            expected_claim_status=None,
+            check_sandbox_capacity=False,
+        )
+
+    assert returned is halted
+    assert returned.status == "eval_failed"
+    assert returned.error_code == "eval_blocked"
+    write.assert_awaited_once()
+    assert log.exception.call_args.args[0] == "pipeline.terminal_verdict_publish_failed"

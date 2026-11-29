@@ -153,15 +153,26 @@ merge stays blocked either way, because a required check that was never reported
 is not satisfied. Without the opt-in the pull request shows a missing check
 rather than a red one with a reason.
 
+A guardrail block applied at the ingestion edge, where a webhook payload is
+refused before dispatch and the run is created terminal, does not publish a
+hard-stop verdict yet. That path has no post-commit publisher seam without
+changing the many run-creation callers, and the engine deliberately never
+publishes before the terminal run write commits. The limitation is explicit:
+the hard-stop publisher described below covers terminal blocks reached after
+dispatch and the policy-gate pin-mismatch path, not an ingestion-edge refusal.
+
 ## Hard-stop verdicts: the engine publishes
 
 A `block` eval or guardrail gate raises `EvalBlockedError` /
 `GuardrailBlockedError` and terminalizes the run as `eval_failed` with
 `error_code=eval_blocked`. The graph ends there, so no downstream node, the
 "publish failure" node above included, can run. Since FAR-2888 the engine
-publishes the verdict itself from its single post-commit finalization tail (the
-one path `execute()` and `resume()` both converge on), after the terminal status
-has committed:
+publishes the verdict itself once the terminal status has committed. For a gate
+that ends the graph, that is the single post-commit finalization tail (the one
+path `execute()` and `resume()` both converge on); a policy-gate pin-mismatch
+hard stop (which returns from `execute()` / `resume()` before finalize)
+publishes from the entry point immediately after its own terminalizing
+transaction commits, never before it:
 
 ```text
 run commits eval_failed / eval_blocked
@@ -200,10 +211,11 @@ The contract, in full:
   rather than being ignored. A newly created pipeline has no graph, so a create
   that carries `terminal_verdict` is refused: save the graph first (apply below
   does), then set the defaults, or send the graph and the defaults in one
-  `PATCH /api/v1/pipelines/{id}`. The same gate runs on the REST graph writes
-  (`PUT /{id}/graph` and the `graph_json` form of `PATCH /{id}`), so an edit that
-  removes or re-types the publisher node is refused while the opt-in is still
-  set.
+  `PATCH /api/v1/pipelines/{id}`. The same gate runs on EVERY graph write — the
+  REST full-replace (`PUT /{id}/graph`), the `graph_json` form of `PATCH
+  /{id}`, the node-conversion save (`convert-to-agent` / `revert-to-manual`) and
+  the MCP full-graph replacement — so an edit that removes or re-types the
+  publisher node is refused while the opt-in is still set.
 - **Snapshot, not live pipeline.** The publisher reads the graph and the setting
   from the run's frozen `pipeline_snapshots` row. Editing the pipeline after a
   run started never changes what that run published.

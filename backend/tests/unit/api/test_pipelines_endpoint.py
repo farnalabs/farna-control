@@ -3688,3 +3688,48 @@ def test_replace_graph_rejects_dropping_the_terminal_verdict_publisher(client: T
     assert resp.status_code == 422
     assert "terminal_verdict" in resp.json()["detail"]
     replace.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_save_locked_graph_rejects_a_conversion_that_drops_the_terminal_verdict_publisher() -> None:
+    """The single node-conversion save chokepoint runs the terminal-verdict gate.
+
+    ``convert-to-agent`` and ``revert-to-manual`` both persist through
+    ``_save_locked_graph``; a conversion whose persisted graph no longer resolves
+    the pipeline's ``terminal_verdict`` opt-in must be refused 422 (parity with
+    the sibling ``PUT /graph`` / ``PATCH /{id}`` paths) and must never reach the
+    write. The publisher is a connector node a conversion cannot address
+    directly, so the gate is proven here at the chokepoint itself: the converted
+    node list omits the configured publisher.
+    """
+    from farna.api.routes.pipelines import _save_locked_graph
+    from farna.auth.jwt import TenantPrincipal
+
+    session = AsyncMock()
+    principal = TenantPrincipal(
+        username="conversion-test",
+        organisation_id=_ORG_ID,
+        account_id=_USER_ID,
+        org_role="admin",
+    )
+    converted_node = {"id": str(uuid.uuid4()), "node_type": "agent", "agent_id": str(uuid.uuid4())}
+
+    with (
+        patch("farna.api.routes.pipelines._save_graph", new=AsyncMock()) as save,
+        pytest.raises(HTTPException) as exc,
+    ):
+        await _save_locked_graph(
+            session,
+            pipeline_id=_PIPELINE_ID,
+            org_id=_ORG_ID,
+            principal=principal,
+            pipeline_owner_team_id=None,
+            nodes=[converted_node],
+            edges=[],
+            run_context_defaults={"terminal_verdict": {"node_id": "publish-verdict"}},
+        )
+
+    assert exc.value.status_code == 422
+    assert "terminal_verdict" in exc.value.detail
+    assert "not a node in the pipeline graph" in exc.value.detail
+    save.assert_not_awaited()

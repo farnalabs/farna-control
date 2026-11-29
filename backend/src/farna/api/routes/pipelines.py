@@ -108,7 +108,7 @@ from farna.core.pipeline_engine.scatter_join import (
 )
 from farna.core.pipeline_engine.terminal_publisher import (
     TerminalVerdictConfigError,
-    resolve_terminal_verdict_target,
+    assert_terminal_verdict_valid,
 )
 from farna.core.release_channels import VALID_RELEASE_CHANNELS
 from farna.core.reports.quality_report import (
@@ -3501,7 +3501,7 @@ def _reject_invalid_terminal_verdict(
     save-time answer and the run-time answer can never disagree.
     """
     try:
-        resolve_terminal_verdict_target({"nodes": list(nodes)}, run_context_defaults)
+        assert_terminal_verdict_valid({"nodes": list(nodes)}, run_context_defaults)
     except TerminalVerdictConfigError as exc:
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
@@ -6613,6 +6613,7 @@ async def _save_locked_graph(
     environment_profile_id: uuid.UUID | None = None,
     nodes: list[dict[str, Any]],
     edges: list[Any],
+    run_context_defaults: dict[str, Any] | None = None,
 ) -> tuple[list[dict[str, Any]], list[Any], list[GraphValidationIssue]] | None:
     """Persist a locked node-conversion graph via the shared save path.
 
@@ -6626,6 +6627,13 @@ async def _save_locked_graph(
     graph-write endpoints run (``replace_pipeline_graph_endpoint``,
     ``_apply_graph_update``), in the same order, around the same write:
 
+    0. ``_reject_invalid_terminal_verdict`` - 422 when a persisted
+       ``run_context_defaults.terminal_verdict`` no longer resolves against
+       the graph this conversion is about to save (a conversion that removes
+       or re-types the configured publisher would otherwise leave a config the
+       runtime publisher can only reject at terminalization). ``run_context_defaults``
+       is the pipeline's STORED defaults, supplied by the caller from the locked
+       row (``None`` = not supplied, no opt-in to validate),
     1. ``_enforce_connector_team_bindings`` - 409 ``connector_team_mismatch``
        for a team-private connector bound from outside its owner team (an
        org-visibility connector is shared across the organisation and is never
@@ -6639,10 +6647,11 @@ async def _save_locked_graph(
        codes raise 422 and roll the write back, and whatever non-blocking
        (advisory) issues survive that gate are returned to the caller.
 
-    Steps 1-2 run BEFORE the write and 4 after it, exactly as the siblings
+    Steps 0-2 run BEFORE the write and 4 after it, exactly as the siblings
     order them. Without them a convert-to-agent request could persist a
     cross-team connector binding or a scope-widening node that PUT /graph
-    rejects.
+    rejects, or strand the terminal-verdict opt-in on a graph that no longer
+    satisfies it.
 
     Advisory issues are both LOGGED and RETURNED: the log keeps the existing
     server-side trace, and the return lets the conversion endpoints surface
@@ -6651,6 +6660,11 @@ async def _save_locked_graph(
     changes no rejection path.
     """
     connector_bindings = extract_connector_bindings(nodes)
+    # FAR-2888: the conversion save must keep the pipeline's terminal-verdict
+    # opt-in resolvable against the graph it persists (parity with the sibling
+    # graph-write endpoints). ``run_context_defaults`` is the STORED defaults
+    # from the locked row; ``None`` means the caller did not supply them.
+    _reject_invalid_terminal_verdict(run_context_defaults, nodes=nodes)
     await _enforce_connector_team_bindings(session, org_id, pipeline_owner_team_id, connector_bindings)
     _schema_pins, model_backend_pins = await _resolve_graph_references(
         session,
@@ -6899,6 +6913,7 @@ async def convert_node_to_agent_endpoint(
                 environment_profile_id=getattr(locked, "environment_profile_id", None),
                 nodes=nodes,
                 edges=edges,
+                run_context_defaults=locked.run_context_defaults,
             )
     except SnapshotLockNotAvailableError as exc:
         # FAR-1810: the conversion's edit snapshot lost its bounded lock race —
@@ -7012,6 +7027,7 @@ async def revert_node_to_manual_endpoint(
                 environment_profile_id=getattr(locked, "environment_profile_id", None),
                 nodes=nodes,
                 edges=edges,
+                run_context_defaults=locked.run_context_defaults,
             )
     except SnapshotLockNotAvailableError as exc:
         # FAR-1810: the revert's edit snapshot lost its bounded lock race —

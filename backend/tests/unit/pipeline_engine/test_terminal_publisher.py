@@ -246,3 +246,23 @@ class TestMergeRuleParity:
 
         assert payload.resource == resource
         assert {key: value for key, value in payload.data.items() if key not in forced} == {key: value for key, value in engine_data.items() if key not in forced}
+
+
+class TestAssertTerminalVerdictValid:
+    """The shared save-time gate (REST + MCP + the node-conversion chokepoint)."""
+
+    def test_absent_config_is_valid(self) -> None:
+        from farna.core.pipeline_engine.terminal_publisher import assert_terminal_verdict_valid
+
+        assert_terminal_verdict_valid(_graph(binding=_binding()), {})
+
+    def test_valid_config_is_valid(self) -> None:
+        from farna.core.pipeline_engine.terminal_publisher import assert_terminal_verdict_valid
+
+        assert_terminal_verdict_valid(_graph(binding=_binding()), _defaults())
+
+    def test_malformed_config_raises(self) -> None:
+        from farna.core.pipeline_engine.terminal_publisher import assert_terminal_verdict_valid
+
+        with pytest.raises(TerminalVerdictConfigError, match="not a node in the pipeline graph"):
+            assert_terminal_verdict_valid(_graph(binding=_binding()), _defaults(node_id="gone"))
