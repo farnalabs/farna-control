@@ -15,7 +15,9 @@ cover every route: a broad sweep belongs to the schema-freshness gate; this is
 the executable proof that a wire key and its declared type agree end-to-end.
 A sample entry may be a WRITE route (``request_json`` + optional
 ``request_path``/``expected_status``); its live case runs against a fresh org
-so the row it creates never perturbs the shared test org.
+so the row it creates never perturbs the shared test org. A route whose live
+call would need request state that fixed sample does not build is listed in
+``CONTRACT_SAMPLED_ROUTES`` instead and validated deterministically only.
 
 Because a fixed sample would never touch the route a PR actually changed, the
 sample is paired with a RATCHET. The inventory is every operation in the app's
@@ -96,19 +98,24 @@ API_SOURCE_PREFIX = "backend/src/farna/api/"
 #: The OpenAPI path-item keys that name an operation.
 _OPENAPI_METHODS = frozenset({"get", "put", "post", "delete", "options", "head", "patch", "trace"})
 
-#: The sample. Every entry must keep a response model AND a generated
-#: frontend type; ``test_sampled_routes_have_a_generated_frontend_type``
-#: enforces that, so a route that loses either drops out loudly.
-#:
-#: The GET entries are also called live against Postgres (see
-#: ``test_live_response_matches_openapi_and_generated_type``). A write entry
-#: carries a ``request_path`` (path parameters materialised), a
-#: ``request_json`` body and an ``expected_status`` so it can be called live
-#: against its own freshly seeded org (``write_org``), while its response
-#: schema and generated frontend type are also checked deterministically
-#: against ``SAMPLE_PAYLOADS``.
+#: The simplest library primitive (a seeded row) the write samples build from.
 _SIMPLEST_WORKFLOW_ID = "00000000-0000-0000-0000-000000000071"
 
+#: The LIVE sample. EVERY entry here is called against Postgres through the real
+#: app by ``test_live_response_matches_openapi_and_generated_type`` and its
+#: response is checked live against both the OpenAPI schema and the generated
+#: frontend type (and, deterministically, against ``SAMPLE_PAYLOADS``). Every
+#: entry must also keep a response model AND a generated frontend type;
+#: ``test_sampled_routes_have_a_generated_frontend_type`` enforces that, so a
+#: route that loses either drops out loudly.
+#:
+#: A write entry carries the ``request_json`` body the call needs (and, when the
+#: path takes a parameter, a ``request_path`` with it materialised) plus an
+#: ``expected_status`` so it can run against its own freshly seeded org
+#: (``write_org``). A route whose live call needs request state this sample
+#: deliberately does not build belongs in ``CONTRACT_SAMPLED_ROUTES`` instead,
+#: never here without its request keys - an entry here without them would claim
+#: a live call that cannot run.
 SAMPLED_ROUTES: tuple[dict[str, Any], ...] = (
     {"path": "/api/v1/me", "method": "get", "operation_id": "me_api_v1_me_get"},
     {"path": "/api/v1/auth/me", "method": "get", "operation_id": "me_api_v1_auth_me_get"},
@@ -130,11 +137,6 @@ SAMPLED_ROUTES: tuple[dict[str, Any], ...] = (
         "expected_status": 201,
     },
     {
-        "path": "/api/v1/lifecycle-maps/{lifecycle_map_id}/journeys/self-report",
-        "method": "post",
-        "operation_id": "self_report_journeys_endpoint_api_v1_lifecycle_maps__lifecycle_map_id__journeys_self_report_post",
-    },
-    {
         # FAR-2919 changed ``create_profile`` (the owner-team gate).
         "path": "/api/v1/environment-profiles",
         "method": "post",
@@ -152,13 +154,18 @@ SAMPLED_ROUTES: tuple[dict[str, Any], ...] = (
     },
 )
 
-#: CONTRACT-ONLY samples: mutation routes covered by the deterministic
-#: OpenAPI + generated-frontend-type checks but NOT called live. A live call
-#: would need a seeded collection + install (a real DB round trip) just to reach
-#: a 2xx, which a fixed-sample harness cannot do without per-route fixtures. The
-#: ratchet still demands a case for a changed handler, so these declare the
-#: route + a representative response payload; a wire-shape drift still fails the
-#: deterministic checks below, which is the defect class the ratchet exists for.
+#: CONTRACT-ONLY samples: routes covered by the deterministic OpenAPI +
+#: generated-frontend-type checks (against ``SAMPLE_PAYLOADS``) and NOT called
+#: live. A live call would need request state a fixed sample cannot build
+#: without per-route fixtures - a seeded collection + install to reach a 2xx, or
+#: a lifecycle map + journey row + a self-report payload. The ratchet still
+#: demands a case for a changed handler, so these declare the route and a
+#: representative response payload; a wire-shape drift fails the deterministic
+#: checks below, which is the defect class the ratchet exists for. Such an entry
+#: counts as a round-trip CASE for the ratchet but is NOT live coverage, so it
+#: carries no ``request_path``/``request_json``: a live-call key here would claim
+#: a call ``test_live_response_matches_openapi_and_generated_type`` never makes
+#: (it parametrizes ``SAMPLED_ROUTES`` only).
 CONTRACT_SAMPLED_ROUTES: tuple[dict[str, str], ...] = (
     {
         "path": "/api/v1/libraries/collections/{primitive_id}/install",
@@ -179,6 +186,14 @@ CONTRACT_SAMPLED_ROUTES: tuple[dict[str, str], ...] = (
         "path": "/api/v1/libraries/collections/{primitive_id}/installs/{install_id}/update",
         "method": "get",
         "operation_id": "get_collection_update_endpoint_api_v1_libraries_collections__primitive_id__installs__install_id__update_get",
+    },
+    {
+        # FAR-2918 changed ``self_report_journeys_endpoint`` (the team-scope
+        # bound). Its live call needs a lifecycle map, a journey row to report
+        # against and a request body, none of which the fixed sample builds.
+        "path": "/api/v1/lifecycle-maps/{lifecycle_map_id}/journeys/self-report",
+        "method": "post",
+        "operation_id": "self_report_journeys_endpoint_api_v1_lifecycle_maps__lifecycle_map_id__journeys_self_report_post",
     },
 )
 
@@ -354,6 +369,12 @@ async def write_org(db_engine: Any) -> tuple[uuid.UUID, uuid.UUID]:
 
 _TS_PROP_RE = re.compile(r"([A-Za-z_$][\w$]*)(\?)?:")
 
+#: One ``operations[...]`` key in the generated schema: a bare operationId at
+#: 4-space indentation opening an object. Nested members are indented deeper, and
+#: the ``paths`` map below it keys quoted path strings, so this matches an
+#: operation boundary and nothing inside one.
+_TS_OPERATION_OPEN_RE = re.compile(r"^    [A-Za-z0-9_$]+: \{$", re.MULTILINE)
+
 
 # ---------------------------------------------------------------------------
 # OpenAPI side
@@ -439,28 +460,48 @@ def wire_mismatches(schema: dict[str, Any], node: dict[str, Any], value: Any, po
 # ---------------------------------------------------------------------------
 # Generated frontend type side
 # ---------------------------------------------------------------------------
+def _ts_operation_block(text: str, operation_id: str) -> str | None:
+    """The generated ``operations[...]`` object for *operation_id*, exactly its own block.
+
+    The block ends where the NEXT operation key starts. Operations are emitted
+    as 4-space-indented ``name: {`` keys under ``operations``, and every nested
+    member (``parameters``, ``requestBody``, ``responses``) is indented deeper,
+    so the first such line after the marker closes this operation. Bounding the
+    block this way - rather than searching a fixed byte window - means the
+    search can never bleed into the following operation.
+    """
+    marker = f"    {operation_id}: {{"
+    start = text.find(marker)
+    if start < 0:
+        return None
+    body_start = start + len(marker)
+    following = _TS_OPERATION_OPEN_RE.search(text, body_start)
+    end = following.start() if following else len(text)
+    return text[start:end]
+
+
 def _ts_operation_response_type(text: str, operation_id: str) -> str | None:
     """The named ``components["schemas"][...]`` type used by *operation_id*'s success response.
 
-    The search starts at the operation's ``responses:`` block, not at the
-    operation itself: a write operation declares its request body first, and
-    that body's ``application/json`` ref would otherwise be mistaken for the
-    response type. Statuses iterate in ascending order, so the first content
-    under ``responses:`` is the 2xx success model.
+    The search is bounded to the operation's OWN block (see
+    ``_ts_operation_block``) and starts at its ``responses:`` section:
+    a write operation declares its request body first, and that body's
+    ``application/json`` ref would otherwise be mistaken for the response type.
+    Statuses iterate in ascending order, so the first content under
+    ``responses:`` is the 2xx success model.
     """
-    start = text.find(f"    {operation_id}: {{")
-    if start < 0:
+    block = _ts_operation_block(text, operation_id)
+    if block is None:
         return None
-    window = text[start : start + 40000]
     # Anchor on the ``responses`` section: a POST operation declares its
     # ``requestBody`` content type BEFORE ``responses``, so an unanchored search
     # would return the request schema (e.g. ``JourneySelfReportRequest``) rather
     # than the 200 response schema. The first JSON content type after
     # ``responses:`` is the 200 body.
-    responses_start = window.find("responses: {")
+    responses_start = block.find("responses: {")
     if responses_start < 0:
         return None
-    match = re.search(r'"application/json": components\["schemas"\]\["([^"]+)"\]', window[responses_start:])
+    match = re.search(r'"application/json": components\["schemas"\]\["([^"]+)"\]', block[responses_start:])
     return match.group(1) if match else None
 
 
@@ -942,12 +983,38 @@ def test_sampled_routes_validate_a_representative_payload() -> None:
         node = _openapi_response_schema(app_schema, path, sample["method"])
         problems.extend(f"{sample['method'].upper()} {path}: {problem}" for problem in wire_mismatches(app_schema, node, payload))
     for sample in SAMPLED_ROUTES:
-        # A live write sample must carry a representative request payload; a
-        # non-GET entry without a ``request_path`` is validated
-        # deterministically only and is skipped by the live test.
-        if sample.get("request_path") and not sample.get("request_json"):
+        # Every entry in this set is called live, so a non-GET one must carry the
+        # body that call sends. A deterministic-only route belongs in
+        # ``CONTRACT_SAMPLED_ROUTES``: keeping the rule on the method (not on
+        # ``request_path``) means a future write sample cannot dodge both the
+        # live call and the payload check by omitting a key.
+        if sample["method"] != "get" and not sample.get("request_json"):
             problems.append(f"{sample['path']}: a live write sample needs a representative request payload")
     assert not problems, "\n".join(problems)
+
+
+def test_the_two_sample_sets_are_not_conflated() -> None:
+    """A contract-only sample must never claim a live call, and vice versa.
+
+    ``SAMPLED_ROUTES`` entries are ALL called live; ``CONTRACT_SAMPLED_ROUTES``
+    entries are validated deterministically only - the live test parametrizes
+    the former. Filing a route in both, or giving a contract-only entry the
+    ``request_path``/``request_json`` keys of a live call, would report coverage
+    the harness does not provide; the mirror-image mistake (a live write entry
+    with no payload) is caught by
+    ``test_sampled_routes_validate_a_representative_payload``.
+    """
+    live_ids = {f"{sample['method'].lower()} {sample['path']}" for sample in SAMPLED_ROUTES}
+    contract_only_ids = {f"{sample['method'].lower()} {sample['path']}" for sample in CONTRACT_SAMPLED_ROUTES}
+
+    assert not live_ids & contract_only_ids, f"listed in both sample sets: {sorted(live_ids & contract_only_ids)}"
+
+    live_call_keys = ("request_path", "request_json", "expected_status")
+    claims = sorted(f"{sample['method'].upper()} {sample['path']} declares {key}" for sample in CONTRACT_SAMPLED_ROUTES for key in live_call_keys if key in sample)
+    assert not claims, "CONTRACT_SAMPLED_ROUTES entries are never called live, so they must not declare live-call keys:\n  " + "\n  ".join(claims)
+
+    unvalidated = sorted(sample["path"] for sample in CONTRACT_SAMPLED_ROUTES if sample["path"] not in SAMPLE_PAYLOADS)
+    assert not unvalidated, "a contract-only sample with no SAMPLE_PAYLOADS entry has no deterministic check either:\n  " + "\n  ".join(unvalidated)
 
 
 def test_openapi_checker_reaches_nested_array_items() -> None:
@@ -1252,7 +1319,12 @@ def test_changed_api_routes_are_covered_or_baselined() -> None:
         pytest.skip(f"no {CHANGED_API_FILES_ENV} supplied - no API file changed, so there is nothing to ratchet")
 
     findings = ratchet_findings(api_inventory(), _covered_route_ids(), _load_roundtrip_baseline(), changed_handlers())
-    assert not findings, "A route whose handler changed or was added has no contract round-trip case:\n  " + "\n  ".join(findings) + "\nAdd it to SAMPLED_ROUTES (with a real payload). The baseline only covers routes that predate the mechanism and were not changed in this PR."
+    assert not findings, (
+        "A route whose handler changed or was added has no contract round-trip case:\n  " + "\n  ".join(findings) + "\nAdd it to SAMPLED_ROUTES (called live, so a write route needs request_json/request_path) or, if "
+        "its live call needs request state this sample does not build, to CONTRACT_SAMPLED_ROUTES "
+        "(deterministic only, with a SAMPLE_PAYLOADS entry). The baseline only covers routes that predate "
+        "the mechanism and were not changed in this PR."
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -1280,14 +1352,6 @@ async def test_live_response_matches_openapi_and_generated_type(
 ) -> None:
     """Call the real endpoint and check the live body against both contracts."""
     from farna.api.main import app
-
-    # A non-GET entry without a ``request_path`` is validated deterministically
-    # (response schema + generated type + sample payload) instead: its live call
-    # needs request fixtures the tiny sample deliberately does not build.
-    if sample["method"] != "get" and not sample.get("request_path"):
-        pytest.skip(
-            f"{sample['method'].upper()} {sample['path']} is validated deterministically rather than by the live sample, which does not build the request state it needs.",
-        )
 
     url = sample.get("request_path", sample["path"])
     # A write sample needs a real, freshly materialised row and therefore its

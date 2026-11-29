@@ -212,7 +212,7 @@ skipping.
 ## 2. Contract round-trip
 
 `backend/tests/integration/test_contract_roundtrip.py` calls a small, explicit
-sample of GET routes through the ASGI app against Postgres and checks each live
+sample of routes through the ASGI app against Postgres and checks each live
 response against:
 
 1. the app's OpenAPI schema (types, required keys, no undeclared keys,
@@ -220,14 +220,16 @@ response against:
 2. the generated frontend type in `frontend/src/lib/api/schema.ts` (live keys
    are declared; required generated props are present).
 
-Three GET routes are also called live (`/api/v1/me`, `/api/v1/auth/me`,
-`/api/v1/me/settings`); what this adds is an *executed* response, not a mocked
-one. The sample can also carry a non-GET entry, which is validated
-deterministically instead of live: a POST that takes a path parameter and a
-request body needs request fixtures the tiny live sample deliberately does not
-build, so its response schema and generated frontend type are checked against
-`SAMPLE_PAYLOADS` without a call. Such an entry is still a round-trip case for
-the ratchet.
+Every entry in `SAMPLED_ROUTES` is called live - the three GET routes
+(`/api/v1/me`, `/api/v1/auth/me`, `/api/v1/me/settings`) plus the write entries
+described below - and what this adds is an *executed* response, not a mocked
+one. A route whose live call needs request state the sample deliberately does
+not build (a lifecycle map, a journey row, a request body) is listed in
+`CONTRACT_SAMPLED_ROUTES` instead: it is validated deterministically against its
+response schema and generated frontend type using `SAMPLE_PAYLOADS`, with no
+call made. That entry is a declared round-trip CASE for the ratchet, but it is
+**not live coverage**, so it carries no `request_path`/`request_json` - a
+live-call key there would claim a call the live test never makes.
 
 A WRITE route (a request body, a seeded row, a created resource) is a sample
 entry too: it carries `request_json` plus an optional `request_path` (to fill a
@@ -253,7 +255,8 @@ through `FARNA_CONTRACT_BASE_REF`. The test runs
 range to the handler function that encloses it (decorators included, so rotating
 `@router.post` to `@router.put` counts; a whole new handler arrives as added
 lines). A route whose handler changed or was added must have a round-trip case:
-a `SAMPLED_ROUTES` entry (a live GET, or a write route with its request payload).
+a `SAMPLED_ROUTES` entry (called live - a GET, or a write route with its request
+keys) or a `CONTRACT_SAMPLED_ROUTES` entry (validated deterministically only).
 
 Handler granularity is the point. The first version compared MODULES, and the
 baseline listed 682 of the 685 routes, so the control was inert: it either
@@ -269,9 +272,10 @@ route is baselined.
 
 CI runs it in `contract-roundtrip`, named **"Contract round-trip ratchet
 (sampled live routes)"** because it is narrower than "every changed route": the
-live call is still a GET-route sample, while a non-GET case is validated
-deterministically. The ratchet is what guarantees a changed route is either
-covered or explicitly declared uncovered.
+live call is still the fixed `SAMPLED_ROUTES` sample (GET routes plus the write
+entries), while a `CONTRACT_SAMPLED_ROUTES` case is validated deterministically
+and is not live coverage. The ratchet is what guarantees a changed route is
+either covered or explicitly declared uncovered.
 
 ### Limitations, stated plainly
 
