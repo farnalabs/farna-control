@@ -6584,10 +6584,11 @@ export interface paths {
          *     different installed version answers 422 directing the caller to the
          *     collection upgrade flow.
          *
-         *     A ``library_collection`` install is gated on the ``library_collection``
-         *     feature flag exactly like the collection routes; a ``pipeline_template`` or
-         *     a legacy ``workflow`` stays ungated so onboarding works on a default
-         *     organisation.
+         *     Installing a ``library_collection`` is CONSUMPTION, so — exactly like the
+         *     collection install/uninstall routes (FAR-2839) — it is NOT gated by the
+         *     default-off ``library_collection`` flag, which gates authoring only. A
+         *     ``pipeline_template``, a legacy ``workflow`` and a shipped collection all
+         *     stay installable on a default organisation.
          */
         post: operations["onboarding_pipeline_endpoint_api_v1_libraries__primitive_id__onboarding_pipeline_post"];
         delete?: never;
