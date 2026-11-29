@@ -165,30 +165,6 @@
       "entry": "docs/product-map/build/dashboard.md",
       "reason": "behaviour text names no test; only code paths (or nothing) are cited"
     },
-    "db-abstraction-core-01": {
-      "entry": "docs/product-map/core/db-abstraction-core.md",
-      "reason": "behaviour text names no test; only code paths (or nothing) are cited"
-    },
-    "db-abstraction-core-02": {
-      "entry": "docs/product-map/core/db-abstraction-core.md",
-      "reason": "behaviour text names no test; only code paths (or nothing) are cited"
-    },
-    "db-abstraction-core-03": {
-      "entry": "docs/product-map/core/db-abstraction-core.md",
-      "reason": "behaviour text names no test; only code paths (or nothing) are cited"
-    },
-    "db-abstraction-core-04": {
-      "entry": "docs/product-map/core/db-abstraction-core.md",
-      "reason": "behaviour text names no test; only code paths (or nothing) are cited"
-    },
-    "db-abstraction-core-05": {
-      "entry": "docs/product-map/core/db-abstraction-core.md",
-      "reason": "behaviour text names no test; only code paths (or nothing) are cited"
-    },
-    "db-abstraction-core-06": {
-      "entry": "docs/product-map/core/db-abstraction-core.md",
-      "reason": "behaviour text names no test; only code paths (or nothing) are cited"
-    },
     "deployment-drain-10": {
       "entry": "docs/product-map/infra/deployment-drain.md",
       "reason": "behaviour text names no test; only code paths (or nothing) are cited"
@@ -2120,7 +2096,7 @@
     "library-06": "0bcc6d37a9ca1e6a",
     "library-07": "0fbfb95ed0c2870f",
     "library-08": "0b78c176499c6863",
-    "library-09": "ea54211c681f4a2f",
+    "library-09": "eb85590e86396423",
     "library-10": "3bbd793c3df59b86",
     "library-11": "2678cc54245fcb01",
     "library-collections-01": "e83447617cd4890d",

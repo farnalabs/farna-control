@@ -135,10 +135,10 @@ describe('LibraryView', () => {
     }
 
     await openDropdown()
-    await checkboxAt(1).trigger('change') // workflow
+    await checkboxAt(1).setValue(true) // workflow
     await nextTick()
     await openDropdown()
-    await checkboxAt(2).trigger('change') // agent
+    await checkboxAt(2).setValue(true) // agent
     await nextTick()
 
     const lastCall = getMock.mock.calls.at(-1)!
