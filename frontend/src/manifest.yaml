@@ -1578,6 +1578,9 @@ elements:
         type: element
         dynamic_testid: false
     /admin/air-gap:
+      - testid: air-gap-mode-live
+        type: element
+        dynamic_testid: false
       - testid: air-gap-loading
         type: element
         dynamic_testid: false
@@ -1616,9 +1619,6 @@ elements:
         dynamic_testid: false
       - testid: air-gap-runtime-config-note
         type: element
-        dynamic_testid: false
-      - testid: air-gap-runtime-config-link
-        type: link
         dynamic_testid: false
       - testid: air-gap-read-only-note
         type: element
@@ -8119,9 +8119,9 @@ features:
         description: Read-only air-gap readiness report for the curated in-perimeter registry
         status: covered
         behaviours:
-            - "[x] The read-only /admin/air-gap page reports the air-gap mode state and all eight registration categories (forge, ci, issues, quality, secrets, observability, models, notifications), each with the curated in-perimeter ids this instance can offer or an explicit gap reason, for an admin on any plan (GET /api/v1/admin/air-gap/readiness, org.config viewer read, community tier with an explicit [admin] role); the page states that the toggle is set through Runtime Config (/admin/runtime-config) and that existing configured instances are never listed, changed or hidden here (frontend/src/views/AdminAirGapView.vue, backend/src/farna/api/routes/air_gap.py, docs/product-map/admin/air-gap.md)"
+            - "[x] The read-only /admin/air-gap page reports the air-gap mode state and all eight registration categories (forge, ci, issues, quality, secrets, observability, models, notifications), each with the curated in-perimeter ids this instance can offer or an explicit gap reason, for an admin on any plan (GET /api/v1/admin/air-gap/readiness, org.config viewer read, community tier with an explicit [admin] role); the page names the FARNA_CONTROL_AIR_GAP_MODE setting and states a system administrator sets it on the Runtime Config page (/settings/runtime-config), with no link to a route an ordinary org admin cannot open; its read-only note is exact — while the mode is on the connector-type and model-provider catalogues and environment-profile listings are filtered to in-perimeter entries, while stored connector instances and model backends are never listed or changed here (frontend/src/views/AdminAirGapView.vue, backend/src/farna/api/routes/air_gap.py, docs/product-map/admin/air-gap.md)"
             - "[x] The readiness payload is the STATIC curated registry, not configured instances: each category carries `available` curated ids (empty for a known-gap category) and every category with no capable entry carries a `gap` reason that is also present in `known_gaps`; the response reads the same hot-reloadable air-gap toggle that filters the catalogue and environment-profile listings (backend/src/farna/api/routes/air_gap.py, backend/src/farna/core/air_gap.py)"
-            - "[x] The page renders loading, error-with-retry and empty states, announces the mode state in a polite live region, and presents the categories in a table with a caption and scoped headers so a gap is never conveyed by colour alone (frontend/src/views/AdminAirGapView.vue, frontend/src/__tests__/AdminAirGapView.spec.ts)"
+            - "[x] The page renders loading (announced with accessible text), error-with-retry and empty states; announces the mode state through a persistent polite live region that exists before the read resolves; presents the categories in a table with a caption and scoped column and row headers so a gap is never conveyed by colour alone; and falls back to the payload's known_gaps map when a per-category gap is absent and to the raw category id when no label key exists (frontend/src/views/AdminAirGapView.vue, frontend/src/__tests__/AdminAirGapView.spec.ts)"
     feat-pipelines:
         description: Visual pipeline editor, composite editor, and node categories
         status: covered

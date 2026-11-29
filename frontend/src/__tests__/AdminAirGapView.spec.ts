@@ -43,19 +43,8 @@ const readinessPayload = {
   },
 }
 
-/** RouterLink is globally registered in the app, so it is stubbed here (the
- *  house pattern) and exposes the destination through `href`. */
 function mountView() {
-  return mount(AdminAirGapView, {
-    global: {
-      stubs: {
-        RouterLink: {
-          props: ['to'],
-          template: '<a :href="to"><slot /></a>',
-        },
-      },
-    },
-  })
+  return mount(AdminAirGapView)
 }
 
 function resolveGet(payload: unknown): void {
@@ -67,13 +56,15 @@ describe('AdminAirGapView', () => {
     vi.clearAllMocks()
   })
 
-  it('renders a loading region before the read resolves', async () => {
+  it('renders a loading region before the read resolves and announces it', async () => {
     getMock().mockReturnValue(new Promise(() => {}))
 
     const wrapper = mountView()
     await flushPromises()
 
-    expect(wrapper.find('[data-testid="air-gap-loading"]').exists()).toBe(true)
+    const loading = wrapper.get('[data-testid="air-gap-loading"]')
+    expect(loading.attributes('aria-live')).toBe('polite')
+    expect(loading.text()).toContain('Loading air-gap readiness')
     expect(wrapper.find('[data-testid="air-gap-table"]').exists()).toBe(false)
   })
 
@@ -108,6 +99,35 @@ describe('AdminAirGapView', () => {
     expect(secretsRow!.get('[data-testid="air-gap-available"]').text()).toContain('None available')
   })
 
+  it("falls back to known_gaps when a category's own gap is absent", async () => {
+    resolveGet({
+      enabled: true,
+      categories: [{ category: 'notifications', available: [], gap: null }],
+      known_gaps: { notifications: 'Fallback reason sourced from known_gaps.' },
+    })
+
+    const wrapper = mountView()
+    await flushPromises()
+
+    const statusText = wrapper.get('[data-testid="air-gap-status"]').text()
+    expect(statusText).toContain('Known gap')
+    expect(statusText).toContain('Fallback reason sourced from known_gaps.')
+  })
+
+  it('renders an unknown category id unchanged', async () => {
+    resolveGet({
+      enabled: true,
+      categories: [{ category: 'mystery-category', available: ['mystery-entry'], gap: null }],
+      known_gaps: {},
+    })
+
+    const wrapper = mountView()
+    await flushPromises()
+
+    expect(wrapper.get('[data-testid="air-gap-category"]').text()).toBe('mystery-category')
+    expect(wrapper.get('[data-testid="air-gap-available"]').text()).toContain('mystery-entry')
+  })
+
   it('reports the disabled state from the readiness payload', async () => {
     resolveGet({ ...readinessPayload, enabled: false })
 
@@ -135,16 +155,74 @@ describe('AdminAirGapView', () => {
     expect(getMock()).toHaveBeenCalledTimes(2)
   })
 
-  it('links to Runtime Config and states the view is read-only', async () => {
+  it('announces the mode through a persistent live region that exists before the read resolves', async () => {
+    let resolveReadiness: ((value: unknown) => void) | undefined
+    getMock().mockReturnValue(
+      new Promise((resolve) => {
+        resolveReadiness = resolve
+      }),
+    )
+
+    const wrapper = mountView()
+    await flushPromises()
+
+    // The region must already be in the DOM (and empty) while the read is in
+    // flight, so the first resolve is an update rather than an insertion.
+    const live = wrapper.get('[data-testid="air-gap-mode-live"]')
+    expect(live.attributes('aria-live')).toBe('polite')
+    expect(live.text()).toBe('')
+
+    resolveReadiness?.({ data: readinessPayload, error: undefined })
+    await flushPromises()
+
+    expect(wrapper.get('[data-testid="air-gap-mode-live"]').text()).toContain('Air-gap mode is enabled')
+  })
+
+  it('exposes table caption and scoped column and row headers', async () => {
     resolveGet(readinessPayload)
 
     const wrapper = mountView()
     await flushPromises()
 
-    const link = wrapper.get('[data-testid="air-gap-runtime-config-link"]')
-    expect(link.attributes('href')).toBe('/admin/runtime-config')
-    expect(wrapper.get('[data-testid="air-gap-runtime-config-note"]').text()).toContain('Runtime Config')
-    expect(wrapper.get('[data-testid="air-gap-read-only-note"]').text()).toContain('read-only')
+    expect(wrapper.get('[data-testid="air-gap-table"] caption').text()).toBe(
+      'Air-gap readiness by registration category',
+    )
+
+    const columnHeaders = wrapper.findAll('[data-testid="air-gap-table"] thead th')
+    expect(columnHeaders).toHaveLength(3)
+    for (const header of columnHeaders) {
+      expect(header.element.tagName).toBe('TH')
+      expect(header.attributes('scope')).toBe('col')
+    }
+
+    const rowHeaders = wrapper.findAll('[data-testid="air-gap-category"]')
+    expect(rowHeaders.length).toBeGreaterThan(0)
+    for (const header of rowHeaders) {
+      expect(header.element.tagName).toBe('TH')
+      expect(header.attributes('scope')).toBe('row')
+    }
+  })
+
+  it('names the FARNA_CONTROL_AIR_GAP_MODE setting and offers no link to a restricted route', async () => {
+    resolveGet(readinessPayload)
+
+    const wrapper = mountView()
+    await flushPromises()
+
+    const note = wrapper.get('[data-testid="air-gap-runtime-config-note"]')
+    expect(note.text()).toContain('FARNA_CONTROL_AIR_GAP_MODE')
+    expect(note.text()).toContain('system administrator')
+    expect(note.text()).toContain('Runtime Config')
+
+    // No dead /admin/runtime-config route and no link an ordinary org admin
+    // cannot open (Runtime Config is system-admin + private-preview).
+    expect(wrapper.find('[data-testid="air-gap-runtime-config-link"]').exists()).toBe(false)
+    expect(wrapper.findAll('a[href="/admin/runtime-config"]')).toHaveLength(0)
+    expect(wrapper.findAll('a[href="/settings/runtime-config"]')).toHaveLength(0)
+
+    const readOnly = wrapper.get('[data-testid="air-gap-read-only-note"]')
+    expect(readOnly.text()).toContain('read-only')
+    expect(readOnly.text()).toContain('Stored connector instances and model backends')
   })
 
   it('renders an empty state when no categories are reported', async () => {
