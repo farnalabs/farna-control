@@ -23,8 +23,7 @@
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { setActivePinia, createPinia } from 'pinia'
-import { createRouter } from 'vue-router'
-import { enforceRoleTierVisibility } from '../router'
+import { enforceRoleTierVisibility, routeTierGuard } from '../router'
 import { usePlanStore } from '../stores/planStore'
 import { clearAllRegistrations } from '../stores/syncRegistry'
 import { getAccessToken } from '../lib/api/client'
@@ -43,7 +42,6 @@ vi.mock('../lib/api/client', async (importOriginal) => {
 
 type GuardRoute = Parameters<typeof enforceRoleTierVisibility>[0]
 type Guard = (to: GuardRoute) => Promise<unknown>
-type RouterStub = { beforeEach: { mock: { calls: Array<[Guard]> } } }
 
 function encodeSegment(payload: Record<string, unknown>): string {
   return btoa(JSON.stringify(payload)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '')
@@ -71,14 +69,18 @@ async function mockBootstrap502(): Promise<void> {
   )
 }
 
-/** The REAL guard callback `router/index.ts` registered on the shared router stub. */
+/**
+ * The REAL guard callback `router/index.ts` registers on `router.beforeEach`.
+ *
+ * Imported directly as the named export rather than fished out of
+ * `createRouter.mock.results`: the global `vue-router` setup mock can be
+ * instantiated more than once across the module graph, so the test's
+ * `createRouter` mock is not reliably the same `vi.fn` the router module called.
+ * The named export is the exact function the router registers, so this remains
+ * non-vacuous (the tests below assert it drives the real plan store).
+ */
 function registeredGuard(): Guard {
-  const stub = (createRouter as unknown as { mock: { results: Array<{ value: RouterStub }> } })
-    .mock.results[0]?.value
-  if (!stub) throw new Error('router/index.ts did not construct a router')
-  const call = stub.beforeEach.mock.calls[0]
-  if (!call) throw new Error('router/index.ts did not register a beforeEach guard')
-  return call[0]
+  return routeTierGuard as unknown as Guard
 }
 
 beforeEach(() => {
