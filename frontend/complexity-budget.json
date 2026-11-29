@@ -4,19 +4,19 @@
     "maxFunctionComplexity": 29
   },
   "frontend/src/views/EvalEditorView.vue": {
-    "lines": 2228
+    "lines": 2250
   },
   "frontend/src/views/ParameterSchemasView.vue": {
-    "lines": 1225
+    "lines": 1230
   },
   "frontend/src/views/PipelineEditorView.vue": {
-    "lines": 6887
+    "lines": 6811
   },
   "frontend/src/views/RunDetailView.vue": {
-    "lines": 2877,
+    "lines": 2884,
     "maxFunctionComplexity": 30
   },
   "frontend/src/views/SettingsTriggersView.vue": {
-    "lines": 1325
+    "lines": 1327
   }
 }
