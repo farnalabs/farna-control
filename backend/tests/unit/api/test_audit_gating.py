@@ -227,7 +227,7 @@ class TestSingleRunEvidenceIsFree:
             patch("farna.api.routes.audit._collect_pack_events", new=AsyncMock(return_value=([], False))),
             patch("farna.api.routes.audit.build_evidence_pack", return_value=pack),
         ):
-            resp = client_no_audit.get("/api/v1/admin/audit/evidence-pack")
+            resp = client_no_audit.get("/api/v1/admin/audit/evidence-pack", params={"run_id": str(_EVENT_ID)})
         assert resp.status_code == 200
         assert resp.json()["manifest"]["organisation_id"] == str(_ORG_ID)
 

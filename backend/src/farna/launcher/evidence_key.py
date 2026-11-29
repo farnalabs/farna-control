@@ -34,6 +34,7 @@ from __future__ import annotations
 import contextlib
 import logging
 import os
+import time
 from pathlib import Path
 
 from farna.core.crypto import generate_keypair
@@ -49,6 +50,11 @@ EVIDENCE_SIGNING_KEY_FILENAME = "evidence-signing-key.pem"
 EVIDENCE_SIGNING_KEY_FILE_ENV = "FARNA_CONTROL_EVIDENCE_SIGNING_KEY_FILE"
 
 _PRIVATE_MODE = 0o600
+# Adopt-on-EEXIST retries (mirrors farna.launcher.secrets_file): a concurrent
+# first-boot winner is between open() and write() for only microseconds, but a
+# bounded retry closes the window instead of parsing a half-written key.
+_ADOPT_ATTEMPTS = 20
+_ADOPT_RETRY_DELAY_SECONDS = 0.05
 
 __all__ = [
     "EVIDENCE_SIGNING_KEY_FILENAME",
@@ -89,6 +95,26 @@ def _validate_existing(path: Path) -> None:
     _tighten_mode(path)
 
 
+def _adopt_existing(path: Path) -> None:
+    """Validate a key file created by a concurrent boot, retrying the write race.
+
+    The winner is between ``os.open()`` and ``os.write()`` for only microseconds,
+    so a parse failure here may just mean the file is not yet complete. Retry
+    briefly (as ``secrets_file._adopt_existing`` does) before refusing, so the
+    loser always ends up trusting the winner's key instead of failing the boot.
+    """
+    last_error: EvidenceKeyError | None = None
+    for _ in range(_ADOPT_ATTEMPTS):
+        try:
+            _validate_existing(path)
+            return
+        except EvidenceKeyError as exc:
+            last_error = exc
+            time.sleep(_ADOPT_RETRY_DELAY_SECONDS)
+    assert last_error is not None
+    raise EvidenceKeyError(f"could not adopt existing evidence signing key after {_ADOPT_ATTEMPTS} attempts: {last_error}") from last_error
+
+
 def _write_new_key(path: Path, private_pem: bytes) -> None:
     """Exclusively create the 0600 key file; adopt an existing one on a race."""
     flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL
@@ -98,7 +124,7 @@ def _write_new_key(path: Path, private_pem: bytes) -> None:
         fd = os.open(str(path), flags, _PRIVATE_MODE)
     except FileExistsError:
         # A concurrent first boot won the create: use its key, never orphan ours.
-        _validate_existing(path)
+        _adopt_existing(path)
         return
     try:
         try:

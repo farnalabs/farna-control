@@ -26,6 +26,7 @@ import pytest
 from click.testing import CliRunner
 
 from farna.cli.evidence import evidence as evidence_cli
+from farna.core.crypto import generate_keypair
 from farna.core.evidence_pack import (
     EvidenceSigningError,
     build_evidence_pack,
@@ -185,6 +186,58 @@ class TestFirstBootMintsAndSigns:
         assert result.exit_code == 0
         assert expected_public.strip() in result.output
         assert "BEGIN PRIVATE KEY" not in result.output
+
+
+class TestAdoptRace:
+    """A concurrent first boot may be mid-write when the loser tries to adopt."""
+
+    def test_write_new_key_adopts_the_winners_key_on_file_exists(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        from farna.launcher import evidence_key
+
+        key_path = tmp_path / EVIDENCE_SIGNING_KEY_FILENAME
+        winner_pem, _ = generate_keypair()
+        key_path.write_text(winner_pem, encoding="utf-8")
+
+        def _raise_file_exists(*_args: object, **_kwargs: object) -> int:
+            raise FileExistsError
+
+        monkeypatch.setattr(evidence_key.os, "open", _raise_file_exists)
+
+        evidence_key._write_new_key(key_path, b"loser-own-key")
+
+        assert key_path.read_text(encoding="utf-8") == winner_pem
+
+    def test_adopt_retries_a_partial_write_before_succeeding(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        from farna.launcher import evidence_key
+
+        key_path = tmp_path / EVIDENCE_SIGNING_KEY_FILENAME
+        valid_pem, _ = generate_keypair()
+        key_path.write_text(valid_pem, encoding="utf-8")
+        real_validate = evidence_key._validate_existing
+        calls = {"n": 0}
+
+        def _fails_twice_then_valid(path: Path) -> None:
+            calls["n"] += 1
+            if calls["n"] <= 2:
+                raise evidence_key.EvidenceKeyError("partial write")
+            real_validate(path)
+
+        monkeypatch.setattr(evidence_key, "_validate_existing", _fails_twice_then_valid)
+        monkeypatch.setattr(evidence_key, "_ADOPT_RETRY_DELAY_SECONDS", 0.0)
+
+        evidence_key._adopt_existing(key_path)
+
+        assert calls["n"] == 3
+
+    def test_adopt_gives_up_after_the_bounded_attempts(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        from farna.launcher import evidence_key
+
+        key_path = tmp_path / EVIDENCE_SIGNING_KEY_FILENAME
+        key_path.write_text("never valid", encoding="utf-8")
+        monkeypatch.setattr(evidence_key, "_ADOPT_RETRY_DELAY_SECONDS", 0.0)
+
+        with pytest.raises(evidence_key.EvidenceKeyError, match="could not adopt existing evidence signing key after 20 attempts"):
+            evidence_key._adopt_existing(key_path)
 
 
 class TestFailClosed:

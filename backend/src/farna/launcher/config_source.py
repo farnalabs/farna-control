@@ -44,6 +44,7 @@ from farna.db.url_utils import APP_ROLE, OWNER_ROLE, derive_system_database_url
 from farna.launcher.entry import APP_DB_NAME
 from farna.launcher.evidence_key import (
     EVIDENCE_SIGNING_KEY_FILE_ENV,
+    EVIDENCE_SIGNING_KEY_FILENAME,
     load_or_create_evidence_signing_key,
 )
 from farna.launcher.secrets_file import LauncherSecrets
@@ -274,6 +275,7 @@ def _resolve_evidence_signing_key(composed: dict[str, str], data_dir: Path) -> N
       stale path cannot shadow the operator's value in an older install;
     * an operator-supplied ``FARNA_CONTROL_EVIDENCE_SIGNING_KEY_FILE`` wins (a
       process environment value already sits in ``composed``);
+    * an existing persisted key-file path wins over launcher derivation;
     * otherwise the launcher mints the Ed25519 key on first boot (and reuses it
       forever after) and points Settings at the 0600 file.
 
@@ -285,6 +287,13 @@ def _resolve_evidence_signing_key(composed: dict[str, str], data_dir: Path) -> N
         return
     if os.environ.get(EVIDENCE_SIGNING_KEY_FILE_ENV):
         composed[EVIDENCE_SIGNING_KEY_FILE_ENV] = os.environ[EVIDENCE_SIGNING_KEY_FILE_ENV]
+        return
+    minted_default = str(data_dir / EVIDENCE_SIGNING_KEY_FILENAME)
+    persisted_or_env = composed.get(EVIDENCE_SIGNING_KEY_FILE_ENV)
+    if persisted_or_env and persisted_or_env != minted_default:
+        # A path the operator supplied (process env or persisted config.env)
+        # always wins over the launcher-derived key. Only the launcher's own
+        # default path falls through to mint/reuse (and re-create if deleted).
         return
     composed[EVIDENCE_SIGNING_KEY_FILE_ENV] = str(load_or_create_evidence_signing_key(data_dir))
 

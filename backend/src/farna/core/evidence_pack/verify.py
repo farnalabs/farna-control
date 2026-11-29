@@ -37,6 +37,8 @@ _CHAIN_FIELDS = (
     "first_gap_index",
     "first_tampered_id",
     "truncated",
+    "scope",
+    "gaps",
 )
 
 
@@ -209,7 +211,13 @@ def _check_chain(manifest: Mapping[str, Any], files: Mapping[str, Any], errors: 
     chain = manifest.get("audit_chain")
     if not isinstance(chain, Mapping):
         return False
-    recomputed = recompute_chain(events, str(manifest.get("organisation_id")), truncated=bool(chain.get("truncated")))
+    scope = chain.get("scope")
+    recomputed = recompute_chain(
+        events,
+        str(manifest.get("organisation_id")),
+        truncated=bool(chain.get("truncated")),
+        scope=scope if isinstance(scope, str) else "org",
+    )
     mismatches = [field for field in _CHAIN_FIELDS if recomputed.get(field) != chain.get(field)]
     if mismatches:
         errors.append("re-derived audit chain disagrees with the signed manifest on: " + ", ".join(mismatches))

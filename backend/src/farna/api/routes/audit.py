@@ -396,18 +396,47 @@ async def scan_chain_endpoint(
     return StreamingResponse(body, media_type=_SCAN_NDJSON_MEDIA_TYPE)
 
 
-async def _collect_pack_events(settings: Settings, org_id: _UUID) -> tuple[list[dict[str, Any]], bool]:
-    """Collect the org's audit events for a pack, capped at the verify ceiling.
+def _parse_run_id(run_id: str | None) -> _UUID:
+    """Resolve the required run id, rejecting a missing or malformed value."""
+    if not run_id:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail="A run_id is required: the evidence pack is scoped to a single run.",
+        )
+    try:
+        return _UUID(run_id)
+    except ValueError:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail=f"Invalid run_id format: {run_id!r}. Must be a valid UUID.",
+        ) from None
 
-    Returns ``(events, truncated)``. Streaming keeps memory bounded for large
-    orgs; the cap mirrors ``verify_chain``'s 10,000-event window and the
-    ``truncated`` flag is carried into the signed manifest so an offline reader
-    sees exactly how much of the chain the pack covers.
+
+async def _collect_pack_events(settings: Settings, org_id: _UUID, run_id: _UUID) -> tuple[list[dict[str, Any]], bool]:
+    """Collect ONE run's audit events for a pack, capped at the verify ceiling.
+
+    FAR-2903: the pack is scoped to a single run, so this streams only the events
+    whose resource is that run (``resource_type="run"``) and never the wider org
+    chain. Returns ``(events, truncated)``. Streaming keeps memory bounded; the
+    cap mirrors ``verify_chain``'s 10,000-event window and the ``truncated`` flag
+    is carried into the signed manifest so an offline reader sees how much was
+    exported.
     """
     events: list[dict[str, Any]] = []
     truncated = False
-    stream = stream_export_chain(factory=_audit_session_factory(settings), org_id=org_id, page_size=SCAN_KEYSET_PAGE_SIZE)
+    run_key = str(run_id)
+    stream = stream_export_chain(
+        factory=_audit_session_factory(settings),
+        org_id=org_id,
+        resource_type="run",
+        resource_id=run_id,
+        page_size=SCAN_KEYSET_PAGE_SIZE,
+    )
     async for event in stream:
+        # Defensive re-scope: never let a wider stream leak another run's events
+        # into a single-run pack, even if the query filter is bypassed.
+        if event.get("resource_type") != "run" or event.get("resource_id") != run_key:
+            continue
         if len(events) >= _EVIDENCE_PACK_MAX_EVENTS:
             truncated = True
             break
@@ -422,25 +451,33 @@ async def _collect_pack_events(settings: Settings, org_id: _UUID) -> tuple[list[
 # entitlement now gates the multi-run ESTATE only (compliance evidence index,
 # long-term retention, cross-run chaining, assembled compliance packs), which
 # remains on the list/batch-detail/export/scan routes below.
+#
+# The pack is scoped to exactly one run's events. ``run_id`` is therefore
+# required: without it the route would export the whole org chain, which is the
+# multi-run estate the entitlement still gates.
 @router.get("/evidence-pack", response_model=EvidencePackResponse)
 async def evidence_pack_endpoint(
-    run_id: str | None = Query(None, max_length=128, description="Optional run id to name in the pack manifest"),
+    run_id: str | None = Query(None, max_length=128, description="Run id whose signed evidence pack to export (required)"),
     settings: Settings = Depends(get_settings),
     principal: TenantPrincipal = require_permission(_CODE_AUDIT_MANAGE),
 ) -> dict[str, object]:
-    """Build and sign the offline-verifiable evidence pack for the org's chain.
+    """Build and sign the offline-verifiable evidence pack for ONE run.
 
     The response is a self-contained artefact (signed manifest + Ed25519
     signature + published verification key + file bytes) that a third party can
-    verify with nothing but this body and the pre-published public key.
+    verify with nothing but this body and the pre-published public key. The pack
+    contains only the named run's audit events; the wider org chain stays behind
+    the ``audit_evidence`` entitlement on the list/export/scan routes.
     """
+    run_uuid = _parse_run_id(run_id)
     try:
-        events, truncated = await _collect_pack_events(settings, principal.organisation_id)
+        events, truncated = await _collect_pack_events(settings, principal.organisation_id, run_uuid)
         pack = build_evidence_pack(
             organisation_id=str(principal.organisation_id),
             events=events,
-            run_ids=[run_id] if run_id else [],
+            run_ids=[str(run_uuid)],
             truncated=truncated,
+            scope="run",
         )
     except EvidenceSigningError as exc:
         _log.warning("audit.evidence_pack_endpoint.signing_unavailable")

@@ -218,6 +218,42 @@ class TestChainReverification:
 
         assert recompute_chain(events, ORG)["head_hash"] != original
 
+    def test_org_chain_records_scope_and_zero_gaps(self) -> None:
+        chain = recompute_chain(_make_events(), ORG)
+
+        assert chain["scope"] == "org"
+        assert chain["gaps"] == 0
+
+    def test_run_scope_reanchors_across_interleaved_events(self) -> None:
+        """A run's events are a subsequence: an interleaved event is a gap, not a break."""
+        full = _make_events()
+        # Re-link the second event to a *different* predecessor to simulate another
+        # run's event sitting between this run's two events.
+        gap_event = dict(full[1])
+        gap_event["id"] = "00000000-0000-0000-0000-000000000099"
+        gap_event["previous_hash"] = "f" * 64
+
+        chain = recompute_chain([full[0], gap_event], ORG, scope="run")
+
+        assert chain["valid"] is True
+        assert chain["scope"] == "run"
+        assert chain["gaps"] == 1
+        assert chain["first_gap_index"] is None
+
+    def test_run_scope_without_gaps_reports_zero(self) -> None:
+        chain = recompute_chain(_make_events(), ORG, scope="run")
+
+        assert chain["valid"] is True
+        assert chain["gaps"] == 0
+        assert chain["head_hash"] == recompute_chain(_make_events(), ORG)["head_hash"]
+
+    def test_org_scope_still_flags_a_broken_link_in_a_run_scope_pack(self) -> None:
+        """The strict gapless check is preserved for org-scoped packs."""
+        events = _make_events()
+        events[1]["previous_hash"] = "deadbeef"
+
+        assert recompute_chain(events, ORG, scope="org")["valid"] is False
+
 
 class TestCanonicalSerialisation:
     def test_key_order_does_not_change_the_canonical_bytes(self) -> None:
@@ -667,3 +703,24 @@ class TestEvidencePublicKeyCli:
 
         assert result.exit_code != 0
         assert "No evidence signing key configured" in result.output
+
+    def test_malformed_data_dir_key_is_a_clean_error(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        data_dir = tmp_path / "data"
+        data_dir.mkdir()
+        key_path = data_dir / "evidence-signing-key.pem"
+        key_path.write_text("not a pem key", encoding="utf-8")
+        (data_dir / "config.env").write_text(
+            f"FARNA_CONTROL_EVIDENCE_SIGNING_KEY_FILE={key_path}\n",
+            encoding="utf-8",
+        )
+
+        def _raise() -> str:
+            raise EvidenceSigningError("No evidence signing key configured")
+
+        monkeypatch.setattr("farna.core.evidence_pack.configured_public_key_pem", _raise)
+
+        result = CliRunner().invoke(evidence_cli, ["public-key", "--data-dir", str(data_dir)])
+
+        assert result.exit_code != 0
+        assert "not a usable Ed25519 private key" in result.output
+        assert "Traceback" not in result.output

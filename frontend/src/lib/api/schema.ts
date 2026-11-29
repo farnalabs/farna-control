@@ -6110,11 +6110,13 @@ export interface paths {
         };
         /**
          * Evidence Pack Endpoint
-         * @description Build and sign the offline-verifiable evidence pack for the org's chain.
+         * @description Build and sign the offline-verifiable evidence pack for ONE run.
          *
          *     The response is a self-contained artefact (signed manifest + Ed25519
          *     signature + published verification key + file bytes) that a third party can
-         *     verify with nothing but this body and the pre-published public key.
+         *     verify with nothing but this body and the pre-published public key. The pack
+         *     contains only the named run's audit events; the wider org chain stays behind
+         *     the ``audit_evidence`` entitlement on the list/export/scan routes.
          */
         get: operations["evidence_pack_endpoint_api_v1_admin_audit_evidence_pack_get"];
         put?: never;
@@ -37849,7 +37851,7 @@ export interface operations {
     evidence_pack_endpoint_api_v1_admin_audit_evidence_pack_get: {
         parameters: {
             query?: {
-                /** @description Optional run id to name in the pack manifest */
+                /** @description Run id whose signed evidence pack to export (required) */
                 run_id?: string | null;
                 _fresh?: boolean;
             };

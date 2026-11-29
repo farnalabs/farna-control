@@ -185,7 +185,12 @@ def public_key(data_dir: Path | None, as_json: bool) -> None:
         private_pem = _private_key_from_data_dir(data_dir)
         if private_pem is None:
             raise click.ClickException(str(configured_error)) from configured_error
-        public_key_pem = public_key_pem_from_private(private_pem)
+        try:
+            public_key_pem = public_key_pem_from_private(private_pem)
+        except (TypeError, ValueError) as exc:
+            # A malformed data-dir key (e.g. a half-written or non-Ed25519 PEM)
+            # is an operator error to report, not a traceback to leak.
+            raise click.ClickException(f"the evidence signing key in the data dir is not a usable Ed25519 private key: {exc}") from exc
     if as_json:
         click.echo(
             json.dumps(

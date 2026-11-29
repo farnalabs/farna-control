@@ -51,6 +51,7 @@ def build_evidence_pack(
     created_at: str | None = None,
     private_key_pem: str | None = None,
     truncated: bool = False,
+    scope: str = "org",
 ) -> dict[str, Any]:
     """Build and sign an evidence pack over *events*.
 
@@ -62,6 +63,10 @@ def build_evidence_pack(
     ``FARNA_CONTROL_EVIDENCE_SIGNING_KEY``, then the file named by
     ``FARNA_CONTROL_EVIDENCE_SIGNING_KEY_FILE`` (the launcher mints that file on
     first boot), and signing fails closed when none is available.
+
+    ``scope`` selects the chain derivation: ``"org"`` (default) requires the
+    events to be the gapless whole-org chain; ``"run"`` treats them as a single
+    run's subsequence and re-anchors across interleaved events (FAR-2903).
     """
     resolved_key = resolve_signing_key_pem(private_key_pem)
     resolved_created_at = created_at or datetime.now(UTC).isoformat()
@@ -75,7 +80,7 @@ def build_evidence_pack(
         payloads[path] = content
 
     file_entries = [EvidenceFile(path=path, sha256=sha256_hex(content), size=len(content)) for path, content in payloads.items()]
-    audit_chain = recompute_chain(events, organisation_id, truncated=truncated)
+    audit_chain = recompute_chain(events, organisation_id, truncated=truncated, scope=scope)
     manifest = build_manifest(
         organisation_id=organisation_id,
         exporter_identity=_exporter_identity(exporter_identity),
