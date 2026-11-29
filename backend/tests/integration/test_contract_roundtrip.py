@@ -114,9 +114,7 @@ _OPENAPI_METHODS = frozenset({"get", "put", "post", "delete", "options", "head",
 #: schema and generated frontend type are also checked deterministically
 #: against ``SAMPLE_PAYLOADS``. An entry may also carry ``params`` for a route
 #: that requires a query argument (the evidence pack is scoped to one run and
-#: 422s without ``run_id``). A route whose live call needs request state this
-#: sample deliberately does not build belongs in ``CONTRACT_SAMPLED_ROUTES``
-#: instead, never here without the keys that call needs.
+#: 422s without ``run_id``).
 _SIMPLEST_WORKFLOW_ID = "00000000-0000-0000-0000-000000000071"
 
 #: The rerun route carries a path parameter resolved to a real, freshly seeded
