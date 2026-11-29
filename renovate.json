@@ -184,14 +184,20 @@
       "allowedVersions": "<1"
     },
     {
-      "description": "Hold postgres to the tested supported range (16, 17 and 18 - docs/system-requirements.md). allowedVersions blocks an out-of-range major (19+) from ever being proposed, while an in-range major bump (16 -> 17/18) is still held for review rather than merged unattended: it changes the bundled production database image, not just CI, and a green run on one major does not validate the others. The nightly PostgreSQL supported-version matrix proves 16/17/18 before the range is widened.",
+      "description": "Hold postgres inside the tested supported range (16, 17 and 18 - docs/system-requirements.md), so an out-of-range major (19+) is never proposed. Renovate rejects allowedVersions combined with matchUpdateTypes in one rule, so the in-range major hold (16 -> 17/18 stays human-reviewed) is the next rule.",
+      "matchPackageNames": [
+        "postgres"
+      ],
+      "allowedVersions": ">=16 <19"
+    },
+    {
+      "description": "Hold in-range postgres major bumps (16 -> 17/18) for human review: it changes the bundled production database image, not just CI, and a green run on one major does not validate the others. The nightly PostgreSQL supported-version matrix proves 16/17/18 before the range is widened.",
       "matchPackageNames": [
         "postgres"
       ],
       "matchUpdateTypes": [
         "major"
       ],
-      "allowedVersions": ">=16 <19",
       "automerge": false
     },
     {
