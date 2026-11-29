@@ -10,6 +10,8 @@ import LoginView from '../views/LoginView.vue'
 import OrgLoginView from '../views/OrgLoginView.vue'
 import AuthCallbackView from '../views/AuthCallbackView.vue'
 import { resolveDemoEntry } from '../lib/api/demo'
+import agentRoutes from './agentRoutes'
+import lifecycleMapRoutes from './lifecycleMapRoutes'
 
 declare module 'vue-router' {
   interface RouteMeta {
@@ -92,7 +94,6 @@ const AdminAuditView = () => import('../views/AdminAuditView.vue')
 const AdminFeatureFlagsView = () => import('../views/AdminFeatureFlagsView.vue')
 const AdminPluginsView = () => import('../views/AdminPluginsView.vue')
 const PipelineEditorView = () => import('../views/PipelineEditorView.vue')
-const AgentEditorView = () => import('../views/AgentEditorView.vue')
 const CompositeEditorView = () => import('../views/pipeline/CompositeEditorView.vue')
 const CopyPipelineWizard = () => import('../views/CopyPipelineWizard.vue')
 // removed: PipelineTemplateGallery — merged into /library
@@ -606,18 +607,7 @@ const router = createRouter({
       name: 'pipeline-copy',
       component: CopyPipelineWizard,
     },
-    {
-      // FAR-2901: agents were API-only. One form view serves both the create
-      // and the edit route; the route name selects the mode.
-      path: '/agents/new',
-      name: 'agent-create',
-      component: AgentEditorView,
-    },
-    {
-      path: '/agents/:id/edit',
-      name: 'agent-edit',
-      component: AgentEditorView,
-    },
+    ...agentRoutes,
     {
       path: '/pipelines',
       name: 'pipeline-list',
@@ -658,30 +648,7 @@ const router = createRouter({
        props: true,
         meta: { visibility: 'private_preview' },
      },
-     {
-       path: '/lifecycle-maps',
-       name: 'lifecycle-maps',
-       component: () => import('../views/lifecycle-map/LifecycleMapList.vue'),
-       meta: { visibility: 'in_dev' },
-     },
-    {
-      path: '/lifecycle-maps/:id',
-      name: 'lifecycle-map-detail',
-      component: () => import('../views/lifecycle-map/LifecycleMapView.vue'),
-      meta: { visibility: 'in_dev' },
-    },
-    {
-      path: '/lifecycle-maps/:id/editor',
-      name: 'lifecycle-map-editor',
-      component: () => import('../views/lifecycle-map/LifecycleMapEditorView.vue'),
-      meta: { breadcrumb: 'Lifecycle Map Editor', parent: 'lifecycle-maps', visibility: 'in_dev' },
-    },
-    {
-      path: '/lifecycle-maps/new',
-      name: 'lifecycle-map-new',
-      redirect: '/lifecycle-maps',
-      meta: { visibility: 'in_dev' },
-    },
+    ...lifecycleMapRoutes,
     {
       path: '/dev/metrics',
       name: 'dev-metrics',
