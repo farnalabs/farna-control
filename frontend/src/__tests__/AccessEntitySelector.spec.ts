@@ -67,7 +67,7 @@ describe('AccessEntitySelector', () => {
     await wrapper.find('input').trigger('focus')
     await flushPromises()
 
-    const options = wrapper.findAll('.absolute button')
+    const options = wrapper.findAll('.absolute [role="option"]')
     expect(options).toHaveLength(3) // all 3 entities
   })
 
@@ -77,7 +77,7 @@ describe('AccessEntitySelector', () => {
     await wrapper.find('input').setValue('pipeline')
     await flushPromises()
 
-    const options = wrapper.findAll('.absolute button')
+    const options = wrapper.findAll('.absolute [role="option"]')
     expect(options).toHaveLength(2) // Pipeline Alpha + Pipeline Beta
   })
 
@@ -87,7 +87,7 @@ describe('AccessEntitySelector', () => {
     await wrapper.find('input').setValue('first')
     await flushPromises()
 
-    const options = wrapper.findAll('.absolute button')
+    const options = wrapper.findAll('.absolute [role="option"]')
     expect(options).toHaveLength(1)
     expect(options[0].text()).toContain('Pipeline Alpha')
   })
@@ -103,7 +103,7 @@ describe('AccessEntitySelector', () => {
 
   it('does not show dropdown when input is empty and unfocused', async () => {
     const wrapper = mountSelector()
-    expect(wrapper.findAll('.absolute button')).toHaveLength(0)
+    expect(wrapper.findAll('.absolute [role="option"]')).toHaveLength(0)
   })
 
   it('selects an entity on click', async () => {
@@ -111,8 +111,8 @@ describe('AccessEntitySelector', () => {
     await wrapper.find('input').trigger('focus')
     await flushPromises()
 
-    const firstOption = wrapper.findAll('.absolute button')[0]
-    await firstOption.trigger('mousedown')
+    const firstOption = wrapper.findAll('.absolute [role="option"]')[0]
+    await firstOption.trigger('click')
     await flushPromises()
 
     expect(wrapper.emitted('update:modelValue')).toHaveLength(1)
@@ -125,8 +125,8 @@ describe('AccessEntitySelector', () => {
     await wrapper.find('input').setValue('pipeline')
     await flushPromises()
 
-    const firstOption = wrapper.findAll('.absolute button')[0]
-    await firstOption.trigger('mousedown')
+    const firstOption = wrapper.findAll('.absolute [role="option"]')[0]
+    await firstOption.trigger('click')
     await flushPromises()
 
     expect((wrapper.find('input').element as HTMLInputElement).value).toBe('')
@@ -137,7 +137,7 @@ describe('AccessEntitySelector', () => {
     await wrapper.find('input').trigger('focus')
     await flushPromises()
 
-    const options = wrapper.findAll('.absolute button')
+    const options = wrapper.findAll('.absolute [role="option"]')
     expect(options).toHaveLength(2) // p-2 and s-1, not p-1
   })
 
@@ -155,11 +155,42 @@ describe('AccessEntitySelector', () => {
     const wrapper = mountSelector()
     await wrapper.find('input').trigger('focus')
     await flushPromises()
-    expect(wrapper.findAll('.absolute button')).toHaveLength(3)
+    expect(wrapper.findAll('.absolute [role="option"]')).toHaveLength(3)
 
     await wrapper.find('input').trigger('keydown.escape')
     await flushPromises()
-    expect(wrapper.findAll('.absolute button')).toHaveLength(0)
+    expect(wrapper.findAll('.absolute [role="option"]')).toHaveLength(0)
+  })
+
+  it('drives the active option through aria-activedescendant and arrow keys', async () => {
+    const wrapper = mountSelector()
+    const input = wrapper.find('input')
+    await input.trigger('focus')
+    await flushPromises()
+
+    const listbox = wrapper.find('[role="listbox"]')
+    expect(listbox.exists()).toBe(true)
+    expect(listbox.attributes('aria-label')).toBe('Search pipelines...')
+    // The focused input owns the active descendant; focus never moves into the
+    // listbox.
+    expect(input.attributes('aria-controls')).toBe(listbox.attributes('id'))
+
+    const options = wrapper.findAll('[role="option"]')
+    expect(input.attributes('aria-activedescendant')).toBe(options[0].attributes('id'))
+    expect(options[0].attributes('aria-selected')).toBe('true')
+    expect(options[1].attributes('aria-selected')).toBe('false')
+
+    await input.trigger('keydown', { key: 'ArrowDown' })
+    await flushPromises()
+    expect(input.attributes('aria-activedescendant')).toBe(options[1].attributes('id'))
+    expect(options[1].attributes('aria-selected')).toBe('true')
+    expect(options[0].attributes('aria-selected')).toBe('false')
+
+    // Enter activates the active option, not blindly the first one.
+    await input.trigger('keydown', { key: 'Enter' })
+    await flushPromises()
+    expect(wrapper.emitted('update:modelValue')).toHaveLength(1)
+    expect(wrapper.emitted('update:modelValue')![0]).toEqual([['p-2']])
   })
 
   it('selects first filtered entity on Enter', async () => {
@@ -191,12 +222,12 @@ describe('AccessEntitySelector', () => {
     const wrapper = mountSelector()
     await wrapper.find('input').trigger('focus')
     await flushPromises()
-    expect(wrapper.findAll('.absolute button')).toHaveLength(3)
+    expect(wrapper.findAll('.absolute [role="option"]')).toHaveLength(3)
 
     await wrapper.find('input').trigger('blur')
     vi.advanceTimersByTime(200)
     await flushPromises()
-    expect(wrapper.findAll('.absolute button')).toHaveLength(0)
+    expect(wrapper.findAll('.absolute [role="option"]')).toHaveLength(0)
   })
 
   it('does not close dropdown during the 180ms blur window', async () => {
@@ -208,7 +239,7 @@ describe('AccessEntitySelector', () => {
     vi.advanceTimersByTime(100)
     await flushPromises()
     // Dropdown still visible during the grace period
-    expect(wrapper.findAll('.absolute button')).toHaveLength(3)
+    expect(wrapper.findAll('.absolute [role="option"]')).toHaveLength(3)
   })
 
   it('displayLabel falls back to entity.id when labelField is missing', async () => {
@@ -228,7 +259,7 @@ describe('AccessEntitySelector', () => {
     await wrapper.find('input').trigger('focus')
     await wrapper.find('input').setValue('custom')
     await flushPromises()
-    await wrapper.findAll('.absolute button')[0].trigger('mousedown')
+    await wrapper.findAll('.absolute [role="option"]')[0].trigger('click')
     await flushPromises()
 
     // Now the entity has a non-existent labelField, so displayLabel returns customField
@@ -270,7 +301,7 @@ describe('AccessEntitySelector', () => {
     await wrapper.find('input').setValue('PIPELINE')
     await flushPromises()
 
-    const options = wrapper.findAll('.absolute button')
+    const options = wrapper.findAll('.absolute [role="option"]')
     expect(options).toHaveLength(2)
   })
 
@@ -280,7 +311,7 @@ describe('AccessEntitySelector', () => {
     await wrapper.find('input').setValue('   ')
     await flushPromises()
 
-    const options = wrapper.findAll('.absolute button')
+    const options = wrapper.findAll('.absolute [role="option"]')
     expect(options).toHaveLength(3)
   })
 
@@ -300,7 +331,7 @@ describe('AccessEntitySelector', () => {
     await flushPromises()
 
     // p-1 is already selected, so it should not appear in dropdown
-    const options = wrapper.findAll('.absolute button')
+    const options = wrapper.findAll('.absolute [role="option"]')
     expect(options.find(o => o.text().includes('Pipeline Alpha'))).toBeUndefined()
   })
 

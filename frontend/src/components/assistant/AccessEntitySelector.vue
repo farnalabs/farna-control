@@ -6,29 +6,32 @@
         :ref="setInputRef"
         v-model="query"
         type="text"
+        :aria-controls="listboxId"
+        :aria-activedescendant="activeOptionId"
         class="w-full rounded-lg border border-input bg-background px-3 py-2 text-sm placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
         :placeholder="placeholder"
         :data-testid="testId"
         @focus="isOpen = true"
         @blur="onBlur"
-        @keydown.escape="isOpen = false"
-        @keydown.enter.prevent="selectFirst"
+        @keydown="onInputKeydown"
       />
-      <div
+      <Listbox
         v-if="isOpen && filteredEntities.length > 0"
+        ref="listboxRef"
+        :options="entityOptions"
+        :active-index="activeIndex"
+        :aria-label="placeholder"
         class="absolute z-20 mt-1 max-h-48 w-full overflow-y-auto rounded-lg border bg-popover text-popover-foreground shadow-lg"
+        option-class="flex w-full items-center gap-2 px-3 py-2 text-left text-sm hover:bg-accent transition-colors"
+        @update:active-index="activeIndex = $event"
+        @select="onSelect"
+        @close="isOpen = false"
       >
-        <button
-          v-for="entity in filteredEntities"
-          :key="entity.id"
-          type="button"
-          class="flex w-full items-center gap-2 px-3 py-2 text-left text-sm hover:bg-accent transition-colors"
-          @mousedown.prevent="select(entity)"
-        >
-          <span class="font-medium">{{ displayLabel(entity) }}</span>
-          <span class="text-muted-foreground">{{ displayDescription(entity) }}</span>
-        </button>
-      </div>
+        <template #option="{ option }">
+          <span class="font-medium">{{ displayLabel(option.value) }}</span>
+          <span class="text-muted-foreground">{{ displayDescription(option.value) }}</span>
+        </template>
+      </Listbox>
       <p
         v-else-if="isOpen && query.trim().length > 0 && filteredEntities.length === 0"
         class="absolute z-20 mt-1 w-full rounded-lg border bg-popover px-3 py-2 text-sm text-muted-foreground shadow-lg"
@@ -80,8 +83,9 @@
 </template>
 
 <script setup lang="ts">
-import { ref, computed, onUnmounted } from 'vue'
+import { ref, computed, onUnmounted, watch } from 'vue'
 import Input from '../ui/Input.vue'
+import Listbox, { type ListboxExposed, type ListboxOption } from '../ui/Listbox.vue'
 
 const props = withDefaults(defineProps<{
   modelValue: string[]
@@ -108,6 +112,8 @@ const emit = defineEmits<{
 const query = ref('')
 const isOpen = ref(false)
 const inputRef = ref<HTMLInputElement | null>(null)
+const listboxRef = ref<ListboxExposed | null>(null)
+const activeIndex = ref(0)
 
 // `Input` renders a PrimeVue InputText, so a template ref resolves to the
 // component instance; keep the native element for the imperative focus call.
@@ -141,6 +147,24 @@ const selectedEntities = computed(() =>
   props.entities.filter(e => selectedSet.value.has(e.id))
 )
 
+// The listbox owns the ARIA wiring; the focused input reads the ids back off
+// the exposed instance so `aria-activedescendant` follows the active row.
+const entityOptions = computed<ListboxOption<Record<string, any>>[]>(() =>
+  filteredEntities.value.map(entity => ({ value: entity })),
+)
+const listboxId = computed(() => listboxRef.value?.listboxId)
+const activeOptionId = computed(() => listboxRef.value?.activeOptionId)
+
+// Selection follows the active option, so keep the index inside the filtered
+// range as the query narrows the list (the Enter target is the active row).
+watch(filteredEntities, (entities) => {
+  if (entities.length === 0) {
+    activeIndex.value = 0
+  } else if (activeIndex.value > entities.length - 1) {
+    activeIndex.value = entities.length - 1
+  }
+})
+
 function displayLabel(entity: Record<string, any>): string {
   return entity[props.labelField] || entity.id
 }
@@ -155,12 +179,32 @@ function select(entity: Record<string, any>) {
   if (selectedSet.value.has(entity.id)) return
   selectedIds.value = [...selectedIds.value, entity.id]
   query.value = ''
+  activeIndex.value = 0
   inputRef.value?.focus()
+}
+
+function onSelect(option: ListboxOption<Record<string, any>>) {
+  select(option.value)
 }
 
 function selectFirst() {
   if (filteredEntities.value.length > 0) {
     select(filteredEntities.value[0])
+  }
+}
+
+// The input keeps focus throughout, so the listbox's keyboard contract is
+// invoked from here rather than from a focusable option row. With the dropdown
+// closed (no listbox mounted) Enter keeps its old behaviour: select the first
+// filtered entity.
+function onInputKeydown(event: KeyboardEvent) {
+  if (listboxRef.value) {
+    listboxRef.value.handleKeydown(event)
+    return
+  }
+  if (event.key.toLowerCase() === 'enter') {
+    event.preventDefault()
+    selectFirst()
   }
 }
 
