@@ -5,8 +5,8 @@
  * and the router guard awaits `planStore.fetchPlan()` (router/index.ts:759), so a
  * bootstrap 502 sits on the first-mount path and could strand `#app` empty.
  *
- * These tests exercise the REAL guard callback (retrieved from the callback
- * `router/index.ts` registered on `router.beforeEach`) and the REAL plan store,
+ * These tests exercise the REAL guard callback (`routeTierGuard`, the callback
+ * `router/index.ts` registers on `router.beforeEach`) and the REAL plan store,
  * stubbing only the API client so every bootstrap read returns the shape a 502
  * from the Vite dev proxy produces. They pin the observed invariant:
  *
