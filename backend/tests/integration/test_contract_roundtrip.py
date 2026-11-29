@@ -54,9 +54,11 @@ import os
 import re
 import subprocess
 import uuid
+from collections.abc import Generator
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
+from unittest.mock import AsyncMock, patch
 
 import pytest
 import pytest_asyncio
@@ -110,6 +112,21 @@ _OPENAPI_METHODS = frozenset({"get", "put", "post", "delete", "options", "head",
 #: against ``SAMPLE_PAYLOADS``.
 _SIMPLEST_WORKFLOW_ID = "00000000-0000-0000-0000-000000000071"
 
+#: The rerun route carries a path parameter resolved to a real, freshly seeded
+#: source run by the ``rerun_source_run`` fixture; its request body is empty by
+#: design (the rerun copies the source payload server-side).
+_RERUN_ROUTE_PATH = "/api/v1/runs/{run_id}/rerun"
+
+#: A single flat ``manual`` node (no agent_id) - enough for
+#: ``create_snapshot_from_live_graph`` and the input validation on rerun.
+_MINIMAL_GRAPH_NODES = [
+    {
+        "id": "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa",
+        "node_type": "manual",
+        "position": {"x": 0, "y": 0},
+    }
+]
+
 SAMPLED_ROUTES: tuple[dict[str, Any], ...] = (
     {"path": "/api/v1/me", "method": "get", "operation_id": "me_api_v1_me_get"},
     {"path": "/api/v1/auth/me", "method": "get", "operation_id": "me_api_v1_auth_me_get"},
@@ -129,6 +146,14 @@ SAMPLED_ROUTES: tuple[dict[str, Any], ...] = (
         "operation_id": "onboarding_pipeline_endpoint_api_v1_libraries__primitive_id__onboarding_pipeline_post",
         "request_json": {"name": "Contract Roundtrip Pipeline", "description": "Created from the library template"},
         "expected_status": 201,
+    },
+    {
+        "path": _RERUN_ROUTE_PATH,
+        "request_path": _RERUN_ROUTE_PATH,
+        "method": "post",
+        "operation_id": "trigger_rerun_api_v1_runs__run_id__rerun_post",
+        "expected_status": 202,
+        "no_request_body": True,
     },
     {
         "path": "/api/v1/pipelines/from-template/{template_id}",
@@ -283,6 +308,20 @@ SAMPLE_PAYLOADS: dict[str, dict[str, Any]] = {
         "connector_checklist": None,
         "warnings": [],
     },
+    _RERUN_ROUTE_PATH: {
+        "run_id": "00000000-0000-0000-0000-000000000020",
+        "status": "queued",
+        "pipeline_id": "00000000-0000-0000-0000-000000000021",
+        "langgraph_thread_id": "thread-000000000020",
+        "snapshot_id": "00000000-0000-0000-0000-000000000022",
+        "snapshot_version": 1,
+        "trigger_type": "rerun",
+        "child_runs_cost_usd": "0.000000",
+        "child_runs_count": 0,
+        "aggregate_cost_usd": "0.000000",
+        "gate_fired": False,
+        "created_at": "2026-01-02T03:04:05Z",
+    },
     "/api/v1/lifecycle-maps/{lifecycle_map_id}/journeys/self-report": {
         "accepted": 0,
         "rejected": 0,
@@ -365,6 +404,67 @@ async def write_org(db_engine: Any) -> tuple[uuid.UUID, uuid.UUID]:
             {"id": str(uuid.uuid4()), "oid": str(org_id), "uid": str(account_id)},
         )
     return org_id, account_id
+
+
+@pytest.fixture(autouse=True)
+def _stub_run_dispatch() -> Generator[None, None, None]:
+    """Stub background dispatch so triggering/rerunning a run needs no Redis/SAQ."""
+    with patch("farna.api.routes.runs.dispatch_run", new_callable=AsyncMock):
+        yield
+
+
+@pytest_asyncio.fixture
+async def rerun_source_run(
+    request: pytest.FixtureRequest,
+    _stub_run_dispatch: None,
+    db_engine: Any,
+    integration_client: AsyncClient,
+    write_org: tuple[uuid.UUID, uuid.UUID],
+) -> uuid.UUID | None:
+    """A real terminal run in ``write_org`` for the rerun sample, else ``None``.
+
+    The rerun route needs a source run pinned to a real snapshot, so the
+    fixture materialises a pipeline with a runnable one-node graph, triggers a
+    run through the REAL endpoint (which creates the snapshot), and marks it
+    terminal so it may be re-run. It only does so for the rerun sample; every
+    other sample gets ``None``.
+    """
+    callspec = getattr(request.node, "callspec", None)
+    sample = callspec.params.get("sample") if callspec is not None else None
+    if not sample or sample.get("path") != _RERUN_ROUTE_PATH:
+        return None
+
+    org_id, account_id = write_org
+    pipeline_id = uuid.uuid4()
+    async with db_engine.connect() as conn, conn.begin():
+        await conn.execute(
+            text(
+                "INSERT INTO pipelines (id, organisation_id, name, account_id, "
+                "max_concurrent_runs, lock_wait_timeout_seconds, node_timeout_seconds, "
+                "run_context_defaults, graph_nodes_json, default_autonomy_level, visibility) "
+                "VALUES (:id, :oid, :name, :uid, 50, 120, 300, "
+                "'{}'::json, (:graph)::json, 'manual_approval', 'org')",
+            ),
+            {
+                "id": str(pipeline_id),
+                "oid": str(org_id),
+                "name": f"contract-rerun-{pipeline_id.hex[:8]}",
+                "uid": str(account_id),
+                "graph": json.dumps(_MINIMAL_GRAPH_NODES),
+            },
+        )
+
+    headers = {"Authorization": f"Bearer {_token(org_id, account_id)}"}
+    triggered = await integration_client.post("/api/v1/runs", json={"pipeline_id": str(pipeline_id)}, headers=headers)
+    assert triggered.status_code == 202, triggered.text
+    run_id = uuid.UUID(triggered.json()["run_id"])
+
+    async with db_engine.connect() as conn, conn.begin():
+        await conn.execute(
+            text("UPDATE runs SET status = 'complete', completed_at = now() WHERE id = :id"),
+            {"id": str(run_id)},
+        )
+    return run_id
 
 
 _TS_PROP_RE = re.compile(r"([A-Za-z_$][\w$]*)(\?)?:")
@@ -537,6 +637,28 @@ def _ts_property_types(text: str, type_name: str) -> dict[str, bool]:
     return {name: optional for name, (optional, _type) in _ts_interface_props(text, type_name).items()}
 
 
+def _ts_named_leaf_type(text: str, type_name: str) -> str | None:
+    """Return a named schema's non-object (leaf) type expression, or ``None``.
+
+    ``openapi-typescript`` emits object schemas as ``Name: { ... }`` blocks and
+    leaf schemas (string enums, primitives) as a single ``Name: <expr>;`` line.
+    Object blocks are handled by :func:`_ts_interface_props`; this returns the
+    leaf expression so a property typed as an enum ref validates against its
+    members instead of being mistaken for an object with no properties.
+    """
+    marker = f"        {type_name}: "
+    start = text.find(marker)
+    if start < 0:
+        return None
+    value_start = start + len(marker)
+    if text[value_start] == "{":
+        return None
+    line_end = text.find("\n", value_start)
+    if line_end < 0:
+        return None
+    return text[value_start:line_end].strip().rstrip(";").strip() or None
+
+
 def _ts_ref_name(type_expr: str) -> str | None:
     match = re.fullmatch(r'components\["schemas"\]\["([^"]+)"\]', type_expr.strip())
     return match.group(1) if match else None
@@ -594,19 +716,22 @@ def frontend_wire_mismatches(text: str, type_name: str, value: Any, pointer: str
     ref = _ts_ref_name(expression)
     if ref:
         props = _ts_interface_props(text, ref)
-        if not props:
+        if props:
+            if not isinstance(value, dict):
+                return [f"{pointer}: expected object for {ref}, got {type(value).__name__}"]
+            problems: list[str] = []
+            for key, (optional, child_type) in props.items():
+                if not optional and key not in value:
+                    problems.append(f"{pointer}.{key}: required by generated frontend type, missing from response")
+            for key in sorted(set(value) - set(props)):
+                problems.append(f"{pointer}.{key}: present in response, undeclared by generated frontend type {ref}")
+            for key in sorted(set(value) & set(props)):
+                problems.extend(frontend_wire_mismatches(text, props[key][1], value[key], f"{pointer}.{key}"))
+            return problems
+        leaf_type = _ts_named_leaf_type(text, ref)
+        if leaf_type is None:
             return [f"{pointer}: generated frontend type {ref} is missing or has no properties"]
-        if not isinstance(value, dict):
-            return [f"{pointer}: expected object for {ref}, got {type(value).__name__}"]
-        problems: list[str] = []
-        for key, (optional, child_type) in props.items():
-            if not optional and key not in value:
-                problems.append(f"{pointer}.{key}: required by generated frontend type, missing from response")
-        for key in sorted(set(value) - set(props)):
-            problems.append(f"{pointer}.{key}: present in response, undeclared by generated frontend type {ref}")
-        for key in sorted(set(value) & set(props)):
-            problems.extend(frontend_wire_mismatches(text, props[key][1], value[key], f"{pointer}.{key}"))
-        return problems
+        return frontend_wire_mismatches(text, leaf_type, value, pointer)
 
     if expression.startswith("{") and expression.endswith("}"):
         return []
@@ -617,14 +742,20 @@ def _frontend_schema_text() -> str:
     return _SCHEMA_TS.read_text(encoding="utf-8")
 
 
-def _openapi_response_schema(app_schema: dict[str, Any], path: str, method: str, status: str = "200") -> dict[str, Any]:
+def _openapi_response_schema(
+    app_schema: dict[str, Any],
+    path: str,
+    method: str,
+    status: str | int | None = "200",
+) -> dict[str, Any]:
     operation = app_schema["paths"][path][method]
     responses = operation["responses"]
-    # A mutation route may declare 201 (create/install) rather than 200. Honour
-    # an explicit caller-supplied status when the route declares it, otherwise
-    # take the first 2xx JSON response, preferring 200 when present.
-    if status != "200" and status in responses:
-        content = responses[status].get("content", {}).get("application/json")
+    # A mutation route may declare 201 (create/install) or 202 (accepted) rather
+    # than 200. Honour an explicit caller-supplied status when the route
+    # declares it, otherwise take the first 2xx JSON response, preferring 200
+    # when present.
+    if status is not None:
+        content = responses.get(str(status), {}).get("content", {}).get("application/json")
         if content:
             return content["schema"]
     codes = ["200", *sorted(code for code in responses if code.startswith("2") and code != "200")]
@@ -972,8 +1103,8 @@ def test_sampled_routes_validate_a_representative_payload() -> None:
         # a deterministic-only entry lives in CONTRACT_SAMPLED_ROUTES and is not
         # required to carry one because it is never called live. A route that
         # seeds its own row through the real API (``seed_template``) also needs
-        # no request body.
-        if sample["method"] != "get" and not sample.get("request_json") and not sample.get("seed_template"):
+        # no request body, and the rerun route carries an empty body by design.
+        if sample["method"] != "get" and not sample.get("request_json") and not sample.get("no_request_body") and not sample.get("seed_template"):
             problems.append(f"{sample['path']}: a sampled write route needs a representative request payload")
     assert not problems, "\n".join(problems)
 
@@ -1053,6 +1184,35 @@ def test_generated_frontend_type_check_reaches_nested_properties() -> None:
 
     # The optional branch accepts null.
     assert not frontend_wire_mismatches(text, parent, {"child": {"id": "x", "nested": {"value": 3}}, "optional_child": None})
+
+
+def test_generated_frontend_type_check_resolves_leaf_enum_refs() -> None:
+    """A property typed as an enum ref validates, not "has no properties".
+
+    ``openapi-typescript`` emits string enums as a leaf ``Name: "a" | "b";``
+    line, not an object block. A populated ``seam_coverage`` list made the live
+    round-trip fail because each statement's ``state``/``provenance`` is such a
+    leaf enum ref and the parser treated a non-object ref as an object with no
+    properties. The parser must resolve the leaf and validate against it.
+    """
+    text = '        Holder: {\n            state: components["schemas"]["LeafEnum"];\n            nested: components["schemas"]["Inner"];\n        };\n        LeafEnum: "on" | "off";\n        Inner: {\n            count: number;\n        };\n'
+    holder = 'components["schemas"]["Holder"]'
+    assert not frontend_wire_mismatches(text, holder, {"state": "on", "nested": {"count": 1}})
+
+    # The nested object behind the leaf sibling is still validated.
+    problems = frontend_wire_mismatches(text, holder, {"state": "off", "nested": {"count": "many"}})
+    assert any("nested.count" in problem and "number" in problem for problem in problems), problems
+
+    # A ref that resolves to neither an object block nor a leaf line is reported,
+    # so a stale/removed named type never silently passes.
+    missing_text = '        Holder: {\n            ghost: components["schemas"]["Ghost"];\n        };\n'
+    problems = frontend_wire_mismatches(missing_text, holder, {"ghost": "x"})
+    assert any("Ghost" in problem and "missing or has no properties" in problem for problem in problems), problems
+
+    # An object schema with no properties is an object, not a leaf: report it.
+    empty_text = '        Holder: {\n            empty: components["schemas"]["Empty"];\n        };\n        Empty: {\n        };\n'
+    problems = frontend_wire_mismatches(empty_text, holder, {"empty": {}})
+    assert any("Empty" in problem and "missing or has no properties" in problem for problem in problems), problems
 
 
 # ---------------------------------------------------------------------------
@@ -1337,10 +1497,14 @@ async def test_live_response_matches_openapi_and_generated_type(
     test_user: uuid.UUID,
     db_engine: Any,
     write_org: tuple[uuid.UUID, uuid.UUID],
+    rerun_source_run: uuid.UUID | None,
 ) -> None:
     """Call the real endpoint and check the live body against both contracts."""
     from farna.api.main import app
 
+    url = sample.get("request_path", sample["path"])
+    if rerun_source_run is not None:
+        url = sample["request_path"].format(run_id=rerun_source_run)
     # A write sample needs a real, freshly materialised row and therefore its
     # own seeded org with the one model backend the companion agent requires;
     # the read samples run against the shared ``test_org``.
@@ -1352,8 +1516,6 @@ async def test_live_response_matches_openapi_and_generated_type(
     if sample.get("seed_template"):
         template_id = await _seed_template_primitive(db_engine, org_id, account_id)
         url = sample["path"].replace("{primitive_id}", str(template_id)).replace("{template_id}", str(template_id))
-    else:
-        url = sample.get("request_path", sample["path"])
 
     headers = {"Authorization": f"Bearer {_token(org_id, account_id)}"}
     if "{profile_id}" in url:
@@ -1368,7 +1530,9 @@ async def test_live_response_matches_openapi_and_generated_type(
         assert seeded.status_code == 201, f"seed POST /api/v1/environment-profiles -> {seeded.status_code}: {seeded.text}"
         url = url.replace("{profile_id}", seeded.json()["id"])
     if sample["method"] == "get":
-        response = await integration_client.get(url, headers=headers)
+        response = await integration_client.get(url, headers=headers, params=sample.get("params"))
+    elif sample.get("no_request_body"):
+        response = await integration_client.request(sample["method"].upper(), url, headers=headers)
     else:
         request_kwargs = {"json": sample["request_json"]} if sample.get("request_json") is not None else {}
         response = await integration_client.request(sample["method"].upper(), url, headers=headers, **request_kwargs)
