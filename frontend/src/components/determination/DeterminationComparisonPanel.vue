@@ -46,33 +46,32 @@
     </section>
 
     <div class="flex flex-wrap gap-2">
-      <button
+      <Button
         type="button"
-        class="rounded-md border px-3 py-2 text-sm font-medium disabled:opacity-60"
         :disabled="!target"
         data-testid="determination-comparison-hold"
         @click="emit('hold')"
+        variant="secondary"
       >
         {{ baseline ? $t('views.DeterminationView.comparison_replace') : $t('views.DeterminationView.comparison_hold') }}
-      </button>
-      <button
+      </Button>
+      <Button
         type="button"
-        class="rounded-md border px-3 py-2 text-sm font-medium disabled:opacity-60"
         :disabled="!baseline"
         data-testid="determination-comparison-clear"
         @click="emit('clear')"
+        variant="secondary"
       >
         {{ $t('views.DeterminationView.comparison_clear') }}
-      </button>
-      <button
+      </Button>
+      <Button
         type="button"
-        class="rounded-md bg-primary px-3 py-2 text-sm font-medium text-primary-foreground disabled:opacity-60"
         :disabled="!baseline || !target || loading"
         data-testid="determination-comparison-run"
         @click="emit('compare')"
       >
         {{ loading ? $t('views.DeterminationView.comparison_running') : $t('views.DeterminationView.comparison_run') }}
-      </button>
+      </Button>
     </div>
 
     <p class="text-xs text-muted-foreground">
@@ -421,6 +420,7 @@
 import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
 import LoadingSpinner from '../shared/LoadingSpinner.vue'
+import Button from '../ui/Button.vue'
 import ErrorAlert from '../shared/ErrorAlert.vue'
 import Notice from '../shared/Notice.vue'
 import DataCard from '../ui/DataCard.vue'

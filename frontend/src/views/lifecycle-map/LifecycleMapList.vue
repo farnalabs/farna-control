@@ -84,14 +84,14 @@
               <span class="rounded-full bg-muted px-1.5 py-0.5 text-[10px] text-muted-foreground">
                 v{{ m.current_version }}
               </span>
-              <button type="button"
+              <Button variant="ghost" size="sm" type="button"
                 class="rounded p-1 text-muted-foreground hover:text-foreground hover:bg-accent transition-colors"
                 :aria-label="$t('views.LifecycleMapList.edit')"
                 data-testid="lifecycle-map-list-edit"
                 @click.stop="editMap(m)"
               >
                 <Pencil :size="12" aria-hidden="true" />
-              </button>
+              </Button>
             </div>
           </div>
 
@@ -122,25 +122,25 @@
       </div>
 
       <div v-if="totalPages > 1 && !store.isLoading" class="flex justify-center items-center gap-2 mt-8">
-        <button type="button"
+        <Button variant="secondary"
           :disabled="page <= 1"
           class="px-4 py-2 text-sm border border-input bg-background rounded-lg disabled:opacity-30 hover:bg-accent transition-colors"
           @click="prevPage"
           data-testid="lifecycle-map-list-prev-page"
         >
           {{ $t('views.LifecycleMapList.previous') }}
-        </button>
+        </Button>
         <span class="px-4 py-2 text-sm text-muted-foreground">
           {{ $t('views.LifecycleMapList.page_of', { page, total: totalPages }) }}
         </span>
-        <button type="button"
+        <Button variant="secondary"
           :disabled="page >= totalPages"
           class="px-4 py-2 text-sm border border-input bg-background rounded-lg disabled:opacity-30 hover:bg-accent transition-colors"
           @click="nextPage"
           data-testid="lifecycle-map-list-next-page"
         >
           {{ $t('views.LifecycleMapList.next') }}
-        </button>
+        </Button>
       </div>
     </section>
 
@@ -201,7 +201,7 @@ import ErrorAlert from '../../components/shared/ErrorAlert.vue'
 import FormDialog from '../../components/shared/FormDialog.vue'
 import EmptyState from '../../components/shared/EmptyState.vue'
 import CardSkeleton from '../../components/ui/CardSkeleton.vue'
-import Button from 'primevue/button'
+import Button from '../../components/ui/Button.vue'
 import type { LifecycleMapSummary } from '../../stores/lifecycleMaps'
 import { formatDateShort } from '../../lib/formatDate'
 import { useApi } from '../../composables/useApi'

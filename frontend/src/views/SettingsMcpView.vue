@@ -286,12 +286,13 @@
         </p>
         <div v-else-if="grantsLoadFailed" class="flex items-center gap-3 text-sm text-destructive" data-testid="settings-mcp-grants-load-error">
           <span>{{ $t('views.SettingsMcpView.grants_load_failed') }}</span>
-          <button
-            type="button"
+          <Button
+            variant="secondary"
+            size="sm"
             class="rounded-md border px-2 py-1 text-xs"
             data-testid="settings-mcp-grants-retry"
             @click="loadGrantablePermissions"
-          >{{ $t('views.SettingsMcpView.grants_retry') }}</button>
+          >{{ $t('views.SettingsMcpView.grants_retry') }}</Button>
         </div>
         <ApiKeyGrantsSelector
           v-else-if="grantsEnabled"
