@@ -165,30 +165,6 @@
       "entry": "docs/product-map/build/dashboard.md",
       "reason": "behaviour text names no test; only code paths (or nothing) are cited"
     },
-    "db-abstraction-core-01": {
-      "entry": "docs/product-map/core/db-abstraction-core.md",
-      "reason": "behaviour text names no test; only code paths (or nothing) are cited"
-    },
-    "db-abstraction-core-02": {
-      "entry": "docs/product-map/core/db-abstraction-core.md",
-      "reason": "behaviour text names no test; only code paths (or nothing) are cited"
-    },
-    "db-abstraction-core-03": {
-      "entry": "docs/product-map/core/db-abstraction-core.md",
-      "reason": "behaviour text names no test; only code paths (or nothing) are cited"
-    },
-    "db-abstraction-core-04": {
-      "entry": "docs/product-map/core/db-abstraction-core.md",
-      "reason": "behaviour text names no test; only code paths (or nothing) are cited"
-    },
-    "db-abstraction-core-05": {
-      "entry": "docs/product-map/core/db-abstraction-core.md",
-      "reason": "behaviour text names no test; only code paths (or nothing) are cited"
-    },
-    "db-abstraction-core-06": {
-      "entry": "docs/product-map/core/db-abstraction-core.md",
-      "reason": "behaviour text names no test; only code paths (or nothing) are cited"
-    },
     "deployment-drain-10": {
       "entry": "docs/product-map/infra/deployment-drain.md",
       "reason": "behaviour text names no test; only code paths (or nothing) are cited"
