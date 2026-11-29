@@ -229,8 +229,13 @@ Which invoices issue a license is decided by the invoice's `billing_reason`:
   `automatic_pending_invoice_item_invoice`, `upcoming`: no key is issued. The
   event is acknowledged and the operator is asked to check it.
 - Any other value, or none: a first purchase with a 12-month term. A chosen
-  `starts_at` must not be earlier than the day of payment, nor more than 90
-  days after it (422 otherwise).
+  `starts_at` must not be earlier than the day of payment (UTC), nor more than
+  90 days after the date of payment in Pacific/Auckland, the calendar the
+  website checkout offers dates from (422 otherwise). A full date-time is
+  compared as an instant. The key renews automatically if the invoice names a
+  subscription (`parent.subscription_details.subscription`, or the top-level
+  `subscription` of Stripe API versions before 2025-03-31); otherwise it is
+  marked for manual renewal.
 
 The webhook answers 2xx for a paid purchase only once the key email has been
 accepted by the SMTP server, so keep `SMTP_*` configured. If the key cannot be
@@ -240,7 +245,9 @@ tries again. It answers 503 `fulfilment_in_progress` when an attempt takes
 longer than 10 seconds (it keeps running) or another delivery of the same event
 is in flight. Delivery is at least once: a process that stops between the SMTP
 send and recording it can send the same purchase's email again. Run Redis so
-this record survives restarts and is shared between processes. An invoice with
+this record survives restarts and is shared between processes. If Redis is
+unavailable, the process records the delivery itself and keeps honouring that
+record after Redis returns, but other processes and restarts do not see it. An invoice with
 no customer email is acknowledged with 200 (a redelivery cannot add one) and
 raises an operator alert; that customer must be fulfilled manually.
 

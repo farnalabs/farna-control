@@ -29,7 +29,8 @@ accepted the message but before the claim re-sends on the next retry. The
 the same licence.
 
 When Redis is unavailable process-local state is used — single-instance only.
-Production runs Redis, so the limitation does not apply there.
+This process keeps honouring what it recorded locally after Redis recovers
+(FAR-2878); another process, or a restart, has no record of it.
 
 Renewals (FAR-2863)
 -------------------
@@ -42,8 +43,9 @@ Chosen licence start (FAR-2146)
 A first purchase may state when the licence should begin, in the
 checkout/subscription metadata as ``starts_at`` (ISO date, e.g.
 ``2027-03-12``). The date is validated at this boundary — a past start and one
-more than ``STARTS_AT_MAX_AHEAD_DAYS`` ahead are rejected with distinct
-reasons, never clamped — and the minted key carries the signed claim. A key
+more than ``STARTS_AT_MAX_AHEAD_DAYS`` ahead (counted on the seller's calendar,
+see :func:`resolve_starts_at`) are rejected with distinct reasons, never
+clamped — and the minted key carries the signed claim. A key
 whose start is still in the future is VALID but not yet ACTIVE; the instance
 parks it and activates it when the date arrives (``core.license``).
 
@@ -58,10 +60,11 @@ import html
 import logging
 import uuid
 from dataclasses import dataclass
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta, timezone, tzinfo
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from farna.core.email_service import EmailSendingError, send_email
-from farna.core.event_dedup import acquire_lease, claim_event_id, is_event_claimed, release_lease
+from farna.core.event_dedup import LocalClaimRecord, acquire_lease, claim_event_id, is_event_claimed, release_lease
 from farna.core.license import DEFAULT_RENEWAL_MODE, parse_and_verify
 from farna.core.license_signing import generate_team_license
 from farna.settings import Settings
@@ -100,6 +103,13 @@ _RENEWAL_NOTE = "Your Farna Control Team License renews annually at list price."
 #: The furthest ahead a chosen start may be, in days. A start more than this
 #: is rejected — a licence bought today cannot reasonably begin that far out.
 STARTS_AT_MAX_AHEAD_DAYS = 90
+
+#: The seller's calendar. The checkout counts the days ahead from "today" here,
+#: so a chosen date's limit must too (FAR-2876); keep the two in step.
+_SELLER_TIME_ZONE = "Pacific/Auckland"
+#: The seller zone's largest UTC offset (daylight time), used only when no time
+#: zone database is available: it can never refuse a date the checkout offered.
+_SELLER_MAX_UTC_OFFSET = timedelta(hours=13)
 
 #: The chosen start is earlier than today.
 REASON_STARTS_AT_IN_PAST = "starts_at_in_past"
@@ -153,7 +163,7 @@ class BillingPeriod:
 
 # Process-local fallback for event-id idempotency when Redis is unavailable
 # (single process only; production uses Redis).
-_processed_event_ids: set[str] = set()
+_processed_event_ids = LocalClaimRecord()
 _leases: dict[str, tuple[str, float]] = {}
 
 
@@ -201,6 +211,17 @@ def _check_past_start(
         )
 
 
+def _seller_date(instant: datetime) -> date:
+    """The calendar date of *instant* in the seller's time zone."""
+    zone: tzinfo
+    try:
+        zone = ZoneInfo(_SELLER_TIME_ZONE)
+    except ZoneInfoNotFoundError:
+        _log.exception("stripe.fulfilment.time_zone_data_missing zone=%s — using its largest UTC offset", _SELLER_TIME_ZONE)
+        zone = timezone(_SELLER_MAX_UTC_OFFSET)
+    return instant.astimezone(zone).date()
+
+
 def _check_future_horizon(
     start: datetime,
     reference: datetime,
@@ -210,10 +231,11 @@ def _check_future_horizon(
     """Raise StartsAtRejectedError if start exceeds the allowed horizon."""
     horizon = reference + timedelta(days=STARTS_AT_MAX_AHEAD_DAYS)
     if date_only:
-        if start.date() > horizon.date():
+        latest = _seller_date(reference) + timedelta(days=STARTS_AT_MAX_AHEAD_DAYS)
+        if start.date() > latest:
             raise StartsAtRejectedError(
                 REASON_STARTS_AT_TOO_FAR_AHEAD,
-                f"The chosen licence start {value} is more than {STARTS_AT_MAX_AHEAD_DAYS} days ahead; the latest allowed start is {horizon.date().isoformat()}, so no licence was issued.",
+                f"The chosen licence start {value} is more than {STARTS_AT_MAX_AHEAD_DAYS} days ahead; the latest allowed start is {latest.isoformat()}, so no licence was issued.",
                 value=value,
             )
     elif start > horizon:
@@ -237,11 +259,15 @@ def resolve_starts_at(raw: str | None, *, now: datetime | None = None) -> dateti
     ``reason`` rather than clamping:
 
     - :data:`REASON_STARTS_AT_IN_PAST` — the chosen start has already passed.
-      A *date-only* value is compared by calendar date, so choosing "today"
-      is accepted for the whole day rather than being rejected once UTC
-      midnight has passed.
+      A *date-only* value is compared by UTC calendar date, so choosing
+      "today" is accepted for the whole day rather than being rejected once
+      UTC midnight has passed.
     - :data:`REASON_STARTS_AT_TOO_FAR_AHEAD` — more than
-      ``STARTS_AT_MAX_AHEAD_DAYS`` ahead (exactly 90 days is allowed).
+      ``STARTS_AT_MAX_AHEAD_DAYS`` ahead (exactly 90 days is allowed). For a
+      date-only value the days are counted from the date in the seller's time
+      zone (:data:`_SELLER_TIME_ZONE`), as the checkout counts them. That date
+      is never behind the UTC one and only moves forward between checkout and
+      payment.
     - :data:`REASON_STARTS_AT_MALFORMED` — not a parseable ISO 8601 value.
 
     ``now`` is injectable so the boundary can be pinned in tests; it must be
