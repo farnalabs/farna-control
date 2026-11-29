@@ -70,7 +70,7 @@ async def enforce_connector_team_gate(
     if not bindings:
         return
     try:
-        mismatches = await find_mismatches(  # type: ignore[call-arg]
+        mismatches = await find_mismatches(
             session,
             org_id=org_id,
             pipeline_owner_team_id=owner_team_id,
