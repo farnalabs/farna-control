@@ -37850,9 +37850,9 @@ export interface operations {
     };
     evidence_pack_endpoint_api_v1_admin_audit_evidence_pack_get: {
         parameters: {
-            query?: {
-                /** @description Run id whose signed evidence pack to export (required) */
-                run_id?: string | null;
+            query: {
+                /** @description Run id whose signed evidence pack to export */
+                run_id: string;
                 _fresh?: boolean;
             };
             header?: never;

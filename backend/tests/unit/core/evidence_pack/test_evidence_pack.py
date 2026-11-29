@@ -95,6 +95,26 @@ class TestSignVerifyRoundTrip:
         assert result.manifest_ok is True
         assert not result.errors
 
+    def test_pre_scope_manifest_still_verifies(self) -> None:
+        """A pack signed before FAR-2903 added scope/gaps must still verify.
+
+        The org-wide pack issued before this PR has a correctly-signed v1
+        manifest with no ``scope``/``gaps`` in its ``audit_chain``. Verification
+        must treat those as their defaults (``"org"`` / ``0``) rather than
+        declaring the signed artefact invalid.
+        """
+        private_pem, public_pem = _keypair()
+        pack = _build(private_pem)
+        del pack["manifest"]["audit_chain"]["scope"]
+        del pack["manifest"]["audit_chain"]["gaps"]
+        pack["signature"] = sign_manifest(pack["manifest"], private_pem)
+
+        result = verify_evidence_pack(pack, public_key_pem=public_pem)
+
+        assert result.manifest_ok is True
+        assert result.chain_ok is True
+        assert result.valid is True, result.errors
+
     def test_pack_is_self_describing_and_json_serialisable(self) -> None:
         private_pem, public_pem = _keypair()
         pack = _build(private_pem)

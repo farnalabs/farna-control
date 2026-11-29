@@ -496,7 +496,6 @@
     "post /api/v1/libraries/{primitive_id}/ratings",
     "post /api/v1/libraries/{primitive_id}/ratings/abuse",
     "post /api/v1/libraries/{primitive_id}/restore",
-    "post /api/v1/libraries/{primitive_id}/onboarding-pipeline",
     "post /api/v1/library/contribute",
     "post /api/v1/library/contribute/{primitive_id}/submit",
     "post /api/v1/library/contribute/{primitive_id}/versions",

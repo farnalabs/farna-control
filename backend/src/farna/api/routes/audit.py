@@ -457,7 +457,7 @@ async def _collect_pack_events(settings: Settings, org_id: _UUID, run_id: _UUID)
 # multi-run estate the entitlement still gates.
 @router.get("/evidence-pack", response_model=EvidencePackResponse)
 async def evidence_pack_endpoint(
-    run_id: str | None = Query(None, max_length=128, description="Run id whose signed evidence pack to export (required)"),
+    run_id: str = Query(..., max_length=128, description="Run id whose signed evidence pack to export"),
     settings: Settings = Depends(get_settings),
     principal: TenantPrincipal = require_permission(_CODE_AUDIT_MANAGE),
 ) -> dict[str, object]:

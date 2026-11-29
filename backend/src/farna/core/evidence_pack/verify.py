@@ -125,7 +125,8 @@ def _validate_manifest(manifest: Mapping[str, Any]) -> list[str]:
         errors.append("manifest 'audit_chain' must be an object")
     chain = manifest.get("audit_chain")
     if isinstance(chain, Mapping):
-        errors.extend(f"manifest audit_chain is missing {field!r}" for field in _CHAIN_FIELDS if field not in chain)
+        required_chain_fields = tuple(field for field in _CHAIN_FIELDS if field not in {"scope", "gaps"})
+        errors.extend(f"manifest audit_chain is missing {field!r}" for field in required_chain_fields if field not in chain)
     entries = manifest.get("files")
     if isinstance(entries, list):
         errors.extend(_file_entry_errors(entries))
@@ -211,14 +212,17 @@ def _check_chain(manifest: Mapping[str, Any], files: Mapping[str, Any], errors: 
     chain = manifest.get("audit_chain")
     if not isinstance(chain, Mapping):
         return False
-    scope = chain.get("scope")
+    scope = chain.get("scope", "org")
+    signed_chain = dict(chain)
+    signed_chain.setdefault("scope", "org")
+    signed_chain.setdefault("gaps", 0)
     recomputed = recompute_chain(
         events,
         str(manifest.get("organisation_id")),
         truncated=bool(chain.get("truncated")),
         scope=scope if isinstance(scope, str) else "org",
     )
-    mismatches = [field for field in _CHAIN_FIELDS if recomputed.get(field) != chain.get(field)]
+    mismatches = [field for field in _CHAIN_FIELDS if recomputed.get(field) != signed_chain.get(field)]
     if mismatches:
         errors.append("re-derived audit chain disagrees with the signed manifest on: " + ", ".join(mismatches))
         return False
