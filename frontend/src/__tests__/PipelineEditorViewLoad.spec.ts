@@ -1,7 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
-import { mount, flushPromises } from '@vue/test-utils'
-import { createRouter, createWebHistory } from 'vue-router'
-import { createPinia, setActivePinia } from 'pinia'
+import { flushPromises } from '@vue/test-utils'
 import { nextTick } from 'vue'
 
 // NOTE: this spec mounts PipelineEditorView with the REAL useDataFetch —
@@ -11,37 +9,18 @@ import { nextTick } from 'vue'
 // fetcher previously threw a pageErrorRef TDZ on every mount, which this
 // suite now pins as fixed).
 
-const useApiFns = vi.hoisted(() => ({
-  get: vi.fn(),
-  post: vi.fn(),
-}))
-
 const apiGetMock = vi.hoisted(() => vi.fn())
 
-vi.mock('../composables/useApi', () => ({
-  useApi: () => useApiFns,
-}))
+vi.mock('../composables/useApi', async () =>
+  (await import('./helpers/pipelineEditorViewApi')).useApiMock(),
+)
 
-vi.mock('../lib/api/client', () => ({
-  api: {
-    GET: apiGetMock,
-    POST: vi.fn().mockResolvedValue({ data: {}, error: undefined }),
-    PATCH: vi.fn().mockResolvedValue({ data: {}, error: undefined }),
-    PUT: vi.fn().mockResolvedValue({ data: {}, error: undefined }),
-    DELETE: vi.fn().mockResolvedValue({ data: {}, error: undefined }),
-  },
-  getAccessToken: vi.fn().mockReturnValue(`h.${btoa(JSON.stringify({ org_role: 'operator' }))}.s`),
-}))
+vi.mock('../lib/api/client', async () =>
+  (await import('./helpers/pipelineEditorViewApi')).apiClientMock({ GET: apiGetMock }),
+)
 
-import PipelineEditorView from '../views/PipelineEditorView.vue'
-import { usePlanStore } from '../stores/planStore'
-
-const router = createRouter({
-  history: createWebHistory(),
-  routes: [
-    { path: '/pipelines/:id/editor', name: 'pipeline-editor', component: PipelineEditorView },
-  ],
-})
+import { useApiFns } from './helpers/pipelineEditorViewApi'
+import { mountPipelineEditor, pipelineEditorRouter as router, setPipelineEditorRoute } from './helpers/pipelineEditorViewHarness'
 
 function graphPayload() {
   return {
@@ -90,29 +69,14 @@ function seedApiSuccess() {
 }
 
 function mountEditor() {
-  const pinia = createPinia()
-  setActivePinia(pinia)
-  const store = usePlanStore()
-  store.currentTier = 'team'
-  return mount(PipelineEditorView, {
-    global: {
-      plugins: [pinia, router],
-      stubs: {
-        VueFlow: { template: '<div><slot /></div>' },
-        Background: true,
-        Controls: true,
-      },
-    },
-  })
+  return mountPipelineEditor()
 }
 
 // The global test setup mocks vue-router with a static route (params {}). The
 // view captures `route.params.id` at setup, so seed it before every mount so
 // pipeline-scoped calls and lifecycle-map matching carry the real id.
-beforeEach(async () => {
-  const { useRoute } = await import('vue-router')
-  const route = (useRoute as unknown as () => { params: Record<string, string> })()
-  route.params = { id: 'test-pipeline-id' }
+beforeEach(() => {
+  setPipelineEditorRoute()
 })
 
 describe('PipelineEditorView — page load', () => {
