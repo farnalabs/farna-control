@@ -40,7 +40,7 @@ const snapshotLockState = vi.hoisted(() => ({
 // snapshot-lock describe re-installs these in its own beforeEach because
 // earlier tests in this file replace `api.GET`/`api.POST` with one-off
 // implementations — its results must never depend on test order.
-const routeGet = vi.hoisted(() => (url: string): Promise<{ data?: unknown; error?: unknown }> => {
+const routeGet = vi.hoisted(() => (url: string): Promise<{ data?: unknown; error?: unknown; response?: { ok?: boolean; status?: number } }> => {
   // The snapshot-lock URL also contains `/pipelines/{pipeline_id}`, so this
   // branch must come first or it would be answered as pipeline detail.
   if (url.includes('/snapshot-lock')) {
@@ -76,6 +76,9 @@ const routeGet = vi.hoisted(() => (url: string): Promise<{ data?: unknown; error
   }
   if (url.includes('/api/v1/connectors')) {
     return Promise.resolve({ data: { items: [{ id: 'conn-1', name: 'Slack Dev', connector_type_id: 'slack' }] }, error: undefined })
+  }
+  if (url.includes('/api/v1/model-backends')) {
+    return Promise.resolve({ data: { items: [] }, error: undefined, response: { ok: true, status: 200 } })
   }
   if (url.includes('/pipelines/{pipeline_id}')) {
     return Promise.resolve({ data: { id: 'test-pipeline-id', name: 'Test Pipeline' }, error: undefined })
@@ -533,9 +536,47 @@ describe('PipelineEditorView', () => {
     ]
     vm.flowNodes = [{ id: 'node-1', type: 'agent', data: { label: 'spec-implementer', description: '' } }]
     vm.agents = []
-    // The model-backend read succeeded and returned nothing: a fresh org.
-    vm.modelBackendsLoaded = true
-    vm.modelBackends = []
+    const apiGet = api.GET as ReturnType<typeof vi.fn>
+    const defaultGet = apiGet.getMockImplementation() as (url: string) => Promise<unknown>
+
+    // 1. A FAILED model-backend read leaves the list empty but must not claim
+    // the prerequisite. openapi-fetch resolves 4xx/5xx with `{ error }` (it does
+    // NOT throw), so this drives the real loader with an error response rather
+    // than flipping the flag by hand: an empty list from a failed request is
+    // not an observation that the org has none.
+    apiGet.mockImplementation((url: string) => {
+      if (String(url).includes('/api/v1/model-backends')) {
+        return Promise.resolve({ data: undefined, error: { detail: 'boom' }, response: { ok: false, status: 500 } })
+      }
+      return defaultGet(String(url))
+    })
+    await vm.loadCatalog()
+    await nextTick()
+    expect(vm.modelBackendsLoaded).toBe(false)
+    expect(vm.modelBackends).toEqual([])
+    vm.onNodeClick({ node: { id: 'node-1' } })
+    await nextTick()
+    expect(wrapper.find('#pipeline-editor-bind-agent-no-model-backend').exists()).toBe(false)
+
+    // 1b. A 401 teardown resolves with neither `error` nor `response`; that is
+    // still not an observation, so the flag must stay false.
+    apiGet.mockImplementation((url: string) => {
+      if (String(url).includes('/api/v1/model-backends')) {
+        return Promise.resolve({ data: undefined, error: undefined, response: undefined })
+      }
+      return defaultGet(String(url))
+    })
+    await vm.loadCatalog()
+    await nextTick()
+    expect(vm.modelBackendsLoaded).toBe(false)
+    expect(vm.modelBackends).toEqual([])
+
+    // 2. The model-backend read SUCCEEDS and returns nothing: a fresh org.
+    apiGet.mockImplementation(defaultGet)
+    await vm.loadCatalog()
+    await nextTick()
+    expect(vm.modelBackendsLoaded).toBe(true)
+    expect(vm.modelBackends).toEqual([])
     vm.onNodeClick({ node: { id: 'node-1' } })
     await nextTick()
 
@@ -546,6 +587,8 @@ describe('PipelineEditorView', () => {
     const link = wrapper.find('#pipeline-editor-bind-agent-model-backends-link')
     expect(link.exists()).toBe(true)
     expect(link.attributes('href')).toBe('/admin/model-backends')
+    // The link carries a data-testid registered in the product map.
+    expect(link.attributes('data-testid')).toBe('pipeline-editor-bind-agent-model-backends-link')
     // The picker stays available: an org may have agents without a backend.
     expect(
       wrapper
@@ -553,18 +596,11 @@ describe('PipelineEditorView', () => {
         .find(component => component.attributes('data-testid') === 'pipeline-editor-bind-agent-select'),
     ).toBeDefined()
 
-    // A backend present means a normal org: no prerequisite claim.
+    // 3. A backend present means a normal org: no prerequisite claim.
     vm.modelBackends = [{ id: 'mb-1', display_name: 'Test Backend', provider: 'openai' }]
     await nextTick()
     expect(wrapper.find('#pipeline-editor-bind-agent-no-model-backend').exists()).toBe(false)
-
-    // A FAILED model-backend read leaves the list empty but must not claim the
-    // prerequisite: an empty list from a failed request is not an observation
-    // that the org has none.
-    vm.modelBackends = []
-    vm.modelBackendsLoaded = false
-    await nextTick()
-    expect(wrapper.find('#pipeline-editor-bind-agent-no-model-backend').exists()).toBe(false)
+    wrapper.unmount()
   })
 
   it('names the model-backend prerequisite and links to the page when a run is refused with none configured (FAR-2891)', async () => {
@@ -604,6 +640,7 @@ describe('PipelineEditorView', () => {
     const link = wrapper.find('#pipeline-editor-run-model-backends-link')
     expect(link.exists()).toBe(true)
     expect(link.attributes('href')).toBe('/admin/model-backends')
+    expect(link.attributes('data-testid')).toBe('pipeline-editor-run-model-backends-link')
     // Never the raw backend schema message.
     expect(vm.runError).not.toContain('body.nodes.0')
     expect(vm.runError).not.toContain('require an agent')

@@ -1148,6 +1148,7 @@
                   to="/admin/model-backends"
                   class="underline text-sm"
                   id="pipeline-editor-run-model-backends-link"
+                  data-testid="pipeline-editor-run-model-backends-link"
                 >{{ $t('views.PipelineEditorView.model_backends_link') }}</router-link>
               </template>
             </ErrorAlert>
@@ -1440,6 +1441,7 @@
                     to="/admin/model-backends"
                     class="underline"
                     id="pipeline-editor-bind-agent-model-backends-link"
+                    data-testid="pipeline-editor-bind-agent-model-backends-link"
                   >{{ $t('views.PipelineEditorView.model_backends_link') }}</router-link>
                 </p>
               </dd>
@@ -4590,7 +4592,9 @@ async function loadCatalog() {
       withTimeout((signal) => api.GET('/api/v1/connectors', { signal }).then(r => (r.data as any)?.items ?? [])).catch(() => [] as any[]),
       withTimeout((signal) => api.GET('/api/v1/model-backends', { signal })
         .then((r) => {
-          modelBackendsLoaded.value = true
+          if (!r.error && r.response?.ok) {
+            modelBackendsLoaded.value = true
+          }
           return (r.data as any)?.items ?? []
         })
         .catch(() => [] as any[])),

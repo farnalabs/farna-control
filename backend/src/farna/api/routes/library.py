@@ -2475,6 +2475,13 @@ async def _materialise_template_agent(
     # Re-check the name here, not only in the resolver: this function runs only
     # after the resolver failed to find a UNIQUE match, which includes the
     # ambiguous case. Creating a second same-name agent there would be wrong.
+    #
+    # Known, accepted race: this is check-then-create and the agent name has no
+    # DB uniqueness constraint, so two concurrent create-pipeline requests in a
+    # fresh org can both observe no agent and each create one. The duplicate is
+    # benign — both carry the same primitive content and a later resolve treats
+    # the name as ambiguous rather than silently picking one — so this is
+    # documented acceptance, not a correctness guarantee of exactly-one.
     if await list_agents_by_name(session, org_id=org_id, name=primitive_name):
         return None
 
