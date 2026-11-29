@@ -188,6 +188,16 @@ python scripts/run_transport_strict.py --all --write-baseline
 `--all` runs every module listed in `modules`, which is slow (the whole respx
 surface). CI never does that: it runs only the modules a PR changed.
 
+The changed-module scan deliberately excludes the Tier-1b container suites
+(`backend/tests/integration/test_tier1b_*.py`). They pull multi-GB images with
+multi-minute boot times and set a **session-scoped** `SSRF_ALLOW_PRIVATE_RANGES`
+loopback opt-in; every other PR job runs them in a dedicated job or nightly and
+ignores the same glob. Selecting them here would time the heavy images out and
+let that session-scoped env fixture leak into the unit modules that run later in
+the same process. An explicitly named path is still honoured - the exclusion
+constrains only the automatic selection. The Tier-1b suites do not import
+`respx`, so the policy's respx ratchet does not apply to them either way.
+
 ### CI
 
 `transport-policy` in `.github/workflows/ci.yml` runs the runner over changed

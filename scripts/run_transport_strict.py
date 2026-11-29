@@ -40,6 +40,7 @@ from __future__ import annotations
 
 import argparse
 import ast
+import fnmatch
 import json
 import os
 import subprocess
@@ -53,9 +54,26 @@ BASELINE = BACKEND / "tests" / "architecture" / "transport_policy_baseline.json"
 ENV_FLAG = "FARNA_STRICT_TRANSPORT"
 ENV_REPORT = "FARNA_STRICT_TRANSPORT_REPORT"
 
+#: Repo-relative globs that the changed-module scan must never auto-select.
+#: The Tier-1b suites (``tests/integration/test_tier1b_*.py``) pull multi-GB
+#: container images (GitLab CE, vLLM, TGI) with multi-minute boot times and a
+#: *session-scoped* ``SSRF_ALLOW_PRIVATE_RANGES`` loopback opt-in. Every other
+#: PR CI job runs them in a dedicated job or nightly and ignores this glob
+#: (see ci.yml, merge-validate.yml, main-integration.yml); a single PR pytest
+#: process that also contains them would (a) time the heavy images out and
+#: (b) let their session-scoped env fixture leak into the unit modules that
+#: run later in the same process. An explicitly requested path is still
+#: honoured - this only constrains the automatic changed-module selection.
+EXCLUDED_CHANGED_MODULE_GLOBS = ("backend/tests/integration/test_tier1b_*.py",)
+
 
 def _is_collectable(name: str) -> bool:
     return name.endswith(".py") and (name.startswith("test_") or name.endswith("_test.py"))
+
+
+def _is_excluded_changed_module(repo_relative: str) -> bool:
+    """True when an auto-selected changed module belongs to an excluded suite."""
+    return any(fnmatch.fnmatch(repo_relative, pattern) for pattern in EXCLUDED_CHANGED_MODULE_GLOBS)
 
 
 def _relative(path: Path) -> str:
@@ -111,6 +129,8 @@ def _git_diff_changed_modules(base_ref: str) -> list[Path]:
     for raw_line in result.stdout.splitlines():
         line = raw_line.strip()
         if not line or not _is_collectable(line.rsplit("/", 1)[-1]):
+            continue
+        if _is_excluded_changed_module(line):
             continue
         candidate = REPO_ROOT / line
         if candidate.exists():

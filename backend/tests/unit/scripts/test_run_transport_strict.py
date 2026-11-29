@@ -66,6 +66,20 @@ def _finding(node: str, detail: str) -> dict[str, str]:
     return {"test": node, "kind": "unused_route", "detail": detail, "fingerprint": mod._fingerprint(detail)}
 
 
+def test_changed_module_scan_excludes_tier1b_container_suites() -> None:
+    """The auto-selection skips the Tier-1b container suites.
+
+    They pull multi-GB images and set a session-scoped ``SSRF_ALLOW_PRIVATE_RANGES``
+    opt-in; selecting them into one PR pytest process times them out and leaks the
+    env into unit modules that run later in the same process. An explicit path is
+    still honoured, so only the automatic changed-module scan is constrained.
+    """
+    assert mod._is_excluded_changed_module("backend/tests/integration/test_tier1b_models_heavy.py")
+    assert mod._is_excluded_changed_module("backend/tests/integration/test_tier1b_connectors_light.py")
+    assert not mod._is_excluded_changed_module("backend/tests/unit/core/test_ssrf.py")
+    assert not mod._is_excluded_changed_module("backend/tests/integration/test_contract_roundtrip.py")
+
+
 def test_baselined_only_report_exits_zero(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     node = "tests/architecture/test_transport_policy.py::test_sample"
     detail = "GET https://example.test/api/v1/known"
