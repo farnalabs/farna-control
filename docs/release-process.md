@@ -262,6 +262,32 @@ git push origin --delete refs/heads/release-publication-hold            # releas
 
 The dry-run's no-publication guarantee stays structural: it performs no marker action, registry push, Release creation, commit, attestation, or deploy. A human or another credential pushing a tag or branch marker is a separate event and is outside the dry-run path.
 
+### Post-release air-gap runner verification
+
+Publishing the runner image is not evidence that it works. The `v0.3.332-rc1` image declared `ENTRYPOINT ["/usr/bin/tini", "--", "sleep", "infinity"]` while the runtime provider also sets `Cmd=["sleep", "infinity"]`, so Docker appended the two, every workspace container exited 1, and the release smoke check (which overrides the entrypoint) still passed.
+
+After a release publishes the runner image, dispatch `.github/workflows/air-gap-runner-verification.yml` ("Air-gap runner verification") with the RC tag it just published:
+
+```bash
+gh workflow run "Air-gap runner verification" -f tag=v0.3.332-rc2
+```
+
+The workflow is also callable from the release pipeline (`workflow_call` with the same `tag`/`digest` inputs), so a later release can chain it without changing `release-unified.yml`. A `digest` may be supplied instead of, or alongside, the tag; when both are given they must resolve to the same digest.
+
+It checks out the requested tag so the acceptance rig matches that release, and passes only when both criteria hold:
+
+1. the image contract - `ENTRYPOINT` exactly `["/usr/bin/tini", "--"]` with no `sleep` entry, and `CMD` exactly `["sleep", "infinity"]`;
+2. the five docker-marked tests of the merged deny-all-egress acceptance rig (`backend/tests/docker/test_air_gap_acceptance.py`) pass against the digest-pinned published image.
+
+The workflow uploads `air-gap-runner-verification.json` as the `air-gap-runner-verification` artifact. It records the image reference, digest, the observed entrypoint and CMD, the acceptance exit code and command, the git commit and a UTC timestamp. That record is the artifact published next to an air-gap claim; a run that fails - or that was never dispatched - blocks the unqualified claim, and the failure names the observed values so the image defect is diagnosable from the run log alone.
+
+The same check runs locally, and the acceptance leg needs only a Docker engine and the backend environment:
+
+```bash
+python scripts/verify_air_gap_runner_release.py --tag v0.3.332-rc2
+python scripts/verify_air_gap_runner_release.py --tag v0.3.332-rc2 --contract-only   # contract check only
+```
+
 ## Legacy workflow migration
 
 `release.yml` is retained only so an old bookmarked workflow name produces a loud, actionable failure. It is deliberately read-only and contains no release-mutating job. A failed wrapper run is safe: it creates no tag, moves no freeze marker, creates no GitHub Release, publishes no package, commits no changelog, and dispatches no release workflow. Re-run the intended operation through `Release: Unified Pipeline` using the commands above.
