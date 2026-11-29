@@ -217,7 +217,7 @@ def test_parse_pnpm_lock_multi_document_falls_back_to_last_packages(tmp_path):
 def test_parse_pnpm_lock_without_packages_returns_no_components(tmp_path):
     lock = tmp_path / "pnpm-lock.yaml"
     lock.write_text("\n".join(["importers:", "  .:", "    configDependencies: {}"]))
-    assert mod.parse_pnpm_lock(lock) == []
+    assert not mod.parse_pnpm_lock(lock)
 
 
 def test_parse_pnpm_lock_without_any_mapping_returns_no_components(tmp_path):
@@ -225,10 +225,10 @@ def test_parse_pnpm_lock_without_any_mapping_returns_no_components(tmp_path):
     # rather than raising or returning a stray scalar.
     lock = tmp_path / "pnpm-lock.yaml"
     lock.write_text("---\njust-a-scalar\n")
-    assert mod.parse_pnpm_lock(lock) == []
+    assert not mod.parse_pnpm_lock(lock)
 
 
-def test_parse_committed_pnpm_lock_does_not_crash(tmp_path):
+def test_parse_committed_pnpm_lock_does_not_crash():
     # Guard the real multi-document lockfile shipped in the repo, not just a
     # hand-built fixture: an unhandled multi-document lockfile breaks the
     # release SBOM job.

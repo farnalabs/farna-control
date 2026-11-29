@@ -101,33 +101,33 @@ jobs:
       - name: Start Postgres ${{ matrix.pg }}
         shell: bash
         run: |
-          docker rm -f modulo-ci-pg 2>/dev/null || true
-          docker run -d --name modulo-ci-pg \
+          docker rm -f farna-control-ci-pg 2>/dev/null || true
+          docker run -d --name farna-control-ci-pg \
             -e POSTGRES_USER=farna_control_test \
             -e POSTGRES_PASSWORD=farna_control_test \
             -e POSTGRES_DB=farna_control_test \
             -p 5433:5432 \
             postgres:${{ matrix.pg }}-alpine
           for _ in $(seq 1 60); do
-            docker exec modulo-ci-pg pg_isready -U farna_control_test 2>/dev/null && { echo "Postgres ready"; break; }
+            docker exec farna-control-ci-pg pg_isready -U farna_control_test 2>/dev/null && { echo "Postgres ready"; break; }
             sleep 2
           done
           # Fail fast: a never-ready Postgres must not sleep through the loop and
           # only surface as a confusing failure in the test step.
-          docker exec modulo-ci-pg pg_isready -U farna_control_test 2>/dev/null \
+          docker exec farna-control-ci-pg pg_isready -U farna_control_test 2>/dev/null \
             || { echo "::error::Postgres ${{ matrix.pg }} did not become ready within 120s"; exit 1; }
-          docker exec modulo-ci-pg postgres --version
+          docker exec farna-control-ci-pg postgres --version
 
       - name: Start Redis
         shell: bash
         run: |
-          docker rm -f modulo-ci-redis 2>/dev/null || true
-          docker run -d --name modulo-ci-redis -p 6379:6379 redis:7-alpine
+          docker rm -f farna-control-ci-redis 2>/dev/null || true
+          docker run -d --name farna-control-ci-redis -p 6379:6379 redis:7-alpine
           for _ in $(seq 1 30); do
-            docker exec modulo-ci-redis redis-cli ping 2>/dev/null && { echo "Redis ready"; break; }
+            docker exec farna-control-ci-redis redis-cli ping 2>/dev/null && { echo "Redis ready"; break; }
             sleep 2
           done
-          docker exec modulo-ci-redis redis-cli ping 2>/dev/null \
+          docker exec farna-control-ci-redis redis-cli ping 2>/dev/null \
             || { echo "::error::Redis did not become ready within 60s"; exit 1; }
 
       # Exact invocation from main-integration.yml / deploy.yml's integration job:
@@ -145,5 +145,5 @@ jobs:
         if: always()
         shell: bash
         run: |
-          docker rm -f modulo-ci-pg 2>/dev/null || true
-          docker rm -f modulo-ci-redis 2>/dev/null || true
+          docker rm -f farna-control-ci-pg 2>/dev/null || true
+          docker rm -f farna-control-ci-redis 2>/dev/null || true

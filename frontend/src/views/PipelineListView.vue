@@ -143,16 +143,16 @@
 </Select>
           </div>
           <!-- Breadcrumb navigation -->
-          <div class="mb-4 flex items-center gap-2 text-sm">
-            <template v-if="selectedFolderId && selectedFolderName">
-              <button type="button" class="text-muted-foreground hover:text-foreground transition-colors" data-testid="pipeline-list-breadcrumb-root" @click="onSelectFolder(null)">
-                {{ $t('views.PipelineListView.all_pipelines') }}
-              </button>
-              <ChevronRight :size="12" class="text-muted-foreground" aria-hidden="true" />
-              <span class="font-medium text-foreground">{{ selectedFolderName }}</span>
-            </template>
-            <h2 v-else class="text-base font-semibold text-foreground">{{ $t('views.PipelineListView.all_pipelines') }}</h2>
-          </div>
+          <FolderBreadcrumbs
+            v-if="selectedFolderId && selectedFolderName"
+            class="mb-4"
+            :root-label="$t('views.PipelineListView.all_pipelines')"
+            root-testid="pipeline-list-breadcrumb-root"
+            :current-label="selectedFolderName"
+            :aria-label="$t('views.PipelineListView.folders')"
+            @root-click="onSelectFolder(null)"
+          />
+          <h2 v-else class="mb-4 text-base font-semibold text-foreground">{{ $t('views.PipelineListView.all_pipelines') }}</h2>
           <!-- Table / Tree view -->
           <DataCard padding="none" class="rounded-lg border border-border overflow-hidden">
             <p id="pipeline-list-table-scroll-instructions" class="sr-only">
@@ -409,6 +409,7 @@ import PageHeader from '../components/shared/PageHeader.vue'
 import CardTable from '../components/ui/CardTable.vue'
 import DataCard from '../components/ui/DataCard.vue'
 import Field from '../components/ui/Field.vue'
+import FolderBreadcrumbs from '../components/ui/FolderBreadcrumbs.vue'
 import Input from '../components/ui/Input.vue'
 import TableSkeleton from '../components/shared/TableSkeleton.vue'
 import FilterBar from '../components/shared/FilterBar.vue'
