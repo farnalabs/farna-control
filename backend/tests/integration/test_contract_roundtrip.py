@@ -14,9 +14,12 @@ LIVE response against two independent statements of the contract:
 The sample is deliberately tiny and deterministic. It is not an attempt to
 cover every route: a broad sweep belongs to the schema-freshness gate; this is
 the executable proof that a wire key and its declared type agree end-to-end.
-A sample entry may be a WRITE route (``request_json`` + optional
-``request_path``/``expected_status``); its live case runs against a fresh org
-so the row it creates never perturbs the shared test org.
+A sample entry may be a WRITE route. What its live call needs is derived from
+the contract - a ``request_json`` when the operation declares a ``requestBody``
+- plus optional ``request_path``/``expected_status``, or ``seed_template`` when
+the contract declares no body and the row the path names must be materialised;
+its live case runs against a fresh org so the row it creates never perturbs the
+shared test org.
 
 Because a fixed sample would never touch the route a PR actually changed, the
 sample is paired with a RATCHET. The inventory is every operation in the app's
@@ -954,6 +957,20 @@ def test_checker_catches_camelcase_snake_case_mismatch() -> None:
     assert "displayName" not in props
 
 
+def _write_sample_missing_its_body(sample: dict[str, Any], operation: dict[str, Any]) -> bool:
+    """Whether a live write sample omits the body its CONTRACT says the call sends.
+
+    The requirement is derived from the OpenAPI operation, not from an optional
+    sample key: an operation that declares a ``requestBody`` needs a
+    representative ``request_json``, while one whose contract declares none
+    (``requestBody?: never``) legitimately sends no body (for example the
+    from-template POST, which seeds its row via ``seed_template``). Factored out
+    of the loop so ``test_the_write_payload_guard_is_contract_driven`` can pin
+    both directions without a database.
+    """
+    return sample["method"] != "get" and "requestBody" in operation and not sample.get("request_json")
+
+
 def test_sampled_routes_validate_a_representative_payload() -> None:
     """The checker accepts a well-formed payload for every sampled schema.
 
@@ -974,13 +991,43 @@ def test_sampled_routes_validate_a_representative_payload() -> None:
         # body that call sends. The requirement comes from the CONTRACT, not from
         # an optional sample key: an operation that declares a request body needs
         # a representative ``request_json``, while one whose contract declares
-        # none (``requestBody?: never``) legitimately sends no body. Keying this
-        # on ``request_path`` would let a future write sample dodge both the live
-        # call and the payload check by omitting that one key.
+        # none (``requestBody?: never``) legitimately sends no body (for example
+        # the ``seed_template`` POST). The predicate is factored out so the
+        # regression test below can prove it rejects a seeded write that omits a
+        # body its contract declares - the previous guard keyed on
+        # ``request_json``/``seed_template``, so a seeded write against an
+        # operation with a ``requestBody`` slipped through.
         operation = app_schema["paths"][sample["path"]][sample["method"]]
-        if sample["method"] != "get" and "requestBody" in operation and not sample.get("request_json"):
+        if _write_sample_missing_its_body(sample, operation):
             problems.append(f"{sample['path']}: the contract declares a request body, so the live sample needs a representative request payload")
     assert not problems, "\n".join(problems)
+
+
+def test_the_write_payload_guard_is_contract_driven() -> None:
+    """The live-write payload guard is driven by the operation's contract.
+
+    A synthetic seeded live write against an operation that declares a
+    ``requestBody`` must be REJECTED: the old guard keyed on ``seed_template``
+    (and ``request_json``), so this case passed while the operation's declared
+    body was never sent. A bodyless write operation must be ACCEPTED, and a
+    write that carries ``request_json`` or a GET is never flagged - so neither
+    reverting to the sample-key guard nor over-tightening to "every write needs
+    a body" keeps this test green.
+    """
+    declares_body = {"requestBody": {"required": True, "content": {"application/json": {}}}}
+    declares_no_body = {"responses": {"201": {"description": "Created"}}}
+
+    seeded_without_body = {"path": "/api/v1/widgets", "method": "post", "seed_template": True}
+    assert _write_sample_missing_its_body(seeded_without_body, declares_body)
+
+    bodyless_write = {"path": "/api/v1/pipelines/from-template/{template_id}", "method": "post", "seed_template": True}
+    assert not _write_sample_missing_its_body(bodyless_write, declares_no_body)
+
+    write_with_body = {"path": "/api/v1/widgets", "method": "post", "request_json": {"name": "Widget"}}
+    assert not _write_sample_missing_its_body(write_with_body, declares_body)
+
+    read = {"path": "/api/v1/me", "method": "get"}
+    assert not _write_sample_missing_its_body(read, declares_body)
 
 
 def test_the_two_sample_sets_are_not_conflated() -> None:
