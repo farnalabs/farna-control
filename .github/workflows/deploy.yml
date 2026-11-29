@@ -16,12 +16,12 @@ on:
         default: false
         type: boolean
       release_ref:
-        description: 'Immutable release ref to deploy (set with release_sha for RC deploys)'
+        description: 'Immutable release ref to deploy (set with release_sha for a manual RC deploy)'
         required: false
         default: ''
         type: string
       release_sha:
-        description: 'Immutable commit SHA for release_ref (set with release_ref for RC deploys)'
+        description: 'Immutable commit SHA for release_ref (set with release_ref for a manual RC deploy)'
         required: false
         default: ''
         type: string
