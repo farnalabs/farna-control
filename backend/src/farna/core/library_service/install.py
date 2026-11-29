@@ -186,6 +186,24 @@ def _schema_definition_from_content(content: dict[str, Any]) -> dict[str, Any] |
     return None
 
 
+def _schema_bundle_entry(pin: LibraryPrimitive) -> dict[str, Any]:
+    """Build one bundle ``schemas`` entry from a ``schema`` primitive.
+
+    ONE schema-entry shape for every synthesized install: a standalone schema
+    pin, and a schema a legacy ``workflow`` agent references by slug, both
+    materialise through this entry so their installed definitions cannot drift.
+    """
+    content = pin.content_json or {}
+    return {
+        "id": str(pin.id),
+        "name": pin.name,
+        "description": pin.description,
+        "abstract_name": content.get("abstract_name"),
+        "latest_version": content.get("latest_version", "1.0"),
+        "definition_json": _schema_definition_from_content(content),
+    }
+
+
 class CollectionInstallError(Exception):
     """Base error for collection install failures."""
 
@@ -467,16 +485,7 @@ def _build_bundle_from_pins(
         ptype = pin.primitive_type
         content = pin.content_json or {}
         if ptype == "schema":
-            schemas.append(
-                {
-                    "id": str(pin.id),
-                    "name": pin.name,
-                    "description": pin.description,
-                    "abstract_name": content.get("abstract_name"),
-                    "latest_version": content.get("latest_version", "1.0"),
-                    "definition_json": _schema_definition_from_content(content),
-                }
-            )
+            schemas.append(_schema_bundle_entry(pin))
         elif ptype == "workflow":
             workflow_content = content.get("bundle") or content
             pipeline_info = workflow_content.get("pipeline", {})
@@ -579,9 +588,14 @@ async def _build_bundle_from_legacy_workflow(
     A workflow whose content already carries a ``bundle`` or ``pipeline`` key
     is an export bundle in disguise and delegates to the pin walker.
 
-    Raises ``CollectionInstallError`` naming the offending slug when an agent
-    cannot be resolved — a workflow is never installed with nodes silently
-    missing.
+    Each resolved agent's ``input_schema`` / ``output_schema`` slug references
+    are resolved to real schema primitives and materialised alongside the
+    agents, so a legacy workflow (for example PRD-to-Requirements) installs its
+    schemas instead of silently dropping the references.
+
+    Raises ``CollectionInstallError`` naming the offending slug when an agent or
+    a schema it references cannot be resolved — a workflow is never installed
+    with nodes or schema references silently missing.
     """
     content = workflow.content_json or {}
     if content.get("bundle") or content.get("pipeline"):
@@ -591,6 +605,9 @@ async def _build_bundle_from_legacy_workflow(
     if not raw_nodes:
         raise CollectionInstallError(f"Workflow '{workflow.name}' has no nodes to install")
 
+    agents_by_slug = await _resolve_legacy_workflow_agents(session, org_id, workflow, raw_nodes)
+    schemas, schema_ids_by_slug = await _resolve_legacy_workflow_schemas(session, org_id, workflow, agents_by_slug)
+
     agents: list[dict[str, Any]] = []
     graph_nodes: list[dict[str, Any]] = []
     node_id_map: dict[str, str] = {}
@@ -598,16 +615,11 @@ async def _build_bundle_from_legacy_workflow(
 
     for node in raw_nodes:
         raw_node_id = str(node.get("id") or "")
-        agent_slug = node.get("agent")
-        if not isinstance(agent_slug, str) or not agent_slug:
-            raise CollectionInstallError(f"Workflow '{workflow.name}' node '{raw_node_id or '?'}' has no agent reference; only agent nodes can be installed")
-        agent_primitive = await get_primitive_by_slug(session, org_id, "agent", agent_slug, explicit_org_filter=org_id)
-        if agent_primitive is None or agent_primitive.deleted_at is not None:
-            raise CollectionInstallError(f"Workflow '{workflow.name}' references agent '{agent_slug}', which is not available in this organisation")
+        agent_primitive = agents_by_slug[str(node.get("agent"))]
 
         export_agent_id = str(agent_primitive.id)
         if export_agent_id not in agent_entries_by_export_id:
-            agent_entries_by_export_id[export_agent_id] = _agent_bundle_entry(agent_primitive, {})
+            agent_entries_by_export_id[export_agent_id] = _agent_bundle_entry(agent_primitive, schema_ids_by_slug)
             agents.append(agent_entries_by_export_id[export_agent_id])
 
         node_id = str(uuid.uuid4())
@@ -624,20 +636,62 @@ async def _build_bundle_from_legacy_workflow(
 
     edges = [_template_edge_entry(edge, node_id_map) for edge in (content.get("edges") or []) if isinstance(edge, dict)]
 
-    bundle = _assemble_bundle(
+    return _assemble_bundle(
         graph_nodes=graph_nodes,
         agents=agents,
-        schemas=[],
+        schemas=schemas,
         edges=edges,
         redacted_credentials=[],
     )
-    # Carry the declared entry node so the bundle preserves the workflow's
-    # intended start node. The import engine derives the run entry from the
-    # graph itself, so this is provenance, not behaviour.
-    entry_node = content.get("entry")
-    if isinstance(entry_node, str) and entry_node in node_id_map:
-        bundle["pipeline"]["entry_node_id"] = node_id_map[entry_node]
-    return bundle
+
+
+async def _resolve_legacy_workflow_agents(
+    session: AsyncSession,
+    org_id: uuid.UUID,
+    workflow: LibraryPrimitive,
+    raw_nodes: list[dict[str, Any]],
+) -> dict[str, LibraryPrimitive]:
+    """Resolve each node's ``agent`` slug to a visible agent primitive, once."""
+    agents_by_slug: dict[str, LibraryPrimitive] = {}
+    for node in raw_nodes:
+        raw_node_id = str(node.get("id") or "")
+        agent_slug = node.get("agent")
+        if not isinstance(agent_slug, str) or not agent_slug:
+            raise CollectionInstallError(f"Workflow '{workflow.name}' node '{raw_node_id or '?'}' has no agent reference; only agent nodes can be installed")
+        if agent_slug in agents_by_slug:
+            continue
+        agent_primitive = await get_primitive_by_slug(session, org_id, "agent", agent_slug, explicit_org_filter=org_id)
+        if agent_primitive is None or agent_primitive.deleted_at is not None:
+            raise CollectionInstallError(f"Workflow '{workflow.name}' references agent '{agent_slug}', which is not available in this organisation")
+        agents_by_slug[agent_slug] = agent_primitive
+    return agents_by_slug
+
+
+async def _resolve_legacy_workflow_schemas(
+    session: AsyncSession,
+    org_id: uuid.UUID,
+    workflow: LibraryPrimitive,
+    agents_by_slug: dict[str, LibraryPrimitive],
+) -> tuple[list[dict[str, Any]], dict[str, str]]:
+    """Resolve the schema slugs the workflow's agents reference, once each.
+
+    Returns the bundle ``schemas`` entries and the slug → export-id map the
+    agent entries use to rewire ``input_schema`` / ``output_schema``.
+    """
+    schemas: list[dict[str, Any]] = []
+    schema_ids_by_slug: dict[str, str] = {}
+    for agent_primitive in agents_by_slug.values():
+        agent_content = agent_primitive.content_json or {}
+        for slug_key in ("input_schema", "output_schema"):
+            slug_ref = agent_content.get(slug_key)
+            if not isinstance(slug_ref, str) or not slug_ref or slug_ref in schema_ids_by_slug:
+                continue
+            schema_primitive = await get_primitive_by_slug(session, org_id, "schema", slug_ref, explicit_org_filter=org_id)
+            if schema_primitive is None or schema_primitive.deleted_at is not None:
+                raise CollectionInstallError(f"Workflow '{workflow.name}' agent '{agent_primitive.slug}' references schema '{slug_ref}', which is not available in this organisation")
+            schema_ids_by_slug[slug_ref] = str(schema_primitive.id)
+            schemas.append(_schema_bundle_entry(schema_primitive))
+    return schemas, schema_ids_by_slug
 
 
 def _agent_bundle_entry(
@@ -1074,20 +1128,25 @@ def _map_pin_entity_ids(
 
 
 def _build_connector_checklist(
-    resolved_pins: list[LibraryPrimitive],
+    bundle: dict[str, Any],
 ) -> list[dict[str, Any]]:
-    """Build the connector requirement checklist from resolved agents' refs.
+    """Build the connector requirement checklist from the bundle's agents.
 
-    Each unique connector_type_id referenced by any agent in the collection
-    gets an entry with ``status='pending'``.  The runnability check on read
-    verifies all entries are ``'configured+bound'``.
+    The checklist is derived from the ASSEMBLED bundle, not the resolved pins:
+    a ``pipeline_template`` embeds its agents, and a legacy ``workflow`` builds
+    them from the primitives its nodes reference, so pin-level scanning would
+    miss both and report a template/workflow with unbound connectors as
+    runnable. Every agent the bundle will materialise carries its
+    ``connector_type_refs``, so this is the single complete source.
+
+    Each unique connector_type_id gets an entry with ``status='pending'``. The
+    runnability check on read verifies all entries are ``'configured+bound'``.
     """
     seen: dict[str, dict[str, Any]] = {}
-    for pin in resolved_pins:
-        if pin.primitive_type != "agent":
+    for agent in bundle.get("agents", []) or []:
+        if not isinstance(agent, dict):
             continue
-        content = pin.content_json or {}
-        for ref in content.get("connector_type_refs", []):
+        for ref in agent.get("connector_type_refs", []) or []:
             ctid = connector_ref_type_id(ref)
             if ctid and ctid not in seen:
                 seen[ctid] = {
@@ -1116,6 +1175,60 @@ async def _find_live_install(
         CollectionInstall.collection_id == collection_row_id,
     )
     return (await session.execute(existing_stmt)).scalar_one_or_none()
+
+
+async def _find_live_install_for_slug(
+    session: AsyncSession,
+    org_id: uuid.UUID,
+    primitive: LibraryPrimitive,
+) -> CollectionInstall | None:
+    """Return the LIVE install of ANY version of this primitive's slug.
+
+    ``CollectionInstall.collection_id`` references the per-version
+    ``library_primitives`` row, so :func:`_find_live_install` (keyed on that id)
+    cannot see an install of a DIFFERENT version of the same library item — a
+    distinct row with its own id — which let a second version install as a new
+    pipeline instead of answering the documented 422. The install lineage is
+    the ``(organisation, source, slug)`` tuple.
+
+    The two sides of that lineage live under DIFFERENT RLS contexts for a
+    built-in item: the install row belongs to the installing org, while the
+    lineage's ``library_primitives`` rows are persisted under the sentinel org
+    (``_persist_collection_row``). A single join under the org context would
+    hide the sentinel rows on the NOBYPASSRLS production role and silently
+    return ``None`` for every built-in item — turning a repeat install into a
+    409 and a different version into a second pipeline. So the lineage ids are
+    read under the primitive's OWNING org context, then the install rows are
+    matched against them under the installing org's context.
+    """
+    lineage_org = primitive.organisation_id
+    switched = lineage_org == BUILTIN_ORG_ID
+    if switched:
+        await set_rls_org(session, BUILTIN_ORG_ID)
+    try:
+        lineage_ids = list(
+            (
+                await session.execute(
+                    select(LibraryPrimitive.id).where(
+                        LibraryPrimitive.organisation_id == lineage_org,
+                        LibraryPrimitive.source == primitive.source,
+                        LibraryPrimitive.slug == primitive.slug,
+                    )
+                )
+            )
+            .scalars()
+            .all()
+        )
+    finally:
+        if switched:
+            await set_rls_org(session, org_id)
+    if not lineage_ids:
+        return None
+    existing_stmt = select(CollectionInstall).where(
+        CollectionInstall.organisation_id == org_id,
+        CollectionInstall.collection_id.in_(lineage_ids),
+    )
+    return (await session.execute(existing_stmt)).scalars().first()
 
 
 async def _materialise_install(
@@ -1189,7 +1302,7 @@ async def _materialise_install(
     pin_entity_ids = _map_pin_entity_ids(resolved_pins, result)
 
     # Build connector checklist
-    connector_checklist = _build_connector_checklist(resolved_pins)
+    connector_checklist = _build_connector_checklist(bundle)
 
     # ADR 032 D2: registry-sourced primitives restrict agent tool/connector
     # access until an operator explicitly grants access.
@@ -1331,7 +1444,11 @@ async def install_library_item(
     # FK always targets a row that exists on disk.
     collection_row_id = await _persist_collection_row(session, org_id, primitive)
 
-    existing = await _find_live_install(session, org_id, collection_row_id)
+    # Key the idempotency/different-version check on the item's slug lineage,
+    # not just this version's row id: a distinct version of the same primitive
+    # lives in a different library_primitives row, so an id-only lookup would
+    # miss it and install a second pipeline instead of the documented 422.
+    existing = await _find_live_install_for_slug(session, org_id, primitive)
     if existing is not None:
         if existing.collection_version == primitive.version:
             return LibraryItemInstallResult(install=existing, already_installed=True, primitive_type=primitive.primitive_type)

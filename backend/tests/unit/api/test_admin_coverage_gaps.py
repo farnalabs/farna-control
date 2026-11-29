@@ -983,7 +983,10 @@ def test_delete_team_audit_programming_error_still_204(api: tuple[TestClient, As
 
 def test_admin_dashboard_summary_alias(api: tuple[TestClient, AsyncMock], monkeypatch: pytest.MonkeyPatch) -> None:
     client, _ = api
-    monkeypatch.setattr("farna.api.routes.dashboard.dashboard_summary", AsyncMock(return_value={"runs": 4}))
+    # FAR-2860: the alias now calls the shared builder, not the route handler
+    # (the handler's FastAPI defaults are unresolved when it is called as a
+    # plain function). This seam is the builder.
+    monkeypatch.setattr("farna.api.routes.dashboard.build_dashboard_summary", AsyncMock(return_value={"runs": 4}))
     resp = client.get("/api/v1/admin/dashboard/summary")
     assert resp.status_code == 200
     assert resp.json() == {"runs": 4}

@@ -1388,6 +1388,37 @@
             <p v-if="connectorNodeJsonError" role="alert" class="text-[11px] text-destructive" data-testid="pipeline-editor-connector-node-json-error">{{ connectorNodeJsonError }}</p>
           </template>
           <!-- Agent node: Agent details -->
+          <!-- FAR-2872: a node created from a library workflow can arrive with
+               no agent bound (the sibling-agent slug did not resolve in this
+               org). Without this control the node could not be saved or run —
+               the backend refused the save with a raw schema string. Offer an
+               explicit, visible binding step. ONLY an ``agent`` node requires an
+               agent: a ``sandbox_agent`` requires a ``template_id``, so it is
+               never a candidate for this picker. -->
+          <template v-if="selectedNodeData.node_type === 'agent' && !selectedNodeData.agent_id">
+            <div id="pipeline-editor-bind-agent">
+              <dt class="text-muted-foreground text-xs uppercase tracking-wider">{{ $t('views.PipelineEditorView.bind_agent_label') }}</dt>
+              <dd class="mt-1">
+                <Select
+                  data-testid="pipeline-editor-bind-agent-select"
+                  :aria-label="$t('views.PipelineEditorView.bind_agent_label')"
+                  :placeholder="$t('views.PipelineEditorView.bind_agent_placeholder')"
+                  :disabled="graphReadOnly"
+                  :model-value="selectedNodeData.agent_id ?? undefined"
+                  :options="agents.map(a => ({ value: a.id, label: a.name }))"
+                  option-label="label"
+                  option-value="value"
+                  class="w-full"
+                  @update:model-value="bindAgentToSelectedNode"
+                >
+                  <template #option="{ option }">
+                    <span :data-value="option.value">{{ option.label }}</span>
+                  </template>
+                </Select>
+                <p class="mt-1 text-[11px] text-muted-foreground">{{ $t('views.PipelineEditorView.bind_agent_help') }}</p>
+              </dd>
+            </div>
+          </template>
           <template v-if="(selectedNodeData.node_type === 'agent' || selectedNodeData.node_type === 'sandbox_agent') && selectedNodeData.agent_id">
             <div>
               <dt class="text-muted-foreground text-xs uppercase tracking-wider">{{ $t('views.PipelineEditorView.agent') }}</dt>
@@ -2476,6 +2507,12 @@ type ButtonInstance = InstanceType<typeof Button>
 // client has no deadline of its own, so the archive/pause toggles keep the
 // same bound and still surface an error if the request stalls.
 const TOGGLE_REQUEST_TIMEOUT_MS = 30000
+
+// FAR-2872: the graph-write validation message that means an `agent` node has
+// no agent bound. Matched so the Run action can replace it with plain language
+// instead of surfacing the raw schema string. A sandbox_agent node never
+// triggers it: it requires a template_id, not an agent.
+const AGENT_REQUIRED_MESSAGE = /require an agent/i
 
 const { t } = useI18n()
 const { track } = useProductAnalytics()
@@ -3967,6 +4004,35 @@ function syncNodeToFlow() {
       hasCapabilityScope: doesNodeHaveCapabilityScope(selectedNodeData.value),
     }
   }
+}
+
+// FAR-2872: bind an agent to an agent node that arrived unbound (for example
+// a pipeline created from a library workflow whose sibling-agent slug did not
+// resolve in this org). `selectedNodeData` is the live raw-node object when the
+// graph is writable, so the assignment flows straight into the save payload;
+// the canvas mirror is refreshed so any node summary stays in sync. Guarded by
+// `graphReadOnly` (the same switch every node-panel write control uses) so a
+// run-only role cannot fake a binding that would never persist.
+function bindAgentToSelectedNode(agentId: unknown): void {
+  if (graphReadOnly.value) return
+  if (typeof agentId !== 'string' || !agentId) return
+  const node = selectedNodeData.value
+  if (!node || node.node_type !== 'agent') return
+  node.agent_id = agentId
+  syncNodeToFlow()
+  // A binding clears the "cannot run yet: missing agent" refusal.
+  if (runError.value) runError.value = null
+}
+
+/** Labels of ``agent`` nodes that have no agent bound (FAR-2872).
+ *
+ * A ``sandbox_agent`` node is intentionally excluded: it requires a
+ * ``template_id``, not an ``agent_id``, so it is never "missing an agent".
+ */
+function unboundAgentNodeLabels(): string[] {
+  return rawNodes.value
+    .filter((n: any) => n.node_type === 'agent' && !n.agent_id)
+    .map((n: any) => n.label || n.id)
 }
 
 // Parameter schema + set support
@@ -6085,7 +6151,22 @@ async function triggerRun() {
     // graph editor's run saves the canvas first.
     if (canEditGraph.value) await saveGraph()
     if (saveGraphError.value) {
-      runError.value = t('views.PipelineEditorView.failed_to_save_graph', { error: saveGraphError.value })
+      // FAR-2872: an agent node with no agent bound makes the graph write fail
+      // with a raw schema string ("body.nodes.0: Value error, Agent nodes
+      // require an agent"). Intercept that and explain the real fix in plain
+      // language, naming the node(s) — never surface the schema message. A
+      // sandbox_agent is excluded: it requires a template_id, not an agent.
+      const missingAgentLabels = unboundAgentNodeLabels()
+      if (missingAgentLabels.length > 0 && AGENT_REQUIRED_MESSAGE.test(saveGraphError.value)) {
+        // Plural-aware: one unbound node is "has / the node", several are
+        // "have / the nodes" (vue-i18n pluralisation on `count`).
+        runError.value = t('views.PipelineEditorView.missing_agent_before_run', {
+          count: missingAgentLabels.length,
+          nodes: missingAgentLabels.join(', '),
+        })
+      } else {
+        runError.value = t('views.PipelineEditorView.failed_to_save_graph', { error: saveGraphError.value })
+      }
       return
     }
     const { data } = await withTimeout((signal) => api.POST('/api/v1/runs', {

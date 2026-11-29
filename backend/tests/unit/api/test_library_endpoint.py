@@ -4,6 +4,7 @@ import logging
 import uuid
 from collections.abc import AsyncGenerator, Generator
 from datetime import UTC, datetime
+from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -591,6 +592,9 @@ def test_create_pipeline_from_seeded_simplest_workflow_returns_201(client: TestC
     with (
         patch("farna.api.routes.library.get_primitive", return_value=primitive),
         patch("farna.api.routes.library.create_pipeline", return_value=pipeline),
+        # No agent in this org resolves the slug, so the node stays unbound and
+        # the editor's picker is the binding step (FAR-2872 fallback path).
+        patch("farna.api.routes.library._resolve_agent_id_for_slug", new=AsyncMock(return_value=None)),
         patch("farna.api.routes.library.set_rls_org"),
         patch("farna.api.routes.library.set_rls_user_context"),
     ):
@@ -611,8 +615,205 @@ def test_create_pipeline_from_seeded_simplest_workflow_returns_201(client: TestC
     node = pipeline.graph_nodes_json[0]
     assert node["node_type"] == "agent"
     assert node["label"] == "spec-implementer"
-    # The workflow's sibling-agent slug reference must survive installation, not
-    # just its display label.
+    # Unresolved: no agent is invented, and the workflow's sibling-agent slug
+    # reference survives installation, not just its display label.
+    assert "agent_id" not in node
+    assert node["template_agent"] == {"slug": "spec-implementer"}
+
+
+def test_create_pipeline_from_seeded_simplest_workflow_binds_resolved_agent(client: TestClient) -> None:
+    """FAR-2872: an unambiguous slug match binds ``agent_id`` at create time.
+
+    When the org already holds exactly one agent for the seeded
+    ``spec-implementer`` primitive, the created node is bound to it so the
+    pipeline is saveable and runnable straight from the editor.
+    """
+    from farna.core.library_service import _BUILTIN_BY_ID
+
+    primitive = _BUILTIN_BY_ID[uuid.UUID("00000000-0000-0000-0000-000000000071")]
+    pipeline = _make_pipeline()
+    pipeline.name = "Simplest Workflow"
+    resolved_agent_id = uuid.uuid4()
+
+    with (
+        patch("farna.api.routes.library.get_primitive", return_value=primitive),
+        patch("farna.api.routes.library.create_pipeline", return_value=pipeline),
+        patch(
+            "farna.api.routes.library._resolve_agent_id_for_slug",
+            new=AsyncMock(return_value=resolved_agent_id),
+        ),
+        patch("farna.api.routes.library.set_rls_org"),
+        patch("farna.api.routes.library.set_rls_user_context"),
+    ):
+        resp = client.post(
+            f"/api/v1/libraries/{primitive.id}/create-pipeline",
+            json={},
+        )
+
+    assert resp.status_code == 201, resp.text
+    node = pipeline.graph_nodes_json[0]
+    assert node["agent_id"] == str(resolved_agent_id)
+
+
+@pytest.mark.asyncio
+async def test_resolve_agent_id_for_slug_requires_exactly_one_match() -> None:
+    """FAR-2872: resolution binds only a single unambiguous same-name agent."""
+    from farna.api.routes.library import _resolve_agent_id_for_slug
+
+    session = AsyncMock()
+    org_id = uuid.uuid4()
+    primitive = MagicMock()
+    primitive.name = "Spec Implementer"
+    agent = MagicMock()
+    agent.id = uuid.uuid4()
+
+    with (
+        patch("farna.api.routes.library.get_primitive_by_slug", new=AsyncMock(return_value=primitive)) as slug_mock,
+        patch("farna.api.routes.library.list_agents_by_name", new=AsyncMock(return_value=[agent])) as list_mock,
+    ):
+        resolved = await _resolve_agent_id_for_slug(session, org_id, "spec-implementer")
+
+    assert resolved == agent.id
+    # The slug lookup is hard-clamped to the caller's org, not merely RLS-scoped:
+    # a BYPASSRLS session would otherwise let another org's same-slug primitive
+    # resolve (defence in depth, matching install.py / upgrade.py).
+    slug_mock.assert_awaited_once()
+    assert slug_mock.await_args is not None
+    assert slug_mock.await_args.kwargs["explicit_org_filter"] == org_id
+    list_mock.assert_awaited_once()
+    assert list_mock.await_args is not None
+    assert list_mock.await_args.kwargs["name"] == "Spec Implementer"
+
+    with (
+        patch("farna.api.routes.library.get_primitive_by_slug", new=AsyncMock(return_value=primitive)),
+        patch("farna.api.routes.library.list_agents_by_name", new=AsyncMock(return_value=[])),
+    ):
+        assert await _resolve_agent_id_for_slug(session, org_id, "spec-implementer") is None
+
+    with (
+        patch("farna.api.routes.library.get_primitive_by_slug", new=AsyncMock(return_value=primitive)),
+        patch("farna.api.routes.library.list_agents_by_name", new=AsyncMock(return_value=[agent, MagicMock()])),
+    ):
+        assert await _resolve_agent_id_for_slug(session, org_id, "spec-implementer") is None
+
+    with (
+        patch("farna.api.routes.library.get_primitive_by_slug", new=AsyncMock(return_value=None)),
+    ):
+        assert await _resolve_agent_id_for_slug(session, org_id, "spec-implementer") is None
+
+
+@pytest.mark.asyncio
+async def test_create_pipeline_from_simplest_workflow_binds_a_real_agent() -> None:
+    """FAR-2872: the slug resolves against a REAL seeded agent row and binds it.
+
+    Unlike the mocked resolution tests above, this drives the REAL endpoint
+    function against a REAL async SQLite session and does NOT patch
+    ``_resolve_agent_id_for_slug``, ``get_primitive_by_slug`` or
+    ``list_agents_by_name``. Only the workflow lookup and the pipeline CRUD are
+    stubbed. The agent primitive resolves through the built-in registry
+    (``spec-implementer`` -> "Spec Implementer") and the seeded ``Agent`` row
+    supplies the unambiguous match, proving the whole resolution path wires
+    ``agent_id`` onto the created node.
+    """
+    from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
+
+    from farna.api.routes.library import (
+        CreatePipelineFromTemplateRequest,
+        create_pipeline_from_template_endpoint,
+    )
+    from farna.core.library_service import _BUILTIN_BY_ID
+    from farna.db.models.agent import Agent
+    from farna.db.models.base import Base
+    from farna.db.models.library_primitive import LibraryPrimitive
+    from farna.db.models.pipeline import Pipeline
+    from farna.db.models.pipeline_edge import PipelineEdge
+
+    builtin_workflow = _BUILTIN_BY_ID[uuid.UUID("00000000-0000-0000-0000-000000000071")]
+    builtin_agent = _BUILTIN_BY_ID[uuid.UUID("00000000-0000-0000-0000-000000000065")]
+    assert builtin_agent.primitive_type == "agent"
+    assert builtin_agent.slug == "spec-implementer"
+
+    engine = create_async_engine("sqlite+aiosqlite://")
+    try:
+        async with engine.begin() as conn:
+            await conn.run_sync(
+                lambda sync_conn: Base.metadata.create_all(
+                    sync_conn,
+                    tables=[
+                        Pipeline.__table__,
+                        PipelineEdge.__table__,
+                        Agent.__table__,
+                        LibraryPrimitive.__table__,
+                    ],
+                )
+            )
+        # autobegin=False matches the app DI default: the route's
+        # ``async with session.begin():`` owns transaction start.
+        maker = async_sessionmaker(engine, expire_on_commit=False, autobegin=False)
+
+        seeded_agent_id = uuid.uuid4()
+        async with maker() as seed_session, seed_session.begin():
+            seed_session.add(
+                Agent(
+                    id=seeded_agent_id,
+                    organisation_id=_ORG_ID,
+                    name=builtin_agent.name,
+                    prompt_template="Implement the specification.",
+                    account_id=_USER_ID,
+                )
+            )
+
+        created: list[Pipeline] = []
+
+        async def _real_insert_pipeline(
+            session: Any,
+            *,
+            org_id: uuid.UUID,
+            name: str,
+            account_id: uuid.UUID,
+            **options: Any,
+        ) -> Pipeline:
+            pipeline = Pipeline(
+                organisation_id=org_id,
+                name=name,
+                account_id=account_id,
+                description=options.get("description"),
+                visibility="org",
+                run_context_defaults=options.get("run_context_defaults") or {},
+            )
+            session.add(pipeline)
+            await session.flush()
+            created.append(pipeline)
+            return pipeline
+
+        principal = TenantPrincipal(
+            username="testuser",
+            organisation_id=_ORG_ID,
+            account_id=_USER_ID,
+            org_role="admin",
+        )
+
+        async with maker() as session:
+            with (
+                patch("farna.api.routes.library.get_primitive", return_value=builtin_workflow),
+                patch("farna.api.routes.library.create_pipeline", side_effect=_real_insert_pipeline),
+            ):
+                response = await create_pipeline_from_template_endpoint(
+                    builtin_workflow.id,
+                    CreatePipelineFromTemplateRequest(name="Simplest Workflow"),
+                    session=session,
+                    principal=principal,
+                )
+    finally:
+        await engine.dispose()
+
+    assert response.name == "Simplest Workflow"
+    assert len(created) == 1
+    node = created[0].graph_nodes_json[0]
+    assert node["node_type"] == "agent"
+    assert node["label"] == "spec-implementer"
+    # The real resolution bound the seeded row.
+    assert node["agent_id"] == str(seeded_agent_id)
     assert node["template_agent"] == {"slug": "spec-implementer"}
 
 

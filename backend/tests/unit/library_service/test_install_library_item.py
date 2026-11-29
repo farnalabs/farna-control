@@ -47,10 +47,11 @@ def _prim(
     content_json: dict[str, Any] | None = None,
     deleted_at: str | None = None,
     status: str | None = None,
+    organisation_id: uuid.UUID = _ORG_ID,
 ) -> LibraryPrimitive:
     return LibraryPrimitive(
         id=pid,
-        organisation_id=_ORG_ID,
+        organisation_id=organisation_id,
         source=source,
         primitive_type=primitive_type,
         name=name,
@@ -110,8 +111,9 @@ class TestBuildBundleFromLegacyWorkflow:
         assert len(bundle["edges"]) == 1
         assert bundle["edges"][0]["source_node_id"] == nodes[0]["id"]
         assert bundle["edges"][0]["target_node_id"] == nodes[1]["id"]
-        # The declared entry node is carried, remapped to the new node id.
-        assert bundle["pipeline"]["entry_node_id"] == nodes[0]["id"]
+        # The import engine derives the entry node from the graph itself, so no
+        # dead ``entry_node_id`` key is emitted.
+        assert "entry_node_id" not in bundle["pipeline"]
 
     async def test_one_agent_bound_to_two_nodes_is_materialised_once(self) -> None:
         implementer = _agent_primitive("spec-implementer")
@@ -172,6 +174,68 @@ class TestBuildBundleFromLegacyWorkflow:
         assert bundle == {"sentinel": True}
         walker.assert_called_once_with([workflow])
 
+    async def test_agent_schema_slugs_are_resolved_and_materialised(self) -> None:
+        """A legacy agent's schema slug refs become real schema bundle entries."""
+        input_schema = _prim(uuid.uuid4(), primitive_type="schema", name="PRD Input", slug="prd-input", content_json={"fields": [{"name": "title", "type": "string"}]})
+        output_schema = _prim(uuid.uuid4(), primitive_type="schema", name="Requirements", slug="requirements-output", content_json={"fields": [{"name": "functional", "type": "array"}]})
+        ingestion = _agent_primitive("prd-ingestion")
+        # Same schema slug on BOTH sides: resolved once, never listed twice.
+        ingestion.content_json = {"prompt_template": "ingest", "input_schema": "prd-input", "output_schema": "prd-input"}
+        writer = _agent_primitive("requirements-writer")
+        writer.content_json = {"prompt_template": "write", "input_schema": "prd-input", "output_schema": "requirements-output"}
+        weird = _agent_primitive("weird")
+        # Non-string and absent references are skipped, not crashed on.
+        weird.content_json = {"prompt_template": "odd", "input_schema": 123, "output_schema": None}
+        workflow = _legacy_workflow(
+            {
+                "nodes": [
+                    {"id": "ingest", "agent": "prd-ingestion"},
+                    {"id": "write", "agent": "requirements-writer"},
+                    {"id": "odd", "agent": "weird"},
+                ],
+                "edges": [],
+                "entry": "ingest",
+            }
+        )
+
+        by_type_slug = {
+            ("agent", "prd-ingestion"): ingestion,
+            ("agent", "requirements-writer"): writer,
+            ("agent", "weird"): weird,
+            ("schema", "prd-input"): input_schema,
+            ("schema", "requirements-output"): output_schema,
+        }
+
+        async def _resolve(_session: Any, _org_id: Any, primitive_type: str, slug: str, **_kwargs: Any) -> LibraryPrimitive | None:
+            return by_type_slug.get((primitive_type, slug))
+
+        with patch.object(install_mod, "get_primitive_by_slug", new=AsyncMock(side_effect=_resolve)):
+            bundle = await _build_bundle_from_legacy_workflow(AsyncMock(), _ORG_ID, workflow)
+
+        assert {schema["name"] for schema in bundle["schemas"]} == {"PRD Input", "Requirements"}
+        entries = {agent["name"]: agent for agent in bundle["agents"]}
+        assert entries["prd-ingestion"]["input_schema_id"] == str(input_schema.id)
+        assert entries["prd-ingestion"]["output_schema_id"] == str(input_schema.id)
+        assert entries["requirements-writer"]["input_schema_id"] == str(input_schema.id)
+        assert entries["requirements-writer"]["output_schema_id"] == str(output_schema.id)
+        assert entries["weird"]["input_schema_id"] == ""
+        assert entries["weird"]["output_schema_id"] == ""
+
+    async def test_unresolvable_schema_slug_raises_naming_the_slug(self) -> None:
+        """A schema reference that cannot be resolved fails loudly, never drops."""
+        agent = _agent_primitive("requirements-writer")
+        agent.content_json = {"prompt_template": "write", "input_schema": "ghost-schema"}
+        workflow = _legacy_workflow({"nodes": [{"id": "write", "agent": "requirements-writer"}], "edges": []})
+
+        async def _resolve(_session: Any, _org_id: Any, primitive_type: str, slug: str, **_kwargs: Any) -> LibraryPrimitive | None:
+            return agent if (primitive_type, slug) == ("agent", "requirements-writer") else None
+
+        with (
+            patch.object(install_mod, "get_primitive_by_slug", new=AsyncMock(side_effect=_resolve)),
+            pytest.raises(CollectionInstallError, match="ghost-schema"),
+        ):
+            await _build_bundle_from_legacy_workflow(AsyncMock(), _ORG_ID, workflow)
+
 
 def _session() -> MagicMock:
     """A session double carrying only the write contract the installer uses."""
@@ -193,7 +257,7 @@ async def _install(
     with (
         patch.object(install_mod, "_resolve_visible_primitive", new=AsyncMock(return_value=primitive)),
         patch.object(install_mod, "_persist_collection_row", new=AsyncMock(return_value=primitive.id)),
-        patch.object(install_mod, "_find_live_install", new=AsyncMock(return_value=existing)),
+        patch.object(install_mod, "_find_live_install_for_slug", new=AsyncMock(return_value=existing)),
     ):
         return await install_library_item(
             session,
@@ -351,6 +415,33 @@ class TestInstallLibraryItemMaterialisation:
         assert bundle["agents"][0]["name"] == "Reviewer"
         assert bundle["pipeline"]["graph_nodes_json"][0]["agent_id"] == bundle["agents"][0]["id"]
         assert result.install.collection_version == primitive.version
+
+    async def test_pipeline_template_embedded_agent_connector_refs_drive_the_checklist(self) -> None:
+        """Finding 1: a template's embedded agent connector refs reach the checklist."""
+        primitive = _prim(
+            uuid.uuid4(),
+            primitive_type="pipeline_template",
+            name="Review Template",
+            slug="review-template",
+            content_json={
+                "agents": [{"name": "Reviewer", "prompt_template": "review it", "connector_type_refs": [{"connector_type_id": "github"}]}],
+                "graph_nodes": [{"id": "n0", "node_type": "agent", "agent_index": 0}],
+                "edges": [],
+            },
+        )
+        materialise = AsyncMock(return_value={"schemas": {}, "agents": {}, "pipeline_id": str(uuid.uuid4())})
+
+        with (
+            patch.object(install_mod, "materialize_import", new=materialise),
+            patch.object(install_mod, "_stamp_install_id", new=AsyncMock(return_value=[])),
+            patch.object(install_mod, "_record_entities", new=MagicMock()),
+            patch.object(install_mod, "snapshot_entity_fingerprints", new=AsyncMock(return_value={})),
+        ):
+            result = await _install(primitive, existing=None)
+
+        checklist = result.install.connector_checklist or []
+        assert [entry["connector_type_id"] for entry in checklist] == ["github"]
+        assert checklist[0]["status"] == "pending"
 
 
 def _collection(
@@ -540,3 +631,83 @@ class TestInstallCollectionNotFound:
             pytest.raises(CollectionInstallError, match="not found"),
         ):
             await install_mod.install_collection(_session(), _ORG_ID, _USER_ID, uuid.uuid4())
+
+
+class TestFindLiveInstallForSlug:
+    """Finding 5: the live-install lookup keys on the item's slug lineage.
+
+    ``collection_id`` is a per-version row, so an id-only lookup cannot see a
+    DIFFERENT version of the same primitive. This inspects the real statement
+    the lookup issues — the unit idempotency tests patch the seam, so without
+    this the slug keying would be unproven.
+    """
+
+    async def test_statement_matches_source_and_slug_not_just_collection_id(self) -> None:
+        tenant_org = uuid.uuid4()
+        primitive = _prim(
+            uuid.uuid4(),
+            source="farna_control",
+            slug="prd-to-requirements",
+            organisation_id=tenant_org,
+        )
+        session = MagicMock()
+        execute_result = MagicMock()
+        execute_result.scalars.return_value.all.return_value = [uuid.uuid4()]
+        execute_result.scalars.return_value.first.return_value = None
+        session.execute = AsyncMock(return_value=execute_result)
+
+        await install_mod._find_live_install_for_slug(session, tenant_org, primitive)
+
+        lineage_statement = session.execute.await_args_list[0].args[0]
+        lineage_sql = str(lineage_statement)
+        assert "library_primitives.slug" in lineage_sql
+        assert "library_primitives.source" in lineage_sql
+        assert "library_primitives.organisation_id" in lineage_sql
+
+        install_statement = session.execute.await_args_list[-1].args[0]
+        install_sql = str(install_statement)
+        assert "collection_install.organisation_id" in install_sql
+        assert "collection_install.collection_id" in install_sql
+
+    async def test_builtin_lineage_is_read_under_the_sentinel_rls_context(self) -> None:
+        """The built-in primitive rows live under the sentinel org, so the
+        lineage id read must switch RLS to it and restore the org afterwards —
+        a read under the installing org's context hides them on NOBYPASSRLS."""
+        tenant_org = uuid.uuid4()
+        primitive = _prim(
+            uuid.uuid4(),
+            source="farna_control",
+            slug="simplest-workflow",
+            organisation_id=install_mod.BUILTIN_ORG_ID,
+        )
+        session = MagicMock()
+        execute_result = MagicMock()
+        execute_result.scalars.return_value.all.return_value = [uuid.uuid4()]
+        execute_result.scalars.return_value.first.return_value = None
+        session.execute = AsyncMock(return_value=execute_result)
+
+        with patch.object(install_mod, "set_rls_org", new=AsyncMock()) as set_rls:
+            await install_mod._find_live_install_for_slug(session, tenant_org, primitive)
+
+        assert [call.args[1] for call in set_rls.await_args_list] == [
+            install_mod.BUILTIN_ORG_ID,
+            tenant_org,
+        ]
+
+    async def test_returns_none_when_the_lineage_has_no_rows(self) -> None:
+        tenant_org = uuid.uuid4()
+        primitive = _prim(
+            uuid.uuid4(),
+            source="farna_control",
+            slug="unknown-item",
+            organisation_id=tenant_org,
+        )
+        session = MagicMock()
+        execute_result = MagicMock()
+        execute_result.scalars.return_value.all.return_value = []
+        session.execute = AsyncMock(return_value=execute_result)
+
+        result = await install_mod._find_live_install_for_slug(session, tenant_org, primitive)
+
+        assert result is None
+        assert session.execute.await_count == 1

@@ -2,7 +2,7 @@
 
 2026-11-28: a force-push made the approval on the oldest open PR stale. The
 merge step's SHA-pin guard refused it, but the collect step did not apply that
-guard, so with ``BATCH_LIMIT=1`` the PR took the only slot on every pass and
+guard, so with the then ``BATCH_LIMIT=1`` the PR took the only slot every pass and
 nothing merged for over three hours.
 
 This runs the REAL ``run:`` block of the ``collect`` step (read out of the

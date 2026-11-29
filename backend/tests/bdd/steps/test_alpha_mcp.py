@@ -6,6 +6,7 @@ import json
 import uuid
 from unittest.mock import AsyncMock, MagicMock, patch
 
+import pytest
 from pytest_bdd import given, parsers, scenarios, then, when
 
 with contextlib.suppress(FileNotFoundError, OSError):
@@ -17,6 +18,27 @@ with contextlib.suppress(FileNotFoundError, OSError):
 with contextlib.suppress(FileNotFoundError, OSError):
     scenarios("../features/mcp/library_browse.feature")
 from tests.bdd.conftest import ORG_ID, USER_ID, make_settings
+
+
+@pytest.fixture(autouse=True)
+def _mcp_gate_capacity_admits(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Default the MCP gate-capacity admission to "admitted" (FAR-2705).
+
+    The MCP ``review_hitl`` approval now evaluates the resume's PIPELINE
+    capacity (the shared ``evaluate_gate_claim_admission``) inside the decision
+    transaction. These MCP scenarios assert the tool's own contract over a
+    MOCKED session, which cannot answer that read, so the admission is stubbed
+    to admit here — its refusal path is pinned by
+    ``tests/unit/mcp/test_hitl_delegation_boundary.py`` and the run-lifecycle
+    stateful integration test.
+    """
+    from farna.core.run_admission import GateClaimAdmission
+
+    async def _admit(_session: object, *, run_id: uuid.UUID, org_id: uuid.UUID, **_kwargs: object) -> GateClaimAdmission:
+        return GateClaimAdmission(allowed=True, used=0, limit=1)
+
+    monkeypatch.setattr("farna.api.mcp_tools.hitl.evaluate_gate_claim_admission", _admit)
+
 
 _PLACEHOLDER_KEY_ID = uuid.UUID("00000000-0000-0000-0000-000000000005")
 _API_KEY = "mk_testprefix_testsecretkey1234567890abc"

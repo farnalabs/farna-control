@@ -91,9 +91,9 @@ observable and controllable; at the limit it must be the same product.
 on – not a 429 nobody can explain and a slot nobody can see.
 
 ## 11. Run-level truth is free
-Everything needed to understand and trust a single run - its frozen snapshot, events, gate decisions, evidence, provenance, and audit trail - is available in the free Community tier. Paid tiers charge for organization-scale aggregation, long-term retention, and export, never for basic safety, inspection, or execution of a run.
+Everything needed to understand and trust a single run - its frozen snapshot, events, gate decisions, evidence, provenance, and audit trail - is available in the free Community tier, including exporting that run's signed evidence pack and verifying it offline. Paid tiers charge for the estate: organization-scale aggregation, long-term retention, cross-run cryptographic chaining, and assembled or scheduled compliance export over a period or an estate, never for basic safety, inspection, or execution of a run.
 **Why:** trust in a single run is the foundation the product rests on, and a governance record that is inaccessible to the operator who needs to verify it is not governance; commercial value comes from scale, retention, and organization-wide controls, not from withholding run-level truth.
-**Where:** run-level API and UI surfaces; plan-tier gating such as `docs/system-maps.md` §11.3 Decision 2.
+**Where:** run-level API and UI surfaces, including the signed evidence pack and its offline verification (`docs/offline-verifiable-evidence.md`); plan-tier gating such as `docs/system-maps.md` §11.3 Decision 2.
 **Benefit:** a self-hoster can always inspect and trust what a run did, while paid tiers stay compelling for multi-team scale and long-horizon governance.
 
 ## How this doc is used

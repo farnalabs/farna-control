@@ -24,6 +24,7 @@ from farna.api.dependencies import (
 )
 from farna.api.middleware.sensitive_mask import mask_pipeline_graph_node, resolve_and_reject_mask_sentinels
 from farna.api.models.team_visibility import TeamVisibilityMixin
+from farna.api.pagination_params import invalid_cursor_http_exception, validate_page
 from farna.api.routes.lifecycle_maps import LifecycleMapResponse
 from farna.api.run_scope import team_boundary_blocked
 from farna.api.team_scope import validate_owner_team_for_create
@@ -67,7 +68,7 @@ from farna.core.library_service.primitive_types import (
     MAX_COLLECTION_PINS,
     PRIMITIVE_TYPES,
 )
-from farna.core.library_service.runnability import Readiness, compute_readiness, compute_runnable
+from farna.core.library_service.runnability import Readiness, compute_readiness
 from farna.core.library_service.uninstall import (
     InstallNotFoundError,
     UninstallError,
@@ -108,6 +109,7 @@ from farna.core.workflow_import_export import (
     resolve_schema,
     suggest_import_name,
 )
+from farna.db.crud.agent import list_agents_by_name
 from farna.db.crud.base import PageResult
 from farna.db.crud.library_primitive import (
     create_library_primitive,
@@ -868,6 +870,7 @@ async def list_library_primitives_endpoint(
 ) -> LibraryPrimitiveListResponse:
     if include_in_dev:
         require_in_dev_operator(principal, _GRANT_LIBRARY_SEARCH_IN_DEV)
+    validate_page(page)
     dev_mode = getattr(get_settings(), "dev_mode", True)
     requested_types = _split_primitive_types(primitive_types)
     if primitive_types and requested_types is None:
@@ -977,6 +980,13 @@ async def _fetch_primitives(
     except SQLAlchemyError:
         _log.exception("list_library_primitives_endpoint: SQLAlchemyError — transient DB failure")
         raise _unavailable_error() from None
+    except ValueError as exc:
+        # Only a supplied cursor the keyset paginator refuses is a client
+        # error; any other ValueError keeps its existing handling.
+        mapped_cursor_error = invalid_cursor_http_exception(exc, cursor_supplied=query.cursor is not None)
+        if mapped_cursor_error is None:
+            raise
+        raise mapped_cursor_error from None
     except HTTPException:
         raise
     except Exception:
@@ -1892,6 +1902,7 @@ async def list_ratings_endpoint(
     session: AsyncSession = Depends(get_db_session),
     principal: TenantPrincipal = require_permission_any_credential(_CODE_LIBRARY_SEARCH),
 ) -> RatingListResponse:
+    validate_page(page)
     try:
         async with session.begin():
             await _set_rls_context(session, principal)
@@ -2057,6 +2068,7 @@ async def list_abuse_reports_endpoint(
     ``organisation_id``; reporting a decision on a row is done via the resolve
     endpoint, not here.
     """
+    validate_page(page)
     try:
         async with session.begin():
             await _set_rls_context(session, principal)
@@ -2228,6 +2240,78 @@ def _build_pipeline_from_template(
     # fall back to the agent slots actually installed.
     agent_count = len(agents) if agents else sum(1 for node in pipeline_nodes if node.get("template_agent"))
     return name, description, pipeline_nodes, pipeline_edges, agent_count, len(edges)
+
+
+async def _resolve_agent_id_for_slug(
+    session: AsyncSession,
+    org_id: uuid.UUID,
+    slug: str,
+) -> uuid.UUID | None:
+    """Resolve a library agent slug to a single real agent in ``org_id``.
+
+    The slug names an ``agent`` library primitive (for example
+    ``spec-implementer``). A copy of that primitive materialised into the org
+    keeps the primitive's ``name`` but carries no slug of its own, so the only
+    stable link from the slug to a real agent is primitive-name -> agent-name.
+
+    Resolution is deliberately strict: an agent is returned ONLY when exactly
+    one org agent carries that name. Zero matches (a fresh org that has not
+    installed the agent yet) and ambiguous matches both return ``None`` — the
+    editor's picker and run pre-check are the fallback for those cases. Never
+    guess by picking the first name match.
+
+    The slug lookup is clamped to the caller's organisation with
+    ``explicit_org_filter``: the positional ``org_id`` only sets the RLS
+    context, so on an RLS-bypassing session it would constrain nothing and a
+    same-slug primitive from another org could resolve. The sibling install and
+    upgrade paths clamp the same way (``install.py`` / ``upgrade.py``).
+    """
+    primitive = await get_primitive_by_slug(session, org_id, "agent", slug, explicit_org_filter=org_id)
+    if primitive is None:
+        return None
+    primitive_name = getattr(primitive, "name", None)
+    if not isinstance(primitive_name, str) or not primitive_name:
+        return None
+    matches = await list_agents_by_name(session, org_id=org_id, name=primitive_name)
+    if len(matches) != 1:
+        return None
+    return matches[0].id
+
+
+async def _bind_template_agent_slugs(
+    session: AsyncSession,
+    org_id: uuid.UUID,
+    pipeline_nodes: list[dict[str, Any]],
+) -> int:
+    """Set ``agent_id`` on nodes whose sibling-agent slug resolves unambiguously.
+
+    FAR-2872: a workflow created from the Simplest Workflow names its agent by
+    the sibling primitive's slug (``template_agent = {"slug": ...}``) and the
+    install path left the node without an ``agent_id`` — so the pipeline could
+    not be saved or run. When the slug resolves to exactly one real agent in
+    the org, bind that agent (and therefore its model backend) onto the node so
+    the pipeline is immediately runnable.
+
+    Returns the number of nodes bound.
+    """
+    resolved_by_slug: dict[str, uuid.UUID | None] = {}
+    bound = 0
+    for node in pipeline_nodes:
+        if node.get("agent_id"):
+            continue
+        template_agent = node.get("template_agent")
+        if not isinstance(template_agent, dict):
+            continue
+        slug = template_agent.get("slug")
+        if not isinstance(slug, str) or not slug:
+            continue
+        if slug not in resolved_by_slug:
+            resolved_by_slug[slug] = await _resolve_agent_id_for_slug(session, org_id, slug)
+        agent_id = resolved_by_slug[slug]
+        if agent_id is not None:
+            node["agent_id"] = str(agent_id)
+            bound += 1
+    return bound
 
 
 def _build_template_node_id_map(graph_nodes: list[dict[str, Any]]) -> dict[str, str]:
@@ -2454,6 +2538,12 @@ async def create_pipeline_from_template_endpoint(
                 req.name,
                 req.description,
             )
+
+            # FAR-2872: a workflow node names its agent by the sibling
+            # primitive's slug; resolve that to a real agent in this org when
+            # the match is unambiguous so the new pipeline is saveable and
+            # runnable without a manual binding step.
+            await _bind_template_agent_slugs(session, principal.organisation_id, graph_nodes)
 
             pipeline = await create_pipeline(
                 session,
@@ -2905,7 +2995,7 @@ async def _load_install_facts(session: AsyncSession, install: CollectionInstall)
     """Compute an install's runnability + update-availability facts.
 
     FAR-1782: EVERY read behind these facts is org-RLS'd — ``compute_readiness``
-    / ``compute_runnable`` touch ``model_backends`` and ``_update_info`` reads
+    touches ``model_backends`` and ``_update_info`` reads
     ``library_primitives`` — and the org GUC is set with
     ``set_config(..., is_local=true)``, i.e. it expires with the transaction
     that set it. This helper therefore MUST be called INSIDE the endpoint's
@@ -2916,15 +3006,13 @@ async def _load_install_facts(session: AsyncSession, install: CollectionInstall)
     pure precisely so it cannot re-introduce that read.
 
     FAR-2838: the structured ``readiness`` verdict is derived alongside the
-    flat ``runnable`` boolean. ``compute_runnable`` remains the single source of
-    the long-standing ``runnable`` contract, and in production it is itself a
-    thin view over ``compute_readiness``. A runnable install has, by
-    definition, nothing unmet — so the detailed requirement list is only read
-    on the not-runnable path, where the operator actually needs to know what is
-    missing.
+    flat ``runnable`` boolean. ``compute_readiness`` is read ONCE and
+    ``runnable`` is its own ``runnable`` field, so the not-runnable path does
+    not repeat the connector/model-backend reads (a runnable install has, by
+    definition, nothing unmet).
     """
-    runnable = await compute_runnable(session, install.install_id)
-    readiness = Readiness(runnable=True, unmet=[]) if runnable else await compute_readiness(session, install.install_id)
+    readiness = await compute_readiness(session, install.install_id)
+    runnable = readiness.runnable
     update_available, available_version = await _update_info(session, install)
     return _InstallFacts(
         runnable=runnable,

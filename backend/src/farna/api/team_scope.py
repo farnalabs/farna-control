@@ -92,9 +92,21 @@ _MSG_NOT_TEAM_MEMBER = "Not a member of the team that owns this resource"
 TEAM_BOUNDARY_VIOLATION_CODE = "team_boundary_violation"
 
 
+class TeamBoundaryViolationError(HTTPException):
+    """The typed 403 for a credential outside its own team boundary (FAR-2781).
+
+    A SUBCLASS of ``HTTPException`` on purpose: every existing handler of the
+    base class (route error mapping, ``problem_from_http_exception``) keeps
+    catching it unchanged, so REST behaviour is identical to the plain exception
+    the boundary used to raise. The distinct type exists so a surface that maps
+    HTTP failures to its own envelope can recognise the boundary STRUCTURALLY —
+    catching this class rather than string-matching a message (FAR-2880).
+    """
+
+
 def _principal_team_scope_violation(principal_team_id: uuid.UUID, owner_team_id: uuid.UUID) -> HTTPException:
     """Build the typed 403 for a credential outside its team boundary."""
-    return HTTPException(
+    return TeamBoundaryViolationError(
         status_code=status.HTTP_403_FORBIDDEN,
         detail={
             "error": TEAM_BOUNDARY_VIOLATION_CODE,

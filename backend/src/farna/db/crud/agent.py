@@ -162,6 +162,30 @@ async def list_agents(
     return PageResult(items=items, total=total, page=page, page_size=page_size, has_more=has_more)
 
 
+async def list_agents_by_name(
+    session: AsyncSession,
+    *,
+    org_id: uuid.UUID,
+    name: str,
+) -> list[Agent]:
+    """Return every org agent whose name matches ``name`` case-insensitively.
+
+    FAR-2872: used to resolve a library workflow's sibling-agent slug to a real
+    agent when creating a pipeline from that workflow. A name is not unique per
+    organisation (there is no unique constraint), so this returns EVERY match
+    and the caller decides whether the match is unambiguous — it must never
+    silently pick one. ``organisation_id`` is carried explicitly so the lookup
+    is not scoped by row-level security alone (matching :func:`list_agents`).
+    """
+    result = await session.execute(
+        select(Agent).where(
+            Agent.organisation_id == org_id,
+            func.lower(Agent.name) == name.lower(),
+        )
+    )
+    return list(result.scalars().all())
+
+
 async def update_agent(
     session: AsyncSession,
     agent_id: uuid.UUID,

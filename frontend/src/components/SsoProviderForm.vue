@@ -3,52 +3,16 @@
     <!-- Provider type: OIDC vs SAML -->
     <div>
       <span class="mb-1 block text-sm font-medium">{{ $t('components.SsoProviderForm.provider_type') }}</span>
-      <div class="flex gap-2">
-        <button type="button"
-          class="flex-1 rounded-lg border px-4 py-2 text-sm font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-          :class="
-            data.provider_type === 'oidc'
-              ? 'border-primary bg-primary/10 text-primary-text'
-              : 'border-input bg-background hover:bg-accent'
-          "
-          @click="
-            emitUpdate({
-              ...data,
-              provider_type: 'oidc',
-              preset: 'custom',
-              client_secret: '',
-              metadata_url: '',
-              metadata_xml: '',
-              entity_id: '',
-              tenant_domain: '',
-            })
-          "
-        >
-          {{ $t('components.SsoProviderForm.oidc_label') }}
-        </button>
-        <button type="button"
-          class="flex-1 rounded-lg border px-4 py-2 text-sm font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-          :class="
-            data.provider_type === 'saml'
-              ? 'border-primary bg-primary/10 text-primary-text'
-              : 'border-input bg-background hover:bg-accent'
-          "
-          @click="
-            emitUpdate({
-              ...data,
-              provider_type: 'saml',
-              preset: 'custom',
-              client_id: '',
-              client_secret: '',
-              discovery_url: '',
-              scopes: '',
-              tenant_domain: '',
-            })
-          "
-        >
-          {{ $t('components.SsoProviderForm.saml_label') }}
-        </button>
-      </div>
+      <SegmentedControl
+        :model-value="data.provider_type"
+        :options="providerTypeOptions"
+        :aria-label="$t('components.SsoProviderForm.provider_type')"
+        class="flex gap-2"
+        option-class="flex-1 rounded-lg border px-4 py-2 text-sm font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+        selected-class="border-primary bg-primary/10 text-primary-text"
+        unselected-class="border-input bg-background hover:bg-accent"
+        @update:model-value="onProviderTypeChange"
+      />
     </div>
 
     <!-- SSO Preset selector (OIDC only) -->
@@ -80,114 +44,84 @@
     </div>
 
     <!-- Name -->
-    <div>
-      <label for="ssoproviderform-field-9" class="mb-1 block text-sm font-medium">{{ $t('components.SsoProviderForm.name') }}</label>
-      <input id="ssoproviderform-field-9"
-        :value="data.name"
+    <Field id="ssoproviderform-field-9" :label="$t('components.SsoProviderForm.name')">
+      <Input
+        :model-value="data.name"
         type="text"
         class="w-full rounded-lg border border-input bg-background px-3 py-2 text-sm ring-offset-background focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
         :placeholder="$t('components.SsoProviderForm.eg_google_workspace')"
-        @input="
-          emitUpdate({
-            ...data,
-            name: ($event.target as HTMLInputElement).value,
-          })
-        "
+        @update:model-value="emitUpdate({ ...data, name: String($event ?? '') })"
       />
-    </div>
+    </Field>
 
     <!-- OIDC fields -->
     <template v-if="data.provider_type === 'oidc'">
       <!-- Client ID (always shown for OIDC) -->
-      <div>
-        <label for="ssoproviderform-field-8" class="mb-1 block text-sm font-medium">{{ $t('components.SsoProviderForm.client_id') }}</label>
-        <input id="ssoproviderform-field-8"
-          :value="data.client_id"
+      <Field id="ssoproviderform-field-8" :label="$t('components.SsoProviderForm.client_id')">
+        <Input
+          :model-value="data.client_id"
           type="text"
           class="w-full rounded-lg border border-input bg-background px-3 py-2 text-sm ring-offset-background focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
           :placeholder="$t('components.SsoProviderForm.eg_1234567890abc123appsgoogleusercontentcom')"
-          @input="
-            emitUpdate({
-              ...data,
-              client_id: ($event.target as HTMLInputElement).value,
-            })
-          "
+          @update:model-value="emitUpdate({ ...data, client_id: String($event ?? '') })"
         />
-      </div>
+      </Field>
 
       <!-- Client Secret -->
-      <div>
-        <label for="ssoproviderform-field-7" class="mb-1 block text-sm font-medium">{{ $t('components.SsoProviderForm.client_secret') }}</label>
-        <input id="ssoproviderform-field-7"
-          :value="data.client_secret"
+      <Field
+        id="ssoproviderform-field-7"
+        :label="$t('components.SsoProviderForm.client_secret')"
+        :help="props.isEdit ? $t('components.SsoProviderForm.leave_blank_to_keep_existing') : undefined"
+      >
+        <Input
+          :model-value="data.client_secret"
           type="password"
           class="w-full rounded-lg border border-input bg-background px-3 py-2 text-sm ring-offset-background focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
           :placeholder="props.isEdit ? $t('components.SsoProviderForm.secret_masked_placeholder') : $t('components.SsoProviderForm.enter_client_secret_placeholder')"
-          @input="
-            emitUpdate({
-              ...data,
-              client_secret: ($event.target as HTMLInputElement).value,
-            })
-          "
+          @update:model-value="emitUpdate({ ...data, client_secret: String($event ?? '') })"
         />
-        <p v-if="props.isEdit" class="mt-1 text-xs text-muted-foreground">{{ $t('components.SsoProviderForm.leave_blank_to_keep_existing') }}</p>
-      </div>
+      </Field>
 
       <!-- Tenant Domain (only for presets that require_tenant) -->
-      <div v-if="activePreset?.requires_tenant">
-        <label for="ssoproviderform-tenant-domain" class="mb-1 block text-sm font-medium">
-          {{ activePreset.tenant_label || $t('components.SsoProviderForm.tenant_domain') }}
-        </label>
-        <input id="ssoproviderform-tenant-domain"
-          :value="data.tenant_domain"
+      <Field
+        v-if="activePreset?.requires_tenant"
+        id="ssoproviderform-tenant-domain"
+        :label="activePreset.tenant_label || $t('components.SsoProviderForm.tenant_domain')"
+      >
+        <Input
+          :model-value="data.tenant_domain"
           type="text"
           class="w-full rounded-lg border border-input bg-background px-3 py-2 text-sm ring-offset-background focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
           :placeholder="$t(tenantPlaceholderKey)"
           data-testid="sso-tenant-domain"
-          @input="
-            emitUpdate({
-              ...data,
-              tenant_domain: ($event.target as HTMLInputElement).value,
-            })
-          "
+          @update:model-value="emitUpdate({ ...data, tenant_domain: String($event ?? '') })"
         />
-      </div>
+      </Field>
 
       <!-- Discovery URL + Scopes: ONLY for Custom preset -->
       <template v-if="data.preset === 'custom'">
-        <div>
-          <label for="ssoproviderform-field-6" class="mb-1 block text-sm font-medium">{{ $t('components.SsoProviderForm.discovery_url') }}</label>
-          <input id="ssoproviderform-field-6"
-            :value="data.discovery_url"
+        <Field id="ssoproviderform-field-6" :label="$t('components.SsoProviderForm.discovery_url')">
+          <Input
+            :model-value="data.discovery_url"
             type="url"
             class="w-full rounded-lg border border-input bg-background px-3 py-2 text-sm ring-offset-background focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
             placeholder="https://accounts.google.com/.well-known/openid-configuration"
-            @input="
-              emitUpdate({
-                ...data,
-                discovery_url: ($event.target as HTMLInputElement).value,
-              })
-            "
+            @update:model-value="emitUpdate({ ...data, discovery_url: String($event ?? '') })"
           />
-        </div>
-        <div>
-          <label for="ssoproviderform-field-5" class="mb-1 block text-sm font-medium">{{ $t('components.SsoProviderForm.scopes') }}</label>
-          <input id="ssoproviderform-field-5"
-            :value="data.scopes"
+        </Field>
+        <Field
+          id="ssoproviderform-field-5"
+          :label="$t('components.SsoProviderForm.scopes')"
+          :help="$t('components.SsoProviderForm.scopes_hint')"
+        >
+          <Input
+            :model-value="data.scopes"
             type="text"
             class="w-full rounded-lg border border-input bg-background px-3 py-2 text-sm ring-offset-background focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
             :placeholder="$t('components.SsoProviderForm.openid_profile_email')"
-            @input="
-              emitUpdate({
-                ...data,
-                scopes: ($event.target as HTMLInputElement).value,
-              })
-            "
+            @update:model-value="emitUpdate({ ...data, scopes: String($event ?? '') })"
           />
-          <p class="mt-1 text-xs text-muted-foreground">
-            {{ $t('components.SsoProviderForm.scopes_hint') }}
-          </p>
-        </div>
+        </Field>
       </template>
 
       <!-- Derived info for native presets (read-only) -->
@@ -203,21 +137,15 @@
 
     <!-- SAML fields -->
     <template v-if="data.provider_type === 'saml'">
-      <div>
-        <label for="ssoproviderform-field-4" class="mb-1 block text-sm font-medium">{{ $t('components.SsoProviderForm.metadata_url') }}</label>
-        <input id="ssoproviderform-field-4"
-          :value="data.metadata_url"
+      <Field id="ssoproviderform-field-4" :label="$t('components.SsoProviderForm.metadata_url')">
+        <Input
+          :model-value="data.metadata_url"
           type="url"
           class="w-full rounded-lg border border-input bg-background px-3 py-2 text-sm ring-offset-background focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
           placeholder="https://idp.example.com/metadata.xml"
-          @input="
-            emitUpdate({
-              ...data,
-              metadata_url: ($event.target as HTMLInputElement).value,
-            })
-          "
+          @update:model-value="emitUpdate({ ...data, metadata_url: String($event ?? '') })"
         />
-      </div>
+      </Field>
       <div>
         <label for="ssoproviderform-field-3" class="mb-1 block text-sm font-medium">{{ $t('components.SsoProviderForm.metadata_xml') }}</label>
         <textarea id="ssoproviderform-field-3"
@@ -233,21 +161,15 @@
           "
         />
       </div>
-      <div>
-        <label for="ssoproviderform-field-2" class="mb-1 block text-sm font-medium">{{ $t('components.SsoProviderForm.entity_id') }}</label>
-        <input id="ssoproviderform-field-2"
-          :value="data.entity_id"
+      <Field id="ssoproviderform-field-2" :label="$t('components.SsoProviderForm.entity_id')">
+        <Input
+          :model-value="data.entity_id"
           type="text"
           class="w-full rounded-lg border border-input bg-background px-3 py-2 text-sm ring-offset-background focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
           :placeholder="$t('components.SsoProviderForm.entity_id_placeholder')"
-          @input="
-            emitUpdate({
-              ...data,
-              entity_id: ($event.target as HTMLInputElement).value,
-            })
-          "
+          @update:model-value="emitUpdate({ ...data, entity_id: String($event ?? '') })"
         />
-      </div>
+      </Field>
     </template>
 
     <!-- Callback URL (create + edit) -->
@@ -459,6 +381,9 @@
 import { ref, computed, onBeforeUnmount, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import Button from './ui/Button.vue'
+import Field from './ui/Field.vue'
+import Input from './ui/Input.vue'
+import SegmentedControl from './ui/SegmentedControl.vue'
 import Select from './shared/AppSelect.vue'
 import Notice from './shared/Notice.vue'
 import SsoBrandMark from './SsoBrandMark.vue'
@@ -537,6 +462,41 @@ function onSubmitClick() {
 }
 
 const { t } = useI18n()
+
+// ── Provider type (OIDC vs SAML) ───────────────────────────────────
+// Switching provider type resets the fields the other type owns, so the
+// submitted payload never carries a stale secret, metadata or tenant from the
+// type the operator just left.
+const providerTypeOptions = computed(() => [
+  { value: 'oidc', label: t('components.SsoProviderForm.oidc_label') },
+  { value: 'saml', label: t('components.SsoProviderForm.saml_label') },
+])
+
+function onProviderTypeChange(type: string) {
+  if (type === 'oidc') {
+    emitUpdate({
+      ...props.data,
+      provider_type: 'oidc',
+      preset: 'custom',
+      client_secret: '',
+      metadata_url: '',
+      metadata_xml: '',
+      entity_id: '',
+      tenant_domain: '',
+    })
+    return
+  }
+  emitUpdate({
+    ...props.data,
+    provider_type: 'saml',
+    preset: 'custom',
+    client_id: '',
+    client_secret: '',
+    discovery_url: '',
+    scopes: '',
+    tenant_domain: '',
+  })
+}
 
 // ── Provisioning mode ──────────────────────────────────────────────
 type ProvisioningMode = 'invitation' | 'domains' | 'unrestricted'

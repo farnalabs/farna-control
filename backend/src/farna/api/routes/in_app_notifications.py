@@ -18,6 +18,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from farna.api.constants import MSG_FEATURE_NOT_AVAILABLE
 from farna.api.db_error_handling import handle_db_errors, raise_lock_timeout_conflict_if
 from farna.api.dependencies import get_db_session, require_permission
+from farna.api.pagination_params import validate_page
 from farna.auth.dependencies import get_current_tenant_user
 from farna.auth.jwt import TenantPrincipal
 from farna.core.audit_coverage import audited
@@ -406,6 +407,8 @@ async def list_notifications(
     category: str | None = Query(None),
     status_filter: str | None = Query(None, alias="status"),
 ) -> PaginatedNotificationsResponse:
+    # Caller-controlled paging input is validated before any query runs.
+    validate_page(page)
     # Validate BEFORE touching the DB: an unvalidated ``status`` used to fall
     # through every branch of ``_apply_status_filter`` and return an
     # UNFILTERED page (expired + dismissed rows) with HTTP 200. The empty

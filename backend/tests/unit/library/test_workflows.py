@@ -57,6 +57,16 @@ def test_metadata_fields(name: str) -> None:
     assert workflow["default_config"]
 
 
+def test_cicd_workflow_defaults_pin_node_26() -> None:
+    """The CI/CD workflow boots the Node 26 image the Dockerfiles now build.
+
+    The Node major bump updates the shared container base images and the
+    workflow's default ``node_version`` in lockstep; this pins the two together
+    so a future base-image change cannot silently leave the workflow on 22.
+    """
+    assert _workflow("CICD_WORKFLOW")["default_config"]["node_version"] == "26"
+
+
 @pytest.mark.parametrize("name", workflow_exports, ids=lambda n: n)
 def test_step_ids_are_unique(name: str) -> None:
     steps = _workflow(name)["pipeline_steps"]

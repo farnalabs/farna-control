@@ -87,7 +87,7 @@
     <ul v-if="bindings.length" class="mt-4 divide-y rounded border text-xs" data-testid="system-map-binding-list">
       <li v-for="binding in bindings" :key="binding.id" class="flex items-center justify-between gap-3 p-2">
         <span>{{ binding.binding_kind }} · {{ binding.node_key }} · {{ binding.pipeline_id }}<span v-if="binding.trigger_id"> · {{ binding.trigger_id }}</span></span>
-        <button v-if="!readOnly" type="button" class="rounded px-2 py-1 text-destructive hover:bg-destructive/10 disabled:opacity-50" :disabled="saving" :data-testid="`system-map-binding-delete-${binding.id}`" @click="removeBinding(binding.id)">{{ $t('views.SystemMapDetailView.remove') }}</button>
+        <Button v-if="!readOnly" type="button" variant="danger-text" size="sm" class="rounded px-2 py-1 text-destructive hover:bg-destructive/10 disabled:opacity-50" :disabled="saving" :data-testid="`system-map-binding-delete-${binding.id}`" @click="removeBinding(binding.id)">{{ $t('views.SystemMapDetailView.remove') }}</Button>
       </li>
     </ul>
     <p v-else class="mt-4 text-xs text-muted-foreground" data-testid="system-map-binding-empty">{{ $t('views.SystemMapDetailView.no_attribution_bindings') }}</p>

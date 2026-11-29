@@ -18,17 +18,16 @@
       >
         {{ $t('views.DashboardView.discover_my_system') }}
       </Button>
-      <button
-        type="button"
+      <Disclosure
+        :open="!collapsed"
+        controls="system-map-overview-content"
+        chevron="down"
+        chevron-class="h-4 w-4 transition-transform"
         class="rounded p-1 text-muted-foreground hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
         data-testid="system-map-overview-toggle"
-        :aria-expanded="!collapsed"
-        aria-controls="system-map-overview-content"
         :aria-label="$t(collapsed ? 'views.DashboardView.expand_system_overview' : 'views.DashboardView.collapse_system_overview')"
-        @click="collapsed = !collapsed"
-      >
-        <ChevronDown class="h-4 w-4 transition-transform" :class="{ 'rotate-180': !collapsed }" aria-hidden="true" />
-      </button>
+        @update:open="collapsed = !$event"
+      />
     </template>
 
     <ErrorAlert
@@ -90,12 +89,12 @@
 <script setup lang="ts">
 import DataCard from '../ui/DataCard.vue'
 import Button from '../ui/Button.vue'
+import Disclosure from '../ui/Disclosure.vue'
 import EmptyState from '../shared/EmptyState.vue'
 import ErrorAlert from '../shared/ErrorAlert.vue'
 import { computed, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useStorage } from '@vueuse/core'
-import { ChevronDown } from '@lucide/vue'
 import { useRouter } from 'vue-router'
 import { useSystemMapsStore } from '../../stores/systemMaps'
 

@@ -659,12 +659,14 @@ describe('PipelineEditorView — toolbar popover anchoring (FAR-1899 changed-lin
     await wrapper.get('[data-testid="pipeline-editor-retry-policy-toggle"]').trigger('click')
     await nextTick()
 
-    const style = wrapper.get('[data-testid="pipeline-editor-retry-policy-panel"]').attributes('style') ?? ''
-    expect(style).toContain('top: 104px')
-    expect(style).toContain('bottom: auto')
-    expect(style).toContain('left: auto')
-    expect(style).toContain(`right: ${window.innerWidth - 900}px`)
-    expect(style).toContain('max-height: 688px')
+    const panel = wrapper.get('[data-testid="pipeline-editor-retry-policy-panel"]').element as HTMLElement
+    // jsdom 31 serialises top/right/bottom/left as the `inset` shorthand, so
+    // read the longhand properties (which stay correct) rather than the string.
+    expect(panel.style.top).toBe('104px')
+    expect(panel.style.bottom).toBe('auto')
+    expect(panel.style.left).toBe('auto')
+    expect(panel.style.right).toBe(`${window.innerWidth - 900}px`)
+    expect(panel.style.maxHeight).toBe('688px')
     wrapper.unmount()
   })
 
@@ -678,12 +680,12 @@ describe('PipelineEditorView — toolbar popover anchoring (FAR-1899 changed-lin
     await wrapper.get('[data-testid="pipeline-editor-retry-policy-toggle"]').trigger('click')
     await nextTick()
 
-    const style = wrapper.get('[data-testid="pipeline-editor-retry-policy-panel"]').attributes('style') ?? ''
-    expect(style).toContain('left: 40px')
-    expect(style).toContain('right: auto')
+    const panel = wrapper.get('[data-testid="pipeline-editor-retry-policy-panel"]').element as HTMLElement
+    expect(panel.style.left).toBe('40px')
+    expect(panel.style.right).toBe('auto')
     // Still positioned below the trigger.
-    expect(style).toContain('top: 104px')
-    expect(style).toContain('bottom: auto')
+    expect(panel.style.top).toBe('104px')
+    expect(panel.style.bottom).toBe('auto')
     wrapper.unmount()
   })
 
@@ -695,10 +697,10 @@ describe('PipelineEditorView — toolbar popover anchoring (FAR-1899 changed-lin
     await wrapper.get('[data-testid="pipeline-editor-autonomy-panel-toggle"]').trigger('click')
     await nextTick()
 
-    const style = wrapper.get('[data-testid="pipeline-editor-autonomy-panel-dialog"]').attributes('style') ?? ''
-    expect(style).toContain('top: auto')
-    expect(style).toContain('bottom: 34px')
-    expect(style).toContain('max-height: 258px')
+    const panel = wrapper.get('[data-testid="pipeline-editor-autonomy-panel-dialog"]').element as HTMLElement
+    expect(panel.style.top).toBe('auto')
+    expect(panel.style.bottom).toBe('34px')
+    expect(panel.style.maxHeight).toBe('258px')
     wrapper.unmount()
   })
 
@@ -710,12 +712,12 @@ describe('PipelineEditorView — toolbar popover anchoring (FAR-1899 changed-lin
     await wrapper.get('[data-testid="pipeline-editor-retry-policy-toggle"]').trigger('click')
     await nextTick()
 
-    const style = wrapper.get('[data-testid="pipeline-editor-retry-policy-panel"]').attributes('style') ?? ''
+    const panel = wrapper.get('[data-testid="pipeline-editor-retry-policy-panel"]').element as HTMLElement
     // Math.max(120, …) keeps a usable minimum even with no real room.
-    expect(style).toContain('max-height: 120px')
+    expect(panel.style.maxHeight).toBe('120px')
     // Right/bottom clamp to the margin when the trigger overflows the viewport.
-    expect(style).toContain('right: 8px')
-    expect(style).toContain('bottom: 8px')
+    expect(panel.style.right).toBe('8px')
+    expect(panel.style.bottom).toBe('8px')
     wrapper.unmount()
   })
 
@@ -727,11 +729,11 @@ describe('PipelineEditorView — toolbar popover anchoring (FAR-1899 changed-lin
     await wrapper.get('[data-testid="pipeline-editor-retry-policy-toggle"]').trigger('click')
     await nextTick()
 
-    const style = wrapper.get('[data-testid="pipeline-editor-retry-policy-panel"]').attributes('style') ?? ''
+    const panel = wrapper.get('[data-testid="pipeline-editor-retry-policy-panel"]').element as HTMLElement
     // spaceBelow < 160 but above is smaller, so it stays below (clamped to 120).
-    expect(style).toContain('top: 92px')
-    expect(style).toContain('bottom: auto')
-    expect(style).toContain('max-height: 120px')
+    expect(panel.style.top).toBe('92px')
+    expect(panel.style.bottom).toBe('auto')
+    expect(panel.style.maxHeight).toBe('120px')
     wrapper.unmount()
   })
 
@@ -769,11 +771,11 @@ describe('PipelineEditorView — toolbar popover anchoring (FAR-1899 changed-lin
     await wrapper.get('[data-testid="pipeline-editor-save-as-template"]').trigger('click')
     await nextTick()
 
-    const style = wrapper.get('[data-testid="pipeline-editor-save-as-dropdown"]').attributes('style') ?? ''
-    expect(style).toContain('left: 40px')
-    expect(style).toContain('right: auto')
-    expect(style).toContain('top: 104px')
-    expect(style).toContain('bottom: auto')
+    const menu = wrapper.get('[data-testid="pipeline-editor-save-as-dropdown"]').element as HTMLElement
+    expect(menu.style.left).toBe('40px')
+    expect(menu.style.right).toBe('auto')
+    expect(menu.style.top).toBe('104px')
+    expect(menu.style.bottom).toBe('auto')
     wrapper.unmount()
   })
 
@@ -787,9 +789,9 @@ describe('PipelineEditorView — toolbar popover anchoring (FAR-1899 changed-lin
     await wrapper.get('[data-testid="pipeline-editor-save-as-template"]').trigger('click')
     await nextTick()
 
-    const style = wrapper.get('[data-testid="pipeline-editor-save-as-dropdown"]').attributes('style') ?? ''
-    expect(style).toContain(`left: ${window.innerWidth - 8 - 192}px`)
-    expect(style).toContain('right: auto')
+    const menu = wrapper.get('[data-testid="pipeline-editor-save-as-dropdown"]').element as HTMLElement
+    expect(menu.style.left).toBe(`${window.innerWidth - 8 - 192}px`)
+    expect(menu.style.right).toBe('auto')
     wrapper.unmount()
   })
 

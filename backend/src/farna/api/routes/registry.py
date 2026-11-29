@@ -19,6 +19,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from farna.api.constants import MSG_UNEXPECTED_ERROR_NO_PERIOD
 from farna.api.db_error_handling import handle_db_errors, raise_session_contract_error
 from farna.api.dependencies import get_db_session, require_permission
+from farna.api.pagination_params import validate_page
 from farna.auth.dependencies import get_current_tenant_user
 from farna.auth.jwt import TenantPrincipal
 from farna.core.audit_coverage import audited
@@ -128,6 +129,7 @@ async def list_registry_primitives_endpoint(
     page_size: int = Query(default=20, ge=1, le=100),
 ) -> RegistryRankedListResponse:
     """List primitives with publisher trust badges and popularity ranking."""
+    validate_page(page)
     enriched = list_registry_primitives_ranked(
         author=author,
         primitive_type=primitive_type,
