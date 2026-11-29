@@ -59,7 +59,12 @@ from httpx import AsyncClient
 
 from farna.auth.jwt import create_access_token
 
-pytestmark = pytest.mark.integration
+# The live case calls the REAL app through ``integration_client`` (an httpx
+# ``AsyncClient`` on ``ASGITransport``) rather than respx, so the strict
+# transport sentinel's ``assert_all_mocked`` router would reject the ASGI
+# request before it reaches the app. Opt this module out of that sentinel, as
+# ``tests/connectors/test_rest_contract.py`` does for its real transport.
+pytestmark = [pytest.mark.integration, pytest.mark.transport_allow_live_http]
 
 _VALID_32 = "a" * 32
 _REPO_ROOT = Path(__file__).resolve().parents[3]

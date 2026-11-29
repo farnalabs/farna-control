@@ -13,7 +13,7 @@ provider response, so a test can prove an assumption nobody wrote down.
 - **Contract round-trip** — makes one narrow slice of the real wire format
   *executable*: a sampled set of GET routes is called for real and checked
   against the OpenAPI schema and the generated frontend type, and a ratchet
-  requires every route in a changed API module to have a case.
+  requires every route whose HANDLER changed (or is new) to have a case.
 
 Neither detects provider drift. A stub can only disagree with another
 assumption of ours; proving a connector still matches GitHub's real payload is
@@ -89,7 +89,8 @@ ordinary consequence of running a module whose known findings are baselined.
   suites (`test_tier1b_*`, the two Keycloak real-HTTP flows) **and** the suites
   that drive the real transport against a loopback server they spawn themselves:
   `tests/unit/core/test_ssrf.py`, `tests/unit/core/test_ssrf_real_network.py`,
-  `tests/connectors/test_rest_contract.py` (real socket plus `httpx.MockTransport`)
+  `tests/connectors/test_rest_contract.py` (real socket plus `httpx.MockTransport`),
+  `tests/integration/test_contract_roundtrip.py` (real app over `ASGITransport`)
   and `tests/unit/model_backends/test_protocol_local_openai.py`. The exempt set is
   the modules that call httpx outside respx — not only the ones that leave the
   machine.
@@ -253,9 +254,11 @@ changed route is either covered or explicitly declared uncovered.
 - **No provider drift detection.** Every check compares our response to our
   schema. If a provider changes a field name or type, both sides can be wrong
   together. FAR-2703's recorded real responses are the only defence.
-- **Top-level keys only on the frontend side.** The generated-type check
-  compares top-level properties; nested objects are covered by the OpenAPI
-  recursion, which is generated from the same models.
+- **Inline objects are opaque on the frontend side.** The generated-type check
+  recurses nested named schema refs, arrays and unions, but an inline object
+  literal is treated as opaque (`{...}`) rather than parsed. Nested named
+  models are still covered because `openapi-typescript` emits them as named
+  refs.
 - **Strict mode is observational.** Violations are collected and turned into a
   failure by a pytest report hook for the UNBASELINED ones, which keeps the
   message (which routes, which kind) instead of an opaque `respx` assertion.
