@@ -1149,7 +1149,19 @@
                 data-testid="pipeline-editor-run-prompt"
               />
             </div>
-            <ErrorAlert v-if="runError" :message="runError" :retryable="false" />
+            <ErrorAlert v-if="runError" :message="runError" :retryable="false">
+              <!-- FAR-2891: the missing-agent refusal is caused by the absent
+                   model backend only when the org has none; link to the page
+                   that fixes it. -->
+              <template v-if="runErrorNeedsModelBackend" #actions>
+                <router-link
+                  to="/admin/model-backends"
+                  class="underline text-sm"
+                  id="pipeline-editor-run-model-backends-link"
+                  data-testid="pipeline-editor-run-model-backends-link"
+                >{{ $t('views.PipelineEditorView.model_backends_link') }}</router-link>
+              </template>
+            </ErrorAlert>
             <div v-if="emptyRunWarning" class="rounded-lg bg-warning/10 border border-warning/30 p-3 text-sm text-warning-text">
               {{ emptyRunWarning }}
             </div>
@@ -1426,6 +1438,22 @@
                   </template>
                 </Select>
                 <p class="mt-1 text-[11px] text-muted-foreground">{{ $t('views.PipelineEditorView.bind_agent_help') }}</p>
+                <!-- FAR-2891: an agent cannot be created (or run) without a
+                     model backend, so a fresh org needs that setup step before
+                     this picker can be satisfied. Link straight to the page
+                     that configures it; never present an empty picker with no
+                     explanation. -->
+                <p v-if="showModelBackendPrerequisite"
+                  class="mt-1 text-[11px] text-muted-foreground"
+                  id="pipeline-editor-bind-agent-no-model-backend">
+                  {{ $t('views.PipelineEditorView.bind_agent_no_model_backend_help') }}
+                  <router-link
+                    to="/admin/model-backends"
+                    class="underline"
+                    id="pipeline-editor-bind-agent-model-backends-link"
+                    data-testid="pipeline-editor-bind-agent-model-backends-link"
+                  >{{ $t('views.PipelineEditorView.model_backends_link') }}</router-link>
+                </p>
               </dd>
             </div>
           </template>
@@ -2783,6 +2811,11 @@ watch(() => flowNodes.value.length, (len) => {
 const agents = ref<any[]>([])
 const connectors = ref<any[]>([])
 const modelBackends = ref<any[]>([])
+// FAR-2891: whether the model-backend list was actually READ (not merely
+// empty). The model-backend PREREQUISITE is only claimed from an observed
+// empty list, never from a request that failed — a false "no model backend"
+// would send an operator to fix something that is already configured.
+const modelBackendsLoaded = ref(false)
 const schemas = ref<any[]>([])
 const snapshots = ref<any[]>([])
 // FAR-1895: the newest SUBSTANTIVE version, resolved by a server-filtered
@@ -2883,6 +2916,9 @@ const runDialogRef = ref<HTMLDialogElement | null>(null)
 const runPrompt = ref('')
 const running = ref(false)
 const runError = ref<string | null>(null)
+// FAR-2891: true only when the run was refused because a node has no agent AND
+// the org has no model backend — the one refusal that has a setup page to link.
+const runErrorNeedsModelBackend = ref(false)
 const confirmEmptyRun = ref(false)
 const emptyRunWarning = ref<string | null>(null)
 
@@ -3784,6 +3820,12 @@ const hasLegacyNodeIssues = computed(() => legacyHitlIssues.value.some(issue => 
 
 const selectedAgent = computed(() => agents.value.find(a => a.id === pickerAgentId.value) || null)
 
+// FAR-2891: only an OBSERVED empty model-backend list claims the prerequisite
+// (modelBackendsLoaded is set by a successful read). An empty list from a
+// failed request must not tell the operator to configure what may already be
+// configured.
+const showModelBackendPrerequisite = computed(() => modelBackendsLoaded.value && modelBackends.value.length === 0)
+
 const eligibleConnectors = computed(() => {
   if (!selectedAgent.value) return []
   const refs: Array<{ connector_type: string }> = selectedAgent.value.connector_type_refs || []
@@ -4035,7 +4077,10 @@ function bindAgentToSelectedNode(agentId: unknown): void {
   node.agent_id = agentId
   syncNodeToFlow()
   // A binding clears the "cannot run yet: missing agent" refusal.
-  if (runError.value) runError.value = null
+  if (runError.value) {
+    runError.value = null
+    runErrorNeedsModelBackend.value = false
+  }
 }
 
 /** Labels of ``agent`` nodes that have no agent bound (FAR-2872).
@@ -4559,7 +4604,14 @@ async function loadCatalog() {
     const [a, c, mb, s, snaps, ps] = await Promise.all([
       withTimeout((signal) => api.GET('/api/v1/agents', { signal }).then(r => (r.data as any)?.items ?? [])).catch(() => [] as any[]),
       withTimeout((signal) => api.GET('/api/v1/connectors', { signal }).then(r => (r.data as any)?.items ?? [])).catch(() => [] as any[]),
-      withTimeout((signal) => api.GET('/api/v1/model-backends', { signal }).then(r => (r.data as any)?.items ?? [])).catch(() => [] as any[]),
+      withTimeout((signal) => api.GET('/api/v1/model-backends', { signal })
+        .then((r) => {
+          if (!r.error && r.response?.ok) {
+            modelBackendsLoaded.value = true
+          }
+          return (r.data as any)?.items ?? []
+        })
+        .catch(() => [] as any[])),
       withTimeout((signal) => api.GET('/api/v1/schemas', { signal }).then(r => (r.data as any)?.items ?? [])).catch(() => [] as any[]),
       withTimeout((signal) => api.GET('/api/v1/pipelines/{pipeline_id}/snapshots', {
         params: { path: { pipeline_id: pipelineId }, query: { page_size: SNAPSHOT_PAGE_SIZE } },
@@ -5975,6 +6027,7 @@ async function updateEnvironmentProfile(selected: unknown) {
 function openRunDialog() {
   runPrompt.value = ''
   runError.value = null
+  runErrorNeedsModelBackend.value = false
   confirmEmptyRun.value = false
   emptyRunWarning.value = null
   showRunDialog.value = true
@@ -5985,6 +6038,7 @@ function closeRunDialog() {
   showRunDialog.value = false
   runPrompt.value = ''
   runError.value = null
+  runErrorNeedsModelBackend.value = false
   confirmEmptyRun.value = false
   emptyRunWarning.value = null
   runDialogTriggerRef.value?.focus()
@@ -6160,6 +6214,7 @@ async function triggerRun() {
   }
   running.value = true
   runError.value = null
+  runErrorNeedsModelBackend.value = false
   try {
     // FAR-2855: a runner may start a run but not update the graph, so only a
     // graph editor's run saves the canvas first.
@@ -6174,11 +6229,24 @@ async function triggerRun() {
       if (missingAgentLabels.length > 0 && AGENT_REQUIRED_MESSAGE.test(saveGraphError.value)) {
         // Plural-aware: one unbound node is "has / the node", several are
         // "have / the nodes" (vue-i18n pluralisation on `count`).
-        runError.value = t('views.PipelineEditorView.missing_agent_before_run', {
-          count: missingAgentLabels.length,
-          nodes: missingAgentLabels.join(', '),
-        })
+        //
+        // FAR-2891: with no model backend configured, an operator cannot even
+        // create the agent this node needs, so name that prerequisite and
+        // offer the page that fixes it. With a backend present the existing
+        // picker guidance stands.
+        const needsModelBackend = showModelBackendPrerequisite.value
+        runErrorNeedsModelBackend.value = needsModelBackend
+        runError.value = t(
+          needsModelBackend
+            ? 'views.PipelineEditorView.missing_agent_no_model_backend_before_run'
+            : 'views.PipelineEditorView.missing_agent_before_run',
+          {
+            count: missingAgentLabels.length,
+            nodes: missingAgentLabels.join(', '),
+          },
+        )
       } else {
+        runErrorNeedsModelBackend.value = false
         runError.value = t('views.PipelineEditorView.failed_to_save_graph', { error: saveGraphError.value })
       }
       return
@@ -6199,6 +6267,7 @@ async function triggerRun() {
       router.push({ name: 'run-detail', params: { id: data.run_id } })
     }
   } catch (e: unknown) {
+    runErrorNeedsModelBackend.value = false
     runError.value = formatApiError(e)
   } finally {
     running.value = false
