@@ -27,6 +27,7 @@ from farna.api.routes import runs as runs_module
 from farna.auth.dependencies import get_current_tenant_user_or_api_key
 from farna.auth.jwt import TenantPrincipal, create_access_token
 from farna.settings import get_settings
+from tests.unit.api.mock_session import configure_mock_session
 from tests.unit.api.test_runs_rerun_endpoint import (
     _ORG_ID,
     _SOURCE_RUN_ID,
@@ -51,36 +52,25 @@ class _Harness(NamedTuple):
 
 
 def _session(member_of: set[uuid.UUID], membership_reads: list[uuid.UUID]) -> AsyncMock:
-    session = AsyncMock()
-    begin_cm = AsyncMock()
-    begin_cm.__aenter__ = AsyncMock(return_value=None)
-    begin_cm.__aexit__ = AsyncMock(return_value=False)
-    session.begin = MagicMock(return_value=begin_cm)
-    session.begin_nested = MagicMock(return_value=begin_cm)
-    session.in_transaction = MagicMock(return_value=True)
-    session.add = MagicMock()
-    session.info = {}
-    bind = MagicMock()
-    bind.dialect.name = "sqlite"
-    session.get_bind = MagicMock(return_value=bind)
+    """The house session double, answering the membership probe and snapshot read."""
+    session = configure_mock_session(AsyncMock())
+    fallback = session.execute.side_effect
 
-    async def _execute(stmt: Any, *args: Any, **kwargs: Any) -> MagicMock:
+    def _execute(stmt: Any, *args: Any, **kwargs: Any) -> Any:
         sql = str(stmt)
-        result = MagicMock()
         if "FROM team_memberships" in sql:
             team_id = next(v for k, v in stmt.compile().params.items() if k.startswith("team_id"))
             membership_reads.append(team_id)
+            result = MagicMock()
             result.first.return_value = (uuid.uuid4(),) if team_id in member_of else None
-        elif "authz_enforce" in sql:
-            result.scalar_one_or_none.return_value = True
-        elif "FROM pipeline_snapshots" in sql:
+            return result
+        if "FROM pipeline_snapshots" in sql:
+            result = MagicMock()
             result.scalar_one_or_none.return_value = _make_snapshot()
-        else:
-            result.first.return_value = None
-            result.scalar_one_or_none.return_value = None
-        return result
+            return result
+        return fallback(stmt, *args, **kwargs)
 
-    session.execute = AsyncMock(side_effect=_execute)
+    session.execute.side_effect = _execute
     return session
 
 
