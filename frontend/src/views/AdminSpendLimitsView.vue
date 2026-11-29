@@ -11,7 +11,7 @@
            arrives, so the loading placeholder is a determinate pulse skeleton
            instead of an indeterminate spinner. -->
       <div v-if="loading" class="space-y-6" aria-busy="true" data-testid="admin-spend-limits-loading">
-        <span class="sr-only" role="status">{{ $t('common.loading') }}</span>
+        <output class="sr-only">{{ $t('common.loading') }}</output>
         <CardSkeleton v-for="n in 3" :key="n" class="p-6" :lines="3" />
       </div>
 

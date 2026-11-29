@@ -331,9 +331,13 @@ describe('EvalsListView', () => {
 
     const region = wrapper.find('[data-testid="evals-list-loading"]')
     expect(region.exists()).toBe(true)
-    expect(region.attributes('role')).toBe('status')
+    // Web:S6819: the status role is carried by a native <output> inside the
+    // container (which may only hold phrasing content, so it cannot be an
+    // <output> itself); no explicit role attribute remains on the container.
+    expect(region.attributes('role')).toBeUndefined()
+    expect(region.find('output').exists()).toBe(true)
     expect(region.attributes('aria-busy')).toBe('true')
-    expect(region.attributes('aria-live')).toBe('polite')
+    expect(region.find('output').attributes('aria-live')).toBe('polite')
     expect(region.text()).toContain('Loading evals')
 
     release?.()

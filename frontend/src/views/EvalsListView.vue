@@ -27,16 +27,12 @@
 
       <!-- Skeleton rows (STATE-3): the shared DataTable renders pulse
            placeholders, so a slow fetch never shows an unqualified spinner.
-           The region announces the pending load; the skeleton table itself is
-           decorative (its scroll region has no focusable content yet). -->
-      <div
-        v-if="loading"
-        role="status"
-        aria-live="polite"
-        aria-busy="true"
-        data-testid="evals-list-loading"
-      >
-        <span class="sr-only">{{ $t('views.EvalsListView.loading') }}</span>
+           The pending load is announced by a native <output> (implicit status
+           role, Web:S6819); the skeleton table itself is decorative and the
+           container may only hold phrasing content, so <output> wraps the
+           status text rather than the block-level skeleton. -->
+      <div v-if="loading" aria-busy="true" data-testid="evals-list-loading">
+        <output class="sr-only" aria-live="polite">{{ $t('views.EvalsListView.loading') }}</output>
         <div aria-hidden="true">
           <DataTable :columns="columns" :rows="[]" :loading="true" :loading-rows="5" :row-clickable="false" />
         </div>
