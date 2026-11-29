@@ -22,6 +22,8 @@ from farna.api.dependencies import _get_engine, get_db_session, get_plan_context
 from farna.api.main import app
 from farna.auth.dependencies import get_current_tenant_user, get_current_user
 from farna.auth.jwt import AuthenticatedPrincipal, TenantPrincipal
+from farna.core import air_gap
+from farna.core.air_gap import AIR_GAP_CAPABLE_PROVIDER_TYPES
 from farna.db.bundled_runner_template import BUNDLED_RUNNER_IMAGE_REF, TEMPLATE_CONFIG_JSON
 from farna.db.crud.base import PageResult
 from farna.db.crud.runner_probe import PROBE_RETENTION_SECONDS, PROBE_STALENESS_THRESHOLD_SECONDS
@@ -433,7 +435,7 @@ class TestRunnersStatusConcurrency:
         silently capping at page 1."""
         call_count = {"n": 0}
 
-        def _paged(_session: Any, org_id: Any = None, page: int = 1, page_size: int = 100) -> Any:
+        def _paged(_session: Any, org_id: Any = None, page: int = 1, page_size: int = 100, provider_types: Any = None) -> Any:
             call_count["n"] += 1
             items = [_profile_row() for _ in range(150 if page == 1 else 0)]
             return PageResult(items=items, total=150, page=page, page_size=page_size)
@@ -452,6 +454,70 @@ class TestRunnersStatusConcurrency:
             resp = client.get(self.URL)
         assert resp.status_code == 200
         assert call_count["n"] == 2
+
+
+class TestRunnersStatusAirGap:
+    """FAR-1784: air-gap mode offers no cloud execution substrate.
+
+    The route reads profiles through the SAME shared allowlist as
+    ``GET /api/v1/environment-profiles``; the fake below applies that allowlist
+    to its own seed set the way the SQL predicate does (proved against a real
+    schema in ``test_environment_profiles_routes.py``), so the response — not
+    just the call arguments — is checked.
+    """
+
+    URL = "/api/v1/runners/status"
+
+    PROFILES = (
+        _profile_row(),
+        _profile_row(provider_type="e2b", image_ref=None),
+        _profile_row(provider_type="local_docker", image_ref=None),
+    )
+
+    @staticmethod
+    def _seeded_crud(captured: list[Any], profiles: tuple[MagicMock, ...]) -> Any:
+        async def _list(_session: Any, *, org_id: Any = None, page: int = 1, page_size: int = 100, provider_types: Any = None) -> PageResult[Any]:
+            del org_id, page_size
+            captured.append(provider_types)
+            rows = [profile for profile in profiles if provider_types is None or profile.provider_type in provider_types]
+            return PageResult(items=rows, total=len(rows), page=page, page_size=100)
+
+        return _list
+
+    def _patchers(self, captured: list[Any]) -> tuple[Any, ...]:
+        contract = SimpleNamespace(cap=None, is_default=False)
+        return (
+            patch(f"{_ROUTES}.list_runner_probe_cache", new=AsyncMock(return_value=[])),
+            patch(f"{_ROUTES}.list_environment_profiles", new=AsyncMock(side_effect=self._seeded_crud(captured, self.PROFILES))),
+            patch(f"{_ROUTES}.get_sandbox_concurrency_limit", new=AsyncMock(return_value=contract)),
+            patch(f"{_ROUTES}.count_active_runner_dispatches_for_org", new=AsyncMock(return_value=0)),
+            patch(f"{_ROUTES}.set_rls_org", new=AsyncMock()),
+            patch(f"{_ROUTES}.set_rls_user_context", new=AsyncMock()),
+        )
+
+    def test_off_mode_offers_every_profile(self, client: TestClient) -> None:
+        captured: list[Any] = []
+        with _enter_patchers(self._patchers(captured)):
+            resp = client.get(self.URL)
+        assert resp.status_code == 200
+        assert captured == [None]
+        offered = {profile["provider_type"] for profile in resp.json()["profiles"]}
+        assert offered == {"runner_docker", "e2b", "local_docker"}
+
+    def test_on_mode_hides_the_cloud_substrate(self, client: TestClient) -> None:
+        captured: list[Any] = []
+        with (
+            _enter_patchers(self._patchers(captured)),
+            patch.object(air_gap, "is_air_gap_mode_enabled", return_value=True),
+        ):
+            resp = client.get(self.URL)
+        assert resp.status_code == 200
+        # The route asked for the shared allowlist, and the filtered read means
+        # no E2B (or other cloud) row reaches the runner choices.
+        assert captured == [AIR_GAP_CAPABLE_PROVIDER_TYPES]
+        offered = {profile["provider_type"] for profile in resp.json()["profiles"]}
+        assert offered == {"runner_docker", "local_docker"}
+        assert "e2b" not in offered
 
 
 def _enter_patchers(patchers: tuple[Any, ...]) -> contextlib.ExitStack:

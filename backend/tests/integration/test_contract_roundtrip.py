@@ -194,6 +194,37 @@ SAMPLED_ROUTES: tuple[dict[str, Any], ...] = (
         "operation_id": "update_profile_api_v1_environment_profiles__profile_id__put",
         "request_json": {"description": "Updated by the contract round-trip"},
     },
+    {
+        # FAR-1784 changed ``list_profiles`` (the air-gap provider-type filter).
+        "path": "/api/v1/environment-profiles",
+        "method": "get",
+        "operation_id": "list_profiles_api_v1_environment_profiles_get",
+    },
+    {
+        # FAR-1784 changed ``list_connector_types`` (the shared air-gap filter).
+        "path": "/api/v1/connectors/types",
+        "method": "get",
+        "operation_id": "list_connector_types_api_v1_connectors_types_get",
+    },
+    {
+        # FAR-1784 changed ``list_model_backend_presets_endpoint`` (the air-gap
+        # preset filter).
+        "path": "/api/v1/model-backends/presets",
+        "method": "get",
+        "operation_id": "list_model_backend_presets_endpoint_api_v1_model_backends_presets_get",
+    },
+    {
+        # FAR-1784 changed ``get_runners_status`` (the shared provider-type filter).
+        "path": "/api/v1/runners/status",
+        "method": "get",
+        "operation_id": "get_runners_status_api_v1_runners_status_get",
+    },
+    {
+        # FAR-1784 added the air-gap readiness route.
+        "path": "/api/v1/admin/air-gap/readiness",
+        "method": "get",
+        "operation_id": "get_air_gap_readiness_api_v1_admin_air_gap_readiness_get",
+    },
 )
 
 #: CONTRACT-ONLY samples: routes covered by the deterministic OpenAPI +
@@ -397,7 +428,86 @@ SAMPLE_PAYLOADS: dict[str, dict[str, Any]] = {
         "created_at": "2026-01-02T03:04:05Z",
         "updated_at": "2026-01-02T03:04:05Z",
     },
+    # ``GET /api/v1/environment-profiles`` shares its path with the POST sample
+    # above but returns a different model (a page, not one profile), so its
+    # payload is keyed by method. ``_sample_payload`` prefers that key.
+    "get /api/v1/environment-profiles": {
+        "items": [
+            {
+                "id": "00000000-0000-0000-0000-000000000020",
+                "organisation_id": "00000000-0000-0000-0000-000000000001",
+                "name": "Contract Roundtrip Profile",
+                "description": None,
+                "provider_type": "local_docker",
+                "image_ref": None,
+                "capabilities": [],
+                "max_node_seconds": 3300,
+                "config_json": {},
+                "network_policy": "outbound",
+                "initialisation_strategy": "git_clone",
+                "secret_refs": [],
+                "persistence_policy": "ephemeral",
+                "status": "active",
+                "owner_team_id": None,
+                "visibility": "org",
+                "created_at": "2026-01-02T03:04:05Z",
+                "updated_at": "2026-01-02T03:04:05Z",
+            },
+        ],
+        "total": 1,
+        "page": 1,
+        "page_size": 20,
+    },
+    "/api/v1/connectors/types": {
+        "items": [{"id": "github", "display_name": "Github"}],
+    },
+    "/api/v1/model-backends/presets": {
+        "items": [
+            {
+                "id": "openai",
+                "provider": "openai",
+                "display_name": "OpenAI",
+                "default_model_id": "gpt-4",
+                "description": "Hosted OpenAI models.",
+                "api_key_docs_url": "https://platform.openai.com/api-keys",
+                "default_params": {},
+            },
+        ],
+        "base_url_providers": ["openai"],
+    },
+    "/api/v1/runners/status": {
+        "aggregate_state": "healthy",
+        "engine_configured": True,
+        "probe_interval_seconds": 30,
+        "staleness_threshold_seconds": 120,
+        "machines": [],
+        "profiles": [],
+        "concurrency": {
+            "sandbox_concurrency_limit": None,
+            "is_default": True,
+            "preflight": {"state": "ok"},
+        },
+    },
+    "/api/v1/admin/air-gap/readiness": {
+        "enabled": False,
+        "categories": [
+            {"category": "forge", "available": ["gitea", "gitlab"], "gap": None},
+            {"category": "secrets", "available": [], "gap": "No curated in-perimeter secret manager."},
+        ],
+        "known_gaps": {"secrets": "No curated in-perimeter secret manager."},
+    },
 }
+
+
+def _sample_payload(sample: dict[str, Any]) -> dict[str, Any]:
+    """The representative payload for *sample*.
+
+    Keyed by ``"<method> <path>"`` when that is present, so a path that hosts a
+    write route and a differently-shaped read route can sample both; otherwise
+    it falls back to the bare ``path`` key (the historical shape).
+    """
+    qualified = SAMPLE_PAYLOADS.get(f"{sample['method']} {sample['path']}")
+    return qualified if qualified is not None else SAMPLE_PAYLOADS[sample["path"]]
 
 
 @pytest_asyncio.fixture
@@ -1159,7 +1269,7 @@ def test_sampled_routes_validate_a_representative_payload() -> None:
     problems = []
     for sample in ALL_SAMPLED_ROUTES:
         path = sample["path"]
-        payload = SAMPLE_PAYLOADS[path]
+        payload = _sample_payload(sample)
         node = _openapi_response_schema(app_schema, path, sample["method"], sample.get("expected_status", sample.get("status", "200")))
         problems.extend(f"{sample['method'].upper()} {path}: {problem}" for problem in wire_mismatches(app_schema, node, payload))
     for sample in SAMPLED_ROUTES:
@@ -1264,7 +1374,7 @@ def test_generated_frontend_types_accept_the_sample_payloads() -> None:
         if type_name is None:
             problems.append(f"{sample['operation_id']}: no named generated frontend type")
             continue
-        problems.extend(f"{sample['operation_id']}: {problem}" for problem in frontend_wire_mismatches(text, f'components["schemas"]["{type_name}"]', SAMPLE_PAYLOADS[sample["path"]]))
+        problems.extend(f"{sample['operation_id']}: {problem}" for problem in frontend_wire_mismatches(text, f'components["schemas"]["{type_name}"]', _sample_payload(sample)))
     assert not problems, "\n".join(problems)
 
 
