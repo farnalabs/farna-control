@@ -667,6 +667,72 @@ async def test_resolve_connector_type_returns_active_instance() -> None:
     assert resolved == {"instance_id": str(inst.id), "instance_name": "GitHub", "warning": None}
 
 
+async def test_resolve_connector_type_prefers_org_over_a_newer_team_instance() -> None:
+    """Org-owned materialisation must not bind a team-private instance.
+
+    Two ACTIVE instances of the same type exist: a team-private one created
+    LATER (so it wins the default newest-first order) and an org-visibility one.
+    An org-owned install must resolve the org-visibility instance, otherwise the
+    pipeline binds a team-private instance it cannot legitimately use (and the
+    connector team gate then 409s even though a valid org instance exists).
+    """
+    from datetime import UTC, datetime, timedelta
+
+    from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
+
+    from farna.db.models.connector_instance import ConnectorInstance
+
+    engine = create_async_engine("sqlite+aiosqlite://", echo=False)
+    try:
+        async with engine.begin() as conn:
+            await conn.run_sync(ConnectorInstance.__table__.create)
+        factory = async_sessionmaker(engine, expire_on_commit=False)
+        team_id = uuid.uuid4()
+        org_instance_id = uuid.uuid4()
+        team_instance_id = uuid.uuid4()
+        older = datetime(2026, 1, 1, tzinfo=UTC)
+        newer = older + timedelta(days=1)
+        async with factory() as session:
+            session.add_all(
+                [
+                    ConnectorInstance(
+                        id=org_instance_id,
+                        name="org-gh",
+                        connector_type_id="github",
+                        account_id=_ACCOUNT_ID,
+                        owner_team_id=None,
+                        visibility="org",
+                        credentials_ciphertext=b"x",
+                        status="active",
+                        organisation_id=_ORG_ID,
+                        created_at=older,
+                    ),
+                    ConnectorInstance(
+                        id=team_instance_id,
+                        name="team-gh",
+                        connector_type_id="github",
+                        account_id=_ACCOUNT_ID,
+                        owner_team_id=team_id,
+                        visibility="team",
+                        credentials_ciphertext=b"x",
+                        status="active",
+                        organisation_id=_ORG_ID,
+                        created_at=newer,
+                    ),
+                ]
+            )
+            await session.commit()
+
+        async with factory() as session:
+            default_pick = await resolve_connector_type(session, _ORG_ID, "github")
+            org_pick = await resolve_connector_type(session, _ORG_ID, "github", prefer_org_visibility=True)
+
+        assert default_pick["instance_id"] == str(team_instance_id)
+        assert org_pick["instance_id"] == str(org_instance_id)
+    finally:
+        await engine.dispose()
+
+
 async def test_resolve_connector_type_not_found_warns() -> None:
     session = AsyncMock()
     result = MagicMock()

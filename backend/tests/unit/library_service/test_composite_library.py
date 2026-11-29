@@ -205,6 +205,47 @@ async def test_copy_to_adapt_composite_preserves_content_json():
     assert captured["slug"] == "test-composite-copy"
 
 
+@pytest.mark.parametrize(
+    ("source_kind", "records_fork"),
+    [
+        ("registry", True),
+        # A builtin materialised into the sentinel org by an install, and an
+        # org/local copy, are real rows but NOT valid fork parents: the
+        # enforce_library_fork_provenance trigger requires a registry source.
+        ("farna_control", False),
+        ("local", False),
+    ],
+)
+async def test_copy_to_adapt_only_records_forked_from_for_registry_sources(source_kind: str, records_fork: bool):
+    session = _mock_session(with_execute=True)
+    org_id = uuid.uuid4()
+    source = _fake_primitive(visibility="org")
+    source.source = source_kind
+    copied = _fake_primitive()
+
+    captured: dict = {}
+
+    async def _capture(*args, **kwargs):
+        captured.update(kwargs)
+        return copied
+
+    with (
+        patch("farna.core.library_service.set_rls_org", new_callable=AsyncMock),
+        patch(
+            "farna.core.library_service.get_library_primitive",
+            new_callable=AsyncMock,
+            return_value=source,
+        ),
+        patch(
+            "farna.core.library_service.create_library_primitive",
+            side_effect=_capture,
+        ),
+    ):
+        await copy_to_adapt(session, org_id, source.id)
+
+    assert captured["forked_from"] == (source.id if records_fork else None)
+
+
 # ---------------------------------------------------------------------------
 # Composite primitives in the built-in catalog
 # ---------------------------------------------------------------------------

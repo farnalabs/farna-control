@@ -16,7 +16,7 @@ name: "RC Validation (clean-host compose + upgrade matrix + own-stack fuzz)"
 #      status policy in scripts/rc_fuzz_policy.py.
 #
 # Why the fuzz leg targets the RC's own stack and never a deployed host: the
-# soak deployment tracks main, so an RC tag - an ancestor of main - is a
+# production deployment tracks main, so an RC tag - an ancestor of main - is a
 # downgrade there, and it cannot even start because main has already migrated
 # the database past the RC's head (the FAR-2659 alignment guard refuses it).
 # Validation therefore stands the RC up itself.

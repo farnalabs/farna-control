@@ -1,5 +1,6 @@
 import { describe, it, expect, vi, afterEach } from 'vitest'
 import { mount } from '@vue/test-utils'
+import { nextTick } from 'vue'
 import { createI18n } from 'vue-i18n'
 import VersionHistoryDropdown from '../components/lifecycle-map/editor/VersionHistoryDropdown.vue'
 
@@ -42,6 +43,7 @@ function makeVersion(overrides: { id?: string; version_number?: number; created_
 describe('VersionHistoryDropdown', () => {
   afterEach(() => {
     vi.clearAllMocks()
+    document.body.innerHTML = ''
   })
 
   it('shows current version number from the matched version', () => {
@@ -109,12 +111,35 @@ describe('VersionHistoryDropdown', () => {
     })
     await wrapper.find('button').trigger('click') // open
 
-    const versionButtons = wrapper.findAll('.absolute button')
+    const versionButtons = wrapper.findAll('[data-testid^="version-history-item-"]')
     expect(versionButtons.length).toBe(2)
 
     await versionButtons[0].trigger('click')
     expect(wrapper.emitted('select')).toEqual([['v2']]) // sorted desc, first is v2
     expect(wrapper.find('.absolute').exists()).toBe(false)
+  })
+
+  it('returns focus to the trigger after a version is selected', async () => {
+    const versions = [
+      makeVersion({ id: 'v1', version_number: 1 }),
+      makeVersion({ id: 'v2', version_number: 2 }),
+    ]
+    const wrapper = mount(VersionHistoryDropdown, {
+      props: { versions, currentVersionId: 'v1' },
+      global: { plugins: [i18n] },
+      attachTo: document.body,
+    })
+    const trigger = wrapper.find('button')
+    await trigger.trigger('click')
+    await nextTick()
+
+    await wrapper.findAll('[data-testid^="version-history-item-"]')[0].trigger('click')
+    await nextTick()
+    await nextTick()
+
+    expect(wrapper.find('.absolute').exists()).toBe(false)
+    expect(document.activeElement).toBe(trigger.element)
+    wrapper.unmount()
   })
 
   it('sorts versions by version_number descending', async () => {
@@ -129,7 +154,7 @@ describe('VersionHistoryDropdown', () => {
     })
     await wrapper.find('button').trigger('click')
 
-    const versionButtons = wrapper.findAll('.absolute button')
+    const versionButtons = wrapper.findAll('[data-testid^="version-history-item-"]')
     expect(versionButtons.length).toBe(3)
     expect(versionButtons[0].text()).toContain('v3')
     expect(versionButtons[1].text()).toContain('v2')
@@ -147,7 +172,7 @@ describe('VersionHistoryDropdown', () => {
     })
     await wrapper.find('button').trigger('click')
 
-    const versionButtons = wrapper.findAll('.absolute button')
+    const versionButtons = wrapper.findAll('[data-testid^="version-history-item-"]')
     // v2 is first in sorted order (descending) and should be highlighted
     expect(versionButtons[0].classes()).toContain('bg-accent')
     expect(versionButtons[0].classes()).toContain('font-medium')
@@ -165,7 +190,7 @@ describe('VersionHistoryDropdown', () => {
     })
     await wrapper.find('button').trigger('click')
 
-    const versionButton = wrapper.findAll('.absolute button')[0]
+    const versionButton = wrapper.findAll('[data-testid^="version-history-item-"]')[0]
     // formatDateShort mock returns locale date string
     expect(versionButton.text()).toMatch(/Mar/)
   })
@@ -180,7 +205,7 @@ describe('VersionHistoryDropdown', () => {
     })
     await wrapper.find('button').trigger('click')
 
-    const versionButton = wrapper.findAll('.absolute button')[0]
+    const versionButton = wrapper.findAll('[data-testid^="version-history-item-"]')[0]
     expect(versionButton.text()).toContain('?')
   })
 

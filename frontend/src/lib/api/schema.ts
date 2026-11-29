@@ -4797,6 +4797,10 @@ export interface paths {
          *     run carries ``trigger_type='rerun'``, ``parent_run_id=<source run id>``,
          *     the source run's ``snapshot_id`` and a server-side copy of its input
          *     payload. Only runs in a terminal status can be re-run (409 otherwise).
+         *
+         *     A rerun applies the same team check as a new run: for a team-private
+         *     pipeline (visibility='team'), only members of the owning team (or org
+         *     admins) may re-run it.
          */
         post: operations["trigger_rerun_api_v1_runs__run_id__rerun_post"];
         delete?: never;
@@ -6582,10 +6586,10 @@ export interface paths {
          *     different installed version answers 422 directing the caller to the
          *     collection upgrade flow.
          *
-         *     A ``library_collection`` install is gated on the ``library_collection``
-         *     feature flag exactly like the collection routes; a ``pipeline_template`` or
-         *     a legacy ``workflow`` stays ungated so onboarding works on a default
-         *     organisation.
+         *     A ``library_collection`` install is CONSUMPTION and is therefore ungated,
+         *     like the collection install / uninstall / update-preview / upgrade routes:
+         *     any shipped collection installs on a default organisation. A
+         *     ``pipeline_template`` or a legacy ``workflow`` is likewise ungated.
          */
         post: operations["onboarding_pipeline_endpoint_api_v1_libraries__primitive_id__onboarding_pipeline_post"];
         delete?: never;
@@ -7049,6 +7053,19 @@ export interface paths {
          *     merged run outputs (``parse_self_report_refs`` is only needed for nested
          *     run-output trees). A malformed entry is rejected and counted, never a
          *     whole-request 422 (fail-open per ref).
+         *
+         *     Team scope (FAR-2918): this write is bounded TWICE. The credential's team
+         *     boundary is applied to the map itself immediately after the map is loaded —
+         *     a team-A-scoped key is refused for a team-B-owned map even when that map is
+         *     org-visible (the route's team gate only bounds team-private rows) — and
+         *     then, per ref, the journey match and advance are confined to journey rows
+         *     owned by NULL or by the credential's team, so a mixed set can never advance
+         *     another team's journey. An out-of-scope ref is simply unmatched (the
+         *     advisory contract). An unbound credential (browser JWT, org-wide key) and an
+         *     org-level map (no owner team) keep the previous behaviour, as does an
+         *     org-level journey row. Note that journey rows carry no owner today (no
+         *     writer stamps ``journeys.owner_team_id``), so the per-ref arm is a forward
+         *     guard while the map boundary is the live control.
          *
          *     When ``stage_id`` is supplied it is resolved against this map's CURRENT
          *     ``lifecycle_map_stages`` projection (the table's ``(map_id, version,

@@ -158,14 +158,15 @@
     >
       <div class="space-y-4">
         <div>
-          <label for="lifecyclemaplist-field-2" class="mb-1 block text-sm font-medium">{{ $t('views.LifecycleMapList.name') }}</label>
-          <input id="lifecyclemaplist-field-2"
-            v-model="newName"
-            @keydown.space.stop
-            class="w-full rounded-lg border border-input bg-background px-3 py-2 text-sm"
-            :placeholder="$t('views.LifecycleMapList.name_placeholder')"
-            data-testid="lifecycle-map-list-create-name"
-          />
+          <Field id="lifecyclemaplist-field-2" :label="$t('views.LifecycleMapList.name')">
+            <Input
+              v-model="newName"
+              @keydown.space.stop
+              class="w-full rounded-lg border border-input bg-background px-3 py-2 text-sm"
+              :placeholder="$t('views.LifecycleMapList.name_placeholder')"
+              data-testid="lifecycle-map-list-create-name"
+            />
+          </Field>
         </div>
         <div>
           <label for="lifecyclemaplist-field-1" class="mb-1 block text-sm font-medium">{{ $t('views.LifecycleMapList.description') }}</label>
@@ -208,6 +209,8 @@ import { useApi } from '../../composables/useApi'
 import { formatApiError } from '../../lib/api/formatError'
 import Select from '../../components/shared/AppSelect.vue'
 import DataCard from '../../components/ui/DataCard.vue'
+import Field from '../../components/ui/Field.vue'
+import Input from '../../components/ui/Input.vue'
 
 const router = useRouter()
 const route = useRoute()

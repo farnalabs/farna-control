@@ -3,8 +3,8 @@
 The dashboard's existing evidence drives ``GET /api/v1/dashboard/summary``,
 ``/trends`` and ``/daily-run-counts`` through mocked sessions — every
 aggregation query is answered by a canned row set, so the SQL itself (org
-scoping, the ``org_level_predicate()`` ledger filter, the pending/claimed →
-``idle`` fold, the eval join, the ``?days=`` period windows) never executes
+scoping, the ``org_level_predicate()`` ledger filter, the pending → ``idle``
+fold, the eval join, the ``?days=`` period windows) never executes
 against a database.
 
 This module runs the same routes through the ASGI app against a
@@ -321,7 +321,8 @@ class TestSummary:
     ) -> None:
         """Seeded rows flow through the real aggregation SQL end to end.
 
-        Covers: per-status counts with the pending/claimed -> idle fold, the
+        Covers: per-status counts with the pending -> idle fold (a claimed run
+        is in flight and stays its own status), the
         ``total_runs`` single-count invariant, active-pipeline count, the
         per-team breakdown with its eval enrichment, the eval pass-rate join,
         the 7-day trend projection, recent runs, and the no-model-backend
@@ -377,7 +378,7 @@ class TestSummary:
         assert counts["failed"] == 1, f"failed run missing from status counts: {counts}"
         assert counts["pending"] == 1, f"pending run missing from status counts: {counts}"
         assert counts["claimed"] == 1, f"claimed run missing from status counts: {counts}"
-        assert counts["idle"] == 2, f"pending+claimed must fold into idle: {counts}"
+        assert counts["idle"] == 1, f"only pending folds into idle; claimed is in flight: {counts}"
         assert counts["running"] == 0, f"tracked statuses are zero-filled when absent: {counts}"
         assert payload["active_pipelines"] == 1, f"expected one active pipeline: {payload['active_pipelines']}"
 
@@ -387,7 +388,7 @@ class TestSummary:
         assert team["name"] == "Dash Team summary", f"team name must round-trip: {team}"
         assert team["total_runs"] == len(statuses), f"team total must reconcile with org total: {team}"
         assert team["run_counts_by_status"]["failed"] == 1, f"team breakdown lost the failed run: {team}"
-        assert team["run_counts_by_status"]["idle"] == 2, f"team breakdown lost the idle fold: {team}"
+        assert team["run_counts_by_status"]["idle"] == 1, f"team breakdown lost the idle fold: {team}"
         assert team["run_counts_by_status"]["cancelled"] == 1, f"team breakdown lost cancelled: {team}"
         assert team["run_counts_by_status"]["eval_failed"] == 1, f"team breakdown lost eval_failed: {team}"
         assert team["run_counts_by_status"]["stalled"] == 1, f"team breakdown lost stalled: {team}"
@@ -395,7 +396,7 @@ class TestSummary:
         assert team["run_counts_by_status"]["budget_exceeded"] == 1, f"team breakdown lost budget_exceeded: {team}"
         assert team["run_counts_by_status"]["unknown"] == 1, f"team breakdown lost unknown: {team}"
         team_counts = team["run_counts_by_status"]
-        assert team["total_runs"] == sum(team_counts[status] for status in team_counts if status not in {"idle", "pending", "claimed", "hitl_parked", "completed"}) + team_counts["idle"], f"team buckets must reconcile with team total: {team}"
+        assert team["total_runs"] == sum(team_counts[status] for status in team_counts if status not in {"idle", "pending", "hitl_parked", "completed"}) + team_counts["idle"], f"team buckets must reconcile with team total: {team}"
         assert team["total_runs"] == payload["total_runs"], f"team total must reconcile with org total: {team}"
 
         eval_rate = payload["eval_pass_rate"]

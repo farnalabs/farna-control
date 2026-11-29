@@ -2,8 +2,9 @@
 
 A test that fakes the transport can only prove our own assumption. This module
 closes one narrow, high-value loop: for a small, explicitly listed sample of
-GET routes it calls the REAL endpoint through the ASGI app against Postgres and
-checks the LIVE response against two independent statements of the contract:
+routes (GET reads plus the POST materialisers a changed handler must cover) it
+calls the REAL endpoint through the ASGI app against Postgres and checks the
+LIVE response against two independent statements of the contract:
 
 1. the app's own OpenAPI schema (the same document ``/openapi.json`` serves and
    ``frontend/src/lib/api/schema.ts`` is generated from), and
@@ -13,6 +14,9 @@ checks the LIVE response against two independent statements of the contract:
 The sample is deliberately tiny and deterministic. It is not an attempt to
 cover every route: a broad sweep belongs to the schema-freshness gate; this is
 the executable proof that a wire key and its declared type agree end-to-end.
+A sample entry may be a WRITE route (``request_json`` + optional
+``request_path``/``expected_status``); its live case runs against a fresh org
+so the row it creates never perturbs the shared test org.
 
 Because a fixed sample would never touch the route a PR actually changed, the
 sample is paired with a RATCHET. The inventory is every operation in the app's
@@ -55,7 +59,9 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+import pytest_asyncio
 from httpx import AsyncClient
+from sqlalchemy import text
 
 from farna.auth.jwt import create_access_token
 
@@ -93,9 +99,19 @@ _OPENAPI_METHODS = frozenset({"get", "put", "post", "delete", "options", "head",
 
 #: The sample. Every entry must keep a response model AND a generated
 #: frontend type; ``test_sampled_routes_have_a_generated_frontend_type``
-#: enforces that, so a route that loses either drops out loudly. An entry may
-#: carry ``params`` for a route that requires a query argument (the evidence
-#: pack is scoped to one run and 422s without ``run_id``).
+#: enforces that, so a route that loses either drops out loudly.
+#:
+#: The GET entries are also called live against Postgres (see
+#: ``test_live_response_matches_openapi_and_generated_type``). A write entry
+#: carries a ``request_path`` (path parameters materialised), a
+#: ``request_json`` body and an ``expected_status`` so it can be called live
+#: against its own freshly seeded org (``write_org``), while its response
+#: schema and generated frontend type are also checked deterministically
+#: against ``SAMPLE_PAYLOADS``. An entry may also carry ``params`` for a route
+#: that requires a query argument (the evidence pack is scoped to one run and
+#: 422s without ``run_id``).
+_SIMPLEST_WORKFLOW_ID = "00000000-0000-0000-0000-000000000071"
+
 SAMPLED_ROUTES: tuple[dict[str, Any], ...] = (
     {"path": "/api/v1/me", "method": "get", "operation_id": "me_api_v1_me_get"},
     {"path": "/api/v1/auth/me", "method": "get", "operation_id": "me_api_v1_auth_me_get"},
@@ -111,7 +127,85 @@ SAMPLED_ROUTES: tuple[dict[str, Any], ...] = (
         "method": "get",
         "operation_id": "verification_key_endpoint_api_v1_admin_audit_verification_key_get",
     },
+    {
+        "path": "/api/v1/libraries/{primitive_id}/create-pipeline",
+        "request_path": f"/api/v1/libraries/{_SIMPLEST_WORKFLOW_ID}/create-pipeline",
+        "method": "post",
+        "operation_id": "create_pipeline_from_template_endpoint_api_v1_libraries__primitive_id__create_pipeline_post",
+        "request_json": {"name": "Contract Roundtrip Pipeline", "description": "Created from the library template"},
+        "expected_status": 201,
+    },
+    {
+        "path": "/api/v1/libraries/{primitive_id}/onboarding-pipeline",
+        "request_path": f"/api/v1/libraries/{_SIMPLEST_WORKFLOW_ID}/onboarding-pipeline",
+        "method": "post",
+        "operation_id": "onboarding_pipeline_endpoint_api_v1_libraries__primitive_id__onboarding_pipeline_post",
+        "request_json": {"name": "Contract Roundtrip Pipeline", "description": "Created from the library template"},
+        "expected_status": 201,
+    },
+    {
+        "path": "/api/v1/pipelines/from-template/{template_id}",
+        "method": "post",
+        "operation_id": "create_pipeline_from_template_endpoint_api_v1_pipelines_from_template__template_id__post",
+        "expected_status": 201,
+        "seed_template": True,
+    },
+    {
+        # FAR-2919 changed ``create_profile`` (the owner-team gate).
+        "path": "/api/v1/environment-profiles",
+        "method": "post",
+        "operation_id": "create_profile_api_v1_environment_profiles_post",
+        "expected_status": 201,
+        "request_json": {"name": "Contract Roundtrip Profile", "provider_type": "local_docker"},
+    },
+    {
+        # FAR-2919 changed ``update_profile``. The path names an existing row, so
+        # the live case seeds one through the same real API before the PUT.
+        "path": "/api/v1/environment-profiles/{profile_id}",
+        "method": "put",
+        "operation_id": "update_profile_api_v1_environment_profiles__profile_id__put",
+        "request_json": {"description": "Updated by the contract round-trip"},
+    },
 )
+
+#: CONTRACT-ONLY samples: mutation routes covered by the deterministic
+#: OpenAPI + generated-frontend-type checks but NOT called live. A live call
+#: would need seeded state (a collection + install, or a lifecycle map + journey)
+#: just to reach a 2xx, which a fixed-sample harness cannot do without
+#: per-route fixtures. The ratchet still demands a case for a changed handler,
+#: so these declare the route + a representative response payload; a wire-shape
+#: drift still fails the deterministic checks below, which is the defect class
+#: the ratchet exists for.
+CONTRACT_SAMPLED_ROUTES: tuple[dict[str, str], ...] = (
+    {
+        "path": "/api/v1/lifecycle-maps/{lifecycle_map_id}/journeys/self-report",
+        "method": "post",
+        "operation_id": "self_report_journeys_endpoint_api_v1_lifecycle_maps__lifecycle_map_id__journeys_self_report_post",
+    },
+    {
+        "path": "/api/v1/libraries/collections/{primitive_id}/install",
+        "method": "post",
+        "operation_id": "install_collection_endpoint_api_v1_libraries_collections__primitive_id__install_post",
+    },
+    {
+        "path": "/api/v1/libraries/collections/{primitive_id}/uninstall",
+        "method": "post",
+        "operation_id": "uninstall_collection_endpoint_api_v1_libraries_collections__primitive_id__uninstall_post",
+    },
+    {
+        "path": "/api/v1/libraries/collections/{primitive_id}/installs/{install_id}/upgrade",
+        "method": "post",
+        "operation_id": "upgrade_collection_endpoint_api_v1_libraries_collections__primitive_id__installs__install_id__upgrade_post",
+    },
+    {
+        "path": "/api/v1/libraries/collections/{primitive_id}/installs/{install_id}/update",
+        "method": "get",
+        "operation_id": "get_collection_update_endpoint_api_v1_libraries_collections__primitive_id__installs__install_id__update_get",
+    },
+)
+
+#: Every route id the ratchet considers covered, live or contract-only.
+ALL_SAMPLED_ROUTES: tuple[dict[str, str], ...] = SAMPLED_ROUTES + CONTRACT_SAMPLED_ROUTES
 
 #: A representative, well-formed payload per sampled route. Shared by the
 #: OpenAPI check and the generated-frontend-type check so both contracts are
@@ -150,15 +244,153 @@ SAMPLE_PAYLOADS: dict[str, dict[str, Any]] = {
         "public_key_pem": "-----BEGIN PUBLIC KEY-----\nkey\n-----END PUBLIC KEY-----\n",
         "key_id": "a" * 16,
     },
+    "/api/v1/pipelines/from-template/{template_id}": {
+        "pipeline_id": "00000000-0000-0000-0000-000000000004",
+        "pipeline_name": "Template pipeline",
+        "agent_count": 0,
+        "edge_count": 0,
+    },
+    # CONTRACT-ONLY samples below. Payloads carry the required wire keys only;
+    # optional fields are omitted so the check proves the declared response
+    # shape, not a particular populated row.
+    "/api/v1/libraries/collections/{primitive_id}/install": {
+        "install_id": "00000000-0000-0000-0000-000000000010",
+        "collection_id": "00000000-0000-0000-0000-000000000011",
+        "collection_version": "1.0",
+        "organisation_id": "00000000-0000-0000-0000-000000000001",
+        "status": "installed",
+        # The generated frontend type marks these defaulted booleans as
+        # required (openapi-typescript does not emit ``?`` for a field that has
+        # an OpenAPI ``default``), so a representative response must carry them.
+        "registry_sourced": False,
+        "agents_granted": False,
+        "runnable": False,
+        "update_available": False,
+        "created_at": "2026-01-02T03:04:05Z",
+    },
+    "/api/v1/libraries/collections/{primitive_id}/uninstall": {
+        "install_id": "00000000-0000-0000-0000-000000000010",
+        "deleted": [],
+        "detached": [],
+    },
+    "/api/v1/libraries/collections/{primitive_id}/installs/{install_id}/upgrade": {
+        "install_id": "00000000-0000-0000-0000-000000000010",
+        "from_version": "1.0",
+        "to_version": "1.1",
+    },
+    "/api/v1/libraries/collections/{primitive_id}/installs/{install_id}/update": {
+        "update_available": False,
+        "current_version": "1.0",
+        "available_version": None,
+        "available_version_id": None,
+    },
+    "/api/v1/libraries/{primitive_id}/create-pipeline": {
+        "id": "00000000-0000-0000-0000-000000000010",
+        "organisation_id": "00000000-0000-0000-0000-000000000001",
+        "name": "My First Pipeline",
+        "description": "Created from the library template",
+        "visibility": "private",
+        "template_source_id": _SIMPLEST_WORKFLOW_ID,
+        "agent_count": 1,
+        "edge_count": 0,
+        "ready_to_run": True,
+        "created_at": "2026-01-02T03:04:05Z",
+        "updated_at": "2026-01-02T03:04:05Z",
+    },
+    "/api/v1/libraries/{primitive_id}/onboarding-pipeline": {
+        "pipeline_id": "00000000-0000-0000-0000-000000000010",
+        "pipeline_name": "My First Pipeline",
+        "primitive_id": _SIMPLEST_WORKFLOW_ID,
+        "bundle_version": "1.0",
+        "already_installed": False,
+        "installed_entities": [{"entity_type": "pipeline", "entity_id": "00000000-0000-0000-0000-000000000010"}],
+        "readiness": {"runnable": True, "unmet": []},
+        "connector_checklist": None,
+        "warnings": [],
+    },
+    "/api/v1/lifecycle-maps/{lifecycle_map_id}/journeys/self-report": {
+        "accepted": 0,
+        "rejected": 0,
+        "unmatched": 0,
+    },
+    "/api/v1/environment-profiles": {
+        "id": "00000000-0000-0000-0000-000000000020",
+        "organisation_id": "00000000-0000-0000-0000-000000000001",
+        "name": "Contract Roundtrip Profile",
+        "description": None,
+        "provider_type": "local_docker",
+        "image_ref": None,
+        "capabilities": [],
+        "max_node_seconds": 3300,
+        "config_json": {},
+        "network_policy": "outbound",
+        "initialisation_strategy": "git_clone",
+        "secret_refs": [],
+        "persistence_policy": "ephemeral",
+        "status": "active",
+        "owner_team_id": None,
+        "visibility": "org",
+        "created_at": "2026-01-02T03:04:05Z",
+        "updated_at": "2026-01-02T03:04:05Z",
+    },
+    "/api/v1/environment-profiles/{profile_id}": {
+        "id": "00000000-0000-0000-0000-000000000020",
+        "organisation_id": "00000000-0000-0000-0000-000000000001",
+        "name": "Contract Roundtrip Profile",
+        "description": "Updated by the contract round-trip",
+        "provider_type": "local_docker",
+        "image_ref": None,
+        "capabilities": [],
+        "max_node_seconds": 3300,
+        "config_json": {},
+        "network_policy": "outbound",
+        "initialisation_strategy": "git_clone",
+        "secret_refs": [],
+        "persistence_policy": "ephemeral",
+        "status": "active",
+        "owner_team_id": None,
+        "visibility": "org",
+        "created_at": "2026-01-02T03:04:05Z",
+        "updated_at": "2026-01-02T03:04:05Z",
+    },
 }
 
-#: Routes that DO have an executable round-trip case, but not through the
-#: generic GET sample above: the case needs a request body and a path parameter,
-#: so it lives in its own dedicated test (``test_live_onboarding_pipeline_round_trip``).
-#: The ratchet counts these as covered exactly like a ``SAMPLED_ROUTES`` entry,
-#: so the route is excused only by a real case - never by widening the
-#: shrink-only baseline.
-DEDICATED_ROUNDTRIP_ROUTES: tuple[str, ...] = ("post /api/v1/libraries/{primitive_id}/onboarding-pipeline",)
+
+@pytest_asyncio.fixture
+async def write_org(db_engine: Any) -> tuple[uuid.UUID, uuid.UUID]:
+    """A fresh org + admin user + exactly one model backend.
+
+    The sampled write routes materialise a companion agent, and the handler
+    refuses with 422 unless the org has exactly one model backend. A fresh org
+    keeps that prerequisite deterministic and never perturbs the shared
+    session ``test_org`` (whose backend count other tests rely on).
+    """
+    org_id = uuid.uuid4()
+    account_id = uuid.uuid4()
+    async with db_engine.connect() as conn, conn.begin():
+        await conn.execute(
+            text("INSERT INTO organisations (id, name, slug, settings_json) VALUES (:id, :name, :slug, '{}'::json)"),
+            {"id": str(org_id), "name": "Contract Roundtrip Org", "slug": f"contract-{org_id.hex[:8]}"},
+        )
+        await conn.execute(
+            text("INSERT INTO accounts (id, email, display_name, password_hash, auth_provider, active) VALUES (:id, :email, :name, 'hash', 'local', true)"),
+            {"id": str(account_id), "email": f"contract-roundtrip-{org_id.hex[:8]}@example.com", "name": "Contract Roundtrip User"},
+        )
+        await conn.execute(
+            text("INSERT INTO org_memberships (id, account_id, organisation_id, role) VALUES (:mid, :aid, :oid, 'admin')"),
+            {"mid": str(uuid.uuid4()), "aid": str(account_id), "oid": str(org_id)},
+        )
+        await conn.execute(
+            text(
+                "INSERT INTO model_backends (id, organisation_id, name, display_name, provider, model_id, "
+                "credentials_ciphertext, account_id, default_params, cost_tracking, visibility, tier) "
+                "VALUES (:id, :oid, 'stub', 'Stub', 'openai', 'gpt-4', decode('636970686572','hex'), :uid, "
+                "'{}'::json, 'enabled', 'org', 'native')",
+            ),
+            {"id": str(uuid.uuid4()), "oid": str(org_id), "uid": str(account_id)},
+        )
+    return org_id, account_id
+
 
 _TS_PROP_RE = re.compile(r"([A-Za-z_$][\w$]*)(\?)?:")
 
@@ -248,12 +480,30 @@ def wire_mismatches(schema: dict[str, Any], node: dict[str, Any], value: Any, po
 # Generated frontend type side
 # ---------------------------------------------------------------------------
 def _ts_operation_response_type(text: str, operation_id: str) -> str | None:
-    """The named ``components["schemas"][...]`` type used by *operation_id*'s 200."""
+    """The named ``components["schemas"][...]`` type used by *operation_id*'s success response.
+
+    The search starts at the operation's ``responses:`` block, not at the
+    operation itself: a write operation declares its request body first, and
+    that body's ``application/json`` ref would otherwise be mistaken for the
+    response type. Statuses iterate in ascending order, so the first content
+    under ``responses:`` is the 2xx success model.
+    """
     start = text.find(f"    {operation_id}: {{")
     if start < 0:
         return None
-    window = text[start : start + 6000]
-    responses_start = window.find("        responses: {")
+    # Bound the search to this operation's own block. Every operation is a key
+    # at exactly one level of indentation (4 spaces); the next line at that
+    # indentation (a new operation key or the closing brace) ends this block, so
+    # a short ``responses`` section can never bleed into a following operation.
+    block_end = re.search(r"\n    (?=\S)", text[start + 1 :])
+    end = start + 1 + block_end.start() if block_end else len(text)
+    window = text[start:end]
+    # Anchor on the ``responses`` section: a POST operation declares its
+    # ``requestBody`` content type BEFORE ``responses``, so an unanchored search
+    # would return the request schema (e.g. ``JourneySelfReportRequest``) rather
+    # than the 200 response schema. The first JSON content type after
+    # ``responses:`` is the 200 body.
+    responses_start = window.find("responses: {")
     if responses_start < 0:
         return None
     match = re.search(r'"application/json": components\["schemas"\]\["([^"]+)"\]', window[responses_start:])
@@ -392,9 +642,22 @@ def _frontend_schema_text() -> str:
     return _SCHEMA_TS.read_text(encoding="utf-8")
 
 
-def _openapi_response_schema(app_schema: dict[str, Any], path: str, method: str) -> dict[str, Any]:
+def _openapi_response_schema(app_schema: dict[str, Any], path: str, method: str, status: str = "200") -> dict[str, Any]:
     operation = app_schema["paths"][path][method]
-    return operation["responses"]["200"]["content"]["application/json"]["schema"]
+    responses = operation["responses"]
+    # A mutation route may declare 201 (create/install) rather than 200. Honour
+    # an explicit caller-supplied status when the route declares it, otherwise
+    # take the first 2xx JSON response, preferring 200 when present.
+    if status != "200" and status in responses:
+        content = responses[status].get("content", {}).get("application/json")
+        if content:
+            return content["schema"]
+    codes = ["200", *sorted(code for code in responses if code.startswith("2") and code != "200")]
+    for code in codes:
+        content = responses.get(code, {}).get("content", {}).get("application/json")
+        if content:
+            return content["schema"]
+    raise KeyError(f"{method.upper()} {path}: no 2xx application/json response")
 
 
 # ---------------------------------------------------------------------------
@@ -471,7 +734,7 @@ def api_inventory() -> list[ApiRoute]:
 
 
 def _covered_route_ids() -> set[str]:
-    return {f"{sample['method'].lower()} {sample['path']}" for sample in SAMPLED_ROUTES} | set(DEDICATED_ROUNDTRIP_ROUTES)
+    return {f"{sample['method'].lower()} {sample['path']}" for sample in ALL_SAMPLED_ROUTES}
 
 
 def _load_roundtrip_baseline() -> set[str]:
@@ -658,7 +921,7 @@ def test_sampled_routes_have_a_generated_frontend_type() -> None:
     text = _frontend_schema_text()
 
     problems: list[str] = []
-    for sample in SAMPLED_ROUTES:
+    for sample in ALL_SAMPLED_ROUTES:
         operation = app_schema["paths"].get(sample["path"], {}).get(sample["method"])
         if operation is None:
             problems.append(f"{sample['method'].upper()} {sample['path']}: route missing from the OpenAPI schema")
@@ -724,9 +987,19 @@ def test_sampled_routes_validate_a_representative_payload() -> None:
 
     app_schema = app.openapi()
     problems = []
-    for path, payload in SAMPLE_PAYLOADS.items():
-        node = _openapi_response_schema(app_schema, path, "get")
-        problems.extend(f"{path}: {problem}" for problem in wire_mismatches(app_schema, node, payload))
+    for sample in ALL_SAMPLED_ROUTES:
+        path = sample["path"]
+        payload = SAMPLE_PAYLOADS[path]
+        node = _openapi_response_schema(app_schema, path, sample["method"], sample.get("expected_status", sample.get("status", "200")))
+        problems.extend(f"{sample['method'].upper()} {path}: {problem}" for problem in wire_mismatches(app_schema, node, payload))
+    for sample in SAMPLED_ROUTES:
+        # Every live write sample must carry a representative request payload;
+        # a deterministic-only entry lives in CONTRACT_SAMPLED_ROUTES and is not
+        # required to carry one because it is never called live. A route that
+        # seeds its own row through the real API (``seed_template``) also needs
+        # no request body.
+        if sample["method"] != "get" and not sample.get("request_json") and not sample.get("seed_template"):
+            problems.append(f"{sample['path']}: a sampled write route needs a representative request payload")
     assert not problems, "\n".join(problems)
 
 
@@ -758,7 +1031,7 @@ def test_generated_frontend_types_accept_the_sample_payloads() -> None:
     """
     text = _frontend_schema_text()
     problems: list[str] = []
-    for sample in SAMPLED_ROUTES:
+    for sample in ALL_SAMPLED_ROUTES:
         type_name = _ts_operation_response_type(text, sample["operation_id"])
         if type_name is None:
             problems.append(f"{sample['operation_id']}: no named generated frontend type")
@@ -1032,7 +1305,9 @@ def test_changed_api_routes_are_covered_or_baselined() -> None:
         pytest.skip(f"no {CHANGED_API_FILES_ENV} supplied - no API file changed, so there is nothing to ratchet")
 
     findings = ratchet_findings(api_inventory(), _covered_route_ids(), _load_roundtrip_baseline(), changed_handlers())
-    assert not findings, "A route whose handler changed or was added has no contract round-trip case:\n  " + "\n  ".join(findings) + "\nAdd it to SAMPLED_ROUTES (with a real payload). The baseline only covers routes that predate the mechanism and were not changed in this PR."
+    message = "A route whose handler changed or was added has no contract round-trip case:\n  " + "\n  ".join(findings)
+    message += "\nAdd it to SAMPLED_ROUTES (a live case with a real payload) or CONTRACT_SAMPLED_ROUTES (deterministic-only). The baseline only covers routes that predate the mechanism and were not changed in this PR."
+    assert not findings, message
 
 
 # ---------------------------------------------------------------------------
@@ -1050,27 +1325,85 @@ def _token(org_id: uuid.UUID, user_id: uuid.UUID) -> str:
     )
 
 
+async def _seed_template_primitive(engine: Any, org_id: uuid.UUID, account_id: uuid.UUID) -> uuid.UUID:
+    """Commit a ``pipeline_template`` primitive the instantiate routes can materialise.
+
+    The two changed POST routes both load a template by id, so the live case
+    needs a real row. An empty content graph is a valid template (zero agents,
+    zero edges) and keeps the response deterministic.
+    """
+    from sqlalchemy.ext.asyncio import async_sessionmaker
+
+    from farna.db.models.library_primitive import LibraryPrimitive
+
+    factory = async_sessionmaker(engine, expire_on_commit=False)
+    async with factory() as session:
+        primitive = LibraryPrimitive(
+            organisation_id=org_id,
+            source="local",
+            primitive_type="pipeline_template",
+            name="Round-trip Template",
+            slug=f"roundtrip-{uuid.uuid4().hex}",
+            author="tester",
+            version="1.0.0",
+            content_json={},
+            account_id=account_id,
+        )
+        session.add(primitive)
+        await session.commit()
+        return primitive.id
+
+
 @pytest.mark.parametrize("sample", SAMPLED_ROUTES, ids=[route["operation_id"] for route in SAMPLED_ROUTES])
 async def test_live_response_matches_openapi_and_generated_type(
-    sample: dict[str, str],
+    sample: dict[str, Any],
     integration_client: AsyncClient,
     test_org: uuid.UUID,
     test_user: uuid.UUID,
+    db_engine: Any,
+    write_org: tuple[uuid.UUID, uuid.UUID],
 ) -> None:
     """Call the real endpoint and check the live body against both contracts."""
     from farna.api.main import app
 
-    response = await integration_client.get(
-        sample["path"],
-        headers={"Authorization": f"Bearer {_token(test_org, test_user)}"},
-        params=sample.get("params"),
-    )
-    assert response.status_code == 200, f"{sample['method'].upper()} {sample['path']} -> {response.status_code}: {response.text}"
+    # A write sample needs a real, freshly materialised row and therefore its
+    # own seeded org with the one model backend the companion agent requires;
+    # the read samples run against the shared ``test_org``.
+    if sample["method"] == "get":
+        org_id, account_id = test_org, test_user
+    else:
+        org_id, account_id = write_org
+
+    if sample.get("seed_template"):
+        template_id = await _seed_template_primitive(db_engine, org_id, account_id)
+        url = sample["path"].replace("{primitive_id}", str(template_id)).replace("{template_id}", str(template_id))
+    else:
+        url = sample.get("request_path", sample["path"])
+
+    headers = {"Authorization": f"Bearer {_token(org_id, account_id)}"}
+    if "{profile_id}" in url:
+        # A write route whose path names an existing row needs one. Create it
+        # through the same real API in the same fresh org, so the seeding path
+        # is exercised too and nothing leaks into the shared test org.
+        seeded = await integration_client.post(
+            "/api/v1/environment-profiles",
+            json={"name": f"contract-roundtrip-{uuid.uuid4().hex[:8]}", "provider_type": "local_docker"},
+            headers=headers,
+        )
+        assert seeded.status_code == 201, f"seed POST /api/v1/environment-profiles -> {seeded.status_code}: {seeded.text}"
+        url = url.replace("{profile_id}", seeded.json()["id"])
+    if sample["method"] == "get":
+        response = await integration_client.get(url, headers=headers, params=sample.get("params"))
+    else:
+        request_kwargs = {"json": sample["request_json"]} if sample.get("request_json") is not None else {}
+        response = await integration_client.request(sample["method"].upper(), url, headers=headers, **request_kwargs)
+    expected_status = sample.get("expected_status", 200)
+    assert response.status_code == expected_status, f"{sample['method'].upper()} {url} -> {response.status_code}: {response.text}"
 
     body = response.json()
     app_schema = app.openapi()
 
-    problems = wire_mismatches(app_schema, _openapi_response_schema(app_schema, sample["path"], sample["method"]), body)
+    problems = wire_mismatches(app_schema, _openapi_response_schema(app_schema, sample["path"], sample["method"], str(expected_status)), body)
     assert not problems, f"{sample['method'].upper()} {sample['path']} disagrees with the OpenAPI schema:\n  " + "\n  ".join(problems) + "\n\nLive body: " + json.dumps(body, indent=2, sort_keys=True)
 
     text = _frontend_schema_text()
@@ -1078,53 +1411,5 @@ async def test_live_response_matches_openapi_and_generated_type(
     assert type_name is not None, f"{sample['operation_id']} has no generated frontend type"
     props = _ts_interface_props(text, type_name)
     assert props, f"{type_name} has no top-level properties in the generated frontend type"
-    frontend_problems = frontend_wire_mismatches(text, f'components["schemas"]["{type_name}"]', body)
-    assert not frontend_problems, f"live body disagrees with generated frontend type {type_name}:\n  " + "\n  ".join(frontend_problems)
-
-
-#: The built-in "Simplest Workflow" primitive (``library_service/_seed_data``):
-#: a legacy ``workflow`` shape with a single agent node, ungated by the
-#: ``library_collection`` flag and connector-free, so it materialises a real
-#: pipeline for any org. Its id is a stable in-code constant.
-_SIMPLEST_WORKFLOW_PRIMITIVE_ID = "00000000-0000-0000-0000-000000000071"
-_ONBOARDING_PIPELINE_PATH = "/api/v1/libraries/{primitive_id}/onboarding-pipeline"
-_ONBOARDING_PIPELINE_OPERATION_ID = "onboarding_pipeline_endpoint_api_v1_libraries__primitive_id__onboarding_pipeline_post"
-
-
-async def test_live_onboarding_pipeline_round_trip(
-    integration_client: AsyncClient,
-    test_org: uuid.UUID,
-    test_user: uuid.UUID,
-) -> None:
-    """POST onboarding-pipeline against a real primitive and check the live body.
-
-    The generic sample above only ``GET``s literal paths, so this POST with a
-    path parameter gets its own executable case here (it is named in
-    ``DEDICATED_ROUNDTRIP_ROUTES`` so the ratchet counts it as covered). The
-    real endpoint materialises a pipeline from the built-in Simplest Workflow,
-    and the live response is checked against both the OpenAPI schema and the
-    generated frontend type, exactly like a ``SAMPLED_ROUTES`` case.
-    """
-    from farna.api.main import app
-
-    path = _ONBOARDING_PIPELINE_PATH.replace("{primitive_id}", _SIMPLEST_WORKFLOW_PRIMITIVE_ID)
-    response = await integration_client.post(
-        path,
-        headers={"Authorization": f"Bearer {_token(test_org, test_user)}"},
-        json={"name": "Contract Round-trip Pipeline"},
-    )
-    # 201 on first materialisation, 200 when the same version is already
-    # installed; both carry ``OnboardingPipelineResponse``.
-    assert response.status_code in (200, 201), f"POST {path} -> {response.status_code}: {response.text}"
-
-    body = response.json()
-    app_schema = app.openapi()
-
-    problems = wire_mismatches(app_schema, _openapi_response_schema(app_schema, _ONBOARDING_PIPELINE_PATH, "post"), body)
-    assert not problems, f"POST {_ONBOARDING_PIPELINE_PATH} disagrees with the OpenAPI schema:\n  " + "\n  ".join(problems) + "\n\nLive body: " + json.dumps(body, indent=2, sort_keys=True)
-
-    text = _frontend_schema_text()
-    type_name = _ts_operation_response_type(text, _ONBOARDING_PIPELINE_OPERATION_ID)
-    assert type_name is not None, f"{_ONBOARDING_PIPELINE_OPERATION_ID} has no generated frontend type"
     frontend_problems = frontend_wire_mismatches(text, f'components["schemas"]["{type_name}"]', body)
     assert not frontend_problems, f"live body disagrees with generated frontend type {type_name}:\n  " + "\n  ".join(frontend_problems)

@@ -400,7 +400,7 @@ def test_every_ci_yaml_pytest_command_carries_the_warning_gate() -> None:
     assert len(commands) >= 15, f"expected the CI pytest command set, found {len(commands)}"
     sources = {command.location.split(":")[0] for command in commands}
     assert ".github/workflows/bdd.yml" in sources
-    assert ".github/workflows/merge-queue.yml" in sources
+    assert ".github/workflows/merge-validate.yml" in sources
     offenders = _offenders(commands)
     assert not offenders, _report(offenders)
 

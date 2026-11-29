@@ -338,6 +338,16 @@ def db_url(
     # auth.dependencies._verify_identity hits tables that don't exist there and
     # every API-backed integration test fails with a 503.
     session_monkeypatch.setenv("DATABASE_URL", url)
+    # Force the backend knob back to Postgres too. tests/bdd/conftest.py sets
+    # FARNA_CONTROL_DB=sqlite (and ALLOW_SQLITE=1) at IMPORT time, so when a
+    # single pytest process collects a BDD step module alongside an integration
+    # module (the strict-transport policy runs exactly that mix), the knob stays
+    # "sqlite" for the whole session. Settings._apply_sqlite_mode then rewrites
+    # the Postgres DATABASE_URL back to sqlite, and the live-role re-read in
+    # auth.dependencies._verify_identity queries a SQLite file with no
+    # "accounts" table -> 503. Pin the knob here, next to the URL it must agree
+    # with, so the testcontainer wins regardless of collection order.
+    session_monkeypatch.setenv("FARNA_CONTROL_DB", "postgres")
     # Point the system (BYPASSRLS) engine at the same migrated testcontainer.
     # Without FARNA_CONTROL_SYSTEM_DATABASE_URL set, the process-global system engine
     # falls back to the scoped app role and system_engine_is_fallback() becomes

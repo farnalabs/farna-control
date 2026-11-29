@@ -92,6 +92,7 @@ const AdminAuditView = () => import('../views/AdminAuditView.vue')
 const AdminFeatureFlagsView = () => import('../views/AdminFeatureFlagsView.vue')
 const AdminPluginsView = () => import('../views/AdminPluginsView.vue')
 const PipelineEditorView = () => import('../views/PipelineEditorView.vue')
+const AgentEditorView = () => import('../views/AgentEditorView.vue')
 const CompositeEditorView = () => import('../views/pipeline/CompositeEditorView.vue')
 const CopyPipelineWizard = () => import('../views/CopyPipelineWizard.vue')
 // removed: PipelineTemplateGallery — merged into /library
@@ -604,6 +605,18 @@ const router = createRouter({
       path: '/pipelines/copy',
       name: 'pipeline-copy',
       component: CopyPipelineWizard,
+    },
+    {
+      // FAR-2901: agents were API-only. One form view serves both the create
+      // and the edit route; the route name selects the mode.
+      path: '/agents/new',
+      name: 'agent-create',
+      component: AgentEditorView,
+    },
+    {
+      path: '/agents/:id/edit',
+      name: 'agent-edit',
+      component: AgentEditorView,
     },
     {
       path: '/pipelines',
