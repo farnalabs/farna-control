@@ -1,14 +1,26 @@
 name: "Backup / restore + upgrade gate (nightly)"
 
 # FAR-19. Proves the self-hosted disaster-recovery path end to end against a
-# real Postgres: `alembic upgrade heads` from scratch -> seed -> `modulo
-# backup` (pg_dump) -> `farna-control restore` into a fresh database -> `alembic
-# downgrade -1` -> `alembic upgrade heads`, asserting the seeded rows survive
-# every step. Driven entirely by scripts/verify_backup_restore.py; the
-# operator-facing counterpart is docs/operations/backup.md.
+# real Postgres: `alembic upgrade heads` from scratch -> seed ->
+# `farna-control backup` (pg_dump) -> `farna-control restore` into a fresh
+# database -> `alembic downgrade -1` -> `alembic upgrade heads`, asserting the
+# seeded rows survive every step. Driven entirely by
+# scripts/verify_backup_restore.py; the operator-facing counterpart is
+# docs/operations/backup.md.
 #
 # Scheduled + on-demand, never per PR: the gate needs a Postgres server and the
 # Postgres client tools, and a full migration chain from scratch.
+#
+# FAR-2893: the gate runs the whole round trip once per supported major (16, 17,
+# 18) because the supported range is 16-18 (docs/system-requirements.md, ADR
+# 071) and a restored dump is only trustworthy on the server majors it is
+# actually proven against. The service image is the matrix major, and the
+# client tools are installed from PGDG at the SAME major - the Ubuntu archive
+# does not carry PostgreSQL 17/18 clients. The client major must match the
+# server major: an older pg_dump is refused by the dump path, and the FAR-2867
+# guard is the runtime backstop, not a substitute for installing the right
+# client. tests/architecture/test_postgres_supported_range.py pins the matrix,
+# the client install and the client-major proof so this cannot drift.
 #
 # This is NOT the bundled (native) install round trip - that is exercised by
 # native-release-smoke.yml against a published release artifact.
@@ -31,12 +43,16 @@ permissions:
 
 jobs:
   backup-restore-gate:
-    name: Backup -> restore -> downgrade -> upgrade
+    name: Backup -> restore -> downgrade -> upgrade (PostgreSQL ${{ matrix.pg }})
     runs-on: ubicloud-standard-2
     timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        pg: ["16", "17", "18"]
     services:
       postgres:
-        image: postgres:16-alpine
+        image: postgres:${{ matrix.pg }}-alpine
         env:
           POSTGRES_USER: farna_control_test
           POSTGRES_PASSWORD: farna_control_test
@@ -58,15 +74,59 @@ jobs:
         with:
           python-version: "3.12"
           enable-cache: true
-      - name: Install Postgres client tools
-        # `farna-control backup` and `farna-control restore` shell out to pg_dump / psql; a
-        # client older than the server is refused by pg_dump, which fails this
-        # step rather than producing a partial dump.
+      - name: Install matching Postgres client tools (PGDG)
+        # `farna-control backup` and `farna-control restore` shell out to pg_dump / psql,
+        # and pg_dump refuses a server newer than itself. The default Ubuntu
+        # archive does not carry PostgreSQL 17/18 clients, so add the PGDG
+        # repository and install the matrix major explicitly.
+        shell: bash
         run: |
+          set -euo pipefail
           sudo apt-get update -qq
-          sudo apt-get install -y -qq postgresql-client-16
-          pg_dump --version
+          sudo apt-get install -y -qq postgresql-common ca-certificates curl
+          # postgresql-common creates /usr/share/postgresql-common/pgdg; using it
+          # keeps the key in the documented location rather than /etc/apt/keyrings.
+          sudo install -d /usr/share/postgresql-common/pgdg
+          sudo curl -fsSL -o /usr/share/postgresql-common/pgdg/apt.postgresql.org.asc \
+            https://www.postgresql.org/media/keys/ACCC4CF8.asc
+          . /etc/os-release
+          echo "deb [signed-by=/usr/share/postgresql-common/pgdg/apt.postgresql.org.asc] https://apt.postgresql.org/pub/repos/apt ${VERSION_CODENAME}-pgdg main" \
+            | sudo tee /etc/apt/sources.list.d/pgdg.list >/dev/null
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq "postgresql-client-${{ matrix.pg }}"
+          # Debian/Ubuntu's /usr/bin/pg_dump is pg_wrapper, which picks the
+          # NEWEST installed client - not necessarily the matrix one when the
+          # runner image already ships another major. Put the matrix client's
+          # bin directory first on PATH so the gate exercises exactly that
+          # client, not whatever the image happens to have.
+          echo "/usr/lib/postgresql/${{ matrix.pg }}/bin" >> "$GITHUB_PATH"
+          /usr/lib/postgresql/${{ matrix.pg }}/bin/pg_dump --version
+      - name: Prove the installed client major matches PostgreSQL ${{ matrix.pg }}
+        # Printing `--version` alone is not proof: a stale/absent package or a
+        # pg_wrapper fallback could leave an older client on PATH, which
+        # pg_dump would then refuse at dump time. Fail here, where the message
+        # names the cause.
+        shell: bash
+        run: |
+          set -euo pipefail
+          resolved="$(command -v pg_dump)"
+          echo "pg_dump resolves to $resolved"
+          case "$resolved" in
+            /usr/lib/postgresql/${{ matrix.pg }}/bin/pg_dump) ;;
+            *)
+              echo "::error::pg_dump resolves to '$resolved', not the PostgreSQL ${{ matrix.pg }} client; the matching client is not first on PATH"
+              exit 1
+              ;;
+          esac
+          report="$(pg_dump --version)"
+          echo "$report"
+          got="$(printf '%s' "$report" | sed -E 's/.*PostgreSQL\) ([0-9]+).*/\1/')"
+          if [ "$got" != "${{ matrix.pg }}" ]; then
+            echo "::error::Installed pg_dump is major '$got', expected '${{ matrix.pg }}' - the client install did not match the matrix server"
+            exit 1
+          fi
           psql --version
+          echo "pg_dump client major $got matches the PostgreSQL ${{ matrix.pg }} server"
       - name: Install backend dependencies
         # The backend lockfile pins source-archive dependencies (pytest-bdd @ a
         # git commit tarball), so `--no-build` would fail here - they must be

@@ -11,6 +11,7 @@ arguments.
 from __future__ import annotations
 
 import json
+import subprocess
 import sys
 from importlib.machinery import SourceFileLoader
 from importlib.util import module_from_spec, spec_from_loader
@@ -168,19 +169,39 @@ def test_prefix_collision_add_before_delete_at_the_same_prefix_is_clean() -> Non
 
 def test_finish_writes_state_and_returns_success(tmp_path: Path) -> None:
     out = tmp_path / "state.json"
-    rc = build._finish({"success": True, "excluded_prs": []}, out, ["a detail"], [1, 2])
+    rc = build._finish({"success": True, "excluded_prs": [], "base_sha": "abc123"}, out, ["a detail"], [1, 2])
     assert rc == 0
     data = json.loads(out.read_text(encoding="utf-8"))
     assert data["merged_prs"] == [1, 2]
     assert data["migration_collision_details"] == "a detail"
+    assert data["base_sha"] == "abc123"
 
 
 def test_finish_writes_state_and_returns_failure(tmp_path: Path) -> None:
     out = tmp_path / "state.json"
-    rc = build._finish({"success": False, "excluded_prs": [{"number": 3}]}, out, [], [])
+    rc = build._finish({"success": False, "excluded_prs": [{"number": 3}], "base_sha": "def456"}, out, [], [])
     assert rc == 1
     data = json.loads(out.read_text(encoding="utf-8"))
     assert data["excluded_prs"] == [{"number": 3}]
+    # The base SHA is written on the FAILURE path too, so the merge job can tell
+    # whether a failed train's base moved before it triages.
+    assert data["base_sha"] == "def456"
+
+
+def test_record_base_sha_records_the_fetched_origin_main(monkeypatch) -> None:
+    """``base_sha`` is origin/main's SHA at the moment the branch is cut."""
+    calls: list[tuple[str, ...]] = []
+
+    def _fake_git(*args: str, **_kwargs):
+        calls.append(args)
+        return subprocess.CompletedProcess(args=list(args), returncode=0, stdout="0123456789abcdef\n")
+
+    monkeypatch.setattr(build, "git", _fake_git)
+    state: dict = {"base_sha": ""}
+    recorded = build._record_base_sha(state, "/repo")
+    assert recorded == "0123456789abcdef"
+    assert state["base_sha"] == "0123456789abcdef"
+    assert calls == [("rev-parse", build.ORIGIN_MAIN)]
 
 
 def _escape_bases(monkeypatch, tmp_path: Path) -> Path:
