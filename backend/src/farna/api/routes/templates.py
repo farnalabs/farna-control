@@ -10,6 +10,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy.exc import IntegrityError, ProgrammingError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from farna.api.connector_team_gate import enforce_connector_team_gate
 from farna.api.constants import MSG_INTERNAL_SERVER_ERROR
 from farna.api.db_error_handling import handle_db_errors
 from farna.api.dependencies import (
@@ -29,12 +30,7 @@ from farna.core.library_service.install import (
     remap_template_node_references,
     template_declares_triggers,
 )
-from farna.core.team_visibility import (
-    ConnectorBindingMissingError,
-    connector_team_mismatch_detail,
-    extract_connector_bindings,
-    find_connector_team_mismatches,
-)
+from farna.core.team_visibility import extract_connector_bindings, find_connector_team_mismatches
 from farna.db.crud.pipeline import (
     ManualNodeOutputSchemaError,
     create_pipeline,
@@ -299,27 +295,19 @@ async def _enforce_connector_team_gate(
     FAR-1515 MAJOR 4 parity with every other graph-save path: the connector
     bindings this route persists are the same ones the REST/MCP graph writers
     gate, so a team pipeline must not inherit another team's team-private
-    connector. The team-visibility predicates are imported from
-    ``farna.core.team_visibility`` (never from the library routes module — a
-    route module is not an importable service). An empty binding list has
-    nothing to judge.
+    connector. The gate itself is
+    :func:`farna.api.connector_team_gate.enforce_connector_team_gate`, shared
+    with the library import route so the two copies cannot drift apart (never
+    import the library routes module — a route module is not an importable
+    service). An empty binding list has nothing to judge.
     """
-    if not bindings:
-        return
-    try:
-        mismatches = await find_connector_team_mismatches(
-            session,
-            org_id=org_id,
-            pipeline_owner_team_id=owner_team_id,
-            connector_bindings=bindings,
-        )
-    except ConnectorBindingMissingError as exc:
-        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from None
-    if mismatches:
-        raise HTTPException(
-            status_code=status.HTTP_409_CONFLICT,
-            detail=connector_team_mismatch_detail(mismatches),
-        )
+    await enforce_connector_team_gate(
+        session,
+        org_id=org_id,
+        owner_team_id=owner_team_id,
+        bindings=bindings,
+        find_mismatches=find_connector_team_mismatches,
+    )
 
 
 @router.post(
