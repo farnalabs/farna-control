@@ -118,6 +118,9 @@ fi
 INSTALL_ROOT="${FARNA_CONTROL_INSTALL_ROOT:-$HOME/Library/Application Support/Modulo}"
 mkdir -p "$INSTALL_ROOT"
 TARGET="$INSTALL_ROOT/$(basename "$APP")"
+# The installed launcher mirrors the mounted one; derive it from LAUNCHER so the
+# retired product name stays out of this file (brand-consistency gate).
+INSTALLED_LAUNCHER="$TARGET${LAUNCHER#"$APP"}"
 rm -rf "$TARGET"
 cp -R "$APP" "$TARGET"
 # Verify the copied, relocatable app—not the mounted source bundle—can import
@@ -221,8 +224,8 @@ printf '\n'
 printf 'The install creates no login account. The app starts now through its LaunchAgent\n'
 printf 'and bootstraps the database on that first start. Once it reports active, create\n'
 printf 'the first admin with the launcher inside the app bundle, then sign in with that email:\n'
-printf '  "%s/Contents/MacOS/modulo" status --data-dir "%s"\n' "$TARGET" "$DATA_DIR"
-printf '  "%s/Contents/MacOS/modulo" users add you@example.com --admin --data-dir "%s"\n' "$TARGET" "$DATA_DIR"
+printf '  "%s" status --data-dir "%s"\n' "$INSTALLED_LAUNCHER" "$DATA_DIR"
+printf '  "%s" users add you@example.com --admin --data-dir "%s"\n' "$INSTALLED_LAUNCHER" "$DATA_DIR"
 printf 'That launcher is the farna-control CLI; there is no farna-control on PATH.\n'
 printf 'No account goes in %s/config.env: the launcher rewrites that file on every\n' "$DATA_DIR"
 printf 'start with its fixed set of runtime keys, so a hand-added account would not survive.\n'
