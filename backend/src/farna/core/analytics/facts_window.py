@@ -27,6 +27,7 @@ from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from farna.db.models.run_daily_facts import RunDailyFact
+from farna.lifecycle import SUCCESS_STATUSES
 
 
 def _safe_int(value: int | None) -> int:
@@ -42,9 +43,12 @@ async def facts_window(
     """Aggregate ``run_daily_facts`` for one window (count/tokens/duration/success).
 
     Returns ``total_runs`` (every terminal fact in the window) and
-    ``successful_runs`` (the ``status == 'complete'`` subset of the SAME rows) so
-    a caller that renders both figures is guaranteed ``total_runs >=
-    successful_runs`` — a success is by definition a terminal run.
+    ``successful_runs`` (the subset of the SAME rows whose status is in the
+    lifecycle's ``SUCCESS_STATUSES`` projection — never a hand-written
+    ``"complete"`` literal, so a widened success projection reaches this figure
+    exactly as it reaches the dashboard's team ``completed`` count) so a caller
+    that renders both figures is guaranteed ``total_runs >= successful_runs`` —
+    a success is by definition a terminal run.
     """
     row = (
         await session.execute(
@@ -53,7 +57,7 @@ async def facts_window(
                 func.count(func.distinct(RunDailyFact.pipeline_id)).label("active_pipelines"),
                 func.sum(RunDailyFact.total_tokens).label("tokens"),
                 func.avg(RunDailyFact.duration_ms).label("avg_duration_ms"),
-                func.count().filter(RunDailyFact.status == "complete").label("complete"),
+                func.count().filter(RunDailyFact.status.in_(sorted(SUCCESS_STATUSES))).label("complete"),
             ).where(
                 RunDailyFact.organisation_id == org_id,
                 RunDailyFact.run_date >= start_date,
