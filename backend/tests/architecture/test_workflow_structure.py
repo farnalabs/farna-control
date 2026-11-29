@@ -984,11 +984,13 @@ def test_failed_train_triage_attributes_the_label_but_never_silently() -> None:
 def test_landing_integrity_tree_proof_certifies_the_landed_tree() -> None:
     """The landed main tree must be proven equal to the validated train tree.
 
-    The proof requires every validated PR to have landed (count equality), then
-    compares ``origin/main^{tree}`` with the train branch's tree, certifies the
-    landed main SHA with ``merge-train/validated``, and fails closed when the
-    trees differ or the status cannot be posted. A skipped PR must never be
-    reported as verified: on a count mismatch it only warns and stops comparing.
+    The proof requires every validated PR to have landed (set equality - not
+    just count equality, since a skipped validated PR plus an unexpected merged
+    PR keeps the count equal while the landed set differs), then compares
+    ``origin/main^{tree}`` with the train branch's tree, certifies the landed
+    main SHA with ``merge-train/validated``, and fails closed when the trees
+    differ or the status cannot be posted. A skipped PR must never be reported
+    as verified: on a set mismatch it only warns and stops comparing.
     """
     steps = _merge_job_steps()
     proof = _merge_step_named(steps, TREE_PROOF_STEP_NAME)
@@ -1028,6 +1030,14 @@ def test_landing_integrity_tree_proof_certifies_the_landed_tree() -> None:
         violations.append(f"  {TREE_PROOF_STEP_NAME!r}: the PR-count mismatch arm does not mark the landing unverified")
     if "exit 1" in mismatch_arm:
         violations.append(f"  {TREE_PROOF_STEP_NAME!r}: the PR-count mismatch arm fails the run instead of reporting skipped PR(s)")
+    # The composition guard must compare the PR SETS, not merely their counts: a
+    # skipped validated PR plus an unexpected merged PR keeps the counts equal
+    # while the landed set differs, and that must never be certified.
+    if "comm -23" not in mismatch_arm or "comm -13" not in mismatch_arm:
+        violations.append(f"  {TREE_PROOF_STEP_NAME!r}: the composition arm does not diff the PR sets into SKIPPED/EXTRA (comm -23 / comm -13)")
+    compares_sets = "cmp -s /tmp/train_proof_prs.txt /tmp/landed_proof_prs.txt" in mismatch_arm or ("diff" in mismatch_arm and "landed_proof_prs.txt" in mismatch_arm and "train_proof_prs.txt" in mismatch_arm)
+    if not compares_sets:
+        violations.append(f"  {TREE_PROOF_STEP_NAME!r}: the composition arm does not decide on a set diff of the validated vs merged PRs — an equal-count but different set would be certified")
 
     # Neither a tree mismatch nor a failed certification may end green.
     for marker, label in (("Landed tree does not match the validated train tree", "tree mismatch"), ("Could not post merge-train/validated", "status post failure")):
@@ -1044,7 +1054,9 @@ def test_landing_integrity_deploy_dispatch_requires_a_certified_landing() -> Non
     The old combined step dispatched `deploy.yml` unconditionally once PRs
     merged. A landing the tree proof could not certify must not auto-deploy —
     but main CI must still run for it, so `ci.yml` is dispatched on any landing
-    and `deploy.yml` only when ``tree_proof.outputs.verified == 'true'``.
+    and `deploy.yml` only when ``tree_proof.outputs.verified == 'true'``. The
+    CI dispatch is `!cancelled()` (not `success()`) so a failed tree proof
+    cannot skip it.
     """
     steps = _merge_job_steps()
     ci_dispatches = [step for step in steps if "gh workflow run ci.yml" in (step.get("run") or "")]
@@ -1064,6 +1076,12 @@ def test_landing_integrity_deploy_dispatch_requires_a_certified_landing() -> Non
         condition = step.get("if") or ""
         if "steps.tree_proof.outputs.verified" in condition:
             violations.append(f"  {step.get('name')!r}: the CI dispatch is gated on the tree proof — main CI must run for every landing")
+        # `success()` is the cumulative result of the earlier steps, so a failed
+        # tree proof would skip the CI dispatch and silently leave main CI unrun
+        # for a real landing. The dispatch is gated only by the explicit
+        # build/validate/merge conditions, not by prior-step success.
+        if "!cancelled()" not in condition and "always()" not in condition:
+            violations.append(f"  {step.get('name')!r}: the CI dispatch is not decoupled from prior-step failure (!cancelled()/always()) — a failed tree proof would skip main CI ({condition!r})")
     assert not violations, "merge-queue.yml auto-deploys an uncertified landing (FAR-2915):\n" + "\n".join(violations)
 
 

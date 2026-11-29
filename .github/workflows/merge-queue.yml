@@ -1066,14 +1066,17 @@ jobs:
         run: |
           TRAIN_PRS=$(jq -r '(.merged_prs // []) | .[]' /tmp/train_state.json 2>/dev/null || true)
           MERGED_PRS="${{ steps.ghmerge.outputs.gh_merged_pr_nums }}"
-          TRAIN_COUNT=$(printf '%s\n' "$TRAIN_PRS" | sed '/^$/d' | wc -l)
-          MERGED_COUNT=$(printf '%s\n' "$MERGED_PRS" | tr ' ' '\n' | sed '/^$/d' | wc -l)
-          if [ "$TRAIN_COUNT" -ne "$MERGED_COUNT" ]; then
-            printf '%s\n' "$TRAIN_PRS" | sort > /tmp/train_proof_prs.txt
-            printf '%s\n' "$MERGED_PRS" | tr ' ' '\n' | sed '/^$/d' | sort > /tmp/landed_proof_prs.txt
+          # Compare the actual PR SETS, not just their counts: a skipped validated
+          # PR plus an unexpected merged PR can keep the counts equal while the
+          # landed composition differs from the validated train. Fail closed on any
+          # set difference (warn + unverified), so `verified=true` is never claimed
+          # for a landing the train did not validate.
+          printf '%s\n' "$TRAIN_PRS" | sed '/^$/d' | sort -u > /tmp/train_proof_prs.txt
+          printf '%s\n' "$MERGED_PRS" | tr ' ' '\n' | sed '/^$/d' | sort -u > /tmp/landed_proof_prs.txt
+          if ! cmp -s /tmp/train_proof_prs.txt /tmp/landed_proof_prs.txt; then
             SKIPPED=$(comm -23 /tmp/train_proof_prs.txt /tmp/landed_proof_prs.txt | paste -sd ' ' -)
             EXTRA=$(comm -13 /tmp/train_proof_prs.txt /tmp/landed_proof_prs.txt | paste -sd ' ' -)
-            echo "::warning::Cannot certify the landed tree: validated train PR count ($TRAIN_COUNT) differs from merged PR count ($MERGED_COUNT). Skipped PR(s): ${SKIPPED:-none}; unexpected merged PR(s): ${EXTRA:-none}. The composition changed, so no tree equality assertion is made."
+            echo "::warning::Cannot certify the landed tree: the set of merged PRs differs from the validated train PRs. Skipped validated PR(s): ${SKIPPED:-none}; unexpected merged PR(s): ${EXTRA:-none}. The composition changed, so no tree equality assertion is made."
             echo "verified=false" >> "$GITHUB_OUTPUT"
             exit 0
           fi
@@ -1339,9 +1342,13 @@ jobs:
       # Split from the old combined dispatch: main CI must still run for any
       # landing (including one the tree-proof step could not certify), but a
       # DEPLOY is auto-dispatched only for a landing the tree proof certified.
+      # The CI dispatch uses `!cancelled()` (NOT `success()`): `success()` is the
+      # cumulative result of the earlier steps, so a failed tree proof would
+      # skip this step and silently leave main CI unrun for a real landing. The
+      # explicit gates below still require build+validate success and a merge.
       - name: Trigger main CI after merge
         if: >-
-          success() && needs.build.result == 'success' && needs.validate.result == 'success'
+          !cancelled() && needs.build.result == 'success' && needs.validate.result == 'success'
           && steps.ghmerge.outputs.gh_merged_pr_nums != '' && steps.toctou.outputs.aborted != 'true'
           && steps.stale_train.outputs.stale != 'true'
         env:
