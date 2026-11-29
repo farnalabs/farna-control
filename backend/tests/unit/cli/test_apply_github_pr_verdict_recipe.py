@@ -239,6 +239,13 @@ class TestRealApplyPath:
 
         gate = _nodes_by_label(_pipeline())["Verdict gate"]
         normalised = _normalized_node(gate.api_node_payload())
+        # The recipe clones a repository whose URL arrives in the trigger
+        # payload, so it deliberately declares no managed workspace inputs and
+        # the validator short-circuits on the absent key. Pin that intent: a
+        # future edit that adds managed inputs (which rule (a) would reject
+        # alongside the literal git clone in agent_commands) fails here.
+        assert normalised["node_type"] == "sandbox_agent"
+        assert not normalised["workspace_inputs"]
         # Raises ValueError if the recipe drifts into a managed-input shape the
         # real apply rejects.
         _validate_sandbox_managed_inputs_config(normalised)
