@@ -2,7 +2,7 @@
 
 The repo ships an MCP server (``farna.api.mcp_server``) but no consumer ever
 talks to an MCP server at the wire level — the capability is only proven by
-unit tests that mock ``mcp`` internals. Here we run a real ``FastMCP`` server
+unit tests that mock ``mcp`` internals. Here we run a real ``MCPServer`` server
 from the repo's own ``mcp`` dependency as a subprocess and drive it through the
 real ``mcp.client.stdio`` transport: initialize, ``tools/list``, ``tools/call``,
 and a protocol-level error path. The client and server are distinct processes,
@@ -26,9 +26,9 @@ pytestmark = pytest.mark.integration
 _SERVER_SRC = """\
 import json
 
-from mcp.server.fastmcp import FastMCP
+from mcp.server.mcpserver import MCPServer
 
-mcp = FastMCP("far1129-loopback")
+mcp = MCPServer("far1129-loopback")
 
 
 @mcp.tool()
@@ -75,10 +75,10 @@ async def test_mcp_stdio_call_over_real_transport(mcp_server_script: pathlib.Pat
     async with _connect(mcp_server_script) as (read, write), ClientSession(read, write) as session:
         await session.initialize()
         result = await session.call_tool("add", {"a": 20, "b": 22})
-        assert result.isError is False
+        assert result.is_error is False
         assert result.content[0].text == "42"
         echo = await session.call_tool("whoami", {})
-        assert echo.isError is False
+        assert echo.is_error is False
         assert echo.content[0].text == "far1129-loopback"
 
 
@@ -86,13 +86,17 @@ async def test_mcp_stdio_tool_error_surfaces_over_protocol(mcp_server_script: pa
     async with _connect(mcp_server_script) as (read, write), ClientSession(read, write) as session:
         await session.initialize()
         result = await session.call_tool("explode", {"subject": "boom"})
-        assert result.isError is True
+        assert result.is_error is True
         joined = "\n".join(str(c.text) for c in result.content)
-        assert "boom" in joined
+        # mcp v2 wraps an unexpected handler exception in a generic per-tool
+        # error (the raw exception text is no longer forwarded), but the
+        # failure still surfaces over the protocol as an error result naming
+        # the failing tool.
+        assert "explode" in joined
 
 
 async def test_mcp_stdio_unknown_tool_rejected(mcp_server_script: pathlib.Path) -> None:
     async with _connect(mcp_server_script) as (read, write), ClientSession(read, write) as session:
         await session.initialize()
         result = await session.call_tool("no_such_tool", {})
-        assert result.isError is True
+        assert result.is_error is True
