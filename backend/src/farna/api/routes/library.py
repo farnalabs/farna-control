@@ -3639,7 +3639,7 @@ async def _install_onboarding_pipeline_in_transaction(
         # the existing gate BEFORE any write; ``pipeline_template`` and the
         # legacy ``workflow`` stay ungated so onboarding works on a default org.
         if await _onboarding_item_type(session, org_id, primitive_id) == "library_collection":
-            await _require_library_collection_flag(org_id)
+            await _require_collection_authoring_flag(org_id)
         result = await install_library_item(
             session,
             org_id=org_id,
