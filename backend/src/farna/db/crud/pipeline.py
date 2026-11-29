@@ -48,6 +48,7 @@ from farna.db.models.pipeline_edge import PipelineEdge
 from farna.db.models.pipeline_snapshot import PipelineSnapshot
 from farna.db.models.policy_gate import PolicyGate
 from farna.db.models.snapshot_schema_pin import SnapshotSchemaPin
+from farna.db.pipeline_ownership import restamp_pipeline_children
 from farna.db.rls import set_rls_org, set_rls_user_context
 from farna.db.soft_delete import include_soft_deleted
 from farna.settings import get_settings
@@ -734,6 +735,14 @@ async def update_pipeline(
         account_id=account_id,
         request_id=request_id,
     )
+    # ADR 070 Phase 1A: the pipeline's live definition moves with it. The
+    # ownership guard above is audit-context-gated (internal/MCP callers pass
+    # none) and must not gate the propagation itself - an owner change leaves the
+    # children pointing at the OLD team unless they are re-stamped here, in the
+    # same transaction. Guarded on a real change so a write that merely repeats
+    # the current owner issues no UPDATE at all.
+    if pipeline.owner_team_id != old_team_id:
+        await restamp_pipeline_children(session, pipeline_id=pipeline_id, owner_team_id=pipeline.owner_team_id)
     await session.flush()
     return pipeline
 
