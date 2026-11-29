@@ -15423,6 +15423,29 @@ export interface components {
             /** Artifacts */
             artifacts: components["schemas"]["ArtifactEntry"][];
         };
+        /** EvidencePackResponse */
+        EvidencePackResponse: {
+            /** Pack Version */
+            pack_version: string;
+            /** Manifest */
+            manifest: {
+                [key: string]: unknown;
+            };
+            /** Signature */
+            signature: {
+                [key: string]: unknown;
+            };
+            /** Verification Key */
+            verification_key: {
+                [key: string]: unknown;
+            };
+            /** Files */
+            files: {
+                [key: string]: {
+                    [key: string]: unknown;
+                };
+            };
+        };
         /**
          * EvidenceReference
          * @description A reference to evidence without copying or upgrading the source claim.
@@ -15517,6 +15540,15 @@ export interface components {
             updated_at: string;
             /** Action */
             action?: string | null;
+        };
+        /** EvidenceVerificationKeyResponse */
+        EvidenceVerificationKeyResponse: {
+            /** Algorithm */
+            algorithm: string;
+            /** Public Key Pem */
+            public_key_pem: string;
+            /** Key Id */
+            key_id: string;
         };
         /** ExportPreviewResponse */
         ExportPreviewResponse: {
@@ -37833,9 +37865,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    };
+                    "application/json": components["schemas"]["EvidencePackResponse"];
                 };
             };
             /** @description Validation Error */
@@ -37866,9 +37896,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    };
+                    "application/json": components["schemas"]["EvidenceVerificationKeyResponse"];
                 };
             };
             /** @description Validation Error */

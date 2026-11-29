@@ -75,6 +75,20 @@ class BatchDetailRequest(BaseModel):
     event_ids: list[str]
 
 
+class EvidencePackResponse(BaseModel):
+    pack_version: str
+    manifest: dict[str, Any]
+    signature: dict[str, Any]
+    verification_key: dict[str, Any]
+    files: dict[str, dict[str, Any]]
+
+
+class EvidenceVerificationKeyResponse(BaseModel):
+    algorithm: str
+    public_key_pem: str
+    key_id: str
+
+
 @router.get("", dependencies=[require_entitlement("audit_evidence")])
 @handle_db_errors("audit.list_audit_events_endpoint")
 async def list_audit_events_endpoint(
@@ -408,7 +422,7 @@ async def _collect_pack_events(settings: Settings, org_id: _UUID) -> tuple[list[
 # entitlement now gates the multi-run ESTATE only (compliance evidence index,
 # long-term retention, cross-run chaining, assembled compliance packs), which
 # remains on the list/batch-detail/export/scan routes below.
-@router.get("/evidence-pack")
+@router.get("/evidence-pack", response_model=EvidencePackResponse)
 async def evidence_pack_endpoint(
     run_id: str | None = Query(None, max_length=128, description="Optional run id to name in the pack manifest"),
     settings: Settings = Depends(get_settings),
@@ -465,6 +479,7 @@ async def evidence_pack_endpoint(
 @router.get(
     "/verification-key",
     dependencies=[require_permission(_CODE_AUDIT_MANAGE)],
+    response_model=EvidenceVerificationKeyResponse,
 )
 async def verification_key_endpoint() -> dict[str, object]:
     """Publish the org's Ed25519 evidence verification key (public, not secret).

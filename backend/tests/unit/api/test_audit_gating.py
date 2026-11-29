@@ -216,7 +216,13 @@ class TestSingleRunEvidenceIsFree:
     """FAR-2903: one run's pack + its public key are run-level truth (Community)."""
 
     def test_evidence_pack_is_available_without_the_entitlement(self, client_no_audit: TestClient) -> None:
-        pack = {"manifest": {"organisation_id": str(_ORG_ID)}, "signature": {"algorithm": "ed25519", "value": "sig"}, "files": {}}
+        pack = {
+            "pack_version": "1",
+            "manifest": {"organisation_id": str(_ORG_ID)},
+            "signature": {"algorithm": "ed25519", "value": "sig"},
+            "verification_key": {"algorithm": "ed25519", "public_key_pem": "pem"},
+            "files": {},
+        }
         with (
             patch("farna.api.routes.audit._collect_pack_events", new=AsyncMock(return_value=([], False))),
             patch("farna.api.routes.audit.build_evidence_pack", return_value=pack),

@@ -98,6 +98,16 @@ SAMPLED_ROUTES: tuple[dict[str, str], ...] = (
     {"path": "/api/v1/me", "method": "get", "operation_id": "me_api_v1_me_get"},
     {"path": "/api/v1/auth/me", "method": "get", "operation_id": "me_api_v1_auth_me_get"},
     {"path": "/api/v1/me/settings", "method": "get", "operation_id": "get_user_settings_api_v1_me_settings_get"},
+    {
+        "path": "/api/v1/admin/audit/evidence-pack",
+        "method": "get",
+        "operation_id": "evidence_pack_endpoint_api_v1_admin_audit_evidence_pack_get",
+    },
+    {
+        "path": "/api/v1/admin/audit/verification-key",
+        "method": "get",
+        "operation_id": "verification_key_endpoint_api_v1_admin_audit_verification_key_get",
+    },
 )
 
 #: A representative, well-formed payload per sampled route. Shared by the
@@ -125,6 +135,18 @@ SAMPLE_PAYLOADS: dict[str, dict[str, Any]] = {
         "must_change_password": False,
     },
     "/api/v1/me/settings": {},
+    "/api/v1/admin/audit/evidence-pack": {
+        "pack_version": "1",
+        "manifest": {},
+        "signature": {},
+        "verification_key": {},
+        "files": {},
+    },
+    "/api/v1/admin/audit/verification-key": {
+        "algorithm": "ed25519",
+        "public_key_pem": "-----BEGIN PUBLIC KEY-----\nkey\n-----END PUBLIC KEY-----\n",
+        "key_id": "a" * 16,
+    },
 }
 
 _TS_PROP_RE = re.compile(r"([A-Za-z_$][\w$]*)(\?)?:")
