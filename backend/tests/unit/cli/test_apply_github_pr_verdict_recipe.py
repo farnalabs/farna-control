@@ -240,8 +240,8 @@ class TestRealApplyPath:
         gate = _nodes_by_label(_pipeline())["Verdict gate"]
         normalised = _normalized_node(gate.api_node_payload())
         # Raises ValueError if the recipe drifts into a managed-input shape the
-        # real apply rejects.
-        _validate_sandbox_managed_inputs_config(normalised)
+        # real apply rejects; it returns None when the shape is accepted.
+        assert _validate_sandbox_managed_inputs_config(normalised) is None
 
 
 class TestConnectorPayloadMerge:

@@ -60,8 +60,8 @@ import time
 from datetime import UTC, datetime
 
 #: How long the marker may exist before it is reported as stale. A release
-#: legitimately holds the freeze while the RC is soaked and validated, so this
-#: is a "somebody should look" threshold, never an automatic release.
+#: legitimately holds the freeze while the RC is validated, so this is a
+#: "somebody should look" threshold, never an automatic release.
 DEFAULT_MAX_FREEZE_HOURS = "4"
 
 
