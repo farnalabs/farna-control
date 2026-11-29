@@ -170,17 +170,18 @@
               <td class="table-cell-numeric">
                 <div class="flex items-center justify-end gap-2">
                   <TableActions :actions="triggerActions(t)" />
-                  <button
-                    type="button"
+                  <Disclosure
                     v-if="hasOutcomes(t)"
+                    :open="expandedOutcomes.has(t.id)"
+                    :controls="`outcomes-${t.id}`"
                     data-testid="settings-triggers-outcomes-toggle"
                     class="text-xs text-muted-foreground hover:text-foreground"
-                    :aria-expanded="expandedOutcomes.has(t.id)"
-                    :aria-controls="`outcomes-${t.id}`"
-                    @click="toggleOutcomes(t.id)"
+                    @update:open="toggleOutcomes(t.id)"
                   >
-                    {{ expandedOutcomes.has(t.id) ? $t('views.SettingsTriggersView.hide_outcomes') : $t('views.SettingsTriggersView.show_outcomes') }}
-                  </button>
+                    <template #trigger>
+                      {{ expandedOutcomes.has(t.id) ? $t('views.SettingsTriggersView.hide_outcomes') : $t('views.SettingsTriggersView.show_outcomes') }}
+                    </template>
+                  </Disclosure>
                 </div>
               </td>
               </tr>
@@ -564,6 +565,7 @@ import { useI18n } from 'vue-i18n'
 import { useDataFetch } from '../composables/useDataFetch'
 import { useApi } from '../composables/useApi'
 import Button from '../components/ui/Button.vue'
+import Disclosure from '../components/ui/Disclosure.vue'
 import Dialog from 'primevue/dialog'
 import { api } from '../lib/api/client'
 import { useCurrentUser } from '../composables/useCurrentUser'

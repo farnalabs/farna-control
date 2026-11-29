@@ -105,25 +105,25 @@
       </table>
 
       <div v-if="total > pageSize" class="flex justify-center items-center gap-2 py-4 border-t border-border">
-        <button type="button"
+        <Button variant="secondary" size="sm"
           :disabled="page <= 1"
           data-testid="admin-users-previous"
           class="px-3 py-1.5 text-sm border border-input bg-background rounded-lg disabled:opacity-30 hover:bg-accent transition-colors"
           @click="page--; loadUsers()"
         >
           {{ $t('views.AdminUsersView.previous') }}
-        </button>
+        </Button>
         <span class="text-sm text-muted-foreground">
           {{ $t('views.AdminUsersView.page_of', { page, pages: Math.ceil(total / pageSize) }) }}
         </span>
-        <button type="button"
+        <Button variant="secondary" size="sm"
           :disabled="page >= Math.ceil(total / pageSize)"
           data-testid="admin-users-next"
           class="px-3 py-1.5 text-sm border border-input bg-background rounded-lg disabled:opacity-30 hover:bg-accent transition-colors"
           @click="page++; loadUsers()"
         >
           {{ $t('views.AdminUsersView.next') }}
-        </button>
+        </Button>
       </div>
     </div>
 
@@ -274,7 +274,7 @@
           </Select>
         </div>
         <p v-if="createError" class="text-sm text-destructive">{{ createError }}</p>
-        <button type="submit" hidden>{{ $t('common.create') }}</button>
+        <Button type="submit" hidden>{{ $t('common.create') }}</Button>
       </form>
     </FormDialog>
 

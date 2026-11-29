@@ -106,9 +106,8 @@
             <p class="mt-0.5 text-xs text-muted-foreground">{{ $t('views.RunnersProfilesTab.template_updated_hint') }}</p>
             <Button
               class="mt-2"
-              size="small"
-              severity="secondary"
-              outlined
+              size="sm"
+              variant="secondary"
               data-testid="runners-profiles-apply"
               :loading="applyingId === row.profile.id"
               @click="applyTemplate(row.profile.id)"
@@ -119,13 +118,12 @@
           </Notice>
 
           <div class="flex items-center gap-2 mt-auto">
-            <Button severity="secondary" outlined size="small" data-testid="envprofile-list-edit" @click="$router.push(`/admin/runners/profiles/${row.profile.id}/edit`)">
+            <Button variant="secondary" size="sm" data-testid="envprofile-list-edit" @click="$router.push(`/admin/runners/profiles/${row.profile.id}/edit`)">
               {{ $t('views.RunnersProfilesTab.edit') }}
             </Button>
             <Button
-              severity="secondary"
-              outlined
-              size="small"
+              variant="secondary"
+              size="sm"
               data-testid="envprofile-test"
               :disabled="testResult.profileId === row.profile.id && testResult.running"
               @click="testConnection(row.profile)"
@@ -216,17 +214,16 @@
         <p class="text-sm font-medium text-destructive-text">{{ $t('views.RunnersProfilesTab.delete_confirm', { name: deleteConfirmName }) }}</p>
         <p class="mt-1 text-sm text-destructive-text">{{ $t('views.RunnersProfilesTab.soft_delete_warning') }}</p>
         <div class="mt-3 flex items-center gap-2">
-          <Button :disabled="deleting" severity="danger" size="small" data-testid="envprofile-list-delete-confirm" @click="doDelete">
+            <Button :disabled="deleting" variant="danger" size="sm" data-testid="envprofile-list-delete-confirm" @click="doDelete">
             {{ deleting ? $t('views.RunnersProfilesTab.deleting') : $t('views.RunnersProfilesTab.delete') }}
           </Button>
-          <button
-            type="button"
+          <Button variant="secondary"
             class="rounded-lg border border-input bg-background px-4 py-2 text-sm font-medium hover:bg-accent"
             data-testid="envprofile-list-delete-cancel"
             @click="deleteConfirmId = null"
           >
             {{ $t('views.RunnersProfilesTab.cancel') }}
-          </button>
+          </Button>
         </div>
         <div v-if="deleteError" class="mt-2 text-sm text-destructive-text">{{ deleteError }}</div>
       </div>
@@ -237,7 +234,7 @@
 <script setup lang="ts">
 import { computed, onMounted, reactive, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
-import Button from 'primevue/button'
+import Button from '../../components/ui/Button.vue'
 import LoadingSpinner from '../../components/shared/LoadingSpinner.vue'
 import ErrorAlert from '../../components/shared/ErrorAlert.vue'
 import Notice from '../../components/shared/Notice.vue'
