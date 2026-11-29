@@ -1916,7 +1916,10 @@ def test_create_pipeline_from_template_preserves_live_graph_fields(client: TestC
     # The persisted graph is USABLE: every node validates against the live model.
     for node in nodes:
         PipelineGraphNode.model_validate(node)
-    assert by_type["router"]["router_config"]["rules"][0]["target"] == "hitl"
+    # Router rule targets are node-id references. Materialisation regenerates
+    # every node id, so the target must be remapped onto the materialised HITL
+    # node, never left dangling at the template's pre-remap id.
+    assert by_type["router"]["router_config"]["rules"][0]["target"] == by_type["hitl"]["id"]
     assert by_type["hitl"]["hitl_config"]["human_only"] is True
     assert by_type["sandbox_agent"]["template_id"] == "opencode"
     assert by_type["sandbox_agent"]["agent_commands"] == ["echo hi"]

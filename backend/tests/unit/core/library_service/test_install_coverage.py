@@ -48,6 +48,7 @@ from farna.core.library_service.install import (
     connector_binding_type_id,
     install_collection,
     install_library_item,
+    remap_template_node_references,
     resolve_connector_types_for_nodes,
     template_declares_triggers,
 )
@@ -1053,6 +1054,57 @@ class TestTemplateGraphFieldCoverage:
         assert "policy_gate" in TEMPLATE_GRAPH_NODE_FIELDS
 
 
+class TestTemplateNodeReferenceRemap:
+    """Router/HITL node-id references survive node-id regeneration."""
+
+    def test_remaps_every_node_reference_and_leaves_unknown_values(self) -> None:
+        node: dict[str, Any] = {
+            "id": "router",
+            "router_config": {
+                "mode": "classifier",
+                "rules": [
+                    {"guard": "ok == `true`", "target": "hitl"},
+                    {"guard": "ok == `false`", "target_port": "sandbox"},
+                    {"default": True, "target": "done"},
+                    {"guard": "keep", "target": "not-a-template-node"},
+                    "not-a-rule-dict",
+                ],
+            },
+            "hitl_config": {
+                "mode": "manual",
+                "reject_target": "sandbox",
+                "correction_target": "hitl",
+            },
+        }
+        node_id_map = {"router": "r-uuid", "hitl": "h-uuid", "sandbox": "s-uuid", "done": "d-uuid"}
+
+        remap_template_node_references(node, node_id_map)
+
+        rules = node["router_config"]["rules"]
+        assert rules[0]["target"] == "h-uuid"
+        assert rules[1]["target_port"] == "s-uuid"
+        assert rules[2]["target"] == "d-uuid"
+        # A value that is not a known template node id is left untouched.
+        assert rules[3]["target"] == "not-a-template-node"
+        # A non-dict rule is skipped rather than guessed at.
+        assert rules[4] == "not-a-rule-dict"
+        assert node["hitl_config"]["reject_target"] == "s-uuid"
+        assert node["hitl_config"]["correction_target"] == "h-uuid"
+
+    def test_ignores_non_dict_configs_and_absent_targets(self) -> None:
+        node: dict[str, Any] = {"id": "x", "router_config": "not-a-dict", "hitl_config": ["nope"]}
+        remap_template_node_references(node, {"x": "y"})
+        assert node["router_config"] == "not-a-dict"
+        assert node["hitl_config"] == ["nope"]
+
+        # A dict config with no rules list and a HITL config with no targets
+        # are valid shapes that must pass through untouched.
+        no_targets: dict[str, Any] = {"id": "y", "router_config": {"mode": "classifier"}, "hitl_config": {"mode": "manual"}}
+        remap_template_node_references(no_targets, {"x": "y"})
+        assert no_targets["router_config"] == {"mode": "classifier"}
+        assert no_targets["hitl_config"] == {"mode": "manual"}
+
+
 class TestTemplateGraphFieldPreservation:
     async def test_seeded_template_materialisation_preserves_live_graph_fields(self) -> None:
         created, edges, _install, instance_id = await _install_live_field_template(_live_field_template())
@@ -1068,9 +1120,11 @@ class TestTemplateGraphFieldPreservation:
         assert connector["connector_binding"]["resource"] == "issues"
 
         router = _node_by_type(nodes, "router")
-        assert router["router_config"]["rules"][0]["target"] == "hitl"
-
         hitl = _node_by_type(nodes, "hitl")
+        # Router rule targets are node-id references. Materialisation regenerates
+        # every node id, so the target must be remapped onto the materialised
+        # HITL node, never left dangling at the template's pre-remap id.
+        assert router["router_config"]["rules"][0]["target"] == hitl["id"]
         assert hitl["hitl_config"]["human_only"] is True
 
         sandbox = _node_by_type(nodes, "sandbox_agent")

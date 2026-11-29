@@ -26,6 +26,7 @@ from farna.core.library_service.install import (
     ConnectorBindingUnresolvedError,
     copy_template_node_fields,
     materialise_connector_bindings,
+    remap_template_node_references,
     template_declares_triggers,
 )
 from farna.core.team_visibility import (
@@ -211,11 +212,16 @@ def _resolve_template_nodes(
             "; ".join(dropped_policy_gates),
         )
     resolved_nodes: list[dict[str, Any]] = []
+    # One fresh id per template node, keyed by its template id, so nested
+    # Router/HITL references can be remapped onto the same ids the nodes get.
+    node_id_map: dict[str, str] = {node["id"]: str(uuid.uuid4()) for node in graph_nodes if isinstance(node, dict) and isinstance(node.get("id"), str) and node["id"]}
     for node in graph_nodes:
         agent_idx = node.get("agent_index", -1)
         is_agent = isinstance(agent_idx, int) and not isinstance(agent_idx, bool) and agent_idx >= 0 and agent_idx in agent_ids
         resolved_node = copy_template_node_fields(node)
-        resolved_node["id"] = str(uuid.uuid4())
+        template_node_id = node.get("id")
+        resolved_node["id"] = (node_id_map.get(template_node_id) if isinstance(template_node_id, str) else None) or str(uuid.uuid4())
+        remap_template_node_references(resolved_node, node_id_map)
         resolved_node.setdefault("position", {"x": 100, "y": 100})
 
         if is_agent:

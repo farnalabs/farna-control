@@ -184,6 +184,40 @@ def copy_template_edge_fields(edge: dict[str, Any]) -> dict[str, Any]:
     return {key: copy.deepcopy(value) for key, value in edge.items() if key in TEMPLATE_GRAPH_EDGE_FIELDS}
 
 
+def remap_template_node_references(node: dict[str, Any], node_id_map: dict[str, str]) -> None:
+    """Remap node-id references inside a copied node's Router/HITL config.
+
+    A template names *other* nodes inside its nested config: a Router rule's
+    ``target``/``target_port`` and a HITL config's ``reject_target``/
+    ``correction_target`` are node ids. Materialisation regenerates every node
+    id, so a verbatim copy would leave those references dangling at the
+    template's pre-remap ids — and the pipeline engine uses them directly as
+    LangGraph node names (``make_router_node_fn`` / HITL kick-back), so a
+    dangling id routes to a nonexistent node.
+
+    ``node`` is mutated in place. Values that are not a known template node id
+    are left unchanged, exactly as edge endpoints are. Non-dict/non-list config
+    shapes are left untouched rather than guessed at.
+    """
+    router_config = node.get("router_config")
+    if isinstance(router_config, dict):
+        rules = router_config.get("rules")
+        if isinstance(rules, list):
+            for rule in rules:
+                if not isinstance(rule, dict):
+                    continue
+                for key in ("target", "target_port"):
+                    reference = rule.get(key)
+                    if isinstance(reference, str) and reference in node_id_map:
+                        rule[key] = node_id_map[reference]
+    hitl_config = node.get("hitl_config")
+    if isinstance(hitl_config, dict):
+        for key in ("reject_target", "correction_target"):
+            reference = hitl_config.get(key)
+            if isinstance(reference, str) and reference in node_id_map:
+                hitl_config[key] = node_id_map[reference]
+
+
 def template_declares_triggers(content: dict[str, Any]) -> bool:
     """True when a template/workflow declares any non-empty trigger configuration.
 
@@ -1101,6 +1135,9 @@ def _template_node_entry(
     """
     new_node = copy_template_node_fields(node)
     new_node["id"] = node_id_map.get(node.get("id", ""), node.get("id", "")) or str(uuid.uuid4())
+    # Router/HITL configs point at other nodes by id; those ids are regenerated
+    # above, so remap the references onto the freshly materialised node ids.
+    remap_template_node_references(new_node, node_id_map)
     new_node.setdefault("node_type", "agent")
     new_node.setdefault("position", {"x": 0, "y": 0})
     new_node.setdefault("label", "")

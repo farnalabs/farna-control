@@ -68,6 +68,7 @@ from farna.core.library_service.install import (
     install_collection,
     install_library_item,
     materialise_connector_bindings,
+    remap_template_node_references,
     template_declares_triggers,
 )
 from farna.core.library_service.primitive_types import (
@@ -2695,6 +2696,9 @@ def _convert_template_nodes(
         agent_index = node.get("agent_index")
         pipeline_node = copy_template_node_fields(node)
         pipeline_node["id"] = node_id_map.get(tid, tid or str(uuid.uuid4()))
+        # Router/HITL configs point at other nodes by id; those ids are
+        # regenerated above, so remap the references onto the new node ids.
+        remap_template_node_references(pipeline_node, node_id_map)
         pipeline_node.setdefault("node_type", "agent")
         pipeline_node.setdefault("position", {"x": 0, "y": 0})
         pipeline_node.setdefault("label", _node_label(node, agents, agent_index))
