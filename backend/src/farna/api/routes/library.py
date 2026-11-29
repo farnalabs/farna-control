@@ -61,7 +61,6 @@ from farna.core.library_service.install import (
     CollectionNotPublishedError,
     PinResolutionError,
     _agent_bundle_entry,
-    _resolve_visible_primitive,
     install_collection,
     install_library_item,
 )
@@ -678,12 +677,39 @@ class PipelineFromTemplateResponse(BaseModel):
 # ---------------------------------------------------------------------------
 # Library Collection authoring (FAR-760)
 # ---------------------------------------------------------------------------
+#
+# FAR-2839: the ``library_collection`` flag (default-OFF) is an AUTHORING-ONLY
+# gate. Composing a bespoke collection is an opt-in experiment, but the flag
+# must never hide what the product already ships, so the whole CONSUMPTION side
+# is deliberately UNGATED: install, uninstall, the install reads, the update
+# preview / upgrade and the onboarding-pipeline install all work on a default
+# organisation, which can therefore install, update and remove any bundled
+# one-click collection (including from the onboarding wizard).
+#
+# Exactly these collection routes call the helper below:
+#   POST  /libraries/collections                          (create a draft)
+#   PATCH /libraries/collections/{primitive_id}           (update a draft)
+#   POST  /libraries/collections/{primitive_id}/publish   (publish a draft)
+#   POST  /libraries/collections/{primitive_id}/versions  (create next version)
+# A bespoke collection is also reachable through the generic
+# ``POST /api/v1/libraries`` with ``primitive_type=library_collection``; that
+# shared CRUD route is intentionally NOT gated here (out of scope for FAR-2839).
 
 _COLLECTION_PIN_TYPES_ALLOWED = COLLECTION_PIN_TYPES
 
 
 async def _require_library_collection_flag(org_id: uuid.UUID) -> None:
-    """Reject the request when the ``library_collection`` feature flag is off."""
+    """Reject the request when the ``library_collection`` feature flag is off.
+
+    AUTHORING-ONLY (FAR-2839). Call this from exactly four collection routes:
+    create (``POST /libraries/collections``), update
+    (``PATCH /libraries/collections/{primitive_id}``), publish
+    (``POST /libraries/collections/{primitive_id}/publish``) and version-create
+    (``POST /libraries/collections/{primitive_id}/versions``). Never wire it
+    into install, uninstall, the install reads, or the update preview/upgrade:
+    those are consumption, and a shipped, already-published collection must be
+    installable, upgradable and removable on a default organisation.
+    """
     registry = get_registry()
     if not await registry.resolve_flag("library_collection", org_id=org_id):
         raise HTTPException(
@@ -3454,7 +3480,9 @@ async def install_collection_endpoint(
     pipeline.create (all resolve to 'operator' role).
     """
     org_id = _require_organisation_id(principal)
-    await _require_library_collection_flag(org_id)
+    # FAR-2839: deliberately NOT gated by ``library_collection``. That flag is
+    # AUTHORING-ONLY: a shipped, already-published collection must be
+    # installable on a default organisation, so install stays ungated.
     try:
         install, installed_entities, facts = await _install_collection_in_transaction(
             session,
@@ -3577,19 +3605,6 @@ def _onboarding_pipeline_id(installed_entities: list[dict[str, Any]]) -> uuid.UU
     return uuid.UUID(str(pipeline_entity["entity_id"]))
 
 
-async def _onboarding_item_type(session: AsyncSession, org_id: uuid.UUID, primitive_id: uuid.UUID) -> str | None:
-    """Resolve the selected item's primitive type for pre-write feature gating.
-
-    Read-only: the onboarding route gates a ``library_collection`` install on
-    the same ``library_collection`` flag as the collection routes, and that gate
-    MUST run before any write. The install service resolves the primitive again
-    for the write itself, but it is the same row (a PK/unique-index read) so the
-    second resolve is cheap.
-    """
-    primitive = await _resolve_visible_primitive(session, org_id, primitive_id)
-    return primitive.primitive_type if primitive is not None else None
-
-
 async def _install_onboarding_pipeline_in_transaction(
     session: AsyncSession,
     principal: TenantPrincipal,
@@ -3606,12 +3621,13 @@ async def _install_onboarding_pipeline_in_transaction(
     """
     async with session.begin():
         await _set_rls_context(session, principal)
-        # MAJOR B (FAR-2838): a ``library_collection`` install is feature-gated
-        # exactly like the collection routes. Resolve the item type and apply
-        # the existing gate BEFORE any write; ``pipeline_template`` and the
-        # legacy ``workflow`` stay ungated so onboarding works on a default org.
-        if await _onboarding_item_type(session, org_id, primitive_id) == "library_collection":
-            await _require_library_collection_flag(org_id)
+        # FAR-2839: a ``library_collection`` install is CONSUMPTION, so it is
+        # deliberately UNGATED for exactly the same reason the collection
+        # install / uninstall / update-preview / upgrade routes are: the
+        # onboarding wizard lists shipped collections as installable, and a
+        # default organisation must be able to materialise one into a real
+        # pipeline. ``pipeline_template`` and the legacy ``workflow`` are
+        # likewise ungated.
         result = await install_library_item(
             session,
             org_id=org_id,
@@ -3683,10 +3699,10 @@ async def onboarding_pipeline_endpoint(
     different installed version answers 422 directing the caller to the
     collection upgrade flow.
 
-    A ``library_collection`` install is gated on the ``library_collection``
-    feature flag exactly like the collection routes; a ``pipeline_template`` or
-    a legacy ``workflow`` stays ungated so onboarding works on a default
-    organisation.
+    A ``library_collection`` install is CONSUMPTION and is therefore ungated,
+    like the collection install / uninstall / update-preview / upgrade routes:
+    any shipped collection installs on a default organisation. A
+    ``pipeline_template`` or a legacy ``workflow`` is likewise ungated.
     """
     org_id = _require_organisation_id(principal)
     try:
@@ -3775,7 +3791,9 @@ async def uninstall_collection_endpoint(
     detached rather than deleted.
     """
     org_id = _require_organisation_id(principal)
-    await _require_library_collection_flag(org_id)
+    # FAR-2839: deliberately NOT gated by ``library_collection`` — removing an
+    # installed collection must work on a default organisation for the same
+    # reason install does (the flag gates AUTHORING a bespoke collection).
     try:
         async with session.begin():
             await _set_rls_context(session, principal)
@@ -4103,7 +4121,8 @@ async def get_collection_update_endpoint(
     operator-modified (preserved on upgrade).
     """
     org_id = _require_organisation_id(principal)
-    await _require_library_collection_flag(org_id)
+    # FAR-2839: the flag gates authoring, never consumption — a default org
+    # must be able to see that a newer published version of its install exists.
     try:
         async with session.begin():
             await _set_rls_context(session, principal)
@@ -4159,7 +4178,8 @@ async def upgrade_collection_endpoint(
     version row.
     """
     org_id = _require_organisation_id(principal)
-    await _require_library_collection_flag(org_id)
+    # FAR-2839: applying a newer published version is consumption, not
+    # authoring, so a default org can upgrade a collection it installed.
     try:
         async with session.begin():
             await _set_rls_context(session, principal)
