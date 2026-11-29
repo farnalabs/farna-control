@@ -1044,6 +1044,7 @@ class TestTemplateGraphFieldCoverage:
         handled = TEMPLATE_GRAPH_EDGE_FIELDS | {"id", "source_node_id", "target_node_id"}
         missing = live - handled
         assert not missing, f"live graph edge field(s) not carried by template materialisation: {sorted(missing)}"
+        assert {"retry", "on_failure_target"} <= TEMPLATE_GRAPH_EDGE_FIELDS
 
     def test_synthesised_fields_are_not_also_copied(self) -> None:
         assert not (TEMPLATE_GRAPH_NODE_FIELDS & _TEMPLATE_SYNTHESISED_NODE_FIELDS)

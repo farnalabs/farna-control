@@ -1,5 +1,6 @@
 """Pipeline template REST API — browse templates and instantiate pipelines."""
 
+import copy
 import logging
 import uuid
 from datetime import datetime
@@ -262,6 +263,11 @@ async def _persist_template_edges(
         target_id = source_map.get(edge.get("target_node_id", ""))
         if source_id is None or target_id is None:
             continue
+        # FAR-2927: ``on_failure_target`` is a node reference, so remap it onto
+        # the materialised node ids exactly like the endpoints.
+        failure_target = edge.get("on_failure_target")
+        if isinstance(failure_target, str) and failure_target in source_map:
+            failure_target = source_map[failure_target]
         pe = PipelineEdge(
             id=uuid.uuid4(),
             organisation_id=organisation_id,
@@ -274,6 +280,8 @@ async def _persist_template_edges(
             edge_type=edge.get("edge_type", "normal"),
             condition_expression=edge.get("condition_expression"),
             hitl_review_config=edge.get("hitl_review_config"),
+            retry=copy.deepcopy(edge.get("retry")),
+            on_failure_target=failure_target,
             source_port=edge.get("source_port", "out"),
             target_port=edge.get("target_port", "in"),
         )

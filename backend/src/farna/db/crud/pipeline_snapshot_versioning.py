@@ -431,6 +431,8 @@ async def rollback_to_snapshot(
             "target_node_id": str(e.target_node_id),
             "edge_type": e.edge_type,
             "hitl_review_config": copy.deepcopy(e.hitl_review_config),
+            "retry": copy.deepcopy(getattr(e, "retry", None)),
+            "on_failure_target": getattr(e, "on_failure_target", None),
         }
         for e in old_rows
     ]
@@ -467,6 +469,8 @@ async def rollback_to_snapshot(
             "condition_expression": edge_data.get("condition_expression"),
             "hitl_review_config": edge_data.get("hitl_review_config"),
             "hitl_review_config_present": True,
+            "retry": copy.deepcopy(edge_data.get("retry")),
+            "on_failure_target": edge_data.get("on_failure_target"),
         }
         for edge_data in target.graph_json.get("edges", [])
     ]
@@ -522,6 +526,8 @@ async def rollback_to_snapshot(
             edge_type=edge_data["edge_type"],
             condition_expression=edge_data.get("condition_expression"),
             hitl_review_config=edge_data["hitl_review_config"],
+            retry=copy.deepcopy(edge_data.get("retry")),
+            on_failure_target=edge_data.get("on_failure_target"),
             source_port=edge_data.get("source_port", "out"),
             target_port=edge_data.get("target_port", "in"),
         )

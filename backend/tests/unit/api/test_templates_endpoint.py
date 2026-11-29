@@ -648,12 +648,21 @@ def _live_field_template_content(*, triggers: list[dict[str, object]] | None = N
             },
         ],
         "edges": [
-            {"source_node_id": "connector", "target_node_id": "router", "edge_type": "conditional", "condition_expression": "status == 'ok'"},
+            {
+                "source_node_id": "connector",
+                "target_node_id": "router",
+                "edge_type": "conditional",
+                "condition_expression": "status == 'ok'",
+                # FAR-2927: failure policy must survive template materialisation.
+                "retry": {"max_attempts": 2, "backoff": 1.0, "on": ["error"]},
+            },
             {
                 "source_node_id": "hitl",
                 "target_node_id": "sandbox",
                 "edge_type": "normal",
                 "hitl_review_config": {"label": "Approve", "human_only": True},
+                # Names the template's "router" node; must be remapped.
+                "on_failure_target": "router",
             },
         ],
         "connector_type_refs": [],
@@ -711,8 +720,12 @@ def test_create_from_template_preserves_live_graph_fields(client: TestClient) ->
     edges = [call.args[0] for call in client.mock_session.add.call_args_list if call.args and isinstance(call.args[0], PipelineEdge)]  # type: ignore[attr-defined]
     conditional = next(edge for edge in edges if edge.edge_type == "conditional")
     assert conditional.condition_expression == "status == 'ok'"
+    assert conditional.retry == {"max_attempts": 2, "backoff": 1.0, "on": ["error"]}
     gated = next(edge for edge in edges if edge.hitl_review_config)
     assert gated.hitl_review_config == {"label": "Approve", "human_only": True}
+    # FAR-2927: the compensation target is a node reference and is remapped onto
+    # the freshly materialised Router node id.
+    assert gated.on_failure_target == by_type["router"]["id"]
 
 
 def test_create_from_template_refuses_an_unresolvable_connector(client: TestClient) -> None:

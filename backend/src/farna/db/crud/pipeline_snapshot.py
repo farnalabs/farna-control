@@ -536,6 +536,11 @@ async def _load_pipeline_and_edges(session: AsyncSession, pipeline_id: uuid.UUID
             "type": edge.edge_type,
             "hitl_review_config": copy.deepcopy(edge.hitl_review_config),
             "condition_expression": edge.condition_expression,
+            # FAR-2927: the frozen run graph must carry a transition edge's
+            # failure policy, or every run (and every rollback replay) silently
+            # loses the retry block and compensation target on the way in.
+            "retry": copy.deepcopy(edge.retry),
+            "on_failure_target": edge.on_failure_target,
         }
         for edge in edges
     ]
