@@ -11,6 +11,7 @@ Covering:
 from typing import Any
 
 from farna.core.pipeline_engine.executor import _graph_is_interactive
+from farna.core.pipeline_engine.graph_cache import build_graph_from_json
 from farna.core.pipeline_engine.modulo_saver import (
     _CHECKPOINT_MESSAGE_TRIM_TAIL,
     _trim_checkpoint_channels,
@@ -57,6 +58,48 @@ def test_graph_is_interactive_manual_node_is_true():
         "edges": [],
     }
     assert _graph_is_interactive(graph) is True
+
+
+def test_graph_is_interactive_stored_hitl_node_is_true():
+    """A stored ``hitl`` node is interactive before the builder stamps its edges (FAR-2866).
+
+    The compile step stamps ``hitl_review_config`` onto the hitl node's
+    outgoing edges IN PLACE, so the edge-only check answered False for the
+    stored graph and True only after a compile had mutated the same dict. A
+    compile-cache HIT often skips that compile, which left a pausing run with
+    no checkpointer. The stored node type alone must decide it.
+    """
+    graph: dict[str, Any] = {
+        "nodes": [
+            {"id": "implement", "node_type": "agent"},
+            {"id": "review", "node_type": "hitl", "hitl_config": {"human_only": True}},
+            {"id": "open-pr", "node_type": "agent"},
+        ],
+        "edges": [
+            {"source": "implement", "target": "review", "type": "normal"},
+            {"source": "review", "target": "open-pr", "type": "normal"},
+        ],
+    }
+    # No edge carries ``hitl_review_config`` yet — this is exactly the stored
+    # snapshot shape the executor inspects on every run.
+    assert _graph_is_interactive(graph) is True
+
+
+def test_graph_is_interactive_hitl_node_survives_the_build_mutation():
+    """Building the graph (which stamps the edge gate) does not change the answer."""
+    graph: dict[str, Any] = {
+        "nodes": [
+            {"id": "review", "node_type": "hitl", "hitl_config": {"human_only": True}},
+            {"id": "finish", "node_type": "agent"},
+        ],
+        "edges": [{"source": "review", "target": "finish", "type": "normal"}],
+    }
+    before = _graph_is_interactive(graph)
+    build_graph_from_json(graph)
+    after = _graph_is_interactive(graph)
+
+    assert before is True
+    assert after is True
 
 
 def test_graph_is_interactive_unknown_graph_is_conservative():

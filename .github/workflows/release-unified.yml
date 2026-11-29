@@ -12,6 +12,11 @@ name: "Release: Unified Pipeline"
 #              update release/changelog, lift freeze)
 #   dry-run  - Build + verify everything, emit artefacts as CI artefacts, publish NOTHING
 #
+# `resume=true` is not a mode of its own. With mode=cut/recut it reuses the
+# EXISTING RC tag and its already-built immutable artefacts for one exact cut
+# commit instead of minting a new RC tag (FAR-2745); with mode=promote it
+# completes a promote that already pushed the GA tag (FAR-2802).
+#
 # The bundle is built by the reusable `.github/workflows/bundle-release.yml`
 # workflow (FAR-670/FAR-675), never by a second in-repo implementation: the
 # Linux bundle construction remains in bundle-release.yml. The final cross-platform
@@ -35,7 +40,7 @@ name: "Release: Unified Pipeline"
         type: string
         required: false
       target_sha:
-        description: "Optional commit SHA to pin the release to (recut/dry-run only). Must be reachable from origin/main. Empty = origin/main, resolved once and shared by the schema gate and every publishing job. Refused for cut and promote."
+        description: "Optional commit SHA to pin the release to (recut/dry-run), and required for a cut/recut resume. Must be reachable from origin/main. Empty = origin/main, resolved once and shared by the schema gate and every publishing job. Refused for a non-resume cut and for promote."
         type: string
         required: false
       freeze:
@@ -49,7 +54,7 @@ name: "Release: Unified Pipeline"
         required: false
         default: false
       resume:
-        description: "Resume a promote that failed after the GA tag was pushed. Requires mode=promote; re-derives the release identity from the frozen GA tag and the validated RC marker."
+        description: "Resume a failed publication instead of starting a new one. With mode=cut/recut it requires target_sha and reuses the existing v<version>-rcN tag and its immutable artefacts for that exact cut commit. With mode=promote it re-derives the release identity from the frozen GA tag and the validated RC marker."
         type: boolean
         required: false
         default: false
@@ -112,42 +117,136 @@ jobs:
           }
 
           # ---------------------------------------------------------------------
-          # FAR-2802 resume path: a promote that already pushed the GA tag has
-          # no origin/main target - main has moved past the RC and the GA tag is
-          # the frozen release identity. Resolve the target from that tag so the
-          # schema gate, SBOM and attestation jobs inspect the GA commit itself,
-          # never a later main. This is also the earliest input-validation point,
-          # so a resume against any other mode is refused here.
+          # Resume (FAR-2745 for cut/recut, FAR-2802 for promote).
+          #
+          # This is the earliest input-validation point, so every combination
+          # that is not a genuine resume is refused here before any job resolves
+          # a target or reads a tag.
+          #
+          # * cut/recut resume reuses the EXISTING RC for one exact cut commit.
+          #   It requires target_sha and an annotated v<VERSION>-rcN tag whose
+          #   commit is that SHA; RC tags at OTHER commits (an earlier recut) are
+          #   ignored, and two tags at the SAME commit is refused as ambiguous.
+          #   It never mints a new RC tag, and a different cut commit (a version
+          #   bump or a recut) is refused.
+          # * promote resume re-derives the release identity from the frozen GA
+          #   tag, because main has moved past the RC and the GA tag is the
+          #   frozen release identity. The schema gate, SBOM and attestation jobs
+          #   then inspect the GA commit itself, never a later main.
           # ---------------------------------------------------------------------
           if [ "${RESUME:-false}" = "true" ]; then
-            if [ "$MODE" != "promote" ]; then
-              fail "resume_unsupported_mode" "resume=true is only valid with mode=promote (got mode '${MODE}'). cut/recut re-cut from main and must never resume a promote."
+            if [ "$MODE" = "promote" ]; then
+              if [ -z "${VERSION:-}" ]; then
+                fail "resume_version_required" "resume=true requires the version input so the frozen GA tag v<VERSION> can be resolved."
+              fi
+              GA_TAG="v${VERSION}"
+              resume_tag_rc=0
+              git ls-remote --exit-code origin "refs/tags/${GA_TAG}" >/dev/null 2>/dev/null || resume_tag_rc=$?
+              case "$resume_tag_rc" in
+                0) ;;
+                2)
+                  fail "resume_tag_missing" "resume=true requires the frozen GA tag ${GA_TAG} to exist on origin; it is absent. A first promote (no GA tag yet) must run without resume."
+                  ;;
+                *)
+                  fail "resume_tag_query_failed" "Could not query the GA tag ${GA_TAG} (git ls-remote rc=${resume_tag_rc}); refusing to resolve a release target from an unknown tag state."
+                  ;;
+              esac
+              if ! git fetch --quiet --force --tags origin; then
+                fail "resume_tag_fetch_failed" "Could not fetch tags from origin; refusing to resolve the GA tag from an unfetched ref."
+              fi
+              if ! RESUME_TARGET="$(git rev-parse --verify "${GA_TAG}^{commit}" 2>/dev/null)"; then
+                fail "resume_tag_unresolvable" "The GA tag ${GA_TAG} exists on origin but does not resolve to a commit locally."
+              fi
+              echo "Resume: resolved the release target from the frozen GA tag ${GA_TAG} at ${RESUME_TARGET}."
+              echo "target_sha=${RESUME_TARGET}" >> "$GITHUB_OUTPUT"
+              echo "target_pinned=true" >> "$GITHUB_OUTPUT"
+              exit 0
+            elif [ "$MODE" = "cut" ] || [ "$MODE" = "recut" ]; then
+              if [ -z "${VERSION:-}" ]; then
+                fail "resume_version_required" "resume=true for mode '${MODE}' requires the version input so the existing v<VERSION>-rcN tag can be identified."
+              fi
+              if [ -z "${REQUESTED_SHA:-}" ]; then
+                fail "resume_target_sha_required" "resume=true for mode '${MODE}' requires target_sha naming the exact cut commit whose existing RC is being resumed. A resume never re-derives the target from a moving branch."
+              fi
+              if ! printf '%s' "$REQUESTED_SHA" | grep -Eq '^[0-9a-fA-F]{7,40}$'; then
+                fail "target_sha_not_a_sha" "target_sha '${REQUESTED_SHA}' is not a commit SHA (expected 7-40 hexadecimal characters). A resume names the exact cut commit, never a branch or a tag."
+              fi
+              if ! git fetch --quiet --force --tags origin; then
+                fail "resume_tag_fetch_failed" "Could not fetch tags from origin; refusing to resume from an unfetched tag state."
+              fi
+              if ! git cat-file -e "${REQUESTED_SHA}^{commit}" 2>/dev/null; then
+                fail "target_sha_missing" "target_sha '${REQUESTED_SHA}' does not name a commit in this repository; a resume must name the exact cut commit that was tagged."
+              fi
+              if ! RESUME_TARGET="$(git rev-parse --verify "${REQUESTED_SHA}^{commit}" 2>/dev/null)"; then
+                fail "target_sha_missing" "target_sha '${REQUESTED_SHA}' does not resolve to a commit; refusing to resume an unspecified release."
+              fi
+              if ! printf '%s' "$RESUME_TARGET" | grep -Eq '^[0-9a-f]{40}$'; then
+                fail "target_sha_not_a_sha" "target_sha '${REQUESTED_SHA}' did not resolve to a full 40-character commit SHA (got '${RESUME_TARGET}')."
+              fi
+              if ! git fetch --quiet origin main; then
+                fail "target_fetch_failed" "Could not fetch origin/main; refusing to resume a target whose main history is unknown."
+              fi
+              if ! git merge-base --is-ancestor "$RESUME_TARGET" origin/main; then
+                if git merge-base --is-ancestor origin/main "$RESUME_TARGET"; then
+                  fail "target_sha_newer_than_main" "target_sha '${REQUESTED_SHA}' (${RESUME_TARGET}) is newer than origin/main. A release can only resume a commit that is already on main."
+                fi
+                fail "target_sha_not_on_main" "target_sha '${REQUESTED_SHA}' (${RESUME_TARGET}) is not on main's history. Only a commit reachable from origin/main can be released."
+              fi
+              GA_TAG="v${VERSION}"
+              resume_ga_rc=0
+              git ls-remote --exit-code origin "refs/tags/${GA_TAG}" >/dev/null 2>/dev/null || resume_ga_rc=$?
+              case "$resume_ga_rc" in
+                0)
+                  fail "resume_version_promoted" "version ${VERSION} is already promoted (${GA_TAG} exists on origin); a resumed ${MODE} never republishes a GA version."
+                  ;;
+                2) ;;
+                *)
+                  fail "resume_ga_tag_query_failed" "Could not query the GA tag ${GA_TAG} (git ls-remote rc=${resume_ga_rc}); refusing to resume on an unknown tag state."
+                  ;;
+              esac
+              resume_rcs=0
+              resume_listing="$(git ls-remote --tags origin "refs/tags/${GA_TAG}-rc*")" || resume_rcs=$?
+              case "$resume_rcs" in
+                0) ;;
+                2)
+                  fail "resume_rc_tag_missing" "version ${VERSION} has no v${VERSION}-rcN tag on origin; there is no RC to resume. Run a cut instead."
+                  ;;
+                *)
+                  fail "resume_rc_tag_query_failed" "Could not query v${VERSION}-rc* tags (git ls-remote rc=${resume_rcs}); refusing to resume on an unknown tag state."
+                  ;;
+              esac
+              RC_NAMES="$(printf '%s\n' "$resume_listing" | awk -F'\t' 'NF == 2 { ref = $2; sub(/\^\{\}$/, "", ref); sub(/^refs\/tags\//, "", ref); print ref }' | sort -u)"
+              if [ -z "$RC_NAMES" ]; then
+                fail "resume_rc_tag_missing" "version ${VERSION} has no v${VERSION}-rcN tag on origin; there is no RC to resume. Run a cut instead."
+              fi
+              # FAR-2745 (B1): the resume identity is the COMMIT, never the tag
+              # count. An earlier recut or version bump leaves rc1, rc2, ... on
+              # origin, and those tags belong to different cut commits - they are
+              # irrelevant to a resume of THIS commit and must never block it.
+              # The only ambiguity is two RC tags at the SAME commit, because the
+              # resume could not then say which tag it is reusing. Only annotated
+              # tags count: cut/recut publish annotated RC tags, and each
+              # `refs/tags/<name>^{}` line carries the commit it dereferences to.
+              RC_TAG_COMMITS="$(printf '%s\n' "$resume_listing" | awk -F'\t' '{ ref = $2; if (ref ~ /\^\{\}$/) { sha = $1; sub(/\^\{\}$/, "", ref); sub(/^refs\/tags\//, "", ref); print ref " " sha } }' | sort -u)"
+              RC_AT_TARGET="$(printf '%s\n' "$RC_TAG_COMMITS" | awk -v sha="$RESUME_TARGET" 'NF == 2 && $2 == sha { print $1 }' | sort -u)"
+              RC_AT_TARGET_COUNT="$(printf '%s\n' "$RC_AT_TARGET" | awk 'NF { n++ } END { print n + 0 }')"
+              if [ "$RC_AT_TARGET_COUNT" -eq 0 ]; then
+                if [ -z "$RC_TAG_COMMITS" ]; then
+                  fail "resume_rc_tag_not_annotated" "None of the v${VERSION}-rc* tags on origin ($(printf '%s' "$RC_NAMES" | tr '\n' ' ')) is an annotated tag; cut/recut publish annotated RC tags, so a resume cannot prove which commit they name."
+                fi
+                fail "resume_rc_tag_mismatch" "No v${VERSION}-rc* tag on origin points at the requested cut commit ${RESUME_TARGET} (found: $(printf '%s' "$RC_TAG_COMMITS" | tr '\n' ' ')). A different cut commit is a different release: a resume never crosses a version bump or a recut."
+              fi
+              if [ "$RC_AT_TARGET_COUNT" -gt 1 ]; then
+                fail "resume_rc_tag_ambiguous" "version ${VERSION} has ${RC_AT_TARGET_COUNT} RC tags on origin ($(printf '%s' "$RC_AT_TARGET" | tr '\n' ' ')) pointing at the same cut commit ${RESUME_TARGET}; a resume cannot say which tag it is reusing. Delete the duplicate tag or cut a new RC."
+              fi
+              RC_TAG="$(printf '%s\n' "$RC_AT_TARGET" | awk 'NF { print; exit }')"
+              echo "Resume (${MODE}): reusing the existing RC tag ${RC_TAG} at ${RESUME_TARGET}."
+              echo "target_sha=${RESUME_TARGET}" >> "$GITHUB_OUTPUT"
+              echo "target_pinned=true" >> "$GITHUB_OUTPUT"
+              exit 0
+            else
+              fail "resume_unsupported_mode" "resume=true is only valid with mode=cut, recut or promote (got mode '${MODE}'). A dry-run publishes nothing and must never resume."
             fi
-            if [ -z "${VERSION:-}" ]; then
-              fail "resume_version_required" "resume=true requires the version input so the frozen GA tag v<VERSION> can be resolved."
-            fi
-            GA_TAG="v${VERSION}"
-            resume_tag_rc=0
-            git ls-remote --exit-code origin "refs/tags/${GA_TAG}" >/dev/null 2>/dev/null || resume_tag_rc=$?
-            case "$resume_tag_rc" in
-              0) ;;
-              2)
-                fail "resume_tag_missing" "resume=true requires the frozen GA tag ${GA_TAG} to exist on origin; it is absent. A first promote (no GA tag yet) must run without resume."
-                ;;
-              *)
-                fail "resume_tag_query_failed" "Could not query the GA tag ${GA_TAG} (git ls-remote rc=${resume_tag_rc}); refusing to resolve a release target from an unknown tag state."
-                ;;
-            esac
-            if ! git fetch --quiet --force --tags origin; then
-              fail "resume_tag_fetch_failed" "Could not fetch tags from origin; refusing to resolve the GA tag from an unfetched ref."
-            fi
-            if ! RESUME_TARGET="$(git rev-parse --verify "${GA_TAG}^{commit}" 2>/dev/null)"; then
-              fail "resume_tag_unresolvable" "The GA tag ${GA_TAG} exists on origin but does not resolve to a commit locally."
-            fi
-            echo "Resume: resolved the release target from the frozen GA tag ${GA_TAG} at ${RESUME_TARGET}."
-            echo "target_sha=${RESUME_TARGET}" >> "$GITHUB_OUTPUT"
-            echo "target_pinned=true" >> "$GITHUB_OUTPUT"
-            exit 0
           fi
 
           # A pin is coherent only for the modes that publish exactly one chosen
@@ -222,7 +321,11 @@ jobs:
         run: |
           set -euo pipefail
           if [ "${RESUME:-false}" = "true" ]; then
-            source="the frozen GA tag v${VERSION} (resume)"
+            if [ "$MODE" = "promote" ]; then
+              source="the frozen GA tag v${VERSION} (resume)"
+            else
+              source="the existing v${VERSION} RC tag at a resumed cut commit (resume)"
+            fi
           elif [ "$TARGET_PINNED" = "true" ]; then
             source="pinned via the target_sha workflow input"
           else
@@ -963,10 +1066,12 @@ jobs:
       target_sha: ${{ steps.rc-output.outputs.target_sha }}
       target_pinned: ${{ steps.rc-output.outputs.target_pinned }}
       ga_tag: ${{ steps.promote.outputs.ga_tag }}
-      all_in_one_digest: ${{ steps.publish_images.outputs.all_in_one_digest || steps.retag_images.outputs.all_in_one_digest }}
-      backend_digest: ${{ steps.publish_images.outputs.backend_digest || steps.retag_images.outputs.backend_digest }}
-      frontend_digest: ${{ steps.publish_images.outputs.frontend_digest || steps.retag_images.outputs.frontend_digest }}
-      runner_opencode_digest: ${{ steps.publish_runner_image.outputs.runner_opencode_digest || steps.retag_images.outputs.runner_opencode_digest }}
+      all_in_one_digest: ${{ steps.publish_images.outputs.all_in_one_digest || steps.resume_images.outputs.all_in_one_digest || steps.retag_images.outputs.all_in_one_digest }}
+      backend_digest: ${{ steps.publish_images.outputs.backend_digest || steps.resume_images.outputs.backend_digest || steps.retag_images.outputs.backend_digest }}
+      frontend_digest: ${{ steps.publish_images.outputs.frontend_digest || steps.resume_images.outputs.frontend_digest || steps.retag_images.outputs.frontend_digest }}
+      # FAR-2853 publishes the runner separately before the remaining images;
+      # resume reuses its proven digest and promote resolves the GA digest.
+      runner_opencode_digest: ${{ steps.publish_runner_image.outputs.runner_opencode_digest || steps.resume_images.outputs.runner_opencode_digest || steps.retag_images.outputs.runner_opencode_digest }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -1005,7 +1110,10 @@ jobs:
       # -----------------------------------------------------------------------
       - name: Validate prior release cut state (cut only)
         id: validate-cut-state
-        if: inputs.mode == 'cut'
+        # FAR-2745: a resumed cut already owns its RC tag, so the fresh-cut
+        # identity proof (which requires every release tag to be absent) does not
+        # apply. The resume-proof step below replaces it for a resume.
+        if: inputs.mode == 'cut' && inputs.resume != true
         env:
           GH_TOKEN: ${{ github.token }}
           VERSION: ${{ inputs.version }}
@@ -1123,7 +1231,9 @@ jobs:
       # -----------------------------------------------------------------------
       - name: Establish release publication hold (cut only)
         id: publication-hold
-        if: inputs.mode == 'cut'
+        # FAR-2745: a resume publishes from an RC that already exists; it never
+        # pushes a version bump, so it must not create (or trip over) the hold.
+        if: inputs.mode == 'cut' && inputs.resume != true
         env:
           GH_TOKEN: ${{ github.token }}
           RELEASE_MARKER_TOKEN: ${{ secrets.RELEASE_MARKER_TOKEN }}
@@ -1169,7 +1279,9 @@ jobs:
 
       - name: Prepare exact cut commit through protected main (cut only)
         id: cut-commit
-        if: inputs.mode == 'cut'
+        # FAR-2745: a resumed cut already merged its version bump and tagged the
+        # merge commit; it must not open or merge a second bump PR.
+        if: inputs.mode == 'cut' && inputs.resume != true
         env:
           # FAR-2213: release PR creation and PR-driving dispatches must use the
           # trusted bot PAT. The checkout github.token remains the branch-push
@@ -1274,6 +1386,168 @@ jobs:
             echo "Release PR #${PR_NUMBER} merged at exact commit ${CUT_SHA}; bump commit was ${BUMP_SHA}."
           fi
           echo "cut_sha=$CUT_SHA" >> "$GITHUB_OUTPUT"
+
+      # -----------------------------------------------------------------------
+      # FAR-2745 (M6): a resume may only complete an UNPUBLISHED cut/recut.
+      # Refuse when publication already happened (a GitHub Release - draft or
+      # not - exists for bundle-v<version>) or is happening right now (a
+      # macos-staple-retry run for this version is queued or in progress).
+      # Fail closed: an unknown publication/staple state is a refusal, never a
+      # proceed. This runs before the RC-tag proof and before any mutation.
+      # -----------------------------------------------------------------------
+      - name: Refuse a resume of a release that is not resumable
+        id: resume-resumable
+        if: (inputs.mode == 'cut' || inputs.mode == 'recut') && inputs.resume == true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          VERSION: ${{ inputs.version }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          RELEASE_TAG="bundle-v${VERSION}"
+
+          # 1. An existing GitHub Release (published OR draft) proves this cut
+          #    already reached publication. A resume completes an unpublished
+          #    cut/recut and must never publish over an existing release.
+          release_rc=0
+          release_out="$(gh release view "$RELEASE_TAG" --repo "$REPO" 2>&1)" || release_rc=$?
+          if [ "$release_rc" -eq 0 ]; then
+            echo "::error::[resume_release_exists] GitHub Release '${RELEASE_TAG}' already exists (published or draft). A resume completes an UNPUBLISHED cut/recut and never republishes an existing release. Repair it with macos-staple-retry.yml, or cut a new RC."
+            exit 1
+          fi
+          if ! grep -qiE 'release not found|not found \(http 404\)' <<<"$release_out"; then
+            echo "::error::[resume_release_query_failed] Could not confirm whether GitHub Release '${RELEASE_TAG}' exists (gh release view exit ${release_rc}); refusing to resume on unknown publication state: $(printf '%s' "$release_out" | tr '\n' ' ')"
+            exit 1
+          fi
+          echo "No GitHub Release exists for ${RELEASE_TAG}; the cut/recut is still unpublished."
+
+          # 2. A queued or in-progress macos-staple-retry run for this version is
+          #    actively publishing a HELD release; a concurrent resume would race
+          #    it and clobber the assets it is regenerating. macos-staple-retry.yml
+          #    sets run-name to 'Retry staple v<version>', so the active runs are
+          #    filtered by the version token in the run title.
+          #    gh's --status is SINGLE-VALUED (the last occurrence wins), so
+          #    `--status queued --status in_progress` would return only the
+          #    in-progress runs and make a just-dispatched, still-queued staple
+          #    retry invisible - the realistic window, because macOS runners
+          #    queue for a long time. List recent runs of every status and let
+          #    the Python filter below select the active ones.
+          runs_json="$(gh run list --repo "$REPO" \
+            --workflow macos-staple-retry.yml \
+            --limit 100 \
+            --json databaseId,status,displayTitle 2>&1)" || {
+              echo "::error::[resume_staple_query_failed] Could not query macos-staple-retry.yml runs; refusing to resume on unknown staple state."
+              exit 1
+            }
+          active_ids="$(printf '%s' "$runs_json" | python3 -c '
+          import json, os, sys
+          try:
+              runs = json.load(sys.stdin)
+          except json.JSONDecodeError as exc:
+              sys.exit("unparseable run list: %s" % exc)
+          needle = "v" + os.environ["VERSION"]
+          active = []
+          for run in runs:
+              if run.get("status") not in ("queued", "in_progress", "requested", "waiting", "pending"):
+                  continue
+              title = run.get("displayTitle") or ""
+              if needle in title.split():
+                  active.append(str(run.get("databaseId")))
+          print(" ".join(active))
+          ')"
+          if [ -n "$active_ids" ]; then
+            echo "::error::[resume_staple_in_progress] macos-staple-retry.yml is actively publishing v${VERSION} (run ids: ${active_ids}). A resume must not race the staple retry that publishes a HELD release. Wait for it to finish (or fail) before resuming."
+            exit 1
+          fi
+          echo "No macos-staple-retry run is publishing v${VERSION}; the resume may proceed."
+
+      # -----------------------------------------------------------------------
+      # FAR-2745 resume: prove, in this job, the exact RC tag the run is reusing.
+      # resolve-target already refused every inconsistent combination; this step
+      # re-proves the identity against the release job's own checkout so a
+      # downstream attestation can never be built from an unproven tag. It
+      # creates, moves and deletes nothing: the tag must already exist.
+      # -----------------------------------------------------------------------
+      - name: Prove the existing RC tag for a resumed cut or recut
+        id: resume-proof
+        if: (inputs.mode == 'cut' || inputs.mode == 'recut') && inputs.resume == true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          MODE: ${{ inputs.mode }}
+          VERSION: ${{ inputs.version }}
+          # resolve-target proved this is a commit reachable from origin/main and
+          # that no GA tag exists; re-proving that here would re-read a moving
+          # branch. The tag identity itself IS re-proved below.
+          TARGET_SHA: ${{ needs.resolve-target.outputs.target_sha }}
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          fail() {
+            echo "::error::[$1] $2"
+            exit 1
+          }
+          if [ -z "${VERSION:-}" ]; then
+            fail "resume_version_required" "resume=true requires the version input so the existing v<VERSION>-rcN tag can be identified."
+          fi
+          if [ -z "${TARGET_SHA:-}" ]; then
+            fail "resume_target_sha_required" "resume=true requires the resolved cut commit; refusing to reuse an unspecified target."
+          fi
+          if ! printf '%s' "$TARGET_SHA" | grep -Eq '^[0-9a-f]{40}$'; then
+            fail "target_sha_not_a_sha" "The resolved cut commit '${TARGET_SHA}' is not a full 40-character commit SHA."
+          fi
+          if ! git fetch --quiet --force --tags origin; then
+            fail "resume_tag_fetch_failed" "Could not fetch tags from origin; refusing to resume from an unfetched tag state."
+          fi
+          resume_rcs=0
+          resume_listing="$(git ls-remote --tags origin "refs/tags/v${VERSION}-rc*")" || resume_rcs=$?
+          case "$resume_rcs" in
+            0) ;;
+            2)
+              fail "resume_rc_tag_missing" "version ${VERSION} has no v${VERSION}-rcN tag on origin; there is no RC to resume."
+              ;;
+            *)
+              fail "resume_rc_tag_query_failed" "Could not query v${VERSION}-rc* tags (git ls-remote rc=${resume_rcs}); refusing to resume on an unknown tag state."
+              ;;
+          esac
+          RC_NAMES="$(printf '%s\n' "$resume_listing" | awk -F'\t' 'NF == 2 { ref = $2; sub(/\^\{\}$/, "", ref); sub(/^refs\/tags\//, "", ref); print ref }' | sort -u)"
+          if [ -z "$RC_NAMES" ]; then
+            fail "resume_rc_tag_missing" "version ${VERSION} has no v${VERSION}-rcN tag on origin; there is no RC to resume."
+          fi
+          # FAR-2745 (B1): same commit-keyed predicate as resolve-target. Older
+          # RC tags at other commits (an earlier recut) are irrelevant; two tags
+          # at the SAME commit is the ambiguity that refuses a resume.
+          RC_TAG_COMMITS="$(printf '%s\n' "$resume_listing" | awk -F'\t' '{ ref = $2; if (ref ~ /\^\{\}$/) { sha = $1; sub(/\^\{\}$/, "", ref); sub(/^refs\/tags\//, "", ref); print ref " " sha } }' | sort -u)"
+          RC_AT_TARGET="$(printf '%s\n' "$RC_TAG_COMMITS" | awk -v sha="$TARGET_SHA" 'NF == 2 && $2 == sha { print $1 }' | sort -u)"
+          RC_AT_TARGET_COUNT="$(printf '%s\n' "$RC_AT_TARGET" | awk 'NF { n++ } END { print n + 0 }')"
+          if [ "$RC_AT_TARGET_COUNT" -eq 0 ]; then
+            if [ -z "$RC_TAG_COMMITS" ]; then
+              fail "resume_rc_tag_not_annotated" "None of the v${VERSION}-rc* tags on origin ($(printf '%s' "$RC_NAMES" | tr '\n' ' ')) is an annotated tag; cut/recut publish annotated RC tags, so a resume cannot prove which commit they name."
+            fi
+            fail "resume_rc_tag_mismatch" "No v${VERSION}-rc* tag on origin points at the requested cut commit ${TARGET_SHA} (found: $(printf '%s' "$RC_TAG_COMMITS" | tr '\n' ' ')). A different cut commit is a different release: a resume never crosses a version bump or a recut."
+          fi
+          if [ "$RC_AT_TARGET_COUNT" -gt 1 ]; then
+            fail "resume_rc_tag_ambiguous" "version ${VERSION} has ${RC_AT_TARGET_COUNT} RC tags on origin ($(printf '%s' "$RC_AT_TARGET" | tr '\n' ' ')) pointing at the same cut commit ${TARGET_SHA}; a resume cannot say which tag it is reusing. Delete the duplicate tag or cut a new RC."
+          fi
+          RC_TAG="$(printf '%s\n' "$RC_AT_TARGET" | awk 'NF { print; exit }')"
+          if ! git cat-file -e "${TARGET_SHA}^{commit}" 2>/dev/null; then
+            if ! git fetch --quiet origin "$TARGET_SHA"; then
+              fail "resume_target_fetch_failed" "Could not fetch the resumed cut commit ${TARGET_SHA}; refusing to publish a tree this job did not fetch."
+            fi
+          fi
+          if ! git cat-file -e "${TARGET_SHA}^{commit}" 2>/dev/null; then
+            fail "resume_target_missing" "The resumed cut commit ${TARGET_SHA} is not present in the release checkout; refusing to publish an unspecified tree."
+          fi
+          if ! git checkout --detach "$TARGET_SHA"; then
+            fail "resume_checkout_failed" "Could not check out the resumed cut commit ${TARGET_SHA}; refusing to publish from any other tree."
+          fi
+          if [ "$(git rev-parse HEAD)" != "$TARGET_SHA" ]; then
+            fail "resume_checkout_mismatch" "The release job checked out $(git rev-parse HEAD) but the resumed cut commit is ${TARGET_SHA}; refusing to publish the wrong commit."
+          fi
+          echo "::notice::Resume (${MODE}): reusing the existing RC tag ${RC_TAG} at ${TARGET_SHA}. No tag is created, moved or deleted."
+          echo "rc_tag=${RC_TAG}" >> "$GITHUB_OUTPUT"
+          echo "cut_sha=${TARGET_SHA}" >> "$GITHUB_OUTPUT"
 
       # -----------------------------------------------------------------------
       # CUT: freeze main at the exact cut commit BEFORE the long schema proof
@@ -1399,6 +1673,10 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           MODE: ${{ inputs.mode }}
           CUT_SHA: ${{ steps.cut-commit.outputs.cut_sha }}
+          # FAR-2745: a resumed cut skips the bump-PR preparation step, so its
+          # exact commit comes from the proven RC tag instead. Read both through
+          # env and select explicitly - never an `||` chain across skipped steps.
+          RESUME_CUT_SHA: ${{ steps.resume-proof.outputs.cut_sha }}
           # FAR-2752: the single resolved target. `cut` proves its own merged
           # bump commit (CUT_SHA); a recut proves exactly the commit it will
           # tag, resolved once by resolve-target. This step never re-resolves
@@ -1408,7 +1686,7 @@ jobs:
         run: |
           set -euo pipefail
           if [ "$MODE" = "cut" ]; then
-            TARGET_SHA="${CUT_SHA:-}"
+            TARGET_SHA="${CUT_SHA:-${RESUME_CUT_SHA:-}}"
             if [ -z "$TARGET_SHA" ]; then
               echo "::error::Cut preparation produced no exact merged commit SHA."
               exit 1
@@ -1795,7 +2073,9 @@ jobs:
       # -----------------------------------------------------------------------
       - name: Cut release candidate and freeze main
         id: cut
-        if: inputs.mode == 'cut'
+        # FAR-2745: a resume reuses the existing RC tag. It never mints a new one
+        # and never moves the freeze, so this step is skipped entirely.
+        if: inputs.mode == 'cut' && inputs.resume != true
         env:
           GH_TOKEN: ${{ github.token }}
           RELEASE_MARKER_TOKEN: ${{ secrets.RELEASE_MARKER_TOKEN }}
@@ -1929,7 +2209,10 @@ jobs:
       # -----------------------------------------------------------------------
       - name: Recut from current main
         id: recut
-        if: inputs.mode == 'recut'
+        # FAR-2745: a resumed recut reuses the existing RC tag for its cut commit
+        # instead of tagging the next RC, so it never creates a tag or moves the
+        # freeze here.
+        if: inputs.mode == 'recut' && inputs.resume != true
         env:
           GH_TOKEN: ${{ github.token }}
           RELEASE_MARKER_TOKEN: ${{ secrets.RELEASE_MARKER_TOKEN }}
@@ -2511,11 +2794,19 @@ jobs:
         if: inputs.mode == 'recut'
         env:
           RC_TAG: ${{ steps.recut.outputs.rc_tag }}
+          # FAR-2745: a resumed recut created no tag in this run; the proven
+          # existing tag is the checkout source.
+          RESUME_RC_TAG: ${{ steps.resume-proof.outputs.rc_tag }}
         shell: bash
         run: |
           set -euo pipefail
-          git checkout --detach "$RC_TAG"
-          echo "Publishing from RC commit $(git rev-parse --short HEAD) tagged ${RC_TAG}"
+          TAG="${RESUME_RC_TAG:-${RC_TAG:-}}"
+          if [ -z "$TAG" ]; then
+            echo "::error::No RC tag is available to publish a recut from; refusing to publish an unspecified commit."
+            exit 1
+          fi
+          git checkout --detach "$TAG"
+          echo "Publishing from RC commit $(git rev-parse --short HEAD) tagged ${TAG}"
 
       # -----------------------------------------------------------------------
       # Publish container images (cut and recut)
@@ -2528,7 +2819,13 @@ jobs:
       # on the seeded profile for the whole release.
       - name: Publish runner image and bake its digest
         id: publish_runner_image
-        if: inputs.mode == 'cut' || inputs.mode == 'recut'
+        # FAR-2745: a resume reuses the runner image already published at the
+        # existing RC tag (proved by the resume-images step below) and never
+        # rebuilds it. The cut/recut steps that mint RC_TAG are themselves
+        # skipped on a resume, so an unguarded rebuild here would push new
+        # bytes under an empty tag; resume_images supplies the proven digest
+        # to the job outputs instead.
+        if: (inputs.mode == 'cut' || inputs.mode == 'recut') && inputs.resume != true
         env:
           GH_TOKEN: ${{ github.token }}
           RC_TAG: ${{ steps.cut.outputs.rc_tag || steps.recut.outputs.rc_tag }}
@@ -2596,7 +2893,9 @@ jobs:
       # -----------------------------------------------------------------------
       - name: Publish container images to GHCR
         id: publish_images
-        if: inputs.mode == 'cut' || inputs.mode == 'recut'
+        # FAR-2745: a resume reuses the images already published at the existing
+        # RC tag (proved by the resume-images step below) and never rebuilds them.
+        if: (inputs.mode == 'cut' || inputs.mode == 'recut') && inputs.resume != true
         env:
           GH_TOKEN: ${{ github.token }}
           RC_TAG: ${{ steps.cut.outputs.rc_tag || steps.recut.outputs.rc_tag }}
@@ -2699,6 +2998,84 @@ jobs:
             fi
             echo "${output_name}=${digest}" >> "$GITHUB_OUTPUT"
             echo "$img=ghcr.io/$image_name@$digest"
+           done
+
+      # -----------------------------------------------------------------------
+      # FAR-2745 resume: reuse the images that already exist at the existing RC
+      # tag. A resume must never rebuild the expensive/immutable outputs, so each
+      # image must be present AND its build provenance must verify against the
+      # resolved digest. Anything else fails closed - a missing or unproven image
+      # is never silently rebuilt.
+      # -----------------------------------------------------------------------
+      - name: Reuse the existing RC images after proving them (resume only)
+        id: resume_images
+        if: (inputs.mode == 'cut' || inputs.mode == 'recut') && inputs.resume == true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ inputs.version }}
+          RC_TAG: ${{ steps.resume-proof.outputs.rc_tag }}
+          REGISTRY_USER: ${{ github.actor }}
+          IMAGE_NAMESPACE: farnalabs/farna-control
+        shell: bash
+        run: |
+          set -euo pipefail
+          TAG="${RC_TAG}"
+          if [ -z "$TAG" ]; then
+            echo "::error::No proven RC tag is available to resume; refusing to reuse images from an unknown tag."
+            exit 1
+          fi
+          case "$TAG" in
+            v"${VERSION}"-rc[0-9]*) ;;
+            *)
+              echo "::error::resume tag '${TAG}' is not an immutable v${VERSION}-rcN tag; refusing to reuse images."
+              exit 1
+              ;;
+          esac
+
+          echo "${GH_TOKEN}" | docker login ghcr.io -u "$REGISTRY_USER" --password-stdin
+
+          for img in all-in-one backend frontend runner-opencode; do
+            case "$img" in
+              all-in-one) image_name="$IMAGE_NAMESPACE"; output_name=all_in_one_digest ;;
+              backend) image_name="$IMAGE_NAMESPACE/backend"; output_name=backend_digest ;;
+              frontend) image_name="$IMAGE_NAMESPACE/frontend"; output_name=frontend_digest ;;
+              runner-opencode) image_name="$IMAGE_NAMESPACE/runner-opencode"; output_name=runner_opencode_digest ;;
+              *)
+                echo "::error::unsupported image key during resume: $img"
+                exit 1
+                ;;
+            esac
+
+            reference="ghcr.io/$image_name:$TAG"
+            inspect_rc=0
+            inspect_out="$(docker buildx imagetools inspect "$reference" --format '{{json .Manifest.Digest}}' 2>&1)" || inspect_rc=$?
+            if [ "$inspect_rc" -ne 0 ]; then
+              echo "::error::Resume requires ${reference} to already exist, but it could not be inspected (exit ${inspect_rc}): $(printf '%s' "$inspect_out" | tr '\n' ' ')"
+              exit 1
+            fi
+            digest="$(printf '%s' "$inspect_out" | tr -d '"')"
+            if [[ ! "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+              echo "::error::Resume found an invalid digest for ${reference}: '${digest}' - refusing to reuse unproven image bytes."
+              exit 1
+            fi
+            subject="oci://ghcr.io/$image_name@$digest"
+            # FAR-2745 (C1): the reused bytes are pinned by the immutable tag and
+            # the signer, NOT by a source digest. The digest is read from the
+            # v<version>-rcN tag whose identity resume-proof re-proved, and
+            # --signer-workflow proves release-unified.yml produced the
+            # attestation. --source-digest is deliberately absent: an
+            # attestation's recorded source digest is the ATTESTING RUN's
+            # github.sha (the main commit at dispatch), never the version-bump
+            # merge commit that becomes the cut commit, so it can never equal
+            # the cut commit and would fail every cut resume.
+            if ! gh attestation verify "$subject" \
+              --repo "${GITHUB_REPOSITORY}" \
+              --signer-workflow farnalabs/farna-control/.github/workflows/release-unified.yml; then
+              echo "::error::Resume cannot prove release-unified.yml build provenance for ${subject}; refusing to reuse it. Fix the failing stage or cut a new RC - never resume over unproven bytes."
+              exit 1
+            fi
+            echo "${output_name}=${digest}" >> "$GITHUB_OUTPUT"
+            echo "Reused $img: ${subject} (attestation verified)"
           done
 
       # -----------------------------------------------------------------------
@@ -2709,10 +3086,20 @@ jobs:
         if: inputs.mode == 'cut' || inputs.mode == 'recut'
         env:
           GH_TOKEN: ${{ github.token }}
-          RC_TAG: ${{ steps.cut.outputs.rc_tag || steps.recut.outputs.rc_tag }}
+          CUT_RC_TAG: ${{ steps.cut.outputs.rc_tag }}
+          RECUT_RC_TAG: ${{ steps.recut.outputs.rc_tag }}
+          # FAR-2745: a resume created no tag in this run; the proven existing
+          # tag is the dispatch identity. Read the three through env and select
+          # in the shell rather than an `||` chain across skipped steps.
+          RESUME_RC_TAG: ${{ steps.resume-proof.outputs.rc_tag }}
         shell: bash
         run: |
           set -euo pipefail
+          RC_TAG="${RESUME_RC_TAG:-}${CUT_RC_TAG:-}${RECUT_RC_TAG:-}"
+          if [ -z "$RC_TAG" ]; then
+            echo "::error::No RC tag is available to deploy and validate; refusing to dispatch an unspecified release."
+            exit 1
+          fi
 
           # The release freeze pauses merges only. It must not prevent the
           # forced deploy that puts this RC into the production soak.
@@ -3084,12 +3471,16 @@ jobs:
           MODE: ${{ inputs.mode }}
           CUT_RC_TAG: ${{ steps.cut.outputs.rc_tag }}
           RECUT_RC_TAG: ${{ steps.recut.outputs.rc_tag }}
+          # FAR-2745: a resumed run created no tag above; its proven existing RC
+          # tag and exact cut commit are the published identity.
+          RESUME_RC_TAG: ${{ steps.resume-proof.outputs.rc_tag }}
           CUT_SHA: ${{ steps.cut.outputs.cut_sha }}
+          RESUME_CUT_SHA: ${{ steps.resume-proof.outputs.cut_sha }}
           TARGET_SHA: ${{ needs.resolve-target.outputs.target_sha }}
           TARGET_PINNED: ${{ needs.resolve-target.outputs.target_pinned }}
         run: |
           set -euo pipefail
-          rc_tag="${CUT_RC_TAG:-}${RECUT_RC_TAG:-}"
+          rc_tag="${RESUME_RC_TAG:-}${CUT_RC_TAG:-}${RECUT_RC_TAG:-}"
           echo "rc_tag=${rc_tag}" >> "$GITHUB_OUTPUT"
           # FAR-2752: the published target must be the commit the RC tag actually
           # points at. `cut` tags the merge commit of its version-bump PR - a
@@ -3098,11 +3489,12 @@ jobs:
           # origin/main sample. A recut (and only a recut) publishes the single
           # resolved target it validated, which may be pinned.
           if [ "${MODE:-}" = "cut" ]; then
-            if [ -z "${CUT_SHA:-}" ]; then
+            cut_sha="${CUT_SHA:-${RESUME_CUT_SHA:-}}"
+            if [ -z "${cut_sha:-}" ]; then
               echo "::error::cut produced no exact merged commit SHA to record as the release target."
               exit 1
             fi
-            target_sha="${CUT_SHA}"
+            target_sha="${cut_sha}"
             target_pinned="false"
           else
             target_sha="${TARGET_SHA:-}"
@@ -3113,6 +3505,255 @@ jobs:
             echo "target_pinned=${target_pinned}"
           } >> "$GITHUB_OUTPUT"
           echo "Release candidate tag exposed to dependent jobs: '${rc_tag}' (target ${target_sha}, pinned=${target_pinned})"
+
+  # ---------------------------------------------------------------------------
+  # FAR-2745 resume: the immutable release artefact set.
+  #
+  # A cut/recut that fails after its RC tag exists must never rebuild the
+  # notarized DMGs or the Linux bundle. The completing run stores the immutable
+  # final set (Linux bundle tarball, both notarized macOS DMGs, the compose
+  # bundle, the validated .deb, and the cross-platform SHA256SUMS plus the
+  # signed RELEASE_MANIFEST.json/.sig) under ONE exact Actions cache key,
+  # `release-final-artefacts-<version>-<cut-commit>` (see attest-artefacts
+  # below; cache keys are immutable, so the original bytes are never
+  # overwritten).
+  #
+  # This job - resume-only - restores exactly that key (no restore-keys, so a
+  # near miss can never substitute another release's bytes), PROVES the bytes
+  # belong to this release and to nothing else, and re-uploads them under the
+  # exact artefact names the downstream jobs already download. Everything after
+  # this point (final-release-manifest, the notarization-ticket gate,
+  # attest-artefacts, publish-release) therefore runs unchanged and still
+  # verifies every byte it publishes.
+  #
+  # A cache miss, an unproven byte or a mismatched manifest is a HARD failure
+  # here: a resume must never degrade into a silent rebuild, and must never
+  # proceed on bytes it cannot attribute to this cut commit.
+  # ---------------------------------------------------------------------------
+  resume-artefacts:
+    name: Restore and prove the immutable release artefacts (resume only)
+    needs: [release]
+    if: (inputs.mode == 'cut' || inputs.mode == 'recut') && inputs.resume == true
+    runs-on: ubicloud-standard-2
+    # Restores ~1 GB (two ~400 MB DMGs dominate), proves it and re-uploads it.
+    timeout-minutes: 60
+    permissions:
+      contents: read
+      # `gh attestation verify` reads this repository's attestations.
+      attestations: read
+    outputs:
+      # Only ever 'true': this job fails closed on a cache miss and on any
+      # unproven byte, and this output is written only after every restored
+      # artefact has been proved and re-uploaded. Consumers may skip the rebuild
+      # on nothing weaker than this value.
+      proven_hit: ${{ steps.prove.outputs.proven_hit }}
+    steps:
+      # The cached set covers the Alpha Linux + macOS artefacts only, so a
+      # Windows-scoped release cannot be resumed from it - say so loudly rather
+      # than publish a set the signed manifest cannot fully cover.
+      - name: Refuse a Windows-scoped resume
+        if: inputs.include_windows
+        shell: bash
+        run: |
+          set -euo pipefail
+          echo "::error::[resume_windows_unsupported] resume=true is not supported with include_windows=true: the cached immutable set covers the Alpha Linux + macOS artefacts only, so the signed Windows installer cannot be reused. Cut or recut a new RC to rebuild it."
+          exit 1
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # The proven existing RC tag: the trust store and the manifest helpers
+          # are read from the same tree the artefacts were built from.
+          ref: ${{ needs.release.outputs.rc_tag }}
+          persist-credentials: false
+
+      - name: Restore the immutable release artefact set (exact key only)
+        id: restore
+        uses: actions/cache/restore@0400d5f644dc74513175e3cd8d07132dd4860809 # v4.2.4
+        with:
+          # ONE exact key per (version, cut commit). Deliberately no
+          # restore-keys: an approximate match could hand this run a different
+          # release's bytes. A miss is reported by the dedicated fail-closed
+          # step below, which names the key and the cause.
+          key: release-final-artefacts-${{ inputs.version }}-${{ needs.release.outputs.target_sha }}
+          path: release-final-artefacts
+
+      - name: Fail closed when the immutable artefact set is not cached
+        if: inputs.resume == true && steps.restore.outputs.cache-hit != 'true'
+        shell: bash
+        env:
+          VERSION: ${{ inputs.version }}
+          CUT_SHA: ${{ needs.release.outputs.target_sha }}
+        run: |
+          set -euo pipefail
+          key="release-final-artefacts-${VERSION}-${CUT_SHA}"
+          echo "::error::[resume_artefact_cache_miss] The immutable release artefact set is not in the Actions cache under the exact key '${key}' (version ${VERSION}, cut commit ${CUT_SHA}). A resume reuses the already-built, already-attested artefacts and never rebuilds them. The entry can be missing because the repository shares a 10 GB Actions cache budget and an older entry was evicted. Cut or recut a new RC to rebuild the notarized DMGs and the bundle."
+          exit 1
+
+      - uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78
+        with:
+          python-version: "3.12"
+          enable-cache: true
+
+      # Proof 1-3 of the documentation's "Nothing is reused on trust": the
+      # signed manifest verifies against the checked-in trust store, every
+      # artefact hashes to its manifest entry, SHA256SUMS agrees with the
+      # manifest, and the manifest's `generated_at` is this resume's cut commit.
+      - name: Verify the restored manifest signature, cut commit and checksums
+        env:
+          VERSION: ${{ inputs.version }}
+          CUT_SHA: ${{ needs.release.outputs.target_sha }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          uv run --no-project --no-sync --no-build python - <<'PY'
+          import json
+          import os
+          import sys
+          from pathlib import Path
+
+          sys.path.insert(0, "backend/src")
+          from farna.launcher import manifest as m
+
+          root = Path("release-final-artefacts")
+          version = os.environ["VERSION"]
+          cut_sha = os.environ["CUT_SHA"]
+          signature = m.read_signature_file(root / "RELEASE_MANIFEST.json.sig")
+          # The trust store's own current key is the expectation - never a
+          # duplicated literal that can drift from the checked-in store.
+          expected_key_id = m._KEY_ID_CURRENT
+          if signature["key_id"] != expected_key_id:
+              raise SystemExit(
+                  f"restored manifest signature key_id {signature['key_id']!r} is not the checked-in trust store's current key {expected_key_id!r}"
+              )
+          body = json.loads((root / "RELEASE_MANIFEST.json").read_bytes())
+          # verify_release_from_files re-checks the signature AND every artefact
+          # digest recorded in the manifest, so the bytes on disk are the bytes
+          # the manifest describes.
+          verified = m.verify_release_from_files(
+              manifest_path=root / "RELEASE_MANIFEST.json",
+              signature_path=root / "RELEASE_MANIFEST.json.sig",
+              artifacts_root=root,
+          )
+          if verified.release != f"bundle-v{version}":
+              raise SystemExit(f"restored manifest release is {verified.release!r}, not the requested version")
+          if body.get("generated_at") != cut_sha:
+              raise SystemExit(
+                  f"restored manifest generated_at {body.get('generated_at')!r} is not the resumed cut commit {cut_sha!r}: these bytes belong to a different release"
+              )
+          sums = {}
+          for line in (root / "SHA256SUMS").read_text(encoding="utf-8").splitlines():
+              digest, _, name = line.partition("  ")
+              if name:
+                  sums[name] = digest
+          for name, (expected, _version) in verified.artifact_checksums.items():
+              if sums.get(name) != expected:
+                  raise SystemExit(
+                      f"SHA256SUMS disagrees with the signed manifest for {name!r}: {sums.get(name)!r} != {expected!r}"
+                  )
+          print(f"restored manifest verified under checked-in key {signature['key_id']} for cut commit {cut_sha}")
+          PY
+          (cd release-final-artefacts && sha256sum --check --strict SHA256SUMS)
+
+      # Proof 4: every restored file carries a build-provenance attestation
+      # created by this workflow. A file with no verifiable attestation is a
+      # hard failure - never a warning, because publishing it would publish
+      # bytes of unknown origin.
+      - name: Verify a build provenance attestation for every restored artefact
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ inputs.version }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          for artefact in \
+            "farna-control-${VERSION}-linux-amd64.tar.gz" \
+            "FarnaControl-${VERSION}-macos-arm64.dmg" \
+            "FarnaControl-${VERSION}-macos-x86_64.dmg" \
+            "farna-control-${VERSION}-compose.tar.gz" \
+            "farna-control_${VERSION}_amd64.deb" \
+            SHA256SUMS \
+            RELEASE_MANIFEST.json \
+            RELEASE_MANIFEST.json.sig; do
+            test -s "release-final-artefacts/${artefact}"
+            gh attestation verify "release-final-artefacts/${artefact}" \
+              --repo farnalabs/farna-control \
+              --signer-workflow farnalabs/farna-control/.github/workflows/release-unified.yml
+          done
+
+      # The .deb is re-packaged beside its own checksum for linux-deb.yml's
+      # consumers; the final set stores only the package itself. Re-derive the
+      # sidecar from the sha256sum-verified bytes rather than assuming one.
+      - name: Re-derive the .deb checksum sidecar from the proven bytes
+        env:
+          VERSION: ${{ inputs.version }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          deb="farna-control_${VERSION}_amd64.deb"
+          test -s "release-final-artefacts/${deb}"
+          (cd release-final-artefacts && sha256sum "${deb}" > "${deb}.sha256")
+
+      # Upload under the EXACT artefact names the downstream jobs already
+      # download, so bundle / linux-deb / macOS consumers need no change. The
+      # cross-platform SHA256SUMS and signed manifest are regenerated by
+      # final-release-manifest from these bytes, so the bundle artefact carries
+      # only the tarball it consumes.
+      - name: Re-upload the proven Linux bundle as bundle-artefacts-amd64
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: bundle-artefacts-amd64
+          path: release-final-artefacts/farna-control-${{ inputs.version }}-linux-amd64.tar.gz
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Re-upload the proven .deb under its release artefact name
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: farna-control-deb-${{ inputs.version }}-amd64
+          path: |
+            release-final-artefacts/farna-control_${{ inputs.version }}_amd64.deb
+            release-final-artefacts/farna-control_${{ inputs.version }}_amd64.deb.sha256
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Re-upload the proven macOS arm64 installer
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: macos-installer-${{ inputs.version }}-arm64
+          path: release-final-artefacts/FarnaControl-${{ inputs.version }}-macos-arm64.dmg
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Re-upload the proven macOS x86_64 installer
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: macos-installer-${{ inputs.version }}-x86_64
+          path: release-final-artefacts/FarnaControl-${{ inputs.version }}-macos-x86_64.dmg
+          if-no-files-found: error
+          retention-days: 30
+
+      # Written LAST: proven_hit is only ever emitted once the whole restored
+      # set has been proved AND re-uploaded, so no consumer can skip a rebuild
+      # on a partially restored set.
+      - name: Prove the restored artefact set is complete
+        id: prove
+        shell: bash
+        env:
+          VERSION: ${{ inputs.version }}
+        run: |
+          set -euo pipefail
+          for artefact in \
+            "farna-control-${VERSION}-linux-amd64.tar.gz" \
+            "FarnaControl-${VERSION}-macos-arm64.dmg" \
+            "FarnaControl-${VERSION}-macos-x86_64.dmg" \
+            "farna-control-${VERSION}-compose.tar.gz" \
+            "farna-control_${VERSION}_amd64.deb" \
+            SHA256SUMS \
+            RELEASE_MANIFEST.json \
+            RELEASE_MANIFEST.json.sig; do
+            test -s "release-final-artefacts/${artefact}"
+          done
+          echo "proven_hit=true" >> "$GITHUB_OUTPUT"
 
   # ---------------------------------------------------------------------------
 
@@ -3126,8 +3767,20 @@ jobs:
   # ---------------------------------------------------------------------------
   bundle:
     name: Build and sign release bundle
-    needs: release
-    if: inputs.mode == 'cut' || inputs.mode == 'recut'
+    needs: [release, resume-artefacts]
+    # FAR-2745 (M3): a resume NEVER builds. `inputs.resume != true` makes the
+    # builders unconditionally skipped whenever this run is a resume - whether
+    # the resume job proved the cache or not (a failed resume must not fall back
+    # to a silent rebuild of the notarized DMGs). The proven-hit skip is no
+    # longer needed here: on a proven resume the whole job is already skipped.
+    # `always()` is required because resume-artefacts is skipped on a normal
+    # cut/recut; the release-success guard that `success()` used to imply is
+    # stated explicitly. Every non-resumed cut/recut builds exactly as before.
+    if: >-
+      always() &&
+      (inputs.mode == 'cut' || inputs.mode == 'recut') &&
+      needs.release.result == 'success' &&
+      inputs.resume != true
     uses: ./.github/workflows/bundle-release.yml
     with:
       version: ${{ inputs.version }}
@@ -3146,8 +3799,18 @@ jobs:
   # ---------------------------------------------------------------------------
   linux-deb:
     name: Build and validate the .deb
-    needs: [release, bundle]
-    if: (inputs.mode == 'cut' || inputs.mode == 'recut') && needs.bundle.result == 'success'
+    needs: [release, bundle, resume-artefacts]
+    # FAR-2745 (M3): a resume never builds the .deb; it is restored from the
+    # immutable cache. `inputs.resume != true` skips this on ANY resume (proved
+    # or not), so a failed resume can never trigger a rebuild. On a plain
+    # cut/recut bundle must have succeeded, hence the explicit guard that
+    # `success()` used to imply once `always()` neutralises the skipped need.
+    if: >-
+      always() &&
+      (inputs.mode == 'cut' || inputs.mode == 'recut') &&
+      needs.release.result == 'success' &&
+      needs.bundle.result == 'success' &&
+      inputs.resume != true
     uses: ./.github/workflows/linux-deb.yml
     with:
       version: ${{ inputs.version }}
@@ -3159,7 +3822,10 @@ jobs:
   windows-native-artifacts:
     name: Build native Windows payload
     needs: release
-    if: (inputs.mode == 'cut' || inputs.mode == 'recut') && inputs.include_windows
+    # FAR-2745 (M3): a resume never builds; a Windows-scoped resume is refused
+    # outright in resume-artefacts (the cached set is Alpha Linux+macOS only),
+    # so the builder must never run on a resume either.
+    if: (inputs.mode == 'cut' || inputs.mode == 'recut') && inputs.include_windows && inputs.resume != true
     permissions:
       contents: read
       id-token: write
@@ -3174,7 +3840,8 @@ jobs:
   windows-installer:
     name: Build and sign Windows installer
     needs: [release, bundle, windows-native-artifacts]
-    if: (inputs.mode == 'cut' || inputs.mode == 'recut') && inputs.include_windows
+    # FAR-2745 (M3): a resume never builds - see windows-native-artifacts.
+    if: (inputs.mode == 'cut' || inputs.mode == 'recut') && inputs.include_windows && inputs.resume != true
     # The reusable workflow declares OIDC and attestation permissions for its
     # non-dry-run signing/attestation jobs. Permissions cannot be elevated
     # across a reusable-workflow boundary, so grant the caller the maximum
@@ -3197,8 +3864,18 @@ jobs:
   # ---------------------------------------------------------------------------
   macos-installer:
     name: Build and notarize macOS ${{ matrix.architecture }} installer
-    needs: [release, bundle]
-    if: inputs.mode == 'cut' || inputs.mode == 'recut'
+    needs: [release, bundle, resume-artefacts]
+    # FAR-2745 (M3): a resume NEVER rebuilds the notarized DMGs - that is the
+    # single most expensive output and the exact waste this path exists to
+    # prevent. `inputs.resume != true` skips this on ANY resume (proved or not),
+    # so a failed resume can never fall back to a silent rebuild. On a plain
+    # cut/recut it runs exactly as before (bundle must have succeeded).
+    if: >-
+      always() &&
+      (inputs.mode == 'cut' || inputs.mode == 'recut') &&
+      needs.release.result == 'success' &&
+      needs.bundle.result == 'success' &&
+      inputs.resume != true
     strategy:
       fail-fast: false
       matrix:
@@ -3229,19 +3906,33 @@ jobs:
   # ---------------------------------------------------------------------------
   final-release-manifest:
     name: Generate final release manifest
-    needs: [release, bundle, linux-deb, macos-installer, windows-installer]
+    needs: [release, resume-artefacts, bundle, linux-deb, macos-installer, windows-installer]
     # `windows-installer` is intentionally skipped on the default Alpha path.
     # `always()` makes that skipped need visible to this condition, while every
-    # required job remains explicitly fail-closed: release, bundle and macOS
-    # must succeed, and Windows must succeed when opted in (or be skipped when
-    # it is intentionally out of scope).
+    # required job remains explicitly fail-closed: release must succeed and the
+    # three build jobs must succeed.
+    #
+    # FAR-2745: `skipped` is accepted for bundle/linux-deb/macos-installer ONLY
+    # in the resumed case - i.e. only when the resume job itself SUCCEEDED and
+    # emitted proven_hit=true, so a skipped build can never stand in for an
+    # unproven one. A failed resume leaves resume-artefacts.result != 'success',
+    # which satisfies neither branch and refuses the manifest.
     if: >-
       always() &&
       (inputs.mode == 'cut' || inputs.mode == 'recut') &&
       needs.release.result == 'success' &&
-      needs.bundle.result == 'success' &&
-      needs.linux-deb.result == 'success' &&
-      needs.macos-installer.result == 'success' &&
+      (
+        (inputs.resume == true &&
+         needs.resume-artefacts.result == 'success' &&
+         needs.resume-artefacts.outputs.proven_hit == 'true' &&
+         needs.bundle.result == 'skipped' &&
+         needs.linux-deb.result == 'skipped' &&
+         needs.macos-installer.result == 'skipped') ||
+        (needs.resume-artefacts.result == 'skipped' &&
+         needs.bundle.result == 'success' &&
+         needs.linux-deb.result == 'success' &&
+         needs.macos-installer.result == 'success')
+      ) &&
       ((inputs.include_windows && needs.windows-installer.result == 'success') ||
        (!inputs.include_windows && needs.windows-installer.result == 'skipped'))
     runs-on: ubicloud-standard-2
@@ -3284,9 +3975,17 @@ jobs:
       # FAR-2579 - the validated .deb. Downloaded beside (not into)
       # release-artefacts so only the package itself joins the release set; its
       # own .sha256 is checked here and the release SHA256SUMS below covers it.
+      #
+      # FAR-2745 (C1): download by the LITERAL artefact name the producer
+      # (linux-deb.yml, and the resume job's re-upload) always uses, never by
+      # `needs.linux-deb.outputs.deb_artifact`. On a resume `linux-deb` is
+      # skipped, so that output is EMPTY, and an empty `name:` makes
+      # actions/download-artifact fetch EVERY artefact into per-artefact
+      # subdirectories - the flat `sha256sum --check sha256` below would then
+      # never find the .deb and no manifest could ever be produced.
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: ${{ needs.linux-deb.outputs.deb_artifact }}
+          name: farna-control-deb-${{ inputs.version }}-amd64
           path: deb-artefacts
       - name: Stage the validated .deb into the release set
         env:
@@ -3521,7 +4220,11 @@ jobs:
   # ---------------------------------------------------------------------------
   publish-release:
     name: Create GitHub Release
-    needs: [release, final-release-manifest, attest-artefacts, linux-deb, macos-installer, verify-notarization-tickets]
+    # FAR-2745 (C2): `resume-artefacts` is a need so the dependency guard can see
+    # whether this run is a PROVEN resume (its result and proven_hit output),
+    # which is the only state in which a skipped linux-deb / macos-installer is
+    # legitimate. On a normal cut/recut that job is skipped and does not matter.
+    needs: [release, resume-artefacts, final-release-manifest, attest-artefacts, linux-deb, macos-installer, verify-notarization-tickets]
     # FAR-2573: the ticket gate above is a hard need. If it could not run to a
     # conclusion the publication state is UNKNOWN, so the job fails closed in
     # its dependency guard; if it ran and found no ticket, publication is HELD
@@ -3568,24 +4271,60 @@ jobs:
           LINUX_DEB_RESULT: ${{ needs.linux-deb.result }}
           MACOS_RESULT: ${{ needs.macos-installer.result }}
           NOTARIZATION_RESULT: ${{ needs.verify-notarization-tickets.result }}
+          # FAR-2745 (C2): a proven resume skips the two build jobs, so their
+          # `skipped` result is acceptable ONLY here - bound to a SUCCESSFUL
+          # resume job that emitted proven_hit=true. Any other state must still
+          # be `success`.
+          RESUME: ${{ inputs.resume }}
+          RESUME_RESULT: ${{ needs.resume-artefacts.result }}
+          PROVEN_HIT: ${{ needs.resume-artefacts.outputs.proven_hit }}
         shell: bash
         run: |
           set -euo pipefail
           # macos-installer is a reusable workflow call; its conclusion is the
           # called workflow's overall conclusion. On a healthy run the API
-          # reports 'success'. Accept only 'success' for every dependency.
+          # reports 'success'.
           #
           # verify-notarization-tickets must also have succeeded: if it could
           # not report a verdict, the ticket state is UNKNOWN and publishing
           # unverified bytes is exactly the FAR-2573 defect. A missing ticket is
           # a *reported* 'false' from that job, never a failed result.
-          for job in "release=$RELEASE_RESULT" "final-release-manifest=$MANIFEST_RESULT" "attest-artefacts=$ATTEST_RESULT" "linux-deb=$LINUX_DEB_RESULT" "macos-installer=$MACOS_RESULT" "verify-notarization-tickets=$NOTARIZATION_RESULT"; do
+          #
+          # FAR-2745 (C2): `linux-deb` and `macos-installer` are DELIBERATELY
+          # skipped on a proven resume - their proven bytes were restored from
+          # the immutable cache by `resume-artefacts` instead of rebuilt. So
+          # their result may be `skipped` ONLY when the resume job itself
+          # SUCCEEDED with proven_hit=true; otherwise it must be `success`, and
+          # a failed resume satisfies neither. Mirror this two-branch shape in
+          # final-release-manifest.
+          is_proven_resume=false
+          if [ "${RESUME:-false}" = "true" ] && [ "${RESUME_RESULT:-}" = "success" ] && [ "${PROVEN_HIT:-}" = "true" ]; then
+            is_proven_resume=true
+          fi
+
+          # Jobs that must always have succeeded, resume or not.
+          for job in "release=$RELEASE_RESULT" "final-release-manifest=$MANIFEST_RESULT" "attest-artefacts=$ATTEST_RESULT" "verify-notarization-tickets=$NOTARIZATION_RESULT"; do
             name="${job%%=*}"
             result="${job#*=}"
             if [ "$result" != "success" ]; then
               echo "::error::Publication dependency '$name' did not succeed (result: $result) - refusing to publish."
               exit 1
             fi
+          done
+
+          # Build jobs that a PROVEN resume legitimately skips.
+          for job in "linux-deb=$LINUX_DEB_RESULT" "macos-installer=$MACOS_RESULT"; do
+            name="${job%%=*}"
+            result="${job#*=}"
+            if [ "$result" = "success" ]; then
+              continue
+            fi
+            if [ "$result" = "skipped" ] && [ "$is_proven_resume" = "true" ]; then
+              echo "Publication dependency '$name' is skipped by a proven resume (its proven bytes were restored from the immutable artefact cache)."
+              continue
+            fi
+            echo "::error::Publication dependency '$name' did not succeed (result: $result) - refusing to publish."
+            exit 1
           done
           echo "All publication dependencies succeeded."
 
@@ -4396,13 +5135,21 @@ jobs:
   # ---------------------------------------------------------------------------
   dispatch-staple-retry:
     name: Dispatch macOS staple retry
-    needs: [publish-release, macos-installer]
+    # FAR-2745 (M6): resume-artefacts is a need so a proven resume - where
+    # macos-installer is legitimately skipped - still dispatches the staple
+    # retry over the restored DMGs the run just published.
+    needs: [publish-release, macos-installer, resume-artefacts]
     if: >-
       always() &&
       (inputs.mode == 'cut' || inputs.mode == 'recut') &&
       needs.publish-release.result == 'success' &&
       needs.publish-release.outputs.published == 'true' &&
-      needs.macos-installer.result == 'success'
+      (
+        needs.macos-installer.result == 'success' ||
+        (inputs.resume == true &&
+         needs.resume-artefacts.result == 'success' &&
+         needs.resume-artefacts.outputs.proven_hit == 'true')
+      )
     runs-on: ubicloud-standard-2
     timeout-minutes: 5
     permissions:
@@ -4991,6 +5738,65 @@ jobs:
           # tarball plus its manifest/checksum files for cut/recut.
           subject-path: release-artefacts/*
 
+      # -----------------------------------------------------------------------
+      # FAR-2745 (B3): store the immutable final artefact set ONCE per
+      # (version, cut commit), after attestation, so a later resume restores
+      # those bytes and proves them instead of rebuilding the notarized DMGs.
+      # Cache keys are immutable: a key that already exists is never
+      # overwritten, so a re-run must never attempt to save it again.
+      # -----------------------------------------------------------------------
+      - name: Stage the immutable final artefact set for the resume cache
+        if: inputs.mode == 'cut' || inputs.mode == 'recut'
+        shell: bash
+        env:
+          VERSION: ${{ inputs.version }}
+        run: |
+          set -euo pipefail
+          mkdir -p release-final-artefacts
+          # Exactly the final cross-platform set final-release-manifest produced
+          # - never the SBOM or the Beta Windows installer, which are not part
+          # of a resumable Alpha release.
+          for artefact in \
+            "farna-control-${VERSION}-linux-amd64.tar.gz" \
+            "FarnaControl-${VERSION}-macos-arm64.dmg" \
+            "FarnaControl-${VERSION}-macos-x86_64.dmg" \
+            "farna-control-${VERSION}-compose.tar.gz" \
+            "farna-control_${VERSION}_amd64.deb" \
+            SHA256SUMS \
+            RELEASE_MANIFEST.json \
+            RELEASE_MANIFEST.json.sig; do
+            test -s "release-artefacts/${artefact}"
+            cp -- "release-artefacts/${artefact}" "release-final-artefacts/${artefact}"
+          done
+
+      - name: Probe for an existing immutable artefact cache entry
+        id: cache-probe
+        if: inputs.mode == 'cut' || inputs.mode == 'recut'
+        uses: actions/cache/restore@0400d5f644dc74513175e3cd8d07132dd4860809 # v4.2.4
+        with:
+          # lookup-only checks the exact key without downloading anything.
+          key: release-final-artefacts-${{ inputs.version }}-${{ needs.release.outputs.target_sha }}
+          path: release-final-artefacts
+          lookup-only: true
+
+      - name: Save the immutable artefact set under its single (version, commit) key
+        id: cache-save
+        if: (inputs.mode == 'cut' || inputs.mode == 'recut') && steps.cache-probe.outputs.cache-hit != 'true'
+        uses: actions/cache/save@0400d5f644dc74513175e3cd8d07132dd4860809 # v4.2.4
+        with:
+          key: release-final-artefacts-${{ inputs.version }}-${{ needs.release.outputs.target_sha }}
+          path: release-final-artefacts
+
+      - name: Keep the original cached bytes when the key already exists
+        if: (inputs.mode == 'cut' || inputs.mode == 'recut') && steps.cache-probe.outputs.cache-hit == 'true'
+        shell: bash
+        env:
+          VERSION: ${{ inputs.version }}
+          CUT_SHA: ${{ needs.release.outputs.target_sha }}
+        run: |
+          set -euo pipefail
+          echo "::notice::release-final-artefacts-${VERSION}-${CUT_SHA} is already cached; keeping the original attested bytes and not re-saving the key."
+
       - name: Validate image digest outputs
         if: inputs.mode == 'cut' || inputs.mode == 'recut' || inputs.mode == 'promote'
         env:
@@ -5081,13 +5887,18 @@ jobs:
   # ---------------------------------------------------------------------------
   freeze-cleanup:
     name: Clear release freeze after a failed cut or recut
-    needs: [preflight, release, bundle, linux-deb, windows-installer, macos-installer, final-release-manifest, attest-artefacts, publish-release]
+    needs: [preflight, release, resume-artefacts, bundle, linux-deb, windows-installer, macos-installer, final-release-manifest, attest-artefacts, publish-release]
     # `always()` lets this run after a failed publication chain; `failure()`
     # keeps it out of a successful release (where the freeze is deliberate).
     # `needs.preflight.result == 'success'` keeps it out of a run whose
     # discovery gate never passed: such a run created no freeze of its own, so
     # clearing anything here could only touch another release's state.
-    if: always() && (inputs.mode == 'cut' || inputs.mode == 'recut') && needs.preflight.result == 'success' && failure()
+    #
+    # FAR-2745 (M5): `inputs.resume != true` keeps a resume out ENTIRELY. A
+    # resume creates, moves and deletes nothing - in particular it never clears
+    # release-freeze, so a FAILED resume can never lift the freeze a normal cut
+    # owns. Freeze state is mutated only by a normal cut/recut, exactly as before.
+    if: always() && (inputs.mode == 'cut' || inputs.mode == 'recut') && needs.preflight.result == 'success' && inputs.resume != true && failure()
     runs-on: ubicloud-standard-2
     timeout-minutes: 10
     permissions:

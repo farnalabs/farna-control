@@ -25,6 +25,12 @@ from farna.connectors.base import ConnectorPayload, ConnectorQuery
 from farna.connectors.rest import RestConnector
 from tests.connectors._noop_guard import make_noop_security_guard
 
+# The connector talks to a real in-process server over a real socket (and some
+# cases use ``httpx.MockTransport`` rather than respx). Neither registers respx
+# routes, so the autouse ``assert_all_mocked`` sentinel router would fail them;
+# the marker opts this module out of that sentinel.
+pytestmark = pytest.mark.transport_allow_live_http
+
 
 async def _noop_ssrf(_url: str) -> None:
     """Async SSRF guard stub (matches the SsrfValidator Awaitable signature)."""

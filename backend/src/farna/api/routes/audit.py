@@ -30,6 +30,7 @@ from farna.api.dependencies import (
     require_entitlement,
     require_permission,
 )
+from farna.api.pagination_params import validate_page
 from farna.auth.jwt import TenantPrincipal
 from farna.core.audit_logger import (
     SCAN_CSV_COLUMNS,
@@ -237,6 +238,7 @@ async def export_chain_endpoint(
     principal: TenantPrincipal = require_permission(_CODE_AUDIT_MANAGE),
 ) -> dict[str, object]:
     """Export audit events as paginated JSON with optional filters."""
+    validate_page(page)
     actor_uid = None
     if actor_user_id:
         try:

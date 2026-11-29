@@ -28,6 +28,12 @@ POST /api/v1/agents
 }
 ```
 
+The snippet shows only the field this page is about. A real
+`POST /api/v1/agents` body must also carry the other required fields:
+`input_schema_id`, `output_schema_id`, `model_backend_id`,
+`required_environment_capabilities` and `template_id` (`name` and
+`prompt_template` above are required too).
+
 The agent-level value becomes the default for all nodes that use this agent.
 A `NULL` value (or omitting the field) defaults to `verbatim`.
 

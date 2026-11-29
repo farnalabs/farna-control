@@ -305,6 +305,9 @@ class TestExceptionPassthrough:
             await admin_list_system_audit_events(
                 _current_user=_principal(system_admin=True),
                 session=session,
+                # Called as a plain function, so the route's FastAPI defaults
+                # are unresolved: pass the real paging argument (FAR-2860).
+                page=1,
             )
 
         # The original status survives; it is not rewritten to the generic 503/500.
@@ -322,4 +325,7 @@ class TestExceptionPassthrough:
             await admin_list_system_audit_events(
                 _current_user=_principal(system_admin=True),
                 session=session,
+                # Called as a plain function, so the route's FastAPI defaults
+                # are unresolved: pass the real paging argument (FAR-2860).
+                page=1,
             )

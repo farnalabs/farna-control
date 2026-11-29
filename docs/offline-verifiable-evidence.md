@@ -58,11 +58,12 @@ pack:
 
 The `GET /api/v1/admin/audit/evidence-pack` endpoint produces a pack over the
 organization's audit chain. A single run's own pack is **run-level truth and is
-available on every tier, including Community** (FAR-2903); it is still gated by
-the existing `audit.manage` permission (an org admin). The multi-run evidence
+available on every tier, including Community** (FAR-2903); it is gated by the
+existing `audit.manage` permission (an org admin). The multi-run evidence
 **estate** — the compliance evidence index, long-term retention, cross-run
 chaining and assembled/scheduled compliance packs — remains Team-licensed under
-the `audit_evidence` entitlement.
+the `audit_evidence` entitlement, which bundles `audit_viewer`, plus the
+`audit.manage` permission.
 
 ## Publishing the verification key
 

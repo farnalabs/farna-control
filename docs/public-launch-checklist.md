@@ -6,7 +6,7 @@ Production deployment readiness checklist for the Farna Control Alpha public lau
 
 ## 1. Infrastructure
 
-- [ ] **PostgreSQL 16+** is provisioned and reachable
+- [ ] **PostgreSQL 16, 17 or 18** is provisioned and reachable
   - Connection string uses a least-privilege role (not superuser)
   - TLS enabled - `sslmode=require` (or `verify-full` + CA) in `DATABASE_URL`;
     the setting is honored end-to-end and `prefer`/`allow` are rejected at startup
