@@ -81,14 +81,15 @@
           {{ $t('views.OnboardingWizard.connector_label') }} <strong>{{ wizardState.connectorName }}</strong>
         </div>
         <div>
-          <label for="onboardingwizard-field-7" class="mb-1 block text-sm font-medium">{{ $t('views.OnboardingWizard.resource_type') }}</label>
-          <input id="onboardingwizard-field-7"
-            v-model="wizardState.resourceType"
-            type="text"
-            data-testid="onboarding-wizard-resource-type"
-            class="w-full rounded-lg border border-input bg-background px-3 py-2 text-sm ring-offset-background focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-            :placeholder="$t('views.OnboardingWizard.resource_type_placeholder')"
-          />
+          <Field id="onboardingwizard-field-7" :label="$t('views.OnboardingWizard.resource_type')">
+            <Input
+              v-model="wizardState.resourceType"
+              type="text"
+              data-testid="onboarding-wizard-resource-type"
+              class="w-full rounded-lg border border-input bg-background px-3 py-2 text-sm ring-offset-background focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              :placeholder="$t('views.OnboardingWizard.resource_type_placeholder')"
+            />
+          </Field>
         </div>
         <div>
           <label for="onboardingwizard-field-6" class="mb-1 block text-sm font-medium">{{ $t('views.OnboardingWizard.sample_query') }} <span class="text-muted-foreground">{{ $t('views.OnboardingWizard.optional') }}</span></label>
@@ -144,22 +145,24 @@
         <template v-else>
           <div class="flex items-center gap-4">
             <div>
-              <label for="onboardingwizard-field-5" class="mb-1 block text-sm font-medium">{{ $t('views.OnboardingWizard.schema_name') }}</label>
-              <input id="onboardingwizard-field-5"
-                v-model="editableSchemaName"
-                type="text"
-                data-testid="onboarding-wizard-schema-name"
-                class="w-full rounded-lg border border-input bg-background px-3 py-2 text-sm ring-offset-background focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-              />
+              <Field id="onboardingwizard-field-5" :label="$t('views.OnboardingWizard.schema_name')">
+                <Input
+                  v-model="editableSchemaName"
+                  type="text"
+                  data-testid="onboarding-wizard-schema-name"
+                  class="w-full rounded-lg border border-input bg-background px-3 py-2 text-sm ring-offset-background focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                />
+              </Field>
             </div>
             <div class="flex-1">
-              <label for="onboardingwizard-field-4" class="mb-1 block text-sm font-medium">{{ $t('views.OnboardingWizard.description') }}</label>
-              <input id="onboardingwizard-field-4"
-                v-model="editableSchemaDescription"
-                type="text"
-                data-testid="onboarding-wizard-schema-description"
-                class="w-full rounded-lg border border-input bg-background px-3 py-2 text-sm ring-offset-background focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-              />
+              <Field id="onboardingwizard-field-4" :label="$t('views.OnboardingWizard.description')">
+                <Input
+                  v-model="editableSchemaDescription"
+                  type="text"
+                  data-testid="onboarding-wizard-schema-description"
+                  class="w-full rounded-lg border border-input bg-background px-3 py-2 text-sm ring-offset-background focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                />
+              </Field>
             </div>
           </div>
           <div>
@@ -208,7 +211,7 @@
         <EmptyState v-else-if="libraryItems.length === 0" variant="bare" :title="$t('views.OnboardingWizard.no_library_items')" />
         <div v-else class="space-y-2">
           <div class="flex items-center gap-3">
-            <input id="onboardingwizard-library-search"
+            <Input id="onboardingwizard-library-search"
               v-model="librarySearch"
               type="text"
               :aria-label="$t('views.OnboardingWizard.search_library')"
@@ -260,14 +263,15 @@
       <!-- Step 5: Wire Pipeline -->
       <div v-if="currentStep === 5" class="space-y-4">
         <div>
-          <label for="onboardingwizard-field-2" class="mb-1 block text-sm font-medium">{{ $t('views.OnboardingWizard.pipeline_name') }}</label>
-          <input id="onboardingwizard-field-2"
-            v-model="wizardState.pipelineName"
-            type="text"
-            data-testid="onboarding-wizard-pipeline-name"
-            class="w-full rounded-lg border border-input bg-background px-3 py-2 text-sm ring-offset-background focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-            :placeholder="$t('views.OnboardingWizard.pipeline_name_placeholder')"
-          />
+          <Field id="onboardingwizard-field-2" :label="$t('views.OnboardingWizard.pipeline_name')">
+            <Input
+              v-model="wizardState.pipelineName"
+              type="text"
+              data-testid="onboarding-wizard-pipeline-name"
+              class="w-full rounded-lg border border-input bg-background px-3 py-2 text-sm ring-offset-background focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              :placeholder="$t('views.OnboardingWizard.pipeline_name_placeholder')"
+            />
+          </Field>
         </div>
         <div>
           <label for="onboardingwizard-field-1" class="mb-1 block text-sm font-medium">{{ $t('views.OnboardingWizard.description') }}</label>
@@ -470,6 +474,8 @@ import { formatApiError } from '../lib/api/formatError'
 import { useProductAnalytics } from '../composables/useProductAnalytics'
 import { ANALYTICS_EVENTS } from '../composables/productAnalyticsEvents'
 import Button from '../components/ui/Button.vue'
+import Field from '../components/ui/Field.vue'
+import Input from '../components/ui/Input.vue'
 import Select from '../components/shared/AppSelect.vue'
 
 type ConnectorItem = components['schemas']['ConnectorResponse']
