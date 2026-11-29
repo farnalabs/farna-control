@@ -165,6 +165,24 @@ class TestBuildTerminalWritePayload:
 
         assert payload.data["state"] == "failure"
 
+    def test_run_input_cannot_override_the_configured_context(self) -> None:
+        """``context`` is the required-check identity the recipe configures.
+
+        The connector-input merge the publisher mirrors lets a run input
+        overwrite any value the binding already declares in ``data`` — and the
+        recipe declares ``context`` there. Without forcing the configured value
+        back, a run input of ``context`` would rename the required check, so the
+        verdict would land on a status nobody required.
+        """
+        payload = build_terminal_write_payload(
+            self._target(),
+            run_input={"context": "spoofed/context", "sha": "abc123"},
+            error_detail="blocked",
+        )
+
+        assert payload.data["context"] == "farna-control/verdict"
+        assert payload.data["sha"] == "abc123"
+
     def test_missing_error_detail_uses_the_fallback_description(self) -> None:
         payload = build_terminal_write_payload(self._target(), run_input=None, error_detail=None)
 
@@ -243,6 +261,8 @@ class TestMergeRuleParity:
             {"run_context": {"input": run_input}},
         )
         forced = {"state", "description"}
+        if "context" in binding_data:
+            forced.add("context")
 
         assert payload.resource == resource
         assert {key: value for key, value in payload.data.items() if key not in forced} == {key: value for key, value in engine_data.items() if key not in forced}

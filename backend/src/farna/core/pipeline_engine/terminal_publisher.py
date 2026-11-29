@@ -219,8 +219,11 @@ def build_terminal_write_payload(
 
     The verdict fields are then FORCED, so trigger input can never turn a
     hard-stop into a success: ``state="failure"`` and a ``description`` naming
-    the blocking gate. Every other configured value survives, ``context``
-    included.
+    the blocking gate. The configured required-check ``context`` is FORCED too,
+    when the binding declares one: the mirrored merge lets a run-input key
+    overwrite a value the binding already carries in ``data``, so without this
+    a run-input ``context`` would rename the required check the recipe
+    configures. Every other configured value survives.
     """
     filters = dict(target.filters)
     data = dict(target.data)
@@ -229,4 +232,9 @@ def build_terminal_write_payload(
         data.update({key: value for key, value in run_input.items() if key not in filters})
     data["state"] = "failure"
     data["description"] = describe_blocking_gate(error_detail)
+    # ``context`` is the required-check identity. Restore the configured value
+    # after the merge so the verdict always lands on the check the pipeline
+    # published, never one a run input renamed.
+    if "context" in target.data:
+        data["context"] = target.data["context"]
     return ConnectorPayload(resource=target.resource, data=data)
