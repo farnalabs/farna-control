@@ -269,7 +269,7 @@ unrelated writer or is held across non-lock work.
 
 | file:line | context |
 |---|---|
-| `db/migrations/versions/0115_notification_preferences.py:143` | `f"FOR UPDATE USING ({_USER_SCOPE}) WITH CHECK ({_USER_SCOPE})"` – this is the `FOR UPDATE` clause of a PostgreSQL **RLS policy** definition (`CREATE POLICY … FOR UPDATE`), not a row-locking read. Listed for completeness so the grep count is fully reconciled; it takes no row lock at runtime. |
+| `db/migrations/versions/0351_baseline_rls.py:1689` (the `notification_preferences` `rls_user_isolation_update` policy) | `CREATE POLICY … FOR UPDATE USING (…) WITH CHECK (…)` – this is the `FOR UPDATE` clause of a PostgreSQL **RLS policy** definition, not a row-locking read. Listed for completeness so the grep count is fully reconciled; it takes no row lock at runtime. The pre-0350 lineage spelled this policy in the now-squashed `0115_notification_preferences.py`; the rebrand folded it into the baseline migration. |
 
 ---
 
