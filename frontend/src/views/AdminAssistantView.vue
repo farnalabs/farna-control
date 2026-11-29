@@ -398,15 +398,17 @@
                     >
                       <Pencil class="h-4 w-4" />
                     </Button>
-                    <button type="button"
-                      class="rounded p-1 text-destructive hover:bg-destructive/10"
+                    <Button
+                      type="button"
+                      variant="danger-text"
+                      class="rounded p-1"
                       :aria-label="$t('views.AdminAssistantView.delete_skill')"
                       :title="$t('components.assistant.AssistantSkillDialog.delete_skill')"
                       :data-testid="`assistant-skill-delete-${skill.id}`"
                       @click="skillDialogRef?.openDelete(skill)"
                     >
                       <Trash2 class="h-4 w-4" />
-                    </button>
+                    </Button>
                   </div>
                 </td>
               </tr>

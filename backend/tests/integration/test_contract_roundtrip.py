@@ -56,7 +56,9 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+import pytest_asyncio
 from httpx import AsyncClient
+from sqlalchemy import text
 
 from farna.auth.jwt import create_access_token
 
@@ -95,21 +97,34 @@ _OPENAPI_METHODS = frozenset({"get", "put", "post", "delete", "options", "head",
 #: The sample. Every entry must keep a response model AND a generated
 #: frontend type; ``test_sampled_routes_have_a_generated_frontend_type``
 #: enforces that, so a route that loses either drops out loudly.
-SAMPLED_ROUTES: tuple[dict[str, str], ...] = (
+_SIMPLEST_WORKFLOW_ID = "00000000-0000-0000-0000-000000000071"
+
+SAMPLED_ROUTES: tuple[dict[str, Any], ...] = (
     {"path": "/api/v1/me", "method": "get", "operation_id": "me_api_v1_me_get"},
     {"path": "/api/v1/auth/me", "method": "get", "operation_id": "me_api_v1_auth_me_get"},
     {"path": "/api/v1/me/settings", "method": "get", "operation_id": "get_user_settings_api_v1_me_settings_get"},
     {
         "path": "/api/v1/libraries/{primitive_id}/create-pipeline",
+        "request_path": f"/api/v1/libraries/{_SIMPLEST_WORKFLOW_ID}/create-pipeline",
         "method": "post",
         "operation_id": "create_pipeline_from_template_endpoint_api_v1_libraries__primitive_id__create_pipeline_post",
-        "status": "201",
+        "expected_status": 201,
+        "request_json": {"name": "Contract Roundtrip Pipeline", "description": "Created from the library template"},
+    },
+    {
+        "path": "/api/v1/libraries/{primitive_id}/onboarding-pipeline",
+        "request_path": f"/api/v1/libraries/{_SIMPLEST_WORKFLOW_ID}/onboarding-pipeline",
+        "method": "post",
+        "operation_id": "onboarding_pipeline_endpoint_api_v1_libraries__primitive_id__onboarding_pipeline_post",
+        "expected_status": 201,
+        "request_json": {"name": "Contract Roundtrip Pipeline", "description": "Created from the library template"},
     },
     {
         "path": "/api/v1/pipelines/from-template/{template_id}",
         "method": "post",
         "operation_id": "create_pipeline_from_template_endpoint_api_v1_pipelines_from_template__template_id__post",
-        "status": "201",
+        "expected_status": 201,
+        "seed_template": True,
     },
 )
 
@@ -145,19 +160,67 @@ SAMPLE_PAYLOADS: dict[str, dict[str, Any]] = {
         "edge_count": 0,
     },
     "/api/v1/libraries/{primitive_id}/create-pipeline": {
-        "id": "00000000-0000-0000-0000-000000000005",
+        "id": "00000000-0000-0000-0000-000000000010",
         "organisation_id": "00000000-0000-0000-0000-000000000001",
-        "name": "Template pipeline",
-        "description": None,
-        "visibility": "org",
-        "template_source_id": "00000000-0000-0000-0000-000000000006",
-        "agent_count": 0,
+        "name": "My First Pipeline",
+        "description": "Created from the library template",
+        "visibility": "private",
+        "template_source_id": _SIMPLEST_WORKFLOW_ID,
+        "agent_count": 1,
         "edge_count": 0,
-        "ready_to_run": False,
+        "ready_to_run": True,
         "created_at": "2026-01-02T03:04:05Z",
         "updated_at": "2026-01-02T03:04:05Z",
     },
+    "/api/v1/libraries/{primitive_id}/onboarding-pipeline": {
+        "pipeline_id": "00000000-0000-0000-0000-000000000010",
+        "pipeline_name": "My First Pipeline",
+        "primitive_id": _SIMPLEST_WORKFLOW_ID,
+        "bundle_version": "1.0",
+        "already_installed": False,
+        "installed_entities": [{"entity_type": "pipeline", "entity_id": "00000000-0000-0000-0000-000000000010"}],
+        "readiness": {"runnable": True, "unmet": []},
+        "connector_checklist": None,
+        "warnings": [],
+    },
 }
+
+
+@pytest_asyncio.fixture
+async def write_org(db_engine: Any) -> tuple[uuid.UUID, uuid.UUID]:
+    """A fresh org + admin user + exactly one model backend.
+
+    The sampled write routes materialise a companion agent, and the handler
+    refuses with 422 unless the org has exactly one model backend. A fresh org
+    keeps that prerequisite deterministic and never perturbs the shared
+    session ``test_org`` (whose backend count other tests rely on).
+    """
+    org_id = uuid.uuid4()
+    account_id = uuid.uuid4()
+    async with db_engine.connect() as conn, conn.begin():
+        await conn.execute(
+            text("INSERT INTO organisations (id, name, slug, settings_json) VALUES (:id, :name, :slug, '{}'::json)"),
+            {"id": str(org_id), "name": "Contract Roundtrip Org", "slug": f"contract-{org_id.hex[:8]}"},
+        )
+        await conn.execute(
+            text("INSERT INTO accounts (id, email, display_name, password_hash, auth_provider, active) VALUES (:id, :email, :name, 'hash', 'local', true)"),
+            {"id": str(account_id), "email": f"contract-roundtrip-{org_id.hex[:8]}@example.com", "name": "Contract Roundtrip User"},
+        )
+        await conn.execute(
+            text("INSERT INTO org_memberships (id, account_id, organisation_id, role) VALUES (:mid, :aid, :oid, 'admin')"),
+            {"mid": str(uuid.uuid4()), "aid": str(account_id), "oid": str(org_id)},
+        )
+        await conn.execute(
+            text(
+                "INSERT INTO model_backends (id, organisation_id, name, display_name, provider, model_id, "
+                "credentials_ciphertext, account_id, default_params, cost_tracking, visibility, tier) "
+                "VALUES (:id, :oid, 'stub', 'Stub', 'openai', 'gpt-4', decode('636970686572','hex'), :uid, "
+                "'{}'::json, 'enabled', 'org', 'native')",
+            ),
+            {"id": str(uuid.uuid4()), "oid": str(org_id), "uid": str(account_id)},
+        )
+    return org_id, account_id
+
 
 _TS_PROP_RE = re.compile(r"([A-Za-z_$][\w$]*)(\?)?:")
 
@@ -247,15 +310,22 @@ def wire_mismatches(schema: dict[str, Any], node: dict[str, Any], value: Any, po
 # Generated frontend type side
 # ---------------------------------------------------------------------------
 def _ts_operation_response_type(text: str, operation_id: str) -> str | None:
-    """The named ``components[\"schemas\"][...]`` type used by *operation_id*."""
+    """The named ``components["schemas"][...]`` type used by *operation_id*'s success response.
+
+    The search starts at the operation's ``responses:`` block, not at the
+    operation itself: a write operation declares its request body first, and
+    that body's ``application/json`` ref would otherwise be mistaken for the
+    response type. Statuses iterate in ascending order, so the first content
+    under ``responses:`` is the 2xx success model.
+    """
     start = text.find(f"    {operation_id}: {{")
     if start < 0:
         return None
     window = text[start : start + 6000]
-    response_start = window.find("        responses: {")
-    if response_start < 0:
+    responses_at = window.find("responses: {")
+    if responses_at < 0:
         return None
-    match = re.search(r'"application/json": components\["schemas"\]\["([^"]+)"\]', window[response_start:])
+    match = re.search(r'"application/json": components\["schemas"\]\["([^"]+)"\]', window[responses_at:])
     return match.group(1) if match else None
 
 
@@ -393,7 +463,10 @@ def _frontend_schema_text() -> str:
 
 def _openapi_response_schema(app_schema: dict[str, Any], path: str, method: str, status: str = "200") -> dict[str, Any]:
     operation = app_schema["paths"][path][method]
-    return operation["responses"][status]["content"]["application/json"]["schema"]
+    responses = operation["responses"]
+    if status not in responses:
+        status = "200" if "200" in responses else "201"
+    return responses[status]["content"]["application/json"]["schema"]
 
 
 # ---------------------------------------------------------------------------
@@ -724,9 +797,12 @@ def test_sampled_routes_validate_a_representative_payload() -> None:
     app_schema = app.openapi()
     problems = []
     for sample in SAMPLED_ROUTES:
-        payload = SAMPLE_PAYLOADS[sample["path"]]
-        node = _openapi_response_schema(app_schema, sample["path"], sample["method"], sample.get("status", "200"))
-        problems.extend(f"{sample['path']}: {problem}" for problem in wire_mismatches(app_schema, node, payload))
+        path = sample["path"]
+        payload = SAMPLE_PAYLOADS[path]
+        node = _openapi_response_schema(app_schema, path, sample["method"], sample.get("expected_status", sample.get("status", "200")))
+        problems.extend(f"{path}: {problem}" for problem in wire_mismatches(app_schema, node, payload))
+        if sample["method"] != "get" and not sample.get("request_json") and not sample.get("seed_template"):
+            problems.append(f"{path}: a sampled write route needs a representative request payload")
     assert not problems, "\n".join(problems)
 
 
@@ -1081,26 +1157,38 @@ async def _seed_template_primitive(engine: Any, org_id: uuid.UUID, account_id: u
 
 @pytest.mark.parametrize("sample", SAMPLED_ROUTES, ids=[route["operation_id"] for route in SAMPLED_ROUTES])
 async def test_live_response_matches_openapi_and_generated_type(
-    sample: dict[str, str],
+    sample: dict[str, Any],
     integration_client: AsyncClient,
     test_org: uuid.UUID,
     test_user: uuid.UUID,
     db_engine: Any,
+    write_org: tuple[uuid.UUID, uuid.UUID],
 ) -> None:
     """Call the real endpoint and check the live body against both contracts."""
     from farna.api.main import app
 
-    headers = {"Authorization": f"Bearer {_token(test_org, test_user)}"}
-    if sample["method"].lower() == "get":
-        response = await integration_client.get(sample["path"], headers=headers)
-        expected_status = 200
+    # A write sample needs a real, freshly materialised row and therefore its
+    # own seeded org with the one model backend the companion agent requires;
+    # the read samples run against the shared ``test_org``.
+    if sample["method"] == "get":
+        org_id, account_id = test_org, test_user
     else:
-        template_id = await _seed_template_primitive(db_engine, test_org, test_user)
-        path = sample["path"].replace("{primitive_id}", str(template_id)).replace("{template_id}", str(template_id))
-        request_kwargs = {"json": {"name": "Round-trip pipeline"}} if sample["path"].endswith("/create-pipeline") else {}
-        response = await integration_client.post(path, headers=headers, **request_kwargs)
-        expected_status = 201
-    assert response.status_code == expected_status, f"{sample['method'].upper()} {sample['path']} -> {response.status_code}: {response.text}"
+        org_id, account_id = write_org
+
+    if sample.get("seed_template"):
+        template_id = await _seed_template_primitive(db_engine, org_id, account_id)
+        url = sample["path"].replace("{primitive_id}", str(template_id)).replace("{template_id}", str(template_id))
+    else:
+        url = sample.get("request_path", sample["path"])
+
+    headers = {"Authorization": f"Bearer {_token(org_id, account_id)}"}
+    if sample["method"] == "get":
+        response = await integration_client.get(url, headers=headers)
+    else:
+        request_kwargs = {"json": sample["request_json"]} if sample.get("request_json") is not None else {}
+        response = await integration_client.request(sample["method"].upper(), url, headers=headers, **request_kwargs)
+    expected_status = sample.get("expected_status", 200)
+    assert response.status_code == expected_status, f"{sample['method'].upper()} {url} -> {response.status_code}: {response.text}"
 
     body = response.json()
     app_schema = app.openapi()

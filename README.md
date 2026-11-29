@@ -34,7 +34,7 @@
 - [Core concepts](#core-concepts)
   - [How this works with existing agents in practice](#how-this-works-with-existing-agents-in-practice)
 - [Key features](#key-features)
-- [Quick start (five-minute demo)](#quick-start-five-minute-demo)
+- [Quick start](#quick-start)
 - [Documentation](#documentation)
 - [Architecture](#architecture)
 - [Development and testing](#development-and-testing)
@@ -99,7 +99,7 @@ Farna Control connects to existing agents without requiring any agent rewrite:
 - Extensible model backends, connectors, Model Context Protocol (MCP) tools, and runtime providers
 - PostgreSQL 16, 17 or 18 as the supported runtime and production database; SQLite is used only by the automated test suite
 
-## Quick start (five-minute demo)
+## Quick start
 
 The shortest local evaluation uses Docker Desktop and Docker Compose.
 
@@ -135,8 +135,12 @@ lets you sign in, and then fails the first time you save a credential.
 Keep `.env`: it is gitignored, and a different key on a later start makes the
 credentials already stored in the database unreadable.
 
-The first run builds the backend and frontend images and may take a few
-minutes; after that, the demo itself takes about five minutes.
+The first run builds the backend and frontend images, and that build is the slow
+part of a cold start. On the host recorded in
+[docs/compose-cold-build-performance.md](docs/compose-cold-build-performance.md),
+building the backend image with no image layer cached took 2024 s (about 34
+minutes); with the image layers already cached, `docker compose up -d --build`
+reached a ready stack in 308.8 s. Budget for the build on a first run.
 
 The stack runs the code baked into the image. To live-edit backend code without
 rebuilding, add the dev override (see
@@ -183,9 +187,10 @@ covers pipeline graph and node configuration.
 The native single-install path is for workstation and evaluation use.
 
 On macOS, signed and notarized `.dmg` artifacts are published by release when
-available. The current `bundle-v0.3.325` release includes Apple Silicon
-(`macos-arm64`) only, and does not include an Intel (`macos-x86_64`) artifact.
-Rosetta is not required for the published Apple Silicon artifact.
+available. The current release ships both an Apple Silicon (`macos-arm64`) and
+an Intel (`macos-x86_64`) artifact. Rosetta is not required for the published
+Apple Silicon artifact. For any given release, the release assets are the
+authority on which platforms it covers.
 
 On Linux, use the published `scripts/install.sh` bundle path.
 

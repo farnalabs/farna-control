@@ -16,6 +16,8 @@ from pathlib import Path
 
 import pytest
 
+from farna.db.bundled_runner_template import BUNDLED_RUNNER_LEGACY_IMAGE_NAME
+
 for _parent in Path(__file__).resolve().parents:
     _script_path = _parent / "scripts" / "check_released_runner_image_ref.py"
     if _script_path.exists():
@@ -70,8 +72,10 @@ def test_wrong_repository_fails_and_names_the_value() -> None:
     assert bad_ref in error
 
 
-def test_legacy_modulo_runner_name_fails() -> None:
-    bad_ref = "modulo-runner:opencode@sha256:" + "a" * 64
+def test_legacy_pre_rename_image_name_fails() -> None:
+    # The pre-rename alias is the app's own declaration, so the gate is proven
+    # against the real constant rather than a second copy of the retired name.
+    bad_ref = BUNDLED_RUNNER_LEGACY_IMAGE_NAME + "@sha256:" + "a" * 64
     error = _module.released_runner_image_ref_error(bad_ref)
     assert error is not None
     assert bad_ref in error
