@@ -172,7 +172,7 @@ describe('CommandPalette', () => {
     await openPalette()
 
     const labels = resultLabels()
-    const create = resultButtons()[labels.indexOf('New Agent')]
+    const create = resultOptions()[labels.indexOf('New Agent')]
     expect(create, 'a caller with agent.create should see the New Agent entry').toBeDefined()
 
     const push = useRouter().push as unknown as ReturnType<typeof vi.fn>
@@ -211,7 +211,7 @@ describe('CommandPalette', () => {
     await nextTick()
 
     const labels = resultLabels()
-    const edit = resultButtons()[labels.indexOf('Edit Code Reviewer')]
+    const edit = resultOptions()[labels.indexOf('Edit Code Reviewer')]
     expect(edit, 'an agent with agent.update should be editable from the palette').toBeDefined()
 
     const push = useRouter().push as unknown as ReturnType<typeof vi.fn>
