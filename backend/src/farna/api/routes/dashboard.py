@@ -639,6 +639,26 @@ async def dashboard_summary(
     block per metric (FAR-92); ignored — the legacy all-time shape is preserved —
     when the ``analytics_page`` feature flag is off.
     """
+    return await build_dashboard_summary(session=session, principal=principal, plan=plan, days=days)
+
+
+async def build_dashboard_summary(
+    *,
+    session: AsyncSession,
+    principal: TenantPrincipal,
+    plan: PlanContext,
+    days: int | None,
+) -> dict[str, Any]:
+    """Build the org dashboard summary payload.
+
+    Shared by ``GET /api/v1/dashboard/summary`` and the admin alias
+    ``GET /api/v1/admin/dashboard/summary`` (FAR-2860). The alias must call THIS
+    function, never the route handler: a route handler called as a plain Python
+    function keeps its FastAPI defaults unresolved (``days`` was the ``Query``
+    marker, so the range check raised ``TypeError`` and the alias answered 500),
+    and its ``Depends`` are only resolved for the route it is registered on. Both
+    routes therefore inject their dependencies explicitly and share this body.
+    """
     try:
         if days is not None and not (1 <= days <= 90):
             raise HTTPException(

@@ -24,6 +24,7 @@ from farna.api.dependencies import (
 )
 from farna.api.middleware.sensitive_mask import mask_pipeline_graph_node, resolve_and_reject_mask_sentinels
 from farna.api.models.team_visibility import TeamVisibilityMixin
+from farna.api.pagination_params import invalid_cursor_http_exception, validate_page
 from farna.api.routes.lifecycle_maps import LifecycleMapResponse
 from farna.api.run_scope import team_boundary_blocked
 from farna.api.team_scope import validate_owner_team_for_create
@@ -867,6 +868,7 @@ async def list_library_primitives_endpoint(
 ) -> LibraryPrimitiveListResponse:
     if include_in_dev:
         require_in_dev_operator(principal, _GRANT_LIBRARY_SEARCH_IN_DEV)
+    validate_page(page)
     dev_mode = getattr(get_settings(), "dev_mode", True)
     requested_types = _split_primitive_types(primitive_types)
     if primitive_types and requested_types is None:
@@ -976,6 +978,13 @@ async def _fetch_primitives(
     except SQLAlchemyError:
         _log.exception("list_library_primitives_endpoint: SQLAlchemyError — transient DB failure")
         raise _unavailable_error() from None
+    except ValueError as exc:
+        # Only a supplied cursor the keyset paginator refuses is a client
+        # error; any other ValueError keeps its existing handling.
+        mapped_cursor_error = invalid_cursor_http_exception(exc, cursor_supplied=query.cursor is not None)
+        if mapped_cursor_error is None:
+            raise
+        raise mapped_cursor_error from None
     except HTTPException:
         raise
     except Exception:
@@ -1891,6 +1900,7 @@ async def list_ratings_endpoint(
     session: AsyncSession = Depends(get_db_session),
     principal: TenantPrincipal = require_permission_any_credential(_CODE_LIBRARY_SEARCH),
 ) -> RatingListResponse:
+    validate_page(page)
     try:
         async with session.begin():
             await _set_rls_context(session, principal)
@@ -2056,6 +2066,7 @@ async def list_abuse_reports_endpoint(
     ``organisation_id``; reporting a decision on a row is done via the resolve
     endpoint, not here.
     """
+    validate_page(page)
     try:
         async with session.begin():
             await _set_rls_context(session, principal)

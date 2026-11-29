@@ -45,6 +45,7 @@ from farna.api.middleware.sensitive_mask import (
     mask_config_json,
     merge_masked_config_json,
 )
+from farna.api.pagination_params import validate_page
 from farna.api.routes.runs import pipeline_not_runnable_http
 from farna.api.team_scope import (
     evaluate_team_gate,
@@ -658,6 +659,7 @@ async def list_triggers(
     principal: TenantPrincipal = require_permission_any_credential(_CODE_TRIGGER_LIST),
 ) -> dict[str, Any]:
     """List all triggers, optionally filtered by pipeline or type."""
+    validate_page(page)
     items: list[dict[str, Any]] = []
     try:
         async with session.begin():

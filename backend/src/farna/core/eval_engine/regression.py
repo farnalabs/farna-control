@@ -107,7 +107,17 @@ async def _fetch_regression_rows(
     recent_start: datetime,
     pipeline_id: UUID | None,
 ) -> Sequence[Any]:
-    """Execute the clock-window regression query, logging and re-raising DB errors."""
+    """Execute the clock-window regression query, logging and re-raising DB errors.
+
+    The ``pipeline_id`` bound parameter is used in a raw ``IS NULL OR ...`` arm.
+    asyncpg cannot infer an untyped parameter's type there, so binding
+    ``pipeline_id=None`` raised ``AmbiguousParameterError`` (SQLSTATE 42P18),
+    which SQLAlchemy maps to ``ProgrammingError``; the route then answered 501
+    "migrations required" after a long prepare/retry (the authenticated fuzz's
+    15s timeout, and the stalled worker that timed out concurrent admin GETs).
+    The explicit ``CAST(:pipeline_id AS uuid)`` pins the parameter type so the
+    same statement serves both the filtered and unfiltered cases.
+    """
     try:
         q = text("""
             SELECT
@@ -131,7 +141,7 @@ async def _fetch_regression_rows(
               AND ed.organisation_id = :org_id
               AND ed.eval_type != 'guardrail'
               AND er.evaluated_at >= :baseline_start
-              AND (:pipeline_id IS NULL OR r.pipeline_id = :pipeline_id)
+              AND (CAST(:pipeline_id AS uuid) IS NULL OR r.pipeline_id = CAST(:pipeline_id AS uuid))
             GROUP BY er.eval_id
         """)
 
