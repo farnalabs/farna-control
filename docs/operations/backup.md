@@ -460,8 +460,9 @@ recovery path for a bad upgrade is the dump, not the downgrade.
 ### What the nightly gate proves
 
 `.github/workflows/backup-restore-nightly.yml` runs
-`scripts/verify_backup_restore.py` at 04:30 UTC daily and on demand. Against a
-throwaway Postgres 16 it:
+`scripts/verify_backup_restore.py` at 04:30 UTC daily and on demand, once per
+supported major (PostgreSQL 16, 17 and 18) with matching-major PGDG client
+tools. Against a throwaway server of each major it:
 
 1. runs `alembic upgrade heads` from an empty database and asserts the recorded
    revision is head;

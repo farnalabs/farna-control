@@ -61,6 +61,7 @@ _CONTRADICTION_DOCS = (
     _REPO_ROOT / "docs" / "operations" / "backup.md",
     _REPO_ROOT / "docs" / "public-launch-checklist.md",
     _REPO_ROOT / "docs" / "product-map" / "core" / "db-abstraction-core.md",
+    _REPO_ROOT / "docs" / "product-map" / "infra" / "backup-restore.md",
 )
 
 # Scoped deliberately to the RETIRED wording, so a statement that the bundled
@@ -75,6 +76,12 @@ _SINGLE_MAJOR_PATTERNS = (
     re.compile(r"Postgres 16\+"),
     re.compile(r"PostgreSQL 16 or later", re.IGNORECASE),
     re.compile(r"Postgres 16 or later", re.IGNORECASE),
+    # A nightly suite described as running on a single major. `\s+` spans the
+    # line wrap the docs use ("on Postgres 16\n  only").
+    re.compile(r"on Postgres(?:QL)? 16\s+only", re.IGNORECASE),
+    # Belt and braces: a gate described as testing a "throwaway Postgres 16"
+    # cannot be proving 17/18.
+    re.compile(r"throwaway Postgres(?:QL)? 16\b", re.IGNORECASE),
 )
 
 _SYSTEM_REQUIREMENTS = _REPO_ROOT / "docs" / "system-requirements.md"
@@ -158,8 +165,14 @@ def test_system_requirements_scopes_the_nightly_matrix_precisely() -> None:
     assert re.search(r"backup/restore gate \([^)]*\) runs its full round trip on postgresql 16, 17 and 18", lowered)
     assert "matching-major" in lowered
     # Schemathesis names the bounded non-16 leg and BDD names its 16-only status.
-    assert re.search(r"all five groups on postgresql 16", lowered)
-    assert re.search(r"`pipelines` group on postgresql 17 and 18", lowered)
+    # Anchored to the whole intended sentence rather than the "all five groups on
+    # PostgreSQL 16" fragment, so an overclaim ("all five groups on PostgreSQL
+    # 16, 17 and 18") cannot satisfy it by substring.
+    assert re.search(
+        r"schemathesis contract run \(`schemathesis-nightly\.yml`\) runs all five "
+        r"groups on postgresql 16 and the `pipelines` group on postgresql 17 and 18",
+        lowered,
+    )
     assert re.search(r"bdd \(`bdd\.yml`\) remains postgresql 16-only", lowered)
 
 
@@ -174,6 +187,8 @@ def test_backup_restore_covers_every_supported_major_with_matching_client() -> N
     job, matrix = _workflow_matrix(_BACKUP_WORKFLOW)
     assert matrix["pg"] == list(_SUPPORTED_MAJORS)
     assert job["timeout-minutes"] == 30
+    # fail-fast false so one red major cannot cancel the others unnoticed.
+    assert job["strategy"]["fail-fast"] is False
     service = job["services"]["postgres"]
     assert service["image"] == "postgres:${{ matrix.pg }}-alpine"
     install = next(step for step in job["steps"] if step.get("name") == "Install matching Postgres client tools (PGDG)")

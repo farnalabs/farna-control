@@ -58,29 +58,29 @@ jobs:
         working-directory: backend
         shell: bash
         run: |
-          docker rm -f modulo-ci-pg 2>/dev/null || true
-          docker run -d --name modulo-ci-pg \
+          docker rm -f farna-ci-pg 2>/dev/null || true
+          docker run -d --name farna-ci-pg \
             -e POSTGRES_USER=farna_control_test \
             -e POSTGRES_PASSWORD=farna_control_test \
             -e POSTGRES_DB=farna_control_test \
             -p 5433:5432 postgres:${{ matrix.pg }}-alpine
           for _ in $(seq 1 30); do
-            docker exec modulo-ci-pg pg_isready -U farna_control_test 2>/dev/null && { echo "Postgres ready"; break; }
+            docker exec farna-ci-pg pg_isready -U farna_control_test 2>/dev/null && { echo "Postgres ready"; break; }
             sleep 2
           done
           # Fail fast: a never-ready server must not sleep through the loop and
           # surface later as a confusing test failure.
-          docker exec modulo-ci-pg pg_isready -U farna_control_test 2>/dev/null \
+          docker exec farna-ci-pg pg_isready -U farna_control_test 2>/dev/null \
             || { echo "::error::PostgreSQL ${{ matrix.pg }} did not become ready within 60s"; exit 1; }
-          docker exec modulo-ci-pg postgres --version
+          docker exec farna-ci-pg postgres --version
       - name: Start Redis
         working-directory: backend
         shell: bash
         run: |
-          docker rm -f modulo-ci-redis 2>/dev/null || true
-          docker run -d --name modulo-ci-redis -p 6379:6379 redis:7-alpine
+          docker rm -f farna-ci-redis 2>/dev/null || true
+          docker run -d --name farna-ci-redis -p 6379:6379 redis:7-alpine
           for _ in $(seq 1 30); do
-            docker exec modulo-ci-redis redis-cli ping 2>/dev/null && { echo "Redis ready"; break; }
+            docker exec farna-ci-redis redis-cli ping 2>/dev/null && { echo "Redis ready"; break; }
             sleep 2
           done
       # NOSONAR githubactions:S8541: pytest-bdd is a pinned source-archive dep (no
@@ -102,4 +102,4 @@ jobs:
           SCHEMA_GROUP: "${{ matrix.group }}"
       - name: Stop containers
         if: always()
-        run: docker rm -f modulo-ci-pg modulo-ci-redis 2>/dev/null || true
+        run: docker rm -f farna-ci-pg farna-ci-redis 2>/dev/null || true

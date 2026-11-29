@@ -1,11 +1,12 @@
 name: "Backup / restore + upgrade gate (nightly)"
 
 # FAR-19. Proves the self-hosted disaster-recovery path end to end against a
-# real Postgres: `alembic upgrade heads` from scratch -> seed -> `modulo
-# backup` (pg_dump) -> `farna-control restore` into a fresh database -> `alembic
-# downgrade -1` -> `alembic upgrade heads`, asserting the seeded rows survive
-# every step. Driven entirely by scripts/verify_backup_restore.py; the
-# operator-facing counterpart is docs/operations/backup.md.
+# real Postgres: `alembic upgrade heads` from scratch -> seed ->
+# `farna-control backup` (pg_dump) -> `farna-control restore` into a fresh
+# database -> `alembic downgrade -1` -> `alembic upgrade heads`, asserting the
+# seeded rows survive every step. Driven entirely by
+# scripts/verify_backup_restore.py; the operator-facing counterpart is
+# docs/operations/backup.md.
 #
 # Scheduled + on-demand, never per PR: the gate needs a Postgres server and the
 # Postgres client tools, and a full migration chain from scratch.
