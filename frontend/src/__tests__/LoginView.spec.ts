@@ -118,6 +118,62 @@ describe('LoginView - login-context integration', () => {
     expect(wrapper.find('[data-testid="login-org-slug"]').exists()).toBe(false)
   })
 
+  it('renders the credential fields through the shared Input with its auth variant (FAR-2909)', async () => {
+    vi.spyOn(global, 'fetch')
+      .mockResolvedValueOnce({
+        ok: true,
+        json: () => Promise.resolve({
+          multi_org: false,
+          org: { slug: 'acme', name: 'Acme Corp' },
+        }),
+      } as Response)
+      .mockResolvedValueOnce({
+        ok: true,
+        json: () => Promise.resolve({ oidc: [], saml: false }),
+      } as Response)
+
+    const wrapper = mountView()
+    await vi.waitFor(() => {
+      expect(wrapper.find('[data-testid="login-email"]').exists()).toBe(true)
+    })
+
+    const email = wrapper.get('[data-testid="login-email"]')
+    const password = wrapper.get('[data-testid="login-password"]')
+
+    // The auth variant carries the login fields' focus treatment.
+    expect(email.classes()).toContain('ui-input-auth')
+    expect(password.classes()).toContain('ui-input-auth')
+    // ...and adoption kept the ids the labels point at, the native required
+    // flag and the placeholders.
+    expect(email.attributes('id')).toBe('loginview-field-2')
+    expect(password.attributes('id')).toBe('loginview-field-1')
+    expect(wrapper.find('label[for="loginview-field-2"]').exists()).toBe(true)
+    expect(wrapper.find('label[for="loginview-field-1"]').exists()).toBe(true)
+    expect(email.attributes('required')).toBeDefined()
+    expect(password.attributes('type')).toBe('password')
+    expect(email.attributes('placeholder')).toBe('admin@example.com')
+  })
+
+  it('renders the multi-org slug field through the shared Input with its auth variant (FAR-2909)', async () => {
+    vi.spyOn(global, 'fetch')
+      .mockResolvedValueOnce({
+        ok: true,
+        json: () => Promise.resolve({ multi_org: true, org: null }),
+      } as Response)
+
+    const wrapper = mountView()
+    await vi.waitFor(() => {
+      expect(wrapper.find('[data-testid="login-org-slug"]').exists()).toBe(true)
+    })
+
+    const slug = wrapper.get('[data-testid="login-org-slug"]')
+
+    expect(slug.classes()).toContain('ui-input-auth')
+    expect(slug.attributes('id')).toBe('org-slug-input')
+    expect(slug.attributes('aria-describedby')).toBe('org-slug-hint')
+    expect(slug.attributes('required')).toBeDefined()
+  })
+
   it('h1 always shows product brand even when org name is present (FAR-866 regression)', async () => {
     vi.spyOn(global, 'fetch')
       .mockResolvedValueOnce({

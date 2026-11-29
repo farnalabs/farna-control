@@ -234,6 +234,11 @@ _CASES: dict[str, tuple[str, str, str]] = {
         "sonar.coverage.exclusions=tests/**,docs/**,scripts/**\n",
         "sonar.coverage.exclusions=tests/**\n",
     ),
+    "complexity-budget": (
+        '{"frontend/src/a.vue": {"lines": 1400}}\n',
+        '{"frontend/src/a.vue": {"lines": 1500}}\n',
+        '{"frontend/src/a.vue": {"lines": 1300}}\n',
+    ),
     "read-credential-allowlist": (
         _READ_CREDENTIAL_BASE,
         _READ_CREDENTIAL_LOOSENED,
@@ -475,6 +480,7 @@ _RATCHET_FIXTURES: dict[str, str] = {
     ".trivyignore": "# header\n",
     ".semgrepignore": "node_modules/\n",
     "sonar-project.properties": "sonar.coverage.exclusions=tests/**\n",
+    "frontend/complexity-budget.json": '{"frontend/src/a.vue": {"lines": 1400}}\n',
     READ_CREDENTIAL_ALLOWLIST: _READ_CREDENTIAL_BASE,
     f"{ARCH}/transport_policy_baseline.json": _TRANSPORT_BASE,
     f"{ARCH}/contract_roundtrip_baseline.json": _CONTRACT_ROUNDTRIP_BASE,

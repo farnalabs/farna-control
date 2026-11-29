@@ -86,7 +86,12 @@ registry (`feat-router`).
       injected onto each outgoing edge and flows through the identical legacy
       synthetic-gate path (a compile-equivalence test asserts the `hitl` node
       produces the same compiled graph as the legacy edge-gate HITL)
-      <!-- behaviour: router-hitl-nodes-11 | tests: none -->
+      <!-- behaviour: router-hitl-nodes-11 | tests: backend/tests/unit/pipeline_engine/test_router_hitl_nodes.py::test_hitl_node_compiles_like_edge_gate -->
+- [x] An agentless `hitl` node with an outgoing normal edge is a gate only: its
+      compiled body is a pass-through, so `manual_prompt` and `output_schema_id`
+      do not create node-level output collection; with no outgoing normal edge,
+      those fields remain on the node's single manual pause.
+      <!-- behaviour: router-hitl-nodes-15 | tests: backend/tests/unit/pipeline_engine/test_graph_cache_hitl.py::test_edge_gate_hitl_node_does_not_collect_manual_output, backend/tests/unit/pipeline_engine/test_graph_cache_hitl.py::test_hitl_node_without_an_edge_gate_still_collects_manual_output -->
 - [x] `manual` is retained as the non-gating human-output step (distinct from
       the gating `hitl` node)
       <!-- behaviour: router-hitl-nodes-12 | tests: none -->

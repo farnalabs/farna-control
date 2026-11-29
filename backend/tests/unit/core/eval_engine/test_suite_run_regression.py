@@ -2,10 +2,12 @@
 
 Two branches are asserted:
 
-* the default ``group_by="eval_id"`` path is **byte-identical** to the legacy
-  window-based SQL — we capture the executed statement's SQL string and verify
-  it matches the original verbatim, so existing call sites
-  ``detect_regressions(session, org_id, days=7, ...)`` are untouched;
+* the default ``group_by="eval_id"`` path is **byte-identical** to the SQL the
+  default call site executes — we capture the executed statement's SQL string
+  and verify it matches the default-path statement verbatim (including the
+  ``CAST(:pipeline_id AS uuid)`` parameter-type pin that keeps asyncpg from
+  raising ``AmbiguousParameterError`` on the unfiltered arm), so existing call
+  sites ``detect_regressions(session, org_id, days=7, ...)`` are untouched;
 * the SuiteRun path (``group_by="suite_id"``) compares an explicit current run
   against an explicit baseline run grouped per ``eval_id`` WITHOUT touching the
   default branch.
@@ -45,7 +47,7 @@ _EXPECTED_LEGACY_SQL = """
               AND ed.organisation_id = :org_id
               AND ed.eval_type != 'guardrail'
               AND er.evaluated_at >= :baseline_start
-              AND (:pipeline_id IS NULL OR r.pipeline_id = :pipeline_id)
+              AND (CAST(:pipeline_id AS uuid) IS NULL OR r.pipeline_id = CAST(:pipeline_id AS uuid))
             GROUP BY er.eval_id
         """
 
@@ -91,7 +93,7 @@ def _captured_sql(tool_call: Any) -> str:
 # Default path — byte-identical SQL                                           #
 # --------------------------------------------------------------------------- #
 async def test_default_group_by_eval_id_sql_is_byte_identical() -> None:
-    """The legacy call site produces the ORIGINAL SQL string verbatim."""
+    """The default call site produces the CAST-pinned SQL string verbatim."""
     session = await _make_session(rows=[])
     await detect_regressions(session, uuid.uuid4(), days=7)
     captured = _captured_sql(session.execute)

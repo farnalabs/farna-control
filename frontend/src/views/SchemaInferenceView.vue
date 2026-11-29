@@ -57,14 +57,15 @@
           </div>
 
           <div>
-            <label for="schemainferenceview-field-2" class="mb-1 block text-sm font-medium">{{ $t('views.SchemaInferenceView.resource_type') }}</label>
-            <input id="schemainferenceview-field-2"
-              v-model="resourceType"
-              type="text"
-              data-testid="schema-inference-resource-type"
-              class="w-full rounded-lg border border-input bg-background px-3 py-2 text-sm ring-offset-background focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-              :placeholder="$t('views.SchemaInferenceView.eg_issues_repositories_pullrequests')"
-            />
+            <Field id="schemainferenceview-field-2" :label="$t('views.SchemaInferenceView.resource_type')">
+              <Input
+                v-model="resourceType"
+                type="text"
+                data-testid="schema-inference-resource-type"
+                class="w-full rounded-lg border border-input bg-background px-3 py-2 text-sm ring-offset-background focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                :placeholder="$t('views.SchemaInferenceView.eg_issues_repositories_pullrequests')"
+              />
+            </Field>
           </div>
 
           <div>
@@ -195,6 +196,8 @@ import PageHeader from '../components/shared/PageHeader.vue'
 import DataCard from '../components/ui/DataCard.vue'
 import Button from '../components/ui/Button.vue'
 import Disclosure from '../components/ui/Disclosure.vue'
+import Field from '../components/ui/Field.vue'
+import Input from '../components/ui/Input.vue'
 import Select from '../components/shared/AppSelect.vue'
 
 type ConnectorItem = components['schemas']['ConnectorResponse']

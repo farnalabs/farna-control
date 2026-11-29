@@ -16,11 +16,11 @@
           ref="inputRef"
           v-model="query"
           :aria-label="$t('components.AppLayout.search_pages')"
+          :aria-controls="listboxId"
+          :aria-activedescendant="activeOptionId"
           :placeholder="$t('components.CommandPalette.search_placeholder')"
           class="h-12 flex-1 rounded-none border-0 bg-transparent p-0 text-sm shadow-none outline-none placeholder:text-muted-foreground focus:ring-0"
-          @keydown.down.prevent="selectedIndex = Math.min(selectedIndex + 1, filteredItems.length - 1)"
-          @keydown.up.prevent="selectedIndex = Math.max(selectedIndex - 1, 0)"
-          @keydown.enter.prevent="navigate"
+          @keydown="onInputKeydown"
         />
       </div>
       <div class="max-h-80 overflow-y-auto p-2" data-cmdk-container>
@@ -30,21 +30,23 @@
         >
           {{ $t('components.CommandPalette.no_results') }}
         </div>
-        <button type="button"
-          v-for="(item, idx) in filteredItems"
-          :key="item.path + item.label"
-          :class="[
-            'flex w-full items-center gap-3 rounded-md px-3 py-2.5 text-left text-sm transition-colors',
-            idx === selectedIndex ? 'bg-accent text-accent-foreground' : 'text-foreground',
-          ]"
-          @click="goTo(item.path)"
-          @mouseenter="selectedIndex = idx"
-          @focus="selectedIndex = idx"
+        <Listbox
+          v-if="paletteOptions.length > 0"
+          ref="listboxRef"
+          :options="paletteOptions"
+          :active-index="selectedIndex"
+          :aria-label="$t('components.CommandPalette.label')"
+          :option-class="paletteOptionClass"
+          @update:active-index="selectedIndex = $event"
+          @select="onSelect"
+          @close="close"
         >
-          <SvgIcon :name="item.icon" class="h-4 w-4 shrink-0 text-muted-foreground" />
-          <span class="flex-1 truncate">{{ item.label }}</span>
-          <span class="shrink-0 text-xs text-muted-foreground">{{ item.section }}</span>
-        </button>
+          <template #option="{ option }">
+            <SvgIcon :name="option.value.icon" class="h-4 w-4 shrink-0 text-muted-foreground" />
+            <span class="flex-1 truncate">{{ option.value.label }}</span>
+            <span class="shrink-0 text-xs text-muted-foreground">{{ option.value.section }}</span>
+          </template>
+        </Listbox>
       </div>
       <div class="border-t px-4 py-2 text-xs text-muted-foreground text-right">
         &uarr;&darr; navigate &middot; &crarr; open &middot; Esc close
@@ -60,6 +62,7 @@ import { useI18n } from 'vue-i18n'
 import { getNavGroups, getVisibleNavGroups } from '../config/navigation'
 import SvgIcon from './SvgIcon.vue'
 import Input from './ui/Input.vue'
+import Listbox, { type ListboxExposed, type ListboxOption } from './ui/Listbox.vue'
 import { useNavVisibilityContext } from '../composables/useNavVisibilityContext'
 
 interface SearchItem {
@@ -84,6 +87,7 @@ const query = ref('')
 const selectedIndex = ref(0)
 const inputRef = ref<InstanceType<typeof Input> | null>(null)
 const dialogRef = ref<HTMLDialogElement | null>(null)
+const listboxRef = ref<ListboxExposed | null>(null)
 
 // Sections are the manifest's sidebar-group labels (FAR-2605: pipelines,
 // controls, runs, configuration, administration, system), so a result never
@@ -155,12 +159,37 @@ const filteredItems = computed(() => {
   )
 })
 
+// The listbox wants option records whose value is the search item itself.
+const paletteOptions = computed<ListboxOption<SearchItem>[]>(() =>
+  filteredItems.value.map(item => ({ value: item })),
+)
+
+// The primitive owns the listbox/option ids, so the focused input reads them
+// back from the exposed instance (`aria-controls` / `aria-activedescendant`).
+const listboxId = computed(() => listboxRef.value?.listboxId)
+const activeOptionId = computed(() => listboxRef.value?.activeOptionId)
+
+/**
+ * Row classes as a function so the active row drops the inactive text colour
+ * instead of stacking two conflicting `text-*` utilities.
+ */
+function paletteOptionClass(
+  _option: ListboxOption<SearchItem>,
+  _index: number,
+  active: boolean,
+): string {
+  return [
+    'flex w-full items-center gap-3 rounded-md px-3 py-2.5 text-left text-sm transition-colors',
+    active ? 'bg-accent text-accent-foreground' : 'text-foreground',
+  ].join(' ')
+}
+
 watch(selectedIndex, (idx) => {
   nextTick(() => {
     const container = document.querySelector('[data-cmdk-container]')
     if (!container) return
-    const buttons = container.querySelectorAll('button')
-    buttons[idx]?.scrollIntoView({ block: 'nearest' })
+    const options = container.querySelectorAll('[role="option"]')
+    options[idx]?.scrollIntoView({ block: 'nearest' })
   })
 })
 
@@ -206,11 +235,14 @@ function onBackdropClick(event: MouseEvent) {
 // curated path against the routes the manifest declares (FAR-2616).
 defineExpose({ open, paletteExtras })
 
-function navigate() {
-  const items = filteredItems.value
-  if (items.length === 0) return
-  const item = items[selectedIndex.value]
-  if (item) goTo(item.path)
+function onSelect(option: ListboxOption<SearchItem>) {
+  goTo(option.value.path)
+}
+
+// The input keeps focus, so the listbox's keyboard contract is invoked from
+// here rather than from a focusable option row.
+function onInputKeydown(event: KeyboardEvent) {
+  listboxRef.value?.handleKeydown(event)
 }
 
 function goTo(path: string) {

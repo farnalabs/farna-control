@@ -66,15 +66,6 @@
     font-variant-numeric: tabular-nums;
   }
 
-  .input-teal {
-    transition: box-shadow 200ms var(--ease-out), border-color 200ms var(--ease-out);
-  }
-
-  .input-teal:focus-visible {
-    border-color: hsla(var(--ring) / 0.6);
-    box-shadow: 0 0 0 1px hsla(var(--ring) / 0.3);
-  }
-
   .badge-plan {
     display: inline-flex;
     align-items: center;

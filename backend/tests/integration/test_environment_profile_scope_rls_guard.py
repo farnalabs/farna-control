@@ -312,7 +312,12 @@ async def test_scope_change_matching_the_binding_team_is_allowed(
     """
     member_b = await _seed_operator_account(db_engine, test_org, "team-b")
     team_b = await _seed_team(db_engine, test_org, test_user, member_id=member_b, label="match")
-    other_team = await _seed_team(db_engine, test_org, test_user, member_id=None, label="other")
+    # FAR-2919: the caller must be a member of the target team too, otherwise
+    # the shared owner-team transition validator refuses the move first (403)
+    # and the binding guard below is never reached. Membership here keeps the
+    # "away" assertion pinned on the BINDING guard, which is what this test is
+    # about.
+    other_team = await _seed_team(db_engine, test_org, test_user, member_id=member_b, label="other")
     pipeline_id = await _insert_team_private_pipeline(db_engine, test_org, test_user, team_b)
     profile_id = await _seed_org_visible_profile(db_engine, test_org, test_user)
     await _bind_pipeline(db_engine, test_org, pipeline_id, profile_id)
