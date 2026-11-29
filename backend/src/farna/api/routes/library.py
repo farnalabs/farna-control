@@ -2489,12 +2489,12 @@ async def _materialise_template_agent(
     # after the resolver failed to find a UNIQUE match, which includes the
     # ambiguous case. Creating a second same-name agent there would be wrong.
     #
-    # This is intentionally a bounded check-then-create window. The existing
-    # advisory-lock helpers protect specific entity workflows, but there is no
-    # small per-organisation materialisation lock or database uniqueness
-    # constraint for agent names to reuse here without a migration. A concurrent
-    # first install may therefore create duplicate same-name agents; subsequent
-    # installs detect the ambiguity and leave the node for manual selection.
+    # Known, accepted race: this is check-then-create and the agent name has no
+    # DB uniqueness constraint, so two concurrent create-pipeline requests in a
+    # fresh org can both observe no agent and each create one. The duplicate is
+    # benign — both carry the same primitive content and a later resolve treats
+    # the name as ambiguous rather than silently picking one — so this is
+    # documented acceptance, not a correctness guarantee of exactly-one.
     if await list_agents_by_name(session, org_id=org_id, name=primitive_name):
         return None
 

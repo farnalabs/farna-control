@@ -4829,12 +4829,6 @@ elements:
       - testid: pipeline-editor-folder-error
         type: element
         dynamic_testid: false
-      - testid: pipeline-editor-run-model-backends-link
-        type: link
-        dynamic_testid: false
-      - testid: pipeline-editor-bind-agent-model-backends-link
-        type: link
-        dynamic_testid: false
       - testid: pipeline-editor-save
         type: button
         dynamic_testid: false
@@ -5560,6 +5554,14 @@ elements:
         dynamic_testid: false
       - testid: pipeline-editor-bind-agent-select
         type: element
+        dynamic_testid: false
+      # FAR-2891: links from the editor to the page that configures the model
+      # backend a fresh org is missing (bind-agent notice and run refusal).
+      - testid: pipeline-editor-bind-agent-model-backends-link
+        type: link
+        dynamic_testid: false
+      - testid: pipeline-editor-run-model-backends-link
+        type: link
         dynamic_testid: false
     /pipelines/copy:
       - testid: copy-wizard-pipeline-option

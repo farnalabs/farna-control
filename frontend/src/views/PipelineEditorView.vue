@@ -4592,8 +4592,9 @@ async function loadCatalog() {
       withTimeout((signal) => api.GET('/api/v1/connectors', { signal }).then(r => (r.data as any)?.items ?? [])).catch(() => [] as any[]),
       withTimeout((signal) => api.GET('/api/v1/model-backends', { signal })
         .then((r) => {
-          if (r.error || (r.response && !r.response.ok)) return [] as any[]
-          modelBackendsLoaded.value = true
+          if (!r.error && r.response?.ok) {
+            modelBackendsLoaded.value = true
+          }
           return (r.data as any)?.items ?? []
         })
         .catch(() => [] as any[])),
