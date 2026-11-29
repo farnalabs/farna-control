@@ -149,7 +149,9 @@ def _start_route_patches(
     grant_collection_agents: AsyncMock | None = None,
     compute_readiness: AsyncMock | None = None,
 ) -> None:
-    patches.append(patch(f"{_ROUTE}._require_library_collection_flag", new=AsyncMock()))
+    # FAR-2839: install/uninstall are deliberately ungated — the
+    # ``library_collection`` flag is AUTHORING-ONLY, so there is no flag gate to
+    # bypass for these routes.
     patches.append(patch(f"{_ROUTE}._set_rls_context", new=AsyncMock()))
     patches.append(patch(f"{_ROUTE}.install_collection", new=install_collection))
     patches.append(
@@ -431,7 +433,7 @@ def _operator_creates_collection(ctx: dict[str, Any], request: pytest.FixtureReq
     if ctx.get("slug_conflict"):
         existing = MagicMock()
         existing.slug = ctx["existing_slug"]
-    patches.append(patch(f"{_ROUTE}._require_library_collection_flag", new=AsyncMock()))
+    patches.append(patch(f"{_ROUTE}._require_collection_authoring_flag", new=AsyncMock()))
     patches.append(patch(f"{_ROUTE}._set_rls_context", new=AsyncMock()))
     patches.append(patch(f"{_ROUTE}.get_primitive_by_slug", new=AsyncMock(return_value=existing)))
     patches.append(patch(f"{_ROUTE}.create_library_primitive", new=AsyncMock(return_value=prim)))
@@ -454,7 +456,7 @@ def _operator_updates_collection(ctx: dict[str, Any], request: pytest.FixtureReq
     client = _active_client(request)
     prim = ctx.get("collection") or _mk_collection_primitive(ctx, status="draft")
     prim.manifest_pins = [_parse_pin_spec(spec)]
-    patches.append(patch(f"{_ROUTE}._require_library_collection_flag", new=AsyncMock()))
+    patches.append(patch(f"{_ROUTE}._require_collection_authoring_flag", new=AsyncMock()))
     patches.append(patch(f"{_ROUTE}._set_rls_context", new=AsyncMock()))
     patches.append(patch(f"{_ROUTE}.get_primitive", new=AsyncMock(return_value=prim)))
     for p in patches:
@@ -481,7 +483,7 @@ def _operator_publishes_collection(ctx: dict[str, Any], request: pytest.FixtureR
     else:
         lookup_effect = AsyncMock(return_value=None)
 
-    patches.append(patch(f"{_ROUTE}._require_library_collection_flag", new=AsyncMock()))
+    patches.append(patch(f"{_ROUTE}._require_collection_authoring_flag", new=AsyncMock()))
     patches.append(patch(f"{_ROUTE}._set_rls_context", new=AsyncMock()))
     patches.append(patch(f"{_ROUTE}.get_primitive", new=AsyncMock(return_value=prim)))
     patches.append(patch(f"{_ROUTE}._lookup_pin_primitive", new=lookup_effect))
