@@ -93,6 +93,16 @@ _CODE_NODE_RUNAWAY = "node.runaway"
 # from ``connector.*`` because no connector call failed: the substrate simply
 # stayed non-terminal for the whole window.
 _CODE_DISPATCH_WAIT_TIMEOUT = "dispatch.wait_timeout"
+# FAR-2895: a conditional edge evaluated for a source node whose run state
+# matched NO condition, and the node declared neither a normal (unconditional)
+# outgoing edge nor an explicit default_target. FAR-2865 raises the typed
+# ``NoMatchingConditionError`` for that case; the executor's generic catch
+# publishes ``type(exc).__name__`` into ``runs.error_code``, so without a
+# registry entry (and the LEGACY_ALIASES class-name alias below) the failure
+# resolves through ``harness.unknown`` / "Unknown error". A missing fallback
+# route is a pipeline-graph configuration fault: deterministic (a retry
+# re-hits the same wall) and operator-actionable.
+_CODE_PIPELINE_NO_MATCHING_CONDITION = "pipeline.no_matching_condition"
 _CODE_EVAL_BLOCKED = "eval.blocked"
 _CODE_CONTRACT_SCHEMA = "contract.schema"
 _CODE_SANDBOX_RATE_LIMITED = "sandbox.rate_limited"
@@ -623,6 +633,18 @@ ERROR_CODE_REGISTRY: dict[str, ErrorCodeSpec] = {
         alert_severity="warning",
         guidance=("Dispatched substrate run did not reach a terminal status within the node's wait_timeout; never retried (a retry would fire a second external job)."),
     ),
+    # --- pipeline routing codes ------------------------------------------
+    # FAR-2895: registered beside the node guards so a conditional-routing
+    # no-match presents its own cause instead of the ``harness.unknown``
+    # fallback. ``error_class="config"`` (not a new class) because the failure
+    # is a pipeline-graph misconfiguration: no normal edge and no
+    # default_target leaves an unmatched condition with no defined route.
+    _CODE_PIPELINE_NO_MATCHING_CONDITION: ErrorCodeSpec(
+        error_class="config",
+        retryable=False,
+        alert_severity="warning",
+        guidance=("No conditional edge matched and the node has no normal or default target; add an unconditional outgoing edge or an explicit default_target so every run has a defined route."),
+    ),
     # --- run-level codes -------------------------------------------------
     "run.superseded": ErrorCodeSpec(
         error_class="run",
@@ -967,6 +989,14 @@ LEGACY_ALIASES: dict[str, str] = {
     # ``dispatch.wait_timeout`` entry so it never resolves through the
     # ``harness.unknown`` fallback and never presents as a retryable timeout.
     "DispatchWaitTimeoutError": _CODE_DISPATCH_WAIT_TIMEOUT,
+    # FAR-2895: FAR-2865 raises ``NoMatchingConditionError`` when no
+    # conditional edge matches and there is no normal/default target. The
+    # executor's generic catch publishes ``type(exc).__name__`` (the raw class
+    # name), so this alias is what canonicalizes that write to the registry's
+    # own ``pipeline.no_matching_condition`` code instead of the
+    # ``harness.unknown`` / "Unknown error" fallback. The dotted registry key
+    # passes through ``map_legacy_code`` unchanged, so both spellings agree.
+    "NoMatchingConditionError": _CODE_PIPELINE_NO_MATCHING_CONDITION,
     # Run-level.
     "executor_superseded": "run.superseded",
     # FAR-1329: the age-bound wedge terminalizer writes ``no_progress`` — its

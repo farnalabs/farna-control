@@ -1950,3 +1950,30 @@ class TestFAR707BenignOutcomes:
         predicate = "run_daily_facts.benign IS NULL OR run_daily_facts.benign IS false"
         baseline = self._compile(_query()).count(predicate)
         assert self._compile(_query(dimension=AnalyticsDimension.TRIGGER_TYPE)).count(predicate) == baseline
+
+
+class TestFAR2895ConditionalNoMatch:
+    """FAR-2895: the conditional-routing code reconciles across analytics."""
+
+    RAW_CLASS_NAME = "NoMatchingConditionError"
+    CANONICAL = "pipeline.no_matching_condition"
+
+    def test_error_code_dimension_canonicalizes_the_class_name(self) -> None:
+        row = SimpleNamespace(error_code=self.RAW_CLASS_NAME)
+        assert _row_dimension_key(row, AnalyticsDimension.ERROR_CODE) == self.CANONICAL
+
+    def test_error_code_filter_matches_both_spellings(self) -> None:
+        stmt, params = build_facts_query(_query(error_code=self.CANONICAL))
+        assert set(params["error_codes"]) == {self.RAW_CLASS_NAME, self.CANONICAL}
+        sql = str(stmt.compile(dialect=postgresql.dialect()))
+        assert self.RAW_CLASS_NAME not in sql, "variants must be bound, never interpolated"
+        assert self.CANONICAL not in sql, "variants must be bound, never interpolated"
+
+    def test_raw_class_name_is_not_bucketed_into_the_unknown_slice(self) -> None:
+        from farna.core.pipeline_engine.error_codes import known_error_codes
+
+        assert self.RAW_CLASS_NAME in known_error_codes()
+        # The aggregate "Unknown error" filter is a NOT IN over every known
+        # spelling, so the raw class name must appear in the EXCLUDE set.
+        _stmt, params = build_facts_query(_query(error_code="harness.unknown"))
+        assert self.RAW_CLASS_NAME in params["error_codes"]

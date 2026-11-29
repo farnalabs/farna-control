@@ -1035,3 +1035,65 @@ def test_every_judge_error_code_is_registered():
 
     missing = [code.value for code in JudgeErrorCode if code.value not in ERROR_CODE_REGISTRY]
     assert not missing, missing
+
+
+# ---------------------------------------------------------------------------
+# FAR-2895: conditional-routing no-match is a specific code, not harness.unknown
+# ---------------------------------------------------------------------------
+
+
+def test_no_matching_condition_error_classifies_to_specific_code():
+    """The class name the executor writes canonicalizes to the specific code.
+
+    ``run_execute`` publishes ``type(exc).__name__`` into ``runs.error_code``
+    for an exception its typed catches do not claim. ``NoMatchingConditionError``
+    (FAR-2865, raised by ``graph_cache._make_conditional_router``) therefore
+    reaches the taxonomy as that bare class name; the REAL read path
+    (``present_error`` -> ``map_legacy_code``) must resolve it to
+    ``pipeline.no_matching_condition`` instead of the ``harness.unknown``
+    fallback that renders as "Unknown error".
+
+    The exception is defined locally with the same class name because FAR-2865
+    is not merged into this branch yet; classification is NAME-based by design
+    (the executor discards the instance), so this exercises the exact contract.
+    """
+
+    class NoMatchingConditionError(Exception):
+        """Mirror of the FAR-2865 exception's class name."""
+
+    try:
+        raise NoMatchingConditionError("no conditional route matched")
+    except NoMatchingConditionError as exc:
+        raw_code = type(exc).__name__
+
+    assert raw_code == "NoMatchingConditionError"
+    code, detail = present_error(raw_code, "no conditional route matched", limit=200)
+    assert code == "pipeline.no_matching_condition"
+    assert code != "harness.unknown"
+    assert detail == "no conditional route matched"
+    assert map_legacy_code(raw_code) == "pipeline.no_matching_condition"
+
+
+def test_no_matching_condition_registry_entry_has_human_readable_label():
+    """The registry entry carries the operator-facing guidance (its label).
+
+    Both the class name and the dotted code resolve to the same canonical
+    code, the entry classifies as a config fault, and the guidance names the
+    actionable remedy (add a normal edge or an explicit default_target).
+    """
+    spec = ERROR_CODE_REGISTRY["pipeline.no_matching_condition"]
+    assert spec.error_class == "config"
+    assert spec.retryable is False
+    assert spec.alert_severity == "warning"
+    assert spec.guidance
+    assert "conditional" in spec.guidance.lower()
+    assert "default" in spec.guidance.lower()
+
+    assert map_legacy_code("NoMatchingConditionError") == "pipeline.no_matching_condition"
+    assert map_legacy_code("pipeline.no_matching_condition") == "pipeline.no_matching_condition"
+    assert class_for("NoMatchingConditionError") == "config"
+    assert expand_code_variants("NoMatchingConditionError") == {
+        "NoMatchingConditionError",
+        "pipeline.no_matching_condition",
+    }
+    assert "NoMatchingConditionError" in known_error_codes()
