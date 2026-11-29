@@ -70,7 +70,16 @@ _ENGINE_MANAGED_SEED_KEYS: frozenset[str] = _RESERVED_RUN_CONTEXT_KEYS | {"_run_
 # LangGraph checkpointer to be able to resume. Any pipeline containing one is
 # "interactive". Everything else (agent / connector / sandbox_agent) is a
 # batch pipeline that never pauses, so its checkpoints are pure overhead.
-_INTERACTIVE_NODE_TYPES: frozenset[str] = frozenset({"manual"})
+#
+# ``hitl`` is included because its pause lives either on the synthetic gate
+# compiled from its outgoing normal edge or, when no edge gate compiles, on a
+# manual node body — both call ``interrupt()``. In the STORED graph the gate
+# config is attached to the node (``hitl_config``), not the edge, so a check
+# that only looked for ``hitl_review_config`` on edges missed every hitl-node
+# pipeline until the builder had mutated the same dict (FAR-2866). Deriving it
+# from the node type is cache-hit safe: no compile is needed to know a hitl
+# node can pause.
+_INTERACTIVE_NODE_TYPES: frozenset[str] = frozenset({"manual", "hitl"})
 
 _SANDBOX_AGENT_CACHE: OrderedDict[str, bool] = OrderedDict()
 _SANDBOX_AGENT_CACHE_MAX = 512
@@ -348,8 +357,17 @@ def _graph_is_interactive(graph_json: dict[str, Any] | None) -> bool:
     that call ``interrupt()`` (node_runner):
       - an edge carrying ``hitl_review_config`` (a HITL gate is inserted between
         source and target and interrupts for human approval / review), and
-      - a node with ``node_type == "manual"`` (a manual-input node that
-        interrupts and waits for human output).
+      - a node with ``node_type`` of ``manual`` or ``hitl`` (a manual-input node
+        interrupts and waits for human output; an ``hitl`` node pauses either at
+        the gate compiled from its outgoing normal edge or, with no such edge,
+        on its own manual body).
+
+    The ``hitl`` node check is deliberately on the NODE, not the edge: the
+    compile step stamps ``hitl_review_config`` onto the hitl node's outgoing
+    edges *in place*, so a graph served from the compile cache is inspected
+    before that mutation and would otherwise be misread as non-interactive —
+    leaving a pausing run with no checkpointer (FAR-2866). Deriving the answer
+    from the stored node type is invariant across a cache hit and a cache miss.
 
     Batch pipelines (pure ``agent`` / ``connector`` / ``sandbox_agent`` nodes,
     no HITL gates) never pause, so persisting a checkpoint after every

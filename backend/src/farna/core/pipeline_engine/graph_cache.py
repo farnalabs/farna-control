@@ -412,6 +412,27 @@ def _make_router_pass_fn(node_id: str) -> Callable[[dict[str, Any]], dict[str, A
     return _pass
 
 
+def _make_hitl_pass_fn(node_id: str) -> Callable[[dict[str, Any]], dict[str, Any]]:
+    """A pass-through node function for an agent-less HITL node with an edge gate.
+
+    A HITL node carrying only a node-level ``hitl_config`` (no agent, no
+    connector) has nothing to execute itself: its pause is the synthetic HITL
+    gate compiled from its outgoing normal edge. Compiling the node body as a
+    *manual* node as well produced TWO sequential pauses for one review — a
+    manual interrupt under the node id, then the edge-gate interrupt under
+    ``hitl_review_<source>_<target>`` (FAR-2866). The sample data shows one
+    pause, claimed under the edge-gate id, so this body is a no-op and the gate
+    is the single pause. The manual body is kept where no edge gate compiles
+    (no outgoing normal edge), so a HITL node never loses its only pause.
+    """
+
+    def _pass(state: dict[str, Any]) -> dict[str, Any]:
+        return {}
+
+    _pass.__name__ = f"hitl_pass_{node_id}"
+    return _pass
+
+
 class RouterConfigError(ValueError):
     """Typed compile-time error for an invalid Router node configuration."""
 
@@ -903,8 +924,17 @@ def _make_node_fn(
     single_sandbox_node: bool,
     pipeline_stdout_retention_config: dict[str, Any] | None = None,
     dag_ancestor_ids: frozenset[str] | None = None,
+    has_edge_gate: bool = False,
 ) -> Any:
-    """Build the LangGraph node function for a single node def (no graph add)."""
+    """Build the LangGraph node function for a single node def (no graph add).
+
+    ``has_edge_gate`` is true when this node's outgoing normal edges will
+    compile a synthetic HITL gate (computed by :func:`_assemble_nodes` through
+    the shared :func:`classify_source_dispatch`). It only affects an
+    agent-less, connector-less ``hitl`` node: its body passes straight through
+    so the compiled edge gate is the ONE pause (FAR-2866), instead of a second
+    manual pause under the node id.
+    """
     node_id: str = str(node_def["id"])
     role: str | None = node_def.get("role")
     node_type: str = node_def.get("node_type", "agent")
@@ -970,6 +1000,11 @@ def _make_node_fn(
             )
         if connector_binding:
             return make_connector_fn(node_def, timeout=timeout, session_factory=session_factory)
+        if has_edge_gate:
+            # FAR-2866: the node itself has nothing to execute and its outgoing
+            # normal edge compiles the HITL gate — let the gate be the single
+            # pause instead of also interrupting as a manual node.
+            return _make_hitl_pass_fn(node_id)
         return make_manual_node_fn(node_def, timeout=timeout)
     # agent nodes (with or without a frozen agent_id) and connector nodes
     # without a binding default to the general agent node factory.
@@ -1094,13 +1129,15 @@ def _build_raw_node_fn(
     single_sandbox_node: bool,
     pipeline_stdout_retention_config: dict[str, Any] | None = None,
     dag_ancestor_ids: frozenset[str] | None = None,
+    has_edge_gate: bool = False,
 ) -> Any:
     """Return the raw (un-retry-wrapped) callable for a node def.
 
     The same branching used by the node-adding path (join / scatter /
     agent / connector / manual / sandbox). Returns the callable rather than
     adding it to the graph so the retry/compensation wrapper can be applied
-    around it (runtime wiring).
+    around it (runtime wiring). *has_edge_gate* is forwarded to
+    :func:`_make_node_fn` (see there).
     """
     node_type: str = node_def.get("node_type", "agent")
 
@@ -1127,6 +1164,7 @@ def _build_raw_node_fn(
         single_sandbox_node=single_sandbox_node,
         pipeline_stdout_retention_config=pipeline_stdout_retention_config,
         dag_ancestor_ids=dag_ancestor_ids,
+        has_edge_gate=has_edge_gate,
     )
 
 
@@ -1469,18 +1507,27 @@ def _assemble_nodes(
     """
     single_sandbox_node = _count_sandbox_nodes(nodes)
     dag_ancestors_by_node = _compute_dag_ancestor_ids([str(n["id"]) for n in nodes], edges)
+    forwarding_by_source = _group_forwarding_edges(edges)
 
     raw_fns: dict[str, Any] = {}
     for node_def in nodes:
         node_timeout = node_def.get("timeout_seconds")
         timeout = pipeline_node_timeout_seconds if node_timeout is None else node_timeout
-        raw_fns[str(node_def["id"])] = _build_raw_node_fn(
+        # FAR-2866: does this node's own outgoing edge compile a HITL gate? An
+        # agent-less HITL node must then NOT also pause as a manual node. The
+        # flag uses the same shared classifier ``_link_sources`` dispatches on
+        # (M7), so the node body and the edge compile can never disagree about
+        # whether a gate exists.
+        node_id = str(node_def["id"])
+        has_edge_gate = bool(classify_source_dispatch(forwarding_by_source.get(node_id, []), node_def).gate_edges)
+        raw_fns[node_id] = _build_raw_node_fn(
             node_def,
             timeout=timeout,
             session_factory=session_factory,
             single_sandbox_node=single_sandbox_node,
             pipeline_stdout_retention_config=pipeline_stdout_retention_config,
-            dag_ancestor_ids=dag_ancestors_by_node.get(str(node_def["id"])),
+            dag_ancestor_ids=dag_ancestors_by_node.get(node_id),
+            has_edge_gate=has_edge_gate,
         )
 
     # Node-id-to-def lookup for the retry wrapper (source fail-closed + retry config).
