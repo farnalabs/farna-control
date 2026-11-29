@@ -10,7 +10,7 @@ This module closes that gap against REAL Postgres (testcontainers):
 * the production ASGI app (``main.app`` with ``/mcp`` mounted by
   ``build_mcp_asgi_app()``) is driven through the real MCP streamable-HTTP
   transport by the official ``mcp`` client — ``initialize``, ``tools/list``
-  and ``tools/call`` — so FastMCP's dispatch layer, ``McpAuthMiddleware``,
+  and ``tools/call`` — so the MCP server's dispatch layer, ``McpAuthMiddleware``,
   ``RateLimitMiddleware`` and the ``mcp_server`` plan gate all execute for
   real;
 * the credential is a REAL ``mk_`` org API-key row, so the SECURITY DEFINER
@@ -25,7 +25,7 @@ This module closes that gap against REAL Postgres (testcontainers):
   are asserted over the real HTTP surface (401 + the RFC 9728
   ``WWW-Authenticate`` challenge).
 
-The FastMCP session manager is wired exactly the way ``main.py``'s lifespan
+The MCP session manager is wired exactly the way ``main.py``'s lifespan
 wires it — a long-lived anyio task group assigned to
 ``session_manager._task_group`` — so no part of the transport is stubbed.
 """
@@ -53,7 +53,7 @@ from farna.auth.api_key import generate_api_key
 pytestmark = pytest.mark.integration
 
 #: The production mount point (``main.app.mount("/mcp", ...)``). The host must
-#: be a loopback name carrying a port: FastMCP's default DNS-rebinding guard
+#: be a loopback name carrying a port: the MCP server's default DNS-rebinding guard
 #: only allows ``localhost:*`` / ``127.0.0.1:*`` / ``[::1]:*`` Host headers,
 #: and httpx omits the port for a default-port URL.
 _MCP_URL = "http://localhost:8000/mcp/"
@@ -241,7 +241,7 @@ async def _mcp_client_session(app: Any, token: str) -> AsyncIterator[tuple[Clien
     """
     http_client = _asgi_client(app, headers={"Authorization": f"Bearer {token}"})
     async with http_client, streamable_http_client(_MCP_URL, http_client=http_client) as streams:
-        read_stream, write_stream, _get_session_id = streams
+        read_stream, write_stream = streams
         async with ClientSession(read_stream, write_stream) as session:
             initialize_result = await session.initialize()
             yield session, initialize_result
@@ -249,7 +249,7 @@ async def _mcp_client_session(app: Any, token: str) -> AsyncIterator[tuple[Clien
 
 def _tool_payload_json(result: Any) -> Any:
     """Decode the single JSON-text content block a Modulo MCP tool returns."""
-    assert result.isError is False, result
+    assert result.is_error is False, result
     assert len(result.content) == 1, result
     return json.loads(result.content[0].text)
 
@@ -264,14 +264,14 @@ async def test_initialize_and_tools_list_over_real_transport(
     mcp_session_manager_task_group: None,
     mcp_api_key: str,
 ) -> None:
-    """The real FastMCP server completes the MCP handshake and lists real tools."""
+    """The real MCP server completes the MCP handshake and lists real tools."""
     async with _mcp_client_session(mcp_asgi_app, mcp_api_key) as (session, initialize_result):
-        assert initialize_result.serverInfo.name == "Farna Control"
+        assert initialize_result.server_info.name == "Farna Control"
 
         tools = await session.list_tools()
         names = {tool.name for tool in tools.tools}
         # Read-surface tools the capability map names, resolved through the
-        # real FastMCP registry rather than a mocked tool table.
+        # real MCP server registry rather than a mocked tool table.
         assert {"list_pipelines", "get_pipeline_graph", "search_library"} <= names
 
 

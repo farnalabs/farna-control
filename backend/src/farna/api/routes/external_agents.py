@@ -33,6 +33,7 @@ from farna.api.constants import (
 from farna.api.db_error_handling import handle_db_errors, raise_session_contract_error
 from farna.api.dependencies import get_db_session, require_permission
 from farna.api.models.team_visibility import TeamVisibilityMixin
+from farna.api.pagination_params import validate_page
 from farna.api.team_scope import validate_owner_team_for_create, validate_team_transition_for_update
 from farna.auth.dependencies import get_current_tenant_user
 from farna.auth.jwt import TenantPrincipal
@@ -115,6 +116,7 @@ async def list_external_agents_endpoint(
     session: AsyncSession = Depends(get_db_session),
     principal: TenantPrincipal = require_permission(_PERM_LIST),
 ) -> ExternalAgentListResponse:
+    validate_page(page)
     try:
         async with session.begin():
             await set_rls_org(session, principal.organisation_id)

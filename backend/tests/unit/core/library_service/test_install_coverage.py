@@ -154,20 +154,31 @@ class TestSchemaDefinitionFromContent:
 
 class TestConnectorChecklist:
     def test_dedupes_by_type(self) -> None:
-        agent_a = _prim(uuid.uuid4(), primitive_type="agent")
-        agent_a.content_json = {"connector_type_refs": ["github", {"connector_type_id": "slack"}]}
-        agent_b = _prim(uuid.uuid4(), primitive_type="agent")
-        agent_b.content_json = {"connector_type_refs": ["github"]}
-        schema = _prim(uuid.uuid4(), primitive_type="schema")
-        schema.content_json = {}
-        checklist = _build_connector_checklist([schema, agent_a, agent_b])
+        bundle = {
+            "agents": [
+                {"connector_type_refs": ["github", {"connector_type_id": "slack"}]},
+                {"connector_type_refs": ["github"]},
+            ]
+        }
+        checklist = _build_connector_checklist(bundle)
         ids = [c["connector_type_id"] for c in checklist]
         assert ids == ["github", "slack"]
         for c in checklist:
             assert c["status"] == "pending"
 
     def test_no_agents_means_empty(self) -> None:
-        assert not _build_connector_checklist([_prim(uuid.uuid4(), primitive_type="schema")])
+        assert not _build_connector_checklist({"agents": []})
+
+    def test_ignores_non_dict_entries_and_agents_without_refs(self) -> None:
+        bundle = {
+            "agents": [
+                "not-a-dict",
+                {"name": "no refs"},
+                {"name": "empty refs", "connector_type_refs": None},
+                {"name": "whitespace ref", "connector_type_refs": [""]},
+            ]
+        }
+        assert not _build_connector_checklist(bundle)
 
 
 # ---------------------------------------------------------------------------

@@ -50,6 +50,7 @@ from farna.api.dependencies import (
     require_permission,
     require_team_membership_or_admin,
 )
+from farna.api.pagination_params import validate_page
 from farna.api.run_scope import run_visible_to_principal
 from farna.api.team_scope import (
     resolve_eval_dataset_team_scope,
@@ -1478,6 +1479,7 @@ async def list_eval_definitions(
     returned in the response — it is an internal column used by the pipeline
     engine only.
     """
+    validate_page(page)
     from sqlalchemy import func as sa_func
 
     conditions = [
@@ -2166,6 +2168,7 @@ async def list_eval_datasets(
     session: AsyncSession = Depends(get_db_session),
     principal: TenantPrincipal = require_permission(_CODE_EVAL_LIST),
 ) -> EvalDatasetListResponse:
+    validate_page(page)
     try:
         async with session.begin():
             await set_rls_org(session, principal.organisation_id)
@@ -2464,6 +2467,7 @@ async def list_eval_suites(
     session: AsyncSession = Depends(get_db_session),
     principal: TenantPrincipal = require_permission(_CODE_EVAL_LIST),
 ) -> EvalSuiteListResponse:
+    validate_page(page)
     try:
         async with session.begin():
             await set_rls_org(session, principal.organisation_id)
@@ -3012,6 +3016,7 @@ async def list_run_evals(
     by the evaluation's target node or eval definition respectively. When
     omitted the response is identical to the unfiltered call.
     """
+    validate_page(page)
     try:
         async with session.begin():
             await set_rls_org(session, principal.organisation_id)

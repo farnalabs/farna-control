@@ -35,6 +35,18 @@ export const PIPELINE_EDITOR_PERMISSION_ROLES = {
 export type PipelineEditorPermission = keyof typeof PIPELINE_EDITOR_PERMISSION_ROLES
 
 /**
+ * The one org-role check behind every frontend permission map: build it once
+ * per component, then ask it about the minimum role an endpoint requires. An
+ * unknown or missing role gets nothing, as on the backend.
+ */
+export function useOrgRoleGate() {
+  const { orgRole } = useCurrentUser()
+
+  return (minimumRole: string) =>
+    computed(() => (ORG_ROLE_RANK[orgRole.value ?? ''] ?? -1) >= ORG_ROLE_RANK[minimumRole])
+}
+
+/**
  * What the signed-in org role may do in the pipeline editor (FAR-2855).
  *
  * This only decides which controls are offered; the backend enforces access.
@@ -45,14 +57,9 @@ export type PipelineEditorPermission = keyof typeof PIPELINE_EDITOR_PERMISSION_R
  * as on the backend.
  */
 export function usePipelineEditorPermissions() {
-  const { orgRole } = useCurrentUser()
-
+  const gate = useOrgRoleGate()
   const allows = (permission: PipelineEditorPermission) =>
-    computed(
-      () =>
-        (ORG_ROLE_RANK[orgRole.value ?? ''] ?? -1) >=
-        ORG_ROLE_RANK[PIPELINE_EDITOR_PERMISSION_ROLES[permission]],
-    )
+    gate(PIPELINE_EDITOR_PERMISSION_ROLES[permission])
 
   return {
     canRunPipeline: allows('run.trigger'),

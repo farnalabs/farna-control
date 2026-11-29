@@ -24,7 +24,7 @@
 
 > [!WARNING]
 > **Alpha software.** Farna Control is under active development. Dependable today:
-> PostgreSQL 16 as the only supported runtime database, an immutable run snapshot,
+> PostgreSQL 16, 17 or 18 as the only supported runtime database, an immutable run snapshot,
 > an append-only hash-chained audit log, and self-hosted with no telemetry by
 > default. Still changing: the HTTP API (no stability contract yet), database
 > migrations, configuration keys and deployment procedures. Keep current backups.
@@ -97,7 +97,7 @@ Farna Control connects to existing agents without requiring any agent rewrite:
 - Run history, evaluation, cost controls, and observability integrations
 - Role-based access controls, audit trails, single sign-on (SSO), and feature licensing
 - Extensible model backends, connectors, Model Context Protocol (MCP) tools, and runtime providers
-- PostgreSQL 16 as the supported runtime and production database; SQLite is used only by the automated test suite
+- PostgreSQL 16, 17 or 18 as the supported runtime and production database; SQLite is used only by the automated test suite
 
 ## Quick start (five-minute demo)
 

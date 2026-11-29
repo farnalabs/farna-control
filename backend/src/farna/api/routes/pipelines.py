@@ -60,6 +60,7 @@ from farna.api.middleware.sensitive_mask import (
     resolve_and_reject_mask_sentinels,
 )
 from farna.api.models.team_visibility import TeamVisibilityMixin
+from farna.api.pagination_params import invalid_cursor_http_exception, validate_page
 from farna.api.team_scope import (
     TeamScopedResource,
     enforce_principal_team_scope,
@@ -1751,7 +1752,12 @@ class PipelineGraphNode(StdoutRetentionValidatorMixin, BaseModel):
             raise ValueError("model_class must be a non-empty registry class name (e.g. 'builder')")
         return stripped
 
-    @model_validator(mode="wrap")
+    # ``arg-type`` is suppressed because pydantic's mypy plugin marks a
+    # ``model_validator(mode="wrap")`` function as an implicit classmethod on top
+    # of the explicit ``@classmethod`` here, so its wrap-validator protocol can no
+    # longer bind the model TypeVar and reports it as ``Never``. Runtime is
+    # unaffected (pydantic keeps the explicit classmethod); see FAR-2869.
+    @model_validator(mode="wrap")  # type: ignore[arg-type]
     @classmethod
     def validate_node_type(
         cls,
@@ -3226,6 +3232,7 @@ async def list_pipelines_endpoint(
     # API keys; roles are clamped to the key's live membership.
     principal: TenantPrincipal = require_permission_any_credential(_CODE_PIPELINE_LIST),
 ) -> PipelineListResponse:
+    validate_page(page)
     try:
         async with session.begin():
             await _set_rls_context(session, principal)
@@ -3243,6 +3250,13 @@ async def list_pipelines_endpoint(
                 team_id=getattr(principal, "team_id", None),
                 organisation_id=principal.organisation_id,
             )
+    except ValueError as exc:
+        # Only a supplied cursor the keyset paginator refuses is a client
+        # error; any other ValueError keeps its existing handling.
+        mapped_cursor_error = invalid_cursor_http_exception(exc, cursor_supplied=cursor is not None)
+        if mapped_cursor_error is None:
+            raise
+        raise mapped_cursor_error from None
     except ProgrammingError as exc:
         _raise_db_migration_error(exc)
 
@@ -4098,6 +4112,12 @@ async def _reapply_team_gate_inside_mutation_txn(
     ).scalar_one_or_none()
     if current is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=MSG_PIPELINE_NOT_FOUND)
+    # FAR-2880: the credential's OWN team boundary is decided on the locked row
+    # BEFORE the org-admin bypass, and it applies to ANY owned row — not only a
+    # team-private one. Without it a team-A key could pause/resume/archive or
+    # otherwise mutate a team-B-owned ORG-VISIBLE pipeline (the request-time
+    # dependency only bounds team-private rows).
+    enforce_principal_team_scope(principal, current.owner_team_id)
     if _is_admin(principal):
         return current
     if current.visibility not in ("org", None) and current.owner_team_id is not None:
@@ -5940,6 +5960,7 @@ async def list_snapshot_endpoint(
     version. Both are optional, so the unfiltered history every existing
     caller reads is unchanged.
     """
+    validate_page(page)
     try:
         async with session.begin():
             await _set_rls_context(session, principal)

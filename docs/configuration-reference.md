@@ -23,14 +23,17 @@ The application refuses to start if any required variable is absent or invalid.
 | `DATABASE_URL` | **Yes** | – | `postgresql+asyncpg://user:pass@host:port/db` |
 | `DATABASE_ADMIN_URL` | No | – | Privileged owner-role connection string read directly by Alembic from the process environment, the launcher-pinned config, or the `.env` file in `backend/` (not a `Settings` field). When set it wins over `DATABASE_URL` for migrations, so `uv run alembic upgrade heads` runs as the table owner rather than the RLS-bound app role. It is also the privileged connection for the role bootstrap (`python -m farna.db.bootstrap_role` requires it) and the URL `farna-control restore --db-url` points at. If neither it nor `DATABASE_URL` is set, migrations refuse to run instead of defaulting to a local database (FAR-2183). |
 | `FARNA_CONTROL_DB` | No | `postgres` | Supported: `postgres` only. `sqlite` is refused unless the test-only `FARNA_CONTROL_ALLOW_SQLITE=1` opt-in is also set (never an operator option, never a deployment backend). `mariadb` and `mysql` are rejected at startup. |
-| `FARNA_CONTROL_ALLOW_SQLITE` | No | `false` | **TEST-ONLY escape hatch, not an operator option.** Permits `FARNA_CONTROL_DB=sqlite` for the automated test suite, and only together with a SQLite `DATABASE_URL`. Never set it in a deployment; PostgreSQL 16 is the only supported runtime database (ADR 068). |
+| `FARNA_CONTROL_ALLOW_SQLITE` | No | `false` | **TEST-ONLY escape hatch, not an operator option.** Permits `FARNA_CONTROL_DB=sqlite` for the automated test suite, and only together with a SQLite `DATABASE_URL`. Never set it in a deployment; PostgreSQL 16, 17 and 18 are the only supported runtime versions (ADR 071 amends ADR 068; see [`docs/system-requirements.md`](./system-requirements.md)). |
 | `FARNA_CONTROL_SYSTEM_DATABASE_URL` | No | `""` | Dedicated connection string for cross-org system cron jobs (`farna_control_system` role). The system worker's cross-org crons (including `dispatcher_reconcile`, which gates `/healthz/ready`) **require** a value and fail closed without one: there is no silent fallback to the RLS-bound `DATABASE_URL`, which would read zero rows. The shipped compose files and the native launcher supply it; a plain-process deployment must set it explicitly (in the test suite, point it at the same in-memory database). |
 
-PostgreSQL 16 is the only supported database. The tenant boundary is PostgreSQL
-row-level security, and the Alembic migration chain is PostgreSQL-only, so no
-other backend can stand in for it. SQLite is used only by the automated test
-suite. See [`docs/system-requirements.md`](./system-requirements.md) for the
-supported-database details.
+PostgreSQL is the only supported database engine (ADR 068). The supported
+server versions are 16, 17 and 18; ADR 071
+(`adr/071-supported-postgresql-range.md`) amends ADR 068 with that tested range,
+and the authoritative statement lives in
+[`docs/system-requirements.md`](./system-requirements.md). The tenant boundary
+is PostgreSQL row-level security, and the Alembic migration chain is
+PostgreSQL-only, so no other backend can stand in for it. SQLite is used only by
+the automated test suite.
 
 ### DB Capacity Monitor
 
@@ -229,8 +232,13 @@ Which invoices issue a license is decided by the invoice's `billing_reason`:
   `automatic_pending_invoice_item_invoice`, `upcoming`: no key is issued. The
   event is acknowledged and the operator is asked to check it.
 - Any other value, or none: a first purchase with a 12-month term. A chosen
-  `starts_at` must not be earlier than the day of payment, nor more than 90
-  days after it (422 otherwise).
+  `starts_at` must not be earlier than the day of payment (UTC), nor more than
+  90 days after the date of payment in Pacific/Auckland, the calendar the
+  website checkout offers dates from (422 otherwise). A full date-time is
+  compared as an instant. The key renews automatically if the invoice names a
+  subscription (`parent.subscription_details.subscription`, or the top-level
+  `subscription` of Stripe API versions before 2025-03-31); otherwise it is
+  marked for manual renewal.
 
 The webhook answers 2xx for a paid purchase only once the key email has been
 accepted by the SMTP server, so keep `SMTP_*` configured. If the key cannot be
@@ -240,7 +248,9 @@ tries again. It answers 503 `fulfilment_in_progress` when an attempt takes
 longer than 10 seconds (it keeps running) or another delivery of the same event
 is in flight. Delivery is at least once: a process that stops between the SMTP
 send and recording it can send the same purchase's email again. Run Redis so
-this record survives restarts and is shared between processes. An invoice with
+this record survives restarts and is shared between processes. If Redis is
+unavailable, the process records the delivery itself and keeps honouring that
+record after Redis returns, but other processes and restarts do not see it. An invoice with
 no customer email is acknowledged with 200 (a redelivery cannot add one) and
 raises an operator alert; that customer must be fulfilled manually.
 

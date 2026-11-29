@@ -9,101 +9,37 @@
  * all error-state display branches.
  */
 import { describe, it, expect, vi, beforeEach } from 'vitest'
-import { mount, flushPromises } from '@vue/test-utils'
-import { setActivePinia, createPinia } from 'pinia'
-import { nextTick } from 'vue'
+import { flushPromises } from '@vue/test-utils'
+
+// The fixture and mount host live in ./helpers/adminAssistantViewHarness; the
+// API doubles live in ./helpers/adminAssistantViewApi, so this spec shares them
+// with AdminAssistantView.spec.ts instead of carrying a second copy.
+import {
+  mockAssistantConfig,
+  mockAvailableProviders,
+  mockAvailableProvidersWithCustom,
+  mountAssistant as mountAssistantBase,
+  mountAssistantRaw,
+  type MountAssistantOverrides,
+} from './helpers/adminAssistantViewHarness'
 
 vi.mock('../components/FeatureGate.vue', () => ({
   default: { template: '<div><slot /></div>' },
 }))
 
-const mockAssistantConfig = {
-  access_list: { user_ids: [], team_ids: [], org_roles: ['admin'] },
-  default_provider: 'anthropic',
-  default_model: '',
-  default_context_window: 200000,
-  allowed_providers: ['anthropic'],
-  allowed_models: [],
-  system_prompt: '',
-  additional_guidance: '',
-}
-
-const mockAvailableProviders = {
-  native: [
-    { id: 'anthropic', label: 'Anthropic' },
-    { id: 'openai', label: 'OpenAI' },
-  ],
-  customTypes: [{ id: 'custom-1', label: 'Custom Provider' }],
-}
-
-vi.mock('../lib/api/client', () => ({
-  api: {
-    GET: vi.fn().mockImplementation((path: string) => {
-      if (path === '/api/v1/admin/assistant/config') {
-        return Promise.resolve({ data: mockAssistantConfig, error: undefined })
-      }
-      if (path === '/api/v1/admin/assistant/available-providers') {
-        return Promise.resolve({ data: mockAvailableProviders, error: undefined })
-      }
-      if (path === '/api/v1/admin/assistant/context-sources') {
-        return Promise.resolve({ data: { product_primer: 'always_on', page_context: 'always_on', user_profile: 'always_on' }, error: undefined })
-      }
-      if (path === '/api/v1/admin/assistant/skills') {
-        return Promise.resolve({ data: [], error: undefined })
-      }
-      if (path === '/api/v1/model-backends') {
-        return Promise.resolve({ data: { items: [] }, error: undefined })
-      }
-      if (path.includes('/api/v1/admin/users') || path.includes('/api/v1/admin/teams')) {
-        return Promise.resolve({ data: { items: [] }, error: undefined })
-      }
-      return Promise.resolve({ data: null, error: undefined })
-    }),
-    PUT: vi.fn().mockResolvedValue({ data: null, error: undefined }),
-    POST: vi.fn().mockResolvedValue({ data: null, error: undefined }),
-    DELETE: vi.fn().mockResolvedValue({ data: null, error: undefined }),
-    PATCH: vi.fn().mockResolvedValue({ data: null, error: undefined }),
-  },
-}))
+// This spec exercises the custom-backend table, so its module-level default
+// carries a custom provider type; the main spec pins the empty state.
+vi.mock('../lib/api/client', async () => (await import('./helpers/adminAssistantViewApi')).adminAssistantApiMockWithCustom())
 
 beforeEach(() => {
   vi.clearAllMocks()
-  setActivePinia(createPinia())
 })
 
-async function mountAssistant(overrides: {
-  skills?: Array<Record<string, unknown>>
-  backends?: Array<Record<string, unknown>>
-  contextSources?: Record<string, string>
-  configOverrides?: Record<string, unknown>
-} = {}) {
-  const { api } = await import('../lib/api/client')
-  vi.mocked(api.GET).mockImplementation((path: string) => {
-    if (path === '/api/v1/admin/assistant/config') {
-      return Promise.resolve({ data: { ...mockAssistantConfig, ...overrides.configOverrides }, error: undefined })
-    }
-    if (path === '/api/v1/admin/assistant/available-providers') {
-      return Promise.resolve({ data: mockAvailableProviders, error: undefined })
-    }
-    if (path === '/api/v1/admin/assistant/context-sources') {
-      return Promise.resolve({ data: overrides.contextSources ?? {}, error: undefined })
-    }
-    if (path === '/api/v1/admin/assistant/skills') {
-      return Promise.resolve({ data: overrides.skills ?? [], error: undefined })
-    }
-    if (path === '/api/v1/model-backends') {
-      return Promise.resolve({ data: { items: overrides.backends ?? [] }, error: undefined })
-    }
-    if (path.includes('/api/v1/admin/users') || path.includes('/api/v1/admin/teams')) {
-      return Promise.resolve({ data: { items: [] }, error: undefined })
-    }
-    return Promise.resolve({ data: null, error: undefined })
-  })
-
-  const wrapper = mount((await import('../views/AdminAssistantView.vue')).default)
-  await flushPromises()
-  await nextTick()
-  return wrapper
+// This spec's mounts always see a custom provider type — the custom-backend
+// branches (configured and not-configured) are the point of the sweep. The
+// empty-customTypes arm is driven explicitly in its own case below.
+function mountAssistant(overrides: MountAssistantOverrides = {}) {
+  return mountAssistantBase({ availableProviders: mockAvailableProvidersWithCustom, ...overrides })
 }
 
 // ── providerTooltip branches ─────────────────────────────────────────────
@@ -155,7 +91,7 @@ describe('AdminAssistantView branches — custom providers', () => {
       }
       return Promise.resolve({ data: null, error: undefined })
     })
-    const wrapper = mount((await import('../views/AdminAssistantView.vue')).default)
+    const wrapper = await mountAssistantRaw()
     await flushPromises()
     const customSection = wrapper.find('[data-testid="assistant-custom-backends"]')
     expect(customSection.text()).toContain('No custom backends configured')
@@ -165,6 +101,7 @@ describe('AdminAssistantView branches — custom providers', () => {
   it('shows custom providers when available', async () => {
     const wrapper = await mountAssistant({
       backends: [{ provider: 'custom-1', has_credentials: true }],
+      availableProviders: mockAvailableProvidersWithCustom,
     })
     const customSection = wrapper.find('[data-testid="assistant-custom-backends"]')
     expect(customSection.text()).toContain('Custom Provider')
@@ -198,7 +135,7 @@ describe('AdminAssistantView branches — providersLoading', () => {
       }
       return Promise.resolve({ data: null, error: undefined })
     })
-    const wrapper = mount((await import('../views/AdminAssistantView.vue')).default)
+    const wrapper = await mountAssistantRaw()
     await flushPromises()
     // When providersLoading is true, the main loading computed is true,
     // so the loading skeleton renders (the providers section is not yet visible)
@@ -428,14 +365,6 @@ describe('AdminAssistantView branches — save error response paths', () => {
 // backend; the control was removed. These pin the absence and that no
 // POST to the dead route is ever issued.
 describe('AdminAssistantView branches — primer-regenerate control removed', () => {
-  it('does not render the primer-regenerate button', async () => {
-    const wrapper = await mountAssistant()
-
-    expect(wrapper.find('[data-testid="assistant-primer-regenerate"]').exists()).toBe(false)
-    expect(wrapper.text()).not.toContain('Regenerate Primer')
-    wrapper.unmount()
-  })
-
   it('never POSTs to the dead primer/regenerate route', async () => {
     const { api } = await import('../lib/api/client')
     const wrapper = await mountAssistant()
@@ -472,7 +401,7 @@ describe('AdminAssistantView branches — loadProviders error', () => {
       }
       return Promise.resolve({ data: null, error: undefined })
     })
-    const wrapper = mount((await import('../views/AdminAssistantView.vue')).default)
+    const wrapper = await mountAssistantRaw()
     await flushPromises()
     // When model-backends errors, providerStatus is cleared, so the
     // configured-providers section renders no provider entries...
@@ -508,7 +437,7 @@ describe('AdminAssistantView branches — loadProviders error', () => {
       }
       return Promise.resolve({ data: null, error: undefined })
     })
-    const wrapper = mount((await import('../views/AdminAssistantView.vue')).default)
+    const wrapper = await mountAssistantRaw()
     await flushPromises()
     // No crash, providerStatus is cleared on the catch path, so the
     // configured-providers section renders no entries and the

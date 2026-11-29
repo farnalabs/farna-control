@@ -37,7 +37,12 @@ from farna.model_backends.vllm import DEFAULT_VLLM_BASE_URL, VllmBackend
 
 # httpx connection-pool sockets are GC'd after backend.aclose() but the
 # finaliser order is not deterministic — suppress the harmless warning.
-pytestmark = pytest.mark.filterwarnings("ignore::ResourceWarning")
+# The backends talk to a real loopback HTTP server (no respx), so opt out of the
+# autouse ``assert_all_mocked`` sentinel router.
+pytestmark = [
+    pytest.mark.filterwarnings("ignore::ResourceWarning"),
+    pytest.mark.transport_allow_live_http,
+]
 
 _MODEL_ID = "test-model"
 _EXPECTED_CONTENT = "Hello from the test server!"

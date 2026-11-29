@@ -82,7 +82,7 @@ from farna.core.run_provenance import run_provenance_fields
 from farna.db.capacity import StorageExhaustedError
 from farna.db.crud.run import WorkItemRefsRequiredError
 from farna.db.crud.run_node_outputs import RunBlobs
-from farna.db.models.run import CANCEL_REASON_AGENT_REQUESTED, TERMINAL_STATUSES, Run
+from farna.db.models.run import CANCEL_REASON_AGENT_REQUESTED, HITL_ACTIONABLE_RUN_STATUSES, TERMINAL_STATUSES, Run
 from farna.db.sqlstates import LOCK_NOT_AVAILABLE_SQLSTATE, sqlstate_of
 
 
@@ -824,7 +824,7 @@ async def _cancel_run_impl(run_id: str) -> dict[str, Any]:
         # pipeline_execution._salvage_cancelled_run_cost attributes
         # marker-provable spend from its persisted attempt marker
         # (FAR-1914 C2).
-        was_paused = run.status in ("awaiting_human", "claimed", "hitl_parked")
+        was_paused = run.status in HITL_ACTIONABLE_RUN_STATUSES
         # FAR-1233: this is the AGENT-initiated cancel leg (the MCP tool), so
         # the reason distinguishes it from an operator clicking Cancel in the
         # UI. The acting account is read fail-open (absent -> the caller

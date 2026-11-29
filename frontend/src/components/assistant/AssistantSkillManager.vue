@@ -25,7 +25,7 @@
     </div>
 
     <div v-if="showForm" class="assistant-skill-form p-3 space-y-3 border-b">
-      <input
+      <Input
         v-for="field in skillFields"
         :key="field.id"
         :id="field.id"
@@ -148,6 +148,7 @@ import { ref, onMounted } from "vue";
 import { api } from "@/lib/api/client";
 import { formatApiError } from "@/lib/api/formatError";
 import Button from '../ui/Button.vue'
+import Input from '../ui/Input.vue'
 import EmptyState from "@/components/shared/EmptyState.vue";
 import { useAssistantStore } from "@/composables/useAssistantStore";
 import type { UserSkill } from "@/types/assistant";

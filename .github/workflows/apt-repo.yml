@@ -200,7 +200,7 @@ jobs:
 
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
-          node-version: "22"
+          node-version: "26"
 
       # Install wrangler explicitly at a pinned version instead of fetching it
       # on demand with `npx`: an on-demand fetch executes the package's

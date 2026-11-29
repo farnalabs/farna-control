@@ -764,6 +764,18 @@ def _patch_no_newer_version():
     )
 
 
+def _patch_readiness(*, runnable: bool = True):
+    """FAR-2838: the install response derives ``runnable`` from the structured
+    ``compute_readiness`` verdict, so route-shape tests stub that verdict."""
+    from farna.core.library_service.runnability import Readiness
+
+    return patch(
+        "farna.api.routes.library.compute_readiness",
+        new_callable=AsyncMock,
+        return_value=Readiness(runnable=runnable, unmet=[]),
+    )
+
+
 class TestInstallCollectionEndpoint:
     def test_install_success(self, client: TestClient) -> None:
         mock_install = _make_install_record()
@@ -773,11 +785,7 @@ class TestInstallCollectionEndpoint:
                 new_callable=AsyncMock,
                 return_value=mock_install,
             ),
-            patch(
-                "farna.api.routes.library.compute_runnable",
-                new_callable=AsyncMock,
-                return_value=True,
-            ),
+            _patch_readiness(),
             _patch_no_newer_version(),
         ):
             resp = client.post(
@@ -819,11 +827,7 @@ class TestInstallCollectionEndpoint:
                 "farna.api.routes.library._enforce_imported_connector_team_gate",
                 new_callable=AsyncMock,
             ) as gate,
-            patch(
-                "farna.api.routes.library.compute_runnable",
-                new_callable=AsyncMock,
-                return_value=True,
-            ),
+            _patch_readiness(),
             _patch_no_newer_version(),
         ):
             resp = client.post(
@@ -1066,11 +1070,7 @@ class TestGetCollectionInstallEndpoint:
     def test_get_install_success(self, client: TestClient) -> None:
         mock_install = _make_install_record()
         with (
-            patch(
-                "farna.api.routes.library.compute_runnable",
-                new_callable=AsyncMock,
-                return_value=True,
-            ),
+            _patch_readiness(),
             _patch_no_newer_version(),
         ):
             client.mock_session.get = AsyncMock(return_value=mock_install)
@@ -1378,11 +1378,7 @@ class TestInstalledEntitiesSingleSourceOfTruth:
 
         session = AsyncMock()
         with (
-            patch(
-                "farna.api.routes.library.compute_runnable",
-                new_callable=AsyncMock,
-                return_value=True,
-            ),
+            _patch_readiness(),
             _patch_no_newer_version(),
         ):
             # FAR-1782: the DB-derived facts are loaded inside the caller's
@@ -1594,11 +1590,7 @@ class TestGrantCollectionAgentsEndpoint:
                 new_callable=AsyncMock,
                 return_value=mock_install,
             ),
-            patch(
-                "farna.api.routes.library.compute_runnable",
-                new_callable=AsyncMock,
-                return_value=True,
-            ),
+            _patch_readiness(),
             _patch_no_newer_version(),
         ):
             resp = client.post(
@@ -1673,11 +1665,7 @@ class TestGrantCollectionAgentsEndpoint:
                 new_callable=AsyncMock,
                 return_value=mock_install,
             ),
-            patch(
-                "farna.api.routes.library.compute_runnable",
-                new_callable=AsyncMock,
-                return_value=True,
-            ),
+            _patch_readiness(),
             _patch_no_newer_version(),
         ):
             resp = client.post(
@@ -2215,11 +2203,7 @@ class TestListInstallsSuccess:
         install = _make_install_record()
         client.mock_session.execute = AsyncMock(return_value=_scalars_result([install]))
         client.mock_session.get = AsyncMock(return_value=None)  # collection not visible
-        with patch(
-            "farna.api.routes.library.compute_runnable",
-            new_callable=AsyncMock,
-            return_value=True,
-        ):
+        with _patch_readiness():
             resp = client.get(
                 f"/api/v1/libraries/collections/{install.collection_id}/installs",
             )
@@ -2235,11 +2219,7 @@ class TestListInstallsSuccess:
         client.mock_session.execute = AsyncMock(return_value=_scalars_result([install]))
         client.mock_session.get = AsyncMock(return_value=MagicMock())
         with (
-            patch(
-                "farna.api.routes.library.compute_runnable",
-                new_callable=AsyncMock,
-                return_value=True,
-            ),
+            _patch_readiness(),
             patch(
                 "farna.api.routes.library.find_newer_version",
                 new_callable=AsyncMock,

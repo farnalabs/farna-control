@@ -53,8 +53,11 @@ describe('SidebarGroup', () => {
     const expanded = mountGroup({ collapsed: false })
     expect(expanded.text()).toContain('Dashboard')
 
-    const collapsed = mountGroup({ collapsed: true })
+    // `isVisible()` reads getComputedStyle, which jsdom 31 leaves empty for a
+    // detached node — attach so v-show's `display:none` is observable.
+    const collapsed = mountAttachedGroup({ collapsed: true })
     expect(collapsed.find('.sidebar-group-items').isVisible()).toBe(false)
+    collapsed.unmount()
   })
 
   it('applies active styling when the group is active', () => {

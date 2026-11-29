@@ -20,7 +20,9 @@ codebase, same Docker images, same RuntimeProvider ABC.
 | Native install (Linux) | Linux workstation, no Docker | `scripts/install.sh` (or on Ubuntu 22.04/24.04 `sudo apt install farna-control`) then `farna-control start` - see [system-requirements.md](./system-requirements.md#native-single-install-bundle-linux) | `LocalRuntimeProvider` (default, max 2 concurrent agents) |
 | Full stack with Docker | Docker Compose | `docker compose -f docker-compose.local.yml --profile observability up -d` | `LocalRuntimeProvider` |
 
-Every option runs on PostgreSQL 16, the only supported runtime database. SQLite
+Every option runs on PostgreSQL, the only supported runtime database engine; the
+tested server versions are 16, 17 and 18, and the bundled stacks ship PostgreSQL
+16. SQLite
 is used only by the automated test suite and is not a deployment backend. Redis
 is still required: start Redis and both SAQ workers before running pipelines or
 cron and polling triggers; the API refuses to boot when `REDIS_URL` is empty.
