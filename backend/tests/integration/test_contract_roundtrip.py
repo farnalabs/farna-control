@@ -467,6 +467,28 @@ def _ts_property_types(text: str, type_name: str) -> dict[str, bool]:
     return {name: optional for name, (optional, _type) in _ts_interface_props(text, type_name).items()}
 
 
+def _ts_named_leaf_type(text: str, type_name: str) -> str | None:
+    """Return a named schema's non-object (leaf) type expression, or ``None``.
+
+    ``openapi-typescript`` emits object schemas as ``Name: { ... }`` blocks and
+    leaf schemas (string enums, primitives) as a single ``Name: <expr>;`` line.
+    Object blocks are handled by :func:`_ts_interface_props`; this returns the
+    leaf expression so a property typed as an enum ref validates against its
+    members instead of being mistaken for an object with no properties.
+    """
+    marker = f"        {type_name}: "
+    start = text.find(marker)
+    if start < 0:
+        return None
+    value_start = start + len(marker)
+    if text[value_start] == "{":
+        return None
+    line_end = text.find("\n", value_start)
+    if line_end < 0:
+        return None
+    return text[value_start:line_end].strip().rstrip(";").strip() or None
+
+
 def _ts_ref_name(type_expr: str) -> str | None:
     match = re.fullmatch(r'components\["schemas"\]\["([^"]+)"\]', type_expr.strip())
     return match.group(1) if match else None
@@ -524,19 +546,22 @@ def frontend_wire_mismatches(text: str, type_name: str, value: Any, pointer: str
     ref = _ts_ref_name(expression)
     if ref:
         props = _ts_interface_props(text, ref)
-        if not props:
+        if props:
+            if not isinstance(value, dict):
+                return [f"{pointer}: expected object for {ref}, got {type(value).__name__}"]
+            problems: list[str] = []
+            for key, (optional, child_type) in props.items():
+                if not optional and key not in value:
+                    problems.append(f"{pointer}.{key}: required by generated frontend type, missing from response")
+            for key in sorted(set(value) - set(props)):
+                problems.append(f"{pointer}.{key}: present in response, undeclared by generated frontend type {ref}")
+            for key in sorted(set(value) & set(props)):
+                problems.extend(frontend_wire_mismatches(text, props[key][1], value[key], f"{pointer}.{key}"))
+            return problems
+        leaf_type = _ts_named_leaf_type(text, ref)
+        if leaf_type is None:
             return [f"{pointer}: generated frontend type {ref} is missing or has no properties"]
-        if not isinstance(value, dict):
-            return [f"{pointer}: expected object for {ref}, got {type(value).__name__}"]
-        problems: list[str] = []
-        for key, (optional, child_type) in props.items():
-            if not optional and key not in value:
-                problems.append(f"{pointer}.{key}: required by generated frontend type, missing from response")
-        for key in sorted(set(value) - set(props)):
-            problems.append(f"{pointer}.{key}: present in response, undeclared by generated frontend type {ref}")
-        for key in sorted(set(value) & set(props)):
-            problems.extend(frontend_wire_mismatches(text, props[key][1], value[key], f"{pointer}.{key}"))
-        return problems
+        return frontend_wire_mismatches(text, leaf_type, value, pointer)
 
     if expression.startswith("{") and expression.endswith("}"):
         return []
@@ -968,6 +993,35 @@ def test_generated_frontend_type_check_reaches_nested_properties() -> None:
 
     # The optional branch accepts null.
     assert not frontend_wire_mismatches(text, parent, {"child": {"id": "x", "nested": {"value": 3}}, "optional_child": None})
+
+
+def test_generated_frontend_type_check_resolves_leaf_enum_refs() -> None:
+    """A property typed as an enum ref validates, not "has no properties".
+
+    ``openapi-typescript`` emits string enums as a leaf ``Name: "a" | "b";``
+    line, not an object block. A populated ``seam_coverage`` list made the live
+    round-trip fail because each statement's ``state``/``provenance`` is such a
+    leaf enum ref and the parser treated a non-object ref as an object with no
+    properties. The parser must resolve the leaf and validate against it.
+    """
+    text = '        Holder: {\n            state: components["schemas"]["LeafEnum"];\n            nested: components["schemas"]["Inner"];\n        };\n        LeafEnum: "on" | "off";\n        Inner: {\n            count: number;\n        };\n'
+    holder = 'components["schemas"]["Holder"]'
+    assert not frontend_wire_mismatches(text, holder, {"state": "on", "nested": {"count": 1}})
+
+    # The nested object behind the leaf sibling is still validated.
+    problems = frontend_wire_mismatches(text, holder, {"state": "off", "nested": {"count": "many"}})
+    assert any("nested.count" in problem and "number" in problem for problem in problems), problems
+
+    # A ref that resolves to neither an object block nor a leaf line is reported,
+    # so a stale/removed named type never silently passes.
+    missing_text = '        Holder: {\n            ghost: components["schemas"]["Ghost"];\n        };\n'
+    problems = frontend_wire_mismatches(missing_text, holder, {"ghost": "x"})
+    assert any("Ghost" in problem and "missing or has no properties" in problem for problem in problems), problems
+
+    # An object schema with no properties is an object, not a leaf: report it.
+    empty_text = '        Holder: {\n            empty: components["schemas"]["Empty"];\n        };\n        Empty: {\n        };\n'
+    problems = frontend_wire_mismatches(empty_text, holder, {"empty": {}})
+    assert any("Empty" in problem and "missing or has no properties" in problem for problem in problems), problems
 
 
 # ---------------------------------------------------------------------------
