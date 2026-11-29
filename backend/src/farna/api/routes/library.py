@@ -675,12 +675,38 @@ class PipelineFromTemplateResponse(BaseModel):
 # ---------------------------------------------------------------------------
 # Library Collection authoring (FAR-760)
 # ---------------------------------------------------------------------------
+#
+# FAR-2839: the ``library_collection`` flag (default-OFF) is an AUTHORING-ONLY
+# gate. Composing a bespoke collection is an opt-in experiment, but the flag
+# must never hide what the product already ships, so the whole CONSUMPTION side
+# is deliberately UNGATED: install, uninstall, the install reads and the update
+# preview / upgrade all work on a default organisation, which can therefore
+# install, update and remove any bundled one-click collection.
+#
+# Exactly these collection routes call the helper below:
+#   POST  /libraries/collections                          (create a draft)
+#   PATCH /libraries/collections/{primitive_id}           (update a draft)
+#   POST  /libraries/collections/{primitive_id}/publish   (publish a draft)
+#   POST  /libraries/collections/{primitive_id}/versions  (create next version)
+# A bespoke collection is also reachable through the generic
+# ``POST /api/v1/libraries`` with ``primitive_type=library_collection``; that
+# shared CRUD route is intentionally NOT gated here (out of scope for FAR-2839).
 
 _COLLECTION_PIN_TYPES_ALLOWED = COLLECTION_PIN_TYPES
 
 
-async def _require_library_collection_flag(org_id: uuid.UUID) -> None:
-    """Reject the request when the ``library_collection`` feature flag is off."""
+async def _require_collection_authoring_flag(org_id: uuid.UUID) -> None:
+    """Reject the request when the ``library_collection`` feature flag is off.
+
+    AUTHORING-ONLY (FAR-2839). Call this from exactly four collection routes:
+    create (``POST /libraries/collections``), update
+    (``PATCH /libraries/collections/{primitive_id}``), publish
+    (``POST /libraries/collections/{primitive_id}/publish``) and version-create
+    (``POST /libraries/collections/{primitive_id}/versions``). Never wire it
+    into install, uninstall, the install reads, or the update preview/upgrade:
+    those are consumption, and a shipped, already-published collection must be
+    installable, upgradable and removable on a default organisation.
+    """
     registry = get_registry()
     if not await registry.resolve_flag("library_collection", org_id=org_id):
         raise HTTPException(
@@ -2665,7 +2691,7 @@ async def create_collection_endpoint(
 ) -> CollectionResponse:
     """Create a new library collection (status=draft)."""
     org_id = _require_organisation_id(principal)
-    await _require_library_collection_flag(org_id)
+    await _require_collection_authoring_flag(org_id)
     try:
         async with session.begin():
             await _set_rls_context(session, principal)
@@ -2736,7 +2762,7 @@ async def update_collection_endpoint(
 ) -> CollectionResponse:
     """Update a draft collection's manifest pins."""
     org_id = _require_organisation_id(principal)
-    await _require_library_collection_flag(org_id)
+    await _require_collection_authoring_flag(org_id)
     try:
         async with session.begin():
             await _set_rls_context(session, principal)
@@ -2768,7 +2794,7 @@ async def publish_collection_endpoint(
 ) -> CollectionResponse:
     """Publish a draft collection — validates pins and sets status=published."""
     org_id = _require_organisation_id(principal)
-    await _require_library_collection_flag(org_id)
+    await _require_collection_authoring_flag(org_id)
     try:
         async with session.begin():
             await _set_rls_context(session, principal)
@@ -3140,7 +3166,9 @@ async def install_collection_endpoint(
     pipeline.create (all resolve to 'operator' role).
     """
     org_id = _require_organisation_id(principal)
-    await _require_library_collection_flag(org_id)
+    # FAR-2839: deliberately NOT gated by ``library_collection``. That flag is
+    # AUTHORING-ONLY: a shipped, already-published collection must be
+    # installable on a default organisation, so install stays ungated.
     try:
         install, installed_entities, facts = await _install_collection_in_transaction(
             session,
@@ -3461,7 +3489,9 @@ async def uninstall_collection_endpoint(
     detached rather than deleted.
     """
     org_id = _require_organisation_id(principal)
-    await _require_library_collection_flag(org_id)
+    # FAR-2839: deliberately NOT gated by ``library_collection`` — removing an
+    # installed collection must work on a default organisation for the same
+    # reason install does (the flag gates AUTHORING a bespoke collection).
     try:
         async with session.begin():
             await _set_rls_context(session, principal)
@@ -3681,7 +3711,7 @@ async def create_collection_version_endpoint(
     ``update_available_version_id`` to installed orgs (FAR-759).
     """
     org_id = _require_organisation_id(principal)
-    await _require_library_collection_flag(org_id)
+    await _require_collection_authoring_flag(org_id)
     try:
         async with session.begin():
             await _set_rls_context(session, principal)
@@ -3789,7 +3819,8 @@ async def get_collection_update_endpoint(
     operator-modified (preserved on upgrade).
     """
     org_id = _require_organisation_id(principal)
-    await _require_library_collection_flag(org_id)
+    # FAR-2839: the flag gates authoring, never consumption — a default org
+    # must be able to see that a newer published version of its install exists.
     try:
         async with session.begin():
             await _set_rls_context(session, principal)
@@ -3845,7 +3876,8 @@ async def upgrade_collection_endpoint(
     version row.
     """
     org_id = _require_organisation_id(principal)
-    await _require_library_collection_flag(org_id)
+    # FAR-2839: applying a newer published version is consumption, not
+    # authoring, so a default org can upgrade a collection it installed.
     try:
         async with session.begin():
             await _set_rls_context(session, principal)

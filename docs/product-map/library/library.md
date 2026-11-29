@@ -99,8 +99,11 @@ Library collections (FAR-760) are authored at `/library/collections/new` and vie
       draft (201), its manifest pins updated while draft, and published (200) – invalid
       pins, duplicate pins, an empty manifest and more than `MAX_COLLECTION_PINS` are
       rejected 422, a duplicate slug is 409, mutating a non-collection or non-draft
-      primitive is 400, and every collection endpoint 404s when the `library_collection`
-      feature flag is off; write requires the operator role
+      primitive is 400; the `library_collection` flag gates AUTHORING only (create,
+      update, publish and version-create 404 when it is off) and never consumption -
+      install, uninstall, the install reads and the update preview/upgrade stay
+      ungated, so a default organisation can install, update and remove a shipped
+      collection; write requires the operator role
       (`backend/tests/unit/api/test_library_collection.py`,
       `frontend/src/views/CollectionCreateView.vue`,
       `frontend/src/views/CollectionDetailView.vue`)
