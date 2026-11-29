@@ -16,15 +16,20 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy.exc import IntegrityError
+from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from farna.api.dependencies import _get_engine, get_db_session, get_plan_context
 from farna.api.main import app
 from farna.auth.dependencies import get_current_tenant_user, get_current_user
 from farna.auth.jwt import AuthenticatedPrincipal, TenantPrincipal
+from farna.core import air_gap
+from farna.core.air_gap import AIR_GAP_CAPABLE_PROVIDER_TYPES
 from farna.core.runtime_provider import ProviderNotConfiguredError
 from farna.core.runtime_provider.hub import RuntimeProviderHub
 from farna.db.crud.base import PageResult
-from farna.db.models.environment_profile import PROVIDER_TYPES
+from farna.db.crud.environment_profile import list_environment_profiles as list_profiles_crud
+from farna.db.models.base import Base
+from farna.db.models.environment_profile import PROVIDER_TYPES, EnvironmentProfile
 from farna.settings import Settings, get_settings
 from farna.util import WorkspaceNetworkValidationError
 from tests.unit.api.mock_session import configure_mock_session, configure_rls_preamble
@@ -193,6 +198,103 @@ class TestListProfiles:
         data = resp.json()
         assert data["total"] == 0
         assert not data["items"]
+
+
+class TestListProfilesAirGap:
+    """FAR-1784: air-gap mode narrows the LIST to in-perimeter substrates."""
+
+    URL = "/api/v1/environment-profiles"
+
+    def test_on_mode_passes_the_shared_allowlist_to_the_query(self, client: TestClient) -> None:
+        fake = _fake_profile(provider_type="runner_docker")
+        with (
+            patch(f"{_ROUTES}.list_environment_profiles") as mock_list,
+            patch(f"{_ROUTES}.set_rls_org"),
+            patch.object(air_gap, "is_air_gap_mode_enabled", return_value=True),
+        ):
+            mock_list.return_value = PageResult(items=[fake], total=1, page=2, page_size=5)
+            resp = client.get(self.URL, params={"page": 2, "page_size": 5})
+        assert resp.status_code == 200
+        assert mock_list.await_args is not None
+        kwargs = mock_list.await_args.kwargs
+        # The SAME shared helper's allowlist, applied in the query (not on the
+        # fetched page), with the caller's pagination forwarded untouched.
+        assert kwargs["provider_types"] == AIR_GAP_CAPABLE_PROVIDER_TYPES
+        assert kwargs["page"] == 2
+        assert kwargs["page_size"] == 5
+        # The route reports the query's total verbatim; coherent totals are the
+        # query's job (proved against a real schema below).
+        assert resp.json()["total"] == 1
+
+    def test_off_mode_passes_no_filter(self, client: TestClient) -> None:
+        fake = _fake_profile(provider_type="e2b")
+        with (
+            patch(f"{_ROUTES}.list_environment_profiles") as mock_list,
+            patch(f"{_ROUTES}.set_rls_org"),
+        ):
+            mock_list.return_value = PageResult(items=[fake], total=1, page=1, page_size=20)
+            resp = client.get(self.URL)
+        assert resp.status_code == 200
+        assert mock_list.await_args is not None
+        assert mock_list.await_args.kwargs["provider_types"] is None
+        assert [item["provider_type"] for item in resp.json()["items"]] == ["e2b"]
+
+
+class TestListProfilesProviderFilterAppliedBeforePagination:
+    """The allowlist must narrow the COUNT, not just the page.
+
+    A fetch-all-then-filter leaf would report the UNFILTERED total while
+    returning only capable rows, so ``total`` would lie. Runs against a real
+    (SQLite) schema — the filter is SQL, and a mocked CRUD call cannot prove it.
+    """
+
+    async def test_filter_narrows_total_and_page(self) -> None:
+        engine = create_async_engine("sqlite+aiosqlite://")
+        async with engine.begin() as connection:
+            await connection.run_sync(lambda sync_connection: Base.metadata.create_all(sync_connection, tables=[EnvironmentProfile.__table__]))
+        factory = async_sessionmaker(engine, expire_on_commit=False)
+        try:
+            async with factory() as session:
+                session.add_all(
+                    [
+                        _db_profile("capable-runner", "runner_docker"),
+                        _db_profile("capable-k8s", "kubernetes"),
+                        _db_profile("capable-local", "local"),
+                        _db_profile("cloud-e2b", "e2b"),
+                        _db_profile("cloud-e2b-2", "e2b"),
+                        _db_profile("cloud-e2b-3", "e2b"),
+                    ]
+                )
+                await session.flush()
+
+                filtered = await list_profiles_crud(
+                    session,
+                    org_id=_ORG_ID,
+                    page=1,
+                    page_size=2,
+                    provider_types=AIR_GAP_CAPABLE_PROVIDER_TYPES,
+                )
+                unfiltered = await list_profiles_crud(session, org_id=_ORG_ID, page=1, page_size=20)
+        finally:
+            await engine.dispose()
+
+        # Filtered: total is the CAPABLE count (3), and the first page holds 2.
+        assert filtered.total == 3
+        assert len(filtered.items) == 2
+        assert {item.provider_type for item in filtered.items} <= AIR_GAP_CAPABLE_PROVIDER_TYPES
+        # Off-mode (no filter): every row is listed.
+        assert unfiltered.total == 6
+        assert len(unfiltered.items) == 6
+
+
+def _db_profile(name: str, provider_type: str) -> EnvironmentProfile:
+    return EnvironmentProfile(
+        id=uuid.uuid4(),
+        organisation_id=_ORG_ID,
+        name=name,
+        provider_type=provider_type,
+        account_id=_USER_ID,
+    )
 
 
 class TestCreateProfile:
