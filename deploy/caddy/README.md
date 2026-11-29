@@ -49,13 +49,16 @@ GitHub path in your docs:
 curl -fsSL https://<your-domain>/install.sh -o farna-control-install.sh
 bash farna-control-install.sh
 
-# Pinned: the installer as it shipped in release 0.3.329 (tag bundle-v0.3.329)
-curl -fsSL 'https://<your-domain>/install.sh?version=0.3.329' -o farna-control-install.sh
-bash farna-control-install.sh
+# Pinned: the installer script and bundle as they shipped in a release
+curl -fsSL 'https://<your-domain>/install.sh?version=<X.Y.Z>' -o farna-control-install.sh
+VERSION='bundle-v<X.Y.Z>' bash farna-control-install.sh
 ```
 
 The pinned form maps `version=X.Y.Z` to the release tag `bundle-v<X.Y.Z>`, the
 same convention the release pipeline creates and `scripts/install.sh` consumes.
+For any given release, the release assets are the authority on which versions
+exist; substitute the `X.Y.Z` you want for the `<X.Y.Z>` placeholder rather than
+copying a version out of this page.
 A `version` that is not `X.Y.Z` is refused with `400` rather than silently
 falling back to the default branch. Download to a file and run it: the
 installer verifies every download's sha256 before executing anything, and a

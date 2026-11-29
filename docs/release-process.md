@@ -46,7 +46,7 @@ A **cancelled** run is different: the finalizer is gated on `failure()`, so a ca
 
 ### How long a freeze may last
 
-A freeze is deliberate, but it is **not unbounded**: the intended maximum is **4 hours** from the moment `release-freeze` is pushed until `promote` deletes it. That window covers the RC validation (`rc-validate`); a `recut` starts it again from the new RC. It exists because the marker is the one piece of release state with no expiry - on 2026-11-02/03 a release failed four times on an unrelated CI flag and the marker survived for about 12 hours, during which 20 approved green PRs sat unmerged while every merge-queue run still concluded success (the queue job is skipped while the marker exists).
+A freeze is deliberate, but it is **not unbounded**: the intended maximum is **4 hours** from the moment `release-freeze` is pushed until `promote` deletes it. That window covers the RC validation (`rc-validate`); a `recut` starts it again from the new RC. It exists because the marker is the one piece of release state with no expiry - on 2026-11-02/03 a release failed four times on an unrelated CI flag and the marker survived for about 12 hours, during which 20 approved green PRs sat unmerged while every merge-queue run still concluded success (the train's jobs are skipped while the marker exists).
 
 **Nothing opens the gate when the maximum is exceeded.** A release that legitimately overruns must not be un-frozen mid-flight: merging into `main` while an RC is being validated would change the commit that gets promoted. An overrun instead becomes visible, and the decision stays with a human:
 

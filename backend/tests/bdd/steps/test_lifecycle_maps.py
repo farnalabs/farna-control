@@ -682,6 +682,7 @@ def self_report_with_stage_id(kind: str, ref: str, stage_id: str, ctx: dict[str,
         completed_at: Any = None,
         run_created_at: Any = None,
         explicit_stage: Any = None,
+        owner_team_scope: Any = None,
     ) -> int:
         ctx["advance_explicit_stage"] = explicit_stage
         return 1
@@ -870,6 +871,7 @@ def self_report_work_item(kind: str, ref: str, ctx: dict[str, Any], request: Any
         completed_at: Any = None,
         run_created_at: Any = None,
         explicit_stage: Any = None,
+        owner_team_scope: Any = None,
     ) -> int:
         ctx["self_report_advance_status"] = status
         ctx["self_report_refs"] = refs
@@ -904,6 +906,7 @@ def self_report_ref_and_malformed(kind: str, ref: str, ctx: dict[str, Any], requ
         completed_at: Any = None,
         run_created_at: Any = None,
         explicit_stage: Any = None,
+        owner_team_scope: Any = None,
     ) -> int:
         return 0
 

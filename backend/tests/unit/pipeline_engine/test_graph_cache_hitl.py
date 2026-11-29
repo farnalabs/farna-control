@@ -44,31 +44,55 @@ def test_build_graph_with_nodes_succeeds() -> None:
     assert mock_make.call_count == 2
 
 
-def _stub_agent_node(node_def: dict[str, Any], **_kwargs: Any) -> Any:
-    """Stand-in for an agent node: writes nothing, so the HITL path is what pauses."""
+def _stub_agent_node(node_def: dict[str, Any], *, agent_runs: list[str] | None = None, **_kwargs: Any) -> Any:
+    """Stand-in for an agent node: writes nothing, so the HITL path is what pauses.
+
+    When *agent_runs* is supplied, the node id is appended the moment the node
+    body actually executes, so a caller can prove an agent-backed node ran
+    rather than being compiled to the no-op pass-through used for an agentless
+    HITL node.
+    """
+    node_id = str(node_def["id"])
 
     async def _fn(state: dict[str, Any]) -> dict[str, Any]:
+        if agent_runs is not None:
+            agent_runs.append(node_id)
         return {}
 
     return _fn
 
 
-async def _compile_with_stub_agents(graph_json: dict[str, Any]) -> Any:
-    """Build a synthetic graph with agent nodes replaced by no-op stubs."""
-    with patch("farna.core.pipeline_engine.graph_cache.make_node_fn", new=_stub_agent_node):
+async def _compile_with_stub_agents(graph_json: dict[str, Any], *, agent_runs: list[str] | None = None) -> Any:
+    """Build a synthetic graph with agent nodes replaced by no-op stubs.
+
+    When *agent_runs* is supplied the stub records each node id whose body
+    executes, so a test can tell an agent-body run from a compiled pass-through.
+    """
+
+    def _factory(node_def: dict[str, Any], **kwargs: Any) -> Any:
+        return _stub_agent_node(node_def, agent_runs=agent_runs, **kwargs)
+
+    with patch("farna.core.pipeline_engine.graph_cache.make_node_fn", new=_factory):
         compiled = build_graph_from_json(copy.deepcopy(graph_json))
     compiled.checkpointer = InMemorySaver()
     return compiled
 
 
-async def _run_with_stub_agents(graph_json: dict[str, Any], *, thread_id: str) -> tuple[Any, ...]:
+async def _run_with_stub_agents(
+    graph_json: dict[str, Any],
+    *,
+    thread_id: str,
+    agent_runs: list[str] | None = None,
+) -> tuple[Any, ...]:
     """Build *graph_json* with stubbed agent nodes and run it with a checkpointer.
 
     Returns the LangGraph ``__interrupt__`` tuple (empty when the run did not
     pause). ``make_node_fn`` is patched because the agent nodes have no model
-    backend in these synthetic graphs.
+    backend in these synthetic graphs. When *agent_runs* is supplied it records
+    the id of every node whose agent body executed, so a test can tell a real
+    agent-body run from a compiled pass-through.
     """
-    compiled = await _compile_with_stub_agents(graph_json)
+    compiled = await _compile_with_stub_agents(graph_json, agent_runs=agent_runs)
     result = await compiled.ainvoke({}, {"configurable": {"thread_id": thread_id}})
     return tuple(result.get("__interrupt__") or ())
 
@@ -120,7 +144,10 @@ async def test_agentless_hitl_node_without_an_edge_gate_keeps_its_manual_pause()
 async def test_hitl_node_with_an_agent_is_still_gated() -> None:
     """An agent-backed ``hitl`` node runs its agent and still pauses at the edge gate.
 
-    The single-pause rule must not disable HITL gating for agent nodes.
+    The single-pause rule must not disable HITL gating for agent nodes. The
+    agent body must actually run — a ``hitl`` node that reached the pass-through
+    body would be indistinguishable from an agentless node and would never have
+    executed its agent.
     """
     graph_json: dict[str, Any] = {
         "nodes": [
@@ -132,8 +159,10 @@ async def test_hitl_node_with_an_agent_is_still_gated() -> None:
         ],
     }
 
-    interrupts = await _run_with_stub_agents(graph_json, thread_id="agent-backed-hitl")
+    agent_runs: list[str] = []
+    interrupts = await _run_with_stub_agents(graph_json, thread_id="agent-backed-hitl", agent_runs=agent_runs)
 
+    assert "review" in agent_runs, "an agent-backed HITL node must execute its agent body, not the agentless no-op pass-through"
     assert len(interrupts) == 1
     assert interrupts[0].value["review_id"] == "hitl_review_review_finish"
 

@@ -1,9 +1,8 @@
 #!/usr/bin/env python3
 """Merge-train admission (phase 1 of the merge train).
 
-Collection logic for the `merge train` path in .github/workflows/merge-queue.yml
-(behind the MERGE_TRAIN_ENABLED repo variable). It replicates the existing
-queue job's collection gates onto a train manifest so the two paths cannot drift:
+Collection logic for the `merge train` in .github/workflows/merge-queue.yml, the
+workflow's only merge path. It applies the collection gates to a train manifest:
 
   - same-repo author gate   (delegated to .github/scripts/same-repo-author-guard.py)
   - base branch is main
