@@ -1953,27 +1953,34 @@ class TestFAR707BenignOutcomes:
 
 
 class TestFAR2895ConditionalNoMatch:
-    """FAR-2895: the conditional-routing code reconciles across analytics."""
+    """FAR-2895: the routing no-match code reconciles across analytics.
 
+    The value the executor ACTUALLY stores for this path is ``router.no_match``
+    (not a raw exception class name); FAR-2865's ``NoMatchingConditionError``
+    subclasses ``RouterNoMatchError`` and lands the same literal.
+    """
+
+    WRITTEN_CODE = "router.no_match"
+    RAW_STATUS = "router_no_match"
     RAW_CLASS_NAME = "NoMatchingConditionError"
-    CANONICAL = "pipeline.no_matching_condition"
+    ALL_SPELLINGS = frozenset({WRITTEN_CODE, RAW_STATUS, RAW_CLASS_NAME})
 
-    def test_error_code_dimension_canonicalizes_the_class_name(self) -> None:
-        row = SimpleNamespace(error_code=self.RAW_CLASS_NAME)
-        assert _row_dimension_key(row, AnalyticsDimension.ERROR_CODE) == self.CANONICAL
+    def test_error_code_dimension_canonicalizes_the_written_code(self) -> None:
+        row = SimpleNamespace(error_code=self.WRITTEN_CODE)
+        assert _row_dimension_key(row, AnalyticsDimension.ERROR_CODE) == self.WRITTEN_CODE
 
-    def test_error_code_filter_matches_both_spellings(self) -> None:
-        stmt, params = build_facts_query(_query(error_code=self.CANONICAL))
-        assert set(params["error_codes"]) == {self.RAW_CLASS_NAME, self.CANONICAL}
+    def test_error_code_filter_matches_every_spelling(self) -> None:
+        stmt, params = build_facts_query(_query(error_code=self.WRITTEN_CODE))
+        assert set(params["error_codes"]) == self.ALL_SPELLINGS
         sql = str(stmt.compile(dialect=postgresql.dialect()))
-        assert self.RAW_CLASS_NAME not in sql, "variants must be bound, never interpolated"
-        assert self.CANONICAL not in sql, "variants must be bound, never interpolated"
+        for spelling in self.ALL_SPELLINGS:
+            assert spelling not in sql, "variants must be bound, never interpolated"
 
-    def test_raw_class_name_is_not_bucketed_into_the_unknown_slice(self) -> None:
+    def test_written_code_is_not_bucketed_into_the_unknown_slice(self) -> None:
         from farna.core.pipeline_engine.error_codes import known_error_codes
 
-        assert self.RAW_CLASS_NAME in known_error_codes()
+        assert known_error_codes() >= self.ALL_SPELLINGS
         # The aggregate "Unknown error" filter is a NOT IN over every known
-        # spelling, so the raw class name must appear in the EXCLUDE set.
+        # spelling, so each spelling must appear in the EXCLUDE set.
         _stmt, params = build_facts_query(_query(error_code="harness.unknown"))
-        assert self.RAW_CLASS_NAME in params["error_codes"]
+        assert set(params["error_codes"]) >= self.ALL_SPELLINGS
