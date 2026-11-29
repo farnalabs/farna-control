@@ -46,7 +46,11 @@ from farna.api.middleware.sensitive_mask import (
     merge_masked_config_json,
 )
 from farna.api.pagination_params import validate_page
-from farna.api.routes.runs import pipeline_not_runnable_http
+from farna.api.routes.runs import (
+    deployment_drain_http,
+    pipeline_not_runnable_http,
+    triggers_paused_http,
+)
 from farna.api.team_scope import (
     enforce_principal_team_scope,
     evaluate_team_gate,
@@ -63,9 +67,11 @@ from farna.core.cron_helpers import (
     validate_cron_expression,
 )
 from farna.core.exceptions import (
+    DeploymentDrainError,
     OrgDeletedError,
     PipelineNotRunnableError,
     SnapshotLockNotAvailableError,
+    TriggersPausedError,
 )
 from farna.core.secret_patterns import TRIGGER_CONFIG_SECRET_KEYS
 from farna.core.team_visibility import (
@@ -1894,6 +1900,15 @@ async def test_trigger(
             exc.state,
         )
         raise pipeline_not_runnable_http(exc) from None
+    except DeploymentDrainError as exc:
+        # The deployment drain (a TriggersPausedError subclass) refuses at the
+        # create_run choke point. This route's in-body generic arm must not
+        # convert that typed refusal to a 500 before @handle_db_errors sees it.
+        raise deployment_drain_http(exc) from None
+    except TriggersPausedError as exc:
+        # The org-wide pause kill-switch reaches the same choke point; map it
+        # here for the same reason.
+        raise triggers_paused_http(exc) from None
     except SnapshotLockNotAvailableError as exc:
         # FAR-527 parity: the manual test run's snapshot creation can lose the
         # advisory-lock race under concurrent triggers. Surface it as a

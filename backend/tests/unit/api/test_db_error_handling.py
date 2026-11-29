@@ -33,7 +33,12 @@ from sqlalchemy.exc import (
 )
 
 from farna.api.db_error_handling import handle_db_errors, prime_stream, reemit_primed_stream
-from farna.core.exceptions import OrgDeletedError, PipelineNotRunnableError, TriggersPausedError
+from farna.core.exceptions import (
+    DeploymentDrainError,
+    OrgDeletedError,
+    PipelineNotRunnableError,
+    TriggersPausedError,
+)
 
 
 def _integrity_error() -> IntegrityError:
@@ -646,6 +651,40 @@ class TestTriggersPausedMapping:
         with pytest.raises(HTTPException) as excinfo:
             await _run(fail())
         assert excinfo.value.status_code == status.HTTP_500_INTERNAL_SERVER_ERROR
+
+
+class TestDeploymentDrainMapping:
+    """``DeploymentDrainError`` -> its own 409, not the org-pause detail.
+
+    The drain subclasses ``TriggersPausedError`` so existing background origins
+    keep treating it as a typed refusal, but a REST caller must be told a drain
+    is active rather than that organisation ``None`` is paused.
+    """
+
+    async def test_drain_refusal_maps_to_its_own_409_detail(self) -> None:
+        @handle_db_errors("test.deployment_drain")
+        async def fail() -> None:
+            raise DeploymentDrainError
+
+        with pytest.raises(HTTPException) as excinfo:
+            await _run(fail())
+        assert excinfo.value.status_code == status.HTTP_409_CONFLICT
+        assert excinfo.value.detail == "Deployment drain is active; new sandbox runs are refused"
+        assert "organisation None" not in excinfo.value.detail
+
+    async def test_drain_logs_under_its_own_key(self, caplog: pytest.LogCaptureFixture) -> None:
+        @handle_db_errors("prefix.deployment_drain")
+        async def fail() -> None:
+            raise DeploymentDrainError
+
+        with (
+            caplog.at_level(logging.WARNING, logger="farna.api.db_error_handling"),
+            pytest.raises(HTTPException),
+        ):
+            await _run(fail())
+
+        messages = [r.getMessage() for r in caplog.records]
+        assert any("prefix.deployment_drain.deployment_drain" in m for m in messages)
 
 
 class TestOrgDeletedMapping:
