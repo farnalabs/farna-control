@@ -781,31 +781,25 @@
                 <div v-if="getNodeLog(node.name, 'agent_stdout')" class="rounded-lg border bg-muted p-4">
                   <div class="mb-2 flex flex-wrap items-center gap-2">
                     <h4 class="text-xs font-semibold text-muted-foreground">{{ $t('views.RunDetailView.agent_stdout') }}</h4>
-                    <label class="inline-flex items-center gap-1 text-xs text-muted-foreground cursor-pointer">
-                      <input
-                        type="checkbox"
-                        :checked="prettyPrintLogs"
-                        class="h-3 w-3 rounded border-muted-foreground/30"
-                        data-testid="run-detail-pretty-print"
-                        :aria-label="$t('views.RunDetailView.pretty_print_toggle')"
-                        @change="prettyPrintLogs = !prettyPrintLogs"
-                      />
-                      {{ $t('views.RunDetailView.pretty_print') }}
-                    </label>
-                    <label
-                      v-if="hasAnsiSequences(getNodeLog(node.name, 'agent_stdout') ?? '')"
+                    <Checkbox
+                      v-model="prettyPrintLogs"
                       class="inline-flex items-center gap-1 text-xs text-muted-foreground cursor-pointer"
+                      control-class="h-3 w-3 rounded border-muted-foreground/30"
+                      data-testid="run-detail-pretty-print"
+                      :aria-label="$t('views.RunDetailView.pretty_print_toggle')"
                     >
-                      <input
-                        type="checkbox"
-                        :checked="stripAnsiLogs"
-                        class="h-3 w-3 rounded border-muted-foreground/30"
-                        data-testid="run-detail-strip-ansi"
-                        :aria-label="$t('views.RunDetailView.strip_ansi_toggle')"
-                        @change="stripAnsiLogs = !stripAnsiLogs"
-                      />
+                      {{ $t('views.RunDetailView.pretty_print') }}
+                    </Checkbox>
+                    <Checkbox
+                      v-if="hasAnsiSequences(getNodeLog(node.name, 'agent_stdout') ?? '')"
+                      v-model="stripAnsiLogs"
+                      class="inline-flex items-center gap-1 text-xs text-muted-foreground cursor-pointer"
+                      control-class="h-3 w-3 rounded border-muted-foreground/30"
+                      data-testid="run-detail-strip-ansi"
+                      :aria-label="$t('views.RunDetailView.strip_ansi_toggle')"
+                    >
                       {{ $t('views.RunDetailView.strip_ansi') }}
-                    </label>
+                    </Checkbox>
                   </div>
                   <pre class="max-h-96 overflow-auto rounded bg-background p-3 text-xs leading-relaxed font-mono whitespace-pre-wrap"><code>{{ getNodeLogTransformed(node.name, 'agent_stdout') }}</code></pre>
                   <p v-if="isNodeLogTruncated(node.name, 'agent_stdout')" class="mt-1 text-xs text-muted-foreground" data-testid="run-detail-log-truncated-stdout">
@@ -815,17 +809,15 @@
                 <div v-if="getNodeLog(node.name, 'agent_stderr')" class="rounded-lg border bg-destructive/10 p-4">
                   <div class="mb-2 flex flex-wrap items-center gap-2">
                     <h4 class="text-xs font-semibold text-destructive-text">{{ $t('views.RunDetailView.agent_stderr') }}</h4>
-                    <label class="inline-flex items-center gap-1 text-xs text-muted-foreground cursor-pointer">
-                      <input
-                        type="checkbox"
-                        :checked="prettyPrintLogs"
-                        class="h-3 w-3 rounded border-muted-foreground/30"
-                        data-testid="run-detail-pretty-print-stderr"
-                        :aria-label="$t('views.RunDetailView.pretty_print_toggle')"
-                        @change="prettyPrintLogs = !prettyPrintLogs"
-                      />
+                    <Checkbox
+                      v-model="prettyPrintLogs"
+                      class="inline-flex items-center gap-1 text-xs text-muted-foreground cursor-pointer"
+                      control-class="h-3 w-3 rounded border-muted-foreground/30"
+                      data-testid="run-detail-pretty-print-stderr"
+                      :aria-label="$t('views.RunDetailView.pretty_print_toggle')"
+                    >
                       {{ $t('views.RunDetailView.pretty_print') }}
-                    </label>
+                    </Checkbox>
                   </div>
                   <pre class="max-h-48 overflow-auto rounded bg-background p-3 text-xs leading-relaxed font-mono whitespace-pre-wrap"><code>{{ getNodeLogTransformed(node.name, 'agent_stderr') }}</code></pre>
                   <p v-if="isNodeLogTruncated(node.name, 'agent_stderr')" class="mt-1 text-xs text-muted-foreground" data-testid="run-detail-log-truncated-stderr">
@@ -1101,6 +1093,7 @@ import RunAttemptHistory from '../components/runs/RunAttemptHistory.vue'
 import { isAnalyzableFailure, type AnalyzeRunInfo } from '../components/runs/analyzeRun'
 import Dialog from 'primevue/dialog'
 import Button from '../components/ui/Button.vue'
+import Checkbox from '../components/ui/Checkbox.vue'
 import { formatApiError } from '../lib/api/formatError'
 import { requestRunCancellation, requestRunRerun } from '../lib/api/runs'
 import { isHitlActionableStatus, isTerminalStatus } from '../constants/runStatuses'

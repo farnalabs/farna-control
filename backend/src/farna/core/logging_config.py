@@ -92,6 +92,26 @@ class SensitiveFieldFilter(logging.Filter):
         return True
 
 
+class RedisMaintenanceNotificationFilter(logging.Filter):
+    """Drop redis-py's per-connect ``MAINT_NOTIFICATIONS`` debug noise.
+
+    redis-py 8.x attempts ``CLIENT MAINT_NOTIFICATIONS`` on every RESP3 connect
+    (RESP3 is its default). When the server does not implement the command -
+    ``redis:8-alpine`` does not - it logs one DEBUG failure per connection. BOTH
+    client paths do this: the async ``redis.asyncio.connection`` logger and the
+    sync ``redis.connection`` logger used by the readiness probe.
+
+    Only that exact record is dropped, so every other redis diagnostic - including
+    the connection-failure debug records newer redis-py versions add - survives,
+    independent of the locked redis-py version.
+    """
+
+    _NOISE_PREFIX = "Failed to enable maintenance notifications"
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        return not (record.name.startswith("redis") and record.getMessage().startswith(self._NOISE_PREFIX))
+
+
 def _resolve_log_level(module_name: str) -> str:
     """Resolve log level for a module, checking per-module overrides first."""
     env_key = f"FARNA_CONTROL_LOG_LEVEL_{module_name.upper().replace('.', '_')}"
@@ -271,6 +291,13 @@ def configure_logging() -> None:
     handler.setFormatter(formatter)
     handler.addFilter(CorrelationIdFilter())
     handler.addFilter(SensitiveFieldFilter())
+    # redis-py 8.x attempts `CLIENT MAINT_NOTIFICATIONS` on every RESP3 connect
+    # and logs a DEBUG failure per connection when the server lacks the command
+    # (`redis:8-alpine` does). Both the async `redis.asyncio.connection` logger
+    # and the sync `redis.connection` logger emit it, so a targeted filter on the
+    # shared handler drops only that record while keeping real redis diagnostics,
+    # independent of the redis-py version.
+    handler.addFilter(RedisMaintenanceNotificationFilter())
 
     root_logger.addHandler(handler)
     root_logger.addHandler(ErrorTrackingLogHandler())
