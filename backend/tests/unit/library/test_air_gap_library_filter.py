@@ -138,21 +138,38 @@ def _compile(*, primitive_type: str | None, primitive_types: list[str] | None) -
 
 
 @pytest.mark.parametrize(
-    ("primitive_type", "primitive_types", "expected"),
+    ("primitive_type", "primitive_types"),
     [
-        ("integration", None, True),
-        (None, ["agent", "integration"], True),
-        ("agent", ["agent"], False),
+        ("integration", None),
+        (None, ["agent", "integration"]),
+        ("agent", ["agent"]),
+        (None, None),
     ],
-    ids=["single-integration", "list-integration", "other-type"],
+    ids=["single-integration", "list-integration", "other-type", "general-listing"],
 )
-def test_air_gap_sql_filter_is_emitted_only_for_integration_requests(
+def test_air_gap_sql_filter_is_emitted_for_every_request_when_supplied(
     primitive_type: str | None,
     primitive_types: list[str] | None,
-    expected: bool,
 ) -> None:
+    """The predicate follows the SET, not the request type (FAR-1784)."""
     sql = _compile(primitive_type=primitive_type, primitive_types=primitive_types)
-    assert ("connector_type" in sql) is expected
+    assert "connector_type" in sql
+
+
+def test_air_gap_sql_filter_is_absent_when_not_supplied() -> None:
+    """Off mode passes ``None`` and the SQL is byte-identical to before."""
+    conditions = _build_list_conditions(
+        org_id=_ORG_ID,
+        primitive_type=None,
+        primitive_types=None,
+        search=None,
+        source=None,
+        excluded_tiers=[],
+        air_gap_connector_types=None,
+    )
+    statement = select(LibraryPrimitive).where(*conditions)
+    sql = str(statement.compile(dialect=postgresql.dialect(), compile_kwargs={"literal_binds": True}))
+    assert "connector_type" not in sql
 
 
 def test_air_gap_sql_filter_is_shared_by_count_and_page() -> None:
@@ -280,6 +297,95 @@ async def test_air_gap_on_mixed_type_request_keeps_non_integration_rows(session:
 
     assert page.total == 2
     assert {item.name for item in page.items} == {"Agent Primitive", "Capable Integration"}
+
+
+async def test_air_gap_on_general_listing_hides_cloud_integrations(session: AsyncSession) -> None:
+    """An UNFILTERED catalogue request must not leak a cloud integration.
+
+    The original hole: the filter only ran when the request asked for
+    integration primitives, so a plain ``GET /library`` returned a cloud
+    integration while air-gap mode was on.
+    """
+    _set_air_gap(True)
+    session.add_all(
+        [
+            _row("Cloud Integration", connector_type="github"),
+            _row("Capable Integration", connector_type="rest"),
+            _row("Agent Primitive", connector_type=None, primitive_type="agent"),
+        ]
+    )
+    await session.flush()
+
+    page = await list_primitives(session, _ORG_ID)
+
+    assert page.total == 2
+    assert {item.name for item in page.items} == {"Capable Integration", "Agent Primitive"}
+
+
+async def test_air_gap_off_general_listing_returns_full_set(session: AsyncSession) -> None:
+    _set_air_gap(False)
+    session.add_all(
+        [
+            _row("Cloud Integration", connector_type="github"),
+            _row("Capable Integration", connector_type="rest"),
+            _row("Agent Primitive", connector_type=None, primitive_type="agent"),
+        ]
+    )
+    await session.flush()
+
+    page = await list_primitives(session, _ORG_ID)
+
+    assert page.total == 3
+    assert {item.name for item in page.items} == {
+        "Cloud Integration",
+        "Capable Integration",
+        "Agent Primitive",
+    }
+
+
+async def test_air_gap_on_search_hides_cloud_integrations(session: AsyncSession) -> None:
+    """A search must not surface a cloud integration while air-gap mode is on."""
+    _set_air_gap(True)
+    session.add_all(
+        [
+            _row("Cloud Integration", connector_type="github"),
+            _row("Cloud Integration Capable", connector_type="rest"),
+            _row("Cloud Runner", connector_type=None, primitive_type="agent"),
+        ]
+    )
+    await session.flush()
+
+    page = await list_primitives(session, _ORG_ID, search="Cloud")
+
+    assert page.total == 2
+    assert {item.name for item in page.items} == {"Cloud Integration Capable", "Cloud Runner"}
+
+
+@pytest.mark.parametrize(
+    ("air_gap", "expected"),
+    [
+        (True, ["Built-in Agent", "Built-in Capable"]),
+        (False, ["Built-in Agent", "Built-in Capable", "Built-in Cloud"]),
+    ],
+    ids=["on-hides-cloud-builtin", "off-keeps-cloud-builtin"],
+)
+async def test_air_gap_general_listing_filters_in_memory_builtins(
+    session: AsyncSession,
+    air_gap: bool,
+    expected: list[str],
+) -> None:
+    """An UNFILTERED catalogue request must not leak a cloud built-in."""
+    _set_air_gap(air_gap)
+    original = list(_BUILTIN_PRIMITIVES)
+    capable = _primitive(connector_type="rest", name="Built-in Capable")
+    cloud = _primitive(connector_type="slack", name="Built-in Cloud")
+    agent = _primitive(connector_type=None, primitive_type="agent", name="Built-in Agent")
+    _BUILTIN_PRIMITIVES[:] = [capable, cloud, agent]
+    try:
+        page = await list_primitives(session, _ORG_ID)
+    finally:
+        _BUILTIN_PRIMITIVES[:] = original
+    assert sorted(item.name for item in page.items) == expected
 
 
 @pytest.mark.parametrize(

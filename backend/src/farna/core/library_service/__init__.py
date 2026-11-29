@@ -828,20 +828,6 @@ def _integration_air_gap_capable(primitive: LibraryPrimitive) -> bool:
     return isinstance(connector_type, str) and connector_type in AIR_GAP_CAPABLE_CONNECTOR_TYPES
 
 
-def requests_integration_primitives(
-    primitive_type: str | None,
-    primitive_types: list[str] | None,
-) -> bool:
-    """Whether the request asks for ``integration`` primitives (FAR-1784).
-
-    ``primitive_types`` takes precedence over the single ``primitive_type``,
-    matching the listing filters' own precedence.
-    """
-    if primitive_types:
-        return "integration" in primitive_types
-    return primitive_type == "integration"
-
-
 def air_gap_integration_import_refusal(primitive: LibraryPrimitive) -> str | None:
     """Return the reason air-gap forbids importing *primitive*, or ``None``.
 
@@ -872,10 +858,10 @@ def _filter_builtins(
 ) -> list[LibraryPrimitive]:
     """Filter the built-in registry primitives.
 
-    In air-gap mode, when the request asks for ``integration`` primitives, the
-    in-memory built-ins are narrowed by the same ``content_json["connector_type"]``
-    membership check the SQL org-page filter applies (FAR-1784). Non-integration
-    built-ins are untouched, and off mode is byte-identical.
+    In air-gap mode, every listing request narrows integration built-ins by the
+    same ``content_json["connector_type"]`` membership check the SQL org-page
+    filter applies (FAR-1784). Non-integration built-ins are untouched, and off
+    mode is byte-identical.
     """
     if primitive_types:
         allowed = set(primitive_types)
@@ -884,7 +870,7 @@ def _filter_builtins(
         builtin_items = [p for p in _BUILTIN_PRIMITIVES if p.primitive_type == primitive_type]
     else:
         builtin_items = list(_BUILTIN_PRIMITIVES)
-    if requests_integration_primitives(primitive_type, primitive_types) and is_air_gap_mode_enabled():
+    if is_air_gap_mode_enabled():
         builtin_items = [p for p in builtin_items if p.primitive_type != "integration" or _integration_air_gap_capable(p)]
     if search:
         term = search.strip().lower()
@@ -986,14 +972,16 @@ async def list_primitives(
     """
     if excluded_tiers is None:
         excluded_tiers = ["in_dev"]
-    # FAR-1784: when air-gap mode is on and the request asks for integration
-    # primitives, pass the curated capable connector types DOWN so the org rows
-    # are narrowed in SQL before the COUNT and the page are built (exact
-    # ``total`` / ``has_more`` / pagination); the built-ins are narrowed below
-    # by the same membership check. ``None`` in every other case, so off mode
-    # and other primitive types are byte-identical.
+    # FAR-1784: when air-gap mode is on, pass the curated capable connector
+    # types DOWN on EVERY listing request so the org rows are narrowed in SQL
+    # before the COUNT and the page are built (exact ``total`` / ``has_more`` /
+    # pagination) and the built-ins are narrowed below by the same membership
+    # check. The SQL predicate is scoped to ``integration`` rows, so a general
+    # catalogue request or a search never hides a non-integration row — and the
+    # mode cannot leak a cloud integration through an unfiltered request.
+    # ``None`` when the mode is off, so off mode is byte-identical.
     air_gap_connector_types: Collection[str] | None = None
-    if requests_integration_primitives(primitive_type, primitive_types) and is_air_gap_mode_enabled():
+    if is_air_gap_mode_enabled():
         air_gap_connector_types = AIR_GAP_CAPABLE_CONNECTOR_TYPES
 
     org_page = await _load_org_page(

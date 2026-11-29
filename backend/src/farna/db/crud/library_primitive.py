@@ -167,18 +167,19 @@ def _build_list_conditions(
     see every live row exactly as before.
 
     ``air_gap_connector_types`` (FAR-1784) is the curated set of in-perimeter
-    connector types the listing service passes when air-gap mode is on and the
-    request asks for ``integration`` primitives. When supplied, org
-    ``integration`` rows are narrowed in SQL to that set BEFORE the COUNT and
-    the page are built, so ``total`` / ``has_more`` / pagination stay exact; a
-    row with no ``connector_type`` cannot prove capability and is excluded. The
-    predicate keys on ``content_json["connector_type"].as_string()`` — the
-    dialect-correct extraction (``->>`` on PostgreSQL ``jsonb`` and
-    ``JSON_EXTRACT`` on the SQLite test backend) — and is scoped to
-    ``primitive_type='integration'`` rows so a mixed-type request never hides
-    another type. ``None`` (the default) emits nothing, so off mode is
-    byte-identical. The set is passed as an argument, not imported, so this
-    module keeps its dependency-free leaf contract with ``farna.core``.
+    connector types the listing service passes on EVERY listing request while
+    air-gap mode is on. When supplied, org ``integration`` rows are narrowed in
+    SQL to that set BEFORE the COUNT and the page are built, so ``total`` /
+    ``has_more`` / pagination stay exact; a row with no ``connector_type``
+    cannot prove capability and is excluded. The predicate keys on
+    ``content_json["connector_type"].as_string()`` — the dialect-correct
+    extraction (``->>`` on PostgreSQL ``jsonb`` and ``JSON_EXTRACT`` on the
+    SQLite test backend) — and is scoped to ``primitive_type='integration'``
+    rows, so a general or mixed-type request never hides another type yet still
+    cannot leak a cloud integration. ``None`` (the default, i.e. off mode)
+    emits nothing, so off mode is byte-identical. The set is passed as an
+    argument, not imported, so this module keeps its dependency-free leaf
+    contract with ``farna.core``.
     """
     tiers = ["in_dev"] if excluded_tiers is None else excluded_tiers
 
@@ -200,12 +201,11 @@ def _build_list_conditions(
     elif primitive_type is not None:
         conditions.append(LibraryPrimitive.primitive_type == primitive_type)
 
-    integration_requested = primitive_type == "integration" or (primitive_types is not None and "integration" in primitive_types)
-    if air_gap_connector_types is not None and integration_requested:
-        # Scoped to integration rows so a mixed-type request (e.g.
-        # ``["integration", "agent"]``) never hides the other type: a
-        # non-integration row has no ``connector_type`` and must not be
-        # required to prove one.
+    if air_gap_connector_types is not None:
+        # Scoped to integration rows: a non-integration row has no
+        # ``connector_type`` and must not be required to prove one, so a
+        # general catalogue request (no type filter) or a search still returns
+        # every non-integration row while hiding cloud integrations.
         capable_connector_types = LibraryPrimitive.content_json["connector_type"].as_string().in_(air_gap_connector_types)
         conditions.append(or_(LibraryPrimitive.primitive_type != "integration", capable_connector_types))
 
