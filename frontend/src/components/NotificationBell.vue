@@ -1,29 +1,36 @@
 <template>
   <div ref="rootRef" class="relative inline-flex">
-    <button
-      ref="bellButtonRef"
-      type="button"
+    <MenuButton
+      ref="bellMenuRef"
+      v-model:open="dropdownOpen"
+      aria-haspopup="menu"
+      controls="notification-dropdown"
+      panel-role="none"
+      :close-on-outside-click="false"
+      :class="bellButtonClass"
       data-testid="notification-bell-button"
-      :class="[
-        'relative inline-flex shrink-0 items-center justify-center rounded-md text-muted-foreground hover:text-foreground hover:bg-muted transition-colors',
-        props.size === 'touch' ? 'h-11 w-11' : 'p-2',
-      ]"
       :aria-label="bellAriaLabel"
-      aria-haspopup="true"
-      :aria-expanded="dropdownOpen"
-      aria-controls="notification-dropdown"
-      @click="toggleDropdown"
     >
-      <Bell class="h-[18px] w-[18px]" aria-hidden="true" />
-      <span
-        v-if="store.unreadCount > 0"
-        data-testid="notification-unread-badge"
-        aria-hidden="true"
-        class="absolute -right-0.5 -top-0.5 inline-flex h-4 min-w-[16px] items-center justify-center rounded-full bg-destructive-fill px-1 text-[10px] font-bold text-destructive-foreground"
-      >
-        {{ unreadBadgeText }}
-      </span>
-    </button>
+      <template #trigger>
+        <Bell class="h-[18px] w-[18px]" aria-hidden="true" />
+        <span
+          v-if="store.unreadCount > 0"
+          data-testid="notification-unread-badge"
+          aria-hidden="true"
+          class="absolute -right-0.5 -top-0.5 inline-flex h-4 min-w-[16px] items-center justify-center rounded-full bg-destructive-fill px-1 text-[10px] font-bold text-destructive-foreground"
+        >
+          {{ unreadBadgeText }}
+        </span>
+      </template>
+      <template #panel="{ triggerEl }">
+        <!-- FAR-1926: teleports to <body> (so the fixed panel escapes the rail's
+             overflow clip AND the sidebar's stacking context) — the bell button
+             is passed as the placement anchor since it is no longer a DOM
+             ancestor, and click-outside treats the panel's own subtree as
+             "inside" (see onClickOutside). -->
+        <NotificationDropdown v-if="dropdownOpen" :anchor-el="triggerEl" @close="closeDropdown" />
+      </template>
+    </MenuButton>
     <!-- Unread-count live region (FAR-249 a11y): the visual badge above is
          aria-hidden so it is not announced twice, but its text is still
          VISIBLE text, so the button's accessible name must contain it (WCAG
@@ -38,12 +45,6 @@
     >
       {{ $t('components.NotificationBell.unread_count_status', { count: store.unreadCount }) }}
     </output>
-    <!-- FAR-1926: teleports to <body> (so the fixed panel escapes the rail's
-         overflow clip AND the sidebar's stacking context) — the bell button
-         is passed as the placement anchor since it is no longer a DOM
-         ancestor, and click-outside treats the panel's own subtree as
-         "inside" (see onClickOutside). -->
-    <NotificationDropdown v-if="dropdownOpen" :anchor-el="bellButtonRef" @close="closeDropdown" />
     <!-- FAR-250: classified-reconnect banner — shown when the SSE stream
          stopped on a terminal 401/403. Stays visible while a manual restart
          is in flight ('attempting') so the click is acknowledged, and shows
@@ -83,7 +84,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, ref } from "vue";
+import { computed, onMounted, onUnmounted, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
 import { api } from "../lib/api/client";
 import { throwOnError } from "../lib/api/formatError";
@@ -92,6 +93,7 @@ import { useNotificationsStore } from "../stores/notifications";
 import Button from "./ui/Button.vue";
 import type { EventBusEvent } from "../types/events";
 import NotificationDropdown from "./NotificationDropdown.vue";
+import MenuButton from "./ui/MenuButton.vue";
 import { Bell } from "@lucide/vue";
 
 // `touch` sizes the trigger to a 44x44 minimum hit area for compact mobile
@@ -100,11 +102,16 @@ const props = withDefaults(defineProps<{ size?: "default" | "touch" }>(), {
   size: "default",
 });
 
+const bellButtonClass = computed(() => [
+  'relative inline-flex shrink-0 items-center justify-center rounded-md text-muted-foreground hover:text-foreground hover:bg-muted transition-colors',
+  props.size === "touch" ? "h-11 w-11" : "p-2",
+].join(" "));
+
 const store = useNotificationsStore();
 const { t } = useI18n();
 const dropdownOpen = ref(false);
 const rootRef = ref<HTMLElement | null>(null);
-const bellButtonRef = ref<HTMLButtonElement | null>(null);
+const bellMenuRef = ref<{ focusTrigger: () => void } | null>(null);
 /** Categories this user opted out of (FAR-247 read-time suppression). */
 const optOutCategories = ref<Set<string>>(new Set());
 
@@ -139,6 +146,10 @@ const showReconnectBanner = computed(
   () => eventBus.reconnectRequired || reconnectFeedback.value === "attempting",
 );
 
+watch(dropdownOpen, (open) => {
+  if (open) void store.fetchRecent();
+});
+
 let unsubStream: (() => void) | null = null;
 let unsubBackfill: (() => void) | null = null;
 
@@ -165,17 +176,12 @@ function onNotificationEvent(event: EventBusEvent): void {
   void store.refreshUnreadCount();
 }
 
-function toggleDropdown(): void {
-  dropdownOpen.value = !dropdownOpen.value;
-  if (dropdownOpen.value) void store.fetchRecent();
-}
-
 function closeDropdown(): void {
   if (!dropdownOpen.value) return;
   dropdownOpen.value = false;
   // Return focus to the trigger so keyboard users are not stranded (the
   // dropdown is a non-modal popover; focus follows the control that closes it).
-  bellButtonRef.value?.focus();
+  bellMenuRef.value?.focusTrigger();
 }
 
 function onClickOutside(event: MouseEvent): void {
