@@ -4558,8 +4558,11 @@ async function loadCatalog() {
   // unhandled rejection.
   void loadCurrentVersionSnapshot()
   try {
-    const [a, c, mb, s, snaps, ps] = await Promise.all([
-      withTimeout((signal) => api.GET('/api/v1/agents', { signal }).then(r => (r.data as any)?.items ?? [])).catch(() => [] as any[]),
+    const [agentsResult, c, mb, s, snaps, ps] = await Promise.all([
+      withTimeout((signal) => api.GET('/api/v1/agents', { signal }).then((r) => {
+        if (r.error) throw new Error('agents request failed')
+        return { loaded: true, items: (r.data as any)?.items ?? [] as any[] }
+      })).catch(() => ({ loaded: false, items: [] as any[] })),
       withTimeout((signal) => api.GET('/api/v1/connectors', { signal }).then(r => (r.data as any)?.items ?? [])).catch(() => [] as any[]),
       withTimeout((signal) => api.GET('/api/v1/model-backends', { signal }).then(r => (r.data as any)?.items ?? [])).catch(() => [] as any[]),
       withTimeout((signal) => api.GET('/api/v1/schemas', { signal }).then(r => (r.data as any)?.items ?? [])).catch(() => [] as any[]),
@@ -4569,12 +4572,12 @@ async function loadCatalog() {
       }).then(r => (r.data as any)?.items ?? [])).catch(() => [] as any[]),
       withTimeout((signal) => api.GET('/api/v1/parameter-schemas', { signal }).then(r => (r.data as any)?.items ?? [])).catch(() => [] as any[]),
     ])
-    agents.value = a
+    agents.value = agentsResult.items
     // FAR-2901: gate the "no agents yet - create one" empty-state on the
     // catalog having actually loaded. `agents` is `[]` both when the org has no
     // agents and when the request failed, so the bare length is not an
     // authoritative empty signal.
-    agentCatalogLoaded.value = true
+    agentCatalogLoaded.value = agentsResult.loaded
     connectors.value = c
     modelBackends.value = mb
     schemas.value = s

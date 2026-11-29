@@ -488,6 +488,9 @@ async function updateAgent(): Promise<void> {
     params: { path: { agent_id: agentId.value } },
   })
   if (!agentResp.error) applyAgent(agentResp.data)
+  if (route.query.created) {
+    await router.replace({ name: 'agent-edit', params: { id: agentId.value }, query: {} })
+  }
 }
 
 async function submit(): Promise<void> {
