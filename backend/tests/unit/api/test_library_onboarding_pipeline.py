@@ -21,7 +21,6 @@ from sqlalchemy.exc import IntegrityError, ProgrammingError, SQLAlchemyError
 
 from farna.api.dependencies import _get_engine, get_db_session, get_plan_context
 from farna.api.main import app
-from farna.api.routes.library import _onboarding_item_type
 from farna.auth.dependencies import get_current_user
 from farna.auth.jwt import AuthenticatedPrincipal
 from farna.core.feature_flags import FeatureFlagRegistry
@@ -157,11 +156,6 @@ def _route_patches(
     """Patch every DB-facing seam the endpoint drives."""
     return (
         patch(
-            "farna.api.routes.library._onboarding_item_type",
-            new_callable=AsyncMock,
-            return_value=primitive_type,
-        ),
-        patch(
             "farna.api.routes.library.install_library_item",
             new_callable=AsyncMock,
             return_value=LibraryItemInstallResult(install=install, already_installed=already_installed, primitive_type=primitive_type),
@@ -195,13 +189,13 @@ class TestOnboardingPipelineEndpoint:
         install = _install_record(warnings=["agent 'ref' used a git content ref"])
         installed_entities = _pipeline_entity(pipeline_id)
 
-        type_patch, install_patch, entities_patch, readiness_patch, pipeline_patch, gate_patch = _route_patches(
+        install_patch, entities_patch, readiness_patch, pipeline_patch, gate_patch = _route_patches(
             install=install,
             already_installed=False,
             installed_entities=installed_entities,
             pipeline=_pipeline_row("Onboarding Pipeline"),
         )
-        with type_patch, install_patch as install_call, entities_patch, readiness_patch, pipeline_patch, gate_patch:
+        with install_patch as install_call, entities_patch, readiness_patch, pipeline_patch, gate_patch:
             resp = client.post(
                 f"/api/v1/libraries/{primitive_id}/onboarding-pipeline",
                 json={"name": "Onboarding Pipeline", "description": "Created by the wizard"},
@@ -228,13 +222,13 @@ class TestOnboardingPipelineEndpoint:
         pipeline_id = uuid.uuid4()
         install = _install_record()
 
-        type_patch, install_patch, entities_patch, readiness_patch, pipeline_patch, gate_patch = _route_patches(
+        install_patch, entities_patch, readiness_patch, pipeline_patch, gate_patch = _route_patches(
             install=install,
             already_installed=True,
             installed_entities=_pipeline_entity(pipeline_id),
             pipeline=_pipeline_row("Existing Pipeline"),
         )
-        with type_patch, install_patch, entities_patch, readiness_patch, pipeline_patch, gate_patch:
+        with install_patch, entities_patch, readiness_patch, pipeline_patch, gate_patch:
             resp = client.post(
                 f"/api/v1/libraries/{primitive_id}/onboarding-pipeline",
                 json={"name": "Whatever The Caller Sends"},
@@ -258,14 +252,14 @@ class TestOnboardingPipelineEndpoint:
             unmet=[ReadinessRequirement(code="connector.unbound", detail="Connector 'github' is not configured and bound in this organisation")],
         )
 
-        type_patch, install_patch, entities_patch, readiness_patch, pipeline_patch, gate_patch = _route_patches(
+        install_patch, entities_patch, readiness_patch, pipeline_patch, gate_patch = _route_patches(
             install=install,
             already_installed=False,
             installed_entities=_pipeline_entity(pipeline_id),
             pipeline=_pipeline_row("Onboarding Pipeline"),
             readiness=readiness,
         )
-        with type_patch, install_patch, entities_patch, readiness_patch, pipeline_patch, gate_patch:
+        with install_patch, entities_patch, readiness_patch, pipeline_patch, gate_patch:
             resp = client.post(
                 f"/api/v1/libraries/{primitive_id}/onboarding-pipeline",
                 json={"name": "Onboarding Pipeline"},
@@ -286,11 +280,6 @@ class TestOnboardingPipelineEndpoint:
         install = _install_record()
 
         with (
-            patch(
-                "farna.api.routes.library._onboarding_item_type",
-                new_callable=AsyncMock,
-                return_value="workflow",
-            ),
             patch(
                 "farna.api.routes.library.install_library_item",
                 new_callable=AsyncMock,
@@ -321,14 +310,14 @@ class TestOnboardingPipelineEndpoint:
         pipeline_id = uuid.uuid4()
         install = _install_record()
 
-        type_patch, install_patch, entities_patch, readiness_patch, pipeline_patch, gate_patch = _route_patches(
+        install_patch, entities_patch, readiness_patch, pipeline_patch, gate_patch = _route_patches(
             install=install,
             already_installed=True,
             installed_entities=_pipeline_entity(pipeline_id),
             # get_pipeline returns None when the row is missing/soft-deleted.
             pipeline=None,
         )
-        with type_patch, install_patch, entities_patch, readiness_patch, pipeline_patch, gate_patch:
+        with install_patch, entities_patch, readiness_patch, pipeline_patch, gate_patch:
             resp = client.post(
                 f"/api/v1/libraries/{primitive_id}/onboarding-pipeline",
                 json={"name": "Onboarding Pipeline"},
@@ -346,28 +335,32 @@ class TestOnboardingPipelineEndpoint:
 
 
 class TestOnboardingPipelineFeatureGate:
-    """MAJOR B: only a ``library_collection`` install is gated on the collection flag."""
+    """The ``library_collection`` flag gates authoring, not consumption."""
 
-    def test_collection_install_is_refused_when_the_flag_is_off(self, client: TestClient) -> None:
+    def test_collection_install_is_not_gated_when_the_flag_is_off(self, client: TestClient) -> None:
+        primitive_id = uuid.uuid4()
+        pipeline_id = uuid.uuid4()
+        install = _install_record()
+
         _set_collection_flag(False)
         try:
-            with (
-                patch(
-                    "farna.api.routes.library._onboarding_item_type",
-                    new_callable=AsyncMock,
-                    return_value="library_collection",
-                ),
-                patch("farna.api.routes.library.install_library_item", new_callable=AsyncMock) as install_call,
-            ):
+            install_patch, entities_patch, readiness_patch, pipeline_patch, gate_patch = _route_patches(
+                install=install,
+                already_installed=False,
+                installed_entities=_pipeline_entity(pipeline_id),
+                pipeline=_pipeline_row("Onboarding Pipeline"),
+                primitive_type="library_collection",
+            )
+            with install_patch as install_call, entities_patch, readiness_patch, pipeline_patch, gate_patch:
                 resp = client.post(
-                    f"/api/v1/libraries/{uuid.uuid4()}/onboarding-pipeline",
+                    f"/api/v1/libraries/{primitive_id}/onboarding-pipeline",
                     json={"name": "Onboarding Pipeline"},
                 )
         finally:
             _set_collection_flag(True)
 
-        assert resp.status_code == 404, resp.text
-        install_call.assert_not_awaited()
+        assert resp.status_code == 201, resp.text
+        install_call.assert_awaited_once()
 
     @pytest.mark.parametrize("primitive_type", ["pipeline_template", "workflow"], ids=["template", "workflow"])
     def test_non_collection_install_is_not_gated(self, client: TestClient, primitive_type: str) -> None:
@@ -377,14 +370,14 @@ class TestOnboardingPipelineFeatureGate:
 
         _set_collection_flag(False)
         try:
-            type_patch, install_patch, entities_patch, readiness_patch, pipeline_patch, gate_patch = _route_patches(
+            install_patch, entities_patch, readiness_patch, pipeline_patch, gate_patch = _route_patches(
                 install=install,
                 already_installed=False,
                 installed_entities=_pipeline_entity(pipeline_id),
                 pipeline=_pipeline_row("Onboarding Pipeline"),
                 primitive_type=primitive_type,
             )
-            with type_patch, install_patch as install_call, entities_patch, readiness_patch, pipeline_patch, gate_patch:
+            with install_patch as install_call, entities_patch, readiness_patch, pipeline_patch, gate_patch:
                 resp = client.post(
                     f"/api/v1/libraries/{primitive_id}/onboarding-pipeline",
                     json={"name": "Onboarding Pipeline"},
@@ -404,7 +397,7 @@ class TestOnboardingPipelineAudit:
         pipeline_id = uuid.uuid4()
         install = _install_record()
 
-        type_patch, install_patch, entities_patch, readiness_patch, pipeline_patch, gate_patch = _route_patches(
+        install_patch, entities_patch, readiness_patch, pipeline_patch, gate_patch = _route_patches(
             install=install,
             already_installed=False,
             installed_entities=_pipeline_entity(pipeline_id),
@@ -412,7 +405,6 @@ class TestOnboardingPipelineAudit:
         )
         with (
             patch("farna.core.audit_coverage._emit", new_callable=AsyncMock) as emit,
-            type_patch,
             install_patch,
             entities_patch,
             readiness_patch,
@@ -433,7 +425,7 @@ class TestOnboardingPipelineAudit:
         pipeline_id = uuid.uuid4()
         install = _install_record()
 
-        type_patch, install_patch, entities_patch, readiness_patch, pipeline_patch, gate_patch = _route_patches(
+        install_patch, entities_patch, readiness_patch, pipeline_patch, gate_patch = _route_patches(
             install=install,
             already_installed=True,
             installed_entities=_pipeline_entity(pipeline_id),
@@ -441,7 +433,6 @@ class TestOnboardingPipelineAudit:
         )
         with (
             patch("farna.core.audit_coverage._emit", new_callable=AsyncMock) as emit,
-            type_patch,
             install_patch,
             entities_patch,
             readiness_patch,
@@ -457,29 +448,6 @@ class TestOnboardingPipelineAudit:
         # ``request.state.audit_no_change`` was set, so the audited dependency
         # skipped the success event entirely (a failure would still be recorded).
         emit.assert_not_awaited()
-
-
-class TestOnboardingItemType:
-    """The pre-write type resolver used to decide the feature gate."""
-
-    async def test_returns_the_resolved_primitive_type(self) -> None:
-        primitive = MagicMock()
-        primitive.primitive_type = "library_collection"
-
-        with patch(
-            "farna.api.routes.library._resolve_visible_primitive",
-            new_callable=AsyncMock,
-            return_value=primitive,
-        ):
-            assert await _onboarding_item_type(AsyncMock(), _ORG_ID, uuid.uuid4()) == "library_collection"
-
-    async def test_returns_none_when_the_item_is_not_visible(self) -> None:
-        with patch(
-            "farna.api.routes.library._resolve_visible_primitive",
-            new_callable=AsyncMock,
-            return_value=None,
-        ):
-            assert await _onboarding_item_type(AsyncMock(), _ORG_ID, uuid.uuid4()) is None
 
 
 class TestOnboardingPipelineFailureMapping:
@@ -504,17 +472,10 @@ class TestOnboardingPipelineFailureMapping:
         error: Exception,
         expected_status: int,
     ) -> None:
-        with (
-            patch(
-                "farna.api.routes.library._onboarding_item_type",
-                new_callable=AsyncMock,
-                return_value="workflow",
-            ),
-            patch(
-                "farna.api.routes.library.install_library_item",
-                new_callable=AsyncMock,
-                side_effect=error,
-            ),
+        with patch(
+            "farna.api.routes.library.install_library_item",
+            new_callable=AsyncMock,
+            side_effect=error,
         ):
             resp = client.post(
                 f"/api/v1/libraries/{uuid.uuid4()}/onboarding-pipeline",

@@ -61,7 +61,6 @@ from farna.core.library_service.install import (
     CollectionNotPublishedError,
     PinResolutionError,
     _agent_bundle_entry,
-    _resolve_visible_primitive,
     install_collection,
     install_library_item,
 )
@@ -3605,19 +3604,6 @@ def _onboarding_pipeline_id(installed_entities: list[dict[str, Any]]) -> uuid.UU
     return uuid.UUID(str(pipeline_entity["entity_id"]))
 
 
-async def _onboarding_item_type(session: AsyncSession, org_id: uuid.UUID, primitive_id: uuid.UUID) -> str | None:
-    """Resolve the selected item's primitive type for pre-write feature gating.
-
-    Read-only: the onboarding route gates a ``library_collection`` install on
-    the same ``library_collection`` flag as the collection routes, and that gate
-    MUST run before any write. The install service resolves the primitive again
-    for the write itself, but it is the same row (a PK/unique-index read) so the
-    second resolve is cheap.
-    """
-    primitive = await _resolve_visible_primitive(session, org_id, primitive_id)
-    return primitive.primitive_type if primitive is not None else None
-
-
 async def _install_onboarding_pipeline_in_transaction(
     session: AsyncSession,
     principal: TenantPrincipal,
@@ -3634,12 +3620,6 @@ async def _install_onboarding_pipeline_in_transaction(
     """
     async with session.begin():
         await _set_rls_context(session, principal)
-        # MAJOR B (FAR-2838): a ``library_collection`` install is feature-gated
-        # exactly like the collection routes. Resolve the item type and apply
-        # the existing gate BEFORE any write; ``pipeline_template`` and the
-        # legacy ``workflow`` stay ungated so onboarding works on a default org.
-        if await _onboarding_item_type(session, org_id, primitive_id) == "library_collection":
-            await _require_library_collection_flag(org_id)
         result = await install_library_item(
             session,
             org_id=org_id,
