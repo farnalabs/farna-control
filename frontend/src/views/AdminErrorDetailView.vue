@@ -57,14 +57,19 @@
         <StatCard :label="$t('views.AdminErrorDetailView.level')" color="muted">
           <template #content>
             <p class="mt-0.5">
-              <span :class="levelBadgeClass(group.level_peak)">{{ group.level_peak }}</span>
+              <Badge :variant="levelBadgeVariant(group.level_peak)">{{ group.level_peak }}</Badge>
             </p>
           </template>
         </StatCard>
         <StatCard :label="$t('views.AdminErrorDetailView.status')" color="muted">
           <template #content>
             <p class="mt-0.5">
-              <span :class="statusBadgeClass(group.status)" class="capitalize">{{ group.status }}</span>
+              <Badge
+                v-if="statusBadgeVariant(group.status)"
+                :variant="statusBadgeVariant(group.status)"
+                class="capitalize"
+              >{{ group.status }}</Badge>
+              <span v-else class="badge capitalize">{{ group.status }}</span>
             </p>
           </template>
         </StatCard>
@@ -252,7 +257,7 @@
               class="py-3 first:pt-0 last:pb-0"
             >
               <div class="flex items-center justify-between">
-                <span :class="levelBadgeClass(evt.level)">{{ evt.level }}</span>
+                <Badge :variant="levelBadgeVariant(evt.level)">{{ evt.level }}</Badge>
                 <span class="text-xs text-muted-foreground">{{ formatErrorDate(evt.created_at) }}</span>
               </div>
               <p class="mt-1 text-sm font-mono">{{ evt.message }}</p>
@@ -319,7 +324,8 @@ import BackLink from '../components/BackLink.vue'
 import FeatureGate from '../components/FeatureGate.vue'
 import { formatApiError } from '../lib/api/formatError'
 import { shortId } from '../utils/format'
-import { formatErrorDate, levelBadgeClass, statusBadgeClass } from '../utils/errorGroupPresentation'
+import { formatErrorDate, levelBadgeVariant, statusBadgeVariant } from '../utils/errorGroupPresentation'
+import Badge from '../components/ui/Badge.vue'
 import Select from '../components/shared/AppSelect.vue'
 import { buildErrorGroupSupportReference } from '../lib/supportReference'
 import { useErrorAdminActions } from '../composables/useErrorAdminActions'

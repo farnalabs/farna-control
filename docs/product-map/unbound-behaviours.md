@@ -10,7 +10,7 @@ the stale-entry check until the entry is removed from the baseline.
 A behaviour whose intended test genuinely does not exist is a real coverage gap, not a
 paperwork gap. Write the test and bind it; do not delete the behaviour.
 
-Bound today: 546 of 922 ticked behaviours (160 node, 144 feature, 242 module strength).
+Bound today: 552 of 922 ticked behaviours (166 node, 144 feature, 242 module strength).
 Weak bindings (module-only): 242. This count is ratcheted shrink-only in the baseline.
 
 ## docs/product-map/admin/org.md
@@ -29,23 +29,6 @@ Derived status: `partial`
 - `product-analytics-09` - Identity and transparency endpoints disclose collection state and allow opt-out
   - why: behaviour text names no test; only code paths (or nothing) are cited
 - `product-analytics-14` - The frontend event-capture composable is initialized in the app root
-  - why: behaviour text names no test; only code paths (or nothing) are cited
-
-## docs/product-map/audit/audit-trail.md
-
-Derived status: `partial`
-
-- `audit-trail-01` - Significant actions append an `AuditEvent` carrying event_type, actor,
-  - why: behaviour text names no test; only code paths (or nothing) are cited
-- `audit-trail-02` - Events form a tamper-evident hash chain – each event's `previous_hash`
-  - why: behaviour text names no test; only code paths (or nothing) are cited
-- `audit-trail-04` - `GET /api/v1/admin/audit` lists events with cursor pagination
-  - why: behaviour text names no test; only code paths (or nothing) are cited
-- `audit-trail-05` - `GET /api/v1/admin/audit/verify` recomputes and reports per-org chain
-  - why: behaviour text names no test; only code paths (or nothing) are cited
-- `audit-trail-06` - `GET /api/v1/admin/audit/export` streams a paginated CSV export
-  - why: behaviour text names no test; only code paths (or nothing) are cited
-- `audit-trail-08` - `POST /api/v1/admin/audit/batch-detail` resolves a batch of event ids
   - why: behaviour text names no test; only code paths (or nothing) are cited
 
 ## docs/product-map/auth/auth.md
@@ -1033,7 +1016,7 @@ Every clean binding is one of three strengths:
 - `feature` - a registered BDD feature file whose scenarios execute; scenario-level proof.
 - `module` - the test module as a whole; the weak form, tolerated while backfilling.
 
-Node: 160  Feature: 144  Module (weak): 242
+Node: 166  Feature: 144  Module (weak): 242
 
 ### Weak (module-only) bindings
 

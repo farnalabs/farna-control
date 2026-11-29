@@ -6,6 +6,7 @@ import { nextTick } from 'vue'
 import ProductAnalyticsSettings from '../components/product-analytics/ProductAnalyticsSettings.vue'
 import ProductAnalyticsError from '../components/product-analytics/ProductAnalyticsError.vue'
 import ToggleSwitch from '../components/shared/ToggleSwitch.vue'
+import Badge from '../components/ui/Badge.vue'
 
 const i18n = createI18n({
   legacy: false,
@@ -132,14 +133,14 @@ describe('ProductAnalyticsSettings', () => {
 
     const wrapper = mountSettings()
     expect(wrapper.text()).toContain('All')
-    expect(wrapper.find('.badge-status-success').exists()).toBe(true)
+    expect(wrapper.findComponent(Badge).props('variant')).toBe('success')
   })
 
   it('shows level_off badge when not opted in', () => {
     const wrapper = mountSettings()
     expect(wrapper.text()).toContain('Off')
-    expect(wrapper.find('.badge-status-muted').exists()).toBe(true)
-    expect(wrapper.find('.badge-status-success').exists()).toBe(false)
+    expect(wrapper.findComponent(Badge).props('variant')).toBe('neutral')
+    expect(wrapper.findComponent(Badge).props('variant')).not.toBe('success')
   })
 
   it('calls fetchConsent on mount', () => {
@@ -175,13 +176,13 @@ describe('ProductAnalyticsSettings', () => {
     expect(updateLevelMock).toHaveBeenCalledWith('all')
   })
 
-  it('renders correct badge classes for opt-in state', () => {
+  it('renders the opt-in state through the Badge variant', () => {
     storeHarness.state.isOptedIn = true
 
     const wrapper = mountSettings()
-    const badges = wrapper.findAll('.badge')
+    const badges = wrapper.findAllComponents(Badge)
     expect(badges.length).toBeGreaterThanOrEqual(1)
-    expect(badges[0].classes()).toContain('badge-status-success')
+    expect(badges[0].props('variant')).toBe('success')
   })
 
   it('does not crash when store returns undefined for last dump', () => {

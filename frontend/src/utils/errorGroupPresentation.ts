@@ -1,20 +1,38 @@
 import { shortId } from './format'
 import { formatDateLogTimestamp } from '../lib/formatDate'
+import type { BadgeVariant } from '../components/ui/Badge.vue'
 
-/** Badge class for an error group's peak severity level. */
-export function levelBadgeClass(level: string): string {
-  if (level === 'critical') return 'badge badge-status-destructive'
-  if (level === 'warning') return 'badge badge-status-warning'
-  return 'badge badge-context-blue'
+/**
+ * `Badge` variant for an error group's peak severity level.
+ *
+ * Every branch is a semantic state, so all of them map onto a variant. The
+ * non-critical/non-warning branch used to return `badge-context-blue`, which
+ * `style.css` defines with the exact same background and text colour as
+ * `badge-status-primary` (the `info` variant), so this is a pixel-identical
+ * swap rather than a collapse of an identity colour into a status one.
+ */
+export function levelBadgeVariant(level: string): BadgeVariant {
+  if (level === 'critical') return 'danger'
+  if (level === 'warning') return 'warning'
+  return 'info'
 }
 
-/** Badge class for an error group's triage status. */
-export function statusBadgeClass(status: string): string {
-  if (status === 'new') return 'badge badge-status-destructive'
-  if (status === 'acknowledged') return 'badge badge-status-warning'
-  if (status === 'resolved') return 'badge badge-status-success'
-  if (status === 'archived') return 'badge badge-status-muted'
-  return 'badge'
+/**
+ * `Badge` variant for an error group's triage status, or `undefined` when the
+ * value is outside the four-value vocabulary the database CHECK constraint
+ * enforces.
+ *
+ * `undefined` is deliberate: the old fallback returned the bare `badge` class
+ * with no colour, and every `Badge` variant renders a colour token, so the
+ * caller keeps its untinted chip for that defensive branch rather than gaining
+ * a tint it never had.
+ */
+export function statusBadgeVariant(status: string): BadgeVariant | undefined {
+  if (status === 'new') return 'danger'
+  if (status === 'acknowledged') return 'warning'
+  if (status === 'resolved') return 'success'
+  if (status === 'archived') return 'neutral'
+  return undefined
 }
 
 /** Short timestamp shared by the error list and detail surfaces. */
