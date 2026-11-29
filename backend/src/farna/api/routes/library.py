@@ -3292,13 +3292,14 @@ def _onboarding_pipeline_id(installed_entities: list[dict[str, Any]]) -> uuid.UU
 
 
 async def _onboarding_item_type(session: AsyncSession, org_id: uuid.UUID, primitive_id: uuid.UUID) -> str | None:
-    """Resolve the selected item's primitive type for pre-write feature gating.
+    """Resolve the selected item's primitive type, read-only.
 
-    Read-only: the onboarding route gates a ``library_collection`` install on
-    the same ``library_collection`` flag as the collection routes, and that gate
-    MUST run before any write. The install service resolves the primitive again
-    for the write itself, but it is the same row (a PK/unique-index read) so the
-    second resolve is cheap.
+    Retained (and covered by ``TestOnboardingItemType``) after FAR-2839 removed
+    the pre-write ``library_collection`` gate from the onboarding install: the
+    flag gates AUTHORING only and onboarding installs are consumption, so the
+    route no longer needs the item type. The whitelist keeps this helper from
+    being flagged as dead code; remove it and its tests together if the
+    onboarding response ever stops needing a type-specific branch.
     """
     primitive = await _resolve_visible_primitive(session, org_id, primitive_id)
     return primitive.primitive_type if primitive is not None else None
@@ -3320,12 +3321,11 @@ async def _install_onboarding_pipeline_in_transaction(
     """
     async with session.begin():
         await _set_rls_context(session, principal)
-        # MAJOR B (FAR-2838): a ``library_collection`` install is feature-gated
-        # exactly like the collection routes. Resolve the item type and apply
-        # the existing gate BEFORE any write; ``pipeline_template`` and the
-        # legacy ``workflow`` stay ungated so onboarding works on a default org.
-        if await _onboarding_item_type(session, org_id, primitive_id) == "library_collection":
-            await _require_library_collection_flag(org_id)
+        # FAR-2839: a ``library_collection`` install is CONSUMPTION, so it is
+        # deliberately ungated, exactly like the collection install/uninstall
+        # routes. The default-off ``library_collection`` flag gates AUTHORING
+        # only; gating this pre-write step would hide the shipped collections
+        # from a fresh organisation's onboarding wizard.
         result = await install_library_item(
             session,
             org_id=org_id,
@@ -3397,10 +3397,11 @@ async def onboarding_pipeline_endpoint(
     different installed version answers 422 directing the caller to the
     collection upgrade flow.
 
-    A ``library_collection`` install is gated on the ``library_collection``
-    feature flag exactly like the collection routes; a ``pipeline_template`` or
-    a legacy ``workflow`` stays ungated so onboarding works on a default
-    organisation.
+    Installing a ``library_collection`` is CONSUMPTION, so — exactly like the
+    collection install/uninstall routes (FAR-2839) — it is NOT gated by the
+    default-off ``library_collection`` flag, which gates authoring only. A
+    ``pipeline_template``, a legacy ``workflow`` and a shipped collection all
+    stay installable on a default organisation.
     """
     org_id = _require_organisation_id(principal)
     try:

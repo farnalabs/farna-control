@@ -346,28 +346,37 @@ class TestOnboardingPipelineEndpoint:
 
 
 class TestOnboardingPipelineFeatureGate:
-    """MAJOR B: only a ``library_collection`` install is gated on the collection flag."""
+    """FAR-2839: onboarding an install is consumption, so it is not flag-gated."""
 
-    def test_collection_install_is_refused_when_the_flag_is_off(self, client: TestClient) -> None:
+    def test_collection_install_succeeds_when_the_authoring_flag_is_off(self, client: TestClient) -> None:
+        """A fresh org can install a shipped collection through the wizard.
+
+        The default-off ``library_collection`` flag gates AUTHORING only; the
+        direct collection install route is ungated for the same reason.
+        """
+        primitive_id = uuid.uuid4()
+        pipeline_id = uuid.uuid4()
+        install = _install_record()
+
         _set_collection_flag(False)
         try:
-            with (
-                patch(
-                    "farna.api.routes.library._onboarding_item_type",
-                    new_callable=AsyncMock,
-                    return_value="library_collection",
-                ),
-                patch("farna.api.routes.library.install_library_item", new_callable=AsyncMock) as install_call,
-            ):
+            type_patch, install_patch, entities_patch, readiness_patch, pipeline_patch, gate_patch = _route_patches(
+                install=install,
+                already_installed=False,
+                installed_entities=_pipeline_entity(pipeline_id),
+                pipeline=_pipeline_row("Onboarding Pipeline"),
+                primitive_type="library_collection",
+            )
+            with type_patch, install_patch as install_call, entities_patch, readiness_patch, pipeline_patch, gate_patch:
                 resp = client.post(
-                    f"/api/v1/libraries/{uuid.uuid4()}/onboarding-pipeline",
+                    f"/api/v1/libraries/{primitive_id}/onboarding-pipeline",
                     json={"name": "Onboarding Pipeline"},
                 )
         finally:
             _set_collection_flag(True)
 
-        assert resp.status_code == 404, resp.text
-        install_call.assert_not_awaited()
+        assert resp.status_code == 201, resp.text
+        install_call.assert_awaited_once()
 
     @pytest.mark.parametrize("primitive_type", ["pipeline_template", "workflow"], ids=["template", "workflow"])
     def test_non_collection_install_is_not_gated(self, client: TestClient, primitive_type: str) -> None:

@@ -526,11 +526,7 @@ class TestCollectionInstallIsNotGated:
                 new_callable=AsyncMock,
                 return_value=mock_install,
             ),
-            patch(
-                "farna.api.routes.library.compute_runnable",
-                new_callable=AsyncMock,
-                return_value=True,
-            ),
+            _patch_readiness(),
             _patch_no_newer_version(),
         ):
             resp = client.post(
@@ -586,11 +582,7 @@ class TestCollectionInstallIsNotGated:
                 new_callable=AsyncMock,
                 return_value=mock_install,
             ),
-            patch(
-                "farna.api.routes.library.compute_runnable",
-                new_callable=AsyncMock,
-                return_value=True,
-            ),
+            _patch_readiness(),
             _patch_no_newer_version(),
         ):
             create_resp = client.post(
