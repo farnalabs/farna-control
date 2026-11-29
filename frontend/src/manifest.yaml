@@ -5555,6 +5555,12 @@ elements:
       - testid: pipeline-editor-bind-agent-select
         type: element
         dynamic_testid: false
+      - testid: pipeline-editor-bind-agent-model-backends-link
+        type: link
+        dynamic_testid: false
+      - testid: pipeline-editor-run-model-backends-link
+        type: link
+        dynamic_testid: false
     /pipelines/copy:
       - testid: copy-wizard-pipeline-option
         type: button
