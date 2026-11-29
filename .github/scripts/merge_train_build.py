@@ -440,7 +440,6 @@ def rebuild_without(
 
 def _admit_prs(
     repo_root: str,
-    branch: str,
     admitted: list,
     main_head: str | None,
     prefix_holder: dict[str, str],
@@ -638,7 +637,7 @@ def main() -> int:
         else:
             print(f"::warning::Migration multi-head gate SKIPPED - {problem}. A PR that forks the graph at a free prefix will only be caught by the post-merge heads gate.")
 
-        accepted_order = _admit_prs(repo_root, args.branch, admitted, main_head, prefix_holder, state, migration_details)
+        accepted_order = _admit_prs(repo_root, admitted, main_head, prefix_holder, state, migration_details)
 
         # uv.lock freshness on the combined branch.
         lock = run(["uv", "lock", "--check"], cwd=str(Path(repo_root) / "backend"))
