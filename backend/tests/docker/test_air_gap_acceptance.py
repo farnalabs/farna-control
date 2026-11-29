@@ -17,8 +17,8 @@ What is asserted:
 
 * a workspace can be created from a locally-tagged copy of the image while the
   image's synthetic registry (``airgap.invalid``) is deliberately unreachable
-  - the provider's best-effort pull fails and container create still succeeds
-  from local content;
+  - loading a present image is either skipped or fails best-effort, and
+  container create still succeeds from local content;
 * the workspace is genuinely isolated (``NetworkMode=none``, no default route,
   loopback works, a public TCP connect fails);
 * a live ``sandbox_agent`` node runs end to end on the Bundled Runner route
@@ -377,7 +377,16 @@ async def test_unreachable_registry_pull_fails_and_create_uses_local_image(
     runner_image: str,
     caplog: pytest.LogCaptureFixture,
 ) -> None:
-    """The synthetic registry is unreachable; create still succeeds from local content."""
+    """The synthetic registry is unreachable; create still succeeds from local content.
+
+    The image is present locally (the module fixture tags it), so provisioning
+    must not depend on the unreachable registry. The contract pinned here is
+    that create succeeds from local content: the inspect-first ensure path
+    (FAR-1770 slice 2) logs that the pull was skipped, while the older
+    best-effort path logs a failed pull; either is acceptable, and create still
+    succeeds. The log check accepts both wordings on purpose - it pins the
+    contract, not one internal log string.
+    """
     async with aiodocker.Docker() as docker:
         with pytest.raises(aiodocker.exceptions.DockerError):
             await asyncio.wait_for(docker.images.pull(_SYNTHETIC_IMAGE), timeout=60)
@@ -394,7 +403,9 @@ async def test_unreachable_registry_pull_fails_and_create_uses_local_image(
     try:
         assert provider_ref
         assert provider._workspaces.get(provider_ref)
-        assert "workspace image pull skipped/failed" in caplog.text
+        pulled_but_skipped = "workspace image found locally; pull skipped" in caplog.text
+        pull_failed_best_effort = "workspace image pull skipped/failed" in caplog.text
+        assert pulled_but_skipped or pull_failed_best_effort, caplog.text
         assert _SYNTHETIC_IMAGE in caplog.text
     finally:
         with contextlib.suppress(Exception):
