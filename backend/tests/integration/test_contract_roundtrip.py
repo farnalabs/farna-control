@@ -93,8 +93,10 @@ _OPENAPI_METHODS = frozenset({"get", "put", "post", "delete", "options", "head",
 
 #: The sample. Every entry must keep a response model AND a generated
 #: frontend type; ``test_sampled_routes_have_a_generated_frontend_type``
-#: enforces that, so a route that loses either drops out loudly.
-SAMPLED_ROUTES: tuple[dict[str, str], ...] = (
+#: enforces that, so a route that loses either drops out loudly. An entry may
+#: carry ``params`` for a route that requires a query argument (the evidence
+#: pack is scoped to one run and 422s without ``run_id``).
+SAMPLED_ROUTES: tuple[dict[str, Any], ...] = (
     {"path": "/api/v1/me", "method": "get", "operation_id": "me_api_v1_me_get"},
     {"path": "/api/v1/auth/me", "method": "get", "operation_id": "me_api_v1_auth_me_get"},
     {"path": "/api/v1/me/settings", "method": "get", "operation_id": "get_user_settings_api_v1_me_settings_get"},
@@ -102,6 +104,7 @@ SAMPLED_ROUTES: tuple[dict[str, str], ...] = (
         "path": "/api/v1/admin/audit/evidence-pack",
         "method": "get",
         "operation_id": "evidence_pack_endpoint_api_v1_admin_audit_evidence_pack_get",
+        "params": {"run_id": "00000000-0000-0000-0000-0000000000b3"},
     },
     {
         "path": "/api/v1/admin/audit/verification-key",
@@ -1049,6 +1052,7 @@ async def test_live_response_matches_openapi_and_generated_type(
     response = await integration_client.get(
         sample["path"],
         headers={"Authorization": f"Bearer {_token(test_org, test_user)}"},
+        params=sample.get("params"),
     )
     assert response.status_code == 200, f"{sample['method'].upper()} {sample['path']} -> {response.status_code}: {response.text}"
 
