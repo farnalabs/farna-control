@@ -126,7 +126,13 @@ BASELINE_REVIEW_BY = "2027-06-30"
 BASELINE_APPROVED_REMOVALS_KEY = "approved_removals"
 
 #: ``<!-- behaviour: <id> | tests: <refs|none> -->``
-MARKER_RE = re.compile(r"<!--\s*behaviour:\s*(?P<id>[A-Za-z0-9][A-Za-z0-9._-]*)\s*\|\s*tests:\s*(?P<refs>.*?)\s*-->")
+#:
+#: The refs group is captured up to the terminator and stripped by the caller.
+#: An earlier ``(?P<refs>.*?)\s*-->`` put two overlapping quantifiers next to each
+#: other, so a marker that never closes backtracked super-linearly
+#: (SonarCloud python:S8786). ``.*?`` cannot span a newline, so the marker is
+#: required on one line - which is the documented shape.
+MARKER_RE = re.compile(r"<!--\s*behaviour:\s*(?P<id>[A-Za-z0-9][A-Za-z0-9._-]*)\s*\|\s*tests:(?P<refs>.*?)-->")
 _BULLET_RE = re.compile(r"^- \[(?P<tick>[ xX])\] ")
 _HEADING_RE = re.compile(r"^##\s+Behaviou?rs\s*$")
 _ANY_HEADING_RE = re.compile(r"^##\s+")
@@ -136,13 +142,13 @@ _MODULE_TOKEN_RE = re.compile(r"(?P<file>[A-Za-z0-9_./-]+\.py)\b")
 _FEATURE_TOKEN_RE = re.compile(r"(?P<file>[A-Za-z0-9_./-]+\.feature)\b")
 #: ``frontend/.../X.spec.ts::<test title>`` - a Vitest or Playwright test node.
 _SPEC_TOKEN_RE = re.compile(r"(?P<file>[A-Za-z0-9_./-]+\.spec\.ts)::(?P<name>[^,`\n]+)")
-_FUNC_NAME_RE = re.compile(r"^\s*(?:async\s+)?def\s+(?P<name>test_[A-Za-z0-9_]+)", re.MULTILINE)
+_FUNC_NAME_RE = re.compile(r"^\s*(?:async\s+)?def\s+(?P<name>test_\w+)", re.MULTILINE)
 #: Any citation shaped like a test artefact, in either language (a ``.py::`` node
 #: id, a ``.feature`` file, a ``.spec.ts`` spec, or a ``test_*`` name). Plain
 #: ``.py`` only counts when it is part of one of those - a source path is a code
 #: citation, not a test. Used to keep the frozen "names no test" reason honest
 #: (see ``_unbound_reason``).
-_TEST_SHAPED_RE = re.compile(r"\.py::|\.feature\b|\.spec\.ts\b|\btest_[A-Za-z0-9_]+")
+_TEST_SHAPED_RE = re.compile(r"\.py::|\.feature\b|\.spec\.ts\b|\btest_\w+")
 
 NONE_TOKEN = "none"
 
@@ -938,7 +944,7 @@ def derive_marker_refs(behaviour: Behaviour, entry: Entry, index: TestIndex, hin
 
 def _add_bare_function_refs(text: str, index: TestIndex, hints: tuple[str, ...], add) -> None:
     """Bind a bare ``test_<name>`` citation when it names exactly one test."""
-    for match in re.finditer(r"\b(test_[A-Za-z0-9_]+)\b", text):
+    for match in re.finditer(r"\b(test_\w+)\b", text):
         name = match.group(1)
         modules = index.all_function_modules().get(name)
         if not modules:
@@ -1279,8 +1285,6 @@ def _record_behaviour(
 
 def _record_unbound(
     entry: Entry,
-    index: TestIndex,
-    root: Path,
     resolutions: dict[str, list[Resolution]],
     vacuous_reasons: dict[str, list[str]],
     unbound: dict[str, dict[str, str]],
@@ -1289,7 +1293,7 @@ def _record_unbound(
     for behaviour in entry.behaviours:
         if not behaviour.ticked or _clean_refs(behaviour, resolutions, vacuous_reasons):
             continue
-        unbound[behaviour.id] = {"entry": entry.rel, "reason": _unbound_reason(behaviour, resolutions, vacuous_reasons, index, root)}
+        unbound[behaviour.id] = {"entry": entry.rel, "reason": _unbound_reason(behaviour, resolutions, vacuous_reasons)}
 
 
 def audit(root: Path) -> BindingAudit:
@@ -1317,7 +1321,7 @@ def audit(root: Path) -> BindingAudit:
             vacuous=vacuous_reasons,
             baselined_ids=baseline_ids,
         )
-        _record_unbound(entry, index, root, resolutions, vacuous_reasons, unbound)
+        _record_unbound(entry, resolutions, vacuous_reasons, unbound)
 
     return BindingAudit(
         entries=entries,
@@ -1332,7 +1336,7 @@ def audit(root: Path) -> BindingAudit:
     )
 
 
-def _unbound_reason(behaviour: Behaviour, resolutions: dict[str, list[Resolution]], vacuous: dict[str, list[str]], index: TestIndex, root: Path) -> str:
+def _unbound_reason(behaviour: Behaviour, resolutions: dict[str, list[Resolution]], vacuous: dict[str, list[str]]) -> str:
     """One line explaining why a ticked behaviour carries no usable binding."""
     if not behaviour.refs:
         if _TEST_SHAPED_RE.search(behaviour.text):
@@ -1430,7 +1434,11 @@ def write_outputs(root: Path, *, write_baseline: bool, write_report: bool) -> tu
     return audit_result.bound_count, len(audit_result.unbound)
 
 
-_STATUS_RE = re.compile(r"^status:\s*(?P<value>.*?)\s*$")
+#: The value is captured whole and stripped by the caller. Dropping the trailing
+#: ``\s*`` (and the leading one) removes two adjacent quantifiers over
+#: overlapping characters, which is what made a long ``status:`` line backtrack
+#: super-linearly (SonarCloud python:S8786).
+_STATUS_RE = re.compile(r"^status:(?P<value>.*)$")
 
 
 def _status_update(entry: Entry, derived: str) -> tuple[list[str], str | None, str] | None:
@@ -1449,7 +1457,7 @@ def _status_update(entry: Entry, derived: str) -> tuple[list[str], str | None, s
         if match is None:
             continue
         replaced = True
-        if match.group("value") != derived:
+        if match.group("value").strip() != derived:
             lines[index] = f"status: {derived}"
         break
     if not replaced:
@@ -1465,7 +1473,7 @@ def _status_update(entry: Entry, derived: str) -> tuple[list[str], str | None, s
 #: A repo-relative POSIX path whose every segment starts with an alphanumeric or
 #: underscore character, so ``.``/``..`` segments and a leading ``-`` can never
 #: be spelled.
-_REL_PATH_PATTERN = r"[A-Za-z0-9_][A-Za-z0-9._-]*(?:/[A-Za-z0-9_][A-Za-z0-9._-]*)*"
+_REL_PATH_PATTERN = r"\w[A-Za-z0-9._-]*(?:/\w[A-Za-z0-9._-]*)*"
 _REL_PATH_RE = re.compile(_REL_PATH_PATTERN, re.ASCII)
 
 
