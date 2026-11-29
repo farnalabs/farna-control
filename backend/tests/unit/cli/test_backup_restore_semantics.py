@@ -271,15 +271,25 @@ def test_backup_include_secrets_copies_and_warns_loudly(tmp_path: Path) -> None:
     assert "--include-secrets" in result.output
 
 
-def test_backup_refuses_while_a_launcher_is_running(tmp_path: Path) -> None:
+def test_backup_refuses_while_a_mutating_holder_owns_the_data_dir(tmp_path: Path) -> None:
+    """A lock refusal fails the backup before any dump is taken (FAR-2942).
+
+    Only a MUTATING holder refuses a backup now: a serving launcher may be
+    accompanied (see ``test_backup.py::test_backup_runs_while_the_launcher_serves``
+    and ``test_supervisor.py::test_lock_lets_a_backup_acquire_accompany_a_serve_holder``),
+    because the dump is a logical pg_dump and a native install's database only
+    runs while its launcher does.
+    """
     data_dir = _seed_data_dir(tmp_path)
     dump_mock = MagicMock()
+    mutating_holder = "Refusing to start: data dir /data is locked by another launcher (holder PID 4242, mode 'restore'); the requested acquire (mode 'backup') is refused."
     with contextlib.ExitStack() as stack:
         stack.enter_context(patch("farna.cli.backup._run_pg_dump", dump_mock))
-        _enter_click_refusal(stack, _LOCK_REFUSAL)
+        _enter_click_refusal(stack, mutating_holder)
         result = CliRunner().invoke(cli, ["backup", "--data-dir", str(data_dir)], input="y\n")
     assert result.exit_code != 0
     assert "4242" in result.output
+    assert "mode 'restore'" in result.output
     assert dump_mock.called is False
 
 

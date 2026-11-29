@@ -34,11 +34,14 @@ from farna.launcher.supervisor import (
     DataDirLock,
     DataDirLockError,
     LauncherError,
+    LockHolder,
     ProbeOutcome,
     Supervisor,
     SupervisorKnobs,
     _children_of,
+    _coexisting_lock_is_safe,
     _is_postgres_process,
+    _read_lock_holder,
     _shim_should_abandon,
     child_shim_argv,
     collect_status,
@@ -547,6 +550,134 @@ def test_lock_refuses_second_holder_naming_pid_and_mode(tmp_path: Path) -> None:
     assert f"holder PID {os.getpid()}" in message
     assert "mode 'doctor'" in message
     first.release()
+
+
+@requires_posix
+def test_lock_lets_a_backup_acquire_accompany_a_serve_holder(tmp_path: Path) -> None:
+    """FAR-2942: a logical backup runs alongside a SERVING launcher.
+
+    The data-dir lock is the LAUNCHER single-instance guard (ADR 031 Decision
+    5), not a mutex on every operation that names the dir. ``backup`` is a
+    reader — a logical pg_dump plus atomically-written config copies — and on a
+    native install the bundled PostgreSQL only runs while the launcher does, so
+    a backup that required the launcher to be stopped could never dump.
+    """
+    data_dir = tmp_path / "data"
+    data_dir.mkdir()
+    serve = DataDirLock(data_dir, mode="serve")
+    serve.acquire()
+    try:
+        reader = DataDirLock(data_dir, mode="backup")
+        reader.acquire()
+        shared = reader.shared_with
+        assert shared is not None
+        assert shared.pid == os.getpid()
+        assert shared.mode == "serve"
+        # The reader holds no flock: releasing it must leave the serving
+        # launcher's holder record in place.
+        reader.release()
+        assert reader.shared_with is None
+        holder = serve.holder
+        assert holder is not None
+        assert holder.mode == "serve"
+        assert holder.pid == os.getpid()
+    finally:
+        serve.release()
+
+
+@requires_posix
+def test_lock_still_refuses_a_mutating_acquire_beside_a_serve_holder(tmp_path: Path) -> None:
+    """Only the reader mode coexists: every mutator stays mutually exclusive."""
+    data_dir = tmp_path / "data"
+    data_dir.mkdir()
+    serve = DataDirLock(data_dir, mode="serve")
+    serve.acquire()
+    try:
+        for mode in ("restore", "start", "doctor"):
+            with pytest.raises(DataDirLockError) as excinfo:
+                DataDirLock(data_dir, mode=mode).acquire()
+            message = str(excinfo.value)
+            assert "mode 'serve'" in message
+            assert f"mode '{mode}'" in message
+    finally:
+        serve.release()
+
+
+@requires_posix
+def test_lock_refuses_a_backup_acquire_when_the_serve_record_is_not_live(tmp_path: Path) -> None:
+    """Coexistence needs a PROVEN-LIVE serve holder, never the mode alone.
+
+    The flock is held here (by this process), but the record is rewritten to
+    name a ``serve`` pid that cannot exist. A record that only looks like a
+    serving launcher must not license a lock-free reader.
+    """
+    data_dir = tmp_path / "data"
+    data_dir.mkdir()
+    lock_path = data_dir.parent / (data_dir.name + ".lock")
+    serve = DataDirLock(data_dir, mode="serve")
+    serve.acquire()
+    try:
+        # Above Linux's pid_max (2**22), so no process can ever own it.
+        lock_path.write_text(json.dumps({"pid": 4_194_305, "mode": "serve", "acquired_at": 1.0}), encoding="utf-8")
+        with pytest.raises(DataDirLockError) as excinfo:
+            DataDirLock(data_dir, mode="backup").acquire()
+        assert "mode 'serve'" in str(excinfo.value)
+    finally:
+        serve.release()
+
+
+def test_only_a_live_serve_holder_licenses_a_coexisting_acquire() -> None:
+    """The coexistence rule itself, on every platform (no flock needed).
+
+    Required for the pair AND for a proven-live holder: a ``serve`` record
+    whose process is gone, a non-reader requester, or a non-serving holder all
+    refuse, so the matrix can only ever widen the reader's case.
+    """
+    live = LockHolder(pid=os.getpid(), mode="serve", acquired_at=1.0)
+    assert _coexisting_lock_is_safe("backup", live) is True
+    # Every mutating/other requester still collides with the serving launcher.
+    assert _coexisting_lock_is_safe("restore", live) is False
+    assert _coexisting_lock_is_safe("start", live) is False
+    assert _coexisting_lock_is_safe("doctor", live) is False
+    # A backup coexists only with a SERVING launcher.
+    assert _coexisting_lock_is_safe("backup", LockHolder(pid=os.getpid(), mode="restore", acquired_at=1.0)) is False
+    # Above Linux's pid_max (2**22): the recorded process cannot exist.
+    dead = LockHolder(pid=4_194_305, mode="serve", acquired_at=1.0)
+    assert _coexisting_lock_is_safe("backup", dead) is False
+
+
+def test_lock_shares_the_held_flock_only_for_an_allowed_pair(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """The acquire/release branch itself, exercised with a stubbed kernel primitive.
+
+    The real flock path is POSIX-only (covered by the ``requires_posix`` tests
+    above on CI); this drives the SAME branch everywhere by making every flock
+    attempt look held while a live ``serve`` record is on disk.
+    """
+    import types
+
+    data_dir = tmp_path / "data"
+    data_dir.mkdir()
+    lock_path = data_dir.parent / (data_dir.name + ".lock")
+    lock_path.write_text(json.dumps({"pid": os.getpid(), "mode": "serve", "acquired_at": 1.0}), encoding="utf-8")
+
+    def _flock_always_held(_fd: int, _op: int) -> None:
+        raise OSError("held by the stubbed kernel")
+
+    fake_fcntl = types.SimpleNamespace(LOCK_EX=2, LOCK_NB=4, LOCK_UN=8, flock=_flock_always_held)
+    monkeypatch.setitem(sys.modules, "fcntl", fake_fcntl)
+    monkeypatch.setattr(supervisor_module, "supports_posix_file_locking", lambda: True)
+
+    reader = DataDirLock(data_dir, mode="backup")
+    reader.acquire()
+    shared = reader.shared_with
+    assert shared is not None
+    assert shared.mode == "serve"
+    reader.release()
+    # The serving launcher's record survives the reader's release.
+    assert _read_lock_holder(lock_path) is not None
+
+    with pytest.raises(DataDirLockError):
+        DataDirLock(data_dir, mode="restore").acquire()
 
 
 @requires_posix

@@ -483,6 +483,44 @@ def _read_lock_holder(path: Path) -> LockHolder | None:
     )
 
 
+#: ``(requested mode, recorded holder mode)`` pairs that may COEXIST on one
+#: data dir without the requester holding the flock.
+#:
+#: The data-dir lock is the LAUNCHER single-instance guard (ADR 031 Decision 5:
+#: "two launchers cannot run against one data dir"), not a blanket mutex on
+#: every operation that merely names the dir. ``farna-control backup`` is a
+#: READER: it takes a logical ``pg_dump`` (never a copy of live ``pgdata``) and
+#: copies only launcher config files that are written atomically (``state.json``:
+#: temp file + fsync + rename), so accompanying a serving launcher is safe - and
+#: on a native install it is the ONLY way to back up at all, because the bundled
+#: PostgreSQL is a launcher child that ``farna-control stop`` tears down.
+#:
+#: Every MUTATING mode (``restore`` today, plus any future writer) stays
+#: mutually exclusive with everything, backup included: a restore rewrites the
+#: database and wipes the directory a dump is reading. The matrix is one-way on
+#: purpose - a ``backup`` HOLDER never licenses another acquirer, because a
+#: backup takes the flock exclusively whenever it can get it.
+_COEXISTING_LOCK_MODES: frozenset[tuple[str, str]] = frozenset({("backup", "serve")})
+
+
+def _coexisting_lock_is_safe(requested_mode: str, holder: LockHolder) -> bool:
+    """May *requested_mode* proceed WITHOUT the flock while *holder* holds it?
+
+    Two conditions, both required: the ``(requested, holder)`` pair is in
+    :data:`_COEXISTING_LOCK_MODES`, and the recorded holder is provably the
+    LIVE launcher it claims to be - a verified start-time identity where the
+    platform can read one, else plain process liveness. A stale record whose
+    PID is gone (or recycled) never licenses a lock-free reader, so a leftover
+    or hand-edited record cannot switch the guard off.
+    """
+    if (requested_mode, holder.mode) not in _COEXISTING_LOCK_MODES:
+        return False
+    identity = _holder_identity_matches(holder)
+    if identity is not None:
+        return identity
+    return _pid_alive(holder.pid)
+
+
 class DataDirLock:
     """Exclusive OS-advisory lock over one data dir (kernel-released).
 
@@ -495,6 +533,12 @@ class DataDirLock:
     ``farna-control stop`` can verify the identity before signalling. A clean
     release truncates the holder record — a stale identity must never
     outlive the lock.
+
+    A request whose ``(mode, holder mode)`` pair is in
+    :data:`_COEXISTING_LOCK_MODES` and whose holder is PROVEN live does not
+    hold the flock at all: it proceeds alongside the serving launcher
+    (:attr:`shared_with` names it) and its ``release()`` is a no-op, so it can
+    never truncate or disturb the serving launcher's record.
     """
 
     def __init__(self, data_dir: Path, *, mode: str = "serve") -> None:
@@ -502,6 +546,7 @@ class DataDirLock:
         self.mode = mode
         self._path = data_dir.parent / (data_dir.name + LOCK_SUFFIX)
         self._fd: int | None = None
+        self._shared_with: LockHolder | None = None
 
     @property
     def path(self) -> Path:
@@ -510,6 +555,11 @@ class DataDirLock:
     @property
     def holder(self) -> LockHolder | None:
         return _read_lock_holder(self._path)
+
+    @property
+    def shared_with(self) -> LockHolder | None:
+        """The live holder this acquirer is sharing the dir with (None = owns the flock)."""
+        return self._shared_with
 
     def acquire(self) -> None:
         """Take the exclusive lock or refuse naming the current holder."""
@@ -527,6 +577,13 @@ class DataDirLock:
             os.close(fd)
             holder = _read_lock_holder(self._path)
             if holder is not None:
+                if _coexisting_lock_is_safe(self.mode, holder):
+                    # A reader that may accompany this holder proceeds WITHOUT
+                    # the flock: the serving launcher keeps it, so this acquirer
+                    # leaves _fd None, release() stays a no-op, and the holder
+                    # record is never touched.
+                    self._shared_with = holder
+                    return
                 # A recorded holder means a launcher already owns this data
                 # dir — even when that holder is *this* process (a same-process
                 # second acquire must be refused and named, not treated as a
