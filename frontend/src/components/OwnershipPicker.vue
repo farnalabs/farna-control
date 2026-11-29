@@ -6,8 +6,8 @@
     <div class="relative">
       <MenuButton
         v-model:open="open"
-        aria-haspopup="dialog"
-        panel-role="dialog"
+        aria-haspopup="menu"
+        panel-role="menu"
         :panel-label="$t('components.OwnershipPicker.select_ownership')"
         class="flex w-full items-center justify-between rounded-lg border border-input bg-background px-3 py-2 text-sm ring-offset-background placeholder:text-muted-foreground hover:bg-accent/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-1 disabled:cursor-not-allowed disabled:opacity-50 [&>svg]:shrink-0 transition-colors"
         panel-class="absolute left-0 top-full z-30 mt-1 w-full min-w-[200px] rounded-lg border border-border bg-card p-1 shadow-lg"

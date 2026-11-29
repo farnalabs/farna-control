@@ -14,16 +14,10 @@ const teams = [
   { id: 't2', name: 'Team Two', member_count: 3 },
 ]
 
-const PopoverStub = {
-  template: '<div><slot /></div>',
-  methods: { toggle: vi.fn(), hide: vi.fn() },
-}
-
 function mountPicker(props: Record<string, unknown> = {}) {
   return mount(OwnershipPicker, {
     props,
     global: {
-      stubs: { Popover: PopoverStub },
       mocks: { $t: (key: string) => key },
     },
   })
@@ -40,7 +34,7 @@ describe('OwnershipPicker behavior', () => {
     await flushPromises()
 
     expect(wrapper.find('span').text()).toContain('Owner')
-    await wrapper.find('button[aria-haspopup="dialog"]').trigger('click')
+    await wrapper.find('button[aria-haspopup="menu"]').trigger('click')
     await flushPromises()
     expect(wrapper.text()).toContain('Team One')
     expect(wrapper.text()).toContain('1')
@@ -50,7 +44,7 @@ describe('OwnershipPicker behavior', () => {
     await buttons.find((button) => button.text().includes('orgwide'))?.trigger('click')
     await flushPromises()
     // Selecting an option closes the menu, so reopen it for the team pick.
-    await wrapper.find('button[aria-haspopup="dialog"]').trigger('click')
+    await wrapper.find('button[aria-haspopup="menu"]').trigger('click')
     await flushPromises()
     const reopened = wrapper.findAll('button')
     await reopened.find((button) => button.text().includes('Team Two'))?.trigger('click')
@@ -68,7 +62,7 @@ describe('OwnershipPicker behavior', () => {
     let resolveRequest!: (value: unknown) => void
     getMock.mockReturnValueOnce(new Promise((resolve) => { resolveRequest = resolve }))
     const loading = mountPicker()
-    await loading.find('button[aria-haspopup="dialog"]').trigger('click')
+    await loading.find('button[aria-haspopup="menu"]').trigger('click')
     expect(loading.text()).toContain('loading_teams')
     resolveRequest({ data: { items: [] }, error: undefined })
     await flushPromises()
@@ -76,13 +70,13 @@ describe('OwnershipPicker behavior', () => {
     getMock.mockResolvedValueOnce({ data: undefined, error: { detail: 'no teams' } })
     const apiError = mountPicker()
     await flushPromises()
-    await apiError.find('button[aria-haspopup="dialog"]').trigger('click')
+    await apiError.find('button[aria-haspopup="menu"]').trigger('click')
     expect(apiError.text()).toContain('Failed to load teams')
 
     getMock.mockRejectedValueOnce(new Error('network down'))
     const thrownError = mountPicker()
     await flushPromises()
-    await thrownError.find('button[aria-haspopup="dialog"]').trigger('click')
+    await thrownError.find('button[aria-haspopup="menu"]').trigger('click')
     expect(thrownError.text()).toContain('network down')
   })
 
@@ -90,7 +84,7 @@ describe('OwnershipPicker behavior', () => {
     getMock.mockResolvedValue({ data: { items: [] }, error: undefined })
     const wrapper = mountPicker()
     await flushPromises()
-    const trigger = wrapper.find('button[aria-haspopup="dialog"]')
+    const trigger = wrapper.find('button[aria-haspopup="menu"]')
     await trigger.trigger('click')
     expect(trigger.attributes('aria-expanded')).toBe('true')
     await trigger.trigger('click')

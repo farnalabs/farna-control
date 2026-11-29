@@ -28,6 +28,15 @@
   </div>
 </template>
 
+<script lang="ts">
+let menuCounter = 0
+
+export function nextMenuId(): string {
+  menuCounter += 1
+  return `menu-button-panel-${menuCounter}`
+}
+</script>
+
 <script setup lang="ts">
 /**
  * The ONE shared popover-menu trigger (FAR-2913).
@@ -107,12 +116,6 @@ const props = withDefaults(defineProps<{
 })
 
 const emit = defineEmits<{ (e: 'update:open', value: boolean): void }>()
-
-let menuCounter = 0
-function nextMenuId(): string {
-  menuCounter += 1
-  return `menu-button-panel-${menuCounter}`
-}
 
 const generatedId = nextMenuId()
 const resolvedControls = computed(() => props.controls || props.panelId || generatedId)

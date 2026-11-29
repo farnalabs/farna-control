@@ -208,6 +208,52 @@ describe('MenuButton', () => {
     expect(wrapper.get('[data-testid="menu-panel"]').attributes('role')).toBe('dialog')
     wrapper.unmount()
   })
+
+  it('generates a distinct panel id and aria-controls per instance', async () => {
+    const Host = defineComponent({
+      name: 'TwoMenusHost',
+      setup() {
+        const left = ref(false)
+        const right = ref(false)
+        return () => h('div', [
+          h(MenuButton, {
+            open: left.value,
+            'onUpdate:open': (value: boolean) => { left.value = value },
+            'data-testid': 'trigger-left',
+            'panel-testid': 'panel-left',
+            'close-on-outside-click': false,
+          }, { trigger: () => 'Left', panel: () => 'Left panel' }),
+          h(MenuButton, {
+            open: right.value,
+            'onUpdate:open': (value: boolean) => { right.value = value },
+            'data-testid': 'trigger-right',
+            'panel-testid': 'panel-right',
+            'close-on-outside-click': false,
+          }, { trigger: () => 'Right', panel: () => 'Right panel' }),
+        ])
+      },
+    })
+    const wrapper = mount(Host, { attachTo: document.body })
+
+    await wrapper.get('[data-testid="trigger-left"]').trigger('click')
+    await wrapper.get('[data-testid="trigger-right"]').trigger('click')
+    await nextTick()
+    await nextTick()
+
+    const leftPanel = wrapper.get('[data-testid="panel-left"]')
+    const rightPanel = wrapper.get('[data-testid="panel-right"]')
+    const leftId = leftPanel.attributes('id')
+    const rightId = rightPanel.attributes('id')
+
+    expect(leftId).toBeDefined()
+    expect(rightId).toBeDefined()
+    expect(leftId).not.toBe(rightId)
+    expect(wrapper.get('[data-testid="trigger-left"]').attributes('aria-controls')).toBe(leftId)
+    expect(wrapper.get('[data-testid="trigger-right"]').attributes('aria-controls')).toBe(rightId)
+    expect(document.querySelectorAll(`#${leftId}`).length).toBe(1)
+    expect(document.querySelectorAll(`#${rightId}`).length).toBe(1)
+    wrapper.unmount()
+  })
 })
 
 describe('MenuItem', () => {

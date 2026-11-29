@@ -43,7 +43,7 @@ describe('OwnershipPicker', () => {
     await wrapper.vm.$nextTick()
     await new Promise((r) => setTimeout(r, 0))
     await wrapper.vm.$nextTick()
-    const trigger = wrapper.find('button[aria-haspopup="dialog"]')
+    const trigger = wrapper.find('button[aria-haspopup="menu"]')
     expect(trigger.exists()).toBe(true)
     // The panel is a non-modal popover: it renders, with the separator and
     // team rows, only once it is opened and the teams have loaded.
