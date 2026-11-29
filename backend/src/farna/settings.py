@@ -1166,6 +1166,12 @@ class Settings(BaseSettings):
 
     otel_service_name: str = Field("modulo", validation_alias="FARNA_CONTROL_OTEL_SERVICE_NAME")
 
+    # OTLP traces collector (FAR-2704). Empty by default: a self-hosted instance
+    # exports no traces until an operator explicitly names a collector, so the
+    # product stays air-gap capable. When set, ``otel_bridge.export.setup_otel``
+    # adds a BatchSpanProcessor for this endpoint.
+    otlp_traces_endpoint: str = Field("", validation_alias="FARNA_CONTROL_OTLP_TRACES_ENDPOINT")
+
     # SSE event stream limits
     sse_max_connections_per_org: int = Field(100, validation_alias="FARNA_CONTROL_SSE_MAX_CONNECTIONS_PER_ORG")
     sse_max_connections_per_user: int = Field(10, validation_alias="FARNA_CONTROL_SSE_MAX_CONNECTIONS_PER_USER")

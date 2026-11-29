@@ -69,6 +69,19 @@ export default defineConfig({
     trace: 'on-first-retry',  // capture trace on first retry for debugging
     screenshot: 'only-on-failure',
   },
+  // FAR-2704: two mutually exclusive tag partitions so a tag can select the
+  // smoke subset without running the full suite twice. `smoke` owns the @smoke
+  // tests and `full` owns everything else, so a plain `playwright test` still
+  // executes every test exactly once (each tagged test matches exactly one
+  // project). The 15-minute cron probe runs `--project=smoke` (equivalently
+  // `--grep "@smoke"`, which the partitions preserve), and the deploy pipeline's
+  // `--grep "@regression"` / `--grep "@visual"` legs are unchanged in effect:
+  // a test tagged both @smoke and @regression runs in the smoke project only,
+  // never twice.
+  projects: [
+    { name: 'smoke', grep: /@smoke/ },
+    { name: 'full', grepInvert: /@smoke/ },
+  ],
   webServer: !noServer && target === 'local' ? {
     // FAR-1900: `--strictPort` makes Vite exit if the derived port is taken
     // (instead of quietly moving to port+1, which would leave Playwright

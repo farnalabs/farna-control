@@ -2,25 +2,20 @@
 
 Pre-built Grafana dashboards for Farna Control's OpenTelemetry metrics. These provide observability into pipeline performance, human-in-the-loop review workflow, and LLM cost tracking.
 
-> **Known gap (re-verified 2026-10-15):** the shipped collector config
-> (`configs/otel-collector.yml`) has **no `traces` pipeline and no spanmetrics
-> connector** - only a `metrics` pipeline, so spans are not ingested at all. Even
-> if they were, the bridge (`backend/src/farna/otel_bridge/handler.py`) emits
-> spans named `modulo.pipeline.run` and `langgraph.chain/llm/tool.*`, not the
-> `pipeline.run` / `node.execute` names these dashboards filter on, with
-> `pipeline_id` / `organisation_id` truncated-hash attributes (there is no
-> `pipeline_name` attribute). None of the `modulo_runs_*` or `modulo_hitl_*`
-> instruments, and none of the two the cost dashboard queries
-> (`modulo_cost_usd_total`, `modulo_llm_tokens_total`), are emitted either.
-> (Sixteen *other* `modulo_cost_*` instruments **are** emitted, by
-> `backend/src/farna/core/cost_controller/breakdown/metrics.py` - ledger,
-> component and probe counters. They are not the ones these panels query, and
-> the collector's Prometheus exporter prefixes them a second time - see
-> [Metric prefix](#metric-prefix) below.)
-> Until a spanmetrics connector mapping the real span names (or equivalent
-> recording rules) is added, these panels show no data. The attribute and
-> metric tables below describe what the dashboards query, not what the
-> current pipeline exports.
+> **Status (FAR-2704):** the dashboards now query a declared instrument
+> registry instead of hoped-for metric names. Every metric these panels use is
+> declared in `farna.otel_bridge.export.INSTRUMENT_REGISTRY` and the oracle
+> `backend/tests/architecture/test_dashboard_instruments.py` fails if a panel
+> queries an undeclared metric. The bridge emits the pipeline, node and LLM-token
+> instruments at its own call sites. The HITL, cost-USD and run-queue-wait
+> emitters are called through the public helpers in the same module but their
+> call sites (`core/hitl_manager`, `core/cost_controller` and the run-claim
+> path) are wired in a follow-up; until then those panels read "No data". See
+> `docs/observability.md` section 5 for the exact list.
+>
+> The shipped collector config (`configs/otel-collector.yml`) still has no
+> `traces` pipeline, so span ingestion remains opt-in and unimplemented here;
+> the dashboards are fed by metrics, not spans.
 
 ## Prerequisites
 

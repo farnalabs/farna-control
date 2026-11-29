@@ -1,10 +1,39 @@
-from farna.otel_bridge.export import setup_otel, shutdown_otel
+from farna.otel_bridge.export import (
+    INSTRUMENT_NAMES,
+    INSTRUMENT_REGISTRY,
+    InstrumentSpec,
+    get_instrument,
+    record_cost_usd,
+    record_hitl_claim_token,
+    record_hitl_review,
+    record_hitl_review_time,
+    record_llm_tokens,
+    record_node_duration,
+    record_pipeline_run,
+    record_run_queue_wait,
+    resolve_trace_endpoint,
+    setup_otel,
+    shutdown_otel,
+)
 from farna.otel_bridge.handler import LangGraphOtelBridge
 from farna.otel_bridge.trace_id import NAMESPACE_TRACE, trace_id_for_run, trace_id_for_thread
 
 __all__ = [
+    "INSTRUMENT_NAMES",
+    "INSTRUMENT_REGISTRY",
     "NAMESPACE_TRACE",
+    "InstrumentSpec",
     "LangGraphOtelBridge",
+    "get_instrument",
+    "record_cost_usd",
+    "record_hitl_claim_token",
+    "record_hitl_review",
+    "record_hitl_review_time",
+    "record_llm_tokens",
+    "record_node_duration",
+    "record_pipeline_run",
+    "record_run_queue_wait",
+    "resolve_trace_endpoint",
     "setup_otel",
     "shutdown_otel",
     "trace_id_for_run",

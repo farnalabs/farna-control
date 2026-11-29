@@ -13,6 +13,7 @@ import hashlib
 import logging
 import secrets
 import threading
+import time
 from typing import Any
 from uuid import UUID
 
@@ -23,6 +24,7 @@ from opentelemetry import trace
 from opentelemetry.context import Context
 from opentelemetry.trace import NonRecordingSpan, Span, SpanContext, Status, StatusCode, TraceFlags, set_span_in_context
 
+from farna.otel_bridge.export import record_llm_tokens, record_node_duration, record_pipeline_run, run_finished, run_started
 from farna.otel_bridge.trace_id import trace_id_int_for_thread
 
 _log = logging.getLogger(__name__)
@@ -91,15 +93,32 @@ class LangGraphOtelBridge(BaseCallbackHandler):
         self._root_span: Span | None = None
         # Protects _spans from concurrent access in async/coroutine contexts.
         self._lock = threading.Lock()
-        # Run context — set by set_run_context() or constructor.
+        # Run context - set by set_run_context() or constructor.
         self._org_id: str | None = org_id
         self._pipeline_id: str | None = pipeline_id
+        # Metric context (FAR-2704). ``pipeline_name`` is the dashboard/SLO
+        # label; when the caller does not supply one the value is "unknown"
+        # rather than an invented id, so a panel can never misattribute a run.
+        self._pipeline_name: str = "unknown"
+        self._run_started_at: float | None = None
+        self._run_had_error: bool = False
+        # Per-span start bookkeeping so the bridge can record node durations
+        # when a span ends. Keys are str(run_id); entries are removed on end.
+        self._span_started_at: dict[str, float] = {}
+        self._span_names: dict[str, str] = {}
 
-    def set_run_context(self, org_id: str, pipeline_id: str) -> None:
-        """Set the org/pipeline ids attached (anonymised) to subsequently started spans."""
+    def set_run_context(self, org_id: str, pipeline_id: str, pipeline_name: str | None = None) -> None:
+        """Set the org/pipeline ids attached (anonymised) to subsequently started spans.
+
+        *pipeline_name* is optional and only used as a metric label (the
+        dashboard/SLO ``pipeline_name`` label). Callers that cannot supply a
+        name leave it at "unknown" - an honest value, unlike a hashed id.
+        """
         with self._lock:
             self._org_id = org_id
             self._pipeline_id = pipeline_id
+            if pipeline_name:
+                self._pipeline_name = pipeline_name
 
     # ------------------------------------------------------------------
     # Run root span (deterministic trace id, FAR-198)
@@ -134,6 +153,11 @@ class LangGraphOtelBridge(BaseCallbackHandler):
             attributes={"modulo.run.thread_id": thread_id},
         )
         self._root_span = root
+        # FAR-2704: the run root span is the only place the bridge can observe
+        # end-to-end run duration, run count and the active-runs level.
+        self._run_started_at = time.monotonic()
+        self._run_had_error = False
+        run_started(pipeline_name=self._pipeline_name)
         return root
 
     def end_run_root(self) -> None:
@@ -141,6 +165,15 @@ class LangGraphOtelBridge(BaseCallbackHandler):
         root, self._root_span = self._root_span, None
         if root is None:
             return
+        if self._run_started_at is not None:
+            duration = time.monotonic() - self._run_started_at
+            self._run_started_at = None
+            record_pipeline_run(
+                pipeline_name=self._pipeline_name,
+                status="error" if self._run_had_error else "ok",
+                duration_seconds=duration,
+            )
+        run_finished(pipeline_name=self._pipeline_name)
         try:
             root.set_status(Status(StatusCode.OK))
         except asyncio.CancelledError:
@@ -258,10 +291,27 @@ class LangGraphOtelBridge(BaseCallbackHandler):
         with self._lock:
             self._spans[str(run_id)] = span
             self._span_ids[str(run_id)] = f"{span.get_span_context().span_id:016x}"
+            # FAR-2704: start bookkeeping for the node-duration metric.
+            self._span_started_at[str(run_id)] = time.monotonic()
+            self._span_names[str(run_id)] = name
 
     def _end_span(self, run_id: UUID, *, error: BaseException | None = None) -> None:
         with self._lock:
             span = self._spans.pop(str(run_id), None)
+            started_at = self._span_started_at.pop(str(run_id), None)
+            span_name = self._span_names.pop(str(run_id), None)
+        if error is not None:
+            # FAR-2704: any errored span marks the whole run as failed for the
+            # run-success SLO (there is no separate run-status callback).
+            self._run_had_error = True
+        if started_at is not None and span_name and span_name.startswith("langgraph.chain."):
+            # LangGraph chain callbacks are the graph/node execution spans; map
+            # them onto the dashboard's span_name="node.execute" contract.
+            record_node_duration(
+                pipeline_name=self._pipeline_name,
+                node_name=span_name[len("langgraph.chain.") :] or "unknown",
+                duration_seconds=time.monotonic() - started_at,
+            )
         if span is None:
             _log.warning("No active span found for run_id %s", run_id)
             return
@@ -319,6 +369,35 @@ class LangGraphOtelBridge(BaseCallbackHandler):
             val = usage.get(key)
             if isinstance(val, int):
                 span.set_attribute(attr, val)
+
+    def _record_llm_token_metric(self, llm_output: dict[str, Any] | None, span_name: str | None) -> None:
+        """Record ``modulo_llm_tokens_total`` from a finished LLM span (FAR-2704).
+
+        The dashboard groups by ``cost_org_id`` / ``cost_pipeline_id`` /
+        ``cost_model_id``; the bridge holds the live ids in its run context and
+        the model name as the span-name suffix, so this is the correct call site
+        for the token half of the cost dashboard. Pricing (``modulo_cost_usd_total``)
+        needs the cost controller's pricing table and is emitted there.
+        """
+        if not llm_output:
+            return
+        usage = llm_output.get("token_usage") or {}
+        if not isinstance(usage, dict):
+            return
+        model = "unknown"
+        if span_name and span_name.startswith("langgraph.llm."):
+            model = span_name[len("langgraph.llm.") :] or "unknown"
+        common = {
+            "cost_org_id": self._org_id or "unknown",
+            "cost_pipeline_id": self._pipeline_id or "unknown",
+            "cost_model_id": model,
+        }
+        prompt_tokens = usage.get("prompt_tokens")
+        if isinstance(prompt_tokens, int):
+            record_llm_tokens(llm_type="input", tokens=prompt_tokens, **common)
+        completion_tokens = usage.get("completion_tokens")
+        if isinstance(completion_tokens, int):
+            record_llm_tokens(llm_type="output", tokens=completion_tokens, **common)
 
     # ------------------------------------------------------------------
     # Chain (graph / node) callbacks
@@ -398,10 +477,13 @@ class LangGraphOtelBridge(BaseCallbackHandler):
     ) -> None:
         with self._lock:
             span = self._spans.pop(str(run_id), None)
+            self._span_started_at.pop(str(run_id), None)
+            span_name = self._span_names.pop(str(run_id), None)
         if span is None:
             _log.warning("No active span found for run_id %s", run_id)
             return
         self._record_token_usage(span, llm_output)
+        self._record_llm_token_metric(llm_output, span_name)
         try:
             span.set_status(Status(StatusCode.OK))
         except asyncio.CancelledError:

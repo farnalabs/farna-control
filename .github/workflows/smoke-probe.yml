@@ -1,0 +1,135 @@
+name: Smoke probe (Farnalabs-operated)
+
+# FAR-2704: a 15-minute read-only smoke probe of the Farnalabs-operated
+# deployments (staging-control.farna.dev and control.farna.dev) running the
+# repo's existing @smoke Playwright subset.
+#
+# SCOPE / SAFETY
+# - Farnalabs-operated only. The product is self-hosted and air-gap capable;
+#   nothing here runs against a customer instance.
+# - Read-only against the app: E2E_SKIP_SEED=true disables the global-setup
+#   seeding, and only @smoke tagged (read-only) journeys are executed.
+# - Least privilege: contents: read, no token writes, no PR/push triggers.
+# - A failure is visible: the Playwright step fails the job and a following
+#   step raises an ::error:: annotation naming the environment.
+#
+# CONFIGURATION (repository variables / secrets, never committed)
+#   vars.SMOKE_BASE_URL_STAGING    optional override (default below)
+#   vars.SMOKE_BASE_URL_PROD       optional override (default below)
+#   vars.SMOKE_ADMIN_EMAIL         the E2E admin's email (not a secret)
+#   secrets.SMOKE_ADMIN_PASSWORD   the E2E admin's password (never printed)
+# A missing credential fails the job loudly instead of silently skipping.
+
+on:
+  schedule:
+    - cron: "*/15 * * * *"
+  workflow_dispatch:
+    inputs:
+      environment:
+        description: "Which Farnalabs-operated environment to probe"
+        type: choice
+        options:
+          - both
+          - staging
+          - production
+        default: both
+
+permissions:
+  contents: read
+
+concurrency:
+  group: smoke-probe
+  cancel-in-progress: false
+
+jobs:
+  smoke:
+    name: Smoke probe - ${{ matrix.environment }}
+    runs-on: ubicloud-standard-2
+    timeout-minutes: 20
+    # A manual single-environment dispatch skips the other matrix leg; the
+    # schedule always probes both.
+    if: >-
+      github.event_name == 'schedule'
+      || github.event.inputs.environment == 'both'
+      || github.event.inputs.environment == matrix.environment
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - environment: staging
+            e2e_target: staging
+            default_base_url: https://staging-control.farna.dev
+            base_url_var: SMOKE_BASE_URL_STAGING
+          - environment: production
+            e2e_target: app
+            default_base_url: https://control.farna.dev
+            base_url_var: SMOKE_BASE_URL_PROD
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - name: Preflight - resolve target and require the smoke credential
+        id: preflight
+        shell: bash
+        working-directory: ${{ github.workspace }}
+        env:
+          BASE_URL_OVERRIDE: ${{ vars[matrix.base_url_var] }}
+          BASE_URL_DEFAULT: ${{ matrix.default_base_url }}
+          SMOKE_ADMIN_EMAIL: ${{ vars.SMOKE_ADMIN_EMAIL }}
+          SMOKE_ADMIN_PASSWORD: ${{ secrets.SMOKE_ADMIN_PASSWORD }}
+        run: |
+          set -euo pipefail
+          channel="${BASE_URL_OVERRIDE:-${BASE_URL_DEFAULT}}"
+          echo "smoke-probe environment=${{ matrix.environment }} base_url=${channel}"
+          if [ -z "${SMOKE_ADMIN_EMAIL}" ]; then
+            echo "::error::vars.SMOKE_ADMIN_EMAIL is not set - refusing to run a smoke that cannot log in."
+            exit 1
+          fi
+          if [ -z "${SMOKE_ADMIN_PASSWORD}" ]; then
+            echo "::error::secrets.SMOKE_ADMIN_PASSWORD is not set - refusing to run a smoke that cannot log in."
+            exit 1
+          fi
+          echo "base_url=${channel}" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1
+        with:
+          version: 12.23.0
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "26"
+          cache: pnpm
+          cache-dependency-path: frontend/pnpm-lock.yaml
+
+      - name: Install frontend dependencies
+        run: pnpm install --frozen-lockfile --ignore-scripts
+
+      - name: Install Playwright browsers
+        run: pnpm exec playwright install chromium
+
+      # The `smoke` project is the tag-filtered subset (grep: @smoke), so this
+      # runs the small smoke set - never the full suite.
+      - name: Run the @smoke Playwright subset
+        id: smoke
+        timeout-minutes: 10
+        env:
+          E2E_TARGET: ${{ matrix.e2e_target }}
+          E2E_BASE_URL: ${{ steps.preflight.outputs.base_url }}
+          E2E_NO_WEBSERVER: "true"
+          # Read-only: skip the global-setup seeding (test pipeline, settings).
+          E2E_SKIP_SEED: "true"
+          E2E_ADMIN_EMAIL: ${{ vars.SMOKE_ADMIN_EMAIL }}
+          E2E_ADMIN_PASSWORD: ${{ secrets.SMOKE_ADMIN_PASSWORD }}
+          E2E_ORG_SLUG: default
+        run: pnpm exec playwright test --project=smoke --reporter=line
+
+      - name: Annotate a failed probe
+        if: failure()
+        shell: bash
+        working-directory: ${{ github.workspace }}
+        run: |
+          echo "::error::Smoke probe FAILED for the Farnalabs-operated ${{ matrix.environment }} environment (${{ steps.preflight.outputs.base_url }}). See the Playwright step output above."
