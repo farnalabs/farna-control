@@ -4,7 +4,7 @@
     role="group"
     :class="props.class"
     :aria-label="ariaLabel"
-    :aria-labelledby="ariaLabelledBy"
+    :aria-labelledby="resolvedLabelledBy"
   >
     <button
       v-for="option in options"
@@ -78,8 +78,25 @@ const emit = defineEmits<{ (e: 'update:modelValue', value: string): void }>()
 const attrs = useAttrs()
 
 // Every attribute the caller passes (`data-testid`, `id`, other aria-*) belongs
-// on the group root, not lost because `inheritAttrs` is off.
-const rootAttrs = computed(() => ({ ...attrs }))
+// on the group root, not lost because `inheritAttrs` is off. The one we resolve
+// ourselves is excluded so the explicit binding below stays authoritative.
+const rootAttrs = computed(() => {
+  const rest = { ...attrs }
+  delete rest['aria-labelledby']
+  return rest
+})
+
+/**
+ * `ariaLabelledBy` is camelCase, so the kebab-case `aria-labelledby` an SFC
+ * template writes does not resolve to it (Vue camelises it to `ariaLabelledby`
+ * - a different prop name). Accept both spellings: the prop, else the
+ * passthrough attribute, which is otherwise rendered on the root unchanged.
+ * Resolving it explicitly also stops the binding below carrying `undefined`,
+ * which would REMOVE the passthrough attribute the spread had just set.
+ */
+const resolvedLabelledBy = computed(
+  () => props.ariaLabelledBy ?? (attrs['aria-labelledby'] as string | undefined),
+)
 
 function isSelected(option: SegmentedOption): boolean {
   return props.modelValue === option.value

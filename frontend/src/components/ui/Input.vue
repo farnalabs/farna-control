@@ -29,15 +29,16 @@ import { resolveAutocomplete, useFieldControl } from '../../composables/useField
 /*
  * Two shapes (FAR-2909):
  *   - `default` - the plain InputText wrapper: PrimeVue's own field styling.
- *   - `auth`    - the pre-auth login fields' treatment (formerly the
- *     `.input-teal` class in `style.css`): a box-shadow/border-colour
- *     transition and a `:focus-visible` ring. It is painted from this SFC's
- *     scoped style block, NOT a utility class, for the same reason `Button`'s
- *     app-token variants are: a `@layer components` rule (where `.input-teal`
- *     lived) loses to PrimeVue's `@layer primevue` component CSS, so the focus
- *     border and shadow have to win on specificity as well as layer. The scoped
- *     rules (`.p-inputtext.ui-input-auth`, plus the scope attribute Vue adds)
- *     outrank `.p-inputtext:enabled:focus`.
+ *   - `auth`    - the pre-auth login fields' treatment: a box-shadow/border-
+ *     colour transition and a `:focus-visible` ring, carried over from the
+ *     `.input-teal` rule `style.css` used to hold before it was deleted. It is
+ *     painted from this SFC's scoped style block, NOT a utility class, for the
+ *     same reason `Button`'s app-token variants are: a `@layer components` rule
+ *     (which is what the deleted `.input-teal` was) loses to PrimeVue's
+ *     `@layer primevue` component CSS, so the focus border and shadow have to
+ *     win on specificity as well as layer. The scoped rules
+ *     (`.p-inputtext.ui-input-auth`, plus the scope attribute Vue adds) outrank
+ *     `.p-inputtext:enabled:focus`.
  *
  * Callers keep their layout utilities (`w-full px-3 py-2 text-sm`);
  * `variant` only owns the focus treatment.
@@ -102,12 +103,13 @@ function onUpdate(value: string | undefined) {
 
 <style scoped>
 /*
- * `variant="auth"` - the login fields' focus treatment, reproduced from the
- * retired `.input-teal` rule in `style.css` (same transition, border colour and
- * 1px ring). Two classes beat PrimeVue's `.p-inputtext:enabled:focus`; the
- * scoped attribute adds another step. PrimeVue emits its CSS inside
- * `@layer primevue` (FAR-2817), while an SFC style block is unlayered, so this
- * also wins on layer where both declare the same property.
+ * `variant="auth"` - the login fields' focus treatment, carried over from the
+ * `.input-teal` rule `style.css` no longer holds (same transition, border
+ * colour and 1px ring). Two classes beat PrimeVue's
+ * `.p-inputtext:enabled:focus`; the scoped attribute adds another step.
+ * PrimeVue emits its CSS inside `@layer primevue` (FAR-2817), while an SFC
+ * style block is unlayered, so this also wins on layer where both declare the
+ * same property.
  */
 .p-inputtext.ui-input-auth {
   transition: box-shadow 200ms var(--ease-out), border-color 200ms var(--ease-out);
