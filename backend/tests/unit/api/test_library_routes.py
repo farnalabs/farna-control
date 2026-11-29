@@ -961,13 +961,10 @@ def test_install_collection_egress_policy_on_non_sandbox_node_returns_422(client
         )
     rejection = excinfo.value
 
-    with (
-        patch(
-            "farna.api.routes.library.install_collection",
-            new_callable=AsyncMock,
-            side_effect=rejection,
-        ),
-        patch("farna.api.routes.library._require_library_collection_flag", new_callable=AsyncMock),
+    with patch(
+        "farna.api.routes.library.install_collection",
+        new_callable=AsyncMock,
+        side_effect=rejection,
     ):
         resp = client.post(f"/api/v1/libraries/collections/{uuid.uuid4()}/install")
     assert resp.status_code == 422, resp.text
@@ -981,13 +978,10 @@ def test_install_collection_pydantic_validation_error_uses_generic_backstop(clie
     ``pydantic.ValidationError`` exclusion as the confirm route — the error
     re-raises to the shared backstop's generic 422 rather than the raw string.
     """
-    with (
-        patch(
-            "farna.api.routes.library.install_collection",
-            new_callable=AsyncMock,
-            side_effect=_validation_error(),
-        ),
-        patch("farna.api.routes.library._require_library_collection_flag", new_callable=AsyncMock),
+    with patch(
+        "farna.api.routes.library.install_collection",
+        new_callable=AsyncMock,
+        side_effect=_validation_error(),
     ):
         resp = client.post(f"/api/v1/libraries/collections/{uuid.uuid4()}/install")
     assert resp.status_code == 422, resp.text
@@ -1002,13 +996,10 @@ def test_install_collection_malformed_manifest_pipeline_id_returns_500(client: T
     install = MagicMock()
     install.resolved_manifest = {"pipeline_id": "not-a-uuid"}
 
-    with (
-        patch(
-            "farna.api.routes.library.install_collection",
-            new_callable=AsyncMock,
-            return_value=install,
-        ),
-        patch("farna.api.routes.library._require_library_collection_flag", new_callable=AsyncMock),
+    with patch(
+        "farna.api.routes.library.install_collection",
+        new_callable=AsyncMock,
+        return_value=install,
     ):
         resp = client.post(f"/api/v1/libraries/collections/{uuid.uuid4()}/install")
     assert resp.status_code == 500, resp.text
