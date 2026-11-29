@@ -18,6 +18,7 @@ from farna.api.dependencies import (
     require_permission_any_credential,
 )
 from farna.api.pagination_params import validate_page
+from farna.api.routes._connector_team_gate import enforce_connector_team_gate as _enforce_connector_team_gate
 from farna.auth.dependencies import get_current_tenant_user
 from farna.auth.jwt import TenantPrincipal
 from farna.core.audit_coverage import audited
@@ -29,12 +30,7 @@ from farna.core.library_service.install import (
     remap_template_node_references,
     template_declares_triggers,
 )
-from farna.core.team_visibility import (
-    ConnectorBindingMissingError,
-    connector_team_mismatch_detail,
-    extract_connector_bindings,
-    find_connector_team_mismatches,
-)
+from farna.core.team_visibility import extract_connector_bindings
 from farna.db.crud.pipeline import (
     ManualNodeOutputSchemaError,
     create_pipeline,
@@ -285,41 +281,6 @@ async def _persist_template_edges(
 
 
 _TEMPLATE_CREATE_PERMISSION = require_permission("pipeline.create")
-
-
-async def _enforce_connector_team_gate(
-    session: AsyncSession,
-    *,
-    org_id: uuid.UUID,
-    owner_team_id: uuid.UUID | None,
-    bindings: list[dict[str, Any]],
-) -> None:
-    """Refuse a from-template graph that pins another team's private connector.
-
-    FAR-1515 MAJOR 4 parity with every other graph-save path: the connector
-    bindings this route persists are the same ones the REST/MCP graph writers
-    gate, so a team pipeline must not inherit another team's team-private
-    connector. The team-visibility predicates are imported from
-    ``farna.core.team_visibility`` (never from the library routes module — a
-    route module is not an importable service). An empty binding list has
-    nothing to judge.
-    """
-    if not bindings:
-        return
-    try:
-        mismatches = await find_connector_team_mismatches(
-            session,
-            org_id=org_id,
-            pipeline_owner_team_id=owner_team_id,
-            connector_bindings=bindings,
-        )
-    except ConnectorBindingMissingError as exc:
-        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from None
-    if mismatches:
-        raise HTTPException(
-            status_code=status.HTTP_409_CONFLICT,
-            detail=connector_team_mismatch_detail(mismatches),
-        )
 
 
 @router.post(
