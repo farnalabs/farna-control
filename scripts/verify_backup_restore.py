@@ -858,9 +858,12 @@ def _assert_restore_posture(database_url: str) -> None:
 
 
 def _check_client_tools() -> None:
+    # The client major must MATCH the server major (pg_dump refuses a server
+    # newer than itself), so the install hint names the major as a placeholder
+    # the operator fills from the target server rather than pinning 16.
     for tool in ("pg_dump", "psql"):
         if shutil.which(tool) is None:
-            _fail(f"'{tool}' is not on PATH - install the Postgres client tools (postgresql-client-16)")
+            _fail(f"'{tool}' is not on PATH - install the Postgres client tools for the target server's major (postgresql-client-<major>)")
 
 
 def main(argv: list[str] | None = None) -> int:
