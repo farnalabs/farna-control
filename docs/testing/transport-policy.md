@@ -224,6 +224,14 @@ The sample is three routes (`/api/v1/me`, `/api/v1/auth/me`,
 `/api/v1/me/settings`). What this adds is an *executed* response, not a mocked
 one.
 
+A WRITE route (a request body, a seeded row, a created resource) cannot be one
+of these parameterless GET samples. It is instead covered by a DEDICATED live
+case: a purpose-built test that drives the real route through the ASGI app and
+runs the same two checks, declared by route id in `DEDICATED_CASES` alongside
+the test that executes it. A pure test pins that every declared case names a
+real route and a real test function, so the declaration cannot become a fiction
+that dodges the ratchet.
+
 A negative test pins the defect class: a response carrying `displayName` where
 the contract declares `display_name` must be reported (missing required key +
 undeclared key), and the generated type must not contain `displayName`. Without
@@ -240,7 +248,9 @@ through `FARNA_CONTRACT_BASE_REF`. The test runs
 `git diff --unified=0 <base> HEAD -- <files>` and resolves every changed line
 range to the handler function that encloses it (decorators included, so rotating
 `@router.post` to `@router.put` counts; a whole new handler arrives as added
-lines). A route whose handler changed or was added must have a round-trip case.
+lines). A route whose handler changed or was added must have a round-trip case:
+either a `SAMPLED_ROUTES` entry or a `DEDICATED_CASES` declaration backed by its
+own live test.
 
 Handler granularity is the point. The first version compared MODULES, and the
 baseline listed 682 of the 685 routes, so the control was inert: it either

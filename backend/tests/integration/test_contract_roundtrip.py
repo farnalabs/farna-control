@@ -13,6 +13,9 @@ checks the LIVE response against two independent statements of the contract:
 The sample is deliberately tiny and deterministic. It is not an attempt to
 cover every route: a broad sweep belongs to the schema-freshness gate; this is
 the executable proof that a wire key and its declared type agree end-to-end.
+Write routes (a request body, a seeded row, a created resource) cannot be part
+of the parameterless sample, so they are covered by a DEDICATED live case that
+declares its route id in ``DEDICATED_CASES`` and runs the same checks.
 
 Because a fixed sample would never touch the route a PR actually changed, the
 sample is paired with a RATCHET. The inventory is every operation in the app's
@@ -20,7 +23,10 @@ OpenAPI document, each mapped to the module AND function that defines its
 handler. The ratchet is derived from the DIFF: the changed line ranges of each
 ``backend/src/farna/api/`` file this PR touched are resolved to the handler
 functions they fall inside (or added), and a route whose handler changed or is
-new must have a round-trip case. ``tests/architecture/contract_roundtrip_baseline.json``
+new must have a round-trip case. A case is either a ``SAMPLED_ROUTES`` entry
+(live GET, checked against both contracts) or a route declared in
+``DEDICATED_CASES`` with a purpose-built live test (a write route).
+``tests/architecture/contract_roundtrip_baseline.json``
 lists the routes that predate the mechanism and are unchanged; it can never
 excuse a changed handler.
 
@@ -56,6 +62,8 @@ from typing import Any
 
 import pytest
 from httpx import AsyncClient
+from sqlalchemy import text
+from sqlalchemy.ext.asyncio import AsyncEngine, async_sessionmaker
 
 from farna.auth.jwt import create_access_token
 
@@ -125,6 +133,21 @@ SAMPLE_PAYLOADS: dict[str, dict[str, Any]] = {
         "must_change_password": False,
     },
     "/api/v1/me/settings": {},
+}
+
+#: Routes with a DEDICATED, executed round-trip case in an integration module.
+#: A write route needs fixtures the parameterless GET sample cannot express (a
+#: seeded row, a request body, a created-then-deleted resource), so the case is a
+#: purpose-built live test rather than a SAMPLED_ROUTES entry. The mapping is
+#: ``"<method> <path>" -> "<module path>::<test function>"`` and the ratchet
+#: treats a declared route exactly like a sampled one. A route declared here is
+#: REMOVED from ``contract_roundtrip_baseline.json`` (it now has a case), and
+#: ``test_dedicated_case_declarations_name_real_tests`` pins that each declared
+#: test exists - the declaration can never become a fiction that dodges the gate.
+DEDICATED_CASES: dict[str, str] = {
+    "post /api/v1/environment-profiles": "backend/tests/integration/test_contract_roundtrip.py::test_environment_profile_write_routes_round_trip",
+    "put /api/v1/environment-profiles/{profile_id}": "backend/tests/integration/test_contract_roundtrip.py::test_environment_profile_write_routes_round_trip",
+    "post /api/v1/libraries/{primitive_id}/onboarding-pipeline": "backend/tests/integration/test_contract_roundtrip.py::test_library_onboarding_pipeline_route_round_trip",
 }
 
 _TS_PROP_RE = re.compile(r"([A-Za-z_$][\w$]*)(\?)?:")
@@ -215,12 +238,22 @@ def wire_mismatches(schema: dict[str, Any], node: dict[str, Any], value: Any, po
 # Generated frontend type side
 # ---------------------------------------------------------------------------
 def _ts_operation_response_type(text: str, operation_id: str) -> str | None:
-    """The named ``components["schemas"][...]`` type used by *operation_id*'s 200."""
+    """The named ``components["schemas"][...]`` type used by *operation_id*'s first 2xx.
+
+    The search starts at the operation's ``responses:`` block, not the operation
+    itself: a request-body operation (POST/PUT) declares its REQUEST type under
+    ``requestBody`` first, so an operation-wide search returned the request
+    model and checked the response against it. Non-GET sampled routes need the
+    response model.
+    """
     start = text.find(f"    {operation_id}: {{")
     if start < 0:
         return None
-    window = text[start : start + 6000]
-    match = re.search(r'"application/json": components\["schemas"\]\["([^"]+)"\]', window)
+    window = text[start : start + 12000]
+    responses_at = window.find("        responses: {")
+    if responses_at < 0:
+        return None
+    match = re.search(r'"application/json": components\["schemas"\]\["([^"]+)"\]', window[responses_at:])
     return match.group(1) if match else None
 
 
@@ -357,8 +390,38 @@ def _frontend_schema_text() -> str:
 
 
 def _openapi_response_schema(app_schema: dict[str, Any], path: str, method: str) -> dict[str, Any]:
-    operation = app_schema["paths"][path][method]
-    return operation["responses"]["200"]["content"]["application/json"]["schema"]
+    """The declared schema of an operation's first 2xx JSON response.
+
+    A create route answers 201, so hard-coding ``200`` broke the contract check
+    for every non-GET route; the success code is whatever the operation declares.
+    """
+    responses = app_schema["paths"][path][method]["responses"]
+    success_codes = sorted(str(code) for code in responses if str(code).startswith("2"))
+    assert success_codes, f"{method.upper()} {path} declares no 2xx response to check"
+    return responses[success_codes[0]]["content"]["application/json"]["schema"]
+
+
+def assert_contract_round_trip(path: str, method: str, body: dict[str, Any]) -> None:
+    """Check a LIVE response body against the OpenAPI schema and the generated type.
+
+    The single definition of "a round-trip case", shared by the sampled live
+    test and the dedicated write-route cases so both halves of the contract are
+    checked identically.
+    """
+    from farna.api.main import app
+
+    app_schema = app.openapi()
+    openapi_problems = wire_mismatches(app_schema, _openapi_response_schema(app_schema, path, method), body)
+    assert not openapi_problems, f"{method.upper()} {path} disagrees with the OpenAPI schema:\n  " + "\n  ".join(openapi_problems) + "\n\nLive body: " + json.dumps(body, indent=2, sort_keys=True)
+
+    text = _frontend_schema_text()
+    operation_id = app_schema["paths"][path][method]["operationId"]
+    type_name = _ts_operation_response_type(text, operation_id)
+    assert type_name is not None, f"{operation_id} has no generated frontend type"
+    props = _ts_interface_props(text, type_name)
+    assert props, f"{type_name} has no top-level properties in the generated frontend type"
+    frontend_problems = frontend_wire_mismatches(text, f'components["schemas"]["{type_name}"]', body)
+    assert not frontend_problems, f"live body disagrees with generated frontend type {type_name}:\n  " + "\n  ".join(frontend_problems)
 
 
 # ---------------------------------------------------------------------------
@@ -435,7 +498,7 @@ def api_inventory() -> list[ApiRoute]:
 
 
 def _covered_route_ids() -> set[str]:
-    return {f"{sample['method'].lower()} {sample['path']}" for sample in SAMPLED_ROUTES}
+    return {f"{sample['method'].lower()} {sample['path']}" for sample in SAMPLED_ROUTES} | set(DEDICATED_CASES)
 
 
 def _load_roundtrip_baseline() -> set[str]:
@@ -996,7 +1059,8 @@ def test_changed_api_routes_are_covered_or_baselined() -> None:
         pytest.skip(f"no {CHANGED_API_FILES_ENV} supplied - no API file changed, so there is nothing to ratchet")
 
     findings = ratchet_findings(api_inventory(), _covered_route_ids(), _load_roundtrip_baseline(), changed_handlers())
-    assert not findings, "A route whose handler changed or was added has no contract round-trip case:\n  " + "\n  ".join(findings) + "\nAdd it to SAMPLED_ROUTES (with a real payload). The baseline only covers routes that predate the mechanism and were not changed in this PR."
+    guidance = "Add it to SAMPLED_ROUTES (a live GET with a real payload) or declare a purpose-built live test for it in DEDICATED_CASES (a write route). The baseline only covers routes that predate the mechanism and were not changed in this PR, and it is shrink-only."
+    assert not findings, "A route whose handler changed or was added has no contract round-trip case:\n  " + "\n  ".join(findings) + "\n" + guidance
 
 
 # ---------------------------------------------------------------------------
@@ -1022,24 +1086,136 @@ async def test_live_response_matches_openapi_and_generated_type(
     test_user: uuid.UUID,
 ) -> None:
     """Call the real endpoint and check the live body against both contracts."""
-    from farna.api.main import app
-
     response = await integration_client.get(
         sample["path"],
         headers={"Authorization": f"Bearer {_token(test_org, test_user)}"},
     )
     assert response.status_code == 200, f"{sample['method'].upper()} {sample['path']} -> {response.status_code}: {response.text}"
 
-    body = response.json()
-    app_schema = app.openapi()
+    assert_contract_round_trip(sample["path"], sample["method"], response.json())
 
-    problems = wire_mismatches(app_schema, _openapi_response_schema(app_schema, sample["path"], sample["method"]), body)
-    assert not problems, f"{sample['method'].upper()} {sample['path']} disagrees with the OpenAPI schema:\n  " + "\n  ".join(problems) + "\n\nLive body: " + json.dumps(body, indent=2, sort_keys=True)
 
-    text = _frontend_schema_text()
-    type_name = _ts_operation_response_type(text, sample["operation_id"])
-    assert type_name is not None, f"{sample['operation_id']} has no generated frontend type"
-    props = _ts_interface_props(text, type_name)
-    assert props, f"{type_name} has no top-level properties in the generated frontend type"
-    frontend_problems = frontend_wire_mismatches(text, f'components["schemas"]["{type_name}"]', body)
-    assert not frontend_problems, f"live body disagrees with generated frontend type {type_name}:\n  " + "\n  ".join(frontend_problems)
+# ---------------------------------------------------------------------------
+# Dedicated cases: write routes with a purpose-built live round-trip
+# ---------------------------------------------------------------------------
+#: The built-in ``simplest-workflow`` primitive every install may materialise;
+#: it comes from the in-memory native registry, so no row has to be seeded.
+_SIMPLEST_WORKFLOW_ID = uuid.UUID("00000000-0000-0000-0000-000000000071")
+
+
+def test_dedicated_case_declarations_name_real_routes() -> None:
+    """A declared dedicated case must name a route that exists in the document."""
+    by_id = {route.route_id for route in api_inventory()}
+    unknown = sorted(set(DEDICATED_CASES) - by_id)
+
+    assert not unknown, "DEDICATED_CASES names routes that are not in the OpenAPI document - remove them:\n  " + "\n  ".join(unknown)
+
+
+def test_dedicated_case_declarations_name_real_tests() -> None:
+    """Each declared case must point at a test function that actually exists.
+
+    Without this the declaration would be a free-form escape hatch from the
+    ratchet: an agent could "cover" a changed route by writing a name.
+    """
+    problems: list[str] = []
+    for route_id, node_id in sorted(DEDICATED_CASES.items()):
+        module_path, _, function_name = node_id.partition("::")
+        source_path = _REPO_ROOT / module_path
+        if not source_path.exists():
+            problems.append(f"{route_id}: {module_path} does not exist")
+            continue
+        tree = ast.parse(source_path.read_text(encoding="utf-8"))
+        defined = {node.name for node in ast.walk(tree) if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef)}
+        if function_name not in defined:
+            problems.append(f"{route_id}: {module_path} has no test function {function_name!r}")
+
+    assert not problems, "A declared dedicated round-trip case is not a real test:\n  " + "\n  ".join(problems)
+
+
+async def _seed_contract_profile(db_engine: AsyncEngine, org_id: uuid.UUID, account_id: uuid.UUID) -> uuid.UUID:
+    """A committed ORG-VISIBLE environment profile the PUT case can update."""
+    from farna.db.crud.environment_profile import create_environment_profile
+
+    factory = async_sessionmaker(db_engine, expire_on_commit=False)
+    async with factory() as session, session.begin():
+        await session.execute(text("SELECT set_config('app.organisation_id', :oid, true)"), {"oid": str(org_id)})
+        profile = await create_environment_profile(
+            session,
+            org_id=org_id,
+            name=f"contract-roundtrip-{uuid.uuid4().hex[:8]}",
+            account_id=account_id,
+            provider_type="local_docker",
+            visibility="org",
+        )
+        return profile.id
+
+
+async def _delete_contract_profiles(db_engine: AsyncEngine, profile_ids: list[uuid.UUID]) -> None:
+    async with db_engine.begin() as conn:
+        for profile_id in profile_ids:
+            await conn.execute(text("DELETE FROM environment_profiles WHERE id = :id"), {"id": str(profile_id)})
+
+
+async def test_environment_profile_write_routes_round_trip(
+    integration_client: AsyncClient,
+    db_engine: AsyncEngine,
+    test_org: uuid.UUID,
+    test_user: uuid.UUID,
+) -> None:
+    """Dedicated live case for the two environment-profile WRITE routes.
+
+    FAR-2919 changed ``create_profile`` and ``update_profile`` (the owner-team
+    gate), so the contract ratchet demands a round-trip case for both. They are
+    not part of the parameterless GET sample: create needs a request body and
+    update needs an existing row, so this test drives both real routes through
+    the ASGI app and checks each live body against the OpenAPI schema and the
+    generated frontend type (``assert_contract_round_trip``).
+    """
+    headers = {"Authorization": f"Bearer {_token(test_org, test_user)}"}
+    created_ids: list[uuid.UUID] = []
+
+    try:
+        created = await integration_client.post(
+            "/api/v1/environment-profiles",
+            json={"name": f"contract-roundtrip-{uuid.uuid4().hex[:8]}", "provider_type": "local_docker"},
+            headers=headers,
+        )
+        assert created.status_code == 201, f"POST /api/v1/environment-profiles -> {created.status_code}: {created.text}"
+        created_body = created.json()
+        created_ids.append(uuid.UUID(created_body["id"]))
+        assert_contract_round_trip("/api/v1/environment-profiles", "post", created_body)
+
+        seeded_id = await _seed_contract_profile(db_engine, test_org, test_user)
+        created_ids.append(seeded_id)
+        updated = await integration_client.put(
+            f"/api/v1/environment-profiles/{seeded_id}",
+            json={"description": "contract round-trip"},
+            headers=headers,
+        )
+        assert updated.status_code == 200, f"PUT /api/v1/environment-profiles/{{profile_id}} -> {updated.status_code}: {updated.text}"
+        assert updated.json()["description"] == "contract round-trip"
+        assert_contract_round_trip("/api/v1/environment-profiles/{profile_id}", "put", updated.json())
+    finally:
+        await _delete_contract_profiles(db_engine, created_ids)
+
+
+async def test_library_onboarding_pipeline_route_round_trip(
+    integration_client: AsyncClient,
+    test_org: uuid.UUID,
+    test_user: uuid.UUID,
+) -> None:
+    """Dedicated live case for the library onboarding-pipeline WRITE route.
+
+    The route materialises a real pipeline (FAR-2838), which is why it cannot be
+    a parameterless GET sample. It is declared as a dedicated case so the
+    contract ratchet can see it is covered rather than demanding a sample the
+    generic live test cannot express.
+    """
+    response = await integration_client.post(
+        f"/api/v1/libraries/{_SIMPLEST_WORKFLOW_ID}/onboarding-pipeline",
+        json={"name": f"contract-roundtrip-{uuid.uuid4().hex[:8]}", "description": "contract round-trip"},
+        headers={"Authorization": f"Bearer {_token(test_org, test_user)}"},
+    )
+    assert response.status_code in {200, 201}, f"POST onboarding-pipeline -> {response.status_code}: {response.text}"
+
+    assert_contract_round_trip("/api/v1/libraries/{primitive_id}/onboarding-pipeline", "post", response.json())
