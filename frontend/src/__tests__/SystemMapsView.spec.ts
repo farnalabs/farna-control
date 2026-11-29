@@ -70,8 +70,9 @@ const FormDialogStub = {
     '<button :data-testid="confirmTestId" @click="$emit(\'confirm\')">confirm</button></div>',
 }
 
-function mountView() {
+function mountView(options: { attachTo?: HTMLElement } = {}) {
   return mount(SystemMapsView, {
+    ...options,
     global: {
       plugins: [i18n],
       stubs: {
@@ -332,6 +333,29 @@ describe('SystemMapsView', () => {
     await wrapper.get('[data-testid="system-map-delete-confirm-btn"]').trigger('click')
     await flushPromises()
     expect(mockDelete).toHaveBeenCalledWith('/api/v1/system-maps/{map_id}', { params: { path: { map_id: 'map-1' } } })
+  })
+
+  it('returns focus to the action-menu trigger when a row action keeps the page visible', async () => {
+    mockGet.mockImplementation((path: string) => {
+      if (path === '/api/v1/admin/feature-flags') return Promise.resolve(flagsResponse())
+      return Promise.resolve(listResponse([map()]))
+    })
+    // Discovery fails, so the page stays mounted and focus-return is observable.
+    mockPost.mockRejectedValue(new Error('discovery offline'))
+
+    const wrapper = mountView({ attachTo: document.body })
+    await flushPromises()
+
+    const trigger = wrapper.get('[data-testid="system-map-action-map-1"]')
+    await openRowMenu(wrapper)
+    // Opening moves focus into the menu.
+    expect(document.activeElement).not.toBe(trigger.element)
+
+    await chooseRowMenuItem(wrapper, 'Discover')
+
+    expect(wrapper.find('[role="menu"]').exists()).toBe(false)
+    expect(document.activeElement).toBe(trigger.element)
+    wrapper.unmount()
   })
 
   it('runs discovery from the System Maps page and opens the draft for review', async () => {

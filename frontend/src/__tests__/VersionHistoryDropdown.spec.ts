@@ -111,7 +111,7 @@ describe('VersionHistoryDropdown', () => {
     })
     await wrapper.find('button').trigger('click') // open
 
-    const versionButtons = wrapper.findAll('.absolute button')
+    const versionButtons = wrapper.findAll('[data-testid^="version-history-item-"]')
     expect(versionButtons.length).toBe(2)
 
     await versionButtons[0].trigger('click')
@@ -133,7 +133,7 @@ describe('VersionHistoryDropdown', () => {
     await trigger.trigger('click')
     await nextTick()
 
-    await wrapper.findAll('.absolute button')[0].trigger('click')
+    await wrapper.findAll('[data-testid^="version-history-item-"]')[0].trigger('click')
     await nextTick()
     await nextTick()
 
@@ -154,7 +154,7 @@ describe('VersionHistoryDropdown', () => {
     })
     await wrapper.find('button').trigger('click')
 
-    const versionButtons = wrapper.findAll('.absolute button')
+    const versionButtons = wrapper.findAll('[data-testid^="version-history-item-"]')
     expect(versionButtons.length).toBe(3)
     expect(versionButtons[0].text()).toContain('v3')
     expect(versionButtons[1].text()).toContain('v2')
@@ -172,7 +172,7 @@ describe('VersionHistoryDropdown', () => {
     })
     await wrapper.find('button').trigger('click')
 
-    const versionButtons = wrapper.findAll('.absolute button')
+    const versionButtons = wrapper.findAll('[data-testid^="version-history-item-"]')
     // v2 is first in sorted order (descending) and should be highlighted
     expect(versionButtons[0].classes()).toContain('bg-accent')
     expect(versionButtons[0].classes()).toContain('font-medium')
@@ -190,7 +190,7 @@ describe('VersionHistoryDropdown', () => {
     })
     await wrapper.find('button').trigger('click')
 
-    const versionButton = wrapper.findAll('.absolute button')[0]
+    const versionButton = wrapper.findAll('[data-testid^="version-history-item-"]')[0]
     // formatDateShort mock returns locale date string
     expect(versionButton.text()).toMatch(/Mar/)
   })
@@ -205,7 +205,7 @@ describe('VersionHistoryDropdown', () => {
     })
     await wrapper.find('button').trigger('click')
 
-    const versionButton = wrapper.findAll('.absolute button')[0]
+    const versionButton = wrapper.findAll('[data-testid^="version-history-item-"]')[0]
     expect(versionButton.text()).toContain('?')
   })
 

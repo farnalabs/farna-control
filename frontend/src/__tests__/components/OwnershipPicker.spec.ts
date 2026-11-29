@@ -22,13 +22,6 @@ const teams = [
   { id: 't2', name: 'Team Two', member_count: 1 },
 ]
 
-// PrimeVue's Popover only renders its slot content once it is open, so stub it
-// to always render its default slot in tests.
-const PopoverStub = {
-  name: 'Popover',
-  template: '<div class="popover-stub"><slot /></div>',
-}
-
 describe('OwnershipPicker', () => {
   beforeEach(() => {
     setActivePinia(createPinia())
@@ -37,9 +30,7 @@ describe('OwnershipPicker', () => {
   })
 
   it('renders the trigger with a populated team list and separator', async () => {
-    const wrapper = mount(OwnershipPicker, {
-      global: { stubs: { Popover: PopoverStub } },
-    })
+    const wrapper = mount(OwnershipPicker)
     await wrapper.vm.$nextTick()
     await new Promise((r) => setTimeout(r, 0))
     await wrapper.vm.$nextTick()
@@ -49,7 +40,8 @@ describe('OwnershipPicker', () => {
     // team rows, only once it is opened and the teams have loaded.
     await trigger.trigger('click')
     await wrapper.vm.$nextTick()
+    expect(wrapper.find('[data-testid="ownership-picker-org"]').exists()).toBe(true)
     expect(wrapper.findAll('hr').length).toBeGreaterThanOrEqual(1)
-    expect(wrapper.text()).toContain('Team One')
+    expect(wrapper.find('[data-testid="ownership-picker-team-t1"]').text()).toContain('Team One')
   })
 })

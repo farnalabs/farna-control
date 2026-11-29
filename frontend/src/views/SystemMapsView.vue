@@ -106,13 +106,13 @@
                         <template #trigger>
                           <MoreVertical class="h-3.5 w-3.5" aria-hidden="true" />
                         </template>
-                        <template #panel>
+                        <template #panel="{ close }">
                           <template v-for="(item, index) in actionMenuItems" :key="index">
                             <hr v-if="item.separator" class="my-1 border-border" />
                             <MenuItem
                               v-else
                               :class="`flex w-full items-center px-3 py-2 text-left text-sm hover:bg-accent ${item.class ?? ''}`"
-                              @click="runAction(item)"
+                              @click="runAction(item, close)"
                             >
                               {{ item.label }}
                             </MenuItem>
@@ -309,8 +309,8 @@ function onActionMenuOpen(map: SystemMap, open: boolean): void {
   if (actionMenuForId.value === map.id) actionMenuForId.value = null
 }
 
-function runAction(item: ActionMenuItem): void {
-  actionMenuForId.value = null
+function runAction(item: ActionMenuItem, close: (restoreFocus?: boolean) => void): void {
+  close(true)
   item.command?.()
 }
 

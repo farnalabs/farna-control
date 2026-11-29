@@ -104,6 +104,32 @@ describe('MenuButton', () => {
     wrapper.unmount()
   })
 
+  it('applies initial-open side effects when mounted already open', async () => {
+    const Host = defineComponent({
+      name: 'InitiallyOpenHost',
+      setup() {
+        return () => h(MenuButton, {
+          open: true,
+          'data-testid': 'menu-trigger',
+          'panel-testid': 'menu-panel',
+          'panel-class': 'menu-panel',
+          'panel-placement': 'anchored',
+        }, {
+          trigger: () => 'Menu',
+          panel: () => [h(MenuItem, { 'data-testid': 'item-one' }, () => 'One')],
+        })
+      },
+    })
+    const wrapper = mount(Host, { attachTo: document.body })
+    await nextTick()
+    await nextTick()
+
+    const panel = wrapper.get('[data-testid="menu-panel"]')
+    expect((panel.element as HTMLElement).style.position).toBe('fixed')
+    expect(document.activeElement).toBe(wrapper.get('[data-testid="item-one"]').element)
+    wrapper.unmount()
+  })
+
   it('opens the panel on Enter, Space and ArrowDown', async () => {
     for (const key of ['Enter', ' ', 'ArrowDown']) {
       const { wrapper, state } = mountHarness()

@@ -23,6 +23,7 @@
 
         <template #panel="{ close }">
           <MenuItem
+            data-testid="ownership-picker-org"
             class="relative flex w-full cursor-default select-none items-center rounded-sm px-2 py-1.5 text-sm outline-none hover:bg-accent hover:text-accent-foreground focus-visible:bg-accent focus-visible:text-accent-foreground"
             :class="{
               'bg-accent text-accent-foreground':
@@ -56,6 +57,7 @@
             <MenuItem
               v-for="team in teams"
               :key="team.id"
+              :data-testid="`ownership-picker-team-${team.id}`"
               class="relative flex w-full cursor-default select-none items-center rounded-sm px-2 py-1.5 text-sm outline-none hover:bg-accent hover:text-accent-foreground focus-visible:bg-accent focus-visible:text-accent-foreground"
               :class="{
                 'bg-accent text-accent-foreground':

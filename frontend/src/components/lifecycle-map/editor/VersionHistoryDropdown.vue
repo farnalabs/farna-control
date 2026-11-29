@@ -15,10 +15,11 @@
 
       <template #panel="{ close }">
         <div role="presentation" class="border-b px-3 py-2 text-xs font-medium text-muted-foreground">{{ $t('components.lifecycle-map.editor.VersionHistoryDropdown.version_history') }}</div>
-        <div class="max-h-48 overflow-y-auto">
+        <div role="presentation" class="max-h-48 overflow-y-auto">
           <MenuItem
             v-for="v in sortedVersions"
             :key="v.id"
+            :data-testid="`version-history-item-${v.id}`"
             :class="[
               'flex w-full items-center justify-between px-3 py-2 text-left text-xs hover:bg-accent',
               v.id === currentVersionId ? 'bg-accent font-medium' : '',

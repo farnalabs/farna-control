@@ -236,7 +236,7 @@ function onDocumentClick(event: MouseEvent): void {
   close(false)
 }
 
-watch(() => props.open, (open, wasOpen) => {
+function onOpenChange(open: boolean, wasOpen: boolean | undefined): void {
   if (open) {
     if (props.panelPlacement === 'anchored') {
       computeAnchoredPosition()
@@ -250,9 +250,14 @@ watch(() => props.open, (open, wasOpen) => {
   document.removeEventListener('scroll', computeAnchoredPosition, true)
   if (wasOpen && restoreFocusPending) triggerRef.value?.focus()
   restoreFocusPending = false
-})
+}
+
+watch(() => props.open, onOpenChange)
 
 onMounted(() => {
+  // A controlled menu can be mounted already open; the watcher never fires for
+  // that first value, so run the open side effects once here.
+  if (props.open) onOpenChange(true, false)
   if (props.closeOnOutsideClick) document.addEventListener('click', onDocumentClick)
 })
 onBeforeUnmount(() => {
