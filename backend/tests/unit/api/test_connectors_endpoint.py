@@ -1836,7 +1836,13 @@ def test_list_connector_types_on_offers_only_air_gap_capable_types(client: TestC
     assert set(ids) <= air_gap.AIR_GAP_CAPABLE_CONNECTOR_TYPES
     for hidden in ("slack", "datadog", "linear", "pagerduty", "sentry", "bitbucket", "notion", "trello", "monday"):
         assert hidden not in ids
-    for capable in ("filesystem", "github", "gitea", "jenkins", "sonarqube", "rest"):
+    # FAR-1784: base_url support is necessary but NOT sufficient, and 1Password
+    # Connect is not standalone in-perimeter — all three are filtered out even
+    # though the hub can build them.
+    for excluded in ("github", "github_actions_ci", "onepassword"):
+        assert excluded not in ids
+        assert excluded not in air_gap.AIR_GAP_CAPABLE_CONNECTOR_TYPES
+    for capable in ("filesystem", "gitea", "gitlab", "jenkins", "sonarqube", "rest"):
         assert capable in ids
 
 

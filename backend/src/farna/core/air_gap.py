@@ -54,15 +54,15 @@ AIR_GAP_CAPABLE_CONNECTOR_TYPES: frozenset[str] = frozenset(
         "rest",
         # Forges with a first-class self-hosted target: Gitea is self-hosted
         # only (default codeberg.org is a public instance of the same API);
-        # GitLab takes a self-managed ``base_url``; GitHub and GitHub Actions
-        # support GitHub Enterprise Server (GHES) via ``config_json.base_url``
-        # (FAR-1762) — the hosted ``github.com`` product is what air-gap mode
-        # hides, exactly as the brief requires. GitLab CI targets a
-        # self-managed GitLab too.
+        # GitLab takes a self-managed ``base_url``; GitLab CI targets that same
+        # self-managed GitLab. GitHub and GitHub Actions are EXCLUDED even
+        # though they accept ``config_json.base_url`` for GitHub Enterprise
+        # Server (FAR-1762): FAR-1784 states explicitly that ``base_url``
+        # support is necessary but NOT sufficient, and names GHES as the worked
+        # example — it supports ``base_url`` while remaining cloud-coupled for
+        # licensing and Actions, so it cannot run fully in-perimeter.
         "gitea",
         "gitlab",
-        "github",
-        "github_actions_ci",
         "gitlab_ci",
         # Self-hosted CI servers: each takes an instance ``base_url`` (defaults
         # are loopback: Woodpecker requires one, Jenkins/TeamCity default to
@@ -81,15 +81,19 @@ AIR_GAP_CAPABLE_CONNECTOR_TYPES: frozenset[str] = frozenset(
         # loopback server; n8n's default is a loopback self-hosted instance.
         "sonarqube",
         "n8n",
-        # Self-hosted secrets manager: the connector talks to a 1Password
-        # Connect server (loopback default), not the 1Password cloud API.
-        "onepassword",
         # Self-hosted observability: Grafana's default is a loopback server.
         "grafana",
     }
 )
 
 # Notable exclusions, each verified against the implementation:
+# - github / github_actions_ci: accept ``config_json.base_url`` for GitHub
+#   Enterprise Server (FAR-1762) but are not in-perimeter — FAR-1784 is explicit
+#   that ``base_url`` support is necessary but NOT sufficient, citing GHES,
+#   which stays cloud-coupled for licensing and Actions.
+# - onepassword: the connector talks to a 1Password Connect server, but Connect
+#   requires a 1Password cloud account for provisioning and sync, so it is not a
+#   standalone in-perimeter secrets manager.
 # - bitbucket: hardcodes https://api.bitbucket.org/2.0 (Bitbucket Cloud);
 #   Bitbucket Server/Data Center uses a different API this connector lacks.
 # - azure_repos / azure_pipelines / azure_key_vault: hardcode dev.azure.com /
@@ -130,11 +134,11 @@ AIR_GAP_CAPABLE_MODEL_PROVIDERS: frozenset[str] = frozenset(
 #: ``models`` maps model-provider ids; every other category maps connector-type
 #: ids. A category is either non-empty or named in ``AIR_GAP_KNOWN_GAPS``.
 AIR_GAP_CATEGORIES: dict[str, frozenset[str]] = {
-    "forge": frozenset({"gitea", "gitlab", "github"}),
-    "ci": frozenset({"woodpecker", "jenkins", "teamcity", "gitlab_ci", "github_actions_ci"}),
+    "forge": frozenset({"gitea", "gitlab"}),
+    "ci": frozenset({"woodpecker", "jenkins", "teamcity", "gitlab_ci"}),
     "issues": frozenset({"jira", "youtrack", "plane"}),
     "quality": frozenset({"sonarqube"}),
-    "secrets": frozenset({"onepassword"}),
+    "secrets": frozenset(),
     "observability": frozenset({"grafana"}),
     "models": AIR_GAP_CAPABLE_MODEL_PROVIDERS,
     "notifications": frozenset(),
@@ -144,7 +148,17 @@ AIR_GAP_CATEGORIES: dict[str, frozenset[str]] = {
 #: operator. The guard test requires this to exactly match the empty categories
 #: in ``AIR_GAP_CATEGORIES`` — adding a gap here while entries exist fails.
 AIR_GAP_KNOWN_GAPS: dict[str, str] = {
-    "notifications": "No in-perimeter notification connector is implemented: Slack, Microsoft Teams, Discord, PagerDuty and Opsgenie all target vendor-hosted APIs only.",
+    "secrets": (
+        "No standalone in-perimeter secrets connector type: the only secrets connector is 1Password Connect, "
+        "which requires a 1Password cloud account for provisioning and sync, so it is not standalone in-perimeter. "
+        "OpenBao is part of the sovereign reference stack but has no connector type in this registry yet."
+    ),
+    "notifications": (
+        "No in-perimeter notification CONNECTOR TYPE exists in this registry: the Slack, Microsoft Teams, Discord, "
+        "PagerDuty and Opsgenie connector types all target vendor-hosted APIs. The notifier's SMTP email leg is "
+        "self-hostable (the operator supplies smtp_host, including a self-hosted relay) but it is a notifier channel, "
+        "not a connector type, so it sits outside this connector catalogue."
+    ),
 }
 
 

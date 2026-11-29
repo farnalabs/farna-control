@@ -97,6 +97,26 @@ class TestRegistry:
         for category, reason in AIR_GAP_KNOWN_GAPS.items():
             assert reason.strip(), f"AIR_GAP_KNOWN_GAPS[{category!r}] has a blank reason"
 
+    def test_base_url_is_not_sufficient_and_connect_is_not_standalone(self) -> None:
+        """FAR-1784: ``base_url`` support is necessary but NOT sufficient.
+
+        GitHub / GitHub Actions accept a GHES ``base_url`` yet stay cloud-coupled
+        for licensing and Actions; 1Password Connect requires a 1Password cloud
+        account. None may appear in a capability set or in any category.
+        """
+        forbidden = {"github", "github_actions_ci", "onepassword"}
+        assert not (forbidden & AIR_GAP_CAPABLE_CONNECTOR_TYPES)
+        category_entries = set().union(*(entries for name, entries in AIR_GAP_CATEGORIES.items() if name != _MODEL_CATEGORY))
+        assert not (forbidden & category_entries), f"excluded connector type(s) still listed in a category: {sorted(forbidden & category_entries)}"
+
+    def test_forge_and_ci_keep_only_in_perimeter_types(self) -> None:
+        assert AIR_GAP_CATEGORIES["forge"] == frozenset({"gitea", "gitlab"})
+        assert AIR_GAP_CATEGORIES["ci"] == frozenset({"woodpecker", "jenkins", "teamcity", "gitlab_ci"})
+
+    def test_secrets_is_a_known_gap(self) -> None:
+        assert not AIR_GAP_CATEGORIES["secrets"]
+        assert "secrets" in AIR_GAP_KNOWN_GAPS
+
 
 class TestToggleParsing:
     @pytest.mark.parametrize(
