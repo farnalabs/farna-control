@@ -26,6 +26,7 @@ from farna.api.routes.auth import PasswordChangeResponse, mint_password_change_r
 from farna.auth.dependencies import get_current_tenant_user
 from farna.auth.jwt import TenantPrincipal
 from farna.auth.passwords import hash_password, validate_password_strength, verify_password
+from farna.auth.permissions import ASSISTANT_USE_PERMISSION
 from farna.core.assistant.context_source_service import (
     AssistantContextSourceService,
     ContextSourceResponseItem,
@@ -47,7 +48,6 @@ from farna.db.rls import bootstrap_read, set_rls_org
 from farna.settings import Settings, get_settings
 
 _CODE_ROUTES_ME = "routes.me"
-_PERMISSION_ASSISTANT_USE = "assistant.use"
 _MSG_ACCOUNT_NOT_FOUND = "Account not found"
 
 
@@ -393,7 +393,7 @@ async def list_user_skills(
 @handle_db_errors("me.create_user_skill")
 async def create_user_skill(
     req: SkillCreate,
-    current_user: TenantPrincipal = require_permission(_PERMISSION_ASSISTANT_USE),
+    current_user: TenantPrincipal = require_permission(ASSISTANT_USE_PERMISSION),
     session: AsyncSession = Depends(get_db_session),
 ) -> SkillResponse:
     try:
@@ -429,7 +429,7 @@ async def create_user_skill(
 async def update_user_skill(
     skill_id: uuid.UUID,
     req: SkillUpdate,
-    current_user: TenantPrincipal = require_permission(_PERMISSION_ASSISTANT_USE),
+    current_user: TenantPrincipal = require_permission(ASSISTANT_USE_PERMISSION),
     session: AsyncSession = Depends(get_db_session),
 ) -> SkillResponse:
     try:
@@ -470,7 +470,7 @@ async def update_user_skill(
 @handle_db_errors("me.delete_user_skill")
 async def delete_user_skill(
     skill_id: uuid.UUID,
-    current_user: TenantPrincipal = require_permission(_PERMISSION_ASSISTANT_USE),
+    current_user: TenantPrincipal = require_permission(ASSISTANT_USE_PERMISSION),
     session: AsyncSession = Depends(get_db_session),
 ) -> None:
     try:
@@ -525,7 +525,7 @@ async def get_user_context_sources(
 async def set_user_context_source(
     source_key: str,
     req: ContextSourceModeUpdate,
-    current_user: TenantPrincipal = require_permission(_PERMISSION_ASSISTANT_USE),
+    current_user: TenantPrincipal = require_permission(ASSISTANT_USE_PERMISSION),
     session: AsyncSession = Depends(get_db_session),
 ) -> list[ContextSourceResponseItem]:
     try:
@@ -566,7 +566,7 @@ async def set_user_context_source(
 )
 @handle_db_errors("me.reset_user_context_sources")
 async def reset_user_context_sources(
-    current_user: TenantPrincipal = require_permission(_PERMISSION_ASSISTANT_USE),
+    current_user: TenantPrincipal = require_permission(ASSISTANT_USE_PERMISSION),
     session: AsyncSession = Depends(get_db_session),
 ) -> list[ContextSourceResponseItem]:
     try:

@@ -246,7 +246,7 @@ def test_runner_and_above_can_change_their_context_sources(
         response = _request(role, method, path, body)
 
     assert response.status_code == 200, response.text
-    assert len(response.json()) == 0
+    assert not response.json()
 
 
 @pytest.mark.parametrize(

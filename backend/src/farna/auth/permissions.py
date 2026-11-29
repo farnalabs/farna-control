@@ -55,6 +55,8 @@ def authz_enforce_enabled() -> bool:
 # import this rather than re-declaring the literal.
 SYSTEM_MAPS_ACCESS_PERMISSION = "system_maps_access"
 SYSTEM_MAPS_READ_PERMISSION = "system_maps.read"
+# Shared by every route module that gates "using the assistant".
+ASSISTANT_USE_PERMISSION = "assistant.use"
 
 PERMISSIONS: dict[str, str] = {
     # pipelines
