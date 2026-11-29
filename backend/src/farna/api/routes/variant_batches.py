@@ -16,6 +16,7 @@ from farna.api.db_error_handling import handle_db_errors
 from farna.api.dependencies import get_db_session, require_permission
 from farna.api.pagination_params import validate_page
 from farna.api.routes.runs import _serialize_node_token_usage
+from farna.api.team_scope import enforce_run_start_team_gate
 from farna.auth.dependencies import get_current_tenant_user
 from farna.auth.jwt import TenantPrincipal
 from farna.core.audit_coverage import audited
@@ -577,6 +578,8 @@ async def re_fire_batch(
                 status_code=status.HTTP_404_NOT_FOUND,
                 detail=MSG_BATCH_NOT_FOUND,
             )
+
+        await enforce_run_start_team_gate(_session, _principal, group.pipeline_id)
 
         results = await run_variant_batch(
             _session,

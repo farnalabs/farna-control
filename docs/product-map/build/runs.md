@@ -45,6 +45,8 @@ unit-tests:
   - backend/tests/unit/core/test_per_node_completion.py
   - backend/tests/unit/db/test_migration_0337_per_node_completion.py
   - frontend/src/__tests__/RunAttemptHistory.spec.ts
+  - backend/tests/unit/api/test_run_start_team_gate.py
+  - backend/tests/unit/mcp/test_trigger_pipeline_team_gate.py
 bdd:
   - backend/tests/bdd/features/errors
   - backend/tests/bdd/features/pipelines/run_lifecycle.feature
@@ -459,6 +461,20 @@ larger budget runs nightly in `.github/workflows/lifecycle-stateful-nightly.yml`
       `test_runs_schema_enforcement.py`). Response shape and the enforcement
       data model are documented in `docs/operations/schema-enforcement.md`
       <!-- behaviour: runs-28 | tests: backend/tests/unit/api/test_runs_schema_enforcement.py -->
+- [x] Starting or resuming a run applies the pipeline's team check (FAR-2910).
+      Besides `POST /api/v1/runs`, it covers the MCP `trigger_pipeline` tool,
+      variant group run and batch run, variant batch re-fire, the correction run
+      started by AI feedback or by the feedback inbox, signed-in webhook replay,
+      node recovery and guardrail override. A team-private pipeline may be run by
+      members of the owning team and by org admins; the decision is
+      `evaluate_team_gate` on the pipeline's current owner and visibility
+      (`api/team_scope.enforce_run_start_team_gate` on REST,
+      `_pipeline_team_gate` on MCP). Actions that start nothing (recording human
+      feedback, resolving or dismissing a record) are not gated, and runs started
+      with no acting user (cron, polling, signed inbound webhooks and Slack
+      events, agent signals) are unaffected. HITL decisions keep their own claim
+      authorization
+      <!-- behaviour: runs-29 | tests: backend/tests/unit/api/test_run_start_team_gate.py::test_non_member_cannot_start_a_run_on_a_team_private_pipeline, backend/tests/unit/api/test_run_start_team_gate.py::test_run_start_stays_allowed, backend/tests/unit/mcp/test_trigger_pipeline_team_gate.py::test_trigger_pipeline_by_non_member_of_team_private_pipeline_is_refused -->
 - _Output Diff (`/runs/diff`, `POST /runs/diff`, `core/line_diff.py`) deferred from the
   MVP nav (hidden via `visibility: private_preview`). Behavior detail removed for the
   MVP cut – restore from git history when re-enabling. See FAR-542._

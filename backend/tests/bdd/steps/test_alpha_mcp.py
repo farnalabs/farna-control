@@ -17,6 +17,7 @@ with contextlib.suppress(FileNotFoundError, OSError):
     scenarios("../features/mcp/human_only.feature")
 with contextlib.suppress(FileNotFoundError, OSError):
     scenarios("../features/mcp/library_browse.feature")
+from farna.db.crud.team_scope import BlindPipelineScope
 from tests.bdd.conftest import ORG_ID, USER_ID, make_settings
 
 
@@ -130,6 +131,12 @@ def _call_trigger(
         patch("farna.db.crud.run.create_run", return_value=mock_run) as mock_create_run,
         patch("farna.api.mcp_server._session", return_value=session),
         patch("farna.api.mcp_server.dispatch_run", new_callable=AsyncMock),
+        # The team gate's pipeline read: an org-level pipeline, open to any runner.
+        patch(
+            "farna.db.crud.team_scope.pipeline_team_scope_team_blind",
+            new_callable=AsyncMock,
+            return_value=BlindPipelineScope(owner_team_id=None, visibility="org"),
+        ),
     ):
         _set_mcp_ctx("runner")
         try:

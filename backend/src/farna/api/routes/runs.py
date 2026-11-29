@@ -52,7 +52,7 @@ from farna.api.middleware.sensitive_mask import (
 from farna.api.pagination_params import invalid_cursor_http_exception, validate_page
 from farna.api.routes.pipelines import _masked_snapshot_graph
 from farna.api.run_scope import load_run_in_scope, run_visible_to_principal
-from farna.api.team_scope import enforce_principal_team_scope, resolve_trigger_run_team_scope
+from farna.api.team_scope import enforce_principal_team_scope, enforce_run_start_team_gate, resolve_trigger_run_team_scope
 from farna.auth.dependencies import get_current_tenant_user, get_current_tenant_user_or_api_key
 from farna.auth.jwt import TenantPrincipal
 from farna.core.audit_coverage import audited
@@ -3708,8 +3708,11 @@ async def recover_run_node(
             # boundary is applied HERE, at the route, before the core call. A
             # run outside the principal's team boundary is the caller's normal
             # NOT FOUND — no stamp is resolved and no recovery is attempted.
-            if await _load_run_in_scope(session, principal, run_id) is None:
+            target_run = await _load_run_in_scope(session, principal, run_id)
+            if target_run is None:
                 raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=MSG_RUN_NOT_FOUND)
+            # FAR-2910: recovery resumes the run, so it answers to the new-run team check.
+            await enforce_run_start_team_gate(session, principal, target_run.pipeline_id)
             stamp_review_id = await _resolve_recovery_stamp(session, principal, run_id, node_id)
             run = await _recover_node_or_http_error(session, principal, run_id, node_id, req.input_data)
     except IntegrityError:
@@ -3793,8 +3796,11 @@ async def _do_guardrail_override(
     """
     await set_rls_org(session, principal.organisation_id)
     await set_rls_user_context(session, principal.account_id, principal.org_role)
-    if await _load_run_in_scope(session, principal, run_id) is None:
+    target_run = await _load_run_in_scope(session, principal, run_id)
+    if target_run is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=MSG_RUN_NOT_FOUND)
+    # FAR-2910: an override re-dispatches the run, so it answers to the new-run team check.
+    await enforce_run_start_team_gate(session, principal, target_run.pipeline_id)
     try:
         return await guardrail_override(
             session,
