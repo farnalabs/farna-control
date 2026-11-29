@@ -1416,6 +1416,14 @@
                   </template>
                 </Select>
                 <p class="mt-1 text-[11px] text-muted-foreground">{{ $t('views.PipelineEditorView.bind_agent_help') }}</p>
+                <router-link
+                  v-if="agentCatalogLoaded && agents.length === 0 && !graphReadOnly"
+                  to="/agents/new"
+                  class="mt-2 inline-flex text-xs font-medium text-primary-text underline underline-offset-2 hover:text-primary"
+                  data-testid="pipeline-editor-create-agent-link"
+                >
+                  {{ $t('views.PipelineEditorView.create_agent_from_empty_picker') }}
+                </router-link>
               </dd>
             </div>
           </template>
@@ -1423,11 +1431,18 @@
             <div>
               <dt class="text-muted-foreground text-xs uppercase tracking-wider">{{ $t('views.PipelineEditorView.agent') }}</dt>
               <dd class="font-medium">{{ agentName(selectedNodeData.agent_id) || shortId(selectedNodeData.agent_id) }}</dd>
-              <!-- No agent-detail route exists: /admin/agents/:id is not
-                   registered, so the catch-all redirect silently sent the
-                   operator to the dashboard. The agent is shown as text above;
-                   no navigation affordance is promised for a route that cannot
-                   resolve. -->
+              <!-- FAR-2901: agents are editable in the product, so the bound
+                   agent is no longer text-only. The link is withheld on a
+                   historic version: it opens the LIVE agent, exactly like the
+                   runner-bindings panel that is unmounted while viewing. -->
+              <router-link
+                v-if="!isViewing && isOperator"
+                :to="`/agents/${selectedNodeData.agent_id}/edit`"
+                class="mt-1 inline-flex text-xs font-medium text-primary-text underline underline-offset-2 hover:text-primary"
+                data-testid="pipeline-editor-edit-agent-link"
+              >
+                {{ $t('views.PipelineEditorView.edit_agent') }}
+              </router-link>
             </div>
             <div v-if="agentModelBackendId(selectedNodeData.agent_id)">
               <dt class="text-muted-foreground text-xs uppercase tracking-wider">{{ $t('views.PipelineEditorView.model_backend') }}</dt>
@@ -2767,6 +2782,7 @@ watch(() => flowNodes.value.length, (len) => {
 })
 
 const agents = ref<any[]>([])
+const agentCatalogLoaded = ref(false)
 const connectors = ref<any[]>([])
 const modelBackends = ref<any[]>([])
 const schemas = ref<any[]>([])
@@ -2887,7 +2903,7 @@ const maxAutonomyInput = ref<string | null>(null)
 // FAR-1182: monthly spend circuit breaker. '' = disabled (null on the API).
 const circuitBreakerInput = ref<string | number>('')
 const resettingCircuitBreaker = ref(false)
-const { orgRole, isSystemAdmin } = useCurrentUser()
+const { orgRole, isSystemAdmin, isOperator } = useCurrentUser()
 // Mirrors the backend reset gate: POST /admin/costs/circuit-breaker/{id}/reset
 // requires the org-admin `cost.manage` permission (no plan gate).
 const canResetCircuitBreaker = computed(() => orgRole.value === 'admin')
@@ -4554,6 +4570,11 @@ async function loadCatalog() {
       withTimeout((signal) => api.GET('/api/v1/parameter-schemas', { signal }).then(r => (r.data as any)?.items ?? [])).catch(() => [] as any[]),
     ])
     agents.value = a
+    // FAR-2901: gate the "no agents yet - create one" empty-state on the
+    // catalog having actually loaded. `agents` is `[]` both when the org has no
+    // agents and when the request failed, so the bare length is not an
+    // authoritative empty signal.
+    agentCatalogLoaded.value = true
     connectors.value = c
     modelBackends.value = mb
     schemas.value = s

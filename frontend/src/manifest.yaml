@@ -261,6 +261,33 @@ routes:
         <<: *community
         deprecated: false
 
+    /agents/new:
+        name: agent-create
+        breadcrumb: New Agent
+        parent: /pipelines
+        product_map: [feat-pipelines]
+        sidebar_group:
+        sidebar_order:
+        type: form_page
+        <<: *community
+        required_permissions: [agent.create]
+        deprecated: false
+
+    /agents/:id/edit:
+        name: agent-edit
+        breadcrumb: Edit Agent
+        parent: /pipelines
+        product_map: [feat-pipelines]
+        sidebar_group:
+        sidebar_order:
+        type: form_page
+        pattern: /agents/:id/edit
+        dynamic_params:
+          - id
+        <<: *community
+        required_permissions: [agent.update]
+        deprecated: false
+
     /runs/:id:
         name: run-detail
         breadcrumb: Run Detail
@@ -5555,6 +5582,12 @@ elements:
       - testid: pipeline-editor-bind-agent-select
         type: element
         dynamic_testid: false
+      - testid: pipeline-editor-create-agent-link
+        type: link
+        dynamic_testid: false
+      - testid: pipeline-editor-edit-agent-link
+        type: link
+        dynamic_testid: false
     /pipelines/copy:
       - testid: copy-wizard-pipeline-option
         type: button
@@ -7303,6 +7336,104 @@ elements:
       - testid: variant-batch-new-comparison
         type: element
         dynamic_testid: false
+    /agents/new:
+      - testid: agent-editor-name
+        type: input
+        dynamic_testid: false
+      - testid: agent-editor-description
+        type: input
+        dynamic_testid: false
+      - testid: agent-editor-prompt
+        type: input
+        dynamic_testid: false
+      - testid: agent-editor-model-backend
+        type: select
+        dynamic_testid: false
+      - testid: agent-editor-input-schema
+        type: select
+        dynamic_testid: false
+      - testid: agent-editor-output-schema
+        type: select
+        dynamic_testid: false
+      - testid: agent-editor-template-id
+        type: input
+        dynamic_testid: false
+      - testid: agent-editor-capabilities
+        type: input
+        dynamic_testid: false
+      - testid: agent-editor-commands
+        type: input
+        dynamic_testid: false
+      - testid: agent-editor-executable
+        type: input
+        dynamic_testid: false
+      - testid: agent-editor-cancel
+        type: button
+        dynamic_testid: false
+      - testid: agent-editor-submit
+        type: button
+        dynamic_testid: false
+      - testid: agent-editor-created
+        type: element
+        dynamic_testid: false
+      - testid: agent-editor-loading
+        type: element
+        dynamic_testid: false
+      - testid: agent-editor-load-error
+        type: element
+        dynamic_testid: false
+      - testid: agent-editor-submit-error
+        type: element
+        dynamic_testid: false
+    /agents/:id/edit:
+      - testid: agent-editor-name
+        type: input
+        dynamic_testid: false
+      - testid: agent-editor-description
+        type: input
+        dynamic_testid: false
+      - testid: agent-editor-prompt
+        type: input
+        dynamic_testid: false
+      - testid: agent-editor-model-backend
+        type: select
+        dynamic_testid: false
+      - testid: agent-editor-input-schema
+        type: select
+        dynamic_testid: false
+      - testid: agent-editor-output-schema
+        type: select
+        dynamic_testid: false
+      - testid: agent-editor-template-id
+        type: input
+        dynamic_testid: false
+      - testid: agent-editor-capabilities
+        type: input
+        dynamic_testid: false
+      - testid: agent-editor-commands
+        type: input
+        dynamic_testid: false
+      - testid: agent-editor-executable
+        type: input
+        dynamic_testid: false
+      - testid: agent-editor-cancel
+        type: button
+        dynamic_testid: false
+      - testid: agent-editor-submit
+        type: button
+        dynamic_testid: false
+      - testid: agent-editor-created
+        type: element
+        dynamic_testid: false
+      - testid: agent-editor-loading
+        type: element
+        dynamic_testid: false
+      - testid: agent-editor-load-error
+        type: element
+        dynamic_testid: false
+      - testid: agent-editor-submit-error
+        type: element
+        dynamic_testid: false
 features:
     feat-auth:
         description: OAuth authorization, sessions, and user profile
@@ -7917,6 +8048,7 @@ features:
         status: covered
         behaviours:
             - "[x] The pipeline editor creates, edits, and saves pipeline graphs with nodes and edges"
+            - "[x] Agents are authored in the product UI (FAR-2901) instead of only through the API: /agents/new creates one behind agent.create and /agents/:id/edit updates one behind agent.update, both sending the exact AgentCreate/AgentUpdate body the REST endpoints require, including required_environment_capabilities and template_id which have no default and 422 when omitted. An edit only sends a schema id that actually changed, so an unchanged pinned binding is never silently moved to the org's latest version. The pipeline editor's bind-agent picker links here when the org has no agents, gated on the agent catalog having actually loaded so a failed fetch never claims the org has none."
             - "[x] Composite editor supports expand-only composite nodes"
             - "[x] Node categories are configurable for pipeline organization"
             - "[x] The pipeline editor exposes the per-pipeline capacity-queue timeout (far-1883): create/update carry `queue_timeout_seconds` (1..604800, null/empty = never) and the editor renders an editable field next to the HITL review window; on expiry a capacity-queued run ends as the `queue.expired` supersession (status `rejected`, not a failure), anchored on the run's created_at"
