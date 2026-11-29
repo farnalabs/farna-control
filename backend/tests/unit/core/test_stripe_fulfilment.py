@@ -3,8 +3,9 @@
 import asyncio
 import threading
 from collections.abc import Generator
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from unittest.mock import AsyncMock, MagicMock, patch
+from zoneinfo import ZoneInfoNotFoundError
 
 import pytest
 
@@ -364,10 +365,9 @@ class TestResolveStartsAt:
         assert resolve_starts_at(latest.isoformat(), now=_NOW) == datetime(latest.year, latest.month, latest.day, tzinfo=UTC)
 
     def test_more_than_ninety_days_ahead_is_rejected(self) -> None:
-        too_far = (_NOW + timedelta(days=91)).date()
-
+        # _NOW is 26 October in the seller's zone, so 24 January is day 90.
         with pytest.raises(StartsAtRejectedError) as raised:
-            resolve_starts_at(too_far.isoformat(), now=_NOW)
+            resolve_starts_at("2027-01-25", now=_NOW)
 
         assert raised.value.reason == REASON_STARTS_AT_TOO_FAR_AHEAD
         assert "90 days ahead" in raised.value.detail
@@ -392,6 +392,98 @@ class TestResolveStartsAt:
 
         assert raised.value.reason == REASON_STARTS_AT_MALFORMED
         assert value in raised.value.detail
+
+
+class TestRedeliveryAfterARedisOutage:
+    async def test_a_key_delivered_during_an_outage_is_not_emailed_again_after_recovery(self) -> None:
+        """FAR-2878: the only record of the delivery is this process's own."""
+        settings = _make_settings().model_copy(update={"redis_url": "redis://localhost:6379/0"})
+        client = MagicMock()
+        client.exists = AsyncMock(side_effect=ConnectionError("down"))
+        client.set = AsyncMock(side_effect=ConnectionError("down"))
+        client.eval = AsyncMock(side_effect=ConnectionError("down"))
+        client.aclose = AsyncMock()
+        with (
+            patch("farna.core.event_dedup.Redis.from_url", new=MagicMock(return_value=client)),
+            patch("farna.core.stripe_fulfilment.send_email", new=MagicMock(return_value=True)) as mock_send,
+        ):
+            first = await fulfil_team_purchase(settings, event_id="evt_outage", customer_email="bob@acme.com", org_name="Acme")
+            client.exists = AsyncMock(return_value=0)
+            client.set = AsyncMock(return_value=True)
+            client.eval = AsyncMock(return_value=1)
+            second = await fulfil_team_purchase(settings, event_id="evt_outage", customer_email="bob@acme.com", org_name="Acme")
+
+        assert first is not None
+        assert second is None
+        mock_send.assert_called_once()
+
+
+#: UTC instants either side of midnight in Pacific/Auckland, as literals so the
+#: expectations do not come from the code under test. Each row is
+#: ``(instant, latest start the checkout offers at that instant)``.
+_SELLER_MIDNIGHTS = [
+    # Winter, UTC+12: 15 June 2027 begins at 12:00 UTC on the 14th.
+    pytest.param("2027-06-14T11:59:59+00:00", "2027-09-12", id="nzst-before-midnight"),
+    pytest.param("2027-06-14T12:00:00+00:00", "2027-09-13", id="nzst-midnight"),
+    # Daylight saving ends 4 April 2027: that day begins at UTC+13, the next at UTC+12.
+    pytest.param("2027-04-03T10:59:59+00:00", "2027-07-02", id="dst-end-day-before-midnight"),
+    pytest.param("2027-04-03T11:00:00+00:00", "2027-07-03", id="dst-end-day-midnight"),
+    pytest.param("2027-04-04T11:59:59+00:00", "2027-07-03", id="after-dst-end-before-midnight"),
+    pytest.param("2027-04-04T12:00:00+00:00", "2027-07-04", id="after-dst-end-midnight"),
+    # Daylight saving starts 26 September 2027: that day begins at UTC+12, the next at UTC+13.
+    pytest.param("2027-09-25T11:59:59+00:00", "2027-12-24", id="dst-start-day-before-midnight"),
+    pytest.param("2027-09-25T12:00:00+00:00", "2027-12-25", id="dst-start-day-midnight"),
+    pytest.param("2027-09-26T10:59:59+00:00", "2027-12-25", id="after-dst-start-before-midnight"),
+    pytest.param("2027-09-26T11:00:00+00:00", "2027-12-26", id="after-dst-start-midnight"),
+]
+
+
+class TestSellerCalendarHorizon:
+    """FAR-2876: the 90-day limit uses the checkout's calendar (Pacific/Auckland)."""
+
+    @pytest.mark.parametrize(("instant", "latest"), _SELLER_MIDNIGHTS)
+    def test_the_last_day_the_checkout_offers_is_accepted_and_the_next_is_not(self, instant: str, latest: str) -> None:
+        paid_at = datetime.fromisoformat(instant)
+
+        assert resolve_starts_at(latest, now=paid_at) == datetime.fromisoformat(f"{latest}T00:00:00+00:00")
+        day_after = (date.fromisoformat(latest) + timedelta(days=1)).isoformat()
+        with pytest.raises(StartsAtRejectedError) as raised:
+            resolve_starts_at(day_after, now=paid_at)
+        assert raised.value.reason == REASON_STARTS_AT_TOO_FAR_AHEAD
+        assert latest in raised.value.detail
+
+    @pytest.mark.parametrize(("instant", "latest"), _SELLER_MIDNIGHTS)
+    def test_a_date_accepted_at_checkout_is_still_within_the_limit_when_paid_a_day_later(self, instant: str, latest: str) -> None:
+        paid_at = datetime.fromisoformat(instant) + timedelta(hours=24)
+
+        assert resolve_starts_at(latest, now=paid_at) is not None
+
+    @pytest.mark.parametrize(("instant", "latest"), _SELLER_MIDNIGHTS)
+    def test_the_earliest_day_the_checkout_offers_is_accepted(self, instant: str, latest: str) -> None:
+        seller_today = (date.fromisoformat(latest) - timedelta(days=90)).isoformat()
+
+        assert resolve_starts_at(seller_today, now=datetime.fromisoformat(instant)) is not None
+
+    @pytest.mark.parametrize(("instant", "latest"), _SELLER_MIDNIGHTS)
+    def test_without_a_time_zone_database_no_offered_date_is_refused(self, instant: str, latest: str) -> None:
+        with patch("farna.core.stripe_fulfilment.ZoneInfo", new=MagicMock(side_effect=ZoneInfoNotFoundError("no tzdata"))):
+            assert resolve_starts_at(latest, now=datetime.fromisoformat(instant)) is not None
+            # The fallback is at most one day more lenient, never unbounded.
+            two_days_after = (date.fromisoformat(latest) + timedelta(days=2)).isoformat()
+            with pytest.raises(StartsAtRejectedError) as raised:
+                resolve_starts_at(two_days_after, now=datetime.fromisoformat(instant))
+
+        assert raised.value.reason == REASON_STARTS_AT_TOO_FAR_AHEAD
+
+    def test_the_past_rule_still_judges_by_the_utc_date(self) -> None:
+        """Unchanged on purpose: tightening it would refuse some late payments."""
+        # 15 June in Auckland, still 14 June in UTC.
+        paid_at = datetime(2027, 6, 14, 13, 0, tzinfo=UTC)
+
+        assert resolve_starts_at("2027-06-14", now=paid_at) is not None
+        with pytest.raises(StartsAtRejectedError) as raised:
+            resolve_starts_at("2027-06-13", now=paid_at)
+        assert raised.value.reason == REASON_STARTS_AT_IN_PAST
 
 
 class TestFulfilmentWithChosenStart:

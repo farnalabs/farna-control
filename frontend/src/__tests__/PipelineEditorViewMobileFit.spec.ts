@@ -1,6 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { mount, flushPromises } from '@vue/test-utils'
-import { createRouter, createWebHistory } from 'vue-router'
 import { createPinia, setActivePinia } from 'pinia'
 import { h, nextTick } from 'vue'
 
@@ -8,78 +7,25 @@ import { h, nextTick } from 'vue'
 // FAR-1851 desktop fold fit, and the FAR-1861 mobile-sheet dialog semantics.
 // The changed-lines coverage gate reads the unit lcov report, so the Playwright
 // specs do not count — these branches must be driven here.
+//
+// The module doubles live in ./helpers/pipelineEditorViewApi; the router and
+// mount host live in ./helpers/pipelineEditorViewHarness, so the four
+// PipelineEditorView sweeps share them instead of each carrying a copy.
+import {
+  EDGE_GEOMETRY,
+  mountPipelineEditor,
+  pipelineEditorRouter as router,
+  setPipelineEditorRoute,
+} from './helpers/pipelineEditorViewHarness'
+import { useApiFns } from './helpers/pipelineEditorViewApi'
 
-const useApiFns = vi.hoisted(() => ({
-  get: vi.fn(),
-  post: vi.fn(),
-}))
-
-vi.mock('../composables/useDataFetch', async () => {
-  const { ref } = await import('vue')
-  return {
-    useDataFetch: () => ({
-      loading: ref(false),
-      error: ref(null),
-      data: ref(undefined),
-      fetched: ref(true),
-      load: async () => {},
-    }),
-  }
-})
-
-vi.mock('../composables/useApi', () => ({
-  useApi: () => useApiFns,
-}))
-
-vi.mock('../lib/api/client', () => {
-  const get = (url: string) => {
-    if (url.includes('/pipelines/{pipeline_id}/graph')) {
-      return Promise.resolve({ data: { nodes: [], edges: [] }, error: undefined })
-    }
-    if (url.includes('/api/v1/pipelines/{pipeline_id}')) {
-      return Promise.resolve({ data: { id: 'test-pipeline-id', name: 'Test Pipeline' }, error: undefined })
-    }
-    if (url.includes('/parameter-schemas') && url.includes('/sets')) {
-      return Promise.resolve({ data: [], error: undefined })
-    }
-    return Promise.resolve({ data: { items: [] }, error: undefined })
-  }
-  return {
-    api: {
-      GET: vi.fn(get),
-      POST: vi.fn().mockResolvedValue({ data: {}, error: undefined }),
-      PATCH: vi.fn().mockResolvedValue({ data: {}, error: undefined }),
-      PUT: vi.fn().mockResolvedValue({ data: {}, error: undefined }),
-      DELETE: vi.fn().mockResolvedValue({ data: {}, error: undefined }),
-    },
-    getAccessToken: vi.fn().mockReturnValue(`h.${btoa(JSON.stringify({ org_role: 'operator' }))}.s`),
-  }
-})
+vi.mock('../composables/useDataFetch', async () => (await import('./helpers/pipelineEditorViewApi')).useDataFetchMock())
+vi.mock('../composables/useApi', async () => (await import('./helpers/pipelineEditorViewApi')).useApiMock())
+vi.mock('../lib/api/client', async () => (await import('./helpers/pipelineEditorViewApi')).apiClientMock())
 
 import PipelineEditorView from '../views/PipelineEditorView.vue'
 import { usePlanStore } from '../stores/planStore'
 import { FOCUSABLE_SELECTOR } from '../composables/useFocusTrap'
-
-// The geometry Vue Flow hands an edge slot. These stubs call the slot by name;
-// PipelineEditorViewEdgeRendering.spec.ts proves the real Vue Flow picks it.
-const EDGE_GEOMETRY = {
-  id: 'edge-1',
-  sourceX: 0,
-  sourceY: 0,
-  targetX: 0,
-  targetY: 100,
-  sourcePosition: 'bottom',
-  targetPosition: 'top',
-}
-
-const router = createRouter({
-  history: createWebHistory(),
-  routes: [
-    { path: '/pipelines/:id/editor', name: 'pipeline-editor', component: PipelineEditorView },
-    { path: '/runs/:id', name: 'run-detail', component: { template: '<div />' } },
-    { path: '/library', name: 'library', component: { template: '<div />' } },
-  ],
-})
 
 const originalMatchMedia = window.matchMedia
 const originalInnerHeight = Object.getOwnPropertyDescriptor(window, 'innerHeight')
@@ -134,21 +80,9 @@ function rootStyle(wrapper: ReturnType<typeof mount>): string {
 }
 
 function mountEditor(attachTo?: HTMLElement) {
-  const pinia = createPinia()
-  setActivePinia(pinia)
-  const store = usePlanStore()
-  store.currentTier = 'team'
-  store.features = { pipeline_delete: true, pipeline_diff_rollback: true }
-  return mount(PipelineEditorView, {
+  return mountPipelineEditor({
     attachTo,
-    global: {
-      plugins: [pinia, router],
-      stubs: {
-        VueFlow: { template: '<div><slot /></div>' },
-        Background: true,
-        Controls: true,
-      },
-    },
+    features: { pipeline_delete: true, pipeline_diff_rollback: true },
   })
 }
 
@@ -158,9 +92,7 @@ function sheetFor(wrapper: ReturnType<typeof mount>, closeTestId: string): HTMLE
 }
 
 beforeEach(async () => {
-  const { useRoute } = await import('vue-router')
-  const route = (useRoute as unknown as () => { params: Record<string, string> })()
-  route.params = { id: 'test-pipeline-id' }
+  setPipelineEditorRoute()
   router.push('/pipelines/test-pipeline-id/editor')
   await router.isReady()
   useApiFns.get.mockReset()

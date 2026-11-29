@@ -44,13 +44,13 @@
           <Button data-testid="settings-trigger-event-log-apply" @click="applyFilters">
             {{ $t('views.SettingsTriggerEventLogView.apply') }}
           </Button>
-          <button type="button"
+          <Button variant="secondary"
             data-testid="settings-trigger-event-log-reset"
             class="rounded-lg border border-input bg-background px-4 py-2 text-sm font-medium hover:bg-accent"
             @click="resetFilters"
           >
             {{ $t('views.SettingsTriggerEventLogView.reset') }}
-          </button>
+          </Button>
         </div>
       </div>
       <div v-if="total > 0" class="mt-3 text-sm text-muted-foreground">
@@ -189,25 +189,25 @@
       </div>
 
       <div class="flex items-center justify-between">
-        <button type="button"
+        <Button variant="secondary"
           :disabled="!canGoPrevious"
           data-testid="settings-trigger-event-log-previous"
           class="rounded-lg border border-input bg-background px-4 py-2 text-sm font-medium hover:bg-accent disabled:opacity-30 disabled:cursor-not-allowed"
           @click="goToPreviousPage"
         >
           {{ $t('views.SettingsTriggerEventLogView.previous') }}
-        </button>
+        </Button>
         <span class="text-sm text-muted-foreground">
           {{ $t('views.SettingsTriggerEventLogView.showing_of_total_events', { count: items.length, total: total }) }}
         </span>
-        <button type="button"
+        <Button variant="secondary"
           :disabled="!nextCursor"
           data-testid="settings-trigger-event-log-next"
           class="rounded-lg border border-input bg-background px-4 py-2 text-sm font-medium hover:bg-accent disabled:opacity-30 disabled:cursor-not-allowed"
           @click="goToNextPage"
         >
           {{ $t('views.SettingsTriggerEventLogView.next') }}
-        </button>
+        </Button>
       </div>
     </template>
   </div>

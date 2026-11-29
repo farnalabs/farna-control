@@ -79,14 +79,15 @@
             >
               <p class="font-medium">{{ $t('views.GovernanceStackView.error_title') }}</p>
               <p class="mt-1 text-muted-foreground">{{ level.state.errorMessage }}</p>
-              <button
-                type="button"
+              <Button
+                variant="secondary"
+                size="sm"
                 class="mt-2 rounded-md border border-border px-2 py-1 text-xs hover:bg-accent"
                 :data-testid="`governance-level-retry-${level.id}`"
                 @click="loadLevel(level)"
               >
                 {{ $t('views.GovernanceStackView.retry') }}
-              </button>
+              </Button>
             </div>
 
             <div v-else :data-testid="`governance-level-ready-${level.id}`">
@@ -139,6 +140,7 @@ import { formatApiError } from '../lib/api/formatError'
 import PageHeader from '../components/shared/PageHeader.vue'
 import FeatureGate from '../components/FeatureGate.vue'
 import BaseCard from '../components/ui/BaseCard.vue'
+import Button from '../components/ui/Button.vue'
 import CardHeader from '../components/ui/CardHeader.vue'
 import Badge from '../components/ui/Badge.vue'
 

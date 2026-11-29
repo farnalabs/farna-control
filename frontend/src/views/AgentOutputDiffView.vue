@@ -29,7 +29,7 @@
                   <span :data-value="option.value">{{ option.label }}</span>
                 </template>
               </Select>
-              <input
+              <Input
                 :aria-label="$t('views.AgentOutputDiffView.paste_run_id')"
                 v-model="runIdA"
                 id="agentoutputdiffview-field-run-a"
@@ -42,7 +42,7 @@
           </div>
           <label for="agentoutputdiffview-field-1" class="flex min-w-0 flex-1 flex-col gap-1.5">
             <span class="text-xs font-medium text-muted-foreground">{{ $t('views.AgentOutputDiffView.node_id') }}</span>
-            <input
+            <Input
               id="agentoutputdiffview-field-1"
               v-model="nodeId"
               data-testid="diff-node-id"
@@ -69,7 +69,7 @@
                   <span :data-value="option.value">{{ option.label }}</span>
                 </template>
               </Select>
-              <input
+              <Input
                 :aria-label="$t('views.AgentOutputDiffView.paste_run_id')"
                 v-model="runIdB"
                 id="agentoutputdiffview-field-run-b"
@@ -193,6 +193,7 @@ import JsonViewer from '../components/shared/JsonViewer.vue'
 import SkeletonBlock from '../components/shared/SkeletonBlock.vue'
 import DataCard from '../components/ui/DataCard.vue'
 import BaseCard from '../components/ui/BaseCard.vue'
+import Input from '../components/ui/Input.vue'
 import PageHeader from '../components/shared/PageHeader.vue'
 import Button from 'primevue/button'
 import Select from '../components/shared/AppSelect.vue'

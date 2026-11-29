@@ -7,7 +7,7 @@ name: "Native: release smoke + canary (bundle-v*)"
 #    SHA256SUMS), installed via scripts/install.sh (which enforces the
 #    ed25519 manifest signature), booted, then: health 200 + WS
 #    handshake + authenticated API + MCP initialize + SPA index +
-#    doctor green + zero-egress proof (unshare -n) + backup -> wipe ->
+#    doctor green + zero-egress proof (all non-loopback egress rejected) + backup -> wipe ->
 #    restore -> doctor green + force-kill with orphan sweep and recovery
 #    health within 60s + Ctrl-C clean exit + upgrade refusal without a
 #    verified dump and upgrade success with one.
@@ -283,15 +283,55 @@ jobs:
         run: |
           set -euo pipefail
           export PATH="${HOME}/.local/bin:${PATH}"
-          curl -fsS --retry 30 --retry-connrefused --retry-max-time 60 "${BASE}/healthz" > /dev/null  #NOSONAR install target is the local launcher on 127.0.0.1 (http-only by design); nothing leaves the runner
-          curl -fsS "${BASE}/" | grep -qi '<html'  #NOSONAR install target is the local launcher on 127.0.0.1 (http-only by design); nothing leaves the runner
-          token="$(curl -fsS -X POST "${BASE}/api/v1/auth/login" -H 'Content-Type: application/json' -d "{\"email\":\"admin@modulo.run\",\"password\":\"${ADMIN_PASSWORD}\"}" | jq -r '.access_token')"  #NOSONAR local launcher on 127.0.0.1; artifact verified via signature+sha256+attestation before install
-          # MCP initialize: the remote MCP server is mounted at /mcp (api/main.py)
-          curl -fsS -X POST "${BASE}/mcp" -H "Authorization: Bearer ${token}" -H 'Content-Type: application/json' -d '{"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-03-26", "capabilities": {}, "clientInfo": {"name": "smoke", "version": "0"}}}' | grep -q '"serverInfo"'  #NOSONAR local launcher on 127.0.0.1
-          # WS handshake against the native /ws upgrade route; the 101 line is the proof
-          response="$(curl -s --http1.1 -i --max-time 10 -H 'Upgrade: websocket' -H 'Connection: Upgrade' -H 'Sec-WebSocket-Key: c2hvcHBlcnNlcnZpY2U=' -H 'Sec-WebSocket-Version: 13' "${BASE}/ws")"  #NOSONAR local launcher on 127.0.0.1
-          echo "${response}" | head -n1 | grep -q '101' \
-            || { echo "::error::/ws did not complete the WebSocket upgrade"; exit 1; }
+          # Every request prints its own labelled status line, so a failure names
+          # the request that failed instead of an unlabelled `curl: (22)`.
+          status() { curl -s -o /dev/null -w '%{http_code}' "$@" || echo "curl_failed"; }
+          login_body="{\"email\":\"admin@modulo.run\",\"password\":\"${ADMIN_PASSWORD}\"}"
+          mcp_payload='{"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-03-26", "capabilities": {}, "clientInfo": {"name": "smoke", "version": "0"}}}'
+
+          healthz="$(status --retry 30 --retry-connrefused --retry-max-time 60 "${BASE}/healthz")"  #NOSONAR install target is the local launcher on 127.0.0.1 (http-only by design); nothing leaves the runner
+          echo "smoke: GET /healthz -> ${healthz}"
+          [ "${healthz}" = "200" ] || { echo "::error::GET /healthz returned ${healthz} (expected 200)"; exit 1; }
+
+          spa="$(status "${BASE}/")"  #NOSONAR install target is the local launcher on 127.0.0.1 (http-only by design); nothing leaves the runner
+          echo "smoke: GET / -> ${spa}"
+          if ! curl -fsS "${BASE}/" | grep -qi '<html'; then  #NOSONAR install target is the local launcher on 127.0.0.1 (http-only by design); nothing leaves the runner
+            echo "::error::GET / did not serve the SPA (status ${spa})"; exit 1
+          fi
+
+          login="$(status -X POST "${BASE}/api/v1/auth/login" -H 'Content-Type: application/json' -d "${login_body}")"  #NOSONAR local launcher on 127.0.0.1; artifact verified via signature+sha256+attestation before install
+          echo "smoke: POST /api/v1/auth/login -> ${login}"
+          token="$(curl -fsS -X POST "${BASE}/api/v1/auth/login" -H 'Content-Type: application/json' -d "${login_body}" | jq -r '.access_token // empty' || true)"  #NOSONAR local launcher on 127.0.0.1; artifact verified via signature+sha256+attestation before install
+          [ -n "${token}" ] || { echo "::error::POST /api/v1/auth/login returned ${login} with no access_token"; exit 1; }
+
+          # MCP initialize. The server is mounted at /mcp (api/main.py) and the
+          # streamable-HTTP endpoint INSIDE it is "/" (FastMCP's streamable_http_path
+          # in api/mcp_server.py), so the URL carries a trailing slash: POST /mcp/ .
+          # A bare /mcp never reaches the mount - Starlette builds the mount regex
+          # from "<path>/{path:path}" and needs the slash - so it falls through to
+          # the SPA static mount, which answers a POST with 405. json_response=True
+          # means the request must accept application/json.
+          mcp="$(status -X POST "${BASE}/mcp/" -H "Authorization: Bearer ${token}" -H 'Accept: application/json, text/event-stream' -H 'Content-Type: application/json' -d "${mcp_payload}")"  #NOSONAR local launcher on 127.0.0.1; artifact verified via signature+sha256+attestation before install
+          echo "smoke: POST /mcp/ -> ${mcp}"
+          if ! curl -fsS -X POST "${BASE}/mcp/" -H "Authorization: Bearer ${token}" -H 'Accept: application/json, text/event-stream' -H 'Content-Type: application/json' -d "${mcp_payload}" | grep -q '"serverInfo"'; then  #NOSONAR local launcher on 127.0.0.1; artifact verified via signature+sha256+attestation before install
+            echo "::error::POST /mcp/ did not return an MCP initialize result (status ${mcp})"; exit 1
+          fi
+
+          # WS handshake. The only WebSocket route is /api/v1/runs/{run_id}/ws
+          # (api/routes/run_ws.py) - there is no /ws. The handler accepts the socket
+          # BEFORE it looks the run up, so a ws-token plus a run that does not exist
+          # still completes the upgrade (101) and is then closed with 4004.
+          # Sec-WebSocket-Key must be 16 random bytes, base64 (RFC 6455); a shorter
+          # key is rejected with HTTP 400 before any route is consulted.
+          ws_token="$(curl -fsS -X POST "${BASE}/api/v1/auth/ws-token" -H "Authorization: Bearer ${token}" | jq -r '.ws_token // empty' || true)"  #NOSONAR local launcher on 127.0.0.1; artifact verified via signature+sha256+attestation before install
+          echo "smoke: POST /api/v1/auth/ws-token -> $([ -n "${ws_token}" ] && echo issued || echo missing)"
+          [ -n "${ws_token}" ] || { echo "::error::POST /api/v1/auth/ws-token returned no ws_token"; exit 1; }
+          ws_key="$(head -c 16 /dev/urandom | base64)"
+          response="$(curl -s --http1.1 -i --max-time 10 -H 'Upgrade: websocket' -H 'Connection: Upgrade' -H "Sec-WebSocket-Key: ${ws_key}" -H 'Sec-WebSocket-Version: 13' "${BASE}/api/v1/runs/00000000-0000-0000-0000-000000000000/ws?token=${ws_token}" | head -n1 || true)"  #NOSONAR local launcher on 127.0.0.1; artifact verified via signature+sha256+attestation before install
+          echo "smoke: GET /api/v1/runs/<id>/ws -> ${response}"
+          if ! echo "${response}" | grep -q '101'; then
+            echo "::error::/api/v1/runs/{run_id}/ws did not complete the WebSocket upgrade (first line: ${response})"; exit 1
+          fi
 
       - name: Doctor green
         run: |
@@ -300,12 +340,78 @@ jobs:
           farna-control doctor --json | tee doctor.json > /dev/null
           echo "doctor OK (exit 0, green)"
 
-      - name: Zero-egress proof (doctor under unshare -n)
+      - name: Zero-egress proof (doctor healthy with all non-loopback egress rejected)
         run: |
           set -euo pipefail
           export PATH="${HOME}/.local/bin:${PATH}"
-          unshare -n farna-control doctor --json | tee offline-doctor.json > /dev/null
-          echo "::notice::doctor exited 0 with zero network interfaces - zero-egress proof complete"
+          # Farna Control is self-hosted with no phone-home: a booted install must
+          # stay fully healthy with no route to any network except loopback (its
+          # own bundled Postgres/Redis/API live there).
+          #
+          # A network namespace cannot carry this proof on a hosted runner.
+          # Observed 2026-11-28: `unshare -n` fails EPERM and `unshare -rn` cannot
+          # write /proc/self/uid_map (EPERM too). It would not work even if it
+          # did: a fresh netns has its OWN empty loopback, so doctor's
+          # ports/postgres/redis/migrations checks (which read /proc/net/tcp and
+          # connect to 127.0.0.1) could never pass even with `lo` up - that would
+          # exercise the namespace, not egress.
+          #
+          # So reject every output packet that does not leave via `lo`. sudo
+          # installs and removes that one rule; doctor itself runs UNPRIVILEGED
+          # with the normal HOME, so it inspects the data dir the install created.
+          sudo -n iptables -N FARNA_ZERO_EGRESS 2>/dev/null || sudo -n iptables -F FARNA_ZERO_EGRESS
+          sudo -n iptables -A FARNA_ZERO_EGRESS ! -o lo -j REJECT
+          IPV6_BLOCKED=0
+          cleanup_zero_egress() {
+            sudo -n iptables -D OUTPUT -j FARNA_ZERO_EGRESS 2>/dev/null || true
+            sudo -n iptables -F FARNA_ZERO_EGRESS 2>/dev/null || true
+            sudo -n iptables -X FARNA_ZERO_EGRESS 2>/dev/null || true
+            if [ "${IPV6_BLOCKED:-0}" = "1" ]; then
+              sudo -n ip6tables -D OUTPUT -j FARNA_ZERO_EGRESS6 2>/dev/null || true
+              sudo -n ip6tables -F FARNA_ZERO_EGRESS6 2>/dev/null || true
+              sudo -n ip6tables -X FARNA_ZERO_EGRESS6 2>/dev/null || true
+            fi
+          }
+          trap cleanup_zero_egress EXIT
+          sudo -n iptables -I OUTPUT 1 -j FARNA_ZERO_EGRESS
+
+          # Cover IPv6 only where the runner actually has a v6 default route.
+          # Without one, IPv6 egress is impossible by configuration and we say so
+          # rather than claiming a block that does not exist.
+          if ! command -v ip > /dev/null; then
+            echo "::error::'ip' is unavailable, so the IPv6 default-route state cannot be established - refusing to claim a zero-egress proof"
+            exit 1
+          fi
+          if ip -6 route show default 2>/dev/null | grep -q 'default'; then
+            sudo -n ip6tables -N FARNA_ZERO_EGRESS6
+            sudo -n ip6tables -A FARNA_ZERO_EGRESS6 ! -o lo -j REJECT
+            sudo -n ip6tables -I OUTPUT 1 -j FARNA_ZERO_EGRESS6
+            IPV6_BLOCKED=1
+            echo "::notice::IPv4 + IPv6 non-loopback egress rejected for this step"
+          else
+            echo "::notice::IPv4 non-loopback egress rejected; this runner has no IPv6 default route, so IPv6 egress is impossible"
+          fi
+
+          # Half 1 of the proof: an ACTIVE egress attempt must FAIL. A request
+          # that succeeds means the block is not in place and the doctor run
+          # below would prove nothing.
+          if curl -sS --max-time 5 --connect-timeout 3 https://api.github.com -o /dev/null; then  #NOSONAR deliberate egress attempt that MUST fail - it is the proof the block is real
+            echo "::error::an HTTPS request to api.github.com SUCCEEDED while egress should be blocked - the zero-egress proof is not testing egress"
+            exit 1
+          fi
+          echo "::notice::name-resolved HTTPS egress refused as expected"
+          if curl -sS --max-time 5 --connect-timeout 3 http://1.1.1.1/ -o /dev/null; then  #NOSONAR deliberate egress attempt to a public IP that MUST fail - it proves transport egress is blocked, not only name resolution
+            echo "::error::a direct HTTP connection to the public IP 1.1.1.1 SUCCEEDED while egress should be blocked - the zero-egress proof is not testing egress"
+            exit 1
+          fi
+          echo "::notice::direct public-IP transport egress refused as expected"
+
+          # Half 2 of the proof: the BOOTED install is healthy with no egress.
+          # Loopback is untouched, which is what lets doctor verify the install
+          # (bundled Postgres/Redis/migrations) instead of merely run.
+          curl -fsS "${BASE}/healthz" > /dev/null  #NOSONAR install target is the local launcher on 127.0.0.1 (http-only by design); nothing leaves the runner
+          farna-control doctor --json | tee offline-doctor.json > /dev/null
+          echo "::notice::doctor exited 0 with all non-loopback egress rejected - zero-egress proof complete"
 
       - name: Backup -> wipe -> restore -> doctor green
         run: |
@@ -656,15 +762,55 @@ jobs:
         run: |
           set -euo pipefail
           export PATH="${HOME}/.local/bin:${PATH}"
-          curl -fsS --retry 30 --retry-connrefused --retry-max-time 60 "${BASE}/healthz" > /dev/null  #NOSONAR install target is the local launcher on 127.0.0.1 (http-only by design); nothing leaves the runner
-          curl -fsS "${BASE}/" | grep -qi '<html'  #NOSONAR install target is the local launcher on 127.0.0.1 (http-only by design); nothing leaves the runner
-          token="$(curl -fsS -X POST "${BASE}/api/v1/auth/login" -H 'Content-Type: application/json' -d "{\"email\":\"admin@modulo.run\",\"password\":\"${ADMIN_PASSWORD}\"}" | jq -r '.access_token')"  #NOSONAR local launcher on 127.0.0.1; artifact verified via signature+sha256+attestation before install
-          # MCP initialize: the remote MCP server is mounted at /mcp (api/main.py)
-          curl -fsS -X POST "${BASE}/mcp" -H "Authorization: Bearer ${token}" -H 'Content-Type: application/json' -d '{"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-03-26", "capabilities": {}, "clientInfo": {"name": "smoke", "version": "0"}}}' | grep -q '"serverInfo"'  #NOSONAR local launcher on 127.0.0.1
-          # WS handshake against the native /ws upgrade route; the 101 line is the proof
-          response="$(curl -s --http1.1 -i --max-time 10 -H 'Upgrade: websocket' -H 'Connection: Upgrade' -H 'Sec-WebSocket-Key: c2hvcHBlcnNlcnZpY2U=' -H 'Sec-WebSocket-Version: 13' "${BASE}/ws")"  #NOSONAR local launcher on 127.0.0.1
-          echo "${response}" | head -n1 | grep -q '101' \
-            || { echo "::error::/ws did not complete the WebSocket upgrade"; exit 1; }
+          # Every request prints its own labelled status line, so a failure names
+          # the request that failed instead of an unlabelled `curl: (22)`.
+          status() { curl -s -o /dev/null -w '%{http_code}' "$@" || echo "curl_failed"; }
+          login_body="{\"email\":\"admin@modulo.run\",\"password\":\"${ADMIN_PASSWORD}\"}"
+          mcp_payload='{"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-03-26", "capabilities": {}, "clientInfo": {"name": "smoke", "version": "0"}}}'
+
+          healthz="$(status --retry 30 --retry-connrefused --retry-max-time 60 "${BASE}/healthz")"  #NOSONAR install target is the local launcher on 127.0.0.1 (http-only by design); nothing leaves the runner
+          echo "smoke: GET /healthz -> ${healthz}"
+          [ "${healthz}" = "200" ] || { echo "::error::GET /healthz returned ${healthz} (expected 200)"; exit 1; }
+
+          spa="$(status "${BASE}/")"  #NOSONAR install target is the local launcher on 127.0.0.1 (http-only by design); nothing leaves the runner
+          echo "smoke: GET / -> ${spa}"
+          if ! curl -fsS "${BASE}/" | grep -qi '<html'; then  #NOSONAR install target is the local launcher on 127.0.0.1 (http-only by design); nothing leaves the runner
+            echo "::error::GET / did not serve the SPA (status ${spa})"; exit 1
+          fi
+
+          login="$(status -X POST "${BASE}/api/v1/auth/login" -H 'Content-Type: application/json' -d "${login_body}")"  #NOSONAR local launcher on 127.0.0.1; artifact verified via signature+sha256+attestation before install
+          echo "smoke: POST /api/v1/auth/login -> ${login}"
+          token="$(curl -fsS -X POST "${BASE}/api/v1/auth/login" -H 'Content-Type: application/json' -d "${login_body}" | jq -r '.access_token // empty' || true)"  #NOSONAR local launcher on 127.0.0.1; artifact verified via signature+sha256+attestation before install
+          [ -n "${token}" ] || { echo "::error::POST /api/v1/auth/login returned ${login} with no access_token"; exit 1; }
+
+          # MCP initialize. The server is mounted at /mcp (api/main.py) and the
+          # streamable-HTTP endpoint INSIDE it is "/" (FastMCP's streamable_http_path
+          # in api/mcp_server.py), so the URL carries a trailing slash: POST /mcp/ .
+          # A bare /mcp never reaches the mount - Starlette builds the mount regex
+          # from "<path>/{path:path}" and needs the slash - so it falls through to
+          # the SPA static mount, which answers a POST with 405. json_response=True
+          # means the request must accept application/json.
+          mcp="$(status -X POST "${BASE}/mcp/" -H "Authorization: Bearer ${token}" -H 'Accept: application/json, text/event-stream' -H 'Content-Type: application/json' -d "${mcp_payload}")"  #NOSONAR local launcher on 127.0.0.1; artifact verified via signature+sha256+attestation before install
+          echo "smoke: POST /mcp/ -> ${mcp}"
+          if ! curl -fsS -X POST "${BASE}/mcp/" -H "Authorization: Bearer ${token}" -H 'Accept: application/json, text/event-stream' -H 'Content-Type: application/json' -d "${mcp_payload}" | grep -q '"serverInfo"'; then  #NOSONAR local launcher on 127.0.0.1; artifact verified via signature+sha256+attestation before install
+            echo "::error::POST /mcp/ did not return an MCP initialize result (status ${mcp})"; exit 1
+          fi
+
+          # WS handshake. The only WebSocket route is /api/v1/runs/{run_id}/ws
+          # (api/routes/run_ws.py) - there is no /ws. The handler accepts the socket
+          # BEFORE it looks the run up, so a ws-token plus a run that does not exist
+          # still completes the upgrade (101) and is then closed with 4004.
+          # Sec-WebSocket-Key must be 16 random bytes, base64 (RFC 6455); a shorter
+          # key is rejected with HTTP 400 before any route is consulted.
+          ws_token="$(curl -fsS -X POST "${BASE}/api/v1/auth/ws-token" -H "Authorization: Bearer ${token}" | jq -r '.ws_token // empty' || true)"  #NOSONAR local launcher on 127.0.0.1; artifact verified via signature+sha256+attestation before install
+          echo "smoke: POST /api/v1/auth/ws-token -> $([ -n "${ws_token}" ] && echo issued || echo missing)"
+          [ -n "${ws_token}" ] || { echo "::error::POST /api/v1/auth/ws-token returned no ws_token"; exit 1; }
+          ws_key="$(head -c 16 /dev/urandom | base64)"
+          response="$(curl -s --http1.1 -i --max-time 10 -H 'Upgrade: websocket' -H 'Connection: Upgrade' -H "Sec-WebSocket-Key: ${ws_key}" -H 'Sec-WebSocket-Version: 13' "${BASE}/api/v1/runs/00000000-0000-0000-0000-000000000000/ws?token=${ws_token}" | head -n1 || true)"  #NOSONAR local launcher on 127.0.0.1; artifact verified via signature+sha256+attestation before install
+          echo "smoke: GET /api/v1/runs/<id>/ws -> ${response}"
+          if ! echo "${response}" | grep -q '101'; then
+            echo "::error::/api/v1/runs/{run_id}/ws did not complete the WebSocket upgrade (first line: ${response})"; exit 1
+          fi
 
       - name: Doctor green
         if: steps.gate.outputs.skip != 'true'
@@ -674,13 +820,79 @@ jobs:
           farna-control doctor --json | tee doctor.json > /dev/null
           echo "doctor OK (exit 0, green)"
 
-      - name: Zero-egress proof (doctor under unshare -n)
+      - name: Zero-egress proof (doctor healthy with all non-loopback egress rejected)
         if: steps.gate.outputs.skip != 'true'
         run: |
           set -euo pipefail
           export PATH="${HOME}/.local/bin:${PATH}"
-          unshare -n farna-control doctor --json | tee offline-doctor.json > /dev/null
-          echo "::notice::doctor exited 0 with zero network interfaces - zero-egress proof complete"
+          # Farna Control is self-hosted with no phone-home: a booted install must
+          # stay fully healthy with no route to any network except loopback (its
+          # own bundled Postgres/Redis/API live there).
+          #
+          # A network namespace cannot carry this proof on a hosted runner.
+          # Observed 2026-11-28: `unshare -n` fails EPERM and `unshare -rn` cannot
+          # write /proc/self/uid_map (EPERM too). It would not work even if it
+          # did: a fresh netns has its OWN empty loopback, so doctor's
+          # ports/postgres/redis/migrations checks (which read /proc/net/tcp and
+          # connect to 127.0.0.1) could never pass even with `lo` up - that would
+          # exercise the namespace, not egress.
+          #
+          # So reject every output packet that does not leave via `lo`. sudo
+          # installs and removes that one rule; doctor itself runs UNPRIVILEGED
+          # with the normal HOME, so it inspects the data dir the install created.
+          sudo -n iptables -N FARNA_ZERO_EGRESS 2>/dev/null || sudo -n iptables -F FARNA_ZERO_EGRESS
+          sudo -n iptables -A FARNA_ZERO_EGRESS ! -o lo -j REJECT
+          IPV6_BLOCKED=0
+          cleanup_zero_egress() {
+            sudo -n iptables -D OUTPUT -j FARNA_ZERO_EGRESS 2>/dev/null || true
+            sudo -n iptables -F FARNA_ZERO_EGRESS 2>/dev/null || true
+            sudo -n iptables -X FARNA_ZERO_EGRESS 2>/dev/null || true
+            if [ "${IPV6_BLOCKED:-0}" = "1" ]; then
+              sudo -n ip6tables -D OUTPUT -j FARNA_ZERO_EGRESS6 2>/dev/null || true
+              sudo -n ip6tables -F FARNA_ZERO_EGRESS6 2>/dev/null || true
+              sudo -n ip6tables -X FARNA_ZERO_EGRESS6 2>/dev/null || true
+            fi
+          }
+          trap cleanup_zero_egress EXIT
+          sudo -n iptables -I OUTPUT 1 -j FARNA_ZERO_EGRESS
+
+          # Cover IPv6 only where the runner actually has a v6 default route.
+          # Without one, IPv6 egress is impossible by configuration and we say so
+          # rather than claiming a block that does not exist.
+          if ! command -v ip > /dev/null; then
+            echo "::error::'ip' is unavailable, so the IPv6 default-route state cannot be established - refusing to claim a zero-egress proof"
+            exit 1
+          fi
+          if ip -6 route show default 2>/dev/null | grep -q 'default'; then
+            sudo -n ip6tables -N FARNA_ZERO_EGRESS6
+            sudo -n ip6tables -A FARNA_ZERO_EGRESS6 ! -o lo -j REJECT
+            sudo -n ip6tables -I OUTPUT 1 -j FARNA_ZERO_EGRESS6
+            IPV6_BLOCKED=1
+            echo "::notice::IPv4 + IPv6 non-loopback egress rejected for this step"
+          else
+            echo "::notice::IPv4 non-loopback egress rejected; this runner has no IPv6 default route, so IPv6 egress is impossible"
+          fi
+
+          # Half 1 of the proof: an ACTIVE egress attempt must FAIL. A request
+          # that succeeds means the block is not in place and the doctor run
+          # below would prove nothing.
+          if curl -sS --max-time 5 --connect-timeout 3 https://api.github.com -o /dev/null; then  #NOSONAR deliberate egress attempt that MUST fail - it is the proof the block is real
+            echo "::error::an HTTPS request to api.github.com SUCCEEDED while egress should be blocked - the zero-egress proof is not testing egress"
+            exit 1
+          fi
+          echo "::notice::name-resolved HTTPS egress refused as expected"
+          if curl -sS --max-time 5 --connect-timeout 3 http://1.1.1.1/ -o /dev/null; then  #NOSONAR deliberate egress attempt to a public IP that MUST fail - it proves transport egress is blocked, not only name resolution
+            echo "::error::a direct HTTP connection to the public IP 1.1.1.1 SUCCEEDED while egress should be blocked - the zero-egress proof is not testing egress"
+            exit 1
+          fi
+          echo "::notice::direct public-IP transport egress refused as expected"
+
+          # Half 2 of the proof: the BOOTED install is healthy with no egress.
+          # Loopback is untouched, which is what lets doctor verify the install
+          # (bundled Postgres/Redis/migrations) instead of merely run.
+          curl -fsS "${BASE}/healthz" > /dev/null  #NOSONAR install target is the local launcher on 127.0.0.1 (http-only by design); nothing leaves the runner
+          farna-control doctor --json | tee offline-doctor.json > /dev/null
+          echo "::notice::doctor exited 0 with all non-loopback egress rejected - zero-egress proof complete"
 
       - name: Backup -> wipe -> restore -> doctor green
         if: steps.gate.outputs.skip != 'true'

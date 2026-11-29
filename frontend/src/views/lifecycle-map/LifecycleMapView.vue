@@ -93,16 +93,15 @@
           class="mb-4 flex flex-wrap items-center gap-4"
           data-testid="lifecycle-map-journeys-controls"
         >
-          <label class="flex items-center gap-2 text-sm text-foreground" for="lifecycle-map-show-work-items">
-            <input
-              id="lifecycle-map-show-work-items"
-              v-model="showWorkItems"
-              type="checkbox"
-              class="h-4 w-4 rounded border-input accent-primary"
-              data-testid="lifecycle-map-show-work-items"
-            />
+          <Checkbox
+            id="lifecycle-map-show-work-items"
+            v-model="showWorkItems"
+            class="flex items-center gap-2 text-sm text-foreground"
+            control-class="h-4 w-4 rounded border-input accent-primary"
+            data-testid="lifecycle-map-show-work-items"
+          >
             {{ $t('views.LifecycleMapView.show_work_items') }}
-          </label>
+          </Checkbox>
           <div v-if="showWorkItems" class="flex flex-wrap items-center gap-3">
             <div class="flex items-center gap-2">
               <label for="lifecycle-map-journeys-period" class="text-sm text-muted-foreground">
@@ -357,6 +356,7 @@ import LifecycleMapRenderer from '../../components/lifecycle-map/LifecycleMapRen
 import ProvenanceBadge from '../../components/lifecycle-map/ProvenanceBadge.vue'
 import JourneyCard from '../../components/lifecycle-map/JourneyCard.vue'
 import ErrorAlert from '../../components/shared/ErrorAlert.vue'
+import Checkbox from '../../components/ui/Checkbox.vue'
 import LoadingSpinner from '../../components/shared/LoadingSpinner.vue'
 import FormDialog from '../../components/shared/FormDialog.vue'
 import { formatRunDate, isDispatchedRun } from '../../utils/runUtils'

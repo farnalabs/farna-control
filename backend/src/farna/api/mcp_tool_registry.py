@@ -1,6 +1,6 @@
 """MCP tool registry — single source of truth for tool definitions.
 
-Generates OpenAI-compatible tool definitions from the FastMCP tool registry,
+Generates OpenAI-compatible tool definitions from the MCP server tool registry,
 eliminating the hand-maintained mirror in assistant.py.
 
 Usage:
@@ -16,7 +16,7 @@ _registry_built = False
 
 
 async def build_tool_registry() -> None:  # NOSONAR S7503 - async API seam for callers
-    """Build the MCP tool registry from FastMCP's registered tools."""
+    """Build the MCP tool registry from the server's registered tools."""
     global _tool_definitions, _registry_built
     if _registry_built:
         return

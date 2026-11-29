@@ -106,9 +106,9 @@
           @row-click="row => navigateToDetail(errorGroupRowId(row))"
         >
           <template #cell-level_peak="{ value }">
-            <span :class="levelBadgeClass(value as string)">
+            <Badge :variant="levelBadgeVariant(value as string)">
               {{ value }}
-            </span>
+            </Badge>
           </template>
           <template #cell-sample_message="{ row, value }">
             <div class="flex items-start gap-1">
@@ -142,7 +142,10 @@
             <span class="whitespace-nowrap text-muted-foreground">{{ formatErrorDate(value as string) }}</span>
           </template>
           <template #cell-status="{ value }">
-            <span :class="statusBadgeClass(value as string)">
+            <Badge v-if="statusBadgeVariant(value as string)" :variant="statusBadgeVariant(value as string)">
+              {{ value }}
+            </Badge>
+            <span v-else class="badge">
               {{ value }}
             </span>
           </template>
@@ -224,11 +227,12 @@ import {
   errorGroupRowId,
   formatErrorAssignee,
   formatErrorDate,
-  levelBadgeClass,
-  statusBadgeClass,
+  levelBadgeVariant,
+  statusBadgeVariant,
 } from '../utils/errorGroupPresentation'
 import { formatApiError } from "../lib/api/formatError"
 import { DataTable, type Column } from '../components/ui/data-table'
+import Badge from '../components/ui/Badge.vue'
 import EmptyState from '../components/shared/EmptyState.vue'
 import Disclosure from '../components/ui/Disclosure.vue'
 import SegmentedControl, { type SegmentedOption } from '../components/ui/SegmentedControl.vue'

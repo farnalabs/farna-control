@@ -3,8 +3,9 @@ name: "Release: Unified Pipeline"
 # FAR-1869 Release slice 5 — the real cut.
 # This workflow consolidates the release logic with a `mode` input.
 # Modes:
-#   cut      - Push release-freeze, bump version in SoT files, commit on main,
-#              tag vX.Y.Z-rcN, publish 4 RC images to GHCR, build/sign/attest bundle,
+#   cut      - Bump the version on main through a protected PR, establish
+#              release-freeze at that bump merge commit, tag vX.Y.Z-rcN,
+#              publish 4 RC images to GHCR, build/sign/attest bundle,
 #              push bundle-v* tag, create GitHub Release, dispatch Deploy + rc-validate
 #   recut    - Tag current main as the next RC and re-publish (no version bump)
 #   promote  - Promote RC to GA (retag images to stable/latest, push Helm chart to OCI,
@@ -1056,6 +1057,10 @@ jobs:
       # bundle received the correct one; the explicit step makes the value
       # single-sourced and observable in the job log.
       rc_tag: ${{ steps.rc-output.outputs.rc_tag }}
+      # FAR-2831: the commit this run froze BEFORE the long schema proof, so the
+      # finalizer can clear an early freeze that never reached a tag. Empty for
+      # recut and for a cut dispatched with freeze=false.
+      early_freeze_sha: ${{ steps.early-freeze.outputs.freeze_sha }}
       # FAR-2752: re-export the single resolved target so publication records
       # the commit that was actually validated and tagged.
       target_sha: ${{ steps.rc-output.outputs.target_sha }}
@@ -1544,6 +1549,123 @@ jobs:
           echo "rc_tag=${RC_TAG}" >> "$GITHUB_OUTPUT"
           echo "cut_sha=${TARGET_SHA}" >> "$GITHUB_OUTPUT"
 
+      # -----------------------------------------------------------------------
+      # CUT: freeze main at the exact cut commit BEFORE the long schema proof
+      # and every publication job (FAR-2831). The version-bump merge commit IS
+      # the RC commit, and `promote` safety 4 requires origin/main to equal it.
+      # The exact-commit proof below can legitimately run for up to an hour;
+      # establishing the freeze only in the tag step left main unfrozen for that
+      # whole window, so on the first 0.3.331 cut main advanced six minutes after
+      # the bump merge and that RC could never be promoted. Freezing here closes
+      # the window instead of reporting it later as a promote refusal.
+      # -----------------------------------------------------------------------
+      - name: Establish release freeze at the exact cut commit (cut only)
+        id: early-freeze
+        if: inputs.mode == 'cut' && inputs.freeze && steps.cut-commit.outcome == 'success'
+        env:
+          RELEASE_MARKER_TOKEN: ${{ secrets.RELEASE_MARKER_TOKEN }}
+          CUT_SHA: ${{ steps.cut-commit.outputs.cut_sha }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          # FAR-2690: release-freeze is ruleset-protected (delete + force allowed
+          # only for the repo admin role), so this marker push authenticates as an
+          # admin with RELEASE_MARKER_TOKEN.
+          if [ -z "${RELEASE_MARKER_TOKEN:-}" ]; then
+            echo "::error::RELEASE_MARKER_TOKEN is missing or empty; refusing to push the ruleset-protected release-freeze ref."
+            exit 1
+          fi
+          if [ -z "${CUT_SHA:-}" ]; then
+            echo "::error::Cut preparation produced no exact merged commit SHA; refusing to freeze an unknown commit."
+            exit 1
+          fi
+          echo "::add-mask::${RELEASE_MARKER_TOKEN}"
+          # RELEASE_MARKER_REMOTE overrides the push target: the rehearsal harness
+          # points it at a local bare repo; a GHES install or a fork points it at its own host.
+          MARKER_REMOTE="${RELEASE_MARKER_REMOTE:-https://x-access-token:${RELEASE_MARKER_TOKEN}@github.com/${GITHUB_REPOSITORY}.git}"
+          # checkout persists the workflow token as an http extraheader that git sends
+          # INSTEAD of the URL credential; clear it for this one command.
+          marker_git() {
+            GIT_TERMINAL_PROMPT=0 git -c 'http.https://github.com/.extraheader=' "$@"
+          }
+          # Fail closed BEFORE freezing if main has already moved past the RC: a
+          # freeze at an unpromotable RC would pause every merge for a release
+          # that can never be promoted.
+          bash scripts/release-assert-main-at-rc.sh "$CUT_SHA"
+          # CREATE-ONLY: this step must never displace another release's freeze.
+          # `validate-cut-state` proved no release-freeze exists earlier, but a
+          # concurrent release could create one in between; a plain non-force push
+          # could then fast-forward that existing freeze to our commit, silently
+          # taking over a marker this run does not own. Query first and fail loudly
+          # if one exists, then push with an EMPTY expected value
+          # (`--force-with-lease=refs/heads/release-freeze:`) so the push itself
+          # also asserts the ref was absent when it checked - create-or-fail, never
+          # a fast-forward.
+          freeze_exists_rc=0
+          git ls-remote --exit-code origin refs/heads/release-freeze >/dev/null || freeze_exists_rc=$?
+          case "$freeze_exists_rc" in
+            0)
+              echo "::error::refs/heads/release-freeze already exists; refusing to displace another release's freeze (this cut is create-only). Delete or investigate the existing marker before cutting."
+              exit 1
+              ;;
+            2)
+              ;;
+            *)
+              echo "::error::Could not query refs/heads/release-freeze (git ls-remote rc=${freeze_exists_rc}); refusing to freeze an unknown marker state."
+              exit 1
+              ;;
+          esac
+          git branch -f release-freeze "$CUT_SHA"
+          marker_git push --force-with-lease=refs/heads/release-freeze: "$MARKER_REMOTE" refs/heads/release-freeze:refs/heads/release-freeze
+          echo "established=true" >> "$GITHUB_OUTPUT"
+          echo "freeze_sha=${CUT_SHA}" >> "$GITHUB_OUTPUT"
+          echo "Release freeze established at the cut commit ${CUT_SHA}, before the schema proof and publication work."
+
+      # -----------------------------------------------------------------------
+      # RECUT: assert main has not moved past the resolved target BEFORE the
+      # long schema proof and the tag (FAR-2831). A recut resolves its target
+      # once (origin/main, or a pin) and must tag exactly that commit; if main
+      # advances during the proof the tag would describe a commit `promote`
+      # safety 4 has already been made to refuse - the same window the early
+      # cut freeze closes. A recut does not establish its freeze any earlier
+      # than it already does, so this guard fails closed before the proof (and
+      # again immediately before the tag) instead of publishing an unpromotable
+      # RC. A pin must therefore still equal current origin/main; a pin to an
+      # older commit cannot be promoted and is refused here by the same guard.
+      # -----------------------------------------------------------------------
+      - name: Assert main still equals the resolved recut target (recut only)
+        id: recut-target-guard
+        if: inputs.mode == 'recut'
+        env:
+          TARGET_SHA: ${{ needs.resolve-target.outputs.target_sha }}
+          TARGET_PINNED: ${{ needs.resolve-target.outputs.target_pinned }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ -z "${TARGET_SHA:-}" ]; then
+            echo "::error::No resolved release target to assert main against; refusing to validate a recut against an unspecified commit."
+            exit 1
+          fi
+          # The assert only means something when this recut is (a) freezing main,
+          # so `promote` safety 4 can actually require main == the RC, and (b)
+          # tagging a live origin/main sample. Skip it in both other cases rather
+          # than abort a valid recut:
+          #   * freeze=false establishes no freeze and cannot be promoted, so main
+          #     may legitimately advance during the long proof; and
+          #   * a pinned target is an explicit, immutable commit that resolve-target
+          #     already validated as reachable from main (it may be an older commit
+          #     on main), so it deliberately does not track main and the pin is
+          #     tagged as-is.
+          if [ "${{ inputs.freeze }}" != "true" ]; then
+            echo "Freeze disabled (inputs.freeze != true); skipping the main-at-RC assert because no freeze is established and this RC cannot be promoted."
+            exit 0
+          fi
+          if [ "${TARGET_PINNED:-false}" = "true" ]; then
+            echo "Release target ${TARGET_SHA} is pinned; skipping the main-at-RC assert because an explicit pin is an immutable validated commit, not a live origin/main sample."
+            exit 0
+          fi
+          bash scripts/release-assert-main-at-rc.sh "$TARGET_SHA"
+
       - name: Assert schema-freshness gate green on exact cut/recut commit
         id: schema-freshness
         if: inputs.mode == 'cut' || inputs.mode == 'recut'
@@ -1958,6 +2080,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           RELEASE_MARKER_TOKEN: ${{ secrets.RELEASE_MARKER_TOKEN }}
           VERSION: ${{ inputs.version }}
+          CUT_SHA: ${{ steps.cut-commit.outputs.cut_sha }}
         shell: bash
         run: |
           set -euo pipefail
@@ -1987,6 +2110,25 @@ jobs:
           done
           RC_TAG="${BASE}-rc${N}"
 
+          RC_SHA="$(git rev-parse HEAD)"
+          if [ "$RC_SHA" != "${CUT_SHA:-}" ]; then
+            echo "::error::The cut checked out ${RC_SHA} but the merged version bump is ${CUT_SHA:-none}; refusing to tag the wrong commit."
+            exit 1
+          fi
+          # FAR-2831: when this cut is establishing a freeze, that freeze sits at
+          # the bump commit, so main must not have moved past it. Asserted again
+          # here, immediately before the tag, so the tag and the freeze can never
+          # describe a commit that promote safety 4 has already been made to
+          # refuse. Gate the assert on inputs.freeze: a cut dispatched with
+          # freeze=false establishes no freeze and cannot be promoted, so main is
+          # allowed to advance during the proof and a default (freeze=false)
+          # dispatch must still tag and publish the RC the docs promise.
+          if [ "${{ inputs.freeze }}" = "true" ]; then
+            bash scripts/release-assert-main-at-rc.sh "$RC_SHA"
+          else
+            echo "Freeze disabled (inputs.freeze != true); skipping the main-at-RC assert because no freeze is established and this RC cannot be promoted."
+          fi
+
           echo "Tagging RC: $RC_TAG at $(git rev-parse --short HEAD)"
           git tag -a "$RC_TAG" -m "Release candidate $RC_TAG"
           git push origin "$RC_TAG"
@@ -1995,7 +2137,7 @@ jobs:
           # branch exists. Force-move it on recut so the gate always tracks the
           # latest freeze.
           if [ "${{ inputs.freeze }}" = "true" ]; then
-            git branch -f release-freeze HEAD
+            git branch -f release-freeze "$RC_SHA"
             marker_git push "$MARKER_REMOTE" refs/heads/release-freeze:refs/heads/release-freeze --force
             echo "Release freeze established on refs/heads/release-freeze."
           else
@@ -2116,6 +2258,19 @@ jobs:
             echo "Tagging recut RC pinned to ${TARGET_SHA}; main is not re-sampled."
           else
             echo "Tagging recut RC at the single resolved origin/main commit ${TARGET_SHA}."
+          fi
+          # FAR-2831: re-assert main still equals the target immediately before
+          # tagging. The pre-proof guard above can pass and main can still move
+          # during the long schema proof; tagging then would publish an RC that
+          # promote safety 4 is already made to refuse. Fail closed, naming both
+          # commits, before any RC tag is created. Only meaningful when this
+          # recut is freezing main (freeze=true) and the target is a live
+          # origin/main sample: a pinned target is an immutable validated commit
+          # and a freeze=false recut cannot be promoted, so both skip the assert.
+          if [ "${{ inputs.freeze }}" = "true" ] && [ "${TARGET_PINNED:-false}" != "true" ]; then
+            bash scripts/release-assert-main-at-rc.sh "$RC_SHA"
+          else
+            echo "Skipping the main-at-RC assert before tagging: freeze disabled or target pinned (this RC is tagged as resolved and cannot be an unpromotable main-advance abort)."
           fi
           git tag -a "$RC_TAG" -m "Release candidate $RC_TAG"
           git push origin "$RC_TAG"
@@ -5753,7 +5908,100 @@ jobs:
         with:
           persist-credentials: true
 
+      - name: Clear the early release freeze recorded by this run (FAR-2831)
+        if: needs.release.outputs.early_freeze_sha != ''
+        shell: bash
+        env:
+          VERSION: ${{ inputs.version }}
+          EARLY_FREEZE_SHA: ${{ needs.release.outputs.early_freeze_sha }}
+          RELEASE_MARKER_TOKEN: ${{ secrets.RELEASE_MARKER_TOKEN }}
+        run: |
+          set -euo pipefail
+
+          # A cut now establishes release-freeze at the version-bump merge commit
+          # BEFORE the long schema proof (FAR-2831), so a cut that fails before it
+          # tags leaves a freeze with no RC tag to identify it. The step below
+          # proves ownership from an RC tag and would preserve that freeze, pausing
+          # EVERY merge; a run that recorded the freeze itself can prove ownership
+          # directly instead. FAIL CLOSED everywhere else: this step only ever
+          # deletes a freeze sitting at the exact commit THIS run froze, and only
+          # when no bundle was published for the version.
+
+          EARLY_FREEZE_SHA="${EARLY_FREEZE_SHA:-}"
+          if [ -z "$EARLY_FREEZE_SHA" ]; then
+            echo "::error::The release job reported no early freeze commit; refusing to treat an unknown commit as this run's freeze."
+            exit 1
+          fi
+
+          # A published bundle wins, exactly as in the finalizer below: it means a
+          # release reached publication, so the freeze must survive for promote.
+          bundle_rc=0
+          git ls-remote --exit-code origin "refs/tags/bundle-v${VERSION}" >/dev/null || bundle_rc=$?
+          case "$bundle_rc" in
+            0)
+              echo "bundle-v${VERSION} is published; keeping release-freeze for promotion."
+              exit 0
+              ;;
+            2)
+              echo "bundle-v${VERSION} is not published; this cut did not complete."
+              ;;
+            *)
+              echo "::error::Could not query bundle-v${VERSION} (git ls-remote rc=${bundle_rc}); preserving release-freeze because the publication state is unknown."
+              exit 1
+              ;;
+          esac
+
+          freeze_rc=0
+          freeze_listing="$(git ls-remote --exit-code origin refs/heads/release-freeze)" || freeze_rc=$?
+          case "$freeze_rc" in
+            0) ;;
+            2)
+              echo "No release-freeze branch exists; nothing to clear."
+              exit 0
+              ;;
+            *)
+              echo "::error::Could not query release-freeze (git ls-remote rc=${freeze_rc}); preserving unknown freeze state."
+              exit 1
+              ;;
+          esac
+          freeze_sha="$(printf '%s\n' "$freeze_listing" | awk 'NF >= 1 { print $1; exit }')"
+          if [ -z "$freeze_sha" ]; then
+            echo "::error::release-freeze listing produced no SHA; preserving unknown freeze state."
+            exit 1
+          fi
+          if [ "$freeze_sha" != "$EARLY_FREEZE_SHA" ]; then
+            echo "release-freeze at ${freeze_sha} is not the commit this run froze (${EARLY_FREEZE_SHA}); leaving it in place."
+            exit 0
+          fi
+
+          # FAR-2690: release-freeze is ruleset-protected (delete allowed only for
+          # the repo admin role), so this marker delete authenticates as an admin
+          # with RELEASE_MARKER_TOKEN.
+          if [ -z "${RELEASE_MARKER_TOKEN:-}" ]; then
+            echo "::error::RELEASE_MARKER_TOKEN is missing or empty; refusing to delete the ruleset-protected release-freeze ref."
+            exit 1
+          fi
+          echo "::add-mask::${RELEASE_MARKER_TOKEN}"
+          # RELEASE_MARKER_REMOTE overrides the push target: the rehearsal harness
+          # points it at a local bare repo; a GHES install or a fork points it at its own host.
+          MARKER_REMOTE="${RELEASE_MARKER_REMOTE:-https://x-access-token:${RELEASE_MARKER_TOKEN}@github.com/${GITHUB_REPOSITORY}.git}"
+          # checkout persists the workflow token as an http extraheader that git sends
+          # INSTEAD of the URL credential; clear it for this command.
+          marker_git() {
+            GIT_TERMINAL_PROMPT=0 git -c 'http.https://github.com/.extraheader=' "$@"
+          }
+          if ! marker_git push "$MARKER_REMOTE" --delete refs/heads/release-freeze; then
+            echo "::error::Could not delete refs/heads/release-freeze after a failed cut; the merge queue remains paused."
+            exit 1
+          fi
+          echo "Cleared the early release freeze at ${freeze_sha}; the merge queue may resume."
+
+      # `always()` so a transient failure in the FAR-2831 early-freeze step above
+      # cannot skip this pre-existing stranded-freeze cleanup: the two clear
+      # different freezes, and losing this one would leave the merge queue paused
+      # after any early step error.
       - name: Clear a stranded release freeze
+        if: always()
         shell: bash
         env:
           VERSION: ${{ inputs.version }}

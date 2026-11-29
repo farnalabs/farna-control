@@ -5410,3 +5410,188 @@ def test_bundle_workflow_keeps_sha256sum_manifests_relative_to_the_download_dir(
                 if "cd downloads" in line and "sha256sum --check" in line and "downloads/" in line:
                     offenders.append(f"{job_id}: {step.get('name', '')}: {line.strip()}")
     assert not offenders, "sha256sum --check runs inside downloads/ but the manifest path is downloads/-prefixed: " + "; ".join(offenders)
+
+
+# ---------------------------------------------------------------------------
+# FAR-2831 release-freeze ordering: EXECUTE the assert helper, the create-only
+# early-freeze lease and the early-freeze finalizer.
+#
+# The architecture test (``tests/architecture/test_release_freeze_ordering.py``)
+# only parses the workflow YAML, so it cannot prove the shipped shell actually
+# refuses an already-advanced main, refuses to displace an existing freeze, or
+# clears only the commit it froze. These tests run the real script and the real
+# step bodies against a throwaway git checkout + bare origin, with
+# RELEASE_MARKER_REMOTE pointed at the local bare repo so nothing hits the
+# network or the real admin-token push path.
+# ---------------------------------------------------------------------------
+
+FAR2831_FREEZE_STEP_NAME = "Establish release freeze at the exact cut commit (cut only)"
+FAR2831_FINALIZER_STEP_NAME = "Clear the early release freeze recorded by this run (FAR-2831)"
+FAR2831_ASSERT_HELPER = REPO_ROOT / "scripts" / "release-assert-main-at-rc.sh"
+
+
+def _workflow_step_run(workflow_path: Path, job_id: str, step_name: str) -> str:
+    """Return a step's shell ``run`` block from any job in a workflow."""
+    workflow = yaml.safe_load(workflow_path.read_text(encoding="utf-8"))
+    steps = cast(list[dict[str, Any]], workflow["jobs"][job_id]["steps"])
+    names = _step_names(steps)
+    assert step_name in names, f"{step_name!r} not found in job {job_id!r}"
+    run = steps[names.index(step_name)].get("run")
+    assert isinstance(run, str), f"{step_name!r} must contain a shell run block"
+    return run
+
+
+def _far2831_repo(tmp_path: Path) -> tuple[Path, Path, str, str]:
+    """A real checkout + bare origin with two commits and the shipped helper.
+
+    Returns ``(repo, origin, first_sha, second_sha)``. ``origin/main`` is at
+    ``second_sha``; asserting against ``first_sha`` simulates main having moved
+    during the long schema proof. The shipped assert helper is copied into the
+    checkout so the step's relative ``scripts/...`` invocation runs the real
+    code, not a stub.
+    """
+    repo = tmp_path / "repo"
+    origin = tmp_path / "origin.git"
+    repo.mkdir(parents=True)
+    _git(repo, "init", "-b", "main")
+    _git(repo, "config", "user.email", "test@example.invalid")
+    _git(repo, "config", "user.name", "test")
+    helper = repo / "scripts" / "release-assert-main-at-rc.sh"
+    helper.parent.mkdir(parents=True)
+    helper.write_bytes(FAR2831_ASSERT_HELPER.read_bytes())
+    (repo / "README.md").write_text("base\n", encoding="utf-8")
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-m", "base")
+    first_sha = _git(repo, "rev-parse", "HEAD")
+    (repo / "README.md").write_text("second\n", encoding="utf-8")
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-m", "second")
+    second_sha = _git(repo, "rev-parse", "HEAD")
+    _git(repo, "init", "--bare", str(origin))
+    _git(repo, "remote", "add", "origin", str(origin))
+    _git(repo, "push", "origin", "main")
+    return repo, origin, first_sha, second_sha
+
+
+def _far2831_env(origin: Path, tmp_path: Path) -> dict[str, str]:
+    env = os.environ.copy()
+    env.update(
+        {
+            "GITHUB_REPOSITORY": "example/repo",
+            "GITHUB_OUTPUT": str(tmp_path / "output"),
+            "RELEASE_MARKER_TOKEN": _MARKER_TOKEN,
+            # Offline admin marker remote: a file:// spelling of the bare repo
+            # the checkout calls origin, so the marker push/delete never touches
+            # the network or the real token path.
+            "RELEASE_MARKER_REMOTE": f"file://{origin}",
+            "GIT_AUTHOR_NAME": "Test",
+            "GIT_AUTHOR_EMAIL": "test@example.invalid",
+            "GIT_COMMITTER_NAME": "Test",
+            "GIT_COMMITTER_EMAIL": "test@example.invalid",
+        }
+    )
+    return env
+
+
+@pytest.mark.posix_only
+def test_release_assert_main_at_rc_fails_when_main_has_moved_past_the_rc(tmp_path: Path) -> None:
+    """The shipped helper refuses an RC that origin/main has already advanced past."""
+    repo, origin, first_sha, second_sha = _far2831_repo(tmp_path)
+    env = _far2831_env(origin, tmp_path)
+    helper = shlex.quote(str(FAR2831_ASSERT_HELPER))
+
+    # origin/main is at second_sha; asserting the older first_sha must fail and
+    # name BOTH commits so a recurrence is diagnosable from the failure itself.
+    moved = _run_bash(f"bash {helper} {first_sha}", cwd=repo, env=env)
+    assert moved.returncode != 0, "the assert must fail when main moved past the RC"
+    assert "origin/main has moved past the release candidate" in moved.stdout
+    assert first_sha in moved.stdout
+    assert second_sha in moved.stdout
+
+    # The same helper passes when main still equals the RC.
+    aligned = _run_bash(f"bash {helper} {second_sha}", cwd=repo, env=env)
+    assert aligned.returncode == 0, aligned.stdout + aligned.stderr
+    assert "origin/main still equals the release candidate" in aligned.stdout
+
+
+@pytest.mark.posix_only
+def test_early_freeze_lease_creates_the_freeze_at_the_cut_commit(tmp_path: Path) -> None:
+    """With no existing marker, the early freeze lands exactly on the cut commit."""
+    repo, origin, _first_sha, second_sha = _far2831_repo(tmp_path)
+    env = _far2831_env(origin, tmp_path)
+    env["CUT_SHA"] = second_sha
+
+    result = _run_bash(_workflow_step_run(RELEASE_WORKFLOW, "release", FAR2831_FREEZE_STEP_NAME), cwd=repo, env=env)
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "Release freeze established at the cut commit" in result.stdout
+    freeze = _git(repo, "ls-remote", "origin", "refs/heads/release-freeze")
+    assert freeze.split()[0] == second_sha, "the freeze must point at the exact cut commit"
+
+
+@pytest.mark.posix_only
+def test_early_freeze_lease_refuses_to_displace_an_existing_freeze(tmp_path: Path) -> None:
+    """Create-only: another release's freeze is never fast-forwarded or taken over."""
+    repo, origin, first_sha, second_sha = _far2831_repo(tmp_path)
+    # Another release already owns a freeze at first_sha.
+    _git(repo, "push", "origin", f"{first_sha}:refs/heads/release-freeze")
+    env = _far2831_env(origin, tmp_path)
+    env["CUT_SHA"] = second_sha
+
+    result = _run_bash(_workflow_step_run(RELEASE_WORKFLOW, "release", FAR2831_FREEZE_STEP_NAME), cwd=repo, env=env)
+
+    assert result.returncode != 0, "the early freeze must not displace an existing marker"
+    assert "refs/heads/release-freeze already exists" in result.stdout
+    # The existing freeze is untouched.
+    freeze = _git(repo, "ls-remote", "origin", "refs/heads/release-freeze")
+    assert freeze.split()[0] == first_sha
+
+
+@pytest.mark.posix_only
+def test_early_freeze_finalizer_clears_the_recorded_commit(tmp_path: Path) -> None:
+    """A failed cut before tagging clears the exact freeze it recorded."""
+    repo, origin, _first_sha, second_sha = _far2831_repo(tmp_path)
+    _git(repo, "push", "origin", f"{second_sha}:refs/heads/release-freeze")
+    env = _far2831_env(origin, tmp_path)
+    env.update({"VERSION": "0.2.0", "EARLY_FREEZE_SHA": second_sha})
+
+    result = _run_bash(_workflow_step_run(RELEASE_WORKFLOW, "freeze-cleanup", FAR2831_FINALIZER_STEP_NAME), cwd=repo, env=env)
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "Cleared the early release freeze" in result.stdout
+    assert _git(repo, "ls-remote", "origin", "refs/heads/release-freeze") == ""
+
+
+@pytest.mark.posix_only
+def test_early_freeze_finalizer_preserves_a_published_bundle(tmp_path: Path) -> None:
+    """A published bundle wins: the freeze survives for promote even on failure()."""
+    repo, origin, _first_sha, second_sha = _far2831_repo(tmp_path)
+    _git(repo, "push", "origin", f"{second_sha}:refs/heads/release-freeze")
+    _git(repo, "tag", "bundle-v0.2.0", second_sha)
+    _git(repo, "push", "origin", "refs/tags/bundle-v0.2.0")
+    env = _far2831_env(origin, tmp_path)
+    env.update({"VERSION": "0.2.0", "EARLY_FREEZE_SHA": second_sha})
+
+    result = _run_bash(_workflow_step_run(RELEASE_WORKFLOW, "freeze-cleanup", FAR2831_FINALIZER_STEP_NAME), cwd=repo, env=env)
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "keeping release-freeze for promotion" in result.stdout
+    freeze = _git(repo, "ls-remote", "origin", "refs/heads/release-freeze")
+    assert freeze.split()[0] == second_sha, "a published bundle must keep the freeze"
+
+
+@pytest.mark.posix_only
+def test_early_freeze_finalizer_leaves_a_freeze_it_did_not_create(tmp_path: Path) -> None:
+    """The finalizer only ever deletes the commit THIS run recorded."""
+    repo, origin, first_sha, second_sha = _far2831_repo(tmp_path)
+    # The live freeze sits at first_sha, but this run recorded second_sha.
+    _git(repo, "push", "origin", f"{first_sha}:refs/heads/release-freeze")
+    env = _far2831_env(origin, tmp_path)
+    env.update({"VERSION": "0.2.0", "EARLY_FREEZE_SHA": second_sha})
+
+    result = _run_bash(_workflow_step_run(RELEASE_WORKFLOW, "freeze-cleanup", FAR2831_FINALIZER_STEP_NAME), cwd=repo, env=env)
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "is not the commit this run froze" in result.stdout
+    freeze = _git(repo, "ls-remote", "origin", "refs/heads/release-freeze")
+    assert freeze.split()[0] == first_sha, "a freeze this run did not record must be left alone"

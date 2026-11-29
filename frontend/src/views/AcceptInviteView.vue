@@ -63,14 +63,15 @@
           role="alert"
           data-testid="accept-invite-error"
         />
-        <button
+        <Button
           type="submit"
+          variant="primary"
           :disabled="loading"
           data-testid="accept-invite-submit"
           class="w-full px-4 py-2 rounded-lg bg-primary text-primary-foreground text-sm font-medium disabled:opacity-50 transition-colors hover:bg-primary/90"
         >
           {{ loading ? $t('views.AcceptInviteView.submitting_button') : $t('views.AcceptInviteView.submit_button') }}
-        </button>
+        </Button>
       </form>
 
       <Notice
@@ -96,6 +97,7 @@ import ErrorAlert from '../components/shared/ErrorAlert.vue'
 import Notice from '../components/shared/Notice.vue'
 import Field from '../components/ui/Field.vue'
 import Input from '../components/ui/Input.vue'
+import Button from '../components/ui/Button.vue'
 import { passwordRuleKey, validatePasswordClient } from '../lib/passwordRules'
 
 const { t } = useI18n()

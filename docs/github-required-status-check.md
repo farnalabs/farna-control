@@ -132,8 +132,11 @@ set and `required_checks` is returned so an operator can see each entry's
 `app_id`.
 
 A context counts as **enforced** only when a plain commit status can satisfy it:
-it appears in the legacy `contexts` list, **or** in a `checks` entry whose
-`app_id` is null. Farna Control publishes a plain commit status. A check pinned
+it appears in the legacy `contexts` list **or** in a `checks` entry whose
+`app_id` is null, **and** it is not pinned to a GitHub App. The pin decides:
+real GitHub lists an app-pinned context in *both* the legacy `contexts` array
+and an app-pinned `checks` entry, so legacy presence must not be read as
+satisfiable. Farna Control publishes a plain commit status. A check pinned
 to a specific GitHub App (`app_id` set) is still required by the branch, but a
 plain status can never satisfy it — reporting it enforced would be a fail-open
 false positive, exactly the failure this feature exists to prevent. Such a
@@ -147,7 +150,7 @@ why it is not enforced:
 | `reason` | Meaning |
 |---|---|
 | `required` | The check is in the required set and gates merging. |
-| `required_by_app_only` | The context is required only through a GitHub-App-pinned `checks` entry, which a plain commit status cannot satisfy — not enforced. |
+| `required_by_app_only` | The context is pinned to a GitHub App (a `checks` entry with `app_id` set), which a plain commit status cannot satisfy — not enforced, even when the legacy `contexts` list also names it. |
 | `not_required` | Branch protection exists and requires status checks, but not this context — the verdict is advisory. |
 | `status_checks_not_required` | The branch is protected but "Require status checks to pass" is off — advisory. |
 | `branch_not_protected` | The branch has no protection rule at all — advisory. |
@@ -227,6 +230,16 @@ not actually read the configuration:
 Failing loudly on an unreadable configuration is deliberate: reporting
 "advisory" when the token simply could not read the rule would hide exactly the
 misconfiguration this feature exists to expose.
+
+## Runnable pull-request recipe
+
+For a complete declarative pipeline that receives GitHub pull-request webhooks,
+runs a verdict gate, publishes `farna-control/verdict` against the pull-request
+head SHA, and reads enforcement from the merge-target branch, see
+[`github-pr-verdict-recipe.md`](./github-pr-verdict-recipe.md). The recipe also
+explains why the existing `pipeline_template` library materialiser cannot yet
+carry connector bindings, conditional expressions, or triggers, so the
+`farna-control apply` form is the runnable form today.
 
 ## Scope
 
