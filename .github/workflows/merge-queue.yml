@@ -609,16 +609,30 @@ jobs:
           fi
 
       # --- Failure path: build or validation failure -------------------------
-      # PHASE 1: no bisection. If the combined branch fails validation we cannot
-      # attribute the failure to a single PR, so every admitted PR is labelled
-      # and commented with the failing job + log tail, and the Branch Fixer is
-      # dispatched against the train branch once.
+      # Attribute the failure from evidence, then hold only what it implicates.
       #
-      # TODO (phase 2): BISECT a validation failure. Intended design: on a red
-      # combined branch, split the admitted set (e.g. drop the newest half,
-      # rebuild, re-validate) until the offending PR(s) are isolated; label only
-      # those, and merge the innocent remainder on a re-run. Until then, the
-      # whole train is held and labelled, which is safe but conservative.
+      # The composed train can fail while every admitted PR is green alone: one
+      # PR deletes a helper another PR calls (FAR-2915: #3707 removed
+      # _require_library_collection_flag from library.py while #3704 added calls
+      # to it; each green alone, composed they fail mypy). Labelling every
+      # admitted PR for that freezes innocent work for the label's one-hour
+      # cool-down, so this step parses the failing jobs' logs for file locations
+      # and holds only the PRs whose changed files contain one.
+      #
+      # Attribution is BEST EFFORT and evidence-based:
+      #   * log tail of the failed steps + the tail of every failed job, parsed
+      #     for mypy/compiler (`file:line: error`), `file:line:col`, Python
+      #     traceback (`File "...", line N`) and pytest node-id shapes;
+      #   * intersected with each admitted PR's changed files (paths normalised,
+      #     `backend/` prefix differences absorbed on both sides);
+      #   * a PR is held only when at least one parsed failure path is one of the
+      #     files it changes. When nothing can be attributed (no parse, a broken
+      #     helper, or a failure path on main), every admitted PR is held - the
+      #     previous behaviour, which is the safe fallback. The Branch Fixer gets
+      #     the same set that was labelled, so it repairs what is at fault.
+      #
+      # The whole batch stays held (nothing merged) either way; only the set that
+      # carries the label and the fixer dispatch narrows.
       - name: Triage build/validation failure
         # Any non-success/non-skipped upstream outcome (failure, cancelled,
         # timed_out) is a failed train: without this a cancelled/timed-out build
@@ -658,40 +672,156 @@ jobs:
             echo "::error::Could not determine the admitted PRs to notify about a failed train (failing job(s): ${FAILING})."
             exit 1
           fi
-          echo "Train failed (failing job(s): ${FAILING}); notifying admitted PR(s): ${ADMITTED}"
+          echo "Train failed (failing job(s): ${FAILING}); admitted PR(s): ${ADMITTED}"
+
+          # --- Evidence-based attribution (FAR-2915) --------------------------
+          # Gather a bounded tail of every failed job's log, then intersect the
+          # failure locations it names with each admitted PR's changed files.
+          # Best effort throughout: any gap leaves TARGETS as the whole admitted
+          # set (the previous behaviour) and says so, never a silent claim.
+          ATTR_LOG="/tmp/train_attr_log.txt"
+          ATTR_JSON="/tmp/train_attribution.json"
+          ATTR_ERR="/tmp/train_attribution.err"
+          PR_FILES_JSON="/tmp/train_pr_files.json"
+          PR_FILES_NDJSON="/tmp/train_pr_files.ndjson"
+          RUN_JOBS_JSON="/tmp/train_run_jobs.json"
+          : > "$ATTR_LOG"
+          printf '%s\n' "$LOG_TAIL" >> "$ATTR_LOG"
+          if gh run view "${{ github.run_id }}" --repo "${{ github.repository }}" --json jobs > "$RUN_JOBS_JSON" 2>/dev/null; then
+            # FAILED_JOBS names the reusable workflow's job IDs (e.g.
+            # `backend-unit (failure)`), not the display names `gh run view
+            # --json jobs` reports, so select every job that did not succeed.
+            FAILED_JOB_IDS=$(jq -r '.jobs[] | select(.conclusion == "failure" or .conclusion == "cancelled" or .conclusion == "timed_out") | .databaseId' "$RUN_JOBS_JSON" 2>/dev/null || true)
+            for JOB_ID in $FAILED_JOB_IDS; do
+              echo "  attribution: reading the tail of failed job ${JOB_ID}"
+              gh run view --repo "${{ github.repository }}" --job "$JOB_ID" --log 2>/dev/null | tail -n 400 >> "$ATTR_LOG" || true
+            done
+          else
+            echo "::warning::Could not list this run's jobs; attribution sees only the failed-step tail."
+          fi
+          : > "$PR_FILES_NDJSON"
           for NUM in $ADMITTED; do
+            FILES=""
+            if ! FILES=$(gh api "repos/${{ github.repository }}/pulls/$NUM/files?per_page=100" --paginate --jq '.[].filename' 2>/dev/null); then
+              echo "::warning::Could not list the changed files of PR #$NUM; it cannot be attributed this pass."
+              FILES=""
+            fi
+            printf '%s\n' "$FILES" | jq -R -s --argjson n "$NUM" '{($n|tostring): (split("\n") | map(select(length > 0)))}' >> "$PR_FILES_NDJSON"
+          done
+          if ! jq -s 'add // {}' "$PR_FILES_NDJSON" > "$PR_FILES_JSON" 2>/dev/null; then
+            printf '%s\n' '{}' > "$PR_FILES_JSON"
+          fi
+          ATTR_HELPER=".github/scripts/merge_train_attribute.py"
+          ATTR_MODE="fallback"
+          TARGETS="$ADMITTED"
+          if [ -f "$ATTR_HELPER" ] && python3 "$ATTR_HELPER" --log-file "$ATTR_LOG" --pr-files "$PR_FILES_JSON" > "$ATTR_JSON" 2> "$ATTR_ERR"; then
+            ATTRIBUTED=$(jq -r '(.attributed_prs // []) | map(tostring) | join(" ")' "$ATTR_JSON" 2>/dev/null || true)
+            if [ -n "$ATTRIBUTED" ]; then
+              ATTR_MODE="attributed"
+              TARGETS="$ATTRIBUTED"
+            fi
+          else
+            echo "::warning::The attribution helper could not analyse the failing logs; falling back to holding every admitted PR."
+          fi
+          ATTR_PATHS=$(jq -r '(.failure_paths // []) | join(", ")' "$ATTR_JSON" 2>/dev/null || true)
+          ATTR_SHAPES=$(jq -r '(.shapes // []) | join(", ")' "$ATTR_JSON" 2>/dev/null || true)
+          UNATTRIBUTED=""
+          for NUM in $ADMITTED; do
+            case " $TARGETS " in
+              *" $NUM "*) ;;
+              *) UNATTRIBUTED="${UNATTRIBUTED} #${NUM}" ;;
+            esac
+          done
+          if [ "$ATTR_MODE" = "attributed" ]; then
+            echo "Attribution: holding PR(s) ${TARGETS}; leaving admitted PR(s)${UNATTRIBUTED:- (none)} eligible for the next train."
+          else
+            echo "Attribution found nothing attributable (parsed shapes: ${ATTR_SHAPES:-none}); holding the WHOLE admitted batch: ${ADMITTED}"
+          fi
+          for NUM in $TARGETS; do
             if gh api -X POST "repos/${{ github.repository }}/issues/$NUM/labels" -f "labels[]=merge-queue-failed" > /dev/null 2>&1; then
               echo "  PR #$NUM: labelled merge-queue-failed."
             else
               echo "::warning::PR #$NUM: could not apply the merge-queue-failed label (continuing)."
             fi
-            BODY=$(printf '%s\n' \
-              "The merge train did not merge: combined-branch validation failed on failing job(s) **${FAILING}**." \
-              "" \
-              "This PR is one of the train's admitted PRs. Phase 1 does not bisect a validation failure, so every admitted PR carries this label; the innocent PRs are unblocked once the failure is resolved. Nothing was merged to \`main\`." \
-              "" \
-              "**Failing job(s):** ${FAILING}" \
-              "" \
-              "**Log tail (last 60 lines of the failed steps):**" \
-              "\`\`\`" \
-              "$LOG_TAIL" \
-              "\`\`\`" \
-              "" \
-              "Train branch: \`${TRAIN_BRANCH}\`" \
-              "" \
-              "Train run: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}")
+            if [ "$ATTR_MODE" = "attributed" ]; then
+              DETAIL=$(jq -r --arg n "$NUM" '
+                . as $root
+                | [ (.matched[$n] // [])[]
+                    | . as $p
+                    | "- `" + $p + "`"
+                      + ( ( (($root.file_prs[$p] // []) | map(select((tostring) != $n))) as $others
+                          | if ($others | length) > 0
+                            then " (also changed by admitted PR(s) " + ($others | map("#" + tostring) | join(", ")) + ")"
+                            else "" end ) ) ]
+                | join("\n")' "$ATTR_JSON" 2>/dev/null || true)
+              BODY=$(printf '%s\n' \
+                "The merge train did not merge: combined-branch validation failed on failing job(s) **${FAILING}**." \
+                "" \
+                "The failing job logs name file location(s) this PR changes, so this PR is one of the train PRs held for the label's one-hour cool-down. Nothing was merged to \`main\`." \
+                "" \
+                "**Failure location(s) this PR changes:**" \
+                "$DETAIL" \
+                "" \
+                "**Failing job(s):** ${FAILING}" \
+                "" \
+                "**Log tail (last 60 lines of the failed steps):**" \
+                "\`\`\`" \
+                "$LOG_TAIL" \
+                "\`\`\`" \
+                "" \
+                "Train branch: \`${TRAIN_BRANCH}\`" \
+                "" \
+                "Train run: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}")
+            else
+              BODY=$(printf '%s\n' \
+                "The merge train did not merge: combined-branch validation failed on failing job(s) **${FAILING}**." \
+                "" \
+                "Attribution could not map the failure to specific PRs from the failing logs, so every admitted PR in this train carries this label; the innocent PRs are unblocked once the failure is resolved. Nothing was merged to \`main\`." \
+                "" \
+                "**Failing job(s):** ${FAILING}" \
+                "" \
+                "**Log tail (last 60 lines of the failed steps):**" \
+                "\`\`\`" \
+                "$LOG_TAIL" \
+                "\`\`\`" \
+                "" \
+                "Train branch: \`${TRAIN_BRANCH}\`" \
+                "" \
+                "Train run: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}")
+            fi
             if gh pr comment "$NUM" --body "$BODY" > /dev/null 2>&1; then
               echo "  PR #$NUM: posted the validation-failure reason."
             else
               echo "::warning::PR #$NUM: could not post the validation-failure reason."
             fi
           done
+
+          {
+            echo "## Merge train failure triage"
+            echo ""
+            echo "- Mode: **${ATTR_MODE}**"
+            echo "- Failing job(s): ${FAILING}"
+            echo "- Admitted PR(s): ${ADMITTED}"
+            echo "- Held PR(s): ${TARGETS}"
+            if [ -n "$ATTR_PATHS" ]; then
+              echo "- Failure location(s) parsed (shapes: ${ATTR_SHAPES}): ${ATTR_PATHS}"
+            else
+              echo "- No failure location could be parsed from the failing job logs."
+            fi
+            echo ""
+            if [ "$ATTR_MODE" = "attributed" ]; then
+              echo "Attribution named the PR(s) whose changed files hold the failure location(s). The remaining admitted PR(s)${UNATTRIBUTED:- (none)} were left unlabelled so the next train can land them."
+            else
+              echo "Attribution found nothing attributable, so the WHOLE admitted batch was held and labelled (the safe fallback)."
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
+
           if [ -n "$DISPATCH_URL" ]; then
             BODY_PAYLOAD=$(jq -n \
               --arg repo "${{ github.repository }}" \
               --arg phase "ci-failure" \
               --arg branchName "$TRAIN_BRANCH" \
-              --arg merged_prs "$ADMITTED" \
+              --arg merged_prs "$TARGETS" \
               --arg failure_description "merge train validation failed (failing job(s): ${FAILING})" \
               --arg run_url "${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}" \
               '{repository: $repo, phase: $phase, branchName: $branchName, mergedPrs: $merged_prs, failureDescription: $failure_description, runUrl: $run_url}')

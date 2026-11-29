@@ -929,6 +929,58 @@ def test_landing_integrity_merge_chain_is_gated_on_the_stale_train_guard() -> No
     assert not violations, "the merge chain is not gated on the stale-train guard (FAR-2915):\n" + "\n".join(violations)
 
 
+# --- FAR-2915: a failed train is attributed to the PRs that broke it ---------
+#
+# Every admitted PR used to be labelled `merge-queue-failed` (a one-hour
+# admission cool-down) on any validation failure, so one bad pair froze the
+# whole batch, innocent PRs included. 2026-11-29: PR #3707 removed
+# `_require_library_collection_flag` from `library.py` while PR #3704 added calls
+# to it - each green alone, composed they fail mypy with `src/farna/api/routes/
+# library.py:3642: error: Name ... is not defined`. The triage now parses the
+# failing job logs for file locations, intersects them with each admitted PR's
+# changed files, and holds only the PRs it can implicate - falling back to the
+# whole admitted batch, and saying so, when nothing can be attributed.
+
+TRIAGE_FAILURE_STEP_NAME = "Triage build/validation failure"
+ATTRIBUTION_HELPER = ".github/scripts/merge_train_attribute.py"
+
+
+def test_failed_train_triage_attributes_the_label_but_never_silently() -> None:
+    """The triage must narrow what it labels from evidence, not from a guess.
+
+    Attribution is best effort and must never be the thing that loses the
+    signal: the default target set is the whole admitted batch, the helper is
+    invoked (and its absence tolerated), the PR file lists are fetched, and the
+    Branch Fixer dispatch carries the ATTRIBUTED set so it repairs what is at
+    fault. When attribution finds nothing the fallback labels everything.
+    """
+    steps = _merge_job_steps()
+    triage = _merge_step_named(steps, TRIAGE_FAILURE_STEP_NAME)
+    run = triage.get("run") or ""
+    violations: list[str] = []
+    if ATTRIBUTION_HELPER not in run:
+        violations.append(f"  {TRIAGE_FAILURE_STEP_NAME!r}: does not invoke {ATTRIBUTION_HELPER} - the failure is not attributed from evidence")
+    if "pulls/$NUM/files" not in run:
+        violations.append(f"  {TRIAGE_FAILURE_STEP_NAME!r}: does not fetch each admitted PR's changed files - attribution has nothing to intersect with")
+    if 'ATTR_MODE="fallback"' not in run:
+        violations.append(f"  {TRIAGE_FAILURE_STEP_NAME!r}: does not default to the fallback mode (labelling the whole admitted batch)")
+    if 'TARGETS="$ADMITTED"' not in run:
+        violations.append(f"  {TRIAGE_FAILURE_STEP_NAME!r}: does not default TARGETS to the whole admitted batch - a failed attribution would label nothing")
+    if "for NUM in $TARGETS; do" not in run:
+        violations.append(f"  {TRIAGE_FAILURE_STEP_NAME!r}: does not label the target set (it must iterate TARGETS, not ADMITTED directly)")
+    if "for NUM in $ADMITTED; do" not in run:
+        violations.append(f"  {TRIAGE_FAILURE_STEP_NAME!r}: does not iterate the admitted set at all - the fallback and the per-PR file fetch are gone")
+    if '--arg merged_prs "$TARGETS"' not in run:
+        violations.append(f"  {TRIAGE_FAILURE_STEP_NAME!r}: the Branch Fixer dispatch does not carry the attributed set (it must pass TARGETS as mergedPrs)")
+    if "mergedPrs:" not in run or "failureDescription:" not in run or "runUrl:" not in run:
+        violations.append(f"  {TRIAGE_FAILURE_STEP_NAME!r}: the dispatch payload lost a field the receiving pipeline expects (mergedPrs / failureDescription / runUrl)")
+    if "GITHUB_STEP_SUMMARY" not in run:
+        violations.append(f"  {TRIAGE_FAILURE_STEP_NAME!r}: does not summarise which attribution branch it took")
+    if 'if [ -f "$ATTR_HELPER" ]' not in run:
+        violations.append(f"  {TRIAGE_FAILURE_STEP_NAME!r}: does not tolerate a missing helper - attribution must never fail the pass")
+    assert not violations, "merge-queue.yml mis-attributes a failed train (FAR-2915):\n" + "\n".join(violations)
+
+
 def test_landing_integrity_tree_proof_certifies_the_landed_tree() -> None:
     """The landed main tree must be proven equal to the validated train tree.
 
