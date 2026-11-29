@@ -218,7 +218,9 @@ class TestBuildBundleFromLegacyWorkflow:
         assert entries["prd-ingestion"]["output_schema_id"] == str(input_schema.id)
         assert entries["requirements-writer"]["input_schema_id"] == str(input_schema.id)
         assert entries["requirements-writer"]["output_schema_id"] == str(output_schema.id)
+        assert isinstance(entries["weird"]["input_schema_id"], str)
         assert not entries["weird"]["input_schema_id"]
+        assert isinstance(entries["weird"]["output_schema_id"], str)
         assert not entries["weird"]["output_schema_id"]
 
     async def test_unresolvable_schema_slug_raises_naming_the_slug(self) -> None:

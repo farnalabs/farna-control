@@ -13,8 +13,8 @@ let a release publish when the shipped reference is:
 * not a ``@sha256:<64 lowercase hex>`` digest pin (a mutable tag is not a pin);
   or
 * not the published ``ghcr.io/farnalabs/farna-control/runner-opencode``
-  repository (a stale ``modulo-runner:opencode`` name or a different image
-  would pull the wrong thing, or nothing).
+  repository (a stale pre-rename image name or a different image would pull
+  the wrong thing, or nothing).
 
 Exit 0 when the shipped reference is valid, 1 otherwise. The offending value
 is always named in the failure message. Runs from the repo root in CI and

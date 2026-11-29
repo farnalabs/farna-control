@@ -247,8 +247,8 @@ class TestRealApplyPath:
         assert normalised["node_type"] == "sandbox_agent"
         assert not normalised["workspace_inputs"]
         # Raises ValueError if the recipe drifts into a managed-input shape the
-        # real apply rejects.
-        _validate_sandbox_managed_inputs_config(normalised)
+        # real apply rejects; it returns None when the shape is accepted.
+        assert _validate_sandbox_managed_inputs_config(normalised) is None
 
 
 class TestConnectorPayloadMerge:
