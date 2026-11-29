@@ -267,13 +267,6 @@ async def download_registry_primitive_endpoint(
 
     Increments the download count, verifies the signature and bundle integrity,
     and creates a local LibraryPrimitive record.
-
-    A registry download IS an import, so it honours the same FAR-1784 air-gap
-    guard as the workspace copy route: while air-gap mode is on, a cloud-coupled
-    ``integration`` (a connector type outside the curated capable set, including
-    one that declares no ``connector_type``) is refused with a 422 before any
-    library row is created, because the instance cannot prove it runs
-    in-perimeter. Off mode, and every non-integration primitive, is unchanged.
     """
     entry = get_registry_primitive(slug)
     if entry is None:
@@ -282,10 +275,23 @@ async def download_registry_primitive_endpoint(
             detail=f"Primitive '{slug}' not found",
         )
 
-    # Reuse the one air-gap import refusal rule (the service helper accepts any
-    # candidate exposing primitive_type/content_json/name, so it covers a raw
-    # registry entry as well as a LibraryPrimitive). Refuse BEFORE the download
-    # counter or any library row is touched.
+    # A registry download IS an import, so it honours the same FAR-1784
+    # air-gap guard as the workspace copy route: while air-gap mode is on, a
+    # cloud-coupled ``integration`` (a connector type outside the curated
+    # capable set, including one that declares no ``connector_type``) is
+    # refused with a 422 before any library row is created, because the
+    # instance cannot prove it runs in-perimeter. Off mode, and every
+    # non-integration primitive, is unchanged.
+    #
+    # This is a plain comment, not a docstring, on purpose: an endpoint
+    # docstring is serialised into the OpenAPI description, so extending it
+    # would change the generated frontend schema (frontend/src/lib/api/schema.ts)
+    # for a behaviour that needs no wire change.
+    #
+    # The service helper accepts any candidate exposing
+    # primitive_type/content_json/name, so it covers a raw registry entry as
+    # well as a LibraryPrimitive. Refuse BEFORE the download counter or any
+    # library row is touched.
     air_gap_refusal = air_gap_integration_import_refusal(entry)
     if air_gap_refusal is not None:
         raise HTTPException(
