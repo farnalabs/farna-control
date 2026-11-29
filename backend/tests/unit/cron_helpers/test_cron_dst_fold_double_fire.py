@@ -71,9 +71,7 @@ class TestAmbiguousHourIsServedOnce:
 
         advanced = compute_next_fire("30 1 * * *", after=first + timedelta(seconds=12), timezone=_NY_TZ)
 
-        assert advanced == datetime(2026, 11, 2, 6, 30, tzinfo=UTC), (
-            "the advance re-served the 01:30 wall time (second occurrence 06:30Z on 2026-11-01) instead of skipping to the next day"
-        )
+        assert advanced == datetime(2026, 11, 2, 6, 30, tzinfo=UTC), "the advance re-served the 01:30 wall time (second occurrence 06:30Z on 2026-11-01) instead of skipping to the next day"
 
     def test_daily_trigger_fires_once_per_wall_clock_day_across_fall_back(self) -> None:
         """A full loop across the transition: one fire per local date."""
