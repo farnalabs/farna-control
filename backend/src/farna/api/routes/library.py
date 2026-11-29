@@ -2339,6 +2339,7 @@ async def _select_template_agent_model_backend(
     session: AsyncSession,
     *,
     org_id: uuid.UUID,
+    primitive_name: str,
 ) -> uuid.UUID:
     """Choose the model backend a materialised companion agent will use.
 
@@ -2367,9 +2368,9 @@ async def _select_template_agent_model_backend(
                 "error": _CODE_MODEL_BACKEND_CHOICE_REQUIRED,
                 "detail": (
                     f"This organisation has {backends.total} model backends, so the new agent's backend cannot be chosen "
-                    f"automatically. Choose the one the agent should use at {_TEMPLATE_MODEL_BACKENDS_PATH}: keep only that "
-                    "backend configured, or create the 'Spec Implementer' agent yourself with it, then create the pipeline "
-                    "again (an existing same-name agent is bound automatically)."
+                    f"automatically. Choose the one the agent should use at {_TEMPLATE_MODEL_BACKENDS_PATH}, then either keep "
+                    f"only that backend configured or create the '{primitive_name}' agent yourself with it and create the "
+                    "pipeline again (an existing same-name agent is bound automatically)."
                 ),
             },
         )
@@ -2497,7 +2498,7 @@ async def _materialise_template_agent(
             detail={"error": _CODE_TEMPLATE_AGENT_INVALID, "detail": f"The library agent '{primitive_name}' cannot be created: {exc}"},
         ) from exc
 
-    model_backend_id = await _select_template_agent_model_backend(session, org_id=org_id)
+    model_backend_id = await _select_template_agent_model_backend(session, org_id=org_id, primitive_name=primitive_name)
     description = getattr(primitive, "description", None)
     if not isinstance(description, str) or not description:
         description = f"Created from the '{primitive_name}' library agent while installing a workflow."
