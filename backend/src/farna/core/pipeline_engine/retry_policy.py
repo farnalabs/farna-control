@@ -16,7 +16,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import random
-from typing import Any, Self
+from typing import Any
 
 from langgraph.errors import NodeCancelledError
 from opentelemetry import metrics as _otel_metrics
@@ -185,26 +185,6 @@ NO_OUTPUT_TRANSIENT_MAX_BUDGET_FRACTION = 0.5
 #: Total EXECUTION allowance for a transient no-output death: one extra
 #: attempt over the registry's deterministic cap of two.
 NO_OUTPUT_TRANSIENT_ATTEMPT_CAP = 3
-
-
-class _FailureClassCode(str):
-    """A canonical failure-class code that also carries the transient signal.
-
-    The executor's requeue callback (``_can_fenced_requeue``) receives only the
-    failure's canonical code — the frozen signature has no slot for the raised
-    exception. A ``str`` subclass lets ONE bit (the transient no-output verdict)
-    ride alongside the code without a second parameter AND without changing the
-    value the run records: the subclass IS the canonical dotted code, so every
-    DB / SSE / analytics write serialises it unchanged. A plain ``str`` that
-    loses the subclass degrades safely to the registry's deterministic cap.
-    """
-
-    transient_retry: bool
-
-    def __new__(cls, value: str, *, transient_retry: bool) -> Self:
-        obj = super().__new__(cls, value)
-        obj.transient_retry = transient_retry
-        return obj
 
 
 # ---------------------------------------------------------------------------
@@ -958,7 +938,7 @@ def _is_non_retryable_error_code(code: str | None) -> bool:
     return not spec.retryable
 
 
-def _failure_class_attempt_cap(code: str | None) -> int | None:
+def _failure_class_attempt_cap(code: str | None, *, transient_retry: bool = False) -> int | None:
     """The registry's per-class EXECUTION cap for *code*, or None (FAR-2562).
 
     A code with NO registry entry (or an entry carrying no ``max_attempts``) has
@@ -970,11 +950,11 @@ def _failure_class_attempt_cap(code: str | None) -> int | None:
     (``sandbox.no_output_json``).
 
     FAR-2929: the ``sandbox.no_output_json`` cap is raised by one execution
-    (deterministic two -> transient three) when the code object carries the
-    transient verdict (``_FailureClassCode.transient_retry``). The verdict is
-    produced by ``sandbox_failure_error_code`` from the raw signal the runner
-    records on the failure, so this function stays pure over its input; a plain
-    string (no verdict) keeps the registry's deterministic cap.
+    (deterministic two -> transient three) when *transient_retry* is True. That
+    verdict comes from the runner's raw signal via
+    :func:`sandbox_failure_transient_retry`, passed as an EXPLICIT argument so
+    it cannot be lost through a string round-trip; the code itself stays a plain
+    ``str`` and every DB / SSE / analytics write is unchanged.
     """
     if not code:
         return None
@@ -982,7 +962,7 @@ def _failure_class_attempt_cap(code: str | None) -> int | None:
     spec = ERROR_CODE_REGISTRY.get(canonical)
     if spec is None:
         return None
-    if spec.max_attempts is not None and canonical == _CODE_SANDBOX_NO_OUTPUT_JSON and getattr(code, "transient_retry", False):
+    if spec.max_attempts is not None and canonical == _CODE_SANDBOX_NO_OUTPUT_JSON and transient_retry:
         return max(spec.max_attempts, NO_OUTPUT_TRANSIENT_ATTEMPT_CAP)
     return spec.max_attempts
 
@@ -1008,6 +988,7 @@ def _can_fenced_requeue(
     error_code: str | None = None,
     *,
     failure_class_code: str | None = None,
+    transient_retry: bool = False,
 ) -> bool:
     """Can a transient node failure be fenced back to ``pending`` for a retry?
 
@@ -1032,13 +1013,22 @@ def _can_fenced_requeue(
     multiplied by the transport budget. ``None`` (no cap) leaves the decision
     exactly as it was.
 
-    Both additions NARROW when the fence fires — they never weaken it: every
+    ``transient_retry`` (FAR-2929) is the EXPLICIT transient no-output verdict
+    (see :func:`sandbox_failure_transient_retry`): it raises only the
+    ``sandbox.no_output_json`` cap by one execution. It is a real argument, not
+    a bit smuggled through the code string, so a plain-str round-trip can never
+    silently disable it and it can never leak onto another class.
+
+    All three additions NARROW when the fence fires — they never weaken it: every
     existing invariant (claim token, fencing, script lease, idempotency) still
     applies.
     """
     if _is_non_retryable_error_code(error_code):
         return False
-    if _attempt_cap_reached(_failure_class_attempt_cap(failure_class_code), execution_attempt_count):
+    if _attempt_cap_reached(
+        _failure_class_attempt_cap(failure_class_code, transient_retry=transient_retry),
+        execution_attempt_count,
+    ):
         return False
     return execution_attempt_count < retries and not superseded and not stalled and script_lease_ok and graph_idempotent
 
@@ -1162,16 +1152,27 @@ def sandbox_failure_error_code(exc: Any) -> str:
     never to ``harness.unknown``, which would be a regression for an
     unclassified sandbox failure.
 
-    FAR-2929: for the capped no-output class, the returned code is a
-    ``_FailureClassCode`` carrying the transient verdict read from the raw
-    signal the runner recorded on *exc*. The string VALUE is unchanged (so the
-    run's error code, analytics bucketing and read surfaces are identical);
-    only the policy's cap lookup reads the extra bit.
+    Always a plain ``str`` — the FAR-2929 transient verdict is NOT smuggled
+    through the code object (that would be lost by a str round-trip); it travels
+    as the explicit ``_can_fenced_requeue(..., transient_retry=...)`` argument,
+    resolved by :func:`sandbox_failure_transient_retry`.
     """
-    code = LEGACY_ALIASES.get(type(exc).__name__, _CODE_SANDBOX_NO_OUTPUT_JSON)
-    if code == _CODE_SANDBOX_NO_OUTPUT_JSON and _no_output_signal_is_transient(exc):
-        return _FailureClassCode(code, transient_retry=True)
-    return code
+    return LEGACY_ALIASES.get(type(exc).__name__, _CODE_SANDBOX_NO_OUTPUT_JSON)
+
+
+def sandbox_failure_transient_retry(exc: Any) -> bool:
+    """Whether *exc* is a TRANSIENT ``sandbox.no_output_json`` death (FAR-2929).
+
+    The explicit verdict the requeue gate and the terminal cap read, resolved
+    from the raw signal the runner records on the failure. True only for the
+    capped no-output class — every subclass with its own canonical code keeps
+    its own cap, and a failure carrying no (or a non-transient) signal is
+    deterministic. Never raises.
+    """
+    canonical = LEGACY_ALIASES.get(type(exc).__name__, _CODE_SANDBOX_NO_OUTPUT_JSON)
+    if canonical != _CODE_SANDBOX_NO_OUTPUT_JSON:
+        return False
+    return _no_output_signal_is_transient(exc)
 
 
 __all__ = [
@@ -1194,7 +1195,6 @@ __all__ = [
     "_RETRY_BACKOFF_JITTER_FRACTION",
     "_RETRY_POLICY_EVENTS",
     "RunRetryPolicyError",
-    "_FailureClassCode",
     "_attempt_cap_reached",
     "_attempt_cap_reason",
     "_attempt_capped_failure_detail",
@@ -1222,4 +1222,5 @@ __all__ = [
     "retry_backoff_seconds",
     "retry_policy_applies",
     "sandbox_failure_error_code",
+    "sandbox_failure_transient_retry",
 ]

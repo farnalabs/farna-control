@@ -90,7 +90,7 @@ if TYPE_CHECKING:
 
 import typing
 
-from farna.core.agent_event_evidence import parse_step_finish_evidence
+from farna.core.agent_event_evidence import _event_part, parse_step_finish_evidence
 from farna.core.capability_scope import filter_run_context_scope
 from farna.core.cost_controller.breakdown.constants import (
     MAX_REPORTABLE_BAND_USD,
@@ -658,16 +658,30 @@ _MAX_ERROR_MSG = 500
 # (`_sanitize_detail(..., limit=5000)`) and the `runs.error_detail`
 # Text column (widened from String(5000) by migration 0199), so the diagnostic is never truncated away.
 #
-# FAR-2929: the agent STDOUT tail is widened (1024 -> 2048) and the raw
-# read-back snippet narrowed (512 -> 384). The model-fallback log the
-# pipeline command now tails is written through the command's merged
-# stdout/stderr into the drained log, so its tail arrives in the stdout
-# section — 1024 chars could cut a multi-line fallback ladder mid-way.
-# Worst case (all sections full) is ~4.7 KB, still under the 5000-char surface.
-_NO_OUTPUT_LOG_TAIL = 1024
-_NO_OUTPUT_STDERR_TAIL = 1024
+# FAR-2929: the live sandbox command merges stderr into stdout
+# (`(cmd) > agent.log 2>&1`), so the model-fallback log the pipeline tails
+# arrives in the STDOUT section — the separately captured stderr is normally
+# EMPTY on that path (it is retained only for a non-redirected provider). The
+# stdout section is therefore the one that carries the fallback ladder.
+#
+# The section caps are sized so the WORST-CASE message (longest exit-code
+# width + longest classified cause + bounded sandbox id + every section at its
+# cap including a truncation marker) stays comfortably under the 5000-char
+# write/read cap EVEN AFTER the two stock executor prefixes are prepended
+# (`"Sandbox node failed (transient) after retries exhausted: "`, side 57, and
+# the ~301-char `_attempt_capped_failure_detail` prefix). The previous caps
+# summed to ~5.0 KB and clipped the read-back section; these leave headroom.
+# The stdout tail is the one WIDENED section (1024 -> 2048) so it can carry a
+# multi-line model-fallback ladder; the others are narrowed (log 1024 -> 832,
+# stderr 1536 -> 768, read-back 512 -> 256).
+_NO_OUTPUT_LOG_TAIL = 832
+_NO_OUTPUT_STDERR_TAIL = 768
 _NO_OUTPUT_STDOUT_TAIL = 2048
-_NO_OUTPUT_RAW_SNIPPET = 384
+_NO_OUTPUT_RAW_SNIPPET = 256
+#: Upper bound on the sandbox id rendered into a diagnostic message. E2B ids
+#: are far shorter; the bound makes the worst-case message length PROVABLE
+#: (an unbounded provider-controlled id would defeat the cap arithmetic).
+_NO_OUTPUT_SANDBOX_ID_MAX = 128
 
 _OUTPUT_READ_TIMEOUT = 30.0  # max seconds to wait for sandbox output after command times out
 # FAR-487: the E2B sandbox LIFETIME must outlast the runner's command timeout.
@@ -1206,10 +1220,6 @@ def _attach_recovered_token_usage(exc: BaseException, raw_output: str | None) ->
         setattr(exc, RECOVERED_TOKEN_USAGE_ATTR, recovered)
 
 
-#: FAR-2929: the opencode JSONL event type that closes one model step.
-_STEP_FINISH_EVENT_TYPE = "step_finish"
-
-
 def _agent_produced_a_step(raw_output: str | None) -> bool:
     """True when the retained agent stream carries at least one ``step_finish``.
 
@@ -1218,22 +1228,19 @@ def _agent_produced_a_step(raw_output: str | None) -> bool:
     died (the FAR-2929 incident showed exactly one step, then an exit). An
     empty / non-agent stream proves nothing ran.
 
-    Cheap substring pre-filter, then a JSON parse per candidate line — bounded
-    by the retention window and fail-open (a malformed line is skipped; this
-    never raises and never changes the failure).
+    Parsed through the shared leaf's ``_event_part`` guard rather than a local
+    ``json.loads``: a pathologically nested line makes ``json.loads`` raise
+    ``RecursionError`` (a ``RuntimeError``, NOT a ``ValueError``), and this runs
+    while the transient signal is being attached BEFORE the typed
+    ``SandboxNodeFailedError`` is raised — an uncaught ``RecursionError`` there
+    would replace the real failure. ``_event_part`` already treats a
+    ``RecursionError`` as an unusable line, so the typed failure survives.
+    Bounded and fail-open: non-str input, malformed lines and non-dict payloads
+    are all skipped and this never raises.
     """
     if not isinstance(raw_output, str):
         return False
-    for line in raw_output.splitlines():
-        if _STEP_FINISH_EVENT_TYPE not in line:
-            continue
-        try:
-            event = json.loads(line)
-        except (TypeError, ValueError):
-            continue
-        if isinstance(event, dict) and event.get("type") == _STEP_FINISH_EVENT_TYPE:
-            return True
-    return False
+    return any(_event_part(line) is not None for line in raw_output.splitlines())
 
 
 def _attach_no_output_transient_signal(
@@ -2224,12 +2231,15 @@ def _build_no_output_message(
     unreadable / invalid JSON — FAR-487), then bounded tails ordered by
     diagnostic value — the best-effort E2B log
     tail FIRST (the only place the kill reason lives), then the captured agent
-    stderr and stdout (agent errors typically sit at the END of stderr), and
-    any raw bytes read back from output.json (the invalid-JSON case) LAST.
-    Section caps are sized so the whole message stays under the sanitizer's
-    hard cap (5000 chars) AND the executor's terminal-fail write surface
-    (`_sanitize_detail(..., limit=5000)`) and the `runs.error_detail`
-    String(5000) column, so the diagnostic is never truncated away.
+    stderr and stdout (the command merges stderr into stdout with ``2>&1``, so
+    the model-fallback tail normally lands in the STDOUT section and the stderr
+    section is usually empty), and any raw bytes read back from output.json (the
+    invalid-JSON case) LAST. Section caps are sized so the whole message stays
+    under the sanitizer's hard cap (5000 chars) AND the executor's
+    terminal-fail write surface (`_sanitize_detail(..., limit=5000)`) and the
+    `runs.error_detail` String(5000) column, so the diagnostic — including the
+    read-back section — is never truncated away. The sandbox id is bounded so
+    that worst-case length is provable rather than provider-controlled.
     Downstream error-detail sanitization (``sanitize_error_text``) strips control
     chars and redacts secrets; this just keeps the WHY visible within the
     sanitizer's hard cap.
@@ -2244,7 +2254,7 @@ def _build_no_output_message(
     if cause:
         parts.append(cause)
     if isinstance(sandbox_id, str) and sandbox_id:
-        parts.append(f"sandbox id: {sandbox_id}")
+        parts.append(f"sandbox id: {sandbox_id[:_NO_OUTPUT_SANDBOX_ID_MAX]}")
     log_tail_cap = _bounded_tail(log_tail, _NO_OUTPUT_LOG_TAIL)
     if log_tail_cap:
         parts.append("--- sandbox log tail ---")
@@ -2288,7 +2298,7 @@ def _build_schema_failure_message(
 
     parts = [f"Sandbox agent output failed declared output schema validation: {schema_exc}"]
     if isinstance(sandbox_id, str) and sandbox_id:
-        parts.append(f"sandbox id: {sandbox_id}")
+        parts.append(f"sandbox id: {sandbox_id[:_NO_OUTPUT_SANDBOX_ID_MAX]}")
     log_tail_cap = _bounded_tail(log_tail, _NO_OUTPUT_LOG_TAIL)
     if log_tail_cap:
         parts.append("--- sandbox log tail ---")
@@ -13529,12 +13539,16 @@ async def _sandbox_reject_unusable_output(
         # from the FULL pre-truncation source, then raw_output is
         # truncated for storage (inside the builder).
         #
-        # FAR-2929: the captured STDERR is included too. The pipeline command
-        # tails the model-fallback log onto stderr, and stderr is where a
-        # non-redirected provider keeps the agent's fatal lines; dropping it
-        # here dropped the whole diagnostic from the retained marker the moment
-        # the sandbox was destroyed.
-        _raw_parts = [p for p in (_normalize_marker_text(raw_output), agent_stdout_raw, agent_stderr_raw) if p]
+        # FAR-2929: the captured STDERR is included too, as a BOUNDED tail at
+        # the FRONT. The live command merges stderr into stdout (``2>&1``), so
+        # the model-fallback tail normally arrives in the stdout section and the
+        # separately captured stderr is usually empty — but a non-redirected
+        # provider keeps its fatal lines on stderr. The marker's ``raw_output``
+        # is HEAD-truncated, so a stderr tail appended LAST (after a large
+        # stdout) was cut entirely; placing its bounded tail first guarantees
+        # the diagnostic survives the head truncation.
+        _stderr_marker_tail = _bounded_tail(agent_stderr_raw, _NO_OUTPUT_STDERR_TAIL)
+        _raw_parts = [p for p in (_stderr_marker_tail, _normalize_marker_text(raw_output), agent_stdout_raw) if p]
         _raw_combined = "\n".join(_raw_parts)
         if output_json is None:
             _parse_error = output_read_error or "output.json is empty or JSON null"

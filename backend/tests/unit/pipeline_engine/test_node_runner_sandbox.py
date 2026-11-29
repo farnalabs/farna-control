@@ -14,6 +14,7 @@ import time
 import urllib.request
 import uuid
 from pathlib import Path
+from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -23,6 +24,11 @@ from farna.core.pipeline_engine.event_broker import get_registry
 from farna.core.pipeline_engine.node_runner import (
     _E2B_SANDBOX_USD_PER_HOUR,
     _MAX_ARTIFACT_LOG,
+    _NO_OUTPUT_LOG_TAIL,
+    _NO_OUTPUT_RAW_SNIPPET,
+    _NO_OUTPUT_SANDBOX_ID_MAX,
+    _NO_OUTPUT_STDERR_TAIL,
+    _NO_OUTPUT_STDOUT_TAIL,
     SandboxNodeFailedError,
     _compute_sandbox_cost,
     _configure_stall_detector,
@@ -1821,7 +1827,7 @@ async def test_no_output_json_message_is_bounded_for_huge_stdout():
         await fn(_run_state())
 
     message = str(excinfo.value)
-    # log tail (1024) + stderr (1024) + stdout (2048) + raw (384) caps + headers.
+    # log tail (832) + stderr (768) + stdout (2048) + raw (256) caps + headers.
     # The WHOLE message must stay under 5000 so it survives BOTH the
     # sanitizer's hard cap and the executor's terminal-fail write surface
     # (`_sanitize_detail("...: " + msg, limit=5000)`) + the String(5000)
@@ -2054,6 +2060,148 @@ def test_no_output_message_retains_the_fallback_and_stdout_tail_in_the_capped_de
     )
     assert fallback_marker in detail
     assert stdout_marker in detail
+
+
+def test_agent_produced_a_step_handles_non_str_malformed_non_dict_and_hostile_lines():
+    """FAR-2929: the step probe is total — non-str input, malformed JSONL, a
+    non-dict payload and a pathologically nested line all degrade to False
+    (never raising; a raise here would replace the typed failure)."""
+    from farna.core.pipeline_engine.node_runner import _agent_produced_a_step
+
+    deep = "[" * 20_000 + '"step_finish"' + "]" * 20_000
+    assert _agent_produced_a_step(None) is False
+    assert _agent_produced_a_step(123) is False
+    assert _agent_produced_a_step("") is False
+    assert _agent_produced_a_step('{"type":"step_finish",') is False
+    assert _agent_produced_a_step('["step_finish"]') is False
+    assert _agent_produced_a_step('"step_finish"') is False
+    assert _agent_produced_a_step(deep) is False
+    # A genuine (part-bearing) step_finish is detected after the hostile noise.
+    step = '{"type":"step_finish","part":{"tokens":{"input":1,"output":1,"total":2}}}'
+    assert _agent_produced_a_step(f"{deep}\n{step}\n") is True
+
+
+def test_attach_no_output_transient_signal_handles_unknown_and_non_positive_budget():
+    """FAR-2929: an unknown elapsed, a non-positive/unknown/bool timeout all
+    record ``budget_fraction=None`` (read as NOT transient); a valid pair
+    records elapsed/budget."""
+    from farna.core.pipeline_engine.node_runner import _attach_no_output_transient_signal
+    from farna.core.pipeline_engine.retry_policy import NO_OUTPUT_TRANSIENT_SIGNAL_ATTR
+
+    def _fraction(*, elapsed: Any, timeout: Any) -> Any:
+        exc = SandboxNodeFailedError("no output")
+        _attach_no_output_transient_signal(exc, stdout_raw="", elapsed_seconds=elapsed, sandbox_timeout=timeout)
+        return getattr(exc, NO_OUTPUT_TRANSIENT_SIGNAL_ATTR)["budget_fraction"]
+
+    assert _fraction(elapsed=10.0, timeout=100) == pytest.approx(0.1)
+    assert _fraction(elapsed=10.0, timeout=0) is None
+    assert _fraction(elapsed=10.0, timeout=-5) is None
+    assert _fraction(elapsed=10.0, timeout=None) is None
+    assert _fraction(elapsed=10.0, timeout=True) is None
+    assert _fraction(elapsed=None, timeout=100) is None
+    assert _fraction(elapsed=True, timeout=100) is None
+
+
+def test_no_output_message_worst_case_fits_the_write_cap_in_full():
+    """FAR-2929: the longest classified cause, a 200-char sandbox id and every
+    section full still fit under 5000 — so the read-back section is not clipped
+    by the terminal write, and the clearance survives the longer capped prefix."""
+    from farna.core.pipeline_engine.executor import _sanitize_detail
+    from farna.core.pipeline_engine.node_runner import _build_no_output_message
+    from farna.core.pipeline_engine.retry_policy import NO_OUTPUT_TRANSIENT_ATTEMPT_CAP, _attempt_capped_failure_detail
+
+    sandbox_id = "ID_" + "q" * 250
+    message = _build_no_output_message(
+        exit_code=-2147483648,
+        stdout_raw="z" * 200_000,
+        stderr_raw="s" * 200_000,
+        sandbox_id=sandbox_id,
+        read_raw="y" * 200_000,
+        read_error="E" * 200,
+        log_tail="l" * 200_000,
+    )
+    assert len(message) < 5_000
+    assert message.count("--- output.json read") == 1
+    # The over-long sandbox id is bounded to the documented cap.
+    assert f"sandbox id: {sandbox_id[:_NO_OUTPUT_SANDBOX_ID_MAX]}" in message
+    assert sandbox_id not in message
+    # The WHOLE diagnostic, read-back included, survives the shorter stock prefix.
+    prefix = "Sandbox node failed (transient) after retries exhausted: "
+    assert _sanitize_detail(prefix + message, limit=5000) == prefix + message
+    # ... and the ~301-char capped-detail prefix does not clip the read-back tail.
+    capped = _attempt_capped_failure_detail(
+        "sandbox.no_output_json",
+        SandboxNodeFailedError(message),
+        NO_OUTPUT_TRANSIENT_ATTEMPT_CAP,
+        NO_OUTPUT_TRANSIENT_ATTEMPT_CAP,
+    )
+    assert "--- output.json read" in capped
+    assert capped.endswith("y" * 256)
+
+
+@pytest.mark.parametrize(
+    ("kwarg", "cap"),
+    [
+        ("log_tail", _NO_OUTPUT_LOG_TAIL),
+        ("stderr_raw", _NO_OUTPUT_STDERR_TAIL),
+        ("stdout_raw", _NO_OUTPUT_STDOUT_TAIL),
+        ("read_raw", _NO_OUTPUT_RAW_SNIPPET),
+    ],
+)
+def test_no_output_cap_boundaries_keep_a_marker_just_inside_and_drop_it_just_outside(kwarg, cap):
+    """FAR-2929: pin each section's EXACT cap. A marker that starts exactly at
+    the retained window's first char survives; one char later it is dropped.
+    This is cap-sensitive: with the old (wrong) caps the "just outside" marker
+    would still fall inside a wider window and appear — the test would fail."""
+    from farna.core.pipeline_engine.node_runner import _build_no_output_message
+
+    marker = f"<<{kwarg}-cap-boundary>>"
+
+    def _section(*, inside: bool) -> str:
+        tail = cap - len(marker) + (0 if inside else 1)
+        return "p" * 40 + marker + "B" * tail
+
+    def _render(*, inside: bool) -> str:
+        kwargs: dict[str, Any] = {
+            "exit_code": 0,
+            "stdout_raw": "",
+            "stderr_raw": "",
+            "sandbox_id": "sbx-cap",
+            "read_raw": "",
+            "log_tail": "",
+        }
+        kwargs[kwarg] = _section(inside=inside)
+        return _build_no_output_message(**kwargs)
+
+    assert marker in _render(inside=True)
+    assert marker not in _render(inside=False)
+
+
+async def test_no_output_json_deep_jsonl_line_does_not_replace_the_typed_failure():
+    """FAR-2929: a hostile deeply-nested JSONL line (json.loads raises
+    RecursionError) must not escape while the transient signal is attached
+    before the raise — the typed SandboxNodeFailedError still surfaces, and a
+    valid step AFTER the hostile line is still seen."""
+    from farna.core.pipeline_engine.retry_policy import NO_OUTPUT_TRANSIENT_SIGNAL_ATTR
+
+    node_def = _base_node_def(timeout_seconds=30)
+    fn = make_sandbox_agent_fn(node_def)
+    depth = 20_000
+    deep = "[" * depth + '"step_finish"' + "]" * depth
+    step = '{"type":"step_finish","part":{"tokens":{"input":1,"output":1,"total":2}}}'
+    sandbox = await _completed_sandbox(0, stdout=f"{deep}\n{step}\n")
+    sandbox.sandbox_id = "sbx-deep"
+
+    with (
+        patch("e2b.AsyncSandbox.create", new=AsyncMock(return_value=sandbox)),
+        patch("farna.core.pipeline_engine.node_runner._read_log_tail_via_provider", new=AsyncMock(return_value="")),
+        pytest.raises(SandboxNodeFailedError) as excinfo,
+    ):
+        await fn(_run_state())
+
+    assert "no parseable output.json" in str(excinfo.value)
+    signal = getattr(excinfo.value, NO_OUTPUT_TRANSIENT_SIGNAL_ATTR)
+    assert signal["partial_step"] is True
 
 
 async def test_read_log_tail_via_provider_returns_empty_without_api_key(monkeypatch):

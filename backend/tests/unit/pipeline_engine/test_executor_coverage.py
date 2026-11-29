@@ -95,11 +95,13 @@ from farna.core.pipeline_engine.retry_policy import (
     NO_OUTPUT_TRANSIENT_ATTEMPT_CAP,
     NO_OUTPUT_TRANSIENT_MAX_BUDGET_FRACTION,
     NO_OUTPUT_TRANSIENT_SIGNAL_ATTR,
+    _attempt_cap_reason,
     _failure_event_matches,
-    _FailureClassCode,
     _get_otel_meter,
+    _no_output_signal_is_transient,
     _retry_delay_bucket,
     sandbox_failure_error_code,
+    sandbox_failure_transient_retry,
 )
 from farna.core.pipeline_engine.runaway_protection import RunawayRunError
 
@@ -1608,7 +1610,7 @@ def test_attempt_capped_failure_detail_never_claims_retries_exhausted():
 # ---------------------------------------------------------------------------
 
 
-def _no_output_failure_with_signal(*, partial_step: bool, budget_fraction: float | None) -> SandboxNodeFailedError:
+def _no_output_failure_with_signal(*, partial_step: bool, budget_fraction: Any) -> SandboxNodeFailedError:
     """A no-output failure carrying the runner's raw transient signal."""
     exc = SandboxNodeFailedError("agent produced no output", node_id="node-a")
     setattr(exc, NO_OUTPUT_TRANSIENT_SIGNAL_ATTR, {"partial_step": partial_step, "budget_fraction": budget_fraction})
@@ -1619,11 +1621,12 @@ def test_transient_no_output_raises_the_cap_to_three():
     """FAR-2929: an early no-output WITH a completed step is transient, so the
     registry's deterministic two-execution cap is raised by exactly one."""
     exc = _no_output_failure_with_signal(partial_step=True, budget_fraction=0.05)
-    code = sandbox_failure_error_code(exc)
-    assert _failure_class_attempt_cap(code) == NO_OUTPUT_TRANSIENT_ATTEMPT_CAP
     # The VALUE is unchanged — the run's recorded error code must not drift.
-    assert code == "sandbox.no_output_json"
-    assert isinstance(code, _FailureClassCode)
+    assert sandbox_failure_error_code(exc) == "sandbox.no_output_json"
+    assert sandbox_failure_transient_retry(exc) is True
+    assert _failure_class_attempt_cap("sandbox.no_output_json", transient_retry=True) == NO_OUTPUT_TRANSIENT_ATTEMPT_CAP
+    # The default (no explicit verdict) keeps the deterministic cap.
+    assert _failure_class_attempt_cap("sandbox.no_output_json") == 2
 
 
 def test_deterministic_no_output_keeps_the_two_attempt_cap():
@@ -1631,37 +1634,48 @@ def test_deterministic_no_output_keeps_the_two_attempt_cap():
     full_budget = _no_output_failure_with_signal(partial_step=True, budget_fraction=0.99)
     no_step = _no_output_failure_with_signal(partial_step=False, budget_fraction=0.05)
     unknown = SandboxNodeFailedError("agent produced no output", node_id="node-a")
-    assert _failure_class_attempt_cap(sandbox_failure_error_code(full_budget)) == 2
-    assert _failure_class_attempt_cap(sandbox_failure_error_code(no_step)) == 2
-    assert _failure_class_attempt_cap(sandbox_failure_error_code(unknown)) == 2
+    for exc in (full_budget, no_step, unknown):
+        assert sandbox_failure_transient_retry(exc) is False
+        assert _failure_class_attempt_cap(sandbox_failure_error_code(exc)) == 2
 
 
 def test_transient_no_output_threshold_is_inclusive_at_the_boundary():
     at_bound = _no_output_failure_with_signal(partial_step=True, budget_fraction=NO_OUTPUT_TRANSIENT_MAX_BUDGET_FRACTION)
     past_bound = _no_output_failure_with_signal(partial_step=True, budget_fraction=NO_OUTPUT_TRANSIENT_MAX_BUDGET_FRACTION + 0.01)
-    assert _failure_class_attempt_cap(sandbox_failure_error_code(at_bound)) == NO_OUTPUT_TRANSIENT_ATTEMPT_CAP
-    assert _failure_class_attempt_cap(sandbox_failure_error_code(past_bound)) == 2
+    assert sandbox_failure_transient_retry(at_bound) is True
+    assert sandbox_failure_transient_retry(past_bound) is False
+
+
+def test_transient_verdict_rejects_none_and_bool_budget_fraction():
+    """An unknown (None) or non-numeric (bool) budget fraction is NOT transient."""
+    none_fraction = _no_output_failure_with_signal(partial_step=True, budget_fraction=None)
+    bool_fraction = _no_output_failure_with_signal(partial_step=True, budget_fraction=True)
+    for exc in (none_fraction, bool_fraction):
+        assert _no_output_signal_is_transient(exc) is False
+        assert sandbox_failure_transient_retry(exc) is False
+        assert _failure_class_attempt_cap(sandbox_failure_error_code(exc)) == 2
+
+
+def test_transient_verdict_is_only_for_the_no_output_class():
+    """A subclass with its OWN canonical code is never transient (FAR-1887)."""
+    from farna.core.pipeline_engine.node_runner import SandboxQueueTimeoutError
+
+    exc = SandboxQueueTimeoutError("queue timeout", node_id="node-a")
+    setattr(exc, NO_OUTPUT_TRANSIENT_SIGNAL_ATTR, {"partial_step": True, "budget_fraction": 0.05})
+    assert sandbox_failure_transient_retry(exc) is False
+    assert _failure_class_attempt_cap(sandbox_failure_error_code(exc), transient_retry=True) is None
 
 
 def test_can_fenced_requeue_grants_three_executions_for_transient_no_output():
     """Attempts 1 and 2 both requeue (three total executions); attempt 3 is out."""
-    code = sandbox_failure_error_code(_no_output_failure_with_signal(partial_step=True, budget_fraction=0.05))
-    granted = [count for count in range(1, 7) if _can_fenced_requeue(count, 5, False, False, True, True, failure_class_code=code)]
+    granted = [count for count in range(1, 7) if _can_fenced_requeue(count, 5, False, False, True, True, failure_class_code="sandbox.no_output_json", transient_retry=True)]
     assert granted == [1, 2]
-
-
-def test_can_fenced_requeue_keeps_one_retry_for_deterministic_no_output():
-    """CONTROL: the same failure without the transient signal stays at one retry."""
-    code = sandbox_failure_error_code(_no_output_failure_with_signal(partial_step=True, budget_fraction=0.99))
-    granted = [count for count in range(1, 7) if _can_fenced_requeue(count, 5, False, False, True, True, failure_class_code=code)]
-    assert granted == [1]
 
 
 def test_transient_signal_never_bypasses_the_non_retryable_provider_gate():
     """FAR-1800 is untouched: a non-retryable provider refusal still refuses on
-    the FIRST attempt, even when a transient no-output class code rides along."""
-    code = sandbox_failure_error_code(_no_output_failure_with_signal(partial_step=True, budget_fraction=0.05))
-    assert _can_fenced_requeue(0, 5, False, False, True, True, error_code="model.insufficient_funds", failure_class_code=code) is False
+    the FIRST attempt, even when the transient verdict rides along."""
+    assert _can_fenced_requeue(0, 5, False, False, True, True, error_code="model.insufficient_funds", failure_class_code="sandbox.no_output_json", transient_retry=True) is False
 
 
 def test_attempt_capped_failure_detail_names_the_transient_allowance():
@@ -1694,6 +1708,27 @@ def test_attempt_capped_failure_detail_names_the_deterministic_evidence():
     )
     assert "completed no step" in no_step
     assert "12% of its node budget" in no_step
+
+
+def test_attempt_cap_reason_falls_back_for_other_classes_and_missing_signal():
+    """A non-no-output class, or a no-output failure with NO signal, keeps the
+    original deterministic wording (neither can claim a transient retry)."""
+    other_class = _attempt_cap_reason("sandbox.queue_timeout", SandboxNodeFailedError("q"), 2)
+    assert other_class == "a further attempt re-hits the same deterministic fault"
+    no_signal = _attempt_cap_reason("sandbox.no_output_json", SandboxNodeFailedError("no output"), 2)
+    assert no_signal == "a further attempt re-hits the same deterministic fault"
+    wrong_shape = SandboxNodeFailedError("no output")
+    setattr(wrong_shape, NO_OUTPUT_TRANSIENT_SIGNAL_ATTR, "not-a-dict")
+    assert _attempt_cap_reason("sandbox.no_output_json", wrong_shape, 2) == "a further attempt re-hits the same deterministic fault"
+
+
+def test_attempt_cap_reason_names_an_unknown_budget_share():
+    """A bool/None budget fraction is rendered as an unknown share, never 0%."""
+    for fraction in (None, True):
+        exc = _no_output_failure_with_signal(partial_step=True, budget_fraction=fraction)
+        reason = _attempt_cap_reason("sandbox.no_output_json", exc, 2)
+        assert "an unknown share" in reason
+        assert "deterministic" in reason
 
 
 # ---------------------------------------------------------------------------
