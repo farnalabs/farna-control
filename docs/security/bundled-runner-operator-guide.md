@@ -99,6 +99,65 @@ later at container-create. To pin a different image yourself, self-build it
 (`deploy/docker/runner-opencode.Dockerfile`), set its digest on the profile, and
 it becomes operator-owned.
 
+### Air-gapped installation
+
+An air-gapped deployment must have the exact runner image available on the
+Docker engine before it starts a `sandbox_agent` run. Pre-load an exported
+image archive on that engine:
+
+```bash
+docker load --input runner-opencode.tar
+```
+
+Alternatively, copy the image into a registry reachable from the deployment
+and set the environment profile's `image_ref` to that mirror repository at the
+same immutable digest. A mirror reference is operator-owned, so the shipped
+template does not overwrite it or report it as template drift. Keep the digest
+unchanged when mirroring; changing the repository is acceptable, changing the
+content under the digest is not.
+
+The compose overlay's `bundled-runner` target is a build target, not an offline
+image source. `deploy/docker/runner-opencode.Dockerfile` starts from the
+pinned Debian base image and downloads these build inputs:
+
+- Debian `apt` metadata and the packages `ca-certificates`, `curl`, `git`,
+  `gnupg2`, `jq`, `openssh-client`, `procps`, `tini`, `unzip`, `vim-tiny`,
+  `wget`, and `xz-utils`.
+- The NodeSource signing key and the `https://deb.nodesource.com/node_22.x`
+  Debian repository, followed by the `nodejs` package.
+- The pinned `opencode-ai@${OPENCODE_VERSION}` npm package. npm lifecycle
+  scripts are disabled during installation; the Dockerfile then runs that
+  exact package's `postinstall.mjs` to install the native binary.
+
+The Dockerfile itself does not make an offline build possible. A build in an
+air-gapped environment needs an internal mirror or cache for the pinned base
+image, Debian packages, NodeSource repository/key, and npm package and its
+postinstall downloads. The simpler alternative is to build in a connected
+build environment, export the resulting image, transfer it through the
+approved channel, and load it with `docker load`. Do not treat the committed
+all-zero release placeholder as a usable image digest: it is deliberately not
+published and dispatch refuses it.
+
+For an air-gapped profile, set the explicit no-egress policy:
+
+```yaml
+network_policy: none
+```
+
+This provisions the workspace with Docker `--network=none` (loopback only).
+It is an explicit per-profile opt-in; the default remains egress-permitted.
+The policy prevents workspace egress at runtime, but it does not make image
+builds, image transfer, registry access, or host operations offline. Plan those
+operations separately before enabling the profile.
+
+Digest ownership is part of the installation procedure. Keep the shipped
+first-party digest only when the engine has that exact image. If you mirror or
+self-build, record the resulting immutable digest in the profile and retain the
+exported archive or mirror as the local source of truth. Re-seed or apply the
+shipped template only when you intend to accept a newly shipped first-party
+digest; applying it to a template-owned row advances that row, while an
+operator-owned mirror or self-built reference remains unchanged.
+
 ## 4. The seeded profile
 
 Every org gets a **"Bundled Runner (Docker)"** environment profile at
@@ -207,6 +266,35 @@ A system cron sweeps labelled workspace containers every 5 min:
 4. Docker-marked acceptance suite (requires a live engine):
    `uv run pytest tests/docker -m docker -W "error::pytest.PytestUnraisableExceptionWarning" --disable-warnings` from `backend/`
    (`FARNA_CONTROL_RUNNER_DIND_TESTS=1` adds the dind engine-kill strip, ~560 MB).
+
+### Air-gapped verification checklist
+
+Use these checks alongside steps 1-4. Skip any step whose tooling must pull an
+image or reach a registry, and run the local substitutes below:
+
+1. Confirm the image is present on the engine at the expected digest:
+   `docker image inspect <repository>@sha256:<digest>` returns data and names
+   the same digest you recorded on the profile. Use the loaded archive or the
+   mirror reference, not the all-zero placeholder.
+2. Start one `sandbox_agent` node on the air-gapped profile and confirm the
+   workspace container is created from that image with the hardening config
+   (read-only rootfs, dropped caps, uid 1001) and reaches a running state
+   without a registry pull.
+3. With `network_policy: none`, confirm the workspace starts with
+   `--network=none` (`docker inspect` reports `"NetworkMode": "none"`),
+   completes a script-mode node that needs no egress, and streams and collects
+   output.json as usual.
+4. Re-run original step 3 (kill mid-exec): the node still fails RETRYABLE on
+   the air-gapped engine, with no fabricated zero exit.
+5. Confirm the health probe reads the same pinned image as present (the
+   Runners page strip shows healthy; see §10) so a missing local image is
+   visible before a run is dispatched.
+
+These steps show the runner works with a locally loaded image and no workspace
+egress. They do not prove a deny-all-egress acceptance run. This document has
+not been exercised against a full host-level firewall that denies every
+outbound connection for the backend, workers, and engine; treat that as a
+separate validation before you claim an air-gapped deployment is proven.
 
 ## 8. Remote engine
 
