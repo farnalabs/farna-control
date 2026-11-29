@@ -101,7 +101,7 @@ bash farna-control-install.sh
 
 # Pinned: install a release selected from the release assets
 curl -fsSL 'https://<your-domain>/install.sh?version=<X.Y.Z>' -o farna-control-install.sh
-VERSION=bundle-v<X.Y.Z> bash farna-control-install.sh
+VERSION='bundle-v<X.Y.Z>' bash farna-control-install.sh
 ```
 
 For any given release, the release assets are the authority on which versions

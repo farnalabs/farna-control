@@ -49,9 +49,9 @@ GitHub path in your docs:
 curl -fsSL https://<your-domain>/install.sh -o farna-control-install.sh
 bash farna-control-install.sh
 
-# Pinned: the installer as it shipped in a release named by the release assets
+# Pinned: the installer script and bundle as they shipped in a release
 curl -fsSL 'https://<your-domain>/install.sh?version=<X.Y.Z>' -o farna-control-install.sh
-bash farna-control-install.sh
+VERSION='bundle-v<X.Y.Z>' bash farna-control-install.sh
 ```
 
 The pinned form maps `version=X.Y.Z` to the release tag `bundle-v<X.Y.Z>`, the
