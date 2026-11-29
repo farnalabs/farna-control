@@ -493,6 +493,7 @@
     "post /api/v1/libraries/{primitive_id}/adapt",
     "post /api/v1/libraries/{primitive_id}/create-lifecycle-map",
     "post /api/v1/libraries/{primitive_id}/create-pipeline",
+    "post /api/v1/libraries/{primitive_id}/onboarding-pipeline",
     "post /api/v1/libraries/{primitive_id}/ratings",
     "post /api/v1/libraries/{primitive_id}/ratings/abuse",
     "post /api/v1/libraries/{primitive_id}/restore",
