@@ -68,10 +68,11 @@
         <form v-if="passwordEnabled" @submit.prevent="handleLogin" class="rounded-xl border bg-card p-6 space-y-4 shadow-sm">
           <div class="space-y-2">
             <label for="org-login-email" class="text-sm font-medium">{{ $t('common.email') }}</label>
-            <input id="org-login-email"
+            <Input id="org-login-email"
               v-model="email"
               type="text"
-              class="input-teal w-full rounded-md border border-input bg-background px-3 py-2 text-sm"
+              variant="auth"
+              class="w-full rounded-md border border-input bg-background px-3 py-2 text-sm"
               placeholder="admin@example.com"
               required
               data-testid="org-login-email"
@@ -86,10 +87,11 @@
                 data-testid="org-login-last-used-password"
               >{{ $t('views.LoginView.used_last_time') }}</span>
             </div>
-            <input id="org-login-password"
+            <Input id="org-login-password"
               v-model="password"
               type="password"
-              class="input-teal w-full rounded-md border border-input bg-background px-3 py-2 text-sm"
+              variant="auth"
+              class="w-full rounded-md border border-input bg-background px-3 py-2 text-sm"
               :placeholder="$t('views.LoginView.enter_your_password')"
               required
               data-testid="org-login-password"
@@ -142,6 +144,7 @@ import { setAccessToken } from '../lib/api/client'
 import { setMustChangePassword } from '../lib/mustChangePassword'
 import type { components } from '../lib/api/schema'
 import SsoBrandMark from '../components/SsoBrandMark.vue'
+import Input from '../components/ui/Input.vue'
 import LogoMark from '../components/LogoMark.vue'
 import ErrorAlert from '../components/shared/ErrorAlert.vue'
 import { normaliseSsoErrorCode, ssoErrorI18nKey } from '../lib/ssoError'

@@ -5,6 +5,7 @@ import Select from '../../shared/AppSelect.vue'
 import ErrorAlert from '../../shared/ErrorAlert.vue'
 import EmptyState from '../../shared/EmptyState.vue'
 import DataCard from '../../ui/DataCard.vue'
+import Checkbox from '../../ui/Checkbox.vue'
 import { useApi } from "../../../composables/useApi";
 import type { ParameterPort, ParameterPortType } from "../../../types/pipeline";
 
@@ -314,20 +315,23 @@ async function detectPlaceholders() {
 </Select>
         </div>
         <div class="flex items-center gap-2">
-          <input aria-label="checkbox"
-            v-model="form.required"
-            type="checkbox"
-            class="h-4 w-4 rounded border-gray-300 text-node-port focus:ring-node-port"
+          <Checkbox bare
+            aria-label="checkbox"
+            :model-value="form.required"
+            control-class="h-4 w-4 rounded border-gray-300 text-node-port focus:ring-node-port"
+            @update:model-value="form.required = $event"
           />
           <label for="portdefinitionpanel-field-2" class="text-xs text-muted-foreground">{{ $t('components.pipeline.composite.PortDefinitionPanel.required') }}</label>
         </div>
         <div v-if="form.type === 'string'" class="flex items-center gap-2">
-          <input id="portdefinitionpanel-field-2"
-            v-model="form.multiline"
-            type="checkbox"
-            class="h-4 w-4 rounded border-gray-300 text-node-port focus:ring-node-port"
+          <Checkbox id="portdefinitionpanel-field-2"
+            :model-value="form.multiline"
+            :label="$t('components.pipeline.composite.PortDefinitionPanel.multiline')"
+            wrapper-class="flex items-center gap-2"
+            label-class="text-xs text-muted-foreground"
+            control-class="h-4 w-4 rounded border-gray-300 text-node-port focus:ring-node-port"
+            @update:model-value="form.multiline = $event"
           />
-          <span class="text-xs text-muted-foreground">{{ $t('components.pipeline.composite.PortDefinitionPanel.multiline') }}</span>
         </div>
         <div v-if="form.type !== 'boolean'">
           <label for="portdefinitionpanel-field-1" class="mb-1 block text-xs font-medium text-muted-foreground"

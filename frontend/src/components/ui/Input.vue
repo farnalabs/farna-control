@@ -1,6 +1,7 @@
 <template>
   <InputText
     v-bind="attrs"
+    :class="[attrs.class, variantClass]"
     :id="resolvedId"
     :model-value="textValue"
     :type="type"
@@ -25,13 +26,27 @@ import InputText from 'primevue/inputtext'
 import { computed } from 'vue'
 import { resolveAutocomplete, useFieldControl } from '../../composables/useFieldControl'
 
-// Attributes and listeners (data-testid, maxlength, readonly, class, @blur,
-// @input, @keydown, ...) are forwarded explicitly so the Field-owned id,
-// description and invalid state can be merged in without fighting Vue's
-// automatic attribute inheritance.
+/*
+ * Two shapes (FAR-2909):
+ *   - `default` - the plain InputText wrapper: PrimeVue's own field styling.
+ *   - `auth`    - the pre-auth login fields' treatment (formerly the
+ *     `.input-teal` class in `style.css`): a box-shadow/border-colour
+ *     transition and a `:focus-visible` ring. It is painted from this SFC's
+ *     scoped style block, NOT a utility class, for the same reason `Button`'s
+ *     app-token variants are: a `@layer components` rule (where `.input-teal`
+ *     lived) loses to PrimeVue's `@layer primevue` component CSS, so the focus
+ *     border and shadow have to win on specificity as well as layer. The scoped
+ *     rules (`.p-inputtext.ui-input-auth`, plus the scope attribute Vue adds)
+ *     outrank `.p-inputtext:enabled:focus`.
+ *
+ * Callers keep their layout utilities (`w-full px-3 py-2 text-sm`);
+ * `variant` only owns the focus treatment.
+ */
 defineOptions({ inheritAttrs: false })
 
-const props = defineProps<{
+type InputVariant = 'default' | 'auth'
+
+const props = withDefaults(defineProps<{
   modelValue?: string | number | null
   modelModifiers?: { number?: boolean }
   type?: string
@@ -43,7 +58,16 @@ const props = defineProps<{
   min?: string | number
   max?: string | number
   step?: string | number
-}>()
+  variant?: InputVariant
+}>(), {
+  variant: 'default',
+})
+
+/**
+ * The class that selects the scoped auth rules. `undefined` for `default`, so
+ * the rendered class attribute is exactly what the caller passed.
+ */
+const variantClass = computed(() => (props.variant === 'auth' ? 'ui-input-auth' : undefined))
 
 const emit = defineEmits<{
   (e: 'update:modelValue', value: string | number | null): void
@@ -75,3 +99,30 @@ function onUpdate(value: string | undefined) {
   emit('update:modelValue', next)
 }
 </script>
+
+<style scoped>
+/*
+ * `variant="auth"` - the login fields' focus treatment, reproduced from the
+ * retired `.input-teal` rule in `style.css` (same transition, border colour and
+ * 1px ring). Two classes beat PrimeVue's `.p-inputtext:enabled:focus`; the
+ * scoped attribute adds another step. PrimeVue emits its CSS inside
+ * `@layer primevue` (FAR-2817), while an SFC style block is unlayered, so this
+ * also wins on layer where both declare the same property.
+ */
+.p-inputtext.ui-input-auth {
+  transition: box-shadow 200ms var(--ease-out), border-color 200ms var(--ease-out);
+}
+
+.p-inputtext.ui-input-auth:focus-visible {
+  /*
+   * The app's global focus outline (`@layer base`). PrimeVue's own
+   * `.p-inputtext:enabled:focus` would replace it with its tokenised ring, so
+   * the auth variant restates it to keep the focus state the login fields had
+   * before adoption: the app outline plus the 1px teal shadow below.
+   */
+  outline: 2px solid hsla(var(--ring) / 0.8);
+  outline-offset: 2px;
+  border-color: hsla(var(--ring) / 0.6);
+  box-shadow: 0 0 0 1px hsla(var(--ring) / 0.3);
+}
+</style>

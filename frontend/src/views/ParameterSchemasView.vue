@@ -244,24 +244,22 @@
                       />
                       </div>
                       <div class="flex items-end gap-2 pb-1">
-                        <label class="flex items-center gap-1.5 text-sm cursor-pointer">
-<input
-                          type="checkbox"
-                          v-model="param.required"
-                          class="h-4 w-4 rounded border-gray-300"
+                        <Checkbox
+                          :model-value="param.required"
+                          :label="$t('views.ParameterSchemasView.param_required')"
+                          wrapper-class="flex items-center gap-1.5 text-sm cursor-pointer"
+                          control-class="h-4 w-4 rounded border-gray-300"
                           :data-testid="`paramschema-param-required-${idx}`"
+                          @update:model-value="param.required = $event"
                         />
-                        {{ $t('views.ParameterSchemasView.param_required') }}
-                        </label>
-                        <label v-if="param.type === 'string'" class="flex items-center gap-1.5 text-sm cursor-pointer">
-                          <input
-                            type="checkbox"
-                            v-model="param.multiline"
-                            class="h-4 w-4 rounded border-gray-300"
-                            :data-testid="`paramschema-param-multiline-${idx}`"
-                          />
-                          {{ $t('views.ParameterSchemasView.param_multiline') }}
-                        </label>
+                        <Checkbox v-if="param.type === 'string'"
+                          :model-value="param.multiline"
+                          :label="$t('views.ParameterSchemasView.param_multiline')"
+                          wrapper-class="flex items-center gap-1.5 text-sm cursor-pointer"
+                          control-class="h-4 w-4 rounded border-gray-300"
+                          :data-testid="`paramschema-param-multiline-${idx}`"
+                          @update:model-value="param.multiline = $event"
+                        />
                       </div>
                     </div>
                     <div v-if="param.type === 'number'" class="grid grid-cols-2 gap-3">
@@ -763,6 +761,7 @@ import Notice from '../components/shared/Notice.vue'
 import EmptyState from '../components/shared/EmptyState.vue'
 import PageHeader from '../components/shared/PageHeader.vue'
 import BaseCard from '../components/ui/BaseCard.vue'
+import Checkbox from '../components/ui/Checkbox.vue'
 import CardHeader from '../components/ui/CardHeader.vue'
 import AppSelect from '../components/shared/AppSelect.vue'
 import Button from '../components/ui/Button.vue'

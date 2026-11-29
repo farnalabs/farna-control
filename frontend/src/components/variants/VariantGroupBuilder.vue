@@ -55,17 +55,17 @@
       </div>
 
       <div v-if="selectedPipelineId" class="space-y-1">
-        <label class="flex items-center gap-2 text-sm">
-          <input
-            id="variant-builder-degraded-evals"
-            v-model="degradedEvals"
-            data-testid="variant-builder-degraded-evals"
-            type="checkbox"
-            class="h-4 w-4 rounded border-input"
-            aria-describedby="variant-builder-degraded-evals-help"
-          />
-          <span class="font-medium">{{ $t('views.variantCreator.degraded_evals_label') }}</span>
-        </label>
+        <Checkbox
+          id="variant-builder-degraded-evals"
+          :model-value="degradedEvals"
+          :label="$t('views.variantCreator.degraded_evals_label')"
+          data-testid="variant-builder-degraded-evals"
+          aria-describedby="variant-builder-degraded-evals-help"
+          wrapper-class="flex items-center gap-2 text-sm"
+          label-class="font-medium"
+          control-class="h-4 w-4 rounded border-input"
+          @update:model-value="degradedEvals = $event"
+        />
         <p id="variant-builder-degraded-evals-help" class="text-xs text-muted-foreground">
           {{ $t('views.variantCreator.degraded_evals_help') }}
         </p>
@@ -305,6 +305,7 @@ import EmptyState from '../shared/EmptyState.vue'
 import Select from '../shared/AppSelect.vue'
 import { formatApiError } from '../../lib/api/formatError'
 import DataCard from '../ui/DataCard.vue'
+import Checkbox from '../ui/Checkbox.vue'
 
 const props = defineProps<{
   initialPipelineId?: string | null
