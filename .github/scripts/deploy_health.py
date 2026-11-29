@@ -178,7 +178,9 @@ INPUT_CLASSIFICATION: tuple[InputClassification, ...] = (
 )
 
 #: Inputs a tick may not be scored HEALTHY without.
-REQUIRED_INPUTS: frozenset[str] = frozenset(spec.input_name for spec in INPUT_CLASSIFICATION if spec.classification == REQUIRED)
+REQUIRED_INPUTS: frozenset[str] = frozenset(
+    spec.input_name for spec in INPUT_CLASSIFICATION if spec.classification == REQUIRED
+)
 
 #: Verdict fields that are NOT a directly-measured input: derived from the
 #: classified inputs, configuration, or supplied by the caller. A field that is
@@ -266,15 +268,26 @@ class Verdict:
         if not self.stale:
             return ""
         if self.age_hours is None:
-            return f"production is serving {self.prod_sha} (behind origin/main {self.main_sha}) but its build timestamp is missing or unparseable, so staleness cannot be confirmed against the {self.grace_hours}h grace window"
-        return f"production is serving {self.prod_sha}, built {self.age_hours}h ago (>= {self.grace_hours}h grace), while origin/main HEAD is {self.main_sha}"
+            return (
+                f"production is serving {self.prod_sha} (behind origin/main {self.main_sha}) "
+                "but its build timestamp is missing or unparseable, so staleness cannot be "
+                f"confirmed against the {self.grace_hours}h grace window"
+            )
+        return (
+            f"production is serving {self.prod_sha}, built {self.age_hours}h ago "
+            f"(>= {self.grace_hours}h grace), while origin/main HEAD is {self.main_sha}"
+        )
 
     def _failure_condition(self) -> str:
         if self.consecutive_failures < self.failure_threshold:
             return ""
         latest = self.last_failed.get("sha") or "unknown"
         title = self.last_failed.get("title") or ""
-        return f"the Deploy: Staging + Prod workflow has {self.consecutive_failures} consecutive failed runs (threshold {self.failure_threshold}, over the last {self.runs_considered} completed runs); latest failure {latest} {title}".strip()
+        return (
+            f"the Deploy: Staging + Prod workflow has {self.consecutive_failures} consecutive "
+            f"failed runs (threshold {self.failure_threshold}, over the last "
+            f"{self.runs_considered} completed runs); latest failure {latest} {title}".strip()
+        )
 
     def _failure_stages_condition(self) -> str:
         if not self.failure_stages:
@@ -285,19 +298,31 @@ class Verdict:
         """Name a partial read that stands alongside a confirmed bad condition."""
         if self.healthy is not False or not self.missing_inputs:
             return ""
-        return "this tick is a PARTIAL READ: required input(s) missing (" + ", ".join(self.missing_inputs) + "), so no all-clear follows from it"
+        return (
+            "this tick is a PARTIAL READ: required input(s) missing ("
+            + ", ".join(self.missing_inputs)
+            + "), so no all-clear follows from it"
+        )
 
     def _default_reason(self) -> str:
         if self.healthy is None:
             if self.missing_inputs:
-                return "deploy health could not be evaluated this cycle: required input(s) missing (" + ", ".join(self.missing_inputs) + "), so this partially readable tick is UNKNOWN rather than healthy"
+                return (
+                    "deploy health could not be evaluated this cycle: required input(s) missing ("
+                    + ", ".join(self.missing_inputs)
+                    + "), so this partially readable tick is UNKNOWN rather than healthy"
+                )
             return "deploy health could not be evaluated this cycle (no deploy-run or production metadata was readable)"
         if self.healthy is False:
             # A caller-measured unhealthy condition that the shared pair
             # cannot express must never fall through to the healthy
             # sentence below.
             return self.summary or "an unnamed deploy-health condition is unmet"
-        return f"all measured deploy-health conditions are healthy: production is within the {self.grace_hours}h grace window and fewer than {self.failure_threshold} consecutive deploy runs have failed"
+        return (
+            "all measured deploy-health conditions are healthy: production is within the "
+            f"{self.grace_hours}h grace window and fewer than {self.failure_threshold} consecutive "
+            "deploy runs have failed"
+        )
 
     @property
     def reason(self) -> str:
@@ -402,6 +427,7 @@ def _stage_for_job_name(job_name: str) -> str | None:
 
 
 JOB_TO_STAGE: dict[str, str] = {
+
     # Job id: deploy-throttle (skip-vs-deploy decision; blocks the run)
     "Deploy throttle (batch deploys)": "deploy_throttle",
     # Job ids: backend-lint / backend-unit / frontend-checks (pre-deploy checks)
@@ -849,7 +875,10 @@ def build_email(
         detail = verdict.summary or f"production is current at {verdict.prod_sha}"
         subject = f"[Farna Control] DEPLOY HEALTH RECOVERED: {detail}"
         headline = "Deploy health has RECOVERED."
-        action_line = verdict.recovery_detail or ("Production now serves the latest evaluated build and the deploy workflow is not in a consecutive-failure streak. No action needed; this email closes the earlier alert.")
+        action_line = verdict.recovery_detail or (
+            "Production now serves the latest evaluated build and the deploy workflow is not in a "
+            "consecutive-failure streak. No action needed; this email closes the earlier alert."
+        )
     else:
         bits: list[str] = []
         if verdict.consecutive_failures:
@@ -859,7 +888,11 @@ def build_email(
         detail = ", ".join(bits) if bits else (verdict.summary or "condition met")
         subject = f"[Farna Control] DEPLOY HEALTH UNHEALTHY: {detail}"
         headline = "Deploy health is UNHEALTHY."
-        action_line = f'Investigate the deploy pipeline: {deploy_url}\nIf no deploy is in flight, force one: gh workflow run "Deploy: Staging + Prod" --ref main -f force_deploy=true'
+        action_line = (
+            f"Investigate the deploy pipeline: {deploy_url}\n"
+            'If no deploy is in flight, force one: gh workflow run "Deploy: Staging + Prod" '
+            "--ref main -f force_deploy=true"
+        )
 
     lines = [
         headline,
@@ -868,10 +901,17 @@ def build_email(
         f"  {verdict.reason}",
         "",
         "Figures:",
-        (f"  Consecutive failed deploy runs : {verdict.consecutive_failures} (threshold {verdict.failure_threshold}, over the last {verdict.runs_considered} completed runs)"),
+        (
+            f"  Consecutive failed deploy runs : {verdict.consecutive_failures} "
+            f"(threshold {verdict.failure_threshold}, over the last {verdict.runs_considered} completed runs)"
+        ),
         f"  Production build SHA          : {verdict.prod_sha} (build timestamp {verdict.prod_build_ts})",
         f"  origin/main HEAD              : {verdict.main_sha}",
-        (f"  Production build age          : {verdict.age_hours}h (grace {verdict.grace_hours}h)" if verdict.age_hours is not None else f"  Production build age          : unknown (grace {verdict.grace_hours}h)"),
+        (
+            f"  Production build age          : {verdict.age_hours}h (grace {verdict.grace_hours}h)"
+            if verdict.age_hours is not None
+            else f"  Production build age          : unknown (grace {verdict.grace_hours}h)"
+        ),
         "",
         "Evaluated every 30 minutes; a single failed deploy never alerts.",
         "",
@@ -946,7 +986,10 @@ def _cmd_evaluate(args: argparse.Namespace) -> int:
         print(f"::error::DEPLOY HEALTH UNHEALTHY: {verdict.reason}")
     elif verdict.healthy is None:
         missing = ", ".join(verdict.missing_inputs) or "none readable"
-        print(f"::warning::Deploy health could not be evaluated this cycle - required input(s) missing: {missing}. A partially readable tick is UNKNOWN, never healthy (FAR-2159).")
+        print(
+            "::warning::Deploy health could not be evaluated this cycle - required input(s) missing: "
+            f"{missing}. A partially readable tick is UNKNOWN, never healthy (FAR-2159)."
+        )
     else:
         print(f"::notice::Deploy health OK: {verdict.reason}")
     return 0
