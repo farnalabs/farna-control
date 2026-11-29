@@ -765,6 +765,27 @@ def test_dispatch_unbound_exception_class_name_maps_to_its_own_code():
     assert SandboxDispatchUnboundError.__name__ in LEGACY_ALIASES
 
 
+def test_air_gap_substrate_refused_exception_class_name_maps_to_dispatch_unbound():
+    """``AirGapSubstrateRefusedError`` (a ``SandboxDispatchUnboundError``
+    subclass raised at dispatch when the air-gap substrate boundary is breached)
+    publishes its own class name via ``type(exc).__name__``. It must resolve to
+    ``sandbox.dispatch_unbound`` — never ``harness.unknown`` / "Unknown error",
+    which is what the raw subclass name resolved to before this alias."""
+    raw_name = "AirGapSubstrateRefusedError"
+    assert map_legacy_code(raw_name) == "sandbox.dispatch_unbound"
+    assert map_legacy_code(raw_name) != "harness.unknown"
+    assert LEGACY_ALIASES[raw_name] == "sandbox.dispatch_unbound"
+    assert raw_name not in ERROR_CODE_REGISTRY
+    assert not error_code_map_conflicts()
+    # Pin the alias to the REAL exception class, so a rename without an
+    # LEGACY_ALIASES update fails here rather than silently dropping air-gap
+    # refusals back into the ``harness.unknown`` slice.
+    from farna.core.bundled_runner.runner_dispatch import AirGapSubstrateRefusedError
+
+    assert AirGapSubstrateRefusedError.__name__ == raw_name
+    assert AirGapSubstrateRefusedError.__name__ in LEGACY_ALIASES
+
+
 def test_dispatch_unbound_code_is_registered_terminal_and_config_classed():
     """Registry integrity for ``sandbox.dispatch_unbound``: a deterministic
     profile/binding refusal like its sibling ``sandbox.tier_refused`` — config
