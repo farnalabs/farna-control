@@ -1546,6 +1546,11 @@ async def test_legacy_predicate_raises_on_an_unset_org_context(
     async with db_engine.connect() as conn:
         transaction = await conn.begin()
         try:
+            # The raising form only raises while the GUC has never been defined on
+            # this backend; after any set_config it reads back as ''. Check that
+            # first so an instrumented shared engine is reported as such (FAR-2905).
+            preset = (await conn.execute(text("SELECT current_setting('app.organisation_id', true)"))).scalar()
+            assert preset is None, f"a fresh db_engine connection already defines app.organisation_id as {preset!r}: something instrumented the shared engine"
             await conn.execute(text(f"ALTER POLICY rls_org_isolation ON public.onboarding_progress USING {_LEGACY_ONBOARDING_PROGRESS_PREDICATE}"))
             await conn.execute(text(f'SET LOCAL ROLE "{non_superuser_role}"'))
             with pytest.raises(DBAPIError) as raised:
