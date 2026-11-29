@@ -918,6 +918,7 @@ async def test_materialise_template_agent_copies_the_primitive_content() -> None
     assert kwargs["required_environment_capabilities"] == ["egress:github"]
     assert kwargs["retry_policy"] == {"max_retries": 2}
     assert kwargs["token_budget"] == 5000
+    assert kwargs["evals"] is None
     assert kwargs["model_backend_id"] == backend_id
     # The primitive is persisted in this org, so provenance is recorded.
     assert kwargs["library_id"] == primitive.id
@@ -957,6 +958,42 @@ async def test_materialise_template_agent_rejects_a_primitive_without_a_prompt()
     assert detail["error"] == "template_agent_invalid"
     assert "Broken Agent" in detail["detail"]
     create_agent_mock.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_materialise_template_agent_pins_schema_slug_divergence() -> None:
+    """A sibling schema slug is not invented without installing its schema row."""
+    from farna.api.routes.library import _materialise_template_agent
+
+    primitive = MagicMock()
+    primitive.id = uuid.uuid4()
+    primitive.name = "Requirements Writer"
+    primitive.description = "Writes requirements."
+    primitive.content_json = {
+        "prompt_template": "Write requirements",
+        "input_schema": "prd-input",
+        "output_schema": "requirements-output",
+        "evals": [{"name": "quality"}],
+    }
+    created = MagicMock(id=uuid.uuid4())
+
+    with (
+        patch("farna.api.routes.library.get_primitive_by_slug", new=AsyncMock(return_value=primitive)),
+        patch("farna.api.routes.library.list_agents_by_name", new=AsyncMock(return_value=[])),
+        patch(
+            "farna.api.routes.library.list_model_backends",
+            new=AsyncMock(return_value=_one_backend_page(org_id=uuid.uuid4(), backend_id=uuid.uuid4())),
+        ),
+        patch("farna.api.routes.library.get_library_primitive", new=AsyncMock(return_value=None)),
+        patch("farna.api.routes.library.create_agent", new=AsyncMock(return_value=created)) as create_agent_mock,
+        patch("farna.api.routes.library.append_audit_event", new=AsyncMock()),
+    ):
+        await _materialise_template_agent(AsyncMock(), org_id=uuid.uuid4(), account_id=uuid.uuid4(), slug="requirements-writer")
+
+    kwargs = create_agent_mock.await_args.kwargs
+    assert kwargs["input_schema_id"] is None
+    assert kwargs["output_schema_id"] is None
+    assert kwargs["evals"] == [{"name": "quality"}]
 
 
 @pytest.mark.asyncio
@@ -1276,3 +1313,107 @@ def test_create_pipeline_from_template_strips_declared_policy_gate(client: TestC
     assert resp.status_code == 201
     assert all("policy_gate" not in node for node in pipeline.graph_nodes_json)
     assert "policy_gate declaration(s) stripped when installing pipeline template" in caplog.text
+
+
+def test_create_pipeline_denied_agent_create_creates_no_agent(client: TestClient) -> None:
+    """FAR-2891 review: ``pipeline.create`` alone must not create an agent.
+
+    A scoped key holding ``pipeline.create`` but not ``agent.create`` must be
+    refused before anything is materialised, so the agent authorization
+    boundary cannot be bypassed through the create-pipeline path.
+    """
+    from farna.api.main import app as _app
+    from farna.auth.dependencies import get_current_tenant_user
+
+    scoped_principal = TenantPrincipal(
+        username="scoped-key",
+        organisation_id=_ORG_ID,
+        account_id=_USER_ID,
+        org_role="admin",
+        key_grants=frozenset({"pipeline.create"}),
+    )
+    _app.dependency_overrides[get_current_tenant_user] = lambda: scoped_principal
+    try:
+        with (
+            patch("farna.api.dependencies.resolve_authz_enforce", new=AsyncMock(return_value=True)),
+            patch("farna.api.routes.library.get_primitive", new=AsyncMock()) as get_primitive_mock,
+            patch("farna.api.routes.library.create_pipeline", new=AsyncMock()) as create_pipeline_mock,
+            patch("farna.api.routes.library.create_agent", new=AsyncMock()) as create_agent_mock,
+            patch("farna.api.routes.library.set_rls_org"),
+            patch("farna.api.routes.library.set_rls_user_context"),
+        ):
+            resp = client.post(f"/api/v1/libraries/{uuid.uuid4()}/create-pipeline", json={})
+    finally:
+        _app.dependency_overrides.pop(get_current_tenant_user, None)
+
+    assert resp.status_code == 403, resp.text
+    assert "agent.create" in resp.text
+    create_agent_mock.assert_not_awaited()
+    create_pipeline_mock.assert_not_awaited()
+    get_primitive_mock.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_select_template_agent_model_backend_honours_a_declared_backend() -> None:
+    """An org-local primitive's declared backend is used without a 422 guess."""
+    from farna.api.routes.library import _select_template_agent_model_backend
+
+    org_id = uuid.uuid4()
+    declared = MagicMock()
+    declared.id = uuid.uuid4()
+    declared.organisation_id = org_id
+    declared.tier = "native"
+
+    with (
+        patch("farna.api.routes.library.get_model_backend", new=AsyncMock(return_value=declared)),
+        patch("farna.api.routes.library.list_model_backends", new=AsyncMock()) as list_mock,
+    ):
+        chosen = await _select_template_agent_model_backend(AsyncMock(), org_id=org_id, primitive_name="Spec Implementer", declared_model_backend_id=declared.id)
+
+    assert chosen == declared.id
+    list_mock.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_select_template_agent_model_backend_ignores_unusable_declared_backend() -> None:
+    """A declared backend from another org / in_dev tier falls back to the count."""
+    from farna.api.routes.library import _select_template_agent_model_backend
+
+    declared = MagicMock()
+    declared.organisation_id = uuid.uuid4()
+    declared.tier = "native"
+    several = PageResult(items=[MagicMock(id=uuid.uuid4()), MagicMock(id=uuid.uuid4())], total=2, page=1, page_size=2)
+
+    with (
+        patch("farna.api.routes.library.get_model_backend", new=AsyncMock(return_value=declared)),
+        patch("farna.api.routes.library.list_model_backends", new=AsyncMock(return_value=several)),
+        pytest.raises(HTTPException) as excinfo,
+    ):
+        await _select_template_agent_model_backend(AsyncMock(), org_id=uuid.uuid4(), primitive_name="Spec Implementer", declared_model_backend_id=declared.id)
+
+    assert excinfo.value.status_code == 422
+    assert isinstance(excinfo.value.detail, dict)
+    assert excinfo.value.detail["error"] == "model_backend_choice_required"
+
+
+@pytest.mark.parametrize(
+    ("value", "expected"),
+    [
+        (uuid.uuid4(), "same"),
+        ("00000000-0000-0000-0000-0000000000aa", "parsed"),
+        ("not-a-uuid", None),
+        (None, None),
+        (123, None),
+    ],
+)
+def test_template_agent_declared_backend_parses_only_a_uuid(value: Any, expected: Any) -> None:
+    """Only a UUID (or UUID string) declared backend is returned."""
+    from farna.api.routes.library import _template_agent_declared_backend
+
+    result = _template_agent_declared_backend(value)
+    if expected == "same":
+        assert result == value
+    elif expected == "parsed":
+        assert result == uuid.UUID(value)
+    else:
+        assert result is None

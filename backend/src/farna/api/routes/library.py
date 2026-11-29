@@ -60,6 +60,7 @@ from farna.core.library_service.install import (
     CollectionInstallError,
     CollectionNotPublishedError,
     PinResolutionError,
+    _agent_bundle_entry,
     _resolve_visible_primitive,
     install_collection,
     install_library_item,
@@ -119,7 +120,7 @@ from farna.db.crud.library_primitive import (
     soft_delete_library_primitive,
     update_library_primitive,
 )
-from farna.db.crud.model_backend import list_model_backends
+from farna.db.crud.model_backend import get_model_backend, list_model_backends
 from farna.db.crud.pipeline import (
     create_pipeline,
     enforce_manual_node_output_schemas,
@@ -2348,23 +2349,48 @@ _CODE_TEMPLATE_AGENT_INVALID = "template_agent_invalid"
 _TEMPLATE_MODEL_BACKENDS_PATH = "/admin/model-backends"
 
 
+def _template_agent_declared_backend(value: Any) -> uuid.UUID | None:
+    """Read a primitive-declared ``model_backend_id``, or ``None`` if unusable.
+
+    A primitive may already name an org-local backend. It is honoured when it
+    is a UUID (or a UUID string); anything else is ignored so the caller falls
+    back to the zero/one/several resolution rather than failing on malformed
+    library content.
+    """
+    if isinstance(value, uuid.UUID):
+        return value
+    if isinstance(value, str) and value:
+        try:
+            return uuid.UUID(value)
+        except ValueError:
+            return None
+    return None
+
+
 async def _select_template_agent_model_backend(
     session: AsyncSession,
     *,
     org_id: uuid.UUID,
     primitive_name: str,
+    declared_model_backend_id: uuid.UUID | None = None,
 ) -> uuid.UUID:
     """Choose the model backend a materialised companion agent will use.
 
-    Never guesses. Exactly one configured backend is used; zero is a 422
-    naming the Model Backends page as the setup step, and several is a 422
-    asking the operator to choose (the workflow's agent declares no backend,
-    and :mod:`farna.db.models.model_backend` has no "default" marker to fall
-    back on).
+    A backend the primitive itself declares is honoured when it is one of this
+    org's usable (non-``in_dev``) backends. Otherwise it never guesses: exactly
+    one configured backend is used; zero is a 422 naming the Model Backends
+    page as the setup step, and several is a 422 asking the operator to choose
+    (the workflow's agent declares no usable backend, and
+    :mod:`farna.db.models.model_backend` has no "default" marker to fall back
+    on).
 
     The listing excludes ``in_dev``-tier rows exactly as the UI's model-backend
     list does, so the backend count the operator sees is the count used here.
     """
+    if declared_model_backend_id is not None:
+        declared = await get_model_backend(session, declared_model_backend_id)
+        if declared is not None and declared.organisation_id == org_id and declared.tier != "in_dev":
+            return declared.id
     backends = await list_model_backends(session, org_id=org_id, page=1, page_size=2)
     if backends.total == 0:
         raise HTTPException(
@@ -2396,21 +2422,25 @@ def _template_agent_schema_uuid(
     slug: str,
     field: str,
 ) -> uuid.UUID | None:
-    """Read an optional schema id from a library agent primitive's content.
+    """Read an optional schema id from a shared agent-bundle entry.
 
-    Only an explicit ``*_schema_id`` is copied. A primitive that names a schema
-    by sibling slug (``input_schema: "prd-input"``) cannot be resolved here —
-    that sibling primitive is not installed by this create path — so the agent
-    is created without it rather than inventing a binding. A malformed id is
-    logged and dropped; a well-formed id is left for the composite
-    ``(id, version, organisation_id)`` foreign key to accept or reject, which
-    is what keeps a cross-org schema from ever binding.
+    Only an explicit ``*_schema_id`` is copied. The entry is built by
+    :func:`_agent_bundle_entry`, which resolves a sibling-slug schema reference
+    only when the caller supplied a slug → id map. This create path installs no
+    sibling schema primitives, so it passes an empty map and the entry carries
+    no id for a slug-shaped ``input_schema`` / ``output_schema`` — the agent is
+    created without that schema rather than inventing a binding. That is the
+    one documented divergence from the install path (which installs the sibling
+    schemas first); ``test_materialise_template_agent_pins_schema_slug_divergence``
+    pins it. A malformed explicit id is logged and dropped; a well-formed id is
+    left for the composite ``(id, version, organisation_id)`` foreign key to
+    accept or reject, which is what keeps a cross-org schema from ever binding.
     """
     if value is None:
         return None
     if isinstance(value, uuid.UUID):
         return value
-    if isinstance(value, str):
+    if isinstance(value, str) and value:
         try:
             return uuid.UUID(value)
         except ValueError:
@@ -2475,9 +2505,12 @@ async def _materialise_template_agent(
     git-content save gate rather than duplicating either.
 
     Returns ``None`` (leaving the node unbound for the editor's picker) when
-    the slug names no agent primitive, when the primitive is unusable, or when
-    more than one same-name agent already exists — an ambiguous name is never
-    resolved by creating a duplicate.
+    the slug names no agent primitive, or when more than one same-name agent
+    already exists — an ambiguous name is never resolved by creating a
+    duplicate. A primitive that names an agent with no usable prompt template
+    (or whose prompt carries an unpinned ``git+`` ref) is not silently dropped:
+    it raises a structured ``422 template_agent_invalid`` so the operator learns
+    why the workflow cannot be made runnable.
     """
     primitive = await get_primitive_by_slug(session, org_id, "agent", slug, explicit_org_filter=org_id)
     if primitive is None:
@@ -2501,7 +2534,19 @@ async def _materialise_template_agent(
     content = getattr(primitive, "content_json", None)
     if not isinstance(content, dict):
         content = {}
-    prompt_template = content.get("prompt_template")
+    # Map the primitive to Agent fields through the SAME shared mapper the
+    # collection install / upgrade path uses (``_agent_bundle_entry``) instead
+    # of re-implementing it, so the fields it covers — name, prompt,
+    # description, evals, connector refs, retry policy, token budget and any
+    # explicit ``*_schema_id`` — materialise identically whichever entry point
+    # created the agent. The entry is built with an empty slug → id map: this
+    # create path installs no sibling schema primitives, so a slug-shaped
+    # ``input_schema`` / ``output_schema`` stays unresolved (the agent is
+    # created without it) rather than binding an invented id. That one
+    # divergence from install is documented on ``_agent_bundle_entry`` and
+    # pinned by a test.
+    entry = _agent_bundle_entry(primitive, {})
+    prompt_template = entry.get("prompt_template")
     if not isinstance(prompt_template, str) or not prompt_template.strip():
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
@@ -2518,12 +2563,20 @@ async def _materialise_template_agent(
             detail={"error": _CODE_TEMPLATE_AGENT_INVALID, "detail": f"The library agent '{primitive_name}' cannot be created: {exc}"},
         ) from exc
 
-    model_backend_id = await _select_template_agent_model_backend(session, org_id=org_id, primitive_name=primitive_name)
-    description = getattr(primitive, "description", None)
+    model_backend_id = await _select_template_agent_model_backend(
+        session,
+        org_id=org_id,
+        primitive_name=primitive_name,
+        declared_model_backend_id=_template_agent_declared_backend(content.get("model_backend_id")),
+    )
+    description = entry.get("description")
     if not isinstance(description, str) or not description:
         description = f"Created from the '{primitive_name}' library agent while installing a workflow."
 
-    # ``library_id`` points at the primitive's DB row when it has one. A
+    # ``required_environment_capabilities`` is not part of the shared bundle
+    # entry (the install materialiser does not carry it either), so it is read
+    # straight from the primitive to preserve this path's existing behaviour.
+    # ``library_id`` points at the primitive's DB row when it has one; a
     # built-in primitive lives in the in-code registry with no
     # ``library_primitives`` row, so the FK is left NULL for it.
     persisted_primitive = await get_library_primitive(session, primitive.id)
@@ -2535,12 +2588,13 @@ async def _materialise_template_agent(
         prompt_template=prompt_template,
         description=description,
         model_backend_id=model_backend_id,
-        input_schema_id=_template_agent_schema_uuid(content.get("input_schema_id"), slug=slug, field="input_schema_id"),
-        output_schema_id=_template_agent_schema_uuid(content.get("output_schema_id"), slug=slug, field="output_schema_id"),
-        connector_type_refs=_template_agent_connector_refs(content.get("connector_type_refs")),
+        input_schema_id=_template_agent_schema_uuid(entry.get("input_schema_id"), slug=slug, field="input_schema_id"),
+        output_schema_id=_template_agent_schema_uuid(entry.get("output_schema_id"), slug=slug, field="output_schema_id"),
+        connector_type_refs=_template_agent_connector_refs(entry.get("connector_type_refs")),
         required_environment_capabilities=_template_agent_capabilities(content.get("required_environment_capabilities")),
-        retry_policy=content["retry_policy"] if isinstance(content.get("retry_policy"), dict) else {},
-        token_budget=_template_agent_token_budget(content.get("token_budget")),
+        retry_policy=entry["retry_policy"] if isinstance(entry.get("retry_policy"), dict) else {},
+        token_budget=_template_agent_token_budget(entry.get("token_budget")),
+        evals=entry.get("evals"),
         library_id=primitive.id if persisted_primitive is not None else None,
     )
     # Provenance: the agent was created as a side effect of installing a
@@ -2759,6 +2813,15 @@ async def create_pipeline_from_template_endpoint(
     req: CreatePipelineFromTemplateRequest,
     session: AsyncSession = Depends(get_db_session),
     principal: TenantPrincipal = require_permission("pipeline.create"),
+    # FAR-2891: this path can materialise the workflow's companion Agent from a
+    # library primitive, so it must enforce the agent authorization boundary
+    # too. Without this a scoped key holding ``pipeline.create`` but not
+    # ``agent.create`` could create an agent here, bypassing the boundary
+    # ``POST /api/v1/agents`` and ``onboarding.seed_examples`` enforce. The
+    # dependency is unconditional (matching seed_examples): the permission is
+    # part of what this route can do, whether or not a given request happens to
+    # create an agent.
+    _agent_perm: TenantPrincipal = require_permission("agent.create"),
 ) -> PipelineFromTemplateResponse:
     try:
         # TOCTOU fix (#328): the primitive read MUST happen inside the same
