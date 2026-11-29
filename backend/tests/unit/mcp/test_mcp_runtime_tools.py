@@ -54,7 +54,7 @@ def _mcp_hitl_capacity_admits(monkeypatch: pytest.MonkeyPatch) -> None:
     async def _admit(_session: object, *, run_id: uuid.UUID, org_id: uuid.UUID, **_kwargs: object) -> GateClaimAdmission:
         return GateClaimAdmission(allowed=True, used=0, limit=1)
 
-    monkeypatch.setattr("farna.api.mcp_server.evaluate_gate_claim_admission", _admit)
+    monkeypatch.setattr("farna.api.mcp_tools.hitl.evaluate_gate_claim_admission", _admit)
 
 
 def _make_session_context(session: AsyncMock) -> AsyncMock:
@@ -1239,7 +1239,7 @@ class TestReviewHitl(_AuthContext):
             return GateClaimAdmission(allowed=False, used=2, limit=2)
 
         run_id = str(uuid.uuid4())
-        with patch("farna.api.mcp_server.evaluate_gate_claim_admission", _deny):
+        with patch("farna.api.mcp_tools.hitl.evaluate_gate_claim_admission", _deny):
             result = await review_hitl(run_id=run_id, review_id="gate-1", action=action, **extra_kwargs)
 
         assert result["error"] == "pipeline_capacity"

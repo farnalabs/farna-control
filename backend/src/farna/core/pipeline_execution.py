@@ -4885,7 +4885,11 @@ _PIPELINE_CAPACITY_STATUS_SQL = ", ".join(f"'{status}'" for status in sorted(PIP
 #:   stale-``running`` row already holds its own slot, so it must not count
 #:   itself out of its own re-claim;
 #: * the cap is the pipeline's own ``max_concurrent_runs``, where ``<= 0`` means
-#:   unlimited (the same convention ``PipelineExecutor._check_capacity`` uses).
+#:   unlimited (the same convention ``PipelineExecutor._check_capacity`` uses);
+#: * a cancellation-requested run is excluded (``cancellation_requested = false``),
+#:   matching ``_count_active_runs`` / ``count_active_runs_for_pipeline`` used by
+#:   ``evaluate_gate_claim_admission`` so both admissions agree while a
+#:   cancellation is pending.
 #:
 #: A claim refused here matches no row, so the run stays ``awaiting_human`` /
 #: ``claimed`` / ``hitl_parked`` with its committed decision intact and
@@ -4899,7 +4903,8 @@ _RESUME_CLAIM_CAPACITY_SQL = (
     "SELECT count(*) FROM runs r2 WHERE r2.pipeline_id = runs.pipeline_id "
     "AND r2.organisation_id = runs.organisation_id "
     "AND r2.id <> runs.id "
-    f"AND r2.status IN ({_PIPELINE_CAPACITY_STATUS_SQL})"
+    f"AND r2.status IN ({_PIPELINE_CAPACITY_STATUS_SQL}) "
+    "AND r2.cancellation_requested = false "
     ") < (SELECT p.max_concurrent_runs FROM pipelines p WHERE p.id = runs.pipeline_id)"
     ") "
 )
