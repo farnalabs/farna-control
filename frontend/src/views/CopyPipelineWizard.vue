@@ -43,17 +43,15 @@
           />
 
           <div class="flex gap-2 mb-4">
-            <button
-              v-for="f in visibilityFilters"
-              :key="f.value"
-              type="button"
-              class="px-3 py-1.5 text-xs font-medium rounded-full border transition-colors"
-              :class="visibilityFilter === f.value ? 'bg-primary text-primary-foreground border-primary' : 'border-input text-muted-foreground hover:bg-accent'"
-              @click="visibilityFilter = f.value"
-              :data-testid="`copy-wizard-visibility-filter-${f.value}`"
-            >
-              {{ f.label }}
-            </button>
+            <SegmentedControl
+              :model-value="visibilityFilter"
+              :options="visibilityFilters"
+              class="flex gap-2"
+              option-class="px-3 py-1.5 text-xs font-medium rounded-full border transition-colors"
+              selected-class="bg-primary text-primary-foreground border-primary"
+              unselected-class="border-input text-muted-foreground hover:bg-accent"
+              @update:model-value="visibilityFilter = $event as 'all' | 'org' | 'team'"
+            />
           </div>
 
           <EmptyState
@@ -112,14 +110,15 @@
         >
           <div class="space-y-4">
             <div>
-              <label for="copypipelinewizard-field-6" class="block text-sm font-medium text-foreground mb-1">{{ $t('views.CopyPipelineWizard.new_pipeline_name') }}</label>
-              <input id="copypipelinewizard-field-6"
-                v-model="pipelineName"
-                type="text"
-                class="w-full px-3 py-2 border border-input bg-background rounded-lg text-sm ring-offset-background focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-                :placeholder="defaultPipelineName"
-                data-testid="copy-wizard-pipeline-name"
-              />
+              <Field id="copypipelinewizard-field-6" :label="$t('views.CopyPipelineWizard.new_pipeline_name')" label-class="block text-sm font-medium text-foreground mb-1">
+                <Input
+                  v-model="pipelineName"
+                  type="text"
+                  class="w-full px-3 py-2 border border-input bg-background rounded-lg text-sm ring-offset-background focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                  :placeholder="defaultPipelineName"
+                  data-testid="copy-wizard-pipeline-name"
+                />
+              </Field>
             </div>
 
             <div>
@@ -165,29 +164,44 @@
             <div class="border-t border-border pt-4 space-y-3">
               <h3 class="text-sm font-medium text-foreground mb-3">{{ $t('views.CopyPipelineWizard.additional_options') }}</h3>
 
-              <label for="copypipelinewizard-field-3" class="flex items-center gap-3 p-3 rounded-lg border border-input hover:bg-accent/50 cursor-pointer">
-                <input id="copypipelinewizard-field-3" v-model="keepEvalConfigs" type="checkbox" class="h-4 w-4" data-testid="copy-wizard-keep-evals" />
+              <Checkbox
+                id="copypipelinewizard-field-3"
+                v-model="keepEvalConfigs"
+                class="flex items-center gap-3 p-3 rounded-lg border border-input hover:bg-accent/50 cursor-pointer"
+                control-class="h-4 w-4"
+                data-testid="copy-wizard-keep-evals"
+              >
                 <div>
                   <p class="text-sm font-medium text-foreground">{{ $t('views.CopyPipelineWizard.keep_eval_configurations') }}</p>
                   <p class="text-xs text-muted-foreground">{{ $t('views.CopyPipelineWizard.preserve_eval_configs_scoring_criteria_and_threshold_settings_from_the_source_pipeline') }}</p>
                 </div>
-              </label>
+              </Checkbox>
 
-              <label for="copypipelinewizard-field-2" class="flex items-center gap-3 p-3 rounded-lg border border-input hover:bg-accent/50 cursor-pointer">
-                <input id="copypipelinewizard-field-2" v-model="keepTriggers" type="checkbox" class="h-4 w-4" data-testid="copy-wizard-keep-triggers" />
+              <Checkbox
+                id="copypipelinewizard-field-2"
+                v-model="keepTriggers"
+                class="flex items-center gap-3 p-3 rounded-lg border border-input hover:bg-accent/50 cursor-pointer"
+                control-class="h-4 w-4"
+                data-testid="copy-wizard-keep-triggers"
+              >
                 <div>
                   <p class="text-sm font-medium text-foreground">{{ $t('views.CopyPipelineWizard.keep_triggers') }}</p>
                   <p class="text-xs text-muted-foreground">{{ $t('views.CopyPipelineWizard.copy_trigger_configurations_schedules_webhooks_events_to_the_new_pipeline') }}</p>
                 </div>
-              </label>
+              </Checkbox>
 
-              <label for="copypipelinewizard-field-1" class="flex items-center gap-3 p-3 rounded-lg border border-input hover:bg-accent/50 cursor-pointer">
-                <input id="copypipelinewizard-field-1" v-model="shareConnectors" type="checkbox" class="h-4 w-4" data-testid="copy-wizard-share-connectors" />
+              <Checkbox
+                id="copypipelinewizard-field-1"
+                v-model="shareConnectors"
+                class="flex items-center gap-3 p-3 rounded-lg border border-input hover:bg-accent/50 cursor-pointer"
+                control-class="h-4 w-4"
+                data-testid="copy-wizard-share-connectors"
+              >
                 <div>
                   <p class="text-sm font-medium text-foreground">{{ $t('views.CopyPipelineWizard.share_connector_bindings') }}</p>
                   <p class="text-xs text-muted-foreground">{{ $t('views.CopyPipelineWizard.keep_connector_bindings_pointing_to_the_same_instances_uncheck_to_create_unbound_copies') }}</p>
                 </div>
-              </label>
+              </Checkbox>
             </div>
           </div>
         </DataCard>
@@ -358,6 +372,10 @@ import { Check, ChevronRight, X, XCircle } from '@lucide/vue'
 import PageHeader from '../components/shared/PageHeader.vue'
 import BaseCard from '../components/ui/BaseCard.vue'
 import DataCard from '../components/ui/DataCard.vue'
+import Checkbox from '../components/ui/Checkbox.vue'
+import Field from '../components/ui/Field.vue'
+import Input from '../components/ui/Input.vue'
+import SegmentedControl from '../components/ui/SegmentedControl.vue'
 import FilterBar from '../components/shared/FilterBar.vue'
 import Button from '../components/ui/Button.vue'
 import { useDataFetch } from '../composables/useDataFetch'
@@ -423,9 +441,9 @@ const progressStep = ref<'preparing' | 'cloning' | 'configuring' | 'complete' | 
 const result = ref<PipelineResponse | null>(null)
 
 const visibilityFilters = computed(() => [
-  { label: t('views.CopyPipelineWizard.all'), value: 'all' as const },
-  { label: t('views.CopyPipelineWizard.org'), value: 'org' as const },
-  { label: t('views.CopyPipelineWizard.team'), value: 'team' as const },
+  { label: t('views.CopyPipelineWizard.all'), value: 'all' as const, testid: 'copy-wizard-visibility-filter-all' },
+  { label: t('views.CopyPipelineWizard.org'), value: 'org' as const, testid: 'copy-wizard-visibility-filter-org' },
+  { label: t('views.CopyPipelineWizard.team'), value: 'team' as const, testid: 'copy-wizard-visibility-filter-team' },
 ])
 
 const defaultPipelineName = computed(() => t('views.CopyPipelineWizard.copy_of_named_pipeline', {
