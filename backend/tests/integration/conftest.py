@@ -1259,7 +1259,15 @@ async def test_pipeline(
     async with db_engine.connect() as conn, conn.begin():
         await conn.execute(
             text(
-                "INSERT INTO pipelines (id, organisation_id, name, account_id, max_concurrent_runs, lock_wait_timeout_seconds, node_timeout_seconds, run_context_defaults, graph_nodes_json) VALUES (:id, :oid, :name, :uid, 10, 30, 300, '{}'::json, '[]'::json)",
+                # max_concurrent_runs = 0 (unlimited): this is a SESSION-scoped
+                # shared pipeline row, and the resume-claim capacity predicate
+                # (FAR-2705) counts every run in the pipeline still holding a
+                # slot across the whole shard. A finite cap here made unrelated
+                # later tests in the shard lose the claim purely to the
+                # accumulated running rows of earlier tests in other files, not
+                # to any behaviour under test. Tests that exercise capacity
+                # admission create their own pipeline with the cap they need.
+                "INSERT INTO pipelines (id, organisation_id, name, account_id, max_concurrent_runs, lock_wait_timeout_seconds, node_timeout_seconds, run_context_defaults, graph_nodes_json) VALUES (:id, :oid, :name, :uid, 0, 30, 300, '{}'::json, '[]'::json)",
             ),
             {
                 "id": str(pipeline_id),
