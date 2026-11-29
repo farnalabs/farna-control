@@ -60,6 +60,7 @@ import { ref, computed, onMounted, onUnmounted, watch, nextTick } from 'vue'
 import { useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import { getNavGroups, getVisibleNavGroups } from '../config/navigation'
+import { api } from '../lib/api/client'
 import SvgIcon from './SvgIcon.vue'
 import Input from './ui/Input.vue'
 import Listbox, { type ListboxExposed, type ListboxOption } from './ui/Listbox.vue'
@@ -77,6 +78,14 @@ interface SearchItem {
    * every user and then bounced by the router guard.
    */
   systemAdminOnly?: boolean
+  /**
+   * Routes that are not sidebar items carry their access gate on the manifest
+   * route (`required_permissions`) rather than a nav entry, so an extra applies
+   * the SAME any-of permission check the router guard enforces. A caller
+   * without one of these permissions is never offered a link the router would
+   * bounce.
+   */
+  requiredPermissions?: string[]
 }
 
 const router = useRouter()
@@ -109,7 +118,49 @@ const paletteExtras: SearchItem[] = [
   { label: 'Organization', path: '/admin/org', icon: 'Building', section: t('components.SidebarNav.group_administration') },
   { label: 'System', path: '/admin/system/config', icon: 'Settings', section: t('components.SidebarNav.group_system'), systemAdminOnly: true },
   { label: 'Cost Management', path: '/admin/costs', icon: 'DollarSign', section: t('components.SidebarNav.group_runs') },
+  // FAR-2901 (NAV-3): /agents/new is a form page, not a sidebar item, so it
+  // must be curated here or the only way to create an extra agent is the
+  // editor's empty-picker link (which disappears once the org has agents). The
+  // route carries `agent.create`; gate the palette entry with the same
+  // permission so the palette never offers a link the router would bounce.
+  { label: 'New Agent', path: '/agents/new', icon: 'Bot', section: t('components.SidebarNav.group_pipelines'), requiredPermissions: ['agent.create'] },
 ]
+
+// FAR-2901 (NAV-3): /agents/:id/edit is per-entity, so a static extra cannot
+// point at it. The editable agents are fetched (once) and surfaced as one
+// entry per agent, giving every existing agent a Cmd+K route to its editor.
+// Best-effort: a failed or forbidden read simply contributes no entries rather
+// than blocking the palette.
+const agentEditItems = ref<SearchItem[]>([])
+let agentsRequested = false
+
+async function loadEditableAgents(): Promise<void> {
+  if (agentsRequested) return
+  if (!navContext.value.userPermissions.includes('agent.update')) return
+  agentsRequested = true
+  try {
+    const { data, error } = await api.GET('/api/v1/agents')
+    if (error) return
+    const list = (data as { items?: { id: string; name: string }[] } | undefined)?.items ?? []
+    agentEditItems.value = list.map((agent) => ({
+      label: `Edit ${agent.name}`,
+      path: `/agents/${agent.id}/edit`,
+      icon: 'Bot',
+      section: t('components.SidebarNav.group_pipelines'),
+      requiredPermissions: ['agent.update'],
+    }))
+  } catch (e) {
+    console.warn('[CommandPalette] agent catalog unavailable - edit entries stay hidden', e)
+  }
+}
+
+watch(
+  () => navContext.value.userPermissions.includes('agent.update'),
+  (canEdit) => {
+    if (canEdit) void loadEditableAgents()
+  },
+  { immediate: true },
+)
 
 const searchItems = computed<SearchItem[]>(() => {
   const seen = new Set<string>()
@@ -136,11 +187,15 @@ const searchItems = computed<SearchItem[]>(() => {
   // gates already applied), otherwise it stays hidden. An extra whose route the
   // sidebar never lists (an instance-level system page) has no nav entry for
   // that check to read, so it declares its own `systemAdminOnly` flag.
-  const extras: SearchItem[] = paletteExtras
+  const extras: SearchItem[] = [...paletteExtras, ...agentEditItems.value]
   const rawItems = getNavGroups().flatMap((g) => g.items)
   for (const extra of extras) {
     if (seen.has(extra.path)) continue
     if (extra.systemAdminOnly && !ctx.isSystemAdmin) continue
+    // A route the sidebar never lists keeps its gate on the manifest route, so
+    // an extra declares the same required permissions and is shown only when
+    // the caller holds at least one of them (any-of, as the router enforces).
+    if (extra.requiredPermissions && !extra.requiredPermissions.some((p) => ctx.userPermissions.includes(p))) continue
     const hasNavItem = rawItems.some((i) => i.to === extra.path)
     if (hasNavItem && !visiblePaths.has(extra.path)) continue
     seen.add(extra.path)
