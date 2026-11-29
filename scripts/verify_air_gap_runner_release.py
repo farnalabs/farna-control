@@ -191,6 +191,13 @@ def build_acceptance_command(junit_xml: Path | None = None) -> list[str]:
         "-q",
         "--tb=short",
         "--timeout=900",
+        # Defence in depth for the gated-suite warning gate installed by
+        # tests/conftest.py::pytest_runtest_setup. Byte-identical to every CI
+        # command; pinned by
+        # tests/architecture/test_ci_pytest_commands_carry_the_warning_gate.py.
+        "-W",
+        "error::pytest.PytestUnraisableExceptionWarning",
+        "--disable-warnings",
     ]
     if junit_xml is not None:
         command.append(f"--junitxml={junit_xml}")
