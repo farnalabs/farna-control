@@ -50,6 +50,7 @@ from farna.api.constants import (
 from farna.api.db_error_handling import handle_db_errors, raise_session_contract_error
 from farna.api.dependencies import get_db_session
 from farna.api.mcp_tool_registry import build_tool_registry, get_mcp_tool_definitions
+from farna.api.pagination_params import validate_page
 from farna.auth.dependencies import get_current_tenant_user
 from farna.auth.jwt import TenantPrincipal
 from farna.auth.secret_storage import decode_stored_secret_scoped
@@ -839,6 +840,7 @@ async def list_sessions(
     page: Annotated[int, Query(ge=1)] = 1,
     page_size: Annotated[int, Query(ge=1, le=100)] = 20,
 ) -> AssistantSessionListResponse:
+    validate_page(page)
     try:
         async with session.begin():
             await set_rls_org(session, principal.organisation_id)
@@ -1150,6 +1152,7 @@ async def list_messages(
     page: Annotated[int, Query(ge=1)] = 1,
     page_size: Annotated[int, Query(ge=1, le=500)] = 100,
 ) -> AssistantMessageListResponse:
+    validate_page(page)
     try:
         async with session.begin():
             await set_rls_org(session, principal.organisation_id)

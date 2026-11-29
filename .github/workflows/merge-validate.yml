@@ -454,10 +454,10 @@ jobs:
           persist-credentials: false
       - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1
         with:
-          version: 11.29.0
+          version: 12.23.0
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
-          node-version: "22"
+          node-version: "26"
           cache: pnpm
           cache-dependency-path: frontend/pnpm-lock.yaml
       - run: pnpm install --frozen-lockfile --ignore-scripts
@@ -539,10 +539,10 @@ jobs:
           persist-credentials: false
       - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1
         with:
-          version: 11.29.0
+          version: 12.23.0
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
-          node-version: "22"
+          node-version: "26"
           cache: pnpm
           cache-dependency-path: frontend/pnpm-lock.yaml
       - run: pnpm install --frozen-lockfile --ignore-scripts
@@ -641,10 +641,10 @@ jobs:
           persist-credentials: false
       - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1
         with:
-          version: 11.29.0
+          version: 12.23.0
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
-          node-version: "22"
+          node-version: "26"
           cache: pnpm
           cache-dependency-path: frontend/pnpm-lock.yaml
       - run: pnpm install --frozen-lockfile --ignore-scripts
@@ -667,6 +667,126 @@ jobs:
       ref: ${{ inputs.ref }}
       base_ref: ${{ inputs.base_ref }}
     secrets: inherit
+
+  docker-build:
+    # No PR job ran `docker build`, so the container images that ship as the
+    # production artefacts were only ever built by publish-images.yml /
+    # release-unified.yml AFTER merge (review finding on the PR #3685 node
+    # 22 -> 26 base-image bump). A base-image bump or a Dockerfile edit could
+    # therefore reach main without the merge suite ever building the image it
+    # produces. This job builds the frontend build stage of every image that
+    # carries one on the composed branch, path-filtered to the Docker inputs so
+    # an unrelated train pays nothing. It uses the SAME dry-run `buildx` shape as
+    # release-unified.yml's release rehearsal (`--push=false`, gha layer cache).
+    name: "Validation: container images build (Node frontend stage)"
+    if: ${{ inputs.full }}
+    runs-on: ubicloud-standard-2
+    # Budget mirrors release-unified's dry-run: five frontend builds (pnpm
+    # install + vite build) cold is well inside this, and the job runs in
+    # parallel with the other train gates so it is not the critical path.
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.ref }}
+          # Full history so the path filter can diff the composed branch against
+          # the base branch without a shallow-clone failure.
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Detect container-image input changes
+        id: changed
+        shell: bash
+        env:
+          BASE_REF_INPUT: ${{ inputs.base_ref }}
+        run: |
+          BASE_REF="${BASE_REF_INPUT:-main}"
+          if ! git rev-parse -q --verify "origin/${BASE_REF}" >/dev/null 2>&1; then
+            if ! git fetch --no-tags origin "+refs/heads/${BASE_REF}:refs/remotes/origin/${BASE_REF}"; then
+              echo "::warning::could not fetch base ref '${BASE_REF}'; building container images unconditionally (fail open)"
+              echo "changed=true" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+          fi
+          PATHS="frontend/Dockerfile frontend/Dockerfile.prod frontend/Dockerfile.mutation deploy/docker/Dockerfile.all-in-one backend/Dockerfile.fly frontend/package.json frontend/pnpm-lock.yaml frontend/pnpm-workspace.yaml frontend/.npmrc frontend/.dockerignore backend/.dockerignore .dockerignore .github/workflows/merge-validate.yml"
+          # `rc=0; out=$(...)` survives Actions' `bash -e -o pipefail` so a
+          # failed diff reaches the fail-open branch instead of aborting. $PATHS
+          # is a space-separated list: git diff needs each path as its own arg.
+          rc=0
+          # shellcheck disable=SC2086
+          CHANGED="$(git diff --name-only "origin/${BASE_REF}" HEAD -- $PATHS)" || rc=$?
+          if [ "$rc" -ne 0 ]; then
+            echo "::warning::path-filter git diff failed (rc=$rc); building container images unconditionally (fail open)"
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if [ -n "$CHANGED" ]; then
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+            echo "Container-image inputs changed:"
+            echo "$CHANGED"
+          else
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+            echo "No container-image input changes - skipping container image build."
+          fi
+      - name: Set up Docker Buildx
+        if: steps.changed.outputs.changed == 'true'
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - name: Build frontend dev image (node:26-alpine)
+        if: steps.changed.outputs.changed == 'true'
+        shell: bash
+        run: |
+          docker buildx build frontend \
+            --file frontend/Dockerfile \
+            --platform linux/amd64 \
+            --push=false \
+            --cache-from type=gha,scope=dockerbuild-frontend-dev \
+            --cache-to type=gha,mode=max,scope=dockerbuild-frontend-dev
+      - name: Build frontend prod image (node:26-alpine)
+        if: steps.changed.outputs.changed == 'true'
+        shell: bash
+        run: |
+          docker buildx build frontend \
+            --file frontend/Dockerfile.prod \
+            --platform linux/amd64 \
+            --push=false \
+            --cache-from type=gha,scope=dockerbuild-frontend-prod \
+            --cache-to type=gha,mode=max,scope=dockerbuild-frontend-prod
+      - name: Build frontend mutation image (node:26-slim)
+        if: steps.changed.outputs.changed == 'true'
+        shell: bash
+        run: |
+          docker buildx build . \
+            --file frontend/Dockerfile.mutation \
+            --platform linux/amd64 \
+            --push=false \
+            --cache-from type=gha,scope=dockerbuild-frontend-mutation \
+            --cache-to type=gha,mode=max,scope=dockerbuild-frontend-mutation
+      - name: Build all-in-one frontend stage (node:26-alpine)
+        # Only the `frontend-builder` stage carries the Node base image; --target
+        # builds exactly the changed stage and skips the heavy Python runtime
+        # stage, which is unchanged and already exercised by publish-images.
+        if: steps.changed.outputs.changed == 'true'
+        shell: bash
+        run: |
+          docker buildx build . \
+            --file deploy/docker/Dockerfile.all-in-one \
+            --target frontend-builder \
+            --platform linux/amd64 \
+            --push=false \
+            --cache-from type=gha,scope=dockerbuild-all-in-one-frontend \
+            --cache-to type=gha,mode=max,scope=dockerbuild-all-in-one-frontend
+      - name: Build fly frontend stage (node:26-alpine)
+        if: steps.changed.outputs.changed == 'true'
+        shell: bash
+        run: |
+          docker buildx build . \
+            --file backend/Dockerfile.fly \
+            --target frontend-builder \
+            --platform linux/amd64 \
+            --push=false \
+            --cache-from type=gha,scope=dockerbuild-fly-frontend \
+            --cache-to type=gha,mode=max,scope=dockerbuild-fly-frontend
 
   sonar:
     # SonarCloud scan with coverage import. It needs the combined backend
@@ -693,7 +813,7 @@ jobs:
           path: backend
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
-          node-version: "22"
+          node-version: "26"
       - name: Download frontend coverage report (from the frontend job)
         # A missing lcov is a NON-FATAL Sonar warning, never a job failure;
         # `gh run download` inside an `if` keeps a missing artifact non-fatal
@@ -1015,11 +1135,11 @@ jobs:
       - name: Set up pnpm
         uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1
         with:
-          version: 11.29.0
+          version: 12.23.0
       - name: Set up Node
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
-          node-version: "22"
+          node-version: "26"
           cache: pnpm
           cache-dependency-path: frontend/pnpm-lock.yaml
       - name: Start Postgres
@@ -1150,7 +1270,7 @@ jobs:
     # always() so a failed validation still names the failing job; a skipped job
     # (full=false) is not a failure.
     name: "Validation: summary"
-    needs: [backend-unit, backend-non-unit, integration, tier1b, frontend, frontend-e2e, frontend-unit-parity, runner-ci-harness, sonar, sonar-new-issues, coverage, bdd]
+    needs: [backend-unit, backend-non-unit, integration, tier1b, frontend, frontend-e2e, frontend-unit-parity, runner-ci-harness, docker-build, sonar, sonar-new-issues, coverage, bdd]
     if: always()
     runs-on: ubicloud-standard-2
     timeout-minutes: 5
@@ -1171,6 +1291,7 @@ jobs:
           R_FRONTEND_E2E: ${{ needs.frontend-e2e.result }}
           R_FRONTEND_UNIT_PARITY: ${{ needs.frontend-unit-parity.result }}
           R_RUNNER_CI_HARNESS: ${{ needs.runner-ci-harness.result }}
+          R_DOCKER_BUILD: ${{ needs.docker-build.result }}
           R_SONAR: ${{ needs.sonar.result }}
           R_SONAR_NEW_ISSUES: ${{ needs.sonar-new-issues.result }}
           R_COVERAGE: ${{ needs.coverage.result }}
@@ -1196,6 +1317,7 @@ jobs:
           record frontend-e2e "$R_FRONTEND_E2E"
           record frontend-unit-parity "$R_FRONTEND_UNIT_PARITY"
           record runner-ci-harness "$R_RUNNER_CI_HARNESS"
+          record docker-build "$R_DOCKER_BUILD"
           record sonar "$R_SONAR"
           record sonar-new-issues "$R_SONAR_NEW_ISSUES"
           record coverage "$R_COVERAGE"

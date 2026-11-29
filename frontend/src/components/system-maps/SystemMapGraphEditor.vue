@@ -130,7 +130,7 @@
       <ul class="mt-2 divide-y">
         <li v-for="relationship in localRelationships" :key="relationship.id" class="flex items-center justify-between py-2 text-xs">
           <span>{{ relationship.source_node_key }} → {{ relationship.target_node_key }} <span class="text-muted-foreground">({{ relationship.relationship_type }})</span></span>
-          <button type="button" class="rounded px-2 py-1 text-destructive hover:bg-destructive/10 disabled:opacity-50" :disabled="readOnly" @click="removeRelationship(relationship.id)" :aria-label="$t('views.SystemMapDetailView.remove_relationship')" :data-testid="`system-map-remove-relationship-${relationship.id}`">{{ $t('views.SystemMapDetailView.remove') }}</button>
+          <Button type="button" variant="danger-text" size="sm" class="rounded px-2 py-1 text-destructive hover:bg-destructive/10 disabled:opacity-50" :disabled="readOnly" @click="removeRelationship(relationship.id)" :aria-label="$t('views.SystemMapDetailView.remove_relationship')" :data-testid="`system-map-remove-relationship-${relationship.id}`">{{ $t('views.SystemMapDetailView.remove') }}</Button>
         </li>
       </ul>
     </BaseCard>

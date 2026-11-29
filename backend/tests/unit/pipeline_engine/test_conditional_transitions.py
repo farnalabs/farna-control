@@ -13,6 +13,7 @@ from langgraph.errors import GraphInterrupt
 
 from farna.core.eval_engine import EvalDefinition, EvalType
 from farna.core.pipeline_engine.graph_cache import (
+    NoMatchingConditionError,
     _make_conditional_router,
     _make_gate_kickback_router,
     build_graph_from_json,
@@ -121,8 +122,12 @@ def test_conditional_router_no_match_has_default():
     assert result == "default-node"
 
 
-def test_conditional_router_no_match_no_normal_no_default_has_compiled():
-    """Falls back to last conditional target when no match and no fallback configured."""
+def test_conditional_router_no_match_no_normal_no_default_raises():
+    """FAR-2865: with no fallback, an unmatched condition fails CLOSED.
+
+    Edge order is not a routing decision, so the router must never return the
+    last-declared conditional target (that could silently skip a human review).
+    """
     router = _make_conditional_router(
         [
             {"condition_expression": "status == 'active'", "target": "active-node"},
@@ -131,8 +136,11 @@ def test_conditional_router_no_match_no_normal_no_default_has_compiled():
         [],
         None,
     )
-    result = router({"status": "unknown"})
-    assert result == "pending-node"
+    with pytest.raises(NoMatchingConditionError) as exc_info:
+        router({"status": "unknown"})
+    assert "active-node" not in str(exc_info.value)
+    assert "pending-node" not in str(exc_info.value)
+    assert "status == 'pending'" in str(exc_info.value)
 
 
 def test_conditional_router_first_match_wins():

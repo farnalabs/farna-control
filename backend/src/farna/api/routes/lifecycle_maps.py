@@ -26,6 +26,7 @@ from farna.api.dependencies import (
     require_team_membership_or_admin_any_credential,
 )
 from farna.api.models.team_visibility import TeamVisibilityMixin
+from farna.api.pagination_params import validate_page
 from farna.api.team_scope import (
     TeamScopedResource,
     resolve_lifecycle_map_team_scope,
@@ -617,6 +618,7 @@ async def list_lifecycle_maps_endpoint(
     session: AsyncSession = Depends(get_db_session),
     principal: TenantPrincipal = require_permission(_CODE_LIFECYCLE_MAP_LIST),
 ) -> LifecycleMapListResponse:
+    validate_page(page)
     try:
         async with session.begin():
             await set_rls_org(session, principal.organisation_id)

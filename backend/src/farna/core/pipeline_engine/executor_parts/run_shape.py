@@ -46,7 +46,7 @@ from farna.db.models.policy_gate import PolicyGate
 from farna.db.models.run import Run
 from farna.otel_bridge import trace_id_for_thread
 
-from .support import RunNotFoundError, _log, _ref
+from .support import RunNotFoundError, SandboxCapacityExceededError, _log, _ref
 
 _WORKER_ID: str = f"{socket.gethostname()}:{os.getpid()}"
 
@@ -70,10 +70,67 @@ _ENGINE_MANAGED_SEED_KEYS: frozenset[str] = _RESERVED_RUN_CONTEXT_KEYS | {"_run_
 # LangGraph checkpointer to be able to resume. Any pipeline containing one is
 # "interactive". Everything else (agent / connector / sandbox_agent) is a
 # batch pipeline that never pauses, so its checkpoints are pure overhead.
-_INTERACTIVE_NODE_TYPES: frozenset[str] = frozenset({"manual"})
+#
+# ``hitl`` is included because its pause lives either on the synthetic gate
+# compiled from its outgoing normal edge or, when no edge gate compiles, on a
+# manual node body — both call ``interrupt()``. In the STORED graph the gate
+# config is attached to the node (``hitl_config``), not the edge, so a check
+# that only looked for ``hitl_review_config`` on edges missed every hitl-node
+# pipeline until the builder had mutated the same dict (FAR-2866). Deriving it
+# from the node type is cache-hit safe: no compile is needed to know a hitl
+# node can pause.
+_INTERACTIVE_NODE_TYPES: frozenset[str] = frozenset({"manual", "hitl"})
 
 _SANDBOX_AGENT_CACHE: OrderedDict[str, bool] = OrderedDict()
 _SANDBOX_AGENT_CACHE_MAX = 512
+
+
+async def _enforce_resume_pipeline_capacity(
+    session: AsyncSession,
+    *,
+    run_id: uuid.UUID,
+    org_id: uuid.UUID,
+) -> None:
+    """Admission gate for the ``running`` write of a resume (FAR-2705).
+
+    A resume claims the run ``running``, and ``running`` is capacity-holding
+    (``lifecycle.PIPELINE_CAPACITY_STATUSES``), so every resume is an admission
+    into the pipeline's ``max_concurrent_runs``. The approval routes already
+    admit the decision BEFORE recording it (a refusal is their 409 and writes
+    nothing); this is the defence-in-depth layer at the resume itself, so a
+    capacity fill that lands between the decision and the resume — or a resume
+    that never passed a route (recovery, reconcile) — cannot overshoot.
+
+    Uses the SAME production decision as the claim path
+    (:func:`farna.core.run_admission.evaluate_gate_claim_admission`,
+    ``action=GATE_ACTION_RESUME``), so the two entry points cannot drift. A run
+    that ALREADY holds a slot (``claimed`` / ``running`` / ``unknown`` — e.g. a
+    stale-running re-claim) takes nothing new and is admitted.
+
+    Refusal raises :class:`SandboxCapacityExceededError` — the established
+    "decision committed, resume deferred" outcome: the caller's resume
+    transaction rolls back (the run keeps its HITL status and its committed
+    decision), the route/MCP boundary answers its queued-success contract, and
+    ``dispatcher_reconcile``'s F6a leg re-dispatches once a slot frees.
+
+    The helper is the authority here (no duplicate capacity SQL): it admits a
+    missing run/pipeline row rather than converting it into a refusal, so the
+    claim write below still owns those outcomes. Read RLS-scoped: the caller has
+    already set the org context in its transaction.
+    """
+    from farna.core.run_admission import GATE_ACTION_RESUME, evaluate_gate_claim_admission
+
+    admission = await evaluate_gate_claim_admission(session, run_id=run_id, org_id=org_id, action=GATE_ACTION_RESUME)
+    if admission.allowed:
+        return
+    _log.warning(
+        "pipeline.resume_pipeline_capacity_denied run=%s — pipeline at its concurrency limit (%d/%d run slots in use); the decision is committed and the resume is deferred to dispatcher_reconcile",
+        run_id,
+        admission.used,
+        admission.limit,
+        extra={"run_id": str(run_id), "org_id": str(org_id)},
+    )
+    raise SandboxCapacityExceededError(org_id)
 
 
 def _governed_evaluation_mode(gate: PolicyGate) -> str:
@@ -348,8 +405,17 @@ def _graph_is_interactive(graph_json: dict[str, Any] | None) -> bool:
     that call ``interrupt()`` (node_runner):
       - an edge carrying ``hitl_review_config`` (a HITL gate is inserted between
         source and target and interrupts for human approval / review), and
-      - a node with ``node_type == "manual"`` (a manual-input node that
-        interrupts and waits for human output).
+      - a node with ``node_type`` of ``manual`` or ``hitl`` (a manual-input node
+        interrupts and waits for human output; an ``hitl`` node pauses either at
+        the gate compiled from its outgoing normal edge or, with no such edge,
+        on its own manual body).
+
+    The ``hitl`` node check is deliberately on the NODE, not the edge: the
+    compile step stamps ``hitl_review_config`` onto the hitl node's outgoing
+    edges *in place*, so a graph served from the compile cache is inspected
+    before that mutation and would otherwise be misread as non-interactive —
+    leaving a pausing run with no checkpointer (FAR-2866). Deriving the answer
+    from the stored node type is invariant across a cache hit and a cache miss.
 
     Batch pipelines (pure ``agent`` / ``connector`` / ``sandbox_agent`` nodes,
     no HITL gates) never pause, so persisting a checkpoint after every

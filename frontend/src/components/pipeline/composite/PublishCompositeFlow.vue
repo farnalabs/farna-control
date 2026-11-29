@@ -4,6 +4,8 @@ import { useRouter } from "vue-router";
 import { useApi } from "../../../composables/useApi";
 import type { ParameterPort } from "../../../types/pipeline";
 import Button from '../../ui/Button.vue'
+import Field from '../../ui/Field.vue'
+import Input from '../../ui/Input.vue'
 import ErrorAlert from '../../shared/ErrorAlert.vue'
 import { formatApiError } from "../../../lib/api/formatError";
 
@@ -176,14 +178,16 @@ function closeDialog() {
         <p class="text-sm text-muted-foreground">
           Give your composite template a name and description.
         </p>
-        <div>
-          <label for="publishcompositeflow-field-3" class="mb-1 block text-sm font-medium">{{ $t('components.pipeline.composite.PortDefinitionPanel.name') }}</label>
-          <input id="publishcompositeflow-field-3"
+        <Field
+          id="publishcompositeflow-field-3"
+          :label="$t('components.pipeline.composite.PortDefinitionPanel.name')"
+        >
+          <Input
             v-model="name"
             class="w-full rounded-lg border border-input bg-background px-3 py-2 text-sm"
             :placeholder="$t('components.pipeline.composite.PublishCompositeFlow.code_review_assistant')"
           />
-        </div>
+        </Field>
         <div>
           <label for="publishcompositeflow-field-2" class="mb-1 block text-sm font-medium">{{ $t('components.pipeline.composite.PublishCompositeFlow.description') }}</label>
           <textarea id="publishcompositeflow-field-2"
@@ -244,14 +248,16 @@ function closeDialog() {
           Set the version for this composite template. Semantic versioning
           recommended.
         </p>
-        <div>
-          <label for="publishcompositeflow-field-1" class="mb-1 block text-sm font-medium">{{ $t('components.pipeline.composite.PublishCompositeFlow.version') }}</label>
-          <input id="publishcompositeflow-field-1"
+        <Field
+          id="publishcompositeflow-field-1"
+          :label="$t('components.pipeline.composite.PublishCompositeFlow.version')"
+        >
+          <Input
             v-model="version"
             class="w-full rounded-lg border border-input bg-background px-3 py-2 text-sm font-mono"
             placeholder="1.0.0"
           />
-        </div>
+        </Field>
       </div>
 
       <!-- Step 4: Confirm -->
@@ -327,13 +333,14 @@ function closeDialog() {
           Back
         </Button>
         <div v-else />
-        <button type="button"
+        <Button type="button"
+          variant="action"
           :disabled="!canProceed || loading"
-          class="rounded-lg bg-action-build px-4 py-2 text-sm font-medium text-white hover:bg-action-build-hover disabled:opacity-50"
+          class="rounded-lg px-4 py-2 text-sm font-medium disabled:opacity-50"
           @click="nextStep"
         >
           {{ primaryLabel }}
-        </button>
+        </Button>
       </div>
     </div>
   </dialog>

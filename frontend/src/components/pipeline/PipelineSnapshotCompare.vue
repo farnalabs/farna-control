@@ -39,15 +39,17 @@
           />
         </div>
       </div>
-      <button
+      <Button
         type="button"
+        variant="ghost"
+        size="sm"
         class="rounded p-1 text-muted-foreground hover:bg-accent hover:text-foreground"
         :aria-label="$t('components.PipelineSnapshotCompare.close')"
         data-testid="pipeline-compare-close"
         @click="emit('close')"
       >
         <XIcon class="h-4 w-4" aria-hidden="true" />
-      </button>
+      </Button>
     </div>
 
     <output
