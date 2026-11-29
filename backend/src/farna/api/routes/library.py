@@ -678,16 +678,20 @@ class PipelineFromTemplateResponse(BaseModel):
 #
 # FAR-2839: the ``library_collection`` flag (default-OFF) is an AUTHORING-ONLY
 # gate. Composing a bespoke collection is an opt-in experiment, but the flag
-# must never hide what the product already ships, so the whole CONSUMPTION side
-# is deliberately UNGATED: install, uninstall, the install reads and the update
-# preview / upgrade all work on a default organisation, which can therefore
-# install, update and remove any bundled one-click collection.
+# must never hide what the product already ships, so the collection CONSUMPTION
+# endpoints are deliberately UNGATED: the collection install, uninstall, the
+# install reads and the update preview / upgrade all work on a default
+# organisation, which can therefore install, update and remove any bundled
+# one-click collection.
 #
-# Exactly these collection routes call the helper below:
+# These routes call the helper below:
 #   POST  /libraries/collections                          (create a draft)
 #   PATCH /libraries/collections/{primitive_id}           (update a draft)
 #   POST  /libraries/collections/{primitive_id}/publish   (publish a draft)
 #   POST  /libraries/collections/{primitive_id}/versions  (create next version)
+#   POST  /libraries/{primitive_id}/onboarding-pipeline   (install a collection via onboarding - FAR-2838)
+# The onboarding install is the one install path that stays gated: FAR-2838
+# deliberately refuses a ``library_collection`` bundle there before any write.
 # A bespoke collection is also reachable through the generic
 # ``POST /api/v1/libraries`` with ``primitive_type=library_collection``; that
 # shared CRUD route is intentionally NOT gated here (out of scope for FAR-2839).
@@ -698,14 +702,17 @@ _COLLECTION_PIN_TYPES_ALLOWED = COLLECTION_PIN_TYPES
 async def _require_collection_authoring_flag(org_id: uuid.UUID) -> None:
     """Reject the request when the ``library_collection`` feature flag is off.
 
-    AUTHORING-ONLY (FAR-2839). Call this from exactly four collection routes:
-    create (``POST /libraries/collections``), update
+    AUTHORING-ONLY (FAR-2839). Call this from the four collection authoring
+    routes: create (``POST /libraries/collections``), update
     (``PATCH /libraries/collections/{primitive_id}``), publish
     (``POST /libraries/collections/{primitive_id}/publish``) and version-create
-    (``POST /libraries/collections/{primitive_id}/versions``). Never wire it
-    into install, uninstall, the install reads, or the update preview/upgrade:
-    those are consumption, and a shipped, already-published collection must be
-    installable, upgradable and removable on a default organisation.
+    (``POST /libraries/collections/{primitive_id}/versions``), plus the
+    onboarding pipeline install of a ``library_collection``
+    (``POST /libraries/{primitive_id}/onboarding-pipeline``, FAR-2838). Never
+    wire it into the collection install, uninstall, the install reads, or the
+    update preview/upgrade: those are consumption, and a shipped,
+    already-published collection must be installable, upgradable and removable
+    on a default organisation.
     """
     registry = get_registry()
     if not await registry.resolve_flag("library_collection", org_id=org_id):
@@ -3325,7 +3332,7 @@ async def _install_onboarding_pipeline_in_transaction(
         # the existing gate BEFORE any write; ``pipeline_template`` and the
         # legacy ``workflow`` stay ungated so onboarding works on a default org.
         if await _onboarding_item_type(session, org_id, primitive_id) == "library_collection":
-            await _require_library_collection_flag(org_id)
+            await _require_collection_authoring_flag(org_id)
         result = await install_library_item(
             session,
             org_id=org_id,
