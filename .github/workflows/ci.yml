@@ -224,8 +224,16 @@ jobs:
     name: Validate Renovate configuration
     needs: changes
     runs-on: ubicloud-standard-2
-    timeout-minutes: 10
+    # npx installs the pinned validator on a cold runner with no cache, measured
+    # at 325 s against a fresh npm cache, so 10 minutes left too little headroom:
+    # a timeout would block any PR touching renovate.json.
+    timeout-minutes: 20
     steps:
+      - name: Check out the repository
+        if: needs.changes.outputs.renovate == 'true'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - name: Validate renovate.json
         if: needs.changes.outputs.renovate == 'true'
         shell: bash
