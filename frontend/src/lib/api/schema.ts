@@ -4797,6 +4797,10 @@ export interface paths {
          *     run carries ``trigger_type='rerun'``, ``parent_run_id=<source run id>``,
          *     the source run's ``snapshot_id`` and a server-side copy of its input
          *     payload. Only runs in a terminal status can be re-run (409 otherwise).
+         *
+         *     A rerun applies the same team check as a new run: for a team-private
+         *     pipeline (visibility='team'), only members of the owning team (or org
+         *     admins) may re-run it.
          */
         post: operations["trigger_rerun_api_v1_runs__run_id__rerun_post"];
         delete?: never;
