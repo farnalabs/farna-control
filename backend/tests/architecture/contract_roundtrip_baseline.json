@@ -531,7 +531,6 @@
     "post /api/v1/parameter-schemas/{schema_id}/validate",
     "post /api/v1/pipeline-folders",
     "post /api/v1/pipelines",
-    "post /api/v1/pipelines/from-template/{template_id}",
     "post /api/v1/pipelines/{pipeline_id}/archive",
     "post /api/v1/pipelines/{pipeline_id}/autonomy/demote",
     "post /api/v1/pipelines/{pipeline_id}/autonomy/promote",
