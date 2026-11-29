@@ -59,7 +59,6 @@ from farna.core.library_service.install import (
     CollectionInstallError,
     CollectionNotPublishedError,
     PinResolutionError,
-    _resolve_visible_primitive,
     install_collection,
     install_library_item,
 )
@@ -679,9 +678,10 @@ class PipelineFromTemplateResponse(BaseModel):
 # FAR-2839: the ``library_collection`` flag (default-OFF) is an AUTHORING-ONLY
 # gate. Composing a bespoke collection is an opt-in experiment, but the flag
 # must never hide what the product already ships, so the whole CONSUMPTION side
-# is deliberately UNGATED: install, uninstall, the install reads and the update
-# preview / upgrade all work on a default organisation, which can therefore
-# install, update and remove any bundled one-click collection.
+# is deliberately UNGATED: install, uninstall, the install reads, the update
+# preview / upgrade and the onboarding-pipeline install all work on a default
+# organisation, which can therefore install, update and remove any bundled
+# one-click collection (including from the onboarding wizard).
 #
 # Exactly these collection routes call the helper below:
 #   POST  /libraries/collections                          (create a draft)
@@ -3291,19 +3291,6 @@ def _onboarding_pipeline_id(installed_entities: list[dict[str, Any]]) -> uuid.UU
     return uuid.UUID(str(pipeline_entity["entity_id"]))
 
 
-async def _onboarding_item_type(session: AsyncSession, org_id: uuid.UUID, primitive_id: uuid.UUID) -> str | None:
-    """Resolve the selected item's primitive type for pre-write feature gating.
-
-    Read-only: the onboarding route gates a ``library_collection`` install on
-    the same ``library_collection`` flag as the collection routes, and that gate
-    MUST run before any write. The install service resolves the primitive again
-    for the write itself, but it is the same row (a PK/unique-index read) so the
-    second resolve is cheap.
-    """
-    primitive = await _resolve_visible_primitive(session, org_id, primitive_id)
-    return primitive.primitive_type if primitive is not None else None
-
-
 async def _install_onboarding_pipeline_in_transaction(
     session: AsyncSession,
     principal: TenantPrincipal,
@@ -3320,12 +3307,13 @@ async def _install_onboarding_pipeline_in_transaction(
     """
     async with session.begin():
         await _set_rls_context(session, principal)
-        # MAJOR B (FAR-2838): a ``library_collection`` install is feature-gated
-        # exactly like the collection routes. Resolve the item type and apply
-        # the existing gate BEFORE any write; ``pipeline_template`` and the
-        # legacy ``workflow`` stay ungated so onboarding works on a default org.
-        if await _onboarding_item_type(session, org_id, primitive_id) == "library_collection":
-            await _require_library_collection_flag(org_id)
+        # FAR-2839: a ``library_collection`` install is CONSUMPTION, so it is
+        # deliberately UNGATED for exactly the same reason the collection
+        # install / uninstall / update-preview / upgrade routes are: the
+        # onboarding wizard lists shipped collections as installable, and a
+        # default organisation must be able to materialise one into a real
+        # pipeline. ``pipeline_template`` and the legacy ``workflow`` are
+        # likewise ungated.
         result = await install_library_item(
             session,
             org_id=org_id,
@@ -3397,10 +3385,10 @@ async def onboarding_pipeline_endpoint(
     different installed version answers 422 directing the caller to the
     collection upgrade flow.
 
-    A ``library_collection`` install is gated on the ``library_collection``
-    feature flag exactly like the collection routes; a ``pipeline_template`` or
-    a legacy ``workflow`` stays ungated so onboarding works on a default
-    organisation.
+    A ``library_collection`` install is CONSUMPTION and is therefore ungated,
+    like the collection install / uninstall / update-preview / upgrade routes:
+    any shipped collection installs on a default organisation. A
+    ``pipeline_template`` or a legacy ``workflow`` is likewise ungated.
     """
     org_id = _require_organisation_id(principal)
     try:
