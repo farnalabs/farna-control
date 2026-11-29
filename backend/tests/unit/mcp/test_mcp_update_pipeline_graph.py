@@ -652,3 +652,55 @@ class TestUpdatePipelineGraphConnectorNode:
 
         assert result["error"] == "validation_failed", result
         assert "Connector nodes require a connector_binding" in result["detail"]
+
+
+class TestUpdatePipelineGraphCompensationTarget:
+    """FAR-2927: an MCP full-graph write must refuse a dangling ``on_failure_target``.
+
+    The MCP path deliberately skips the full GraphValidator, so the narrow
+    compensation-target rule is enforced in ``_validate_graph_update`` — an
+    edge may only route its failure to a node in the same graph.
+    """
+
+    def setup_method(self) -> None:
+        _set_ctx(role="operator")
+
+    def teardown_method(self) -> None:
+        _clear_ctx()
+
+    @patch("farna.api.mcp_server.validate_current_auth", return_value=True)
+    @patch("farna.api.mcp_server._session")
+    @patch("farna.db.crud.pipeline.get_pipeline")
+    @patch("farna.core.team_visibility.find_connector_team_mismatches", return_value=[])
+    @patch("farna.db.crud.pipeline.replace_pipeline_graph")
+    async def test_dangling_on_failure_target_is_refused_and_not_persisted(
+        self,
+        mock_replace_graph: AsyncMock,
+        mock_find_mismatches: AsyncMock,
+        mock_get_pipeline: AsyncMock,
+        mock_session: AsyncMock,
+        mock_validate_auth: AsyncMock,
+    ) -> None:
+        pipeline_id = uuid.uuid4()
+        source_id = uuid.uuid4()
+        target_id = uuid.uuid4()
+        mock_get_pipeline.return_value = MagicMock(id=pipeline_id, owner_team_id=None)
+        mock_session.return_value.__aenter__.return_value = make_session_scope()
+
+        nodes = [_graph_node(source_id), _graph_node(target_id)]
+        edges = [
+            {
+                "id": str(uuid.uuid4()),
+                "source_node_id": str(source_id),
+                "target_node_id": str(target_id),
+                "edge_type": "normal",
+                # Names no node in the graph.
+                "on_failure_target": str(uuid.uuid4()),
+            }
+        ]
+
+        result = await update_pipeline_graph(pipeline_id=str(pipeline_id), nodes=nodes, edges=edges)
+
+        assert result["error"] == "validation_failed", result
+        assert "on_failure_target" in result["detail"]
+        mock_replace_graph.assert_not_awaited()

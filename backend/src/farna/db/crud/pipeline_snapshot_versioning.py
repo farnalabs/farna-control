@@ -636,6 +636,19 @@ def _compute_edge_changes(ea: dict[str, Any], eb: dict[str, Any]) -> dict[str, A
     condition_b = eb.get("condition_expression") or eb.get("condition")
     if condition_a != condition_b:
         changes["condition_expression"] = {"old": condition_a, "new": condition_b}
+    # FAR-2927: transition-edge retry (re-executes the source) and
+    # ``on_failure_target`` (a compensation node) decide what happens on
+    # failure. Two versions that differ ONLY here execute different failure
+    # behaviour, so omitting them reported a semantically different graph as
+    # unchanged and dropped the delta from the diff.
+    retry_a = ea.get("retry")
+    retry_b = eb.get("retry")
+    if retry_a != retry_b:
+        changes["retry"] = {"old": retry_a, "new": retry_b}
+    failure_target_a = ea.get("on_failure_target")
+    failure_target_b = eb.get("on_failure_target")
+    if failure_target_a != failure_target_b:
+        changes["on_failure_target"] = {"old": failure_target_a, "new": failure_target_b}
     # FAR-402 P6: surface source_port/target_port deltas.
     edge_ports = diff_edge_ports(ea, eb)
     if edge_ports:
@@ -789,6 +802,11 @@ def _rebuild_graph(snapshot: PipelineSnapshot) -> dict[str, Any]:
                 "edge_type": _normalise_edge_type(e),
                 "hitl_review_config": e.get("hitl_review_config"),
                 "condition_expression": e.get("condition_expression") or e.get("condition"),
+                # FAR-2927: the frozen side must show the failure policy or a
+                # reported retry/on_failure_target change has nothing to land on
+                # (and a retry-only difference would read as no change).
+                "retry": e.get("retry"),
+                "on_failure_target": e.get("on_failure_target"),
                 "source_port": e.get("source_port"),
                 "target_port": e.get("target_port"),
             }

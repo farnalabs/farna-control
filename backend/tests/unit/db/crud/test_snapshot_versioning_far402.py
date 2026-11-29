@@ -575,6 +575,61 @@ class TestDiffSnapshotsSemantic:
         assert "agent_id" in modified["changes"]
 
 
+class TestDiffSnapshotsEdgeFailurePolicy:
+    """FAR-2927: retry / on_failure_target deltas are a semantic edge change."""
+
+    async def test_retry_only_difference_is_reported_as_edges_modified(self):
+        sid_a = uuid.uuid4()
+        sid_b = uuid.uuid4()
+        old_retry = {"max_attempts": 2, "backoff": 1.0, "on": ["error"]}
+        new_retry = {"max_attempts": 3, "backoff": 1.0, "on": ["error"]}
+        snap_a = _mock_snapshot(
+            sid_a,
+            1,
+            edges=[{"source": "a", "target": "b", "retry": old_retry}],
+        )
+        snap_b = _mock_snapshot(
+            sid_b,
+            2,
+            edges=[{"source": "a", "target": "b", "retry": new_retry}],
+        )
+
+        session = _diff_session(snap_a, snap_b)
+        result = await diff_snapshots(session, sid_a, sid_b)
+        assert result is not None
+
+        assert len(result["edges_modified"]) == 1
+        changes = result["edges_modified"][0]["changes"]
+        assert changes["retry"] == {"old": old_retry, "new": new_retry}
+        # The frozen side must show the field the change is reported against.
+        assert result["snapshot_b"]["graph"]["edges"][0]["retry"] == new_retry
+
+    async def test_on_failure_target_only_difference_is_reported_as_edges_modified(self):
+        sid_a = uuid.uuid4()
+        sid_b = uuid.uuid4()
+        old_target = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"
+        new_target = "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb"
+        snap_a = _mock_snapshot(
+            sid_a,
+            1,
+            edges=[{"source": "a", "target": "b", "on_failure_target": old_target}],
+        )
+        snap_b = _mock_snapshot(
+            sid_b,
+            2,
+            edges=[{"source": "a", "target": "b", "on_failure_target": new_target}],
+        )
+
+        session = _diff_session(snap_a, snap_b)
+        result = await diff_snapshots(session, sid_a, sid_b)
+        assert result is not None
+
+        assert len(result["edges_modified"]) == 1
+        changes = result["edges_modified"][0]["changes"]
+        assert changes["on_failure_target"] == {"old": old_target, "new": new_target}
+        assert result["snapshot_b"]["graph"]["edges"][0]["on_failure_target"] == new_target
+
+
 def _channel_session(resolved: MagicMock | None) -> AsyncMock:
     """Return an AsyncMock session resolving the channel lookup to *resolved*."""
     session = AsyncMock()

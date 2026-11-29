@@ -459,6 +459,146 @@ class TestGraphSecretParity:
         assert updated == ["sample"]
 
 
+_N1 = "00000000-0000-0000-0000-0000000000a1"
+_N2 = "00000000-0000-0000-0000-0000000000a2"
+_E1 = "00000000-0000-0000-0000-0000000000e1"
+_E2 = "00000000-0000-0000-0000-0000000000e2"
+
+# FAR-2927: an edge may carry EITHER a transition retry OR a compensation
+# target (never both), so the config exercises each new field on its own edge.
+_GRAPH_EDGE_FAILURE_CONFIG_TEXT = f"""
+api_version: farna.dev/v1
+entities:
+  pipelines:
+    - name: sample
+      description: Sample pipeline
+      max_concurrent_runs: 3
+      graph:
+        nodes:
+          - id: {_N1}
+            node_type: agent
+            agent: worker
+            label: Do work
+            position: {{x: 0, y: 0}}
+          - id: {_N2}
+            node_type: agent
+            agent: worker
+            label: Do more work
+            position: {{x: 100, y: 0}}
+        edges:
+          - id: {_E1}
+            source_node_id: {_N1}
+            target_node_id: {_N2}
+            edge_type: normal
+            retry: {{max_attempts: 2, backoff: 1.0, "on": [error]}}
+          - id: {_E2}
+            source_node_id: {_N2}
+            target_node_id: {_N1}
+            edge_type: normal
+            on_failure_target: {_N1}
+"""
+
+
+def _graph_payload_with_edge_failure(*, retry_max_attempts: int = 2) -> dict:
+    return {
+        "nodes": [
+            {"id": _N1, "node_type": "agent", "agent_id": _AGENT_ID, "label": "Do work", "position": {"x": 0, "y": 0}},
+            {"id": _N2, "node_type": "agent", "agent_id": _AGENT_ID, "label": "Do more work", "position": {"x": 100, "y": 0}},
+        ],
+        "edges": [
+            {
+                "id": _E1,
+                "source_node_id": _N1,
+                "target_node_id": _N2,
+                "edge_type": "normal",
+                "retry": {"max_attempts": retry_max_attempts, "backoff": 1.0, "on": ["error"]},
+                "on_failure_target": None,
+                "source_port": "out",
+                "target_port": "in",
+            },
+            {
+                "id": _E2,
+                "source_node_id": _N2,
+                "target_node_id": _N1,
+                "edge_type": "normal",
+                "retry": None,
+                "on_failure_target": _N1,
+                "source_port": "out",
+                "target_port": "in",
+            },
+        ],
+        "validation_issues": [],
+    }
+
+
+class TestGraphEdgeFailurePolicy:
+    """FAR-2927: ``retry`` / ``on_failure_target`` are part of the managed graph.
+
+    Before the fields existed on ``ApplyGraphEdge`` the config was rejected at
+    load (``extra="forbid"``); once declared they must reach the write payload
+    AND participate in the drift hash, or an apply that never changed them
+    would drop them from the full-graph replace.
+    """
+
+    @respx.mock
+    def test_edge_failure_fields_round_trip_and_do_not_drift(self) -> None:
+        existing = dict(_pipeline_item("sample", "00000000-0000-0000-0000-0000000000aa"))
+        routes = _mock_current_with_pipelines(
+            [existing],
+            graphs={"sample": _graph_payload_with_edge_failure()},
+        )
+        config = parse_apply_documents(_GRAPH_EDGE_FAILURE_CONFIG_TEXT)
+
+        # The declared config must round-trip the two new fields through the
+        # REAL API edge model (no schema duplication, no silent drop).
+        declared_edges = config.entities.pipelines[0].graph.edges
+        assert any(edge.retry == {"max_attempts": 2, "backoff": 1.0, "on": ["error"]} for edge in declared_edges)
+        assert any(edge.on_failure_target == _N1 for edge in declared_edges)
+
+        with httpx.Client() as client:
+            executor = ApplyExecutor("https://api.test", "key", client=client)
+            report = executor.run(config, dry_run=True)
+
+        unchanged = [e["name"] for e in report["unchanged"] if e["kind"] == "pipeline"]
+        assert unchanged == ["sample"]
+        assert not report["updated"]
+        assert routes["pipeline_patch"].call_count == 0
+
+    @respx.mock
+    def test_a_retry_delta_still_drifts(self) -> None:
+        """Prove the field is actually hashed: a live retry difference drifts."""
+        existing = dict(_pipeline_item("sample", "00000000-0000-0000-0000-0000000000aa"))
+        _mock_current_with_pipelines(
+            [existing],
+            graphs={"sample": _graph_payload_with_edge_failure(retry_max_attempts=5)},
+        )
+        config = parse_apply_documents(_GRAPH_EDGE_FAILURE_CONFIG_TEXT)
+
+        with httpx.Client() as client:
+            executor = ApplyExecutor("https://api.test", "key", client=client)
+            report = executor.run(config, dry_run=True)
+
+        updated = [e["name"] for e in report["updated"] if e["kind"] == "pipeline"]
+        assert updated == ["sample"]
+
+    @respx.mock
+    def test_apply_writes_the_edge_failure_fields(self) -> None:
+        """A create applies a graph that carries both new fields."""
+        routes = _mock_current_with_pipelines([])
+        config = parse_apply_documents(_GRAPH_EDGE_FAILURE_CONFIG_TEXT)
+        with httpx.Client() as client:
+            executor = ApplyExecutor("https://api.test", "key", client=client)
+            report = executor.run(config, dry_run=False)
+
+        assert not report["failed"]
+        patch_payload = json.loads(routes["pipeline_patch"].calls.last.request.content)
+        update = PipelineUpdate.model_validate(patch_payload)
+        assert update.graph_json is not None
+        edges = update.graph_json.edges
+        assert any(edge.retry is not None for edge in edges)
+        assert any(edge.on_failure_target == _N1 for edge in edges)
+
+
 class TestGraphRefreshSecrets:
     """FAR-1232: secret-only rotation is invisible to the drift hash (the
     server masks stored secrets on read). Default stays 'unchanged';

@@ -628,8 +628,27 @@ class ApplyGraphEdge(BaseModel):
     edge_type: str = Field(pattern=r"^(normal|reject|conditional|loop)$")
     hitl_review_config: dict[str, Any] | None = None
     condition_expression: str | None = Field(default=None, max_length=500)
+    retry: dict[str, Any] | None = None
+    on_failure_target: str | None = Field(default=None, max_length=64)
     source_port: str = "out"
     target_port: str = "in"
+
+    @field_validator("retry")
+    @classmethod
+    def _validate_retry(cls, value: dict[str, Any] | None) -> dict[str, Any] | None:
+        """Reuse the engine's parser so config and runtime cannot drift."""
+        if value is None:
+            return value
+        from farna.core.pipeline_engine.retry_compensation import parse_edge_retry
+
+        parse_edge_retry(value)
+        return value
+
+    @model_validator(mode="after")
+    def _reject_retry_with_compensation(self) -> ApplyGraphEdge:
+        if self.retry is not None and self.on_failure_target not in (None, ""):
+            raise ValueError("'retry' and 'on_failure_target' are mutually exclusive on one edge")
+        return self
 
     def api_edge_payload(self) -> dict[str, Any]:
         """Config edge -> API edge dict."""

@@ -55,6 +55,21 @@ describe('canonical pipeline graph schema', () => {
     expect(parsed.target_port).toBe('in')
   })
 
+  it('accepts edge retry and on_failure_target fields on a canonical edge', () => {
+    // The backend GET emits both keys on every edge (even null), and the
+    // strict schema rejects unknown keys, so a missing entry broke every save.
+    const retryEdge = { ...edge, retry: { max_attempts: 2, backoff: 1 } }
+    const compensationEdge = { ...edge, id: '00000000-0000-0000-0000-000000000004', on_failure_target: TARGET_ID }
+    const parsed = validateCanonicalGraph({ nodes: [node], edges: [retryEdge, compensationEdge] })
+
+    expect(parsed.edges[0].retry).toEqual({ max_attempts: 2, backoff: 1 })
+    expect(parsed.edges[1].on_failure_target).toBe(TARGET_ID)
+
+    // The allowlist is still strict: an unknown edge key must throw.
+    const unknownEdge = safeValidateCanonicalGraph({ nodes: [node], edges: [{ ...edge, rawEdge: true }] })
+    expect(unknownEdge.success).toBe(false)
+  })
+
   it('rejects unknown graph fields instead of silently dropping them', () => {
     const result = safeValidateCanonicalGraph({
       nodes: [{ ...node, rawNodes: [] }],
