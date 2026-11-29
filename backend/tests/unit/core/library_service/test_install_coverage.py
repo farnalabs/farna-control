@@ -29,6 +29,7 @@ from farna.core.library_service.install import (
     TEMPLATE_GRAPH_NODE_FIELDS,
     CollectionInstallError,
     CollectionNotPublishedError,
+    ConnectorBindingUnresolvedError,
     PinResolutionError,
     _append_agent_pin,
     _append_pipeline_template_pin,
@@ -41,9 +42,13 @@ from farna.core.library_service.install import (
     _resolve_collection,
     _resolve_pin,
     _schema_definition_from_content,
+    _template_node_entry,
     _transient_primitives,
+    apply_resolved_connector_bindings,
+    connector_binding_type_id,
     install_collection,
     install_library_item,
+    resolve_connector_types_for_nodes,
     template_declares_triggers,
 )
 from farna.db.models.library_primitive import LibraryPrimitive
@@ -948,6 +953,7 @@ def _live_field_template() -> LibraryPrimitive:
                 "position": {"x": 300, "y": 0},
                 "template_id": "opencode",
                 "agent_commands": ["echo hi"],
+                "agent_prompt": "Do the work",
                 "env_vars": {"FOO": "bar"},
                 "read_only": True,
                 "timeout_seconds": 120,
@@ -974,13 +980,19 @@ def _live_field_template() -> LibraryPrimitive:
     return _prim(uuid.uuid4(), primitive_type="pipeline_template", name="Live Fields", slug="live-fields", version="1.0", content_json=content)
 
 
-async def _install_live_field_template(pin: LibraryPrimitive) -> tuple[Any, list[Any], Any]:
+async def _install_live_field_template(pin: LibraryPrimitive, *, connector_instance_id: uuid.UUID | None = None) -> tuple[Any, list[Any], Any, uuid.UUID]:
     """Install ``pin`` through the REAL materialize_import engine.
 
-    Only the DB edges are faked: pin resolution, the bundle build and the whole
-    import engine run for real, so the assertions observe the persisted graph an
-    operator would actually get back.
+    Only the DB edges are faked: pin resolution, the connector-type resolution
+    (the resolver seam is stubbed at its ``resolve_connector_type`` boundary, so
+    the install still drives the real resolve-and-rewrite path), the bundle build
+    and the whole import engine run for real, so the assertions observe the
+    persisted graph an operator would actually get back.
+
+    Returns the created pipeline, its persisted edges, the install row and the
+    local connector instance id the binding resolved to.
     """
+    instance_id = connector_instance_id or uuid.uuid4()
     coll = _collection(manifest_pins=[{"slug": pin.slug, "version": pin.version}])
     session = _mock_session(collection=coll, existing_install=None)
     session.begin_nested = MagicMock(return_value=_AsyncNoopContext())
@@ -993,6 +1005,11 @@ async def _install_live_field_template(pin: LibraryPrimitive) -> tuple[Any, list
     with (
         patch.object(install_mod, "_resolve_pin", new=AsyncMock(return_value=pin)),
         patch.object(install_mod, "set_rls_org", new=AsyncMock()),
+        patch.object(
+            install_mod,
+            "resolve_connector_type",
+            new=AsyncMock(return_value={"instance_id": str(instance_id), "instance_name": "GitHub", "warning": None}),
+        ),
         patch.object(install_mod, "_stamp_install_id", new=AsyncMock(return_value=[])),
         patch.object(install_mod, "_record_entities", new=MagicMock()),
         patch.object(wix, "get_existing_agent_names", new=AsyncMock(return_value=set())),
@@ -1003,7 +1020,7 @@ async def _install_live_field_template(pin: LibraryPrimitive) -> tuple[Any, list
         install = await install_collection(session, _ORG_ID, _USER_ID, uuid.uuid4())
 
     edges = [call.args[0] for call in session.add.call_args_list if call.args and isinstance(call.args[0], PipelineEdge)]
-    return created, edges, install
+    return created, edges, install, instance_id
 
 
 # A template binds agents by position and its node ids/schema ids are
@@ -1038,12 +1055,17 @@ class TestTemplateGraphFieldCoverage:
 
 class TestTemplateGraphFieldPreservation:
     async def test_seeded_template_materialisation_preserves_live_graph_fields(self) -> None:
-        created, edges, _install = await _install_live_field_template(_live_field_template())
+        created, edges, _install, instance_id = await _install_live_field_template(_live_field_template())
         nodes: list[dict[str, Any]] = created.graph_nodes_json
 
         connector = _node_by_type(nodes, "connector")
-        assert connector["connector_binding"]["instance_id"] == "inst-1"
+        # The template's portable binding is rewritten to the LIVE shape: the
+        # type name plus THIS org's instance id, never the export-time id.
+        assert connector["connector_binding"]["type"] == "github"
+        assert connector["connector_binding"]["instance_id"] == str(instance_id)
+        assert "connector_type_id" not in connector["connector_binding"]
         assert connector["connector_binding"]["operation"] == "query"
+        assert connector["connector_binding"]["resource"] == "issues"
 
         router = _node_by_type(nodes, "router")
         assert router["router_config"]["rules"][0]["target"] == "hitl"
@@ -1054,11 +1076,18 @@ class TestTemplateGraphFieldPreservation:
         sandbox = _node_by_type(nodes, "sandbox_agent")
         assert sandbox["template_id"] == "opencode"
         assert sandbox["agent_commands"] == ["echo hi"]
+        assert sandbox["agent_prompt"] == "Do the work"
         assert sandbox["env_vars"] == {"FOO": "bar"}
         assert sandbox["read_only"] is True
         assert sandbox["timeout_seconds"] == 120
         assert sandbox["wallclock_budget_seconds"] == 300
         assert sandbox["model_class"] == "builder"
+
+        # The proof the resulting graph is USABLE, not merely equal to the
+        # template: every materialised node validates against the live graph
+        # write model, and every persisted edge against the live edge model.
+        for node in nodes:
+            PipelineGraphNode.model_validate(node)
 
         conditional = next(edge for edge in edges if edge.edge_type == "conditional")
         assert conditional.condition_expression == "status == 'ok'"
@@ -1068,10 +1097,39 @@ class TestTemplateGraphFieldPreservation:
     async def test_declared_policy_gate_is_stripped_with_a_warning(self) -> None:
         pin = _live_field_template()
         pin.content_json["graph_nodes"][0]["policy_gate"] = {"eval_id": str(uuid.uuid4()), "action": "block"}
-        created, _edges, install = await _install_live_field_template(pin)
+        created, _edges, install, _instance_id = await _install_live_field_template(pin)
 
         assert all("policy_gate" not in node for node in created.graph_nodes_json)
         assert "policy_gate" in " ".join(install.resolved_manifest["warnings"])
+
+    async def test_unresolvable_connector_type_refuses_the_install(self) -> None:
+        """No ACTIVE local instance of the type refuses the install, loudly."""
+        coll = _collection(manifest_pins=[{"slug": "live-fields", "version": "1.0"}])
+        session = _mock_session(collection=coll, existing_install=None)
+        with (
+            patch.object(install_mod, "_resolve_pin", new=AsyncMock(return_value=_live_field_template())),
+            patch.object(
+                install_mod,
+                "resolve_connector_type",
+                new=AsyncMock(return_value={"instance_id": None, "instance_name": None, "warning": "missing"}),
+            ),
+            patch.object(install_mod, "materialize_import", new=AsyncMock()) as materialise,
+            pytest.raises(CollectionInstallError, match="no active connector instance") as excinfo,
+        ):
+            await install_collection(session, _ORG_ID, _USER_ID, uuid.uuid4())
+
+        # The message names the connector type AND the node, so the 422 is
+        # actionable, and nothing was materialised with the bad binding.
+        assert "github" in str(excinfo.value)
+        assert "GitHub" in str(excinfo.value)
+        materialise.assert_not_awaited()
+
+
+def _trigger_template_pin() -> LibraryPrimitive:
+    """A pipeline template whose content declares a cron trigger."""
+    pin = _live_field_template()
+    pin.content_json["triggers"] = [{"trigger_type": "cron", "cron_expression": "0 * * * *"}]
+    return pin
 
 
 class TestTemplateTriggerLimitation:
@@ -1103,3 +1161,129 @@ class TestTemplateTriggerLimitation:
         ):
             await install_library_item(session, _ORG_ID, _USER_ID, pin.id)
         session.add.assert_not_called()
+
+    def test_template_declares_triggers_sees_a_nested_bundle(self) -> None:
+        """A workflow export bundle nests its triggers; the guard must see them."""
+        assert template_declares_triggers({"bundle": {"triggers": [{"trigger_type": "cron"}]}})
+        assert template_declares_triggers({"bundle": {"pipeline": {"triggers": [{"trigger_type": "cron"}]}}})
+        assert not template_declares_triggers({"bundle": {"pipeline": {"triggers": []}}})
+        assert not template_declares_triggers({"bundle": {"agents": []}})
+
+    async def test_workflow_bundle_declaring_triggers_is_refused_before_writing(self) -> None:
+        """A ``workflow`` whose content is a bundle with triggers never installs."""
+        workflow = _prim(
+            uuid.uuid4(),
+            primitive_type="workflow",
+            name="Bundled WF",
+            slug="bundled-wf",
+            content_json={"bundle": {"pipeline": {"graph_nodes_json": [{"id": "n0", "node_type": "agent"}]}, "triggers": [{"trigger_type": "cron"}]}},
+        )
+        session = MagicMock()
+        with (
+            patch.object(install_mod, "_resolve_visible_primitive", new=AsyncMock(return_value=workflow)),
+            patch.object(install_mod, "_persist_collection_row", new=AsyncMock()) as persist,
+            pytest.raises(CollectionInstallError, match="declares triggers"),
+        ):
+            await install_library_item(session, _ORG_ID, _USER_ID, workflow.id)
+        persist.assert_not_awaited()
+
+    async def test_install_library_item_refuses_a_nested_trigger_template_pre_write(self) -> None:
+        """A trigger nested in a collection's template pin is refused pre-write."""
+        collection = _collection(manifest_pins=[{"slug": "live-fields", "version": "1.0"}])
+        session = _mock_session(collection=collection, existing_install=None)
+        with (
+            patch.object(install_mod, "_resolve_visible_primitive", new=AsyncMock(return_value=collection)),
+            patch.object(install_mod, "_resolve_manifest_pins", new=AsyncMock(return_value=[_trigger_template_pin()])),
+            patch.object(install_mod, "_persist_collection_row", new=AsyncMock()) as persist,
+            pytest.raises(CollectionInstallError, match="declares triggers"),
+        ):
+            await install_library_item(session, _ORG_ID, _USER_ID, collection.id)
+        persist.assert_not_awaited()
+
+    async def test_install_collection_refuses_a_nested_trigger_template_pre_write(self) -> None:
+        """The collection entry point refuses before ``_persist_collection_row``."""
+        collection = _collection(manifest_pins=[{"slug": "live-fields", "version": "1.0"}])
+        session = _mock_session(collection=collection, existing_install=None)
+        with (
+            patch.object(install_mod, "_resolve_visible_primitive", new=AsyncMock(return_value=collection)),
+            patch.object(install_mod, "_resolve_manifest_pins", new=AsyncMock(return_value=[_trigger_template_pin()])),
+            patch.object(install_mod, "_persist_collection_row", new=AsyncMock()) as persist,
+            pytest.raises(CollectionInstallError, match="declares triggers"),
+        ):
+            await install_collection(session, _ORG_ID, _USER_ID, collection.id)
+        persist.assert_not_awaited()
+
+
+# ---------------------------------------------------------------------------
+# FAR-2887: template connector bindings must be resolved to a LOCAL instance
+# ---------------------------------------------------------------------------
+
+
+class TestTemplateNodeOutputSchemaId:
+    def test_mapped_output_schema_slug_becomes_the_local_id(self) -> None:
+        node = {"id": "n", "node_type": "manual", "output_schema_id": "my-schema"}
+        entry = _template_node_entry(node, {"n": "n-local"}, [], {"my-schema": "local-schema-id"})
+        assert entry["output_schema_id"] == "local-schema-id"
+
+    def test_unmapped_output_schema_id_is_omitted(self) -> None:
+        """A raw slug/UUID the install did not materialise is dropped, not copied."""
+        node = {"id": "n", "node_type": "manual", "output_schema_id": "unresolved-slug"}
+        entry = _template_node_entry(node, {"n": "n-local"}, [], {"my-schema": "local-schema-id"})
+        assert "output_schema_id" not in entry
+
+
+class TestConnectorBindingResolution:
+    def test_type_id_prefers_portable_then_live_key(self) -> None:
+        assert connector_binding_type_id({"connector_type_id": "github", "type": "gitlab"}) == "github"
+        assert connector_binding_type_id({"type": "github"}) == "github"
+        assert connector_binding_type_id({"instance_id": "x"}) is None
+
+    def test_apply_rewrites_to_the_live_shape_and_preserves_inputs(self) -> None:
+        node = {
+            "id": "c",
+            "node_type": "connector",
+            "connector_binding": {
+                "connector_type_id": "github",
+                "instance_id": "export-inst",
+                "operation": "dispatch",
+                "dispatch_action": "trigger_run",
+                "resource": "workflow",
+                "filters": {"a": 1},
+                "data": {"b": 2},
+            },
+        }
+        apply_resolved_connector_bindings([node], {"github": "local-instance"})
+        binding = node["connector_binding"]
+        assert binding["type"] == "github"
+        assert binding["instance_id"] == "local-instance"
+        assert "connector_type_id" not in binding
+        assert binding["operation"] == "dispatch"
+        assert binding["dispatch_action"] == "trigger_run"
+        assert binding["resource"] == "workflow"
+        assert binding["filters"] == {"a": 1}
+        assert binding["data"] == {"b": 2}
+
+    def test_apply_leaves_a_non_binding_node_untouched(self) -> None:
+        node = {"id": "a", "node_type": "agent"}
+        apply_resolved_connector_bindings([node], {"github": "local-instance"})
+        assert node == {"id": "a", "node_type": "agent"}
+
+    async def test_resolver_queries_the_org_and_returns_the_instance_ids(self) -> None:
+        session = MagicMock()
+        nodes = [{"id": "c", "node_type": "connector", "connector_binding": {"connector_type_id": "github", "instance_id": "remote"}}]
+        with patch.object(
+            install_mod,
+            "resolve_connector_type",
+            new=AsyncMock(return_value={"instance_id": "local-instance", "instance_name": "GH", "warning": None}),
+        ) as resolver:
+            resolved = await resolve_connector_types_for_nodes(session, _ORG_ID, nodes, item_name="T")
+
+        resolver.assert_awaited_once_with(session, _ORG_ID, "github")
+        assert resolved == {"github": "local-instance"}
+
+    async def test_resolver_refuses_a_binding_with_no_type(self) -> None:
+        session = MagicMock()
+        nodes = [{"id": "c", "label": "Mystery", "node_type": "connector", "connector_binding": {"instance_id": "remote"}}]
+        with pytest.raises(ConnectorBindingUnresolvedError, match="no connector type") as excinfo:
+            await resolve_connector_types_for_nodes(session, _ORG_ID, nodes, item_name="T")
+        assert "Mystery" in str(excinfo.value)

@@ -23,6 +23,7 @@ from sqlalchemy.exc import IntegrityError, ProgrammingError, SQLAlchemyError
 
 from farna.api.dependencies import _get_engine, get_db_session, get_plan_context
 from farna.api.main import app
+from farna.api.routes.pipelines import PipelineGraphNode
 from farna.auth.dependencies import (
     get_current_tenant_user_or_api_key,
     get_current_user,
@@ -31,6 +32,7 @@ from farna.auth.jwt import AuthenticatedPrincipal, TenantPrincipal
 from farna.core.library_service import (
     BuiltinPrimitiveReadOnlyError,
 )
+from farna.core.team_visibility import ConnectorTeamMismatch
 from farna.db.crud.base import PageResult
 from farna.db.models.pipeline_edge import PipelineEdge
 from farna.settings import Settings, get_settings
@@ -1822,7 +1824,7 @@ def _live_field_template_content(*, triggers: list[dict[str, Any]] | None = None
                 "node_type": "connector",
                 "label": "GitHub",
                 "position": {"x": 0, "y": 0},
-                "connector_binding": {"connector_type_id": "github", "instance_id": "inst-1", "operation": "query"},
+                "connector_binding": {"connector_type_id": "github", "instance_id": "inst-1", "operation": "query", "resource": "issues"},
             },
             {
                 "id": "router",
@@ -1845,6 +1847,7 @@ def _live_field_template_content(*, triggers: list[dict[str, Any]] | None = None
                 "position": {"x": 300, "y": 0},
                 "template_id": "opencode",
                 "agent_commands": ["echo hi"],
+                "agent_prompt": "Do the work",
                 "env_vars": {"FOO": "bar"},
                 "read_only": True,
             },
@@ -1877,14 +1880,22 @@ def _template_pipeline_mock() -> MagicMock:
     return pipeline
 
 
+def _connector_resolver(instance_id: uuid.UUID | None) -> AsyncMock:
+    """Stub for the shared connector-type resolver (``install`` module seam)."""
+    return AsyncMock(return_value={"instance_id": str(instance_id) if instance_id else None, "instance_name": "GitHub", "warning": None})
+
+
 def test_create_pipeline_from_template_preserves_live_graph_fields(client: TestClient) -> None:
     prim = _make_listable_primitive(primitive_type="pipeline_template", name="Live Fields")
     prim.content_json = _live_field_template_content()
     pipeline = _template_pipeline_mock()
+    instance_id = uuid.uuid4()
 
     with (
         patch("farna.api.routes.library.get_primitive", new_callable=AsyncMock, return_value=prim),
         patch("farna.api.routes.library.create_pipeline", new_callable=AsyncMock, return_value=pipeline),
+        patch("farna.core.library_service.install.resolve_connector_type", new=_connector_resolver(instance_id)),
+        patch("farna.api.routes.library.find_connector_team_mismatches", new_callable=AsyncMock, return_value=[]),
         _rls_patches()[0],
         _rls_patches()[1],
     ):
@@ -1893,7 +1904,14 @@ def test_create_pipeline_from_template_preserves_live_graph_fields(client: TestC
     assert resp.status_code == 201, resp.text
     nodes = pipeline.graph_nodes_json
     by_type = {node["node_type"]: node for node in nodes}
-    assert by_type["connector"]["connector_binding"]["instance_id"] == "inst-1"
+    # The portable template binding is rewritten to the LIVE shape: the type
+    # name plus THIS org's instance id — the export-time id never persists.
+    assert by_type["connector"]["connector_binding"]["type"] == "github"
+    assert by_type["connector"]["connector_binding"]["instance_id"] == str(instance_id)
+    assert "connector_type_id" not in by_type["connector"]["connector_binding"]
+    # The persisted graph is USABLE: every node validates against the live model.
+    for node in nodes:
+        PipelineGraphNode.model_validate(node)
     assert by_type["router"]["router_config"]["rules"][0]["target"] == "hitl"
     assert by_type["hitl"]["hitl_config"]["human_only"] is True
     assert by_type["sandbox_agent"]["template_id"] == "opencode"
@@ -1906,6 +1924,53 @@ def test_create_pipeline_from_template_preserves_live_graph_fields(client: TestC
     assert conditional.condition_expression == "status == 'ok'"
     gated = next(edge for edge in edges if edge.hitl_review_config)
     assert gated.hitl_review_config == {"label": "Approve", "human_only": True}
+
+
+def test_create_pipeline_from_template_refuses_an_unresolvable_connector(client: TestClient) -> None:
+    """No ACTIVE instance of the bound connector type is a loud 422, not a graph."""
+    prim = _make_listable_primitive(primitive_type="pipeline_template", name="Live Fields")
+    prim.content_json = _live_field_template_content()
+
+    with (
+        patch("farna.api.routes.library.get_primitive", new_callable=AsyncMock, return_value=prim),
+        patch("farna.api.routes.library.create_pipeline", new_callable=AsyncMock) as create_mock,
+        patch("farna.core.library_service.install.resolve_connector_type", new=_connector_resolver(None)),
+        _rls_patches()[0],
+        _rls_patches()[1],
+    ):
+        resp = client.post(f"/api/v1/libraries/{prim.id}/create-pipeline", json={})
+
+    assert resp.status_code == 422
+    assert "github" in resp.json()["detail"]
+    create_mock.assert_not_awaited()
+
+
+def test_create_pipeline_from_template_refuses_a_team_private_connector(client: TestClient) -> None:
+    """A binding to another team's private connector is the named 409 (FAR-1515)."""
+    prim = _make_listable_primitive(primitive_type="pipeline_template", name="Live Fields")
+    prim.content_json = _live_field_template_content()
+    pipeline = _template_pipeline_mock()
+    other_team = uuid.uuid4()
+    mismatch = ConnectorTeamMismatch(
+        connector_id=uuid.uuid4(),
+        connector_name="Team B GitHub",
+        connector_owner_team_id=other_team,
+        pipeline_owner_team_id=None,
+        node_id="connector",
+    )
+
+    with (
+        patch("farna.api.routes.library.get_primitive", new_callable=AsyncMock, return_value=prim),
+        patch("farna.api.routes.library.create_pipeline", new_callable=AsyncMock, return_value=pipeline),
+        patch("farna.core.library_service.install.resolve_connector_type", new=_connector_resolver(uuid.uuid4())),
+        patch("farna.api.routes.library.find_connector_team_mismatches", new_callable=AsyncMock, return_value=[mismatch]),
+        _rls_patches()[0],
+        _rls_patches()[1],
+    ):
+        resp = client.post(f"/api/v1/libraries/{prim.id}/create-pipeline", json={})
+
+    assert resp.status_code == 409
+    assert "connector_team_mismatch" in resp.json()["detail"]
 
 
 def test_create_pipeline_from_template_declaring_triggers_is_refused(client: TestClient) -> None:

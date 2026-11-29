@@ -23,8 +23,16 @@ from farna.auth.jwt import TenantPrincipal
 from farna.core.audit_coverage import audited
 from farna.core.library_service.install import (
     TRIGGERS_UNSUPPORTED_MESSAGE,
+    ConnectorBindingUnresolvedError,
     copy_template_node_fields,
+    materialise_connector_bindings,
     template_declares_triggers,
+)
+from farna.core.team_visibility import (
+    ConnectorBindingMissingError,
+    connector_team_mismatch_detail,
+    extract_connector_bindings,
+    find_connector_team_mismatches,
 )
 from farna.db.crud.pipeline import (
     ManualNodeOutputSchemaError,
@@ -273,6 +281,41 @@ async def _persist_template_edges(
 _TEMPLATE_CREATE_PERMISSION = require_permission("pipeline.create")
 
 
+async def _enforce_connector_team_gate(
+    session: AsyncSession,
+    *,
+    org_id: uuid.UUID,
+    owner_team_id: uuid.UUID | None,
+    bindings: list[dict[str, Any]],
+) -> None:
+    """Refuse a from-template graph that pins another team's private connector.
+
+    FAR-1515 MAJOR 4 parity with every other graph-save path: the connector
+    bindings this route persists are the same ones the REST/MCP graph writers
+    gate, so a team pipeline must not inherit another team's team-private
+    connector. The team-visibility predicates are imported from
+    ``farna.core.team_visibility`` (never from the library routes module — a
+    route module is not an importable service). An empty binding list has
+    nothing to judge.
+    """
+    if not bindings:
+        return
+    try:
+        mismatches = await find_connector_team_mismatches(
+            session,
+            org_id=org_id,
+            pipeline_owner_team_id=owner_team_id,
+            connector_bindings=bindings,
+        )
+    except ConnectorBindingMissingError as exc:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from None
+    if mismatches:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=connector_team_mismatch_detail(mismatches),
+        )
+
+
 @router.post(
     "/pipelines/from-template/{template_id}",
     status_code=status.HTTP_201_CREATED,
@@ -318,6 +361,16 @@ async def create_pipeline_from_template_endpoint(
             await set_rls_org(session, principal.organisation_id)
             await set_rls_user_context(session, principal.account_id, principal.org_role)
 
+            resolved_nodes = _resolve_template_nodes(graph_nodes, agent_configs, agent_ids)
+            # FAR-2887: a template's connector binding names a TYPE, never a
+            # live instance here. Resolve to an ACTIVE instance in this org and
+            # rewrite to the live ``ConnectorBinding`` shape BEFORE any write; an
+            # unresolvable type is a loud 422 (arm below), so a foreign binding
+            # is never persisted.
+            await materialise_connector_bindings(session, principal.organisation_id, resolved_nodes, item_name=template.name)
+            # FAR-889: reject manual nodes without output schemas at write time.
+            enforce_manual_node_output_schemas(resolved_nodes)
+
             pipeline = await create_pipeline(
                 session,
                 org_id=principal.organisation_id,
@@ -326,10 +379,16 @@ async def create_pipeline_from_template_endpoint(
                 description=template.description or f"Created from template: {template.name}",
             )
 
-            resolved_nodes = _resolve_template_nodes(graph_nodes, agent_configs, agent_ids)
-            # FAR-889: reject manual nodes without output schemas at write time.
-            enforce_manual_node_output_schemas(resolved_nodes)
             pipeline.graph_nodes_json = resolved_nodes
+            # FAR-1515 MAJOR 4 parity: the materialised graph must not pin a
+            # team-private connector from another team; the named 409 rolls the
+            # whole create back.
+            await _enforce_connector_team_gate(
+                session,
+                org_id=principal.organisation_id,
+                owner_team_id=pipeline.owner_team_id,
+                bindings=extract_connector_bindings(resolved_nodes),
+            )
 
             persisted_edges = await _persist_template_edges(
                 session,
@@ -366,6 +425,14 @@ async def create_pipeline_from_template_endpoint(
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
             detail=str(exc),
         ) from exc
+    except ConnectorBindingUnresolvedError as exc:
+        # FAR-2887: the template bound a connector type this organisation has no
+        # active instance for — refuse clearly (422) rather than persist a
+        # binding the live write model rejects and the node could never resolve.
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail=str(exc),
+        ) from None
     except Exception as e:
         logger.exception(_CODE_TEMPLATES_CREATE_PIPELINE_TEMPLATE)
         raise HTTPException(  # NOSONAR S8415 - response documented by the shared error handler

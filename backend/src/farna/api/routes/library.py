@@ -59,12 +59,14 @@ from farna.core.library_service.install import (
     TRIGGERS_UNSUPPORTED_MESSAGE,
     CollectionInstallError,
     CollectionNotPublishedError,
+    ConnectorBindingUnresolvedError,
     PinResolutionError,
     _resolve_visible_primitive,
     copy_template_edge_fields,
     copy_template_node_fields,
     install_collection,
     install_library_item,
+    materialise_connector_bindings,
     template_declares_triggers,
 )
 from farna.core.library_service.primitive_types import (
@@ -2558,6 +2560,13 @@ async def create_pipeline_from_template_endpoint(
             # runnable without a manual binding step.
             await _bind_template_agent_slugs(session, principal.organisation_id, graph_nodes)
 
+            # FAR-2887: a template's connector binding names a TYPE, never a
+            # live instance in this org. Resolve it to an ACTIVE instance here
+            # and rewrite the persisted binding to the live ``ConnectorBinding``
+            # shape; an unresolvable type is a loud 422 (see the arm below), so
+            # a foreign/unresolvable binding is never persisted.
+            await materialise_connector_bindings(session, principal.organisation_id, graph_nodes, item_name=primitive.name)
+
             pipeline = await create_pipeline(
                 session,
                 org_id=principal.organisation_id,
@@ -2570,6 +2579,16 @@ async def create_pipeline_from_template_endpoint(
             enforce_manual_node_output_schemas(graph_nodes)
             pipeline.graph_nodes_json = graph_nodes
             _add_pipeline_edges(session, principal.organisation_id, pipeline, edges)
+            # FAR-1515 MAJOR 4 parity: the materialised graph must not pin a
+            # connector that is team-private to another team. Same named 409 as
+            # every other graph-save path, raised inside the mutation
+            # transaction so the whole create rolls back.
+            await _enforce_imported_connector_team_gate(
+                session,
+                org_id=principal.organisation_id,
+                owner_team_id=pipeline.owner_team_id,
+                bindings=extract_connector_bindings(graph_nodes),
+            )
             await session.flush()
             # FAR-2819: assigning ``graph_nodes_json`` above dirties the row, so
             # the flush issues an UPDATE whose server-side ``onupdate`` expires
@@ -2583,6 +2602,14 @@ async def create_pipeline_from_template_endpoint(
             await session.refresh(pipeline)
     except HTTPException:
         raise
+    except ConnectorBindingUnresolvedError as exc:
+        # FAR-2887: a template bound a connector type this organisation has no
+        # active instance for. Refuse clearly (422) instead of persisting a
+        # binding the live write model rejects and the node could never resolve.
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail=str(exc),
+        ) from None
     except IntegrityError:
         _log.exception(_CODE_LIBRARY_CREATE_PIPELINE_TEMPLATE)
         raise _conflict_error() from None
