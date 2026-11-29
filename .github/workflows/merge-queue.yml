@@ -1022,6 +1022,31 @@ jobs:
             fi
             echo "  PR #${NUM}: posted merge-gate/verified on ${HEAD_OID}"
 
+            # GitHub recomputes a PR's mergeability asynchronously, so a status
+            # posted immediately before the merge can be invisible to the very
+            # next call: `gh pr merge` then fails with "the base branch policy
+            # prohibits the merge" for a PR that is in fact mergeable (observed
+            # on #3732, which merged unchanged on the next cycle). Poll briefly
+            # for a mergeable state to absorb that lag. The poll is bounded and
+            # advisory only - the merge remains the authority, so a timeout
+            # still attempts the merge and never skips it.
+            MERGE_STATE=""
+            for ATTEMPT in 1 2 3 4 5 6; do
+              MERGE_STATE=$(gh pr view "$NUM" --json mergeStateStatus --jq '.mergeStateStatus' 2>/dev/null || echo "")
+              case "$MERGE_STATE" in
+                CLEAN|HAS_HOOKS|UNSTABLE) break ;;
+              esac
+              if [ "$ATTEMPT" -lt 6 ]; then
+                sleep 5
+              fi
+            done
+            case "$MERGE_STATE" in
+              CLEAN|HAS_HOOKS|UNSTABLE)
+                echo "  PR #${NUM}: mergeStateStatus $MERGE_STATE - proceeding to merge" ;;
+              *)
+                echo "::warning::PR #${NUM}: mergeStateStatus is '${MERGE_STATE:-unknown}' after waiting up to 30s for GitHub to recompute mergeability - attempting the merge anyway (the merge itself is the authority)." ;;
+            esac
+
             if GH_TOKEN="$MERGE_TOKEN" gh pr merge --squash "$NUM" 2>&1; then
               echo "    PR #$NUM merged --"
               GH_MERGED="$GH_MERGED $NUM"
