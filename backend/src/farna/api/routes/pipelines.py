@@ -1752,12 +1752,7 @@ class PipelineGraphNode(StdoutRetentionValidatorMixin, BaseModel):
             raise ValueError("model_class must be a non-empty registry class name (e.g. 'builder')")
         return stripped
 
-    # ``arg-type`` is suppressed because pydantic's mypy plugin marks a
-    # ``model_validator(mode="wrap")`` function as an implicit classmethod on top
-    # of the explicit ``@classmethod`` here, so its wrap-validator protocol can no
-    # longer bind the model TypeVar and reports it as ``Never``. Runtime is
-    # unaffected (pydantic keeps the explicit classmethod); see FAR-2869.
-    @model_validator(mode="wrap")  # type: ignore[arg-type]
+    @model_validator(mode="wrap")
     @classmethod
     def validate_node_type(
         cls,
