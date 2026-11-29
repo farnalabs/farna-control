@@ -57,7 +57,8 @@ pack:
    `signature`, `verification_key` and the file bytes.
 
 The `GET /api/v1/admin/audit/evidence-pack` endpoint produces a pack over the
-organization's audit chain (gated by `audit_viewer` + `audit.manage`).
+organization's audit chain (gated by the `audit_evidence` entitlement, which
+bundles `audit_viewer`, plus the `audit.manage` permission).
 
 ## Publishing the verification key
 

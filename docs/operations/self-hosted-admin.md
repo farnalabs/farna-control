@@ -243,10 +243,10 @@ is `farna-control users reset-password` (§2). Token creation and the other
 emergency actions below still require direct database access; there is no
 `farna-control sessions` command.
 
-### 5.2 Create a Temporary Admin API Token
+### 5.2 Create a Temporary Operator API Token
 
 If you cannot log in via the UI but the application is running, create a
-long-lived admin token directly in the database:
+short-lived API token with the `operator` role directly in the database:
 
 ```sql
 -- Requires pgcrypto (gen_random_bytes / digest). The schema has no `users`
@@ -289,10 +289,20 @@ RETURNING name, ('mk_' || (SELECT token FROM new_key)) AS bearer_token;
 
 The `RETURNING` clause prints the one-time `Bearer` token (`mk_<token>`). Use it
 directly in the `Authorization` header - there is no separate prefix/secret to
-concatenate, exactly like a normally minted key:
+concatenate, exactly like a normally minted key. This example calls
+`GET /api/v1/auth/me`, which any authenticated principal can read, so a `200`
+proves the token authenticates:
 ```bash
-curl -H "Authorization: Bearer mk_<token>" https://farna-control.example.com/api/v1/admin/settings
+curl -H "Authorization: Bearer mk_<token>" https://farna-control.example.com/api/v1/auth/me
 ```
+
+An org-scoped key is capped at `operator`: its effective role is the lower of
+the key's `role` column and the owning account's live org role, so it cannot
+call org-admin-only routes such as `GET /api/v1/admin/org`. When you need the
+token to perform org-admin actions, store a `scope = 'user'` key with
+`role = 'admin'` (the schema permits the `admin` role only for user-scoped
+keys) owned by an account whose live org role is `admin`; a break-glass
+account is created with the `admin` role.
 
 **Safeguards:**
 - Set a short expiry (1 hour in the example above).
@@ -303,8 +313,10 @@ curl -H "Authorization: Bearer mk_<token>" https://farna-control.example.com/api
 
 If rate limiting is blocking your own admin access, wait for the rate-limit
 window to expire or restart services to reset in-memory counters. Rate
-limits are configured via the admin settings API; there is no
-`RATE_LIMIT_DEFAULT` environment variable.
+limits are configured through the admin rate-limits API
+(`GET`/`PUT /api/v1/admin/rate-limits`, which requires the
+`system.config.manage` system permission and the `rate_limits` feature);
+there is no `RATE_LIMIT_DEFAULT` environment variable.
 
 > ⚠️ Do not bypass rate limiting in production without also restricting
 > network access (e.g., allowlisting admin IPs at the reverse proxy).

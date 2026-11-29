@@ -155,6 +155,15 @@ async def test_execute_stream_phase_translates_router_no_match():
     assert error_code == "router.no_match"
     assert "no matching route" in (error_detail or "")
 
+    # FAR-2895: the code that actually lands in ``runs.error_code`` must
+    # present as its own registered cause, never the ``harness.unknown``
+    # "Unknown error" fallback (the reported symptom this ticket fixes).
+    from farna.core.pipeline_engine.error_codes import present_error
+
+    presented, _ = present_error(error_code, error_detail, limit=200)
+    assert presented == "router.no_match"
+    assert presented != "harness.unknown"
+
 
 # ---------------------------------------------------------------------------
 # executor._prepare_and_stream — checkpointer phases

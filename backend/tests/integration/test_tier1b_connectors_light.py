@@ -51,7 +51,7 @@ from tests.helpers.tier1b_backends import (
     ssrf_loopback_consent,  # noqa: F401 — imported fixture, autouse via module namespace
 )
 
-pytestmark = pytest.mark.integration
+pytestmark = [pytest.mark.integration, pytest.mark.transport_allow_live_http]
 ADMIN = "modulo-admin"
 #: Points at a pre-confirmed TeamCity datadir volume; see teamcity_service.
 _TEAMCITY_SEED_DIR_ENV = "TEAMCITY_SEED_DIR"
