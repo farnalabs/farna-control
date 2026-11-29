@@ -19,6 +19,7 @@ attributes or metric label values.
 """
 
 import asyncio
+import hashlib
 import logging
 import os
 import threading
@@ -26,8 +27,11 @@ from dataclasses import dataclass
 from typing import Any
 from urllib.parse import urlparse, urlunparse
 
-from opentelemetry import trace
+from opentelemetry import metrics, trace
+from opentelemetry.exporter.otlp.proto.http.metric_exporter import OTLPMetricExporter
 from opentelemetry.exporter.otlp.proto.http.trace_exporter import OTLPSpanExporter
+from opentelemetry.sdk.metrics import MeterProvider
+from opentelemetry.sdk.metrics.export import PeriodicExportingMetricReader
 from opentelemetry.sdk.resources import Resource
 from opentelemetry.sdk.trace import TracerProvider
 from opentelemetry.sdk.trace.export import BatchSpanProcessor, ConsoleSpanExporter, SimpleSpanProcessor
@@ -39,18 +43,57 @@ _log = logging.getLogger(__name__)
 TRACE_ENDPOINT_SETTING = "FARNA_CONTROL_OTLP_TRACES_ENDPOINT"
 
 #: Standard OTel variable, honoured as a secondary spelling so a deployment
-#: that already configures the SDK keeps working.
+#: that already configures the SDK keeps working. It is the HTTP/protobuf
+#: spelling: the exporter below is ``OTLPSpanExporter`` from
+#: ``opentelemetry-exporter-otlp-proto-http``, whose default port is 4318 and
+#: whose default path is ``/v1/traces`` (the gRPC exporter, port 4317, is a
+#: different protocol and must not be pointed at this setting).
 TRACE_ENDPOINT_ENV = "OTEL_EXPORTER_OTLP_ENDPOINT"
+
+#: OTLP/HTTP metrics endpoint. Falls back to the traces endpoint, which is
+#: correct because the collector multiplexes both signal types on one port.
+METRICS_ENDPOINT_ENV = "OTEL_EXPORTER_OTLP_METRICS_ENDPOINT"
+
+#: The installed MeterProvider, so shutdown can flush and close it.
+_meter_provider: MeterProvider | None = None
+
+#: The "metrics are unconfigured" warning is logged once per process, not once
+#: per emit: an unconfigured deployment emits thousands of metrics per run.
+_proxy_warning_logged = False
+
+
+def anonymise_id(raw: str | None) -> str | None:
+    """Truncated SHA-256 used for BOTH span attributes and metric label values.
+
+    One implementation so a tenant/pipeline id is exported as the same 16-hex
+    value on a span and on a metric - correlate-able within a batch, not
+    linkable to an instance, and bounded cardinality per export.
+    """
+    if raw is None:
+        return None
+    return hashlib.sha256(raw.encode()).hexdigest()[:16]
 
 
 def resolve_trace_endpoint() -> str | None:
     """Return the explicitly configured OTLP traces endpoint, or ``None``.
 
-    Preference order: ``FARNA_CONTROL_OTLP_TRACES_ENDPOINT`` (the product
-    setting, also surfaced on :class:`farna.settings.Settings`), then the
-    standard ``OTEL_EXPORTER_OTLP_ENDPOINT``. Both unset (or blank) returns
-    ``None`` and no OTLP exporter is created - telemetry stays local.
+    Preference order: the product setting as Pydantic resolved it
+    (``Settings.otlp_traces_endpoint``, which reads ``.env`` as well as the
+    process environment), then the raw environment spelling
+    ``FARNA_CONTROL_OTLP_TRACES_ENDPOINT``, then the standard
+    ``OTEL_EXPORTER_OTLP_ENDPOINT``. All unset (or blank) returns ``None`` and
+    no OTLP exporter is created - telemetry stays local.
     """
+    try:
+        from farna.settings import get_settings
+
+        value = str(get_settings().otlp_traces_endpoint or "").strip()
+        if value:
+            return value
+    except Exception:
+        # Settings may be unavailable in a bare unit-test context; the env
+        # spellings below still resolve. Never let this break startup.
+        _log.debug("otel_bridge.settings_endpoint_unavailable", exc_info=True)
     for name in (TRACE_ENDPOINT_SETTING, TRACE_ENDPOINT_ENV):
         value = os.environ.get(name, "").strip()
         if value:
@@ -111,6 +154,26 @@ def setup_otel(
                 _sanitise_url(otlp_endpoint),
             )
 
+    global _meter_provider
+    metrics_endpoint = os.environ.get(METRICS_ENDPOINT_ENV, "").strip() or otlp_endpoint
+    if metrics_endpoint:
+        try:
+            metric_exporter = OTLPMetricExporter(endpoint=metrics_endpoint)
+            _meter_provider = MeterProvider(
+                resource=resource,
+                metric_readers=[PeriodicExportingMetricReader(metric_exporter)],
+            )
+            metrics.set_meter_provider(_meter_provider)
+            _log.info("OTel metrics exporter configured: endpoint=%s", _sanitise_url(metrics_endpoint))
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            _log.exception("Failed to configure OTLP metrics exporter at %s", _sanitise_url(metrics_endpoint))
+            _meter_provider = None
+    else:
+        _meter_provider = None
+        _log.info("OTel metrics exporter is disabled: no explicit endpoint configured")
+
     trace.set_tracer_provider(provider)
 
 
@@ -131,6 +194,15 @@ def shutdown_otel() -> None:
     before the process exits. Safe to call multiple times — subsequent calls
     are no-ops once the provider is shut down.
     """
+    global _meter_provider
+    meter_provider, _meter_provider = _meter_provider, None
+    if meter_provider is not None:
+        try:
+            meter_provider.shutdown()
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            _log.exception("Failed to shut down OTel meter provider")
     provider = trace.get_tracer_provider()
     if hasattr(provider, "shutdown"):
         try:
@@ -147,13 +219,16 @@ def shutdown_otel() -> None:
 #
 # This is the SINGLE declaration site for every metric the shipped Grafana
 # dashboards and the Farnalabs-operated SLO alerts query. The instrument names
-# are the exact Prometheus series names (``modulo_*``, matching the house
-# pattern), so a dashboard ``expr`` resolves to a registry entry byte-for-byte.
+# are also the Prometheus series names: ``configs/otel-collector.yml`` sets NO
+# ``namespace`` (the instruments are already ``modulo_``-prefixed) and
+# ``add_metric_suffixes: false``, so the exporter emits the name verbatim, plus
+# ``_bucket``/``_sum``/``_count`` for a histogram.
 #
-# ``tests/architecture/test_dashboard_instruments.py`` parses the dashboards and
-# fails when a queried metric is missing here; the counterpart emission test
-# proves the bridge actually records the ones it can observe. When a panel needs
-# a new metric, add the spec here first and then wire the emit call.
+# ``tests/architecture/test_dashboard_instruments.py`` computes the exported
+# names from that collector config, fails when a queried metric is not one of
+# them, and fails when a queried instrument has no ``emitted_at`` production
+# call site. When a panel needs a new metric: add the spec here, wire the emit
+# call, then update the dashboard.
 
 
 @dataclass(frozen=True)
@@ -165,6 +240,12 @@ class InstrumentSpec:
     unit: str
     description: str
     labels: tuple[str, ...] = ()
+    #: Dotted module paths (under ``backend/src``) whose production code calls
+    #: this instrument's emit helper. The architecture oracle requires at least
+    #: one of them to actually name the helper, so an instrument cannot be
+    #: "declared" with no caller (the four that were declared-but-never-emitted
+    #: is exactly the defect this field exists to catch).
+    emitted_at: tuple[str, ...] = ()
 
 
 INSTRUMENT_REGISTRY: tuple[InstrumentSpec, ...] = (
@@ -175,6 +256,7 @@ INSTRUMENT_REGISTRY: tuple[InstrumentSpec, ...] = (
         unit="s",
         description="Wall-clock duration of a pipeline run, labelled span_name='pipeline.run'",
         labels=("span_name", "pipeline_name"),
+        emitted_at=("farna.otel_bridge.handler",),
     ),
     InstrumentSpec(
         name="modulo_node_duration_seconds",
@@ -182,6 +264,7 @@ INSTRUMENT_REGISTRY: tuple[InstrumentSpec, ...] = (
         unit="s",
         description="Wall-clock duration of a graph node, labelled span_name='node.execute'",
         labels=("span_name", "pipeline_name", "node_name"),
+        emitted_at=("farna.otel_bridge.handler",),
     ),
     InstrumentSpec(
         name="modulo_runs_total",
@@ -189,6 +272,7 @@ INSTRUMENT_REGISTRY: tuple[InstrumentSpec, ...] = (
         unit="1",
         description="Pipeline runs that reached a terminal state, by status (ok|error)",
         labels=("pipeline_name", "status"),
+        emitted_at=("farna.otel_bridge.handler",),
     ),
     InstrumentSpec(
         name="modulo_runs_active",
@@ -196,14 +280,16 @@ INSTRUMENT_REGISTRY: tuple[InstrumentSpec, ...] = (
         unit="1",
         description="Pipeline runs currently executing",
         labels=("pipeline_name",),
+        emitted_at=("farna.otel_bridge.handler",),
     ),
     # --- HITL review (configs/grafana/dashboards/hitl-review.json)
     InstrumentSpec(
         name="modulo_hitl_reviews_total",
         kind="counter",
         unit="1",
-        description="HITL gate transitions, by hitl_status (reached|approved|rejected|expired)",
+        description="HITL gate transitions, by hitl_status (reached|approved|rejected)",
         labels=("pipeline_name", "hitl_status"),
+        emitted_at=("farna.core.hitl_manager",),
     ),
     InstrumentSpec(
         name="modulo_hitl_review_time_seconds",
@@ -211,6 +297,7 @@ INSTRUMENT_REGISTRY: tuple[InstrumentSpec, ...] = (
         unit="s",
         description="Time a HITL gate waited for a human decision",
         labels=("pipeline_name",),
+        emitted_at=("farna.core.hitl_manager",),
     ),
     InstrumentSpec(
         name="modulo_hitl_reviews_active",
@@ -218,6 +305,7 @@ INSTRUMENT_REGISTRY: tuple[InstrumentSpec, ...] = (
         unit="1",
         description="HITL gates currently awaiting a human decision",
         labels=("pipeline_name",),
+        emitted_at=("farna.core.hitl_manager",),
     ),
     InstrumentSpec(
         name="modulo_hitl_claim_tokens_total",
@@ -225,29 +313,33 @@ INSTRUMENT_REGISTRY: tuple[InstrumentSpec, ...] = (
         unit="1",
         description="HITL claim-token lifecycle events, by status (claimed|expired)",
         labels=("pipeline_name", "status"),
+        emitted_at=("farna.core.hitl_manager",),
     ),
     # --- cost tracking (configs/grafana/dashboards/cost-tracking.json)
     InstrumentSpec(
         name="modulo_cost_usd_total",
         kind="counter",
         unit="USD",
-        description="LLM spend in USD as finalised by the cost controller",
+        description="Finalised run spend in USD, by curated cost component (cost_model_id is a component key, not a model)",
         labels=("cost_org_id", "cost_pipeline_id", "cost_model_id"),
+        emitted_at=("farna.core.cost_controller.finalize",),
     ),
     InstrumentSpec(
         name="modulo_llm_tokens_total",
         kind="counter",
         unit="{token}",
-        description="LLM tokens consumed, by llm_type (input|output)",
+        description="LLM tokens consumed, by llm_type (input|output); cost_org_id/cost_pipeline_id are anonymised, cost_model_id is the model name",
         labels=("cost_org_id", "cost_pipeline_id", "cost_model_id", "llm_type"),
+        emitted_at=("farna.otel_bridge.handler",),
     ),
     # --- SLO instruments (configs/grafana/alerting/, docs/observability.md)
     InstrumentSpec(
         name="modulo_run_queue_wait_seconds",
         kind="histogram",
         unit="s",
-        description="Time a run waited between being claimed and starting execution",
+        description="Time a run waited in the queue between creation and being claimed for execution",
         labels=("pipeline_name",),
+        emitted_at=("farna.core.pipeline_engine.executor_parts.admission",),
     ),
 )
 
@@ -263,18 +355,33 @@ _handles_lock = threading.Lock()
 #: rather than a rate. Guarded by ``_handles_lock``.
 _active_runs: dict[str, int] = {}
 
+#: HITL gates currently awaiting a decision, by pipeline_name. Same level
+#: discipline as ``_active_runs``; guarded by ``_handles_lock``.
+_active_hitl_reviews: dict[str, int] = {}
+
 
 def get_meter() -> Any | None:
-    """Return the meter the bridge records against, or ``None`` when absent.
+    """Return the meter the bridge records against, or ``None`` when unconfigured.
+
+    The OTel SDK's metrics API returns a ``_ProxyMeterProvider`` when no
+    provider has been installed. That proxy silently swallows every record, so
+    treating "not ``None``" as "configured" - the previous check - meant every
+    helper wrote into a no-op and no series ever reached the collector. Detect
+    the proxy explicitly, warn once per process, and return ``None`` so the
+    helpers take their documented no-op path.
 
     A missing metrics SDK must never break a run: every emit helper treats
     ``None`` (or any error) as a no-op.
     """
+    global _proxy_warning_logged
     try:
-        from opentelemetry import metrics
+        from opentelemetry.metrics._internal import _ProxyMeterProvider
 
         provider = metrics.get_meter_provider()
-        if provider is None:
+        if provider is None or isinstance(provider, _ProxyMeterProvider):
+            if not _proxy_warning_logged:
+                _log.warning("OTel metrics are unconfigured (no MeterProvider installed); metric helpers are no-ops. Set an OTLP endpoint to export them.")
+                _proxy_warning_logged = True
             return None
         return provider.get_meter("modulo.otel_bridge", version="0.1.0")
     except Exception:
@@ -316,6 +423,7 @@ def reset_instrument_handles() -> None:
     with _handles_lock:
         _handles.clear()
         _active_runs.clear()
+        _active_hitl_reviews.clear()
 
 
 def record_pipeline_run(*, pipeline_name: str, status: str, duration_seconds: float) -> None:
@@ -377,10 +485,18 @@ def record_llm_tokens(
 
 
 def record_cost_usd(*, cost_org_id: str, cost_pipeline_id: str, cost_model_id: str, usd: float) -> None:
-    """Record finalised LLM spend.
+    """Record finalised run spend, per curate component.
 
     Emitted by the cost controller once a run's spend is finalised; the bridge
     deliberately does not price tokens (pricing is business logic).
+
+    Label contract: ``cost_org_id`` / ``cost_pipeline_id`` are the SAME
+    truncated SHA-256 values the spans carry (never raw tenant UUIDs - both the
+    anonymisation contract and Prometheus cardinality depend on it), and
+    ``cost_model_id`` is a CURATED cost-component key (``llm_tokens``,
+    ``sandbox_infra``, ...), not a model name. The controller finalises spend
+    without knowing which model produced the tokens; per-model volume lives on
+    ``modulo_llm_tokens_total``, where the model IS known.
     """
     try:
         counter = get_instrument("modulo_cost_usd_total")
@@ -431,8 +547,39 @@ def record_hitl_claim_token(*, pipeline_name: str, status: str) -> None:
         _log.debug("otel_bridge.metrics.record_hitl_claim_token_failed", exc_info=True)
 
 
+def hitl_review_started(*, pipeline_name: str) -> None:
+    """Mark one HITL gate as awaiting a human; sets the pending-gates gauge."""
+    try:
+        with _handles_lock:
+            _active_hitl_reviews[pipeline_name] = _active_hitl_reviews.get(pipeline_name, 0) + 1
+            active = _active_hitl_reviews[pipeline_name]
+        gauge = get_instrument("modulo_hitl_reviews_active")
+        if gauge is not None:
+            gauge.set(active, {"pipeline_name": pipeline_name})
+    except Exception:
+        _log.debug("otel_bridge.metrics.hitl_review_started_failed", exc_info=True)
+
+
+def hitl_review_finished(*, pipeline_name: str) -> None:
+    """Mark one HITL gate as no longer pending; re-sets the pending-gates gauge."""
+    try:
+        with _handles_lock:
+            _active_hitl_reviews[pipeline_name] = max(_active_hitl_reviews.get(pipeline_name, 0) - 1, 0)
+            active = _active_hitl_reviews[pipeline_name]
+        gauge = get_instrument("modulo_hitl_reviews_active")
+        if gauge is not None:
+            gauge.set(active, {"pipeline_name": pipeline_name})
+    except Exception:
+        _log.debug("otel_bridge.metrics.hitl_review_finished_failed", exc_info=True)
+
+
 def record_run_queue_wait(*, pipeline_name: str, seconds: float) -> None:
-    """Record the time a run waited between claim and execution start."""
+    """Record how long a run sat in the queue before it was claimed.
+
+    Measured at the claim transition (``pending`` -> ``running``) as
+    ``claimed_at - run.created_at``; that is the "a run starts within 50s"
+    SLO window, and the claim is the only point where both ends are known.
+    """
     try:
         histogram = get_instrument("modulo_run_queue_wait_seconds")
         if histogram is None:

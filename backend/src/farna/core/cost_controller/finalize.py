@@ -135,6 +135,7 @@ from farna.db.models.run import Run
 from farna.db.models.run_daily_facts import JourneyFact
 from farna.db.rls import set_rls_org
 from farna.db.sqlstates import is_lock_abort
+from farna.otel_bridge.export import anonymise_id, record_cost_usd
 from farna.settings import get_settings, work_item_refs_cap
 
 _log = logging.getLogger(__name__)
@@ -266,6 +267,10 @@ class FinalizeMetricSink:
         """Queue a ``finalize_deferred`` emission for the committing attempt."""
         self._pending.append(lambda: record_finalize_deferred(reason=reason, team=team))
 
+    def cost_usd(self, org_id: uuid.UUID, pipeline_id: uuid.UUID | None, breakdown: Any, total: Any) -> None:
+        """Queue the finalised-spend metric for the committing attempt (FAR-2704)."""
+        self._pending.append(lambda: _emit_cost_usd_metric(org_id=org_id, pipeline_id=pipeline_id, breakdown=breakdown, total=total))
+
     def flush(self) -> None:
         """Emit every buffered metric ONCE (called only after a commit)."""
         pending, self._pending = self._pending, []
@@ -295,6 +300,74 @@ def _emit_finalize_deferred(reason: str, team: str, sink: FinalizeMetricSink | N
         record_finalize_deferred(reason=reason, team=team)
     else:
         sink.finalize_deferred(reason, team)
+
+
+#: Component keys are operator-configured, so this cap only guards against a
+#: pathological config; it keeps the label value bounded.
+_COST_COMPONENT_LABEL_MAX = 48
+
+
+def _curate_cost_component(raw: Any) -> str:
+    """Reduce a breakdown component key to a bounded, Prometheus-safe label.
+
+    ``cost_model_id`` on ``modulo_cost_usd_total`` is deliberately a CURATED
+    component key (``llm_tokens``, ``sandbox_infra``, ...) rather than a model
+    name: the cost controller finalises a run's spend without ever seeing which
+    model produced the tokens, and a raw/free-form model string as a label
+    would be both unattributable and unbounded. Per-model volume lives on
+    ``modulo_llm_tokens_total``, where the model IS known.
+    """
+    text = str(raw or "").strip().lower()
+    safe = "".join(ch if (ch.isalnum() or ch == "_") else "_" for ch in text).strip("_")
+    if not safe:
+        return "unattributed"
+    return safe[:_COST_COMPONENT_LABEL_MAX]
+
+
+def _emit_cost_usd_metric(*, org_id: uuid.UUID, pipeline_id: uuid.UUID | None, breakdown: Any, total: Any) -> None:
+    """Emit ``modulo_cost_usd_total`` for a finalised run (never raises).
+
+    One sample per BILLABLE breakdown component, so the cost dashboard's
+    component breakdown is real data rather than a single opaque total. Routes
+    with no breakdown (legacy fallback / derived ledger block) emit one
+    ``unattributed`` sample carrying the finalised total.
+    """
+    try:
+        org_label = anonymise_id(str(org_id)) or "unknown"
+        pipeline_label = anonymise_id(str(pipeline_id)) if pipeline_id is not None else None
+        emitted = False
+        for entry in breakdown or []:
+            if not isinstance(entry, dict) or entry.get("billable") is False:
+                continue
+            try:
+                amount = Decimal(str(entry.get("amount_usd") or "0"))
+            except (ArithmeticError, ValueError):
+                continue
+            if not amount.is_finite() or amount <= 0:
+                continue
+            record_cost_usd(
+                cost_org_id=org_label,
+                cost_pipeline_id=pipeline_label or "unknown",
+                cost_model_id=_curate_cost_component(entry.get("component")),
+                usd=float(amount),
+            )
+            emitted = True
+        if not emitted:
+            try:
+                fallback_total = Decimal(str(total or "0"))
+            except (ArithmeticError, ValueError):
+                fallback_total = Decimal(0)
+            if fallback_total.is_finite() and fallback_total > 0:
+                record_cost_usd(
+                    cost_org_id=org_label,
+                    cost_pipeline_id=pipeline_label or "unknown",
+                    cost_model_id="unattributed",
+                    usd=float(fallback_total),
+                )
+    except asyncio.CancelledError:
+        raise
+    except Exception:
+        _log.debug("cost_metrics.record_cost_usd_failed", exc_info=True)
 
 
 # Union JSON size guardrail — log-only, not a cap (§4.2).
@@ -1786,6 +1859,21 @@ async def _ledger_block(
     locked.ledger_written = True
     await session.flush()
     await _check_circuit_breaker(session, locked, org_id, total, run_id)
+    # FAR-2704: spend is FINALISED here (the ledger row for this run just
+    # landed), so this is the one honest emission point for
+    # ``modulo_cost_usd_total``. Tenant and pipeline ids are the SAME truncated
+    # SHA-256 labels the spans carry; ``cost_model_id`` is a CURATED component
+    # key from the breakdown (a bounded, operator-configured vocabulary), never
+    # a raw model string.
+    if metric_sink is None:
+        _emit_cost_usd_metric(
+            org_id=org_id,
+            pipeline_id=locked.pipeline_id,
+            breakdown=finalize_fields.get("cost_breakdown"),
+            total=total,
+        )
+    else:
+        metric_sink.cost_usd(org_id, locked.pipeline_id, finalize_fields.get("cost_breakdown"), total)
 
 
 async def _handle_limit_refused(

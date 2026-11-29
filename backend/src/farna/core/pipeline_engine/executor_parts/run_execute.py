@@ -377,10 +377,16 @@ class RunExecuteMixin(_ExecutorHost):
         *,
         org_id: uuid.UUID,
         pipeline_id: uuid.UUID,
+        pipeline_name: str | None = None,
         snapshot: PipelineSnapshot,
         run_id: uuid.UUID,
     ) -> tuple[RunEventBroker, ModelBackendHub | None]:
-        """Set up runtime environment: conformance context, broker, hooks, model hub."""
+        """Set up runtime environment: conformance context, broker, hooks, model hub.
+
+        ``pipeline_name`` comes from the ``Pipeline`` row the resume path has
+        already loaded (``get_pipeline`` in the second transaction), so the
+        bridge's metric labels carry the real name instead of ``"unknown"``.
+        """
         claimed, claims_load_failed = await self._load_claimed_conformance_guardrails(org_id, pipeline_id)
         _ref("set_conformance_ctx")(
             self._session_factory,
@@ -393,7 +399,7 @@ class RunExecuteMixin(_ExecutorHost):
         broker = _ref("get_registry")().get_or_create(run_id)
         _ref("set_cancellation_check")(self._check_db_cancellation(org_id, run_id))
         _ref("set_audit_hook")(self._dispatch_context_write_audit(org_id, run_id))
-        self._otel_bridge.set_run_context(str(org_id), str(pipeline_id))
+        self._otel_bridge.set_run_context(str(org_id), str(pipeline_id), pipeline_name)
         model_backend_hub = await self._init_model_backend_hub(org_id)
         return broker, model_backend_hub
 
@@ -621,6 +627,7 @@ class RunExecuteMixin(_ExecutorHost):
         run_id: uuid.UUID,
         pipeline_id: uuid.UUID,
         graph_json: dict[str, Any],
+        pipeline_name: str | None = None,
     ) -> tuple[ModelBackendHub | None, Any, RunEventBroker, bool]:
         """Initialize run environment: model hub, connector hub, broker, sandbox flag."""
         return await self._init_run_environment(
@@ -628,6 +635,7 @@ class RunExecuteMixin(_ExecutorHost):
             run_id=run_id,
             pipeline_id=pipeline_id,
             graph_json=graph_json,
+            pipeline_name=pipeline_name,
         )
 
     def _execute_handle_stream_exceptions(
@@ -793,6 +801,7 @@ class RunExecuteMixin(_ExecutorHost):
         broker, model_backend_hub = await self._resume_setup_runtime(
             org_id=org_id,
             pipeline_id=pipeline_id,
+            pipeline_name=pipeline.name,
             snapshot=snapshot,
             run_id=run_id,
         )
@@ -987,6 +996,7 @@ class RunExecuteMixin(_ExecutorHost):
             run_id=run_id,
             pipeline_id=pipeline_id,
             graph_json=graph_json,
+            pipeline_name=pipeline.name,
         )
         graph_idempotent = _ref("_graph_is_idempotent")(graph_json)
 
@@ -1791,15 +1801,19 @@ class RunExecuteMixin(_ExecutorHost):
         run_id: uuid.UUID,
         pipeline_id: uuid.UUID,
         graph_json: dict[str, Any],
+        pipeline_name: str | None = None,
     ) -> tuple[ModelBackendHub | None, Any | None, RunEventBroker, bool]:
         """Set up the run-scoped execution environment (broker + hubs + otel).
 
         Returns ``(model_backend_hub, connector_hub, broker, single_sandbox_node)``.
+        ``pipeline_name`` comes from the ``Pipeline`` row the execute path
+        already loaded, so the bridge's metric labels carry the real name
+        instead of ``"unknown"``.
         """
         broker = _ref("get_registry")().get_or_create(run_id)
         _ref("set_cancellation_check")(self._check_db_cancellation(org_id, run_id))
         _ref("set_audit_hook")(self._dispatch_context_write_audit(org_id, run_id))
-        self._otel_bridge.set_run_context(str(org_id), str(pipeline_id))
+        self._otel_bridge.set_run_context(str(org_id), str(pipeline_id), pipeline_name)
 
         # Load model backends for this run's org — provides LLM access to agent nodes.
         model_backend_hub = await self._init_model_backend_hub(org_id)

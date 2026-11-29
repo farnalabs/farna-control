@@ -9,7 +9,24 @@ exporters:
     verbosity: detailed
   prometheus:
     endpoint: 0.0.0.0:8889
-    namespace: modulo
+    # FAR-2704: NO `namespace:`. Every product instrument is already
+    # `modulo_`-prefixed (see INSTRUMENT_REGISTRY), so a collector namespace of
+    # `modulo` would export `modulo_modulo_runs_total` while the dashboards and
+    # SLO rules query `modulo_runs_total` - a permanently empty dashboard.
+    #
+    # `add_metric_suffixes: false` pins the rest of the transform: the exported
+    # series name is exactly the instrument name (plus `_bucket`/`_sum`/`_count`
+    # for histograms, which Prometheus always derives from one histogram). With
+    # suffixes ON the collector would also append a unit suffix, so
+    # `modulo_pipeline_duration_seconds` (unit `s`) could become
+    # `..._seconds_seconds`. Off, the transform is:
+    #
+    #   counter/gauge: <instrument name verbatim>
+    #   histogram:     <instrument name>_bucket | _sum | _count
+    #
+    # backend/tests/architecture/test_dashboard_instruments.py reproduces this
+    # rule from BOTH this file and the registry, so the two cannot drift.
+    add_metric_suffixes: false
     send_timestamps: true
     metric_expiration: 180m
     resource_to_telemetry_conversion:

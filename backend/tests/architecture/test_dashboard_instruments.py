@@ -1,23 +1,29 @@
-"""Architecture guard: every dashboard/SLO metric is declared in the otel_bridge registry.
+"""Architecture guard: the dashboards, SLO rules and the collector agree on metric names.
 
 FAR-2704. The three shipped Grafana dashboards were written against metric names
-that no code emitted: the bridge only produced spans, and none of the
-``modulo_runs_*`` / ``modulo_hitl_*`` / ``modulo_cost_usd_total`` /
-``modulo_llm_tokens_total`` instruments existed. A dashboard silently showing "No
-data" is indistinguishable from a healthy system that has nothing to report, so
-the gap survived for months.
+that no code emitted, and the first cut of this guard was green while every panel
+was empty. Three separate defects made that possible, and this file now checks
+all three:
 
-The fix is a single registry - ``farna.otel_bridge.export.INSTRUMENT_REGISTRY`` -
-that declares every metric the dashboards and the Farnalabs-operated SLO alerts
-query. This test is the ORACLE: it parses the dashboard JSON (and the alerting
-provisioning) for Prometheus metric names and fails when one is not declared.
-Adding a panel that queries an undeclared metric, or renaming an instrument
-without updating the dashboards, now fails CI instead of silently blanking a
-panel.
+1. **Declared but never emitted.** ``farna.otel_bridge.export.INSTRUMENT_REGISTRY``
+   declares every metric the dashboards/SLOs query, and each spec names the
+   production call site (``emitted_at``) that emits it. The oracle resolves that
+   module and fails when the helper it names is not called there - so an
+   instrument cannot be "declared" without a caller.
+2. **Wrong exported name.** The query names must be the names the OTel
+   prometheus exporter ACTUALLY produces. That transform is computed from
+   ``configs/otel-collector.yml`` (``namespace`` + ``add_metric_suffixes``) applied
+   to the registry, and every dashboard/SLO reference must resolve to one of
+   those names. With ``namespace: modulo`` and ``modulo_*`` instruments the
+   series were exported as ``modulo_modulo_*`` while every query said
+   ``modulo_*``: green oracle, empty dashboards.
+3. **SLO rules cannot attach.** Every rule uses ``datasourceUid: prometheus``, so
+   the provisioned datasource must declare ``uid: prometheus``; and Prometheus
+   must actually scrape the collector, or the whole stack reads an empty DB.
 
-The check deliberately resolves histogram suffixes (``_bucket``, ``_sum``,
-``_count``) to the base instrument name, because Prometheus exposes a histogram
-under those three derived series while OTel declares one instrument.
+The metric-name extractor is deliberately not anchored on ``modulo_``: a query
+for a metric that is not ours (a typo, a recording rule, a host metric) must
+still be checked, not silently skipped.
 """
 
 from __future__ import annotations
@@ -36,15 +42,84 @@ BACKEND = Path(__file__).resolve().parent.parent.parent
 REPO = BACKEND.parent
 DASHBOARD_DIRS = (REPO / "configs" / "grafana" / "dashboards", REPO / "docs" / "grafana")
 ALERTING_DIR = REPO / "configs" / "grafana" / "alerting"
-
-#: A Prometheus metric name in a query. Anchored on ``modulo_`` because every
-#: product instrument is namespaced; a stray identifier is not a metric.
-_METRIC = re.compile(r"\b(modulo_[a-zA-Z0-9_]+)\b")
+DATASOURCE_FILE = REPO / "configs" / "grafana" / "datasources" / "prometheus.yml"
+COLLECTOR_CONFIG = REPO / "configs" / "otel-collector.yml"
+PROMETHEUS_CONFIG = REPO / "configs" / "prometheus.yml"
+COMPOSE_LOCAL = REPO / "docker-compose.local.yml"
 
 #: Suffixes Prometheus appends to a histogram's derived series.
 _HISTOGRAM_SUFFIXES = ("_bucket", "_sum", "_count")
 
 _ALLOWED_KINDS = frozenset({"counter", "histogram", "gauge"})
+
+#: A Prometheus series selector: an identifier immediately followed by ``{`` or
+#: ``[``. Deliberately prefix-agnostic (see the module docstring).
+_SELECTOR = re.compile(r"\b([a-zA-Z_:][a-zA-Z0-9_:]*)\s*(?=[\{\[])")
+
+#: ``label_values(<metric>, <label>)`` - a template-variable query names a metric
+#: the same way a panel selector does, so it must be checked too.
+_LABEL_VALUES = re.compile(r"label_values\(\s*([a-zA-Z_:][a-zA-Z0-9_:]*)")
+
+#: PromQL keywords that can appear before a brace in aggregate modifiers.
+_PROMQL_KEYWORDS = frozenset({"by", "without", "on", "ignoring", "group_left", "group_right", "bool", "offset"})
+
+#: The emit helper(s) each instrument is produced by. The oracle resolves the
+#: instrument's ``emitted_at`` modules and requires at least one of these names
+#: to appear in the source there.
+_HELPERS_BY_INSTRUMENT: dict[str, tuple[str, ...]] = {
+    "modulo_pipeline_duration_seconds": ("record_pipeline_run",),
+    "modulo_node_duration_seconds": ("record_node_duration",),
+    "modulo_runs_total": ("record_pipeline_run",),
+    "modulo_runs_active": ("run_started", "run_finished"),
+    "modulo_hitl_reviews_total": ("record_hitl_review",),
+    "modulo_hitl_review_time_seconds": ("record_hitl_review_time",),
+    "modulo_hitl_reviews_active": ("hitl_review_started", "hitl_review_finished"),
+    "modulo_hitl_claim_tokens_total": ("record_hitl_claim_token",),
+    "modulo_cost_usd_total": ("record_cost_usd",),
+    "modulo_llm_tokens_total": ("record_llm_tokens",),
+    "modulo_run_queue_wait_seconds": ("record_run_queue_wait",),
+}
+
+
+# ---------------------------------------------------------------------------
+# Collector transform -> the names Prometheus actually exposes
+# ---------------------------------------------------------------------------
+
+
+def _collector_exporter_config() -> dict[str, Any]:
+    assert COLLECTOR_CONFIG.is_file(), f"the shipped collector config is missing: {COLLECTOR_CONFIG}"
+    document = yaml.safe_load(COLLECTOR_CONFIG.read_text(encoding="utf-8"))
+    exporter = (document.get("exporters") or {}).get("prometheus")
+    assert isinstance(exporter, dict), "configs/otel-collector.yml must configure the prometheus exporter"
+    return exporter
+
+
+def exported_metric_names() -> set[str]:
+    """Every Prometheus series name the shipped collector exports.
+
+    The transform is ``namespace + "_" + instrument`` (namespace applied only
+    when set), plus ``_bucket`` / ``_sum`` / ``_count`` for a histogram. Unit /
+    type suffixes are asserted OFF in the collector config because the oracle
+    cannot model the collector's unit-suffixing statically - guessing it is
+    exactly how the dashboards silently broke.
+    """
+    exporter = _collector_exporter_config()
+    namespace = str(exporter.get("namespace") or "").strip()
+    assert exporter.get("add_metric_suffixes") is False, (
+        "configs/otel-collector.yml must set `add_metric_suffixes: false` under exporters.prometheus: with suffixes ON the collector appends unit/type suffixes the dashboards cannot model, so the exported name can differ from the instrument name and every panel goes empty."
+    )
+    names: set[str] = set()
+    for spec in INSTRUMENT_REGISTRY:
+        base = f"{namespace}_{spec.name}" if namespace else spec.name
+        names.add(base)
+        if spec.kind == "histogram":
+            names.update(f"{base}{suffix}" for suffix in _HISTOGRAM_SUFFIXES)
+    return names
+
+
+# ---------------------------------------------------------------------------
+# Query extraction
+# ---------------------------------------------------------------------------
 
 
 def _dashboard_files() -> list[Path]:
@@ -67,66 +142,98 @@ def _walk_strings(node: Any) -> Iterator[str]:
             yield from _walk_strings(item)
 
 
-def _metric_references(text: str) -> Iterator[tuple[str, str]]:
-    """Yield ``(raw_name, base_name)`` for every metric a query names.
+def _metric_references(text: str) -> list[str]:
+    """Return every metric name a PromQL/text query references.
 
-    ``base_name`` resolves a histogram's derived series back to the declared
-    instrument; a name that is already declared is its own base.
+    Broadened beyond a ``modulo_`` prefix (FAR-2704): a selector is any
+    identifier followed by ``{`` or ``[``, plus the first argument of
+    ``label_values(...)``. PromQL keywords that can legally precede a brace are
+    dropped. A name that is not an exported series therefore fails the oracle
+    instead of being ignored.
     """
-    for raw in _METRIC.findall(text):
-        if raw in INSTRUMENT_NAMES:
-            yield raw, raw
-            continue
-        for suffix in _HISTOGRAM_SUFFIXES:
-            if raw.endswith(suffix) and raw[: -len(suffix)] in INSTRUMENT_NAMES:
-                yield raw, raw[: -len(suffix)]
-                break
+    found: list[str] = []
+    for match in _SELECTOR.finditer(text):
+        name = match.group(1)
+        if name not in _PROMQL_KEYWORDS:
+            found.append(name)
+    for match in _LABEL_VALUES.finditer(text):
+        found.append(match.group(1))
+    return found
 
 
-def _declared_queries() -> list[tuple[str, str, str]]:
-    """Every ``(source_file, raw_name, base_name)`` the dashboards query."""
-    found: list[tuple[str, str, str]] = []
+def _declared_queries() -> list[tuple[str, str]]:
+    """Every ``(source_file, metric_name)`` the dashboards query."""
+    found: list[tuple[str, str]] = []
     for path in _dashboard_files():
         document = json.loads(path.read_text(encoding="utf-8"))
         for text in _walk_strings(document):
-            for raw, base in _metric_references(text):
-                found.append((path.name, raw, base))
+            for name in _metric_references(text):
+                found.append((path.name, name))
     return found
 
 
-def _alerting_queries() -> list[tuple[str, str, str]]:
-    """Every ``(source_file, raw_name, base_name)`` an alert rule's PromQL names."""
-    found: list[tuple[str, str, str]] = []
+def _alerting_documents() -> list[tuple[Path, Any]]:
+    documents: list[tuple[Path, Any]] = []
     if not ALERTING_DIR.is_dir():
-        return found
+        return documents
     for path in sorted(ALERTING_DIR.rglob("*.yml")) + sorted(ALERTING_DIR.rglob("*.yaml")):
-        document = yaml.safe_load(path.read_text(encoding="utf-8"))
+        documents.append((path, yaml.safe_load(path.read_text(encoding="utf-8"))))
+    return documents
+
+
+def _alerting_queries() -> list[tuple[str, str]]:
+    """Every ``(source_file, metric_name)`` an alert rule's PromQL names."""
+    found: list[tuple[str, str]] = []
+    for path, document in _alerting_documents():
         for text in _walk_strings(document):
-            for raw, base in _metric_references(text):
-                found.append((path.name, raw, base))
+            for name in _metric_references(text):
+                found.append((path.name, name))
     return found
+
+
+# ---------------------------------------------------------------------------
+# Registry <-> query agreement
+# ---------------------------------------------------------------------------
 
 
 def test_dashboards_are_present_and_query_metrics() -> None:
     """The oracle must have something to check; a missing dashboard is a failure."""
-    files = _dashboard_files()
-    names = {path.name for path in files}
+    names = {path.name for path in _dashboard_files()}
     assert {"pipeline-performance.json", "hitl-review.json", "cost-tracking.json"} <= names, f"shipped dashboards missing: {sorted(names)}"
-    assert _declared_queries(), "no metric references found in the shipped dashboards"
+    queries = _declared_queries()
+    assert queries, "no metric references found in the shipped dashboards"
+    assert any(name in INSTRUMENT_NAMES for _source, name in queries), "the dashboards do not reference a single declared instrument"
 
 
-def test_every_dashboard_metric_is_declared_in_the_registry() -> None:
-    """A dashboard may only query an instrument the registry declares."""
-    undeclared = sorted({(source, raw) for source, raw, _base in _declared_queries() if _base not in INSTRUMENT_NAMES})
-    assert not undeclared, "dashboard queries a metric that is not declared in farna.otel_bridge.export.INSTRUMENT_REGISTRY (add the spec there, then emit it):\n" + "\n".join(f"  {source}: {raw}" for source, raw in undeclared)
+def test_every_dashboard_metric_is_an_exported_series() -> None:
+    """A dashboard may only query a name the collector actually exports."""
+    exported = exported_metric_names()
+    undeclared = sorted({(source, name) for source, name in _declared_queries() if name not in exported})
+    assert not undeclared, (
+        "a dashboard queries a metric that the shipped collector does not export. "
+        "Exported names are derived from configs/otel-collector.yml (namespace + instrument + histogram suffix); "
+        "add the spec to farna.otel_bridge.export.INSTRUMENT_REGISTRY and emit it, or fix the dashboard:\n" + "\n".join(f"  {source}: {name}" for source, name in undeclared)
+    )
 
 
-def test_every_alerting_metric_is_declared_in_the_registry() -> None:
-    """An SLO burn-rate rule may only query a declared instrument."""
+def test_every_alerting_metric_is_an_exported_series() -> None:
+    """An SLO burn-rate rule may only query a name the collector actually exports."""
     queries = _alerting_queries()
     assert queries, "no metric references found in configs/grafana/alerting/ - the SLO rules must ship with the dashboards"
-    undeclared = sorted({(source, raw) for source, raw, _base in queries if _base not in INSTRUMENT_NAMES})
-    assert not undeclared, "an alert rule queries a metric that is not declared in farna.otel_bridge.export.INSTRUMENT_REGISTRY:\n" + "\n".join(f"  {source}: {raw}" for source, raw in undeclared)
+    exported = exported_metric_names()
+    undeclared = sorted({(source, name) for source, name in queries if name not in exported})
+    assert not undeclared, "an alert rule queries a metric that the shipped collector does not export:\n" + "\n".join(f"  {source}: {name}" for source, name in undeclared)
+
+
+def test_no_query_depends_on_a_double_prefixed_series() -> None:
+    """The collector must not namespace an already-namespaced instrument.
+
+    Every instrument is ``modulo_``-prefixed, so a collector ``namespace:``
+    would export ``modulo_modulo_*``. This asserts no query was written against
+    the double prefix (the tell-tale of a half-migrated dashboard).
+    """
+    doubled = sorted({(source, name) for source, name in _declared_queries() + _alerting_queries() if "modulo_modulo_" in name})
+    assert not doubled, "a query references a double-prefixed series; fix configs/otel-collector.yml or the query:\n" + "\n".join(f"  {source}: {name}" for source, name in doubled)
 
 
 def test_histogram_derived_series_only_reference_histograms() -> None:
@@ -135,18 +242,87 @@ def test_histogram_derived_series_only_reference_histograms() -> None:
     A counter queried through ``_bucket`` is a query that can never return data;
     the registry kind is the contract that catches the mix-up statically.
     """
-    kinds = {spec.name: spec.kind for spec in INSTRUMENT_REGISTRY}
+    histogram_bases = {spec.name for spec in INSTRUMENT_REGISTRY if spec.kind == "histogram"}
+    exported_histograms = exported_metric_names() - {spec.name for spec in INSTRUMENT_REGISTRY}
     violations: list[str] = []
-    for source, raw, base in _declared_queries() + _alerting_queries():
-        if raw == base:
-            continue
-        if kinds.get(base) != "histogram":
-            violations.append(f"  {source}: {raw} resolves to {base} ({kinds.get(base)!r}), not a histogram")
+    for source, name in _declared_queries() + _alerting_queries():
+        for suffix in _HISTOGRAM_SUFFIXES:
+            if not name.endswith(suffix):
+                continue
+            base = name[: -len(suffix)]
+            if base not in histogram_bases:
+                violations.append(f"  {source}: {name} resolves to {base} which is not a histogram")
+    assert exported_histograms or not violations, "the histogram export set is empty; the transform is broken"
     assert not violations, "a histogram-derived series references a non-histogram instrument:\n" + "\n".join(violations)
 
 
+# ---------------------------------------------------------------------------
+# Emission sites: a declared instrument must have a real caller
+# ---------------------------------------------------------------------------
+
+
+def _resolve_module_file(dotted: str) -> Path:
+    relative = dotted.replace(".", "/")
+    module_file = BACKEND / "src" / f"{relative}.py"
+    if module_file.is_file():
+        return module_file
+    return BACKEND / "src" / relative / "__init__.py"
+
+
+def _queried_instrument_names() -> set[str]:
+    """Registry names backing at least one dashboard or SLO query."""
+    exported = exported_metric_names()
+    referenced = {name for _source, name in _declared_queries() + _alerting_queries() if name in exported}
+    backing: set[str] = set()
+    for spec in INSTRUMENT_REGISTRY:
+        candidates = {spec.name} | ({f"{spec.name}{suffix}" for suffix in _HISTOGRAM_SUFFIXES} if spec.kind == "histogram" else set())
+        if candidates & referenced:
+            backing.add(spec.name)
+    return backing
+
+
+def test_every_queried_instrument_has_a_production_call_site() -> None:
+    """A metric a panel or SLO queries must be emitted by real production code.
+
+    ``emitted_at`` names the modules that call the instrument's emit helper;
+    this resolves them and fails when the helper is absent. That is the guard
+    the first cut lacked: every instrument was declared, four were never called,
+    and the dashboards/SLO were green while showing nothing.
+    """
+    queried = _queried_instrument_names()
+    assert queried, "no registry instrument backs a dashboard or SLO query - the oracle is not exercising anything"
+    missing: list[str] = []
+    for spec in INSTRUMENT_REGISTRY:
+        if spec.name not in queried:
+            continue
+        helpers = _HELPERS_BY_INSTRUMENT.get(spec.name)
+        if not helpers:
+            missing.append(f"  {spec.name}: no emit helper declared in _HELPERS_BY_INSTRUMENT")
+            continue
+        if not spec.emitted_at:
+            missing.append(f"  {spec.name}: registry spec has no emitted_at call site")
+            continue
+        resolved = False
+        for module in spec.emitted_at:
+            path = _resolve_module_file(module)
+            if not path.is_file():
+                missing.append(f"  {spec.name}: emitted_at module does not exist: {module} ({path})")
+                continue
+            source = path.read_text(encoding="utf-8")
+            if any(helper in source for helper in helpers):
+                resolved = True
+        if not resolved:
+            missing.append(f"  {spec.name}: none of {helpers} is called in {spec.emitted_at}")
+    assert not missing, "a dashboard/SLO-queried instrument has no production call site:\n" + "\n".join(missing)
+
+
+# ---------------------------------------------------------------------------
+# Registry shape
+# ---------------------------------------------------------------------------
+
+
 def test_registry_is_a_well_formed_single_declaration() -> None:
-    """Names are unique, namespaced, and carry a recognised kind and unit."""
+    """Names are unique, namespaced, and carry a recognised kind, unit and call site."""
     violations: list[str] = []
     seen: set[str] = set()
     for spec in INSTRUMENT_REGISTRY:
@@ -161,8 +337,70 @@ def test_registry_is_a_well_formed_single_declaration() -> None:
             violations.append(f"  {spec.name}: a description is required")
         if not spec.unit:
             violations.append(f"  {spec.name}: a unit is required")
+        if not spec.emitted_at:
+            violations.append(f"  {spec.name}: emitted_at is required (name the production call site)")
         for label in spec.labels:
             if not re.fullmatch(r"[a-z][a-z0-9_]*", label):
                 violations.append(f"  {spec.name}: label {label!r} is not a valid Prometheus label")
     assert not violations, "the instrument registry is malformed:\n" + "\n".join(violations)
     assert frozenset(seen) == INSTRUMENT_NAMES
+
+
+# ---------------------------------------------------------------------------
+# Provisioning: the datasource UID the SLO rules attach to, and the scrape job
+# ---------------------------------------------------------------------------
+
+
+def _datasource_uids() -> set[str]:
+    document = yaml.safe_load(DATASOURCE_FILE.read_text(encoding="utf-8"))
+    return {str(ds.get("uid")) for ds in document.get("datasources") or [] if ds.get("uid")}
+
+
+def test_every_alert_rule_datasource_uid_is_provisioned() -> None:
+    """Every ``datasourceUid`` a rule uses must exist in the provisioned datasource.
+
+    A rule with ``datasourceUid: prometheus`` against a datasource that declares
+    no ``uid`` cannot be provisioned or evaluated at all - the alert silently
+    never fires.
+    """
+    provisioned = _datasource_uids()
+    assert provisioned, f"{DATASOURCE_FILE} declares no datasource uid; the SLO rules cannot attach"
+    referenced: set[tuple[str, str]] = set()
+    for path, document in _alerting_documents():
+        for node in _iter_dicts(document):
+            uid = node.get("datasourceUid")
+            if isinstance(uid, str) and not uid.startswith("__expr__"):
+                referenced.add((path.name, uid))
+    assert referenced, "no datasourceUid found in the alerting rules"
+    missing = sorted({uid for _source, uid in referenced} - provisioned)
+    assert not missing, f"an alert rule's datasourceUid is not declared by configs/grafana/datasources/prometheus.yml (provisioned: {sorted(provisioned)}): {missing}"
+
+
+def _iter_dicts(node: Any) -> Iterator[dict[str, Any]]:
+    if isinstance(node, dict):
+        yield node
+        for value in node.values():
+            yield from _iter_dicts(value)
+    elif isinstance(node, list):
+        for item in node:
+            yield from _iter_dicts(item)
+
+
+def test_prometheus_scrapes_the_otel_collector() -> None:
+    """The bundled stack must actually scrape the collector's prometheus port.
+
+    Without a scrape job, Prometheus holds an empty database: the dashboards
+    provision fine and render nothing, which looks exactly like a healthy
+    system with no traffic.
+    """
+    assert PROMETHEUS_CONFIG.is_file(), f"configs/prometheus.yml is missing: {PROMETHEUS_CONFIG}"
+    document = yaml.safe_load(PROMETHEUS_CONFIG.read_text(encoding="utf-8"))
+    targets: set[str] = set()
+    for job in document.get("scrape_configs") or []:
+        for static in job.get("static_configs") or []:
+            targets.update(str(target) for target in static.get("targets") or [])
+    assert any("otel-collector:8889" in target for target in targets), f"no scrape job targets otel-collector:8889; targets={sorted(targets)}"
+
+    compose = yaml.safe_load(COMPOSE_LOCAL.read_text(encoding="utf-8"))
+    prometheus_volumes = [str(v) for v in ((compose.get("services") or {}).get("prometheus") or {}).get("volumes") or []]
+    assert any("configs/prometheus.yml" in volume for volume in prometheus_volumes), f"docker-compose.local.yml does not mount configs/prometheus.yml into the prometheus service: {prometheus_volumes}"

@@ -151,6 +151,10 @@ services:
     ports:
       - "127.0.0.1:9090:9090"
     volumes:
+      # FAR-2704: the scrape job for otel-collector:8889. Without this mount the
+      # image's default config scrapes nothing and every dashboard panel is
+      # empty. See configs/prometheus.yml.
+      - ./configs/prometheus.yml:/etc/prometheus/prometheus.yml:ro
       - prometheus_data:/prometheus
     depends_on:
       - otel-collector

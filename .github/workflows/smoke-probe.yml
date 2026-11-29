@@ -7,8 +7,12 @@ name: Smoke probe (Farnalabs-operated)
 # SCOPE / SAFETY
 # - Farnalabs-operated only. The product is self-hosted and air-gap capable;
 #   nothing here runs against a customer instance.
-# - Read-only against the app: E2E_SKIP_SEED=true disables the global-setup
-#   seeding, and only @smoke tagged (read-only) journeys are executed.
+# - Read-dominated, NOT strictly read-only. E2E_SKIP_SEED=true disables the
+#   global-setup seeding, and the @smoke tag now covers read journeys only (the
+#   two tests that perform a real failed/successful login are @regression).
+#   EXACTLY ONE write remains per run: the global-setup login, which mints an
+#   authenticated session (session/last-login/audit rows). Every @smoke test
+#   then reuses that one storageState. See docs/observability.md section 4.
 # - Least privilege: contents: read, no token writes, no PR/push triggers.
 # - A failure is visible: the Playwright step fails the job and a following
 #   step raises an ::error:: annotation naming the environment.
@@ -45,7 +49,12 @@ jobs:
   smoke:
     name: Smoke probe - ${{ matrix.environment }}
     runs-on: ubicloud-standard-2
-    timeout-minutes: 20
+    # The probe must be able to FINISH: install + browser download + a global
+    # setup that polls a restarting deployment for up to 5 minutes, then the
+    # @smoke subset at a 180s per-test budget. A 20-minute job with a 10-minute
+    # run step could not absorb a routine restart, so the step (below) and the
+    # job are sized for it instead of timing out mid-health-poll.
+    timeout-minutes: 25
     # A manual single-environment dispatch skips the other matrix leg; the
     # schedule always probes both.
     if: >-
@@ -115,7 +124,11 @@ jobs:
       # runs the small smoke set - never the full suite.
       - name: Run the @smoke Playwright subset
         id: smoke
-        timeout-minutes: 10
+        # Sized for the slowest legitimate path: the global-setup health poll
+        # (up to 5 min while a deploy rolls) + auth once + the @smoke tests at
+        # their per-test budget. Retries are 0 on the smoke project, so this is
+        # a wall-clock ceiling, not a retry multiplier.
+        timeout-minutes: 15
         env:
           E2E_TARGET: ${{ matrix.e2e_target }}
           E2E_BASE_URL: ${{ steps.preflight.outputs.base_url }}

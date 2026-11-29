@@ -9,7 +9,6 @@ Import contract (enforced by import-linter):
 """
 
 import asyncio
-import hashlib
 import logging
 import secrets
 import threading
@@ -24,17 +23,49 @@ from opentelemetry import trace
 from opentelemetry.context import Context
 from opentelemetry.trace import NonRecordingSpan, Span, SpanContext, Status, StatusCode, TraceFlags, set_span_in_context
 
-from farna.otel_bridge.export import record_llm_tokens, record_node_duration, record_pipeline_run, run_finished, run_started
+from farna.otel_bridge.export import (
+    anonymise_id,
+    record_llm_tokens,
+    record_node_duration,
+    record_pipeline_run,
+    run_finished,
+    run_started,
+)
 from farna.otel_bridge.trace_id import trace_id_int_for_thread
 
 _log = logging.getLogger(__name__)
 
 
-def _anonymise_id(raw: str | None) -> str | None:
-    """Truncated SHA-256 so ids are correlate-able within one export but not linkable to an instance."""
-    if raw is None:
-        return None
-    return hashlib.sha256(raw.encode()).hexdigest()[:16]
+# One anonymiser for span attributes AND metric label values
+# (``export.anonymise_id``), kept under the historical private name so existing
+# call sites and tests read the same function.
+_anonymise_id = anonymise_id
+
+
+#: Terminal run statuses that count as a SUCCESSFUL run for the SLO.
+_SUCCESSFUL_RUN_STATUSES = frozenset({"complete"})
+
+#: Run statuses that are NOT terminal: a run in one of these has not finished,
+#: so it must not produce a ``modulo_runs_total`` sample (a HITL pause would
+#: otherwise be counted as an error every time a gate fires). The run is counted
+#: when its resumed execution reaches a terminal status.
+_NON_TERMINAL_RUN_STATUSES = frozenset({"pending", "queued", "claimed", "running", "awaiting_human"})
+
+
+def normalize_run_outcome(status: str | None) -> str:
+    """Map a committed run status onto the SLI's ``ok`` / ``error`` buckets.
+
+    Only a ``complete`` run is ``ok``. Every other committed TERMINAL status
+    (``failed``, ``cancelled``, ``rejected``, ``eval_failed``, ...) counts as
+    ``error``, because the SLO is "runs that terminated successfully".
+    """
+    return "ok" if (status or "").strip().lower() in _SUCCESSFUL_RUN_STATUSES else "error"
+
+
+def is_terminal_run_status(status: str | None) -> bool:
+    """Return True when *status* is a terminal run status (not a pause/queued state)."""
+    normalized = (status or "").strip().lower()
+    return bool(normalized) and normalized not in _NON_TERMINAL_RUN_STATUSES
 
 
 def _error_category_for_export(error: BaseException) -> str:
@@ -101,11 +132,19 @@ class LangGraphOtelBridge(BaseCallbackHandler):
         # rather than an invented id, so a panel can never misattribute a run.
         self._pipeline_name: str = "unknown"
         self._run_started_at: float | None = None
-        self._run_had_error: bool = False
         # Per-span start bookkeeping so the bridge can record node durations
         # when a span ends. Keys are str(run_id); entries are removed on end.
         self._span_started_at: dict[str, float] = {}
         self._span_names: dict[str, str] = {}
+        # FAR-2704: True for the run's OUTERMOST chain span (the graph
+        # invocation). Its duration is the whole run, already measured by the
+        # pipeline-duration histogram, so it must not also be recorded as a
+        # node duration (which would double-count the graph's own time and
+        # swamp the "slowest nodes" panel). Latched on the FIRST chain span the
+        # bridge sees: exactly one span per bridge is the root, so a node can
+        # never be mistaken for it.
+        self._span_is_root_chain: dict[str, bool] = {}
+        self._root_chain_seen = False
 
     def set_run_context(self, org_id: str, pipeline_id: str, pipeline_name: str | None = None) -> None:
         """Set the org/pipeline ids attached (anonymised) to subsequently started spans.
@@ -154,23 +193,36 @@ class LangGraphOtelBridge(BaseCallbackHandler):
         )
         self._root_span = root
         # FAR-2704: the run root span is the only place the bridge can observe
-        # end-to-end run duration, run count and the active-runs level.
+        # end-to-end run duration, run count and the active-runs level. A new
+        # run means a new outermost chain span (relevant when one executor
+        # instance handles execute() and a later resume()).
+        with self._lock:
+            self._root_chain_seen = False
         self._run_started_at = time.monotonic()
-        self._run_had_error = False
         run_started(pipeline_name=self._pipeline_name)
         return root
 
-    def end_run_root(self) -> None:
-        """End the run root span started by :meth:`start_run_root` (if any)."""
+    def end_run_root(self, status: str | None = None) -> None:
+        """End the run root span started by :meth:`start_run_root` (if any).
+
+        ``status`` is the committed terminal run status when the executor has
+        it. Supplying it avoids deriving the run-success SLI from callback
+        errors (which misses runs with no ``thread_id`` and can disagree with
+        the authoritative terminal row).
+        """
         root, self._root_span = self._root_span, None
         if root is None:
             return
-        if self._run_started_at is not None:
+        # Only a TERMINAL status counts a run for the SLO. A run that parks at a
+        # HITL gate (``awaiting_human``) has not terminated: counting it here
+        # would add one "error" sample every time a gate fires. It is counted
+        # when the resumed execution reaches its terminal status instead.
+        if status is not None and is_terminal_run_status(status) and self._run_started_at is not None:
             duration = time.monotonic() - self._run_started_at
             self._run_started_at = None
             record_pipeline_run(
                 pipeline_name=self._pipeline_name,
-                status="error" if self._run_had_error else "ok",
+                status=normalize_run_outcome(status),
                 duration_seconds=duration,
             )
         run_finished(pipeline_name=self._pipeline_name)
@@ -280,6 +332,12 @@ class LangGraphOtelBridge(BaseCallbackHandler):
         with self._lock:
             ctx = self._parent_context(parent_run_id)
             existing = self._spans.pop(str(run_id), None)
+            # A superseded span's bookkeeping must go too: if finalising it
+            # raises CancelledError, this start never replaces the entries and
+            # they would leak for the rest of the bridge's life.
+            self._span_started_at.pop(str(run_id), None)
+            self._span_names.pop(str(run_id), None)
+            self._span_is_root_chain.pop(str(run_id), None)
             org_id = self._org_id
             pipeline_id = self._pipeline_id
         if existing is not None:
@@ -291,22 +349,27 @@ class LangGraphOtelBridge(BaseCallbackHandler):
         with self._lock:
             self._spans[str(run_id)] = span
             self._span_ids[str(run_id)] = f"{span.get_span_context().span_id:016x}"
-            # FAR-2704: start bookkeeping for the node-duration metric.
+            # FAR-2704: start bookkeeping for the node-duration metric. The
+            # FIRST chain span this bridge sees is the graph invocation - that
+            # one is the run, not a node; every later chain span is a node.
+            is_root_chain = name.startswith("langgraph.chain.") and not self._root_chain_seen
+            if name.startswith("langgraph.chain."):
+                self._root_chain_seen = True
             self._span_started_at[str(run_id)] = time.monotonic()
             self._span_names[str(run_id)] = name
+            self._span_is_root_chain[str(run_id)] = is_root_chain
 
     def _end_span(self, run_id: UUID, *, error: BaseException | None = None) -> None:
         with self._lock:
-            span = self._spans.pop(str(run_id), None)
-            started_at = self._span_started_at.pop(str(run_id), None)
-            span_name = self._span_names.pop(str(run_id), None)
-        if error is not None:
-            # FAR-2704: any errored span marks the whole run as failed for the
-            # run-success SLO (there is no separate run-status callback).
-            self._run_had_error = True
-        if started_at is not None and span_name and span_name.startswith("langgraph.chain."):
+            key = str(run_id)
+            span = self._spans.pop(key, None)
+            started_at = self._span_started_at.pop(key, None)
+            span_name = self._span_names.pop(key, None)
+            is_root_chain = self._span_is_root_chain.pop(key, False)
+        if started_at is not None and span_name and span_name.startswith("langgraph.chain.") and not is_root_chain:
             # LangGraph chain callbacks are the graph/node execution spans; map
             # them onto the dashboard's span_name="node.execute" contract.
+            # The outermost chain is the run root, not a node.
             record_node_duration(
                 pipeline_name=self._pipeline_name,
                 node_name=span_name[len("langgraph.chain.") :] or "unknown",
@@ -374,10 +437,14 @@ class LangGraphOtelBridge(BaseCallbackHandler):
         """Record ``modulo_llm_tokens_total`` from a finished LLM span (FAR-2704).
 
         The dashboard groups by ``cost_org_id`` / ``cost_pipeline_id`` /
-        ``cost_model_id``; the bridge holds the live ids in its run context and
-        the model name as the span-name suffix, so this is the correct call site
-        for the token half of the cost dashboard. Pricing (``modulo_cost_usd_total``)
-        needs the cost controller's pricing table and is emitted there.
+        ``cost_model_id``. The two ids are the SAME truncated SHA-256 values the
+        span attributes carry (``_anonymise_id``), never the raw UUIDs: metric
+        label values are exported exactly like span attributes, so a raw tenant
+        id would both contradict the "cannot be linked to your instance"
+        consent copy and create unbounded cardinality in Prometheus. The model
+        id is the span-name suffix (a model name, not a credential).
+        Pricing (``modulo_cost_usd_total``) needs the cost controller's pricing
+        table and is emitted there.
         """
         if not llm_output:
             return
@@ -388,8 +455,8 @@ class LangGraphOtelBridge(BaseCallbackHandler):
         if span_name and span_name.startswith("langgraph.llm."):
             model = span_name[len("langgraph.llm.") :] or "unknown"
         common = {
-            "cost_org_id": self._org_id or "unknown",
-            "cost_pipeline_id": self._pipeline_id or "unknown",
+            "cost_org_id": _anonymise_id(self._org_id) or "unknown",
+            "cost_pipeline_id": _anonymise_id(self._pipeline_id) or "unknown",
             "cost_model_id": model,
         }
         prompt_tokens = usage.get("prompt_tokens")
@@ -476,9 +543,11 @@ class LangGraphOtelBridge(BaseCallbackHandler):
         llm_output: dict[str, Any] | None,
     ) -> None:
         with self._lock:
-            span = self._spans.pop(str(run_id), None)
-            self._span_started_at.pop(str(run_id), None)
-            span_name = self._span_names.pop(str(run_id), None)
+            key = str(run_id)
+            span = self._spans.pop(key, None)
+            span_name = self._span_names.pop(key, None)
+            self._span_started_at.pop(key, None)
+            self._span_is_root_chain.pop(key, None)
         if span is None:
             _log.warning("No active span found for run_id %s", run_id)
             return

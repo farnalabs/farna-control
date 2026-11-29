@@ -79,7 +79,12 @@ export default defineConfig({
   // a test tagged both @smoke and @regression runs in the smoke project only,
   // never twice.
   projects: [
-    { name: 'smoke', grep: /@smoke/ },
+    // FAR-2704: the smoke probe retries ZERO times. A cron every 15 minutes
+    // that retries a failure twice silently triples the wall-clock (and the
+    // request volume) against a degraded target, and a probe's job is to
+    // REPORT a failure fast, not to hide a flake. `full` keeps the suite-wide
+    // retry policy above; `--retries` still overrides on the CLI.
+    { name: 'smoke', grep: /@smoke/, retries: 0 },
     { name: 'full', grepInvert: /@smoke/ },
   ],
   webServer: !noServer && target === 'local' ? {

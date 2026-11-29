@@ -26,6 +26,23 @@ so this is an operator step):
 The rules expect a Prometheus datasource with UID `prometheus`, matching
 `configs/grafana/datasources/prometheus.yml`.
 
+## Routing is an operator step (no contact point ships)
+
+These files provision RULES only. Grafana needs a **contact point** and a
+**notification policy** before an alert reaches a human, and both are
+environment-specific (a real receiver URL, PagerDuty/Slack key, or SMTP
+credentials), so none is committed here. That is deliberate, not an omission:
+
+1. Create a contact point in Grafana (Alerting -> Contact points), or provision
+   one at `/etc/grafana/provisioning/alerting/contactpoints.yml`.
+2. Add a notification policy that routes on the labels every rule carries:
+   `scope="farnalabs-operated"` plus `severity="critical"` (fast burn,
+   zero-traffic) or `severity="warning"` (slow burn).
+3. Until steps 1-2 exist, the rules evaluate and record state but page nobody.
+
+SLO runbooks and the error-budget policy live in
+[`docs/observability.md`](../../docs/observability.md).
+
 The exact PromQL is in the file, one `expr` per rule, and the metric names are
 declared in `farna.otel_bridge.export.INSTRUMENT_REGISTRY`.
 `backend/tests/architecture/test_dashboard_instruments.py` fails if a rule

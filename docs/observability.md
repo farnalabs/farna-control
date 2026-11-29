@@ -11,14 +11,33 @@ unless the operator explicitly configures it. Every default is "off".
 
 | Knob | Default | Effect when set |
 |---|---|---|
-| `FARNA_CONTROL_TELEMETRY_ENABLED` | `false` | Enables the local stdout span exporter. Still exports nothing off-box. |
-| `FARNA_CONTROL_OTLP_TRACES_ENDPOINT` | empty | Adds an OTLP batch span exporter to this endpoint. Empty = no exporter is created. |
-| `OTEL_EXPORTER_OTLP_ENDPOINT` | unset | Standard OTel spelling, honoured as a fallback for the setting above. |
+| `FARNA_CONTROL_TELEMETRY_ENABLED` | `false` | Enables the local stdout span exporter. Still exports nothing off-box on its own. |
+| `FARNA_CONTROL_OTLP_TRACES_ENDPOINT` | empty | Installs a real `TracerProvider` **and** `MeterProvider` exporting to this endpoint over **OTLP/HTTP** (`:4318`, path `/v1/traces`). Empty = neither provider is installed. |
+| `OTEL_EXPORTER_OTLP_ENDPOINT` | unset | Standard OTel spelling of the same HTTP endpoint, honoured as a fallback. |
+| `OTEL_EXPORTER_OTLP_METRICS_ENDPOINT` | unset | Overrides the metrics endpoint only; falls back to the traces endpoint (one collector port serves both signals). |
 
-`otel_bridge.export.resolve_trace_endpoint()` reads the product setting first,
-then the standard variable, and returns `None` when both are blank.
-`setup_otel()` only creates an `OTLPSpanExporter` when it gets an endpoint, so an
-air-gapped instance can neither reach nor attempt to reach a collector.
+`otel_bridge.export.resolve_trace_endpoint()` reads the Pydantic setting
+`Settings.otlp_traces_endpoint` **first** (so a value supplied through `.env`
+counts, not only the process environment), then the two environment spellings,
+and returns `None` when all are blank.
+
+**Protocol.** Both exporters are the HTTP/protobuf ones
+(`OTLPSpanExporter` / `OTLPMetricExporter` from
+`opentelemetry-exporter-otlp-proto-http`). An OTLP/HTTP endpoint is port **4318**
+with a `/v1/traces` or `/v1/metrics` path. A gRPC endpoint on **4317** is a
+different protocol and must NOT be configured here.
+
+**Where it is installed.** `setup_otel()` runs in the API process
+(`api/main.py`) *and* in the SAQ worker startup hook
+(`core/saq_worker.py::_startup_event_bus_hook`). The worker is the process that
+executes runs, so installing the providers only in the API left the global meter
+provider as the SDK's no-op proxy in the worker - every metric was silently
+discarded. `shutdown_otel()` flushes and closes BOTH providers, and the worker's
+shutdown hook calls it.
+
+**Proxy detection.** `get_meter()` treats the SDK's `_ProxyMeterProvider` as
+"unconfigured" and logs one warning per process, instead of writing into a no-op
+that looks configured.
 
 The shipped Fly configs (`fly.toml`, `deploy/fly/fly.staging.toml`) set
 `FARNA_CONTROL_OTLP_TRACES_ENDPOINT = ""` deliberately: the variable exists so an
@@ -31,46 +50,84 @@ air-gap guarantee.
 
 `farna.otel_bridge.export.INSTRUMENT_REGISTRY` declares every metric the shipped
 Grafana dashboards (`configs/grafana/dashboards/`) and the SLO alert rules
-(`configs/grafana/alerting/`) query. Do not add a panel first: add the spec to the
-registry, then emit it.
+(`configs/grafana/alerting/`) query, together with the production module that
+emits it (`emitted_at`). Do not add a panel first: add the spec, wire the emit
+call, then update the dashboard.
+
+### Exported series names
+
+`configs/otel-collector.yml` sets **no** `namespace` and
+`add_metric_suffixes: false`. Every instrument is already `modulo_`-prefixed, so
+a collector namespace would have exported `modulo_modulo_*` while every panel
+queried `modulo_*` - a permanently empty dashboard. The transform is therefore:
+
+| Instrument kind | Exported series |
+|---|---|
+| counter / gauge | the instrument name verbatim |
+| histogram | `<name>_bucket`, `<name>_sum`, `<name>_count` |
+
+The architecture oracle recomputes this transform from the collector file and
+fails on any mismatch, so the dashboards, the SLO rules and the collector cannot
+drift apart again.
 
 | Instrument | Kind | Unit | Labels | Emitted at |
 |---|---|---|---|---|
-| `modulo_pipeline_duration_seconds` | histogram | s | `span_name`, `pipeline_name` | `LangGraphOtelBridge.end_run_root()` |
-| `modulo_node_duration_seconds` | histogram | s | `span_name`, `pipeline_name`, `node_name` | `LangGraphOtelBridge._end_span()` (chain callbacks) |
-| `modulo_runs_total` | counter | 1 | `pipeline_name`, `status` | `LangGraphOtelBridge.end_run_root()` |
+| `modulo_pipeline_duration_seconds` | histogram | s | `span_name`, `pipeline_name` | `LangGraphOtelBridge.end_run_root(status=...)` |
+| `modulo_node_duration_seconds` | histogram | s | `span_name`, `pipeline_name`, `node_name` | `LangGraphOtelBridge._end_span()` (graph nodes only; the root chain span is excluded) |
+| `modulo_runs_total` | counter | 1 | `pipeline_name`, `status` | `end_run_root(status)` at the stream's terminal outcome |
 | `modulo_runs_active` | gauge | 1 | `pipeline_name` | `start_run_root()` / `end_run_root()` |
 | `modulo_llm_tokens_total` | counter | {token} | `cost_org_id`, `cost_pipeline_id`, `cost_model_id`, `llm_type` | `LangGraphOtelBridge._finalize_llm_span()` |
-| `modulo_cost_usd_total` | counter | USD | `cost_org_id`, `cost_pipeline_id`, `cost_model_id` | `record_cost_usd()` - cost controller (see deferred work) |
-| `modulo_hitl_reviews_total` | counter | 1 | `pipeline_name`, `hitl_status` | `record_hitl_review()` - HITL manager (see deferred work) |
-| `modulo_hitl_review_time_seconds` | histogram | s | `pipeline_name` | `record_hitl_review_time()` - HITL manager |
-| `modulo_hitl_reviews_active` | gauge | 1 | `pipeline_name` | `record_hitl_review()` / resolution path |
-| `modulo_hitl_claim_tokens_total` | counter | 1 | `pipeline_name`, `status` | `record_hitl_claim_token()` - HITL manager |
-| `modulo_run_queue_wait_seconds` | histogram | s | `pipeline_name` | `record_run_queue_wait()` - run claim path (see deferred work) |
+| `modulo_cost_usd_total` | counter | USD | `cost_org_id`, `cost_pipeline_id`, `cost_model_id` | `core/cost_controller/finalize.py` after the ledger row commits |
+| `modulo_hitl_reviews_total` | counter | 1 | `pipeline_name`, `hitl_status` | `core/hitl_manager` - gate fire (`reached`) / decision (`approved`\|`rejected`) |
+| `modulo_hitl_review_time_seconds` | histogram | s | `pipeline_name` | `core/hitl_manager::_decide` (decision time - gate fire time) |
+| `modulo_hitl_reviews_active` | gauge | 1 | `pipeline_name` | `core/hitl_manager` - gate fire / decision (level) |
+| `modulo_hitl_claim_tokens_total` | counter | 1 | `pipeline_name`, `status` | `core/hitl_manager` - `claim()`, `expire_stale()` |
+| `modulo_run_queue_wait_seconds` | histogram | s | `pipeline_name` | `executor_parts/admission.py` at the `pending -> running` claim |
 
-`pipeline_name` is the dashboard/SLO label. The bridge takes it from
-`LangGraphOtelBridge.set_run_context(org_id, pipeline_id, pipeline_name)`; when a
-caller cannot supply one the value is `"unknown"` rather than an invented id, so a
-panel can never misattribute a run.
+`pipeline_name` is the dashboard/SLO label. The execute path takes it from the
+`safe_pipeline_name` lookup at the run-claim transition; the resume path passes
+`pipeline.name` from the `Pipeline` row it already loads. When neither is
+available the value is `"unknown"`, never an invented id.
 
-`status` on `modulo_runs_total` is `error` when any instrumented span in the run
-ended with an error (LangGraph's `on_*_error` callbacks), otherwise `ok`.
+`status` on `modulo_runs_total` is `ok` for a committed `complete` run and
+`error` for every other committed terminal status (`failed`, `cancelled`,
+`rejected`, `eval_failed`, ...). A run that parks at a HITL gate is NOT counted
+here - it is not terminal; it is counted when its resumed execution terminates.
+Spans without a deterministic `thread_id` are counted too, because the outcome
+comes from the run status, not from a span callback.
 
-The helpers record through the process's global OTel `MeterProvider`, exactly
-like every other `modulo_*` instrument in the product. Exporting those series
-requires the deployment to configure a meter provider / collector-side scrape;
-that is a pre-existing, repo-wide requirement and is not changed here. With no
-meter provider the helpers are silent no-ops and never break a run.
+`cost_org_id` / `cost_pipeline_id` are truncated SHA-256 values - the SAME ones
+the span attributes carry. Raw tenant UUIDs are never label values: that would
+break the "cannot be linked to your instance" consent copy and create unbounded
+Prometheus cardinality. `cost_model_id` is the model name on
+`modulo_llm_tokens_total` (where the bridge knows it) and a CURATED cost
+component key (`llm_tokens`, `sandbox_infra`, ...) on `modulo_cost_usd_total`,
+because finalisation prices a run without seeing which model produced the
+tokens.
+
+### Local stack
+
+`docker-compose.local.yml` (`--profile observability`) provisions:
+otel-collector (4317 gRPC, 8889 prometheus), Prometheus
+(`configs/prometheus.yml`, scraping `otel-collector:8889`), Grafana (datasource
+uid `prometheus`, dashboards). The SLO rules are NOT mounted by default; adding
+`./configs/grafana/alerting:/etc/grafana/provisioning/alerting` to the Grafana
+service is an operator step (section 3).
 
 ### The oracle
 
-`backend/tests/architecture/test_dashboard_instruments.py` parses every `expr`
-(and templating query) in the dashboard JSON and the PromQL in
-`configs/grafana/alerting/`, resolves histogram `_bucket`/`_sum`/`_count`
-suffixes to their base instrument, and fails when a queried metric is not
-declared in `INSTRUMENT_REGISTRY`. It also fails if a histogram-derived series
-points at a non-histogram. That is the guard against future drift: a panel cannot
-silently query an instrument nobody emits.
+`backend/tests/architecture/test_dashboard_instruments.py`:
+
+1. computes the exported names from `configs/otel-collector.yml` and fails when a
+   dashboard or SLO query is not one of them (its extractor matches any
+   Prometheus selector, not only `modulo_*` names);
+2. fails when a queried instrument has no `emitted_at` call site that actually
+   calls its emit helper (the four declared-but-never-emitted instruments are the
+   defect this catches);
+3. fails when an alert rule's `datasourceUid` is not declared by
+   `configs/grafana/datasources/prometheus.yml` (which declares `uid: prometheus`);
+4. fails when Prometheus has no scrape job for `otel-collector:8889` or compose
+   does not mount `configs/prometheus.yml`.
 
 ---
 
@@ -82,24 +139,64 @@ Both SLOs cover the Farnalabs-operated deployments only.
 
 - **Target:** 99.0% of terminal pipeline runs succeed over a rolling 30 days.
 - **Error budget:** 1.0% (roughly 7.2 hours of failure in 30 days).
-- **SLI:**
-  `sum(rate(modulo_runs_total{status="error"}[W])) / sum(rate(modulo_runs_total[W]))`.
+- **SLI:** `sum(rate(modulo_runs_total{status="error"}[W])) / sum(rate(modulo_runs_total[W]))`.
 - **Burn rate:** error ratio / 0.01.
-- **Alert windows:**
-  - fast - 1h and 5m windows, page at 14.4x burn (2% of the budget consumed in 1h);
-  - slow - 6h and 30m windows, warn at 6.0x burn (5% of the budget consumed in 6h).
+- **Fast rule (critical, `for: 5m`), relative window 1h:**
+
+  ```promql
+  min by () (
+    (
+      ((sum(rate(modulo_runs_total{status="error"}[5m])) or vector(0)) / sum(rate(modulo_runs_total[5m]))) / 0.01
+    ) * vector(1),
+    (
+      ((sum(rate(modulo_runs_total{status="error"}[1h])) or vector(0)) / sum(rate(modulo_runs_total[1h]))) / 0.01
+    ) * vector(1)
+  )
+  ```
+- **Slow rule (warning, `for: 30m`), relative window 6h:** the same expression
+  with `[30m]` / `[6h]` and a threshold of `6`.
+
+The numerator carries `or vector(0)`: with no errors the selector is empty, and
+without the fallback the whole expression is empty (`NoData`) on a HEALTHY
+system. A healthy system now evaluates to burn 0.
 
 ### Run queue wait
 
-- **Target:** 95.0% of runs start within 50 seconds of being claimed, over a
+- **Target:** 95.0% of runs start within 50 seconds of being created, over a
   rolling 30 days (p95 queue wait <= 50s).
 - **Error budget:** 5.0%.
-- **SLI:**
-  `1 - sum(rate(modulo_run_queue_wait_seconds_bucket{le="50"}[W])) / sum(rate(modulo_run_queue_wait_seconds_count[W]))`.
-  The `le="50"` bucket is one of the OTel default histogram boundaries; a custom
-  bucket layout must keep it or update this SLI.
-- **Burn rate:** slow-run ratio / 0.05.
-- **Alert windows:** identical shape (1h/5m at 14.4x, 6h/30m at 6.0x).
+- **SLI:** `1 - sum(rate(modulo_run_queue_wait_seconds_bucket{le="50"}[W])) / sum(rate(modulo_run_queue_wait_seconds_count[W]))`.
+  `le="50"` is one of the OTel default histogram boundaries; a custom bucket
+  layout must keep it or update this SLI.
+- **Fast rule (critical, `for: 5m`):**
+
+  ```promql
+  min by () (
+    (
+      ((1 - (sum(rate(modulo_run_queue_wait_seconds_bucket{le="50"}[5m])) / sum(rate(modulo_run_queue_wait_seconds_count[5m])))) or vector(0)) / 0.05
+    ) * vector(1),
+    (
+      ((1 - (sum(rate(modulo_run_queue_wait_seconds_bucket{le="50"}[1h])) / sum(rate(modulo_run_queue_wait_seconds_count[1h])))) or vector(0)) / 0.05
+    ) * vector(1)
+  )
+  ```
+- **Slow rule (warning, `for: 30m`)** uses `[30m]` / `[6h]` and a threshold of `6`.
+- **Data path:** the histogram is recorded in `admission.py` at the claim
+  transition, so this SLO has real samples; it is not `NoData` by construction.
+
+### Zero traffic
+
+The burn-rate rules can no longer report "no runs at all" (their denominator is
+empty and the numerator is forced to 0). A separate critical rule,
+`modulo-slo-run-traffic-zero`, pages when
+
+```promql
+sum(rate(modulo_runs_total[30m])) or vector(0)
+```
+
+is below `0.0001` for 15 minutes, and it sets `noDataState: Alerting` so an
+absent series pages too. Healthy (burn 0) and dead (no traffic / no scrape) are
+now distinguishable.
 
 ### Error-budget policy
 
@@ -112,21 +209,29 @@ Both SLOs cover the Farnalabs-operated deployments only.
 3. **Budget exhausted (1.0% / 5.0% consumed).** Reliability work takes priority
    over feature delivery for the affected environment until the 30-day budget
    recovers above 25% remaining.
-4. Every alert carries `runbook_url`; the anchor below is the runbook.
+4. Every alert carries `runbook_url`; the anchors below are the runbooks.
 
 ### Alert provisioning
 
 Rules live in `configs/grafana/alerting/farnalabs-slo-alerts.yml` (Grafana
-unified alerting, `apiVersion: 1`). Every rule carries `scope:
-farnalabs-operated` so a shared notification receiver can filter customer-irrelevant
-noise out. The bundled local stack mounts datasources and dashboards only; to
-provision the rules, add:
+unified alerting, `apiVersion: 1`). Every rule carries
+`scope: farnalabs-operated`. Every rule addresses `datasourceUid: prometheus`,
+which `configs/grafana/datasources/prometheus.yml` declares. The bundled local
+stack mounts datasources and dashboards only; to provision the rules, add:
 
 ```yaml
 # docker-compose.local.yml, grafana service
 volumes:
   - ./configs/grafana/alerting:/etc/grafana/provisioning/alerting
 ```
+
+**Delivery is an operator step.** These files provision RULES only; a Grafana
+contact point and a notification policy do not ship (they are
+environment-specific). Route on the labels every rule carries:
+`scope="farnalabs-operated"` and `severity="critical"` (fast burn, zero traffic)
+or `severity="warning"` (slow burn). Until a contact point exists the rules
+evaluate and record state but page nobody. See
+`configs/grafana/alerting/README.md`.
 
 ### Runbooks
 
@@ -136,7 +241,7 @@ volumes:
    the one burning.
 2. Identify the first failing run after the last deploy (`/api/v1/runs?status=error`).
 3. Check worker liveness and the deploy that preceded the burn; roll back if the
-   error introduced with the deploy.
+   error was introduced with the deploy.
 4. If no deploy correlates, check model-backend health and sandbox capacity.
 
 #### Run queue wait
@@ -148,6 +253,15 @@ volumes:
 3. Scale workers only after confirming the queue is the bottleneck, not a stuck
    worker.
 
+#### Zero traffic
+
+1. Check `/healthz/ready` and worker liveness - are runs being executed at all?
+2. Check the metrics path: the collector's `8889` endpoint, Prometheus's
+   `up{job="otel-collector"}` and the worker's OTLP endpoint setting. A dead
+   exporter looks exactly like an idle system on every panel.
+3. If traffic is genuinely zero (nothing scheduled), this alert is expected;
+   silence it for the window rather than deleting the rule.
+
 ---
 
 ## 4. Smoke probe
@@ -157,15 +271,25 @@ dispatch) against both Farnalabs-operated environments, as a matrix. It executes
 the `smoke` Playwright project - the `@smoke` tagged subset - never the full
 suite.
 
-- **Read-only:** `E2E_SKIP_SEED=true` disables the global-setup seeding; the
-  `@smoke` journeys only read routes and render pages.
+- **One authentication write per run.** `E2E_SKIP_SEED=true` disables the
+  global-setup data seeding, and **global setup performs exactly one real
+  login**, saving `storageState` that every `@smoke` test reuses. The two tests
+  that exercise a real failed login and a real successful login are tagged
+  `@regression`, NOT `@smoke`, because they would authenticate again on every
+  15-minute tick (and a repeated failed login can trip lockout counters). The
+  probe is therefore read-dominated, not strictly read-only.
 - **Least privilege:** `permissions: contents: read`, `persist-credentials:
   false`, no `pull_request` trigger.
 - **Credentials:** `vars.SMOKE_ADMIN_EMAIL` + `secrets.SMOKE_ADMIN_PASSWORD`.
   A missing credential fails the job with an `::error::` annotation; the password
   is never printed.
+- **No retries:** the `smoke` Playwright project sets `retries: 0`. A probe
+  reports a failure fast; retrying twice triples the request volume against an
+  already-degraded target.
 - **Visible failure:** the Playwright step fails the job and a following
-  annotation step names the environment and base URL.
+  annotation step names the environment and base URL. The job allows 25 minutes
+  and the run step 15, so a deploy that restarts machines (global setup polls
+  `/healthz` for up to 5 minutes) still has room to complete.
 - **Targets:** base URL from `vars.SMOKE_BASE_URL_STAGING` /
   `vars.SMOKE_BASE_URL_PROD`, falling back to `https://staging-control.farna.dev`
   and `https://control.farna.dev`.
@@ -177,22 +301,3 @@ cd frontend
 pnpm exec playwright test --list --grep @smoke   # show the subset
 pnpm exec playwright test --project=smoke        # run it
 ```
-
----
-
-## 5. Deferred wiring (known, tracked)
-
-The registry declares the full contract; three emitters live outside the
-`otel_bridge` module that FAR-2704 was allowed to change. They are called through
-the public helpers in `farna.otel_bridge.export` and need one call each:
-
-| Instrument | Call site still to wire | Helper |
-|---|---|---|
-| `modulo_cost_usd_total` | cost finalisation in `core/cost_controller` | `record_cost_usd(...)` |
-| `modulo_hitl_*` | HITL gate transitions / claim tokens in `core/hitl_manager` | `record_hitl_review(...)`, `record_hitl_review_time(...)`, `record_hitl_claim_token(...)` |
-| `modulo_run_queue_wait_seconds` | the run-claim path before execution starts | `record_run_queue_wait(...)` |
-| `pipeline_name` label | `set_run_context(org_id, pipeline_id, pipeline_name)` in `core/pipeline_engine/executor_parts/run_execute.py` | pass the pipeline's name |
-
-Until those calls land, the corresponding panels read "No data" and the
-queue-wait SLO evaluates to `NoData` (which the alert rule surfaces as
-`noDataState: NoData`, never as a false green).

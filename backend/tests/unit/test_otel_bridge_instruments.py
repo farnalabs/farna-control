@@ -11,13 +11,16 @@ FAR-2704. Covers three contracts:
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import Callable, Iterator
+from types import SimpleNamespace
 from typing import Any, cast
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 from uuid import UUID
 
 import pytest
-from opentelemetry import trace
+from opentelemetry import metrics, trace
+from opentelemetry.sdk.metrics import MeterProvider as SdkMeterProvider
 from opentelemetry.sdk.trace import TracerProvider as SdkTracerProvider
 
 from farna.otel_bridge import export as export_module
@@ -39,7 +42,10 @@ from farna.otel_bridge.export import (
     run_started,
     setup_otel,
 )
-from farna.otel_bridge.handler import LangGraphOtelBridge
+from farna.otel_bridge.export import (
+    anonymise_id as _anonymise_id,
+)
+from farna.otel_bridge.handler import LangGraphOtelBridge, normalize_run_outcome
 from tests.unit.otel_bridge.conftest import reset_global_provider, span_processors
 
 
@@ -240,7 +246,9 @@ def test_end_run_root_records_duration_status_and_active_gauge(fake_meter: FakeM
     bridge.start_run_root("org-1:run-1")
     assert _calls(fake_meter, "modulo_runs_active")[-1] == ("set", 1, {"pipeline_name": "checkout"})
 
-    bridge.end_run_root()
+    # FAR-2704: the run outcome comes from the COMMITTED status handed in here,
+    # not from "did any span callback error".
+    bridge.end_run_root("complete")
 
     duration_calls = _calls(fake_meter, "modulo_pipeline_duration_seconds")
     assert len(duration_calls) == 1
@@ -252,7 +260,8 @@ def test_end_run_root_records_duration_status_and_active_gauge(fake_meter: FakeM
     assert _calls(fake_meter, "modulo_runs_active")[-1] == ("set", 0, {"pipeline_name": "checkout"})
 
 
-def test_an_errored_span_marks_the_run_failed(fake_meter: FakeMeter) -> None:
+def test_a_failed_committed_status_records_an_error_run(fake_meter: FakeMeter) -> None:
+    """The run-success SLI follows the COMMITTED status, not span callbacks."""
     bridge = LangGraphOtelBridge()
     bridge.set_run_context("org-1", "pipeline-1", "checkout")
     bridge.start_run_root("org-1:run-1")
@@ -260,20 +269,29 @@ def test_an_errored_span_marks_the_run_failed(fake_meter: FakeMeter) -> None:
     run_id = UUID("11111111-1111-1111-1111-111111111111")
     bridge.on_chain_start({"name": "node"}, {}, run_id=run_id)
     bridge.on_chain_error(RuntimeError("boom"), run_id=run_id)
-    bridge.end_run_root()
+    # Even a run whose spans all looked fine is an error run when it failed.
+    bridge.end_run_root("failed")
 
     assert _calls(fake_meter, "modulo_runs_total") == [("add", 1, {"pipeline_name": "checkout", "status": "error"})]
-    # The chain span also yields a node duration under span_name="node.execute".
-    node_calls = _calls(fake_meter, "modulo_node_duration_seconds")
-    assert node_calls[0][0] == "record"
-    assert node_calls[0][2] == {"span_name": "node.execute", "pipeline_name": "checkout", "node_name": "node"}
+
+
+def test_a_non_terminal_status_counts_no_run(fake_meter: FakeMeter) -> None:
+    """A run that parks at a HITL gate has not terminated: no run sample."""
+    bridge = LangGraphOtelBridge()
+    bridge.set_run_context("org-1", "pipeline-1", "checkout")
+    bridge.start_run_root("org-1:run-1")
+    bridge.end_run_root("awaiting_human")
+
+    assert "modulo_runs_total" not in fake_meter.instruments
+    assert "modulo_pipeline_duration_seconds" not in fake_meter.instruments
+    assert _calls(fake_meter, "modulo_runs_active")[-1] == ("set", 0, {"pipeline_name": "checkout"})
 
 
 def test_pipeline_name_defaults_to_unknown_not_an_invented_id(fake_meter: FakeMeter) -> None:
     bridge = LangGraphOtelBridge()
     bridge.set_run_context("org-1", "pipeline-1")
     bridge.start_run_root("org-1:run-1")
-    bridge.end_run_root()
+    bridge.end_run_root("complete")
 
     assert _calls(fake_meter, "modulo_runs_total") == [("add", 1, {"pipeline_name": "unknown", "status": "ok"})]
 
@@ -283,10 +301,48 @@ def test_llm_end_records_prompt_and_completion_tokens(fake_meter: FakeMeter) -> 
     llm_output = {"token_usage": {"prompt_tokens": 9, "completion_tokens": 4}}
     bridge._record_llm_token_metric(llm_output, "langgraph.llm.gpt-x")
 
+    # FAR-2704: the tenant/pipeline label values are the SAME anonymised hashes
+    # the span attributes carry - never the raw ids (cardinality + consent).
+    anon_org = _anonymise_id("org-1")
+    anon_pipeline = _anonymise_id("pipeline-1")
+    assert anon_org != "org-1"
+    assert anon_pipeline != "pipeline-1"
     assert _calls(fake_meter, "modulo_llm_tokens_total") == [
-        ("add", 9, {"cost_org_id": "org-1", "cost_pipeline_id": "pipeline-1", "cost_model_id": "gpt-x", "llm_type": "input"}),
-        ("add", 4, {"cost_org_id": "org-1", "cost_pipeline_id": "pipeline-1", "cost_model_id": "gpt-x", "llm_type": "output"}),
+        ("add", 9, {"cost_org_id": anon_org, "cost_pipeline_id": anon_pipeline, "cost_model_id": "gpt-x", "llm_type": "input"}),
+        ("add", 4, {"cost_org_id": anon_org, "cost_pipeline_id": anon_pipeline, "cost_model_id": "gpt-x", "llm_type": "output"}),
     ]
+
+
+def test_the_outermost_chain_span_is_not_recorded_as_a_node_duration(fake_meter: FakeMeter) -> None:
+    """The run's own graph span is the run, not a node."""
+    bridge = LangGraphOtelBridge()
+    bridge.set_run_context("org-1", "pipeline-1", "checkout")
+
+    root_chain = UUID("22222222-2222-2222-2222-222222222222")
+    node = UUID("33333333-3333-3333-3333-333333333333")
+    bridge.on_chain_start({"name": "MyGraph"}, {}, run_id=root_chain)
+    bridge.on_chain_start({"name": "plan"}, {}, run_id=node, parent_run_id=root_chain)
+    bridge.on_chain_end({}, run_id=node)
+    bridge.on_chain_end({}, run_id=root_chain)
+
+    node_calls = _calls(fake_meter, "modulo_node_duration_seconds")
+    assert [call[2]["node_name"] for call in node_calls] == ["plan"]
+    assert node_calls[0][2] == {"span_name": "node.execute", "pipeline_name": "checkout", "node_name": "plan"}
+
+
+def test_span_bookkeeping_is_popped_when_the_span_end_is_cancelled(fake_meter: FakeMeter) -> None:
+    """A cancelled span must not leave per-run bookkeeping behind."""
+    bridge = LangGraphOtelBridge()
+    run_id = UUID("44444444-4444-4444-4444-444444444444")
+    bridge.on_chain_start({"name": "node"}, {}, run_id=run_id)
+    assert str(run_id) in bridge._span_started_at
+
+    bridge.on_chain_error(asyncio.CancelledError(), run_id=run_id)
+
+    assert str(run_id) not in bridge._spans
+    assert str(run_id) not in bridge._span_started_at
+    assert str(run_id) not in bridge._span_names
+    assert str(run_id) not in bridge._span_is_root_chain
 
 
 # ---------------------------------------------------------------------------
@@ -294,7 +350,18 @@ def test_llm_end_records_prompt_and_completion_tokens(fake_meter: FakeMeter) -> 
 # ---------------------------------------------------------------------------
 
 
+def _empty_settings(_monkeypatch: pytest.MonkeyPatch) -> None:
+    """Make the Pydantic setting resolve to empty (the air-gap default).
+
+    ``resolve_trace_endpoint`` now reads ``get_settings().otlp_traces_endpoint``
+    FIRST, so tests that exercise the environment fallbacks must neutralise the
+    setting - a developer's ``.env`` must not leak into them.
+    """
+    _monkeypatch.setattr("farna.settings.get_settings", lambda: SimpleNamespace(otlp_traces_endpoint=""))
+
+
 def _no_endpoint(monkeypatch: pytest.MonkeyPatch) -> None:
+    _empty_settings(monkeypatch)
     monkeypatch.delenv("FARNA_CONTROL_OTLP_TRACES_ENDPOINT", raising=False)
     monkeypatch.delenv("OTEL_EXPORTER_OTLP_ENDPOINT", raising=False)
 
@@ -311,6 +378,7 @@ def test_resolve_trace_endpoint_treats_blank_as_unset(monkeypatch: pytest.Monkey
 
 
 def test_resolve_trace_endpoint_prefers_the_product_setting(monkeypatch: pytest.MonkeyPatch) -> None:
+    _empty_settings(monkeypatch)
     monkeypatch.setenv("FARNA_CONTROL_OTLP_TRACES_ENDPOINT", "http://collector:4318/v1/traces")
     monkeypatch.setenv("OTEL_EXPORTER_OTLP_ENDPOINT", "http://legacy:4318/v1/traces")
     assert resolve_trace_endpoint() == "http://collector:4318/v1/traces"
@@ -322,15 +390,79 @@ def test_resolve_trace_endpoint_falls_back_to_the_standard_env(monkeypatch: pyte
     assert resolve_trace_endpoint() == "http://legacy:4318/v1/traces"
 
 
+def test_resolve_trace_endpoint_reads_the_pydantic_setting_first(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A value supplied through ``.env`` must win over the raw environment.
+
+    The bug: the resolver scanned ``os.environ`` only, so a deployment that
+    configured the setting in ``.env`` (which Pydantic reads into the model)
+    got a permanently blank endpoint and exported nothing.
+    """
+    monkeypatch.delenv("FARNA_CONTROL_OTLP_TRACES_ENDPOINT", raising=False)
+    monkeypatch.delenv("OTEL_EXPORTER_OTLP_ENDPOINT", raising=False)
+    monkeypatch.setattr("farna.settings.get_settings", lambda: SimpleNamespace(otlp_traces_endpoint="http://from-dotenv:4318/v1/traces"))
+    assert resolve_trace_endpoint() == "http://from-dotenv:4318/v1/traces"
+
+
 def test_no_otlp_exporter_is_created_when_the_endpoint_setting_is_empty(monkeypatch: pytest.MonkeyPatch) -> None:
     """Telemetry on + no endpoint = stdout only; nothing leaves the process."""
     reset_global_provider()
     _no_endpoint(monkeypatch)
     try:
-        with patch("farna.otel_bridge.export.OTLPSpanExporter") as mock_exporter:
+        with (
+            patch("farna.otel_bridge.export.OTLPSpanExporter") as mock_exporter,
+            patch("farna.otel_bridge.export.OTLPMetricExporter") as mock_metric_exporter,
+        ):
             setup_otel(service_name="air-gap", telemetry_enabled=True)
         mock_exporter.assert_not_called()
+        mock_metric_exporter.assert_not_called()
         processors = span_processors(cast(SdkTracerProvider, trace.get_tracer_provider()))
         assert len(processors) == 1, "only the stdout debug exporter may be registered"
+        # No MeterProvider was installed: the API still returns its no-op proxy,
+        # and get_meter() reports "unconfigured" instead of handing back a proxy
+        # meter that silently swallows every record.
+        assert not isinstance(metrics.get_meter_provider(), SdkMeterProvider)
+        assert export_module.get_meter() is None
     finally:
         reset_global_provider()
+
+
+def test_an_endpoint_installs_a_real_meter_provider_and_instruments(monkeypatch: pytest.MonkeyPatch) -> None:
+    """An explicit endpoint must produce a REAL meter provider, not the proxy.
+
+    This is the defect the gate caught: ``get_meter()`` used to accept the SDK's
+    ``_ProxyMeterProvider`` as "configured", so every helper recorded into a
+    no-op and no series ever reached the collector.
+    """
+    reset_global_provider()
+    _empty_settings(monkeypatch)
+    monkeypatch.setenv("FARNA_CONTROL_OTLP_TRACES_ENDPOINT", "http://collector:4318/v1/traces")
+    try:
+        with (
+            patch("farna.otel_bridge.export.OTLPSpanExporter"),
+            patch("farna.otel_bridge.export.OTLPMetricExporter") as mock_metric_exporter,
+            # The real reader starts an export thread against a live endpoint;
+            # a stub reader keeps this a unit test while still proving the
+            # provider the bridge records into is the SDK one.
+            patch("farna.otel_bridge.export.PeriodicExportingMetricReader", return_value=MagicMock()),
+        ):
+            setup_otel(service_name="probe", telemetry_enabled=True)
+
+        mock_metric_exporter.assert_called_once()
+        assert mock_metric_exporter.call_args.kwargs["endpoint"] == "http://collector:4318/v1/traces"
+        provider = metrics.get_meter_provider()
+        assert isinstance(provider, SdkMeterProvider)
+        meter = export_module.get_meter()
+        assert meter is not None
+        assert not meter.__class__.__name__.startswith("_Proxy")
+        # A real instrument handle is created, and recording reaches it.
+        counter = export_module.get_instrument("modulo_runs_total")
+        assert counter is not None
+        record_pipeline_run(pipeline_name="checkout", status="ok", duration_seconds=1.0)
+    finally:
+        reset_global_provider()
+
+
+def test_run_outcome_normalisation_is_explicit() -> None:
+    assert normalize_run_outcome("complete") == "ok"
+    for status in ("failed", "cancelled", "rejected", "eval_failed", "cost_ceiling_exceeded", None):
+        assert normalize_run_outcome(status) == "error"

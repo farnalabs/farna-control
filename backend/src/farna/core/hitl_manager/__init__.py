@@ -51,6 +51,13 @@ from farna.db.models.pipeline import Pipeline
 from farna.db.models.run import Run
 from farna.db.models.team_membership import TeamMembership
 from farna.lifecycle import HITL_ACTIONABLE_RUN_STATUSES, HITL_CLAIMABLE_RUN_STATUSES
+from farna.otel_bridge.export import (
+    hitl_review_finished,
+    hitl_review_started,
+    record_hitl_claim_token,
+    record_hitl_review,
+    record_hitl_review_time,
+)
 from farna.settings import HITL_CLAIM_TTL_SECONDS
 
 if TYPE_CHECKING:
@@ -317,7 +324,40 @@ class HITLManager:
                 exc,
                 extra={"run_id": str(run_id), "review_id": review_id, "org_id": str(org_id)},
             )
+        # FAR-2704: the gate has FIRED and is awaiting a human. Emitted only on
+        # the fresh-insert path (every early return above is an idempotent
+        # replay, which must not double count).
+        metric_name = await self._pipeline_name_for_metrics(session, pipeline_id=pipeline_id, org_id=org_id)
+        record_hitl_review(pipeline_name=metric_name, hitl_status="reached")
+        hitl_review_started(pipeline_name=metric_name)
         return gate
+
+    @staticmethod
+    async def _pipeline_name_for_metrics(session: AsyncSession, *, pipeline_id: uuid.UUID, org_id: uuid.UUID) -> str:
+        """Best-effort ``pipeline_name`` for metric labels (never raises).
+
+        The dashboards group HITL panels by ``pipeline_name``; the claim row
+        carries only ``pipeline_id``. A failed lookup degrades the label to
+        ``"unknown"`` (honest) rather than dropping the sample.
+        """
+        try:
+            result = await session.execute(
+                select(Pipeline.name).where(
+                    Pipeline.id == pipeline_id,
+                    Pipeline.organisation_id == org_id,
+                )
+            )
+            name = result.scalar_one_or_none()
+            return name or "unknown"
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            _log.debug(
+                "hitl_manager.metric_pipeline_name_lookup_failed",
+                extra={"pipeline_id": str(pipeline_id)},
+                exc_info=True,
+            )
+            return "unknown"
 
     # ------------------------------------------------------------------
     # Claim (atomic)
@@ -501,6 +541,11 @@ class HITLManager:
                 extra={"run_id": str(run_id), "review_id": review_id, "org_id": str(org_id)},
             )
 
+        # FAR-2704: a claim token was just issued (the review page's claim).
+        record_hitl_claim_token(
+            pipeline_name=await self._pipeline_name_for_metrics(session, pipeline_id=gate.pipeline_id, org_id=org_id),
+            status="claimed",
+        )
         return gate
 
     # ------------------------------------------------------------------
@@ -970,10 +1015,21 @@ class HITLManager:
                 HitlClaim.decision.is_(None),
             )
             .values(account_id=None, claimed_at=None, claim_token=None, expires_at=now)
-            .returning(HitlClaim.run_id, HitlClaim.review_id)
+            .returning(HitlClaim.run_id, HitlClaim.review_id, HitlClaim.pipeline_id)
         )
         rows = (await session.execute(stmt)).all()
-        return [{"run_id": r.run_id, "review_id": r.review_id} for r in rows]
+        expired: list[dict[str, Any]] = []
+        for row in rows:
+            # FAR-2704: the claim token expired and the gate is back to
+            # unclaimed-but-still-pending, so only the CLAIM-TOKEN signal is
+            # emitted (the gate itself is still pending - the reviews-active
+            # gauge must not move). ``getattr`` keeps this tolerant of a caller
+            # that supplied a narrower RETURNING shape.
+            pipeline_id = getattr(row, "pipeline_id", None)
+            pipeline_name = await self._pipeline_name_for_metrics(session, pipeline_id=pipeline_id, org_id=org_id) if pipeline_id is not None else "unknown"
+            record_hitl_claim_token(pipeline_name=pipeline_name, status="expired")
+            expired.append({"run_id": row.run_id, "review_id": row.review_id})
+        return expired
 
     # ------------------------------------------------------------------
     # Read
@@ -1236,6 +1292,18 @@ class HITLManager:
         gate = await session.get(HitlClaim, claim_id, populate_existing=True)
         if gate is None:
             raise GateVanishedError(run_id, review_id, "decided")
+        # FAR-2704: the gate is no longer awaiting a human - emit the decision
+        # transition, the time a human took, and the pending-gates decrement.
+        # _decide is the SINGLE decision authority (approve / approve-with-
+        # modification / reject / deliver_manual all route through it).
+        metric_name = await self._pipeline_name_for_metrics(session, pipeline_id=gate.pipeline_id, org_id=org_id)
+        hitl_status = "approved" if decision == _DECISION_APPROVED else "rejected"
+        record_hitl_review(pipeline_name=metric_name, hitl_status=hitl_status)
+        fired_at = getattr(gate, "created_at", None) or getattr(gate, "claimed_at", None)
+        if isinstance(fired_at, datetime):
+            fired_utc = fired_at if fired_at.tzinfo is not None else fired_at.replace(tzinfo=UTC)
+            record_hitl_review_time(pipeline_name=metric_name, seconds=max((now - fired_utc).total_seconds(), 0.0))
+        hitl_review_finished(pipeline_name=metric_name)
         return gate
 
     @staticmethod

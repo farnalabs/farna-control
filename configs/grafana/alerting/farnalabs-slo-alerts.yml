@@ -47,10 +47,10 @@ groups:
               expr: |
                 min by () (
                   (
-                    (sum(rate(modulo_runs_total{status="error"}[5m])) / sum(rate(modulo_runs_total[5m]))) / 0.01
+                    ((sum(rate(modulo_runs_total{status="error"}[5m])) or vector(0)) / sum(rate(modulo_runs_total[5m]))) / 0.01
                   ) * vector(1),
                   (
-                    (sum(rate(modulo_runs_total{status="error"}[1h])) / sum(rate(modulo_runs_total[1h]))) / 0.01
+                    ((sum(rate(modulo_runs_total{status="error"}[1h])) or vector(0)) / sum(rate(modulo_runs_total[1h]))) / 0.01
                   ) * vector(1)
                 )
               instant: true
@@ -116,10 +116,10 @@ groups:
               expr: |
                 min by () (
                   (
-                    (sum(rate(modulo_runs_total{status="error"}[30m])) / sum(rate(modulo_runs_total[30m]))) / 0.01
+                    ((sum(rate(modulo_runs_total{status="error"}[30m])) or vector(0)) / sum(rate(modulo_runs_total[30m]))) / 0.01
                   ) * vector(1),
                   (
-                    (sum(rate(modulo_runs_total{status="error"}[6h])) / sum(rate(modulo_runs_total[6h]))) / 0.01
+                    ((sum(rate(modulo_runs_total{status="error"}[6h])) or vector(0)) / sum(rate(modulo_runs_total[6h]))) / 0.01
                   ) * vector(1)
                 )
               instant: true
@@ -189,10 +189,10 @@ groups:
               expr: |
                 min by () (
                   (
-                    (1 - (sum(rate(modulo_run_queue_wait_seconds_bucket{le="50"}[5m])) / sum(rate(modulo_run_queue_wait_seconds_count[5m])))) / 0.05
+                    ((1 - (sum(rate(modulo_run_queue_wait_seconds_bucket{le="50"}[5m])) / sum(rate(modulo_run_queue_wait_seconds_count[5m])))) or vector(0)) / 0.05
                   ) * vector(1),
                   (
-                    (1 - (sum(rate(modulo_run_queue_wait_seconds_bucket{le="50"}[1h])) / sum(rate(modulo_run_queue_wait_seconds_count[1h])))) / 0.05
+                    ((1 - (sum(rate(modulo_run_queue_wait_seconds_bucket{le="50"}[1h])) / sum(rate(modulo_run_queue_wait_seconds_count[1h])))) or vector(0)) / 0.05
                   ) * vector(1)
                 )
               instant: true
@@ -257,10 +257,10 @@ groups:
               expr: |
                 min by () (
                   (
-                    (1 - (sum(rate(modulo_run_queue_wait_seconds_bucket{le="50"}[30m])) / sum(rate(modulo_run_queue_wait_seconds_count[30m])))) / 0.05
+                    ((1 - (sum(rate(modulo_run_queue_wait_seconds_bucket{le="50"}[30m])) / sum(rate(modulo_run_queue_wait_seconds_count[30m])))) or vector(0)) / 0.05
                   ) * vector(1),
                   (
-                    (1 - (sum(rate(modulo_run_queue_wait_seconds_bucket{le="50"}[6h])) / sum(rate(modulo_run_queue_wait_seconds_count[6h])))) / 0.05
+                    ((1 - (sum(rate(modulo_run_queue_wait_seconds_bucket{le="50"}[6h])) / sum(rate(modulo_run_queue_wait_seconds_count[6h])))) or vector(0)) / 0.05
                   ) * vector(1)
                 )
               instant: true
@@ -306,4 +306,75 @@ groups:
             Sustained queue-wait degradation across 6 hours. Investigate worker
             capacity and whether runs are being claimed but not started.
           runbook_url: https://github.com/farnalabs/farna-control/blob/main/docs/observability.md#run-queue-wait
+        isPaused: false
+
+      # ------------------------------------------------------- ZERO TRAFFIC
+      # The burn-rate rules above use `... or vector(0)` on the numerator, so a
+      # HEALTHY system evaluates to burn 0 instead of NoData. That fix alone
+      # would make a DEAD system indistinguishable from a healthy one (both
+      # non-alerting), so this rule covers the case the burn rules cannot: no
+      # terminal runs at all. It also fires on absent data (`noDataState:
+      # Alerting`), which is exactly the "collector or scraper died" signal.
+      - uid: modulo-slo-run-traffic-zero
+        title: No terminal pipeline runs in 30m (traffic or telemetry outage)
+        condition: traffic
+        data:
+          - refId: traffic
+            relativeTimeRange:
+              from: 3900
+              to: 0
+            datasourceUid: prometheus
+            model:
+              datasource:
+                type: prometheus
+                uid: prometheus
+              editorMode: code
+              # `or vector(0)` turns "no series" into an explicit 0 so the
+              # threshold below has a value to compare; absence is still caught
+              # by noDataState.
+              expr: sum(rate(modulo_runs_total[30m])) or vector(0)
+              instant: true
+              intervalMs: 1000
+              legendFormat: runs-per-second
+              range: false
+              refId: traffic
+          - refId: threshold
+            datasourceUid: __expr__
+            model:
+              conditions:
+                - evaluator:
+                    params:
+                      - 0.0001
+                    type: lt
+                  operator:
+                    type: and
+                  query:
+                    params:
+                      - traffic
+                  reducer:
+                    params: []
+                    type: last
+                  type: query
+              datasource:
+                type: __expr__
+                uid: __expr__
+              expression: traffic
+              intervalMs: 1000
+              refId: threshold
+              type: threshold
+        noDataState: Alerting
+        execErrState: Error
+        for: 15m
+        labels:
+          severity: critical
+          slo: run-traffic
+          scope: farnalabs-operated
+        annotations:
+          summary: No terminal pipeline runs have been recorded in 30 minutes
+          description: >-
+            Either the Farnalabs-operated deployment stopped executing runs, or
+            the metrics path is dead (collector, Prometheus scrape, or the
+            worker's OTLP exporter). Both make the run-success SLO unevaluable,
+            so this pages rather than reporting a false healthy green.
+          runbook_url: https://github.com/farnalabs/farna-control/blob/main/docs/observability.md#zero-traffic
         isPaused: false
