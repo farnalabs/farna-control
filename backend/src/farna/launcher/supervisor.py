@@ -537,8 +537,9 @@ class DataDirLock:
     A request whose ``(mode, holder mode)`` pair is in
     :data:`_COEXISTING_LOCK_MODES` and whose holder is PROVEN live does not
     hold the flock at all: it proceeds alongside the serving launcher
-    (:attr:`shared_with` names it) and its ``release()`` is a no-op, so it can
-    never truncate or disturb the serving launcher's record.
+    (:attr:`shared_with` names it) and its ``release()`` holds no flock and only
+    drops that in-memory reference, so it can never truncate or disturb the
+    serving launcher's record.
     """
 
     def __init__(self, data_dir: Path, *, mode: str = "serve") -> None:
@@ -580,8 +581,8 @@ class DataDirLock:
                 if _coexisting_lock_is_safe(self.mode, holder):
                     # A reader that may accompany this holder proceeds WITHOUT
                     # the flock: the serving launcher keeps it, so this acquirer
-                    # leaves _fd None, release() stays a no-op, and the holder
-                    # record is never touched.
+                    # leaves _fd None, release() never touches the holder
+                    # record, and _shared_with names who it accompanied.
                     self._shared_with = holder
                     return
                 # A recorded holder means a launcher already owns this data
@@ -629,8 +630,13 @@ class DataDirLock:
         holder JSON: a stale identity (PID + starttime) must never outlive
         the lock it described, otherwise ``farna-control stop`` would compare
         against a recycled PID's history forever.
+
+        A coexisting reader holds no flock (``_fd`` is None): releasing it only
+        drops the in-memory :attr:`shared_with` reference and leaves the
+        serving launcher's on-disk holder record untouched.
         """
         if self._fd is None:
+            self._shared_with = None
             return
         if supports_posix_file_locking():
             import fcntl

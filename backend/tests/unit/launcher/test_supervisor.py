@@ -673,7 +673,9 @@ def test_lock_shares_the_held_flock_only_for_an_allowed_pair(monkeypatch: pytest
     assert shared is not None
     assert shared.mode == "serve"
     reader.release()
-    # The serving launcher's record survives the reader's release.
+    # Releasing the reader drops its shared-with reference (it no longer shares
+    # the dir) while the serving launcher's record survives.
+    assert reader.shared_with is None
     assert _read_lock_holder(lock_path) is not None
 
     with pytest.raises(DataDirLockError):
