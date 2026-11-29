@@ -194,9 +194,10 @@ describe('AppSelect overlay append target — any clipping ancestor (FAR-1920)',
     // ancestor", not "is it in a dialog". A custom `overflow: auto` panel is
     // the same defect class one container over, and must be covered without a
     // new special case.
-    const wrapper = mount(InsideCustomClippingPanel)
+    const wrapper = mount(InsideCustomClippingPanel, { attachTo: document.body })
     await wrapper.vm.$nextTick()
     expect(wrapper.findComponent(innerSelect).props('appendTo')).toBe('body')
+    wrapper.unmount()
   })
 
   it('portals to body when the clipping ancestor is several levels up', async () => {
@@ -207,9 +208,10 @@ describe('AppSelect overlay append target — any clipping ancestor (FAR-1920)',
       template:
         '<div style="overflow: hidden"><div class="drawer-body"><div><AppSelect :model-value="\'\'" /></div></div></div>',
     })
-    const wrapper = mount(Nested)
+    const wrapper = mount(Nested, { attachTo: document.body })
     await wrapper.vm.$nextTick()
     expect(wrapper.findComponent(innerSelect).props('appendTo')).toBe('body')
+    wrapper.unmount()
   })
 
   it('portals to body for a p-*-content ancestor whose computed overflow is inconclusive', async () => {
@@ -236,9 +238,10 @@ describe('AppSelect overlay append target — any clipping ancestor (FAR-1920)',
       components: { AppSelect },
       template: '<div class="page-shell" style="overflow: hidden"><AppSelect :model-value="\'\'" /></div>',
     })
-    const wrapper = mount(Clipped)
+    const wrapper = mount(Clipped, { attachTo: document.body })
     await wrapper.vm.$nextTick()
     expect(wrapper.findComponent(innerSelect).props('appendTo')).toBe('body')
+    wrapper.unmount()
   })
 
   it('portals to body when an ancestor clips a single axis via a longhand', async () => {
@@ -246,9 +249,10 @@ describe('AppSelect overlay append target — any clipping ancestor (FAR-1920)',
     // `overflow-x`/`overflow-y`, so a container that clips one axis only must
     // still be recognised. jsdom keeps the longhands `visible` for the
     // shorthand, so this host pins the longhand arm of the predicate directly.
-    const wrapper = mount(InsideLonghandClippingPanel)
+    const wrapper = mount(InsideLonghandClippingPanel, { attachTo: document.body })
     await wrapper.vm.$nextTick()
     expect(wrapper.findComponent(innerSelect).props('appendTo')).toBe('body')
+    wrapper.unmount()
   })
 })
 
