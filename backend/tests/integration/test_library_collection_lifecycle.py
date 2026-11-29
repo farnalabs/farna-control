@@ -17,12 +17,16 @@ import pytest
 import pytest_asyncio
 from sqlalchemy import inspect, select, text
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker
+from starlette.requests import Request
+from starlette.responses import Response
 
 from farna.api.routes.library import (
+    OnboardingPipelineRequest,
     _install_response,
     _load_install_facts,
     _load_installed_entities,
     get_collection_install_endpoint,
+    onboarding_pipeline_endpoint,
 )
 from farna.auth.jwt import TenantPrincipal
 from farna.core.library_service._seed_data import BUILTIN_ORG_ID
@@ -1286,3 +1290,69 @@ async def test_onboarding_install_materialises_the_builtin_workflow_graph(
             {"oid": str(org)},
         )
         assert count_row.scalar_one() == 1
+
+
+# ---------------------------------------------------------------------------
+# Test: the onboarding endpoint round-trips the real payload against the DB
+# ---------------------------------------------------------------------------
+
+
+async def test_onboarding_pipeline_endpoint_round_trips_a_real_materialisation(
+    db_engine: AsyncEngine,
+    db_session: AsyncSession,
+    org: uuid.UUID,
+    user: uuid.UUID,
+    model_backend: uuid.UUID,
+) -> None:
+    """Finding 6: the REAL onboarding route materialises a pipeline end to end.
+
+    The unit route tests mock the install service and the service integration
+    test never exercises the route, so this drives ``onboarding_pipeline_endpoint``
+    itself against a migrated Postgres: the request body flows through the
+    transaction helper, the install service and ``materialize_import``, and the
+    response carrying the real pipeline id + readiness is asserted against the
+    persisted graph.
+    """
+    principal = TenantPrincipal(
+        username="testuser",
+        organisation_id=org,
+        account_id=user,
+        org_role="admin",
+    )
+    request = Request(
+        {
+            "type": "http",
+            "method": "POST",
+            "path": f"/api/v1/libraries/{_SIMPLEST_WORKFLOW_ID}/onboarding-pipeline",
+            "headers": [],
+            "query_string": b"",
+        }
+    )
+    response = Response()
+
+    result = await onboarding_pipeline_endpoint(
+        primitive_id=_SIMPLEST_WORKFLOW_ID,
+        req=OnboardingPipelineRequest(name="Endpoint Pipeline", description="via the real route"),
+        request=request,
+        response=response,
+        session=db_session,
+        principal=principal,
+    )
+
+    assert result.already_installed is False
+    assert result.pipeline_name == "Endpoint Pipeline"
+    assert result.readiness.runnable is True
+    assert not result.readiness.unmet
+    assert any(entity["entity_type"] == "pipeline" for entity in result.installed_entities)
+
+    async with db_engine.connect() as conn:
+        graph_row = await conn.execute(
+            text("SELECT graph_nodes_json FROM pipelines WHERE id = :id"),
+            {"id": str(result.pipeline_id)},
+        )
+        stored_graph = graph_row.scalar_one()
+    # ``graph_nodes_json`` is a list of node dicts (the shipped ORM shape); be
+    # tolerant of a dict wrapper so this asserts the graph is non-empty, not a
+    # particular container shape.
+    nodes = stored_graph.get("nodes") if isinstance(stored_graph, dict) else stored_graph
+    assert nodes, "the endpoint round-trip produced an EMPTY pipeline graph"

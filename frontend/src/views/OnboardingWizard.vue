@@ -557,7 +557,6 @@ const wizardState = reactive({
   materialisedWarnings: [] as string[],
   materialisedBundleVersion: null as string | null,
   materialisedInstalledEntities: [] as Array<Record<string, unknown>>,
-  pipelineHasMaterialisedGraph: false,
 })
 
 const connectors = ref<ConnectorItem[]>([])
@@ -795,10 +794,6 @@ function storeMaterialisedPipeline(data: OnboardingPipelineResponse) {
   wizardState.materialisedWarnings = data.warnings ?? []
   wizardState.materialisedBundleVersion = data.bundle_version
   wizardState.materialisedInstalledEntities = data.installed_entities
-  // The materialised pipeline has a real graph, so its run needs no
-  // empty-payload confirmation. Keyed on HOW the pipeline was created, not on
-  // the current selection, which the operator can change after creating.
-  wizardState.pipelineHasMaterialisedGraph = true
 }
 
 async function createPipeline() {
@@ -840,7 +835,6 @@ async function createPipeline() {
       } else if (data) {
         wizardState.createdPipelineId = data.id
         wizardState.createdPipelineName = data.name
-        wizardState.pipelineHasMaterialisedGraph = false
         // The empty-pipeline path must not inherit a previous materialised
         // verdict: a stale readiness would hide Run on a pipeline that has no
         // graph to be blocked on.
@@ -861,7 +855,10 @@ async function createPipeline() {
 async function runPipeline() {
   if (!wizardState.createdPipelineId) return
   if (wizardState.materialisedReadiness && !wizardState.materialisedReadiness.runnable) return
-  if (!wizardState.pipelineHasMaterialisedGraph && !confirmEmptyRun.value) {
+  // STATE-4: the wizard always starts a run with an empty input payload
+  // (`input_payload: {}`), so the empty-payload confirmation applies to EVERY
+  // pipeline — a materialised graph does not mean the operator supplied input.
+  if (!confirmEmptyRun.value) {
     confirmEmptyRun.value = true
     emptyRunWarning.value = t('views.OnboardingWizard.no_input_empty_run_warning')
     return

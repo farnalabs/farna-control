@@ -67,7 +67,7 @@ from farna.core.library_service.primitive_types import (
     MAX_COLLECTION_PINS,
     PRIMITIVE_TYPES,
 )
-from farna.core.library_service.runnability import Readiness, compute_readiness, compute_runnable
+from farna.core.library_service.runnability import Readiness, compute_readiness
 from farna.core.library_service.uninstall import (
     InstallNotFoundError,
     UninstallError,
@@ -2905,7 +2905,7 @@ async def _load_install_facts(session: AsyncSession, install: CollectionInstall)
     """Compute an install's runnability + update-availability facts.
 
     FAR-1782: EVERY read behind these facts is org-RLS'd — ``compute_readiness``
-    / ``compute_runnable`` touch ``model_backends`` and ``_update_info`` reads
+    touches ``model_backends`` and ``_update_info`` reads
     ``library_primitives`` — and the org GUC is set with
     ``set_config(..., is_local=true)``, i.e. it expires with the transaction
     that set it. This helper therefore MUST be called INSIDE the endpoint's
@@ -2916,15 +2916,13 @@ async def _load_install_facts(session: AsyncSession, install: CollectionInstall)
     pure precisely so it cannot re-introduce that read.
 
     FAR-2838: the structured ``readiness`` verdict is derived alongside the
-    flat ``runnable`` boolean. ``compute_runnable`` remains the single source of
-    the long-standing ``runnable`` contract, and in production it is itself a
-    thin view over ``compute_readiness``. A runnable install has, by
-    definition, nothing unmet — so the detailed requirement list is only read
-    on the not-runnable path, where the operator actually needs to know what is
-    missing.
+    flat ``runnable`` boolean. ``compute_readiness`` is read ONCE and
+    ``runnable`` is its own ``runnable`` field, so the not-runnable path does
+    not repeat the connector/model-backend reads (a runnable install has, by
+    definition, nothing unmet).
     """
-    runnable = await compute_runnable(session, install.install_id)
-    readiness = Readiness(runnable=True, unmet=[]) if runnable else await compute_readiness(session, install.install_id)
+    readiness = await compute_readiness(session, install.install_id)
+    runnable = readiness.runnable
     update_available, available_version = await _update_info(session, install)
     return _InstallFacts(
         runnable=runnable,
