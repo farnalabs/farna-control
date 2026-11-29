@@ -3495,3 +3495,166 @@ class TestBenignSignaturesSurface:
         ``error_detail_contains`` would match any detail for that code."""
         with pytest.raises(ValidationError, match="accept ONLY the keys"):
             PipelineUpdate.model_validate({"benign_signatures": [{"error_code": "agent.failed", "detail_contains": "rebase conflict"}]})
+
+
+# ---------------------------------------------------------------------------
+# FAR-2888: run_context_defaults.terminal_verdict is validated at save time
+# ---------------------------------------------------------------------------
+
+
+def _publisher_node(*, operation: str = "write") -> dict[str, Any]:
+    return {
+        "id": "publish-verdict",
+        "node_type": "connector",
+        "connector_binding": {
+            "instance_id": str(uuid.uuid4()),
+            "operation": operation,
+            "resource": "commit_status",
+            "data": {"repo": "", "sha": "", "state": "success"},
+        },
+    }
+
+
+def test_create_pipeline_rejects_a_non_object_terminal_verdict(client: TestClient) -> None:
+    with (
+        patch("farna.api.routes.pipelines.create_pipeline") as create,
+        patch("farna.api.routes.pipelines.set_rls_org"),
+        patch("farna.api.routes.pipelines.set_rls_user_context"),
+    ):
+        resp = client.post(
+            "/api/v1/pipelines",
+            json={"name": "Verdict", "run_context_defaults": {"terminal_verdict": "publish-verdict"}},
+        )
+
+    assert resp.status_code == 422
+    assert "terminal_verdict" in resp.json()["detail"]
+    create.assert_not_awaited()
+
+
+def test_create_pipeline_rejects_a_terminal_verdict_with_no_graph_yet(client: TestClient) -> None:
+    """A new pipeline has no graph, so the named node cannot exist — refusal is
+    explicit rather than a config silently ignored at terminalization."""
+    with (
+        patch("farna.api.routes.pipelines.create_pipeline") as create,
+        patch("farna.api.routes.pipelines.set_rls_org"),
+        patch("farna.api.routes.pipelines.set_rls_user_context"),
+    ):
+        resp = client.post(
+            "/api/v1/pipelines",
+            json={"name": "Verdict", "run_context_defaults": {"terminal_verdict": {"node_id": "publish-verdict"}}},
+        )
+
+    assert resp.status_code == 422
+    assert "not a node in the pipeline graph" in resp.json()["detail"]
+    create.assert_not_awaited()
+
+
+def test_update_pipeline_rejects_a_terminal_verdict_naming_an_unknown_node(client: TestClient) -> None:
+    current = _make_pipeline()
+    current.graph_nodes_json = [_publisher_node()]
+
+    with (
+        patch("farna.api.routes.pipelines.update_pipeline") as update,
+        patch("farna.api.routes.pipelines.get_pipeline", new=AsyncMock(return_value=current)),
+        patch(
+            "farna.api.routes.pipelines._reapply_team_gate_inside_mutation_txn",
+            new=AsyncMock(return_value=current),
+        ),
+        patch("farna.api.routes.pipelines.set_rls_org"),
+        patch("farna.api.routes.pipelines.set_rls_user_context"),
+    ):
+        resp = client.patch(
+            f"/api/v1/pipelines/{_PIPELINE_ID}",
+            json={"run_context_defaults": {"terminal_verdict": {"node_id": "missing-node"}}},
+        )
+
+    assert resp.status_code == 422
+    assert "is not a node in the pipeline graph" in resp.json()["detail"]
+    update.assert_not_awaited()
+
+
+def test_update_pipeline_rejects_a_terminal_verdict_on_a_non_write_binding(client: TestClient) -> None:
+    current = _make_pipeline()
+    current.graph_nodes_json = [_publisher_node(operation="query")]
+
+    with (
+        patch("farna.api.routes.pipelines.update_pipeline") as update,
+        patch("farna.api.routes.pipelines.get_pipeline", new=AsyncMock(return_value=current)),
+        patch(
+            "farna.api.routes.pipelines._reapply_team_gate_inside_mutation_txn",
+            new=AsyncMock(return_value=current),
+        ),
+        patch("farna.api.routes.pipelines.set_rls_org"),
+        patch("farna.api.routes.pipelines.set_rls_user_context"),
+    ):
+        resp = client.patch(
+            f"/api/v1/pipelines/{_PIPELINE_ID}",
+            json={"run_context_defaults": {"terminal_verdict": {"node_id": "publish-verdict"}}},
+        )
+
+    assert resp.status_code == 422
+    assert "only 'write' can publish" in resp.json()["detail"]
+    update.assert_not_awaited()
+
+
+def test_update_pipeline_accepts_a_terminal_verdict_on_a_connector_write_node(client: TestClient) -> None:
+    current = _make_pipeline()
+    current.graph_nodes_json = [_publisher_node()]
+    updated = _make_pipeline()
+    updated.graph_nodes_json = current.graph_nodes_json
+    updated.run_context_defaults = {"terminal_verdict": {"node_id": "publish-verdict"}}
+
+    with (
+        patch("farna.api.routes.pipelines.update_pipeline", return_value=updated) as update,
+        patch("farna.api.routes.pipelines.get_pipeline", new=AsyncMock(return_value=current)),
+        patch(
+            "farna.api.routes.pipelines._reapply_team_gate_inside_mutation_txn",
+            new=AsyncMock(return_value=current),
+        ),
+        patch("farna.api.routes.pipelines.set_rls_org"),
+        patch("farna.api.routes.pipelines.set_rls_user_context"),
+    ):
+        resp = client.patch(
+            f"/api/v1/pipelines/{_PIPELINE_ID}",
+            json={"run_context_defaults": {"terminal_verdict": {"node_id": "publish-verdict"}}},
+        )
+
+    assert resp.status_code == 200
+    assert update.await_args.args[2]["run_context_defaults"] == {"terminal_verdict": {"node_id": "publish-verdict"}}
+
+
+def test_replace_graph_rejects_dropping_the_terminal_verdict_publisher(client: TestClient) -> None:
+    """`PUT /{id}/graph` runs the same gate: a full replace that removes the
+    publisher node would strand the opt-in, so it is refused."""
+    pipeline = _make_pipeline()
+    pipeline.run_context_defaults = {"terminal_verdict": {"node_id": "publish-verdict"}}
+    node_id = uuid.uuid4()
+    nodes = [
+        {
+            "id": str(node_id),
+            "node_type": "manual",
+            "agent_id": None,
+            "position": {"x": 10, "y": 20},
+            "connector_binding": None,
+            "label": "QA sign-off",
+        }
+    ]
+
+    with (
+        patch("farna.api.routes.pipelines.replace_pipeline_graph") as replace,
+        patch(
+            "farna.api.routes.pipelines._reapply_team_gate_inside_mutation_txn",
+            new=AsyncMock(return_value=pipeline),
+        ),
+        patch("farna.api.routes.pipelines.get_pipeline", return_value=pipeline),
+        patch("farna.api.routes.pipelines.set_rls_org"),
+        patch("farna.api.routes.pipelines.set_rls_user_context"),
+    ):
+        resp = client.put(
+            f"/api/v1/pipelines/{_PIPELINE_ID}/graph",
+            json={"nodes": nodes, "edges": []},
+        )
+
+    assert resp.status_code == 422
+    assert "terminal_verdict" in resp.json()["detail"]
+    replace.assert_not_awaited()

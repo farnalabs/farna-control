@@ -768,3 +768,114 @@ async def test_prepare_and_stream_interactive_without_a_tracker_skips_phase_mark
 
     assert result == ("complete", None, None, {})
     assert compiled.checkpointer is saver
+
+
+# ---------------------------------------------------------------------------
+# executor._publish_terminal_verdict — snapshot-missing / hub-missing arms
+# ---------------------------------------------------------------------------
+
+
+def _verdict_snapshot(*, configured: bool = True) -> MagicMock:
+    snapshot = MagicMock()
+    snapshot.id = uuid.uuid4()
+    snapshot.graph_json = {
+        "nodes": [
+            {
+                "id": "publish-verdict",
+                "node_type": "connector",
+                "connector_binding": {
+                    "instance_id": str(uuid.uuid4()),
+                    "operation": "write",
+                    "resource": "commit_status",
+                    "data": {"repo": "", "sha": "", "state": "success"},
+                },
+            }
+        ]
+    }
+    snapshot.run_context_defaults = {"terminal_verdict": {"node_id": "publish-verdict"}} if configured else {}
+    return snapshot
+
+
+def _run_row() -> SimpleNamespace:
+    return SimpleNamespace(
+        snapshot_id=uuid.uuid4(),
+        input_payload={"sha": "abc"},
+        error_detail="blocked",
+        status="eval_failed",
+        error_code="eval_blocked",
+    )
+
+
+async def _drive_publisher(
+    executor: PipelineExecutor,
+    *,
+    snapshot: Any,
+    hub: Any,
+) -> tuple[AsyncMock, MagicMock]:
+    session = _fake_session()
+    session.execute = AsyncMock(return_value=_snapshot_result(snapshot))
+    executor._session_factory = _session_factory(session)
+    executor._init_connector_hub = AsyncMock(return_value=hub)
+    teardown = AsyncMock()
+    log = MagicMock()
+
+    with (
+        patch.object(executor_mod, "set_rls_org", new=AsyncMock()),
+        patch.object(executor_mod, "set_rls_execution_context", new=AsyncMock()),
+        patch.object(executor_mod, "_teardown_hub", new=teardown),
+        patch.object(executor_mod, "set_connector_hub", new=MagicMock()),
+        patch.object(executor_mod, "_log", new=log),
+    ):
+        await executor._publish_terminal_verdict(
+            org_id=uuid.uuid4(),
+            run_id=uuid.uuid4(),
+            final_run=_run_row(),
+        )
+
+    return teardown, log
+
+
+def _snapshot_result(snapshot: Any) -> MagicMock:
+    result = MagicMock()
+    result.scalars.return_value.first.return_value = snapshot
+    return result
+
+
+async def test_publish_terminal_verdict_logs_a_missing_snapshot() -> None:
+    executor = PipelineExecutor.__new__(PipelineExecutor)
+
+    teardown, log = await _drive_publisher(executor, snapshot=None, hub=MagicMock())
+
+    teardown.assert_not_awaited()
+    executor._init_connector_hub.assert_not_awaited()  # type: ignore[attr-defined]
+    assert log.error.call_args.args[0] == "pipeline.terminal_verdict_snapshot_missing"
+
+
+async def test_publish_terminal_verdict_logs_a_missing_connector_hub() -> None:
+    executor = PipelineExecutor.__new__(PipelineExecutor)
+
+    teardown, log = await _drive_publisher(executor, snapshot=_verdict_snapshot(), hub=None)
+
+    teardown.assert_not_awaited()
+    assert log.error.call_args.args[0] == "pipeline.terminal_verdict_no_connector_hub"
+
+
+async def test_publish_terminal_verdict_propagates_cancellation() -> None:
+    """Cancellation is never swallowed by the best-effort publish."""
+    executor = PipelineExecutor.__new__(PipelineExecutor)
+    session = _fake_session()
+    session.execute = AsyncMock(side_effect=asyncio.CancelledError())
+    executor._session_factory = _session_factory(session)
+    executor._init_connector_hub = AsyncMock(return_value=MagicMock())
+
+    with (
+        patch.object(executor_mod, "set_rls_org", new=AsyncMock()),
+        patch.object(executor_mod, "set_rls_execution_context", new=AsyncMock()),
+        patch.object(executor_mod, "set_connector_hub", new=MagicMock()),
+        pytest.raises(asyncio.CancelledError),
+    ):
+        await executor._publish_terminal_verdict(
+            org_id=uuid.uuid4(),
+            run_id=uuid.uuid4(),
+            final_run=_run_row(),
+        )

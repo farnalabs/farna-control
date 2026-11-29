@@ -14,13 +14,18 @@ that dispatch was called:
   even when the pre-finalize status was something else;
 * eval_blocked is the status+error_code pair ``eval_failed`` / ``eval_blocked``;
 * a failure-isolated dispatch never blocks or alters the terminal write.
+
+FAR-2888 adds the hard-stop terminal verdict publish to the same tail. Those
+tests drive the REAL ``_publish_terminal_verdict`` (only the session, the fresh
+hub and the log are substituted), so removing the tail's wiring — or moving the
+publish to the live pipeline instead of the run's frozen snapshot — fails them.
 """
 
 from __future__ import annotations
 
 import asyncio
 import uuid
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, contextmanager
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -33,6 +38,7 @@ from farna.core.notifier.event_mapper import (
     _TITLE_TEMPLATES,
     NotificationEventMapper,
 )
+from farna.core.pipeline_engine import executor as executor_mod
 from farna.core.pipeline_engine.executor import PipelineExecutor
 
 _ORG_ID = uuid.UUID("00000000-0000-0000-0000-0000000000aa")
@@ -48,6 +54,14 @@ def _make_session_factory() -> MagicMock:
     # A fresh CM per call: finalization enters more than one session on the
     # same factory, and an async-generator CM cannot be entered twice.
     session.begin = MagicMock(side_effect=lambda: _begin_cm())
+    # The FAR-2888 snapshot read: a default run has no terminal_verdict config,
+    # so the publisher returns without touching a connector.
+    snapshot = MagicMock()
+    snapshot.graph_json = {"nodes": []}
+    snapshot.run_context_defaults = {}
+    result = MagicMock()
+    result.scalars.return_value.first.return_value = snapshot
+    session.execute = AsyncMock(return_value=result)
 
     @asynccontextmanager
     async def _ctx() -> Any:
@@ -56,10 +70,20 @@ def _make_session_factory() -> MagicMock:
     return MagicMock(side_effect=lambda: _ctx())
 
 
-def _run_row(*, status: str, error_code: str | None) -> MagicMock:
+def _run_row(
+    *,
+    status: str,
+    error_code: str | None,
+    snapshot_id: uuid.UUID | None = None,
+    input_payload: dict[str, Any] | None = None,
+    error_detail: str | None = None,
+) -> MagicMock:
     run = MagicMock()
     run.status = status
     run.error_code = error_code
+    run.snapshot_id = snapshot_id or uuid.uuid4()
+    run.input_payload = input_payload
+    run.error_detail = error_detail
     return run
 
 
@@ -376,3 +400,233 @@ async def test_dispatch_propagates_cancellation() -> None:
             pipeline_id=uuid.uuid4(),
             final_run=_run_row(status="stalled", error_code="executor_stalled"),
         )
+
+
+# ---------------------------------------------------------------------------
+# FAR-2888: the hard-stop terminal verdict publish (shared finalization tail)
+# ---------------------------------------------------------------------------
+
+
+def _verdict_graph(
+    instance_id: uuid.UUID,
+    *,
+    operation: str = "write",
+) -> dict[str, Any]:
+    """The recipe shape: a connector write node with data placeholders."""
+    return {
+        "nodes": [
+            {
+                "id": "publish-verdict",
+                "node_type": "connector",
+                "connector_binding": {
+                    "instance_id": str(instance_id),
+                    "operation": operation,
+                    "resource": "commit_status",
+                    "data": {
+                        "repo": "",
+                        "sha": "",
+                        "state": "success",
+                        "context": "farna-control/verdict",
+                    },
+                },
+            }
+        ]
+    }
+
+
+def _verdict_snapshot(
+    *,
+    instance_id: uuid.UUID,
+    operation: str = "write",
+    configured: bool = True,
+) -> MagicMock:
+    snapshot = MagicMock()
+    snapshot.id = uuid.uuid4()
+    snapshot.graph_json = _verdict_graph(instance_id, operation=operation)
+    snapshot.run_context_defaults = {"terminal_verdict": {"node_id": "publish-verdict"}} if configured else {}
+    return snapshot
+
+
+def _recording_hub() -> tuple[MagicMock, AsyncMock]:
+    connector = MagicMock()
+    connector.write = AsyncMock(return_value={"check": {"state": "failure"}})
+    hub = MagicMock()
+    hub.get = MagicMock(return_value=connector)
+    return hub, connector.write
+
+
+def _make_snapshot_session_factory(snapshot: Any) -> MagicMock:
+    """A session factory whose one SELECT resolves the run's snapshot row."""
+    session = AsyncMock(spec=AsyncSession)
+    session.begin = MagicMock(side_effect=lambda: _begin_cm())
+    result = MagicMock()
+    result.scalars.return_value.first.return_value = snapshot
+    session.execute = AsyncMock(return_value=result)
+
+    @asynccontextmanager
+    async def _ctx() -> Any:
+        yield session
+
+    return MagicMock(side_effect=lambda: _ctx())
+
+
+def _executor_with_verdict_publisher(snapshot: Any, hub: Any) -> PipelineExecutor:
+    notifier = MagicMock()
+    notifier.dispatch_event = AsyncMock()
+    executor = _executor_with_notifier(notifier)
+    executor._session_factory = _make_snapshot_session_factory(snapshot)  # type: ignore[assignment]
+    executor._init_connector_hub = AsyncMock(return_value=hub)  # type: ignore[method-assign]
+    return executor
+
+
+@contextmanager
+def _publisher_boundary(*, teardown: AsyncMock, log: MagicMock) -> Any:
+    """Substitute the publisher's collaborators, keeping the real method.
+
+    ``get_pipeline`` raises: the publisher must read the run's frozen SNAPSHOT,
+    so any read of the live pipeline row is a test failure.
+    """
+    with (
+        patch.object(executor_mod, "set_rls_org", new=AsyncMock()),
+        patch.object(executor_mod, "set_rls_execution_context", new=AsyncMock()),
+        patch.object(executor_mod, "_teardown_hub", new=teardown),
+        patch.object(executor_mod, "set_connector_hub", new=MagicMock()),
+        patch.object(executor_mod, "get_pipeline", new=MagicMock(side_effect=AssertionError("live pipeline read"))),
+        patch.object(executor_mod, "_log", new=log),
+    ):
+        yield
+
+
+@pytest.mark.asyncio
+async def test_finalize_publishes_the_terminal_verdict_from_the_frozen_snapshot() -> None:
+    """A hard-stop run publishes ``failure`` to the node's connector.
+
+    The config and binding both come from the SNAPSHOT (``get_pipeline`` raises
+    if touched), the run's committed input fills the data placeholders, and the
+    forced verdict overrides the binding's ``state: success`` placeholder.
+    """
+    instance_id = uuid.uuid4()
+    snapshot = _verdict_snapshot(instance_id=instance_id)
+    hub, write = _recording_hub()
+    executor = _executor_with_verdict_publisher(snapshot, hub)
+    final_run = _run_row(
+        status="eval_failed",
+        error_code="eval_blocked",
+        input_payload={"repo": "acme/thing", "sha": "deadbeef"},
+        error_detail="eval 'no-secrets' blocked the run",
+    )
+    teardown = AsyncMock()
+    log = MagicMock()
+
+    with _publisher_boundary(teardown=teardown, log=log):
+        returned = await _drive_finalize(
+            executor,
+            final_run=final_run,
+            final_status="eval_failed",
+            error_code="eval_blocked",
+        )
+
+    assert returned is final_run
+    write.assert_awaited_once()
+    payload = write.await_args.args[0]
+    assert payload.resource == "commit_status"
+    assert payload.data["state"] == "failure"
+    assert payload.data["repo"] == "acme/thing"
+    assert payload.data["sha"] == "deadbeef"
+    assert payload.data["context"] == "farna-control/verdict"
+    assert "no-secrets" in payload.data["description"]
+    hub.get.assert_called_once_with(instance_id)
+    teardown.assert_awaited_once_with(hub)
+    log.exception.assert_not_called()
+    log.error.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_finalize_verdict_publish_failure_leaves_the_committed_status_alone() -> None:
+    """A publish failure is logged, never raised, and never re-writes status."""
+    hub, write = _recording_hub()
+    write.side_effect = RuntimeError("connector down")
+    executor = _executor_with_verdict_publisher(_verdict_snapshot(instance_id=uuid.uuid4()), hub)
+    final_run = _run_row(status="eval_failed", error_code="eval_blocked", error_detail="blocked")
+    teardown = AsyncMock()
+    log = MagicMock()
+
+    with _publisher_boundary(teardown=teardown, log=log):
+        returned = await _drive_finalize(
+            executor,
+            final_run=final_run,
+            final_status="eval_failed",
+            error_code="eval_blocked",
+        )
+
+    assert returned is final_run
+    assert final_run.status == "eval_failed"
+    assert final_run.error_code == "eval_blocked"
+    write.assert_awaited_once()
+    teardown.assert_awaited_once_with(hub)
+    assert log.exception.call_args.args[0] == "pipeline.terminal_verdict_publish_failed"
+
+
+@pytest.mark.asyncio
+async def test_finalize_verdict_publish_skipped_when_not_configured() -> None:
+    hub, write = _recording_hub()
+    executor = _executor_with_verdict_publisher(_verdict_snapshot(instance_id=uuid.uuid4(), configured=False), hub)
+    teardown = AsyncMock()
+    log = MagicMock()
+
+    with _publisher_boundary(teardown=teardown, log=log):
+        await _drive_finalize(
+            executor,
+            final_run=_run_row(status="eval_failed", error_code="eval_blocked"),
+            final_status="eval_failed",
+            error_code="eval_blocked",
+        )
+
+    write.assert_not_awaited()
+    hub.get.assert_not_called()
+    executor._init_connector_hub.assert_not_awaited()  # type: ignore[attr-defined]
+    teardown.assert_not_awaited()
+    log.error.assert_not_called()
+    log.exception.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_finalize_verdict_publish_logs_and_skips_an_invalid_config() -> None:
+    """A non-write binding is refused at terminalization: no publish, no crash."""
+    hub, write = _recording_hub()
+    snapshot = _verdict_snapshot(instance_id=uuid.uuid4(), operation="query")
+    executor = _executor_with_verdict_publisher(snapshot, hub)
+    teardown = AsyncMock()
+    log = MagicMock()
+
+    with _publisher_boundary(teardown=teardown, log=log):
+        returned = await _drive_finalize(
+            executor,
+            final_run=_run_row(status="eval_failed", error_code="eval_blocked"),
+            final_status="eval_failed",
+            error_code="eval_blocked",
+        )
+
+    assert returned.status == "eval_failed"
+    write.assert_not_awaited()
+    teardown.assert_not_awaited()
+    log.error.assert_called_once()
+    assert log.error.call_args.args[0] == "pipeline.terminal_verdict_config_invalid"
+    assert "write" in log.error.call_args.kwargs["extra"]["reason"]
+
+
+@pytest.mark.asyncio
+async def test_finalize_verdict_publish_skipped_for_a_non_blocked_eval_failure() -> None:
+    """Only ``eval_blocked`` publishes — a plain eval failure has no gate to name."""
+    hub, write = _recording_hub()
+    executor = _executor_with_verdict_publisher(_verdict_snapshot(instance_id=uuid.uuid4()), hub)
+
+    with _publisher_boundary(teardown=AsyncMock(), log=MagicMock()):
+        await _drive_finalize(
+            executor,
+            final_run=_run_row(status="eval_failed", error_code="eval.failed"),
+            final_status="eval_failed",
+            error_code="eval.failed",
+        )
+
+    write.assert_not_awaited()

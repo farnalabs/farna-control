@@ -106,6 +106,10 @@ from farna.core.pipeline_engine.scatter_join import (
     JoinAggregateSpec,
     JoinCollectSpec,
 )
+from farna.core.pipeline_engine.terminal_publisher import (
+    TerminalVerdictConfigError,
+    resolve_terminal_verdict_target,
+)
 from farna.core.release_channels import VALID_RELEASE_CHANNELS
 from farna.core.reports.quality_report import (
     deliver_quality_report,
@@ -3290,6 +3294,10 @@ async def create_pipeline_endpoint(
         validate_autonomy_ceiling(req.default_autonomy_level, req.max_autonomy_level)
     except ValueError as exc:
         raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(exc)) from None
+    # FAR-2888: a created pipeline has no graph yet, so a terminal_verdict here
+    # can never resolve. Refuse it with the same gate the update path uses; the
+    # caller saves the graph (and the defaults) on the follow-up PATCH.
+    _reject_invalid_terminal_verdict(req.run_context_defaults, nodes=[])
     try:
         # FAR-1184: every surface that can set the threshold runs the ONE
         # shared check. Create always starts from previous=None ("set where
@@ -3477,6 +3485,28 @@ async def _validate_graph_save(
         )
         for issue in validation.issues
     ]
+
+
+def _reject_invalid_terminal_verdict(
+    run_context_defaults: dict[str, Any] | None,
+    *,
+    nodes: Sequence[dict[str, Any]],
+) -> None:
+    """422 a malformed ``run_context_defaults.terminal_verdict`` (FAR-2888).
+
+    The engine publishes a hard-stop verdict through the connector node this key
+    names, so a config that names nothing usable would otherwise be silently
+    ignored at terminalization. Validated with the SAME resolver the runtime
+    publisher uses, against the graph the write is about to persist, so the
+    save-time answer and the run-time answer can never disagree.
+    """
+    try:
+        resolve_terminal_verdict_target({"nodes": list(nodes)}, run_context_defaults)
+    except TerminalVerdictConfigError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail=f"run_context_defaults: {exc}",
+        ) from None
 
 
 # ---------------------------------------------------------------------------
@@ -3802,6 +3832,10 @@ async def _replace_graph_under_lock(
         "edges": [_edge_data_to_validator(edge) for edge in edge_data],
     }
     connector_bindings = extract_connector_bindings(node_data)
+    # FAR-2888: the full-replace graph write must keep the pipeline's
+    # terminal-verdict opt-in resolvable against the graph it persists (parity
+    # with the ``graph_json``-inside-``PATCH`` path).
+    _reject_invalid_terminal_verdict(pipeline.run_context_defaults, nodes=node_data)
     await _enforce_connector_team_bindings(
         session,
         principal.organisation_id,
@@ -4349,6 +4383,15 @@ async def _apply_graph_update(
         "edges": [_edge_data_to_validator(edge) for edge in edge_data],
     }
     graph_bindings = extract_connector_bindings(node_data)
+    # FAR-2888: the persisted graph must still satisfy the pipeline's
+    # terminal-verdict opt-in, whether the defaults arrive in this same payload
+    # or were already stored. A graph edit that removes (or re-types) the
+    # publisher node would otherwise leave a config the runtime publisher can
+    # only reject at terminalization.
+    _reject_invalid_terminal_verdict(
+        updates.get("run_context_defaults", existing.run_context_defaults),
+        nodes=node_data,
+    )
     await _enforce_connector_team_bindings(
         session,
         org_id,
@@ -4585,6 +4628,15 @@ async def _apply_pipeline_update_payload(
         _assert_autonomy_ceiling_valid(locked, updates)
         ownership_changed = "owner_team_id" in updates and updates["owner_team_id"] != current.owner_team_id
         graph_replaced = has_graph and req.graph_json is not None
+        if not graph_replaced and "run_context_defaults" in updates:
+            # FAR-2888: the defaults are written without a graph, so validate
+            # them against the STORED graph this PATCH leaves in place. (When the
+            # graph is replaced, ``_apply_graph_update`` runs the same gate
+            # against the new graph.)
+            _reject_invalid_terminal_verdict(
+                updates["run_context_defaults"],
+                nodes=list(locked.graph_nodes_json or []),
+            )
         await _enforce_stored_bindings_on_team_change(
             session,
             principal,

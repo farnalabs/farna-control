@@ -41,7 +41,14 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from farna.connectors._rate_bucket import SharedBudgetUnavailableError
 from farna.core.model_backend_hub import ModelBackendHub
+from farna.core.pipeline_engine.terminal_publisher import (
+    TerminalVerdictConfigError,
+    build_terminal_write_payload,
+    resolve_terminal_verdict_target,
+)
 from farna.db.models.model_backend import ModelBackend
+from farna.db.models.pipeline_snapshot import PipelineSnapshot
+from farna.db.models.run import Run
 
 from .support import _log, _ref
 
@@ -430,6 +437,104 @@ class HubsMixin:
             raise
         except Exception:
             _log.exception("guardrails.compensation.error run=%s", run_id)
+        finally:
+            if hub is not None:
+                await _ref("_teardown_hub")(hub)
+            _ref("set_connector_hub")(None)
+
+    async def _publish_terminal_verdict(
+        self,
+        *,
+        org_id: uuid.UUID,
+        run_id: uuid.UUID,
+        final_run: Run,
+    ) -> None:
+        """Publish the hard-stop verdict to the pipeline's configured connector (FAR-2888).
+
+        A blocking eval / guardrail ends the graph, so a downstream "publish the
+        failure" node never runs. A pipeline can opt in through its
+        ``run_context_defaults.terminal_verdict`` (frozen on the run's snapshot);
+        the engine then publishes the verdict itself from the ONE shared
+        finalization tail. Invoked from ``_run_post_finalize_side_effects``
+        AFTER the terminal status write has committed, so ``final_run`` is the
+        committed row.
+
+        Reads the SNAPSHOT (never the live pipeline): the config and the graph
+        are both frozen at run creation, and a later edit must not change what a
+        committed run published. The run's committed ``input_payload`` supplies
+        the write inputs, exactly like a connector node's run input.
+
+        Failure-isolated (guard-the-guard): the run is already terminal, so no
+        failure here may raise out of the tail or alter the status. A missing
+        config, a malformed one, a missing hub and a failed write are each
+        logged with the run id and the reason, never silently swallowed.
+        Cancellation alone propagates. Uses its OWN session and a FRESH hub, and
+        tears the hub down in ``finally``.
+        """
+        hub: Any | None = None
+        try:
+            async with self._session_factory() as session, session.begin():
+                await _ref("set_rls_org")(session, org_id)
+                await _ref("set_rls_execution_context")(session)
+                snapshot = (
+                    (
+                        await session.execute(
+                            select(PipelineSnapshot).where(
+                                PipelineSnapshot.id == final_run.snapshot_id,
+                                PipelineSnapshot.organisation_id == org_id,
+                            )
+                        )
+                    )
+                    .scalars()
+                    .first()
+                )
+            if snapshot is None:
+                _log.error(
+                    "pipeline.terminal_verdict_snapshot_missing",
+                    extra={"run_id": str(run_id), "snapshot_id": str(final_run.snapshot_id)},
+                )
+                return
+            try:
+                target = resolve_terminal_verdict_target(snapshot.graph_json, snapshot.run_context_defaults)
+            except TerminalVerdictConfigError as exc:
+                _log.error(
+                    "pipeline.terminal_verdict_config_invalid",
+                    extra={"run_id": str(run_id), "snapshot_id": str(snapshot.id), "reason": str(exc)},
+                )
+                return
+            if target is None:
+                return
+            payload = build_terminal_write_payload(
+                target,
+                run_input=final_run.input_payload,
+                error_detail=final_run.error_detail,
+            )
+            hub = await self._init_connector_hub(org_id)
+            if hub is None:
+                _log.error(
+                    "pipeline.terminal_verdict_no_connector_hub",
+                    extra={
+                        "run_id": str(run_id),
+                        "node_id": target.node_id,
+                        "connector_instance_id": str(target.instance_id),
+                    },
+                )
+                return
+            connector = hub.get(target.instance_id)
+            await connector.write(payload)
+            _log.info(
+                "pipeline.terminal_verdict_published",
+                extra={
+                    "run_id": str(run_id),
+                    "node_id": target.node_id,
+                    "connector_instance_id": str(target.instance_id),
+                    "resource": payload.resource,
+                },
+            )
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            _log.exception("pipeline.terminal_verdict_publish_failed", extra={"run_id": str(run_id)})
         finally:
             if hub is not None:
                 await _ref("_teardown_hub")(hub)
