@@ -104,6 +104,20 @@ class TestResolveTerminalVerdictTarget:
         with pytest.raises(TerminalVerdictConfigError, match="has no valid instance_id"):
             resolve_terminal_verdict_target(_graph(binding=binding), _defaults())
 
+    @pytest.mark.parametrize("resource", [None, "", "pr"], ids=["missing", "empty", "not_commit_status"])
+    def test_write_resource_that_is_not_commit_status_is_rejected(self, resource: Any) -> None:
+        """The verdict is only ever forced into a commit-status write. A missing
+        or unrelated write resource (for example ``pr``) is refused so a verdict
+        is never injected into a write that does not understand ``state``."""
+        binding = _binding()
+        if resource is None:
+            del binding["resource"]
+        else:
+            binding["resource"] = resource
+
+        with pytest.raises(TerminalVerdictConfigError, match="only supported verdict resource is 'commit_status'"):
+            resolve_terminal_verdict_target(_graph(binding=binding), _defaults())
+
     def test_unparseable_instance_id_is_rejected(self) -> None:
         with pytest.raises(TerminalVerdictConfigError, match="has no valid instance_id"):
             resolve_terminal_verdict_target(_graph(binding=_binding(instance_id="not-a-uuid")), _defaults())
@@ -118,9 +132,9 @@ class TestResolveTerminalVerdictTarget:
 
 
 class TestBuildTerminalWritePayload:
-    def _target(self, *, resource: str = "commit_status") -> Any:
+    def _target(self) -> Any:
         target = resolve_terminal_verdict_target(
-            _graph(binding=_binding(resource=resource)),
+            _graph(binding=_binding()),
             _defaults(),
         )
         assert target is not None
@@ -150,16 +164,6 @@ class TestBuildTerminalWritePayload:
         )
 
         assert payload.data["state"] == "failure"
-
-    def test_check_run_resource_sets_conclusion_instead_of_state(self) -> None:
-        payload = build_terminal_write_payload(
-            self._target(resource="check_run"),
-            run_input={"sha": "abc123"},
-            error_detail="blocked",
-        )
-
-        assert payload.data["conclusion"] == "failure"
-        assert "state" not in payload.data
 
     def test_missing_error_detail_uses_the_fallback_description(self) -> None:
         payload = build_terminal_write_payload(self._target(), run_input=None, error_detail=None)
@@ -238,7 +242,7 @@ class TestMergeRuleParity:
             {"resource": target.resource, "filters": target.filters, "data": target.data},
             {"run_context": {"input": run_input}},
         )
-        forced = {"state", "conclusion", "description"}
+        forced = {"state", "description"}
 
         assert payload.resource == resource
         assert {key: value for key, value in payload.data.items() if key not in forced} == {key: value for key, value in engine_data.items() if key not in forced}

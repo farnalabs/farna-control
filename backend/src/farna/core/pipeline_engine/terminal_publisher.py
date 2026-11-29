@@ -16,12 +16,14 @@ the snapshot, never the live pipeline)::
     {"terminal_verdict": {"node_id": "<graph node id>"}}
 
 The referenced node must be a ``connector`` node whose binding routes the
-``write`` verb. The binding supplies the connector instance id, type, resource,
-filters and data, so the instance is configured once in the graph and no
-instance id leaks into run context. The engine forces the verdict field
-(``state="failure"``, the commit-status contract) and a ``description`` naming
-the blocking gate; every other configured value — ``context`` above all — is
-preserved.
+``write`` verb, and that write resource must be ``commit_status`` (the only
+implemented forge-status write resource). Any other write resource is refused, so
+a verdict is never injected into an unrelated write. The binding supplies the
+connector instance id, type, resource, filters and data, so the instance is
+configured once in the graph and no instance id leaks into run context. The
+engine forces the verdict field (``state="failure"``, the commit-status
+contract) and a ``description`` naming the blocking gate; every other configured
+value — ``context`` above all — is preserved.
 
 This module is PURE: config resolution/validation and payload construction only,
 so ``executor_parts/finalize.py`` stays thin and the rules are unit-testable.
@@ -52,8 +54,10 @@ _SANITIZE_INPUT_LIMIT = 2000
 
 _WHITESPACE = re.compile(r"\s+")
 
-#: Write resources whose verdict field is ``conclusion`` instead of ``state``.
-_CONCLUSION_RESOURCES = frozenset({"check_run", "check_runs"})
+#: The only implemented forge-status write resource a verdict can be published to.
+#: A ``commit_status`` write carries a ``state`` field; any other write resource
+#: would receive the forced verdict in a field it does not understand.
+SUPPORTED_VERDICT_RESOURCES = frozenset({"commit_status"})
 
 
 class TerminalVerdictConfigError(ValueError):
@@ -103,8 +107,9 @@ def resolve_terminal_verdict_target(
     The rules (FAR-2888): ``terminal_verdict`` is an object with a non-empty
     string ``node_id``; that node exists in the graph, is a ``connector`` node,
     has a ``connector_binding`` that routes the ``write`` verb (the SAME routed
-    verb the engine uses, via :func:`connector_binding_operation`), and carries
-    a parseable ``instance_id``.
+    verb the engine uses, via :func:`connector_binding_operation`), targets a
+    :data:`SUPPORTED_VERDICT_RESOURCES` resource, and carries a parseable
+    ``instance_id``.
     """
     defaults = run_context_defaults if isinstance(run_context_defaults, dict) else {}
     raw = defaults.get(TERMINAL_VERDICT_KEY)
@@ -127,6 +132,10 @@ def resolve_terminal_verdict_target(
     operation = connector_binding_operation(node)
     if operation != "write":
         raise _invalid(f"node_id {node_id!r} routes the {operation!r} connector verb; only 'write' can publish")
+    resource = binding.get("resource")
+    if not isinstance(resource, str) or resource not in SUPPORTED_VERDICT_RESOURCES:
+        supported = ", ".join(sorted(SUPPORTED_VERDICT_RESOURCES))
+        raise _invalid(f"node_id {node_id!r} has resource {resource!r}; the only supported verdict resource is {supported!r}")
     raw_instance_id = binding.get("instance_id")
     try:
         instance_id = uuid.UUID(str(raw_instance_id))
@@ -137,7 +146,7 @@ def resolve_terminal_verdict_target(
         node_id=node_id,
         instance_id=instance_id,
         connector_type=connector_type if isinstance(connector_type, str) else None,
-        resource=str(binding.get("resource") or "command"),
+        resource=resource,
         filters=dict(binding.get("filters") or {}),
         data=dict(binding.get("data") or {}),
     )
@@ -184,19 +193,15 @@ def build_terminal_write_payload(
     against the engine function, so the two cannot drift unnoticed.
 
     The verdict fields are then FORCED, so trigger input can never turn a
-    hard-stop into a success: ``state="failure"`` (``conclusion="failure"`` for
-    a check-run resource), and ``description`` names the blocking gate. Every
-    other configured value survives, ``context`` included.
+    hard-stop into a success: ``state="failure"`` and a ``description`` naming
+    the blocking gate. Every other configured value survives, ``context``
+    included.
     """
     filters = dict(target.filters)
     data = dict(target.data)
     if isinstance(run_input, dict):
         filters.update({key: value for key, value in run_input.items() if key not in data})
         data.update({key: value for key, value in run_input.items() if key not in filters})
-    if target.resource in _CONCLUSION_RESOURCES:
-        data.pop("state", None)
-        data["conclusion"] = "failure"
-    else:
-        data["state"] = "failure"
+    data["state"] = "failure"
     data["description"] = describe_blocking_gate(error_detail)
     return ConnectorPayload(resource=target.resource, data=data)

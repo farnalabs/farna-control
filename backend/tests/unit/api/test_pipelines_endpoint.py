@@ -3502,16 +3502,18 @@ class TestBenignSignaturesSurface:
 # ---------------------------------------------------------------------------
 
 
-def _publisher_node(*, operation: str = "write") -> dict[str, Any]:
+def _publisher_node(*, operation: str = "write", resource: str | None = "commit_status") -> dict[str, Any]:
+    binding: dict[str, Any] = {
+        "instance_id": str(uuid.uuid4()),
+        "operation": operation,
+        "data": {"repo": "", "sha": "", "state": "success"},
+    }
+    if resource is not None:
+        binding["resource"] = resource
     return {
         "id": "publish-verdict",
         "node_type": "connector",
-        "connector_binding": {
-            "instance_id": str(uuid.uuid4()),
-            "operation": operation,
-            "resource": "commit_status",
-            "data": {"repo": "", "sha": "", "state": "success"},
-        },
+        "connector_binding": binding,
     }
 
 
@@ -3594,6 +3596,34 @@ def test_update_pipeline_rejects_a_terminal_verdict_on_a_non_write_binding(clien
 
     assert resp.status_code == 422
     assert "only 'write' can publish" in resp.json()["detail"]
+    update.assert_not_awaited()
+
+
+@pytest.mark.parametrize("resource", ["pr", None], ids=["not_commit_status", "missing"])
+def test_update_pipeline_rejects_a_terminal_verdict_on_an_unsupported_resource(client: TestClient, resource: str | None) -> None:
+    """The verdict is only ever forced into a commit-status write. A write node
+    with any other (or missing) resource is refused at save time, so a verdict
+    can never be injected into an unrelated write."""
+    current = _make_pipeline()
+    current.graph_nodes_json = [_publisher_node(resource=resource)]
+
+    with (
+        patch("farna.api.routes.pipelines.update_pipeline") as update,
+        patch("farna.api.routes.pipelines.get_pipeline", new=AsyncMock(return_value=current)),
+        patch(
+            "farna.api.routes.pipelines._reapply_team_gate_inside_mutation_txn",
+            new=AsyncMock(return_value=current),
+        ),
+        patch("farna.api.routes.pipelines.set_rls_org"),
+        patch("farna.api.routes.pipelines.set_rls_user_context"),
+    ):
+        resp = client.patch(
+            f"/api/v1/pipelines/{_PIPELINE_ID}",
+            json={"run_context_defaults": {"terminal_verdict": {"node_id": "publish-verdict"}}},
+        )
+
+    assert resp.status_code == 422
+    assert "commit_status" in resp.json()["detail"]
     update.assert_not_awaited()
 
 

@@ -174,7 +174,7 @@ resolve run_context_defaults.terminal_verdict.node_id
    (must be a connector node whose binding routes "write")
         |
         v
-write: state=failure (or conclusion=failure for a check_run resource),
+write: state=failure,
        description="Blocked by gate: <run error_detail, sanitised and capped>"
 ```
 
@@ -187,8 +187,10 @@ The opt-in is a pipeline setting, set once and frozen onto every run's snapshot:
 `node_id` names the graph node, not an inline instance id, so the connector
 instance is configured once in the graph and no instance id enters run context.
 The referenced node must be a `connector` node whose `connector_binding` routes
-the `write` operation. Its binding supplies the instance id, connector type,
-resource, filters and data.
+the `write` operation with `resource: commit_status` (the only implemented
+forge-status write resource); any other write resource is refused so a verdict is
+never injected into an unrelated write. Its binding supplies the instance id,
+connector type, resource, filters and data.
 
 The contract, in full:
 
@@ -209,11 +211,10 @@ The contract, in full:
   `data` with the same rule a connector node uses (run input fills the values
   the binding declares; anything else is a filter). That is why the publish
   nodes above declare `repo`, `sha` and `branch` placeholders in `data`.
-- **Forced verdict.** `state` is forced to `failure` (or `conclusion` to
-  `failure` for a check-run resource) and `description` names the blocking gate,
-  derived from the run's `error_detail`. A `state: success` value in the binding
-  or in the trigger payload cannot turn a hard stop green. Every other
-  configured value survives, `context` included.
+- **Forced verdict.** `state` is forced to `failure` and `description` names the
+  blocking gate, derived from the run's `error_detail`. A `state: success` value
+  in the binding or in the trigger payload cannot turn a hard stop green. Every
+  other configured value survives, `context` included.
 - **Failure isolation.** The run is already terminal: a missing hub, a
   connector refusal or a failed HTTP call is logged with the run id and the
   reason, and never raises out of the tail or changes the committed status. A

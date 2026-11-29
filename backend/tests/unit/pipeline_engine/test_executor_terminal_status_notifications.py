@@ -411,6 +411,7 @@ def _verdict_graph(
     instance_id: uuid.UUID,
     *,
     operation: str = "write",
+    resource: str = "commit_status",
 ) -> dict[str, Any]:
     """The recipe shape: a connector write node with data placeholders."""
     return {
@@ -421,7 +422,7 @@ def _verdict_graph(
                 "connector_binding": {
                     "instance_id": str(instance_id),
                     "operation": operation,
-                    "resource": "commit_status",
+                    "resource": resource,
                     "data": {
                         "repo": "",
                         "sha": "",
@@ -438,11 +439,12 @@ def _verdict_snapshot(
     *,
     instance_id: uuid.UUID,
     operation: str = "write",
+    resource: str = "commit_status",
     configured: bool = True,
 ) -> MagicMock:
     snapshot = MagicMock()
     snapshot.id = uuid.uuid4()
-    snapshot.graph_json = _verdict_graph(instance_id, operation=operation)
+    snapshot.graph_json = _verdict_graph(instance_id, operation=operation, resource=resource)
     snapshot.run_context_defaults = {"terminal_verdict": {"node_id": "publish-verdict"}} if configured else {}
     return snapshot
 
@@ -613,6 +615,32 @@ async def test_finalize_verdict_publish_logs_and_skips_an_invalid_config() -> No
     log.error.assert_called_once()
     assert log.error.call_args.args[0] == "pipeline.terminal_verdict_config_invalid"
     assert "write" in log.error.call_args.kwargs["extra"]["reason"]
+
+
+@pytest.mark.asyncio
+async def test_finalize_verdict_publish_logs_and_skips_an_unsupported_resource() -> None:
+    """A write node whose resource is not ``commit_status`` is refused: the
+    forced verdict must never be injected into an unrelated write."""
+    hub, write = _recording_hub()
+    snapshot = _verdict_snapshot(instance_id=uuid.uuid4(), resource="pr")
+    executor = _executor_with_verdict_publisher(snapshot, hub)
+    teardown = AsyncMock()
+    log = MagicMock()
+
+    with _publisher_boundary(teardown=teardown, log=log):
+        returned = await _drive_finalize(
+            executor,
+            final_run=_run_row(status="eval_failed", error_code="eval_blocked"),
+            final_status="eval_failed",
+            error_code="eval_blocked",
+        )
+
+    assert returned.status == "eval_failed"
+    write.assert_not_awaited()
+    teardown.assert_not_awaited()
+    log.error.assert_called_once()
+    assert log.error.call_args.args[0] == "pipeline.terminal_verdict_config_invalid"
+    assert "commit_status" in log.error.call_args.kwargs["extra"]["reason"]
 
 
 @pytest.mark.asyncio
