@@ -1530,7 +1530,7 @@ async def test_live_response_matches_openapi_and_generated_type(
         assert seeded.status_code == 201, f"seed POST /api/v1/environment-profiles -> {seeded.status_code}: {seeded.text}"
         url = url.replace("{profile_id}", seeded.json()["id"])
     if sample["method"] == "get":
-        response = await integration_client.get(url, headers=headers)
+        response = await integration_client.get(url, headers=headers, params=sample.get("params"))
     elif sample.get("no_request_body"):
         response = await integration_client.request(sample["method"].upper(), url, headers=headers)
     else:
