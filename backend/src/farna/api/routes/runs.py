@@ -1929,6 +1929,28 @@ async def trigger_run(
 # ---------------------------------------------------------------------------
 
 
+async def _require_rerun_team_gate(session: AsyncSession, principal: TenantPrincipal, pipeline: Pipeline) -> None:
+    """Apply the new-run team gate to the pipeline a rerun would execute (FAR-2908).
+
+    The same ``evaluate_team_gate`` matrix that ``trigger_run`` reaches through
+    its team dependency, evaluated on the pipeline's CURRENT owner and
+    visibility: the rerun is a new run of that pipeline, so the source run's
+    stamped owner does not decide who may start it.
+    """
+    from farna.api.team_scope import evaluate_team_gate
+
+    denial = await evaluate_team_gate(
+        session,
+        owner_team_id=pipeline.owner_team_id,
+        visibility=pipeline.visibility,
+        account_id=principal.account_id,
+        org_role=principal.org_role,
+        team_key_id=principal.team_id,
+    )
+    if denial is not None:
+        raise HTTPException(status_code=denial.status_code, detail=denial.detail)
+
+
 async def _create_rerun_run(session: AsyncSession, principal: TenantPrincipal, source_run: Run) -> Run:
     """Create a rerun of a terminal run: same snapshot, copied input payload.
 
@@ -1965,6 +1987,7 @@ async def _create_rerun_run(session: AsyncSession, principal: TenantPrincipal, s
             status_code=status.HTTP_404_NOT_FOUND,
             detail=f"Pipeline {source_run.pipeline_id} not found",
         )
+    await _require_rerun_team_gate(session, principal, pipeline)
 
     snapshot_result = await session.execute(select(PipelineSnapshot).where(PipelineSnapshot.id == source_run.snapshot_id))
     snapshot = snapshot_result.scalar_one_or_none()
@@ -2031,6 +2054,10 @@ async def trigger_rerun(
     run carries ``trigger_type='rerun'``, ``parent_run_id=<source run id>``,
     the source run's ``snapshot_id`` and a server-side copy of its input
     payload. Only runs in a terminal status can be re-run (409 otherwise).
+
+    A rerun applies the same team check as a new run: for a team-private
+    pipeline (visibility='team'), only members of the owning team (or org
+    admins) may re-run it.
     """
     org_id = principal.organisation_id
 
