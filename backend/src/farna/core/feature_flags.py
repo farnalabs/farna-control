@@ -323,6 +323,12 @@ INTERNAL_FLAGS: frozenset[str] = frozenset()
 
 DEFAULT_OFF_FLAGS: frozenset[str] = frozenset(
     {
+        # FAR-2839: AUTHORING-ONLY. This gates creating / editing / publishing /
+        # versioning a bespoke collection. Installing and uninstalling a
+        # shipped, already-published collection are deliberately UNGATED, so a
+        # fresh org can install the bundled one-click collections. Do not
+        # "fix" the default by removing the flag — remove it and authoring
+        # loses its opt-in gate.
         "library_collection",
         "sso_unrestricted_provisioning",
         "api_key_grants",

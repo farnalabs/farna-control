@@ -29,8 +29,11 @@ status: partial
 Library collections (FAR-760 / FAR-762 / FAR-764) let an org author a
 `library_collection` primitive whose manifest pins schemas, agents, and workflows,
 then install it into runnable org entities. Collection authoring lives at
-`/library/collections/new` and the detail view at `/library/collections/:id`, both
-gated behind the `library_collection` feature flag.
+`/library/collections/new` and the install/update detail view at
+`/library/collections/:id`. Only AUTHORING is gated by the `library_collection`
+feature flag (create, update, publish and version-create); install, uninstall,
+the install reads and the update preview/upgrade are ungated, so a default
+organisation can install, update and remove a shipped collection.
 
 ## Behaviors
 
@@ -132,11 +135,12 @@ gated behind the `library_collection` feature flag.
 
 ## Known Gaps
 
-- **Collection authoring UI is flag-gated** - create/publish authoring at
-  `/library/collections/*` lives behind the `library_collection` feature
-  flag; the authoring REST surface now ships an executing BDD contract
-  (`library_collections.feature`), but the flag-gated frontend authoring
-  forms themselves remain unit/integration-covered only (no E2E).
+- **Collection authoring UI has no E2E coverage** - create/update/publish/
+  version-create at `/library/collections/*` is the AUTHORING surface gated by
+  the `library_collection` feature flag (install, uninstall, the install reads
+  and the update preview/upgrade are ungated), and it ships an executing BDD
+  contract (`library_collections.feature`), but the frontend authoring forms
+  themselves remain unit/integration-covered only (no E2E).
 
 ## QA History
 
