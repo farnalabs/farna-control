@@ -2,8 +2,9 @@
 
 A test that fakes the transport can only prove our own assumption. This module
 closes one narrow, high-value loop: for a small, explicitly listed sample of
-GET routes it calls the REAL endpoint through the ASGI app against Postgres and
-checks the LIVE response against two independent statements of the contract:
+routes (GET reads plus the POST materialisers a changed handler must cover) it
+calls the REAL endpoint through the ASGI app against Postgres and checks the
+LIVE response against two independent statements of the contract:
 
 1. the app's own OpenAPI schema (the same document ``/openapi.json`` serves and
    ``frontend/src/lib/api/schema.ts`` is generated from), and
@@ -98,6 +99,18 @@ SAMPLED_ROUTES: tuple[dict[str, str], ...] = (
     {"path": "/api/v1/me", "method": "get", "operation_id": "me_api_v1_me_get"},
     {"path": "/api/v1/auth/me", "method": "get", "operation_id": "me_api_v1_auth_me_get"},
     {"path": "/api/v1/me/settings", "method": "get", "operation_id": "get_user_settings_api_v1_me_settings_get"},
+    {
+        "path": "/api/v1/libraries/{primitive_id}/create-pipeline",
+        "method": "post",
+        "operation_id": "create_pipeline_from_template_endpoint_api_v1_libraries__primitive_id__create_pipeline_post",
+        "status": "201",
+    },
+    {
+        "path": "/api/v1/pipelines/from-template/{template_id}",
+        "method": "post",
+        "operation_id": "create_pipeline_from_template_endpoint_api_v1_pipelines_from_template__template_id__post",
+        "status": "201",
+    },
 )
 
 #: A representative, well-formed payload per sampled route. Shared by the
@@ -125,6 +138,25 @@ SAMPLE_PAYLOADS: dict[str, dict[str, Any]] = {
         "must_change_password": False,
     },
     "/api/v1/me/settings": {},
+    "/api/v1/pipelines/from-template/{template_id}": {
+        "pipeline_id": "00000000-0000-0000-0000-000000000004",
+        "pipeline_name": "Template pipeline",
+        "agent_count": 0,
+        "edge_count": 0,
+    },
+    "/api/v1/libraries/{primitive_id}/create-pipeline": {
+        "id": "00000000-0000-0000-0000-000000000005",
+        "organisation_id": "00000000-0000-0000-0000-000000000001",
+        "name": "Template pipeline",
+        "description": None,
+        "visibility": "org",
+        "template_source_id": "00000000-0000-0000-0000-000000000006",
+        "agent_count": 0,
+        "edge_count": 0,
+        "ready_to_run": False,
+        "created_at": "2026-01-02T03:04:05Z",
+        "updated_at": "2026-01-02T03:04:05Z",
+    },
 }
 
 _TS_PROP_RE = re.compile(r"([A-Za-z_$][\w$]*)(\?)?:")
@@ -215,12 +247,15 @@ def wire_mismatches(schema: dict[str, Any], node: dict[str, Any], value: Any, po
 # Generated frontend type side
 # ---------------------------------------------------------------------------
 def _ts_operation_response_type(text: str, operation_id: str) -> str | None:
-    """The named ``components["schemas"][...]`` type used by *operation_id*'s 200."""
+    """The named ``components[\"schemas\"][...]`` type used by *operation_id*."""
     start = text.find(f"    {operation_id}: {{")
     if start < 0:
         return None
     window = text[start : start + 6000]
-    match = re.search(r'"application/json": components\["schemas"\]\["([^"]+)"\]', window)
+    response_start = window.find("        responses: {")
+    if response_start < 0:
+        return None
+    match = re.search(r'"application/json": components\["schemas"\]\["([^"]+)"\]', window[response_start:])
     return match.group(1) if match else None
 
 
@@ -356,9 +391,9 @@ def _frontend_schema_text() -> str:
     return _SCHEMA_TS.read_text(encoding="utf-8")
 
 
-def _openapi_response_schema(app_schema: dict[str, Any], path: str, method: str) -> dict[str, Any]:
+def _openapi_response_schema(app_schema: dict[str, Any], path: str, method: str, status: str = "200") -> dict[str, Any]:
     operation = app_schema["paths"][path][method]
-    return operation["responses"]["200"]["content"]["application/json"]["schema"]
+    return operation["responses"][status]["content"]["application/json"]["schema"]
 
 
 # ---------------------------------------------------------------------------
@@ -688,9 +723,10 @@ def test_sampled_routes_validate_a_representative_payload() -> None:
 
     app_schema = app.openapi()
     problems = []
-    for path, payload in SAMPLE_PAYLOADS.items():
-        node = _openapi_response_schema(app_schema, path, "get")
-        problems.extend(f"{path}: {problem}" for problem in wire_mismatches(app_schema, node, payload))
+    for sample in SAMPLED_ROUTES:
+        payload = SAMPLE_PAYLOADS[sample["path"]]
+        node = _openapi_response_schema(app_schema, sample["path"], sample["method"], sample.get("status", "200"))
+        problems.extend(f"{sample['path']}: {problem}" for problem in wire_mismatches(app_schema, node, payload))
     assert not problems, "\n".join(problems)
 
 
@@ -1014,26 +1050,62 @@ def _token(org_id: uuid.UUID, user_id: uuid.UUID) -> str:
     )
 
 
+async def _seed_template_primitive(engine: Any, org_id: uuid.UUID, account_id: uuid.UUID) -> uuid.UUID:
+    """Commit a ``pipeline_template`` primitive the instantiate routes can materialise.
+
+    The two changed POST routes both load a template by id, so the live case
+    needs a real row. An empty content graph is a valid template (zero agents,
+    zero edges) and keeps the response deterministic.
+    """
+    from sqlalchemy.ext.asyncio import async_sessionmaker
+
+    from farna.db.models.library_primitive import LibraryPrimitive
+
+    factory = async_sessionmaker(engine, expire_on_commit=False)
+    async with factory() as session:
+        primitive = LibraryPrimitive(
+            organisation_id=org_id,
+            source="local",
+            primitive_type="pipeline_template",
+            name="Round-trip Template",
+            slug=f"roundtrip-{uuid.uuid4().hex}",
+            author="tester",
+            version="1.0.0",
+            content_json={},
+            account_id=account_id,
+        )
+        session.add(primitive)
+        await session.commit()
+        return primitive.id
+
+
 @pytest.mark.parametrize("sample", SAMPLED_ROUTES, ids=[route["operation_id"] for route in SAMPLED_ROUTES])
 async def test_live_response_matches_openapi_and_generated_type(
     sample: dict[str, str],
     integration_client: AsyncClient,
     test_org: uuid.UUID,
     test_user: uuid.UUID,
+    db_engine: Any,
 ) -> None:
     """Call the real endpoint and check the live body against both contracts."""
     from farna.api.main import app
 
-    response = await integration_client.get(
-        sample["path"],
-        headers={"Authorization": f"Bearer {_token(test_org, test_user)}"},
-    )
-    assert response.status_code == 200, f"{sample['method'].upper()} {sample['path']} -> {response.status_code}: {response.text}"
+    headers = {"Authorization": f"Bearer {_token(test_org, test_user)}"}
+    if sample["method"].lower() == "get":
+        response = await integration_client.get(sample["path"], headers=headers)
+        expected_status = 200
+    else:
+        template_id = await _seed_template_primitive(db_engine, test_org, test_user)
+        path = sample["path"].replace("{primitive_id}", str(template_id)).replace("{template_id}", str(template_id))
+        request_kwargs = {"json": {"name": "Round-trip pipeline"}} if sample["path"].endswith("/create-pipeline") else {}
+        response = await integration_client.post(path, headers=headers, **request_kwargs)
+        expected_status = 201
+    assert response.status_code == expected_status, f"{sample['method'].upper()} {sample['path']} -> {response.status_code}: {response.text}"
 
     body = response.json()
     app_schema = app.openapi()
 
-    problems = wire_mismatches(app_schema, _openapi_response_schema(app_schema, sample["path"], sample["method"]), body)
+    problems = wire_mismatches(app_schema, _openapi_response_schema(app_schema, sample["path"], sample["method"], str(expected_status)), body)
     assert not problems, f"{sample['method'].upper()} {sample['path']} disagrees with the OpenAPI schema:\n  " + "\n  ".join(problems) + "\n\nLive body: " + json.dumps(body, indent=2, sort_keys=True)
 
     text = _frontend_schema_text()

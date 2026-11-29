@@ -220,9 +220,9 @@ response against:
 2. the generated frontend type in `frontend/src/lib/api/schema.ts` (live keys
    are declared; required generated props are present).
 
-The sample is three routes (`/api/v1/me`, `/api/v1/auth/me`,
-`/api/v1/me/settings`). What this adds is an *executed* response, not a mocked
-one.
+The sample covers the three stable GET routes (`/api/v1/me`, `/api/v1/auth/me`,
+`/api/v1/me/settings`) plus the template materialisation POST routes. What this
+adds is an *executed* response, not a mocked one.
 
 A negative test pins the defect class: a response carrying `displayName` where
 the contract declares `display_name` must be reported (missing required key +
@@ -256,8 +256,8 @@ route is baselined.
 
 CI runs it in `contract-roundtrip`, named **"Contract round-trip ratchet
 (sampled live routes)"** because it is narrower than "every changed route": the
-live call is still the three-route sample. The ratchet is what guarantees a
-changed route is either covered or explicitly declared uncovered.
+live call is still a deliberately small sample. The ratchet is what guarantees
+a changed route is either covered or explicitly declared uncovered.
 
 ### Limitations, stated plainly
 
