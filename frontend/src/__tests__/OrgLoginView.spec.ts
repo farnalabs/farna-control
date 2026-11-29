@@ -115,6 +115,34 @@ describe('OrgLoginView', () => {
     expect(wrapper.find('[data-testid="org-login-submit"]').exists()).toBe(true)
   })
 
+  it('renders both credential fields through the shared auth Input variant (FAR-2909)', async () => {
+    vi.spyOn(global, 'fetch').mockResolvedValue({
+      ok: true,
+      json: () => Promise.resolve({
+        org: { slug: 'test-org', name: 'Test Org' },
+        providers: [],
+        password_enabled: true,
+      }),
+    } as Response)
+
+    const wrapper = mountView()
+    await vi.waitFor(() => {
+      expect(wrapper.find('[data-testid="org-login-email"]').exists()).toBe(true)
+    })
+
+    const email = wrapper.get('[data-testid="org-login-email"]')
+    const password = wrapper.get('[data-testid="org-login-password"]')
+
+    expect(email.classes()).toContain('ui-input-auth')
+    expect(password.classes()).toContain('ui-input-auth')
+    expect(email.attributes('id')).toBe('org-login-email')
+    expect(password.attributes('id')).toBe('org-login-password')
+    expect(wrapper.find('label[for="org-login-email"]').exists()).toBe(true)
+    expect(wrapper.find('label[for="org-login-password"]').exists()).toBe(true)
+    expect(email.attributes('required')).toBeDefined()
+    expect(password.attributes('type')).toBe('password')
+  })
+
   it('h1 always shows product brand even when org name is present (FAR-866 regression)', async () => {
     vi.spyOn(global, 'fetch').mockResolvedValue({
       ok: true,

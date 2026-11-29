@@ -468,6 +468,11 @@ _EXPECTED_OWNER_MEMBERSHIP_CALL_SITES: frozenset[str] = frozenset(
         "lifecycle_maps.update_lifecycle_map_endpoint",
         "connectors._create_connector_tx",
         "connectors._validate_team_scope_update",
+        # FAR-2919: environment profiles accept client-supplied owner teams on
+        # both JWT-only write endpoints, so both routes must use the shared
+        # owner-membership validators before persistence.
+        "environment_profiles.create_profile",
+        "environment_profiles.update_profile",
         # FAR-2880: the two any-credential model-backend write transactions
         # persisted a client-supplied ``owner_team_id`` with no shared gate.
         "model_backends._create_backend_in_transaction",

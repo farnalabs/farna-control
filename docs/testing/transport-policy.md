@@ -229,6 +229,13 @@ build, so its response schema and generated frontend type are checked against
 `SAMPLE_PAYLOADS` without a call. Such an entry is still a round-trip case for
 the ratchet.
 
+A WRITE route (a request body, a seeded row, a created resource) is a sample
+entry too: it carries `request_json` plus an optional `request_path` (to fill a
+path parameter) and `expected_status` (a create answers 201), and its live case
+runs against a fresh org seeded with the prerequisites the route needs, so the
+row it creates never perturbs the shared test org. A route whose path names an
+existing row is seeded through the same real API before the call.
+
 A negative test pins the defect class: a response carrying `displayName` where
 the contract declares `display_name` must be reported (missing required key +
 undeclared key), and the generated type must not contain `displayName`. Without
@@ -245,7 +252,8 @@ through `FARNA_CONTRACT_BASE_REF`. The test runs
 `git diff --unified=0 <base> HEAD -- <files>` and resolves every changed line
 range to the handler function that encloses it (decorators included, so rotating
 `@router.post` to `@router.put` counts; a whole new handler arrives as added
-lines). A route whose handler changed or was added must have a round-trip case.
+lines). A route whose handler changed or was added must have a round-trip case:
+a `SAMPLED_ROUTES` entry (a live GET, or a write route with its request payload).
 
 Handler granularity is the point. The first version compared MODULES, and the
 baseline listed 682 of the 685 routes, so the control was inert: it either
