@@ -657,25 +657,17 @@
                     {{ $t('views.PipelineEditorView.retry_policy_mode_specific') }}
                   </label>
                 </div>
-                <div v-if="retryPolicyMode === 'specific'" class="space-y-1">
-                  <!-- Raw by shape: a multi-select checkbox GROUP bound to a string[]
-                       (the shared Checkbox is a single boolean control). -->
-                  <label
-                    v-for="opt in retryPolicyOptions"
-                    :key="opt.value"
-                    class="flex min-h-6 items-center gap-2 text-xs"
-                  >
-                    <input
-                      type="checkbox"
-                      :value="opt.value"
-                      v-model="retryPolicyEvents"
-                      class="h-4 w-4"
-                      :disabled="!canUpdatePipeline"
-                      :data-testid="`pipeline-editor-retry-event-${opt.value}`"
-                    />
-                    {{ $t(opt.labelKey) }}
-                  </label>
-                </div>
+                <CheckboxGroup
+                  v-if="retryPolicyMode === 'specific'"
+                  class="space-y-1"
+                  :model-value="retryPolicyEvents"
+                  :options="retryEventOptions"
+                  :disabled="!canUpdatePipeline"
+                  :aria-label="$t('views.PipelineEditorView.retry_policy_mode_specific')"
+                  option-class="flex min-h-6 items-center gap-2 text-xs"
+                  control-class="h-4 w-4"
+                  @update:model-value="retryPolicyEvents = $event"
+                />
                 <div class="mt-3 flex items-center gap-2">
                   <label for="retry-policy-max" class="whitespace-nowrap text-[10px] text-muted-foreground">
                     {{ $t('views.PipelineEditorView.max_retries') }}
@@ -2278,22 +2270,17 @@
           />
         </div>
         <div>
-          <span class="mb-1 block text-sm font-medium">{{ $t('views.PipelineEditorView.selected_nodes') }}</span>
-          <div class="max-h-32 space-y-1 overflow-y-auto">
-            <!-- Raw by shape: a multi-select checkbox GROUP bound to a string[]. -->
-            <label
-              v-for="node in rawNodes"
-              :key="node.id"
-              class="flex items-center gap-2 rounded-md bg-muted/30 px-3 py-1.5 text-sm"
-            >
-              <input
-                v-model="saveAsSelectedNodeIds"
-                type="checkbox"
-                :value="node.id"
-                class="h-4 w-4 rounded border-gray-300 text-node-port focus:ring-node-port"
-              />
-              <span>{{ node.label || $t('views.PipelineEditorView.node_fallback_label', { id: shortId(node.id) }) }}</span>
-            </label>
+          <span id="pipeline-save-as-nodes-label" class="mb-1 block text-sm font-medium">{{ $t('views.PipelineEditorView.selected_nodes') }}</span>
+          <div class="max-h-32 overflow-y-auto">
+            <CheckboxGroup
+              class="space-y-1"
+              :model-value="saveAsSelectedNodeIds"
+              :options="saveAsNodeOptions"
+              aria-labelledby="pipeline-save-as-nodes-label"
+              option-class="flex items-center gap-2 rounded-md bg-muted/30 px-3 py-1.5 text-sm"
+              control-class="h-4 w-4 rounded border-gray-300 text-node-port focus:ring-node-port"
+              @update:model-value="saveAsSelectedNodeIds = $event"
+            />
           </div>
         </div>
         <!-- retry = click Save again; no separate loader -->
@@ -2548,6 +2535,7 @@ import { runnerTierLabelKeyForProvider } from '../lib/runnerTiers'
 import { currentSubstantiveVersion, NON_VERSION_CREATED_KINDS, SNAPSHOT_PAGE_SIZE } from '../lib/pipelineVersion'
 import Button from '../components/ui/Button.vue'
 import Checkbox from '../components/ui/Checkbox.vue'
+import CheckboxGroup from '../components/ui/CheckboxGroup.vue'
 import Input from '../components/ui/Input.vue'
 import Select from '../components/shared/AppSelect.vue'
 import { Pencil as PencilIcon, LoaderCircle as LoaderCircleIcon, Download as DownloadIcon, Play as PlayIcon, Plus as PlusIcon, Maximize2 as Maximize2Icon, X as XIcon } from '@lucide/vue'
@@ -2910,6 +2898,14 @@ const revertLoading = ref(false)
 const saveAsName = ref('')
 const saveAsDescription = ref('')
 const saveAsSelectedNodeIds = ref<string[]>([])
+
+/** The save-as node picker as CheckboxGroup options (FAR-2909). */
+const saveAsNodeOptions = computed(() =>
+  rawNodes.value.map((node: any) => ({
+    value: node.id as string,
+    label: node.label || t('views.PipelineEditorView.node_fallback_label', { id: shortId(node.id) }),
+  })),
+)
 const saveAsError = ref<string | null>(null)
 const saving = ref(false)
 
@@ -3232,6 +3228,15 @@ function unbindRetryPolicyPositioning() {
   document.removeEventListener('scroll', positionRetryPolicyPanel, true)
   window.removeEventListener('resize', positionRetryPolicyPanel)
 }
+/** Retry events as CheckboxGroup options - the same values, labels and testids (FAR-2909). */
+const retryEventOptions = computed(() =>
+  retryPolicyOptions.map((opt) => ({
+    value: opt.value,
+    label: t(opt.labelKey),
+    testid: `pipeline-editor-retry-event-${opt.value}`,
+  })),
+)
+
 const retryPolicyOptions = [
   { value: 'stall', labelKey: 'views.PipelineEditorView.retry_policy_stall' },
   { value: 'timeout', labelKey: 'views.PipelineEditorView.retry_policy_timeout' },
@@ -4605,6 +4610,7 @@ async function loadGraph(preserveDraftOwnership = false): Promise<boolean> {
 // whole catalog.
 async function loadCatalog() {
   pageError.value = null
+  modelBackendsLoaded.value = false
   // FAR-1895: start the chip's candidate request CONCURRENTLY with the catalog
   // and DO NOT await it. It is an independent auxiliary request; a stalled
   // filtered query sits until its own request deadline, and awaiting it here

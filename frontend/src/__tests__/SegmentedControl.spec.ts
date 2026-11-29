@@ -30,14 +30,31 @@ describe('SegmentedControl', () => {
     expect(buttons[1].attributes('aria-pressed')).toBe('false')
   })
 
-  it('names the group from a supplied labelled-by id instead of an aria-label', () => {
-    const wrapper = mount(SegmentedControl, {
+  it('names the group from a supplied labelled-by id, as a prop or a kebab attribute', () => {
+    const byProp = mount(SegmentedControl, {
       props: { modelValue: 'organisation', options: OPTIONS, ariaLabelledBy: 'scope-heading' },
     })
 
-    const group = wrapper.get('[role="group"]')
-    expect(group.attributes('aria-labelledby')).toBe('scope-heading')
-    expect(group.attributes('aria-label')).toBeUndefined()
+    const propGroup = byProp.get('[role="group"]')
+    expect(propGroup.attributes('aria-labelledby')).toBe('scope-heading')
+    expect(propGroup.attributes('aria-label')).toBeUndefined()
+
+    // The kebab attribute is NOT the camelCase prop (`ariaLabelledBy`): Vue
+    // camelises it to `ariaLabelledby`, so it arrives as a passthrough
+    // attribute and must survive the explicit binding instead of being
+    // removed by it.
+    const byAttribute = mount(defineComponent({
+      components: { SegmentedControl },
+      setup() {
+        return { scope: ref('organisation'), options: OPTIONS }
+      },
+      template: `<div>
+        <span id="scope-heading">Scope</span>
+        <SegmentedControl v-model="scope" :options="options" aria-labelledby="scope-heading" />
+      </div>`,
+    }))
+
+    expect(byAttribute.get('[role="group"]').attributes('aria-labelledby')).toBe('scope-heading')
   })
 
   it('emits the selected value once and keeps selection single', async () => {

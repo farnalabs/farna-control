@@ -374,6 +374,23 @@ class DockerRuntimeProvider(RuntimeProvider):
         except Exception:
             _log.info("workspace image pull skipped/failed (best-effort): %s", image, exc_info=True)
 
+    async def _ensure_image_best_effort(self, client: aiodocker.Docker, image: str) -> None:
+        """Inspect the local image before pulling it, retaining best-effort pull semantics."""
+        try:
+            inspected = client.images.inspect(image)
+            if asyncio.iscoroutine(inspected):
+                await inspected
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            if getattr(exc, "status", None) == 404:
+                _log.info("workspace image missing locally; pull attempted (best-effort): %s", image)
+            else:
+                _log.info("workspace image inspection failed; pull attempted (best-effort): %s", image, exc_info=True)
+            await self._pull_image_best_effort(client, image)
+        else:
+            _log.info("workspace image found locally; pull skipped: %s", image)
+
     async def _create_and_start_container(
         self,
         client: aiodocker.Docker,
@@ -433,7 +450,7 @@ class DockerRuntimeProvider(RuntimeProvider):
         )
 
         try:
-            await self._pull_image_best_effort(client, image)
+            await self._ensure_image_best_effort(client, image)
             container = await self._create_and_start_container(client, config, container_name)
         except asyncio.CancelledError:
             raise

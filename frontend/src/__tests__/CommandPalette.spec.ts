@@ -79,18 +79,20 @@ function paletteInput(): HTMLInputElement {
   return input!
 }
 
-function resultButtons(): HTMLElement[] {
-  return Array.from(document.querySelectorAll('[data-cmdk-container] button')) as HTMLElement[]
+function resultOptions(): HTMLElement[] {
+  return Array.from(
+    document.querySelectorAll('[data-cmdk-container] [role="option"]'),
+  ) as HTMLElement[]
 }
 
-function highlightedButton(): HTMLElement | null {
-  return resultButtons().find(b => b.classList.contains('bg-accent')) ?? null
+function highlightedOption(): HTMLElement | null {
+  return resultOptions().find(option => option.classList.contains('bg-accent')) ?? null
 }
 
-/** The visible label of each rendered result (the first span in the button). */
+/** The visible label of each rendered result (the first span in the option). */
 function resultLabels(): string[] {
-  return resultButtons().map(
-    button => button.querySelector('span.flex-1')?.textContent?.trim() ?? '',
+  return resultOptions().map(
+    option => option.querySelector('span.flex-1')?.textContent?.trim() ?? '',
   )
 }
 
@@ -154,7 +156,7 @@ describe('CommandPalette', () => {
     // FAR-2619 moved the page into the SYSTEM sidebar group, so the palette
     // surfaces it from the nav with the route's breadcrumb label.
     const labels = resultLabels()
-    const system = resultButtons()[labels.indexOf('System Config')]
+    const system = resultOptions()[labels.indexOf('System Config')]
     expect(system).toBeDefined()
 
     const push = useRouter().push as unknown as ReturnType<typeof vi.fn>
@@ -252,7 +254,7 @@ describe('CommandPalette', () => {
 
   it('clamps selectedIndex when the query shrinks the result list', async () => {
     await openPalette()
-    const allItems = resultButtons()
+    const allItems = resultOptions()
     expect(allItems.length).toBeGreaterThan(3)
 
     // Move the selection into the middle of the full list.
@@ -260,7 +262,7 @@ describe('CommandPalette', () => {
     input.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true }))
     input.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true }))
     await nextTick()
-    const beforeShrink = highlightedButton()
+    const beforeShrink = highlightedOption()
     expect(beforeShrink).not.toBeNull()
 
     // Shrink the list to a single result far above the current selection.
@@ -268,9 +270,9 @@ describe('CommandPalette', () => {
     // is searchable too, so "pipelines" now matches every item in that group.
     // "Governance" is a unique page label, so it narrows to 1 hit.
     await typeQuery('governance')
-    const shrunk = resultButtons()
+    const shrunk = resultOptions()
     expect(shrunk).toHaveLength(1)
-    const highlighted = highlightedButton()
+    const highlighted = highlightedOption()
     // Regression: without the clamping watcher the selection stays out of
     // range (index 2 of a 1-item list) and nothing is highlighted.
     expect(highlighted).not.toBeNull()
@@ -285,14 +287,14 @@ describe('CommandPalette', () => {
 
     // Empty the list.
     await typeQuery('zzzz-no-such-page')
-    expect(resultButtons()).toHaveLength(0)
+    expect(resultOptions()).toHaveLength(0)
 
     // Clearing the query restores the full list; selection must be back at 0
     // (before the fix it stayed at index 2 and highlighted the 3rd item).
     await typeQuery('')
-    const highlighted = highlightedButton()
+    const highlighted = highlightedOption()
     expect(highlighted).not.toBeNull()
-    expect(resultButtons().indexOf(highlighted!)).toBe(0)
+    expect(resultOptions().indexOf(highlighted!)).toBe(0)
   })
 
   it('labels every curated extra with a current sidebar-group label', async () => {
@@ -343,40 +345,86 @@ describe('CommandPalette', () => {
     expect(document.querySelector('input[placeholder="Search pages..."]')).not.toBeNull()
   })
 
+  it('drives the active option through aria-activedescendant and marks it aria-selected', async () => {
+    await openPalette()
+    const input = paletteInput()
+
+    // The primitive owns the listbox id; the focused input points at it and at
+    // the active option, so assistive tech follows the selection without focus
+    // ever leaving the field.
+    const listbox = document.querySelector('[role="listbox"]') as HTMLElement
+    expect(listbox).not.toBeNull()
+    expect(listbox.getAttribute('aria-label')).toBe('Command palette')
+    expect(input.getAttribute('aria-controls')).toBe(listbox.id)
+
+    const assertActive = (index: number) => {
+      const options = resultOptions()
+      expect(input.getAttribute('aria-activedescendant')).toBe(options[index].id)
+      expect(options[index].getAttribute('aria-selected')).toBe('true')
+      for (const [i, option] of options.entries()) {
+        if (i !== index) expect(option.getAttribute('aria-selected')).toBe('false')
+      }
+    }
+    assertActive(0)
+
+    input.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true }))
+    await nextTick()
+    assertActive(1)
+    expect(document.activeElement).toBe(input)
+
+    input.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowUp', bubbles: true }))
+    await nextTick()
+    assertActive(0)
+
+    // Enter activates the active option through the primitive: the palette's
+    // own selection handler runs (it navigates and closes the dialog).
+    const push = useRouter().push as unknown as ReturnType<typeof vi.fn>
+    push.mockClear()
+    input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }))
+    await nextTick()
+    expect(push).toHaveBeenCalledTimes(1)
+    expect(document.querySelector('input[placeholder="Search pages..."]')).toBeNull()
+  })
+
   it('moves the selection with ArrowUp and clamps at the first item', async () => {
     await openPalette()
     const input = paletteInput()
     input.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true }))
     input.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true }))
     await nextTick()
-    expect(resultButtons().indexOf(highlightedButton()!)).toBe(2)
+    expect(resultOptions().indexOf(highlightedOption()!)).toBe(2)
 
     input.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowUp', bubbles: true }))
     await nextTick()
-    expect(resultButtons().indexOf(highlightedButton()!)).toBe(1)
+    expect(resultOptions().indexOf(highlightedOption()!)).toBe(1)
 
     input.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowUp', bubbles: true }))
     input.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowUp', bubbles: true }))
     await nextTick()
-    expect(resultButtons().indexOf(highlightedButton()!)).toBe(0)
+    expect(resultOptions().indexOf(highlightedOption()!)).toBe(0)
   })
 
-  it('highlights the hovered and focused result and navigates on click', async () => {
+  it('highlights the hovered result and navigates on click without moving focus', async () => {
     const wrapper = await openPalette()
     const push = useRouter().push as unknown as ReturnType<typeof vi.fn>
     push.mockClear()
 
-    const buttons = resultButtons()
-    buttons[2].dispatchEvent(new MouseEvent('mouseenter'))
+    const options = resultOptions()
+    const input = paletteInput()
+    options[2].dispatchEvent(new MouseEvent('mouseenter'))
     await nextTick()
-    expect(highlightedButton()).toBe(buttons[2])
+    expect(highlightedOption()).toBe(options[2])
 
-    buttons[1].focus()
+    // The rows are not focusable: the input keeps focus throughout. A pointer
+    // press on a row is prevented from moving focus, and the active row is
+    // still the one hovered.
+    input.focus()
+    options[1].dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true }))
     await nextTick()
-    expect(highlightedButton()).toBe(buttons[1])
+    expect(document.activeElement).toBe(input)
 
     await typeQuery('pipelines')
-    const only = resultButtons()[0]
+    const only = resultOptions()[0]
     only.click()
     await nextTick()
 
