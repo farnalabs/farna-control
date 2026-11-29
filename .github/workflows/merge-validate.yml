@@ -1,7 +1,7 @@
 name: "Merge train: validate"
 
-# Reusable FULL validation of a combined branch, for the merge train
-# (merge-queue.yml `train` path, behind the MERGE_TRAIN_ENABLED repo variable).
+# Reusable FULL validation of a combined branch for the merge train
+# (merge-queue.yml's `validate` job).
 #
 # Why this is a separate reusable workflow, not a step
 # ----------------------------------------------------
