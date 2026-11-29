@@ -1,0 +1,110 @@
+# mutation-diff - diff-scoped mutation testing gated on ZERO NEW SURVIVORS
+# (FAR-2706).
+#
+# Coverage proves a changed line RUNS; it never proves a test CHECKS it. This
+# job maps the pull request's changed lines, to the enclosing functions, to
+# mutmut mutant keys, runs mutmut only over those functions inside the
+# configured [tool.mutmut] surface, and fails when a mutant survives in a
+# changed function and is not in the reviewed baseline
+# (backend/tests/architecture/mutation_survivor_baseline.json).
+#
+# Deliberate non-goal: no repo-wide mutation score. Equivalent mutants are 5-15%
+# of the population, so an absolute score is uninterpretable and tens of
+# thousands of core-hours. The gate only ever asks "did THIS change leave new
+# logic unverified?".
+#
+# Advisory at first, blocking on demand: MUTATION_DIFF_BLOCKING is a repository
+# variable, default unset (= advisory). While it is unset the job still runs,
+# still annotates, and still shows its true result, but its failure does not
+# block the pull request. Set the variable to "true" to make a new survivor a
+# blocking failure (see docs/testing/mutation-testing.md).
+#
+# On `continue-on-error`: .semgrep/continue-on-error-in-ci.yaml bans the literal
+# `continue-on-error: true` because it silently masks a failure. This job is
+# the deliberate, variable-gated exception the ticket asks for: the failure is
+# NOT masked (the check reports red, with an annotation naming every survivor);
+# only its ability to block the merge is gated, and the gate is an explicit
+# repository decision, not a hard-coded true. When MUTATION_DIFF_BLOCKING is
+# "true" the expression evaluates false and the job blocks.
+name: "Mutation diff (changed functions)"
+
+on:
+  pull_request:
+    paths:
+      - "backend/src/farna/**"
+      - "backend/tests/architecture/mutation_survivor_baseline.json"
+      - "backend/pyproject.toml"
+      - "scripts/run_diff_mutation.py"
+      - ".github/workflows/mutation-diff.yml"
+
+permissions:
+  contents: read
+
+env:
+  # Authenticate GitHub git fetches so `uv sync --frozen` can resolve git-pinned
+  # dependencies without an anonymous fetch-by-SHA, which GitHub rejects from CI
+  # runners.
+  GIT_CONFIG_COUNT: "1"
+  GIT_CONFIG_KEY_0: 'url.https://x-access-token:${{ secrets.GITHUB_TOKEN }}@github.com/.insteadOf'
+  GIT_CONFIG_VALUE_0: "https://github.com/"
+
+concurrency:
+  group: mutation-diff-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  mutation-diff:
+    name: "Mutation diff (zero new survivors)"
+    runs-on: ubicloud-standard-4
+    # Generation of the whole configured surface (~4 min) + test-selection stats
+    # (~2 min) + the budgeted mutant run (12 min) + sync. The wrapper's own
+    # budget is the enforcing limit; this is only a runaway guard.
+    timeout-minutes: 30
+    continue-on-error: ${{ vars.MUTATION_DIFF_BLOCKING != 'true' }}
+    defaults:
+      run:
+        working-directory: backend
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # Full history so the pull request's base SHA is present for the diff.
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78
+        with:
+          python-version: "3.12"
+          enable-cache: true
+      # NOSONAR githubactions:S8541: pytest-bdd is a pinned source-archive dep
+      # (no wheel), so `--no-build` hard-fails the sync on a cold uv cache.
+      # `--frozen` locks the exact revisions, so builds are deterministic and
+      # trusted (no untrusted setup scripts execute).
+      - run: uv sync --frozen  # NOSONAR
+      - name: Diff-scoped mutation gate
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          BLOCKING: ${{ vars.MUTATION_DIFF_BLOCKING }}
+        run: |
+          # The base SHA is trusted (a commit id), never interpolated into the
+          # script: quoted and passed through the environment.
+          blocking_flag=""
+          if [ "$BLOCKING" = "true" ]; then
+            blocking_flag="--blocking"
+          fi
+          # --no-build keeps uv from executing any sdist setup script; the sync
+          # above already produced the venv.
+          uv run --no-build --no-sync python ../scripts/run_diff_mutation.py \
+            --base "$BASE_SHA" \
+            --budget-minutes 12 \
+            --github-annotations \
+            --json-out /tmp/mutation-diff.json \
+            $blocking_flag
+      - name: Upload mutation diff report
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: mutation-diff-report
+          path: |
+            /tmp/mutation-diff.json
+            backend/mutants/
+          if-no-files-found: ignore
+          retention-days: 14
