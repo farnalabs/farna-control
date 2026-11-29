@@ -11832,25 +11832,38 @@ async def _sandbox_build_env_vars_extra(
     return env_vars_extra
 
 
+@dataclass(frozen=True)
+class _SandboxMaterialiseRequest:
+    """The phase F-J inputs ``_sandbox_provision_and_materialise`` consumes.
+
+    Grouped into one immutable request so the phase shell takes the shared
+    ``_state`` plus this bundle instead of a long keyword-only parameter list
+    (Sonar S107). Field names and order mirror the former parameters exactly
+    and the call site builds it from the same locals, so every value passed is
+    unchanged.
+    """
+
+    node_id: str
+    run_id: str
+    org_id: str
+    session_factory: Callable[..., Any] | None
+    config: _SandboxNodeConfig
+    node_def: dict[str, Any]
+    sandbox_mode: str
+    template_id: str
+    sandbox_timeout: int
+    resource_limits: dict[str, Any] | None
+    context_files: dict[str, str]
+    raw_input: Any
+    rendered_prompt: str
+    _route_provider: Any
+    _route_image_ref: str | None
+    _resolved_provider: str
+
+
 async def _sandbox_provision_and_materialise(
     _state: _SandboxDispatchState,
-    *,
-    node_id: str,
-    run_id: str,
-    org_id: str,
-    session_factory: Callable[..., Any] | None,
-    config: _SandboxNodeConfig,
-    node_def: dict[str, Any],
-    sandbox_mode: str,
-    template_id: str,
-    sandbox_timeout: int,
-    resource_limits: dict[str, Any] | None,
-    context_files: dict[str, str],
-    raw_input: Any,
-    rendered_prompt: str,
-    _route_provider: Any,
-    _route_image_ref: str | None,
-    _resolved_provider: str,
+    request: _SandboxMaterialiseRequest,
 ) -> _SandboxMaterialisation:
     """Phases F-J: provision the workspace, upload context/contract files,
     write the prompt (or ``input.json``), provision managed inputs and resolve
@@ -11865,7 +11878,26 @@ async def _sandbox_provision_and_materialise(
     ``_sandbox_build_env_vars_extra``), leaving this function as the ordered
     shell. Returns the three values the exec phase needs that are produced
     here.
+
+    The former keyword-only parameters arrive as ``request`` (Sonar S107); each
+    is unpacked into the same-named local below, so the body is unchanged.
     """
+    node_id = request.node_id
+    run_id = request.run_id
+    org_id = request.org_id
+    session_factory = request.session_factory
+    config = request.config
+    node_def = request.node_def
+    sandbox_mode = request.sandbox_mode
+    template_id = request.template_id
+    sandbox_timeout = request.sandbox_timeout
+    resource_limits = request.resource_limits
+    context_files = request.context_files
+    raw_input = request.raw_input
+    rendered_prompt = request.rendered_prompt
+    _route_provider = request._route_provider
+    _route_image_ref = request._route_image_ref
+    _resolved_provider = request._resolved_provider
     _exec_ctx = _state.exec_ctx
     sandbox = _state.sandbox
     _sandbox_id: str | None = _state.sandbox_id
@@ -12669,23 +12701,36 @@ class _SandboxPreparedCommand(NamedTuple):
     wrapped_command: str
 
 
+@dataclass(frozen=True)
+class _SandboxPrepareCommandRequest:
+    """The phase K-M setup inputs ``_sandbox_prepare_command`` consumes.
+
+    Grouped into one immutable request so the helper takes the shared
+    ``_state``/materialisation/runtime plus this bundle instead of a long
+    keyword-only parameter list (Sonar S107). Field names and order mirror the
+    former parameters exactly and the call site builds it from the same locals,
+    so every value passed is unchanged.
+    """
+
+    node_id: str
+    run_id: str
+    org_id: str
+    pipeline_id: str
+    session_factory: Callable[..., Any] | None
+    state: dict[str, Any]
+    sandbox_mode: str
+    rendered_agent_command: str
+    start_time: float
+    wallclock_budget_seconds: int | None
+    loop_intercept_config: LoopInterceptConfig | None
+    _resolved_provider: str
+
+
 async def _sandbox_prepare_command(
     _state: _SandboxDispatchState,
     _materialised: _SandboxMaterialisation,
     _runtime: _SandboxExecRuntime,
-    *,
-    node_id: str,
-    run_id: str,
-    org_id: str,
-    pipeline_id: str,
-    session_factory: Callable[..., Any] | None,
-    state: dict[str, Any],
-    sandbox_mode: str,
-    rendered_agent_command: str,
-    start_time: float,
-    wallclock_budget_seconds: int | None,
-    loop_intercept_config: LoopInterceptConfig | None,
-    _resolved_provider: str,
+    request: _SandboxPrepareCommandRequest,
 ) -> _SandboxPreparedCommand:
     """Phases K-M setup: environment, bridge and the final budget gate.
 
@@ -12696,7 +12741,22 @@ async def _sandbox_prepare_command(
     publishes the watchdog to its own scope the instant it exists — exactly as
     the pre-split body did, so a later failure still leaves the watchdog
     visible to the post-``try`` guard.
+
+    The former keyword-only parameters arrive as ``request`` (Sonar S107); each
+    is unpacked into the same-named local below, so the body is unchanged.
     """
+    node_id = request.node_id
+    run_id = request.run_id
+    org_id = request.org_id
+    pipeline_id = request.pipeline_id
+    session_factory = request.session_factory
+    state = request.state
+    sandbox_mode = request.sandbox_mode
+    rendered_agent_command = request.rendered_agent_command
+    start_time = request.start_time
+    wallclock_budget_seconds = request.wallclock_budget_seconds
+    loop_intercept_config = request.loop_intercept_config
+    _resolved_provider = request._resolved_provider
     sandbox_envs = await _sandbox_prepare_exec_environment(
         _state,
         _materialised,
@@ -12907,18 +12967,20 @@ async def _sandbox_apply_policy_and_exec(
                 _state,
                 _materialised,
                 _runtime,
-                node_id=node_id,
-                run_id=run_id,
-                org_id=org_id,
-                pipeline_id=pipeline_id,
-                session_factory=session_factory,
-                state=state,
-                sandbox_mode=sandbox_mode,
-                rendered_agent_command=rendered_agent_command,
-                start_time=start_time,
-                wallclock_budget_seconds=wallclock_budget_seconds,
-                loop_intercept_config=loop_intercept_config,
-                _resolved_provider=_resolved_provider,
+                _SandboxPrepareCommandRequest(
+                    node_id=node_id,
+                    run_id=run_id,
+                    org_id=org_id,
+                    pipeline_id=pipeline_id,
+                    session_factory=session_factory,
+                    state=state,
+                    sandbox_mode=sandbox_mode,
+                    rendered_agent_command=rendered_agent_command,
+                    start_time=start_time,
+                    wallclock_budget_seconds=wallclock_budget_seconds,
+                    loop_intercept_config=loop_intercept_config,
+                    _resolved_provider=_resolved_provider,
+                ),
             )
             cmd_result, stall_reason = await _sandbox_exec_command(
                 _state,
@@ -12993,7 +13055,7 @@ async def _sandbox_apply_policy_and_exec(
     return _SandboxExecOutcome(cmd_result=cmd_result, watchdog=watchdog)
 
 
-async def _sandbox_capture_output_streams(
+def _sandbox_capture_output_streams(
     _state: _SandboxDispatchState,
     *,
     node_id: str,
@@ -13424,7 +13486,6 @@ async def _sandbox_reject_unusable_output(
     org_id: str,
     session_factory: Callable[..., Any] | None,
     sandbox_mode: str,
-    sandbox_timeout: int,
     delivery_sentinel: str | None,
     stdout_cap: int,
     _resolved_provider: str,
@@ -13546,24 +13607,37 @@ async def _sandbox_reject_unusable_output(
         )
 
 
+@dataclass(frozen=True)
+class _SandboxSchemaValidationRequest:
+    """The phase S inputs ``_sandbox_validate_output_schema`` consumes.
+
+    Grouped into one immutable request so the phase helper takes the shared
+    ``_state`` plus this bundle instead of a long keyword-only parameter list
+    (Sonar S107). Field names and order mirror the former parameters exactly
+    and the call site builds it from the same locals, so every value passed is
+    unchanged.
+    """
+
+    output_json: Any
+    node_id: str
+    run_id: str
+    org_id: str
+    session_factory: Callable[..., Any] | None
+    sandbox_mode: str
+    output_schema_json: dict[str, Any] | None
+    schema_id: str
+    schema_version: int
+    schema_validator_mode: str
+    start_time: float
+    delivery_sentinel: str | None
+    stdout_cap: int
+    raw_output: str
+    _resolved_provider: str
+
+
 async def _sandbox_validate_output_schema(
     _state: _SandboxDispatchState,
-    *,
-    output_json: Any,
-    node_id: str,
-    run_id: str,
-    org_id: str,
-    session_factory: Callable[..., Any] | None,
-    sandbox_mode: str,
-    output_schema_json: dict[str, Any] | None,
-    schema_id: str,
-    schema_version: int,
-    schema_validator_mode: str,
-    start_time: float,
-    delivery_sentinel: str | None,
-    stdout_cap: int,
-    raw_output: str,
-    _resolved_provider: str,
+    request: _SandboxSchemaValidationRequest,
 ) -> None:
     """Phase S: validate the parsed output against the node's declared schema.
 
@@ -13576,7 +13650,25 @@ async def _sandbox_validate_output_schema(
     Owns ``elapsed`` and ``cost_estimate_usd`` on the failure path (published
     back in ``finally``), exactly as the pre-split body assigned them before
     raising.
+
+    The former keyword-only parameters arrive as ``request`` (Sonar S107); each
+    is unpacked into the same-named local below, so the body is unchanged.
     """
+    output_json = request.output_json
+    node_id = request.node_id
+    run_id = request.run_id
+    org_id = request.org_id
+    session_factory = request.session_factory
+    sandbox_mode = request.sandbox_mode
+    output_schema_json = request.output_schema_json
+    schema_id = request.schema_id
+    schema_version = request.schema_version
+    schema_validator_mode = request.schema_validator_mode
+    start_time = request.start_time
+    delivery_sentinel = request.delivery_sentinel
+    stdout_cap = request.stdout_cap
+    raw_output = request.raw_output
+    _resolved_provider = request._resolved_provider
     _sandbox_id: str | None = _state.sandbox_id
     _dispatch_provider = _state.dispatch_provider
     attempt_key: str | None = _state.attempt_key
@@ -13635,42 +13727,57 @@ async def _sandbox_validate_output_schema(
                 await _sandbox_fail_schema_validation(
                     _state,
                     _schema_exc,
-                    output_json=output_json,
-                    node_id=node_id,
-                    run_id=run_id,
-                    org_id=org_id,
-                    session_factory=session_factory,
-                    sandbox_mode=sandbox_mode,
-                    start_time=start_time,
-                    delivery_sentinel=delivery_sentinel,
-                    stdout_cap=stdout_cap,
-                    raw_output=raw_output,
-                    _resolved_provider=_resolved_provider,
-                    _sandbox_repair_info=_sandbox_repair_info,
-                    _node_schema_profile=_node_schema_profile,
+                    _SandboxSchemaFailureRequest(
+                        output_json=output_json,
+                        node_id=node_id,
+                        run_id=run_id,
+                        org_id=org_id,
+                        session_factory=session_factory,
+                        sandbox_mode=sandbox_mode,
+                        start_time=start_time,
+                        delivery_sentinel=delivery_sentinel,
+                        stdout_cap=stdout_cap,
+                        raw_output=raw_output,
+                        _resolved_provider=_resolved_provider,
+                        _sandbox_repair_info=_sandbox_repair_info,
+                        _node_schema_profile=_node_schema_profile,
+                    ),
                 )
     finally:
         _state.elapsed = elapsed
         _state.cost_estimate_usd = _cost_estimate_usd
 
 
+@dataclass(frozen=True)
+class _SandboxSchemaFailureRequest:
+    """The inputs ``_sandbox_fail_schema_validation`` consumes.
+
+    Grouped into one immutable request so the terminal arm takes the shared
+    ``_state``, the caught ``ValueError`` and this bundle instead of a long
+    keyword-only parameter list (Sonar S107). Field names and order mirror the
+    former parameters exactly and the call site builds it from the same locals,
+    so every value passed is unchanged.
+    """
+
+    output_json: Any
+    node_id: str
+    run_id: str
+    org_id: str
+    session_factory: Callable[..., Any] | None
+    sandbox_mode: str
+    start_time: float
+    delivery_sentinel: str | None
+    stdout_cap: int
+    raw_output: str
+    _resolved_provider: str
+    _sandbox_repair_info: dict[str, int]
+    _node_schema_profile: Any
+
+
 async def _sandbox_fail_schema_validation(
     _state: _SandboxDispatchState,
     _schema_exc: ValueError,
-    *,
-    output_json: Any,
-    node_id: str,
-    run_id: str,
-    org_id: str,
-    session_factory: Callable[..., Any] | None,
-    sandbox_mode: str,
-    start_time: float,
-    delivery_sentinel: str | None,
-    stdout_cap: int,
-    raw_output: str,
-    _resolved_provider: str,
-    _sandbox_repair_info: dict[str, int],
-    _node_schema_profile: Any,
+    request: _SandboxSchemaFailureRequest,
 ) -> NoReturn:
     """Terminal arm of a strict output-schema validation failure.
 
@@ -13683,7 +13790,23 @@ async def _sandbox_fail_schema_validation(
 
     Owns ``elapsed``/``cost_estimate_usd`` (published back in ``finally``),
     exactly as the pre-split body assigned them before raising.
+
+    The former keyword-only parameters arrive as ``request`` (Sonar S107); each
+    is unpacked into the same-named local below, so the body is unchanged.
     """
+    output_json = request.output_json
+    node_id = request.node_id
+    run_id = request.run_id
+    org_id = request.org_id
+    session_factory = request.session_factory
+    sandbox_mode = request.sandbox_mode
+    start_time = request.start_time
+    delivery_sentinel = request.delivery_sentinel
+    stdout_cap = request.stdout_cap
+    raw_output = request.raw_output
+    _resolved_provider = request._resolved_provider
+    _sandbox_repair_info = request._sandbox_repair_info
+    _node_schema_profile = request._node_schema_profile
     _sandbox_id: str | None = _state.sandbox_id
     _dispatch_provider = _state.dispatch_provider
     attempt_key: str | None = _state.attempt_key
@@ -13881,26 +14004,39 @@ async def _sandbox_derive_status(  # NOSONAR S3776 - one status/cost derivation 
     )
 
 
+@dataclass(frozen=True)
+class _SandboxInterpretRequest:
+    """The phase N-T inputs ``_sandbox_interpret_result`` consumes.
+
+    Grouped into one immutable request so the phase shell takes the shared
+    ``_state`` plus this bundle instead of a long keyword-only parameter list
+    (Sonar S107). Field names and order mirror the former parameters exactly
+    and the call site builds it from the same locals, so every value passed is
+    unchanged.
+    """
+
+    cmd_result: Any
+    watchdog: Any
+    node_id: str
+    run_id: str
+    org_id: str
+    session_factory: Callable[..., Any] | None
+    sandbox_mode: str
+    sandbox_timeout: int
+    delivery_sentinel: str | None
+    output_schema_json: dict[str, Any] | None
+    schema_id: str
+    schema_version: int
+    schema_validator_mode: str
+    start_time: float
+    stdout_cap: int
+    drained_chunks: list[str]
+    _resolved_provider: str
+
+
 async def _sandbox_interpret_result(
     _state: _SandboxDispatchState,
-    *,
-    cmd_result: Any,
-    watchdog: Any,
-    node_id: str,
-    run_id: str,
-    org_id: str,
-    session_factory: Callable[..., Any] | None,
-    sandbox_mode: str,
-    sandbox_timeout: int,
-    delivery_sentinel: str | None,
-    output_schema_json: dict[str, Any] | None,
-    schema_id: str,
-    schema_version: int,
-    schema_validator_mode: str,
-    start_time: float,
-    stdout_cap: int,
-    drained_chunks: list[str],
-    _resolved_provider: str,
+    request: _SandboxInterpretRequest,
 ) -> _SandboxInterpretation:
     """Phases N-T: exit code, stream capture/redaction/truncation, the
     stall/no-output terminal paths, ``output.json`` parsing, OTel span
@@ -13922,8 +14058,28 @@ async def _sandbox_interpret_result(
     ``pr_url``/``cost_estimate_usd``. ``streaming_writer_instance`` is no longer
     re-published: phase N only calls ``cleanup()`` and never reassigns it, so
     the former write-back was a no-op.
+
+    The former keyword-only parameters arrive as ``request`` (Sonar S107); each
+    is unpacked into the same-named local below, so the body is unchanged.
     """
-    await _sandbox_capture_output_streams(
+    cmd_result = request.cmd_result
+    watchdog = request.watchdog
+    node_id = request.node_id
+    run_id = request.run_id
+    org_id = request.org_id
+    session_factory = request.session_factory
+    sandbox_mode = request.sandbox_mode
+    sandbox_timeout = request.sandbox_timeout
+    delivery_sentinel = request.delivery_sentinel
+    output_schema_json = request.output_schema_json
+    schema_id = request.schema_id
+    schema_version = request.schema_version
+    schema_validator_mode = request.schema_validator_mode
+    start_time = request.start_time
+    stdout_cap = request.stdout_cap
+    drained_chunks = request.drained_chunks
+    _resolved_provider = request._resolved_provider
+    _sandbox_capture_output_streams(
         _state,
         node_id=node_id,
         run_id=run_id,
@@ -13966,7 +14122,6 @@ async def _sandbox_interpret_result(
         org_id=org_id,
         session_factory=session_factory,
         sandbox_mode=sandbox_mode,
-        sandbox_timeout=sandbox_timeout,
         delivery_sentinel=delivery_sentinel,
         stdout_cap=stdout_cap,
         _resolved_provider=_resolved_provider,
@@ -13984,21 +14139,23 @@ async def _sandbox_interpret_result(
 
     await _sandbox_validate_output_schema(
         _state,
-        output_json=output_json,
-        node_id=node_id,
-        run_id=run_id,
-        org_id=org_id,
-        session_factory=session_factory,
-        sandbox_mode=sandbox_mode,
-        output_schema_json=output_schema_json,
-        schema_id=schema_id,
-        schema_version=schema_version,
-        schema_validator_mode=schema_validator_mode,
-        start_time=start_time,
-        delivery_sentinel=delivery_sentinel,
-        stdout_cap=stdout_cap,
-        raw_output=raw_output,
-        _resolved_provider=_resolved_provider,
+        _SandboxSchemaValidationRequest(
+            output_json=output_json,
+            node_id=node_id,
+            run_id=run_id,
+            org_id=org_id,
+            session_factory=session_factory,
+            sandbox_mode=sandbox_mode,
+            output_schema_json=output_schema_json,
+            schema_id=schema_id,
+            schema_version=schema_version,
+            schema_validator_mode=schema_validator_mode,
+            start_time=start_time,
+            delivery_sentinel=delivery_sentinel,
+            stdout_cap=stdout_cap,
+            raw_output=raw_output,
+            _resolved_provider=_resolved_provider,
+        ),
     )
     return await _sandbox_derive_status(
         _state,
@@ -14807,22 +14964,24 @@ async def _sandbox_agent_impl(  # NOSONAR S3776 - sandbox root dispatch; delegat
         )
         _materialised = await _sandbox_provision_and_materialise(
             _state,
-            node_id=node_id,
-            run_id=run_id,
-            org_id=org_id,
-            session_factory=session_factory,
-            config=config,
-            node_def=node_def,
-            sandbox_mode=sandbox_mode,
-            template_id=template_id,
-            sandbox_timeout=sandbox_timeout,
-            resource_limits=resource_limits,
-            context_files=context_files,
-            raw_input=raw_input,
-            rendered_prompt=rendered_prompt,
-            _route_provider=_route_provider,
-            _route_image_ref=_route_image_ref,
-            _resolved_provider=_resolved_provider,
+            _SandboxMaterialiseRequest(
+                node_id=node_id,
+                run_id=run_id,
+                org_id=org_id,
+                session_factory=session_factory,
+                config=config,
+                node_def=node_def,
+                sandbox_mode=sandbox_mode,
+                template_id=template_id,
+                sandbox_timeout=sandbox_timeout,
+                resource_limits=resource_limits,
+                context_files=context_files,
+                raw_input=raw_input,
+                rendered_prompt=rendered_prompt,
+                _route_provider=_route_provider,
+                _route_image_ref=_route_image_ref,
+                _resolved_provider=_resolved_provider,
+            ),
         )
         _exec_outcome = await _sandbox_apply_policy_and_exec(
             _state,
@@ -14857,23 +15016,25 @@ async def _sandbox_agent_impl(  # NOSONAR S3776 - sandbox root dispatch; delegat
         )
         _interpreted = await _sandbox_interpret_result(
             _state,
-            cmd_result=_exec_outcome.cmd_result,
-            watchdog=_exec_outcome.watchdog,
-            node_id=node_id,
-            run_id=run_id,
-            org_id=org_id,
-            session_factory=session_factory,
-            sandbox_mode=sandbox_mode,
-            sandbox_timeout=sandbox_timeout,
-            delivery_sentinel=delivery_sentinel,
-            output_schema_json=output_schema_json,
-            schema_id=schema_id,
-            schema_version=schema_version,
-            schema_validator_mode=schema_validator_mode,
-            start_time=start_time,
-            stdout_cap=_stdout_cap,
-            drained_chunks=_drained_chunks,
-            _resolved_provider=_resolved_provider,
+            _SandboxInterpretRequest(
+                cmd_result=_exec_outcome.cmd_result,
+                watchdog=_exec_outcome.watchdog,
+                node_id=node_id,
+                run_id=run_id,
+                org_id=org_id,
+                session_factory=session_factory,
+                sandbox_mode=sandbox_mode,
+                sandbox_timeout=sandbox_timeout,
+                delivery_sentinel=delivery_sentinel,
+                output_schema_json=output_schema_json,
+                schema_id=schema_id,
+                schema_version=schema_version,
+                schema_validator_mode=schema_validator_mode,
+                start_time=start_time,
+                stdout_cap=_stdout_cap,
+                drained_chunks=_drained_chunks,
+                _resolved_provider=_resolved_provider,
+            ),
         )
         return await _sandbox_finalise_envelope(
             _state,
@@ -15462,7 +15623,12 @@ def _resolve_stdout_cap(
     ``system_config.sandbox_stdout_retention_max_bytes``; the resolved cap is
     clamped to it when set, so a node can never request an unbounded cap.
     """
-    resolved = (stdout_max_bytes if stdout_max_bytes is not None else _FULL_MODE_DEFAULT_MAX_BYTES) if stdout_retention_mode == "full" else _MAX_ARTIFACT_LOG
+    if stdout_retention_mode != "full":
+        resolved = _MAX_ARTIFACT_LOG
+    elif stdout_max_bytes is not None:
+        resolved = stdout_max_bytes
+    else:
+        resolved = _FULL_MODE_DEFAULT_MAX_BYTES
     if org_ceiling is not None:
         resolved = min(resolved, org_ceiling)
     return resolved
