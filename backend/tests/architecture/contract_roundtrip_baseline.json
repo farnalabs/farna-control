@@ -574,7 +574,6 @@
     "post /api/v1/runs/{run_id}/nodes/{node_id}/observe",
     "post /api/v1/runs/{run_id}/nodes/{node_id}/prompt/reveal",
     "post /api/v1/runs/{run_id}/nodes/{node_id}/recover",
-    "post /api/v1/runs/{run_id}/rerun",
     "post /api/v1/schema-folders",
     "post /api/v1/schemas",
     "post /api/v1/schemas/generate",

@@ -50,9 +50,11 @@ import os
 import re
 import subprocess
 import uuid
+from collections.abc import Generator
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
+from unittest.mock import AsyncMock, patch
 
 import pytest
 import pytest_asyncio
@@ -98,6 +100,21 @@ _OPENAPI_METHODS = frozenset({"get", "put", "post", "delete", "options", "head",
 #: enforces that, so a route that loses either drops out loudly.
 _SIMPLEST_WORKFLOW_ID = "00000000-0000-0000-0000-000000000071"
 
+#: The rerun route carries a path parameter resolved to a real, freshly seeded
+#: source run by the ``rerun_source_run`` fixture; its request body is empty by
+#: design (the rerun copies the source payload server-side).
+_RERUN_ROUTE_PATH = "/api/v1/runs/{run_id}/rerun"
+
+#: A single flat ``manual`` node (no agent_id) - enough for
+#: ``create_snapshot_from_live_graph`` and the input validation on rerun.
+_MINIMAL_GRAPH_NODES = [
+    {
+        "id": "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa",
+        "node_type": "manual",
+        "position": {"x": 0, "y": 0},
+    }
+]
+
 SAMPLED_ROUTES: tuple[dict[str, Any], ...] = (
     {"path": "/api/v1/me", "method": "get", "operation_id": "me_api_v1_me_get"},
     {"path": "/api/v1/auth/me", "method": "get", "operation_id": "me_api_v1_auth_me_get"},
@@ -117,6 +134,14 @@ SAMPLED_ROUTES: tuple[dict[str, Any], ...] = (
         "operation_id": "onboarding_pipeline_endpoint_api_v1_libraries__primitive_id__onboarding_pipeline_post",
         "expected_status": 201,
         "request_json": {"name": "Contract Roundtrip Pipeline", "description": "Created from the library template"},
+    },
+    {
+        "path": _RERUN_ROUTE_PATH,
+        "request_path": _RERUN_ROUTE_PATH,
+        "method": "post",
+        "operation_id": "trigger_rerun_api_v1_runs__run_id__rerun_post",
+        "expected_status": 202,
+        "no_request_body": True,
     },
 )
 
@@ -169,6 +194,20 @@ SAMPLE_PAYLOADS: dict[str, dict[str, Any]] = {
         "connector_checklist": None,
         "warnings": [],
     },
+    _RERUN_ROUTE_PATH: {
+        "run_id": "00000000-0000-0000-0000-000000000020",
+        "status": "queued",
+        "pipeline_id": "00000000-0000-0000-0000-000000000021",
+        "langgraph_thread_id": "thread-000000000020",
+        "snapshot_id": "00000000-0000-0000-0000-000000000022",
+        "snapshot_version": 1,
+        "trigger_type": "rerun",
+        "child_runs_cost_usd": "0.000000",
+        "child_runs_count": 0,
+        "aggregate_cost_usd": "0.000000",
+        "gate_fired": False,
+        "created_at": "2026-01-02T03:04:05Z",
+    },
 }
 
 
@@ -206,6 +245,67 @@ async def write_org(db_engine: Any) -> tuple[uuid.UUID, uuid.UUID]:
             {"id": str(uuid.uuid4()), "oid": str(org_id), "uid": str(account_id)},
         )
     return org_id, account_id
+
+
+@pytest.fixture(autouse=True)
+def _stub_run_dispatch() -> Generator[None, None, None]:
+    """Stub background dispatch so triggering/rerunning a run needs no Redis/SAQ."""
+    with patch("farna.api.routes.runs.dispatch_run", new_callable=AsyncMock):
+        yield
+
+
+@pytest_asyncio.fixture
+async def rerun_source_run(
+    request: pytest.FixtureRequest,
+    _stub_run_dispatch: None,
+    db_engine: Any,
+    integration_client: AsyncClient,
+    write_org: tuple[uuid.UUID, uuid.UUID],
+) -> uuid.UUID | None:
+    """A real terminal run in ``write_org`` for the rerun sample, else ``None``.
+
+    The rerun route needs a source run pinned to a real snapshot, so the
+    fixture materialises a pipeline with a runnable one-node graph, triggers a
+    run through the REAL endpoint (which creates the snapshot), and marks it
+    terminal so it may be re-run. It only does so for the rerun sample; every
+    other sample gets ``None``.
+    """
+    callspec = getattr(request.node, "callspec", None)
+    sample = callspec.params.get("sample") if callspec is not None else None
+    if not sample or sample.get("path") != _RERUN_ROUTE_PATH:
+        return None
+
+    org_id, account_id = write_org
+    pipeline_id = uuid.uuid4()
+    async with db_engine.connect() as conn, conn.begin():
+        await conn.execute(
+            text(
+                "INSERT INTO pipelines (id, organisation_id, name, account_id, "
+                "max_concurrent_runs, lock_wait_timeout_seconds, node_timeout_seconds, "
+                "run_context_defaults, graph_nodes_json, default_autonomy_level, visibility) "
+                "VALUES (:id, :oid, :name, :uid, 50, 120, 300, "
+                "'{}'::json, (:graph)::json, 'manual_approval', 'org')",
+            ),
+            {
+                "id": str(pipeline_id),
+                "oid": str(org_id),
+                "name": f"contract-rerun-{pipeline_id.hex[:8]}",
+                "uid": str(account_id),
+                "graph": json.dumps(_MINIMAL_GRAPH_NODES),
+            },
+        )
+
+    headers = {"Authorization": f"Bearer {_token(org_id, account_id)}"}
+    triggered = await integration_client.post("/api/v1/runs", json={"pipeline_id": str(pipeline_id)}, headers=headers)
+    assert triggered.status_code == 202, triggered.text
+    run_id = uuid.UUID(triggered.json()["run_id"])
+
+    async with db_engine.connect() as conn, conn.begin():
+        await conn.execute(
+            text("UPDATE runs SET status = 'complete', completed_at = now() WHERE id = :id"),
+            {"id": str(run_id)},
+        )
+    return run_id
 
 
 _TS_PROP_RE = re.compile(r"([A-Za-z_$][\w$]*)(\?)?:")
@@ -447,12 +547,13 @@ def _frontend_schema_text() -> str:
     return _SCHEMA_TS.read_text(encoding="utf-8")
 
 
-def _openapi_response_schema(app_schema: dict[str, Any], path: str, method: str) -> dict[str, Any]:
+def _openapi_response_schema(app_schema: dict[str, Any], path: str, method: str, expected_status: int | None = None) -> dict[str, Any]:
     operation = app_schema["paths"][path][method]
     responses = operation["responses"]
-    # A create route may answer 201 (created) rather than 200; either is the
-    # success contract the handler returns and the response model declares.
-    status = "200" if "200" in responses else "201"
+    # The success status is the one the sample declares: a create route answers
+    # 201, an async trigger 202, and a read 200. Without an explicit status the
+    # original defaults apply.
+    status = str(expected_status) if expected_status is not None else ("200" if "200" in responses else "201")
     return responses[status]["content"]["application/json"]["schema"]
 
 
@@ -785,9 +886,9 @@ def test_sampled_routes_validate_a_representative_payload() -> None:
     problems = []
     for sample in SAMPLED_ROUTES:
         path = sample["path"]
-        node = _openapi_response_schema(app_schema, path, sample["method"])
+        node = _openapi_response_schema(app_schema, path, sample["method"], sample.get("expected_status"))
         problems.extend(f"{path}: {problem}" for problem in wire_mismatches(app_schema, node, SAMPLE_PAYLOADS[path]))
-        if sample["method"] != "get" and not sample.get("request_json"):
+        if sample["method"] != "get" and not sample.get("request_json") and not sample.get("no_request_body"):
             problems.append(f"{path}: a sampled write route needs a representative request payload")
     assert not problems, "\n".join(problems)
 
@@ -1119,11 +1220,12 @@ async def test_live_response_matches_openapi_and_generated_type(
     test_org: uuid.UUID,
     test_user: uuid.UUID,
     write_org: tuple[uuid.UUID, uuid.UUID],
+    rerun_source_run: uuid.UUID | None,
 ) -> None:
     """Call the real endpoint and check the live body against both contracts."""
     from farna.api.main import app
 
-    url = sample.get("request_path", sample["path"])
+    url = sample["request_path"].format(run_id=rerun_source_run) if rerun_source_run is not None else sample.get("request_path", sample["path"])
     # A write sample needs a real, freshly materialised row and therefore its
     # own seeded org with the one model backend the companion agent requires;
     # the read samples run against the shared ``test_org``.
@@ -1134,6 +1236,8 @@ async def test_live_response_matches_openapi_and_generated_type(
     headers = {"Authorization": f"Bearer {_token(org_id, account_id)}"}
     if sample["method"] == "get":
         response = await integration_client.get(url, headers=headers)
+    elif sample.get("no_request_body"):
+        response = await integration_client.request(sample["method"].upper(), url, headers=headers)
     else:
         response = await integration_client.request(sample["method"].upper(), url, headers=headers, json=sample["request_json"])
     expected_status = sample.get("expected_status", 200)
@@ -1142,7 +1246,7 @@ async def test_live_response_matches_openapi_and_generated_type(
     body = response.json()
     app_schema = app.openapi()
 
-    problems = wire_mismatches(app_schema, _openapi_response_schema(app_schema, sample["path"], sample["method"]), body)
+    problems = wire_mismatches(app_schema, _openapi_response_schema(app_schema, sample["path"], sample["method"], sample.get("expected_status")), body)
     assert not problems, f"{sample['method'].upper()} {sample['path']} disagrees with the OpenAPI schema:\n  " + "\n  ".join(problems) + "\n\nLive body: " + json.dumps(body, indent=2, sort_keys=True)
 
     text = _frontend_schema_text()
