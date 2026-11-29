@@ -54,11 +54,17 @@ concurrency:
 
 jobs:
   mutation-diff:
-    name: "Mutation diff (zero new survivors)"
+    # Deliberately NEUTRAL: this name must never assert a result. A green run
+    # when nothing changed inside [tool.mutmut] only_mutate measured nothing at
+    # all, and the report's `disposition` says so ("nothing-in-surface"). Reading
+    # a verdict out of the check name is how a gate fails open.
+    name: "Mutation diff (changed functions in scope)"
     runs-on: ubicloud-standard-4
-    # Generation of the whole configured surface (~4 min) + test-selection stats
-    # (~2 min) + the budgeted mutant run (12 min) + sync. The wrapper's own
-    # budget is the enforcing limit; this is only a runaway guard.
+    # Runaway guard only. The wrapper's own --budget-minutes 12 is the enforcing
+    # limit and it bounds THE WHOLE 12-minute subprocess (mutmut generation, the
+    # test-selection stats pass, and the scoped mutant run); anything the job
+    # spends outside that subprocess (checkout, uv sync) is separate. This outer
+    # timeout is set far above that sum so it never becomes the real limit.
     timeout-minutes: 30
     continue-on-error: ${{ vars.MUTATION_DIFF_BLOCKING != 'true' }}
     defaults:
@@ -98,6 +104,39 @@ jobs:
             --github-annotations \
             --json-out /tmp/mutation-diff.json \
             $blocking_flag
+      - name: State what this check measured
+        if: always()
+        run: |
+          {
+            echo "## Mutation diff: what this check measured"
+            echo ""
+          } >> "$GITHUB_STEP_SUMMARY"
+          if [ ! -f /tmp/mutation-diff.json ]; then
+            echo "No mutation diff report was produced (the run failed before it could write one). Treat this check as INCONCLUSIVE, not as a pass." >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          uv run --no-build --no-sync python - >> "$GITHUB_STEP_SUMMARY" <<'PY'
+          import json
+
+          report = json.load(open("/tmp/mutation-diff.json", encoding="utf-8"))
+          disposition = report.get("disposition", "unknown")
+          print(f"- disposition: **{disposition}**")
+          print(f"- blocking: {report.get('blocking')}")
+          print(f"- gated functions: {len(report.get('gated_functions', []))}")
+          print(f"- mutants measured: {report.get('decided_mutants_in_scope')} of {report.get('mutants_in_scope')}, killed: {report.get('killed_mutants_in_scope')}")
+          if disposition == "nothing-in-surface":
+              print("")
+              print("> Nothing changed inside `[tool.mutmut] only_mutate`, so NO mutant was measured.")
+              print("> This check is **not applicable**, not a pass - do not read it as one.")
+          outside = report.get("outside_surface", [])
+          if outside:
+              print("")
+              print("> Changed under `backend/src/farna/` but OUTSIDE `only_mutate` (NOT measured): " + ", ".join(f"`{path}`" for path in outside))
+          for reason in report.get("inconclusive", []):
+              print(f"- inconclusive: {reason}")
+          for name in report.get("new_survivors", []):
+              print(f"- new survivor: `{name}`")
+          PY
       - name: Upload mutation diff report
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

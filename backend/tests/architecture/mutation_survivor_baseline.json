@@ -3,16 +3,16 @@
   "survivors": {},
   "kill_rate": {
     "farna.core.graph_validator": {
-      "min_rate": 0.65,
+      "min_rate": 0.79,
       "ticket": "FAR-2706",
       "reviewed": "2026-11-29",
-      "reason": "initial floor, set below the first sampled measurement (rls 0.685, graph_validator 0.796); raise-only from here"
+      "reason": "measured 0.796 on the first full weekly run (FAR-2706); floor set just under it so any real regression alerts immediately - raise-only from here"
     },
     "farna.db.rls": {
-      "min_rate": 0.65,
+      "min_rate": 0.68,
       "ticket": "FAR-2706",
       "reviewed": "2026-11-29",
-      "reason": "initial floor, set below the first sampled measurement (rls 0.685, graph_validator 0.796); raise-only from here"
+      "reason": "measured 0.685 on the first full weekly run (FAR-2706); floor set just under it so any real regression alerts immediately - raise-only from here"
     }
   }
 }

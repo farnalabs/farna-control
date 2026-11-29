@@ -12,7 +12,9 @@ Two modes, both deterministic - no LLM anywhere:
     Map the pull request's changed lines, to the enclosing functions, to mutmut
     mutant key prefixes; run mutmut scoped to the affected MODULES with a
     10-15 minute budget; fail if a surviving mutant falls inside a changed
-    function and is not listed in the reviewed baseline.
+    function and is not listed in the reviewed baseline, and fail if a changed
+    function is INCONCLUSIVE (no killed mutant, or any ``no tests`` /
+    ``not checked`` / ``timeout`` / ``suspicious`` verdict among its mutants).
 
 ``kill-rate``
     Run mutmut over named modules and compare each module's kill rate against
@@ -23,20 +25,25 @@ The pipeline is four explicit steps, each independently testable:
 
 1. ``parse_diff``     - git unified diff -> ``{path: frozenset[changed lines]}``.
 2. ``function_scopes`` - AST of the *current* file -> function/method spans,
-   walked exactly the way mutmut 3 walks them (module body, recursing only into
-   class bodies, so a method's mutants are keyed by its class).
+   walked exactly the way mutmut 3 walks them: module-level functions and the
+   DIRECT methods of a top-level class. A nested-class member is never
+   trampolined by mutmut, so it is reported as unmutatable instead of gated.
 3. ``mutant_prefixes`` - span -> ``<module>.<mangled-name>__mutmut_``; a mutant
    belongs to a function when its name starts with that prefix.
 4. ``new_survivors``  - survived mutants inside the changed functions, minus the
    reviewed baseline.
 
-Fail closed: an unparsable hunk header, a malformed diff, a malformed baseline,
-or a mutmut run that dies for any reason other than "this filter matched no
-mutants" is a hard failure, never a silent pass.
+Fail closed - a run that measured nothing is never a pass. A gated function is
+CLEAN only when mutmut decided every one of its mutants and at least one was
+KILLED. A function whose mutants are all ``no tests`` (mutmut exit 33), or which
+has no generated mutant at all, is INCONCLUSIVE: there was no test to notice the
+change, which is exactly the defect the gate exists to catch. So are ``timeout``,
+``suspicious``, ``not checked``, ``skipped`` and ``segfault`` mutants - mutmut
+never delivered a verdict, so the change is unproven either way.
 
-Exit codes: 0 clean, 1 gate failure (new survivor / regression / fail-closed),
-2 budget exhausted (inconclusive - the run is not evidence either way),
-3 configuration error (bad budget, missing mutmut, unknown module).
+Exit codes: 0 clean, 1 gate failure (new survivor / inconclusive / regression /
+fail-closed), 2 budget exhausted (inconclusive - the run is not evidence either
+way), 3 configuration error (bad budget, missing mutmut, unknown module).
 """
 
 from __future__ import annotations
@@ -84,7 +91,10 @@ CLASS_NAME_SEPARATOR = "\u01c1"
 MUTANT_SUFFIX = "__mutmut_"
 
 #: mutmut 3.8's exit-code -> status table (``mutmut.stats.status_by_exit_code``).
-#: Pinned and drift-checked by the unit tests; only ``survived`` gates.
+#: Pinned and drift-checked by the unit tests. In diff mode ``survived`` gates a
+#: changed function and every status outside :data:`DIFF_DECIDED` makes it
+#: inconclusive; ``caught by type check`` is NOT counted as a kill, because no
+#: test was asked to notice the change.
 EXIT_CODE_STATUS: dict[int | None, str] = {
     1: "killed",
     3: "killed",  # internal error in the test runner still means a kill
@@ -113,9 +123,20 @@ KILL_RATE_KILLED = "killed"
 #: and are excluded, so an untested module cannot look strong.
 KILL_RATE_MEASURED = frozenset({"killed", "survived", "timeout", "suspicious", "segfault"})
 
+#: The only verdicts a GATED (changed) function's mutants may carry. Everything
+#: else means mutmut never got a usable answer - ``no tests`` (exit 33: nothing
+#: covers the function), ``not checked`` (mutmut wrote the key at generation time
+#: and never ran it), ``timeout``, ``suspicious``, ``skipped``, ``segfault``,
+#: ``check was interrupted by user`` - and a change nobody tested is exactly what
+#: this gate must refuse to call clean.
+DIFF_DECIDED = frozenset({"killed", "survived"})
+
+#: The one status that proves a changed function's logic is constrained. A gated
+#: function with zero kills (all survivors, or no mutants at all) is inconclusive.
+DIFF_PROVEN = "killed"
+
 _HUNK_RE = re.compile(r"^@@ -(?P<old_start>\d+)(?:,(?P<old_count>\d+))? \+(?P<new_start>\d+)(?:,(?P<new_count>\d+))? @@")
 _PLUS_FILE_RE = re.compile(r"^\+\+\+ (?:b/)?(?P<path>\S+)$")
-_RESULTS_RE = re.compile(r"^\s+(?P<name>\S+): (?P<status>[a-zA-Z][a-zA-Z ]*[a-zA-Z])\s*$")
 _TICKET_RE = re.compile(r"^FAR-\d+$")
 _DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 
@@ -132,8 +153,9 @@ class BaselineError(ValueError):
 class FunctionScope:
     """One mutation unit: the function/method mutmut wraps in a trampoline.
 
-    ``qualname`` is dotted when the function is a method (``Outer.Inner.method``)
-    and bare for a module-level function, matching how mutmut nests class names.
+    ``qualname`` is dotted when the function is a method and bare for a
+    module-level function. Nested-class members are retained only as
+    ``mutmut_eligible=False`` evidence: mutmut does not trampoline them.
     ``start`` already includes decorators, so a change to a decorator attributes
     to the decorated function.
     """
@@ -169,8 +191,10 @@ class MutationPlan:
     modules: tuple[str, ...]
     uncovered_lines: dict[str, frozenset[int]]
     outside_surface: tuple[str, ...]
-    #: Changed functions mutmut never mutates (decorated / never-mutate names).
+    #: Changed functions mutmut never mutates (nested/decorated/never-mutate).
     unmutatable: tuple[FunctionScope, ...] = ()
+    #: Changed module-level lines for which mutmut has no function trampoline.
+    unmutatable_lines: dict[str, frozenset[int]] = dataclasses.field(default_factory=dict)
 
     @property
     def prefixes(self) -> tuple[str, ...]:
@@ -256,23 +280,30 @@ def module_name_for_path(relpath: str) -> str:
 
 
 def function_scopes(source: str, module: str, *, filename: str = "<source>") -> list[FunctionScope]:
-    """Every mutation unit in ``source``, in source order.
+    """Every mutmut-relevant function in ``source``, in source order.
 
-    Mirrors mutmut 3's ``MutationVisitor`` walk: module-level function
-    definitions and class bodies (recursively) are the only places a trampoline
-    is created. A function nested inside another function is mutated as part of
-    its enclosing function, so it is deliberately not a scope of its own.
+    Mutmut's ``OuterFunctionProvider`` indexes module-level functions and the
+    DIRECT methods of top-level classes. It does not recurse into nested
+    classes, so their methods are returned as ``mutmut_eligible=False`` evidence
+    for the plan but never enter ``scopes`` or the mutmut filter.
     """
     try:
         tree = ast.parse(source, filename=filename)
     except SyntaxError as exc:
         raise ValueError(f"{filename}: not valid Python: {exc}") from exc
     scopes: list[FunctionScope] = []
-    _collect_scopes(tree.body, module=module, class_prefix="", into=scopes)
+    _collect_scopes(tree.body, module=module, class_prefix="", into=scopes, nested_class=False)
     return sorted(scopes, key=lambda scope: (scope.start, scope.end, scope.qualname))
 
 
-def _collect_scopes(body: list[ast.stmt], *, module: str, class_prefix: str, into: list[FunctionScope]) -> None:
+def _collect_scopes(
+    body: list[ast.stmt],
+    *,
+    module: str,
+    class_prefix: str,
+    into: list[FunctionScope],
+    nested_class: bool,
+) -> None:
     for node in body:
         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
             into.append(
@@ -281,11 +312,15 @@ def _collect_scopes(body: list[ast.stmt], *, module: str, class_prefix: str, int
                     qualname=f"{class_prefix}.{node.name}" if class_prefix else node.name,
                     start=_start_line(node),
                     end=node.end_lineno or node.lineno,
-                    mutmut_eligible=_is_mutmut_eligible(node),
+                    mutmut_eligible=not nested_class and _is_mutmut_eligible(node),
                 )
             )
         elif isinstance(node, ast.ClassDef):
-            _collect_scopes(node.body, module=module, class_prefix=f"{class_prefix}.{node.name}" if class_prefix else node.name, into=into)
+            # Mutmut trampolines only direct methods of a top-level class. Keep
+            # nested-class methods as explicit unmutatable evidence, but never
+            # make them eligible scopes or recurse them into the mutmut filter.
+            next_prefix = f"{class_prefix}.{node.name}" if class_prefix else node.name
+            _collect_scopes(node.body, module=module, class_prefix=next_prefix, into=into, nested_class=bool(class_prefix) or nested_class)
 
 
 #: Names mutmut never generates a trampoline for, however they are declared.
@@ -298,13 +333,23 @@ MUTATABLE_DECORATORS = frozenset({"staticmethod", "classmethod"})
 
 
 def _is_mutmut_eligible(node: ast.FunctionDef | ast.AsyncFunctionDef) -> bool:
-    """Mirror mutmut 3's ``_ignore_node`` decision for a function definition."""
+    """Mirror mutmut 3's decorated-function decision exactly.
+
+    ``MutationVisitor._skip_node_and_children`` skips an undecorated function's
+    mutants only for the never-mutate names; a decorated function is mutated
+    ONLY when it carries exactly ONE decorator and that decorator is the bare
+    name ``staticmethod`` or ``classmethod``. Two decorators, or any other
+    decorator (``@property``, ``@lru_cache``, a route decorator), means mutmut
+    generates no mutant for the function at all.
+    """
     if node.name in NEVER_MUTATE_FUNCTION_NAMES:
         return False
     if not node.decorator_list:
         return True
-    first = node.decorator_list[0]
-    return isinstance(first, ast.Name) and first.id in MUTATABLE_DECORATORS
+    if len(node.decorator_list) != 1:
+        return False
+    (decorator,) = node.decorator_list
+    return isinstance(decorator, ast.Name) and decorator.id in MUTATABLE_DECORATORS
 
 
 def _start_line(node: ast.FunctionDef | ast.AsyncFunctionDef) -> int:
@@ -406,8 +451,12 @@ def build_plan(
         scopes.extend(gated)
         if gated:
             modules.add(module)
-        if not hits:
-            uncovered[relpath] = uncovered_lines(file_scopes, lines)
+        # Always compute changed lines outside a function, even when another
+        # changed line in this same file hit a function. A module-level edit
+        # must never disappear merely because the file also has a gated method.
+        outside_functions = uncovered_lines(file_scopes, lines)
+        if outside_functions:
+            uncovered[relpath] = outside_functions
     return MutationPlan(
         changed=in_surface,
         scopes=tuple(scopes),
@@ -415,6 +464,7 @@ def build_plan(
         uncovered_lines=uncovered,
         outside_surface=tuple(outside),
         unmutatable=tuple(unmutatable),
+        unmutatable_lines={path: lines for path, lines in uncovered.items() if lines},
     )
 
 
@@ -475,16 +525,6 @@ def read_mutant_statuses(mutants_dir: Path) -> dict[str, str]:
     return statuses
 
 
-def parse_results_output(text: str) -> dict[str, str]:
-    """Parse ``mutmut results`` stdout (``    <key>: <status>`` lines)."""
-    statuses: dict[str, str] = {}
-    for line in text.splitlines():
-        match = _RESULTS_RE.match(line)
-        if match:
-            statuses[match.group("name")] = match.group("status")
-    return statuses
-
-
 def mutants_for_prefixes(statuses: dict[str, str], prefixes: tuple[str, ...]) -> dict[str, str]:
     return {name: status for name, status in statuses.items() if any(name.startswith(prefix) for prefix in prefixes)}
 
@@ -501,6 +541,59 @@ def kill_rate(statuses: dict[str, str], prefixes: tuple[str, ...]) -> tuple[int,
     killed = sum(1 for status in in_scope.values() if status == KILL_RATE_KILLED)
     measured = sum(1 for status in in_scope.values() if status in KILL_RATE_MEASURED)
     return killed, measured
+
+
+@dataclasses.dataclass(frozen=True)
+class ScopeVerdict:
+    """One changed function's mutation verdict, and why it is not clean."""
+
+    scope: FunctionScope
+    mutants: int
+    killed: int
+    decided: int
+    reasons: tuple[str, ...]
+
+    @property
+    def clean(self) -> bool:
+        return not self.reasons
+
+
+def scope_verdicts(statuses: dict[str, str], scopes: tuple[FunctionScope, ...]) -> list[ScopeVerdict]:
+    """Judge every gated function: at least one KILL and no undecided mutant.
+
+    A gated function is CLEAN only when it has at least one ``killed`` mutant and
+    every mutant mutmut recorded for it is a real verdict (``killed`` or
+    ``survived``). Everything else is inconclusive and must fail the gate:
+
+    * no mutant at all - the change generated nothing mutmut will run, so the
+      gate measured this function's logic not at all;
+    * ``no tests`` - mutmut exit 33: the function is not covered by any selected
+      test, which is the canonical "new function, no test written" defect;
+    * ``not checked`` - mutmut wrote the key at generation time and never ran it;
+    * ``timeout`` / ``suspicious`` / ``skipped`` / ``segfault`` - no verdict;
+    * zero kills - every mutant survived, so nothing constrains the change.
+    """
+    verdicts: list[ScopeVerdict] = []
+    for scope in scopes:
+        in_scope = mutants_for_prefixes(statuses, (scope.mutant_prefix,))
+        killed = sum(1 for status in in_scope.values() if status == DIFF_PROVEN)
+        decided = sum(1 for status in in_scope.values() if status in DIFF_DECIDED)
+        reasons: list[str] = []
+        if not in_scope:
+            reasons.append("mutmut generated no mutant for this function, so the change was never measured")
+        else:
+            undecided = sorted({status for status in in_scope.values() if status not in DIFF_DECIDED})
+            if undecided:
+                reasons.append(f"mutmut returned no usable verdict ({', '.join(undecided)}) for {len(in_scope) - decided} of {len(in_scope)} mutant(s)")
+            if not killed:
+                reasons.append(f"no mutant was killed ({len(in_scope)} mutant(s) recorded), so no test constrains this change")
+        verdicts.append(ScopeVerdict(scope=scope, mutants=len(in_scope), killed=killed, decided=decided, reasons=tuple(reasons)))
+    return verdicts
+
+
+def inconclusive_verdicts(verdicts: list[ScopeVerdict]) -> list[ScopeVerdict]:
+    """Only the gated functions the run could not prove anything about."""
+    return [verdict for verdict in verdicts if not verdict.clean]
 
 
 # ---------------------------------------------------------------------------
@@ -712,8 +805,12 @@ def run_diff(args: argparse.Namespace, *, emit: Any) -> int:
 
     _report_plan(plan, emit)
     if not plan.modules:
-        emit("[diff-mutation] no changed function lives in a mutated module; nothing to run.")
-        return _finish(args, plan, survivors=[], statuses={}, budget_seconds=budget_minutes * 60, started=started, emit=emit)
+        if plan.changed:
+            reason = "changed in-surface code resolved to no mutatable function; the run is inconclusive, not clean"
+            emit(f"[diff-mutation] FAILED CLOSED: {reason}")
+            return _finish(args, plan, survivors=[], statuses={}, inconclusive=[reason], budget_seconds=budget_minutes * 60, started=started, emit=emit)
+        emit("[diff-mutation] no changed file is in the configured mutation surface; nothing in surface, check skipped (not a pass).")
+        return _finish(args, plan, survivors=[], statuses={}, inconclusive=[], budget_seconds=budget_minutes * 60, started=started, emit=emit)
 
     deadline = time.monotonic() + budget_minutes * 60
     runs, failure = _run_modules(plan.modules, backend_dir=backend_dir, deadline=deadline, emit=emit)
@@ -733,9 +830,21 @@ def run_diff(args: argparse.Namespace, *, emit: Any) -> int:
         emit("[diff-mutation] FAILED CLOSED: mutmut produced no mutant results; the run is not evidence of anything.")
         return EXIT_FAILED
 
+    verdicts = scope_verdicts(statuses, plan.scopes)
     survivors = new_survivors(statuses, plan.prefixes, baseline.survivors)
-    _report_run_summary(runs, statuses, plan, survivors, baseline, emit)
-    return _finish(args, plan, survivors=survivors, statuses=statuses, budget_seconds=budget_minutes * 60, started=started, emit=emit)
+    _report_run_summary(runs, statuses, plan, survivors, baseline, verdicts, emit)
+    inconclusive = [reason for verdict in inconclusive_verdicts(verdicts) for reason in verdict.reasons]
+    return _finish(
+        args,
+        plan,
+        survivors=survivors,
+        statuses=statuses,
+        verdicts=verdicts,
+        inconclusive=inconclusive,
+        budget_seconds=budget_minutes * 60,
+        started=started,
+        emit=emit,
+    )
 
 
 def _report_plan(plan: MutationPlan, emit: Any) -> None:
@@ -743,15 +852,17 @@ def _report_plan(plan: MutationPlan, emit: Any) -> None:
     for path, lines in sorted(plan.changed.items()):
         emit(f"  {path}: {_condense(sorted(lines))}")
     if plan.outside_surface:
-        emit(f"[diff-mutation] outside [tool.mutmut] source_paths (not gated): {', '.join(plan.outside_surface)}")
-    for path, lines in sorted(plan.uncovered_lines.items()):
-        emit(f"[diff-mutation] {path}: changed line(s) {_condense(sorted(lines))} are outside any function (mutmut generates no mutant there)")
+        emit(f"[diff-mutation] outside [tool.mutmut] only_mutate (NOT MEASURED by this gate): {', '.join(plan.outside_surface)}")
+    for path, lines in sorted(plan.unmutatable_lines.items()):
+        emit(f"[diff-mutation] {path}: changed line(s) {_condense(sorted(lines))} are at module level; mutmut creates no trampoline there, so they are unmutatable (not gated)")
     emit(f"[diff-mutation] changed functions to gate: {len(plan.scopes)}")
     for scope in plan.scopes:
         emit(f"  {scope.module}.{scope.qualname} (lines {scope.start}-{scope.end}) -> {scope.mutant_prefix}*")
     for scope in plan.unmutatable:
-        emit(f"[diff-mutation] {scope.module}.{scope.qualname} (lines {scope.start}-{scope.end}) changed but mutmut never mutates it (decorated or never-mutate name); no mutant can gate this change")
+        emit(f"[diff-mutation] {scope.module}.{scope.qualname} (lines {scope.start}-{scope.end}) changed but is unmutatable (nested class, non-staticmethod/classmethod decorator, or never-mutate name); mutmut generates no mutant for it, so it is NOT gated")
     emit(f"[diff-mutation] modules to run: {', '.join(plan.modules) or '(none)'}")
+    if not plan.changed:
+        emit("[diff-mutation] NOTHING IN SURFACE: no changed file is under [tool.mutmut] only_mutate. This check measured nothing and must not be read as a pass.")
 
 
 def _condense(lines: list[int]) -> str:
@@ -770,12 +881,20 @@ def _condense(lines: list[int]) -> str:
     return ", ".join(ranges)
 
 
-def _report_run_summary(runs: list[MutmutRun], statuses: dict[str, str], plan: MutationPlan, survivors: list[str], baseline: MutationBaseline, emit: Any) -> None:
+def _report_run_summary(
+    runs: list[MutmutRun],
+    statuses: dict[str, str],
+    plan: MutationPlan,
+    survivors: list[str],
+    baseline: MutationBaseline,
+    verdicts: list[ScopeVerdict],
+    emit: Any,
+) -> None:
     in_scope = mutants_for_prefixes(statuses, plan.prefixes)
     counts: dict[str, int] = {}
     for status in in_scope.values():
         counts[status] = counts.get(status, 0) + 1
-    emit(f"[diff-mutation] mutants in the changed functions: {len(in_scope)} ({', '.join(f'{k}={v}' for k, v in sorted(counts.items())) or 'none'})")
+    emit(f"[diff-mutation] mutants recorded for the changed functions: {len(in_scope)} ({', '.join(f'{k}={v}' for k, v in sorted(counts.items())) or 'none'})")
     allowed = sorted(name for name, status in in_scope.items() if status == "survived" and name in baseline.survivors)
     if allowed:
         emit(f"[diff-mutation] survivors already reviewed in the baseline: {len(allowed)}")
@@ -783,6 +902,12 @@ def _report_run_summary(runs: list[MutmutRun], statuses: dict[str, str], plan: M
             emit(f"  (allowed) {name}")
     for run in runs:
         emit(f"[diff-mutation] {'+'.join(run.modules)}: exit {run.returncode} in {run.seconds:.1f}s")
+    for verdict in verdicts:
+        scope = verdict.scope
+        if verdict.clean:
+            emit(f"[diff-mutation] GATED {scope.module}.{scope.qualname}: {verdict.killed} killed of {verdict.mutants} mutant(s) - tests constrain this change")
+        else:
+            emit(f"[diff-mutation] INCONCLUSIVE {scope.module}.{scope.qualname}: {'; '.join(verdict.reasons)}")
     if survivors:
         emit(f"[diff-mutation] NEW SURVIVORS in changed functions: {len(survivors)}")
         for name in survivors:
@@ -791,31 +916,81 @@ def _report_run_summary(runs: list[MutmutRun], statuses: dict[str, str], plan: M
         emit("[diff-mutation] no new survivors in changed functions.")
 
 
-def _finish(args: argparse.Namespace, plan: MutationPlan, *, survivors: list[str], statuses: dict[str, str], budget_seconds: float, started: float, emit: Any) -> int:
+def _diff_disposition(plan: MutationPlan, survivors: list[str], inconclusive: list[str]) -> str:
+    """How the check should be read: measured, nothing-in-surface, or inconclusive."""
+    if not plan.changed:
+        return "nothing-in-surface"
+    if inconclusive or survivors:
+        return "inconclusive" if inconclusive else "failed"
+    if not plan.scopes:
+        return "inconclusive"
+    return "measured"
+
+
+def _finish(
+    args: argparse.Namespace,
+    plan: MutationPlan,
+    *,
+    survivors: list[str],
+    statuses: dict[str, str],
+    budget_seconds: float,
+    started: float,
+    emit: Any,
+    inconclusive: list[str] | None = None,
+    verdicts: list[ScopeVerdict] | None = None,
+) -> int:
     elapsed = time.monotonic() - started
-    exit_code = EXIT_FAILED if survivors else EXIT_CLEAN
+    inconclusive = list(inconclusive or [])
+    blocking = bool(getattr(args, "blocking", False))
+    exit_code = EXIT_FAILED if survivors or inconclusive else EXIT_CLEAN
     in_scope = mutants_for_prefixes(statuses, plan.prefixes) if statuses else {}
+    disposition = _diff_disposition(plan, survivors, inconclusive)
     report = {
         "mode": "diff",
         "base": args.base,
         "budget_seconds": budget_seconds,
         "elapsed_seconds": round(elapsed, 2),
+        # Whether a failure blocks the merge. The workflow passes --blocking from
+        # MUTATION_DIFF_BLOCKING; the run itself always reports its true result.
+        "blocking": blocking,
+        # "measured" (something was gated), "nothing-in-surface" (nothing changed
+        # inside [tool.mutmut] only_mutate - NOT a pass), "inconclusive", "failed".
+        "disposition": disposition,
         "changed_files": {path: sorted(lines) for path, lines in plan.changed.items()},
+        "outside_surface": list(plan.outside_surface),
+        "unmutatable_lines": {path: sorted(lines) for path, lines in plan.unmutatable_lines.items() if lines},
         "gated_functions": [{"module": scope.module, "qualname": scope.qualname, "start": scope.start, "end": scope.end, "mutant_prefix": scope.mutant_prefix} for scope in plan.scopes],
+        "unmutatable_functions": [{"module": scope.module, "qualname": scope.qualname, "start": scope.start, "end": scope.end} for scope in plan.unmutatable],
         "modules": list(plan.modules),
         "mutants_in_scope": len(in_scope),
+        "decided_mutants_in_scope": sum(1 for status in in_scope.values() if status in DIFF_DECIDED),
+        "killed_mutants_in_scope": sum(1 for status in in_scope.values() if status == DIFF_PROVEN),
         "survivors_in_scope": sorted(name for name, status in in_scope.items() if status == "survived"),
         "new_survivors": survivors,
+        "gated_function_verdicts": [{"qualname": verdict.scope.qualname, "module": verdict.scope.module, "mutants": verdict.mutants, "killed": verdict.killed, "clean": verdict.clean, "reasons": list(verdict.reasons)} for verdict in (verdicts or [])],
+        "inconclusive": inconclusive,
         "exit_code": exit_code,
     }
     if args.json_out:
         Path(args.json_out).write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
         emit(f"[diff-mutation] wrote {args.json_out}")
-    emit(f"[diff-mutation] {'FAILED' if survivors else 'OK'} in {elapsed:.1f}s of the {budget_seconds:.0f}s budget")
+    if disposition == "nothing-in-surface":
+        emit("[diff-mutation] OK - but NOTHING IN SURFACE: nothing changed inside [tool.mutmut] only_mutate, so this check measured nothing. Treat it as not applicable, never as a pass.")
+    elif inconclusive:
+        emit(f"[diff-mutation] FAILED (inconclusive): {len(inconclusive)} finding(s) - a changed function could not be proved constrained")
+    elif survivors:
+        emit(f"[diff-mutation] FAILED: {len(survivors)} new surviving mutant(s)")
+    else:
+        emit("[diff-mutation] OK: every gated function has a killed mutant")
+    emit(f"[diff-mutation] finished in {elapsed:.1f}s of the {budget_seconds:.0f}s budget")
+    level = "error" if blocking else "warning"
+    if inconclusive and args.github_annotations:
+        emit(_annotate(level, "Mutation diff inconclusive", "\n".join(inconclusive) + "\nAdd a test that fails without the mutation: a 'no tests' function is a fail, not a pass."))
     if survivors and args.github_annotations:
         listing = "\n".join(f"{name} (new surviving mutant in a changed function)" for name in survivors)
-        level = "error" if args.blocking else "warning"
         emit(_annotate(level, "Mutation survivors in changed functions", listing + "\nAdd a test that fails without the mutation, or triage it into the baseline with a ticket."))
+    if disposition == "nothing-in-surface" and args.github_annotations:
+        emit(_annotate("notice", "Mutation diff not applicable", "Nothing changed inside the mutation surface, so no mutant was measured. This is not a pass; do not read the green check as one."))
     return exit_code
 
 
@@ -858,15 +1033,24 @@ def run_kill_rate(args: argparse.Namespace, *, emit: Any) -> int:
     except ValueError as exc:
         emit(f"[mutation-kill-rate] FAILED CLOSED: {exc}")
         return EXIT_FAILED
+    if not statuses:
+        emit("[mutation-kill-rate] FAILED CLOSED: mutmut produced no statuses; the run is not evidence of anything.")
+        return EXIT_FAILED
 
     regressions: list[str] = []
+    inconclusive: list[str] = []
     rows: list[dict[str, Any]] = []
     emit("[mutation-kill-rate] module | killed | measured | rate | floor | verdict")
     for module in modules:
         killed, measured = kill_rate(statuses, module_subtree_prefixes(module))
-        rate = killed / measured if measured else 0.0
         floor = baseline.kill_rate[module]
-        rows.append({"module": module, "killed": killed, "measured": measured, "rate": round(rate, 4), "floor": floor})
+        if measured == 0:
+            rows.append({"module": module, "killed": killed, "measured": measured, "rate": None, "floor": floor, "verdict": "INCONCLUSIVE"})
+            inconclusive.append(f"{module}: no measured mutants (skipped scoring; mutmut did not produce a usable result)")
+            emit(f"  {module} | {killed} | {measured} | n/a | {floor:.3f} | INCONCLUSIVE")
+            continue
+        rate = killed / measured
+        rows.append({"module": module, "killed": killed, "measured": measured, "rate": round(rate, 4), "floor": floor, "verdict": "OK" if rate + 1e-9 >= floor else "REGRESSION"})
         verdict = "OK" if rate + 1e-9 >= floor else "REGRESSION"
         emit(f"  {module} | {killed} | {measured} | {rate:.3f} | {floor:.3f} | {verdict}")
         if rate + 1e-9 < floor:
@@ -874,13 +1058,22 @@ def run_kill_rate(args: argparse.Namespace, *, emit: Any) -> int:
     elapsed = time.monotonic() - started
     emit(f"[mutation-kill-rate] {len(rows)} module(s) checked in {elapsed:.1f}s")
     if args.json_out:
-        Path(args.json_out).write_text(json.dumps({"mode": "kill-rate", "elapsed_seconds": round(elapsed, 2), "modules": rows, "regressions": regressions}, indent=2) + "\n", encoding="utf-8")
+        Path(args.json_out).write_text(json.dumps({"mode": "kill-rate", "elapsed_seconds": round(elapsed, 2), "modules": rows, "regressions": regressions, "inconclusive": inconclusive}, indent=2) + "\n", encoding="utf-8")
+    if inconclusive:
+        emit("[mutation-kill-rate] INCONCLUSIVE modules:")
+        for reason in inconclusive:
+            emit(f"  {reason}")
     if regressions:
         emit("[mutation-kill-rate] REGRESSION against the committed floor:")
         for regression in regressions:
             emit(f"  {regression}")
         if args.github_annotations:
             emit(_annotate("error", "Mutation kill rate regressed", "\n".join(regressions)))
+    if inconclusive:
+        if args.github_annotations:
+            emit(_annotate("error", "Mutation kill rate inconclusive", "\n".join(inconclusive)))
+        return EXIT_FAILED
+    if regressions:
         return EXIT_FAILED
     return EXIT_CLEAN
 

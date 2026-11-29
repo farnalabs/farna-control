@@ -174,7 +174,7 @@ class Outer:
 PROP_BODY_LINE = 22
 
 
-def test_function_scopes_collects_free_functions_methods_and_nested_classes():
+def test_function_scopes_collects_free_functions_and_direct_methods():
     scopes = {scope.qualname: scope for scope in mod.function_scopes(SAMPLE, MODULE)}
 
     assert set(scopes) == {"free", "Outer.method", "Outer.Inner.deep", "Outer.prop", "Outer.helper"}
@@ -191,6 +191,13 @@ def test_function_scopes_marks_decorated_functions_unmutatable_but_keeps_static_
     assert scopes["Outer.prop"].mutmut_eligible is False
     assert scopes["Outer.helper"].mutmut_eligible is True
     assert scopes["free"].mutmut_eligible is True
+
+
+def test_function_scopes_marks_a_nested_class_method_unmutatable():
+    """mutmut never trampolines a nested-class member, so it can never be gated."""
+    scopes = {scope.qualname: scope for scope in mod.function_scopes(SAMPLE, MODULE)}
+
+    assert scopes["Outer.Inner.deep"].mutmut_eligible is False
 
 
 def test_function_scopes_starts_at_the_decorator_so_a_decorator_edit_attributes_to_the_function():
@@ -252,21 +259,26 @@ def test_module_wildcards_match_own_functions_and_methods():
 
 
 # --- pinned against the real mutmut 3 installation -------------------------
-mutmut_templates = pytest.importorskip("mutmut.mutation.trampoline_templates")
-mutmut_format = pytest.importorskip("mutmut.utils.format_utils")
-mutmut_stats = pytest.importorskip("mutmut.stats")
-
-
+#
+# mutmut is not installed for every pure-logic run (it is absent on native
+# Windows, where the harness itself still must be testable), so each of the five
+# constant-pinning tests imports it itself and SKIPS without it. A module-level
+# importorskip would skip the other 72 tests in this file instead.
 def test_class_name_separator_matches_mutmut():
-    assert mod.CLASS_NAME_SEPARATOR == mutmut_templates.CLASS_NAME_SEPARATOR
+    templates = pytest.importorskip("mutmut.mutation.trampoline_templates")
+
+    assert mod.CLASS_NAME_SEPARATOR == templates.CLASS_NAME_SEPARATOR
 
 
 def test_mangled_names_match_mutmut():
+    mutmut_format = pytest.importorskip("mutmut.utils.format_utils")
+
     assert _scope("find_rules", 1, 2).mangled == mutmut_format.make_mutant_key("find_rules")
     assert _scope("Outer.Inner.deep", 1, 2).mangled == mutmut_format.make_mutant_key("deep", "Outer.Inner")
 
 
 def test_mutant_prefix_matches_a_name_mutmut_would_generate():
+    mutmut_format = pytest.importorskip("mutmut.utils.format_utils")
     scope = _scope("Validator.check", 1, 2)
     mutant_name = mutmut_format.get_mutant_name(Path("src/farna/core/graph_validator/rules.py"), f"{scope.mangled}__mutmut_7")
 
@@ -274,7 +286,25 @@ def test_mutant_prefix_matches_a_name_mutmut_would_generate():
 
 
 def test_exit_code_status_table_matches_mutmut():
+    mutmut_stats = pytest.importorskip("mutmut.stats")
+
     assert dict(mod.EXIT_CODE_STATUS) == dict(mutmut_stats.status_by_exit_code)
+
+
+def test_never_mutate_function_names_match_mutmut():
+    """The eligibility mirror starts from this set; drift would gate nothing."""
+    file_mutation = pytest.importorskip("mutmut.mutation.file_mutation")
+
+    assert frozenset(file_mutation.NEVER_MUTATE_FUNCTION_NAMES) == mod.NEVER_MUTATE_FUNCTION_NAMES
+
+
+def test_only_one_eligible_decorator_is_mutmut_eligible():
+    """Mirror mutmut: exactly one bare ``staticmethod``/``classmethod``, else no mutant."""
+    source = "class C:\n    @staticmethod\n    def one():\n        return 1\n\n    @staticmethod\n    @property\n    def two():\n        return 2\n\n    @staticmethod()\n    def three():\n        return 3\n"
+
+    eligible = {scope.qualname: scope.mutmut_eligible for scope in mod.function_scopes(source, MODULE)}
+
+    assert eligible == {"C.one": True, "C.two": False, "C.three": False}
 
 
 # ---------------------------------------------------------------------------
@@ -302,12 +332,6 @@ def test_read_mutant_statuses_fails_closed_on_unreadable_metadata(tmp_path):
 
     with pytest.raises(ValueError, match="unreadable mutant metadata"):
         mod.read_mutant_statuses(mutants)
-
-
-def test_parse_results_output_reads_mutmut_results_lines():
-    text = "    farna.a.x_b__mutmut_1: survived\n    farna.a.x_b__mutmut_2: no tests\nkilled rows are omitted by default\n"
-
-    assert mod.parse_results_output(text) == {"farna.a.x_b__mutmut_1": "survived", "farna.a.x_b__mutmut_2": "no tests"}
 
 
 def test_new_survivors_flags_a_survivor_inside_a_gated_function():
@@ -362,6 +386,80 @@ def test_kill_rate_for_a_package_counts_its_submodules():
     }
 
     assert mod.kill_rate(statuses, mod.module_subtree_prefixes("farna.core.graph_validator")) == (2, 3)
+
+
+# --- the diff-mode verdict: at least one KILL, no undecided mutant ----------
+def _verdict(statuses: dict[str, str], scope: mod.FunctionScope) -> mod.ScopeVerdict:
+    (verdict,) = mod.scope_verdicts(statuses, (scope,))
+    return verdict
+
+
+def test_scope_verdict_is_clean_only_with_a_kill_and_no_undecided_mutant():
+    scope = _scope("a", 1, 2)
+    statuses = {f"{MODULE}.x_a__mutmut_1": "killed", f"{MODULE}.x_a__mutmut_2": "survived"}
+
+    verdict = _verdict(statuses, scope)
+
+    assert verdict.clean is True
+    assert (verdict.mutants, verdict.killed, verdict.decided) == (2, 1, 2)
+
+
+@pytest.mark.parametrize("undecided", ["no tests", "not checked", "timeout", "suspicious", "skipped", "segfault", "check was interrupted by user"])
+def test_scope_verdict_is_inconclusive_on_any_undecided_mutant(undecided):
+    """``no tests`` is a FAIL, never a pass: nothing noticed the change."""
+    scope = _scope("a", 1, 2)
+    statuses = {f"{MODULE}.x_a__mutmut_1": "killed", f"{MODULE}.x_a__mutmut_2": undecided}
+
+    verdict = _verdict(statuses, scope)
+
+    assert verdict.clean is False
+    assert any(undecided in reason for reason in verdict.reasons)
+
+
+def test_scope_verdict_is_inconclusive_when_every_mutant_has_no_tests():
+    """The canonical new-function-without-a-test case must never be clean."""
+    scope = _scope("a", 1, 2)
+    statuses = {f"{MODULE}.x_a__mutmut_1": "no tests", f"{MODULE}.x_a__mutmut_2": "no tests"}
+
+    verdict = _verdict(statuses, scope)
+
+    assert verdict.clean is False
+    assert not verdict.killed
+
+
+def test_scope_verdict_is_inconclusive_when_the_function_resolved_to_zero_mutants():
+    """A gated function mutmut generated nothing for was not measured at all."""
+    verdict = _verdict({}, _scope("a", 1, 2))
+
+    assert verdict.clean is False
+    assert (verdict.mutants, verdict.killed) == (0, 0)
+    assert any("no mutant" in reason for reason in verdict.reasons)
+
+
+def test_scope_verdict_is_inconclusive_when_every_mutant_survived():
+    statuses = {f"{MODULE}.x_a__mutmut_1": "survived", f"{MODULE}.x_a__mutmut_2": "survived"}
+
+    verdict = _verdict(statuses, _scope("a", 1, 2))
+
+    assert verdict.clean is False
+    assert any("no mutant was killed" in reason for reason in verdict.reasons)
+
+
+def test_scope_verdict_ignores_mutants_of_other_functions():
+    scope = _scope("a", 1, 2)
+    statuses = {f"{MODULE}.x_b__mutmut_1": "killed", f"{MODULE}.x_a__mutmut_1": "no tests"}
+
+    verdict = _verdict(statuses, scope)
+
+    assert (verdict.mutants, verdict.killed) == (1, 0)
+    assert verdict.clean is False
+
+
+def test_inconclusive_verdicts_keeps_only_the_unproved_functions():
+    statuses = {"farna.a.x_a__mutmut_1": "killed", "farna.a.x_b__mutmut_1": "no tests"}
+    verdicts = mod.scope_verdicts(statuses, (_scope("a", 1, 2, module="farna.a"), _scope("b", 3, 4, module="farna.a")))
+
+    assert [verdict.scope.qualname for verdict in mod.inconclusive_verdicts(verdicts)] == ["b"]
 
 
 def test_module_subtree_wildcard_matches_the_package_and_its_submodules():
@@ -460,6 +558,7 @@ def test_build_plan_reports_changed_lines_outside_any_function(tmp_path):
     assert plan.scopes == ()
     assert plan.modules == ()
     assert plan.uncovered_lines[SRC] == frozenset({1, 6})
+    assert plan.unmutatable_lines[SRC] == frozenset({1, 6})
 
 
 def test_build_plan_keeps_changed_files_outside_the_mutmut_surface_as_reported_not_gated(tmp_path):
@@ -488,6 +587,26 @@ def test_build_plan_reports_a_decorated_function_mutmut_cannot_mutate(tmp_path):
     assert plan.scopes == ()
     assert plan.modules == ()
     assert [(scope.qualname, scope.mutmut_eligible) for scope in plan.unmutatable] == [("Outer.prop", False)]
+
+
+def test_build_plan_reports_nested_class_changes_as_unmutatable_not_gated(tmp_path):
+    _write(tmp_path, SRC, SAMPLE)
+    deep_body_line = next(line for line, text in enumerate(SAMPLE.splitlines(), start=1) if text.strip() == "return 2")
+
+    plan = mod.build_plan({SRC: frozenset({deep_body_line})}, repo_root=tmp_path, surface=("src/farna/core/graph_validator/*",))
+
+    assert plan.scopes == ()
+    assert plan.modules == ()
+    assert [(scope.qualname, scope.mutmut_eligible) for scope in plan.unmutatable] == [("Outer.Inner.deep", False)]
+
+
+def test_build_plan_reports_uncovered_lines_even_when_another_line_hits_a_function(tmp_path):
+    _write(tmp_path, SRC, SAMPLE)
+
+    plan = mod.build_plan({SRC: frozenset({1, 5})}, repo_root=tmp_path, surface=("src/farna/core/graph_validator/*",))
+
+    assert [scope.qualname for scope in plan.scopes] == ["free"]
+    assert plan.uncovered_lines[SRC] == frozenset({1})
 
 
 # ---------------------------------------------------------------------------
@@ -596,14 +715,115 @@ def test_run_diff_fails_closed_when_the_diff_cannot_be_parsed(monkeypatch):
     assert any("FAILED CLOSED" in line for line in lines)
 
 
-def test_run_diff_passes_with_nothing_to_run(monkeypatch, tmp_path):
+def test_run_diff_reports_nothing_in_surface_as_not_applicable_not_a_pass(monkeypatch, tmp_path):
+    """An empty diff measured nothing: exit 0 is honest only if it SAYS so."""
     repo = _synthetic_repo(tmp_path)
     monkeypatch.setattr(mod, "_git_diff", lambda base, *, repo_root: "")
     report = tmp_path / "report.json"
-    _lines, emit = _collect()
+    lines, emit = _collect()
+
+    assert mod.run_diff(_Args(repo_root=str(repo), json_out=str(report), github_annotations=True), emit=emit) == mod.EXIT_CLEAN
+    payload = json.loads(report.read_text(encoding="utf-8"))
+    assert payload["modules"] == []
+    assert payload["disposition"] == "nothing-in-surface"
+    assert any("NOTHING IN SURFACE" in line for line in lines)
+    assert any("measured nothing" in line for line in lines)
+    assert any("::notice title=Mutation diff not applicable" in line for line in lines)
+
+
+def test_run_diff_flags_in_surface_changes_outside_only_mutate_as_unmeasured(monkeypatch, tmp_path):
+    """A green check over zero measured mutants must never read as a pass."""
+    repo = _synthetic_repo(tmp_path)
+    _write(repo, "backend/src/farna/api/routes/agents.py", "def handler():\n    return 1\n")
+    monkeypatch.setattr(mod, "_git_diff", lambda base, *, repo_root: _diff("@@ -2,0 +2,1 @@", path="backend/src/farna/api/routes/agents.py"))
+    report = tmp_path / "report.json"
+    lines, emit = _collect()
 
     assert mod.run_diff(_Args(repo_root=str(repo), json_out=str(report)), emit=emit) == mod.EXIT_CLEAN
-    assert json.loads(report.read_text(encoding="utf-8"))["modules"] == []
+    payload = json.loads(report.read_text(encoding="utf-8"))
+    assert payload["outside_surface"] == ["backend/src/farna/api/routes/agents.py"]
+    assert payload["disposition"] == "nothing-in-surface"
+    assert any("NOT MEASURED by this gate" in line for line in lines)
+
+
+def test_run_diff_fails_closed_when_an_in_surface_change_resolves_to_no_mutatable_function(monkeypatch, tmp_path):
+    """Module-level lines are unmutatable: gating them would measure nothing."""
+    repo = _synthetic_repo(tmp_path)
+    monkeypatch.setattr(mod, "_git_diff", lambda base, *, repo_root: _diff("@@ -1,0 +1,1 @@"))
+    lines, emit = _collect()
+
+    assert mod.run_diff(_Args(repo_root=str(repo)), emit=emit) == mod.EXIT_FAILED
+    assert any("unmutatable" in line for line in lines)
+    assert any("inconclusive, not clean" in line for line in lines)
+
+
+def test_run_diff_never_gates_a_nested_class_method(monkeypatch, tmp_path):
+    repo = _synthetic_repo(tmp_path)
+    deep_body_line = next(line for line, text in enumerate(SAMPLE.splitlines(), start=1) if text.strip() == "return 2")
+    monkeypatch.setattr(mod, "_git_diff", lambda base, *, repo_root: _diff(f"@@ -{deep_body_line},0 +{deep_body_line},1 @@"))
+    report = tmp_path / "report.json"
+    lines, emit = _collect()
+
+    assert mod.run_diff(_Args(repo_root=str(repo), json_out=str(report)), emit=emit) == mod.EXIT_FAILED
+    payload = json.loads(report.read_text(encoding="utf-8"))
+    assert payload["gated_functions"] == []
+    assert [entry["qualname"] for entry in payload["unmutatable_functions"]] == ["Outer.Inner.deep"]
+    assert any("Outer.Inner.deep" in line and "unmutatable" in line for line in lines)
+
+
+def test_run_diff_fails_when_a_changed_function_only_has_no_tests_mutants(monkeypatch, tmp_path):
+    """mutmut exit 33 (``no tests``) for a changed function is a fail, not a pass."""
+    repo = _synthetic_repo(tmp_path)
+    monkeypatch.setattr(mod, "_git_diff", lambda base, *, repo_root: _diff("@@ -5,0 +5,1 @@"))
+    monkeypatch.setattr(mod, "_run_modules", _fake_run)
+    monkeypatch.setattr(mod, "read_mutant_statuses", lambda mutants_dir: {FREE_SURVIVOR: "no tests", f"{FREE_PREFIX}free__mutmut_2": "no tests"})
+    report = tmp_path / "report.json"
+    lines, emit = _collect()
+
+    exit_code = mod.run_diff(_Args(repo_root=str(repo), json_out=str(report), github_annotations=True), emit=emit)
+
+    assert exit_code == mod.EXIT_FAILED
+    payload = json.loads(report.read_text(encoding="utf-8"))
+    assert payload["disposition"] == "inconclusive"
+    assert payload["new_survivors"] == []
+    assert payload["gated_function_verdicts"][0]["clean"] is False
+    assert any("INCONCLUSIVE" in line and "no tests" in line for line in lines)
+    assert any("::warning title=Mutation diff inconclusive" in line for line in lines)
+
+
+def test_run_diff_fails_when_every_mutant_is_only_not_checked(monkeypatch, tmp_path):
+    """mutmut writes every generated key with ``None`` at generation time.
+
+    An all-``not checked`` map is therefore NON-EMPTY, so an emptiness check
+    alone passes a run that decided nothing. No decided status must fail closed.
+    """
+    repo = _synthetic_repo(tmp_path)
+    monkeypatch.setattr(mod, "_git_diff", lambda base, *, repo_root: _diff("@@ -5,0 +5,1 @@"))
+    monkeypatch.setattr(mod, "_run_modules", _fake_run)
+    monkeypatch.setattr(mod, "read_mutant_statuses", lambda mutants_dir: {FREE_SURVIVOR: "not checked", f"{FREE_PREFIX}free__mutmut_2": "not checked"})
+    report = tmp_path / "report.json"
+    lines, emit = _collect()
+
+    exit_code = mod.run_diff(_Args(repo_root=str(repo), json_out=str(report)), emit=emit)
+
+    assert exit_code == mod.EXIT_FAILED
+    payload = json.loads(report.read_text(encoding="utf-8"))
+    assert payload["mutants_in_scope"] == 2
+    assert payload["decided_mutants_in_scope"] == 0
+    assert payload["disposition"] == "inconclusive"
+    assert any("not checked" in line for line in lines)
+
+
+def test_run_diff_fails_when_a_changed_function_resolved_to_zero_mutants(monkeypatch, tmp_path):
+    repo = _synthetic_repo(tmp_path)
+    monkeypatch.setattr(mod, "_git_diff", lambda base, *, repo_root: _diff("@@ -5,0 +5,1 @@"))
+    monkeypatch.setattr(mod, "_run_modules", _fake_run)
+    # Statuses for an untouched function only: the gated one generated nothing.
+    monkeypatch.setattr(mod, "read_mutant_statuses", lambda mutants_dir: {f"{MODULE}.x_other__mutmut_1": "killed"})
+    lines, emit = _collect()
+
+    assert mod.run_diff(_Args(repo_root=str(repo)), emit=emit) == mod.EXIT_FAILED
+    assert any("generated no mutant for this function" in line for line in lines)
 
 
 def test_run_diff_maps_a_real_diff_to_the_changed_function(monkeypatch, tmp_path):
@@ -631,7 +851,12 @@ def test_run_diff_fails_naming_a_synthetic_new_survivor(monkeypatch, tmp_path):
     assert any(FREE_SURVIVOR in line for line in lines)
     assert any("NEW SURVIVORS in changed functions: 1" in line for line in lines)
     assert any("::warning title=Mutation survivors" in line for line in lines)
-    assert json.loads(report.read_text(encoding="utf-8"))["new_survivors"] == [FREE_SURVIVOR]
+    payload = json.loads(report.read_text(encoding="utf-8"))
+    assert payload["new_survivors"] == [FREE_SURVIVOR]
+    # The report says whether a failure blocks the merge, so a consumer of the
+    # JSON can tell an advisory red from a blocking red.
+    assert payload["blocking"] is False
+    assert payload["disposition"] == "failed"
 
 
 def test_run_diff_does_not_flag_a_survivor_outside_the_changed_function(monkeypatch, tmp_path):
@@ -649,7 +874,7 @@ def test_run_diff_annotates_as_error_when_blocking(monkeypatch, tmp_path):
     repo = _synthetic_repo(tmp_path)
     monkeypatch.setattr(mod, "_git_diff", lambda base, *, repo_root: _diff("@@ -5,0 +5,1 @@"))
     monkeypatch.setattr(mod, "_run_modules", _fake_run)
-    monkeypatch.setattr(mod, "read_mutant_statuses", lambda mutants_dir: {FREE_SURVIVOR: "survived"})
+    monkeypatch.setattr(mod, "read_mutant_statuses", lambda mutants_dir: {FREE_SURVIVOR: "survived", f"{FREE_PREFIX}free__mutmut_2": "killed"})
     lines, emit = _collect()
 
     mod.run_diff(_Args(repo_root=str(repo), github_annotations=True, blocking=True), emit=emit)
@@ -657,8 +882,20 @@ def test_run_diff_annotates_as_error_when_blocking(monkeypatch, tmp_path):
     assert any("::error title=Mutation survivors" in line for line in lines)
 
 
-def test_run_diff_accepts_a_survivor_that_is_in_the_baseline(monkeypatch, tmp_path):
+def test_run_diff_reports_blocking_true_under_a_blocking_run(monkeypatch, tmp_path):
     repo = _synthetic_repo(tmp_path)
+    monkeypatch.setattr(mod, "_git_diff", lambda base, *, repo_root: _diff("@@ -5,0 +5,1 @@"))
+    monkeypatch.setattr(mod, "_run_modules", _fake_run)
+    monkeypatch.setattr(mod, "read_mutant_statuses", lambda mutants_dir: {FREE_SURVIVOR: "survived", f"{FREE_PREFIX}free__mutmut_2": "killed"})
+    report = tmp_path / "report.json"
+    _lines, emit = _collect()
+
+    mod.run_diff(_Args(repo_root=str(repo), json_out=str(report), blocking=True), emit=emit)
+
+    assert json.loads(report.read_text(encoding="utf-8"))["blocking"] is True
+
+
+def _baseline_allowing_the_free_survivor(repo: Path) -> None:
     _write(
         repo,
         mod.DEFAULT_BASELINE,
@@ -670,13 +907,31 @@ def test_run_diff_accepts_a_survivor_that_is_in_the_baseline(monkeypatch, tmp_pa
             }
         ),
     )
+
+
+def test_run_diff_accepts_a_baselined_survivor_when_the_function_also_has_a_kill(monkeypatch, tmp_path):
+    repo = _synthetic_repo(tmp_path)
+    _baseline_allowing_the_free_survivor(repo)
+    monkeypatch.setattr(mod, "_git_diff", lambda base, *, repo_root: _diff("@@ -5,0 +5,1 @@"))
+    monkeypatch.setattr(mod, "_run_modules", _fake_run)
+    monkeypatch.setattr(mod, "read_mutant_statuses", lambda mutants_dir: {FREE_SURVIVOR: "survived", f"{FREE_PREFIX}free__mutmut_2": "killed"})
+    lines, emit = _collect()
+
+    assert mod.run_diff(_Args(repo_root=str(repo)), emit=emit) == mod.EXIT_CLEAN
+    assert any("(allowed) " + FREE_SURVIVOR in line for line in lines)
+
+
+def test_run_diff_fails_when_the_only_mutant_is_a_baselined_survivor(monkeypatch, tmp_path):
+    """A reviewed survivor is tolerated, but it is not proof the change is tested."""
+    repo = _synthetic_repo(tmp_path)
+    _baseline_allowing_the_free_survivor(repo)
     monkeypatch.setattr(mod, "_git_diff", lambda base, *, repo_root: _diff("@@ -5,0 +5,1 @@"))
     monkeypatch.setattr(mod, "_run_modules", _fake_run)
     monkeypatch.setattr(mod, "read_mutant_statuses", lambda mutants_dir: {FREE_SURVIVOR: "survived"})
     lines, emit = _collect()
 
-    assert mod.run_diff(_Args(repo_root=str(repo)), emit=emit) == mod.EXIT_CLEAN
-    assert any("(allowed) " + FREE_SURVIVOR in line for line in lines)
+    assert mod.run_diff(_Args(repo_root=str(repo)), emit=emit) == mod.EXIT_FAILED
+    assert any("no mutant was killed" in line for line in lines)
 
 
 def test_run_diff_treats_an_exhausted_budget_as_inconclusive(monkeypatch, tmp_path):
@@ -737,6 +992,27 @@ def test_run_kill_rate_fails_on_a_regression_against_the_floor(monkeypatch):
     assert mod.run_kill_rate(_Args(kill_rate=True, modules="farna.db.rls", github_annotations=True), emit=emit) == mod.EXIT_FAILED
     assert any("REGRESSION" in line for line in lines)
     assert any("::error title=Mutation kill rate regressed" in line for line in lines)
+
+
+def test_run_kill_rate_fails_closed_when_status_map_is_empty(monkeypatch):
+    monkeypatch.setattr(mod, "load_baseline", lambda text, *, source="baseline": mod.MutationBaseline(survivors=frozenset(), kill_rate={"farna.db.rls": 0.5}))
+    monkeypatch.setattr(mod, "_run_modules", _fake_run)
+    monkeypatch.setattr(mod, "read_mutant_statuses", lambda mutants_dir: {})
+    lines, emit = _collect()
+
+    assert mod.run_kill_rate(_Args(kill_rate=True, modules="farna.db.rls"), emit=emit) == mod.EXIT_FAILED
+    assert any("no statuses" in line for line in lines)
+
+
+def test_run_kill_rate_marks_a_zero_measured_module_inconclusive(monkeypatch):
+    monkeypatch.setattr(mod, "load_baseline", lambda text, *, source="baseline": mod.MutationBaseline(survivors=frozenset(), kill_rate={"farna.db.rls": 0.5}))
+    monkeypatch.setattr(mod, "_run_modules", _fake_run)
+    monkeypatch.setattr(mod, "read_mutant_statuses", lambda mutants_dir: {"farna.core.license.x_a__mutmut_1": "killed"})
+    lines, emit = _collect()
+
+    assert mod.run_kill_rate(_Args(kill_rate=True, modules="farna.db.rls"), emit=emit) == mod.EXIT_FAILED
+    assert any("| n/a |" in line and "INCONCLUSIVE" in line for line in lines)
+    assert any("no measured mutants" in line for line in lines)
 
 
 # ---------------------------------------------------------------------------

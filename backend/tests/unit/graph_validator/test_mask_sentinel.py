@@ -25,7 +25,13 @@ def test_format_path_renders_index_then_nested_key() -> None:
 
 
 def test_format_path_of_empty_path_is_empty_string() -> None:
-    assert not format_mask_sentinel_path(())
+    """Exact ``""``, not merely falsy: ``rendered = "" -> None`` must be killed.
+
+    ``assert not format_mask_sentinel_path(())`` accepted ``None`` (mutmut found
+    that survivor), so the mutation "initialise the accumulator to None" passed
+    the suite. The renderer's contract is a str, so the test pins the str.
+    """
+    assert format_mask_sentinel_path(()) == ""
 
 
 def test_describe_scalar_field_value_uses_value_wording() -> None:
@@ -37,7 +43,8 @@ def test_describe_scalar_field_value_uses_value_wording() -> None:
     assert "sub-node 'n1'" in detail
     assert "'env_vars'" in detail
     assert "value" in detail
-    assert not MaskSentinelFinding(node_id="n1", field="env_vars", path=()).key
+    # ``key`` delegates to the path renderer, so pin the str here too.
+    assert MaskSentinelFinding(node_id="n1", field="env_vars", path=()).key == ""
 
 
 def test_describe_keyed_value_names_the_key() -> None:

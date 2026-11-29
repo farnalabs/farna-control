@@ -17,7 +17,7 @@ original - so an absolute score measures as much noise as signal. The controls a
 
 Both are driven by `scripts/run_diff_mutation.py`. The gate is **advisory until
 the repository variable `MUTATION_DIFF_BLOCKING` is set** (see
-[Advisory to blocking](#advisory-to-blocking)).
+[Advisory to blocking](#4-advisory-to-blocking)).
 
 ---
 
@@ -32,11 +32,15 @@ independently unit-tested in `backend/tests/unit/scripts/test_run_diff_mutation.
    attributes to that function. A hunk header that cannot be parsed, or output that
    is not a diff at all, **fails closed** - never a silent pass.
 2. **lines -> enclosing functions.** The *current* file is parsed with `ast`, and
-   function spans are collected exactly the way mutmut 3 walks a module: module
-   body, recursing only into class bodies. A function nested inside another
-   function is not its own unit - mutmut mutates it as part of the enclosing
-   function's trampoline - so it is not a scope of its own. A span starts at the
-   first decorator, so editing a decorator attributes to the decorated function.
+   function spans are collected exactly the way mutmut 3 walks a module:
+   module-level functions, and the DIRECT methods of a top-level class. A
+   function nested inside another function is not its own unit - mutmut mutates
+   it as part of the enclosing function's trampoline - so it is not a scope of
+   its own. A span starts at the first decorator, so editing a decorator
+   attributes to the decorated function. A function is only gated when mutmut
+   would actually mutate it: no decorator, or exactly one `@staticmethod` /
+   `@classmethod`. A method of a **nested class** is never gated, because mutmut
+   does not trampoline nested-class members at all.
 3. **function -> mutant key prefix.** A mutant's key is
    `<module>.<mangled function name>__mutmut_<n>`, where the mangled name is
    `x_<fn>` for a module-level function and `x\u01c1<Class>\u01c1<fn>` for a
@@ -50,14 +54,45 @@ independently unit-tested in `backend/tests/unit/scripts/test_run_diff_mutation.
    survivor is *new* when it falls inside a changed function's prefix and is not
    listed in the reviewed baseline.
 
-Two honest limits are reported, never hidden:
+Three honest limits are reported, never hidden:
 
 - **Changes outside a function** (module constants, imports, decorators on
-  unmodified functions) generate no mutant at all. The run says so per file.
-- **Functions mutmut never mutates** - anything decorated other than
+  unmodified functions) generate no mutant at all. They are reported as
+  `unmutatable_lines` per file, never silently dropped.
+- **Functions mutmut never mutates** - anything decorated other than exactly one
   `@staticmethod`/`@classmethod` (so `@property`, `@lru_cache`, route decorators),
-  and `__getattribute__`/`__setattr__`/`__new__` - cannot be gated. The run names
-  them too.
+  any member of a nested class, and `__getattribute__`/`__setattr__`/`__new__` -
+  cannot be gated. They are reported as `unmutatable_functions`.
+- **Changes outside `only_mutate`** are listed as `outside_surface`: the check
+  did not measure them. See [what a green run means](#11-what-a-green-run-means).
+
+### 1.1 What a green run means
+
+A gated function is **clean only when at least one of its mutants was killed and
+every mutant mutmut recorded for it is a real verdict** (`killed` or
+`survived`). Everything else is inconclusive and exits 1:
+
+| verdict mutmut recorded | meaning | gate |
+| --- | --- | --- |
+| `killed` | a test noticed the mutation | counts as proof |
+| `survived` | no test noticed the mutation | new survivor, unless reviewed in the baseline |
+| `no tests` (exit 33) | no selected test covers the function | **fail** |
+| `not checked` (exit `None`) | written at generation time and never run | **fail** |
+| `timeout`, `suspicious`, `skipped`, `segfault` | no usable verdict | **fail** |
+| no mutant at all | mutmut generated nothing for the function | **fail** |
+
+`no tests` is a **fail, not a pass**. A brand-new function with no test added is
+exactly the case this gate exists to catch, and it is the case a "did anything
+survive?" check cannot see: nothing survived because nothing ran.
+
+Two more outcomes are not passes either, and the JSON report says so in its
+`disposition` field:
+
+- `nothing-in-surface` - nothing changed inside `only_mutate`. The check is
+  **not applicable**, not green: the job still exits 0 (there is no defect to
+  report) but emits a `::notice` and a log line saying it measured nothing.
+- `inconclusive` - an in-surface change resolved to no mutatable function (for
+  example only module-level lines, or only a nested-class method). Exits 1.
 
 The scope of the gate is the *mutable surface* from `backend/pyproject.toml`:
 
@@ -85,7 +120,7 @@ on the ticket.
 ## 2. The budget
 
 The gate runs with a **12-minute wall-clock budget** (`--budget-minutes`, enforced
-range 10-15). The budget covers everything mutmut does, on a cold CI cache:
+range 10-15). The budget covers the entire mutmut subprocess, including generation, test-selection stats, and the scoped mutant run, on a cold CI cache:
 
 | phase | measured on 4 vCPU (Linux) |
 | --- | --- |
@@ -118,8 +153,8 @@ request (fewer changed functions) rather than raise the budget past 15 minutes.
     }
   },
   "kill_rate": {
-    "farna.core.graph_validator": {"min_rate": 0.65, "ticket": "FAR-2706", "reviewed": "2026-11-29"},
-    "farna.db.rls": {"min_rate": 0.65, "ticket": "FAR-2706", "reviewed": "2026-11-29"}
+    "farna.core.graph_validator": {"min_rate": 0.79, "ticket": "FAR-2706", "reviewed": "2026-11-29"},
+    "farna.db.rls": {"min_rate": 0.68, "ticket": "FAR-2706", "reviewed": "2026-11-29"}
   }
 }
 ```
@@ -152,8 +187,12 @@ variables > Actions > Variables), default unset.
 
 | value | behaviour |
 | --- | --- |
-| unset / any other value | job runs, annotates every new survivor, and reports its true result; its failure does not block the pull request |
-| `true` | a new survivor is a blocking failure |
+| unset / any other value | job runs, annotates every new survivor and every inconclusive changed function, and reports its true result; its failure does not block the pull request |
+| `true` | a new survivor or an inconclusive changed function is a blocking failure |
+
+The workflow check is named neutrally ("Mutation diff (changed functions in
+scope)"), because its name must never assert a result: a green run over a change
+outside `only_mutate` measured nothing, and the job summary says so.
 
 The flip is a deliberate decision, not a default:
 
@@ -163,8 +202,9 @@ The flip is a deliberate decision, not a default:
 2. Confirm the observed false-positive rate is zero (an equivalent mutant the
    triage missed shows up as repeated baseline growth).
 3. Set `MUTATION_DIFF_BLOCKING=true` and announce it. From then on, a new survivor
-   blocks; budget exhaustion (exit 2) blocks too, which is why the surface is kept
-   small enough to finish.
+   blocks, and so does an inconclusive changed function (`no tests`, `not checked`,
+   `timeout`, `suspicious`, or no kill at all); budget exhaustion (exit 2) blocks
+   too, which is why the surface is kept small enough to finish.
 
 The workflow uses `continue-on-error` gated on that variable, which is the one
 deliberate exception to `.semgrep/continue-on-error-in-ci.yaml`: the failure is not
@@ -183,7 +223,9 @@ killed / (killed + survived + timeout + suspicious + segfault)
 
 `no tests`, `skipped` and `not checked` are excluded from the denominator: those
 mutants never had a test to run, and counting them would let an untested module
-look strong. Raise a floor when the suite improves; it can never be lowered.
+look strong. A module with no statuses fails closed; a module with zero measured
+mutants is reported as inconclusive and is not scored as `0.0`. Raise a floor
+when the suite improves; it can never be lowered.
 
 ## 6. Running it locally
 
@@ -204,8 +246,14 @@ uv run --no-build --no-sync mutmut show <mutant-name>
 ```
 
 mutmut 3 refuses to run on native Windows; use WSL or the Linux CI runner. Exit
-codes: `0` clean, `1` new survivor / regression / fail-closed error, `2` budget
-exhausted (inconclusive), `3` configuration error.
+codes: `0` clean, `1` new survivor / inconclusive changed function / regression /
+fail-closed error, `2` budget exhausted (inconclusive), `3` configuration error.
+
+The JSON report (`--json-out`) carries `disposition` (`measured`,
+`nothing-in-surface`, `inconclusive` or `failed`), `blocking` (what the repository
+variable made the run), the per-function verdicts, `inconclusive` reasons,
+`unmutatable_functions` and `unmutatable_lines`. A `0` with
+`"disposition": "nothing-in-surface"` means the check measured nothing.
 
 ## 7. Explicit non-goals
 
