@@ -74,8 +74,8 @@ DEFAULT_REPORT = REPO_ROOT / "contract-goldens" / "report.json"
 #: already read and write that path directly, so Sonar's path-traversal taint
 #: flows below are false positives - the same class suppressed the same way in
 #: ``scripts/validate_release_tag.py``, ``scripts/render_validation_compose.py``
-#: and ``.github/scripts/deploy_run_attempts.py``. Each sink carries a NOSONAR
-#: marker with its rule key.
+#: and ``.github/scripts/deploy_run_attempts.py``. Each sink carries an inline
+#: suppression marker followed by the rule key it covers.
 
 GOLDEN_SCHEMA_VERSION = 1
 VOLATILE = "<volatile>"
@@ -1339,7 +1339,7 @@ def _record_one(
     return 0
 
 
-def _dry_run(probes: list[dict[str, Any]], defaults: dict[str, Any], manifest: dict[str, Any]) -> int:
+def _dry_run(probes: list[dict[str, Any]], manifest: dict[str, Any]) -> int:
     for probe in probes:
         key = _golden_key(probe["id"], probe["operation"])
         request = probe["request"]
@@ -1460,7 +1460,7 @@ def main(argv: list[str] | None = None) -> int:
         return manifest
 
     if args.dry_run:
-        return _dry_run(probes, defaults, manifest)
+        return _dry_run(probes, manifest)
 
     deadline = time.monotonic() + float(defaults.get("deadline_seconds", 1500))
 
