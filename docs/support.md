@@ -130,11 +130,12 @@ you knowing a configured public base URL.
 error 7c1d2e3f-4a5b-6c7d-8e9f-0a1b2c3d4e5f · fingerprint 9f8e7d6c5b4a · level error · count 42 · source backend
 ```
 
-**A failed install** (printed as the installer's last output):
+**A failed install** (printed as the installer's last output; the release assets
+are the authority for the version, shown here as `<X.Y.Z>`):
 
 ```text
 ----- Farna Control install failed: support reference 4f2a91c0 -----
-  Install target   : bundle-v0.3.324 (linux-x86_64)
+  Install target   : bundle-v<X.Y.Z> (linux-x86_64)
   Failing stage    : verify
   Install log      : /home/you/.local/state/farna-control/install-20261102T101500Z-4f2a91c0.log
   Support reference: 4f2a91c0
