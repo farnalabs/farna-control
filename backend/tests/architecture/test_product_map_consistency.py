@@ -75,11 +75,26 @@ NON_PRODUCT_ROUTES = frozenset({"login", "org-login", "auth-callback", "not-foun
 #: after the routes array (``scrollBehavior``, guards) is non-route and must
 #: not be parsed. A route is a page when its block carries a ``component:``
 #: and a pure alias when it only carries a ``redirect:``.
+#:
+#: Route groups may be extracted into a sibling module and SPREAD into the
+#: routes array (``...agentRoutes`` / ``...lifecycleMapRoutes``) to keep
+#: ``index.ts`` under its complexity budget. Those modules declare records at a
+#: shallower base indent (the record opens at two spaces, its properties at
+#: four), so each module's source is re-indented by two to match ``index.ts``'s
+#: six-space convention before the same scanner runs. Without this the
+#: extracted routes read as absent and every manifest-route assertion fails.
 _PATH_INDENT = r"^\s{6,}path: "
 _ROUTE_BLOCK_START = re.compile(_PATH_INDENT + r"'[^']*'", re.MULTILINE)
 _ROUTE_NAME = re.compile(r"^\s{6,}name: '([^']+)'", re.MULTILINE)
 _HAS_COMPONENT = re.compile(r"^\s{6,}component:", re.MULTILINE)
 _IS_REDIRECT = re.compile(r"^\s{6,}redirect:", re.MULTILINE)
+
+#: A spread route group (``...agentRoutes,``) and the local name -> module path
+#: import that binds it. Only ``./``-relative imports are followed: a spread of
+#: anything else (a helper, a re-export) is left to the route scanner's own
+#: blindness rather than silently pulling unrelated source in.
+_SPREAD_GROUP = re.compile(r"^\s{4,}\.\.\.([A-Za-z_$][\w$]*),\s*$", re.MULTILINE)
+_GROUP_IMPORT = re.compile(r"^import\s+([A-Za-z_$][\w$]*)\s+from\s+'(\.[^']+)'\s*$", re.MULTILINE)
 
 #: Static ``data-testid`` literals contributing to each element inventory are
 #: qualified with the exact attribute form they must appear as in the sources.
@@ -142,9 +157,25 @@ _TESTID_TERNARY = re.compile(
 _DATA_TEST_ID_TYPO = re.compile(r"data-test-id\s*=")
 
 
+def _spread_group_texts(router_text: str) -> list[str]:
+    """Return the source of each route module spread into the routes array."""
+    imports = dict(_GROUP_IMPORT.findall(ROUTER_PATH.read_text(encoding="utf-8")))
+    texts: list[str] = []
+    for local_name in _SPREAD_GROUP.findall(router_text):
+        relative = imports.get(local_name)
+        if relative is None:
+            continue
+        module_path = (ROUTER_PATH.parent / f"{relative}.ts").resolve()
+        if not module_path.is_file():
+            continue
+        module_text = module_path.read_text(encoding="utf-8")
+        texts.append("\n".join("  " + line if line else line for line in module_text.splitlines()))
+    return texts
+
+
 def _routes_text() -> str:
-    text = ROUTER_PATH.read_text(encoding="utf-8")
-    return text.split("scrollBehavior", 1)[0]
+    text = ROUTER_PATH.read_text(encoding="utf-8").split("scrollBehavior", 1)[0]
+    return "\n".join([text, *_spread_group_texts(text)])
 
 
 def _named_routes() -> dict[str, dict[str, bool]]:
