@@ -213,10 +213,43 @@ configured a signing key cannot emit signed evidence.
 The `POST /api/v1/webhooks/stripe` webhook verifies the `Stripe-Signature`
 header (HMAC-SHA256 over `t=<timestamp>.<body>` with the webhook secret,
 ±300s replay window), then idempotently generates an Ed25519-signed
-team license and emails it to the customer on their first successful
-payment (`invoice.paid`). `checkout.session.completed` is treated as a pure
+team license and emails it to the customer on each paid invoice that buys a
+term (`invoice.paid`). `checkout.session.completed` is treated as a pure
 ack and never fulfils, so a single card-paid purchase (which emits both
 events) issues exactly one license.
+
+Which invoices issue a license is decided by the invoice's `billing_reason`:
+
+- `subscription_cycle` (renewal): the key covers exactly the period on the
+  invoice's non-proration subscription line and renews automatically. The
+  `starts_at` chosen at the first purchase is ignored. If the invoice carries
+  no single usable line period (or one longer than 400 days), the answer is 422
+  `renewal_period_unusable` and no key is issued.
+- `subscription_update`, `subscription_threshold`,
+  `automatic_pending_invoice_item_invoice`, `upcoming`: no key is issued. The
+  event is acknowledged and the operator is asked to check it.
+- Any other value, or none: a first purchase with a 12-month term. A chosen
+  `starts_at` must not be earlier than the day of payment (UTC), nor more than
+  90 days after the date of payment in Pacific/Auckland, the calendar the
+  website checkout offers dates from (422 otherwise). A full date-time is
+  compared as an instant. The key renews automatically if the invoice names a
+  subscription (`parent.subscription_details.subscription`, or the top-level
+  `subscription` of Stripe API versions before 2025-03-31); otherwise it is
+  marked for manual renewal.
+
+The webhook answers 2xx for a paid purchase only once the key email has been
+accepted by the SMTP server, so keep `SMTP_*` configured. If the key cannot be
+generated or sent it answers 503 `licence_not_delivered`; Stripe then
+redelivers the event (for up to three days in live mode) and each redelivery
+tries again. It answers 503 `fulfilment_in_progress` when an attempt takes
+longer than 10 seconds (it keeps running) or another delivery of the same event
+is in flight. Delivery is at least once: a process that stops between the SMTP
+send and recording it can send the same purchase's email again. Run Redis so
+this record survives restarts and is shared between processes. If Redis is
+unavailable, the process records the delivery itself and keeps honouring that
+record after Redis returns, but other processes and restarts do not see it. An invoice with
+no customer email is acknowledged with 200 (a redelivery cannot add one) and
+raises an operator alert; that customer must be fulfilled manually.
 
 Fulfilment is separate from operator alerting. Every commercially meaningful
 event additionally emails `ALERT_EMAIL_TO`: `invoice.paid` (which reads as a
@@ -227,9 +260,12 @@ and `radar.early_fraud_warning.created`. Alerts reuse the SMTP configuration
 below (`SMTP_HOST`, `SMTP_PORT`, `SMTP_USERNAME`, `SMTP_PASSWORD`,
 `EMAIL_FROM`, `ALERT_EMAIL_TO`), are deduplicated by Stripe event id, and are
 skipped for test-mode events (`livemode: false`) and for any environment the
-`ALERT_ENVIRONMENTS` allowlist excludes. A delivery failure never fails the
-webhook – it is logged with the event id and type and the endpoint still
-returns 200. Alerts can only fire for events Stripe actually delivers, so the
+`ALERT_ENVIRONMENTS` allowlist excludes. An alert delivery failure never
+changes the webhook's answer – it is logged with the event id and type. The
+`invoice.paid` alert follows the outcome: it reads as a sale only once the
+purchase is delivered, while a paid invoice that left no delivered key raises
+an `ACTION REQUIRED` alert, sent once per event; if that one cannot be sent it
+is logged at error level (`stripe.alert.action_required_not_sent`). Alerts can only fire for events Stripe actually delivers, so the
 endpoint's subscription in the Stripe dashboard must cover them; an unknown or
 unsubscribed event type is logged and acknowledged without an alert.
 
@@ -542,7 +578,7 @@ LOAD.
 | `FARNA_CONTROL_SEED_DEMO_ORGS` | No | `false` | Seed demo organizations with signed licenses on boot (gated framework) |
 | `FARNA_CONTROL_PRODUCT_ANALYTICS_ENDPOINT_URL` | No | `""` | Endpoint URL for opt-in aggregate product analytics. Empty disables. |
 | `FARNA_CONTROL_PRODUCT_ANALYTICS_INSTANCE_SECRET` | No | `""` | Instance secret for HMAC signing product analytics. Empty disables delivery, except on a native single-install: the launcher mints a 32-byte hex secret on first boot and persists it whenever an endpoint is configured, so an empty value here means no endpoint was configured. |
-| `FARNA_CONTROL_PRODUCT_ANALYTICS_ENABLED` | No | unset | Explicit instance-level product-analytics switch (`1`/`true`/`yes` = ON; `false`/`0`/`no` = OFF; a set-but-blank value reads OFF). `core/product_analytics/consent.resolve_instance_analytics_switch` resolves it in this order, first match wins: (1) the stored `system_config.product_analytics_enabled` value, written or cleared by a system admin via `PUT /api/v1/product-analytics/instance-switch` (or the switch on `/admin/product-analytics`); (2) this variable, honored only when no stored value exists; (3) the installed license's `product_analytics_required` claim, which sets the default ON; (4) otherwise OFF. An explicit operator value always wins – including OFF over a license that requires analytics – because the license claim is a partner expectation (a contractual default), never a control. `GET /api/v1/product-analytics/transparency` reports the effective switch and its source (`operator` / `environment` / `licence` / `default`), so an operator can always see why analytics is on and turn it off. Analytics never changes an organization's plan or tier. `FARNA_CONTROL_PRODUCT_ANALYTICS_ENDPOINT_URL` and `FARNA_CONTROL_PRODUCT_ANALYTICS_INSTANCE_SECRET` are the transport settings alongside this switch: either being empty disables delivery; on a native single-install with an endpoint configured, the launcher mints the secret on first boot. The bundled installers (`scripts/install.sh`, `scripts/macos/install.sh`, `deploy/windows/`) offer this opt-in **once**, during first-run setup, default **OFF**: on Linux and macOS, accepting writes all three values to the native launcher's `config.env` (owner-only mode 600 — never commit it); on Windows, accepting writes the endpoint and the ON switch, and the launcher adds the instance secret on first boot, minting one when absent. Declining writes none of them. The switch is never written as `false`, because an absent value is the correct off state. The compose stack reads the same three names from its `.env` (see `.env.prod.example`). |
+| `FARNA_CONTROL_PRODUCT_ANALYTICS_ENABLED` | No | unset | Explicit instance-level product-analytics switch (`1`/`true`/`yes` = ON; `false`/`0`/`no` = OFF; a set-but-blank value reads OFF). `core/product_analytics/consent.resolve_instance_analytics_switch` resolves it in this order, first match wins: (1) the stored `system_config.product_analytics_enabled` value, written or cleared by a system admin via `PUT /api/v1/product-analytics/instance-switch` (or the switch on `/admin/product-analytics`); (2) this variable, honored only when no stored value exists; (3) the installed license's `product_analytics_required` claim, which sets the default ON; (4) otherwise OFF. An explicit operator value always wins – including OFF over a license that requires analytics – because the license claim is a partner expectation (a contractual default), never a control. `GET /api/v1/product-analytics/transparency` reports the effective switch and its source (`operator` / `environment` / `licence` / `default`), so an operator can always see why analytics is on and turn it off. Analytics never changes an organization's plan or tier. `FARNA_CONTROL_PRODUCT_ANALYTICS_ENDPOINT_URL` and `FARNA_CONTROL_PRODUCT_ANALYTICS_INSTANCE_SECRET` are the transport settings alongside this switch: either being empty disables delivery; on a native single-install with an endpoint configured, the launcher mints the secret on first boot. The bundled installers (`scripts/install.sh`, `scripts/macos/install.sh`, `deploy/windows/`) offer this opt-in **once**, during first-run setup, default **OFF**: on Linux and macOS, accepting writes all three values to the native launcher's `config.env` (owner-only mode 600 - never commit it); on Windows, accepting writes the endpoint and the ON switch, and the launcher adds the instance secret on first boot, minting one when absent. Declining writes none of them. The switch is never written as `false`, because an absent value is the correct off state. The compose stack reads the same three names from its `.env` (see `.env.prod.example`). |
 | `FARNA_CONTROL_MONITOR_DOMAINS` | No | `""` | Space-separated CSP connect-src expressions (e.g. custom Grafana Faro collectors) |
 | `FARNA_CONTROL_ARTIFACTS_ENABLED` | No | `true` | Enable pipeline artifact storage |
 | `FARNA_CONTROL_ARTIFACTS_DIR` | No | `""` | Base directory for artifact files. Empty defaults to `<backend>/.data/artifacts` resolved by the store factory. |

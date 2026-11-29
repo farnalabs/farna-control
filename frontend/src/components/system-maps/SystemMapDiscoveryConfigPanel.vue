@@ -62,8 +62,8 @@
         <ErrorAlert v-if="submitError" compact :message="submitError" :retryable="false" data-testid="system-map-discovery-request-error" />
       </form>
       <footer class="border-t px-4 py-3 flex justify-end gap-2">
-        <button type="button" class="rounded border px-3 py-1.5 text-sm" :disabled="submitting" @click="$emit('close')" data-testid="system-map-discovery-config-cancel">{{ $t('common.cancel') }}</button>
-        <button type="button" class="rounded bg-primary px-3 py-1.5 text-sm text-primary-foreground disabled:opacity-50" :disabled="!canSubmit || submitting" @click="submit" data-testid="system-map-discovery-submit">{{ submitting ? $t('views.SystemMapDetailView.discovery_request_loading') : $t('views.SystemMapDetailView.start_discovery') }}</button>
+        <Button variant="secondary" size="sm" type="button" :disabled="submitting" @click="$emit('close')" data-testid="system-map-discovery-config-cancel">{{ $t('common.cancel') }}</Button>
+        <Button type="button" :disabled="!canSubmit || submitting" @click="submit" data-testid="system-map-discovery-submit">{{ submitting ? $t('views.SystemMapDetailView.discovery_request_loading') : $t('views.SystemMapDetailView.start_discovery') }}</Button>
       </footer>
     </dialog>
   </div>
@@ -73,6 +73,7 @@
 import { computed, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { api } from '../../lib/api/client'
+import Button from '../ui/Button.vue'
 import type { components } from '../../lib/api/schema'
 import type { DiscoveryMode } from '../../stores/systemMaps'
 import AppSelect from '../shared/AppSelect.vue'

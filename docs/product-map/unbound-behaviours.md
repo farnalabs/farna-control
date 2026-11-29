@@ -10,7 +10,7 @@ the stale-entry check until the entry is removed from the baseline.
 A behaviour whose intended test genuinely does not exist is a real coverage gap, not a
 paperwork gap. Write the test and bind it; do not delete the behaviour.
 
-Bound today: 530 of 922 ticked behaviours (144 node, 144 feature, 242 module strength).
+Bound today: 552 of 922 ticked behaviours (166 node, 144 feature, 242 module strength).
 Weak bindings (module-only): 242. This count is ratcheted shrink-only in the baseline.
 
 ## docs/product-map/admin/org.md
@@ -29,23 +29,6 @@ Derived status: `partial`
 - `product-analytics-09` - Identity and transparency endpoints disclose collection state and allow opt-out
   - why: behaviour text names no test; only code paths (or nothing) are cited
 - `product-analytics-14` - The frontend event-capture composable is initialized in the app root
-  - why: behaviour text names no test; only code paths (or nothing) are cited
-
-## docs/product-map/audit/audit-trail.md
-
-Derived status: `partial`
-
-- `audit-trail-01` - Significant actions append an `AuditEvent` carrying event_type, actor,
-  - why: behaviour text names no test; only code paths (or nothing) are cited
-- `audit-trail-02` - Events form a tamper-evident hash chain – each event's `previous_hash`
-  - why: behaviour text names no test; only code paths (or nothing) are cited
-- `audit-trail-04` - `GET /api/v1/admin/audit` lists events with cursor pagination
-  - why: behaviour text names no test; only code paths (or nothing) are cited
-- `audit-trail-05` - `GET /api/v1/admin/audit/verify` recomputes and reports per-org chain
-  - why: behaviour text names no test; only code paths (or nothing) are cited
-- `audit-trail-06` - `GET /api/v1/admin/audit/export` streams a paginated CSV export
-  - why: behaviour text names no test; only code paths (or nothing) are cited
-- `audit-trail-08` - `POST /api/v1/admin/audit/batch-detail` resolves a batch of event ids
   - why: behaviour text names no test; only code paths (or nothing) are cited
 
 ## docs/product-map/auth/auth.md
@@ -71,27 +54,6 @@ Derived status: `partial`
 - `auth-11` - OAuth consent screen authorizes third-party MCP applications via PKCE flow
   - why: behaviour text names no test; only code paths (or nothing) are cited
 - `auth-14` - Access revocation is immediate (ADR 047): every tenant-scoped request
-  - why: behaviour text names no test; only code paths (or nothing) are cited
-
-## docs/product-map/auth/jwt-auth.md
-
-Derived status: `partial`
-
-- `jwt-auth-01` - `create_access_token` issues a signed JWT carrying user identity (`sub`),
-  - why: behaviour text names no test; only code paths (or nothing) are cited
-- `jwt-auth-02` - `decode_principal` validates signature and expiry, and validates a token's
-  - why: behaviour text names no test; only code paths (or nothing) are cited
-- `jwt-auth-03` - `none` algorithm is rejected and only allowlisted signing algorithms pass
-  - why: behaviour text names no test; only code paths (or nothing) are cited
-- `jwt-auth-04` - Refresh tokens carry a `refresh` purpose and issue a new access token via
-  - why: behaviour text names no test; only code paths (or nothing) are cited
-- `jwt-auth-05` - The JWT WebSocket-token helper (`auth/jwt.py` `create_ws_token`) stamps
-  - why: behaviour text names no test; only code paths (or nothing) are cited
-- `jwt-auth-06` - Claim tokens (`create_claim_token` / `decode_claim_token`) are purpose-scoped
-  - why: behaviour text names no test; only code paths (or nothing) are cited
-- `jwt-auth-07` - Tenant identity is embedded in the token and validated on decode
-  - why: behaviour text names no test; only code paths (or nothing) are cited
-- `jwt-auth-08` - Purpose isolation holds in the `decode_principal` contract: an access token
   - why: behaviour text names no test; only code paths (or nothing) are cited
 
 ## docs/product-map/auth/oidc-integration.md
@@ -412,27 +374,6 @@ Derived status: `partial`
 - `evidence-store-11` - Advisory author warnings (FAR-957 §3): policy-gate binding
   - why: behaviour text names no test; only code paths (or nothing) are cited
 
-## docs/product-map/core/run-context.md
-
-Derived status: `partial`
-
-- `run-context-01` - Run context is seeded from pipeline defaults plus the trigger input payload;
-  - why: behaviour text names no test; only code paths (or nothing) are cited
-- `run-context-02` - Seeded state always carries a resolvable `artifacts` key
-  - why: behaviour text names no test; only code paths (or nothing) are cited
-- `run-context-03` - `context_setter`-role nodes can write to the context and append a write log
-  - why: behaviour text names no test; only code paths (or nothing) are cited
-- `run-context-04` - Non-setter node roles (`agent`, `runner`, untyped) are refused write access
-  - why: behaviour text names no test; only code paths (or nothing) are cited
-- `run-context-05` - Reserved keys are stripped from context writes (with a warning) and a
-  - why: behaviour text names no test; only code paths (or nothing) are cited
-- `run-context-06` - Autonomy level resolution is clamped to the pipeline's ceiling: a
-  - why: behaviour text names no test; only code paths (or nothing) are cited
-- `run-context-07` - Autonomy telemetry emits the expected gate-outcome event payload; failures are
-  - why: behaviour text names no test; only code paths (or nothing) are cited
-- `run-context-08` - `should_skip_hitl_review` / `should_notify_on_complete` derive from the effective
-  - why: behaviour text names no test; only code paths (or nothing) are cited
-
 ## docs/product-map/core/runtime-provider-core.md
 
 Derived status: `partial`
@@ -676,7 +617,7 @@ Derived status: `partial`
 
 - `backup-restore-12` - `.github/workflows/backup-restore-nightly.yml` runs
   - why: behaviour text names no test; only code paths (or nothing) are cited
-- `backup-restore-28` - The compose release bundle ships `compose-restore.sh` — the one documented
+- `backup-restore-28` - The compose release bundle ships `compose-restore.sh` - the one documented
   - why: behaviour text names no test; only code paths (or nothing) are cited
 
 ## docs/product-map/infra/container-deployment.md
@@ -1075,7 +1016,7 @@ Every clean binding is one of three strengths:
 - `feature` - a registered BDD feature file whose scenarios execute; scenario-level proof.
 - `module` - the test module as a whole; the weak form, tolerated while backfilling.
 
-Node: 144  Feature: 144  Module (weak): 242
+Node: 166  Feature: 144  Module (weak): 242
 
 ### Weak (module-only) bindings
 

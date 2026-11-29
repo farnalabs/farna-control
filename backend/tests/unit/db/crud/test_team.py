@@ -173,16 +173,24 @@ class TestReassignTeamResourcesToOrg:
     """reassign_team_resources_to_org bulk UPDATE contract (PRD §9.3)."""
 
     async def test_clears_owner_team_and_flips_visibility_to_org(self, mock_session: AsyncMock) -> None:
-        """Each UPDATE must clear owner_team_id AND flip visibility to 'org'.
+        """Each parent UPDATE must clear owner_team_id AND flip visibility to 'org'.
 
         Clearing ownership without flipping visibility would violate the
         ``ck_*_team_owner`` CHECK constraints (``visibility = 'org' OR
         owner_team_id IS NOT NULL``) on real team-private rows.
+
+        The pipeline children follow their parent in the same call (ADR 070
+        Phase 1A): one UPDATE per child table whose only set value is
+        ``owner_team_id = NULL``, and whose row counts are deliberately NOT added
+        to the returned blocker total.
         """
         from sqlalchemy.sql import Update
 
         updates: list[Update] = []
-        rowcounts = iter([3, 1, 0, 2])
+        child_tables = {"triggers", "pipeline_edges"}
+        # 4 delete-blocking models, then the 2 pipeline-child tables. Their large
+        # counts (5, 7) prove a child row is never added to ``count``.
+        rowcounts = iter([3, 1, 0, 2, 5, 7])
 
         async def _execute(stmt, *_args: object, **_kwargs: object):
             if isinstance(stmt, Update):
@@ -200,11 +208,20 @@ class TestReassignTeamResourcesToOrg:
         )
         assert count == 6
         assert touched == ["pipeline", "connector", "library primitive"]
-        assert len(updates) == 4
-        for stmt in updates:
+        assert len(updates) == 6
+        parent_updates = [stmt for stmt in updates if stmt.table.name not in child_tables]
+        child_updates = [stmt for stmt in updates if stmt.table.name in child_tables]
+        assert len(parent_updates) == 4
+        assert {stmt.table.name for stmt in child_updates} == child_tables
+        for stmt in parent_updates:
             values = {column.key: bind.value for column, bind in stmt._values.items()}
             assert values["owner_team_id"] is None
             assert values["visibility"] == "org"
+        for stmt in child_updates:
+            values = {column.key: bind.value for column, bind in stmt._values.items()}
+            assert values["owner_team_id"] is None
+            # The children have no ``visibility`` column: the move must not write one.
+            assert "visibility" not in values
 
     async def test_idempotent_when_team_owns_nothing(self, mock_session: AsyncMock) -> None:
         from sqlalchemy.sql import Update

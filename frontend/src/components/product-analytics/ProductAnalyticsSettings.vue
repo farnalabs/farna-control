@@ -30,8 +30,8 @@
           <span class="text-xs font-medium text-muted-foreground">
             {{ item.label }}
           </span>
-          <p class="mt-0.5" :class="{ 'text-sm text-muted-foreground': !item.badge }">
-            <span v-if="item.badge" :class="item.badge">{{ item.value }}</span>
+          <p class="mt-0.5" :class="{ 'text-sm text-muted-foreground': !item.variant }">
+            <Badge v-if="item.variant" :variant="item.variant">{{ item.value }}</Badge>
             <template v-else>{{ item.value }}</template>
           </p>
         </div>
@@ -44,6 +44,7 @@
 import { computed, onMounted } from 'vue'
 import { useI18n } from 'vue-i18n'
 import DataCard from '../ui/DataCard.vue'
+import Badge, { type BadgeVariant } from '../ui/Badge.vue'
 import ProductAnalyticsError from './ProductAnalyticsError.vue'
 import ToggleSwitch from '../shared/ToggleSwitch.vue'
 import { useProductAnalyticsStore } from '../../stores/productAnalyticsStore'
@@ -51,16 +52,23 @@ import { useProductAnalyticsStore } from '../../stores/productAnalyticsStore'
 const { t } = useI18n()
 const store = useProductAnalyticsStore()
 
-const statItems = computed(() => [
+interface StatItem {
+  label: string
+  value: string
+  /** Semantic state of the value, or null when the value is plain text. */
+  variant: BadgeVariant | null
+}
+
+const statItems = computed<StatItem[]>(() => [
   {
     label: t('views.ProductAnalytics.current_level'),
     value: store.isOptedIn ? t('views.ProductAnalytics.level_all') : t('views.ProductAnalytics.level_off'),
-    badge: store.isOptedIn ? 'badge badge-status-success' : 'badge badge-status-muted',
+    variant: store.isOptedIn ? 'success' : 'neutral',
   },
   {
     label: t('views.ProductAnalytics.last_successful_dump'),
     value: t('views.ProductAnalytics.coming_soon'),
-    badge: null,
+    variant: null,
   },
 ])
 

@@ -15,7 +15,7 @@ name = "farna-control"
 # scripts/bump-version.py into backend/uv.lock, frontend/package.json and
 # deploy/helm/farna-control/Chart.yaml (version + appVersion). Files carry X.Y.Z only;
 # -rcN prerelease suffixes live in git tags only. See docs/upgrade-process.md.
-version = "0.3.331"
+version = "0.3.332"
 description = "Agent governance for your agentic SDLC"
 license = "BUSL-1.1"
 license-files = ["LICENSE"]
@@ -114,6 +114,9 @@ dependencies = [
     "redis>=8.1,<9",
     "saq[web]==0.26.5",
     "aiohttp>=3.14.3",
+    # Time zone database for zoneinfo where the OS ships none (Windows). The
+    # licence start-date limit is judged on the seller calendar (FAR-2876).
+    "tzdata>=2024.1",
 ]
 
 [project.urls]
@@ -505,6 +508,18 @@ module = "farna.api.mcp_server"
 # "return" errors remain because static analysis can't prove the for retry loop
 # always returns or raises (OperationalError raises on attempt 2).
 disable_error_code = ["return"]
+
+[[tool.mypy.overrides]]
+module = "farna.api.mcp_tools.*"
+# The extracted MCP tool domains are copied VERBATIM from farna.api.mcp_server
+# (structural hardening), and the helpers they share resolve through
+# ``_patch_surface`` so the suite's ``mock.patch("farna.api.mcp_server.<name>")``
+# targets keep intercepting. A call-time forwarder necessarily returns ``Any``,
+# so an expression the original module type-checked now returns ``Any`` from a
+# function with a concrete return type. That is the ONLY relaxation here: it is
+# the same "the indirection the module needs widens these expressions" trade the
+# ``farna.api.mcp_server`` override above records.
+disable_error_code = ["no-any-return"]
 
 
 [tool.pytest.ini_options]

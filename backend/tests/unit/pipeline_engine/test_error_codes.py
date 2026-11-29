@@ -144,6 +144,29 @@ def test_hitl_review_terminalizer_codes_map_to_their_own_hitl_entries():
     assert "hitl.review_missing" in expand_code_variants("hitl_review_missing")
 
 
+def test_hitl_approval_stale_code_is_registered_not_unknown():
+    """FAR-2837: the revision-bound-approval terminal code is registered.
+
+    The executor raises ``ApprovalRevisionStaleError`` and terminalises with
+    ``error_code="hitl.approval_stale"``. It must resolve to its own ``hitl``
+    registry entry - never the ``harness.unknown`` fallback, which presented as
+    "Unknown error" / "Unclassified harness failure" and bucketed the run into
+    the unknown analytics bucket instead of the intended re-trigger guidance.
+    """
+    spec = ERROR_CODE_REGISTRY["hitl.approval_stale"]
+    assert spec.error_class == "hitl"
+    assert spec.retryable is False
+    assert spec.alert_severity is None
+    assert spec.guidance
+    assert map_legacy_code("hitl.approval_stale") == "hitl.approval_stale"
+    assert map_legacy_code("hitl.approval_stale") != "harness.unknown"
+    assert class_for("hitl.approval_stale") == "hitl"
+    assert "hitl.approval_stale" in known_error_codes()
+    assert "hitl.approval_stale" in expand_code_variants("hitl.approval_stale")
+    code, _detail = present_error("hitl.approval_stale", "revision moved", 5000)
+    assert code == "hitl.approval_stale"
+
+
 def test_age_gate_no_progress_code_is_registered_not_supersede():
     """FAR-1329: the age-bound terminalizer writes its OWN truthful code.
 

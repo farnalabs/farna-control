@@ -1,13 +1,13 @@
 <template>
   <div class="page-wide">
-    <button type="button"
+    <Button variant="ghost" size="sm" type="button"
       class="mb-4 rounded p-1 text-muted-foreground hover:text-foreground hover:bg-accent transition-colors"
       data-testid="envprofile-form-back"
       :aria-label="$t('views.EnvironmentProfileForm.back_to_profiles')"
       @click="$router.push('/environment-profiles')"
     >
       <ArrowLeft :size="18" aria-hidden="true" />
-    </button>
+    </Button>
     <PageHeader
       :title="isEdit ? $t('views.EnvironmentProfileForm.edit_title') : $t('views.EnvironmentProfileForm.create_title')"
       :subtitle="isEdit ? $t('views.EnvironmentProfileForm.edit_subtitle') : $t('views.EnvironmentProfileForm.create_subtitle')"
@@ -239,14 +239,13 @@
             ? $t('views.EnvironmentProfileForm.saving')
             : (isEdit ? $t('views.EnvironmentProfileForm.save_changes') : $t('views.EnvironmentProfileForm.create_profile')) }}
         </Button>
-        <button
-          type="button"
+        <Button variant="secondary"
           class="rounded-lg border border-input bg-background px-4 py-2 text-sm font-medium hover:bg-accent transition-colors"
           data-testid="envprofile-form-cancel"
           @click="$router.push('/environment-profiles')"
         >
           {{ $t('views.EnvironmentProfileForm.cancel') }}
-        </button>
+        </Button>
       </div>
     </form>
     </DataCard>
@@ -266,7 +265,7 @@ import { useEnvironmentProfilesStore } from '../../stores/environmentProfiles'
 import type { ProfileCreatePayload } from '../../stores/environmentProfiles'
 import { runnerTierForProvider, runnerTierLabelKey } from '../../lib/runnerTiers'
 import { ArrowLeft, ShieldCheck, AlertTriangle } from '@lucide/vue'
-import Button from 'primevue/button'
+import Button from '../../components/ui/Button.vue'
 import Select from '../../components/shared/AppSelect.vue'
 
 const props = defineProps<{

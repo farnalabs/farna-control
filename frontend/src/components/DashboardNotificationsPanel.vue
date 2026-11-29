@@ -33,15 +33,17 @@
            only), so it sits in the expanded content header, above the list it
            applies to, with visible progress and result. -->
       <div class="flex flex-wrap items-center justify-between gap-x-2 gap-y-1 pb-2">
-        <button
+        <Button
           type="button"
+          variant="secondary"
+          size="sm"
           data-testid="panel-dismiss-all"
-          class="order-1 rounded border border-input bg-background px-2.5 py-1.5 text-xs font-medium text-muted-foreground hover:bg-muted transition-colors disabled:cursor-not-allowed disabled:opacity-50"
+          class="order-1 text-xs"
           :disabled="dismissingAll || total === 0"
           @click="onDismissAll"
         >
           {{ dismissingAll ? $t('components.DashboardNotificationsPanel.dismissing_all') : $t('components.DashboardNotificationsPanel.dismiss_all') }}
-        </button>
+        </Button>
         <!-- Failure, success and no-op are MUTUALLY EXCLUSIVE outcomes of
              this panel's own attempt; dismissAllError is a local ref (never
              shared store state, QA FAR-1926) so a failure here cannot leak
@@ -97,26 +99,30 @@
             {{ $t('components.DashboardNotificationsPanel.page_x_of_y', { current: page, total: totalPages }) }}
           </p>
           <div class="flex items-center gap-1">
-            <button
+            <Button
               type="button"
+              variant="secondary"
+              size="sm"
               data-testid="panel-prev-page"
-              class="rounded border px-2 py-1 text-xs font-medium text-muted-foreground hover:bg-muted transition-colors disabled:opacity-50"
+              class="text-xs"
               :disabled="page <= 1"
               :aria-label="$t('components.DashboardNotificationsPanel.previous_page')"
               @click="prevPage"
             >
               &lsaquo;
-            </button>
-            <button
+            </Button>
+            <Button
               type="button"
+              variant="secondary"
+              size="sm"
               data-testid="panel-next-page"
-              class="rounded border px-2 py-1 text-xs font-medium text-muted-foreground hover:bg-muted transition-colors disabled:opacity-50"
+              class="text-xs"
               :disabled="page >= totalPages"
               :aria-label="$t('components.DashboardNotificationsPanel.next_page')"
               @click="nextPage"
             >
               &rsaquo;
-            </button>
+            </Button>
           </div>
         </div>
       </template>
@@ -140,6 +146,7 @@ import { registerHandler } from "../stores/syncRegistry";
 import { useNotificationsStore } from "../stores/notifications";
 import { eventBus } from "../composables/useEventStream";
 import NotificationCard from "./NotificationCard.vue";
+import Button from "./ui/Button.vue";
 import { formatApiError } from "../lib/api/formatError";
 import LoadingSpinner from "./shared/LoadingSpinner.vue";
 

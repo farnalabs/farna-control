@@ -66,10 +66,9 @@
         {{ $t('components.NotificationBell.reconnect_attempting') }}
       </span>
       <span v-else class="mb-2 block text-foreground">{{ $t('components.NotificationBell.reconnect_banner') }}</span>
-      <button
+      <Button size="sm"
         type="button"
         data-testid="sse-reconnect-button"
-        class="rounded bg-primary px-2 py-1 text-xs font-medium text-primary-foreground hover:opacity-90 disabled:opacity-60"
         :disabled="reconnectFeedback === 'attempting' || reconnectFeedback === 'failed'"
         @click="eventBus.reconnect()"
       >
@@ -78,7 +77,7 @@
             ? $t("components.NotificationBell.reconnect_attempting")
             : $t("components.NotificationBell.reconnect_action")
         }}
-      </button>
+      </Button>
     </output>
   </div>
 </template>
@@ -90,6 +89,7 @@ import { api } from "../lib/api/client";
 import { throwOnError } from "../lib/api/formatError";
 import { eventBus } from "../composables/useEventStream";
 import { useNotificationsStore } from "../stores/notifications";
+import Button from "./ui/Button.vue";
 import type { EventBusEvent } from "../types/events";
 import NotificationDropdown from "./NotificationDropdown.vue";
 import { Bell } from "@lucide/vue";

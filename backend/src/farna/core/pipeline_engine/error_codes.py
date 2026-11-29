@@ -864,6 +864,20 @@ ERROR_CODE_REGISTRY: dict[str, ErrorCodeSpec] = {
         alert_severity=None,
         guidance="Superseded by a newer version of the work item; the older review was closed and its run ended.",
     ),
+    # FAR-2837: the resume seam (``_validate_approved_revision``) refuses to
+    # honour an approval bound to a revision the run has since left; the
+    # executor terminalises with this code rather than silently applying an
+    # approval for code the approver never saw. Registered here so it never
+    # resolves through ``harness.unknown`` ("Unknown error" / "Unclassified
+    # harness failure") and lands in the hitl class in analytics. Terminal,
+    # routine hygiene (wrong-revision approval, not a system fault) - no alert,
+    # never retried; the operator re-triggers for a fresh gate.
+    "hitl.approval_stale": ErrorCodeSpec(
+        error_class="hitl",
+        retryable=False,
+        alert_severity=None,
+        guidance=("Approval was bound to a revision the run has since left; re-trigger to obtain a fresh gate against the current revision."),
+    ),
     # --- eval codes ------------------------------------------------------
     _CODE_EVAL_BLOCKED: ErrorCodeSpec(
         error_class="eval",

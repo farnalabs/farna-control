@@ -33,13 +33,12 @@
           </label>
         </div>
         <div class="mt-4 flex justify-end gap-2">
-          <button
+          <Button variant="secondary"
             type="button"
-            class="rounded-md border px-3 py-1.5 text-sm font-medium text-muted-foreground hover:bg-muted transition-colors"
             @click="$emit('update:modelValue', false)"
           >
             {{ $t('common.cancel') }}
-          </button>
+          </Button>
           <Button type="button" @click="onConfirm">
             {{ $t('components.DismissDialog.dismiss') }}
           </Button>
@@ -52,7 +51,7 @@
 <script setup lang="ts">
 import { ref, computed, watch, nextTick } from "vue";
 import { useI18n } from "vue-i18n";
-import Button from 'primevue/button'
+import Button from './ui/Button.vue'
 
 const { t } = useI18n();
 

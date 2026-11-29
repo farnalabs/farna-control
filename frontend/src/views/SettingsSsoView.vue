@@ -86,7 +86,7 @@
                 <span v-if="provider.entity_id" class="ml-2">&middot; {{ provider.entity_id }}</span>
               </p>
               <div class="flex flex-wrap items-center gap-2 sm:shrink-0" data-sso-layout="actions" @click.stop @keydown.stop>
-                <button type="button"
+                <Button variant="secondary" size="sm"
                   :disabled="testingId === provider.id"
                   class="whitespace-nowrap rounded-lg border border-input bg-background px-3 py-1.5 text-xs font-medium hover:bg-accent disabled:opacity-50"
                   data-testid="settings-sso-test"
@@ -94,8 +94,8 @@
                   @click.stop="testConnection(provider.id)"
                 >
                   {{ testingId === provider.id ? $t('views.SettingsSsoView.testing') : $t('views.SettingsSsoView.test') }}
-                </button>
-                <button type="button"
+                </Button>
+                <Button variant="ghost" size="sm"
                   class="rounded p-1 text-muted-foreground hover:bg-accent"
                   data-testid="settings-sso-edit"
                   :aria-label="$t('views.SettingsSsoView.edit_provider')"
@@ -105,7 +105,7 @@
                   <svg class="h-4 w-4" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true" focusable="false">
                     <path d="M17 3a2.85 2.85 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5Z" />
                   </svg>
-                </button>
+                </Button>
                 <TableActions class="whitespace-nowrap" :actions="ssoActions(provider)" />
                 <ToggleSwitch
                   :checked="provider.enabled"
@@ -143,13 +143,13 @@
                 <Button :disabled="deleting" variant="danger" data-testid="settings-sso-delete-confirm" @click="deleteProvider(provider.id)">
                   {{ deleting ? $t('views.SettingsSsoView.deleting') : $t('views.SettingsSsoView.delete') }}
                 </Button>
-                <button type="button"
+                <Button variant="secondary"
                   class="rounded-lg border border-input bg-background px-4 py-2 text-sm font-medium hover:bg-accent"
                   data-testid="settings-sso-delete-cancel"
                   @click="deleteConfirmProviderId = null"
                 >
                   {{ $t('views.SettingsSsoView.cancel') }}
-                </button>
+                </Button>
               </div>
               <div v-if="deleteError" class="mt-2 text-sm text-destructive-text">{{ deleteError }}</div>
             </div>

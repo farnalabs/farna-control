@@ -239,16 +239,17 @@
            DOM so the toggle's aria-controls target is valid while collapsed;
            only the payload appears when expanded. -->
       <div data-testid="pipeline-compare-raw-section">
-        <button
+        <Button
           type="button"
-          class="rounded-md border border-input bg-background px-2 py-1 text-xs font-medium hover:bg-accent"
+          class="text-xs"
           :aria-expanded="showRaw"
           :aria-controls="rawRegionId"
           data-testid="pipeline-compare-raw-toggle"
           @click="showRaw = !showRaw"
+          variant="secondary" size="sm"
         >
           {{ showRaw ? $t('components.PipelineSnapshotCompare.raw_hide') : $t('components.PipelineSnapshotCompare.raw_show') }}
-        </button>
+        </Button>
         <section :id="rawRegionId" :aria-label="$t('components.PipelineSnapshotCompare.raw_region_label')">
           <pre
             v-if="showRaw"
@@ -266,6 +267,7 @@ import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import Select from '../shared/AppSelect.vue'
 import ErrorAlert from '../shared/ErrorAlert.vue'
+import Button from '../ui/Button.vue'
 import { api } from '../../lib/api/client'
 import { formatApiError } from '../../lib/api/formatError'
 import { withTimeout, RequestTimeoutError } from '../../lib/requestTimeout'

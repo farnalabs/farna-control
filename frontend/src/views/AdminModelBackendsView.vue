@@ -155,15 +155,14 @@
                     data-testid="admin-model-backends-base-url-input"
                   />
                 </Field>
-                <label class="mt-2 flex items-center gap-2 text-xs text-muted-foreground">
-                  <input
-                    v-model="formData.allow_insecure_http"
-                    type="checkbox"
-                    class="h-4 w-4 rounded border-input"
-                    data-testid="admin-model-backends-allow-insecure-http"
-                  />
+                <Checkbox
+                  v-model="formData.allow_insecure_http"
+                  class="mt-2 flex items-center gap-2 text-xs text-muted-foreground"
+                  control-class="h-4 w-4 rounded border-input"
+                  data-testid="admin-model-backends-allow-insecure-http"
+                >
                   <span>{{ $t('views.AdminModelBackendsView.allow_insecure_http') }}</span>
-                </label>
+                </Checkbox>
                 <p class="mt-1 text-xs text-muted-foreground">{{ $t('views.AdminModelBackendsView.allow_insecure_http_help') }}</p>
               </div>
               <Field id="adminmodelbackendsview-field-10" :label="$t('views.AdminModelBackendsView.model_id')">
@@ -452,15 +451,14 @@
                     data-testid="admin-model-backends-edit-base-url"
                   />
                 </Field>
-                <label class="mt-2 flex items-center gap-2 text-xs text-muted-foreground">
-                  <input
-                    v-model="formData.allow_insecure_http"
-                    type="checkbox"
-                    class="h-4 w-4 rounded border-input"
-                    data-testid="admin-model-backends-edit-allow-insecure-http"
-                  />
+                <Checkbox
+                  v-model="formData.allow_insecure_http"
+                  class="mt-2 flex items-center gap-2 text-xs text-muted-foreground"
+                  control-class="h-4 w-4 rounded border-input"
+                  data-testid="admin-model-backends-edit-allow-insecure-http"
+                >
                   <span>{{ $t('views.AdminModelBackendsView.allow_insecure_http') }}</span>
-                </label>
+                </Checkbox>
                 <p class="mt-1 text-xs text-muted-foreground">{{ $t('views.AdminModelBackendsView.allow_insecure_http_help') }}</p>
               </div>
               <Field id="adminmodelbackendsview-field-3" :label="$t('views.AdminModelBackendsView.api_key_leave_blank_to_keep_existing')">
@@ -550,6 +548,7 @@ import FeatureGate from '../components/FeatureGate.vue'
 import DataCard from '../components/ui/DataCard.vue'
 import Field from '../components/ui/Field.vue'
 import Input from '../components/ui/Input.vue'
+import Checkbox from '../components/ui/Checkbox.vue'
 import Textarea from '../components/ui/Textarea.vue'
 import { formatApiError } from '../lib/api/formatError'
 import { useProductAnalytics } from '../composables/useProductAnalytics'

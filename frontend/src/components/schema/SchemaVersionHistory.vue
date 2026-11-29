@@ -26,13 +26,14 @@
           >{{ $t('views.SchemaEditorView.published') }}</span>
           <span class="text-xs text-muted-foreground">{{ formatDate(version.created_at) }}</span>
         </div>
-        <button type="button"
+        <Button type="button"
           data-testid="schema-editor-restore-version"
-          class="rounded px-2 py-1 text-xs font-medium text-primary-text hover:bg-primary/10"
+          class="text-xs"
           @click="$emit('restore', version)"
+          variant="link" size="sm"
         >
           {{ $t('views.SchemaEditorView.restore') }}
-        </button>
+        </Button>
       </div>
     </div>
   </DataCard>
@@ -40,6 +41,7 @@
 
 <script setup lang="ts">
 import DataCard from '../ui/DataCard.vue'
+import Button from '../ui/Button.vue'
 import EmptyState from '../shared/EmptyState.vue'
 import SkeletonBlock from '../shared/SkeletonBlock.vue'
 import { formatDateShort } from '../../lib/formatDate'
