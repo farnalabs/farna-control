@@ -171,7 +171,7 @@ AIR_GAP_CAPABLE_PROVIDER_TYPES: frozenset[str] = frozenset(
 )
 
 #: Capability grouped by the eight registration categories the air-gap
-#: readiness surface reports on (the readiness API itself is a later slice).
+#: readiness surface reports on (see ``GET /api/v1/admin/air-gap/readiness``).
 #: ``models`` maps model-provider ids; every other category maps connector-type
 #: ids. A category is either non-empty or named in ``AIR_GAP_KNOWN_GAPS``.
 AIR_GAP_CATEGORIES: dict[str, frozenset[str]] = {
