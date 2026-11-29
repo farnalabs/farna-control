@@ -311,6 +311,11 @@ class Settings(BaseSettings):
     # evidence - signing fails closed until the operator configures it.
     # repr=False so the private key never leaks into logs/settings dumps.
     evidence_signing_key: str = Field(default="", repr=False, validation_alias="FARNA_CONTROL_EVIDENCE_SIGNING_KEY")
+    # Path to a PEM Ed25519 private key file (FAR-2903). The native launcher mints
+    # one on first boot and points this at it, so a default install needs no manual
+    # key handling; the inline FARNA_CONTROL_EVIDENCE_SIGNING_KEY above wins when
+    # set. Only the path is stored here, never key material.
+    evidence_signing_key_file: str = Field(default="", validation_alias="FARNA_CONTROL_EVIDENCE_SIGNING_KEY_FILE")
     # Human-readable identity stamped into the signed manifest as the exporter.
     # Empty (default) falls back to "modulo". Never a credential.
     evidence_exporter_identity: str = Field("", validation_alias="FARNA_CONTROL_EVIDENCE_EXPORTER_IDENTITY")
