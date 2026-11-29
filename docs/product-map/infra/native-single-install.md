@@ -99,15 +99,18 @@ installer as it shipped in a specific release.
 curl -fsSL https://<your-domain>/install.sh -o farna-control-install.sh
 bash farna-control-install.sh
 
-# Pinned: install release 0.3.329 (tag bundle-v0.3.329)
-curl -fsSL 'https://<your-domain>/install.sh?version=0.3.329' -o farna-control-install.sh
-VERSION=bundle-v0.3.329 bash farna-control-install.sh
+# Pinned: install a release selected from the release assets
+curl -fsSL 'https://<your-domain>/install.sh?version=<X.Y.Z>' -o farna-control-install.sh
+VERSION=bundle-v<X.Y.Z> bash farna-control-install.sh
 ```
 
-`version=X.Y.Z` maps to the release tag `bundle-v<X.Y.Z>` - the convention the
-release pipeline creates and `scripts/install.sh` consumes - and any other
-version shape (including a present-but-empty `?version=`) is refused with `400`
-rather than silently served from the default branch.
+For any given release, the release assets are the authority on which versions
+exist; substitute the `X.Y.Z` you want for the `<X.Y.Z>` placeholder rather than
+copying a version out of this page. `version=X.Y.Z` maps to the release tag
+`bundle-v<X.Y.Z>` - the convention the release pipeline creates and
+`scripts/install.sh` consumes - and any other version shape (including a
+present-but-empty `?version=`) is refused with `400` rather than silently served
+from the default branch.
 
 A pinned install needs **both** steps, because the two pin different things:
 
@@ -129,11 +132,12 @@ outranks a regex anyway). In the nginx configs the version validation uses an
 an option there because a map must live in the `http` context and those files
 are server-block includes.
 
-The live URL is observable only after a deploy; these are the post-deploy checks:
+The live URL is observable only after a deploy; these are the post-deploy checks,
+with `X.Y.Z` standing in for a version the release assets actually name:
 
 ```bash
 curl -sI https://<your-domain>/install.sh | grep -i '^location:.*/main/scripts/install.sh'
-curl -sI 'https://<your-domain>/install.sh?version=0.3.329' | grep -i '^location:.*/bundle-v0.3.329/scripts/install.sh'
+curl -sI 'https://<your-domain>/install.sh?version=<X.Y.Z>' | grep -i '^location:.*/bundle-v<X.Y.Z>/scripts/install.sh'
 curl -s -o /dev/null -w '%{http_code}\n' 'https://<your-domain>/install.sh?version=nope'   # 400
 ```
 

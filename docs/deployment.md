@@ -588,9 +588,9 @@ nginx image (`deploy/nginx/all-in-one.conf`).
 # Stable: the stable installer entry point (Caddy, Fly nginx or all-in-one nginx)
 curl -fsSL https://<your-domain>/install.sh -o farna-control-install.sh
 
-# Pinned: install release 0.3.329 (tag bundle-v0.3.329)
-curl -fsSL 'https://<your-domain>/install.sh?version=0.3.329' -o farna-control-install.sh
-VERSION=bundle-v0.3.329 bash farna-control-install.sh
+# Pinned: install a release selected from the release assets
+curl -fsSL 'https://<your-domain>/install.sh?version=<X.Y.Z>' -o farna-control-install.sh
+VERSION=bundle-v<X.Y.Z> bash farna-control-install.sh
 
 # Always-available fallback: the script on the default branch
 curl -fsSL https://raw.githubusercontent.com/farnalabs/farna-control/main/scripts/install.sh -o farna-control-install.sh
@@ -598,7 +598,10 @@ curl -fsSL https://raw.githubusercontent.com/farnalabs/farna-control/main/script
 bash farna-control-install.sh
 ```
 
-A pinned install needs both the `?version=X.Y.Z` URL *and* `VERSION=bundle-v<X.Y.Z>`:
+For any given release, the release assets are the authority on which versions
+exist; substitute the `X.Y.Z` you want for the `<X.Y.Z>` placeholder rather than
+copying a version out of this page. A pinned install needs both the
+`?version=X.Y.Z` URL *and* `VERSION=bundle-v<X.Y.Z>`:
 the URL fetches the installer script as it shipped in that release, but the
 installer downloads the latest bundle unless `VERSION` is set (its usage text:
 `VERSION=<tag>  Install a specific bundle tag (default: latest release)`). The
