@@ -287,13 +287,30 @@ def test_matrix_proves_the_aliased_image_runs_the_target_major() -> None:
 
 def test_renovate_holds_postgres_to_the_range_for_review() -> None:
     data = json.loads(_read(_RENOVATE))
-    postgres_rules = [rule for rule in data["packageRules"] if "postgres" in rule.get("matchPackageNames", []) and "major" in rule.get("matchUpdateTypes", [])]
-    assert postgres_rules, "renovate.json has no postgres major rule - the range hold was deleted, not replaced"
-    rule = postgres_rules[0]
-    assert rule["allowedVersions"] == ">=16 <19"
-    assert rule.get("automerge") is False
+    postgres_rules = [rule for rule in data["packageRules"] if "postgres" in rule.get("matchPackageNames", [])]
+    assert postgres_rules, "renovate.json has no postgres rule - the range hold was deleted, not replaced"
+
+    # Renovate rejects `allowedVersions` combined with `matchUpdateTypes` in one
+    # packageRules entry, so the hold is split in two: a pure range cap and a
+    # major-only human-review hold. Both halves must survive together; dropping
+    # either loses a guarantee (out-of-range majors proposed, or in-range majors
+    # merged unattended).
+    range_rules = [rule for rule in postgres_rules if rule.get("allowedVersions") == ">=16 <19"]
+    assert range_rules, "renovate.json lost the postgres allowedVersions cap (>=16 <19)"
+    range_rule = range_rules[0]
+    # The cap must stand alone - combining it with matchUpdateTypes is the exact
+    # validation error the split fixed.
+    assert "matchUpdateTypes" not in range_rule
+    # The cap must not have been reverted to an outright disable.
+    assert range_rule.get("enabled", True) is not False
+
+    major_rules = [rule for rule in postgres_rules if "major" in rule.get("matchUpdateTypes", [])]
+    assert major_rules, "renovate.json has no postgres major rule - the human-review hold was deleted, not replaced"
+    major_rule = major_rules[0]
+    assert major_rule.get("automerge") is False
+    assert "allowedVersions" not in major_rule
     # The hold must not have been reverted to an outright disable.
-    assert rule.get("enabled", True) is not False
+    assert major_rule.get("enabled", True) is not False
 
 
 def test_every_compose_pin_is_inside_the_range() -> None:
