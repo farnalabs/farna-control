@@ -1,4 +1,4 @@
-import { mount, type VueWrapper } from '@vue/test-utils'
+import { mount, flushPromises, type VueWrapper } from '@vue/test-utils'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { computed, nextTick } from 'vue'
 import { createPinia, setActivePinia } from 'pinia'
@@ -8,20 +8,21 @@ import { resolve as resolvePath } from 'node:path'
 import yaml from 'js-yaml'
 import CommandPalette from '../components/CommandPalette.vue'
 import { getNavGroups } from '../config/navigation'
+import { api } from '../lib/api/client'
 
 // The palette gates its results with the nav visibility context, which reads
-// the decoded access token. Mock that one seam so the system-admin gate on the
-// system pages can be exercised with the claim present and absent; the
-// defaults reproduce an unauthenticated session, so every other test is
-// unaffected.
-const authState = vi.hoisted(() => ({ isSystemAdmin: false }))
+// the decoded access token. Mock that one seam so the system-admin gate and the
+// permission-gated agent entries can be exercised with a claim present and
+// absent; the defaults reproduce an unauthenticated session, so every other
+// test is unaffected.
+const authState = vi.hoisted(() => ({ isSystemAdmin: false, permissions: [] as string[] }))
 
 vi.mock('../composables/useCurrentUser', () => ({
   useCurrentUser: () => ({
     jwtPayload: computed(() => ({
       is_system_admin: authState.isSystemAdmin,
       org_role: null,
-      permissions: [],
+      permissions: authState.permissions,
     })),
   }),
 }))
@@ -115,6 +116,8 @@ describe('CommandPalette', () => {
     while (mounted.length) mounted.pop()?.unmount()
     document.body.innerHTML = ''
     authState.isSystemAdmin = false
+    authState.permissions = []
+    vi.restoreAllMocks()
   })
 
   it('points every curated palette path at a declared route', async () => {
@@ -160,6 +163,91 @@ describe('CommandPalette', () => {
     await nextTick()
 
     expect(push).toHaveBeenCalledWith('/admin/system/config')
+  })
+
+  it('offers New Agent to a caller holding agent.create and navigates to it', async () => {
+    authState.permissions = ['agent.create']
+    await openPalette()
+
+    const labels = resultLabels()
+    const create = resultButtons()[labels.indexOf('New Agent')]
+    expect(create, 'a caller with agent.create should see the New Agent entry').toBeDefined()
+
+    const push = useRouter().push as unknown as ReturnType<typeof vi.fn>
+    push.mockClear()
+    create.click()
+    await nextTick()
+
+    expect(push).toHaveBeenCalledWith('/agents/new')
+  })
+
+  it('hides New Agent from a caller without agent.create', async () => {
+    await openPalette()
+
+    // The /agents/new route requires agent.create, so the palette must not
+    // offer a link the router guard would bounce.
+    expect(resultLabels()).not.toContain('New Agent')
+  })
+
+  it('lists every editable agent with agent.update and navigates to its editor', async () => {
+    authState.permissions = ['agent.update']
+    const get = vi.spyOn(api, 'GET').mockImplementation(((path: string) => {
+      if (path === '/api/v1/agents') {
+        return Promise.resolve({
+          data: { items: [{ id: 'agent-1', name: 'Code Reviewer' }] },
+          error: undefined,
+        })
+      }
+      if (path === '/api/v1/auth/permissions') {
+        return Promise.resolve({ data: { permissions: [] }, error: undefined })
+      }
+      return Promise.resolve({ data: {}, error: undefined })
+    }) as unknown as typeof api.GET)
+
+    await openPalette()
+    await flushPromises()
+    await nextTick()
+
+    const labels = resultLabels()
+    const edit = resultButtons()[labels.indexOf('Edit Code Reviewer')]
+    expect(edit, 'an agent with agent.update should be editable from the palette').toBeDefined()
+
+    const push = useRouter().push as unknown as ReturnType<typeof vi.fn>
+    push.mockClear()
+    edit.click()
+    await nextTick()
+
+    expect(push).toHaveBeenCalledWith('/agents/agent-1/edit')
+    get.mockRestore()
+  })
+
+  it('does not surface agent edit entries without agent.update', async () => {
+    const get = vi.spyOn(api, 'GET').mockResolvedValue({ data: { items: [] }, error: undefined } as never)
+
+    await openPalette()
+    await flushPromises()
+
+    expect(get.mock.calls.some((call) => call[0] === '/api/v1/agents')).toBe(false)
+    expect(resultLabels().some((l) => l.startsWith('Edit '))).toBe(false)
+    get.mockRestore()
+  })
+
+  it('fails closed when the agent catalog cannot be read', async () => {
+    authState.permissions = ['agent.update']
+    const get = vi.spyOn(api, 'GET').mockImplementation(((path: string) => {
+      if (path === '/api/v1/agents') return Promise.reject(new Error('catalog down'))
+      return Promise.resolve({ data: { permissions: [] }, error: undefined })
+    }) as unknown as typeof api.GET)
+
+    // A failed read must not throw out of the palette and must contribute no
+    // edit entries (there is no agent list to edit).
+    await openPalette()
+    await flushPromises()
+    await nextTick()
+
+    expect(document.querySelector('input[placeholder="Search pages..."]')).not.toBeNull()
+    expect(resultLabels().some((l) => l.startsWith('Edit '))).toBe(false)
+    get.mockRestore()
   })
 
   it('clamps selectedIndex when the query shrinks the result list', async () => {
