@@ -83,9 +83,16 @@ ordinary consequence of running a module whose known findings are baselined.
   `@pytest.mark.transport_allow_live_http`.
 - A test that deliberately exercises a header-free write opts out of the header
   rule with `@pytest.mark.transport_exempt_write_headers`. Both markers are
-  registered in `tests/conftest.py`. The six suites that make real HTTP calls on
-  purpose (`test_tier1b_*`, the two Keycloak real-HTTP flows) carry
-  `pytest.mark.transport_allow_live_http` in their module-level `pytestmark`.
+  registered in `tests/conftest.py`. Every suite that makes real or otherwise
+  unmocked HTTP calls on purpose carries `pytest.mark.transport_allow_live_http`
+  in its module-level `pytestmark`. That includes the six external-service
+  suites (`test_tier1b_*`, the two Keycloak real-HTTP flows) **and** the suites
+  that drive the real transport against a loopback server they spawn themselves:
+  `tests/unit/core/test_ssrf.py`, `tests/unit/core/test_ssrf_real_network.py`,
+  `tests/connectors/test_rest_contract.py` (real socket plus `httpx.MockTransport`)
+  and `tests/unit/model_backends/test_protocol_local_openai.py`. The exempt set is
+  the modules that call httpx outside respx — not only the ones that leave the
+  machine.
 
 `quiet=True` teardown (the test already raised) suppresses `unused_route`
 reporting: a test that failed for another reason is noisy enough.

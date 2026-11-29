@@ -394,8 +394,16 @@ def _endpoint_map(routes: Any) -> dict[tuple[str, str], tuple[str, str]]:
                 endpoint = route.endpoint
                 module = getattr(endpoint, "__module__", "") or ""
                 handler = getattr(endpoint, "__name__", "") or ""
+                # ``route.path`` keeps the Starlette converter (``{slug:path}``)
+                # while the OpenAPI document names the same route as ``{slug}``;
+                # keying on ``path`` therefore missed every ``{param:path}``
+                # route (the four registry operations resolved to an empty
+                # handler and could never be flagged when changed).
+                # ``path_format`` is Starlette's converter-free spelling, the one
+                # that matches the published schema.
+                path = getattr(route, "path_format", route.path)
                 for method in route.methods:
-                    found[(method.lower(), route.path)] = (module, handler)
+                    found[(method.lower(), path)] = (module, handler)
             elif hasattr(route, "original_router"):
                 walk(route.original_router.routes)
             elif hasattr(route, "routes"):
@@ -576,6 +584,7 @@ def _git_diff(base_ref: str, paths: list[str]) -> str:
         capture_output=True,
         text=True,
         check=False,
+        timeout=60,
     )
     assert completed.returncode == 0, f"git diff {base_ref} HEAD failed, so the contract ratchet cannot tell which handler changed: {completed.stderr.strip() or completed.stdout.strip()}"
     return completed.stdout
@@ -925,7 +934,36 @@ def test_a_change_outside_every_handler_names_none() -> None:
     source = "import json\n\nfrom fastapi import APIRouter\n\nrouter = APIRouter()\n\n\n@router.get('/a')\nasync def route_a():\n    return 1\n"
     diff = "diff --git a/backend/src/farna/api/routes/demo.py b/backend/src/farna/api/routes/demo.py\n--- a/backend/src/farna/api/routes/demo.py\n+++ b/backend/src/farna/api/routes/demo.py\n@@ -1,0 +2 @@\n+import json\n"
 
-    assert handlers_touched_by(diff, {"backend/src/farna/api/routes/demo.py": source}) == set()
+    assert not handlers_touched_by(diff, {"backend/src/farna/api/routes/demo.py": source})
+
+
+def test_a_converter_path_route_is_flagged_when_its_handler_changes() -> None:
+    """A ``{param:path}`` route must resolve to its handler, not to an empty one.
+
+    Starlette keeps the converter in ``route.path`` (``{slug:path}``) while the
+    OpenAPI document - which ``api_inventory`` iterates - spells the same route
+    ``{slug}``. Keying the endpoint map on ``route.path`` therefore left every
+    converter route with an EMPTY handler, so a change to the registry handler
+    could never be flagged. ``path_format`` is the converter-free spelling.
+    """
+    path = "backend/src/farna/api/routes/registry.py"
+    source = (_REPO_ROOT / path).read_text(encoding="utf-8")
+    def_line = next(lineno for lineno, line in enumerate(source.splitlines(), start=1) if line.lstrip().startswith("async def get_registry_primitive_endpoint("))
+
+    # A one-line touch inside the handler, the shape ``--unified=0`` reports.
+    diff = f"diff --git a/{path} b/{path}\n--- a/{path}\n+++ b/{path}\n@@ -{def_line} +{def_line} @@\n-async def get_registry_primitive_endpoint(\n+async def get_registry_primitive_endpoint(  # touched\n"
+
+    changed = handlers_touched_by(diff, {path: source})
+    assert ("farna.api.routes.registry", "get_registry_primitive_endpoint") in changed
+
+    findings = ratchet_findings(
+        api_inventory(),
+        _covered_route_ids(),
+        _load_roundtrip_baseline(),
+        changed,
+    )
+
+    assert ("get /api/v1/registry/primitives/{slug} (handler farna.api.routes.registry.get_registry_primitive_endpoint changed or added): no round-trip case") in findings
 
 
 def test_an_unparsable_diff_fails_closed_for_that_file() -> None:

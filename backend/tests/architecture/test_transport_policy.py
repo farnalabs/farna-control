@@ -318,7 +318,7 @@ def test_record_mode_never_fails_a_test_for_a_new_finding(monkeypatch: pytest.Mo
     assert _transport_strict.unbaselined([violation]) == [violation]
 
     monkeypatch.setenv(_transport_strict.ENV_RECORD, "1")
-    assert _transport_strict.unbaselined([violation]) == []
+    assert not _transport_strict.unbaselined([violation])
 
 
 def test_sentinel_router_makes_an_unmocked_request_fail() -> None:
@@ -428,6 +428,16 @@ def _write_finding_kinds(url: str, method: str = "POST") -> set[str]:
         "http://localhost:5678/api/v1/workflows",  # n8n
         "http://localhost:3000/api/health",  # Grafana
         "http://localhost:9000/api/system/health",  # SonarQube
+    ],
+    ids=[
+        "n8n-cloud",
+        "gitea-cloud",
+        "asana-cloud",
+        "discord-cloud",
+        "slack-cloud",
+        "n8n-loopback",
+        "grafana-loopback",
+        "sonarqube-loopback",
     ],
 )
 def test_third_party_write_is_not_required_to_carry_our_headers(url: str) -> None:

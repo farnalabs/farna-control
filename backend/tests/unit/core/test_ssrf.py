@@ -33,6 +33,13 @@ from cryptography.x509.oid import NameOID
 
 from farna.core import ssrf
 
+# These tests exercise the REAL pinned transport against loopback servers they
+# spawn themselves (TLS handshake, connect-to-pinned-IP, redirect refusal). The
+# traffic never leaves the machine, but it is genuinely unmocked httpx traffic,
+# so the autouse ``assert_all_mocked`` sentinel router would otherwise fail every
+# one of them.
+pytestmark = pytest.mark.transport_allow_live_http
+
 
 class _StreamingResponse:
     def __init__(self, chunks: list[bytes], headers: dict[str, str] | None = None) -> None:
