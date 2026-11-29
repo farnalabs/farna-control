@@ -1,6 +1,8 @@
 import { describe, it, expect, vi } from 'vitest'
 import { mount } from '@vue/test-utils'
 import { defineComponent, ref } from 'vue'
+import { readFileSync } from 'fs'
+import { join } from 'path'
 import InputText from 'primevue/inputtext'
 import PrimeTextarea from 'primevue/textarea'
 
@@ -406,6 +408,58 @@ describe('Input', () => {
 
     expect(on.get('[data-testid="control"]').attributes('autocomplete')).toBe('on')
     expect(off.get('[data-testid="control"]').attributes('autocomplete')).toBe('off')
+  })
+})
+
+describe('Input auth variant (FAR-2909)', () => {
+  // The pre-auth login fields' treatment, formerly the `.input-teal` rule in
+  // `style.css`. jsdom does not apply SFC scoped CSS, so the rule is pinned at
+  // its source: the declarations must be the ones `.input-teal` carried.
+  const INPUT_SOURCE = readFileSync(join(__dirname, '..', 'components', 'ui', 'Input.vue'), 'utf-8')
+
+  it('adds the auth class only when variant="auth"', () => {
+    const plain = mount(Input, {
+      props: { modelValue: '' },
+      attrs: { 'data-testid': 'control' },
+    })
+    const auth = mount(Input, {
+      props: { modelValue: '', variant: 'auth' },
+      attrs: { 'data-testid': 'control' },
+    })
+
+    expect(plain.get('[data-testid="control"]').classes()).not.toContain('ui-input-auth')
+    expect(auth.get('[data-testid="control"]').classes()).toContain('ui-input-auth')
+  })
+
+  it('keeps the caller class alongside the auth class', () => {
+    const wrapper = mount(Input, {
+      props: { modelValue: '', variant: 'auth' },
+      attrs: { class: 'w-full rounded-md px-3 py-2 text-sm', 'data-testid': 'control' },
+    })
+    const control = wrapper.get('[data-testid="control"]')
+
+    expect(control.classes()).toContain('ui-input-auth')
+    expect(control.classes()).toContain('w-full')
+    expect(control.classes()).toContain('px-3')
+  })
+
+  it('carries the .input-teal transition on the auth rule', () => {
+    expect(INPUT_SOURCE).toContain(
+      'transition: box-shadow 200ms var(--ease-out), border-color 200ms var(--ease-out);',
+    )
+    expect(INPUT_SOURCE).toMatch(/\.p-inputtext\.ui-input-auth \{/)
+  })
+
+  it('carries the .input-teal focus-visible border and ring on the auth rule', () => {
+    expect(INPUT_SOURCE).toContain('.p-inputtext.ui-input-auth:focus-visible {')
+
+    const focusRule = INPUT_SOURCE.slice(INPUT_SOURCE.indexOf(':focus-visible'))
+    expect(focusRule).toContain('border-color: hsla(var(--ring) / 0.6);')
+    expect(focusRule).toContain('box-shadow: 0 0 0 1px hsla(var(--ring) / 0.3);')
+    // The app's global focus outline, which PrimeVue's own focus rule would
+    // otherwise replace with its tokenised ring.
+    expect(focusRule).toContain('outline: 2px solid hsla(var(--ring) / 0.8);')
+    expect(focusRule).toContain('outline-offset: 2px;')
   })
 })
 

@@ -75,6 +75,32 @@ describe('RadioGroup', () => {
     expect(wrapper.find('[role="tab"]').exists()).toBe(false)
   })
 
+  it('names the group with an explicit aria-labelledby target, as a prop or a kebab attribute', () => {
+    const byProp = mountHarness(
+      `<div>
+        <span id="mode-heading">Generation mode</span>
+        <RadioGroup v-model="mode" :aria-labelled-by="'mode-heading'" :options="options" />
+      </div>`,
+      { mode: ref('existing'), options: OPTIONS },
+    )
+
+    expect(byProp.get('[role="radiogroup"]').attributes('aria-labelledby')).toBe('mode-heading')
+
+    // The kebab attribute is NOT the camelCase prop (`ariaLabelledBy`): Vue
+    // camelises it to `ariaLabelledby`, so it arrives as a passthrough
+    // attribute and must survive the explicit binding instead of being
+    // removed by it.
+    const byAttribute = mountHarness(
+      `<div>
+        <span id="mode-heading">Generation mode</span>
+        <RadioGroup v-model="mode" aria-labelledby="mode-heading" :options="options" />
+      </div>`,
+      { mode: ref('existing'), options: OPTIONS },
+    )
+
+    expect(byAttribute.get('[role="radiogroup"]').attributes('aria-labelledby')).toBe('mode-heading')
+  })
+
   it('reflects the bound value and emits the selected option', async () => {
     const wrapper = mountHarness('<RadioGroup v-model="mode" aria-label="Target" :options="options" />', {
       mode: ref('existing'),
