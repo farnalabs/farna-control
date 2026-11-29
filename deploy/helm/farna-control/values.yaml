@@ -218,6 +218,14 @@ backend:
   # (initialDelaySeconds 30 + 15s x 3) — mid-import — so the kubelet restarted
   # it forever and it never became Ready.
   #
+  # The 309-681s figure includes waiting on a cold Postgres that runs OUTSIDE
+  # this container; the startup probe is sized on the container's own start,
+  # not on that wait. A cold external database either makes the process exit
+  # (the kubelet then restarts it on restartPolicy, whatever any probe says) or
+  # blocks it in the lifespan's migration-lock poll — where a restart at the
+  # bound simply re-enters startup with the database warmer, so it converges.
+  # The old ~75s kill could not converge: it interrupted the import every time.
+  #
   # The startup probe below holds liveness and readiness off until /healthz
   # answers once, so a cold container gets its full start budget while liveness
   # keeps its fast post-startup detection (it starts counting only after that
