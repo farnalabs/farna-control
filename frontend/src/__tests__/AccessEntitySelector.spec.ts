@@ -162,6 +162,22 @@ describe('AccessEntitySelector', () => {
     expect(wrapper.findAll('.absolute [role="option"]')).toHaveLength(0)
   })
 
+  it('hides the no-results state on Escape when the listbox is unmounted', async () => {
+    const wrapper = mountSelector()
+    const input = wrapper.find('input')
+    await input.trigger('focus')
+    await input.setValue('zzz')
+    await flushPromises()
+
+    expect(wrapper.findAll('[role="listbox"]')).toHaveLength(0)
+    expect(wrapper.text()).toContain('No matches found')
+
+    await input.trigger('keydown', { key: 'Escape' })
+    await flushPromises()
+
+    expect(wrapper.text()).not.toContain('No matches found')
+  })
+
   it('drives the active option through aria-activedescendant and arrow keys', async () => {
     const wrapper = mountSelector()
     const input = wrapper.find('input')
@@ -191,6 +207,27 @@ describe('AccessEntitySelector', () => {
     await flushPromises()
     expect(wrapper.emitted('update:modelValue')).toHaveLength(1)
     expect(wrapper.emitted('update:modelValue')![0]).toEqual([['p-2']])
+  })
+
+  it('marks the active option with a visible highlight that follows the arrow keys', async () => {
+    const wrapper = mountSelector()
+    const input = wrapper.find('input')
+    await input.trigger('focus')
+    await flushPromises()
+
+    let options = wrapper.findAll('[role="option"]')
+    expect(options[0].classes()).toContain('bg-accent')
+    expect(options[0].classes()).toContain('text-accent-foreground')
+    expect(options[1].classes()).not.toContain('bg-accent')
+    expect(options[1].classes()).toContain('hover:bg-accent')
+
+    await input.trigger('keydown', { key: 'ArrowDown' })
+    await flushPromises()
+
+    options = wrapper.findAll('[role="option"]')
+    expect(options[0].classes()).not.toContain('bg-accent')
+    expect(options[1].classes()).toContain('bg-accent')
+    expect(options[1].classes()).toContain('text-accent-foreground')
   })
 
   it('selects first filtered entity on Enter', async () => {

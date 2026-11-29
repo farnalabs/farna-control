@@ -203,6 +203,19 @@ describe('Listbox', () => {
     expect(wrapper.emitted('update:activeIndex')).toEqual([[1]])
   })
 
+  it('puts an optional per-option testid on the option row', () => {
+    const wrapper = mountListbox({
+      options: [
+        { value: 'alpha', label: 'Alpha', testid: 'row-alpha' },
+        { value: 'bravo', label: 'Bravo' },
+      ],
+    })
+
+    const rows = options(wrapper)
+    expect(rows[0].attributes('data-testid')).toBe('row-alpha')
+    expect(rows[1].attributes('data-testid')).toBeUndefined()
+  })
+
   it('lets the caller style the active row differently through optionClass', async () => {
     const wrapper = mountListbox({
       activeIndex: 0,

@@ -22,7 +22,7 @@
         :active-index="activeIndex"
         :aria-label="placeholder"
         class="absolute z-20 mt-1 max-h-48 w-full overflow-y-auto rounded-lg border bg-popover text-popover-foreground shadow-lg"
-        option-class="flex w-full items-center gap-2 px-3 py-2 text-left text-sm hover:bg-accent transition-colors"
+        :option-class="optionClass"
         @update:active-index="activeIndex = $event"
         @select="onSelect"
         @close="isOpen = false"
@@ -165,6 +165,17 @@ watch(filteredEntities, (entities) => {
   }
 })
 
+function optionClass(
+  _option: ListboxOption<Record<string, any>>,
+  _index: number,
+  active: boolean,
+): string {
+  return [
+    'flex w-full items-center gap-2 px-3 py-2 text-left text-sm transition-colors',
+    active ? 'bg-accent text-accent-foreground' : 'hover:bg-accent',
+  ].join(' ')
+}
+
 function displayLabel(entity: Record<string, any>): string {
   return entity[props.labelField] || entity.id
 }
@@ -205,6 +216,11 @@ function onInputKeydown(event: KeyboardEvent) {
   if (event.key.toLowerCase() === 'enter') {
     event.preventDefault()
     selectFirst()
+    return
+  }
+  if (event.key.toLowerCase() === 'escape') {
+    event.preventDefault()
+    isOpen.value = false
   }
 }
 

@@ -10,6 +10,8 @@ export interface ListboxOption<T = unknown> {
   value: T
   /** Plain-text label for the slot-less case; the `option` slot renders richer content. */
   label?: string
+  /** Optional `data-testid` on the option row, so consumers/e2e can target a row. */
+  testid?: string
 }
 
 /**
@@ -227,6 +229,7 @@ defineExpose({ handleKeydown, activeOptionId, listboxId, resolvedActiveIndex })
       :id="optionId(option, index)"
       :key="option.id ?? index"
       role="option"
+      :data-testid="option.testid"
       :aria-selected="isActive(index) ? 'true' : 'false'"
       :class="rowClass(option, index)"
       @mousedown.prevent
