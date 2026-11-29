@@ -691,7 +691,7 @@ class PipelineFromTemplateResponse(BaseModel):
 _COLLECTION_PIN_TYPES_ALLOWED = COLLECTION_PIN_TYPES
 
 
-async def _require_collection_authoring_flag(org_id: uuid.UUID) -> None:
+async def _require_library_collection_flag(org_id: uuid.UUID) -> None:
     """Reject the request when the ``library_collection`` feature flag is off.
 
     AUTHORING-ONLY (FAR-2839). Call this from exactly four collection routes:
@@ -2599,7 +2599,7 @@ async def create_collection_endpoint(
 ) -> CollectionResponse:
     """Create a new library collection (status=draft)."""
     org_id = _require_organisation_id(principal)
-    await _require_collection_authoring_flag(org_id)
+    await _require_library_collection_flag(org_id)
     try:
         async with session.begin():
             await _set_rls_context(session, principal)
@@ -2670,7 +2670,7 @@ async def update_collection_endpoint(
 ) -> CollectionResponse:
     """Update a draft collection's manifest pins."""
     org_id = _require_organisation_id(principal)
-    await _require_collection_authoring_flag(org_id)
+    await _require_library_collection_flag(org_id)
     try:
         async with session.begin():
             await _set_rls_context(session, principal)
@@ -2702,7 +2702,7 @@ async def publish_collection_endpoint(
 ) -> CollectionResponse:
     """Publish a draft collection — validates pins and sets status=published."""
     org_id = _require_organisation_id(principal)
-    await _require_collection_authoring_flag(org_id)
+    await _require_library_collection_flag(org_id)
     try:
         async with session.begin():
             await _set_rls_context(session, principal)
@@ -3332,7 +3332,7 @@ async def create_collection_version_endpoint(
     ``update_available_version_id`` to installed orgs (FAR-759).
     """
     org_id = _require_organisation_id(principal)
-    await _require_collection_authoring_flag(org_id)
+    await _require_library_collection_flag(org_id)
     try:
         async with session.begin():
             await _set_rls_context(session, principal)
