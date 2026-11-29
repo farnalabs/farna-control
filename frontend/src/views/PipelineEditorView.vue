@@ -4594,6 +4594,7 @@ async function loadGraph(preserveDraftOwnership = false): Promise<boolean> {
 // whole catalog.
 async function loadCatalog() {
   pageError.value = null
+  modelBackendsLoaded.value = false
   // FAR-1895: start the chip's candidate request CONCURRENTLY with the catalog
   // and DO NOT await it. It is an independent auxiliary request; a stalled
   // filtered query sits until its own request deadline, and awaiting it here

@@ -511,6 +511,100 @@ describe('PipelineEditorView', () => {
     expect(vm.runError).not.toContain('require an agent')
   })
 
+  it('names the missing model backend in the run refusal when none is configured (FAR-2891)', async () => {
+    router.push('/pipelines/test-pipeline-id/editor')
+    await router.isReady()
+    const wrapper = mountEditor()
+    await flushPromises()
+
+    const vm = wrapper.vm as any
+    vm.rawNodes = [
+      { id: 'node-1', node_type: 'agent', label: 'spec-implementer', description: '', position: { x: 0, y: 0 } },
+    ]
+    vm.flowNodes = [{ id: 'node-1', type: 'agent', data: { label: 'spec-implementer', description: '' } }]
+    vm.pipeline = { id: 'test-pipeline-id', name: 'Simplest Workflow' }
+    vm.runPrompt = 'implement the spec'
+    // An OBSERVED empty model-backend list: the prerequisite is real, so the
+    // refusal names it instead of only the unbound agent.
+    vm.modelBackends = []
+    vm.modelBackendsLoaded = true
+    ;(api.PUT as ReturnType<typeof vi.fn>).mockResolvedValueOnce({
+      data: undefined,
+      error: { detail: 'body.nodes.0: Value error, Agent nodes require an agent' },
+    })
+
+    await vm.triggerRun()
+    await nextTick()
+
+    expect(vm.runErrorNeedsModelBackend).toBe(true)
+    // Names the offending node AND the missing prerequisite, in real copy.
+    expect(vm.runError).toContain('spec-implementer')
+    expect(vm.runError).toContain('no model backend is configured')
+    // Never a raw locale key path or the raw backend schema message.
+    expect(vm.runError).not.toContain('views.PipelineEditorView')
+    expect(vm.runError).not.toContain('body.nodes.0')
+  })
+
+  it('explains the model-backend prerequisite on the agent picker for an observed empty list (FAR-2891)', async () => {
+    router.push('/pipelines/test-pipeline-id/editor')
+    await router.isReady()
+    const wrapper = mountEditor()
+    await flushPromises()
+
+    const vm = wrapper.vm as any
+    vm.rawNodes = [
+      { id: 'node-1', node_type: 'agent', label: 'spec-implementer', description: '', position: { x: 0, y: 0 } },
+    ]
+    vm.flowNodes = [{ id: 'node-1', type: 'agent', data: { label: 'spec-implementer', description: '' } }]
+    vm.onNodeClick({ node: { id: 'node-1' } })
+    vm.modelBackends = []
+    vm.modelBackendsLoaded = true
+    await nextTick()
+
+    const hint = wrapper.find('#pipeline-editor-bind-agent-no-model-backend')
+    expect(hint.exists()).toBe(true)
+    expect(hint.text()).toContain('needs a model backend')
+    // Raw key paths would surface as copy defects.
+    expect(hint.text()).not.toContain('views.PipelineEditorView')
+    const link = wrapper.find('[data-testid="pipeline-editor-bind-agent-model-backends-link"]')
+    expect(link.exists()).toBe(true)
+    expect(link.text()).toBe('Configure model backends')
+  })
+
+  it('does not claim the model-backend prerequisite after a failed catalog read (FAR-2891)', async () => {
+    router.push('/pipelines/test-pipeline-id/editor')
+    await router.isReady()
+    const wrapper = mountEditor()
+    await flushPromises()
+
+    const vm = wrapper.vm as any
+    // A previous successful read observed the prerequisite...
+    vm.modelBackends = []
+    vm.modelBackendsLoaded = true
+    expect(vm.showModelBackendPrerequisite).toBe(true)
+
+    // ...then the catalog reload's model-backend request FAILS. A failed read
+    // is not an observed empty list, so the flag must reset.
+    const getMock = api.GET as ReturnType<typeof vi.fn>
+    const original = getMock.getMockImplementation()! as (url: string) => Promise<unknown>
+    getMock.mockImplementation((url: string) => {
+      if (String(url).includes('/model-backends')) {
+        return Promise.resolve({ data: undefined, error: { detail: 'catalog reload failed' } })
+      }
+      return original(url)
+    })
+    try {
+      await vm.loadCatalog()
+    } finally {
+      getMock.mockImplementation(original)
+    }
+    await nextTick()
+
+    expect(vm.modelBackendsLoaded).toBe(false)
+    expect(vm.modelBackends).toEqual([])
+    expect(vm.showModelBackendPrerequisite).toBe(false)
+  })
+
   it('offers only the backend-supported retry policy events and filters unknown values', async () => {
     router.push('/pipelines/test-pipeline-id/editor')
     await router.isReady()
