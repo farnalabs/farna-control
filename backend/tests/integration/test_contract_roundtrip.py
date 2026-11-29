@@ -1056,7 +1056,7 @@ def test_sampled_routes_validate_a_representative_payload() -> None:
         node = _openapi_response_schema(app_schema, path, sample["method"], sample.get("expected_status", sample.get("status", "200")))
         problems.extend(f"{sample['method'].upper()} {path}: {problem}" for problem in wire_mismatches(app_schema, node, payload))
     for sample in SAMPLED_ROUTES:
-        if sample["method"] != "get" and not sample.get("request_json") and not sample.get("seed_template") and not sample.get("no_request_body"):
+        if sample["method"] != "get" and not sample.get("request_json") and not sample.get("no_request_body") and not sample.get("seed_template"):
             problems.append(f"{sample['path']}: a sampled write route needs a representative request payload")
     assert not problems, "\n".join(problems)
 
