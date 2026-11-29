@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import uuid
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Collection
 from typing import Any
 
 from sqlalchemy import func, or_, select
@@ -13,6 +13,7 @@ from sqlalchemy import update as sa_update
 from sqlalchemy.exc import ProgrammingError, SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from farna.core.air_gap import AIR_GAP_CAPABLE_CONNECTOR_TYPES, is_air_gap_mode_enabled
 from farna.core.library_service._seed_data import (
     _BUILTIN_BY_ID,
     _BUILTIN_BY_SLUG,
@@ -47,9 +48,11 @@ __all__ = [
     "_BUILTIN_BY_ID",
     "_BUILTIN_BY_SLUG",
     "_BUILTIN_PRIMITIVES",
+    "AirGapIntegrationImportError",
     "BuiltinPrimitiveReadOnlyError",
     "ContributionInvalidTransitionError",
     "ContributionNotFoundError",
+    "air_gap_integration_import_refusal",
     "contribute_fixture",
     "copy_to_adapt",
     "list_contribution_versions",
@@ -64,6 +67,10 @@ __all__ = [
 
 class BuiltinPrimitiveReadOnlyError(Exception):
     """Raised when a built-in primitive is adapted via MCP — browser UI only."""
+
+
+class AirGapIntegrationImportError(PermissionError):
+    """Raised when air-gap mode forbids importing a cloud-coupled integration."""
 
 
 class ContributionNotFoundError(LookupError):
@@ -365,6 +372,15 @@ async def copy_to_adapt(
         if created_by is not None:
             await set_rls_user_context(s, created_by, org_role)
         refreshed, in_db = await _re_read_primitive(s, org_id, primitive_id)
+        # FAR-1784: the copy IS the import. Never clone a cloud-coupled
+        # integration into the workspace while air-gap mode is on — a connector
+        # type outside the curated capable set (including one that declares no
+        # connector_type) cannot prove it runs in-perimeter. Enforced here, in
+        # the one import function, so every caller (REST adapt, MCP
+        # copy_library_primitive) is covered, not only the REST route.
+        refusal = air_gap_integration_import_refusal(refreshed)
+        if refusal is not None:
+            raise AirGapIntegrationImportError(refusal)
         new_version = _bump_version(refreshed.version)
         await _increment_registry_downloads(s, refreshed)
         return await create_library_primitive(
@@ -799,13 +815,68 @@ async def notify_importers_of_update(
 # ---------------------------------------------------------------------------
 
 
+def _integration_air_gap_capable(primitive: LibraryPrimitive) -> bool:
+    """Whether an ``integration`` primitive names an in-perimeter connector type.
+
+    Capability is proven only by a ``content_json["connector_type"]`` that is a
+    string present in ``AIR_GAP_CAPABLE_CONNECTOR_TYPES``; a primitive with no
+    (or a non-string) ``connector_type`` cannot prove capability and is treated
+    as not capable (FAR-1784).
+    """
+    content = getattr(primitive, "content_json", None)
+    connector_type = content.get("connector_type") if isinstance(content, dict) else None
+    return isinstance(connector_type, str) and connector_type in AIR_GAP_CAPABLE_CONNECTOR_TYPES
+
+
+def requests_integration_primitives(
+    primitive_type: str | None,
+    primitive_types: list[str] | None,
+) -> bool:
+    """Whether the request asks for ``integration`` primitives (FAR-1784).
+
+    ``primitive_types`` takes precedence over the single ``primitive_type``,
+    matching the listing filters' own precedence.
+    """
+    if primitive_types:
+        return "integration" in primitive_types
+    return primitive_type == "integration"
+
+
+def air_gap_integration_import_refusal(primitive: LibraryPrimitive) -> str | None:
+    """Return the reason air-gap forbids importing *primitive*, or ``None``.
+
+    Only an ``integration`` primitive can be refused: in air-gap mode a cloud
+    integration (a connector type outside ``AIR_GAP_CAPABLE_CONNECTOR_TYPES``,
+    including one that declares no ``connector_type``) must never be imported
+    into the workspace, because the instance cannot prove it runs in-perimeter.
+    Off mode, and every other primitive type, always returns ``None``.
+    """
+    if not is_air_gap_mode_enabled():
+        return None
+    if getattr(primitive, "primitive_type", None) != "integration":
+        return None
+    if _integration_air_gap_capable(primitive):
+        return None
+    content = getattr(primitive, "content_json", None)
+    connector_type = content.get("connector_type") if isinstance(content, dict) else None
+    label = getattr(primitive, "name", None) or "integration"
+    declared = connector_type if isinstance(connector_type, str) and connector_type else "none declared"
+    return f"Integration '{label}' cannot be imported while air-gap mode is on: its connector type '{declared}' is not an in-perimeter-capable connector type."
+
+
 def _filter_builtins(
     *,
     primitive_type: str | None = None,
     primitive_types: list[str] | None = None,
     search: str | None = None,
 ) -> list[LibraryPrimitive]:
-    """Filter the built-in registry primitives."""
+    """Filter the built-in registry primitives.
+
+    In air-gap mode, when the request asks for ``integration`` primitives, the
+    in-memory built-ins are narrowed by the same ``content_json["connector_type"]``
+    membership check the SQL org-page filter applies (FAR-1784). Non-integration
+    built-ins are untouched, and off mode is byte-identical.
+    """
     if primitive_types:
         allowed = set(primitive_types)
         builtin_items = [p for p in _BUILTIN_PRIMITIVES if p.primitive_type in allowed]
@@ -813,6 +884,8 @@ def _filter_builtins(
         builtin_items = [p for p in _BUILTIN_PRIMITIVES if p.primitive_type == primitive_type]
     else:
         builtin_items = list(_BUILTIN_PRIMITIVES)
+    if requests_integration_primitives(primitive_type, primitive_types) and is_air_gap_mode_enabled():
+        builtin_items = [p for p in builtin_items if p.primitive_type != "integration" or _integration_air_gap_capable(p)]
     if search:
         term = search.strip().lower()
         if term:
@@ -833,6 +906,7 @@ async def _load_org_page(
     cursor: str | None,
     excluded_tiers: list[str] | None,
     team_id: uuid.UUID | None = None,
+    air_gap_connector_types: Collection[str] | None = None,
 ) -> PageResult[LibraryPrimitive]:
     """Fetch the org page, degrading gracefully to an empty page on DB failure."""
     org_page: PageResult[LibraryPrimitive] = PageResult(items=[], total=0, page=page, page_size=page_size)
@@ -851,6 +925,7 @@ async def _load_org_page(
             cursor=cursor,
             excluded_tiers=excluded_tiers,
             team_id=team_id,
+            air_gap_connector_types=air_gap_connector_types,
         )
 
     try:
@@ -911,6 +986,16 @@ async def list_primitives(
     """
     if excluded_tiers is None:
         excluded_tiers = ["in_dev"]
+    # FAR-1784: when air-gap mode is on and the request asks for integration
+    # primitives, pass the curated capable connector types DOWN so the org rows
+    # are narrowed in SQL before the COUNT and the page are built (exact
+    # ``total`` / ``has_more`` / pagination); the built-ins are narrowed below
+    # by the same membership check. ``None`` in every other case, so off mode
+    # and other primitive types are byte-identical.
+    air_gap_connector_types: Collection[str] | None = None
+    if requests_integration_primitives(primitive_type, primitive_types) and is_air_gap_mode_enabled():
+        air_gap_connector_types = AIR_GAP_CAPABLE_CONNECTOR_TYPES
+
     org_page = await _load_org_page(
         session,
         org_id,
@@ -923,6 +1008,7 @@ async def list_primitives(
         cursor=cursor,
         excluded_tiers=excluded_tiers,
         team_id=team_id,
+        air_gap_connector_types=air_gap_connector_types,
     )
 
     # ``source`` and ``excluded_tiers`` are applied inside
