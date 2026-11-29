@@ -705,9 +705,63 @@ jobs:
           fi
 
       # --- Success path: merge the validated train to main -------------------
+      # Refuse a train whose base moved. The train branch was cut from
+      # origin/main at build time; if main advanced while the train validated,
+      # the merged individual PRs compose onto a DIFFERENT base than the one
+      # that was validated, so the landing would not be the tested tree. Fail
+      # closed rather than merge on the strength of an assumption.
+      # The PRs are NOT at fault: no merge-queue-failed label (that cool-down
+      # would wrongly skip them for an hour) - they stay open for the next train.
+      - name: Refuse to merge a stale train (main moved since build)
+        id: stale_train
+        if: needs.build.result == 'success' && needs.validate.result == 'success'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          if [ ! -f /tmp/train_state.json ]; then
+            echo "::error::train-state artifact is missing but build+validate succeeded - cannot prove the train base, refusing to merge (fail CLOSED)."
+            echo "stale=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          BASE_SHA=$(jq -r '.base_sha // ""' /tmp/train_state.json 2>/dev/null || echo "")
+          if [ -z "$BASE_SHA" ]; then
+            echo "::error::train-state records no base_sha - cannot prove the train was cut from a known main, refusing to merge (fail CLOSED)."
+            echo "stale=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          git fetch --no-tags origin main
+          LIVE_SHA=$(git rev-parse origin/main)
+          if [ "$LIVE_SHA" != "$BASE_SHA" ]; then
+            echo "::error::main moved during validation - train base $BASE_SHA, origin/main is now $LIVE_SHA. Discarding this train WITHOUT merging anything."
+            echo "stale=true" >> "$GITHUB_OUTPUT"
+            ADMITTED=$(jq -r '(.admitted_prs // []) | join(" ")' /tmp/train_state.json 2>/dev/null || echo "")
+            for NUM in $ADMITTED; do
+              BODY=$(printf '%s\n' \
+                "The merge train was **discarded** for this pass because \`main\` moved during validation, so the validated tree no longer composes with the current base." \
+                "" \
+                "- Train base: \`$BASE_SHA\`" \
+                "- \`main\` now: \`$LIVE_SHA\`" \
+                "" \
+                "**Nothing was merged** (including this PR). This PR stays **open** and is **not** at fault — it will be picked up by the next train; no action is needed." \
+                "" \
+                "Train run: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}")
+              if gh pr comment "$NUM" --body "$BODY" > /dev/null 2>&1; then
+                echo "  PR #$NUM: posted the stale-train notice."
+              else
+                echo "::warning::PR #$NUM: could not post the stale-train notice."
+              fi
+            done
+            exit 0
+          fi
+          echo "Train base matches origin/main ($BASE_SHA) - proceeding."
+          echo "stale=false" >> "$GITHUB_OUTPUT"
+
       - name: Re-verify freeze before merging (TOCTOU guard)
         id: toctou
-        if: needs.build.result == 'success' && needs.validate.result == 'success'
+        if: >-
+          needs.build.result == 'success' && needs.validate.result == 'success'
+          && steps.stale_train.outputs.stale != 'true'
         env:
           GH_TOKEN: ${{ github.token }}
         shell: bash
@@ -736,6 +790,7 @@ jobs:
         id: ghmerge
         if: >-
           success() && needs.build.result == 'success' && needs.validate.result == 'success'
+          && steps.stale_train.outputs.stale != 'true'
           && steps.toctou.outputs.aborted != 'true'
         env:
           GH_TOKEN: ${{ github.token }}
@@ -867,6 +922,65 @@ jobs:
           echo "$GH_MERGED" > /tmp/gh_merged_prs.txt
           echo "gh_merged_pr_nums=$GH_MERGED" >> "$GITHUB_OUTPUT"
           echo "failed_gh_merge=$(echo "$FAILED" | xargs)" >> "$GITHUB_OUTPUT"
+
+      - name: Verify the landed tree matches the validated train tree
+        id: tree_proof
+        if: >-
+          success() && needs.build.result == 'success' && needs.validate.result == 'success'
+          && steps.stale_train.outputs.stale != 'true'
+          && steps.toctou.outputs.aborted != 'true'
+          && steps.ghmerge.outputs.gh_merged_pr_nums != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          TRAIN_PRS=$(jq -r '(.merged_prs // []) | .[]' /tmp/train_state.json 2>/dev/null || true)
+          MERGED_PRS="${{ steps.ghmerge.outputs.gh_merged_pr_nums }}"
+          TRAIN_COUNT=$(printf '%s\n' "$TRAIN_PRS" | sed '/^$/d' | wc -l)
+          MERGED_COUNT=$(printf '%s\n' "$MERGED_PRS" | tr ' ' '\n' | sed '/^$/d' | wc -l)
+          if [ "$TRAIN_COUNT" -ne "$MERGED_COUNT" ]; then
+            printf '%s\n' "$TRAIN_PRS" | sort > /tmp/train_proof_prs.txt
+            printf '%s\n' "$MERGED_PRS" | tr ' ' '\n' | sed '/^$/d' | sort > /tmp/landed_proof_prs.txt
+            SKIPPED=$(comm -23 /tmp/train_proof_prs.txt /tmp/landed_proof_prs.txt | paste -sd ' ' -)
+            EXTRA=$(comm -13 /tmp/train_proof_prs.txt /tmp/landed_proof_prs.txt | paste -sd ' ' -)
+            echo "::warning::Cannot certify the landed tree: validated train PR count ($TRAIN_COUNT) differs from merged PR count ($MERGED_COUNT). Skipped PR(s): ${SKIPPED:-none}; unexpected merged PR(s): ${EXTRA:-none}. The composition changed, so no tree equality assertion is made."
+            echo "verified=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          git fetch --no-tags origin main "${{ needs.build.outputs.branch_ref }}"
+          MAIN_SHA=$(git rev-parse origin/main)
+          MAIN_REF="origin/main"
+          TRAIN_REF="origin/${{ needs.build.outputs.branch_ref }}"
+          MAIN_TREE=$(git rev-parse "${MAIN_REF}^{tree}")
+          TRAIN_TREE=$(git rev-parse "${TRAIN_REF}^{tree}")
+          if [ "$MAIN_TREE" != "$TRAIN_TREE" ]; then
+            echo "::error::Landed tree does not match the validated train tree: origin/main tree $MAIN_TREE, train tree $TRAIN_TREE. The merge train result must not be treated as verified."
+            echo "verified=false" >> "$GITHUB_OUTPUT"
+            for NUM in $MERGED_PRS; do
+              BODY=$(printf '%s\n' \
+                "The landed tree does not match the validated merge-train tree." \
+                "" \
+                "The merge-train result **must not be treated as verified**. The final \`main\` tree was $MAIN_TREE, while the validated train tree was $TRAIN_TREE." \
+                "" \
+                "Train run: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}")
+              if gh pr comment "$NUM" --body "$BODY" > /dev/null 2>&1; then
+                echo "  PR #$NUM: posted the landed-tree mismatch notice."
+              else
+                echo "::warning::PR #$NUM: could not post the landed-tree mismatch notice."
+              fi
+            done
+            exit 1
+          fi
+          echo "Landed tree matches validated train tree: $MAIN_TREE"
+          if ! gh api --method POST "repos/${{ github.repository }}/statuses/$MAIN_SHA" \
+            -f state=success \
+            -f context=merge-train/validated \
+            -f description="Landing tree matches the validated merge train tree" > /dev/null; then
+            echo "::error::Could not post merge-train/validated status on landed main SHA $MAIN_SHA - refusing to certify the landing (fail CLOSED)."
+            echo "verified=false" >> "$GITHUB_OUTPUT"
+            exit 1
+          fi
+          echo "verified=true" >> "$GITHUB_OUTPUT"
 
       - name: Close Linear tickets for merged PRs
         if: success() && needs.build.result == 'success' && needs.validate.result == 'success' && steps.toctou.outputs.aborted != 'true'
@@ -1092,18 +1206,35 @@ jobs:
           done < /tmp/remote_branches.txt
           echo "Merged-branch sweep complete."
 
-      - name: Trigger main CI and deploy after merge
+      # Split from the old combined dispatch: main CI must still run for any
+      # landing (including one the tree-proof step could not certify), but a
+      # DEPLOY is auto-dispatched only for a landing the tree proof certified.
+      - name: Trigger main CI after merge
         if: >-
           success() && needs.build.result == 'success' && needs.validate.result == 'success'
           && steps.ghmerge.outputs.gh_merged_pr_nums != '' && steps.toctou.outputs.aborted != 'true'
+          && steps.stale_train.outputs.stale != 'true'
         env:
           GH_TOKEN: ${{ github.token }}
         shell: bash
         run: |
-          echo "Train merged to main - dispatching CI and deploy workflows..."
+          echo "Train merged to main - dispatching main CI..."
           gh workflow run ci.yml --ref main
+          echo "Dispatched 'CI: Fast Validation' on main."
+
+      - name: Trigger deploy after a certified merge
+        if: >-
+          success() && needs.build.result == 'success' && needs.validate.result == 'success'
+          && steps.ghmerge.outputs.gh_merged_pr_nums != '' && steps.toctou.outputs.aborted != 'true'
+          && steps.stale_train.outputs.stale != 'true'
+          && steps.tree_proof.outputs.verified == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          echo "Landed tree certified - dispatching deploy..."
           gh workflow run deploy.yml --ref main
-          echo "Dispatched 'CI: Fast Validation' and 'Deploy: Staging + Prod' on main."
+          echo "Dispatched 'Deploy: Staging + Prod' on main."
 
       - name: Clean up the train branch
         if: success() && steps.ghmerge.outputs.gh_merged_pr_nums != ''

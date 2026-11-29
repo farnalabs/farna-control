@@ -36,6 +36,11 @@ invariants of the PR-reviewer / Branch-Fixer / merge-queue triangle:
   (``url.<base>.insteadOf``), never a second ``http.<url>.extraheader``
   Authorization header, or pushes are rejected with a duplicate header
   (FAR-1940).
+- **The validated train is the tree that lands** — the merge train's base SHA is
+  recorded at build time and re-checked before merging (a moved ``main`` refuses
+  the train without merging anything), and the landed ``main`` tree is proven
+  equal to the validated train tree, certified with a ``merge-train/validated``
+  status, before any deploy is auto-dispatched (FAR-2915).
 - **A notification cannot be silently unpostable** — across ``ci.yml``,
   ``merge-queue.yml`` and ``pr-conflict-reconcile.yml``, a repo-context
   notification (``gh pr comment`` / ``gh pr edit`` / a repo-scoped ``gh api``)
@@ -825,6 +830,189 @@ def test_merge_queue_configures_the_git_credential_exactly_once() -> None:
             violations.append(f"  {name!r}: the push failure is swallowed - a silently-swallowed push failure is exactly how the duplicate-header breakage hid (FAR-1940)")
 
     assert not violations, "merge-queue.yml no longer configures the git credential exactly once (FAR-1940):\n" + "\n".join(violations)
+
+
+# --- FAR-2915: the validated train is the tree that lands -------------------
+#
+# The train branch is validated as ONE composed tree, then each admitted PR is
+# squash-merged onto main individually. Nothing structurally tied those two
+# trees together, so a main advance during validation, a differently resolved
+# squash merge, or a PR skipped in the merge loop could land a tree that was
+# never validated. Two steps close the gap:
+#   * "Refuse to merge a stale train" runs BEFORE the merge: it compares the
+#     recorded base_sha with a freshly fetched origin/main and refuses the train
+#     without merging anything when main moved (the PRs are not at fault).
+#   * "Verify the landed tree ..." runs AFTER the merge: it requires every
+#     validated PR to have landed, compares origin/main^{tree} with the train
+#     branch's tree, and posts a `merge-train/validated` status on the landed
+#     main SHA so the landing is certified, not assumed.
+# The deploy dispatch is gated on that certification; main CI is not (a landing
+# that cannot be certified must still be built).
+
+STALE_TRAIN_STEP_NAME = "Refuse to merge a stale train (main moved since build)"
+TREE_PROOF_STEP_NAME = "Verify the landed tree matches the validated train tree"
+MERGE_STEP_NAME = "Merge source PRs via gh pr merge"
+TRAIN_VALIDATED_STATUS_CONTEXT = "merge-train/validated"
+
+
+def _merge_job_steps() -> list[dict]:
+    """Every step of the train's `merge` job, in declaration order."""
+    workflow = _load_yaml(MERGE_QUEUE_YML)
+    job = (workflow.get("jobs") or {}).get("merge")
+    assert isinstance(job, dict), "merge-queue.yml: no `merge` job — the train's landing jobs moved; update this test deliberately"
+    steps = [step for step in job.get("steps") or [] if isinstance(step, dict)]
+    assert steps, "merge-queue.yml: the `merge` job declares no steps"
+    return steps
+
+
+def _merge_step_index(steps: list[dict], name: str) -> int:
+    for index, step in enumerate(steps):
+        if step.get("name") == name:
+            return index
+    raise AssertionError(f"merge-queue.yml: no step named {name!r} — it moved or was removed; update this test deliberately")
+
+
+def _merge_step_named(steps: list[dict], name: str) -> dict:
+    return steps[_merge_step_index(steps, name)]
+
+
+def test_landing_integrity_stale_train_guard_precedes_the_merge() -> None:
+    """A train whose base moved during validation must be refused, not merged.
+
+    The train branch is cut from origin/main at build time. If main advances
+    while the train validates, the individual squash merges compose onto a
+    different base than the one that was validated. The guard fails closed
+    (no merge), records stale=true, tells every admitted PR it stays open and is
+    not at fault, and must NOT apply the merge-queue-failed cool-down label.
+    """
+    steps = _merge_job_steps()
+    stale = _merge_step_named(steps, STALE_TRAIN_STEP_NAME)
+    merge_index = _merge_step_index(steps, MERGE_STEP_NAME)
+    stale_index = _merge_step_index(steps, STALE_TRAIN_STEP_NAME)
+
+    assert stale_index < merge_index, "merge-queue.yml: the stale-train guard runs after the merge step — a stale train could merge before the base is re-checked"
+
+    run = stale.get("run") or ""
+    condition = stale.get("if") or ""
+    violations: list[str] = []
+    if stale.get("id") != "stale_train":
+        violations.append(f"  {STALE_TRAIN_STEP_NAME!r}: id is {stale.get('id')!r}, expected 'stale_train'")
+    if "needs.build.result == 'success'" not in condition or "needs.validate.result == 'success'" not in condition:
+        violations.append(f"  {STALE_TRAIN_STEP_NAME!r}: `if:` does not gate on build+validate success ({condition!r})")
+    if ".base_sha" not in run:
+        violations.append(f"  {STALE_TRAIN_STEP_NAME!r}: does not read the recorded base_sha from train-state")
+    if "git fetch --no-tags origin main" not in run:
+        violations.append(f"  {STALE_TRAIN_STEP_NAME!r}: does not re-fetch origin/main before comparing")
+    if "git rev-parse origin/main" not in run:
+        violations.append(f"  {STALE_TRAIN_STEP_NAME!r}: does not resolve the live origin/main SHA")
+    if "stale=true" not in run or "stale=false" not in run:
+        violations.append(f"  {STALE_TRAIN_STEP_NAME!r}: does not set stale=true on refusal and stale=false on success")
+    if "::error::" not in run:
+        violations.append(f"  {STALE_TRAIN_STEP_NAME!r}: a refusal does not emit an ::error:: annotation")
+    if 'gh pr comment "$NUM"' not in run:
+        violations.append(f"  {STALE_TRAIN_STEP_NAME!r}: does not comment on the admitted PRs when the train is discarded")
+    if "merge-queue-failed" in run:
+        violations.append(f"  {STALE_TRAIN_STEP_NAME!r}: applies the merge-queue-failed label — the PR is not at fault and must not be skipped for an hour")
+    assert not violations, "merge-queue.yml can merge a train whose base moved since build (FAR-2915):\n" + "\n".join(violations)
+
+
+def test_landing_integrity_merge_chain_is_gated_on_the_stale_train_guard() -> None:
+    """Neither the freeze re-check nor the merge may run for a stale train."""
+    steps = _merge_job_steps()
+    merge_condition = _merge_step_named(steps, MERGE_STEP_NAME).get("if") or ""
+    toctou = _merge_step_named(steps, "Re-verify freeze before merging (TOCTOU guard)")
+    toctou_condition = toctou.get("if") or ""
+    violations: list[str] = []
+    for label, condition in ((MERGE_STEP_NAME, merge_condition), ("Re-verify freeze before merging (TOCTOU guard)", toctou_condition)):
+        if "steps.stale_train.outputs.stale != 'true'" not in condition:
+            violations.append(f"  {label!r}: `if:` is not gated on steps.stale_train.outputs.stale != 'true' ({condition!r})")
+    assert not violations, "the merge chain is not gated on the stale-train guard (FAR-2915):\n" + "\n".join(violations)
+
+
+def test_landing_integrity_tree_proof_certifies_the_landed_tree() -> None:
+    """The landed main tree must be proven equal to the validated train tree.
+
+    The proof requires every validated PR to have landed (count equality), then
+    compares ``origin/main^{tree}`` with the train branch's tree, certifies the
+    landed main SHA with ``merge-train/validated``, and fails closed when the
+    trees differ or the status cannot be posted. A skipped PR must never be
+    reported as verified: on a count mismatch it only warns and stops comparing.
+    """
+    steps = _merge_job_steps()
+    proof = _merge_step_named(steps, TREE_PROOF_STEP_NAME)
+    merge_index = _merge_step_index(steps, MERGE_STEP_NAME)
+    proof_index = _merge_step_index(steps, TREE_PROOF_STEP_NAME)
+
+    assert proof_index > merge_index, "merge-queue.yml: the tree proof runs before the merge — it would certify a tree that has not landed yet"
+
+    run = proof.get("run") or ""
+    condition = proof.get("if") or ""
+    violations: list[str] = []
+    if proof.get("id") != "tree_proof":
+        violations.append(f"  {TREE_PROOF_STEP_NAME!r}: id is {proof.get('id')!r}, expected 'tree_proof'")
+    if "steps.ghmerge.outputs.gh_merged_pr_nums != ''" not in condition:
+        violations.append(f"  {TREE_PROOF_STEP_NAME!r}: `if:` does not require a non-empty merged PR list ({condition!r})")
+    if "steps.stale_train.outputs.stale != 'true'" not in condition:
+        violations.append(f"  {TREE_PROOF_STEP_NAME!r}: `if:` is not gated on the stale-train guard ({condition!r})")
+    if ".merged_prs" not in run:
+        violations.append(f"  {TREE_PROOF_STEP_NAME!r}: does not read the validated PR list from train-state")
+    if 'MAIN_REF="origin/main"' not in run or '"${MAIN_REF}^{tree}"' not in run:
+        violations.append(f"  {TREE_PROOF_STEP_NAME!r}: does not compare origin/main's tree")
+    if 'TRAIN_REF="origin/${{ needs.build.outputs.branch_ref }}"' not in run or '"${TRAIN_REF}^{tree}"' not in run:
+        violations.append(f"  {TREE_PROOF_STEP_NAME!r}: does not compare the validated train branch's tree")
+    if TRAIN_VALIDATED_STATUS_CONTEXT not in run:
+        violations.append(f"  {TREE_PROOF_STEP_NAME!r}: does not post the {TRAIN_VALIDATED_STATUS_CONTEXT} status")
+    if "/statuses/$MAIN_SHA" not in run:
+        violations.append(f"  {TREE_PROOF_STEP_NAME!r}: certifies the wrong SHA — the status must be pinned to the landed main SHA")
+    if "verified=true" not in run or "verified=false" not in run:
+        violations.append(f"  {TREE_PROOF_STEP_NAME!r}: does not emit verified=true/false")
+
+    # A skipped PR changes the composition: warn, mark unverified, do NOT assert
+    # equality (and never reach the certification status post).
+    mismatch_arm = run.split("git fetch --no-tags origin main", 1)[0]
+    if "::warning::" not in mismatch_arm:
+        violations.append(f"  {TREE_PROOF_STEP_NAME!r}: the PR-count mismatch arm does not warn")
+    if "verified=false" not in mismatch_arm:
+        violations.append(f"  {TREE_PROOF_STEP_NAME!r}: the PR-count mismatch arm does not mark the landing unverified")
+    if "exit 1" in mismatch_arm:
+        violations.append(f"  {TREE_PROOF_STEP_NAME!r}: the PR-count mismatch arm fails the run instead of reporting skipped PR(s)")
+
+    # Neither a tree mismatch nor a failed certification may end green.
+    for marker, label in (("Landed tree does not match the validated train tree", "tree mismatch"), ("Could not post merge-train/validated", "status post failure")):
+        arm = run.split(marker, 1)[1] if marker in run else ""
+        if "exit 1" not in arm:
+            violations.append(f"  {TREE_PROOF_STEP_NAME!r}: the {label} arm does not fail closed (exit 1)")
+
+    assert not violations, "merge-queue.yml can land a tree it never proved was the validated one (FAR-2915):\n" + "\n".join(violations)
+
+
+def test_landing_integrity_deploy_dispatch_requires_a_certified_landing() -> None:
+    """A deploy is auto-dispatched only for a certified landing; main CI still runs.
+
+    The old combined step dispatched `deploy.yml` unconditionally once PRs
+    merged. A landing the tree proof could not certify must not auto-deploy —
+    but main CI must still run for it, so `ci.yml` is dispatched on any landing
+    and `deploy.yml` only when ``tree_proof.outputs.verified == 'true'``.
+    """
+    steps = _merge_job_steps()
+    ci_dispatches = [step for step in steps if "gh workflow run ci.yml" in (step.get("run") or "")]
+    deploy_dispatches = [step for step in steps if "gh workflow run deploy.yml" in (step.get("run") or "")]
+    violations: list[str] = []
+    if not ci_dispatches:
+        violations.append("  no step dispatches `gh workflow run ci.yml` — a landing no longer runs main CI")
+    if len(deploy_dispatches) != 1:
+        violations.append(f"  expected exactly one deploy dispatch step, found {len(deploy_dispatches)}")
+    for step in deploy_dispatches:
+        condition = step.get("if") or ""
+        if "steps.tree_proof.outputs.verified == 'true'" not in condition:
+            violations.append(f"  {step.get('name')!r}: deploy is auto-dispatched without steps.tree_proof.outputs.verified == 'true' ({condition!r})")
+        if "gh workflow run ci.yml" in (step.get("run") or ""):
+            violations.append(f"  {step.get('name')!r}: the deploy step also dispatches CI — the two must be split so main CI runs even for an uncertified landing")
+    for step in ci_dispatches:
+        condition = step.get("if") or ""
+        if "steps.tree_proof.outputs.verified" in condition:
+            violations.append(f"  {step.get('name')!r}: the CI dispatch is gated on the tree proof — main CI must run for every landing")
+    assert not violations, "merge-queue.yml auto-deploys an uncertified landing (FAR-2915):\n" + "\n".join(violations)
 
 
 # --- FAR-2001: a notification that cannot post, or whose failure is silently

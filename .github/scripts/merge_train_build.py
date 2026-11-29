@@ -64,6 +64,17 @@ def run(argv: list[str], cwd: str, timeout: int = 1800) -> subprocess.CompletedP
     return subprocess.run(argv, cwd=cwd, capture_output=True, text=True, timeout=timeout, check=False)
 
 
+def _record_base_sha(state: dict, repo_root: str) -> str:
+    """Record the SHA the train branch is cut from into ``state["base_sha"]``.
+
+    The merge job refuses to land a train whose recorded base no longer equals
+    ``origin/main``, and proves the landed tree against the validated one, so the
+    base must be captured from the exact commit ``checkout -B`` uses, after the
+    fetch that precedes it."""
+    state["base_sha"] = git("rev-parse", ORIGIN_MAIN, cwd=repo_root, check=True).stdout.strip()
+    return state["base_sha"]
+
+
 def commit_squash(message: str, cwd: str) -> None:
     # Read the bot identity from the workflow-level env (MERGE_BOT_GIT_NAME /
     # MERGE_BOT_GIT_EMAIL, defined once in merge-queue.yml) so the train commit
@@ -607,6 +618,7 @@ def main() -> int:
         "success": False,
         "branch_ref": args.branch,
         "base_ref": ORIGIN_MAIN,
+        "base_sha": "",
         "merged_prs": [],
         "excluded_prs": [],
         "admitted_prs": [int(p["number"]) for p in admitted],
@@ -617,6 +629,7 @@ def main() -> int:
 
     try:
         git("fetch", "origin", "main", cwd=repo_root)
+        _record_base_sha(state, repo_root)
         git("checkout", "-B", args.branch, ORIGIN_MAIN, cwd=repo_root, check=True)
 
         prefix_holder, main_head, problem = main_migration_graph(repo_root)
