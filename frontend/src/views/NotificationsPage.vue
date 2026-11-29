@@ -30,16 +30,16 @@
              USER ONLY (the shared store action posts the per-user
              mark-all-read). Sits beside the filters, applies to the whole
              live list — not just the current page. -->
-        <button
-          type="button"
+        <Button
+          variant="secondary"
           data-testid="notifications-dismiss-all"
           class="rounded-md border px-4 py-2 text-sm font-medium text-primary-text hover:bg-muted transition-colors disabled:cursor-not-allowed disabled:opacity-50"
           :disabled="dismissingAll || loading || total === 0 || filterStatus !== 'active'"
           @click="onDismissAll"
         >
           {{ dismissingAll ? $t('views.NotificationsPage.dismissing_all') : $t('views.NotificationsPage.dismiss_all') }}
-        </button>
-        <button type="button" data-testid="notifications-reset-filters" class="rounded-md border px-4 py-2 text-sm font-medium text-muted-foreground hover:bg-muted transition-colors" @click="resetFilters">{{ $t('common.reset') }}</button>
+        </Button>
+        <Button variant="secondary" data-testid="notifications-reset-filters" class="rounded-md border px-4 py-2 text-sm font-medium text-muted-foreground hover:bg-muted transition-colors" @click="resetFilters">{{ $t('common.reset') }}</Button>
       </template>
     </FilterBar>
 
@@ -93,7 +93,7 @@
     </div>
     <ErrorAlert v-else-if="error" :message="error" :on-retry="loadNotifications" />
     <EmptyState v-else-if="notifications.length === 0" :title="$t('views.NotificationsPage.no_notifications')" :description="$t('views.NotificationsPage.no_notifications_matching_filters')">
-      <button type="button" data-testid="notifications-clear-filters" class="text-sm text-primary-text hover:underline" @click="resetFilters">{{ $t('views.NotificationsPage.clear_filters') }}</button>
+      <Button variant="link" data-testid="notifications-clear-filters" class="text-sm text-primary-text hover:underline" @click="resetFilters">{{ $t('views.NotificationsPage.clear_filters') }}</Button>
     </EmptyState>
     <template v-else>
       <div class="space-y-2">
@@ -140,6 +140,7 @@ import Pagination from '../components/shared/Pagination.vue'
 import SkeletonBlock from "../components/shared/SkeletonBlock.vue";
 import ErrorAlert from "../components/shared/ErrorAlert.vue";
 import EmptyState from "../components/shared/EmptyState.vue";
+import Button from '../components/ui/Button.vue'
 
 const { t } = useI18n();
 

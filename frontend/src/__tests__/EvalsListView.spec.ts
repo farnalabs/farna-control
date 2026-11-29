@@ -354,6 +354,20 @@ describe('EvalsListView', () => {
     wrapper.unmount()
   })
 
+  // FAR-2834 (button tail): the header and empty-state "New eval" controls were
+  // raw <button>s and are now the shared Button primitive. PrimeVue stamps its
+  // own root class, which a raw <button> never carries - so this assertion fails
+  // without the refactor and passes only once both affordances render through
+  // the primitive.
+  it('renders the New eval affordances through the shared Button primitive', async () => {
+    const wrapper = mountView()
+    await flush()
+
+    expect(wrapper.find('[data-testid="evals-list-new"]').classes()).toContain('p-button')
+    expect(wrapper.find('[data-testid="evals-list-empty-cta"]').classes()).toContain('p-button')
+    wrapper.unmount()
+  })
+
   // FAR-2609: `eval.list` resolves to viewer while the editor's save endpoints
   // require `eval.definition.create` / `eval.definition.update` (operator). A
   // viewer must not be handed an affordance that walks them into the form and

@@ -5,23 +5,16 @@
         <p class="mb-2 text-xs font-medium text-muted-foreground">
           {{ $t("views.AnalyticsView.timespan") }}
         </p>
-        <div class="flex flex-wrap gap-1">
-          <button type="button"
-            v-for="t in timespans"
-            :key="t.value"
-            :data-testid="`analytics-timespan-${t.value}`"
-            :aria-pressed="filters.timespan === t.value"
-            :class="[
-              'rounded px-3 py-1 text-xs font-medium transition-colors',
-              filters.timespan === t.value
-                ? 'bg-primary text-primary-foreground'
-                : 'bg-muted text-muted-foreground hover:bg-muted/80',
-            ]"
-            @click="emitFilters({ timespan: t.value })"
-          >
-            {{ $t(t.labelKey) }}
-          </button>
-        </div>
+        <SegmentedControl
+          :model-value="filters.timespan"
+          :options="timespanOptions"
+          :aria-label="$t('views.AnalyticsView.timespan')"
+          class="flex flex-wrap gap-1"
+          option-class="rounded px-3 py-1 text-xs font-medium transition-colors"
+          selected-class="bg-primary text-primary-foreground"
+          unselected-class="bg-muted text-muted-foreground hover:bg-muted/80"
+          @update:model-value="emitFilters({ timespan: $event as AnalyticsFilters['timespan'] })"
+        />
       </div>
 
       <div>
@@ -64,23 +57,16 @@
         <p class="mb-2 text-xs font-medium text-muted-foreground">
           {{ $t("views.AnalyticsView.measure") }}
         </p>
-        <div class="flex flex-wrap gap-1">
-          <button type="button"
-            v-for="m in measures"
-            :key="m.value"
-            :data-testid="`analytics-measure-${m.value}`"
-            :aria-pressed="measure === m.value"
-            :class="[
-              'rounded px-3 py-1 text-xs font-medium transition-colors',
-              measure === m.value
-                ? 'bg-primary text-primary-foreground'
-                : 'bg-muted text-muted-foreground hover:bg-muted/80',
-            ]"
-            @click="emit('update:measure', m.value)"
-          >
-            {{ $t(m.labelKey) }}
-          </button>
-        </div>
+        <SegmentedControl
+          :model-value="measure"
+          :options="measureOptions"
+          :aria-label="$t('views.AnalyticsView.measure')"
+          class="flex flex-wrap gap-1"
+          option-class="rounded px-3 py-1 text-xs font-medium transition-colors"
+          selected-class="bg-primary text-primary-foreground"
+          unselected-class="bg-muted text-muted-foreground hover:bg-muted/80"
+          @update:model-value="emit('update:measure', $event as AnalyticsMeasure)"
+        />
       </div>
 
       <div>
@@ -220,6 +206,7 @@ import AppSelect from "../shared/AppSelect.vue";
 import BaseCard from "../ui/BaseCard.vue";
 import Field from "../ui/Field.vue";
 import SearchInput from "../ui/SearchInput.vue";
+import SegmentedControl from "../ui/SegmentedControl.vue";
 import type { components } from "../../lib/api/schema";
 import {
   MEASURES,
@@ -286,6 +273,22 @@ const dimensions: { value: PickerDimension; labelKey: string }[] = [
 ];
 
 const measures = MEASURES;
+
+const timespanOptions = computed(() =>
+  timespans.map((span) => ({
+    value: span.value,
+    label: t(span.labelKey),
+    testid: `analytics-timespan-${span.value}`,
+  })),
+);
+
+const measureOptions = computed(() =>
+  measures.map((m) => ({
+    value: m.value,
+    label: t(m.labelKey),
+    testid: `analytics-measure-${m.value}`,
+  })),
+);
 const triggerTypes = TRIGGER_TYPES;
 const statuses = RUN_STATUSES;
 

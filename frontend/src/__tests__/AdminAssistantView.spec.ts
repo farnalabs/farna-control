@@ -2,60 +2,22 @@ import { describe, it, expect, beforeAll, afterAll, vi, beforeEach } from 'vites
 import { mount, flushPromises, type VueWrapper } from '@vue/test-utils'
 import { setActivePinia, createPinia } from 'pinia'
 import { nextTick } from 'vue'
-import AdminAssistantView from '../views/AdminAssistantView.vue'
+
+// The fixture and mount host live in ./helpers/adminAssistantViewHarness; the
+// API doubles live in ./helpers/adminAssistantViewApi, so the branch spec
+// shares them instead of carrying a second copy.
+import {
+  AdminAssistantView,
+  mountAssistant,
+  section,
+  skill,
+} from './helpers/adminAssistantViewHarness'
 
 vi.mock('../components/FeatureGate.vue', () => ({
   default: { template: '<div><slot /></div>' },
 }))
 
-const mockAssistantConfig = {
-  access_list: { user_ids: [], team_ids: [], org_roles: ['admin'] },
-  default_provider: 'anthropic',
-  default_model: '',
-  default_context_window: 200000,
-  allowed_providers: ['anthropic'],
-  allowed_models: [],
-  system_prompt: '',
-  additional_guidance: '',
-}
-
-const mockAvailableProviders = {
-  native: [
-    { id: 'anthropic', label: 'Anthropic' },
-    { id: 'openai', label: 'OpenAI' },
-  ],
-  customTypes: [],
-}
-
-vi.mock('../lib/api/client', () => ({
-  api: {
-    GET: vi.fn().mockImplementation((path: string) => {
-      if (path === '/api/v1/admin/assistant/config') {
-        return Promise.resolve({ data: mockAssistantConfig, error: undefined })
-      }
-      if (path === '/api/v1/admin/assistant/available-providers') {
-        return Promise.resolve({ data: mockAvailableProviders, error: undefined })
-      }
-      if (path === '/api/v1/admin/assistant/context-sources') {
-        return Promise.resolve({ data: { product_primer: 'always_on', page_context: 'always_on', user_profile: 'always_on' }, error: undefined })
-      }
-      if (path === '/api/v1/admin/assistant/skills') {
-        return Promise.resolve({ data: [], error: undefined })
-      }
-      if (path === '/api/v1/model-backends') {
-        return Promise.resolve({ data: { items: [] }, error: undefined })
-      }
-      if (path.includes('/api/v1/admin/users') || path.includes('/api/v1/admin/teams')) {
-        return Promise.resolve({ data: { items: [] }, error: undefined })
-      }
-      return Promise.resolve({ data: null, error: undefined })
-    }),
-    PUT: vi.fn().mockResolvedValue({ data: null, error: undefined }),
-    POST: vi.fn().mockResolvedValue({ data: null, error: undefined }),
-    DELETE: vi.fn().mockResolvedValue({ data: null, error: undefined }),
-    PATCH: vi.fn().mockResolvedValue({ data: null, error: undefined }),
-  },
-}))
+vi.mock('../lib/api/client', async () => (await import('./helpers/adminAssistantViewApi')).adminAssistantApiMock())
 
 describe('AdminAssistantView', () => {
   let wrapper: VueWrapper | null = null
@@ -92,58 +54,6 @@ describe('AdminAssistantView', () => {
     expect(wrapper!.text()).toContain('Configured Providers')
   })
 })
-
-function skill(overrides: Record<string, unknown> = {}) {
-  return {
-    id: 'skill-1',
-    name: 'Deploy Helper',
-    description: 'Helps with deploys',
-    triggers: ['deploy', 'release'],
-    active: true,
-    ...overrides,
-  }
-}
-
-async function mountAssistant(overrides: {
-  skills?: Array<Record<string, unknown>>
-  backends?: Array<Record<string, unknown>>
-  contextSources?: Record<string, string>
-} = {}) {
-  const { api } = await import('../lib/api/client')
-  vi.mocked(api.GET).mockImplementation((path: string) => {
-    if (path === '/api/v1/admin/assistant/config') {
-      return Promise.resolve({ data: mockAssistantConfig, error: undefined })
-    }
-    if (path === '/api/v1/admin/assistant/available-providers') {
-      return Promise.resolve({ data: mockAvailableProviders, error: undefined })
-    }
-    if (path === '/api/v1/admin/assistant/context-sources') {
-      return Promise.resolve({ data: overrides.contextSources ?? {}, error: undefined })
-    }
-    if (path === '/api/v1/admin/assistant/skills') {
-      return Promise.resolve({ data: overrides.skills ?? [], error: undefined })
-    }
-    if (path === '/api/v1/model-backends') {
-      return Promise.resolve({ data: { items: overrides.backends ?? [] }, error: undefined })
-    }
-    if (path.includes('/api/v1/admin/users') || path.includes('/api/v1/admin/teams')) {
-      return Promise.resolve({ data: { items: [] }, error: undefined })
-    }
-    return Promise.resolve({ data: null, error: undefined })
-  })
-
-  setActivePinia(createPinia())
-  const wrapper = mount(AdminAssistantView)
-  await flushPromises()
-  await nextTick()
-  return wrapper
-}
-
-function section(wrapper: ReturnType<typeof mount>, title: string) {
-  // DataCard renders its title in an <h2> inside a .card wrapper
-  const cards = wrapper.findAll('.card')
-  return cards.find((c) => c.find('h2').text().includes(title))
-}
 
 describe('AdminAssistantView — save flows', () => {
   beforeEach(() => {

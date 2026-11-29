@@ -3,7 +3,7 @@ import { ref, computed, onMounted, nextTick } from "vue";
 import { useRouter } from "vue-router";
 import { useApi } from "../../../composables/useApi";
 import type { ParameterPort } from "../../../types/pipeline";
-import Button from 'primevue/button'
+import Button from '../../ui/Button.vue'
 import ErrorAlert from '../../shared/ErrorAlert.vue'
 import { formatApiError } from "../../../lib/api/formatError";
 
@@ -301,12 +301,12 @@ function closeDialog() {
           </div>
         </div>
         <div class="flex justify-end gap-2">
-          <button type="button"
-            class="rounded-lg border border-input bg-background px-4 py-2 text-sm hover:bg-accent"
+          <Button type="button"
             @click="emit('close')"
+            variant="secondary"
           >
             Stay Here
-          </button>
+          </Button>
           <Button @click="goToLibrary">
             Go to Library
           </Button>
@@ -319,13 +319,13 @@ function closeDialog() {
 
       <!-- Navigation -->
       <div v-if="!success" class="mt-6 flex justify-between">
-        <button type="button"
+        <Button type="button"
           v-if="step > 1"
-          class="rounded-lg border border-input bg-background px-4 py-2 text-sm hover:bg-accent"
           @click="prevStep"
+          variant="secondary"
         >
           Back
-        </button>
+        </Button>
         <div v-else />
         <button type="button"
           :disabled="!canProceed || loading"

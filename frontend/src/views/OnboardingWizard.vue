@@ -373,15 +373,14 @@
               >
                 {{ $t('views.OnboardingWizard.telemetry_enable') }}
               </Button>
-              <button
-                type="button"
+              <Button variant="secondary"
                 :disabled="telemetrySaving"
                 data-testid="onboarding-wizard-telemetry-skip"
                 class="rounded-lg border border-input bg-background px-4 py-2 text-sm font-medium hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                 @click="nextStep"
               >
                 {{ $t('views.OnboardingWizard.telemetry_skip') }}
-              </button>
+              </Button>
             </div>
             <p class="mt-3 text-xs text-muted-foreground">
               {{ $t('views.OnboardingWizard.telemetry_can_change_later') }}
@@ -470,14 +469,14 @@
 
     <div v-if="currentStep < 7" class="flex items-center justify-between">
       <div>
-        <button type="button"
+        <Button variant="secondary"
           v-if="currentStep > 0"
           data-testid="onboarding-wizard-previous"
           class="rounded-lg border border-input bg-background px-4 py-2 text-sm font-medium hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
           @click="prevStep"
         >
           {{ $t('views.OnboardingWizard.previous') }}
-        </button>
+        </Button>
       </div>
       <div class="flex items-center gap-3">
         <button type="button"
@@ -511,7 +510,7 @@ import Notice from '../components/shared/Notice.vue'
 import { formatApiError } from '../lib/api/formatError'
 import { useProductAnalytics } from '../composables/useProductAnalytics'
 import { ANALYTICS_EVENTS } from '../composables/productAnalyticsEvents'
-import Button from 'primevue/button'
+import Button from '../components/ui/Button.vue'
 import Select from '../components/shared/AppSelect.vue'
 
 type ConnectorItem = components['schemas']['ConnectorResponse']

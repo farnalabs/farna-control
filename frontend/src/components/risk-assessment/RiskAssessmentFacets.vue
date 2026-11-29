@@ -94,14 +94,15 @@
         >
           <span data-testid="risk-assessment-pipelines-error-message">{{ pipelinesError }}</span>
           <template #actions>
-            <button
+            <Button
               type="button"
               class="underline"
               data-testid="risk-assessment-pipelines-retry"
               @click="retryPipelines"
+              variant="link" size="sm"
             >
               {{ $t('components.ErrorAlert.retry') }}
-            </button>
+            </Button>
           </template>
         </ErrorAlert>
       </div>

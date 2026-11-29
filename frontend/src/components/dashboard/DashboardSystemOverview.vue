@@ -7,17 +7,17 @@
     data-testid="dashboard-system-overview"
   >
     <template #headerActions>
-      <button
+      <Button
         v-if="canDiscover"
         type="button"
         :disabled="discovering"
-        class="rounded-md border px-3 py-2 text-sm font-medium disabled:opacity-60"
         :aria-label="$t('views.DashboardView.discover_my_system')"
         data-testid="dashboard-system-discover"
         @click="discoverSystem"
+        variant="secondary" size="sm"
       >
         {{ $t('views.DashboardView.discover_my_system') }}
-      </button>
+      </Button>
       <button
         type="button"
         class="rounded p-1 text-muted-foreground hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
@@ -89,6 +89,7 @@
 
 <script setup lang="ts">
 import DataCard from '../ui/DataCard.vue'
+import Button from '../ui/Button.vue'
 import EmptyState from '../shared/EmptyState.vue'
 import ErrorAlert from '../shared/ErrorAlert.vue'
 import { computed, onMounted, ref, watch } from 'vue'

@@ -36,6 +36,10 @@ const DEFAULT_NODE_WIDTH = 200
 const DEFAULT_NODE_HEIGHT = 100
 const DEFAULT_X_PAD = 40
 const DEFAULT_Y_PAD = 60
+/** An edge closer to a card than this reads as touching it. */
+const EDGE_CLEARANCE = 8
+/** Enough passes for a graph that settles at all; see clearSkippedColumns. */
+const MAX_CLEARING_PASSES = 8
 
 interface ResolvedOptions {
   nodeWidth: number
@@ -202,6 +206,110 @@ interface LocalPosition {
   height: number
 }
 
+/** A placed card: its position and size. */
+interface Box extends LocalPosition {
+  width: number
+}
+
+/**
+ * Whether the canvas's forward smooth step from `source` to `target` runs into
+ * `card`. That path leaves the source along its centre line, steps up or down
+ * halfway between the two cards, and arrives along the target's centre line.
+ */
+function edgeRunsThrough(source: Box, target: Box, card: Box): boolean {
+  const startX = source.x + source.width
+  const startY = source.y + source.height / 2
+  const endY = target.y + target.height / 2
+  const stepX = (startX + target.x) / 2
+  const segments = [
+    [startX, stepX, startY, startY],
+    [stepX, stepX, Math.min(startY, endY), Math.max(startY, endY)],
+    [stepX, target.x, endY, endY],
+  ]
+  return segments.some(
+    ([left, right, top, bottom]) =>
+      left < card.x + card.width &&
+      right > card.x &&
+      top < card.y + card.height + EDGE_CLEARANCE &&
+      bottom > card.y - EDGE_CLEARANCE,
+  )
+}
+
+/** Push apart the cards of one column, keeping their order. */
+function restackColumn(column: Box[], yPad: number): void {
+  for (let index = 1; index < column.length; index += 1) {
+    const above = column[index - 1]
+    column[index].y = Math.max(column[index].y, above.y + above.height + yPad)
+  }
+}
+
+/**
+ * An edge that skips a rank passes the columns in between, where a card can sit
+ * on its path (FAR-2859). Move each such card below both ends of the edge, and
+ * the rest of its column with it. Cards only move down, and only when an edge
+ * runs through them, so a graph without that defect keeps its plain layered
+ * positions.
+ *
+ * Moving a card also moves its own edges, so this repeats until nothing moves.
+ * In a dense graph the cards can keep chasing each other down, and a move can
+ * put a neighbouring edge through a card. The moves are kept only if they settle
+ * and add no such crossing; otherwise every card goes back to its plain
+ * position.
+ */
+function clearSkippedColumns(
+  boxes: Map<string, Box>,
+  columns: string[][],
+  rank: Map<string, number>,
+  edges: ValidEdge[],
+  yPad: number,
+): void {
+  const skipping = edges.filter((edge) => rank.get(edge.target)! - rank.get(edge.source)! > 1)
+  if (skipping.length === 0) return
+  const plain = [...boxes.values()].map((box) => ({ box, y: box.y }))
+  const plainCrossings = findCrossings(boxes, edges)
+  for (let pass = 0; pass < MAX_CLEARING_PASSES; pass += 1) {
+    let moved = false
+    for (const edge of skipping) {
+      const between = columns.slice(rank.get(edge.source)! + 1, rank.get(edge.target)!)
+      for (const column of between) {
+        const stack = column.map((id) => boxes.get(id)!)
+        if (clearColumn(boxes.get(edge.source)!, boxes.get(edge.target)!, stack, yPad)) moved = true
+      }
+    }
+    if (moved) continue
+    if ([...findCrossings(boxes, edges)].every((crossing) => plainCrossings.has(crossing))) return
+    break
+  }
+  for (const { box, y } of plain) box.y = y
+}
+
+/** Every `edge, card` pair where the edge runs through a card it does not connect. */
+function findCrossings(boxes: Map<string, Box>, edges: ValidEdge[]): Set<string> {
+  const crossings = new Set<string>()
+  for (const edge of edges) {
+    for (const [id, card] of boxes) {
+      if (id === edge.source || id === edge.target) continue
+      if (edgeRunsThrough(boxes.get(edge.source)!, boxes.get(edge.target)!, card)) {
+        crossings.add(JSON.stringify([edge.source, edge.target, id]))
+      }
+    }
+  }
+  return crossings
+}
+
+/** Move the cards of one column off one edge; true when any card moved. */
+function clearColumn(source: Box, target: Box, column: Box[], yPad: number): boolean {
+  let moved = false
+  for (const card of column) {
+    if (!edgeRunsThrough(source, target, card)) continue
+    const lowerCentre = Math.max(source.y + source.height / 2, target.y + target.height / 2)
+    card.y = lowerCentre + Math.max(source.height, target.height) / 2 + yPad
+    restackColumn(column, yPad)
+    moved = true
+  }
+  return moved
+}
+
 /** Lay out one weakly connected component, anchored at (0, 0). */
 function layoutComponent(
   ids: string[],
@@ -247,19 +355,26 @@ function layoutComponent(
     rankWidths.set(r, width)
   }
 
-  const positions = new Map<string, LocalPosition>()
+  const positions = new Map<string, Box>()
   let x = 0
-  let componentHeight = 0
   for (const r of ranks) {
     let y = 0
     for (const id of byRank.get(r)!) {
-      const height = nodeHeight(nodesById.get(id)!, options)
-      positions.set(id, { x, y, height })
+      const node = nodesById.get(id)!
+      const height = nodeHeight(node, options)
+      positions.set(id, { x, y, width: nodeWidth(node, options), height })
       y += height + options.yPad
     }
-    componentHeight = Math.max(componentHeight, Math.max(0, y - options.yPad))
     x += rankWidths.get(r)! + options.xPad
   }
+
+  // Back edges are left out: PipelineEdge routes a backward edge underneath.
+  const forwardEdges = componentEdges.filter((edge) => !backEdges.has(edgeKey(edge.source, edge.target)))
+  // Longest-path ranks are consecutive from 0, so a rank is a column index.
+  const columns = ranks.map((r) => byRank.get(r)!)
+  clearSkippedColumns(positions, columns, rank, forwardEdges, options.yPad)
+
+  const componentHeight = Math.max(...[...positions.values()].map((box) => box.y + box.height))
 
   return { positions, height: componentHeight }
 }
@@ -301,6 +416,9 @@ function connectedComponents(ids: string[], edges: ValidEdge[]): string[][] {
  *   predecessor (longest-path ranking).
  * - Ranks are ordered by predecessor barycentre, with input order as the tie
  *   break, so branches are stable across runs.
+ * - A card that an edge skipping a rank would run through is moved below that
+ *   edge. In a dense graph where that does not settle, the plain positions are
+ *   kept (see clearSkippedColumns).
  * - Weakly connected components are laid out independently and stacked with a
  *   gap, so disconnected graphs cannot interleave or overlap.
  * - Cycle-closing (back) edges are ignored for ranking only; every node still

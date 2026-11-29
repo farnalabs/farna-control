@@ -42,6 +42,10 @@ BACKEND_ROOT = Path(__file__).parents[3]
 
 #: The revision immediately before this change - the state a real install is in.
 _PRE_CHANGE = "0364_rewrite_legacy_persisted_values"
+#: Deliberately the head AS OF this change (0366), not the repo's moving head.
+#: This module exercises 0365's three-pass backfill and 0366's policy, so it
+#: upgrades exactly through those two revisions; following the head would
+#: couple these assertions to unrelated later migrations for no extra coverage.
 _HEAD = "0366_onboarding_progress_rls_setting"
 
 _CHILD_TABLES = (
