@@ -140,16 +140,25 @@ async def _safe_pipeline_name(
 # data-hygiene leak. The FULL traceback is retained in the server log by each
 # caller's ``exc_info`` record; this only scrubs what is STORED on the row.
 #
-# The separator and the inner character class are MUTUALLY EXCLUSIVE: the inner
-# class excludes ``/`` and ``\`` so ``(?:[/\\][^/\\]+)+`` has exactly one way to
-# split a path. Leaving the separator inside the class yields
-# ``(?:[/\\][^...]+)+`` — the classic ``(a+)+`` shape that backtracks
-# catastrophically on a long run (a 660-char ``'/aaaaaaaaaa'`` repeat measured
-# >20s), which would hang the executor's ``except`` handler on every failed run.
-_SOURCE_PATH_RE = re.compile(r"(?:[A-Za-z]:)?(?:[/\\][^\s\"':;,()\[\]<>/\\]+)+\.py[cod]?\b")
+# There is deliberately NO nested quantifier: the path body is one flat
+# character class after a single mandatory separator, so the engine has exactly
+# one way to consume a run and backtracking stays linear. The earlier
+# ``(?:[/\\][^...]+)+`` shape was the classic ``(a+)+`` pattern that backtracks
+# catastrophically on a long separator run (a 660-char ``'/aaaaaaaaaa'`` repeat
+# measured >20s), which would hang the executor's ``except`` handler on every
+# failed run.
+#
+# The flat class also admits ``/`` and ``\``, so a match spans the WHOLE
+# path-ish run from its first separator instead of one segment at a time. That
+# is a strict superset of the old segment-by-segment match — reachable only on
+# degenerate shapes (a doubled separator, or a last segment that is itself
+# ``.py``) — and over-redacting inside one whitespace/punctuation-delimited
+# token is the safe direction for a scrubber: nothing the old pattern redacted
+# can survive.
+_SOURCE_PATH_RE = re.compile(r"(?:(?<![0-9A-Za-z])[A-Za-z]:)?[/\\][^\s\"':;,()\[\]<>]+\.py[cod]?\b")
 # One dotted segment (e.g. ``farna.db``) is already an internal module
 # reference and must be scrubbed too.
-_INTERNAL_MODULE_RE = re.compile(r"\bfarna(?:\.\w+){1,}\b")
+_INTERNAL_MODULE_RE = re.compile(r"\bfarna(?:\.\w+)+\b")
 _TRACEBACK_HEADER = "Traceback (most recent call last)"
 
 # Upper bound on the text handed to the scrub patterns above. They run on every
