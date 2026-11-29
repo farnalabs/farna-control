@@ -1246,7 +1246,7 @@ async def test_onboarding_install_materialises_the_builtin_workflow_graph(
         name, description, graph = graph_row.first()
         assert name == "My First Pipeline"
         assert description == "Materialised by the onboarding wizard"
-        nodes = graph["nodes"]
+        nodes = graph
         assert nodes, "the onboarding install produced an EMPTY pipeline graph"
         node = nodes[0]
         assert node["node_type"] == "agent"
