@@ -372,11 +372,16 @@ def _required_status_check_contexts(
     - ``contexts`` — every context the branch requires (legacy and ``checks``),
       de-duplicated, order preserved. This is what the result reports back.
     - ``checks`` — the raw ``checks`` entries, so a caller can see ``app_id``.
-    - ``satisfiable`` — the subset a plain commit status can satisfy: the legacy
-      ``contexts`` plus ``checks`` entries whose ``app_id`` is null. Farna
-      Control publishes a plain commit status, which never satisfies a context
-      pinned to a GitHub App, so an App-pinned context is excluded here (and
-      reported as ``required_by_app_only``), even though it is still required.
+    - ``satisfiable`` — the subset a plain commit status can satisfy. A plain
+      status satisfies a context only when the context is *not* pinned to a
+      GitHub App: it must appear in the legacy ``contexts`` list or in a
+      ``checks`` entry whose ``app_id`` is null, AND no ``checks`` entry for
+      that context may carry a non-null ``app_id``. The pin decides, never the
+      legacy list: real GitHub lists an App-pinned context in BOTH the legacy
+      ``contexts`` array and an app-pinned ``checks`` entry, so legacy presence
+      must not resurrect a pinned context as satisfiable. An App-pinned context
+      is still required but is excluded here (and reported as
+      ``required_by_app_only``).
 
     Tolerant of a malformed shape: a non-dict input, or entries that are not
     strings/objects, are ignored rather than raising — an unreadable config is
@@ -384,21 +389,10 @@ def _required_status_check_contexts(
     """
     if not isinstance(required_checks, dict):
         return [], [], []
-    contexts: list[str] = []
-    satisfiable: list[str] = []
-    seen: set[str] = set()
-    seen_satisfiable: set[str] = set()
-    raw_contexts = required_checks.get("contexts")
-    if isinstance(raw_contexts, list):
-        for item in raw_contexts:
-            if isinstance(item, str):
-                if item not in seen:
-                    seen.add(item)
-                    contexts.append(item)
-                if item not in seen_satisfiable:
-                    seen_satisfiable.add(item)
-                    satisfiable.append(item)
     checks: list[dict[str, Any]] = []
+    app_pinned: set[str] = set()
+    check_contexts: list[str] = []
+    null_app_contexts: list[str] = []
     raw_checks = required_checks.get("checks")
     if isinstance(raw_checks, list):
         for entry in raw_checks:
@@ -407,13 +401,22 @@ def _required_status_check_contexts(
             context = entry.get("context")
             if not isinstance(context, str):
                 continue
-            checks.append({"context": context, "app_id": entry.get("app_id")})
-            if context not in seen:
-                seen.add(context)
-                contexts.append(context)
-            if entry.get("app_id") is None and context not in seen_satisfiable:
-                seen_satisfiable.add(context)
-                satisfiable.append(context)
+            app_id = entry.get("app_id")
+            checks.append({"context": context, "app_id": app_id})
+            check_contexts.append(context)
+            if app_id is None:
+                null_app_contexts.append(context)
+            else:
+                app_pinned.add(context)
+    legacy_contexts: list[str] = []
+    raw_contexts = required_checks.get("contexts")
+    if isinstance(raw_contexts, list):
+        legacy_contexts = [item for item in raw_contexts if isinstance(item, str)]
+
+    contexts: list[str] = list(dict.fromkeys(legacy_contexts + check_contexts))
+    satisfiable: list[str] = list(
+        dict.fromkeys(context for context in legacy_contexts + null_app_contexts if context not in app_pinned),
+    )
     return contexts, checks, satisfiable
 
 
@@ -432,12 +435,13 @@ def _required_check_enforcement(
     A published status that is not marked required blocks nothing, so the
     distinction this dict carries is the whole point of the read: ``enforced``
     is True only when our context is one a plain commit status can satisfy (see
-    :func:`_required_status_check_contexts`). A context that is required only
-    through a GitHub-App-pinned ``checks`` entry is *not* enforced — a plain
-    status can never satisfy it — and is reported with the distinct reason
-    ``required_by_app_only``. ``state`` is the display form and ``reason`` names
-    why it is not enforced, so a caller can render a precise message instead of
-    a bare boolean.
+    :func:`_required_status_check_contexts`). A context pinned to a GitHub App
+    is *not* enforced — a plain status can never satisfy it, and the pin wins
+    even when the same context also appears in the legacy ``contexts`` list
+    (which real GitHub always does). Such a context is reported with the
+    distinct reason ``required_by_app_only``. ``state`` is the display form and
+    ``reason`` names why it is not enforced, so a caller can render a precise
+    message instead of a bare boolean.
     """
     enforced = context in satisfiable_contexts
     app_pinned = context in required_contexts and not enforced
@@ -524,8 +528,9 @@ class GitHubConnector(ConnectorBase):
                           REQUIRED_CHECK_CONTEXT). Returns ONE record: {context, branch, protected,
                           status_checks_required, enforced, state, required_contexts,
                           required_checks, reason}. A context pinned to a GitHub App counts as
-                          required but is NOT enforced by a plain status, so it is reported with
-                          reason "required_by_app_only". A branch with no protection rule returns
+                          required but is NOT enforced by a plain status — the pin decides even
+                          when the legacy ``contexts`` list also names the context — so it is
+                          reported with reason "required_by_app_only". A branch with no protection rule returns
                           protected=False / enforced=False (state="advisory"), not an error; a
                           response whose config cannot be read returns state="unknown" (reason
                           "protection_unreadable") so a caller can fail closed.

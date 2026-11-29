@@ -27,13 +27,14 @@
 
           <span class="mx-2 h-4 w-px bg-border" />
 
-          <button type="button"
-            class="rounded-md bg-secondary px-3 py-1 text-xs font-medium text-secondary-foreground hover:bg-secondary/80"
+          <Button type="button"
+            class="text-xs"
             @click="autoLayout"
+            variant="secondary" :outlined="false" size="sm"
           >
             <LayersIcon class="mr-1 inline-block h-3.5 w-3.5" />
             Auto Layout
-          </button>
+          </Button>
 
           <div class="ml-auto flex items-center gap-2">
             <span v-if="saveError" class="text-xs text-destructive">{{ saveError }}</span>

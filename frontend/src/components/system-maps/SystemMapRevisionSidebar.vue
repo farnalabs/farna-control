@@ -5,14 +5,14 @@
       <p class="mt-1 text-xs text-muted-foreground">{{ $t('views.SystemMapDetailView.revision_history_hint') }}</p>
     </div>
     <div class="flex gap-2 border-b p-3">
-      <button v-if="!props.readOnly" type="button" class="flex-1 rounded border px-2 py-1.5 text-xs" @click="$emit('new-draft')" data-testid="system-map-new-draft">{{ $t('views.SystemMapDetailView.new_draft') }}</button>
-      <button v-if="!props.readOnly" type="button" class="flex-1 rounded border px-2 py-1.5 text-xs" @click="$emit('discover')" data-testid="system-map-sidebar-discover">{{ $t('views.SystemMapDetailView.discover') }}</button>
+      <Button variant="secondary" size="sm" v-if="!props.readOnly" type="button" class="flex-1 text-xs" @click="$emit('new-draft')" data-testid="system-map-new-draft">{{ $t('views.SystemMapDetailView.new_draft') }}</Button>
+      <Button variant="secondary" size="sm" v-if="!props.readOnly" type="button" class="flex-1 text-xs" @click="$emit('discover')" data-testid="system-map-sidebar-discover">{{ $t('views.SystemMapDetailView.discover') }}</Button>
     </div>
     <div class="space-y-2 border-b p-3">
-      <button type="button" class="w-full rounded border px-2 py-1.5 text-xs" @click="$emit('select-current')" data-testid="system-map-revision-current">{{ $t('views.SystemMapDetailView.view_current') }}</button>
+      <Button variant="secondary" size="sm" type="button" class="w-full text-xs" @click="$emit('select-current')" data-testid="system-map-revision-current">{{ $t('views.SystemMapDetailView.view_current') }}</Button>
       <form class="flex gap-2" @submit.prevent="emitByTime">
         <input v-model="atValue" type="datetime-local" class="min-w-0 flex-1 rounded border px-2 py-1.5 text-xs" :aria-label="$t('views.SystemMapDetailView.revision_at_time')" data-testid="system-map-revision-at" />
-        <button type="submit" class="rounded border px-2 py-1.5 text-xs disabled:opacity-50" :disabled="!atIso" data-testid="system-map-revision-by-time">{{ $t('views.SystemMapDetailView.view_at_time') }}</button>
+        <Button variant="secondary" size="sm" type="submit" class="text-xs" :disabled="!atIso" data-testid="system-map-revision-by-time">{{ $t('views.SystemMapDetailView.view_at_time') }}</Button>
       </form>
     </div>
     <div class="flex-1 overflow-y-auto p-3">
@@ -29,20 +29,22 @@
             <div class="mt-1 text-xs text-muted-foreground">{{ formatDate(revision.created_at) }}</div>
              <div v-if="revision.published_at" class="mt-1 text-[10px] text-muted-foreground">{{ $t('views.SystemMapDetailView.effective_from') }}: {{ formatDate(revision.published_at) }}</div>
            </button>
-           <button
+           <Button
              v-if="!props.readOnly && revision.status !== 'draft'"
              type="button"
-             class="mt-1 w-full rounded border px-2 py-1 text-xs"
+             class="mt-1 w-full text-xs"
              @click="$emit('restore-revision', revision.id)"
              data-testid="system-map-revision-restore"
-           >{{ $t('views.SystemMapDetailView.restore_as_new') }}</button>
-           <button
+             variant="secondary" size="sm"
+           >{{ $t('views.SystemMapDetailView.restore_as_new') }}</Button>
+           <Button
              v-if="activeMap?.published_revision_id && revision.id !== activeMap.published_revision_id"
              type="button"
-             class="mt-1 w-full rounded border px-2 py-1 text-xs"
+             class="mt-1 w-full text-xs"
              @click="$emit('diff-revision', revision.id)"
              data-testid="system-map-revision-diff"
-           >{{ $t('views.SystemMapDetailView.diff') }}</button>
+             variant="secondary" size="sm"
+           >{{ $t('views.SystemMapDetailView.diff') }}</Button>
 
         </li>
       </ol>
@@ -53,6 +55,7 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
 import type { SystemMap, SystemMapRevision } from '../../stores/systemMaps'
+import Button from '../ui/Button.vue'
 const props = defineProps<{ mapId: string; revisions: SystemMapRevision[]; activeRevisionId?: string; activeMap: SystemMap | null; readOnly?: boolean; dataTestId?: string }>()
 const emit = defineEmits<{ (e: 'select-revision', revisionId: string): void; (e: 'select-current'): void; (e: 'select-by-time', at: string): void; (e: 'new-draft'): void; (e: 'discover'): void; (e: 'restore-revision', revisionId: string): void; (e: 'diff-revision', revisionId: string): void }>()
 const sortedRevisions = computed(() => [...props.revisions].filter((revision) => props.readOnly ? revision.status !== 'draft' : true).sort((a, b) => b.revision_number - a.revision_number))

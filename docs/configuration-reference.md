@@ -213,10 +213,36 @@ configured a signing key cannot emit signed evidence.
 The `POST /api/v1/webhooks/stripe` webhook verifies the `Stripe-Signature`
 header (HMAC-SHA256 over `t=<timestamp>.<body>` with the webhook secret,
 ±300s replay window), then idempotently generates an Ed25519-signed
-team license and emails it to the customer on their first successful
-payment (`invoice.paid`). `checkout.session.completed` is treated as a pure
+team license and emails it to the customer on each paid invoice that buys a
+term (`invoice.paid`). `checkout.session.completed` is treated as a pure
 ack and never fulfils, so a single card-paid purchase (which emits both
 events) issues exactly one license.
+
+Which invoices issue a license is decided by the invoice's `billing_reason`:
+
+- `subscription_cycle` (renewal): the key covers exactly the period on the
+  invoice's non-proration subscription line and renews automatically. The
+  `starts_at` chosen at the first purchase is ignored. If the invoice carries
+  no single usable line period (or one longer than 400 days), the answer is 422
+  `renewal_period_unusable` and no key is issued.
+- `subscription_update`, `subscription_threshold`,
+  `automatic_pending_invoice_item_invoice`, `upcoming`: no key is issued. The
+  event is acknowledged and the operator is asked to check it.
+- Any other value, or none: a first purchase with a 12-month term. A chosen
+  `starts_at` must not be earlier than the day of payment, nor more than 90
+  days after it (422 otherwise).
+
+The webhook answers 2xx for a paid purchase only once the key email has been
+accepted by the SMTP server, so keep `SMTP_*` configured. If the key cannot be
+generated or sent it answers 503 `licence_not_delivered`; Stripe then
+redelivers the event (for up to three days in live mode) and each redelivery
+tries again. It answers 503 `fulfilment_in_progress` when an attempt takes
+longer than 10 seconds (it keeps running) or another delivery of the same event
+is in flight. Delivery is at least once: a process that stops between the SMTP
+send and recording it can send the same purchase's email again. Run Redis so
+this record survives restarts and is shared between processes. An invoice with
+no customer email is acknowledged with 200 (a redelivery cannot add one) and
+raises an operator alert; that customer must be fulfilled manually.
 
 Fulfilment is separate from operator alerting. Every commercially meaningful
 event additionally emails `ALERT_EMAIL_TO`: `invoice.paid` (which reads as a
@@ -227,9 +253,12 @@ and `radar.early_fraud_warning.created`. Alerts reuse the SMTP configuration
 below (`SMTP_HOST`, `SMTP_PORT`, `SMTP_USERNAME`, `SMTP_PASSWORD`,
 `EMAIL_FROM`, `ALERT_EMAIL_TO`), are deduplicated by Stripe event id, and are
 skipped for test-mode events (`livemode: false`) and for any environment the
-`ALERT_ENVIRONMENTS` allowlist excludes. A delivery failure never fails the
-webhook – it is logged with the event id and type and the endpoint still
-returns 200. Alerts can only fire for events Stripe actually delivers, so the
+`ALERT_ENVIRONMENTS` allowlist excludes. An alert delivery failure never
+changes the webhook's answer – it is logged with the event id and type. The
+`invoice.paid` alert follows the outcome: it reads as a sale only once the
+purchase is delivered, while a paid invoice that left no delivered key raises
+an `ACTION REQUIRED` alert, sent once per event; if that one cannot be sent it
+is logged at error level (`stripe.alert.action_required_not_sent`). Alerts can only fire for events Stripe actually delivers, so the
 endpoint's subscription in the Stripe dashboard must cover them; an unknown or
 unsubscribed event type is logged and acknowledged without an alert.
 

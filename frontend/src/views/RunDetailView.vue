@@ -83,15 +83,17 @@
         </h2>
         <ul class="space-y-1.5">
           <li v-for="warning in runLevelWarnings" :key="warning.id">
-            <button
-              type="button"
+            <Button
+              variant="warning"
+              size="sm"
+              :outlined="true"
               :data-testid="`run-detail-warnings-strip-${warning.id}`"
               :aria-label="$t(warning.labelKey)"
               class="w-full rounded-md border border-warning/50 bg-warning/10 px-3 py-1.5 text-left text-xs font-medium text-warning-text transition-colors hover:bg-warning/20 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
               @click="scrollToWarning(warning.targetId)"
             >
               {{ $t(warning.labelKey) }}
-            </button>
+            </Button>
           </li>
         </ul>
       </Notice>

@@ -52,13 +52,14 @@
           <span :data-value="option.value">{{ option.label }}</span>
         </template>
       </AppSelect>
-      <button
+      <Button
         type="button"
-        class="rounded border px-2 py-1 text-xs disabled:opacity-50"
+        class="text-xs"
         :disabled="readOnly || !canAddRelationship"
         @click="addRelationship"
         data-testid="system-map-add-relationship"
-      >{{ $t('views.SystemMapDetailView.add_relationship') }}</button>
+        variant="secondary" size="sm"
+      >{{ $t('views.SystemMapDetailView.add_relationship') }}</Button>
     </div>
 
     <p class="mb-4 text-xs text-muted-foreground" aria-live="polite">{{ $t('views.SystemMapDetailView.bounded_editor_note') }}</p>
@@ -140,6 +141,7 @@ import { computed, onBeforeUnmount, ref, useId, watch } from 'vue'
 import type { SystemMapNode, SystemMapRelationship, NodeType, RelationshipType } from '../../stores/systemMaps'
 import { createSystemMapRendererModel } from '../../utils/system-map-renderer'
 import AppSelect from '../shared/AppSelect.vue'
+import Button from '../ui/Button.vue'
 import BaseCard from '../ui/BaseCard.vue'
 import type { SystemMapRendererNode } from '../../types/system-map-renderer'
 

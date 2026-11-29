@@ -155,13 +155,13 @@
           <Button :disabled="creating" class="px-6 py-2.5" @click="createPipeline" data-testid="library-wizard-create">
             {{ creating ? $t('views.LibraryPipelineWizard.creating') : $t('views.LibraryPipelineWizard.create_pipeline') }}
           </Button>
-          <button type="button"
+          <Button variant="secondary"
             class="px-6 py-2.5 border border-input bg-background text-foreground text-sm font-medium rounded-lg hover:bg-accent transition-colors"
             @click="router.push({ name: 'library' })"
             data-testid="library-wizard-cancel"
           >
             {{ $t('views.LibraryPipelineWizard.cancel') }}
-          </button>
+          </Button>
         </div>
 
         <Notice
@@ -189,7 +189,7 @@ import { useRoute, useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import PageHeader from '../components/shared/PageHeader.vue'
 import CardSkeleton from '../components/ui/CardSkeleton.vue'
-import Button from 'primevue/button'
+import Button from '../components/ui/Button.vue'
 import { useDataFetch } from '../composables/useDataFetch'
 import ErrorAlert from '../components/shared/ErrorAlert.vue'
 import Notice from '../components/shared/Notice.vue'

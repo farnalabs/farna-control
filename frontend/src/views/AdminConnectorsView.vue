@@ -124,14 +124,14 @@
               <Button :disabled="saving || !formData.name.trim()" type="submit" data-testid="admin-connectors-submit">
                 {{ saving ? $t('views.AdminConnectorsView.creating') : $t('views.AdminConnectorsView.create') }}
               </Button>
-              <button
-                type="button"
+              <Button
+                variant="secondary"
                 class="rounded-lg border border-input bg-background px-4 py-2 text-sm font-medium hover:bg-accent"
                 data-testid="admin-connectors-cancel"
                 @click="closeForm"
               >
                 {{ $t('views.AdminConnectorsView.cancel') }}
-              </button>
+              </Button>
             </div>
           </div>
         </form>
@@ -303,14 +303,14 @@
               <Button :disabled="saving || !formData.name.trim()" type="submit" data-testid="admin-connectors-save">
                 {{ saving ? $t('views.AdminConnectorsView.saving') : $t('views.AdminConnectorsView.save') }}
               </Button>
-              <button
-                type="button"
+              <Button
+                variant="secondary"
                 class="rounded-lg border border-input bg-background px-4 py-2 text-sm font-medium hover:bg-accent"
                 data-testid="admin-connectors-edit-cancel"
                 @click="closeEditForm"
               >
                 {{ $t('views.AdminConnectorsView.cancel') }}
-              </button>
+              </Button>
             </div>
           </div>
         </form>
@@ -323,13 +323,13 @@
           <Button :disabled="deleting" variant="danger" data-testid="admin-connectors-delete-confirm" @click="deleteConnector">
             {{ deleting ? $t('views.AdminConnectorsView.deleting') : $t('views.AdminConnectorsView.delete') }}
           </Button>
-          <button type="button"
+          <Button variant="secondary"
             class="rounded-lg border border-input bg-background px-4 py-2 text-sm font-medium hover:bg-accent"
             data-testid="admin-connectors-delete-cancel"
             @click="deleteConfirmConnectorId = null"
           >
             {{ $t('views.AdminConnectorsView.cancel') }}
-          </button>
+          </Button>
         </div>
         <div v-if="deleteError" class="mt-2 text-sm text-destructive-text">{{ deleteError }}</div>
       </div>

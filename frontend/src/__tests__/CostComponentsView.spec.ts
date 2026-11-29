@@ -123,7 +123,10 @@ describe('CostComponentsView', () => {
     const wrapper = await mountView()
     await wrapper.find('[data-testid="cost-components-add"]').trigger('click')
     await flushPromises()
-    const selfReported = document.body.querySelector('[data-testid="cost-components-kind-self-reported"] input') as HTMLInputElement | null
+    // The RadioGroup primitive puts the per-option testid on the native radio
+    // itself (the option wrapper is the primitive's own <label>), so the
+    // control is selected directly here.
+    const selfReported = document.body.querySelector('[data-testid="cost-components-kind-self-reported"]') as HTMLInputElement | null
     expect(selfReported).not.toBeNull()
     selfReported!.click()
     await flushPromises()
@@ -437,7 +440,7 @@ describe('CostComponentsView', () => {
     expect(document.body.querySelector('[data-testid="cost-components-formula"]')).not.toBeNull()
 
     // Switch to self_reported
-    const selfReported = document.body.querySelector('[data-testid="cost-components-kind-self-reported"] input') as HTMLInputElement
+    const selfReported = document.body.querySelector('[data-testid="cost-components-kind-self-reported"]') as HTMLInputElement
     selfReported.click()
     await flushPromises()
 

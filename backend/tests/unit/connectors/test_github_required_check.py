@@ -184,9 +184,14 @@ async def test_branch_protection_app_pinned_check_is_not_enforced(connector: Git
 
 
 @respx.mock
-async def test_branch_protection_legacy_context_wins_over_an_app_pin(connector: GitHubConnector) -> None:
-    # The same context in the legacy list is satisfiable by a plain status,
-    # even if a checks entry also pins it to an App.
+async def test_branch_protection_app_pin_wins_over_a_legacy_context(connector: GitHubConnector) -> None:
+    # Proved live against real GitHub on 2026-11-28, on branch `verify-app-pin`:
+    # GitHub lists the SAME context in the legacy `contexts` array AND in an
+    # app-pinned `checks` entry. With that pin, a plain success status on the
+    # PR head still gave GitHub `mergeStateStatus: BLOCKED`; recreating the
+    # protection with `app_id: null` let the identical status produce `CLEAN`.
+    # So the pin decides, and legacy presence must NOT resurrect the context as
+    # satisfiable by a plain commit status.
     respx.get(PROTECTION_URL).mock(
         return_value=httpx.Response(
             200,
@@ -201,9 +206,38 @@ async def test_branch_protection_legacy_context_wins_over_an_app_pin(connector: 
     result = await connector.query(ConnectorQuery(resource="branch_protection", filters={"repo": REPO, "branch": "main"}))
 
     enforcement = result.records[0]
+    assert enforcement["protected"] is True
+    assert enforcement["status_checks_required"] is True
+    assert enforcement["enforced"] is False
+    assert enforcement["state"] == "advisory"
+    assert enforcement["reason"] == "required_by_app_only"
+    assert REQUIRED_CHECK_CONTEXT in enforcement["required_contexts"]
+    assert enforcement["required_checks"][0]["app_id"] == 15368
+
+
+@respx.mock
+async def test_branch_protection_null_app_check_still_enforced_with_a_legacy_context(connector: GitHubConnector) -> None:
+    # The mirror of the app-pinned case: the same context in both the legacy
+    # `contexts` array and a `checks` entry whose `app_id` is null is satisfiable
+    # by a plain status, so it is required and enforced.
+    respx.get(PROTECTION_URL).mock(
+        return_value=httpx.Response(
+            200,
+            json={
+                "required_status_checks": {
+                    "contexts": [REQUIRED_CHECK_CONTEXT],
+                    "checks": [{"context": REQUIRED_CHECK_CONTEXT, "app_id": None}],
+                },
+            },
+        ),
+    )
+    result = await connector.query(ConnectorQuery(resource="branch_protection", filters={"repo": REPO, "branch": "main"}))
+
+    enforcement = result.records[0]
     assert enforcement["enforced"] is True
     assert enforcement["state"] == "enforced"
     assert enforcement["reason"] == "required"
+    assert enforcement["required_checks"][0]["app_id"] is None
 
 
 @respx.mock
@@ -358,6 +392,20 @@ def test_required_contexts_deduplicates_across_contexts_and_checks() -> None:
     assert contexts == [REQUIRED_CHECK_CONTEXT]
     assert satisfiable == [REQUIRED_CHECK_CONTEXT]
     assert len(checks) == 2
+
+
+def test_required_contexts_app_pin_excludes_a_context_listed_in_legacy_contexts() -> None:
+    # Real GitHub lists an app-pinned context in both `contexts` and `checks`.
+    # The pin decides: legacy presence does not make it satisfiable.
+    contexts, checks, satisfiable = _required_status_check_contexts(
+        {
+            "contexts": [REQUIRED_CHECK_CONTEXT],
+            "checks": [{"context": REQUIRED_CHECK_CONTEXT, "app_id": 15368}],
+        },
+    )
+    assert contexts == [REQUIRED_CHECK_CONTEXT]
+    assert not satisfiable
+    assert checks == [{"context": REQUIRED_CHECK_CONTEXT, "app_id": 15368}]
 
 
 # ---------------------------------------------------------------------------
