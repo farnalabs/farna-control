@@ -1608,10 +1608,10 @@ async def test_live_response_matches_openapi_and_generated_type(
         url = url.replace("{profile_id}", seeded.json()["id"])
     if sample["method"] == "get":
         response = await integration_client.get(url, headers=headers, params=sample.get("params"))
-    elif sample.get("no_request_body"):
-        response = await integration_client.request(sample["method"].upper(), url, headers=headers)
     else:
-        request_kwargs = {"json": sample["request_json"]} if sample.get("request_json") is not None else {}
+        # A sample that declares no request body (``no_request_body``) or carries
+        # no ``request_json`` sends no body; everything else sends its payload.
+        request_kwargs = {} if sample.get("no_request_body") or sample.get("request_json") is None else {"json": sample["request_json"]}
         response = await integration_client.request(sample["method"].upper(), url, headers=headers, **request_kwargs)
     expected_status = sample.get("expected_status", 200)
     assert response.status_code == expected_status, f"{sample['method'].upper()} {url} -> {response.status_code}: {response.text}"
