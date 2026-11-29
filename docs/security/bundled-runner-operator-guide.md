@@ -17,6 +17,9 @@ operations.
   "Remote engine" below).
 - The runner image available at the pinned digest (see §3). Releases publish
   it and bake the digest; to self-build, use `deploy/docker/runner-opencode.Dockerfile`.
+- The digest-pinned `docker-socket-proxy` image the overlay starts (see §2 and
+  "Air-gapped installation"). It is a separate image from the runner and must
+  be pullable, or pre-loaded, on the engine.
 
 ## 2. Enable the overlay
 
@@ -116,6 +119,14 @@ template does not overwrite it or report it as template drift. Keep the digest
 unchanged when mirroring; changing the repository is acceptable, changing the
 content under the digest is not.
 
+The overlay also starts `docker-socket-proxy`, a separate digest-pinned image
+from the runner:
+`lscr.io/linuxserver/socket-proxy@sha256:cba12c42b1df30a6446856028f5ab726e9d8921f1ea74be509216c5e41357d42`
+(`deploy/compose/runner.yml`). An air-gapped install must pre-load or mirror
+that proxy image on the engine too, before enabling the overlay; otherwise the
+filtered Docker endpoint cannot start and the backend and SAQ workers cannot
+reach the Docker API.
+
 The compose overlay's `bundled-runner` target is a build target, not an offline
 image source. `deploy/docker/runner-opencode.Dockerfile` starts from the
 pinned Debian base image and downloads these build inputs:
@@ -138,25 +149,40 @@ approved channel, and load it with `docker load`. Do not treat the committed
 all-zero release placeholder as a usable image digest: it is deliberately not
 published and dispatch refuses it.
 
-For an air-gapped profile, set the explicit no-egress policy:
+For an air-gapped profile, set the explicit no-egress policy on the environment
+profile. Use the Edit form on the Runners page (Profiles tab), or call the
+environment-profile update endpoint with the profile ID and this JSON field:
 
-```yaml
-network_policy: none
+```http
+PUT /api/v1/environment-profiles/{profile_id}
+Content-Type: application/json
+
+{"network_policy": "none"}
 ```
 
-This provisions the workspace with Docker `--network=none` (loopback only).
-It is an explicit per-profile opt-in; the default remains egress-permitted.
-The policy prevents workspace egress at runtime, but it does not make image
-builds, image transfer, registry access, or host operations offline. Plan those
-operations separately before enabling the profile.
+This updates the existing profile and provisions its workspaces with Docker
+`--network=none` (loopback only). It is an explicit per-profile opt-in; the
+default remains egress-permitted. The policy prevents workspace egress at
+runtime, but it does not make image builds, image transfer, registry access, or
+host operations offline. Plan those operations separately before enabling the
+profile.
 
 Digest ownership is part of the installation procedure. Keep the shipped
 first-party digest only when the engine has that exact image. If you mirror or
 self-build, record the resulting immutable digest in the profile and retain the
-exported archive or mirror as the local source of truth. Re-seed or apply the
-shipped template only when you intend to accept a newly shipped first-party
-digest; applying it to a template-owned row advances that row, while an
-operator-owned mirror or self-built reference remains unchanged.
+exported archive or mirror as the local source of truth.
+
+Startup re-seeding never rewrites an existing profile row: if the org already
+has a Bundled Runner profile, boot-time seeding leaves it untouched, so
+re-seeding cannot advance a row's digest or policy. Only the Runners page's
+per-row apply action
+(`POST /api/v1/runners/profiles/{profile_id}/apply-template`, which runs
+`apply_bundled_runner_template()`) updates a template-owned row. It writes the
+shipped first-party digest and refreshes the template-owned network defaults,
+including setting `network_policy` back to `outbound`, so re-apply the no-egress
+policy after an apply. An operator-owned mirror or self-built reference is left
+unchanged. Apply only when you intend to accept a newly shipped first-party
+digest.
 
 ## 4. The seeded profile
 
@@ -278,8 +304,12 @@ image or reach a registry, and run the local substitutes below:
    mirror reference, not the all-zero placeholder.
 2. Start one `sandbox_agent` node on the air-gapped profile and confirm the
    workspace container is created from that image with the hardening config
-   (read-only rootfs, dropped caps, uid 1001) and reaches a running state
-   without a registry pull.
+   (read-only rootfs, dropped caps, uid 1001) and reaches a running state. The
+   image must be present locally: on current releases the provider still
+   attempts a best-effort image pull before container create, even when the
+   image is already local, but an unreachable registry is tolerated and create
+   proceeds from the local image. A missing local image fails at container
+   create.
 3. With `network_policy: none`, confirm the workspace starts with
    `--network=none` (`docker inspect` reports `"NetworkMode": "none"`),
    completes a script-mode node that needs no egress, and streams and collects
