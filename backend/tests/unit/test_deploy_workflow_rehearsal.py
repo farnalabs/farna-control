@@ -4193,12 +4193,15 @@ def test_attest_artefacts_job_timeout_covers_artifact_download_variance() -> Non
 def test_attest_artefacts_saves_the_cache_before_its_image_attestations() -> None:
     """The resumability boundary `docs/release-process.md` states.
 
-    The doc says a failure in `attest-artefacts` AFTER its cache-save step still
-    leaves the cache entry (so the run is resumable), while a failure before or
-    at the save does not. That holds only while the remaining steps of the job -
-    image digest validation, the four image attestations and their verification
-    - run after the save. Re-ordering them would silently make the doc wrong and
-    would start losing the cache entry on an image-attestation failure.
+    The doc says a failure before or at the cache-save step leaves no cache entry
+    and is not resumable, while a failure in the final Verify image attestations
+    step or downstream leaves the cache entry and IS resumable. Saving the cache
+    before the image-attestation steps means a failure in the image digest
+    validation or an image-attestation step still leaves the cache entry, so it
+    is recovered by re-running the failed jobs rather than by a resume (a resume
+    re-proves every reused image and fails closed while those attestations are
+    missing). Re-ordering the save after the image attestations would turn those
+    failures into a full rebuild instead - so keep them after the save.
     """
     workflow = yaml.safe_load(RELEASE_WORKFLOW.read_text(encoding="utf-8"))
     names = _step_names(workflow["jobs"]["attest-artefacts"]["steps"])
@@ -4211,7 +4214,18 @@ def test_attest_artefacts_saves_the_cache_before_its_image_attestations() -> Non
         "Attest runner-opencode image",
         "Verify image attestations",
     ):
-        assert names.index(after_save) > save_index, f"{after_save!r} must run AFTER the cache save or docs/release-process.md's resumability rule is false"
+        assert names.index(after_save) > save_index, f"{after_save!r} must run AFTER the cache save or docs/release-process.md's recovery rule changes"
+
+    # The resume re-proves every reused image, so it fails closed while the
+    # image attestations are missing - the reason digest-validation and
+    # image-attestation failures are recovered by a re-run, not by a resume.
+    # Pin that dependency so the documented boundary cannot silently drift.
+    release_steps = workflow["jobs"]["release"]["steps"]
+    resume_images = next(step for step in release_steps if step.get("id") == "resume_images")
+    resume_script = resume_images["run"]
+    assert "gh attestation verify" in resume_script
+    for image in ("all-in-one", "backend", "frontend", "runner-opencode"):
+        assert image in resume_script, f"resume_images must re-prove the {image} image"
 
 
 @pytest.mark.posix_only

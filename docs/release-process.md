@@ -130,7 +130,7 @@ The publication steps are idempotent, so a resume (or a re-run of the failed dow
 
 ### Resuming a failed cut or recut publication
 
-A `cut`/`recut` that fails **after the immutable artefact set has been attested and cached** must not rebuild those immutable outputs. The reusable cache entry is written part-way through the `attest-artefacts` job (its cache-save step), so resumability turns on **the cache-save step, not the job boundary**. A failure in `bundle`, `linux-deb`, `macos-installer`, `produce-sbom`, `final-release-manifest`, or inside `attest-artefacts` **before** its cache-save step - including a failure of the save step itself - leaves **no cache entry and is NOT resumable**: the resume fails closed at the cache-miss guard, and the remedy is a new `cut`/`recut` that rebuilds. A failure in `attest-artefacts` **after** the save - the image digest validation, the four image attestations and their verification - or downstream at the notarization-ticket gate or the publication (`publish-release`) stage, still leaves the cache entry in place and **is resumable**. Dispatch the same mode again with `resume=true` and the exact cut commit:
+A `cut`/`recut` that fails **after the immutable artefact set has been attested and cached** must not rebuild those immutable outputs. The reusable cache entry is written part-way through the `attest-artefacts` job (its cache-save step). A failure in `bundle`, `linux-deb`, `macos-installer`, `produce-sbom`, `final-release-manifest`, or inside `attest-artefacts` **before** its cache-save step - including a failure of the save step itself, which is a required step with no tolerated failure, so a transient cache-service error fails the job - leaves **no cache entry and is NOT resumable**: the resume fails closed at the cache-miss guard, and the remedy is a new `cut`/`recut` that rebuilds. A failure **after** the cache-save step is resumable only once all four image attestations exist: a failure in the job's final **Verify image attestations** step, or downstream at the notarization-ticket gate or the publication (`publish-release`) stage, leaves the cache entry in place and **is resumable**. Dispatch the same mode again with `resume=true` and the exact cut commit:
 
 ```bash
 gh workflow run "Release: Unified Pipeline" -f mode=cut -f version=0.4.0 -f target_sha=<cut-commit> -f resume=true
@@ -138,6 +138,8 @@ gh workflow run "Release: Unified Pipeline" -f mode=cut -f version=0.4.0 -f targ
 # or, after a fix was merged and the next RC was cut:
 gh workflow run "Release: Unified Pipeline" -f mode=recut -f version=0.4.0 -f target_sha=<cut-commit> -f resume=true
 ```
+
+A failure in the image digest validation or in any of the four image-attestation steps themselves also leaves the cache entry in place, but it is **not** resumable by a `resume=true` dispatch: the resume re-proves every reused image with `gh attestation verify` in the `release` job, and the missing image attestations (created only by those later steps) make that proof fail closed before publication is reached. Recover those failures by re-running the failed jobs on the same workflow run (Actions -> Re-run failed jobs); the cached artefact set and the already-pushed RC images make that re-run idempotent. Only a failure in the final **Verify image attestations** step, or downstream, has all four image attestations in place and is genuinely resumable.
 
 The resume identity is **version + cut commit + the existing RC tag**, nothing else:
 
