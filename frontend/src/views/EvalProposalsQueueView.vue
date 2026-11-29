@@ -120,19 +120,17 @@
     >
       <div v-if="publishTarget" class="space-y-4" data-testid="publish-proposal-dialog">
         <div>
-          <label for="publish-proposal-name" class="mb-1 block text-sm font-medium">
-            {{ $t('views.EvalProposalsQueueView.name_label') }}
-          </label>
-          <input
-            id="publish-proposal-name"
-            v-model="publishForm.name"
-            type="text"
-            maxlength="255"
-            autocomplete="off"
-            data-testid="publish-name"
-            class="w-full rounded-lg border border-input bg-background px-3 py-2 text-sm ring-offset-background focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-            :placeholder="$t('views.EvalProposalsQueueView.name_placeholder')"
-          />
+          <Field id="publish-proposal-name" :label="$t('views.EvalProposalsQueueView.name_label')">
+            <Input
+              v-model="publishForm.name"
+              type="text"
+              maxlength="255"
+              autocomplete="off"
+              data-testid="publish-name"
+              class="w-full rounded-lg border border-input bg-background px-3 py-2 text-sm ring-offset-background focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              :placeholder="$t('views.EvalProposalsQueueView.name_placeholder')"
+            />
+          </Field>
         </div>
 
         <div>
@@ -207,6 +205,8 @@ import FormDialog from '../components/shared/FormDialog.vue'
 import EmptyState from '../components/shared/EmptyState.vue'
 import CardSkeleton from '../components/ui/CardSkeleton.vue'
 import DataCard from '../components/ui/DataCard.vue'
+import Field from '../components/ui/Field.vue'
+import Input from '../components/ui/Input.vue'
 import { formatDateShortWithTime } from '../lib/formatDate'
 
 
