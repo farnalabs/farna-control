@@ -14,6 +14,7 @@ from sqlalchemy.exc import ProgrammingError
 from farna.core.logging_config import (
     CorrelationIdFilter,
     ErrorTrackingLogHandler,
+    RedisMaintenanceNotificationFilter,
     SensitiveFieldFilter,
     _apply_per_module_levels,
     _log_async_emit_error,
@@ -194,49 +195,81 @@ class TestRedisMaintenanceNotificationNoise:
 
     ``redis:8-alpine`` does not implement ``CLIENT MAINT_NOTIFICATIONS``, so
     redis-py 8.x (RESP3 by default) logs a DEBUG failure on every connection
-    attempt. That DEBUG is the only logging call in
-    ``redis/asyncio/connection.py``; a genuine failure is raised as an
-    exception, so suppressing the DEBUG logger level keeps real errors visible.
+    attempt. BOTH client paths emit it - the async ``redis.asyncio.connection``
+    logger and the sync ``redis.connection`` logger the readiness probe uses. A
+    targeted filter drops only that record so genuine diagnostics survive.
     """
 
-    _LOGGER = "redis.asyncio.connection"
+    _ASYNC_LOGGER = "redis.asyncio.connection"
+    _SYNC_LOGGER = "redis.connection"
     _MSG = "Failed to enable maintenance notifications: unknown subcommand 'MAINT_NOTIFICATIONS'. Try CLIENT HELP."
 
-    def test_suppressed_connect_debug_but_warnings_still_log(self) -> None:
-        redis_logger = logging.getLogger(self._LOGGER)
+    def test_maintenance_debug_dropped_on_both_client_paths(self, monkeypatch: pytest.MonkeyPatch) -> None:
         root_logger = logging.getLogger()
-        before_logger_level = redis_logger.level
+        before_root_level = root_logger.level
         before_handlers = set(root_logger.handlers)
         stream = io.StringIO()
-        capture = logging.StreamHandler(stream)
-        capture.setFormatter(logging.Formatter("%(message)s"))
+        # configure_logging() binds its stream handler to sys.stdout, so point
+        # stdout at the capture to read exactly what the production handler emits.
+        monkeypatch.setattr(sys, "stdout", stream)
         try:
             configure_logging()
-            # Replace configure_logging()'s root handlers with this test's
-            # capture so the assertions read only what is emitted here.
-            for existing in list(root_logger.handlers):
-                if existing not in before_handlers:
-                    root_logger.removeHandler(existing)
-            root_logger.addHandler(capture)
             # The noise only exists because the root logger runs at DEBUG.
             assert root_logger.level == logging.DEBUG
 
-            assert redis_logger.getEffectiveLevel() == logging.WARNING
+            for name in (self._ASYNC_LOGGER, self._SYNC_LOGGER):
+                redis_logger = logging.getLogger(name)
+                redis_logger.debug(self._MSG)
+                # A genuine diagnostic on the same logger must still be emitted.
+                redis_logger.debug("connection failure detail: %s", "timeout")
 
-            redis_logger.debug(self._MSG)
-            capture.flush()
-            assert "MAINT_NOTIFICATIONS" not in stream.getvalue()
+            for handler in root_logger.handlers:
+                handler.flush()
+            output = stream.getvalue()
 
-            # A real connection failure must still reach the log at WARNING+.
-            redis_logger.warning("Redis connection failed")
-            capture.flush()
-            assert "Redis connection failed" in stream.getvalue()
+            # The per-connect maintenance noise is dropped on BOTH client paths ...
+            assert "MAINT_NOTIFICATIONS" not in output
+            # ... while genuine diagnostics from each logger survive.
+            assert output.count("connection failure detail: timeout") == 2
         finally:
-            root_logger.removeHandler(capture)
             for handler in list(root_logger.handlers):
                 if handler not in before_handlers:
                     root_logger.removeHandler(handler)
-            redis_logger.setLevel(before_logger_level)
+            root_logger.setLevel(before_root_level)
+
+    def test_filter_drops_only_the_maintenance_record(self) -> None:
+        noise = logging.LogRecord(
+            name=self._SYNC_LOGGER,
+            level=logging.DEBUG,
+            pathname=__file__,
+            lineno=1,
+            msg=self._MSG,
+            args=(),
+            exc_info=None,
+        )
+        genuine = logging.LogRecord(
+            name=self._ASYNC_LOGGER,
+            level=logging.DEBUG,
+            pathname=__file__,
+            lineno=1,
+            msg="add_debug_log_for_connection_failure: timeout",
+            args=(),
+            exc_info=None,
+        )
+        unrelated = logging.LogRecord(
+            name="farna.core.pipeline_engine",
+            level=logging.DEBUG,
+            pathname=__file__,
+            lineno=1,
+            msg=self._MSG,
+            args=(),
+            exc_info=None,
+        )
+        noise_filter = RedisMaintenanceNotificationFilter()
+        assert noise_filter.filter(noise) is False
+        assert noise_filter.filter(genuine) is True
+        # A non-redis logger is never touched, even for an identical message.
+        assert noise_filter.filter(unrelated) is True
 
 
 def test_known_sensitive_keys_redacted_in_extra() -> None:
