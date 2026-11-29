@@ -2971,7 +2971,7 @@ class TestNativeRestoreServesItsOwnBundledTarget:
 
         assert backup_mod._resolve_url(options.db_url, data_dir=options.data_dir) == "postgresql://farna_control:ownerpw@127.0.0.1:15432/farna_control"
         assert backup_mod._resolve_restore_app_url(None, options.app_db_url, data_dir=options.data_dir) == ("postgresql+asyncpg://farna_control_app:apppw@127.0.0.1:15432/farna_control")
-        assert backup_mod._restore_fernet_key(options.data_dir) == "launcher-persisted-key"
+        assert backup_mod._resolve_fernet_key(options.data_dir) == "launcher-persisted-key"
 
     def test_an_exported_url_outranks_the_data_dir_config(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
         """An operator override still wins over the installation's pinned config."""
@@ -3598,3 +3598,130 @@ class TestBundledClusterWindowInternals:
         finally:
             with contextlib.suppress(OSError):
                 os.kill(orphan_pid, getattr(signal, "SIGKILL", signal.SIGTERM))
+
+
+# ── FAR-2890: a native `backup --data-dir` must not need Settings to construct ─
+
+#: A realistic 44-character Fernet key, as the launcher persists into config.env.
+_NATIVE_FERNET_KEY = "ZmDfcTF7_60GrrY167zsiPd67pEvs0ouEkuFwJtqE1g="
+
+
+class TestNativeBackupDataDir:
+    """FAR-2890: backup must resolve its key from the data dir, not Settings.
+
+    A native operator's shell exports none of ``DATABASE_URL`` / ``SECRET_KEY``
+    / ``FERNET_KEY`` (the launcher only exports them to its own children), and a
+    one-shot ``backup`` never calls ``pin_env_file``, so ``Settings`` finds no
+    source for the three required fields and ``get_settings()`` raises
+    ``ValidationError``. Both values ``backup`` needs are already in the data
+    dir: the admin URL (``_resolve_url``) and the key it hashes into the
+    manifest. The sibling ``restore`` path was fixed for exactly this; these
+    tests pin ``backup`` to the same shared resolver.
+    """
+
+    @staticmethod
+    def _native_data_dir(tmp_path: Path) -> Path:
+        """A bootstrapped data dir: config.env carries the endpoints and the key."""
+        data_dir = tmp_path / "data"
+        data_dir.mkdir()
+        (data_dir / "config.env").write_text(
+            "\n".join(
+                [
+                    "DATABASE_URL=postgresql+asyncpg://farna_control_app:apppw@127.0.0.1:15432/farna_control",
+                    "DATABASE_ADMIN_URL=postgresql+asyncpg://farna_control:ownerpw@127.0.0.1:15432/farna_control",
+                    f"FERNET_KEY={_NATIVE_FERNET_KEY}",
+                    "",
+                ]
+            ),
+            encoding="utf-8",
+        )
+        return data_dir
+
+    @staticmethod
+    def _simulate_native_shell(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+        """Make ``get_settings()`` unable to supply the three required fields.
+
+        Exactly the native condition: none of the keys are exported into the
+        shell and there is no CWD ``.env`` for Settings to read, so constructing
+        Settings raises. The CWD is moved to *tmp_path* and the pinned env file
+        cleared so an ambient developer ``.env`` can never mask the failure.
+        """
+        from farna import settings as settings_mod
+
+        for name in ("DATABASE_URL", "DATABASE_ADMIN_URL", "SECRET_KEY", "FERNET_KEY", "REDIS_URL"):
+            monkeypatch.delenv(name, raising=False)
+        monkeypatch.setattr(settings_mod, "_pinned_env_file", None)
+        settings_mod.get_settings.cache_clear()
+        monkeypatch.chdir(tmp_path)
+
+    @patch("farna.cli.backup._print_size")
+    @patch("farna.cli.backup._export_checkpoint_writes_sync")
+    @patch("farna.cli.backup._export_checkpoints_sync")
+    @patch("farna.cli.backup._export_credentials_references_sync")
+    @patch("farna.cli.backup._export_checkpoint_blobs_sync")
+    @patch("farna.cli.backup._run_pg_dump")
+    @patch("farna.cli.backup._get_schema_versions")
+    @patch("farna.cli.backup._get_db_version")
+    @patch("farna.cli.backup._acquire_data_lock")
+    def test_backup_uses_the_data_dir_key_with_no_settings_environment(
+        self,
+        mock_acquire_lock: MagicMock,
+        mock_get_db_version: MagicMock,
+        mock_get_schema_versions: MagicMock,
+        mock_pg_dump: MagicMock,
+        mock_export_blobs: MagicMock,
+        mock_export_creds: MagicMock,
+        mock_export_cp: MagicMock,
+        mock_export_cw: MagicMock,
+        mock_print_size: MagicMock,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        request: pytest.FixtureRequest,
+    ) -> None:
+        from pydantic import ValidationError
+
+        from farna import settings as settings_mod
+
+        request.addfinalizer(settings_mod.get_settings.cache_clear)
+        self._simulate_native_shell(monkeypatch, tmp_path)
+        data_dir = self._native_data_dir(tmp_path)
+
+        mock_acquire_lock.return_value = MagicMock()
+        mock_get_db_version.return_value = "PostgreSQL 16.0"
+        mock_get_schema_versions.return_value = ["rev123"]
+        mock_export_blobs.return_value = []
+        mock_export_creds.return_value = {"connector_instances": [], "model_backends": []}
+        mock_export_cp.return_value = []
+        mock_export_cw.return_value = []
+
+        def _fake_pg_dump(raw_url: str, output: Path, **kwargs: Any) -> None:
+            output.write_bytes(_COMPLETE_DUMP)
+
+        mock_pg_dump.side_effect = _fake_pg_dump
+
+        # The precondition this regression rests on: with nothing exported and
+        # no pinned env file, Settings genuinely refuses to construct — exactly
+        # the canary's ValidationError.
+        with pytest.raises(ValidationError):
+            settings_mod.get_settings()
+
+        backup_dir = tmp_path / "smoke-backup"
+        result = CliRunner().invoke(cli, ["backup", "--data-dir", str(data_dir), "--output-dir", str(backup_dir)])
+
+        assert result.exit_code == 0, f"native backup failed: {result.output}\n{result.exception!r}"
+
+        manifest = json.loads((backup_dir / "backup-info.json").read_text(encoding="utf-8"))
+        # The archived hash is the data dir's own key, so a later restore (which
+        # resolves the same key) keeps validating against it.
+        assert manifest["fernet_key_hash"] == _fernet_key_hash(_NATIVE_FERNET_KEY)
+
+    def test_the_environment_path_still_resolves_the_key_from_settings(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        """The container/legacy path is unchanged: no data-dir key means Settings."""
+        from farna.cli import backup as backup_mod
+
+        monkeypatch.setattr(backup_mod, "get_settings", lambda: MagicMock(fernet_key="settings-only-key"))
+        assert backup_mod._resolve_fernet_key(None) == "settings-only-key"
+        # A data dir that names no FERNET_KEY falls through to Settings too.
+        empty = tmp_path / "empty"
+        empty.mkdir()
+        assert backup_mod._resolve_fernet_key(empty) == "settings-only-key"

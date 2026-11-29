@@ -79,7 +79,7 @@
     <!-- FAR-862: inline subject editor — only when the gate has a subject,
          is claimed by the current user, and is not yet decided. -->
     <div
-      v-if="subject && subjectParent && subjectLeafKey && status === 'claimed' && claimToken"
+      v-if="canApproveReview && subject && subjectParent && subjectLeafKey && status === 'claimed' && claimToken"
       class="space-y-2"
       data-testid="hitl-gate-subject-editor"
     >
@@ -135,7 +135,7 @@
     <!-- FAR-860: choice options — rendered when the gate has a response_contract
          with kind: 'choice'. The reviewer MUST select an option before approve. -->
     <div
-      v-if="isChoiceGate && status === 'claimed' && claimToken"
+      v-if="canApproveReview && isChoiceGate && status === 'claimed' && claimToken"
       ref="optionsGroupRef"
       data-testid="hitl-gate-choice-options"
       class="space-y-2"
@@ -192,16 +192,22 @@
       </output>
     </div>
 
+    <!-- FAR-2881: why a review that is still open offers fewer (or no) actions
+         to this role. -->
+    <p v-if="roleNoteKey" data-testid="hitl-gate-role-note" class="text-sm text-muted-foreground">
+      {{ $t(roleNoteKey) }}
+    </p>
+
     <!-- Actions -->
     <div
-      v-if="status === 'pending'"
+      v-if="status === 'pending' && canClaimReview"
       class="pt-2"
     >
       <Button :disabled="claiming" class="w-full" data-testid="hitl-gate-claim" @click="claimGate">
         {{ claiming ? $t('hitl.gate.claiming') : $t('hitl.gate.claim') }}
       </Button>
     </div>
-    <div v-else-if="status === 'claimed' && claimToken" class="space-y-2 pt-2">
+    <div v-else-if="status === 'claimed' && claimToken && (canApproveReview || canRejectReview)" class="space-y-2 pt-2">
       <textarea
         v-model="notes"
         rows="2"
@@ -215,6 +221,7 @@
       </p>
       <div class="flex gap-2">
         <button
+          v-if="canApproveReview"
           type="button"
           :disabled="Boolean(actioning) || (isChoiceGate && !selectedOption)"
           data-testid="hitl-gate-approve"
@@ -224,6 +231,7 @@
           {{ actioning === 'approve' ? $t('hitl.gate.approving') : $t('hitl.gate.approve') }}
         </button>
         <Button
+          v-if="canRejectReview"
           type="button"
           :disabled="Boolean(actioning)"
           data-testid="hitl-gate-reject"
@@ -252,7 +260,7 @@
     <!-- Token-recovery path (FAR-686): claimed but this component holds no
          token (e.g. the reviewer reloaded the page). Backend same-account
          re-claim re-issues a fresh token; a 409 means another reviewer. -->
-    <div v-else-if="status === 'claimed' && !claimToken" class="space-y-2 pt-2">
+    <div v-else-if="status === 'claimed' && !claimToken && canClaimReview" class="space-y-2 pt-2">
       <Button :disabled="claiming" class="w-full" data-testid="hitl-gate-reclaim" @click="claimGate">
         {{ claiming ? $t('hitl.gate.claiming') : $t('hitl.gate.re_claim') }}
       </Button>
@@ -292,6 +300,7 @@ import { shortId } from '../../utils/format'
 import { asRejectDisposition, type RejectDisposition } from '../../utils/rejectDisposition'
 import { formatDateShortWithTime } from '../../lib/formatDate'
 import { useHitlReviewState } from '../../composables/useHitlReviewState'
+import { useRunSurfacePermissions } from '../../composables/useRunSurfacePermissions'
 import { useProductAnalytics } from '../../composables/useProductAnalytics'
 import { ANALYTICS_EVENTS } from '../../composables/productAnalyticsEvents'
 import Button from '../ui/Button.vue'
@@ -343,6 +352,7 @@ const emit = defineEmits<{
 
 const { t } = useI18n()
 const { track } = useProductAnalytics()
+const { canClaimReview, canApproveReview, canRejectReview } = useRunSurfacePermissions()
 
 // Per-gate session state (FAR-686): the claim token and notes live in a
 // module-scoped store keyed by run_id:review_id so they survive the card
@@ -391,6 +401,14 @@ const status = computed(() => {
   // card would keep rendering the Claim button instead of approve/reject.
   if (props.gate.claimed_by || claimToken.value) return 'claimed'
   return 'pending'
+})
+
+const roleNoteKey = computed(() => {
+  // A decided gate or another reviewer's claim has no actions for anyone.
+  if (status.value === 'approved' || status.value === 'rejected' || isForeignClaim.value) return null
+  if (!canClaimReview.value) return 'hitl.gate.read_only_note'
+  if (!canApproveReview.value && !canRejectReview.value) return 'hitl.gate.decision_requires_operator_note'
+  return null
 })
 
 const claimedByDisplay = computed(() => {
@@ -652,7 +670,11 @@ async function claimGate() {
       reviewState.setClaimToken(d.claim_token)
       claimedByYou.value = true
       track(ANALYTICS_EVENTS.HITL_REVIEW_CLAIMED)
-      const payload: HitlMessage = { type: 'success', text: t('hitl.gate.gate_claimed_you_can_now_approve_or_reject') }
+      const successKey =
+        canApproveReview.value || canRejectReview.value
+          ? 'hitl.gate.gate_claimed_you_can_now_approve_or_reject'
+          : 'hitl.gate.gate_claimed'
+      const payload: HitlMessage = { type: 'success', text: t(successKey) }
       showMessage(payload)
       emit('claimed', payload)
     }

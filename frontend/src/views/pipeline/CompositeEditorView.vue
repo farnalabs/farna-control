@@ -112,13 +112,14 @@
     >
       <div class="space-y-4">
         <div>
-          <label for="compositeeditorview-field-2" class="mb-1 block text-sm font-medium">{{ $t('views.CompositeEditorView.name') }}</label>
-          <input id="compositeeditorview-field-2"
-            v-model="saveAsName"
-            data-testid="composite-save-as-name"
-            class="w-full rounded-lg border border-input bg-background px-3 py-2 text-sm"
-            :placeholder="$t('views.CompositeEditorView.name_placeholder')"
-          />
+          <Field id="compositeeditorview-field-2" :label="$t('views.CompositeEditorView.name')">
+            <Input
+              v-model="saveAsName"
+              data-testid="composite-save-as-name"
+              class="w-full rounded-lg border border-input bg-background px-3 py-2 text-sm"
+              :placeholder="$t('views.CompositeEditorView.name_placeholder')"
+            />
+          </Field>
         </div>
         <div>
           <label for="compositeeditorview-field-1" class="mb-1 block text-sm font-medium">{{ $t('views.CompositeEditorView.description') }}</label>
@@ -169,6 +170,8 @@ import type { ParameterPort } from '../../types/pipeline'
 import { formatApiError } from '../../lib/api/formatError'
 import { api } from '../../lib/api/client'
 import { useCurrentUser } from '../../composables/useCurrentUser'
+import Field from '../../components/ui/Field.vue'
+import Input from '../../components/ui/Input.vue'
 import Button from 'primevue/button'
 
 const route = useRoute()

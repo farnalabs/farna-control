@@ -200,7 +200,7 @@
         <div class="flex flex-wrap items-center gap-3 px-4 py-3">
           <label class="flex items-center gap-2 text-sm">
             {{ $t('views.AdminHousekeepingView.checkpoint_purge_older_than') }}
-            <input
+            <Input
               v-model.number="ckptMaxAge"
               type="number"
               min="1"
@@ -261,6 +261,7 @@ import { useApi } from '../composables/useApi'
 import type { components } from '../lib/api/schema'
 import Button from '../components/ui/Button.vue'
 import Checkbox from '../components/ui/Checkbox.vue'
+import Input from '../components/ui/Input.vue'
 import FormDialog from '../components/shared/FormDialog.vue'
 import SkeletonBlock from '../components/shared/SkeletonBlock.vue'
 import PageHeader from '../components/shared/PageHeader.vue'

@@ -128,7 +128,7 @@ vi.mock('../lib/api/client', () => {
       }),
       POST: mockPost
     },
-    getAccessToken: vi.fn().mockReturnValue('mock-token')
+    getAccessToken: vi.fn().mockReturnValue(`h.${btoa(JSON.stringify({ org_role: 'operator' }))}.s`)
   }
 })
 
@@ -2764,9 +2764,11 @@ describe('RunDetailView guardrail override access', () => {
   }
 
   it('shows the operator-required note for a non-operator session', async () => {
-    // getAccessToken returns a non-JWT token in this spec, so readJwtPayload
-    // yields no org_role ? the override button is hidden.
+    const { getAccessToken } = await import('../lib/api/client')
+    const operatorToken = vi.mocked(getAccessToken).getMockImplementation()
+    vi.mocked(getAccessToken).mockReturnValue(`h.${btoa(JSON.stringify({ org_role: 'runner' }))}.s`)
     const wrapper = await mountBlocked()
+    vi.mocked(getAccessToken).mockImplementation(operatorToken!)
     expect(wrapper.find('[data-testid="run-detail-guardrail-override-panel"]').exists()).toBe(true)
     expect(wrapper.find('[data-testid="run-detail-override-guardrail"]').exists()).toBe(false)
     expect(wrapper.find('[data-testid="run-detail-override-role-note"]').exists()).toBe(true)

@@ -87,14 +87,16 @@
             v-for="scope in context.scopes"
             :key="scope"
             class="flex items-start gap-3 rounded-lg border p-3"
+            :for="`oauth-consent-scope-input-${scope}`"
             :data-testid="`oauth-consent-scope-${scope}`"
           >
-            <input
-              v-model="grantedScopes"
-              type="checkbox"
+            <Checkbox
+              bare
+              :id="`oauth-consent-scope-input-${scope}`"
               class="mt-0.5 h-4 w-4"
-              :value="scope"
+              :model-value="grantedScopes.includes(scope)"
               :data-testid="`oauth-consent-scope-toggle-${scope}`"
+              @update:model-value="toggleScope(scope)"
             />
             <span class="block font-mono text-sm">{{ scope }}</span>
           </label>
@@ -146,6 +148,7 @@ import Button from 'primevue/button'
 import { getAccessToken } from '../lib/api/client'
 import { formatApiError } from '../lib/api/formatError'
 import LogoMark from '../components/LogoMark.vue'
+import Checkbox from '../components/ui/Checkbox.vue'
 import ErrorAlert from '../components/shared/ErrorAlert.vue'
 import Notice from '../components/shared/Notice.vue'
 
@@ -212,6 +215,17 @@ onMounted(async () => {
 
 function goToLogin() {
   router.push({ name: 'login', query: { redirect: route.fullPath } })
+}
+
+/**
+ * Toggle one scope's grant. The native array `v-model` this replaces added the
+ * scope when checked and removed it when unchecked; the Checkbox primitive is
+ * boolean, so the group semantics live here instead.
+ */
+function toggleScope(scope: string): void {
+  grantedScopes.value = grantedScopes.value.includes(scope)
+    ? grantedScopes.value.filter((granted) => granted !== scope)
+    : [...grantedScopes.value, scope]
 }
 
 function decline() {
