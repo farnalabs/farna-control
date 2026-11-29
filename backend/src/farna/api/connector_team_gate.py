@@ -22,8 +22,7 @@ never saves.
 from __future__ import annotations
 
 import uuid
-from collections.abc import Awaitable, Callable
-from typing import Any
+from typing import Any, Protocol
 
 from fastapi import HTTPException, status
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -34,13 +33,19 @@ from farna.core.team_visibility import (
     connector_team_mismatch_detail,
 )
 
+
 # ``find_connector_team_mismatches`` returns the cross-team violations; the
 # callers inject their own module-level binding so an existing monkeypatch of
 # ``routes.<module>.find_connector_team_mismatches`` still intercepts the gate.
-ConnectorTeamMismatchFinder = Callable[
-    [AsyncSession, uuid.UUID, uuid.UUID | None, list[dict[str, Any]]],
-    Awaitable[list[ConnectorTeamMismatch]],
-]
+class ConnectorTeamMismatchFinder(Protocol):
+    async def __call__(
+        self,
+        session: AsyncSession,
+        *,
+        org_id: uuid.UUID,
+        pipeline_owner_team_id: uuid.UUID | None,
+        connector_bindings: list[dict[str, Any]],
+    ) -> list[ConnectorTeamMismatch]: ...
 
 
 async def enforce_connector_team_gate(
