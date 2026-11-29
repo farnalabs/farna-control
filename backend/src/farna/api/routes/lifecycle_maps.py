@@ -29,6 +29,7 @@ from farna.api.models.team_visibility import TeamVisibilityMixin
 from farna.api.pagination_params import validate_page
 from farna.api.team_scope import (
     TeamScopedResource,
+    enforce_principal_team_scope,
     resolve_lifecycle_map_team_scope,
     validate_owner_team_for_create,
     validate_team_transition_for_update,
@@ -1738,6 +1739,19 @@ async def self_report_journeys_endpoint(
     run-output trees). A malformed entry is rejected and counted, never a
     whole-request 422 (fail-open per ref).
 
+    Team scope (FAR-2918): this write is bounded TWICE. The credential's team
+    boundary is applied to the map itself immediately after the map is loaded —
+    a team-A-scoped key is refused for a team-B-owned map even when that map is
+    org-visible (the route's team gate only bounds team-private rows) — and
+    then, per ref, the journey match and advance are confined to journey rows
+    owned by NULL or by the credential's team, so a mixed set can never advance
+    another team's journey. An out-of-scope ref is simply unmatched (the
+    advisory contract). An unbound credential (browser JWT, org-wide key) and an
+    org-level map (no owner team) keep the previous behaviour, as does an
+    org-level journey row. Note that journey rows carry no owner today (no
+    writer stamps ``journeys.owner_team_id``), so the per-ref arm is a forward
+    guard while the map boundary is the live control.
+
     When ``stage_id`` is supplied it is resolved against this map's CURRENT
     ``lifecycle_map_stages`` projection (the table's ``(map_id, version,
     stage_id)`` unique key, org-scoped via the RLS context already set) and
@@ -1763,8 +1777,23 @@ async def self_report_journeys_endpoint(
             lifecycle_map = await get_lifecycle_map(session, lifecycle_map_id)
             if lifecycle_map is None:
                 raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=_MSG_LIFECYCLE_MAP_NOT_FOUND)
+            # FAR-2918: the credential's OWN team boundary is decided before any
+            # confirm/advance work. The route's team gate above only bounds
+            # team-private rows (``evaluate_team_gate``), so an org-visible map
+            # owned by another team would otherwise reach the journey writes.
+            enforce_principal_team_scope(principal, lifecycle_map.owner_team_id)
             reported, counters = validate_and_normalise_reported_refs(req.work_item_refs)
-            confirmed, unmatched = await confirm_reported_refs(session, principal.organisation_id, reported)
+            # FAR-2918: the same boundary is threaded into the per-ref match and
+            # advance, because a journey row is keyed only by
+            # (organisation_id, kind, ref) and may have been minted from another
+            # team's run. ``None`` (an unbound credential) keeps the org-wide
+            # behaviour.
+            confirmed, unmatched = await confirm_reported_refs(
+                session,
+                principal.organisation_id,
+                reported,
+                owner_team_scope=principal.team_id,
+            )
             explicit_stage: LifecycleMapStage | None = None
             if req.stage_id is not None:
                 explicit_stage = (
@@ -1787,6 +1816,7 @@ async def self_report_journeys_endpoint(
                 completed_at=now,
                 run_created_at=now,
                 explicit_stage=explicit_stage,
+                owner_team_scope=principal.team_id,
             )
     except ProgrammingError as exc:
         _log.exception(_CODE_LIFECYCLE_MAPS_SELF_REPORT_JOURNEYS_ENDPOINT)

@@ -7052,6 +7052,19 @@ export interface paths {
          *     run-output trees). A malformed entry is rejected and counted, never a
          *     whole-request 422 (fail-open per ref).
          *
+         *     Team scope (FAR-2918): this write is bounded TWICE. The credential's team
+         *     boundary is applied to the map itself immediately after the map is loaded —
+         *     a team-A-scoped key is refused for a team-B-owned map even when that map is
+         *     org-visible (the route's team gate only bounds team-private rows) — and
+         *     then, per ref, the journey match and advance are confined to journey rows
+         *     owned by NULL or by the credential's team, so a mixed set can never advance
+         *     another team's journey. An out-of-scope ref is simply unmatched (the
+         *     advisory contract). An unbound credential (browser JWT, org-wide key) and an
+         *     org-level map (no owner team) keep the previous behaviour, as does an
+         *     org-level journey row. Note that journey rows carry no owner today (no
+         *     writer stamps ``journeys.owner_team_id``), so the per-ref arm is a forward
+         *     guard while the map boundary is the live control.
+         *
          *     When ``stage_id`` is supplied it is resolved against this map's CURRENT
          *     ``lifecycle_map_stages`` projection (the table's ``(map_id, version,
          *     stage_id)`` unique key, org-scoped via the RLS context already set) and

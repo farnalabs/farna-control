@@ -497,7 +497,6 @@
     "post /api/v1/library/contribute/{primitive_id}/versions",
     "post /api/v1/lifecycle-maps",
     "post /api/v1/lifecycle-maps/import",
-    "post /api/v1/lifecycle-maps/{lifecycle_map_id}/journeys/self-report",
     "post /api/v1/lifecycle-maps/{lifecycle_map_id}/restore",
     "post /api/v1/lifecycle-maps/{lifecycle_map_id}/versions",
     "post /api/v1/mcp-servers",
