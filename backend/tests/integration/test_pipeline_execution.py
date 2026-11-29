@@ -142,7 +142,7 @@ async def claim_resume_pipeline(
     test_org: uuid.UUID,
     test_user: uuid.UUID,
 ) -> tuple[uuid.UUID, uuid.UUID]:
-    """A pipeline + snapshot with UNLIMITED concurrent runs for the resume-claim tests.
+    """A pipeline + snapshot with effectively-unlimited capacity for the resume-claim tests.
 
     The resume claim is capacity-admitted (FAR-2705): the atomic UPDATE also
     requires room under the pipeline's ``max_concurrent_runs``. The shared
@@ -151,15 +151,17 @@ async def claim_resume_pipeline(
     claim-mechanics tests run the pipeline can legitimately be at capacity and
     the claim matches zero rows — an order/shard-composition flake, not a bug in
     the claim. These tests exercise the claim itself, not admission, so they get
-    an isolated pipeline with ``max_concurrent_runs = 0`` (unlimited), which no
-    amount of sibling test traffic can exhaust.
+    an isolated pipeline with a very high ``max_concurrent_runs`` that no amount
+    of sibling test traffic can exhaust. (It must be > 0: ``ck_pipelines_max_concurrent_runs``
+    rejects 0/negative, and ``validate_max_concurrent_runs`` treats those as a
+    permanently-wedged admission cap rather than "unlimited".)
     """
     pipeline_id = uuid.uuid4()
     snapshot_id = uuid.uuid4()
     async with db_engine.connect() as conn, conn.begin():
         await conn.execute(
             text(
-                "INSERT INTO pipelines (id, organisation_id, name, account_id, max_concurrent_runs, lock_wait_timeout_seconds, node_timeout_seconds, run_context_defaults, graph_nodes_json) VALUES (:id, :oid, :name, :uid, 0, 30, 300, '{}'::json, '[]'::json)",
+                "INSERT INTO pipelines (id, organisation_id, name, account_id, max_concurrent_runs, lock_wait_timeout_seconds, node_timeout_seconds, run_context_defaults, graph_nodes_json) VALUES (:id, :oid, :name, :uid, 1000000, 30, 300, '{}'::json, '[]'::json)",
             ),
             {
                 "id": str(pipeline_id),
