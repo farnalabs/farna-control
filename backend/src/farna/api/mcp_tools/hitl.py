@@ -71,11 +71,12 @@ from farna.api.mcp_tools._patch_surface import (
     validate_current_auth,
     validate_hitl_answer,
 )
-from farna.api.routes.hitl import _capacity_deferred_response, _is_sandbox_capacity_exceeded
+from farna.api.routes.hitl import _capacity_deferred_response, _is_sandbox_capacity_exceeded, _pipeline_capacity_conflict_detail
 from farna.core.hitl_email_alerts import normalize_hitl_email_prefs
 from farna.core.hitl_manager import AlreadyClaimedError, ClaimTokenExpiredError, ClaimTokenInvalidError, DecisionPayloadError, GateAlreadyDecidedError, GateNotFoundError, NotTeamMemberError, RunNotAwaitingError
 from farna.core.mcp.scope_validator import MCPAuthorizationError
 from farna.core.pipeline_engine.errors import ResumeClaimSupersededError
+from farna.core.run_admission import GATE_ACTION_RESUME, evaluate_gate_claim_admission
 from farna.db.crud.account import AccountNotFoundError
 from farna.db.models.hitl_claim import HitlClaim
 from farna.db.models.run import AWAITING_HUMAN_STATUS, HITL_ACTIONABLE_RUN_STATUSES, Run
@@ -538,6 +539,7 @@ async def _dispatch_hitl_deliver_manual(
     output: dict[str, Any] | None,
     answer: dict[str, Any] | None,
     client_type: str,
+    resume_payload: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """The ``deliver_manual`` branch of ``_dispatch_hitl_action`` (FAR-860 answer validation)."""
     # FAR-860: validate choice answer before the manager call. The error is
@@ -562,6 +564,9 @@ async def _dispatch_hitl_deliver_manual(
         client_type=client_type,
         answer=validated_answer,
     )
+    if resume_payload is not None:
+        resume_payload.clear()
+        resume_payload.update(manual_payload)
     return {"status": "delivered_manual", "review_id": review_id}
 
 
@@ -690,6 +695,7 @@ async def _dispatch_hitl_action(
             output=output,
             answer=answer,
             client_type=client_type,
+            resume_payload=resume_payload,
         )
     return await _dispatch_hitl_reject(
         mgr,
@@ -712,6 +718,7 @@ async def _resume_run_after_mcp_approval(
     resume_data: dict[str, Any],
     claim_token: str,
     expected_claim_status: str = "awaiting_human",
+    decision_status: str = "approved",
 ) -> dict[str, Any]:
     """Resume an MCP-approved run inline (FAR-2328), mirroring REST ``approve_review``.
 
@@ -745,7 +752,7 @@ async def _resume_run_after_mcp_approval(
     except ResumeClaimSupersededError:
         _log.warning("mcp.review_hitl.approve_resume_superseded", extra={"run_id": str(run_id)})
         return {
-            "status": "approved",
+            "status": decision_status,
             "review_id": review_id,
             "run_id": str(run_id),
             "resume_status": "superseded",
@@ -777,14 +784,14 @@ async def _resume_run_after_mcp_approval(
         )
         recovery_detail = "The reconciliation sweep will retry the resume." if recoverable else "Automatic recovery could not restore the run for reconciliation; operator intervention is required."
         return {
-            "status": "approved",
+            "status": decision_status,
             "review_id": review_id,
             "run_id": str(run_id),
             "resume_status": "failed",
             "reconcile_status": "queued" if recoverable else "failed",
             "detail": (f"Approval recorded, but resuming the pipeline failed. The decision is committed; {recovery_detail}"),
         }
-    return {"status": "approved", "review_id": review_id, "run_id": str(run_id)}
+    return {"status": decision_status, "review_id": review_id, "run_id": str(run_id)}
 
 
 def _mcp_resume_expected_claim_status(run: Any) -> str:
@@ -859,6 +866,9 @@ async def _resume_after_mcp_approval_decision(
             run_id=run_id,
             decision=decision,
         )
+    decision_status = decision.get("status")
+    if not isinstance(decision_status, str):
+        decision_status = "approved"
     return await _resume_run_after_mcp_approval(
         org_id=org_id,
         run_id=run_id,
@@ -866,6 +876,7 @@ async def _resume_after_mcp_approval_decision(
         resume_data=resume_data,
         claim_token=resume_claim_token,
         expected_claim_status=_mcp_resume_expected_claim_status(run),
+        decision_status=decision_status,
     )
 
 
@@ -894,6 +905,45 @@ def _hitl_error_response(exc: BaseException, run_id: str, review_id: str) -> dic
         return {"error": "migration_required", "detail": "DB migration required. Run alembic upgrade head."}
     _log.exception("review_hitl failed")
     return _tool_exception_error("Failed to process HITL action", exc, "mcp.review_hitl")
+
+
+#: The MCP HITL actions whose committed decision resumes the graph, and so must
+#: be pipeline-capacity-admitted BEFORE the decision is recorded (FAR-2705).
+#: ``reject`` is deliberately absent: a rejection may terminate the run (no
+#: reject route) and must never be bounced by a capacity limit; its slot-taking
+#: resume is still gated at the resume write, where a denial defers it.
+_MCP_RESUMING_HITL_ACTIONS: frozenset[str] = frozenset({"approve", "deliver_manual"})
+
+
+async def _admit_mcp_hitl_capacity(
+    session: Any,
+    *,
+    org_id: uuid.UUID,
+    run_id: uuid.UUID,
+    review_id: str,
+    action: str,
+) -> dict[str, Any] | None:
+    """Pre-decision pipeline admission for an MCP approval; ``None`` = admitted.
+
+    Mirrors the REST approval routes: the decision's resume takes a PIPELINE
+    slot, so at cap the decision must NOT be recorded (FAR-2705). Evaluating it
+    here, inside the decision transaction, means the returned error costs
+    nothing — the transaction ends without a write and the gate stays
+    undecided. Uses the SAME production decision as the REST claim/approval
+    paths (:func:`farna.core.run_admission.evaluate_gate_claim_admission`) and
+    the same detail text (``_pipeline_capacity_conflict_detail``).
+    """
+    if action not in _MCP_RESUMING_HITL_ACTIONS:
+        return None
+    admission = await evaluate_gate_claim_admission(session, run_id=run_id, org_id=org_id, action=GATE_ACTION_RESUME)
+    if admission.allowed:
+        return None
+    return {
+        "error": "pipeline_capacity",
+        "detail": _pipeline_capacity_conflict_detail(admission, GATE_ACTION_RESUME),
+        "run_id": str(run_id),
+        "review_id": review_id,
+    }
 
 
 async def _review_hitl_impl(
@@ -961,6 +1011,15 @@ async def _review_hitl_impl(
         if human_only_err:
             return human_only_err
 
+        # FAR-2705: at the pipeline's concurrency cap an approval whose resume
+        # would take a slot is refused HERE, before the decision is written —
+        # so the gate stays undecided and the caller can retry once a slot
+        # frees (a parked run is claimable without a slot, so the claim alone
+        # cannot prevent this).
+        capacity_err = await _admit_mcp_hitl_capacity(s, org_id=org_id, run_id=rid, review_id=review_id, action=action)
+        if capacity_err is not None:
+            return capacity_err
+
         try:
             decision = await _dispatch_hitl_action(
                 mgr,
@@ -998,7 +1057,7 @@ async def _review_hitl_impl(
     # row. Only now is an inline resume safe — the same ordering REST
     # ``approve_review`` gets by awaiting ``_run_hitl_manager`` (which owns its
     # own ``session.begin()``) before calling ``executor.resume``.
-    if action == "approve" and decision.get("status") == "approved":
+    if action in {"approve", "deliver_manual"} and decision.get("status") in {"approved", "delivered_manual"}:
         return await _resume_after_mcp_approval_decision(
             org_id=org_id,
             run_id=rid,

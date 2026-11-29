@@ -418,3 +418,4 @@ minimumReleaseAgeExclude:
   - 'vite@8.4.0'
   - '@eslint/config-array@0.23.7'
   - 'eslint@10.16.0'
+  - '@lucide/vue@1.83.0'

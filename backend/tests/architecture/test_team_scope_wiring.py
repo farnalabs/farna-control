@@ -468,6 +468,10 @@ _EXPECTED_OWNER_MEMBERSHIP_CALL_SITES: frozenset[str] = frozenset(
         "lifecycle_maps.update_lifecycle_map_endpoint",
         "connectors._create_connector_tx",
         "connectors._validate_team_scope_update",
+        # FAR-2880: the two any-credential model-backend write transactions
+        # persisted a client-supplied ``owner_team_id`` with no shared gate.
+        "model_backends._create_backend_in_transaction",
+        "model_backends._update_backend_tx",
         "external_agents.create_external_agent_endpoint",
         "external_agents.update_external_agent_endpoint",
         "library.create_library_primitive_endpoint",

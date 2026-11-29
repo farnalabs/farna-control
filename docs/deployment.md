@@ -28,7 +28,7 @@ setup is in [quickstart.md](./quickstart.md).
 ### Prerequisites
 
 - Python 3.12-3.14 (the Docker images build on 3.14)
-- PostgreSQL 16+
+- PostgreSQL 16, 17 or 18 (the tested supported range; see [system-requirements.md](./system-requirements.md#postgresql-requirements))
 - Redis 8+ (required for the SAQ task queue, scheduling, and coordination)
 
 ### Installation
@@ -416,7 +416,7 @@ For the production launch checklist, see [`docs/public-launch-checklist.md`](./p
 
 The deployment modes are Docker Compose (server and production), Kubernetes
 (multi-replica), and the native install on a Linux workstation. All of them run
-on PostgreSQL 16, the only supported runtime database.
+on PostgreSQL 16, 17 or 18, the only supported runtime database engine.
 
 ### SQLite is not a supported deployment
 

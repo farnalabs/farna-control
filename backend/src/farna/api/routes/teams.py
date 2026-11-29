@@ -20,6 +20,7 @@ from farna.api.constants import (
 )
 from farna.api.db_error_handling import handle_db_errors, raise_session_contract_error
 from farna.api.dependencies import get_db_session, require_entitlement, require_permission
+from farna.api.pagination_params import validate_page
 from farna.auth.dependencies import get_current_tenant_user
 from farna.auth.jwt import TenantPrincipal
 from farna.auth.team_rbac import (
@@ -440,6 +441,7 @@ async def list_teams_endpoint(
     current_user: TenantPrincipal = require_permission(_CODE_TEAM_LIST),
     session: AsyncSession = Depends(get_db_session),
 ) -> TeamListResponse:
+    validate_page(page)
     try:
         async with session.begin():
             await set_rls_org(session, current_user.organisation_id)
@@ -902,6 +904,7 @@ async def list_members_endpoint(
     current_user: TenantPrincipal = require_permission(_CODE_TEAM_LIST),
     session: AsyncSession = Depends(get_db_session),
 ) -> MembershipListResponse:
+    validate_page(page)
     try:
         async with session.begin():
             await set_rls_org(session, current_user.organisation_id)

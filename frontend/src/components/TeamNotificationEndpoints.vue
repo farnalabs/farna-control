@@ -93,7 +93,9 @@
             >
               <Play class="h-4 w-4" />
             </Button>
-            <button type="button"
+            <Button type="button"
+              variant="danger-text"
+              size="sm"
               class="rounded p-1 text-destructive hover:bg-destructive/10"
               data-testid="team-notif-delete"
               title="Delete"
@@ -101,7 +103,7 @@
               @click="confirmDelete(ep)"
             >
               <Trash2 class="h-4 w-4" />
-            </button>
+            </Button>
           </div>
         </div>
 
@@ -157,16 +159,19 @@
           class="mt-3 space-y-3 rounded-lg border bg-muted/30 p-3"
         >
           <h4 class="text-sm font-medium">{{ $t('components.TeamNotificationEndpoints.edit_webhook') }}</h4>
-          <div>
-            <label for="teamnotificationendpoints-field-6" class="mb-1 block text-xs font-medium">{{ $t('components.TeamNotificationEndpoints.url') }}</label>
-            <input id="teamnotificationendpoints-field-6"
+          <Field
+            id="teamnotificationendpoints-field-6"
+            :label="$t('components.TeamNotificationEndpoints.url')"
+            label-class="mb-1 block text-xs font-medium"
+          >
+            <Input
               v-model="editForm.url"
               type="url"
               data-testid="team-notif-edit-url"
               class="w-full rounded-lg border border-input bg-background px-3 py-2 text-sm"
               placeholder="https://example.com/webhook"
             />
-          </div>
+          </Field>
           <div>
             <label for="teamnotificationendpoints-field-5" class="mb-1 block text-xs font-medium"
               >{{ $t('components.TeamNotificationEndpoints.secret') }}
@@ -174,7 +179,7 @@
                 >{{ $t('components.TeamNotificationEndpoints.leave_blank_to_keep_existing') }}</span
               ></label
             >
-            <input id="teamnotificationendpoints-field-5"
+            <Input id="teamnotificationendpoints-field-5"
               v-model="editForm.secret"
               type="password"
               data-testid="team-notif-edit-secret"
@@ -210,15 +215,18 @@
               </Button>
             </output>
           </div>
-          <div>
-            <label for="teamnotificationendpoints-field-4" class="mb-1 block text-xs font-medium">{{ $t('components.TeamNotificationEndpoints.description') }}</label>
-            <input id="teamnotificationendpoints-field-4"
+          <Field
+            id="teamnotificationendpoints-field-4"
+            :label="$t('components.TeamNotificationEndpoints.description')"
+            label-class="mb-1 block text-xs font-medium"
+          >
+            <Input
               v-model="editForm.description"
               type="text"
               data-testid="team-notif-edit-description"
               class="w-full rounded-lg border border-input bg-background px-3 py-2 text-sm"
             />
-          </div>
+          </Field>
           <div v-if="editError" class="text-sm text-destructive">
             {{ editError }}
           </div>
@@ -242,21 +250,24 @@
         class="mt-3 space-y-3 rounded-lg border bg-muted/30 p-3"
       >
         <h4 class="text-sm font-medium">{{ $t('components.TeamNotificationEndpoints.new_webhook') }}</h4>
-        <div>
-          <label for="teamnotificationendpoints-field-3" class="mb-1 block text-xs font-medium">{{ $t('components.TeamNotificationEndpoints.url') }}</label>
-          <input id="teamnotificationendpoints-field-3"
+        <Field
+          id="teamnotificationendpoints-field-3"
+          :label="$t('components.TeamNotificationEndpoints.url')"
+          label-class="mb-1 block text-xs font-medium"
+        >
+          <Input
             v-model="addForm.url"
             type="url"
             data-testid="team-notif-add-url"
             class="w-full rounded-lg border border-input bg-background px-3 py-2 text-sm"
             placeholder="https://example.com/webhook"
           />
-        </div>
+        </Field>
         <div>
           <label for="teamnotificationendpoints-field-2" class="mb-1 block text-xs font-medium"
             >{{ $t('components.TeamNotificationEndpoints.secret') }} <span class="text-muted-foreground">{{ $t('components.TeamNotificationEndpoints.optional') }}</span></label
           >
-          <input id="teamnotificationendpoints-field-2"
+          <Input id="teamnotificationendpoints-field-2"
             v-model="addForm.secret"
             type="password"
             data-testid="team-notif-add-secret"
@@ -292,15 +303,18 @@
             </Button>
           </output>
         </div>
-        <div>
-          <label for="teamnotificationendpoints-field-1" class="mb-1 block text-xs font-medium">{{ $t('components.TeamNotificationEndpoints.description') }}</label>
-          <input id="teamnotificationendpoints-field-1"
+        <Field
+          id="teamnotificationendpoints-field-1"
+          :label="$t('components.TeamNotificationEndpoints.description')"
+          label-class="mb-1 block text-xs font-medium"
+        >
+          <Input
             v-model="addForm.description"
             type="text"
             data-testid="team-notif-add-description"
             class="w-full rounded-lg border border-input bg-background px-3 py-2 text-sm"
           />
-        </div>
+        </Field>
         <div v-if="addError" class="text-sm text-destructive">
           {{ addError }}
         </div>
@@ -339,6 +353,8 @@ import { api } from "../lib/api/client";
 import { useCurrentUser } from "../composables/useCurrentUser";
 import Button from './ui/Button.vue'
 import CheckboxGroup from './ui/CheckboxGroup.vue'
+import Field from './ui/Field.vue'
+import Input from './ui/Input.vue'
 import ErrorAlert from './shared/ErrorAlert.vue'
 import LoadingSpinner from './shared/LoadingSpinner.vue'
 import { formatApiError } from "../lib/api/formatError";

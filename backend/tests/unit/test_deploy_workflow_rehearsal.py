@@ -3650,7 +3650,12 @@ def test_freeze_cleanup_is_a_dedicated_finalizer_job_after_publication() -> None
     jobs = cast(dict[str, Any], workflow["jobs"])
     assert _FREEZE_CLEANUP_JOB_ID in jobs
     job = cast(dict[str, Any], jobs[_FREEZE_CLEANUP_JOB_ID])
-    assert job["if"] == ("always() && (inputs.mode == 'cut' || inputs.mode == 'recut') && needs.preflight.result == 'success' && failure()")
+    assert job["if"] == ("always() && (inputs.mode == 'cut' || inputs.mode == 'recut') && needs.preflight.result == 'success' && inputs.resume != true && failure()")
+    # The finalizer exists to clear a freeze after a FAILED publication, so the
+    # condition must stay named even if the surrounding expression is edited.
+    assert "failure()" in job["if"]
+    # FAR-2745: a resume never mutates release state, so it must stay excluded.
+    assert "inputs.resume != true" in job["if"]
     # The preflight discovery gate must succeed before the finalizer may clear
     # a freeze: a run whose gate never passed created no freeze of its own.
     assert "preflight" in job["needs"]
@@ -4183,6 +4188,44 @@ def test_attest_artefacts_job_timeout_covers_artifact_download_variance() -> Non
     timeout = attest_job.get("timeout-minutes")
     assert timeout is not None, "attest-artefacts must declare a job timeout-minutes"
     assert timeout >= 90, f"attest-artefacts timeout-minutes must be at least 90, got: {timeout}"
+
+
+def test_attest_artefacts_saves_the_cache_before_its_image_attestations() -> None:
+    """The resumability boundary `docs/release-process.md` states.
+
+    The doc says a failure before or at the cache-save step leaves no cache entry
+    and is not resumable, while a failure in the final Verify image attestations
+    step or downstream leaves the cache entry and IS resumable. Saving the cache
+    before the image-attestation steps means a failure in the image digest
+    validation or an image-attestation step still leaves the cache entry, so it
+    is recovered by re-running the failed jobs rather than by a resume (a resume
+    re-proves every reused image and fails closed while those attestations are
+    missing). Re-ordering the save after the image attestations would turn those
+    failures into a full rebuild instead - so keep them after the save.
+    """
+    workflow = yaml.safe_load(RELEASE_WORKFLOW.read_text(encoding="utf-8"))
+    names = _step_names(workflow["jobs"]["attest-artefacts"]["steps"])
+    save_index = names.index("Save the immutable artefact set under its single (version, commit) key")
+    for after_save in (
+        "Validate image digest outputs",
+        "Attest all-in-one image",
+        "Attest backend image",
+        "Attest frontend image",
+        "Attest runner-opencode image",
+        "Verify image attestations",
+    ):
+        assert names.index(after_save) > save_index, f"{after_save!r} must run AFTER the cache save or docs/release-process.md's recovery rule changes"
+
+    # The resume re-proves every reused image, so it fails closed while the
+    # image attestations are missing - the reason digest-validation and
+    # image-attestation failures are recovered by a re-run, not by a resume.
+    # Pin that dependency so the documented boundary cannot silently drift.
+    release_steps = workflow["jobs"]["release"]["steps"]
+    resume_images = next(step for step in release_steps if step.get("id") == "resume_images")
+    resume_script = resume_images["run"]
+    assert "gh attestation verify" in resume_script
+    for image in ("all-in-one", "backend", "frontend", "runner-opencode"):
+        assert image in resume_script, f"resume_images must re-prove the {image} image"
 
 
 @pytest.mark.posix_only
@@ -4783,8 +4826,15 @@ def test_publish_release_guard_covers_exactly_its_needs() -> None:
     A job added to ``needs`` without a matching check is a dependency whose
     failure (or skip) can no longer be reported by the guard, and a check left
     behind for a job that is no longer a need reads an empty result forever. The
-    guard's ``for job in ...`` list is the single enumeration, so drifting it
+    guard's ``for job in ...`` lists are the single enumeration, so drifting them
     from ``needs`` fails here instead of silently weakening the gate.
+
+    The guard is split into "always must succeed" and "a proven resume may skip"
+    loops (FAR-2745), and ``resume-artefacts`` is deliberately not enumerated:
+    its result and ``proven_hit`` output GATE the second loop instead. So the
+    union of every loop must equal ``needs`` minus that one explicit exemption,
+    and the exemption must be real - a proven-resume condition bound to
+    ``needs.resume-artefacts`` - never an unguarded membership test.
     """
     workflow = yaml.safe_load(RELEASE_WORKFLOW.read_text(encoding="utf-8"))
     job = workflow["jobs"]["publish-release"]
@@ -4792,19 +4842,34 @@ def test_publish_release_guard_covers_exactly_its_needs() -> None:
     needs = {declared} if isinstance(declared, str) else set(declared)
 
     script = _extract_publish_release_guard_script()
-    match = re.search(r"for job in (?P<items>[^;\n]+); do", script)
-    assert match is not None, "guard must enumerate its dependencies in one `for job in ...; do` list"
+    matches = list(re.finditer(r"for job in (?P<items>[^;\n]+); do", script))
+    assert matches, "guard must enumerate its dependencies in `for job in ...; do` lists"
     guarded: dict[str, str] = {}
-    for pair in shlex.split(match.group("items")):
-        name, _, variable = pair.partition("=")
-        assert name, f"guard entry {pair!r} must be name=$VAR"
-        assert variable.startswith("$"), f"guard entry {pair!r} must map to an env variable"
-        guarded[name] = variable.lstrip("$")
-    assert set(guarded) == needs, f"guard and needs: drifted - needs={sorted(needs)} guard={sorted(guarded)}"
+    for match in matches:
+        for pair in shlex.split(match.group("items")):
+            name, _, variable = pair.partition("=")
+            assert name, f"guard entry {pair!r} must be name=$VAR"
+            assert variable.startswith("$"), f"guard entry {pair!r} must map to an env variable"
+            assert name not in guarded, f"guard entry {name!r} is enumerated twice across the loops"
+            guarded[name] = variable.lstrip("$")
+
+    # The proven-resume exemption is the ONLY need the guard does not enumerate.
+    resume_exemption = {"resume-artefacts"}
+    assert set(guarded) | resume_exemption == needs, f"guard and needs: drifted - needs={sorted(needs)} guard={sorted(guarded)} exemptions={sorted(resume_exemption)}"
+    assert not set(guarded) & resume_exemption, "resume-artefacts gates the guard, so it must not also be read as a plain success requirement"
+
+    # ... and the exemption must be a real proven-resume gate, not a bare skip.
+    proven_resume_condition = 'if [ "${RESUME:-false}" = "true" ] && [ "${RESUME_RESULT:-}" = "success" ] && [ "${PROVEN_HIT:-}" = "true" ]; then'
+    assert proven_resume_condition in script, "the skipped-build exemption must require a proven resume"
+    skipped_exemption = 'if [ "$result" = "skipped" ] && [ "$is_proven_resume" = "true" ]; then'
+    assert skipped_exemption in script, "a skipped need may only be tolerated through the proven-resume branch"
 
     env = job["steps"][0].get("env") or {}
     for name, variable in guarded.items():
         assert env.get(variable) == "${{ needs." + name + ".result }}", f"guard variable {variable} must read needs.{name}.result"
+    # FAR-2745: the exemption's own inputs must be the resume job's result/output.
+    assert env.get("RESUME_RESULT") == "${{ needs.resume-artefacts.result }}"
+    assert env.get("PROVEN_HIT") == "${{ needs.resume-artefacts.outputs.proven_hit }}"
 
 
 @pytest.mark.posix_only

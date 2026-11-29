@@ -23,6 +23,7 @@ from farna.api.routes.dashboard import (
     _get_cached_dashboard,
     _load_config_warnings,
     _load_daily_trend,
+    _load_team_metrics,
     _load_trend_run_and_spend,
     _set_cached_dashboard,
 )
@@ -32,6 +33,7 @@ from farna.db.models.base import Base
 from farna.db.models.daily_run_count import OrgDailyRunCount
 from farna.db.models.eval import Eval
 from farna.db.models.eval_result import EvalResult
+from farna.lifecycle import SUCCESS_STATUSES
 from farna.settings import Settings, get_settings
 from tests.unit.api.mock_session import configure_mock_session
 
@@ -129,6 +131,18 @@ class _CapturingSession:
     async def execute(self, stmt: Any, *_args: object, **_kwargs: object) -> "_MockResult":
         self.statements.append(stmt)
         return self._result
+
+
+class _ScriptedSession:
+    """Fake AsyncSession returning one prepared result per execute(), in order."""
+
+    def __init__(self, results: list["_MockResult"]) -> None:
+        self._results = list(results)
+        self.statements: list[Any] = []
+
+    async def execute(self, stmt: Any, *_args: object, **_kwargs: object) -> "_MockResult":
+        self.statements.append(stmt)
+        return self._results.pop(0)
 
 
 def _make_mock_session() -> AsyncMock:
@@ -548,14 +562,17 @@ class TestDashboardSummary:
         response = unauth_client.get("/api/v1/dashboard/summary")
         assert response.status_code in (401, 403)
 
-    def test_total_runs_excludes_pending_and_claimed(self) -> None:
-        """``total_runs`` must not double-count ``pending``/``claimed`` runs.
+    def test_total_runs_counts_each_run_once(self) -> None:
+        """``total_runs`` must not double-count the runs folded into ``idle``.
 
-        Those statuses are aggregated into ``idle`` (FAR dashboard semantics),
-        so summing every ``status_counts`` value double-counts them. Seeds runs
-        in ``pending``, ``claimed``, ``running``, and ``failed`` and asserts
-        ``total_runs == running + failed + idle`` — a regression test for the
-        fix at ``dashboard.py`` ``total_runs`` (previously ``sum(status_counts.values())``).
+        ``idle`` is the dashboard's non-executing bucket — the lifecycle's
+        queued + parked statuses (``pending`` / ``hitl_parked``), derived from
+        ``farna.lifecycle``. A ``claimed`` run is IN FLIGHT and therefore counted
+        as its own status, never folded into ``idle``. Seeding ``pending``,
+        ``claimed``, ``running`` and ``failed`` asserts
+        ``total_runs == claimed + running + failed + idle`` — a regression test
+        for the ``total_runs`` fix at ``dashboard.py`` (previously
+        ``sum(status_counts.values())``, which double-counted every folded run).
         """
         mock_session = _make_status_count_mock_session({"pending": 2, "claimed": 3, "running": 4, "failed": 1})
 
@@ -587,11 +604,12 @@ class TestDashboardSummary:
         assert counts["claimed"] == 3
         assert counts["running"] == 4
         assert counts["failed"] == 1
-        # idle aggregates the pending/claimed slot holders.
-        assert counts["idle"] == 5
+        # ``idle`` aggregates only the non-executing (queued/parked) runs: a
+        # claimed run is in flight and stays its own status.
+        assert counts["idle"] == 2
         # The fix: total_runs counts each run exactly once — idle replaces its
-        # raw pending/claimed components instead of adding on top of them.
-        assert body["total_runs"] == counts["running"] + counts["failed"] + counts["idle"]
+        # raw pending component instead of adding on top of it.
+        assert body["total_runs"] == counts["claimed"] + counts["running"] + counts["failed"] + counts["idle"]
         assert body["total_runs"] == 10
 
 
@@ -1024,6 +1042,53 @@ class TestFactsWindowRunDate:
         assert "2026-01-01" in sql
         assert "2026-01-08" in sql
 
+    async def test_period_success_projection_is_the_shared_success_statuses(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """The period ``success_rate`` numerator reads ``SUCCESS_STATUSES``.
+
+        FAR-2705: the numerator was a hand-written ``status == "complete"``
+        while the team ``completed`` count summed ``SUCCESS_STATUSES``. The two
+        numbers are the same fact and must move together, so a widened success
+        projection is applied to BOTH — pinned here by widening
+        ``dashboard.SUCCESS_STATUSES`` and asserting the facts window's compiled
+        filter AND the team-completed count follow it (reverting either to the
+        literal makes this test fail the moment the projection widens).
+        """
+        from farna.api.routes import dashboard as dashboard_module
+        from farna.core.analytics import facts_window as facts_window_module
+
+        # ONE projection: both consumers import the same lifecycle set. Widening
+        # it in both module namespaces must move both numbers.
+        assert facts_window_module.SUCCESS_STATUSES is dashboard_module.SUCCESS_STATUSES is SUCCESS_STATUSES
+        widened = frozenset({*SUCCESS_STATUSES, "rejected"})
+        monkeypatch.setattr(facts_window_module, "SUCCESS_STATUSES", widened)
+        monkeypatch.setattr(dashboard_module, "SUCCESS_STATUSES", widened)
+        start, end = date(2026, 1, 1), date(2026, 1, 8)
+
+        # 1. The period success-rate numerator's SQL filter.
+        facts_session = _CapturingSession(_MockResult(rows=[_MockRow(**self._FACT_ROW)]))
+        await _facts_window(facts_session, _ORG_ID, start, end)
+        sql = self._compiled_sql(facts_session.statements[0])
+        expected_in = ", ".join(f"'{status}'" for status in sorted(widened))
+        assert f"status IN ({expected_in})" in sql
+        assert "status = 'complete'" not in sql
+
+        # 2. The team ``completed`` count — the SAME projection.
+        team_id = uuid.UUID(int=7)
+        team = _MockRow(id=team_id, name="Team A")
+        run_rows = [
+            _MockRow(owner_team_id=team_id, status="complete", cnt=2),
+            _MockRow(owner_team_id=team_id, status="rejected", cnt=3),
+            _MockRow(owner_team_id=team_id, status="failed", cnt=1),
+        ]
+        team_session = _ScriptedSession(
+            [
+                _MockResult(rows=run_rows),
+                _MockResult(rows=[_MockRow(owner_team_id=team_id, pipeline_cnt=1)]),
+            ]
+        )
+        metrics = await _load_team_metrics(team_session, _ORG_ID, [team])
+        assert metrics[0]["completed_runs"] == 5, "the team completed count must follow the same projection"
+
     async def test_compute_period_metrics_uses_day_boundaries(self, monkeypatch: pytest.MonkeyPatch) -> None:
         """Facts/status/spend windows get ``[today - days, today)`` day-bucket
         boundaries; the eval window keeps now-based datetimes."""
@@ -1271,3 +1336,37 @@ class TestTrendQueriesOrgLevelScope:
         # Org-level values only — NOT the org+team sum (14 runs / $7.00).
         assert counts["run_count"] == self._ORG_RUN_COUNT
         assert spend["total_spend_usd"] == 5.0
+
+
+class TestAdminDashboardSummaryAlias:
+    """GET /api/v1/admin/dashboard/summary (FAR-2860).
+
+    The admin alias used to call the public ROUTE HANDLER as a plain function.
+    That left the handler's FastAPI defaults unresolved: ``days`` arrived as the
+    ``Query`` marker, so the ``1 <= days <= 90`` check raised
+    ``TypeError: '<=' not supported between instances of 'int' and 'Query'`` and
+    the authenticated fuzz recorded a 500 on every request. The alias now calls
+    the shared ``build_dashboard_summary()`` with explicit arguments, resolving
+    ``plan`` as a real dependency.
+    """
+
+    def test_alias_returns_the_summary_payload(self) -> None:
+        try:
+            client = _client_for_session(_make_mock_session())
+            response = client.get("/api/v1/admin/dashboard/summary")
+        finally:
+            app.dependency_overrides.clear()
+
+        assert response.status_code == 200
+        body = response.json()
+        assert "total_runs" in body
+        assert "run_counts_by_status" in body
+
+    def test_alias_rejects_non_admin(self) -> None:
+        try:
+            client = _client_for_session(_make_mock_session(), org_role="viewer")
+            response = client.get("/api/v1/admin/dashboard/summary")
+        finally:
+            app.dependency_overrides.clear()
+
+        assert response.status_code == 403

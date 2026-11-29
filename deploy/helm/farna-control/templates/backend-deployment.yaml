@@ -92,6 +92,10 @@ spec:
           envFrom:
             - configMapRef:
                 name: {{ include "farna-control.fullname" . }}-config
+          {{- with .Values.backend.startupProbe }}
+          startupProbe:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
           {{- with .Values.backend.livenessProbe }}
           livenessProbe:
             {{- toYaml . | nindent 12 }}

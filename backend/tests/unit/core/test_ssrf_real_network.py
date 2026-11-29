@@ -29,7 +29,9 @@ from farna.core import ssrf
 
 # Opt out of the autouse DNS shim (tests/conftest.py) so the REAL resolver is
 # consulted — the module's filename also opts out, this marker makes it explicit.
-pytestmark = pytest.mark.real_ssrf_dns
+# The module also makes REAL unmocked httpx calls to the loopback server it
+# spawns, so opt out of the autouse ``assert_all_mocked`` sentinel router too.
+pytestmark = [pytest.mark.real_ssrf_dns, pytest.mark.transport_allow_live_http]
 
 _SERVER_BODY = b"real-network-evidence"
 

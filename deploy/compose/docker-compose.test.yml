@@ -1,5 +1,9 @@
 services:
   db-test:
+    # Tested default major (PostgreSQL 16). The supported range is 16-18
+    # (docs/system-requirements.md); 17 and 18 are proven nightly by
+    # .github/workflows/postgres-version-matrix.yml, which is why the per-PR
+    # test path stays on the lowest tested major instead of tripling.
     image: postgres:16-alpine
     environment:
       POSTGRES_USER: farna_control_test

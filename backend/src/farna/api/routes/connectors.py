@@ -26,6 +26,7 @@ from farna.api.middleware.sensitive_mask import (
     merge_masked_config_json,
 )
 from farna.api.models.team_visibility import TeamVisibilityMixin
+from farna.api.pagination_params import invalid_cursor_http_exception, validate_page
 from farna.api.team_scope import validate_owner_team_for_create, validate_team_transition_for_update
 from farna.auth.dependencies import get_current_tenant_user
 from farna.auth.jwt import TenantPrincipal
@@ -466,6 +467,7 @@ async def list_connectors_endpoint(
 ) -> ConnectorListResponse:
     if include_in_dev:
         require_in_dev_operator(principal, "connector.list.in_dev")
+    validate_page(page)
     try:
         async with session.begin():
             await set_rls_org(session, principal.organisation_id)
@@ -477,6 +479,13 @@ async def list_connectors_endpoint(
                 cursor=cursor,
                 excluded_tiers=[] if include_in_dev else None,
             )
+    except ValueError as exc:
+        # Only a supplied cursor the keyset paginator refuses is a client
+        # error; any other ValueError keeps its existing handling.
+        mapped_cursor_error = invalid_cursor_http_exception(exc, cursor_supplied=cursor is not None)
+        if mapped_cursor_error is None:
+            raise
+        raise mapped_cursor_error from None
     except IntegrityError:
         logger.exception(_CODE_CONNECTORS_LIST_CONNECTORS_ENDPOINT)
         raise HTTPException(

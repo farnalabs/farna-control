@@ -1,11 +1,13 @@
 <script setup lang="ts">
 import { ref } from "vue";
 import Button from '../../ui/Button.vue'
+import Checkbox from '../../ui/Checkbox.vue'
+import Field from '../../ui/Field.vue'
+import Input from '../../ui/Input.vue'
 import Select from '../../shared/AppSelect.vue'
 import ErrorAlert from '../../shared/ErrorAlert.vue'
 import EmptyState from '../../shared/EmptyState.vue'
 import DataCard from '../../ui/DataCard.vue'
-import Checkbox from '../../ui/Checkbox.vue'
 import { useApi } from "../../../composables/useApi";
 import type { ParameterPort, ParameterPortType } from "../../../types/pipeline";
 
@@ -176,12 +178,13 @@ async function detectPlaceholders() {
         >
           {{ detectLoading ? '...' : 'Detect' }}
         </Button>
-        <button type="button"
-          class="rounded-md bg-action-build px-2 py-1 text-xs font-medium text-white hover:bg-action-build-hover"
+        <Button type="button"
+          variant="action" size="sm"
+          class="rounded-md px-2 py-1"
           @click="openAddForm"
         >
           + Add Port
-        </button>
+        </Button>
       </div>
     </div>
 
@@ -264,26 +267,28 @@ async function detectPlaceholders() {
       elevation="sm"
     >
       <div class="space-y-3">
-        <div>
-          <label for="portdefinitionpanel-field-6" class="mb-1 block text-xs font-medium text-muted-foreground"
-            >{{ $t('components.pipeline.composite.PortDefinitionPanel.name') }}</label
-          >
-          <input id="portdefinitionpanel-field-6"
+        <Field
+          id="portdefinitionpanel-field-6"
+          :label="$t('components.pipeline.composite.PortDefinitionPanel.name')"
+          label-class="mb-1 block text-xs font-medium text-muted-foreground"
+        >
+          <Input
             v-model="form.name"
             class="w-full rounded-lg border border-input bg-background px-3 py-2 text-sm"
             placeholder="model_temperature"
           />
-        </div>
-        <div>
-          <label for="portdefinitionpanel-field-5" class="mb-1 block text-xs font-medium text-muted-foreground"
-            >{{ $t('components.pipeline.composite.PortDefinitionPanel.label') }}</label
-          >
-          <input id="portdefinitionpanel-field-5"
+        </Field>
+        <Field
+          id="portdefinitionpanel-field-5"
+          :label="$t('components.pipeline.composite.PortDefinitionPanel.label')"
+          label-class="mb-1 block text-xs font-medium text-muted-foreground"
+        >
+          <Input
             v-model="form.label"
             class="w-full rounded-lg border border-input bg-background px-3 py-2 text-sm"
             :placeholder="$t('components.pipeline.composite.PortDefinitionPanel.model_temperature')"
           />
-        </div>
+        </Field>
         <div>
           <label for="portdefinitionpanel-field-4" class="mb-1 block text-xs font-medium text-muted-foreground"
             >{{ $t('components.pipeline.composite.PortDefinitionPanel.description') }}</label
@@ -314,36 +319,35 @@ async function detectPlaceholders() {
   </template>
 </Select>
         </div>
-        <div class="flex items-center gap-2">
-          <Checkbox bare
-            aria-label="checkbox"
-            :model-value="form.required"
-            control-class="h-4 w-4 rounded border-gray-300 text-node-port focus:ring-node-port"
-            @update:model-value="form.required = $event"
-          />
-          <label for="portdefinitionpanel-field-2" class="text-xs text-muted-foreground">{{ $t('components.pipeline.composite.PortDefinitionPanel.required') }}</label>
-        </div>
-        <div v-if="form.type === 'string'" class="flex items-center gap-2">
-          <Checkbox id="portdefinitionpanel-field-2"
-            :model-value="form.multiline"
-            :label="$t('components.pipeline.composite.PortDefinitionPanel.multiline')"
-            wrapper-class="flex items-center gap-2"
-            label-class="text-xs text-muted-foreground"
-            control-class="h-4 w-4 rounded border-gray-300 text-node-port focus:ring-node-port"
-            @update:model-value="form.multiline = $event"
-          />
-        </div>
-        <div v-if="form.type !== 'boolean'">
-          <label for="portdefinitionpanel-field-1" class="mb-1 block text-xs font-medium text-muted-foreground"
-            >{{ $t('components.pipeline.composite.PortDefinitionPanel.default_value') }}</label
-          >
-          <input id="portdefinitionpanel-field-1"
+        <Checkbox
+          v-model="form.required"
+          :label="$t('components.pipeline.composite.PortDefinitionPanel.required')"
+          class="flex items-center gap-2"
+          control-class="h-4 w-4 rounded border-gray-300 text-node-port focus:ring-node-port"
+          label-class="text-xs text-muted-foreground"
+        />
+        <Checkbox
+          v-if="form.type === 'string'"
+          id="portdefinitionpanel-field-2"
+          v-model="form.multiline"
+          :label="$t('components.pipeline.composite.PortDefinitionPanel.multiline')"
+          class="flex items-center gap-2"
+          control-class="h-4 w-4 rounded border-gray-300 text-node-port focus:ring-node-port"
+          label-class="text-xs text-muted-foreground"
+        />
+        <Field
+          v-if="form.type !== 'boolean'"
+          id="portdefinitionpanel-field-1"
+          :label="$t('components.pipeline.composite.PortDefinitionPanel.default_value')"
+          label-class="mb-1 block text-xs font-medium text-muted-foreground"
+        >
+          <Input
             v-model="form.default"
             class="w-full rounded-lg border border-input bg-background px-3 py-2 text-sm"
             :placeholder="form.type === 'number' ? $t('components.pipeline.composite.PortDefinitionPanel.formtype_number_07_default_value') : $t('components.pipeline.composite.PortDefinitionPanel.default_value_placeholder')"
             :type="form.type === 'number' ? 'number' : 'text'"
           />
-        </div>
+        </Field>
 
         <!-- validation error shown while editing; corrected by editing the form, no loader to retry -->
         <ErrorAlert v-if="formError" :message="formError" :retryable="false" :compact="true" />

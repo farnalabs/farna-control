@@ -79,6 +79,25 @@ describe('DismissDialog', () => {
     expect((radios[0] as HTMLInputElement).checked).toBe(true)
   })
 
+  it('renders the scope choices as one shared RadioGroup (a single native radio name)', async () => {
+    const wrapper = mount(DismissDialog, {
+      props: { notification: makeNotification({ dismissible_at_scope: true }), modelValue: false, triggerRef: makeTrigger() },
+    })
+    await wrapper.setProps({ modelValue: true })
+    await flushPromises()
+    await nextTick()
+    // The shared RadioGroup owns the group semantics: one generated native name
+    // for every option, and the radiogroup role on the container. Raw,
+    // independently-bound radios carry no name at all, so this fails before the
+    // primitive is adopted.
+    const group = document.body.querySelector('[role="radiogroup"]') as HTMLElement
+    expect(group).not.toBeNull()
+    const radios = document.body.querySelectorAll('input[type="radio"]') as NodeListOf<HTMLInputElement>
+    expect(radios.length).toBe(2)
+    expect(radios[0].name).toBe(radios[1].name)
+    expect(radios[0].name).not.toBe('')
+  })
+
   it('emits confirm with selected scope and closes when confirm is clicked', async () => {
     const wrapper = mount(DismissDialog, {
       props: { notification: makeNotification({ dismissible_at_scope: true }), modelValue: false, triggerRef: makeTrigger() },
