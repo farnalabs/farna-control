@@ -757,6 +757,7 @@ import { api } from '../lib/api/client'
 import { useDataFetch } from '../composables/useDataFetch'
 import { formatApiError } from '../lib/api/formatError'
 import { shortId } from '../utils/format'
+import { booleanOptions, parameterOptionValues } from '../utils/parameterSchemaOptions'
 import SkeletonBlock from '../components/shared/SkeletonBlock.vue'
 import TableSkeleton from '../components/shared/TableSkeleton.vue'
 import ErrorAlert from '../components/shared/ErrorAlert.vue'
@@ -842,14 +843,6 @@ const parameterTypeOptions = [
   { value: 'model_backend_ref', label: 'model_backend_ref' },
   { value: 'schema_ref', label: 'schema_ref' },
 ]
-const booleanOptions = [
-  { value: undefined, label: '' },
-  { value: true, label: 'true' },
-  { value: false, label: 'false' },
-]
-function parameterOptionValues(values: string[]) {
-  return [{ value: undefined, label: '' }, ...values.map((value) => ({ value, label: value }))]
-}
 
 const { loading, error, data: schemasResp, load: loadSchemas } = useDataFetch<SchemaListResponse>(
   () => api.GET('/api/v1/parameter-schemas', {

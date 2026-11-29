@@ -2506,6 +2506,8 @@ import PipelineEdge from '../components/pipeline/edges/PipelineEdge.vue'
 import { NODE_REGISTRY, PIPELINE_CONNECTORS_KEY, PIPELINE_TEAM_NAMES_KEY } from '../components/pipeline/nodes/NodeRegistry'
 import { projectCanvasEdge, projectGraphNode } from '../types/pipeline-graph-projection'
 import { shortId } from '../utils/format'
+import { codePointLength, findLegacyHitlDescriptionIssues, HITL_DESCRIPTION_MIN_LENGTH } from '../utils/hitlValidation'
+import { AGENT_REQUIRED_MESSAGE, defaultEdgeForm } from './pipelineEditorConstants'
 import { doesNodeHaveCapabilityScope } from '../utils/pipeline-graph'
 import { isBlockingSeverity, type SnapshotDiffPayload } from '../lib/pipelineSnapshotDiff'
 import { formatDateShort } from '../lib/formatDate'
@@ -2552,12 +2554,6 @@ type ButtonInstance = InstanceType<typeof Button>
 // client has no deadline of its own, so the archive/pause toggles keep the
 // same bound and still surface an error if the request stalls.
 const TOGGLE_REQUEST_TIMEOUT_MS = 30000
-
-// FAR-2872: the graph-write validation message that means an `agent` node has
-// no agent bound. Matched so the Run action can replace it with plain language
-// instead of surfacing the raw schema string. A sandbox_agent node never
-// triggers it: it requires a template_id, not an agent.
-const AGENT_REQUIRED_MESSAGE = /require an agent/i
 
 const { t } = useI18n()
 const { track } = useProductAnalytics()
@@ -3701,132 +3697,11 @@ const folderPath = computed(() => {
   return path
 })
 
-const defaultEdgeForm = {
-  edge_type: 'normal',
-  condition_expression: '',
-  max_iterations: 0,
-  routing_label: '',
-  hitl_enabled: false,
-  label: '',
-  description: '',
-  claim_expiry_minutes: 15,
-  // FAR-609: every HITL gate defaults to human_only; the checkbox opts out.
-  human_only: true,
-  condition_type: 'none',
-  condition: '',
-  eval_name: '',
-  eval_threshold: 0.8,
-  eval_operator: 'lt',
-}
-
 const edgeForm = reactive({ ...defaultEdgeForm })
-
-// FAR-613/FAR-688: a HITL gate must carry a human description of at least
-// this many trimmed characters — ONE constant for the template's
-// aria-invalid hint and the save guard (previously the literal 20 in two
-// places). Counted as CODE POINTS ([...str].length) to match the backend's
-// Python len() — a description padded with astral-plane characters (emoji)
-// must not be miscounted by UTF-16 units.
-const HITL_DESCRIPTION_MIN_LENGTH = 20
-
-function codePointLength(value: string): number {
-  return [...value].length
-}
 
 const hitlDescriptionTooShort = computed(
   () => edgeForm.hitl_enabled && codePointLength(edgeForm.description.trim()) < HITL_DESCRIPTION_MIN_LENGTH,
 )
-
-// ---------------------------------------------------------------------------
-// FAR-688: legacy HITL description violations.
-//
-// Graph READS never hard-fail on gate descriptions below the minimum (the
-// forcing function applies to the next SAVE — legacy pipelines stay
-// readable/editable), and the read response's ``validation_issues`` is
-// always empty for reads. So the editor scans the loaded graph CLIENT-SIDE
-// for gates whose description would fail the save-time check and surfaces
-// them in a dismissible banner, listing the offending edges/nodes so the
-// user can find legacy gates without hunting the graph.
-// ---------------------------------------------------------------------------
-
-interface LegacyHitlIssue {
-  /** Stable list key (kind + id). */
-  key: string
-  /** 'edge' gates report the edge; 'node' gates the FAR-402 HITL node. */
-  kind: 'edge' | 'node'
-  /** Human label for the list (node label or shortId pair). */
-  label: string
-}
-
-function hitlConfigDescriptionTooShort(config: unknown): boolean {
-  // Mirrors GraphValidator._hitl_description_issue: a config without a
-  // usable description string of >= HITL_DESCRIPTION_MIN_LENGTH trimmed
-  // code points violates the rule.
-  if (!config || typeof config !== 'object' || Array.isArray(config)) return true
-  const description = (config as Record<string, unknown>).description
-  if (typeof description !== 'string') return true
-  return codePointLength(description.trim()) < HITL_DESCRIPTION_MIN_LENGTH
-}
-
-function isHitlNode(node: any): boolean {
-  if (!node || typeof node !== 'object' || !node.id) return false
-  return node.node_type === 'hitl'
-}
-
-function hitlNodeIds(nodes: any[]): Set<string> {
-  const ids = new Set<string>()
-  for (const node of nodes) {
-    if (isHitlNode(node)) ids.add(String(node.id))
-  }
-  return ids
-}
-
-function hitlNodeIssue(node: any): LegacyHitlIssue {
-  const label = (typeof node.label === 'string' && node.label.trim()) || shortId(String(node.id))
-  return { key: `node:${node.id}`, kind: 'node', label }
-}
-
-function hitlNodeIssues(nodes: any[]): LegacyHitlIssue[] {
-  const issues: LegacyHitlIssue[] = []
-  for (const node of nodes) {
-    if (!isHitlNode(node)) continue
-    if (!hitlConfigDescriptionTooShort(node.hitl_config)) continue
-    issues.push(hitlNodeIssue(node))
-  }
-  return issues
-}
-
-function edgeGateOwnedByHitlNode(edge: any, nodeIds: Set<string>): boolean {
-  return edge.source_node_id != null && nodeIds.has(String(edge.source_node_id))
-}
-
-function hitlEdgeIssue(edge: any, nodeIds: Set<string>): LegacyHitlIssue | null {
-  if (!edge || typeof edge !== 'object') return null
-  const config = edge.hitl_review_config
-  if (!config || typeof config !== 'object') return null
-  // A node-level gate's config is injected onto its outgoing edges at
-  // compile time; the persisted definition carries it on the NODE, and
-  // the node pass already reported it — never double-list one gate.
-  if (edgeGateOwnedByHitlNode(edge, nodeIds)) return null
-  if (!hitlConfigDescriptionTooShort(config)) return null
-  const source = shortId(String(edge.source_node_id ?? edge.source ?? '?'))
-  const target = shortId(String(edge.target_node_id ?? edge.target ?? '?'))
-  const fallbackKey = `${source}->${target}`
-  return { key: `edge:${edge.id ?? fallbackKey}`, kind: 'edge', label: `${source} ? ${target}` }
-}
-
-function hitlEdgeIssues(edges: any[], nodeIds: Set<string>): LegacyHitlIssue[] {
-  const issues: LegacyHitlIssue[] = []
-  for (const edge of edges) {
-    const issue = hitlEdgeIssue(edge, nodeIds)
-    if (issue) issues.push(issue)
-  }
-  return issues
-}
-
-function findLegacyHitlDescriptionIssues(nodes: any[], edges: any[]): LegacyHitlIssue[] {
-  return [...hitlNodeIssues(nodes), ...hitlEdgeIssues(edges, hitlNodeIds(nodes))]
-}
 
 // Reactive over the loaded graph — a save that fixed the last violation
 // clears the banner; a reverted graph brings it back.
