@@ -85,6 +85,11 @@ __all__ = [
     "get_api_key_role_cap_count",  # test-support diagnostic getter for API-key role-cap security counter
     # runs.py wrapper kept for test_prompt_reveal (reveal_node_prompt uses _build_messages)
     "_build_messages_from_template_and_state",
+    # FAR-2839: the onboarding install is consumption and therefore ungated, so
+    # the route no longer calls this pre-write type resolver. It is retained
+    # because tests/unit/api/test_library_onboarding_pipeline.py still covers it
+    # (we never delete tests); remove both together in a future cleanup.
+    "_onboarding_item_type",
     # Migration ceremony helpers are imported dynamically by retired migration
     # modules and retained for compatibility with the baseline ledger.
     "is_postgres",
