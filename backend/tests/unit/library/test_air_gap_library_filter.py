@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import uuid
 from collections.abc import AsyncGenerator, Iterator
+from datetime import datetime, timedelta
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -34,6 +35,7 @@ from farna.core.library_service import (
 )
 from farna.core.runtime_config.store import get_runtime_config_store
 from farna.db.crud.library_primitive import _build_list_conditions
+from farna.db.crud.pagination import CursorPaginator
 from farna.db.models.base import Base
 from farna.db.models.library_primitive import LibraryPrimitive
 from tests.unit.library_service.helpers import mock_session as _mock_session
@@ -271,6 +273,39 @@ async def test_air_gap_on_pagination_total_is_exact_with_a_filtered_first_page(s
     assert all(item.content_json.get("connector_type") in AIR_GAP_CAPABLE_CONNECTOR_TYPES for item in first.items + second.items)
 
 
+async def test_air_gap_on_cursor_path_excludes_cloud_integrations(session: AsyncSession) -> None:
+    """The keyset (cursor) branch must apply the same air-gap narrowing.
+
+    The offset path already proves the filter; this drives the OTHER branch of
+    ``list_library_primitives`` (``cursor is not None``) with an explicit
+    keyset cursor, so a cloud integration can never leak through pagination
+    while air-gap mode is on, and ``total`` stays the filtered universe count.
+    """
+    _set_air_gap(True)
+    rows = [
+        _row("Capable Newest", connector_type="gitea"),
+        _row("Cloud Older", connector_type="slack"),
+        _row("Capable Middle", connector_type="gitlab"),
+        _row("Cloud Oldest", connector_type="github"),
+        _row("Capable Oldest", connector_type="jenkins"),
+    ]
+    for offset, row in enumerate(rows):
+        row.created_at = datetime(2025, 1, 1, 12, 0) - timedelta(minutes=offset)
+    session.add_all(rows)
+    await session.flush()
+
+    cursor = CursorPaginator.encode_cursor(rows[2].created_at, rows[2].id)
+    page = await list_primitives(session, _ORG_ID, primitive_type="integration", page_size=10, cursor=cursor)
+
+    # Strictly older than "Capable Middle": two older rows remain, one of them
+    # a cloud integration that the filter must remove. The cursor branch's
+    # ``total`` counts the remaining (cursor-narrowed) universe, so it is 1 —
+    # without the air-gap filter it would be 2 and include the cloud row.
+    assert page.total == 1
+    assert {item.name for item in page.items} == {"Capable Oldest"}
+    assert all(item.content_json.get("connector_type") in AIR_GAP_CAPABLE_CONNECTOR_TYPES for item in page.items)
+
+
 async def test_air_gap_on_excludes_integration_without_connector_type(session: AsyncSession) -> None:
     _set_air_gap(True)
     session.add(_row("Undeclared", connector_type=None))
@@ -414,6 +449,37 @@ async def test_air_gap_filters_in_memory_builtins(
 
 
 @pytest.mark.parametrize(
+    ("air_gap", "expected"),
+    [
+        (True, ["Built-in Capable"]),
+        (False, ["Built-in Capable", "Built-in Undeclared"]),
+    ],
+    ids=["on-hides-undeclared-builtin", "off-keeps-undeclared-builtin"],
+)
+async def test_air_gap_hides_builtin_integration_without_connector_type(
+    session: AsyncSession,
+    air_gap: bool,
+    expected: list[str],
+) -> None:
+    """A built-in integration that declares no connector_type cannot prove capability.
+
+    The built-in registry path must apply the SAME "no connector_type means not
+    capable" rule the import guard uses, so an undeclared built-in integration
+    is hidden in air-gap mode and returned unchanged when the mode is off.
+    """
+    _set_air_gap(air_gap)
+    original = list(_BUILTIN_PRIMITIVES)
+    capable = _primitive(connector_type="rest", name="Built-in Capable")
+    undeclared = _primitive(connector_type=None, name="Built-in Undeclared")
+    _BUILTIN_PRIMITIVES[:] = [capable, undeclared]
+    try:
+        page = await list_primitives(session, _ORG_ID, primitive_type="integration")
+    finally:
+        _BUILTIN_PRIMITIVES[:] = original
+    assert sorted(item.name for item in page.items) == expected
+
+
+@pytest.mark.parametrize(
     ("connector_type", "expected"),
     [
         ("github", True),
@@ -479,3 +545,60 @@ async def test_copy_to_adapt_route_rejects_cloud_integration_in_air_gap() -> Non
     assert exc_info.value.status_code == 422
     assert "GitHub Cloud" in str(exc_info.value.detail)
     copy_mock.assert_not_awaited()
+
+
+def _route_principal() -> TenantPrincipal:
+    return TenantPrincipal(
+        username="test-user",
+        organisation_id=_ORG_ID,
+        account_id=_USER_ID,
+        org_role="admin",
+        is_system_admin=False,
+        key_grants=None,
+    )
+
+
+def _route_session() -> MagicMock:
+    session = MagicMock()
+    transaction = MagicMock()
+    transaction.__aenter__ = AsyncMock(return_value=None)
+    transaction.__aexit__ = AsyncMock(return_value=False)
+    session.begin.return_value = transaction
+    return session
+
+
+async def test_copy_to_adapt_route_maps_service_refusal_to_422() -> None:
+    """Exercise the route's ``except AirGapIntegrationImportError`` arm.
+
+    The pre-transaction guard cannot see a built-in (no DB row), so the service
+    raises AFTER the pre-check passes; the route must still answer a clear 422
+    with the refusal text, not a 500.
+    """
+    _set_air_gap(True)
+    # A CAPABLE integration so the route-level pre-check returns no refusal and
+    # execution continues into ``copy_to_adapt``; the service is then forced to
+    # raise the refusal, proving the route's own except arm (not the pre-check).
+    capable = _primitive(connector_type="rest", name="Capable But Guarded")
+    with (
+        patch("farna.api.routes.library.get_library_primitive", new=AsyncMock(return_value=capable)),
+        patch(
+            "farna.api.routes.library.copy_to_adapt",
+            new=AsyncMock(side_effect=AirGapIntegrationImportError("Air-gap refusal from the service guard")),
+        ) as copy_mock,
+        patch("farna.api.routes.library.validate_owner_team_for_create", new=AsyncMock()),
+        pytest.raises(HTTPException) as exc_info,
+    ):
+        await copy_to_adapt_endpoint(uuid.uuid4(), MagicMock(target_team_id=None), session=_route_session(), principal=_route_principal())
+    assert exc_info.value.status_code == 422
+    assert "Air-gap refusal from the service guard" in str(exc_info.value.detail)
+    copy_mock.assert_awaited_once()
+
+
+def test_air_gap_refusal_is_a_value_error_not_a_permission_error() -> None:
+    """The exception base must match the 422 policy-precondition status.
+
+    A ``PermissionError`` that both REST arms answered with 422 made the type
+    and the status incoherent; the refusal is a domain/value error.
+    """
+    assert issubclass(AirGapIntegrationImportError, ValueError)
+    assert not issubclass(AirGapIntegrationImportError, PermissionError)

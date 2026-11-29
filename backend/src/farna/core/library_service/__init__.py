@@ -6,7 +6,7 @@ import asyncio
 import logging
 import uuid
 from collections.abc import Awaitable, Callable, Collection
-from typing import Any
+from typing import Any, Protocol
 
 from sqlalchemy import func, or_, select
 from sqlalchemy import update as sa_update
@@ -69,8 +69,16 @@ class BuiltinPrimitiveReadOnlyError(Exception):
     """Raised when a built-in primitive is adapted via MCP — browser UI only."""
 
 
-class AirGapIntegrationImportError(PermissionError):
-    """Raised when air-gap mode forbids importing a cloud-coupled integration."""
+class AirGapIntegrationImportError(ValueError):
+    """Raised when air-gap mode forbids importing a cloud-coupled integration.
+
+    A domain/value error, not a permission error: the refusal is a pre-condition
+    on the payload being imported (its connector type cannot prove it runs
+    in-perimeter), not a failure of the caller's authorisation. Both REST arms
+    (workspace adapt, registry download) answer it as a 422 policy refusal, and
+    the MCP ``copy_library_primitive`` tool maps it to the ``air_gap_refused``
+    refusal code — so the exception base and the status are coherent.
+    """
 
 
 class ContributionNotFoundError(LookupError):
@@ -815,7 +823,26 @@ async def notify_importers_of_update(
 # ---------------------------------------------------------------------------
 
 
-def _integration_air_gap_capable(primitive: LibraryPrimitive) -> bool:
+class AirGapImportCandidate(Protocol):
+    """Structural view of anything the air-gap import guard can inspect.
+
+    The guard reads only these three attributes, so the same refusal logic can
+    cover every import boundary — a :class:`~farna.db.models.library_primitive.LibraryPrimitive`
+    workspace copy AND a raw registry entry — without the guard importing a
+    concrete model type.
+    """
+
+    @property
+    def primitive_type(self) -> str | None: ...
+
+    @property
+    def content_json(self) -> dict[str, Any] | None: ...
+
+    @property
+    def name(self) -> str | None: ...
+
+
+def _integration_air_gap_capable(primitive: AirGapImportCandidate) -> bool:
     """Whether an ``integration`` primitive names an in-perimeter connector type.
 
     Capability is proven only by a ``content_json["connector_type"]`` that is a
@@ -828,7 +855,7 @@ def _integration_air_gap_capable(primitive: LibraryPrimitive) -> bool:
     return isinstance(connector_type, str) and connector_type in AIR_GAP_CAPABLE_CONNECTOR_TYPES
 
 
-def air_gap_integration_import_refusal(primitive: LibraryPrimitive) -> str | None:
+def air_gap_integration_import_refusal(primitive: AirGapImportCandidate) -> str | None:
     """Return the reason air-gap forbids importing *primitive*, or ``None``.
 
     Only an ``integration`` primitive can be refused: in air-gap mode a cloud
@@ -836,6 +863,10 @@ def air_gap_integration_import_refusal(primitive: LibraryPrimitive) -> str | Non
     including one that declares no ``connector_type``) must never be imported
     into the workspace, because the instance cannot prove it runs in-perimeter.
     Off mode, and every other primitive type, always returns ``None``.
+
+    The candidate is structural (:class:`AirGapImportCandidate`), so both the
+    workspace copy path (a ``LibraryPrimitive``) and the registry download path
+    (a registry entry) reuse this one refusal rule.
     """
     if not is_air_gap_mode_enabled():
         return None
