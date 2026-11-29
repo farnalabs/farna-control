@@ -65,11 +65,11 @@ async def enforce_connector_team_gate(
     if not bindings:
         return
     try:
-        mismatches = await find_mismatches(
+        mismatches = await find_mismatches(  # type: ignore[call-arg]
             session,
-            org_id,
-            owner_team_id,
-            bindings,
+            org_id=org_id,
+            pipeline_owner_team_id=owner_team_id,
+            connector_bindings=bindings,
         )
     except ConnectorBindingMissingError as exc:
         # FAR-1515 CRITICAL 1: same named 409 as the graph-save paths — an
