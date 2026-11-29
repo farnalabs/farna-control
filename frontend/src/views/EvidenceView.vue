@@ -84,13 +84,14 @@
           class="w-56 rounded-lg border border-input bg-background px-3 py-2 text-sm"
         />
       </Field>
-      <button
+      <Button
         type="submit"
+        variant="secondary"
         data-testid="evidence-load"
         class="rounded-lg border border-input bg-background px-4 py-2 text-sm font-medium hover:bg-muted"
       >
         {{ $t('views.EvidenceView.load') }}
-      </button>
+      </Button>
     </form>
 
     <div
@@ -161,6 +162,7 @@ import EmptyState from '../components/shared/EmptyState.vue'
 import ErrorAlert from '../components/shared/ErrorAlert.vue'
 import AppSelect from '../components/shared/AppSelect.vue'
 import DataCard from '../components/ui/DataCard.vue'
+import Button from '../components/ui/Button.vue'
 import Field from '../components/ui/Field.vue'
 import Input from '../components/ui/Input.vue'
 import { api } from '../lib/api/client'

@@ -81,7 +81,7 @@
           </template>
         </AppSelect>
       </div>
-      <button type="submit" class="rounded border px-3 py-1.5 text-xs hover:bg-accent disabled:opacity-50 md:col-start-4" :disabled="saving || !nodeKey || !pipelineId || (bindingKind === 'trigger' && !triggerId)" data-testid="system-map-binding-create">{{ $t('views.SystemMapDetailView.add_binding') }}</button>
+      <Button variant="secondary" size="sm" type="submit" class="text-xs md:col-start-4" :disabled="saving || !nodeKey || !pipelineId || (bindingKind === 'trigger' && !triggerId)" data-testid="system-map-binding-create">{{ $t('views.SystemMapDetailView.add_binding') }}</Button>
     </form>
 
     <ul v-if="bindings.length" class="mt-4 divide-y rounded border text-xs" data-testid="system-map-binding-list">
@@ -99,6 +99,7 @@ import { computed, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import type { AttributionBinding, AttributionBindingCreate, SystemMapNode } from '../../stores/systemMaps'
 import { api } from '../../lib/api/client'
+import Button from '../ui/Button.vue'
 import LoadingSpinner from '../shared/LoadingSpinner.vue'
 import ErrorAlert from '../shared/ErrorAlert.vue'
 import AppSelect from '../shared/AppSelect.vue'

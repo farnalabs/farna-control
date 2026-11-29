@@ -31,16 +31,18 @@ the REST trigger route, graph save, clone, snapshot rollback, template install,
 library install and workflow import - and by a model-level ``before_insert``
 guard in ``db/pipeline_ownership.py`` for every other ORM writer).
 
-**Flagged, not implemented: a reassignment does not re-stamp existing children.**
-Moving a pipeline (``db/crud/pipeline.update_pipeline`` ->
-``_enforce_team_ownership_move``, and the bulk
-``db/crud/team.reassign_team_resources_to_org`` on team deletion) changes only
-``pipelines.owner_team_id``. Nothing reads these child columns before Phase 1B,
-and a half-applied propagation (one of the two move paths) would be worse than a
-documented gap, so propagation is left as a Phase 1B entry condition: before the
-policy flips, the move paths must re-stamp (or the Phase 1B policy must read a
-column that is refreshed at move time), otherwise a reassigned pipeline's
-triggers and edges keep the previous team's owner.
+**A reassignment re-stamps the existing children, on both move paths.**
+Moving a pipeline changes ``pipelines.owner_team_id`` in
+``db/crud/pipeline.update_pipeline`` (the single funnel for the REST and MCP
+writes) and in the bulk ``db/crud/team.reassign_team_resources_to_org`` on team
+deletion. Both propagate the new owner to every child **in the same transaction**
+- ``db/pipeline_ownership.restamp_pipeline_children`` and
+``reassign_pipeline_children_to_org`` respectively, one UPDATE per child table,
+bounded so a re-run (or a write that did not actually change the owner) issues
+no UPDATE at all. This shipped originally as a documented Phase 1B entry
+condition - nothing read the child columns yet - and is now implemented: the
+Phase 1B policy reads them, and a reassigned pipeline whose triggers and graph
+kept the previous team's owner would deny the new team its own live definition.
 
 Excluded tables (deliberately no column)
 ----------------------------------------

@@ -7,15 +7,15 @@
         :tabs="evalPageTabs"
       >
         <template #right>
-          <button
+          <Button
             v-if="canWriteEvals"
-            type="button"
+            variant="primary"
             data-testid="evals-list-new"
             class="rounded-lg bg-primary px-4 py-2 text-sm font-medium text-primary-foreground hover:bg-primary/90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
             @click="openEditor()"
           >
             {{ $t('views.EvalsListView.new_eval') }}
-          </button>
+          </Button>
         </template>
       </PageHeader>
 
@@ -53,15 +53,15 @@
         :title="$t('views.EvalsListView.empty_title')"
         :description="$t('views.EvalsListView.empty_body')"
       >
-        <button
+        <Button
           v-if="canWriteEvals"
-          type="button"
+          variant="primary"
           data-testid="evals-list-empty-cta"
           class="rounded-lg bg-primary px-4 py-2 text-sm font-medium text-primary-foreground hover:bg-primary/90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
           @click="openEditor()"
         >
           {{ $t('views.EvalsListView.empty_cta') }}
-        </button>
+        </Button>
       </EmptyState>
 
       <EmptyState
@@ -70,14 +70,14 @@
         :title="$t('views.EvalsListView.filtered_empty_title')"
         :description="$t('views.EvalsListView.filtered_empty_body')"
       >
-        <button
-          type="button"
+        <Button
+          variant="secondary"
           data-testid="evals-list-reset"
           class="rounded-lg border border-input bg-background px-4 py-2 text-sm font-medium hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
           @click="resetFilters"
         >
           {{ $t('views.EvalsListView.reset_filters') }}
-        </button>
+        </Button>
       </EmptyState>
 
       <template v-else>
@@ -120,27 +120,27 @@
             {{ $t('views.EvalsListView.showing_count', { count: items.length, total }) }}
           </span>
           <div class="flex items-center gap-2">
-            <button
-              type="button"
+            <Button
+              variant="secondary"
               :disabled="page <= 1"
               data-testid="evals-list-previous-page"
               class="rounded-lg border border-input bg-background px-4 py-2 text-sm font-medium hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-30"
               @click="prevPage"
             >
               {{ $t('common.previous') }}
-            </button>
+            </Button>
             <span class="text-sm text-muted-foreground" data-testid="evals-list-page-indicator">
               {{ $t('common.page_label', { page }) }}
             </span>
-            <button
-              type="button"
+            <Button
+              variant="secondary"
               :disabled="page * PAGE_SIZE >= total"
               data-testid="evals-list-next-page"
               class="rounded-lg border border-input bg-background px-4 py-2 text-sm font-medium hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-30"
               @click="nextPage"
             >
               {{ $t('common.next') }}
-            </button>
+            </Button>
           </div>
         </div>
       </template>
@@ -157,6 +157,7 @@ import PageHeader from '../components/shared/PageHeader.vue'
 import FilterBar from '../components/shared/FilterBar.vue'
 import ErrorAlert from '../components/shared/ErrorAlert.vue'
 import EmptyState from '../components/shared/EmptyState.vue'
+import Button from '../components/ui/Button.vue'
 import { DataTable, type Column, type DataTableRow } from '../components/ui/data-table'
 import { api } from '../lib/api/client'
 import { formatApiError } from '../lib/api/formatError'

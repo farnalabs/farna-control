@@ -8,7 +8,7 @@ vi.mock('../lib/api/client', () => ({
     GET: vi.fn(),
     POST: vi.fn().mockResolvedValue({ data: null, error: undefined }),
   },
-  getAccessToken: vi.fn().mockReturnValue('mock-token'),
+  getAccessToken: vi.fn().mockReturnValue(`h.${btoa(JSON.stringify({ org_role: 'operator' }))}.s`),
 }))
 
 vi.mock('../lib/api/schema', () => ({}))

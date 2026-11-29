@@ -61,7 +61,7 @@ bdd:
   - backend/tests/bdd/steps/test_audit_append_only.py
   - backend/tests/bdd/features/admin/test_audit_export_steps.py
 depends-on: []
-status: partial
+status: covered
 ---
 
 # Audit Trail & Audit Log
@@ -78,12 +78,12 @@ guarded against tampering at both the ORM and the database layer.
 - [x] Significant actions append an `AuditEvent` carrying event_type, actor,
       resource type/id, organization, JSON payload, and request_id, with a
       SHA-256 hash of the canonical payload
-      <!-- behaviour: audit-trail-01 | tests: none -->
+      <!-- behaviour: audit-trail-01 | tests: backend/tests/unit/audit_logger/test_audit_logger.py::test_compute_event_hash, backend/tests/unit/audit_logger/test_audit_logger.py::test_edge_cases -->
 - [x] Events form a tamper-evident hash chain – each event's `previous_hash`
       links to the prior event in the org's chain, appends are serialized under
       a per-org `AuditChainHead` row, and verification recomputes the whole
       chain and reports the first break (`verify_chain`)
-      <!-- behaviour: audit-trail-02 | tests: none -->
+      <!-- behaviour: audit-trail-02 | tests: backend/tests/unit/audit_logger/test_audit_logger.py::test_first_event_creates_chain_head, backend/tests/unit/audit_logger/test_audit_logger.py::test_second_event_links_to_first, backend/tests/unit/audit_logger/test_audit_logger.py::test_verify_valid_chain, backend/tests/unit/audit_logger/test_audit_logger.py::test_verify_detects_tampered_chain, backend/tests/unit/audit_logger/test_audit_logger.py::test_verify_chain_break_detail_reports_expected_vs_actual_hash -->
 - [x] Append-only enforcement is defense-in-depth: an application-layer ORM
       guard raises `AppendOnlyViolationError` on any UPDATE/DELETE, backed by
       database-level append-only triggers (`append_only.py`; executing BDD
@@ -94,14 +94,14 @@ guarded against tampering at both the ORM and the database layer.
 - [x] `GET /api/v1/admin/audit` lists events with cursor pagination
       (`next_cursor` + `total`) and filters by event_type, date range, actor
       user, and resource
-      <!-- behaviour: audit-trail-04 | tests: none -->
+      <!-- behaviour: audit-trail-04 | tests: backend/tests/unit/api/test_audit.py::test_list_returns_paginated_events, backend/tests/unit/api/test_audit.py::test_list_with_cursor_pagination, backend/tests/unit/api/test_audit.py::test_list_with_event_type_filter, backend/tests/unit/api/test_audit.py::test_list_with_user_id_filter, backend/tests/unit/api/test_audit.py::test_list_with_entity_type_filter, backend/tests/unit/api/test_audit.py::test_list_with_date_range -->
 - [x] `GET /api/v1/admin/audit/verify` recomputes and reports per-org chain
       integrity with an event count
-      <!-- behaviour: audit-trail-05 | tests: none -->
+      <!-- behaviour: audit-trail-05 | tests: backend/tests/unit/api/test_audit.py::test_verify_returns_valid, backend/tests/unit/api/test_audit.py::test_verify_event_count_field, backend/tests/unit/api/test_audit.py::test_verify_surfaces_chain_break_detail -->
 - [x] `GET /api/v1/admin/audit/export` streams a paginated CSV export
       (items/total/page/page_size) honoring the same filters – compliance
       evidence surface
-      <!-- behaviour: audit-trail-06 | tests: none -->
+      <!-- behaviour: audit-trail-06 | tests: backend/tests/unit/api/test_audit.py::test_export_returns_paginated_events, backend/tests/unit/api/test_audit.py::test_export_with_filters, backend/tests/unit/audit_logger/test_audit_logger.py::test_export_serializes_actor_and_resource -->
 - [x] `GET /api/v1/admin/audit/scan` streams the WHOLE matching event set in
       ONE response (NDJSON by default, or a Content-Disposition CSV attachment)
       – the server-side scan companion to `/export` with the same typed filters
@@ -115,7 +115,7 @@ guarded against tampering at both the ORM and the database layer.
       <!-- behaviour: audit-trail-07 | tests: backend/tests/unit/api/test_audit_scan_route.py -->
 - [x] `POST /api/v1/admin/audit/batch-detail` resolves a batch of event ids
       (`{"event_ids": [...]}`) into full records
-      <!-- behaviour: audit-trail-08 | tests: none -->
+      <!-- behaviour: audit-trail-08 | tests: backend/tests/unit/api/test_audit.py::test_batch_detail_returns_events, backend/tests/unit/api/test_audit.py::test_batch_detail_empty_ids -->
 - [x] An audit export can be emitted as offline-verifiable evidence
       (FAR-1697): `GET /api/v1/admin/audit/evidence-pack` (`audit_viewer` +
       `audit.manage`) returns a self-contained pack - the audit events as
@@ -299,6 +299,12 @@ guarded against tampering at both the ORM and the database layer.
   durable, filterable evidence storage, not a verifiable cross-org trail.
 
 ## QA History
+- 2026-11-28: **Improve Architecture product-map walk** - bound six previously
+  unbound audit behaviours to the existing proving tests: event hashing and
+  chain verification, paginated listing and export, verification responses,
+  and batch-detail resolution. The tracker is now derived as `covered`, and
+  the shrink-only baseline no longer freezes `audit-trail-01`, `02`, `04`,
+  `05`, `06`, or `08`. No behavior change - graph accuracy only.
 - 2026-10-14: **Improve Architecture product-map walk** - reconciled this
   tracker with FAR-1697 (PR #1761): the offline-verifiable evidence pack
   shipped with a manifest-registry behavior line but no human-readable

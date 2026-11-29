@@ -68,13 +68,13 @@
           <Sun v-if="isLight" class="h-3 w-3" aria-hidden="true" />
           <Moon v-else class="h-3 w-3" aria-hidden="true" />
         </span>
-        <input
+        <Checkbox
+          bare
           id="applayout-field-2"
-          type="checkbox"
           class="sr-only"
           :aria-label="$t('components.AppLayout.toggle_theme')"
-          @change="$emit('toggle-theme')"
-          :checked="isLight"
+          :model-value="isLight"
+          @update:model-value="$emit('toggle-theme')"
         />
       </label>
       <div class="flex-1" />
@@ -95,6 +95,7 @@
 <script setup lang="ts">
 import { usePlanStore } from "../stores/planStore";
 import Badge from "./ui/Badge.vue";
+import Checkbox from "./ui/Checkbox.vue";
 import LogoMark from "./LogoMark.vue";
 import NotificationBell from "./NotificationBell.vue";
 import SidebarFooter from "./SidebarFooter.vue";

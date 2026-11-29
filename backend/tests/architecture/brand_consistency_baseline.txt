@@ -62,6 +62,13 @@ backend/src/farna/_types.py	1
 backend/src/farna/api/exception_handlers.py	1
 backend/src/farna/api/main.py	18
 backend/src/farna/api/mcp_server.py	21
+backend/src/farna/api/mcp_tools/admin.py	2
+backend/src/farna/api/mcp_tools/connectors.py	2
+backend/src/farna/api/mcp_tools/hitl.py	2
+backend/src/farna/api/mcp_tools/library.py	5
+backend/src/farna/api/mcp_tools/pipelines.py	6
+backend/src/farna/api/mcp_tools/runs.py	5
+backend/src/farna/api/mcp_tools/schema_registry.py	2
 backend/src/farna/api/middleware/csrf.py	1
 backend/src/farna/api/models/problem.py	3
 backend/src/farna/api/openapi.py	1
@@ -164,6 +171,7 @@ backend/src/farna/core/pipeline_engine/egress.py	7
 backend/src/farna/core/pipeline_engine/eval_persist_order.py	4
 backend/src/farna/core/pipeline_engine/evidence.py	6
 backend/src/farna/core/pipeline_engine/executor.py	3
+backend/src/farna/core/pipeline_engine/executor_parts/admission.py	1
 backend/src/farna/core/pipeline_engine/executor_parts/finalize.py	1
 backend/src/farna/core/pipeline_engine/executor_parts/run_shape.py	5
 backend/src/farna/core/pipeline_engine/failure_context.py	2
@@ -335,6 +343,7 @@ backend/tests/integration/test_analytics_endpoint.py	1
 backend/tests/integration/test_break_glass_login.py	2
 backend/tests/integration/test_cap_mcp_container_validated.py	1
 backend/tests/integration/test_checkpoint_isolation.py	7
+backend/tests/integration/test_checkpoint_runtime_grants.py	4
 backend/tests/integration/test_concurrent_runs.py	3
 backend/tests/integration/test_demo_seed_rls_isolation.py	1
 backend/tests/integration/test_far1128_cap_infra_health.py	1
@@ -600,6 +609,8 @@ backend/tests/unit/scripts/test_backup_prune_classify_one.py	1
 backend/tests/unit/scripts/test_branch_fixer_dispatch_retry.py	3
 backend/tests/unit/scripts/test_bump_version.py	18
 backend/tests/unit/scripts/test_bundle_release_security.py	1
+backend/tests/unit/scripts/test_check_released_runner_image_ref.py	2
+backend/tests/unit/scripts/test_compose_runner_all_in_one_overlay.py	1
 backend/tests/unit/scripts/test_copy_consistency.py	45
 backend/tests/unit/scripts/test_deploy_health.py	3
 backend/tests/unit/scripts/test_deploy_run_attempts.py	1
@@ -656,6 +667,7 @@ configs/otel-collector.yml	1
 deploy/caddy/Caddyfile	1
 deploy/caddy/README.md	1
 deploy/compose/.env.prod.example	1
+deploy/compose/runner-all-in-one.yml	3
 deploy/compose/runner.yml	4
 deploy/docker/runner-opencode.Dockerfile	1
 deploy/fly/entrypoint.sh	2
@@ -826,7 +838,11 @@ frontend/src/lib/ssoError.ts	1
 frontend/src/lib/worstCase.ts	1
 frontend/src/locales/en-US.js	14
 frontend/src/main.ts	3
-frontend/src/manifest.yaml	30
+# Raised 30 -> 31 by the FAR-2853 runner-digest change (PR #3658): its
+# seeded-profile and apply-template bullets spell the dedicated
+# modulo-runner-workspace bridge network and the legacy modulo-runner:opencode
+# image name. Both are internal identifiers, not brand copy.
+frontend/src/manifest.yaml	31
 frontend/src/monitor/backends/datadog-rum.ts	2
 frontend/src/monitor/backends/grafana-faro.ts	2
 frontend/src/router/index.ts	1
@@ -893,6 +909,7 @@ plugins/modulo/skills/install/SKILL.md	2
 scripts/backup-prune.py	2
 scripts/backup.py	4
 scripts/check_doc_validity.py	16
+scripts/check_released_runner_image_ref.py	1
 scripts/copy_consistency.py	53
 scripts/create-macos-info-plist.sh	3
 scripts/dispatch_with_retry.sh	2
@@ -923,3 +940,9 @@ zizmor.yml	1
 # alias or the kept trust-header provenance literal.
 backend/tests/architecture/test_persisted_identifier_contract.py	4
 backend/tests/unit/core/test_persisted_value_migration.py	1
+
+# Added by the FAR-2823 error-detail redaction migration: files that must spell
+# the retired pre-rebrand package prefix (an internal identifier, not brand copy)
+# to match historical rows.
+backend/src/farna/db/migrations/versions/0370_redact_error_detail_tracebacks.py	1
+backend/tests/unit/db/test_migration_0370_redact_error_detail_tracebacks.py	2

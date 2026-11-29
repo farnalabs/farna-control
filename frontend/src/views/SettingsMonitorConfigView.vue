@@ -56,7 +56,14 @@
                     <p v-if="!b.enabled" class="text-xs text-muted-foreground mt-1">{{ b.hint }}</p>
                   </div>
                   <label :for="`settingsmonitorconfigview-toggle-${b.key}`" class="relative inline-flex items-center cursor-pointer">
-                    <input :id="`settingsmonitorconfigview-toggle-${b.key}`" type="checkbox" v-model="b.enabled" class="sr-only peer" :aria-labelledby="`settingsmonitorconfigview-backend-label-${b.key}`" @change="onDirty" />
+                    <Checkbox
+                      bare
+                      :id="`settingsmonitorconfigview-toggle-${b.key}`"
+                      v-model="b.enabled"
+                      class="sr-only peer"
+                      :aria-labelledby="`settingsmonitorconfigview-backend-label-${b.key}`"
+                      @change="onDirty"
+                    />
                     <div class="w-9 h-5 bg-muted rounded-full peer peer-checked:bg-primary peer-focus:ring-2 peer-focus:ring-primary/20 after:content-[''] after:absolute after:top-0.5 after:start-0.5 after:bg-background after:rounded-full after:h-4 after:w-4 after:transition-all peer-checked:after:translate-x-full" />
                   </label>
                 </div>
@@ -114,6 +121,7 @@ import type { MonitorConfig } from '../monitor/types'
 import PageHeader from '../components/shared/PageHeader.vue'
 import Notice from '../components/shared/Notice.vue'
 import DataCard from '../components/ui/DataCard.vue'
+import Checkbox from '../components/ui/Checkbox.vue'
 import Field from '../components/ui/Field.vue'
 import Input from '../components/ui/Input.vue'
 import FeatureGate from '../components/FeatureGate.vue'

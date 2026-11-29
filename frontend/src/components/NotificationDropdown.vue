@@ -21,15 +21,15 @@
           {{ $t("components.NotificationDropdown.title") }}
         </h2>
         <div class="flex items-center gap-1">
-        <button
+        <Button variant="link" size="sm"
           type="button"
           data-testid="notification-mark-all-read"
-          class="rounded px-2 py-1 text-xs font-medium text-primary-text hover:bg-muted disabled:cursor-not-allowed disabled:opacity-50"
+          class="text-xs"
           :disabled="store.unreadCount === 0 || dismissingAll"
           @click="onDismissAll"
         >
           {{ dismissingAll ? $t("components.NotificationDropdown.dismissing_all") : $t("components.NotificationDropdown.dismiss_all") }}
-        </button>        <!-- FAR-2540: visible close control. The panel used to be dismissable
+        </Button>        <!-- FAR-2540: visible close control. The panel used to be dismissable
              only by tapping outside it (not discoverable on a phone). Native
              <button>: focusable and Enter/Space activated. 44px tap target
              below sm, compact on desktop. -->
@@ -89,14 +89,14 @@
         class="px-3 py-4 text-center text-sm text-destructive"
       >
         <p>{{ $t("components.NotificationDropdown.failed_to_load") }}</p>
-        <button
+        <Button variant="link" size="sm"
           type="button"
           data-testid="notification-dropdown-retry"
-          class="mt-2 rounded px-2 py-1 text-xs font-medium text-primary-text hover:bg-muted"
+          class="text-xs"
           @click="store.fetchRecent()"
         >
           {{ $t("components.NotificationDropdown.retry") }}
-        </button>
+        </Button>
       </div>
       <p
         v-else-if="store.recentNotifications.length === 0"
@@ -162,6 +162,7 @@ import { useNotificationsStore } from "../stores/notifications";
 import { formatRelativeTime } from "../lib/formatDate";
 import { X } from "@lucide/vue";
 import LoadingSpinner from "./shared/LoadingSpinner.vue";
+import Button from "./ui/Button.vue";
 
 const props = defineProps<{
   /**

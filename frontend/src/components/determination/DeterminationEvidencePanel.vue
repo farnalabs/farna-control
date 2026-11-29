@@ -24,14 +24,14 @@
         </h2>
         <p class="text-xs text-muted-foreground">{{ $t('views.DeterminationView.evidence_panel_hint') }}</p>
       </div>
-      <button
+      <Button
         type="button"
-        class="rounded-md border px-3 py-1.5 text-sm font-medium"
         data-testid="determination-evidence-panel-close"
         @click="requestClose"
+        variant="secondary" size="sm"
       >
         {{ $t('views.DeterminationView.evidence_panel_close') }}
-      </button>
+      </Button>
     </header>
 
     <div class="max-h-[70vh] space-y-4 overflow-y-auto p-4">
@@ -102,6 +102,7 @@
 <script setup lang="ts">
 import { computed, nextTick, ref, watch } from 'vue'
 import DeterminationEvidenceRefs from './DeterminationEvidenceRefs.vue'
+import Button from '../ui/Button.vue'
 import { confidenceBadgeClass } from './confidencePresentation'
 import {
   displayEvidenceText,

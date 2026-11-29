@@ -10,27 +10,28 @@
       </p>
     </div>
     <div class="flex items-center gap-2">
-      <button type="button" class="rounded border px-2.5 py-1.5 text-sm" :aria-label="$t('views.SystemMapDetailView.toggle_history')" @click="$emit('toggle-sidebar')" data-testid="system-map-header-toggle-history">
+      <Button variant="secondary" type="button" :aria-label="$t('views.SystemMapDetailView.toggle_history')" @click="$emit('toggle-sidebar')" data-testid="system-map-header-toggle-history">
         {{ $t('views.SystemMapDetailView.history') }}
-      </button>
-      <button type="button" class="rounded border px-2.5 py-1.5 text-sm" :disabled="readOnly || saving" @click="$emit('save')" data-testid="system-map-save-draft">
+      </Button>
+      <Button variant="secondary" type="button" :disabled="readOnly || saving" @click="$emit('save')" data-testid="system-map-save-draft">
         {{ saving ? $t('views.SystemMapDetailView.saving') : $t('views.SystemMapDetailView.save_draft') }}
-      </button>
-       <button v-if="!readOnly" type="button" class="rounded border px-2.5 py-1.5 text-sm" @click="$emit('discover')" data-testid="system-map-discover">
+      </Button>
+       <Button variant="secondary" v-if="!readOnly" type="button" @click="$emit('discover')" data-testid="system-map-discover">
          {{ $t('views.SystemMapDetailView.discover') }}
-       </button>
-      <button type="button" class="rounded bg-primary px-2.5 py-1.5 text-sm text-primary-foreground" :disabled="props.readOnly || !revision || revision.status !== 'draft'" @click="$emit('publish')" data-testid="system-map-publish">
+       </Button>
+      <Button type="button" :disabled="props.readOnly || !revision || revision.status !== 'draft'" @click="$emit('publish')" data-testid="system-map-publish">
         {{ $t('views.SystemMapDetailView.publish') }}
-      </button>
-      <button v-if="revision?.status === 'published'" type="button" class="rounded border px-2.5 py-1.5 text-sm" :disabled="props.readOnly" @click="$emit('archive')" data-testid="system-map-archive">
+      </Button>
+      <Button variant="secondary" v-if="revision?.status === 'published'" type="button" :disabled="props.readOnly" @click="$emit('archive')" data-testid="system-map-archive">
         {{ $t('views.SystemMapDetailView.archive') }}
-      </button>
+      </Button>
     </div>
   </header>
 </template>
 <script setup lang="ts">
 import { computed } from 'vue'
 import type { SystemMap, SystemMapRevision } from '../../stores/systemMaps'
+import Button from '../ui/Button.vue'
 const props = defineProps<{ map: SystemMap | null; revision: SystemMapRevision | null; saving?: boolean; readOnly?: boolean; dataTestId?: string }>()
 defineEmits<{ (e: 'toggle-sidebar'): void; (e: 'save'): void; (e: 'publish'): void; (e: 'archive'): void; (e: 'discover'): void }>()
 const readOnly = computed(() => props.readOnly === true || props.revision?.status === 'published' || props.revision?.status === 'archived')

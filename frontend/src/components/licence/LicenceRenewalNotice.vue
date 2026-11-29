@@ -61,14 +61,15 @@
           >
             {{ $t('components.LicenceRenewalNotice.renew_action') }}
           </Button>
-          <button
+          <Button
             type="button"
-            class="text-sm font-medium text-primary-text underline underline-offset-2"
+            class="underline underline-offset-2"
             data-testid="licence-renewal-install-action"
             @click="emit('install-key')"
+            variant="link" size="sm"
           >
             {{ $t('components.LicenceRenewalNotice.install_action') }}
-          </button>
+          </Button>
         </div>
       </div>
     </div>
@@ -101,14 +102,15 @@
         <p class="text-sm text-muted-foreground">
           {{ expiredAt ? $t('components.LicenceRenewalNotice.lapsed_body', { date: formatDate(expiredAt) }) : $t('components.LicenceRenewalNotice.lapsed_body_no_date') }}
         </p>
-        <button
+        <Button
           type="button"
-          class="pt-1 text-sm font-medium text-primary-text underline underline-offset-2"
+          class="pt-1 underline underline-offset-2"
           data-testid="licence-lapsed-install-action"
           @click="emit('install-key')"
+          variant="link" size="sm"
         >
           {{ $t('components.LicenceRenewalNotice.lapsed_install_action') }}
-        </button>
+        </Button>
       </div>
     </div>
   </div>

@@ -1211,7 +1211,7 @@ wheels = [
 
 [[package]]
 name = "farna-control"
-version = "0.3.331"
+version = "0.3.332"
 source = { editable = "." }
 dependencies = [
     { name = "aiohttp" },
@@ -1259,6 +1259,7 @@ dependencies = [
     { name = "starlette" },
     { name = "tenacity" },
     { name = "tqdm" },
+    { name = "tzdata" },
     { name = "uvicorn", extra = ["standard"] },
     { name = "websockets" },
 ]
@@ -1415,6 +1416,7 @@ requires-dist = [
     { name = "tqdm", specifier = ">=4.68.3" },
     { name = "types-passlib", marker = "extra == 'dev'", specifier = ">=1.7.7" },
     { name = "types-pyyaml", marker = "extra == 'dev'", specifier = ">=6.0.12.20260518" },
+    { name = "tzdata", specifier = ">=2024.1" },
     { name = "uvicorn", extras = ["standard"], specifier = ">=0.49.0" },
     { name = "vulture", marker = "extra == 'dev'", specifier = ">=2.16" },
     { name = "websocket-client", marker = "extra == 'dev'", specifier = ">=1.8.0" },
