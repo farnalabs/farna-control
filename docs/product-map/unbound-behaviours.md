@@ -310,7 +310,7 @@ Derived status: `partial`
 
 Derived status: `partial`
 
-- `mcp-01` - The remote MCP server mounts at `/mcp` (FastMCP over Starlette, SSE
+- `mcp-01` - The remote MCP server mounts at `/mcp` (MCPServer over Starlette, SSE
   - why: behaviour text names no test; only code paths (or nothing) are cited
 - `mcp-02` - Authentication is API-key bearer (`Authorization: Bearer mk_<key>`):
   - why: behaviour text names no test; only code paths (or nothing) are cited
