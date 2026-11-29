@@ -670,23 +670,6 @@ def _payload_with_failure_edges() -> dict[str, Any]:
     return payload
 
 
-def _minimal_graph_payload() -> tuple[dict[str, Any], str]:
-    """A shallow (depth 2) graph that passes topology so later checks run."""
-    node_a, node_b, node_c = (str(uuid.uuid4()) for _ in range(3))
-    payload = {
-        "nodes": [
-            {"id": node_a, "node_type": "manual", "position": {"x": 0, "y": 0}, "label": "A", "output_schema_json": {"type": "object"}},
-            {"id": node_b, "node_type": "manual", "position": {"x": 100, "y": 0}, "label": "B", "output_schema_json": {"type": "object"}},
-            {"id": node_c, "node_type": "manual", "position": {"x": 200, "y": 0}, "label": "C", "output_schema_json": {"type": "object"}},
-        ],
-        "edges": [
-            {"id": str(uuid.uuid4()), "source_node_id": node_a, "target_node_id": node_b, "edge_type": "normal"},
-            {"id": str(uuid.uuid4()), "source_node_id": node_b, "target_node_id": node_c, "edge_type": "normal"},
-        ],
-    }
-    return payload, payload["edges"][1]["id"]
-
-
 class TestEdgeFailurePolicyRoundtrip:
     """FAR-2927: the public graph write model carries ``retry`` and
     ``on_failure_target`` instead of silently dropping them on save."""
@@ -746,7 +729,7 @@ class TestEdgeFailurePolicyRoundtrip:
         self,
         asgi_client: AsyncClient,
     ) -> None:
-        payload, edge_id = _minimal_graph_payload()
+        payload, edge_id = _build_graph_payload(), str(_E7_ID)
         missing_node = str(uuid.uuid4())
         for edge in payload["edges"]:
             if edge["id"] == edge_id:
