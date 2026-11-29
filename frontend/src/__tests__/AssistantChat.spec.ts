@@ -540,6 +540,16 @@ describe('AssistantChat — formatToolDetails branches', () => {
     expect(details).toContain('some text')
   })
 
+  it('formats symbol results without throwing', async () => {
+    const store = useAssistantStore()
+    store.activeSessionId = 'session-1'
+    store.appendToolCall({ tool_call_id: 'tc-4', tool_name: 'inspect', success: true, result: Symbol('result') })
+    const wrapper = mountChat(false)
+    await wrapper.find('.assistant-tool-header').trigger('click')
+    const details = wrapper.find('.assistant-tool-details').text()
+    expect(details).toContain('Symbol(result)')
+  })
+
   it('formats tool details without result or error', async () => {
     const store = useAssistantStore()
     store.activeSessionId = 'session-1'
