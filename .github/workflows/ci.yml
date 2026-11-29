@@ -1158,7 +1158,7 @@ jobs:
     # which is itself a failure. `copy-consistency` (FAR-2778) is a product job
     # with no `if:`, so it runs - and can fail - on every pull_request and must
     # stay listed here.
-    needs: [current-head-gate, changes, backend-lint, uv-lock-check, backend-affected-tests, frontend-lint, schema-freshness, gitleaks, copy-consistency, migration-heads-check, e2e-route-methods-check, transport-policy, contract-roundtrip, break-glass-deploy-gate]
+    needs: [current-head-gate, changes, backend-lint, uv-lock-check, backend-affected-tests, frontend-lint, schema-freshness, gitleaks, copy-consistency, migration-heads-check, e2e-route-methods-check, transport-policy, contract-roundtrip, break-glass-deploy-gate, renovate-config]
     runs-on: ubicloud-standard-2
     permissions:
       actions: write
@@ -1590,7 +1590,7 @@ jobs:
     # (`github.event_name == 'pull_request' && ...`) never runs on a push or
     # dispatch to main, so it cannot fail there.
     if: (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main' && always()
-    needs: [current-head-gate, changes, backend-lint, uv-lock-check, backend-affected-tests, frontend-lint, schema-freshness, gitleaks, copy-consistency, migration-heads-check, e2e-route-methods-check, transport-policy, contract-roundtrip, break-glass-deploy-gate]
+    needs: [current-head-gate, changes, backend-lint, uv-lock-check, backend-affected-tests, frontend-lint, schema-freshness, gitleaks, copy-consistency, migration-heads-check, e2e-route-methods-check, transport-policy, contract-roundtrip, break-glass-deploy-gate, renovate-config]
     runs-on: ubicloud-standard-2
     permissions:
       actions: write
