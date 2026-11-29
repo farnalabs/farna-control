@@ -42,6 +42,7 @@ from farna.api.db_error_handling import handle_db_errors, raise_session_contract
 from farna.api.dependencies import get_db_session, require_feature, require_permission
 from farna.auth.dependencies import get_current_tenant_user
 from farna.auth.jwt import TenantPrincipal
+from farna.core.air_gap import air_gap_provider_type_filter
 from farna.core.audit_coverage import audited
 from farna.core.bundled_runner import template_drift_status
 from farna.core.bundled_runner.health_probe import (
@@ -264,10 +265,22 @@ async def get_runners_status(
             # qa F18: paginate the profile read — the single page-1 call
             # silently capped at 100 profiles; loop until the org's rows are
             # exhausted.
+            # FAR-1784: air-gap mode filters the SAME provider-type allowlist as
+            # ``GET /api/v1/environment-profiles`` (shared helper, no second
+            # inline list), so no cloud substrate is offered in the runner
+            # choices. The filter rides the query before pagination, so the
+            # loop's ``total`` termination condition stays correct.
+            provider_types = air_gap_provider_type_filter()
             profiles_page: list[EnvironmentProfile] = []
             page = 1
             while True:
-                result_page = await list_environment_profiles(session, org_id=principal.organisation_id, page=page, page_size=100)
+                result_page = await list_environment_profiles(
+                    session,
+                    org_id=principal.organisation_id,
+                    page=page,
+                    page_size=100,
+                    provider_types=provider_types,
+                )
                 profiles_page.extend(result_page.items)
                 if page * 100 >= result_page.total or not result_page.items:
                     break
