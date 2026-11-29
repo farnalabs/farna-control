@@ -84,10 +84,16 @@ fly secrets set \
 fly deploy
 ```
 
-`SECRET_KEY` needs 32+ random bytes, but `FERNET_KEY` must decode to
-exactly 32 url-safe base64 bytes: generate it with `Fernet` itself as
-above. Plain `openssl rand -base64` can emit `+`/`/` characters that
-`Fernet` rejects at startup (see `docs/troubleshooting.md` §1).
+`SECRET_KEY` needs 32+ random bytes. `FERNET_KEY` must decode to exactly 32
+bytes: generate it with `Fernet` itself as above, or with
+`openssl rand -base64 32`. Both work, including the `+` and `/` that the
+standard base64 alphabet can produce, because the base64 decode Fernet
+performs accepts the standard alphabet (verified against the cryptography
+version this repo locks, 50.0.2). A hex key does not work: `openssl rand -hex
+32` decodes to 48 bytes and Fernet refuses it. Because the startup check only
+enforces length, such a key passes it and the stack still boots, but the
+checkpointer init fails and `/healthz/ready` reports the checkpointer degraded.
+The hard failure then recurs on the first credential write.
 
 The production `fly.toml` is at the repository root; `deploy/fly/` holds `fly.staging.toml` plus the bootstrap and entrypoint scripts.
 
