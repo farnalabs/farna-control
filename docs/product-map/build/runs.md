@@ -29,6 +29,7 @@ code:
 unit-tests:
   - backend/tests/unit/api/test_runs_endpoint.py
   - backend/tests/unit/api/test_runs_rerun_endpoint.py
+  - backend/tests/unit/api/test_runs_rerun_team_gate.py
   - backend/tests/integration/test_pipeline_state_gate_rls.py
   - backend/tests/unit/api/test_run_events_endpoint.py
   - backend/tests/unit/api/test_run_ws.py
@@ -172,8 +173,11 @@ larger budget runs nightly in `.github/workflows/lifecycle-stateful-nightly.yml`
       role; org-visible pipelines remain open to any runner.  Uses the shared
       `require_team_membership_or_admin_any_credential` gate with a body-based
       resolver that reads `pipeline_id` from the JSON request (`test_runs_team_scope.py`,
-      `runner_role.feature`)
-      <!-- behaviour: runs-11 | tests: backend/tests/unit/api/test_runs_team_scope.py, backend/tests/bdd/features/users/runner_role.feature -->
+      `runner_role.feature`). `POST /api/v1/runs/{run_id}/rerun` applies the same
+      team check (FAR-2908): the shared `evaluate_team_gate` matrix, evaluated on
+      the pipeline's current owner and visibility rather than the source run's
+      stamped owner (`test_runs_rerun_team_gate.py`)
+      <!-- behaviour: runs-11 | tests: backend/tests/unit/api/test_runs_team_scope.py, backend/tests/unit/api/test_runs_rerun_team_gate.py, backend/tests/bdd/features/users/runner_role.feature -->
 - [x] Run-level cost warnings (missing self-report surfacing, FAR-1305): a
       `self_reported` cost component with an eligible sandbox node but no
       accepted agent report stays visible in the run-detail breakdown – never

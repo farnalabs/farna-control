@@ -304,7 +304,7 @@
             >{{ $t('common.delete') }}</Button>
             <div class="flex items-center gap-1">
               <label for="pipeline-max-duration" class="whitespace-nowrap text-[10px] text-muted-foreground">{{ $t('views.PipelineEditorView.max_duration_s') }}:</label>
-              <input id="pipeline-max-duration"
+              <Input id="pipeline-max-duration"
                 v-model.number="maxDurationInput"
                 type="number"
                 min="0"
@@ -318,7 +318,7 @@
             <!-- FAR-1182: monthly spend circuit breaker (Community tier). Empty = disabled. -->
             <div class="flex items-center gap-1" v-tooltip.bottom="$t('views.PipelineEditorView.spend_circuit_breaker_help')">
               <label for="pipeline-spend-circuit-breaker" class="whitespace-nowrap text-[10px] text-muted-foreground">{{ $t('views.PipelineEditorView.spend_circuit_breaker_label') }}:</label>
-              <input id="pipeline-spend-circuit-breaker"
+              <Input id="pipeline-spend-circuit-breaker"
                 v-model="circuitBreakerInput"
                 type="number"
                 min="0.01"
@@ -542,6 +542,12 @@
                 class="whitespace-nowrap text-[10px] text-muted-foreground"
                 :title="$t('views.PipelineEditorView.hitl_review_window_help')"
               >{{ $t('views.PipelineEditorView.hitl_review_window_label') }}:</label>
+              <!-- Kept raw: the reject-and-revert path calls syncHitlReviewWindowFromPipeline()
+                   inside the same tick as the v-model update, so the DOM value only resets
+                   when the v-model directive itself re-syncs it. A component wrapper binds
+                   `:model-value`, and a reset back to the value already in the vnode is a
+                   no-op patch, leaving the rejected text on screen (proved by
+                   PipelineEditorViewHitlReviewWindow's ceiling case). -->
               <input id="pipeline-hitl-review-window"
                 v-model="hitlReviewWindowInput"
                 type="number"
@@ -568,6 +574,8 @@
                 class="whitespace-nowrap text-[10px] text-muted-foreground"
                 :title="$t('views.PipelineEditorView.queue_timeout_help')"
               >{{ $t('views.PipelineEditorView.queue_timeout_label') }}:</label>
+              <!-- Raw for the same reject-and-revert reason as the HITL window input
+                   above (PipelineEditorViewQueueTimeout proves the revert). -->
               <input id="pipeline-queue-timeout"
                 v-model="queueTimeoutInput"
                 type="number"
@@ -649,28 +657,22 @@
                     {{ $t('views.PipelineEditorView.retry_policy_mode_specific') }}
                   </label>
                 </div>
-                <div v-if="retryPolicyMode === 'specific'" class="space-y-1">
-                  <label
-                    v-for="opt in retryPolicyOptions"
-                    :key="opt.value"
-                    class="flex min-h-6 items-center gap-2 text-xs"
-                  >
-                    <input
-                      type="checkbox"
-                      :value="opt.value"
-                      v-model="retryPolicyEvents"
-                      class="h-4 w-4"
-                      :disabled="!canUpdatePipeline"
-                      :data-testid="`pipeline-editor-retry-event-${opt.value}`"
-                    />
-                    {{ $t(opt.labelKey) }}
-                  </label>
-                </div>
+                <CheckboxGroup
+                  v-if="retryPolicyMode === 'specific'"
+                  class="space-y-1"
+                  :model-value="retryPolicyEvents"
+                  :options="retryEventOptions"
+                  :disabled="!canUpdatePipeline"
+                  :aria-label="$t('views.PipelineEditorView.retry_policy_mode_specific')"
+                  option-class="flex min-h-6 items-center gap-2 text-xs"
+                  control-class="h-4 w-4"
+                  @update:model-value="retryPolicyEvents = $event"
+                />
                 <div class="mt-3 flex items-center gap-2">
                   <label for="retry-policy-max" class="whitespace-nowrap text-[10px] text-muted-foreground">
                     {{ $t('views.PipelineEditorView.max_retries') }}
                   </label>
-                  <input
+                  <Input
                     id="retry-policy-max"
                     v-model.number="retryPolicyMaxRetries"
                     type="number"
@@ -696,7 +698,7 @@
                   <label for="retry-policy-delay" class="whitespace-nowrap text-[10px] text-muted-foreground">
                     {{ $t('views.PipelineEditorView.backoff_delay_seconds') }}
                   </label>
-                  <input
+                  <Input
                     id="retry-policy-delay"
                     v-model.number="retryPolicyDelaySeconds"
                     type="number"
@@ -712,7 +714,7 @@
                   <label for="retry-policy-multiplier" class="whitespace-nowrap text-[10px] text-muted-foreground">
                     {{ $t('views.PipelineEditorView.backoff_multiplier') }}
                   </label>
-                  <input
+                  <Input
                     id="retry-policy-multiplier"
                     v-model.number="retryPolicyMultiplier"
                     type="number"
@@ -1139,7 +1141,19 @@
                 data-testid="pipeline-editor-run-prompt"
               />
             </div>
-            <ErrorAlert v-if="runError" :message="runError" :retryable="false" />
+            <ErrorAlert v-if="runError" :message="runError" :retryable="false">
+              <!-- FAR-2891: the missing-agent refusal is caused by the absent
+                   model backend only when the org has none; link to the page
+                   that fixes it. -->
+              <template v-if="runErrorNeedsModelBackend" #actions>
+                <router-link
+                  to="/admin/model-backends"
+                  class="underline text-sm"
+                  id="pipeline-editor-run-model-backends-link"
+                  data-testid="pipeline-editor-run-model-backends-link"
+                >{{ $t('views.PipelineEditorView.model_backends_link') }}</router-link>
+              </template>
+            </ErrorAlert>
             <div v-if="emptyRunWarning" class="rounded-lg bg-warning/10 border border-warning/30 p-3 text-sm text-warning-text">
               {{ emptyRunWarning }}
             </div>
@@ -1271,7 +1285,7 @@
           </div>
           <div>
             <label for="pipeline-editor-node-label" class="text-muted-foreground text-xs uppercase tracking-wider">{{ $t('views.PipelineEditorView.label') }}</label>
-            <input id="pipeline-editor-node-label"
+            <Input id="pipeline-editor-node-label"
               v-model="selectedNodeData.label"
               :readonly="graphReadOnly"
               class="w-full rounded-lg border border-input bg-background px-3 py-2 text-sm font-medium mt-1"
@@ -1416,6 +1430,22 @@
                   </template>
                 </Select>
                 <p class="mt-1 text-[11px] text-muted-foreground">{{ $t('views.PipelineEditorView.bind_agent_help') }}</p>
+                <!-- FAR-2891: an agent cannot be created (or run) without a
+                     model backend, so a fresh org needs that setup step before
+                     this picker can be satisfied. Link straight to the page
+                     that configures it; never present an empty picker with no
+                     explanation. -->
+                <p v-if="showModelBackendPrerequisite"
+                  class="mt-1 text-[11px] text-muted-foreground"
+                  id="pipeline-editor-bind-agent-no-model-backend">
+                  {{ $t('views.PipelineEditorView.bind_agent_no_model_backend_help') }}
+                  <router-link
+                    to="/admin/model-backends"
+                    class="underline"
+                    id="pipeline-editor-bind-agent-model-backends-link"
+                    data-testid="pipeline-editor-bind-agent-model-backends-link"
+                  >{{ $t('views.PipelineEditorView.model_backends_link') }}</router-link>
+                </p>
               </dd>
             </div>
           </template>
@@ -1483,7 +1513,7 @@
                     class="w-full rounded-lg border border-input bg-background px-2 py-1 text-xs"
                     rows="2"
                   />
-                  <input
+                  <Input
                     v-else-if="paramDefByKey(pkey)?.type === 'string'"
                     :id="'pipelineeditorview-override-' + pkey"
                     v-model="selectedNodeOverrides[pkey]"
@@ -1491,7 +1521,7 @@
                     :readonly="graphReadOnly"
                     class="w-full rounded-lg border border-input bg-background px-2 py-1 text-xs"
                   />
-                  <input
+                  <Input
                     v-else-if="paramDefByKey(pkey)?.type === 'number'"
                     :id="'pipelineeditorview-override-' + pkey"
                     v-model.number="selectedNodeOverrides[pkey]"
@@ -1595,6 +1625,7 @@
                   {{ $t('views.PipelineEditorView.capability_scope_no_connectors') }}
                 </div>
                 <div v-else class="mt-1 space-y-1">
+                  <!-- Raw by shape: a multi-select checkbox GROUP bound to a string[]. -->
                   <label v-for="c in availableConnectorsForNode" :key="c.id" class="flex min-h-6 items-center gap-2 text-xs">
                     <input
                       type="checkbox"
@@ -1628,7 +1659,7 @@
                   </span>
                 </div>
                 <div v-if="!graphReadOnly" class="mt-1 flex gap-1">
-                  <input
+                  <Input
                     v-model="capabilityToolInput"
                     :placeholder="$t('views.PipelineEditorView.capability_scope_tool_placeholder')"
                     :aria-label="$t('views.PipelineEditorView.capability_scope_allowed_tools')"
@@ -1662,7 +1693,7 @@
                   </span>
                 </div>
                 <div v-if="!graphReadOnly" class="mt-1 flex gap-1">
-                  <input
+                  <Input
                     v-model="capabilityContextInput"
                     :placeholder="$t('views.PipelineEditorView.capability_scope_context_placeholder')"
                     :aria-label="$t('views.PipelineEditorView.capability_scope_context_scope')"
@@ -1743,18 +1774,17 @@
             <div data-testid="pipeline-editor-single-pr-per-run">
               <dt class="text-muted-foreground text-xs uppercase tracking-wider" data-testid="pipeline-editor-single-pr-per-run-label">{{ $t('views.PipelineEditorView.single_pr_per_run') }}</dt>
               <dd data-testid="pipeline-editor-single-pr-per-run-value">
-                <label class="flex items-start gap-2 text-xs">
-                  <input
-                    v-model="singlePrPerRun"
-                    type="checkbox"
-                    :disabled="graphReadOnly"
-                    class="mt-0.5 size-3.5 shrink-0 accent-node-port"
-                    :aria-label="$t('views.PipelineEditorView.single_pr_per_run')"
-                    aria-describedby="single-pr-per-run-help"
-                    data-testid="pipeline-editor-single-pr-per-run-toggle"
-                  />
+                <Checkbox
+                  v-model="singlePrPerRun"
+                  :disabled="graphReadOnly"
+                  class="flex items-start gap-2 text-xs"
+                  control-class="mt-0.5 size-3.5 shrink-0 accent-node-port"
+                  :aria-label="$t('views.PipelineEditorView.single_pr_per_run')"
+                  aria-describedby="single-pr-per-run-help"
+                  data-testid="pipeline-editor-single-pr-per-run-toggle"
+                >
                   <span id="single-pr-per-run-help" class="text-muted-foreground">{{ $t('views.PipelineEditorView.single_pr_per_run_help') }}</span>
-                </label>
+                </Checkbox>
               </dd>
             </div>
             <div v-if="selectedNodeData.watch_log_path">
@@ -1890,7 +1920,7 @@
           <div>
             <label for="pipelineeditorview-field-16" class="text-muted-foreground">{{ $t('views.PipelineEditorView.condition_expression') }}</label>
             <dd>
-              <input
+              <Input
                 id="pipelineeditorview-field-16"
                 v-model="edgeForm.condition_expression"
                 :readonly="graphReadOnly"
@@ -1903,7 +1933,7 @@
           <div v-if="edgeForm.edge_type === 'loop'">
             <dt class="text-muted-foreground">{{ $t('views.PipelineEditorView.max_iterations') }}</dt>
             <dd>
-              <input
+              <Input
                 v-model.number="edgeForm.max_iterations"
                 type="number"
                 min="0"
@@ -1918,7 +1948,7 @@
           <div v-if="edgeForm.edge_type === 'llm'">
             <label for="pipelineeditorview-field-17" class="text-muted-foreground">{{ $t('views.PipelineEditorView.routing_label') }}</label>
             <dd>
-              <input
+              <Input
                 id="pipelineeditorview-field-17"
                 v-model="edgeForm.routing_label"
                 :readonly="graphReadOnly"
@@ -1932,20 +1962,20 @@
         <hr class="my-4 border-t" />
         <div class="flex items-center justify-between">
           <h3 class="text-sm font-semibold">{{ $t('views.PipelineEditorView.hitl_review') }}</h3>
-          <label for="pipelineeditorview-field-15" class="inline-flex cursor-pointer items-center">
-            <input id="pipelineeditorview-field-15"
-              v-model="edgeForm.hitl_enabled"
-              type="checkbox"
-              :disabled="graphReadOnly"
-              class="h-4 w-4 rounded border-gray-300 text-primary-text focus:ring-primary"
-            />
+          <Checkbox
+            id="pipelineeditorview-field-15"
+            v-model="edgeForm.hitl_enabled"
+            :disabled="graphReadOnly"
+            class="inline-flex cursor-pointer items-center"
+            control-class="h-4 w-4 rounded border-gray-300 text-primary-text focus:ring-primary"
+          >
             <span class="ml-2 text-xs text-muted-foreground">{{ $t('views.PipelineEditorView.enabled') }}</span>
-          </label>
+          </Checkbox>
         </div>
         <div v-if="edgeForm.hitl_enabled" class="mt-4 space-y-4">
           <div>
             <label for="pipelineeditorview-field-14" class="mb-1 block text-xs font-medium text-muted-foreground">{{ $t('views.PipelineEditorView.label') }}</label>
-            <input id="pipelineeditorview-field-14"
+            <Input id="pipelineeditorview-field-14"
               v-model="edgeForm.label"
               :readonly="graphReadOnly"
               class="w-full rounded-lg border border-input bg-background px-3 py-2 text-sm"
@@ -1968,7 +1998,7 @@
           </div>
           <div>
             <label for="pipelineeditorview-field-12" class="mb-1 block text-xs font-medium text-muted-foreground">{{ $t('views.PipelineEditorView.claim_expiry_minutes') }}</label>
-            <input id="pipelineeditorview-field-12"
+            <Input id="pipelineeditorview-field-12"
               v-model.number="edgeForm.claim_expiry_minutes"
               type="number"
               min="1"
@@ -1978,11 +2008,12 @@
             />
           </div>
           <div class="flex items-center gap-2">
-            <input :aria-label="$t('views.PipelineEditorView.aria_checkbox')"
+            <Checkbox
+              bare
+              :aria-label="$t('views.PipelineEditorView.aria_checkbox')"
               v-model="edgeForm.human_only"
-              type="checkbox"
               :disabled="graphReadOnly"
-              class="h-4 w-4 rounded border-gray-300 text-primary-text focus:ring-primary"
+              control-class="h-4 w-4 rounded border-gray-300 text-primary-text focus:ring-primary"
             />
             <span class="text-xs text-muted-foreground">{{ $t('views.PipelineEditorView.human_only_block_llm_auto_approval') }}</span>
           </div>
@@ -2027,7 +2058,7 @@
           </div>
           <div v-if="edgeForm.condition_type === 'jmespath'">
             <label for="pipelineeditorview-field-10" class="mb-1 block text-xs font-medium text-muted-foreground">{{ $t('views.PipelineEditorView.jmespath_condition') }}</label>
-            <input id="pipelineeditorview-field-10"
+            <Input id="pipelineeditorview-field-10"
               v-model="edgeForm.condition"
               :readonly="graphReadOnly"
               class="w-full rounded-lg border border-input bg-background px-3 py-2 text-sm font-mono"
@@ -2040,7 +2071,7 @@
           <div v-if="edgeForm.condition_type === 'eval'" class="space-y-3">
             <div>
               <label for="pipelineeditorview-field-9" class="mb-1 block text-xs font-medium text-muted-foreground">{{ $t('views.PipelineEditorView.eval_name') }}</label>
-              <input id="pipelineeditorview-field-9"
+              <Input id="pipelineeditorview-field-9"
                 v-model="edgeForm.eval_name"
                 :readonly="graphReadOnly"
                 class="w-full rounded-lg border border-input bg-background px-3 py-2 text-sm font-mono"
@@ -2050,7 +2081,7 @@
             <div class="flex gap-2">
               <div class="flex-1">
                 <label for="pipelineeditorview-field-8" class="mb-1 block text-xs font-medium text-muted-foreground">{{ $t('views.PipelineEditorView.threshold') }}</label>
-                <input id="pipelineeditorview-field-8"
+                <Input id="pipelineeditorview-field-8"
                   v-model.number="edgeForm.eval_threshold"
                   type="number"
                   min="0"
@@ -2208,7 +2239,7 @@
       <div class="space-y-4">
         <div>
           <label for="pipelineeditorview-field-3" class="mb-1 block text-sm font-medium">{{ $t('views.PipelineEditorView.name_required') }}</label>
-          <input id="pipelineeditorview-field-3"
+          <Input id="pipelineeditorview-field-3"
             v-model="saveAsName"
             class="w-full rounded-lg border border-input bg-background px-3 py-2 text-sm"
             :placeholder="$t('views.PipelineEditorView.composite_name_placeholder')"
@@ -2224,21 +2255,17 @@
           />
         </div>
         <div>
-          <span class="mb-1 block text-sm font-medium">{{ $t('views.PipelineEditorView.selected_nodes') }}</span>
-          <div class="max-h-32 space-y-1 overflow-y-auto">
-            <label
-              v-for="node in rawNodes"
-              :key="node.id"
-              class="flex items-center gap-2 rounded-md bg-muted/30 px-3 py-1.5 text-sm"
-            >
-              <input
-                v-model="saveAsSelectedNodeIds"
-                type="checkbox"
-                :value="node.id"
-                class="h-4 w-4 rounded border-gray-300 text-node-port focus:ring-node-port"
-              />
-              <span>{{ node.label || $t('views.PipelineEditorView.node_fallback_label', { id: shortId(node.id) }) }}</span>
-            </label>
+          <span id="pipeline-save-as-nodes-label" class="mb-1 block text-sm font-medium">{{ $t('views.PipelineEditorView.selected_nodes') }}</span>
+          <div class="max-h-32 overflow-y-auto">
+            <CheckboxGroup
+              class="space-y-1"
+              :model-value="saveAsSelectedNodeIds"
+              :options="saveAsNodeOptions"
+              aria-labelledby="pipeline-save-as-nodes-label"
+              option-class="flex items-center gap-2 rounded-md bg-muted/30 px-3 py-1.5 text-sm"
+              control-class="h-4 w-4 rounded border-gray-300 text-node-port focus:ring-node-port"
+              @update:model-value="saveAsSelectedNodeIds = $event"
+            />
           </div>
         </div>
         <!-- retry = click Save again; no separate loader -->
@@ -2257,7 +2284,7 @@
       <div class="space-y-4">
         <div>
           <label for="pipelineeditorview-field-1" class="mb-1 block text-sm font-medium">{{ $t('views.PipelineEditorView.name') }}</label>
-          <input id="pipelineeditorview-field-1"
+          <Input id="pipelineeditorview-field-1"
             v-model="renameName"
             class="w-full rounded-lg border border-input bg-background px-3 py-2 text-sm"
             :placeholder="$t('views.PipelineEditorView.pipeline_name_placeholder')"
@@ -2492,6 +2519,9 @@ import { useEnvironmentProfilesStore } from '../stores/environmentProfiles'
 import { runnerTierLabelKeyForProvider } from '../lib/runnerTiers'
 import { currentSubstantiveVersion, NON_VERSION_CREATED_KINDS, SNAPSHOT_PAGE_SIZE } from '../lib/pipelineVersion'
 import Button from '../components/ui/Button.vue'
+import Checkbox from '../components/ui/Checkbox.vue'
+import CheckboxGroup from '../components/ui/CheckboxGroup.vue'
+import Input from '../components/ui/Input.vue'
 import Select from '../components/shared/AppSelect.vue'
 import { Pencil as PencilIcon, LoaderCircle as LoaderCircleIcon, Download as DownloadIcon, Play as PlayIcon, Plus as PlusIcon, Maximize2 as Maximize2Icon, X as XIcon } from '@lucide/vue'
 import PipelineGovernanceVisibility from '../components/pipeline/PipelineGovernanceVisibility.vue'
@@ -2769,6 +2799,11 @@ watch(() => flowNodes.value.length, (len) => {
 const agents = ref<any[]>([])
 const connectors = ref<any[]>([])
 const modelBackends = ref<any[]>([])
+// FAR-2891: whether the model-backend list was actually READ (not merely
+// empty). The model-backend PREREQUISITE is only claimed from an observed
+// empty list, never from a request that failed — a false "no model backend"
+// would send an operator to fix something that is already configured.
+const modelBackendsLoaded = ref(false)
 const schemas = ref<any[]>([])
 const snapshots = ref<any[]>([])
 // FAR-1895: the newest SUBSTANTIVE version, resolved by a server-filtered
@@ -2847,6 +2882,14 @@ const revertLoading = ref(false)
 const saveAsName = ref('')
 const saveAsDescription = ref('')
 const saveAsSelectedNodeIds = ref<string[]>([])
+
+/** The save-as node picker as CheckboxGroup options (FAR-2909). */
+const saveAsNodeOptions = computed(() =>
+  rawNodes.value.map((node: any) => ({
+    value: node.id as string,
+    label: node.label || t('views.PipelineEditorView.node_fallback_label', { id: shortId(node.id) }),
+  })),
+)
 const saveAsError = ref<string | null>(null)
 const saving = ref(false)
 
@@ -2869,6 +2912,9 @@ const runDialogRef = ref<HTMLDialogElement | null>(null)
 const runPrompt = ref('')
 const running = ref(false)
 const runError = ref<string | null>(null)
+// FAR-2891: true only when the run was refused because a node has no agent AND
+// the org has no model backend — the one refusal that has a setup page to link.
+const runErrorNeedsModelBackend = ref(false)
 const confirmEmptyRun = ref(false)
 const emptyRunWarning = ref<string | null>(null)
 
@@ -3166,6 +3212,15 @@ function unbindRetryPolicyPositioning() {
   document.removeEventListener('scroll', positionRetryPolicyPanel, true)
   window.removeEventListener('resize', positionRetryPolicyPanel)
 }
+/** Retry events as CheckboxGroup options - the same values, labels and testids (FAR-2909). */
+const retryEventOptions = computed(() =>
+  retryPolicyOptions.map((opt) => ({
+    value: opt.value,
+    label: t(opt.labelKey),
+    testid: `pipeline-editor-retry-event-${opt.value}`,
+  })),
+)
+
 const retryPolicyOptions = [
   { value: 'stall', labelKey: 'views.PipelineEditorView.retry_policy_stall' },
   { value: 'timeout', labelKey: 'views.PipelineEditorView.retry_policy_timeout' },
@@ -3770,6 +3825,12 @@ const hasLegacyNodeIssues = computed(() => legacyHitlIssues.value.some(issue => 
 
 const selectedAgent = computed(() => agents.value.find(a => a.id === pickerAgentId.value) || null)
 
+// FAR-2891: only an OBSERVED empty model-backend list claims the prerequisite
+// (modelBackendsLoaded is set by a successful read). An empty list from a
+// failed request must not tell the operator to configure what may already be
+// configured.
+const showModelBackendPrerequisite = computed(() => modelBackendsLoaded.value && modelBackends.value.length === 0)
+
 const eligibleConnectors = computed(() => {
   if (!selectedAgent.value) return []
   const refs: Array<{ connector_type: string }> = selectedAgent.value.connector_type_refs || []
@@ -4021,7 +4082,10 @@ function bindAgentToSelectedNode(agentId: unknown): void {
   node.agent_id = agentId
   syncNodeToFlow()
   // A binding clears the "cannot run yet: missing agent" refusal.
-  if (runError.value) runError.value = null
+  if (runError.value) {
+    runError.value = null
+    runErrorNeedsModelBackend.value = false
+  }
 }
 
 /** Labels of ``agent`` nodes that have no agent bound (FAR-2872).
@@ -4530,6 +4594,7 @@ async function loadGraph(preserveDraftOwnership = false): Promise<boolean> {
 // whole catalog.
 async function loadCatalog() {
   pageError.value = null
+  modelBackendsLoaded.value = false
   // FAR-1895: start the chip's candidate request CONCURRENTLY with the catalog
   // and DO NOT await it. It is an independent auxiliary request; a stalled
   // filtered query sits until its own request deadline, and awaiting it here
@@ -4545,7 +4610,14 @@ async function loadCatalog() {
     const [a, c, mb, s, snaps, ps] = await Promise.all([
       withTimeout((signal) => api.GET('/api/v1/agents', { signal }).then(r => (r.data as any)?.items ?? [])).catch(() => [] as any[]),
       withTimeout((signal) => api.GET('/api/v1/connectors', { signal }).then(r => (r.data as any)?.items ?? [])).catch(() => [] as any[]),
-      withTimeout((signal) => api.GET('/api/v1/model-backends', { signal }).then(r => (r.data as any)?.items ?? [])).catch(() => [] as any[]),
+      withTimeout((signal) => api.GET('/api/v1/model-backends', { signal })
+        .then((r) => {
+          if (!r.error && r.response?.ok) {
+            modelBackendsLoaded.value = true
+          }
+          return (r.data as any)?.items ?? []
+        })
+        .catch(() => [] as any[])),
       withTimeout((signal) => api.GET('/api/v1/schemas', { signal }).then(r => (r.data as any)?.items ?? [])).catch(() => [] as any[]),
       withTimeout((signal) => api.GET('/api/v1/pipelines/{pipeline_id}/snapshots', {
         params: { path: { pipeline_id: pipelineId }, query: { page_size: SNAPSHOT_PAGE_SIZE } },
@@ -5961,6 +6033,7 @@ async function updateEnvironmentProfile(selected: unknown) {
 function openRunDialog() {
   runPrompt.value = ''
   runError.value = null
+  runErrorNeedsModelBackend.value = false
   confirmEmptyRun.value = false
   emptyRunWarning.value = null
   showRunDialog.value = true
@@ -5971,6 +6044,7 @@ function closeRunDialog() {
   showRunDialog.value = false
   runPrompt.value = ''
   runError.value = null
+  runErrorNeedsModelBackend.value = false
   confirmEmptyRun.value = false
   emptyRunWarning.value = null
   runDialogTriggerRef.value?.focus()
@@ -6146,6 +6220,7 @@ async function triggerRun() {
   }
   running.value = true
   runError.value = null
+  runErrorNeedsModelBackend.value = false
   try {
     // FAR-2855: a runner may start a run but not update the graph, so only a
     // graph editor's run saves the canvas first.
@@ -6160,11 +6235,24 @@ async function triggerRun() {
       if (missingAgentLabels.length > 0 && AGENT_REQUIRED_MESSAGE.test(saveGraphError.value)) {
         // Plural-aware: one unbound node is "has / the node", several are
         // "have / the nodes" (vue-i18n pluralisation on `count`).
-        runError.value = t('views.PipelineEditorView.missing_agent_before_run', {
-          count: missingAgentLabels.length,
-          nodes: missingAgentLabels.join(', '),
-        })
+        //
+        // FAR-2891: with no model backend configured, an operator cannot even
+        // create the agent this node needs, so name that prerequisite and
+        // offer the page that fixes it. With a backend present the existing
+        // picker guidance stands.
+        const needsModelBackend = showModelBackendPrerequisite.value
+        runErrorNeedsModelBackend.value = needsModelBackend
+        runError.value = t(
+          needsModelBackend
+            ? 'views.PipelineEditorView.missing_agent_no_model_backend_before_run'
+            : 'views.PipelineEditorView.missing_agent_before_run',
+          {
+            count: missingAgentLabels.length,
+            nodes: missingAgentLabels.join(', '),
+          },
+        )
       } else {
+        runErrorNeedsModelBackend.value = false
         runError.value = t('views.PipelineEditorView.failed_to_save_graph', { error: saveGraphError.value })
       }
       return
@@ -6185,6 +6273,7 @@ async function triggerRun() {
       router.push({ name: 'run-detail', params: { id: data.run_id } })
     }
   } catch (e: unknown) {
+    runErrorNeedsModelBackend.value = false
     runError.value = formatApiError(e)
   } finally {
     running.value = false

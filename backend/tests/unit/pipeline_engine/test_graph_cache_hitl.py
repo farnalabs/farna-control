@@ -53,6 +53,14 @@ def _stub_agent_node(node_def: dict[str, Any], **_kwargs: Any) -> Any:
     return _fn
 
 
+async def _compile_with_stub_agents(graph_json: dict[str, Any]) -> Any:
+    """Build a synthetic graph with agent nodes replaced by no-op stubs."""
+    with patch("farna.core.pipeline_engine.graph_cache.make_node_fn", new=_stub_agent_node):
+        compiled = build_graph_from_json(copy.deepcopy(graph_json))
+    compiled.checkpointer = InMemorySaver()
+    return compiled
+
+
 async def _run_with_stub_agents(graph_json: dict[str, Any], *, thread_id: str) -> tuple[Any, ...]:
     """Build *graph_json* with stubbed agent nodes and run it with a checkpointer.
 
@@ -60,9 +68,7 @@ async def _run_with_stub_agents(graph_json: dict[str, Any], *, thread_id: str) -
     pause). ``make_node_fn`` is patched because the agent nodes have no model
     backend in these synthetic graphs.
     """
-    with patch("farna.core.pipeline_engine.graph_cache.make_node_fn", new=_stub_agent_node):
-        compiled = build_graph_from_json(copy.deepcopy(graph_json))
-    compiled.checkpointer = InMemorySaver()
+    compiled = await _compile_with_stub_agents(graph_json)
     result = await compiled.ainvoke({}, {"configurable": {"thread_id": thread_id}})
     return tuple(result.get("__interrupt__") or ())
 
@@ -130,3 +136,97 @@ async def test_hitl_node_with_an_agent_is_still_gated() -> None:
 
     assert len(interrupts) == 1
     assert interrupts[0].value["review_id"] == "hitl_review_review_finish"
+
+
+_MANUAL_PROMPT = "Record the human decision and supporting note."
+_OUTPUT_SCHEMA_ID = "decision-schema"
+_OUTPUT_SCHEMA_JSON: dict[str, Any] = {
+    "type": "object",
+    "properties": {"decision": {"type": "string"}},
+}
+
+
+def _hitl_node_with_manual_output() -> dict[str, Any]:
+    """An agent-less HITL node that ALSO declares manual output collection."""
+    return {
+        "id": "review",
+        "node_type": "hitl",
+        "hitl_config": dict(_HITL_CONFIG),
+        "manual_prompt": _MANUAL_PROMPT,
+        "output_schema_id": _OUTPUT_SCHEMA_ID,
+        "output_schema_json": dict(_OUTPUT_SCHEMA_JSON),
+    }
+
+
+async def test_edge_gate_hitl_node_does_not_collect_manual_output() -> None:
+    """A HITL node with an edge gate is a GATE ONLY (FAR-2892).
+
+    ``manual_prompt`` and ``output_schema_id`` on the node do NOT apply when the
+    node's outgoing normal edge compiles the pause: the compiled body passes
+    through (no manual pause under the node id), so there is exactly one
+    interrupt -- the edge gate -- and it carries none of the manual-node
+    payload. The old double-pause behaviour fails this on the first interrupt
+    (it landed under ``review`` with ``manual``/``output_schema_id`` set), and a
+    node-level output collector would surface the schema on the interrupt.
+    """
+    graph_json: dict[str, Any] = {
+        "nodes": [
+            {"id": "audit", "node_type": "agent", "agent_id": "a1"},
+            _hitl_node_with_manual_output(),
+            {"id": "finish", "node_type": "agent", "agent_id": "a2"},
+        ],
+        "edges": [
+            {"source": "audit", "target": "review", "type": "normal"},
+            {"source": "review", "target": "finish", "type": "normal"},
+        ],
+    }
+
+    compiled = await _compile_with_stub_agents(graph_json)
+    result = await compiled.ainvoke({}, {"configurable": {"thread_id": "edge-gate-gate-only"}})
+    interrupts = tuple(result.get("__interrupt__") or ())
+
+    assert len(interrupts) == 1
+    assert interrupts[0].value["review_id"] == "hitl_review_review_finish"
+    # No node-level manual pause payload: the gate is the only pause.
+    assert "manual" not in interrupts[0].value
+    assert "output_schema_id" not in interrupts[0].value
+    # No node-level output collector ran: nothing awaits human input under the
+    # node id, and the node wrote no artifact.
+    awaiting = [a for a in (result.get("artifacts") or []) if a.get("node_id") == "review"]
+    assert not awaiting
+
+
+async def test_hitl_node_without_an_edge_gate_still_collects_manual_output() -> None:
+    """Converse of the gate-only rule (FAR-2892).
+
+    With no outgoing normal edge there is no edge gate, so the node keeps its
+    manual body: one pause under the node id, carrying the prompt and output
+    schema, and the human output is collected on resume.
+    """
+    graph_json: dict[str, Any] = {
+        "nodes": [_hitl_node_with_manual_output()],
+        "edges": [],
+    }
+
+    compiled = await _compile_with_stub_agents(graph_json)
+    config = {"configurable": {"thread_id": "no-edge-manual-output"}}
+    result = await compiled.ainvoke({}, config)
+    interrupts = tuple(result.get("__interrupt__") or ())
+
+    assert len(interrupts) == 1
+    assert interrupts[0].value["review_id"] == "review"
+    assert interrupts[0].value["manual"] is True
+    assert interrupts[0].value["prompt"] == _MANUAL_PROMPT
+    assert interrupts[0].value["output_schema_id"] == _OUTPUT_SCHEMA_ID
+
+    human_output = {"decision": "approve"}
+    await compiled.aupdate_state(
+        config,
+        {"_hitl_decision": {"review_id": "review", "output": human_output}},
+    )
+    final = await compiled.ainvoke(None, config)
+
+    completed = [a for a in (final.get("artifacts") or []) if a.get("node_id") == "review" and a.get("status") == "completed"]
+    assert len(completed) == 1
+    assert completed[0]["human_output"] == human_output
+    assert final["manual_output"] == human_output
