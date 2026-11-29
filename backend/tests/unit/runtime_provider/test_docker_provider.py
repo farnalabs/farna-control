@@ -1,6 +1,7 @@
 """Unit tests for DockerRuntimeProvider."""
 
 import asyncio
+import logging
 import time
 import uuid
 from collections.abc import Iterator
@@ -24,6 +25,12 @@ class _FakeDockerError(Exception):
     """Stand-in for aiodocker.exceptions.DockerError used in error paths."""
 
     status: int | None = None
+
+
+class _ImageNotFoundError(Exception):
+    """Stand-in for the engine's 404 when ``images.inspect`` finds no local image."""
+
+    status: int | None = 404
 
 
 def _make_spec(**overrides: Any) -> WorkspaceSpec:
@@ -77,6 +84,9 @@ def mock_docker_client(mock_container: MagicMock) -> MagicMock:
     client.ping = AsyncMock()
     client.close = AsyncMock()
     client.images.pull = AsyncMock()
+    # Default = image absent locally (404), so the existing best-effort pull
+    # path is the default and pull-related tests keep exercising it.
+    client.images.inspect = AsyncMock(side_effect=_ImageNotFoundError("No such image"))
     containers = MagicMock()
     containers.create = AsyncMock(return_value=mock_container)
     containers.get = AsyncMock(return_value=mock_container)
@@ -345,13 +355,31 @@ async def test_create_workspace_rejects_dangerous_network_mode(
     assert not provider._workspaces
 
 
-async def test_create_workspace_pulls_image_before_create(
+async def test_create_workspace_skips_pull_for_present_local_image(
+    provider: DockerRuntimeProvider,
+    mock_docker_client: MagicMock,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """A locally present image is used without an unnecessary registry pull."""
+    mock_docker_client.images.inspect.side_effect = None
+    mock_docker_client.images.inspect.return_value = {"Id": "sha256:local"}
+
+    with caplog.at_level(logging.INFO):
+        await provider.create_workspace(_make_spec(image_ref="python:3.13-slim"))
+
+    mock_docker_client.images.inspect.assert_awaited_once_with("python:3.13-slim")
+    mock_docker_client.images.pull.assert_not_awaited()
+    assert "workspace image found locally; pull skipped: python:3.13-slim" in caplog.text
+
+
+async def test_create_workspace_pulls_image_when_local_image_is_absent(
     provider: DockerRuntimeProvider,
     mock_docker_client: MagicMock,
 ) -> None:
-    """Provisioning pulls the image first so an absent local image is not fatal."""
+    """A 404 from local inspection retains the best-effort pull path."""
     await provider.create_workspace(_make_spec(image_ref="python:3.13-slim"))
 
+    mock_docker_client.images.inspect.assert_awaited_once_with("python:3.13-slim")
     mock_docker_client.images.pull.assert_awaited_once_with("python:3.13-slim")
     mock_docker_client.containers.create.assert_called_once()
 
