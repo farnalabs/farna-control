@@ -106,6 +106,7 @@ from farna.core.workflow_import_export import (
     resolve_schema,
     suggest_import_name,
 )
+from farna.db.crud.agent import list_agents_by_name
 from farna.db.crud.base import PageResult
 from farna.db.crud.library_primitive import (
     create_library_primitive,
@@ -2228,6 +2229,78 @@ def _build_pipeline_from_template(
     return name, description, pipeline_nodes, pipeline_edges, agent_count, len(edges)
 
 
+async def _resolve_agent_id_for_slug(
+    session: AsyncSession,
+    org_id: uuid.UUID,
+    slug: str,
+) -> uuid.UUID | None:
+    """Resolve a library agent slug to a single real agent in ``org_id``.
+
+    The slug names an ``agent`` library primitive (for example
+    ``spec-implementer``). A copy of that primitive materialised into the org
+    keeps the primitive's ``name`` but carries no slug of its own, so the only
+    stable link from the slug to a real agent is primitive-name -> agent-name.
+
+    Resolution is deliberately strict: an agent is returned ONLY when exactly
+    one org agent carries that name. Zero matches (a fresh org that has not
+    installed the agent yet) and ambiguous matches both return ``None`` — the
+    editor's picker and run pre-check are the fallback for those cases. Never
+    guess by picking the first name match.
+
+    The slug lookup is clamped to the caller's organisation with
+    ``explicit_org_filter``: the positional ``org_id`` only sets the RLS
+    context, so on an RLS-bypassing session it would constrain nothing and a
+    same-slug primitive from another org could resolve. The sibling install and
+    upgrade paths clamp the same way (``install.py`` / ``upgrade.py``).
+    """
+    primitive = await get_primitive_by_slug(session, org_id, "agent", slug, explicit_org_filter=org_id)
+    if primitive is None:
+        return None
+    primitive_name = getattr(primitive, "name", None)
+    if not isinstance(primitive_name, str) or not primitive_name:
+        return None
+    matches = await list_agents_by_name(session, org_id=org_id, name=primitive_name)
+    if len(matches) != 1:
+        return None
+    return matches[0].id
+
+
+async def _bind_template_agent_slugs(
+    session: AsyncSession,
+    org_id: uuid.UUID,
+    pipeline_nodes: list[dict[str, Any]],
+) -> int:
+    """Set ``agent_id`` on nodes whose sibling-agent slug resolves unambiguously.
+
+    FAR-2872: a workflow created from the Simplest Workflow names its agent by
+    the sibling primitive's slug (``template_agent = {"slug": ...}``) and the
+    install path left the node without an ``agent_id`` — so the pipeline could
+    not be saved or run. When the slug resolves to exactly one real agent in
+    the org, bind that agent (and therefore its model backend) onto the node so
+    the pipeline is immediately runnable.
+
+    Returns the number of nodes bound.
+    """
+    resolved_by_slug: dict[str, uuid.UUID | None] = {}
+    bound = 0
+    for node in pipeline_nodes:
+        if node.get("agent_id"):
+            continue
+        template_agent = node.get("template_agent")
+        if not isinstance(template_agent, dict):
+            continue
+        slug = template_agent.get("slug")
+        if not isinstance(slug, str) or not slug:
+            continue
+        if slug not in resolved_by_slug:
+            resolved_by_slug[slug] = await _resolve_agent_id_for_slug(session, org_id, slug)
+        agent_id = resolved_by_slug[slug]
+        if agent_id is not None:
+            node["agent_id"] = str(agent_id)
+            bound += 1
+    return bound
+
+
 def _build_template_node_id_map(graph_nodes: list[dict[str, Any]]) -> dict[str, str]:
     """Map each template node's human-readable id to a stable UUID string."""
     node_id_map: dict[str, str] = {}
@@ -2452,6 +2525,12 @@ async def create_pipeline_from_template_endpoint(
                 req.name,
                 req.description,
             )
+
+            # FAR-2872: a workflow node names its agent by the sibling
+            # primitive's slug; resolve that to a real agent in this org when
+            # the match is unambiguous so the new pipeline is saveable and
+            # runnable without a manual binding step.
+            await _bind_template_agent_slugs(session, principal.organisation_id, graph_nodes)
 
             pipeline = await create_pipeline(
                 session,
