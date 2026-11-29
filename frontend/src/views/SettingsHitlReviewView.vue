@@ -202,14 +202,13 @@
       class="rounded-lg border border-ink-700 bg-ink-800 p-8 text-center"
     >
       <p class="text-ink-50 font-semibold">{{ $t('views.SettingsHitlReviewView.error_state') }}</p>
-      <button
-        type="button"
+      <Button variant="secondary"
         data-testid="hitl-review-retry"
         class="mt-4 rounded-lg border border-ink-700 bg-ink-800 px-3 py-1.5 text-sm text-ink-300 transition-colors hover:bg-ink-700 hover:text-ink-100"
         @click="loadGates"
       >
         {{ $t('views.SettingsHitlReviewView.error_retry') }}
-      </button>
+      </Button>
     </div>
     <template v-else>
       <EmptyState

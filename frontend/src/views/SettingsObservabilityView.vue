@@ -210,24 +210,24 @@
         </Notice>
 
         <div v-if="canManage" class="flex items-center gap-3 pt-2">
-          <button
-            type="button"
+          <Button
+            variant="secondary"
             :disabled="testing"
             class="rounded-lg border border-input bg-background px-4 py-2 text-sm font-medium hover:bg-accent disabled:opacity-50"
             data-testid="settings-observability-test-connection"
             @click="testConnection"
           >
             {{ testing ? $t('views.SettingsObservabilityView.testing') : $t('views.SettingsObservabilityView.test_connection') }}
-          </button>
+          </Button>
           <div class="flex-1" />
-          <button
-            type="button"
+          <Button
+            variant="secondary"
             class="rounded-lg border border-input bg-background px-4 py-2 text-sm font-medium hover:bg-accent"
             data-testid="settings-observability-reset"
             @click="resetForm"
           >
             {{ $t('views.SettingsObservabilityView.reset') }}
-          </button>
+          </Button>
           <Button type="submit" :disabled="saving" data-testid="settings-observability-save">
             {{ saving ? $t('views.SettingsObservabilityView.saving') : $t('views.SettingsObservabilityView.save') }}
           </Button>

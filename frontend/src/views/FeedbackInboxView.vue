@@ -78,36 +78,38 @@
           padding="none"
           elevation="sm"
         >
-          <button
-            type="button"
+          <Disclosure
+            :open="expandedId === record.id"
+            :controls="`feedback-inbox-detail-${record.id}`"
             data-testid="feedback-inbox-toggle-expand"
             class="flex w-full items-center gap-4 rounded-lg p-4 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-            :class="{ 'border-b': expandedId === record.id }"
-            :aria-expanded="expandedId === record.id"
-            @click="toggleExpand(record.id)"
+            :class="expandedId === record.id ? 'border-b' : undefined"
+            @update:open="toggleExpand(record.id)"
           >
-            <ChevronRight
-              class="h-4 w-4 flex-shrink-0 text-muted-foreground transition-transform"
-              :class="{ 'rotate-90': expandedId === record.id }"
-              aria-hidden="true"
-            />
-            <span :class="statusBadgeClass(record.feedback_status)" class="capitalize">
-              {{ statusLabel(record.feedback_status) }}
-            </span>
-            <span class="min-w-0 flex-1">
-              <span class="block truncate text-sm font-medium" v-tooltip.top="record.pipeline_name || '—'">{{ record.pipeline_name || '—' }}</span>
-            </span>
-            <span class="min-w-0 flex-1">
-              <span class="block truncate text-sm text-muted-foreground" v-tooltip.top="record.rejection_reason || '-'">{{ record.rejection_reason || '-' }}</span>
-            </span>
-            <span class="flex-shrink-0 text-xs text-muted-foreground">
-              {{ formatDate(record.created_at) }}
-            </span>
-            <span class="inline-flex flex-shrink-0 items-center rounded-full bg-muted px-2 py-0.5 text-xs font-medium text-muted-foreground">
-              {{ record.feedback_handler_type ? handlerTypeLabel(record.feedback_handler_type) : '—' }}
-            </span>
-          </button>
-          <div v-if="expandedId === record.id" class="border-t p-4">
+            <template #trigger="{ chevronClass, open, rotationClass }">
+              <ChevronRight
+                :class="[chevronClass, open ? rotationClass : '']"
+                class="h-4 w-4 flex-shrink-0 text-muted-foreground"
+                aria-hidden="true"
+              />
+              <span :class="statusBadgeClass(record.feedback_status)" class="capitalize">
+                {{ statusLabel(record.feedback_status) }}
+              </span>
+              <span class="min-w-0 flex-1">
+                <span class="block truncate text-sm font-medium" v-tooltip.top="record.pipeline_name || '—'">{{ record.pipeline_name || '—' }}</span>
+              </span>
+              <span class="min-w-0 flex-1">
+                <span class="block truncate text-sm text-muted-foreground" v-tooltip.top="record.rejection_reason || '-'">{{ record.rejection_reason || '-' }}</span>
+              </span>
+              <span class="flex-shrink-0 text-xs text-muted-foreground">
+                {{ formatDate(record.created_at) }}
+              </span>
+              <span class="inline-flex flex-shrink-0 items-center rounded-full bg-muted px-2 py-0.5 text-xs font-medium text-muted-foreground">
+                {{ record.feedback_handler_type ? handlerTypeLabel(record.feedback_handler_type) : '—' }}
+              </span>
+            </template>
+          </Disclosure>
+          <div v-if="expandedId === record.id" :id="`feedback-inbox-detail-${record.id}`" class="border-t p-4">
             <div
               v-if="detailLoading[record.id]"
               class="space-y-2 p-4"
@@ -159,24 +161,22 @@
                     <Button :disabled="savingAnnotation[record.id]" data-testid="feedback-inbox-save-annotation" @click="saveAnnotation(record.id)">
                       {{ savingAnnotation[record.id] ? $t('views.FeedbackInboxView.saving') : $t('views.FeedbackInboxView.save_annotation') }}
                     </Button>
-                    <button
-                      type="button"
+                    <Button variant="secondary"
                       :disabled="savingAnnotation[record.id]"
                       data-testid="feedback-inbox-mark-resolved"
                       class="rounded-lg border border-input bg-background px-4 py-2 text-sm font-medium hover:bg-accent disabled:opacity-50 ring-offset-background focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                       @click="resolveRecord(record.id)"
                     >
                       {{ $t('views.FeedbackInboxView.mark_resolved') }}
-                    </button>
-                    <button
-                      type="button"
+                    </Button>
+                    <Button variant="danger" :outlined="true"
                       :disabled="dismissLoading[record.id]"
                       data-testid="feedback-inbox-dismiss"
                       class="rounded-lg border border-destructive/50 bg-background px-4 py-2 text-sm font-medium text-destructive hover:bg-destructive/10 disabled:opacity-50 ring-offset-background focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                       @click="dismissRecord(record.id)"
                     >
                       {{ dismissLoading[record.id] ? $t('views.FeedbackInboxView.dismissing') : $t('views.FeedbackInboxView.dismiss') }}
-                    </button>
+                    </Button>
                     <output v-if="annotationMessage[record.id]" aria-live="polite" aria-labelledby="feedback-inbox-annotation-label" class="text-sm" :class="annotationMessage[record.id]?.type === 'error' ? 'text-destructive' : 'text-success-text'">
                       <span class="sr-only" id="feedback-inbox-annotation-label">{{ $t('views.FeedbackInboxView.aria_annotation') }}</span>
                       {{ annotationMessage[record.id]?.text }}
@@ -201,7 +201,8 @@ import { formatApiError } from '../lib/api/formatError'
 import JsonViewer from '../components/shared/JsonViewer.vue'
 import PageHeader from '../components/shared/PageHeader.vue'
 import FilterBar from '../components/shared/FilterBar.vue'
-import Button from 'primevue/button'
+import Button from '../components/ui/Button.vue'
+import Disclosure from '../components/ui/Disclosure.vue'
 import Select from '../components/shared/AppSelect.vue'
 import ErrorAlert from '../components/shared/ErrorAlert.vue'
 import EmptyState from '../components/shared/EmptyState.vue'
