@@ -21,36 +21,29 @@
         <p class="mb-2 text-xs font-medium text-muted-foreground">
           {{ $t("views.AnalyticsView.group_by") }}
         </p>
-        <div class="flex flex-wrap gap-1">
-          <template v-if="isHourGranular">
-            <button
-              type="button"
-              disabled
-              aria-disabled="true"
-              class="cursor-not-allowed rounded bg-primary px-3 py-1 text-xs font-medium text-primary-foreground opacity-70"
-              data-testid="analytics-group-by-hour"
-              :aria-pressed="true"
-            >
-              {{ $t("views.AnalyticsView.group_by_hour") }}
-            </button>
-          </template>
-          <button type="button"
-            v-else
-            v-for="g in groupByOptions"
-            :key="g.value"
-            :data-testid="`analytics-group-by-${g.value}`"
-            :aria-pressed="filters.groupBy === g.value"
-            :class="[
-              'rounded px-3 py-1 text-xs font-medium transition-colors',
-              filters.groupBy === g.value
-                ? 'bg-primary text-primary-foreground'
-                : 'bg-muted text-muted-foreground hover:bg-muted/80',
-            ]"
-            @click="emitFilters({ groupBy: g.value })"
+        <div v-if="isHourGranular" class="flex flex-wrap gap-1">
+          <button
+            type="button"
+            disabled
+            aria-disabled="true"
+            class="cursor-not-allowed rounded bg-primary px-3 py-1 text-xs font-medium text-primary-foreground opacity-70"
+            data-testid="analytics-group-by-hour"
+            :aria-pressed="true"
           >
-            {{ $t(g.labelKey) }}
+            {{ $t("views.AnalyticsView.group_by_hour") }}
           </button>
         </div>
+        <SegmentedControl
+          v-else
+          :model-value="filters.groupBy"
+          :options="groupByControlOptions"
+          :aria-label="$t('views.AnalyticsView.group_by')"
+          class="flex flex-wrap gap-1"
+          option-class="rounded px-3 py-1 text-xs font-medium transition-colors"
+          selected-class="bg-primary text-primary-foreground"
+          unselected-class="bg-muted text-muted-foreground hover:bg-muted/80"
+          @update:model-value="emitFilters({ groupBy: $event as AnalyticsFilters['groupBy'] })"
+        />
       </div>
 
       <div>
@@ -249,6 +242,14 @@ const groupByOptions = [
   { value: "day" as const, labelKey: "views.AnalyticsView.group_by_day" },
   { value: "week" as const, labelKey: "views.AnalyticsView.group_by_week" },
 ];
+
+const groupByControlOptions = computed(() =>
+  groupByOptions.map((option) => ({
+    value: option.value,
+    label: t(option.labelKey),
+    testid: `analytics-group-by-${option.value}`,
+  })),
+);
 
 // The dimension picker offers the BACKEND's `AnalyticsDimension` vocabulary
 // (schema.ts). The store's `AnalyticsDimension` union is kept a SUPERSET of

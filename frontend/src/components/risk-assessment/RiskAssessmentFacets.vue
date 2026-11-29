@@ -7,19 +7,18 @@
     <div class="space-y-4">
     <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
       <!-- Key Prefix Filter -->
-      <div>
-        <label for="risk-assessment-key-prefix" class="mb-1 block text-sm font-medium">
-          {{ $t('views.RiskAssessmentView.key_prefix_label') }}
-        </label>
-        <input
-          id="risk-assessment-key-prefix"
+      <Field
+        id="risk-assessment-key-prefix"
+        :label="$t('views.RiskAssessmentView.key_prefix_label')"
+      >
+        <Input
           v-model="localFilters.keyPrefix"
           type="text"
           placeholder="risk."
           class="w-full rounded-lg border border-input bg-background px-3 py-2 text-sm"
           data-testid="risk-assessment-key-prefix"
         />
-      </div>
+      </Field>
 
       <!-- Pipeline Filter -->
       <div>
@@ -137,6 +136,8 @@ import Button from 'primevue/button'
 import AppSelect from '../shared/AppSelect.vue'
 import ErrorAlert from '../shared/ErrorAlert.vue'
 import DataCard from '../ui/DataCard.vue'
+import Field from '../ui/Field.vue'
+import Input from '../ui/Input.vue'
 import {
   RISK_ACTIONS,
   RISK_WINDOW_CHOICES,
