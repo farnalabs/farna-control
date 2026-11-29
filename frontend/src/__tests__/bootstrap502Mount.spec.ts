@@ -71,14 +71,29 @@ async function mockBootstrap502(): Promise<void> {
   )
 }
 
-/** The REAL guard callback `router/index.ts` registered on the shared router stub. */
-function registeredGuard(): Guard {
+/**
+ * The REAL guard callback `router/index.ts` registered on the shared router
+ * stub, captured ONCE at module evaluation.
+ *
+ * `router/index.ts` is imported above, so it has already called the mocked
+ * `createRouter` and `router.beforeEach` by the time this module body runs. It
+ * must be read here, not lazily inside a test: the global vitest setup mocks
+ * `createRouter`, and this file's `afterEach` calls `vi.restoreAllMocks()`,
+ * which clears every mock's recorded `results`/`calls`. A later test reading
+ * `createRouter.mock.results[0]` would therefore find nothing.
+ */
+const REGISTERED_GUARD: Guard = (() => {
   const stub = (createRouter as unknown as { mock: { results: Array<{ value: RouterStub }> } })
     .mock.results[0]?.value
   if (!stub) throw new Error('router/index.ts did not construct a router')
   const call = stub.beforeEach.mock.calls[0]
   if (!call) throw new Error('router/index.ts did not register a beforeEach guard')
   return call[0]
+})()
+
+/** The REAL guard callback `router/index.ts` registered on the shared router stub. */
+function registeredGuard(): Guard {
+  return REGISTERED_GUARD
 }
 
 beforeEach(() => {

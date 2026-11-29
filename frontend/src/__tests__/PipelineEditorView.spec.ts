@@ -4,6 +4,7 @@ import { createRouter, createWebHistory } from 'vue-router'
 import { createPinia, setActivePinia } from 'pinia'
 import { nextTick } from 'vue'
 import { MarkerType } from '@vue-flow/core'
+import { readLayoutOwnership } from '../views/pipelineEditor/editorPresentation'
 
 const useApiFns = vi.hoisted(() => ({
   get: vi.fn(),
@@ -5074,23 +5075,22 @@ describe('PipelineEditorView — FAR-2410 canvas layout & edge direction', () =>
 
   it('reads only valid persisted layout ownership and tolerates corrupt or missing storage', async () => {
     const wrapper = await mountEditorLoaded()
-    const vm = wrapper.vm as any
 
     localStorage.setItem(
       'modulo.pipeline.layoutOwnership',
       JSON.stringify({ userPipeline: 'user', generatedPipeline: 'generated', invalid: 'bogus', numeric: 7 }),
     )
-    expect(vm.readLayoutOwnership()).toEqual({ userPipeline: 'user', generatedPipeline: 'generated' })
+    expect(readLayoutOwnership()).toEqual({ userPipeline: 'user', generatedPipeline: 'generated' })
 
     // Non-object payloads are rejected wholesale.
     for (const payload of ['null', '[]', '"string"']) {
       localStorage.setItem('modulo.pipeline.layoutOwnership', payload)
-      expect(vm.readLayoutOwnership()).toEqual({})
+      expect(readLayoutOwnership()).toEqual({})
     }
 
     // Corrupt JSON falls back to an empty map instead of throwing.
     localStorage.setItem('modulo.pipeline.layoutOwnership', '{not-json')
-    expect(vm.readLayoutOwnership()).toEqual({})
+    expect(readLayoutOwnership()).toEqual({})
 
     wrapper.unmount()
   })
@@ -5100,7 +5100,7 @@ describe('PipelineEditorView — FAR-2410 canvas layout & edge direction', () =>
     const vm = wrapper.vm as any
     vi.stubGlobal('localStorage', undefined)
     try {
-      expect(vm.readLayoutOwnership()).toEqual({})
+      expect(readLayoutOwnership()).toEqual({})
       vm.setDraftLayoutOwnership('user')
       expect(() => vm.commitLayoutOwnership()).not.toThrow()
     } finally {
@@ -5116,17 +5116,17 @@ describe('PipelineEditorView — FAR-2410 canvas layout & edge direction', () =>
     // Nothing to commit: no draft, no override.
     vm.setDraftLayoutOwnership(undefined)
     vm.commitLayoutOwnership()
-    expect(vm.readLayoutOwnership()).toEqual({})
+    expect(readLayoutOwnership()).toEqual({})
 
     // The draft is used when no explicit override is supplied.
     vm.setDraftLayoutOwnership('generated')
     vm.commitLayoutOwnership()
-    expect(vm.readLayoutOwnership()).toEqual({ 'test-pipeline-id': 'generated' })
+    expect(readLayoutOwnership()).toEqual({ 'test-pipeline-id': 'generated' })
 
     // An explicit override wins over the draft.
     vm.setDraftLayoutOwnership('user')
     vm.commitLayoutOwnership('generated')
-    expect(vm.readLayoutOwnership()).toEqual({ 'test-pipeline-id': 'generated' })
+    expect(readLayoutOwnership()).toEqual({ 'test-pipeline-id': 'generated' })
     expect(vm.layoutOwnershipPipelines.get('test-pipeline-id')).toBe('generated')
 
     // getLayoutOwnership prefers the draft, then falls back to storage.

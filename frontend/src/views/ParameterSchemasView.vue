@@ -776,6 +776,7 @@ import Tab from 'primevue/tab'
 import TabPanels from 'primevue/tabpanels'
 import TabPanel from 'primevue/tabpanel'
 import { Trash2, ChevronLeft, X } from '@lucide/vue'
+import { booleanOptions, parameterOptionValues, parameterTypeOptions } from './parameterSchemasOptions'
 
 interface ParameterDef {
   name: string
@@ -833,23 +834,6 @@ interface ModelBackendItem {
 }
 
 const { t } = useI18n()
-
-const parameterTypeOptions = [
-  { value: 'string', label: 'string' },
-  { value: 'number', label: 'number' },
-  { value: 'boolean', label: 'boolean' },
-  { value: 'select', label: 'select' },
-  { value: 'model_backend_ref', label: 'model_backend_ref' },
-  { value: 'schema_ref', label: 'schema_ref' },
-]
-const booleanOptions = [
-  { value: undefined, label: '' },
-  { value: true, label: 'true' },
-  { value: false, label: 'false' },
-]
-function parameterOptionValues(values: string[]) {
-  return [{ value: undefined, label: '' }, ...values.map((value) => ({ value, label: value }))]
-}
 
 const { loading, error, data: schemasResp, load: loadSchemas } = useDataFetch<SchemaListResponse>(
   () => api.GET('/api/v1/parameter-schemas', {

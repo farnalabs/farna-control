@@ -2472,7 +2472,7 @@ import { ref, computed, reactive, watch, nextTick, onMounted, onBeforeUnmount, m
 import { useMediaQuery } from '@vueuse/core'
 import { useI18n } from 'vue-i18n'
 import { useRoute, useRouter } from 'vue-router'
-import { VueFlow, useVueFlow, MarkerType, type Connection } from '@vue-flow/core'
+import { VueFlow, useVueFlow, type Connection } from '@vue-flow/core'
 import { Background } from '@vue-flow/background'
 import '@vue-flow/core/dist/style.css'
 import '@vue-flow/core/dist/theme-default.css'
@@ -2511,7 +2511,16 @@ import { isBlockingSeverity, type SnapshotDiffPayload } from '../lib/pipelineSna
 import { formatDateShort } from '../lib/formatDate'
 import { formatCompactDuration, worstCaseForEvent, type WorstCase } from '../lib/worstCase'
 import { withTimeout } from '../lib/requestTimeout'
-import { CANVAS_EDGE_STROKE, PIPELINE_EDITOR_VIRTUALIZATION_THRESHOLD } from '../constants/canvas'
+import { PIPELINE_EDITOR_VIRTUALIZATION_THRESHOLD } from '../constants/canvas'
+import {
+  LAYOUT_OWNERSHIP_STORAGE_KEY,
+  defaultEdgeOptions,
+  persistLayoutOwnership,
+  readLayoutOwnership,
+  type ArrangeUndoSnapshot,
+  type LayoutOwnership,
+  type PositionSnapshot,
+} from './pipelineEditor/editorPresentation'
 import {
   layoutNodes,
   layoutNodesIncrementalWithBaseline,
@@ -2666,61 +2675,6 @@ function nodeComponent(nodeType: string) {
 
 const { fitView, onPaneReady, findNode } = useVueFlow()
 
-// Vue Flow renders edge geometry from these presentation options; semantic
-// edge metadata lives on each edge's `data` and is never affected.
-const defaultEdgeOptions = {
-  type: 'smoothstep',
-  animated: false,
-  style: { stroke: CANVAS_EDGE_STROKE },
-  markerEnd: {
-    type: MarkerType.ArrowClosed,
-    width: 16,
-    height: 16,
-    color: CANVAS_EDGE_STROKE,
-  },
-  // FAR-2816: Vue Flow 1.48.2 writes the focusable edge's `tabIndex` attribute
-  // with a capital I. SVG attribute names are case-sensitive, so `tabindex`
-  // never exists on the rendered <g>, browsers do not put the edge in the tab
-  // order, and `.focus()` is a no-op. `domAttributes` is spread onto that same
-  // <g> AFTER Vue Flow's own attributes and is written verbatim, so this adds
-  // the correctly-cased attribute the browser needs.
-  domAttributes: { tabindex: '0' },
-}
-
-// Layout ownership is frontend provenance (FAR-2420), not inferred from
-// coordinates. The graph API still has no ownership field, so this small map is
-// persisted in localStorage per pipeline: a manual drag records `user`, while
-// Arrange records `generated`. The entry is deliberately absent for legacy
-// graphs; those retain the FAR-2410 non-zero-position heuristic until the user
-// or Arrange establishes explicit provenance. This keeps finite {x: 0, y: 0}
-// positions authoritative once they have an ownership record without mutating
-// historic snapshot data.
-type LayoutOwnership = 'user' | 'generated'
-const LAYOUT_OWNERSHIP_STORAGE_KEY = 'modulo.pipeline.layoutOwnership'
-function readLayoutOwnership(): Record<string, LayoutOwnership> {
-  if (typeof localStorage === 'undefined') return {}
-  try {
-    const parsed = JSON.parse(localStorage.getItem(LAYOUT_OWNERSHIP_STORAGE_KEY) ?? '{}')
-    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {}
-    return Object.fromEntries(
-      Object.entries(parsed).filter((entry): entry is [string, LayoutOwnership] =>
-        entry[1] === 'user' || entry[1] === 'generated',
-      ),
-    )
-  } catch {
-    return {}
-  }
-}
-function persistLayoutOwnership(pipelineId: string, ownership: LayoutOwnership): void {
-  if (typeof localStorage === 'undefined') return
-  try {
-    const stored = readLayoutOwnership()
-    stored[pipelineId] = ownership
-    localStorage.setItem(LAYOUT_OWNERSHIP_STORAGE_KEY, JSON.stringify(stored))
-  } catch {
-    // Layout persistence is an enhancement; the in-memory map remains authoritative.
-  }
-}
 // These maps are component-local caches only. Never read ownership once at
 // module initialisation: two mounted editors (or two tabs) can otherwise keep
 // disagreeing about the persisted provenance.
@@ -2729,18 +2683,6 @@ const layoutOwnershipPipelines = new Map<string, LayoutOwnership>()
 const userOwnedLayoutPipelines = new Map<string, boolean>()
 const layoutUserOwned = ref(false)
 const draftLayoutOwnership = ref<LayoutOwnership | undefined>(undefined)
-interface PositionSnapshot { x: number; y: number }
-interface ArrangeUndoSnapshot {
-  raw: Record<string, PositionSnapshot>
-  flow: Record<string, PositionSnapshot>
-  userOwned: boolean
-  ownership: LayoutOwnership | undefined
-  /** The generated layout BEFORE the Arrange action (for incremental undo). */
-  generatedLayout: Record<string, PositionSnapshot>
-  /** Provenance of each node before the Arrange action. */
-  provenance: ProvenanceMap
-}
-
 const arrangeUndo = ref<ArrangeUndoSnapshot | null>(null)
 /** The last computed generated layout (before user drags). */
 const lastGeneratedLayout = ref<Record<string, PositionSnapshot>>({})
@@ -6863,62 +6805,4 @@ const { loading, load: reloadPage } = useDataFetch<null>(
 )
 </script>
 
-<style scoped>
-/* The docked toolbar row is h-7 (1.75rem); PrimeVue's Select keeps its default
-   ~2.5rem height inside it, breaking the row's uniform look. Size the toolbar
-   Selects (node-type picker in the canvas-tools group + the empty-state
-   picker, which share the visual row) to h-7 to match. The scoped attribute
-   selector outranks PrimeVue styled-mode's single-class rules; dialog/aside
-   Selects are intentionally NOT sized by this class. */
-.toolbar-select {
-  height: 1.75rem;
-  font-size: 0.75rem;
-}
-
-.toolbar-select :deep(.p-select-label) {
-  padding: 0 0.5rem;
-  font-size: 0.75rem;
-}
-
-/* FAR-2410: direction and selection are visible without colour: thicker
-   stroke + focus ring on the focused/selected edge, and a visible keyboard
-   focus ring on canvas nodes. Edge semantics stay untouched. */
-:deep(.vue-flow__edge.selected .vue-flow__edge-path),
-:deep(.vue-flow__edge:focus-visible .vue-flow__edge-path),
-:deep(.vue-flow__edge:hover .vue-flow__edge-path) {
-  stroke-width: 2.75;
-}
-
-:deep(.vue-flow__edge:focus-visible),
-:deep(.vue-flow__edge.selected) {
-  outline: 2px solid hsl(var(--ring));
-  outline-offset: 2px;
-  border-radius: 4px;
-}
-
-:deep(.vue-flow__node:focus-visible) {
-  outline: 2px solid hsl(var(--ring));
-  outline-offset: 3px;
-  border-radius: 8px;
-}
-
-@media (max-width: 767px) {
-  /* Keep form controls at the browser's no-zoom touch target size while
-     retaining the compact desktop editor density. Placed AFTER the base
-     .toolbar-select rules so the mobile sizing actually wins the cascade
-     (a media query does not change source order). */
-  input,
-  textarea,
-  select {
-    font-size: 1rem;
-  }
-
-  .toolbar-select {
-    height: 2.5rem;
-  }
-
-  .toolbar-select :deep(.p-select-label) {
-    font-size: 1rem;
-  }
-}
-</style>
+<style scoped src="./PipelineEditorView.css"></style>

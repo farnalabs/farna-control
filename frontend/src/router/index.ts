@@ -1,6 +1,6 @@
 import { formatApiError } from '../lib/api/formatError'
 import { decodeJwtPayload } from '../lib/jwt'
-import { createRouter, createWebHistory, type RouteMeta } from 'vue-router'
+import { createRouter, createWebHistory } from 'vue-router'
 import { getActivePinia } from 'pinia'
 import { getAccessToken } from '../lib/api/client'
 import { usePlanStore } from '../stores/planStore'
@@ -10,6 +10,9 @@ import LoginView from '../views/LoginView.vue'
 import OrgLoginView from '../views/OrgLoginView.vue'
 import AuthCallbackView from '../views/AuthCallbackView.vue'
 import { resolveDemoEntry } from '../lib/api/demo'
+import { documentTitleFor } from './routeShellHelpers'
+
+export { documentTitleFor, focusRouteContent } from './routeShellHelpers'
 
 declare module 'vue-router' {
   interface RouteMeta {
@@ -145,36 +148,6 @@ const SystemMapsView = () => import('../views/SystemMapsView.vue')
 const SystemMapDetailView = () => import('../views/SystemMapDetailView.vue')
 const DeterminationView = () => import('../views/DeterminationView.vue')
 const LockedRouteView = () => import('../views/LockedRouteView.vue')
-
-/**
- * Move focus to the newly entered route's content.
- *
- * The page heading is the preferred target. A route that renders no
- * `[data-page-heading]` (a bare `/assistant`, for example) otherwise leaves
- * focus on the outgoing view's detached element, so the shell `<main>` carries
- * `tabindex="-1"` as the deterministic fallback: programmatically focusable,
- * never tab-reachable. Focusing a landmark rather than the heading is also
- * what keeps a skip-link target honest.
- */
-export function focusRouteContent() {
-  const target =
-    document.querySelector<HTMLElement>('[data-page-heading]') ??
-    document.querySelector<HTMLElement>('[data-main-landmark]')
-  if (target && document.activeElement !== target && !target.contains(document.activeElement)) {
-    target.focus({ preventScroll: true })
-  }
-}
-
-/**
- * The `document.title` for a navigated route.
- *
- * A route with neither a manifest `title` nor a breadcrumb label falls back to
- * the bare product name rather than repeating it as "<product> | <product>".
- */
-export function documentTitleFor(meta: RouteMeta): string {
-  const pageTitle = meta.title ?? meta.breadcrumb
-  return pageTitle ? `${pageTitle} | Farna Control` : 'Farna Control'
-}
 
 const router = createRouter({
   history: createWebHistory(),
