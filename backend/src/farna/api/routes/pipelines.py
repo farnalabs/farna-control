@@ -4112,6 +4112,12 @@ async def _reapply_team_gate_inside_mutation_txn(
     ).scalar_one_or_none()
     if current is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=MSG_PIPELINE_NOT_FOUND)
+    # FAR-2880: the credential's OWN team boundary is decided on the locked row
+    # BEFORE the org-admin bypass, and it applies to ANY owned row — not only a
+    # team-private one. Without it a team-A key could pause/resume/archive or
+    # otherwise mutate a team-B-owned ORG-VISIBLE pipeline (the request-time
+    # dependency only bounds team-private rows).
+    enforce_principal_team_scope(principal, current.owner_team_id)
     if _is_admin(principal):
         return current
     if current.visibility not in ("org", None) and current.owner_team_id is not None:

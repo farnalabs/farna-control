@@ -37,6 +37,7 @@ from farna.api.dependencies import (
 from farna.api.models.team_visibility import TeamVisibilityMixin
 from farna.api.pagination_params import validate_page
 from farna.api.run_scope import team_boundary_blocked
+from farna.api.team_scope import validate_owner_team_for_create, validate_team_transition_for_update
 from farna.auth.dependencies import get_current_tenant_user, get_current_tenant_user_or_api_key
 from farna.auth.jwt import TenantPrincipal
 from farna.auth.secret_storage import decode_stored_secret_scoped
@@ -1009,6 +1010,13 @@ async def _create_backend_in_transaction(
         await set_rls_org(session, principal.organisation_id)
         await set_rls_user_context(session, principal.account_id, principal.org_role)
 
+        # FAR-2880: the CLIENT-SUPPLIED ``owner_team_id`` used to be persisted
+        # unchecked on this any-credential route. Validate it inside the write
+        # transaction, before anything is written — the same gate connectors
+        # and lifecycle maps run (credential team boundary first, then team
+        # existence / owner eligibility).
+        await validate_owner_team_for_create(session, principal, req.owner_team_id)
+
         # FAR-1640: resolve a ``secretref://<key>`` vault reference under
         # the caller's org RLS context BEFORE anything is written — a
         # missing/foreign key is a typed 422.
@@ -1631,6 +1639,20 @@ async def _update_backend_tx(
         await set_rls_user_context(session, principal.account_id, principal.org_role)
         await _stringify_fallback_ids(session, principal.organisation_id, updates, backend_id)
         ctx = await _load_update_state(session, backend_id, principal, req, settings, updates)
+        # FAR-2880: a client PATCH could reassign ``owner_team_id`` / change
+        # ``visibility`` with no shared team gate at all on this any-credential
+        # route (``_assert_backend_team_scope`` in the load above only checks
+        # the CURRENT owner, and only as a 404). Run the same transition gate
+        # connectors use, inside this transaction and before any write.
+        if "visibility" in updates or "owner_team_id" in updates:
+            await validate_team_transition_for_update(
+                session,
+                principal,
+                current_owner_team_id=ctx.existing.owner_team_id,
+                current_visibility=ctx.existing.visibility,
+                new_owner_team_id=updates.get("owner_team_id", ctx.existing.owner_team_id),
+                new_visibility=updates.get("visibility", ctx.existing.visibility),
+            )
         endpoint = _resolve_endpoint_update(req, ctx)
         await _recover_stored_api_key(session, backend_id, principal, settings, ctx)
         resolved_api_key = await _apply_api_key_update(session, req, settings, updates, ctx)

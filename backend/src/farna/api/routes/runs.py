@@ -52,7 +52,7 @@ from farna.api.middleware.sensitive_mask import (
 from farna.api.pagination_params import invalid_cursor_http_exception, validate_page
 from farna.api.routes.pipelines import _masked_snapshot_graph
 from farna.api.run_scope import load_run_in_scope, run_visible_to_principal
-from farna.api.team_scope import resolve_trigger_run_team_scope
+from farna.api.team_scope import enforce_principal_team_scope, resolve_trigger_run_team_scope
 from farna.auth.dependencies import get_current_tenant_user, get_current_tenant_user_or_api_key
 from farna.auth.jwt import TenantPrincipal
 from farna.core.audit_coverage import audited
@@ -1731,6 +1731,12 @@ async def _create_manual_run(
     pipeline = await get_pipeline(session, req.pipeline_id, organisation_id=principal.organisation_id)
     if pipeline is None:
         raise HTTPException(status_code=404, detail=f"Pipeline {req.pipeline_id} not found")
+    # FAR-2880: a team-scoped credential is confined to its own team on the
+    # RESOLVED pipeline owner, before any run row exists. The request-time body
+    # resolver (``resolve_trigger_run_team_scope``) only bounds a TEAM-PRIVATE
+    # pipeline, so without this a team-A key could trigger runs on a
+    # team-B-owned ORG-VISIBLE pipeline.
+    enforce_principal_team_scope(principal, pipeline.owner_team_id)
     snapshot = await create_snapshot_from_live_graph(
         session,
         pipeline_id=pipeline.id,
