@@ -1899,7 +1899,7 @@ def test_create_pipeline_from_template_preserves_live_graph_fields(client: TestC
         patch("farna.api.routes.library.get_primitive", new_callable=AsyncMock, return_value=prim),
         patch("farna.api.routes.library.create_pipeline", new_callable=AsyncMock, return_value=pipeline),
         patch("farna.core.library_service.install.resolve_connector_type", new=_connector_resolver(instance_id)),
-        patch("farna.api.routes.library.find_connector_team_mismatches", new_callable=AsyncMock, return_value=[]),
+        patch("farna.core.team_visibility.find_connector_team_mismatches", new_callable=AsyncMock, return_value=[]),
         _rls_patches()[0],
         _rls_patches()[1],
     ):
@@ -1970,7 +1970,7 @@ def test_create_pipeline_from_template_refuses_a_team_private_connector(client: 
         patch("farna.api.routes.library.get_primitive", new_callable=AsyncMock, return_value=prim),
         patch("farna.api.routes.library.create_pipeline", new_callable=AsyncMock, return_value=pipeline),
         patch("farna.core.library_service.install.resolve_connector_type", new=_connector_resolver(uuid.uuid4())),
-        patch("farna.api.routes.library.find_connector_team_mismatches", new_callable=AsyncMock, return_value=[mismatch]),
+        patch("farna.core.team_visibility.find_connector_team_mismatches", new_callable=AsyncMock, return_value=[mismatch]),
         _rls_patches()[0],
         _rls_patches()[1],
     ):

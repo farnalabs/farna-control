@@ -73,6 +73,7 @@ from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from typing import Any
 
+from fastapi import HTTPException, status
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -422,6 +423,40 @@ async def find_connector_team_mismatches(
     if missing:
         raise ConnectorBindingMissingError(missing)
     return []
+
+
+async def enforce_connector_team_gate(
+    session: AsyncSession,
+    *,
+    org_id: uuid.UUID,
+    owner_team_id: uuid.UUID | None,
+    bindings: list[dict[str, Any]],
+) -> None:
+    """Refuse a graph write that pins another team's private connector.
+
+    Shared by every write path that persists connector bindings from a source
+    other than the REST/MCP graph writers (library import, pipeline
+    from-template ``materialize_import``). ``bindings`` are the bindings the
+    caller is about to persist; an empty list has nothing to judge, so it is a
+    no-op. A binding the organisation cannot resolve, or a cross-team binding,
+    becomes the same named 409 every graph-save path refuses.
+    """
+    if not bindings:
+        return
+    try:
+        mismatches = await find_connector_team_mismatches(
+            session,
+            org_id=org_id,
+            pipeline_owner_team_id=owner_team_id,
+            connector_bindings=bindings,
+        )
+    except ConnectorBindingMissingError as exc:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from None
+    if mismatches:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=connector_team_mismatch_detail(mismatches),
+        )
 
 
 def _build_model_backend_mismatch(backend: Any, pipeline_owner_team_id: uuid.UUID | None, node_id: str | None) -> ModelBackendTeamMismatch:

@@ -30,10 +30,8 @@ from farna.core.library_service.install import (
     template_declares_triggers,
 )
 from farna.core.team_visibility import (
-    ConnectorBindingMissingError,
-    connector_team_mismatch_detail,
+    enforce_connector_team_gate,
     extract_connector_bindings,
-    find_connector_team_mismatches,
 )
 from farna.db.crud.pipeline import (
     ManualNodeOutputSchemaError,
@@ -302,24 +300,15 @@ async def _enforce_connector_team_gate(
     connector. The team-visibility predicates are imported from
     ``farna.core.team_visibility`` (never from the library routes module — a
     route module is not an importable service). An empty binding list has
-    nothing to judge.
+    nothing to judge. The shared gate keeps this path aligned with library
+    imports and the REST/MCP graph writers.
     """
-    if not bindings:
-        return
-    try:
-        mismatches = await find_connector_team_mismatches(
-            session,
-            org_id=org_id,
-            pipeline_owner_team_id=owner_team_id,
-            connector_bindings=bindings,
-        )
-    except ConnectorBindingMissingError as exc:
-        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from None
-    if mismatches:
-        raise HTTPException(
-            status_code=status.HTTP_409_CONFLICT,
-            detail=connector_team_mismatch_detail(mismatches),
-        )
+    await enforce_connector_team_gate(
+        session,
+        org_id=org_id,
+        owner_team_id=owner_team_id,
+        bindings=bindings,
+    )
 
 
 @router.post(
