@@ -1,5 +1,9 @@
 services:
   postgres:
+    # Tested default major within the supported range: PostgreSQL 16, 17 and 18
+    # (docs/system-requirements.md). The bundled stack deliberately ships 16,
+    # the lowest tested major; a self-hoster may point DATABASE_URL at a 17 or
+    # 18 server - or change this tag - without standing up a second engine.
     image: postgres:16-alpine
     environment:
       POSTGRES_DB: farna_control
