@@ -62,6 +62,14 @@ endpoints:
     alerts:
       - type: email
         description: "Farna Control is unhealthy (${WATCHDOG_PROBE_URL})"
+        # FAR-2787: NO startup window, deliberately. 60s x 3 = ~180s to alert,
+        # which DOES fire during a genuinely slow cold first install (backend
+        # ready takes 181-215s cold, up to ~681s with a cold Postgres) - and
+        # that is correct here because, unlike a kubelet, Gatus only NOTIFIES
+        # (it never restarts anything) and send-on-resolved closes the alert
+        # when the install finishes; widening the threshold to cover a one-off
+        # cold start would delay the alert for EVERY real outage by the same
+        # amount, permanently.
         failure-threshold: 3
         success-threshold: 2
         send-on-resolved: true
