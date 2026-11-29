@@ -547,7 +547,7 @@ CICD_WORKFLOW: dict[str, Any] = {
     ],
     "default_config": {
         "python_version": "3.12",
-        "node_version": "22",
+        "node_version": "26",
         "lint_tools": ["ruff", "mypy"],
         "test_command": "pytest",
         "build_command": "pnpm run build",
