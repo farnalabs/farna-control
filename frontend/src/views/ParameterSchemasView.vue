@@ -150,14 +150,15 @@
 
           <div class="space-y-4">
             <div>
-              <label for="paramschema-name" class="mb-1 block text-sm font-medium">{{ $t('views.ParameterSchemasView.name') }}</label>
-              <input id="paramschema-name"
-                v-model="schemaForm.name"
-                type="text"
-                class="w-full rounded-lg border border-input bg-background px-3 py-2 text-sm"
-                :placeholder="$t('views.ParameterSchemasView.name_placeholder')"
-                data-testid="paramschema-name-input"
-              />
+              <Field id="paramschema-name" :label="$t('views.ParameterSchemasView.name')">
+                <Input
+                  v-model="schemaForm.name"
+                  type="text"
+                  class="w-full rounded-lg border border-input bg-background px-3 py-2 text-sm"
+                  :placeholder="$t('views.ParameterSchemasView.name_placeholder')"
+                  data-testid="paramschema-name-input"
+                />
+              </Field>
             </div>
             <div>
               <label for="paramschema-description" class="mb-1 block text-sm font-medium">{{ $t('views.ParameterSchemasView.description') }}</label>
@@ -195,38 +196,38 @@
                   <div class="flex-1 space-y-3">
                     <div class="grid grid-cols-2 gap-3">
                       <div>
-                      <label :for="'paramschema-param-name-' + idx" class="mb-1 block text-xs text-muted-foreground">{{ $t('views.ParameterSchemasView.param_name') }}</label>
-                      <input
-                        :id="'paramschema-param-name-' + idx"
-                        v-model="param.name"
-                        type="text"
-                        class="w-full rounded-lg border border-input bg-background px-3 py-1.5 text-sm font-mono"
-                        :placeholder="$t('views.ParameterSchemasView.param_name_placeholder')"
-                        :data-testid="`paramschema-param-name-${idx}`"
-                      />
+                      <Field :id="'paramschema-param-name-' + idx" :label="$t('views.ParameterSchemasView.param_name')" label-class="mb-1 block text-xs text-muted-foreground">
+                        <Input
+                          v-model="param.name"
+                          type="text"
+                          class="w-full rounded-lg border border-input bg-background px-3 py-1.5 text-sm font-mono"
+                          :placeholder="$t('views.ParameterSchemasView.param_name_placeholder')"
+                          :data-testid="`paramschema-param-name-${idx}`"
+                        />
+                      </Field>
                       </div>
                       <div>
-                      <label :for="'paramschema-param-label-' + idx" class="mb-1 block text-xs text-muted-foreground">{{ $t('views.ParameterSchemasView.param_label') }}</label>
-                      <input
-                        :id="'paramschema-param-label-' + idx"
-                        v-model="param.label"
-                        type="text"
-                        class="w-full rounded-lg border border-input bg-background px-3 py-1.5 text-sm"
-                        :placeholder="$t('views.ParameterSchemasView.param_label_placeholder')"
-                        :data-testid="`paramschema-param-label-${idx}`"
-                      />
+                      <Field :id="'paramschema-param-label-' + idx" :label="$t('views.ParameterSchemasView.param_label')" label-class="mb-1 block text-xs text-muted-foreground">
+                        <Input
+                          v-model="param.label"
+                          type="text"
+                          class="w-full rounded-lg border border-input bg-background px-3 py-1.5 text-sm"
+                          :placeholder="$t('views.ParameterSchemasView.param_label_placeholder')"
+                          :data-testid="`paramschema-param-label-${idx}`"
+                        />
+                      </Field>
                       </div>
                     </div>
                     <div>
-                      <label :for="'paramschema-param-desc-' + idx" class="mb-1 block text-xs text-muted-foreground">{{ $t('views.ParameterSchemasView.param_desc') }}</label>
-                      <input
-                        :id="'paramschema-param-desc-' + idx"
-                        v-model="param.description"
-                        type="text"
-                        class="w-full rounded-lg border border-input bg-background px-3 py-1.5 text-sm"
-                        :placeholder="$t('views.ParameterSchemasView.param_desc_placeholder')"
-                        :data-testid="`paramschema-param-desc-${idx}`"
-                      />
+                      <Field :id="'paramschema-param-desc-' + idx" :label="$t('views.ParameterSchemasView.param_desc')" label-class="mb-1 block text-xs text-muted-foreground">
+                        <Input
+                          v-model="param.description"
+                          type="text"
+                          class="w-full rounded-lg border border-input bg-background px-3 py-1.5 text-sm"
+                          :placeholder="$t('views.ParameterSchemasView.param_desc_placeholder')"
+                          :data-testid="`paramschema-param-desc-${idx}`"
+                        />
+                      </Field>
                     </div>
                     <div class="grid grid-cols-2 gap-3">
                       <div>
@@ -264,24 +265,24 @@
                     </div>
                     <div v-if="param.type === 'number'" class="grid grid-cols-2 gap-3">
                       <div>
-                      <label :for="'paramschema-param-min-' + idx" class="mb-1 block text-xs text-muted-foreground">{{ $t('views.ParameterSchemasView.param_min') }}</label>
-                      <input
-                        :id="'paramschema-param-min-' + idx"
-                        v-model.number="param.minimum"
-                        type="number"
-                        class="w-full rounded-lg border border-input bg-background px-3 py-1.5 text-sm"
-                        :data-testid="`paramschema-param-min-${idx}`"
-                      />
+                      <Field :id="'paramschema-param-min-' + idx" :label="$t('views.ParameterSchemasView.param_min')" label-class="mb-1 block text-xs text-muted-foreground">
+                        <Input
+                          v-model.number="param.minimum"
+                          type="number"
+                          class="w-full rounded-lg border border-input bg-background px-3 py-1.5 text-sm"
+                          :data-testid="`paramschema-param-min-${idx}`"
+                        />
+                      </Field>
                       </div>
                       <div>
-                      <label :for="'paramschema-param-max-' + idx" class="mb-1 block text-xs text-muted-foreground">{{ $t('views.ParameterSchemasView.param_max') }}</label>
-                      <input
-                        :id="'paramschema-param-max-' + idx"
-                        v-model.number="param.maximum"
-                        type="number"
-                        class="w-full rounded-lg border border-input bg-background px-3 py-1.5 text-sm"
-                        :data-testid="`paramschema-param-max-${idx}`"
-                      />
+                      <Field :id="'paramschema-param-max-' + idx" :label="$t('views.ParameterSchemasView.param_max')" label-class="mb-1 block text-xs text-muted-foreground">
+                        <Input
+                          v-model.number="param.maximum"
+                          type="number"
+                          class="w-full rounded-lg border border-input bg-background px-3 py-1.5 text-sm"
+                          :data-testid="`paramschema-param-max-${idx}`"
+                        />
+                      </Field>
                       </div>
                     </div>
                     <div v-if="param.type === 'select'">
@@ -291,7 +292,7 @@
                       <span class="mb-1 block text-xs text-muted-foreground">{{ $t('views.ParameterSchemasView.param_options') }}</span>
                       <div class="space-y-1">
                         <div v-for="(_, oi) in (param.options || [])" :key="oi" class="flex items-center gap-1">
-                          <input
+                          <Input
                             v-model="(param.options ?? [])[oi]"
                             type="text"
                             :aria-label="$t('views.ParameterSchemasView.param_options')"
@@ -324,7 +325,7 @@
                     </div>
                     <div>
                       <label :for="'paramschema-param-default-' + idx" class="mb-1 block text-xs text-muted-foreground">{{ $t('views.ParameterSchemasView.param_default') }}</label>
-                      <input
+                      <Input
                         :id="'paramschema-param-default-' + idx"
                         v-if="param.type === 'string'"
                         v-model="param.default_value"
@@ -332,7 +333,7 @@
                         class="w-full rounded-lg border border-input bg-background px-3 py-1.5 text-sm"
                         :data-testid="`paramschema-param-default-${idx}`"
                       />
-                      <input
+                      <Input
                         :id="'paramschema-param-default-' + idx"
                         v-else-if="param.type === 'number'"
                         v-model.number="param.default_value"
@@ -466,24 +467,26 @@
 
             <div class="space-y-3">
               <div>
-              <label for="paramschema-set-name" class="mb-1 block text-sm font-medium">{{ $t('views.ParameterSchemasView.name') }}</label>
-              <input id="paramschema-set-name"
-                v-model="setForm.name"
-                type="text"
-                class="w-full rounded-lg border border-input bg-background px-3 py-2 text-sm"
-                :placeholder="$t('views.ParameterSchemasView.set_name_placeholder')"
-                data-testid="paramschema-set-name"
-              />
+              <Field id="paramschema-set-name" :label="$t('views.ParameterSchemasView.name')">
+                <Input
+                  v-model="setForm.name"
+                  type="text"
+                  class="w-full rounded-lg border border-input bg-background px-3 py-2 text-sm"
+                  :placeholder="$t('views.ParameterSchemasView.set_name_placeholder')"
+                  data-testid="paramschema-set-name"
+                />
+              </Field>
               </div>
               <div>
-              <label for="paramschema-set-desc" class="mb-1 block text-sm font-medium">{{ $t('views.ParameterSchemasView.description') }}</label>
-              <input id="paramschema-set-desc"
-                v-model="setForm.description"
-                type="text"
-                class="w-full rounded-lg border border-input bg-background px-3 py-2 text-sm"
-                :placeholder="$t('views.ParameterSchemasView.desc_placeholder')"
-                data-testid="paramschema-set-desc"
-              />
+              <Field id="paramschema-set-desc" :label="$t('views.ParameterSchemasView.description')">
+                <Input
+                  v-model="setForm.description"
+                  type="text"
+                  class="w-full rounded-lg border border-input bg-background px-3 py-2 text-sm"
+                  :placeholder="$t('views.ParameterSchemasView.desc_placeholder')"
+                  data-testid="paramschema-set-desc"
+                />
+              </Field>
               </div>
             </div>
 
@@ -508,7 +511,7 @@
                 :placeholder="param.placeholder || ''"
                 :data-testid="`paramschema-set-value-${param.name}`"
               />
-              <input
+              <Input
                 v-else-if="param.type === 'string'"
                 :id="'paramschema-set-value-' + param.name"
                 v-model="setForm.values[param.name]"
@@ -517,7 +520,7 @@
                 :placeholder="param.placeholder || ''"
                 :data-testid="`paramschema-set-value-${param.name}`"
               />
-                <input
+                <Input
                   v-else-if="param.type === 'number'"
                   :id="'paramschema-set-value-' + param.name"
                   v-model.number="setForm.values[param.name]"
@@ -682,7 +685,7 @@
                 rows="2"
                 :data-testid="`paramschema-validate-value-${param.name}`"
               />
-              <input
+              <Input
                 v-else-if="param.type === 'string'"
                 :id="'paramschema-validate-value-' + param.name"
                 v-model="validateValues[param.name]"
@@ -690,7 +693,7 @@
                 class="w-full rounded-lg border border-input bg-background px-3 py-2 text-sm"
                 :data-testid="`paramschema-validate-value-${param.name}`"
               />
-              <input
+              <Input
                 v-else-if="param.type === 'number'"
                 :id="'paramschema-validate-value-' + param.name"
                 v-model.number="validateValues[param.name]"
@@ -765,6 +768,8 @@ import Checkbox from '../components/ui/Checkbox.vue'
 import CardHeader from '../components/ui/CardHeader.vue'
 import AppSelect from '../components/shared/AppSelect.vue'
 import Button from '../components/ui/Button.vue'
+import Field from '../components/ui/Field.vue'
+import Input from '../components/ui/Input.vue'
 import Tabs from 'primevue/tabs'
 import TabList from 'primevue/tablist'
 import Tab from 'primevue/tab'
