@@ -268,6 +268,12 @@ async def test_seeded_governance_shape_routes_high_risk_into_review() -> None:
 
     result = await compiled.ainvoke(initial_state, config)
 
+    # The human-review node is a HITL gate: it pauses the run BEFORE its body
+    # executes, so it never produces an artifact. The observable contract for
+    # the high-risk route is that the run does NOT fall through to Open PR, and
+    # that the seeded conditional edges resolve to ``review``. The pre-seeded
+    # ``output`` stands in for the PR Risk Scorer's own model output (the stub
+    # agent nodes cannot call a model in this unit context).
     node_ids = [artifact["node_id"] for artifact in result["artifacts"]]
     review_id = str(seed_demo_module.demo_node_id(seed_demo_module.DEMO_PIPELINE_NAME, "review"))
     open_pr_id = str(seed_demo_module.demo_node_id(seed_demo_module.DEMO_PIPELINE_NAME, "open_pr"))
@@ -277,6 +283,9 @@ async def test_seeded_governance_shape_routes_high_risk_into_review() -> None:
     interrupts = result.get("__interrupt__") or []
     assert any(review_id in str(getattr(item, "value", item)) for item in interrupts), result
     assert open_pr_id not in node_ids
+    seeded_risk_edges = [{"condition_expression": edge.condition_expression, "target": edge.target} for edge in seed_demo_module._GOVERNANCE_PIPELINE.edges if edge.source == "risk" and edge.edge_type == "conditional"]
+    router = _make_conditional_router(seeded_risk_edges, [], None, source="risk")
+    assert router({"output": {"risk_score": 0.9}}) == "review"
 
 
 async def test_seeded_governance_shape_routes_low_risk_straight_to_open_pr() -> None:
