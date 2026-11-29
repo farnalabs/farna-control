@@ -47,10 +47,11 @@ def _prim(
     content_json: dict[str, Any] | None = None,
     deleted_at: str | None = None,
     status: str | None = None,
+    organisation_id: uuid.UUID = _ORG_ID,
 ) -> LibraryPrimitive:
     return LibraryPrimitive(
         id=pid,
-        organisation_id=_ORG_ID,
+        organisation_id=organisation_id,
         source=source,
         primitive_type=primitive_type,
         name=name,
@@ -642,16 +643,71 @@ class TestFindLiveInstallForSlug:
     """
 
     async def test_statement_matches_source_and_slug_not_just_collection_id(self) -> None:
-        primitive = _prim(uuid.uuid4(), source="farna_control", slug="prd-to-requirements")
+        tenant_org = uuid.uuid4()
+        primitive = _prim(
+            uuid.uuid4(),
+            source="farna_control",
+            slug="prd-to-requirements",
+            organisation_id=tenant_org,
+        )
         session = MagicMock()
         execute_result = MagicMock()
+        execute_result.scalars.return_value.all.return_value = [uuid.uuid4()]
         execute_result.scalars.return_value.first.return_value = None
         session.execute = AsyncMock(return_value=execute_result)
 
-        await install_mod._find_live_install_for_slug(session, _ORG_ID, primitive)
+        await install_mod._find_live_install_for_slug(session, tenant_org, primitive)
 
-        statement = session.execute.await_args.args[0]
-        sql = str(statement)
-        assert "library_primitives.slug" in sql
-        assert "library_primitives.source" in sql
-        assert "library_primitives.organisation_id" in sql
+        lineage_statement = session.execute.await_args_list[0].args[0]
+        lineage_sql = str(lineage_statement)
+        assert "library_primitives.slug" in lineage_sql
+        assert "library_primitives.source" in lineage_sql
+        assert "library_primitives.organisation_id" in lineage_sql
+
+        install_statement = session.execute.await_args_list[-1].args[0]
+        install_sql = str(install_statement)
+        assert "collection_install.organisation_id" in install_sql
+        assert "collection_install.collection_id" in install_sql
+
+    async def test_builtin_lineage_is_read_under_the_sentinel_rls_context(self) -> None:
+        """The built-in primitive rows live under the sentinel org, so the
+        lineage id read must switch RLS to it and restore the org afterwards —
+        a read under the installing org's context hides them on NOBYPASSRLS."""
+        tenant_org = uuid.uuid4()
+        primitive = _prim(
+            uuid.uuid4(),
+            source="farna_control",
+            slug="simplest-workflow",
+            organisation_id=install_mod.BUILTIN_ORG_ID,
+        )
+        session = MagicMock()
+        execute_result = MagicMock()
+        execute_result.scalars.return_value.all.return_value = [uuid.uuid4()]
+        execute_result.scalars.return_value.first.return_value = None
+        session.execute = AsyncMock(return_value=execute_result)
+
+        with patch.object(install_mod, "set_rls_org", new=AsyncMock()) as set_rls:
+            await install_mod._find_live_install_for_slug(session, tenant_org, primitive)
+
+        assert [call.args[1] for call in set_rls.await_args_list] == [
+            install_mod.BUILTIN_ORG_ID,
+            tenant_org,
+        ]
+
+    async def test_returns_none_when_the_lineage_has_no_rows(self) -> None:
+        tenant_org = uuid.uuid4()
+        primitive = _prim(
+            uuid.uuid4(),
+            source="farna_control",
+            slug="unknown-item",
+            organisation_id=tenant_org,
+        )
+        session = MagicMock()
+        execute_result = MagicMock()
+        execute_result.scalars.return_value.all.return_value = []
+        session.execute = AsyncMock(return_value=execute_result)
+
+        result = await install_mod._find_live_install_for_slug(session, tenant_org, primitive)
+
+        assert result is None
+        assert session.execute.await_count == 1

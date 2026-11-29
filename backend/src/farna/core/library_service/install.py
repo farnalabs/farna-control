@@ -1189,18 +1189,44 @@ async def _find_live_install_for_slug(
     cannot see an install of a DIFFERENT version of the same library item — a
     distinct row with its own id — which let a second version install as a new
     pipeline instead of answering the documented 422. The install lineage is
-    the ``(organisation, source, slug)`` tuple, so this lookup joins the
-    install's referenced primitive and matches on it.
+    the ``(organisation, source, slug)`` tuple.
+
+    The two sides of that lineage live under DIFFERENT RLS contexts for a
+    built-in item: the install row belongs to the installing org, while the
+    lineage's ``library_primitives`` rows are persisted under the sentinel org
+    (``_persist_collection_row``). A single join under the org context would
+    hide the sentinel rows on the NOBYPASSRLS production role and silently
+    return ``None`` for every built-in item — turning a repeat install into a
+    409 and a different version into a second pipeline. So the lineage ids are
+    read under the primitive's OWNING org context, then the install rows are
+    matched against them under the installing org's context.
     """
-    existing_stmt = (
-        select(CollectionInstall)
-        .join(LibraryPrimitive, LibraryPrimitive.id == CollectionInstall.collection_id)
-        .where(
-            CollectionInstall.organisation_id == org_id,
-            LibraryPrimitive.organisation_id == primitive.organisation_id,
-            LibraryPrimitive.source == primitive.source,
-            LibraryPrimitive.slug == primitive.slug,
+    lineage_org = primitive.organisation_id
+    switched = lineage_org == BUILTIN_ORG_ID
+    if switched:
+        await set_rls_org(session, BUILTIN_ORG_ID)
+    try:
+        lineage_ids = list(
+            (
+                await session.execute(
+                    select(LibraryPrimitive.id).where(
+                        LibraryPrimitive.organisation_id == lineage_org,
+                        LibraryPrimitive.source == primitive.source,
+                        LibraryPrimitive.slug == primitive.slug,
+                    )
+                )
+            )
+            .scalars()
+            .all()
         )
+    finally:
+        if switched:
+            await set_rls_org(session, org_id)
+    if not lineage_ids:
+        return None
+    existing_stmt = select(CollectionInstall).where(
+        CollectionInstall.organisation_id == org_id,
+        CollectionInstall.collection_id.in_(lineage_ids),
     )
     return (await session.execute(existing_stmt)).scalars().first()
 

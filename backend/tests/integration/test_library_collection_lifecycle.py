@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import uuid
 from typing import Any
+from unittest.mock import AsyncMock, patch
 
 import pytest
 import pytest_asyncio
@@ -29,6 +30,7 @@ from farna.api.routes.library import (
     onboarding_pipeline_endpoint,
 )
 from farna.auth.jwt import TenantPrincipal
+from farna.core.library_service import install as install_mod
 from farna.core.library_service._seed_data import BUILTIN_ORG_ID
 from farna.core.library_service.grant import grant_collection_agents
 from farna.core.library_service.install import (
@@ -1290,6 +1292,91 @@ async def test_onboarding_install_materialises_the_builtin_workflow_graph(
             {"oid": str(org)},
         )
         assert count_row.scalar_one() == 1
+
+
+async def test_onboarding_install_idempotency_under_enforced_rls(
+    farna_control_app_engine: AsyncEngine,
+    org: uuid.UUID,
+    user: uuid.UUID,
+    model_backend: uuid.UUID,
+) -> None:
+    """FAR-2838 finding 1: built-in idempotency holds on the real app role.
+
+    ``db_engine``/``db_session`` are the testcontainer SUPERUSER (BYPASSRLS), so
+    the idempotency round-trip above cannot catch the install-lineage lookup
+    reading the sentinel ``library_primitives`` rows under the installing org's
+    RLS context — where the production ``farna_control_app`` (NOBYPASSRLS) role
+    sees none and the lookup silently returns ``None``. On that role a repeat
+    install of a built-in must still answer ``already_installed`` and a
+    different version must take the 422 path instead of installing a second
+    pipeline.
+    """
+    app_factory = async_sessionmaker(farna_control_app_engine, expire_on_commit=False)
+
+    # First install under the RLS-enforced role.
+    async with app_factory() as app_session, app_session.begin():
+        await set_rls_org(app_session, org)
+        first = await install_library_item(
+            app_session,
+            org,
+            user,
+            _SIMPLEST_WORKFLOW_ID,
+            pipeline_name="RLS Pipeline",
+        )
+    assert first.already_installed is False
+    install_id = first.install.install_id
+
+    # Repeat the SAME version → idempotent 200 (no second pipeline).
+    async with app_factory() as app_session, app_session.begin():
+        await set_rls_org(app_session, org)
+        again = await install_library_item(
+            app_session,
+            org,
+            user,
+            _SIMPLEST_WORKFLOW_ID,
+            pipeline_name="RLS Pipeline",
+        )
+    assert again.already_installed is True
+    assert again.install.install_id == install_id
+
+    # A DIFFERENT version of the same slug → the documented 422 path. The
+    # resolver never surfaces a second version of a built-in, so pin the
+    # different-version primitive at the module boundary; the lineage lookup is
+    # the code under test. The exception rolls the transaction back (no second
+    # sentinel row, no second pipeline).
+    newer = LibraryPrimitive(
+        id=uuid.uuid4(),
+        organisation_id=BUILTIN_ORG_ID,
+        source="farna_control",
+        primitive_type="workflow",
+        name="Simplest Workflow",
+        slug="simplest-workflow",
+        description="Simplest Workflow description",
+        author="Farna Control",
+        version="2.0",
+        content_json={
+            "nodes": [{"id": "spec-implementer", "agent": "spec-implementer"}],
+            "edges": [],
+            "entry": "spec-implementer",
+        },
+    )
+
+    async def _install_newer_version() -> None:
+        async with app_factory() as app_session, app_session.begin():
+            await set_rls_org(app_session, org)
+            await install_library_item(app_session, org, user, newer.id, pipeline_name="RLS Pipeline v2")
+
+    with (
+        patch.object(install_mod, "_resolve_visible_primitive", new=AsyncMock(return_value=newer)),
+        pytest.raises(CollectionInstallError, match="already installed"),
+    ):
+        await _install_newer_version()
+
+    # Exactly one install exists for the org — no duplicate pipeline.
+    async with app_factory() as app_session, app_session.begin():
+        await set_rls_org(app_session, org)
+        installs = (await app_session.execute(select(CollectionInstall).where(CollectionInstall.organisation_id == org))).scalars().all()
+    assert len(installs) == 1
 
 
 # ---------------------------------------------------------------------------
