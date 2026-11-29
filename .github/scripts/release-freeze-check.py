@@ -32,7 +32,7 @@ FAR-2326 - why the detail and the `stale` flag exist:
   merge queue silently stops merging. On 2026-11-02/03 the marker survived a
   release that failed 4x on an unrelated CI flag: ~12 hours with 20 approved
   green PRs waiting, while every merge-queue run still concluded `success`
-  (the queue job was skipped). A halted queue must not be indistinguishable
+  (the train jobs were skipped). A halted queue must not be indistinguishable
   from a healthy idle one, so the age travels with the verdict.
 
   The age is measured from the marker's COMMIT stamp
