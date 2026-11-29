@@ -2105,7 +2105,12 @@ def test_attach_no_output_transient_signal_handles_unknown_and_non_positive_budg
 def test_no_output_message_worst_case_fits_the_write_cap_in_full():
     """FAR-2929: the longest classified cause, a 200-char sandbox id and every
     section full still fit under 5000 — so the read-back section is not clipped
-    by the terminal write, and the clearance survives the longer capped prefix."""
+    by the terminal write, and the clearance survives the longer capped prefix.
+
+    It also pins each section's EXACT retained width to a hard-coded literal, so
+    the worst-case arithmetic holds against the shipped caps and not against
+    whatever constants the code happens to carry: a widened cap would push the
+    message over 5000 (or overflow a 2049-char section run) and fail here."""
     from farna.core.pipeline_engine.executor import _sanitize_detail
     from farna.core.pipeline_engine.node_runner import _build_no_output_message
     from farna.core.pipeline_engine.retry_policy import NO_OUTPUT_TRANSIENT_ATTEMPT_CAP, _attempt_capped_failure_detail
@@ -2125,6 +2130,17 @@ def test_no_output_message_worst_case_fits_the_write_cap_in_full():
     # The over-long sandbox id is bounded to the documented cap.
     assert f"sandbox id: {sandbox_id[:_NO_OUTPUT_SANDBOX_ID_MAX]}" in message
     assert sandbox_id not in message
+    # Each section retains EXACTLY its literal cap: the run of the section's own
+    # filler is at the cap and one character longer is absent. This pins the caps
+    # to numbers independent of the module constants (which an edit would move).
+    assert "l" * 832 in message
+    assert "l" * 833 not in message
+    assert "s" * 768 in message
+    assert "s" * 769 not in message
+    assert "z" * 2048 in message
+    assert "z" * 2049 not in message
+    assert "y" * 256 in message
+    assert "y" * 257 not in message
     # The WHOLE diagnostic, read-back included, survives the shorter stock prefix.
     prefix = "Sandbox node failed (transient) after retries exhausted: "
     assert _sanitize_detail(prefix + message, limit=5000) == prefix + message
@@ -2137,24 +2153,33 @@ def test_no_output_message_worst_case_fits_the_write_cap_in_full():
     )
     assert "--- output.json read" in capped
     assert capped.endswith("y" * 256)
+    assert not capped.endswith("y" * 257)
 
 
 @pytest.mark.parametrize(
-    ("kwarg", "cap"),
+    ("kwarg", "cap", "constant"),
     [
-        ("log_tail", _NO_OUTPUT_LOG_TAIL),
-        ("stderr_raw", _NO_OUTPUT_STDERR_TAIL),
-        ("stdout_raw", _NO_OUTPUT_STDOUT_TAIL),
-        ("read_raw", _NO_OUTPUT_RAW_SNIPPET),
+        ("log_tail", 832, _NO_OUTPUT_LOG_TAIL),
+        ("stderr_raw", 768, _NO_OUTPUT_STDERR_TAIL),
+        ("stdout_raw", 2048, _NO_OUTPUT_STDOUT_TAIL),
+        ("read_raw", 256, _NO_OUTPUT_RAW_SNIPPET),
     ],
 )
-def test_no_output_cap_boundaries_keep_a_marker_just_inside_and_drop_it_just_outside(kwarg, cap):
-    """FAR-2929: pin each section's EXACT cap. A marker that starts exactly at
-    the retained window's first char survives; one char later it is dropped.
-    This is cap-sensitive: with the old (wrong) caps the "just outside" marker
-    would still fall inside a wider window and appear — the test would fail."""
+def test_no_output_cap_boundaries_keep_a_marker_just_inside_and_drop_it_just_outside(kwarg, cap, constant):
+    """FAR-2929: pin each section's EXACT retained window against a hard-coded
+    literal, never the module constant the test is meant to guard. Reading the
+    expectation from the same constant would make an edit to a cap silently edit
+    the expectation too, so the test could not fail on an old/wrong cap.
+
+    A marker that starts exactly at the retained window's first char survives;
+    one char later the window starts past it and the marker is dropped. The
+    section is built from the *literal* cap, so editing the constant changes only
+    the production code and this assertion fails: a wider window keeps the
+    "just outside" marker, a narrower one drops the "just inside" marker."""
     from farna.core.pipeline_engine.node_runner import _build_no_output_message
 
+    # The literal is the pinned expectation; the real constant must match it.
+    assert constant == cap
     marker = f"<<{kwarg}-cap-boundary>>"
 
     def _section(*, inside: bool) -> str:
