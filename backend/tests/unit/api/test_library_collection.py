@@ -518,6 +518,8 @@ class TestCollectionInstallIsNotGated:
     """
 
     def test_install_succeeds_with_the_flag_disabled(self) -> None:
+        from farna.core.library_service.runnability import Readiness
+
         client, _ = _build_client_flag(_principal(), enabled=False)
         mock_install = _make_install_record()
         with (
@@ -527,9 +529,9 @@ class TestCollectionInstallIsNotGated:
                 return_value=mock_install,
             ),
             patch(
-                "farna.api.routes.library.compute_runnable",
+                "farna.api.routes.library.compute_readiness",
                 new_callable=AsyncMock,
-                return_value=True,
+                return_value=Readiness(runnable=True, unmet=[]),
             ),
             _patch_no_newer_version(),
         ):
@@ -572,6 +574,8 @@ class TestCollectionInstallIsNotGated:
         organisation with no ``feature_overrides`` entry looks like, and it keeps
         this unit test off the database.
         """
+        from farna.core.library_service.runnability import Readiness
+
         client, _ = _build_client_default_flags(_principal())
         mock_install = _make_install_record()
         with (
@@ -587,9 +591,9 @@ class TestCollectionInstallIsNotGated:
                 return_value=mock_install,
             ),
             patch(
-                "farna.api.routes.library.compute_runnable",
+                "farna.api.routes.library.compute_readiness",
                 new_callable=AsyncMock,
-                return_value=True,
+                return_value=Readiness(runnable=True, unmet=[]),
             ),
             _patch_no_newer_version(),
         ):
