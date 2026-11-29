@@ -1028,8 +1028,8 @@ The HITL budget is AGGREGATE per identity (JWT user, API-key prefix, or IP) acro
 Both modes run the same bundled stack on PostgreSQL 16, the lowest tested major.
 PostgreSQL (tested server versions 16, 17 and 18) is the only supported runtime
 database engine. SQLite is used only by the automated test suite and is not a
-deployment backend (ADR 068; ADR 070,
-`adr/070-supported-postgresql-range.md`, defines the tested range).
+deployment backend (ADR 068; ADR 071,
+`adr/071-supported-postgresql-range.md`, defines the tested range).
 
 ### Docker Compose
 

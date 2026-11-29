@@ -258,8 +258,8 @@ grows with run history.
 ## Supported Databases
 
 Farna Control supports PostgreSQL 16, 17 and 18. **This is the authoritative
-statement of the supported version range**; ADR 070
-(`adr/070-supported-postgresql-range.md`) defines it and amends ADR 068, which
+statement of the supported version range**; ADR 071
+(`adr/071-supported-postgresql-range.md`) defines it and amends ADR 068, which
 establishes PostgreSQL as the only supported engine. The nightly PostgreSQL
 supported-version matrix (`.github/workflows/postgres-version-matrix.yml`)
 runs the schema, Alembic-migration and integration suites against each of 16,
@@ -273,7 +273,11 @@ The bundled Docker Compose stack ships PostgreSQL 16 (the lowest tested major)
 and the native installer bundles PostgreSQL 16, so a self-hosted deployment may
 point `DATABASE_URL` at any PostgreSQL server in the 16–18 range (including a
 managed 17 or 18 instance) without standing up a second database engine. Majors
-newer than 18 are untested and not yet supported.
+newer than 18 are untested and not yet supported. The bundled `pg_dump` and
+`psql` client is PostgreSQL 16 as well, so pointing at an external 17 or 18
+server needs a matching client major: the backup and pre-upgrade snapshot paths
+refuse an older client with an actionable message rather than producing a
+partial dump.
 
 | Database | Version | Status | Production Ready | Notes |
 |----------|---------|--------|-----------------|-------|
@@ -285,8 +289,8 @@ newer than 18 are untested and not yet supported.
 ### Why only PostgreSQL
 
 PostgreSQL is the only supported runtime database engine (ADR 068). The
-supported server versions are 16, 17 and 18 (ADR 070,
-`adr/070-supported-postgresql-range.md`).
+supported server versions are 16, 17 and 18 (ADR 071,
+`adr/071-supported-postgresql-range.md`).
 
 - **The tenant boundary is PostgreSQL row-level security.** RLS is what isolates
   one organisation's rows from another's. SQLite (test-only) has no equivalent, so

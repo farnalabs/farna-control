@@ -117,18 +117,18 @@ def test_configuration_reference_drops_the_single_major_claim_and_links_out() ->
     assert "(./system-requirements.md)" in text
 
 
-def test_system_requirements_cites_adr_070_for_the_range() -> None:
+def test_system_requirements_cites_adr_071_for_the_range() -> None:
     text = _read(_SYSTEM_REQUIREMENTS)
-    assert "070-supported-postgresql-range.md" in text
-    assert "ADR 070" in text
+    assert "071-supported-postgresql-range.md" in text
+    assert "ADR 071" in text
     assert "ADR 068" in text
     assert "amends ADR 068" in text
 
 
-def test_configuration_reference_cites_adr_070_for_the_range() -> None:
+def test_configuration_reference_cites_adr_071_for_the_range() -> None:
     text = _read(_CONFIGURATION_REFERENCE)
-    assert "070-supported-postgresql-range.md" in text
-    assert "ADR 070" in text
+    assert "071-supported-postgresql-range.md" in text
+    assert "ADR 071" in text
     assert "ADR 068" in text
 
 
