@@ -379,10 +379,14 @@ def _node_started_policy_allows(row: Any) -> tuple[bool, str]:
     """Does the pipeline ``retry_policy`` permit a worker-loss re-run (M1)?
 
     Never-retry veto, matching the sibling legs' vocabulary (FAR-733/1088):
-    an absent/malformed policy, or an explicit empty ``on`` (the ``{}``
-    column default and the FAR-525 GUI's inert no-op panel save), is NOT a
-    never-retry decision — it falls through to the handback's sanctioned
-    default requeue (FAR-1626's per-pipeline control is not implemented yet).
+    an absent/malformed policy, or the empty ``{}`` column default (no
+    policy object at all), is NOT a never-retry decision — it falls through
+    to the handback's sanctioned default requeue (FAR-1626's per-pipeline
+    control is not implemented yet). ANY non-empty policy — including an
+    explicit empty ``on`` (the FAR-525 GUI's inert no-op panel save) and one
+    with no ``max_retries`` key at all — is a budget: it is bounded by the
+    shared ``1 + max_retries`` ceiling (an absent budget reads as ``0``, one
+    execution), which refuses a re-run once that execution is consumed.
     A NON-EMPTY ``on`` that covers neither the failure class (the handback's
     own terminal spelling, ``harness.worker_lost``) nor the stall class (the
     executor-death outcome the nodeless sibling maps to) forbids the re-run,
@@ -406,15 +410,21 @@ def _node_started_policy_allows(row: Any) -> tuple[bool, str]:
     on = policy.get("on")
     if not (isinstance(on, list) and on):
         # No event COVERAGE declared, so the coverage veto does not apply —
-        # but an EXPLICIT ``max_retries`` is still a budget, and
+        # but ANY non-empty policy is still a budget, and
         # ``farna.core.retry_budget`` is the one authority on it: the GUI's
-        # saved "no retries" panel (``{"on": [], "max_retries": 0}``) and any
-        # ``{"max_retries": N}`` authorise ``1 + N`` executions of the graph.
-        # The sibling zero-node gate already refuses at the same ceiling
+        # saved "no retries" panel (``{"on": [], "max_retries": 0}``), any
+        # ``{"max_retries": N}``, and a policy with no ``max_retries`` key at
+        # all (``{"on": []}``, ``{"on": None}``, ``{"backoff_schedule": ...}``)
+        # authorise ``1 + max_retries`` executions of the graph — an absent
+        # budget normalises to ``0`` (one execution). ``retry_budget_exhausted``
+        # returns False only for an absent/empty policy, which the guard above
+        # already excluded, so it is called UNCONDITIONALLY here. Gating it on
+        # ``"max_retries" in policy`` let a policy without that key grant one
+        # fresh re-execution per worker restart, forever — exactly the mismatch
+        # the sibling zero-node gate refuses
         # (``cron_helpers._policy_allows_nodeless_redispatch``: "ANY non-empty
-        # policy is a budget"), so without this read the node-started arm
-        # granted one fresh re-execution per worker restart, forever.
-        if "max_retries" in policy and retry_budget_exhausted(
+        # policy is a budget").
+        if retry_budget_exhausted(
             policy,
             execution_attempt_count=getattr(row, "execution_attempt_count", 0),
         ):

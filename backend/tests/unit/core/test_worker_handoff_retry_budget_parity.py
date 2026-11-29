@@ -98,6 +98,12 @@ class TestParityWithTheSiblingBudgetPath:
             ({"max_retries": 0}, 1),
             ({"max_retries": 2}, 2),
             ({"max_retries": 2}, 3),
+            ({"on": []}, 0),
+            ({"on": []}, 1),
+            ({"on": None}, 0),
+            ({"on": None}, 1),
+            ({"backoff_schedule": {"initial_seconds": 1}}, 0),
+            ({"backoff_schedule": {"initial_seconds": 1}}, 1),
         ],
     )
     def test_node_started_gate_agrees_with_the_zero_node_gate(self, policy: dict[str, object], consumed: int) -> None:
@@ -112,12 +118,20 @@ class TestParityWithTheSiblingBudgetPath:
 class TestExistingContractsUnchanged:
     """The pinned arms keep their verdicts."""
 
-    def test_empty_on_without_an_explicit_budget_is_still_not_a_veto(self) -> None:
-        """The GUI's inert no-op save carries no budget: unchanged contract."""
-        ok, reason = _node_started_policy_allows(_row(retry_policy={"on": []}))
+    def test_empty_on_without_an_explicit_budget_reads_as_one_execution(self) -> None:
+        """A non-empty policy with no ``max_retries`` key is still a budget.
 
-        assert ok is True
-        assert reason == ""
+        An absent ``max_retries`` normalises to ``0`` (one execution), so the
+        first execution is allowed and a second is refused — matching the
+        sibling zero-node gate rather than granting unbounded re-execution.
+        """
+        first, first_reason = _node_started_policy_allows(_row(retry_policy={"on": []}, execution_attempt_count=0))
+        second, second_reason = _node_started_policy_allows(_row(retry_policy={"on": []}, execution_attempt_count=1))
+
+        assert first is True
+        assert first_reason == ""
+        assert second is False
+        assert "budget" in second_reason
 
     def test_no_policy_at_all_is_still_unbounded(self) -> None:
         for policy in (None, {}):
