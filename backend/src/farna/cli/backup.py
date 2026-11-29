@@ -887,6 +887,23 @@ def _live_launcher_holder(data_dir: Path) -> Any | None:
     return holder if _pid_alive(holder.pid) else None
 
 
+def _refuse_if_a_backup_is_reading(data_dir: Path) -> None:
+    """Refuse a restore BEFORE anything is stopped while a backup reads.
+
+    A coexisting backup holds no flock (FAR-2942), so stopping the serving
+    launcher and then taking the flock would let the restore rewrite the
+    database and the data dir underneath a dump that is still running. The
+    data-dir lock enforces the same exclusion, but only after the launcher is
+    already stopped; checking here keeps a running launcher running.
+    """
+    from farna.launcher.supervisor import LOCK_SUFFIX, _live_readers
+
+    readers = _live_readers(data_dir.parent / (data_dir.name + LOCK_SUFFIX))
+    if readers:
+        names = ", ".join(f"PID {reader.pid}" for reader in readers)
+        raise click.ClickException(f"Refusing to restore: a backup is still reading {data_dir} ({names}). Wait for the backup to finish, then retry.")
+
+
 def _stop_launcher_writers(data_dir: Path) -> bool:
     """Stop a LIVE launcher so the restore owns the database (FAR-2667).
 
@@ -2342,6 +2359,10 @@ def _run_restore(opts: _RestoreOptions) -> None:
     completed = False
     try:
         if opts.data_dir is not None:
+            # FAR-2942: a coexisting backup holds no flock, so refuse BEFORE
+            # stopping the launcher rather than leaving it stopped and then
+            # discovering a dump is still reading the dir.
+            _refuse_if_a_backup_is_reading(opts.data_dir)
             # FAR-2667 item 5: a VIABLE restore stops the writers itself (it
             # never asks the operator to remember a stop) and leaves them
             # stopped. This runs only after the read-only verification above,

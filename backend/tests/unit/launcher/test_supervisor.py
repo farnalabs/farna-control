@@ -41,7 +41,10 @@ from farna.launcher.supervisor import (
     _children_of,
     _coexisting_lock_is_safe,
     _is_postgres_process,
+    _live_readers,
     _read_lock_holder,
+    _reader_is_live,
+    _readers_dir,
     _shim_should_abandon,
     child_shim_argv,
     collect_status,
@@ -626,15 +629,21 @@ def test_lock_refuses_a_backup_acquire_when_the_serve_record_is_not_live(tmp_pat
         serve.release()
 
 
-def test_only_a_live_serve_holder_licenses_a_coexisting_acquire() -> None:
+def test_only_a_live_serve_holder_licenses_a_coexisting_acquire(monkeypatch: pytest.MonkeyPatch) -> None:
     """The coexistence rule itself, on every platform (no flock needed).
 
     Required for the pair AND for a proven-live holder: a ``serve`` record
     whose process is gone, a non-reader requester, or a non-serving holder all
     refuse, so the matrix can only ever widen the reader's case.
     """
-    live = LockHolder(pid=os.getpid(), mode="serve", acquired_at=1.0)
+    # A verifiable start-time identity is now required for coexistence; stub the
+    # platform seam so this test means the same thing on every OS.
+    monkeypatch.setattr(supervisor_module, "read_proc_starttime", lambda pid: 4242 if pid == os.getpid() else None)
+    live = LockHolder(pid=os.getpid(), mode="serve", acquired_at=1.0, starttime=4242)
     assert _coexisting_lock_is_safe("backup", live) is True
+    # A legacy record without an identity token cannot license a lock-free
+    # reader: PID liveness alone cannot rule out PID reuse.
+    assert _coexisting_lock_is_safe("backup", LockHolder(pid=os.getpid(), mode="serve", acquired_at=1.0)) is False
     # Every mutating/other requester still collides with the serving launcher.
     assert _coexisting_lock_is_safe("restore", live) is False
     assert _coexisting_lock_is_safe("start", live) is False
@@ -658,7 +667,10 @@ def test_lock_shares_the_held_flock_only_for_an_allowed_pair(monkeypatch: pytest
     data_dir = tmp_path / "data"
     data_dir.mkdir()
     lock_path = data_dir.parent / (data_dir.name + ".lock")
-    lock_path.write_text(json.dumps({"pid": os.getpid(), "mode": "serve", "acquired_at": 1.0}), encoding="utf-8")
+    lock_path.write_text(json.dumps({"pid": os.getpid(), "mode": "serve", "acquired_at": 1.0, "starttime": 4242}), encoding="utf-8")
+    # A verifiable identity is required for coexistence; stub the seam so the
+    # held record reads as a live launcher on every platform.
+    monkeypatch.setattr(supervisor_module, "read_proc_starttime", lambda pid: 4242 if pid == os.getpid() else None)
 
     def _flock_always_held(_fd: int, _op: int) -> None:
         raise OSError("held by the stubbed kernel")
@@ -680,6 +692,96 @@ def test_lock_shares_the_held_flock_only_for_an_allowed_pair(monkeypatch: pytest
 
     with pytest.raises(DataDirLockError):
         DataDirLock(data_dir, mode="restore").acquire()
+
+
+@requires_posix
+def test_lock_refuses_a_restore_while_a_coexisting_backup_is_reading(tmp_path: Path) -> None:
+    """FAR-2942: a shared reader's presence blocks a mutating acquire.
+
+    A lock-free backup takes no flock, so a restore used to stop the launcher,
+    take the flock and rewrite the database mid-dump. The reader-presence
+    registry closes that: restore refuses while the backup is still reading, and
+    succeeds once it has released.
+    """
+    data_dir = tmp_path / "data"
+    data_dir.mkdir()
+    serve = DataDirLock(data_dir, mode="serve")
+    serve.acquire()
+    backup = DataDirLock(data_dir, mode="backup")
+    try:
+        backup.acquire()
+        # Mimic `restore`: the launcher is stopped (flock released) while the
+        # backup keeps reading with no flock.
+        serve.release()
+        with pytest.raises(DataDirLockError) as excinfo:
+            DataDirLock(data_dir, mode="restore").acquire()
+        assert "coexisting backup" in str(excinfo.value)
+        assert f"PID {os.getpid()}" in str(excinfo.value)
+    finally:
+        backup.release()
+        serve.release()
+    # Once the backup is gone the restore can take the data dir.
+    restore = DataDirLock(data_dir, mode="restore")
+    restore.acquire()
+    restore.release()
+
+
+@requires_posix
+def test_stale_reader_presence_is_pruned_so_restore_is_not_blocked(tmp_path: Path) -> None:
+    """A crashed reader's leftover record must not wedge every future restore."""
+    data_dir = tmp_path / "data"
+    data_dir.mkdir()
+    lock_path = data_dir.parent / (data_dir.name + ".lock")
+    readers = _readers_dir(lock_path)
+    readers.mkdir(parents=True)
+    # A dead PID (above Linux's pid_max) and a partial temp file are ignored.
+    (readers / "dead.json").write_text(json.dumps({"pid": 4_194_305, "mode": "backup", "acquired_at": 1.0, "starttime": 1}), encoding="utf-8")
+    (readers / "corrupt.json").write_text("not json", encoding="utf-8")
+    (readers / "partial.tmp").write_text("{", encoding="utf-8")
+
+    assert _reader_is_live(LockHolder(pid=os.getpid(), mode="backup", acquired_at=1.0)) is True
+    assert _reader_is_live(LockHolder(pid=4_194_305, mode="backup", acquired_at=1.0)) is False
+    assert _live_readers(lock_path) == []
+    assert not (readers / "dead.json").exists()
+    assert not (readers / "corrupt.json").exists()
+    assert (readers / "partial.tmp").exists()
+    # The stale reader no longer blocks a mutating acquire.
+    restore = DataDirLock(data_dir, mode="restore")
+    restore.acquire()
+    restore.release()
+
+
+def test_lock_refuses_when_the_serve_holder_vanishes_before_the_reader_records(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """FAR-2942: record presence, then re-confirm the serve holder.
+
+    If the launcher stops between the safety check and the presence record, a
+    restore may be taking over; the reader must refuse rather than proceed
+    lock-free, and its presence record must not survive the refusal.
+    """
+    import types
+
+    data_dir = tmp_path / "data"
+    data_dir.mkdir()
+    lock_path = data_dir.parent / (data_dir.name + ".lock")
+    lock_path.write_text(json.dumps({"pid": os.getpid(), "mode": "serve", "acquired_at": 1.0, "starttime": 4242}), encoding="utf-8")
+    serve_holder = LockHolder(pid=os.getpid(), mode="serve", acquired_at=1.0, starttime=4242)
+    monkeypatch.setattr(supervisor_module, "read_proc_starttime", lambda pid: 4242 if pid == os.getpid() else None)
+    monkeypatch.setattr(supervisor_module, "supports_posix_file_locking", lambda: True)
+
+    def _flock_always_held(_fd: int, _op: int) -> None:
+        raise OSError("held by the stubbed kernel")
+
+    monkeypatch.setitem(sys.modules, "fcntl", types.SimpleNamespace(LOCK_EX=2, LOCK_NB=4, LOCK_UN=8, flock=_flock_always_held))
+    # First read (safety check) = the live serve holder; second read (after the
+    # presence record is written) = gone, so a restore is taking over.
+    reads = iter([serve_holder, None])
+    monkeypatch.setattr(supervisor_module, "_read_lock_holder", lambda _path: next(reads))
+
+    reader = DataDirLock(data_dir, mode="backup")
+    with pytest.raises(DataDirLockError, match="stopped"):
+        reader.acquire()
+    assert reader.shared_with is None
+    assert _live_readers(lock_path) == []
 
 
 @requires_posix

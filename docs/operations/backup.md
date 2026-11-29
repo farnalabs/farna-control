@@ -258,8 +258,12 @@ Why running alongside the launcher is safe:
   `secrets.json` / `config.env`, plus `tls/`) are small configuration files that
   the launcher does not rewrite while it serves; `state.json` is itself written
   atomically (temp file, fsync, rename), so a reader can never catch it torn;
-- nothing is renamed, moved or deleted in the data dir, and the launcher's lock
-  record is left untouched for the whole run.
+- the only write inside the data dir is the atomic `state.json` rewrite that
+  records the backup timestamp (temp file, fsync, rename, never a torn file);
+  nothing else is renamed, moved or deleted there, and the launcher's lock
+  record is left untouched for the whole run. The backup also records its own
+  presence in a sibling readers registry, so a `restore` refuses while the dump
+  is still running instead of rewriting the database underneath it.
 
 What is refused: the data-dir lock still refuses a backup while a **mutating**
 holder owns the dir — a `farna-control restore` in progress — naming its holder
