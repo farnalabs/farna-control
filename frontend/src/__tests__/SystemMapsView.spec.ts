@@ -46,12 +46,6 @@ const DialogStub = {
   props: ['visible'],
   template: '<div v-if="visible"><slot /></div>',
 }
-const MenuStub = {
-  name: 'Menu',
-  props: ['model'],
-  setup() { return { toggle: () => {} } },
-  template: '<div data-testid="stub-menu" />',
-}
 const InputTextStub = {
   name: 'InputText',
   props: ['modelValue'],
@@ -82,13 +76,34 @@ function mountView() {
       plugins: [i18n],
       stubs: {
         Dialog: DialogStub,
-        Menu: MenuStub,
         InputText: InputTextStub,
         Textarea: TextareaStub,
         FormDialog: FormDialogStub,
       },
     },
   })
+}
+
+type ViewWrapper = ReturnType<typeof mountView>
+
+async function openRowMenu(wrapper: ViewWrapper): Promise<void> {
+  await wrapper.get('[data-testid="system-map-action-map-1"]').trigger('click')
+  await nextTick()
+}
+
+function rowMenuItems(wrapper: ViewWrapper) {
+  return wrapper.findAll('[role="menuitem"]')
+}
+
+function rowMenuLabels(wrapper: ViewWrapper): string[] {
+  return rowMenuItems(wrapper).map((item) => item.text())
+}
+
+async function chooseRowMenuItem(wrapper: ViewWrapper, label: string): Promise<void> {
+  const item = rowMenuItems(wrapper).find((candidate) => candidate.text().includes(label))
+  expect(item, `menu item ${label}`).toBeTruthy()
+  await item!.trigger('click')
+  await flushPromises()
 }
 
 function map(overrides: Record<string, unknown> = {}) {
@@ -280,8 +295,7 @@ describe('SystemMapsView', () => {
     const wrapper = mountView()
     await flushPromises()
 
-    const menu = wrapper.findComponent(MenuStub)
-    expect(menu.props('model')).toEqual([])
+    expect(rowMenuItems(wrapper)).toHaveLength(0)
   })
 
   it('dispatches view, edit, discover and delete from the action menu', async () => {
@@ -298,27 +312,23 @@ describe('SystemMapsView', () => {
     const wrapper = mountView()
     await flushPromises()
 
-    const getCommands = () => wrapper.findComponent(MenuStub).props('model') as Array<Record<string, unknown>>
+    await openRowMenu(wrapper)
+    expect(rowMenuLabels(wrapper)).toHaveLength(4)
 
-    await wrapper.get('[data-testid="system-map-action-map-1"]').trigger('click')
-    const commands = getCommands()
-    expect(commands).toHaveLength(5)
-
-    ;(commands[0].command as () => void)()
-    await flushPromises()
+    await chooseRowMenuItem(wrapper, 'View')
     expect(mockPush).toHaveBeenCalledWith('/system-maps/map-1')
 
-    ;(commands[1].command as () => void)()
-    await flushPromises()
+    await openRowMenu(wrapper)
+    await chooseRowMenuItem(wrapper, 'Edit')
     expect(mockPush).toHaveBeenCalledWith('/system-maps/map-1')
 
-    ;(commands[2].command as () => void)()
-    await flushPromises()
+    await openRowMenu(wrapper)
+    await chooseRowMenuItem(wrapper, 'Discover')
     expect(mockPost).toHaveBeenCalledWith('/api/v1/system-maps/discover', { body: { name: 'Discovered Map one', description: expect.stringContaining('Discovery from') } })
     expect(mockPush).toHaveBeenCalledWith('/system-maps/map-9')
 
-    ;(commands[4].command as () => void)()
-    await flushPromises()
+    await openRowMenu(wrapper)
+    await chooseRowMenuItem(wrapper, 'Delete')
     await wrapper.get('[data-testid="system-map-delete-confirm-btn"]').trigger('click')
     await flushPromises()
     expect(mockDelete).toHaveBeenCalledWith('/api/v1/system-maps/{map_id}', { params: { path: { map_id: 'map-1' } } })
@@ -537,16 +547,13 @@ describe('SystemMapsView', () => {
     const wrapper = mountView()
     await flushPromises()
 
-    await wrapper.get('[data-testid="system-map-action-map-1"]').trigger('click')
-    const commands = wrapper.findComponent(MenuStub).props('model') as Array<Record<string, unknown>>
-
-    ;(commands[2].command as () => void)()
-    await flushPromises()
+    await openRowMenu(wrapper)
+    await chooseRowMenuItem(wrapper, 'Discover')
     expect(wrapper.text()).toContain('discovery offline')
 
     await wrapper.get('[data-testid="error-alert-dismiss"]').trigger('click')
-    ;(commands[4].command as () => void)()
-    await flushPromises()
+    await openRowMenu(wrapper)
+    await chooseRowMenuItem(wrapper, 'Delete')
     await wrapper.get('[data-testid="system-map-delete-confirm-btn"]').trigger('click')
     await flushPromises()
     expect(wrapper.text()).toContain('Could not delete system map')
@@ -599,10 +606,8 @@ describe('SystemMapsView fallback branches', () => {
     const wrapper = mountView()
     await flushPromises()
 
-    await wrapper.get('[data-testid="system-map-action-map-1"]').trigger('click')
-    const commands = wrapper.findComponent(MenuStub).props('model') as Array<Record<string, unknown>>
-    ;(commands[2].command as () => void)()
-    await flushPromises()
+    await openRowMenu(wrapper)
+    await chooseRowMenuItem(wrapper, 'Discover')
 
     expect(mockPush).toHaveBeenCalledWith('/system-maps/map-1')
   })
@@ -617,10 +622,8 @@ describe('SystemMapsView fallback branches', () => {
     const wrapper = mountView()
     await flushPromises()
 
-    await wrapper.get('[data-testid="system-map-action-map-1"]').trigger('click')
-    const commands = wrapper.findComponent(MenuStub).props('model') as Array<Record<string, unknown>>
-    ;(commands[2].command as () => void)()
-    await flushPromises()
+    await openRowMenu(wrapper)
+    await chooseRowMenuItem(wrapper, 'Discover')
 
     expect(wrapper.text()).toContain('Discover')
   })
@@ -705,8 +708,8 @@ describe('SystemMapsView fallback branches', () => {
 
     expect(wrapper.find('[data-testid="system-maps-create"]').exists()).toBe(true)
     expect(wrapper.find('[data-testid="system-maps-read-only"]').exists()).toBe(false)
-    await wrapper.get('[data-testid="system-map-action-map-1"]').trigger('click')
-    expect((wrapper.findComponent(MenuStub).props('model') as unknown[]).length).toBe(5)
+    await openRowMenu(wrapper)
+    expect(rowMenuItems(wrapper)).toHaveLength(4)
   })
 
   it('narrows an open action menu to view-only when authoring access is lost', async () => {
@@ -719,17 +722,17 @@ describe('SystemMapsView fallback branches', () => {
     const wrapper = mountView()
     await flushPromises()
 
-    await wrapper.get('[data-testid="system-map-action-map-1"]').trigger('click')
-    expect((wrapper.findComponent(MenuStub).props('model') as unknown[]).length).toBe(5)
+    await openRowMenu(wrapper)
+    expect(rowMenuItems(wrapper)).toHaveLength(4)
 
     // The entitlement can be revoked while the menu is open; the reactive
     // menu must then expose only the read action and never a mutation.
     store.systemMapsEnabled = false
     await wrapper.vm.$nextTick()
 
-    const model = wrapper.findComponent(MenuStub).props('model') as Array<{ label: string }>
-    expect(model).toHaveLength(1)
-    expect(model[0].label).toBe('View')
+    const labels = rowMenuLabels(wrapper)
+    expect(labels).toHaveLength(1)
+    expect(labels[0]).toBe('View')
   })
 
   it('uses the localized delete fallback for a non-Error rejection', async () => {
@@ -742,10 +745,8 @@ describe('SystemMapsView fallback branches', () => {
     const wrapper = mountView()
     await flushPromises()
 
-    await wrapper.get('[data-testid="system-map-action-map-1"]').trigger('click')
-    const commands = wrapper.findComponent(MenuStub).props('model') as Array<Record<string, unknown>>
-    ;(commands[4].command as () => void)()
-    await flushPromises()
+    await openRowMenu(wrapper)
+    await chooseRowMenuItem(wrapper, 'Delete')
     await wrapper.get('[data-testid="system-map-delete-confirm-btn"]').trigger('click')
     await flushPromises()
 

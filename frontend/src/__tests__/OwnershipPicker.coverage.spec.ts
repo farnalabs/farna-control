@@ -40,13 +40,20 @@ describe('OwnershipPicker behavior', () => {
     await flushPromises()
 
     expect(wrapper.find('span').text()).toContain('Owner')
+    await wrapper.find('button[aria-haspopup="dialog"]').trigger('click')
+    await flushPromises()
     expect(wrapper.text()).toContain('Team One')
     expect(wrapper.text()).toContain('1')
     expect(wrapper.text()).toContain('3')
 
     const buttons = wrapper.findAll('button')
     await buttons.find((button) => button.text().includes('orgwide'))?.trigger('click')
-    await buttons.find((button) => button.text().includes('Team Two'))?.trigger('click')
+    await flushPromises()
+    // Selecting an option closes the menu, so reopen it for the team pick.
+    await wrapper.find('button[aria-haspopup="dialog"]').trigger('click')
+    await flushPromises()
+    const reopened = wrapper.findAll('button')
+    await reopened.find((button) => button.text().includes('Team Two'))?.trigger('click')
     expect(wrapper.emitted('update:modelValue')).toEqual([
       [{ owner_team_id: null, visibility: 'org' }],
       [{ owner_team_id: 't2', visibility: 'team' }],
@@ -61,6 +68,7 @@ describe('OwnershipPicker behavior', () => {
     let resolveRequest!: (value: unknown) => void
     getMock.mockReturnValueOnce(new Promise((resolve) => { resolveRequest = resolve }))
     const loading = mountPicker()
+    await loading.find('button[aria-haspopup="dialog"]').trigger('click')
     expect(loading.text()).toContain('loading_teams')
     resolveRequest({ data: { items: [] }, error: undefined })
     await flushPromises()
@@ -68,11 +76,13 @@ describe('OwnershipPicker behavior', () => {
     getMock.mockResolvedValueOnce({ data: undefined, error: { detail: 'no teams' } })
     const apiError = mountPicker()
     await flushPromises()
+    await apiError.find('button[aria-haspopup="dialog"]').trigger('click')
     expect(apiError.text()).toContain('Failed to load teams')
 
     getMock.mockRejectedValueOnce(new Error('network down'))
     const thrownError = mountPicker()
     await flushPromises()
+    await thrownError.find('button[aria-haspopup="dialog"]').trigger('click')
     expect(thrownError.text()).toContain('network down')
   })
 
