@@ -25,6 +25,7 @@ from farna.api.dependencies import _get_engine, get_db_session, get_plan_context
 from farna.api.main import app
 from farna.api.routes.pipelines import PipelineGraphNode
 from farna.auth.dependencies import (
+    get_current_tenant_user,
     get_current_tenant_user_or_api_key,
     get_current_user,
 )
@@ -100,6 +101,14 @@ def _build_client(principal: AuthenticatedPrincipal) -> tuple[TestClient, AsyncM
     app.dependency_overrides[get_db_session] = override_session
     app.dependency_overrides[_get_engine] = lambda: MagicMock()
     app.dependency_overrides[get_current_user] = lambda: principal
+    app.dependency_overrides[get_current_tenant_user] = lambda: TenantPrincipal(
+        username=principal.username,
+        organisation_id=principal.organisation_id,
+        account_id=principal.account_id,
+        org_role=principal.org_role,
+        is_system_admin=principal.is_system_admin,
+        key_grants=principal.key_grants,
+    )
     # FAR-2682: the library READ routes resolve via the any-credential
     # dependency; both credential stacks share this principal.
     app.dependency_overrides[get_current_tenant_user_or_api_key] = lambda: TenantPrincipal(
@@ -276,6 +285,7 @@ def test_create_lifecycle_map_primitive_returns_403_when_dev_mode_off(client: Te
 
 def test_create_lifecycle_map_primitive_rejects_ordinary_operator(operator_client: TestClient) -> None:
     with (
+        patch("farna.api.routes.library.get_settings", return_value=MagicMock(dev_mode=True)),
         patch("farna.api.routes.library.get_primitive_by_slug", new_callable=AsyncMock, return_value=None),
         patch("farna.api.routes.library.create_library_primitive", new_callable=AsyncMock) as create_mock,
         patch("farna.api.routes.library.set_rls_org", new_callable=AsyncMock),
