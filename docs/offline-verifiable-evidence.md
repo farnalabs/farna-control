@@ -57,17 +57,28 @@ pack:
    `signature`, `verification_key` and the file bytes.
 
 The `GET /api/v1/admin/audit/evidence-pack` endpoint produces a pack over the
-organization's audit chain (gated by `audit_viewer` + `audit.manage`).
+organization's audit chain. A single run's own pack is **run-level truth and is
+available on every tier, including Community** (FAR-2903); it is still gated by
+the existing `audit.manage` permission (an org admin). The multi-run evidence
+**estate** — the compliance evidence index, long-term retention, cross-run
+chaining and assembled/scheduled compliance packs — remains Team-licensed under
+the `audit_evidence` entitlement.
 
 ## Publishing the verification key
 
-The public key is derived from the configured signing key and is published two
+The public key is derived from the instance's signing key and is published three
 ways:
 
 - **In the pack** - the `verification_key` section carries the PEM public key,
   so the artifact is self-describing.
 - **As an endpoint** - `GET /api/v1/admin/audit/verification-key` returns the
   PEM public key and its `key_id` fingerprint.
+- **As a command** - `farna-control evidence public-key` prints the PEM public
+  key, so an operator can hand it to an auditor without copying a secret:
+
+  ```
+  farna-control evidence public-key > verification-key.pem
+  ```
 
 Verification always uses the **caller-supplied, pre-published key**, never the
 one embedded in the artifact. If a pack's embedded key differs from the supplied
@@ -78,24 +89,35 @@ key, verification fails - so a pack cannot be silently re-keyed.
 Given the pack and the public key, verification needs nothing else:
 
 ```
-farna-control evidence verify <pack.json> --public-key <published-key.pem>
+farna-control evidence verify <pack.json> --public-key <verification-key.pem>
 ```
 
 The command exits 0 when the pack is valid and 1 otherwise. `--json` emits the
 per-check breakdown. The command imports no database, Redis or settings - it is
-genuinely offline.
+genuinely offline. Other than fetching the pack and the key, an auditor needs no
+network access, no Farna Control service and no login.
 
 The same check is available programmatically via `verify_evidence_pack`, which
 returns an `OfflineVerificationResult` broken out by check.
 
 ## Key configuration
 
-Signing is disabled by default and **fails closed**: an instance that has not
-opted in cannot emit signed evidence.
+A default install **mints its own signing key on first boot with no manual
+step** (FAR-2903): the native launcher generates an Ed25519 keypair, writes the
+private key to `<data-dir>/evidence-signing-key.pem` with owner-only (`0600`)
+permissions, and points the app at it through the 0600 `config.env`. The key is
+reused on every later boot; it is never logged and never rotated automatically.
 
-- `FARNA_CONTROL_EVIDENCE_SIGNING_KEY` - a PEM-encoded Ed25519 private key. Set it to
-  enable signing; the matching public key is derived and published
-  automatically.
+Signing **fails closed**: if no key can be resolved (for example a container
+install with no launcher and no configured key, or a read-only filesystem where
+the mint cannot be written), the export returns HTTP 503 and no unsigned pack is
+produced.
+
+- `FARNA_CONTROL_EVIDENCE_SIGNING_KEY_FILE` - the path the launcher sets to the
+  minted key file; set it directly to use a key you manage yourself.
+- `FARNA_CONTROL_EVIDENCE_SIGNING_KEY` - a PEM-encoded Ed25519 private key. Set
+  it to override the launcher-minted key; the matching public key is derived and
+  published automatically.
 - `FARNA_CONTROL_EVIDENCE_EXPORTER_IDENTITY` - an optional human-readable identity
   stamped into the signed manifest (defaults to `modulo`).
 

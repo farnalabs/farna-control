@@ -399,7 +399,14 @@ async def _collect_pack_events(settings: Settings, org_id: _UUID) -> tuple[list[
     return events, truncated
 
 
-@router.get("/evidence-pack", dependencies=[require_entitlement("audit_evidence")])
+# FAR-2903: a single run's signed, offline-verifiable pack is run-level truth and
+# is therefore available on EVERY tier, Community included. It keeps the existing
+# ``audit.manage`` permission (the same audit read gate the rest of this router
+# uses) — removing the entitlement widens no role. The ``audit_evidence``
+# entitlement now gates the multi-run ESTATE only (compliance evidence index,
+# long-term retention, cross-run chaining, assembled compliance packs), which
+# remains on the list/batch-detail/export/scan routes below.
+@router.get("/evidence-pack")
 async def evidence_pack_endpoint(
     run_id: str | None = Query(None, max_length=128, description="Optional run id to name in the pack manifest"),
     settings: Settings = Depends(get_settings),
@@ -449,9 +456,13 @@ async def evidence_pack_endpoint(
     return pack
 
 
+# FAR-2903: publishing the PUBLIC verification key for a run-level pack is part of
+# the Community single-run export surface. The existing ``audit.manage`` permission
+# is retained (it gates the audit reads this key serves); only the commercial
+# ``audit_evidence`` entitlement is dropped.
 @router.get(
     "/verification-key",
-    dependencies=[require_entitlement("audit_evidence"), require_permission(_CODE_AUDIT_MANAGE)],
+    dependencies=[require_permission(_CODE_AUDIT_MANAGE)],
 )
 async def verification_key_endpoint() -> dict[str, object]:
     """Publish the org's Ed25519 evidence verification key (public, not secret).

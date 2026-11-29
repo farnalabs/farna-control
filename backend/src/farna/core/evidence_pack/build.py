@@ -58,8 +58,10 @@ def build_evidence_pack(
     event_type, actor_user_id, resource_type, resource_id, payload_json,
     request_id, previous_hash, created_at). ``extra_files`` are additional
     bundle files (path -> bytes); their digests join the manifest's file list.
-    The signing key resolves from ``private_key_pem`` or
-    ``FARNA_CONTROL_EVIDENCE_SIGNING_KEY`` and signing fails closed when neither is set.
+    The signing key resolves from ``private_key_pem``, then
+    ``FARNA_CONTROL_EVIDENCE_SIGNING_KEY``, then the file named by
+    ``FARNA_CONTROL_EVIDENCE_SIGNING_KEY_FILE`` (the launcher mints that file on
+    first boot), and signing fails closed when none is available.
     """
     resolved_key = resolve_signing_key_pem(private_key_pem)
     resolved_created_at = created_at or datetime.now(UTC).isoformat()
