@@ -145,6 +145,10 @@ PERMISSIONS: dict[str, str] = {
     # Listing keys discloses owning-account attribution and is operator-only.
     "api_key.list": "operator",
     "api_key.revoke": "runner",
+    # assistant: every route that writes assistant data (chat sessions, messages,
+    # personal skills, personal context sources) or calls a model. Reads stay
+    # open to any signed-in member.
+    "assistant.use": "runner",
     # metrics
     "metrics.ingest": "viewer",
     # oauth

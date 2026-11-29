@@ -12,6 +12,12 @@ const apiMocks = vi.hoisted(() => ({
   sessionBody: { body: null as Record<string, unknown> | null },
 }))
 
+// These tests cover a signed-in user who may use the assistant.
+vi.mock('../lib/jwt', () => ({
+  decodeJwtPayload: () => ({ org_role: 'runner' }),
+  principalSubject: () => null,
+}))
+
 vi.mock('@/lib/api/client', () => ({
   getAccessToken: vi.fn(() => 'mock-token'),
   getAuthHeaders: vi.fn(() => ({ Authorization: 'Bearer mock-token' })),

@@ -3,7 +3,14 @@ import { mount, flushPromises } from '@vue/test-utils'
 import { setActivePinia, createPinia } from 'pinia'
 import UserAssistantSkillsView from '../views/UserAssistantSkillsView.vue'
 
+// These tests cover a signed-in user who may use the assistant.
+vi.mock('../lib/jwt', () => ({
+  decodeJwtPayload: () => ({ org_role: 'runner' }),
+  principalSubject: () => null,
+}))
+
 vi.mock('../lib/api/client', () => ({
+  getAccessToken: vi.fn(() => 'mock-token'),
   api: {
     GET: vi.fn().mockImplementation(() => {
       return Promise.resolve({ data: [], error: null })

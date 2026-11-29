@@ -13,7 +13,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from farna.api.constants import MSG_THIS_FEATURE_NOT_AVAILABLE
 from farna.api.db_error_handling import handle_db_errors
-from farna.api.dependencies import get_db_session
+from farna.api.dependencies import get_db_session, require_permission
 from farna.api.routes.admin_assistant import (
     SkillCreate,
     SkillResponse,
@@ -47,6 +47,7 @@ from farna.db.rls import bootstrap_read, set_rls_org
 from farna.settings import Settings, get_settings
 
 _CODE_ROUTES_ME = "routes.me"
+_PERMISSION_ASSISTANT_USE = "assistant.use"
 _MSG_ACCOUNT_NOT_FOUND = "Account not found"
 
 
@@ -392,7 +393,7 @@ async def list_user_skills(
 @handle_db_errors("me.create_user_skill")
 async def create_user_skill(
     req: SkillCreate,
-    current_user: TenantPrincipal = Depends(get_current_tenant_user),
+    current_user: TenantPrincipal = require_permission(_PERMISSION_ASSISTANT_USE),
     session: AsyncSession = Depends(get_db_session),
 ) -> SkillResponse:
     try:
@@ -428,7 +429,7 @@ async def create_user_skill(
 async def update_user_skill(
     skill_id: uuid.UUID,
     req: SkillUpdate,
-    current_user: TenantPrincipal = Depends(get_current_tenant_user),
+    current_user: TenantPrincipal = require_permission(_PERMISSION_ASSISTANT_USE),
     session: AsyncSession = Depends(get_db_session),
 ) -> SkillResponse:
     try:
@@ -469,7 +470,7 @@ async def update_user_skill(
 @handle_db_errors("me.delete_user_skill")
 async def delete_user_skill(
     skill_id: uuid.UUID,
-    current_user: TenantPrincipal = Depends(get_current_tenant_user),
+    current_user: TenantPrincipal = require_permission(_PERMISSION_ASSISTANT_USE),
     session: AsyncSession = Depends(get_db_session),
 ) -> None:
     try:
@@ -524,7 +525,7 @@ async def get_user_context_sources(
 async def set_user_context_source(
     source_key: str,
     req: ContextSourceModeUpdate,
-    current_user: TenantPrincipal = Depends(get_current_tenant_user),
+    current_user: TenantPrincipal = require_permission(_PERMISSION_ASSISTANT_USE),
     session: AsyncSession = Depends(get_db_session),
 ) -> list[ContextSourceResponseItem]:
     try:
@@ -565,7 +566,7 @@ async def set_user_context_source(
 )
 @handle_db_errors("me.reset_user_context_sources")
 async def reset_user_context_sources(
-    current_user: TenantPrincipal = Depends(get_current_tenant_user),
+    current_user: TenantPrincipal = require_permission(_PERMISSION_ASSISTANT_USE),
     session: AsyncSession = Depends(get_db_session),
 ) -> list[ContextSourceResponseItem]:
     try:

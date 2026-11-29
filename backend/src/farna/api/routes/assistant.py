@@ -48,7 +48,7 @@ from farna.api.constants import (
     MSG_UNEXPECTED_ERROR_PLEASE_TRY,
 )
 from farna.api.db_error_handling import handle_db_errors, raise_session_contract_error
-from farna.api.dependencies import get_db_session
+from farna.api.dependencies import get_db_session, require_permission
 from farna.api.mcp_tool_registry import build_tool_registry, get_mcp_tool_definitions
 from farna.api.pagination_params import validate_page
 from farna.auth.dependencies import get_current_tenant_user
@@ -67,6 +67,7 @@ from farna.model_backends.base import ModelBackendBase
 from farna.settings import Settings, get_settings
 
 _MSG_SESSION_NOT_FOUND = "Session not found"
+_PERMISSION_ASSISTANT_USE = "assistant.use"
 _CODE_ASSISTANT_DATABASE_ERROR = "assistant.database_error"
 _MSG_DATABASE_ERROR_PLEASE_TRY = "Database error. Please try again later."
 _SSE_ERROR_PREFIX = "event: error\ndata: "
@@ -934,7 +935,7 @@ async def _resolve_provider_model(
 async def create_session(
     req: CreateSessionRequest,
     session: Annotated[AsyncSession, Depends(get_db_session)],
-    principal: Annotated[TenantPrincipal, Depends(get_current_tenant_user)],
+    principal: Annotated[TenantPrincipal, require_permission(_PERMISSION_ASSISTANT_USE)],
 ) -> AssistantSessionResponse:
     try:
         async with session.begin():
@@ -1037,7 +1038,7 @@ async def rename_session(
     session_id: uuid.UUID,
     req: RenameSessionRequest,
     session: Annotated[AsyncSession, Depends(get_db_session)],
-    principal: Annotated[TenantPrincipal, Depends(get_current_tenant_user)],
+    principal: Annotated[TenantPrincipal, require_permission(_PERMISSION_ASSISTANT_USE)],
 ) -> AssistantSessionResponse:
     try:
         async with session.begin():
@@ -1091,7 +1092,7 @@ async def rename_session(
 async def delete_session(
     session_id: uuid.UUID,
     session: Annotated[AsyncSession, Depends(get_db_session)],
-    principal: Annotated[TenantPrincipal, Depends(get_current_tenant_user)],
+    principal: Annotated[TenantPrincipal, require_permission(_PERMISSION_ASSISTANT_USE)],
 ) -> DeletedAssistantSessionResponse:
     try:
         async with session.begin():
@@ -1206,7 +1207,7 @@ async def append_message(
     session_id: uuid.UUID,
     req: AppendMessageRequest,
     session: Annotated[AsyncSession, Depends(get_db_session)],
-    principal: Annotated[TenantPrincipal, Depends(get_current_tenant_user)],
+    principal: Annotated[TenantPrincipal, require_permission(_PERMISSION_ASSISTANT_USE)],
 ) -> AssistantMessageResponse:
     try:
         async with session.begin():
@@ -1424,7 +1425,7 @@ async def stream_chat(
     req: StreamRequest,
     request: Request,
     session: Annotated[AsyncSession, Depends(get_db_session)],
-    principal: Annotated[TenantPrincipal, Depends(get_current_tenant_user)],
+    principal: Annotated[TenantPrincipal, require_permission(_PERMISSION_ASSISTANT_USE)],
     settings: Annotated[Settings, Depends(get_settings)],
 ) -> StreamingResponse:
     # Validate the session exists and belongs to user

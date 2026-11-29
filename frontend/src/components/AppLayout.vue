@@ -93,7 +93,7 @@
 
     <SpotlightOverlay />
     <CommandPalette ref="commandPaletteRef" />
-    <AssistantPanel v-if="planStore.devMode" />
+    <AssistantPanel v-if="planStore.devMode && canUseAssistant" />
   </div>
 </template>
 
@@ -103,6 +103,7 @@ import { focusRouteContent } from "../router";
 import { useRoute, useRouter } from "vue-router";
 import { api, clearAccessTokenForLogout } from "../lib/api/client";
 import { useCurrentUser } from "../composables/useCurrentUser";
+import { useAssistantPermissions } from "../composables/useAssistantPermissions";
 import { useDataFetch } from "../composables/useDataFetch";
 import { useLicenceAccess } from "../composables/useLicenceAccess";
 import { usePlanStore } from "../stores/planStore";
@@ -121,6 +122,7 @@ import LoadingSpinner from "./shared/LoadingSpinner.vue";
 import type { components } from "../lib/api/schema";
 
 const planStore = usePlanStore();
+const { canUseAssistant } = useAssistantPermissions();
 const commandPaletteRef = ref<InstanceType<typeof CommandPalette> | null>(null);
 
 const isLight = ref(document.documentElement.classList.contains("light"));

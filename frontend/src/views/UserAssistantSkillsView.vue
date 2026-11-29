@@ -2,17 +2,20 @@
   <div class="page-wide">
     <PageHeader :title="$t('views.UserAssistantSkillsView.my_assistant_skills')" :subtitle="$t('views.UserAssistantSkillsView.manage_your_personal_skills_for_the_assistant_ai_assistant')">
       <template #right>
-        <Button class="border border-primary/30" data-testid="assistant-user-skills-add" @click="skillDialogRef?.openCreate()">
+        <Button v-if="canUseAssistant" class="border border-primary/30" data-testid="assistant-user-skills-add" @click="skillDialogRef?.openCreate()">
           {{ $t('views.UserAssistantSkillsView.add_skill') }}
         </Button>
       </template>
     </PageHeader>
+    <p v-if="!canUseAssistant" class="mb-4 text-sm text-muted-foreground" data-testid="assistant-user-skills-read-only">
+      {{ $t('views.UserAssistantSkillsView.read_only_role_notice') }}
+    </p>
     <LoadingSpinner v-if="loading" />
     <ErrorAlert v-else-if="loadError" :message="loadError" :on-retry="loadSkills" />
     <EmptyState
       v-else-if="skills.length === 0"
       :title="$t('views.UserAssistantSkillsView.no_personal_skills_configured')"
-      :description="$t('views.UserAssistantSkillsView.no_skills_description')"
+      :description="canUseAssistant ? $t('views.UserAssistantSkillsView.no_skills_description') : undefined"
     />
     <template v-else>
       <div class="table-wrapper">
@@ -53,7 +56,7 @@
                   :data-testid="`assistant-user-skill-toggle-${rowKey(skill, index)}`"
                   class="inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-xs font-medium transition-colors"
                   :class="skill.active ? 'bg-success/10 text-success-text' : 'bg-muted text-muted-foreground'"
-                  :disabled="!!skillToggling[skill.id]"
+                  :disabled="!canUseAssistant || !!skillToggling[skill.id]"
                   :aria-pressed="skill.active"
                   @click="toggleSkillActive(skill)"
                 >
@@ -65,7 +68,7 @@
                 </button>
               </td>
               <td class="table-cell-numeric">
-                <div class="flex items-center justify-end gap-1">
+                <div v-if="canUseAssistant" class="flex items-center justify-end gap-1">
                   <Button variant="ghost" size="sm"
                     :data-testid="`assistant-user-skill-edit-${rowKey(skill, index)}`"
                     class="rounded p-1 text-muted-foreground hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
@@ -111,6 +114,7 @@ import { api } from '../lib/api/client'
 import { useDataFetch } from '../composables/useDataFetch'
 import { formatApiError } from '../lib/api/formatError'
 import { useAssistantStore } from '../composables/useAssistantStore'
+import { useAssistantPermissions } from '../composables/useAssistantPermissions'
 import PageHeader from '../components/shared/PageHeader.vue'
 import LoadingSpinner from '../components/shared/LoadingSpinner.vue'
 import ErrorAlert from '../components/shared/ErrorAlert.vue'
@@ -119,6 +123,7 @@ import AssistantSkillDialog from '../components/assistant/AssistantSkillDialog.v
 import type { SkillItem } from '../types/assistant'
 
 const assistantStore = useAssistantStore()
+const { canUseAssistant } = useAssistantPermissions()
 const skillToggleError = ref<string | null>(null)
 const skillToggling = ref<Record<string, boolean>>({})
 
