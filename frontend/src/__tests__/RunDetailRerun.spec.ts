@@ -81,7 +81,7 @@ vi.mock('../lib/api/client', () => ({
       return Promise.resolve({ data: null, error: undefined })
     }),
   },
-  getAccessToken: vi.fn().mockReturnValue('mock-token'),
+  getAccessToken: vi.fn().mockReturnValue(`h.${btoa(JSON.stringify({ org_role: 'operator' }))}.s`),
 }))
 
 import RunDetailView from '../views/RunDetailView.vue'

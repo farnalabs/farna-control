@@ -707,6 +707,7 @@
               </td>
               <td class="table-cell">
                 <Button
+                  v-if="canRevealPrompt"
                   variant="ghost"
                   size="sm"
                   data-testid="run-detail-show-prompt"
@@ -716,6 +717,7 @@
                 >
                   {{ $t('views.RunDetailView.view_prompt') }}
                 </Button>
+                <span v-else class="text-muted-foreground" :title="$t('views.RunDetailView.view_prompt_requires_runner')">—</span>
               </td>
             </tr>
 
@@ -1078,6 +1080,7 @@ import { useI18n } from 'vue-i18n'
 import { api } from '../lib/api/client'
 import type { components } from '../lib/api/client'
 import { useCurrentUser } from '../composables/useCurrentUser'
+import { useRunSurfacePermissions } from '../composables/useRunSurfacePermissions'
 import { useApi } from '../composables/useApi'
 import BaseCard from '../components/ui/BaseCard.vue'
 import CardHeader from '../components/ui/CardHeader.vue'
@@ -1876,9 +1879,11 @@ const statusBadgeClass = computed(() => statusBadgeClassFor(run.value?.status))
 
 const isTerminal = computed(() => run.value != null && isTerminalStatus(run.value.status))
 
-const canCancel = computed(() => run.value != null && !isTerminalStatus(run.value.status))
+const { canCancelRun, canRerunRun, canRevealPrompt } = useRunSurfacePermissions()
 
-const canRerun = computed(() => isTerminal.value && !!run.value?.pipeline_id)
+const canCancel = computed(() => canCancelRun.value && run.value != null && !isTerminalStatus(run.value.status))
+
+const canRerun = computed(() => canRerunRun.value && isTerminal.value && !!run.value?.pipeline_id)
 
 /**
  * Best-effort "which node failed" for the Analyze handoff (FAR-1235):
