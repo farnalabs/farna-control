@@ -778,6 +778,39 @@ def _parse_sonar_coverage_exclusions(text: str, source: str) -> frozenset[str]:
     return found
 
 
+_COMPLEXITY_BUDGET_DIMENSIONS = frozenset({"lines", "maxFunctionComplexity"})
+
+
+def _parse_complexity_budget(text: str, source: str) -> dict[str, dict[str, int]]:
+    """The frontend complexity budget: ``path -> {dimension: allowance}``.
+
+    Mirrors the shape validated by ``frontend/complexity-budget.json``'s own
+    spec so a hand-edited budget the gate would reject is also rejected here.
+    """
+    try:
+        raw = json.loads(text)
+    except json.JSONDecodeError as exc:
+        raise RatchetError(f"{source}: not valid JSON: {exc}") from exc
+    if not isinstance(raw, dict):
+        raise RatchetError(f"{source}: must be a JSON object keyed by repo-relative path")
+    budget: dict[str, dict[str, int]] = {}
+    for path, entry in raw.items():
+        if not isinstance(path, str) or not path.startswith("frontend/src/"):
+            raise RatchetError(f"{source}: entry key {path!r} must be a repo-relative path under frontend/src/")
+        if not isinstance(entry, dict) or not entry:
+            raise RatchetError(f"{source}: entry {path!r} must be a non-empty object")
+        unknown = set(entry) - _COMPLEXITY_BUDGET_DIMENSIONS
+        if unknown:
+            raise RatchetError(f"{source}: entry {path!r} has unknown key(s): {sorted(unknown)}")
+        pinned: dict[str, int] = {}
+        for dimension, value in entry.items():
+            if not isinstance(value, int) or isinstance(value, bool) or value < 1:
+                raise RatchetError(f"{source}: entry {path!r}.{dimension} must be a positive integer")
+            pinned[dimension] = value
+        budget[path] = pinned
+    return budget
+
+
 _READ_CREDENTIAL_KINDS = frozenset({"jwt_only", "shared_secret"})
 
 #: Fields the read-credential allowlist header freezes. Each appears once.
@@ -865,6 +898,30 @@ def _counted_loosenings(base: Any, current: Any) -> list[str]:
 
 def _added_set_loosenings(base: Any, current: Any) -> list[str]:
     return [f"ADDED {entry}" for entry in sorted(current - base)]
+
+
+def _complexity_budget_loosenings(base: dict[str, dict[str, int]], current: dict[str, dict[str, int]]) -> list[str]:
+    """The complexity budget may only shrink.
+
+    A loosening is a NEW entry (an allowance that did not exist before), a NEW
+    pinned dimension on an existing entry, or a RAISED value. Removals and
+    lowerings are tightenings. (New-file entries are dropped before this runs
+    for the ratchet guard; the writer refuses every add regardless.)
+    """
+    findings: list[str] = []
+    for path in sorted(current):
+        before = base.get(path)
+        if before is None:
+            findings.append(f"ADDED {path}: not in the base complexity budget")
+            continue
+        for dimension in sorted(current[path]):
+            value = current[path][dimension]
+            was = before.get(dimension)
+            if was is None:
+                findings.append(f"ADDED {path}.{dimension} = {value} (was ceiling-policed only)")
+            elif value > was:
+                findings.append(f"RAISED {path}.{dimension}: {value} > {was}")
+    return findings
 
 
 def _read_credential_loosenings(base: ReadCredentialAllowlist, current: ReadCredentialAllowlist) -> list[str]:
@@ -1096,6 +1153,14 @@ RATCHETS: tuple[Ratchet, ...] = (
         "sonar coverage exclusions (add = looser)",
         _parse_sonar_coverage_exclusions,
         _added_set_loosenings,
+    ),
+    Ratchet(
+        "complexity-budget",
+        "frontend/complexity-budget.json",
+        "frontend complexity allowances (add an entry/pin or raise a value = looser)",
+        _parse_complexity_budget,
+        _complexity_budget_loosenings,
+        allow_new_file_entries=True,
     ),
     Ratchet(
         "read-credential-allowlist",

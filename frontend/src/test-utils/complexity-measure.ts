@@ -2,8 +2,8 @@
  * Complexity measurement for the frontend complexity-budget ratchet.
  *
  * The backend has complexity gates; the frontend had none, and the result is
- * visible in the size distribution: `views/PipelineEditorView.vue` is 6,452
- * lines and `views/RunDetailView.vue` 2,659. This module is the measuring
+ * visible in the size distribution: `views/PipelineEditorView.vue` is 6,887
+ * lines and `views/RunDetailView.vue` 2,877. This module is the measuring
  * instrument `__tests__/complexity-budget.spec.ts` enforces; it is deliberately
  * dependency-free beyond what the repo already ships (`@vue/compiler-sfc` and
  * `typescript`), and never shells out to eslint.
@@ -23,7 +23,8 @@
  * ----------------------------------
  * - `if` (including every `else if`)
  * - `for`, `for...in`, `for...of`, `while`, `do...while`
- * - `case` of every `switch` with a test; `default` is not a branch
+ * - `case` of every `switch` (one point per `case`); `default:` is not a branch
+ *   (the TypeScript parser emits it as a `DefaultClause`, not a `CaseClause`)
  * - `catch`
  * - ternary conditional expressions (`a ? b : c`)
  * - `&&`, `||`, `??`
@@ -121,7 +122,9 @@ export function extractScriptBlocks(source: string, filename: string): ScriptBlo
   }
   const { descriptor, errors } = parseSfc(source, { filename })
   if (errors.length > 0) {
-    const detail = errors.map((error) => (error instanceof Error ? error.message : String(error))).join('; ')
+    // `@vue/compiler-sfc` reports every parse error as an `Error` (a
+    // `SyntaxError`/`CompilerError`), so `.message` is always present.
+    const detail = errors.map((error) => error.message).join('; ')
     throw new Error(`cannot parse ${filename}: ${detail}`)
   }
   const blocks: ScriptBlock[] = []
@@ -151,9 +154,8 @@ function describeFunction(node: ts.Node, sourceFile: ts.SourceFile): string {
   const named = node as ts.NamedDeclaration
   if (named.name) {
     if (ts.isIdentifier(named.name)) return named.name.text
-    // `{ handler() {} }`, `class { handle = () => {} }`, `'quoted-key'() {}`.
-    const text = named.name.getText(sourceFile)
-    if (text.length > 0) return text
+    // `{ handler() {} }`, `'quoted-key'() {}`, `[computed]() {}`.
+    return named.name.getText(sourceFile)
   }
   const parent = node.parent
   if (parent && ts.isVariableDeclaration(parent) && ts.isIdentifier(parent.name)) {
@@ -171,8 +173,9 @@ function decisionWeight(node: ts.Node): number {
     case ts.SyntaxKind.ConditionalExpression:
       return 1
     case ts.SyntaxKind.CaseClause:
-      // `default:` carries no expression and is not a branch.
-      return (node as ts.CaseClause).expression ? 1 : 0
+      // Only `case <expr>:` reaches here; the parser emits `default:` as a
+      // separate `DefaultClause`, so this is one point per `case`.
+      return 1
     case ts.SyntaxKind.BinaryExpression:
       return DECISION_BINARY_OPERATORS.has((node as ts.BinaryExpression).operatorToken.kind) ? 1 : 0
     case ts.SyntaxKind.PropertyAccessExpression:
