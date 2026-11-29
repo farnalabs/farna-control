@@ -164,16 +164,17 @@
               >
                 {{ $t('views.SettingsRuntimeConfigView.apply') }}
               </Button>
-              <button
+              <Button
                 type="button"
                 v-if="entry.override_value"
+                variant="link"
                 class="ml-2 text-sm text-destructive hover:underline"
                 data-testid="settings-runtime-config-reset"
                 :disabled="saving"
                 @click="clearOverride(entry.key)"
               >
                 {{ $t('views.SettingsRuntimeConfigView.reset') }}
-              </button>
+              </Button>
             </td>
           </tr>
         </tbody>

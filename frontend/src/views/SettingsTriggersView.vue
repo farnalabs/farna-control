@@ -522,15 +522,14 @@
         </template>
 
         <div class="flex items-center gap-2">
-          <label for="settingstriggersview-field-1" class="flex items-center gap-2 text-sm">
-            <input id="settingstriggersview-field-1"
-              v-model="form.active"
-              type="checkbox"
-              class="rounded border-input"
-              data-testid="settings-triggers-form-active"
-            />
-            {{ $t('views.SettingsTriggersView.active') }}
-          </label>
+          <Checkbox
+            id="settingstriggersview-field-1"
+            v-model="form.active"
+            class="flex items-center gap-2 text-sm"
+            control-class="rounded border-input"
+            :label="$t('views.SettingsTriggersView.active')"
+            data-testid="settings-triggers-form-active"
+          />
         </div>
 
         <div v-if="formError" class="text-sm text-destructive">{{ formError }}</div>
@@ -579,6 +578,7 @@ import Notice from '../components/shared/Notice.vue'
 import EmptyState from '../components/shared/EmptyState.vue'
 import FormDialog from '../components/shared/FormDialog.vue'
 import DataCard from '../components/ui/DataCard.vue'
+import Checkbox from '../components/ui/Checkbox.vue'
 import Field from '../components/ui/Field.vue'
 import Input from '../components/ui/Input.vue'
 import Textarea from '../components/ui/Textarea.vue'

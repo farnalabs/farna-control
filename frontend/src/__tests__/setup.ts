@@ -179,6 +179,57 @@ if (typeof globalThis.matchMedia !== 'function') {
     }) as MediaQueryList
 }
 
+// Node's experimental web-storage globals (Node 22.4+, on by default in the
+// newer runtimes CI uses) shadow jsdom's Storage on `globalThis`: without
+// `--localstorage-file` they resolve to `undefined`, so a test that touches
+// bare `localStorage` throws "Cannot read properties of undefined". Re-point
+// the bare globals at jsdom's real Storage (also reachable on `window`) so a
+// storage-backed composable and the test's assertions share one store; fall
+// back to an in-memory implementation when the runtime offers no Storage at all.
+class InMemoryStorage implements Storage {
+  private readonly store = new Map<string, string>()
+
+  get length(): number {
+    return this.store.size
+  }
+
+  clear(): void {
+    this.store.clear()
+  }
+
+  getItem(key: string): string | null {
+    const value = this.store.get(key)
+    return value === undefined ? null : value
+  }
+
+  key(index: number): string | null {
+    return [...this.store.keys()][index] ?? null
+  }
+
+  removeItem(key: string): void {
+    this.store.delete(key)
+  }
+
+  setItem(key: string, value: string): void {
+    this.store.set(String(key), String(value))
+  }
+}
+
+for (const storageName of ['localStorage', 'sessionStorage'] as const) {
+  const current = (globalThis as unknown as Record<string, Storage | undefined>)[storageName]
+  if (current && typeof current.getItem === 'function') continue
+  const fromWindow = (window as unknown as Record<string, Storage | undefined>)[storageName]
+  const storage = fromWindow && typeof fromWindow.getItem === 'function' ? fromWindow : new InMemoryStorage()
+  try {
+    Object.defineProperty(globalThis, storageName, { value: storage, configurable: true, writable: true })
+  } catch (err) {
+    // Non-configurable on this runtime; leave the existing binding untouched.
+    // Log it rather than swallow it, so a runtime that cannot be polyfilled
+    // surfaces a diagnosable warning instead of a silent `undefined` failure.
+    console.warn(`[test-setup] could not install the ${storageName} polyfill:`, err)
+  }
+}
+
 // PrimeVue injects its generated theme <style> into the DOM on mount. jsdom's
 // CSS parser cannot handle the modern CSS the Aura preset emits (e.g.
 // `light-dark()`), so it emits a `jsdomError` of type `css-parsing` that jsdom
