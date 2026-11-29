@@ -29,14 +29,14 @@
     <span :data-value="option.value">{{ option.label }}</span>
   </template>
 </Select>
-          <input :aria-label="$t('views.FeedbackInboxView.from')"
+          <Input :aria-label="$t('views.FeedbackInboxView.from')"
             v-model="dateFrom"
             type="date"
             data-testid="feedback-inbox-date-from"
             class="w-full sm:w-auto rounded-lg border border-input bg-background px-3 py-2 text-sm ring-offset-background focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
             @change="loadFeedback"
           />
-          <input :aria-label="$t('views.FeedbackInboxView.to')"
+          <Input :aria-label="$t('views.FeedbackInboxView.to')"
             v-model="dateTo"
             type="date"
             data-testid="feedback-inbox-date-to"
@@ -208,6 +208,7 @@ import ErrorAlert from '../components/shared/ErrorAlert.vue'
 import EmptyState from '../components/shared/EmptyState.vue'
 import SkeletonBlock from '../components/shared/SkeletonBlock.vue'
 import DataCard from '../components/ui/DataCard.vue'
+import Input from '../components/ui/Input.vue'
 import { formatDateShortWithTime } from '../lib/formatDate'
 import { ChevronRight } from '@lucide/vue'
 
