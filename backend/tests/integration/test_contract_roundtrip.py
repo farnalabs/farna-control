@@ -1682,7 +1682,7 @@ def test_a_pure_deletion_above_a_route_does_not_flag_the_next_route() -> None:
     # (the blank line above the second decorator at new line 10).
     diff = "diff --git a/backend/src/farna/api/routes/demo.py b/backend/src/farna/api/routes/demo.py\n--- a/backend/src/farna/api/routes/demo.py\n+++ b/backend/src/farna/api/routes/demo.py\n@@ -10,2 +9,0 @@\n-def helper():\n-    return 'x'\n"
 
-    assert handlers_touched_by(diff, {"backend/src/farna/api/routes/demo.py": source}) == set()
+    assert not handlers_touched_by(diff, {"backend/src/farna/api/routes/demo.py": source})
 
 
 def test_a_pure_deletion_inside_a_handler_names_that_handler() -> None:

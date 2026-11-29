@@ -142,7 +142,6 @@ def test_cli_returns_json_for_the_failing_train(tmp_path: Path) -> None:
         [sys.executable, str(script), "--log-file", str(log_file), "--pr-files", str(pr_files)],
         capture_output=True,
         text=True,
-        timeout=60,
         check=False,
         timeout=60,
     )
@@ -163,7 +162,6 @@ def test_cli_rejects_a_non_object_pr_files_document(tmp_path: Path) -> None:
         [sys.executable, str(Path(attribute.__file__)), "--log-file", str(log_file), "--pr-files", str(pr_files)],
         capture_output=True,
         text=True,
-        timeout=60,
         check=False,
         timeout=60,
     )
