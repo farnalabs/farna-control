@@ -112,6 +112,40 @@ def _resume_block(script: str) -> str:
     return rest[:elif_index]
 
 
+_PROMOTE_MODE_HEADER = 'if [ "$MODE" = "promote" ]; then'
+
+
+def _promote_resume_block(script: str) -> str:
+    """The promote-only part of a run block's resume branch.
+
+    FAR-2745 widened resume to cut/recut and nested those branches one level
+    deeper, so a slice that ends at a column-0 ``elif`` returns the WHOLE resume
+    branch. Promote-only pins checked against that slice can then be satisfied
+    by cut/recut text - the GA-tag spelling ``refs/tags/${GA_TAG}`` appears in
+    the cut/recut branch too - so the pin would hold over a deleted promote
+    refusal. When the resume branch dispatches on ``$MODE``, slice from the
+    promote header to its sibling terminator (``elif``/``else``/``fi`` at the
+    same indentation), which is the promote branch alone. A run block whose
+    resume branch has no ``$MODE`` dispatch (the promote step itself) has no
+    cut/recut sibling, so its whole resume branch is already promote-only.
+    """
+    block = _resume_block(script)
+    lines = block.splitlines(keepends=True)
+    start = next((index for index, line in enumerate(lines) if line.strip() == _PROMOTE_MODE_HEADER), None)
+    if start is None:
+        return block
+    header = lines[start]
+    indent = len(header) - len(header.lstrip())
+    for index in range(start + 1, len(lines)):
+        line = lines[index]
+        if len(line) - len(line.lstrip()) != indent:
+            continue
+        body = line[indent:]
+        if body.startswith("elif ") or body.strip() in ("else", "fi"):
+            return "".join(lines[start:index])
+    raise AssertionError("the promote resume branch has no sibling elif/else/fi terminator")
+
+
 def _resolve_resume_violations(script: str) -> list[str]:
     problems: list[str] = []
     if _RESUME_HEADER not in script:
@@ -128,17 +162,21 @@ def _resolve_resume_violations(script: str) -> list[str]:
         problems.append("does not fail loudly on an unsupported resume mode")
     if "A dry-run publishes nothing and must never resume." not in block:
         problems.append("does not name dry-run as the refused resume mode")
-    if '"refs/tags/${GA_TAG}"' not in block:
+    # Promote-only pins are checked in the promote branch alone: the cut/recut
+    # branch shares the GA-tag spelling, so a whole-branch slice would satisfy
+    # them even with the promote refusal deleted (FAR-2745 review).
+    promote = _promote_resume_block(script)
+    if '"refs/tags/${GA_TAG}"' not in promote:
         problems.append("does not prove the GA tag exists on origin")
-    if "git fetch --quiet --force --tags origin" not in block:
+    if "git fetch --quiet --force --tags origin" not in promote:
         problems.append("does not fetch tags before resolving the GA tag")
-    if 'git rev-parse --verify "${GA_TAG}^{commit}"' not in block:
+    if 'git rev-parse --verify "${GA_TAG}^{commit}"' not in promote:
         problems.append("does not resolve the GA tag to a commit")
-    if 'echo "target_pinned=true"' not in block:
+    if 'echo "target_pinned=true"' not in promote:
         problems.append("does not report target_pinned=true")
-    if 'echo "target_sha=${RESUME_TARGET}"' not in block:
+    if 'echo "target_sha=${RESUME_TARGET}"' not in promote:
         problems.append("does not report the GA commit as the target")
-    if "origin/main" in block and "git rev-parse origin/main" in block:
+    if "origin/main" in promote and "git rev-parse origin/main" in promote:
         problems.append("resolves origin/main on a resume")
     return problems
 
@@ -148,7 +186,7 @@ def _promote_resume_violations(script: str) -> list[str]:
     if _RESUME_HEADER not in script:
         problems.append("has no resume branch")
         return problems
-    block = _resume_block(script)
+    block = _promote_resume_block(script)
     if "git fetch --tags --force origin" not in block:
         problems.append("does not fetch tags")
     if 'git ls-remote --exit-code origin "refs/tags/${GA_TAG}"' not in block:
@@ -224,6 +262,26 @@ def test_promote_step_re_derives_the_release_identity_on_resume() -> None:
     problems = _promote_resume_violations(_release_job_run(PROMOTE_STEP))
     assert not problems, "; ".join(problems)
     assert _release_step(PROMOTE_STEP)["env"]["RESUME"] == "${{ inputs.resume }}"
+
+
+def test_promote_resume_block_never_absorbs_the_cut_recut_branch() -> None:
+    """A promote-only pin must not be satisfiable by cut/recut text (FAR-2745).
+
+    ``resolve-target`` dispatches its resume on ``$MODE``, so the promote branch
+    is a nested slice and the cut/recut branch sits beside it. A helper that
+    returned the whole resume branch let a cut/recut line satisfy a promote-only
+    pin: deleting the promote GA-tag-existence refusal stayed green under exactly
+    that shape. This pins the slice itself, so the weakness cannot come back
+    without a test failing.
+    """
+    promote = _promote_resume_block(_resolve_job_run())
+    assert 'if [ "$MODE" = "promote" ]; then' in promote
+    assert 'elif [ "$MODE" = "cut" ]' not in promote
+    assert "resume_version_promoted" not in promote, "a cut/recut-only refusal leaked into the promote slice"
+    assert 'git ls-remote --exit-code origin "refs/tags/${GA_TAG}"' in promote
+    # The promote step has no $MODE dispatch, so its whole resume branch IS the
+    # promote branch: nothing is truncated away there.
+    assert _promote_resume_block(_release_job_run(PROMOTE_STEP)) == _resume_block(_release_job_run(PROMOTE_STEP))
 
 
 # ---------------------------------------------------------------------------

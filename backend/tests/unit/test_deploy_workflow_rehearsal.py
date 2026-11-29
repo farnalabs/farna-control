@@ -4190,6 +4190,30 @@ def test_attest_artefacts_job_timeout_covers_artifact_download_variance() -> Non
     assert timeout >= 90, f"attest-artefacts timeout-minutes must be at least 90, got: {timeout}"
 
 
+def test_attest_artefacts_saves_the_cache_before_its_image_attestations() -> None:
+    """The resumability boundary `docs/release-process.md` states.
+
+    The doc says a failure in `attest-artefacts` AFTER its cache-save step still
+    leaves the cache entry (so the run is resumable), while a failure before or
+    at the save does not. That holds only while the remaining steps of the job -
+    image digest validation, the four image attestations and their verification
+    - run after the save. Re-ordering them would silently make the doc wrong and
+    would start losing the cache entry on an image-attestation failure.
+    """
+    workflow = yaml.safe_load(RELEASE_WORKFLOW.read_text(encoding="utf-8"))
+    names = _step_names(workflow["jobs"]["attest-artefacts"]["steps"])
+    save_index = names.index("Save the immutable artefact set under its single (version, commit) key")
+    for after_save in (
+        "Validate image digest outputs",
+        "Attest all-in-one image",
+        "Attest backend image",
+        "Attest frontend image",
+        "Attest runner-opencode image",
+        "Verify image attestations",
+    ):
+        assert names.index(after_save) > save_index, f"{after_save!r} must run AFTER the cache save or docs/release-process.md's resumability rule is false"
+
+
 @pytest.mark.posix_only
 def test_attest_verify_step_executes_with_stub_gh_oci_form(tmp_path: Path) -> None:
     """Execute the verify step loop body with a stub gh and assert oci:// arguments."""

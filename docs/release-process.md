@@ -130,7 +130,7 @@ The publication steps are idempotent, so a resume (or a re-run of the failed dow
 
 ### Resuming a failed cut or recut publication
 
-A `cut`/`recut` that fails **after the immutable artefact set has been attested and cached** must not rebuild those immutable outputs. The reusable cache entry is written by the `attest-artefacts` job, so **only a failure at or after that job's cache-save step is resumable** - typically the notarization-ticket gate or the publication (`publish-release`) stage. A failure earlier in the pipeline - inside `bundle`, `linux-deb`, `macos-installer`, `produce-sbom`, `final-release-manifest`, or `attest-artefacts` itself - leaves **no cache entry and is NOT resumable**: the resume fails closed at the cache-miss guard, and the remedy is a new `cut`/`recut` that rebuilds. Dispatch the same mode again with `resume=true` and the exact cut commit:
+A `cut`/`recut` that fails **after the immutable artefact set has been attested and cached** must not rebuild those immutable outputs. The reusable cache entry is written part-way through the `attest-artefacts` job (its cache-save step), so resumability turns on **the cache-save step, not the job boundary**. A failure in `bundle`, `linux-deb`, `macos-installer`, `produce-sbom`, `final-release-manifest`, or inside `attest-artefacts` **before** its cache-save step - including a failure of the save step itself - leaves **no cache entry and is NOT resumable**: the resume fails closed at the cache-miss guard, and the remedy is a new `cut`/`recut` that rebuilds. A failure in `attest-artefacts` **after** the save - the image digest validation, the four image attestations and their verification - or downstream at the notarization-ticket gate or the publication (`publish-release`) stage, still leaves the cache entry in place and **is resumable**. Dispatch the same mode again with `resume=true` and the exact cut commit:
 
 ```bash
 gh workflow run "Release: Unified Pipeline" -f mode=cut -f version=0.4.0 -f target_sha=<cut-commit> -f resume=true
@@ -155,7 +155,7 @@ The resume identity is **version + cut commit + the existing RC tag**, nothing e
   1. it verifies with `gh attestation verify <file> --repo farnalabs/farna-control --signer-workflow farnalabs/farna-control/.github/workflows/release-unified.yml`;
   2. the `generated_at` field in the restored signed manifest equals the resume's cut commit (`target_sha`);
   3. it hashes to the entry recorded in that manifest (the signed manifest is re-verified against the checked-in trust store, and `SHA256SUMS` must agree with it before `sha256sum --check` runs);
-  4. the restored set is complete - every file the release publishes is present and non-empty.
+   4. the restored set is complete - every file in the cached immutable set (the Linux tarball, both macOS DMGs, the `.deb`, the compose tarball, `SHA256SUMS` and the signed manifest plus its `.sig`) is present and non-empty. That is not every file the release publishes: `openapi.json` is generated later by `publish-release` and is not part of the cache, so it is absent from the restored set by design.
 
   A restore that cannot prove all four fails closed - it never falls back to rebuilding silently.
 
