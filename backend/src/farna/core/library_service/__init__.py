@@ -375,11 +375,16 @@ async def copy_to_adapt(
                 new_version,
                 target_team_id,
                 created_by,
-                # ``forked_from`` has an FK on library_primitives — in-memory
-                # builtin sources (built-in registry) have no row, so the
-                # copy must not reference them or the insert fails with an FK
-                # violation (internal_error 500 on copy_library_primitive).
-                forked_from=refreshed.id if in_db else None,
+                # ``forked_from`` has an FK on library_primitives and the
+                # ``enforce_library_fork_provenance`` trigger requires the
+                # parent to be a ``registry`` primitive. In-memory builtins have
+                # no row at all, a builtin may have been materialised into the
+                # sentinel org by an install, and org/local copies are rows too
+                # — none of those is a valid fork parent, so only a registry
+                # source records the link. Referencing any other row fails the
+                # insert with a check/FK violation (internal_error 500 on
+                # copy_library_primitive).
+                forked_from=refreshed.id if in_db and refreshed.source == "registry" else None,
             ),
         )
 
