@@ -71,9 +71,14 @@ _ENGINE_MANAGED_SEED_KEYS: frozenset[str] = _RESERVED_RUN_CONTEXT_KEYS | {"_run_
 # "interactive". Everything else (agent / connector / sandbox_agent) is a
 # batch pipeline that never pauses, so its checkpoints are pure overhead.
 #
-# ``hitl`` is included because its pause lives either on the synthetic gate
-# compiled from its outgoing normal edge or, when no edge gate compiles, on a
-# manual node body — both call ``interrupt()``. In the STORED graph the gate
+# ``hitl`` is included because an AGENTLESS hitl node's pause lives either on
+# the synthetic gate compiled from its outgoing normal edge or, when no edge
+# gate compiles, on its own manual node body — both call ``interrupt()``. An
+# agent-backed hitl node is different: it runs its agent body and pauses only
+# at an edge gate, so with no outgoing normal edge it runs and never
+# interrupts. It is still listed here because the stored node type is the only
+# cache-hit-safe signal, and the cost of the conservative match is merely an
+# unused checkpointer. In the STORED graph the gate
 # config is attached to the node (``hitl_config``), not the edge, so a check
 # that only looked for ``hitl_review_config`` on edges missed every hitl-node
 # pipeline until the builder had mutated the same dict (FAR-2866). Deriving it
@@ -406,9 +411,13 @@ def _graph_is_interactive(graph_json: dict[str, Any] | None) -> bool:
       - an edge carrying ``hitl_review_config`` (a HITL gate is inserted between
         source and target and interrupts for human approval / review), and
       - a node with ``node_type`` of ``manual`` or ``hitl`` (a manual-input node
-        interrupts and waits for human output; an ``hitl`` node pauses either at
-        the gate compiled from its outgoing normal edge or, with no such edge,
-        on its own manual body).
+        interrupts and waits for human output; an AGENTLESS ``hitl`` node
+        pauses either at the gate compiled from its outgoing normal edge or,
+        with no such edge, on its own manual body. An agent-backed ``hitl``
+        node instead runs its agent body and pauses only at an edge gate, so
+        with no outgoing normal edge it runs and never interrupts — it is still
+        matched here because the stored node type is the only cache-hit-safe
+        signal, and the cost is merely an unused checkpointer).
 
     The ``hitl`` node check is deliberately on the NODE, not the edge: the
     compile step stamps ``hitl_review_config`` onto the hitl node's outgoing

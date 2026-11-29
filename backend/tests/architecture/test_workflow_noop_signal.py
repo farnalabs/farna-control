@@ -24,7 +24,7 @@ signal.
 
 Fixes:
 
-* ``merge-queue.yml`` - a pass that merged nothing writes a ``NO MERGE``
+* ``merge-queue.yml`` - a pass that admitted no PR writes a ``NO MERGE``
   summary; the step itself runs only on that path.
 * ``audit-chain-monitor.yml`` - a cycle with no credentials runs no check at
   all; it now records a ``NOT RUN`` marker in addition to its warning.
@@ -114,47 +114,30 @@ def _step_named(path: Path, name: str) -> dict:
 # --- merge-queue: a pass that merged nothing says so ------------------------
 
 
-def test_merge_queue_no_approved_prs_pass_is_marked() -> None:
-    """The empty-queue pass must write a NO MERGE summary, not exit silently.
+def test_merge_train_empty_admission_pass_is_marked() -> None:
+    """A pass that admitted no PR must write a NO MERGE summary, not exit silently.
 
-    An empty queue is a legitimate no-op. What was wrong is that the green run
-    was indistinguishable from a pass that merged twelve PRs: nothing in the
-    run said "nothing was merged". The step runs only when the collection found
-    no approved PR, so its presence is also the machine-readable outcome.
+    An empty admission is a legitimate no-op: nothing approved, or every
+    approved PR still waiting on its fast-tier CI gate. What would be wrong is
+    a green run indistinguishable from a train that merged twelve PRs - build,
+    validate and merge are all skipped, so nothing in the run would say
+    "nothing was merged". The step runs only when admission found nothing, so
+    its presence is also the machine-readable outcome.
     """
-    step = _step_named(MERGE_QUEUE_YML, "Exit early if no approved PRs")
+    step = _step_named(MERGE_QUEUE_YML, "Record the no-op pass (no admitted PRs)")
     run = str(step.get("run") or "")
     violations: list[str] = []
     if "NO MERGE" not in run:
-        violations.append("  the no-approved-PRs pass no longer writes a NO MERGE marker")
+        violations.append("  the empty-admission pass no longer writes a NO MERGE marker")
     if "GITHUB_STEP_SUMMARY" not in run:
         violations.append("  the NO MERGE marker is not written to the run summary")
     if "exit 0" not in run:
-        violations.append("  the no-op pass must still exit 0 (an empty queue is legitimate)")
+        violations.append("  the no-op pass must still exit 0 (an empty train is legitimate)")
     if "::error::" in run:
-        violations.append("  a legitimate empty queue must not be reported as an error")
-    if "steps.collect.outputs.pr_count == '0'" not in str(step.get("if") or ""):
+        violations.append("  a legitimate empty train must not be reported as an error")
+    if "steps.collect.outputs.admitted == '0'" not in str(step.get("if") or ""):
         violations.append("  the marker step no longer runs only on the no-op path")
-    assert not violations, "the empty-queue pass is not legible:\n" + "\n".join(violations)
-
-
-def test_merge_queue_nothing_mergeable_pass_is_marked() -> None:
-    """The other no-op shape - approved PRs but none mergeable - is marked too.
-
-    Collapsing this into "Exit if nothing to merge" without a summary is how a
-    genuine stall (approved PRs all stuck behind CI) looked like a healthy
-    pass.
-    """
-    step = _step_named(MERGE_QUEUE_YML, "Exit if nothing to merge")
-    run = str(step.get("run") or "")
-    violations: list[str] = []
-    if "NO MERGE" not in run:
-        violations.append("  the nothing-to-merge pass no longer writes a NO MERGE marker")
-    if "GITHUB_STEP_SUMMARY" not in run:
-        violations.append("  the NO MERGE marker is not written to the run summary")
-    if "steps.merge.outputs.merged_count == '0'" not in str(step.get("if") or ""):
-        violations.append("  the marker step no longer runs only when nothing merged")
-    assert not violations, "the nothing-to-merge pass is not legible:\n" + "\n".join(violations)
+    assert not violations, "the empty-admission pass is not legible:\n" + "\n".join(violations)
 
 
 # --- audit-chain-monitor: a blind cycle says NOT RUN ------------------------

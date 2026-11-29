@@ -57,12 +57,19 @@ from farna.core.library_service.grant import (
     InstallNotFoundError as GrantInstallNotFoundError,
 )
 from farna.core.library_service.install import (
+    TRIGGERS_UNSUPPORTED_MESSAGE,
     CollectionInstallError,
     CollectionNotPublishedError,
+    ConnectorBindingUnresolvedError,
     PinResolutionError,
     _agent_bundle_entry,
+    copy_template_edge_fields,
+    copy_template_node_fields,
     install_collection,
     install_library_item,
+    materialise_connector_bindings,
+    remap_template_node_references,
+    template_declares_triggers,
 )
 from farna.core.library_service.primitive_types import (
     COLLECTION_PIN_TYPES,
@@ -2677,18 +2684,25 @@ def _convert_template_nodes(
     Template nodes use ``agent_index`` to reference template agents. The
     agent definition is embedded in the node metadata so the frontend can
     resolve it later when the user configures real agents.
+
+    Every live graph-node field the template declares is carried verbatim
+    (connector bindings, router/HITL config, sandbox fields, ...) through the
+    shared ``copy_template_node_fields`` helper, so this path cannot silently
+    drop a field the live graph model supports.
     """
     pipeline_nodes: list[dict[str, Any]] = []
     for node in graph_nodes:
         tid = node.get("id", "")
         agent_index = node.get("agent_index")
-        pipeline_node: dict[str, Any] = {
-            "id": node_id_map.get(tid, tid or str(uuid.uuid4())),
-            "node_type": node.get("node_type", "agent"),
-            "position": node.get("position", {"x": 0, "y": 0}),
-            "label": _node_label(node, agents, agent_index),
-        }
-        if agent_index is not None and agent_index < len(agents):
+        pipeline_node = copy_template_node_fields(node)
+        pipeline_node["id"] = node_id_map.get(tid, tid or str(uuid.uuid4()))
+        # Router/HITL configs point at other nodes by id; those ids are
+        # regenerated above, so remap the references onto the new node ids.
+        remap_template_node_references(pipeline_node, node_id_map)
+        pipeline_node.setdefault("node_type", "agent")
+        pipeline_node.setdefault("position", {"x": 0, "y": 0})
+        pipeline_node.setdefault("label", _node_label(node, agents, agent_index))
+        if isinstance(agent_index, int) and not isinstance(agent_index, bool) and 0 <= agent_index < len(agents):
             pipeline_node["template_agent"] = agents[agent_index]
         elif node.get("agent"):
             # A workflow node names its sibling agent primitive by slug instead
@@ -2697,11 +2711,11 @@ def _convert_template_nodes(
             # display label and lost the identity of the agent slot.
             pipeline_node["template_agent"] = {"slug": node["agent"]}
         if node.get("node_type") == "manual":
-            # FAR-889: carry every output-schema form through to the pipeline
-            # node so the write-path guard accepts template manual gates.
+            # FAR-889: carry the output-schema id through to the pipeline node
+            # so the write-path guard accepts template manual gates.
+            # ``output_schema_pin`` / ``output_schema_json`` are carried by
+            # ``copy_template_node_fields`` above.
             pipeline_node["output_schema_id"] = node.get("output_schema_id")
-            pipeline_node["output_schema_pin"] = node.get("output_schema_pin")
-            pipeline_node["output_schema_json"] = node.get("output_schema_json")
 
         pipeline_nodes.append(pipeline_node)
     return pipeline_nodes
@@ -2714,21 +2728,18 @@ def _convert_template_edges(
     """Convert template edges to pipeline edge format.
 
     Source/target are mapped through ``node_id_map`` so human-readable
-    template IDs become UUIDs.
+    template IDs become UUIDs. Every live graph-edge field the template
+    declares (conditional expression, HITL gate config, ports) is preserved.
     """
     pipeline_edges: list[dict[str, Any]] = []
     for edge in edges:
         old_source = edge.get("source", edge.get("source_node_id", ""))
         old_target = edge.get("target", edge.get("target_node_id", ""))
-        pipeline_edge = {
-            "id": str(uuid.uuid4()),
-            "source_node_id": node_id_map.get(old_source, old_source),
-            "target_node_id": node_id_map.get(old_target, old_target),
-            "edge_type": edge.get("edge_type", "normal"),
-        }
-        hitl_config = edge.get("hitl_review_config")
-        if hitl_config:
-            pipeline_edge["hitl_review_config"] = hitl_config
+        pipeline_edge = copy_template_edge_fields(edge)
+        pipeline_edge["id"] = str(uuid.uuid4())
+        pipeline_edge["source_node_id"] = node_id_map.get(old_source, old_source)
+        pipeline_edge["target_node_id"] = node_id_map.get(old_target, old_target)
+        pipeline_edge.setdefault("edge_type", "normal")
         pipeline_edges.append(pipeline_edge)
     return pipeline_edges
 
@@ -2865,6 +2876,14 @@ async def create_pipeline_from_template_endpoint(
                 )
 
             _assert_instantiable_pipeline_source(primitive)
+            # A template cannot materialise triggers (this route creates no
+            # Trigger rows), so a template that declares one is refused loudly
+            # rather than installed with a trigger that would never fire.
+            if template_declares_triggers(primitive.content_json or {}):
+                raise HTTPException(
+                    status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                    detail=f"Pipeline template '{primitive.name}' declares triggers; {TRIGGERS_UNSUPPORTED_MESSAGE}.",
+                )
 
             name, description, graph_nodes, edges, agent_count, edge_count = _build_pipeline_from_template(
                 primitive,
@@ -2885,6 +2904,13 @@ async def create_pipeline_from_template_endpoint(
                 account_id=principal.account_id,
             )
 
+            # FAR-2887: a template's connector binding names a TYPE, never a
+            # live instance in this org. Resolve it to an ACTIVE instance here
+            # and rewrite the persisted binding to the live ``ConnectorBinding``
+            # shape; an unresolvable type is a loud 422 (see the arm below), so
+            # a foreign/unresolvable binding is never persisted.
+            await materialise_connector_bindings(session, principal.organisation_id, graph_nodes, item_name=primitive.name)
+
             pipeline = await create_pipeline(
                 session,
                 org_id=principal.organisation_id,
@@ -2897,6 +2923,16 @@ async def create_pipeline_from_template_endpoint(
             enforce_manual_node_output_schemas(graph_nodes)
             pipeline.graph_nodes_json = graph_nodes
             _add_pipeline_edges(session, principal.organisation_id, pipeline, edges)
+            # FAR-1515 MAJOR 4 parity: the materialised graph must not pin a
+            # connector that is team-private to another team. Same named 409 as
+            # every other graph-save path, raised inside the mutation
+            # transaction so the whole create rolls back.
+            await _enforce_imported_connector_team_gate(
+                session,
+                org_id=principal.organisation_id,
+                owner_team_id=pipeline.owner_team_id,
+                bindings=extract_connector_bindings(graph_nodes),
+            )
             await session.flush()
             # FAR-2819: assigning ``graph_nodes_json`` above dirties the row, so
             # the flush issues an UPDATE whose server-side ``onupdate`` expires
@@ -2910,6 +2946,14 @@ async def create_pipeline_from_template_endpoint(
             await session.refresh(pipeline)
     except HTTPException:
         raise
+    except ConnectorBindingUnresolvedError as exc:
+        # FAR-2887: a template bound a connector type this organisation has no
+        # active instance for. Refuse clearly (422) instead of persisting a
+        # binding the live write model rejects and the node could never resolve.
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail=str(exc),
+        ) from None
     except IntegrityError:
         _log.exception(_CODE_LIBRARY_CREATE_PIPELINE_TEMPLATE)
         raise _conflict_error() from None

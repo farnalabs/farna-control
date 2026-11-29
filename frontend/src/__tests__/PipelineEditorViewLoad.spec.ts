@@ -441,3 +441,110 @@ describe('PipelineEditorView — page failure and retry', () => {
     wrapper.unmount()
   })
 })
+
+// FAR-2901 review: a failed /api/v1/agents fetch must never be mistaken for an
+// org that has no agents. Both collapse to `[]`, so the empty-state "create
+// one" link is gated on the catalog request having actually SUCCEEDED.
+describe('PipelineEditorView — empty agent catalog gate', () => {
+  const unboundGraph = () => ({
+    nodes: [
+      {
+        id: 'node-unbound',
+        node_type: 'agent',
+        agent_id: null,
+        label: 'Unbound Agent',
+        description: '',
+        position: { x: 0, y: 0 },
+      },
+    ],
+    edges: [],
+  })
+
+  function seedGraph() {
+    seedApiSuccess()
+    apiGetMock.mockImplementation((url: string) => {
+      if (url.includes('/pipelines/{pipeline_id}/graph')) {
+        return Promise.resolve({ data: unboundGraph(), error: undefined })
+      }
+      if (url.includes('/snapshots')) {
+        return Promise.resolve({ data: { items: [] }, error: undefined })
+      }
+      if (url.includes('/pipelines/{pipeline_id}')) {
+        return Promise.resolve({ data: { id: 'test-pipeline-id', name: 'Test Pipeline' }, error: undefined })
+      }
+      return Promise.resolve({ data: { items: [] }, error: undefined })
+    })
+  }
+
+  async function mountAndSelectUnbound() {
+    router.push('/pipelines/test-pipeline-id/editor')
+    await router.isReady()
+    const wrapper = mountEditor()
+    await flushPromises()
+    await nextTick()
+    ;(wrapper.vm as any).onNodeClick({ node: { id: 'node-unbound' } })
+    await nextTick()
+    return wrapper
+  }
+
+  beforeEach(() => {
+    vi.clearAllMocks()
+  })
+
+  it('offers the create-agent link when the agent catalog loaded empty', async () => {
+    seedGraph()
+    const wrapper = await mountAndSelectUnbound()
+
+    expect((wrapper.vm as any).agentCatalogLoaded).toBe(true)
+    expect(wrapper.find('[data-testid="pipeline-editor-create-agent-link"]').exists()).toBe(true)
+    wrapper.unmount()
+  })
+
+  it('withholds the create-agent link when the agents request returns an error', async () => {
+    seedGraph()
+    apiGetMock.mockImplementation((url: string) => {
+      if (url.includes('/api/v1/agents')) {
+        return Promise.resolve({ data: null, error: { detail: 'agents down' } })
+      }
+      if (url.includes('/pipelines/{pipeline_id}/graph')) {
+        return Promise.resolve({ data: unboundGraph(), error: undefined })
+      }
+      if (url.includes('/snapshots')) {
+        return Promise.resolve({ data: { items: [] }, error: undefined })
+      }
+      if (url.includes('/pipelines/{pipeline_id}')) {
+        return Promise.resolve({ data: { id: 'test-pipeline-id', name: 'Test Pipeline' }, error: undefined })
+      }
+      return Promise.resolve({ data: { items: [] }, error: undefined })
+    })
+    const wrapper = await mountAndSelectUnbound()
+
+    expect((wrapper.vm as any).agentCatalogLoaded).toBe(false)
+    expect(wrapper.find('[data-testid="pipeline-editor-create-agent-link"]').exists()).toBe(false)
+    wrapper.unmount()
+  })
+
+  it('withholds the create-agent link when the agents request rejects', async () => {
+    seedGraph()
+    apiGetMock.mockImplementation((url: string) => {
+      if (url.includes('/api/v1/agents')) {
+        return Promise.reject(new Error('network down'))
+      }
+      if (url.includes('/pipelines/{pipeline_id}/graph')) {
+        return Promise.resolve({ data: unboundGraph(), error: undefined })
+      }
+      if (url.includes('/snapshots')) {
+        return Promise.resolve({ data: { items: [] }, error: undefined })
+      }
+      if (url.includes('/pipelines/{pipeline_id}')) {
+        return Promise.resolve({ data: { id: 'test-pipeline-id', name: 'Test Pipeline' }, error: undefined })
+      }
+      return Promise.resolve({ data: { items: [] }, error: undefined })
+    })
+    const wrapper = await mountAndSelectUnbound()
+
+    expect((wrapper.vm as any).agentCatalogLoaded).toBe(false)
+    expect(wrapper.find('[data-testid="pipeline-editor-create-agent-link"]').exists()).toBe(false)
+    wrapper.unmount()
+  })
+})
