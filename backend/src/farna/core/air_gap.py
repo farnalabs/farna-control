@@ -1,0 +1,212 @@
+"""Air-gapped mode: instance toggle, curated capability registry, filtering.
+
+FAR-1784. Air-gapped mode is an instance-level switch that hides catalogue
+entries which cannot operate inside the perimeter (a self-hosted or otherwise
+operator-controlled network with no dependency on a vendor-hosted cloud API).
+
+Capability is CURATED from each connector's implementation — never inferred
+from the presence of a ``base_url`` config key alone, because several
+connectors accept an override while still only supporting a vendor-hosted API.
+The registry below is the single source of truth; the structural guard in
+``tests/unit/core/test_air_gap_registry.py`` fails if a category silently loses
+its last capable entry, or if a category with no capable entry is not listed in
+``AIR_GAP_KNOWN_GAPS``, or if a mapped identifier is not present in its source
+registry (the hub's buildable set / the model-provider vocabulary).
+
+The toggle lives in the process-global runtime-config store
+(``store._KEY_CONFIG``) so an admin override is hot-reloadable. The store is
+in-memory and per-process, so this is an instance setting with no migration and
+no change to the anonymous connector catalogue's auth contract.
+
+Filtering is instance-level and only applies to the *catalogue* surfaces
+(which types/providers a user can newly create). Already-created instances are
+never hidden by this slice: hiding a provider must not invalidate a stored
+backend.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Iterable, Sequence
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from farna.core.model_backend_presets import ModelBackendPreset
+
+#: Runtime-config store key holding the instance air-gap switch. Registered in
+#: ``farna.core.runtime_config.store._KEY_CONFIG`` as hot-reloadable with
+#: ``farna.core.air_gap:is_air_gap_mode_enabled`` as its consumer.
+AIR_GAP_MODE_KEY = "FARNA_CONTROL_AIR_GAP_MODE"
+
+#: Strict parsing: only these case-insensitive spellings enable the mode.
+#: Everything else (including "", "false", "0", "no", "off", " true ") disables.
+_ENABLED_VALUES: frozenset[str] = frozenset({"true", "1", "yes", "on"})
+
+#: Connector types that can operate against a self-hosted / in-perimeter
+#: service. Every id is verified against its implementation below; each entry
+#: must also be in ``buildable_connector_type_ids()`` (guard test).
+AIR_GAP_CAPABLE_CONNECTOR_TYPES: frozenset[str] = frozenset(
+    {
+        # Local / generic transports: filesystem and shell have no network
+        # dependency at all; the REST connector has no built-in host and
+        # requires a tenant-supplied ``config_json.base_url``.
+        "filesystem",
+        "shell",
+        "rest",
+        # Forges with a first-class self-hosted target: Gitea is self-hosted
+        # only (default codeberg.org is a public instance of the same API);
+        # GitLab takes a self-managed ``base_url``; GitHub and GitHub Actions
+        # support GitHub Enterprise Server (GHES) via ``config_json.base_url``
+        # (FAR-1762) — the hosted ``github.com`` product is what air-gap mode
+        # hides, exactly as the brief requires. GitLab CI targets a
+        # self-managed GitLab too.
+        "gitea",
+        "gitlab",
+        "github",
+        "github_actions_ci",
+        "gitlab_ci",
+        # Self-hosted CI servers: each takes an instance ``base_url`` (defaults
+        # are loopback: Woodpecker requires one, Jenkins/TeamCity default to
+        # localhost).
+        "woodpecker",
+        "jenkins",
+        "teamcity",
+        # Issue trackers with self-hosted support: Jira accepts a self-hosted
+        # Server/Data Center API ``base_url``; YouTrack requires one; Plane is
+        # built for self-hosted / air-gapped use with a required API root
+        # (FAR-1767).
+        "jira",
+        "youtrack",
+        "plane",
+        # Self-hosted quality / automation services: SonarQube's default is a
+        # loopback server; n8n's default is a loopback self-hosted instance.
+        "sonarqube",
+        "n8n",
+        # Self-hosted secrets manager: the connector talks to a 1Password
+        # Connect server (loopback default), not the 1Password cloud API.
+        "onepassword",
+        # Self-hosted observability: Grafana's default is a loopback server.
+        "grafana",
+    }
+)
+
+# Notable exclusions, each verified against the implementation:
+# - bitbucket: hardcodes https://api.bitbucket.org/2.0 (Bitbucket Cloud);
+#   Bitbucket Server/Data Center uses a different API this connector lacks.
+# - azure_repos / azure_pipelines / azure_key_vault: hardcode dev.azure.com /
+#   Azure-hosted endpoints; there is no Azure DevOps Server / on-prem path.
+# - slack / microsoft_teams / discord: fixed vendor-hosted APIs (slack.com,
+#   graph.microsoft.com, discord.com) with no self-hosted target.
+# - datadog / pagerduty / opsgenie / snyk / codeclimate: fixed vendor APIs.
+# - linear / monday / shortcut / trello / asana / notion / sharepoint /
+#   dropbox_paper / npm / pypi: fixed SaaS or public-registry endpoints.
+# - sentry: cloud-only per this slice's brief; its ``base_url`` is not treated
+#   as a supported self-hosted deployment path here.
+# - confluence: builds ``https://{instance}`` only (no ``base_url``); a
+#   supported self-hosted Data Center target is not established in this code.
+# - ticket-tracker: routes to github (GHES-capable) OR trello (cloud-only), so
+#   the router as a whole has no in-perimeter guarantee; excluded
+#   conservatively.
+
+#: Model providers that run against an operator-controlled endpoint. Each maps
+#: to a loopback default in ``model_backend_hub._OPENAI_COMPATIBLE_BACKENDS``
+#: and needs no API key (``_NO_CREDENTIALS_REQUIRED_PROVIDERS``), so it can run
+#: on the same network as the instance. Cloud adapters (openai, anthropic,
+#: gemini, deepseek, groq, ...) are excluded even where they accept a
+#: ``base_url`` proxy override.
+AIR_GAP_CAPABLE_MODEL_PROVIDERS: frozenset[str] = frozenset(
+    {
+        "jan",
+        "llamacpp",
+        "lm_studio",
+        "localai",
+        "ollama",
+        "tgi",
+        "vllm",
+    }
+)
+
+#: Capability grouped by the eight registration categories the air-gap
+#: readiness surface reports on (the readiness API itself is a later slice).
+#: ``models`` maps model-provider ids; every other category maps connector-type
+#: ids. A category is either non-empty or named in ``AIR_GAP_KNOWN_GAPS``.
+AIR_GAP_CATEGORIES: dict[str, frozenset[str]] = {
+    "forge": frozenset({"gitea", "gitlab", "github"}),
+    "ci": frozenset({"woodpecker", "jenkins", "teamcity", "gitlab_ci", "github_actions_ci"}),
+    "issues": frozenset({"jira", "youtrack", "plane"}),
+    "quality": frozenset({"sonarqube"}),
+    "secrets": frozenset({"onepassword"}),
+    "observability": frozenset({"grafana"}),
+    "models": AIR_GAP_CAPABLE_MODEL_PROVIDERS,
+    "notifications": frozenset(),
+}
+
+#: Categories with no capable entry, each with the short reason surfaced to an
+#: operator. The guard test requires this to exactly match the empty categories
+#: in ``AIR_GAP_CATEGORIES`` — adding a gap here while entries exist fails.
+AIR_GAP_KNOWN_GAPS: dict[str, str] = {
+    "notifications": "No in-perimeter notification connector is implemented: Slack, Microsoft Teams, Discord, PagerDuty and Opsgenie all target vendor-hosted APIs only.",
+}
+
+
+def is_air_gap_mode_enabled() -> bool:
+    """Return True when the instance air-gap toggle is on.
+
+    Reads the hot-reloadable runtime-config key, so an admin override takes
+    effect without a restart. The store is per-process: web and worker each
+    read their own copy, so deployments needing cross-process consistency
+    should set ``FARNA_CONTROL_AIR_GAP_MODE`` in the environment instead.
+    """
+    # Imported lazily to keep this module a leaf: the store imports logging and
+    # os only, but keeping the toggle module import-light avoids any risk of a
+    # cycle once more consumers import air_gap from the route layer.
+    from farna.core.runtime_config.store import get_runtime_config_store
+
+    raw = get_runtime_config_store().get(AIR_GAP_MODE_KEY)
+    if raw is None:
+        return False
+    return raw.lower() in _ENABLED_VALUES
+
+
+def ordered_connector_type_ids() -> list[str]:
+    """The connector-type catalogue shared by the REST and MCP surfaces.
+
+    Ordering (unchanged from FAR-1764): enum declaration order first, then any
+    hub-native/plugin id absent from the enum, alphabetically. When air-gap
+    mode is on the ordered catalogue is filtered to
+    ``AIR_GAP_CAPABLE_CONNECTOR_TYPES``, preserving that order; when it is off
+    the list is byte-identical to the pre-FAR-1784 catalogue.
+    """
+    # Lazy imports: the hub and the connector base are a heavier graph than this
+    # leaf module, and both surfaces call this helper only at request time.
+    from farna.connectors.base import ConnectorType
+    from farna.core.connector_hub import buildable_connector_type_ids
+
+    buildable = buildable_connector_type_ids()
+    ordered: list[str] = [connector_type.value for connector_type in ConnectorType if connector_type.value in buildable]
+    ordered += sorted(buildable - set(ordered))
+    if not is_air_gap_mode_enabled():
+        return ordered
+    return [type_id for type_id in ordered if type_id in AIR_GAP_CAPABLE_CONNECTOR_TYPES]
+
+
+def filter_model_provider_presets(presets: Sequence[ModelBackendPreset]) -> Sequence[ModelBackendPreset]:
+    """Return ``presets`` unchanged when air-gap is off, else only capable providers.
+
+    ``Sequence`` (not ``list``) so the caller's typed list keeps its element
+    type without a cast; the input order is preserved.
+    """
+    if not is_air_gap_mode_enabled():
+        return presets
+    return [preset for preset in presets if preset.provider in AIR_GAP_CAPABLE_MODEL_PROVIDERS]
+
+
+def filter_model_provider_ids(providers: Iterable[str]) -> list[str]:
+    """Return ``providers`` (order preserved) filtered to capable providers.
+
+    Used for the presets endpoint's ``base_url_providers`` list; it never
+    mutates the source capability map and never changes the provider
+    vocabulary used to validate stored backends.
+    """
+    if not is_air_gap_mode_enabled():
+        return list(providers)
+    return [provider for provider in providers if provider in AIR_GAP_CAPABLE_MODEL_PROVIDERS]

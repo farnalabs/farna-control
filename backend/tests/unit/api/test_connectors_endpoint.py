@@ -1796,6 +1796,74 @@ async def test_mcp_list_connector_types_matches_rest_surface() -> None:
     assert "gitlab_ci" in mcp_ids
 
 
+# ── FAR-1784: air-gap mode filters the connector-type catalogue ───────────
+
+
+def _ordered_buildable_type_ids() -> list[str]:
+    """The pre-FAR-1784 ordering, recomputed from the same source helpers."""
+    from farna.connectors.base import ConnectorType
+    from farna.core.connector_hub import buildable_connector_type_ids
+
+    buildable = buildable_connector_type_ids()
+    ordered: list[str] = [connector_type.value for connector_type in ConnectorType if connector_type.value in buildable]
+    ordered += sorted(buildable - set(ordered))
+    return ordered
+
+
+def test_list_connector_types_off_matches_the_full_buildable_catalogue(client: TestClient) -> None:
+    """Toggle OFF is byte-identical to the pre-FAR-1784 catalogue."""
+    from farna.core import air_gap
+
+    with patch.object(air_gap, "is_air_gap_mode_enabled", return_value=False):
+        resp = client.get("/api/v1/connectors/types")
+    assert resp.status_code == 200
+    ids = [item["id"] for item in resp.json()["items"]]
+    assert ids == _ordered_buildable_type_ids()
+    assert "slack" in ids
+    assert "datadog" in ids
+
+
+def test_list_connector_types_on_offers_only_air_gap_capable_types(client: TestClient) -> None:
+    """Toggle ON hides cloud-only types and preserves the catalogue order."""
+    from farna.core import air_gap
+
+    with patch.object(air_gap, "is_air_gap_mode_enabled", return_value=True):
+        resp = client.get("/api/v1/connectors/types")
+    assert resp.status_code == 200
+    ids = [item["id"] for item in resp.json()["items"]]
+    expected = [type_id for type_id in _ordered_buildable_type_ids() if type_id in air_gap.AIR_GAP_CAPABLE_CONNECTOR_TYPES]
+    assert ids == expected
+    assert set(ids) <= air_gap.AIR_GAP_CAPABLE_CONNECTOR_TYPES
+    for hidden in ("slack", "datadog", "linear", "pagerduty", "sentry", "bitbucket", "notion", "trello", "monday"):
+        assert hidden not in ids
+    for capable in ("filesystem", "github", "gitea", "jenkins", "sonarqube", "rest"):
+        assert capable in ids
+
+
+async def test_mcp_list_connector_types_matches_rest_in_air_gap_mode() -> None:
+    """The REST/MCP parity contract holds with the air-gap filter active."""
+    from farna.api.mcp_server import _ctx_role
+    from farna.api.mcp_server import list_connector_types as mcp_list_connector_types
+    from farna.api.routes.connectors import list_connector_types as rest_list_connector_types
+    from farna.core import air_gap
+
+    with patch.object(air_gap, "is_air_gap_mode_enabled", return_value=True):
+        rest = await rest_list_connector_types()
+        rest_ids = [item.id for item in rest.items]
+        role_token = _ctx_role.set("operator")
+        try:
+            with patch("farna.api.mcp_server.validate_current_auth", return_value=True):
+                mcp_result = await mcp_list_connector_types()
+        finally:
+            _ctx_role.reset(role_token)
+
+    assert "error" not in mcp_result, mcp_result
+    mcp_ids = [item["id"] for item in mcp_result["data"]]
+    assert mcp_ids == rest_ids, f"MCP/REST connector-type surfaces drifted in air-gap mode: {mcp_ids!r} vs {rest_ids!r}"
+    assert set(mcp_ids) <= air_gap.AIR_GAP_CAPABLE_CONNECTOR_TYPES
+    assert "slack" not in mcp_ids
+
+
 def test_create_and_health_check_github_actions_ci_connector(client: TestClient) -> None:
     """FAR-1764: a CI-runner connector can be created AND health-checked.
 
