@@ -36,20 +36,21 @@
           </MenuItem>
           <hr
             v-if="teams.length > 0"
+            role="presentation"
             class="my-1 border-border"
           />
           <template v-if="loading">
-            <div class="px-2 py-4 text-center text-sm text-muted-foreground">
+            <div role="presentation" class="px-2 py-4 text-center text-sm text-muted-foreground">
               {{ $t('components.OwnershipPicker.loading_teams') }}
             </div>
           </template>
           <template v-else-if="fetchError">
-            <div class="px-2 py-4 text-center text-sm text-destructive">
+            <div role="presentation" class="px-2 py-4 text-center text-sm text-destructive">
               {{ fetchError }}
             </div>
           </template>
           <template v-else-if="teams.length > 0">
-            <div class="px-2 py-1.5 text-xs font-medium text-muted-foreground">
+            <div role="presentation" class="px-2 py-1.5 text-xs font-medium text-muted-foreground">
               {{ $t('components.OwnershipPicker.teams_header') }}
             </div>
             <MenuItem
@@ -117,14 +118,14 @@ const selectedLabel = computed(() => {
   return team?.name ?? t("components.OwnershipPicker.unknown_team");
 });
 
-function selectOrg(close: () => void) {
+function selectOrg(close: (restoreFocus?: boolean) => void) {
   emit("update:modelValue", { owner_team_id: null, visibility: "org" });
-  close();
+  close(true);
 }
 
-function selectTeam(team: TeamItem, close: () => void) {
+function selectTeam(team: TeamItem, close: (restoreFocus?: boolean) => void) {
   emit("update:modelValue", { owner_team_id: team.id, visibility: "team" });
-  close();
+  close(true);
 }
 
 async function loadTeams() {

@@ -67,7 +67,7 @@
                     <th class="table-header">{{ $t('views.SystemMapsView.description') }}</th>
                     <th class="table-header">{{ $t('views.SystemMapsView.status') }}</th>
                     <th class="table-header">{{ $t('views.SystemMapsView.last_updated') }}</th>
-                    <th v-if="store.hasAccess" class="table-header table-cell-numeric">{{ $t('views.SystemMapsView.actions_header') }}</th>
+                    <th v-if="store.hasAccess || actionMenuForId !== null" class="table-header table-cell-numeric">{{ $t('views.SystemMapsView.actions_header') }}</th>
                   </tr>
                 </thead>
                 <tbody class="divide-y divide-border">

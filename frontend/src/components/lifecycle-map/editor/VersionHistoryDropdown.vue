@@ -75,8 +75,8 @@ function formatDate(dateStr: string) {
   }
 }
 
-function selectVersion(versionId: string, close: () => void) {
+function selectVersion(versionId: string, close: (restoreFocus?: boolean) => void) {
   emit('select', versionId)
-  close()
+  close(true)
 }
 </script>

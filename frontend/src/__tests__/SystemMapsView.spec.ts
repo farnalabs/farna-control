@@ -661,6 +661,7 @@ describe('SystemMapsView fallback branches', () => {
     expect(wrapper.find('[data-testid="system-maps-read-only"]').exists()).toBe(true)
     expect(wrapper.text()).toContain('Map one')
     expect(wrapper.find('[data-testid="system-map-action-map-1"]').exists()).toBe(false)
+    expect(wrapper.findAll('thead th').map((th) => th.text())).not.toContain('Actions')
   })
 
   it('renders the unavailable state without a retry on a 402 feature_required', async () => {
@@ -733,6 +734,9 @@ describe('SystemMapsView fallback branches', () => {
     const labels = rowMenuLabels(wrapper)
     expect(labels).toHaveLength(1)
     expect(labels[0]).toBe('View')
+    // The Actions header and its cell stay aligned while the panel is open.
+    expect(wrapper.findAll('thead th').map((th) => th.text())).toContain('Actions')
+    expect(wrapper.find('[data-testid="system-map-action-map-1"]').exists()).toBe(true)
   })
 
   it('uses the localized delete fallback for a non-Error rejection', async () => {

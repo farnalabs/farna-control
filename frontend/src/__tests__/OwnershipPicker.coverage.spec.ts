@@ -1,5 +1,6 @@
 import { describe, expect, it, vi, beforeEach } from 'vitest'
 import { flushPromises, mount } from '@vue/test-utils'
+import { nextTick } from 'vue'
 
 const getMock = vi.fn()
 
@@ -23,6 +24,14 @@ function mountPicker(props: Record<string, unknown> = {}) {
   })
 }
 
+/** Direct children of a role=menu panel must be menuitems or presentational. */
+function expectMenuContentModel(wrapper: ReturnType<typeof mountPicker>) {
+  const menu = wrapper.get('[role="menu"]').element as HTMLElement
+  const roles = Array.from(menu.children).map((child) => child.getAttribute('role'))
+  expect(roles.length).toBeGreaterThan(0)
+  expect(roles.every((role) => role === 'menuitem' || role === 'presentation')).toBe(true)
+}
+
 describe('OwnershipPicker behavior', () => {
   beforeEach(() => {
     getMock.mockReset()
@@ -39,6 +48,7 @@ describe('OwnershipPicker behavior', () => {
     expect(wrapper.text()).toContain('Team One')
     expect(wrapper.text()).toContain('1')
     expect(wrapper.text()).toContain('3')
+    expectMenuContentModel(wrapper)
 
     const buttons = wrapper.findAll('button')
     await buttons.find((button) => button.text().includes('orgwide'))?.trigger('click')
@@ -64,6 +74,7 @@ describe('OwnershipPicker behavior', () => {
     const loading = mountPicker()
     await loading.find('button[aria-haspopup="menu"]').trigger('click')
     expect(loading.text()).toContain('loading_teams')
+    expectMenuContentModel(loading)
     resolveRequest({ data: { items: [] }, error: undefined })
     await flushPromises()
 
@@ -72,12 +83,14 @@ describe('OwnershipPicker behavior', () => {
     await flushPromises()
     await apiError.find('button[aria-haspopup="menu"]').trigger('click')
     expect(apiError.text()).toContain('Failed to load teams')
+    expectMenuContentModel(apiError)
 
     getMock.mockRejectedValueOnce(new Error('network down'))
     const thrownError = mountPicker()
     await flushPromises()
     await thrownError.find('button[aria-haspopup="menu"]').trigger('click')
     expect(thrownError.text()).toContain('network down')
+    expectMenuContentModel(thrownError)
   })
 
   it('toggles the popover and renders the empty-team state', async () => {
@@ -90,5 +103,27 @@ describe('OwnershipPicker behavior', () => {
     await trigger.trigger('click')
     expect(trigger.attributes('aria-expanded')).toBe('false')
     expect(wrapper.find('hr').exists()).toBe(false)
+  })
+
+  it('returns focus to the trigger after a selection', async () => {
+    const wrapper = mount(OwnershipPicker, {
+      props: { modelValue: { owner_team_id: 't1', visibility: 'team' } },
+      global: { mocks: { $t: (key: string) => key } },
+      attachTo: document.body,
+    })
+    await flushPromises()
+    const trigger = wrapper.find('button[aria-haspopup="menu"]')
+    await trigger.trigger('click')
+    await flushPromises()
+
+    const orgItem = wrapper.findAll('button').find((button) => button.text().includes('orgwide'))
+    expect(orgItem).toBeTruthy()
+    await orgItem!.trigger('click')
+    await nextTick()
+    await nextTick()
+
+    expect(wrapper.find('[role="menu"]').exists()).toBe(false)
+    expect(document.activeElement).toBe(trigger.element)
+    wrapper.unmount()
   })
 })
