@@ -9,6 +9,7 @@ from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+from aiodocker.exceptions import DockerError as _RealDockerError
 
 from farna.core.runtime_provider import ExecResult, WorkspaceSpec
 from farna.core.runtime_provider.docker import (
@@ -25,12 +26,6 @@ class _FakeDockerError(Exception):
     """Stand-in for aiodocker.exceptions.DockerError used in error paths."""
 
     status: int | None = None
-
-
-class _ImageNotFoundError(Exception):
-    """Stand-in for the engine's 404 when ``images.inspect`` finds no local image."""
-
-    status: int | None = 404
 
 
 def _make_spec(**overrides: Any) -> WorkspaceSpec:
@@ -84,9 +79,10 @@ def mock_docker_client(mock_container: MagicMock) -> MagicMock:
     client.ping = AsyncMock()
     client.close = AsyncMock()
     client.images.pull = AsyncMock()
-    # Default = image absent locally (404), so the existing best-effort pull
-    # path is the default and pull-related tests keep exercising it.
-    client.images.inspect = AsyncMock(side_effect=_ImageNotFoundError("No such image"))
+    # Default = image absent locally. Use the REAL aiodocker DockerError shape
+    # (``DockerError(status, message)``) so the default mirrors the engine's 404
+    # rather than a bespoke status-bearing exception.
+    client.images.inspect = AsyncMock(side_effect=_RealDockerError(404, "No such image"))
     containers = MagicMock()
     containers.create = AsyncMock(return_value=mock_container)
     containers.get = AsyncMock(return_value=mock_container)
@@ -375,13 +371,63 @@ async def test_create_workspace_skips_pull_for_present_local_image(
 async def test_create_workspace_pulls_image_when_local_image_is_absent(
     provider: DockerRuntimeProvider,
     mock_docker_client: MagicMock,
+    caplog: pytest.LogCaptureFixture,
 ) -> None:
-    """A 404 from local inspection retains the best-effort pull path."""
-    await provider.create_workspace(_make_spec(image_ref="python:3.13-slim"))
+    """The real ``DockerError(404, ...)`` (image absent) retains the best-effort pull path."""
+    with caplog.at_level(logging.INFO):
+        await provider.create_workspace(_make_spec(image_ref="python:3.13-slim"))
 
     mock_docker_client.images.inspect.assert_awaited_once_with("python:3.13-slim")
     mock_docker_client.images.pull.assert_awaited_once_with("python:3.13-slim")
     mock_docker_client.containers.create.assert_called_once()
+    # The 404 branch is distinct from the generic inspect-failure branch.
+    assert "workspace image missing locally; pull attempted (best-effort): python:3.13-slim" in caplog.text
+
+
+async def test_create_workspace_pulls_image_on_non_404_inspect_failure(
+    provider: DockerRuntimeProvider,
+    mock_docker_client: MagicMock,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """A non-404 inspect failure (e.g. engine 500) is not treated as 'present'; pull is attempted."""
+    mock_docker_client.images.inspect.side_effect = _RealDockerError(500, "engine error")
+
+    with caplog.at_level(logging.INFO):
+        await provider.create_workspace(_make_spec(image_ref="python:3.13-slim"))
+
+    mock_docker_client.images.pull.assert_awaited_once_with("python:3.13-slim")
+    mock_docker_client.containers.create.assert_called_once()
+    assert "workspace image inspection failed; pull attempted (best-effort): python:3.13-slim" in caplog.text
+
+
+async def test_create_workspace_propagates_image_inspect_cancellation(
+    provider: DockerRuntimeProvider,
+    mock_docker_client: MagicMock,
+) -> None:
+    """Cancellation from the local inspect must propagate, never trigger a pull."""
+    mock_docker_client.images.inspect.side_effect = asyncio.CancelledError
+
+    with pytest.raises(asyncio.CancelledError):
+        await provider.create_workspace(_make_spec())
+
+    mock_docker_client.images.pull.assert_not_awaited()
+    assert not provider._workspaces
+
+
+async def test_create_workspace_present_image_then_create_failure_raises(
+    provider: DockerRuntimeProvider,
+    mock_docker_client: MagicMock,
+) -> None:
+    """Skipping the pull does not soften the fail-loud create path: a create failure still raises."""
+    mock_docker_client.images.inspect.side_effect = None
+    mock_docker_client.images.inspect.return_value = {"Id": "sha256:local"}
+    mock_docker_client.containers.create.side_effect = _RealDockerError(500, "create failed")
+
+    with pytest.raises(_RealDockerError):
+        await provider.create_workspace(_make_spec(image_ref="python:3.13-slim"))
+
+    mock_docker_client.images.pull.assert_not_awaited()
+    assert not provider._workspaces
 
 
 async def test_create_workspace_swallows_image_pull_failure(
