@@ -25,6 +25,7 @@ import { api } from '../lib/api/client'
 import { useRoute, useRouter } from 'vue-router'
 
 const apiGET = api.GET as ReturnType<typeof vi.fn>
+const apiPATCH = api.PATCH as ReturnType<typeof vi.fn>
 const route = (useRoute as unknown as () => {
   name: string | null
   params: Record<string, string>
@@ -88,7 +89,7 @@ describe('AgentEditorView', () => {
         error: undefined,
       })
     })
-    api.PATCH.mockResolvedValue({ data: {}, error: undefined })
+    apiPATCH.mockResolvedValue({ data: {}, error: undefined })
   }
 
   async function mountEditAndSave() {
@@ -134,7 +135,7 @@ describe('AgentEditorView', () => {
     routerMock.replace.mockClear()
     const wrapper = await mountEditAndSave()
 
-    expect(api.PATCH).toHaveBeenCalled()
+    expect(apiPATCH).toHaveBeenCalled()
     expect(routerMock.replace).toHaveBeenCalledWith({ name: 'agent-edit', params: { id: 'agent-1' }, query: {} })
     wrapper.unmount()
   })
@@ -145,7 +146,7 @@ describe('AgentEditorView', () => {
     routerMock.replace.mockClear()
     const wrapper = await mountEditAndSave()
 
-    expect(api.PATCH).toHaveBeenCalled()
+    expect(apiPATCH).toHaveBeenCalled()
     expect(routerMock.replace).not.toHaveBeenCalled()
     wrapper.unmount()
   })
