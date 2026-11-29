@@ -85,14 +85,15 @@
         >
           <div class="space-y-4">
             <div>
-              <label for="librarypipelinewizard-field-2" class="block text-sm font-medium text-foreground mb-1">{{ $t('views.LibraryPipelineWizard.pipeline_name') }}</label>
-              <input id="librarypipelinewizard-field-2"
-                v-model="pipelineName"
-                type="text"
-                class="w-full px-3 py-2 border border-input bg-background rounded-lg text-sm ring-offset-background focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-                :placeholder="$t('views.LibraryPipelineWizard.primitivename_pipeline_from_template')"
-                data-testid="library-wizard-pipeline-name"
-              />
+              <Field id="librarypipelinewizard-field-2" :label="$t('views.LibraryPipelineWizard.pipeline_name')" label-class="block text-sm font-medium text-foreground mb-1">
+                <Input
+                  v-model="pipelineName"
+                  type="text"
+                  class="w-full px-3 py-2 border border-input bg-background rounded-lg text-sm ring-offset-background focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                  :placeholder="$t('views.LibraryPipelineWizard.primitivename_pipeline_from_template')"
+                  data-testid="library-wizard-pipeline-name"
+                />
+              </Field>
             </div>
 
             <div>
@@ -194,6 +195,8 @@ import { useDataFetch } from '../composables/useDataFetch'
 import ErrorAlert from '../components/shared/ErrorAlert.vue'
 import Notice from '../components/shared/Notice.vue'
 import DataCard from '../components/ui/DataCard.vue'
+import Field from '../components/ui/Field.vue'
+import Input from '../components/ui/Input.vue'
 import OwnershipPicker from '../components/OwnershipPicker.vue'
 import type { OwnershipValue } from '../components/OwnershipPicker.vue'
 import BackLink from '../components/BackLink.vue'
