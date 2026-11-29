@@ -27,7 +27,11 @@ The image contract is exactly:
 * ``Cmd == ["sleep", "infinity"]``.
 
 Every step that fails is reported with the value it observed, and the process
-exits non-zero: a failed verification can never look like a pass.
+exits non-zero: a failed verification can never look like a pass. That includes
+the acceptance leg: it must pass exactly :data:`ACCEPTANCE_EXPECTED_TESTS`
+docker-marked tests, verified from a JUnit report rather than from pytest's exit
+code, because ``-q`` still exits 0 when a test is renamed, removed, xfailed or
+deselected.
 
 A JSON evidence record (default ``air-gap-runner-verification.json``) is written
 on success *and* on failure, and a Markdown summary is printed to stdout. The
@@ -48,6 +52,8 @@ import os
 import re
 import subprocess  # nosec B404 - fixed docker/uv/git argv lists, never a shell string
 import sys
+import tempfile
+import xml.etree.ElementTree as ET
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -82,8 +88,10 @@ ACCEPTANCE_IMAGE_ENV = "FARNA_CONTROL_AIR_GAP_RUNNER_IMAGE"
 #: The merged acceptance rig, relative to ``backend/``.
 ACCEPTANCE_TEST = "tests/docker/test_air_gap_acceptance.py"
 
-#: The rig's five tests, recorded in the evidence so a partial collection is
-#: visible rather than being reported as a clean 5-test pass.
+#: The rig's five tests. The acceptance run writes a JUnit report and the pass
+#: count is asserted against this, because ``pytest -m docker -q`` still exits 0
+#: when a test is renamed, removed, xfailed or deselected - so without the count
+#: a partial collection would be reported as a clean 5-test pass.
 ACCEPTANCE_EXPECTED_TESTS = 5
 
 #: Wall-clock ceiling for the acceptance subprocess. The rig's own per-test
@@ -164,9 +172,15 @@ def git_commit_command() -> list[str]:
     return ["git", "rev-parse", "HEAD"]
 
 
-def build_acceptance_command() -> list[str]:
-    """The exact acceptance invocation (run from ``backend/``)."""
-    return [
+def build_acceptance_command(junit_xml: Path | None = None) -> list[str]:
+    """The exact acceptance invocation (run from ``backend/``).
+
+    ``junit_xml`` appends ``--junitxml=<path>`` so the caller can assert the
+    number of tests that actually passed: ``-q`` still exits 0 for a partial
+    collection (a renamed, removed, xfailed or deselected test), so the exit
+    code alone cannot certify the full five-test pass.
+    """
+    command = [
         "uv",
         "run",
         "--no-sync",
@@ -178,6 +192,37 @@ def build_acceptance_command() -> list[str]:
         "--tb=short",
         "--timeout=900",
     ]
+    if junit_xml is not None:
+        command.append(f"--junitxml={junit_xml}")
+    return command
+
+
+def parse_junit_summary(path: Path) -> dict[str, int] | None:
+    """Count passed/failed/error/skipped tests from a pytest JUnit XML report.
+
+    Returns ``None`` when the report is missing or unreadable, so the caller
+    fails loudly instead of silently accepting an unverifiable run. The
+    resulting ``passed`` count is what :func:`_run_acceptance` checks against
+    :data:`ACCEPTANCE_EXPECTED_TESTS`.
+    """
+    if not path.is_file():
+        return None
+    try:
+        root = ET.parse(str(path)).getroot()  # noqa: S314 - pytest-generated local JUnit report, not untrusted input
+    except (OSError, ET.ParseError):
+        return None
+    testcases = root.findall(".//testcase")
+    total = len(testcases)
+    failed = sum(1 for case in testcases if case.find("failure") is not None)
+    errors = sum(1 for case in testcases if case.find("error") is not None)
+    skipped = sum(1 for case in testcases if case.find("skipped") is not None)
+    return {
+        "total": total,
+        "passed": total - failed - errors - skipped,
+        "failed": failed,
+        "errors": errors,
+        "skipped": skipped,
+    }
 
 
 def build_acceptance_env(image_ref: str, base_env: Mapping[str, str] | None = None) -> dict[str, str]:
@@ -362,13 +407,15 @@ def _resolve_digest(
     image_repo: str,
     runner: CommandRunner,
     failures: list[str],
-) -> tuple[str | None, str | None]:
-    """Resolve the digest to verify, and the tag's digest when a tag was given.
+) -> tuple[str | None, str | None, bool]:
+    """Resolve the digest to verify, the tag's digest, and whether they conflict.
 
     A tag is resolved through the registry so the evidence records the exact
     published manifest. When both are supplied they must agree: a tag that has
     been re-pushed to a different digest is a mismatch, never a silent
-    preference for one of the two.
+    preference for one of the two. The third element is ``True`` when a mismatch
+    was detected, so the caller short-circuits before touching any image - a
+    conflicted run must not pull, inspect or run the acceptance rig.
     """
     tag_digest: str | None = None
     if tag:
@@ -386,9 +433,11 @@ def _resolve_digest(
             explicit_digest = validate_digest(digest)
         except VerificationError as exc:
             failures.append(str(exc))
+    digest_conflict = False
     if explicit_digest is not None and tag_digest is not None and explicit_digest != tag_digest:
         failures.append(f"--digest {explicit_digest} does not match the digest {tag_digest} that {image_repo}:{tag} resolves to")
-    return explicit_digest or tag_digest, tag_digest
+        digest_conflict = True
+    return explicit_digest or tag_digest, tag_digest, digest_conflict
 
 
 def _ensure_image_present(image_ref: str, runner: CommandRunner, failures: list[str], notes: list[str]) -> None:
@@ -434,19 +483,39 @@ def _run_acceptance(
     acceptance: dict[str, Any],
     failures: list[str],
 ) -> None:
-    """Run the merged acceptance rig against the digest-pinned image."""
+    """Run the merged acceptance rig against the digest-pinned image.
+
+    The run writes a JUnit report so the number of tests that actually passed is
+    verified rather than inferred from pytest's exit code: ``-q`` still exits 0
+    when a test is renamed, removed, xfailed or deselected, so the exit code
+    alone would let a partial collection masquerade as a clean pass. The report
+    is written to a throwaway directory and parsed before it is removed.
+    """
     acceptance["environment"] = {ACCEPTANCE_FLAG: "1", ACCEPTANCE_IMAGE_ENV: image_ref}
-    completed = runner(
-        acceptance["command"],
-        env=build_acceptance_env(image_ref),
-        cwd=repo_root / "backend",
-        timeout=ACCEPTANCE_TIMEOUT_SECONDS,
-        capture=False,
-    )
+    with tempfile.TemporaryDirectory(prefix="air-gap-acceptance-") as tmpdir:
+        junit_xml = Path(tmpdir) / "acceptance-junit.xml"
+        completed = runner(
+            build_acceptance_command(junit_xml),
+            env=build_acceptance_env(image_ref),
+            cwd=repo_root / "backend",
+            timeout=ACCEPTANCE_TIMEOUT_SECONDS,
+            capture=False,
+        )
+        summary = parse_junit_summary(junit_xml)
     acceptance["ran"] = True
     acceptance["exit_code"] = completed.returncode
+    acceptance["summary"] = summary
     if completed.returncode != 0:
         failures.append(f"air-gap acceptance rig failed: {ACCEPTANCE_TEST} exited {completed.returncode}; see the pytest output above. Expected {ACCEPTANCE_EXPECTED_TESTS} passing docker-marked tests.")
+    elif summary is None:
+        failures.append(f"air-gap acceptance rig produced no readable JUnit report; cannot confirm {ACCEPTANCE_EXPECTED_TESTS} tests passed")
+    elif summary["passed"] != ACCEPTANCE_EXPECTED_TESTS:
+        failures.append(
+            f"air-gap acceptance rig passed {summary['passed']} test(s), expected exactly "
+            f"{ACCEPTANCE_EXPECTED_TESTS} (collected={summary['total']}, failed={summary['failed']}, "
+            f"errors={summary['errors']}, skipped={summary['skipped']}); a renamed, removed, "
+            "xfailed or deselected test would otherwise be reported as a clean pass"
+        )
 
 
 def perform_verification(
@@ -469,7 +538,7 @@ def perform_verification(
     failures: list[str] = []
     notes: list[str] = []
 
-    resolved_digest, tag_digest = _resolve_digest(
+    resolved_digest, tag_digest, digest_conflict = _resolve_digest(
         tag=tag,
         digest=digest,
         image_repo=image_repo,
@@ -486,10 +555,13 @@ def perform_verification(
         "working_directory": "backend",
         "exit_code": None,
         "expected_tests": ACCEPTANCE_EXPECTED_TESTS,
+        "summary": None,
     }
 
     if resolved_digest is None:
         failures.append("no image digest could be resolved: supply --tag and/or --digest")
+    elif digest_conflict:
+        acceptance["skipped_reason"] = "tag/digest mismatch; image not pulled and acceptance not run"
     else:
         image_ref = f"{image_repo}@{resolved_digest}"
         _ensure_image_present(image_ref, runner, failures, notes)
@@ -550,8 +622,12 @@ def render_markdown(evidence: Mapping[str, Any]) -> str:
     contract = evidence.get("contract") or {}
     observed = contract.get("observed") or {}
     acceptance = evidence.get("acceptance") or {}
+    summary = acceptance.get("summary") or {}
     result = "PASS" if evidence.get("ok") else "FAIL"
     acceptance_status = f"exit {acceptance.get('exit_code')}" if acceptance.get("ran") else f"not run ({acceptance.get('skipped_reason', 'unknown reason')})"
+    passed_line = "- Passed tests: not recorded (no JUnit report)"
+    if acceptance.get("ran") and summary:
+        passed_line = f"- Passed tests: {summary.get('passed')} of {summary.get('total')} collected (failed {summary.get('failed')}, errors {summary.get('errors')}, skipped {summary.get('skipped')})"
     lines = [
         "# Air-gap runner verification",
         "",
@@ -574,6 +650,7 @@ def render_markdown(evidence: Mapping[str, Any]) -> str:
         "",
         f"- Status: {acceptance_status}",
         f"- Expected tests: {acceptance.get('expected_tests')}",
+        passed_line,
         f"- Command: `{' '.join(acceptance.get('command') or [])}`",
         "",
     ]

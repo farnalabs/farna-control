@@ -62,10 +62,13 @@ jobs:
   verify:
     name: Published runner image contract + air-gap acceptance
     runs-on: ubicloud-standard-2
-    # Budget: one image pull (warm registry, amd64 runner) plus the five
-    # acceptance tests, each bounded by pytest --timeout=900. 45 minutes is a
-    # ceiling, not an expectation; the script's own subprocess bound is 60 min.
-    timeout-minutes: 45
+    # Budget: the ceiling must sit ABOVE the script's inner bounds, or a hang is
+    # cancelled before write_evidence runs and the always() upload finds nothing.
+    # Inner bounds: one image pull (1800s = 30m) plus the five acceptance tests
+    # bounded by the script's 3600s (60m) acceptance timeout, plus image
+    # inspect/setup margin - so 90m is the hard floor. 120m leaves headroom; it
+    # is a failsafe ceiling, not an expectation.
+    timeout-minutes: 120
     steps:
       - name: Validate inputs
         env:
@@ -80,13 +83,31 @@ jobs:
 
       # The acceptance rig must match the release under test, so check out the
       # requested tag when one is given; a digest-only dispatch verifies against
-      # main's rig.
+      # main's rig. The script and the rig only exist from the tag that first
+      # shipped them, so older tags (including the motivating v0.3.332-rc1) are
+      # not verifiable from their own tree - see the guard step below and
+      # docs/release-process.md.
       - name: Check out the requested release (or main)
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ inputs.tag || 'main' }}
           fetch-depth: 0
           persist-credentials: false
+
+      # A bare "file not found" is useless to whoever dispatched an old tag:
+      # name the actual constraint (the tooling landed at a later tag) and the
+      # contract-only escape hatch for a published image that predates it.
+      - name: Confirm the release tree carries the verification tooling
+        run: |
+          set -euo pipefail
+          missing=0
+          for path in scripts/verify_air_gap_runner_release.py backend/tests/docker/test_air_gap_acceptance.py; do
+            if [[ ! -e "${path}" ]]; then
+              echo "::error::${path} is missing at the checked-out ref. This workflow verifies only tags cut after the air-gap verification tooling landed (see docs/release-process.md). For an older tag, run 'python scripts/verify_air_gap_runner_release.py --tag <tag> --contract-only' from a newer checkout."
+              missing=1
+            fi
+          done
+          exit "${missing}"
 
       - name: Log in to GHCR
         env:

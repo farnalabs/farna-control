@@ -50,6 +50,29 @@ _GOOD_CONFIG: dict[str, Any] = {"Entrypoint": ["/usr/bin/tini", "--"], "Cmd": ["
 #: The exact v0.3.332-rc1 defect: the keep-alive embedded in ENTRYPOINT, no Cmd.
 _DEFECTIVE_RC1_CONFIG: dict[str, Any] = {"Entrypoint": ["/usr/bin/tini", "--", "sleep", "infinity"]}
 
+_ACCEPTANCE_CLASS = "tests.docker.test_air_gap_acceptance"
+
+
+def _junit_xml(tests: int, *, failures: int = 0, errors: int = 0, skipped: int = 0) -> str:
+    """A minimal pytest JUnit report with the requested outcome counts."""
+    cases: list[str] = []
+    for index in range(tests):
+        name = f"test_case_{index}"
+        if index < failures:
+            cases.append(f'<testcase classname="{_ACCEPTANCE_CLASS}" name="{name}"><failure message="failed"/></testcase>')
+        elif index < failures + errors:
+            cases.append(f'<testcase classname="{_ACCEPTANCE_CLASS}" name="{name}"><error message="error"/></testcase>')
+        elif index < failures + errors + skipped:
+            cases.append(f'<testcase classname="{_ACCEPTANCE_CLASS}" name="{name}"><skipped/></testcase>')
+        else:
+            cases.append(f'<testcase classname="{_ACCEPTANCE_CLASS}" name="{name}"/>')
+    body = "\n".join(cases)
+    return f'<?xml version="1.0" encoding="utf-8"?>\n<testsuite name="pytest" tests="{tests}" failures="{failures}" errors="{errors}" skipped="{skipped}">\n{body}\n</testsuite>\n'
+
+
+#: A clean five-test pass, the acceptance rig's expected outcome.
+_JUNIT_FIVE_PASSING = _junit_xml(5)
+
 
 def _result(returncode: int = 0, stdout: str = "", stderr: str = "") -> Any:
     return _module.CommandResult(argv=("fake",), returncode=returncode, stdout=stdout, stderr=stderr)
@@ -62,6 +85,8 @@ class FakeRunner:
     responses: Mapping[tuple[str, ...], Any]
     default: Any
     calls: list[dict[str, Any]] = field(default_factory=list)
+    junit_xml: str | None = None
+    acceptance: Any = None
 
     def __call__(
         self,
@@ -74,7 +99,14 @@ class FakeRunner:
     ) -> Any:
         key = tuple(str(part) for part in argv)
         self.calls.append({"argv": key, "env": env, "cwd": cwd, "timeout": timeout, "capture": capture})
-        return self.responses.get(key, self.default)
+        junit_arg = next((part for part in key if part.startswith("--junitxml=")), None)
+        if junit_arg is not None and self.junit_xml is not None:
+            Path(junit_arg.split("=", 1)[1]).write_text(self.junit_xml, encoding="utf-8")
+        if key in self.responses:
+            return self.responses[key]
+        if self.acceptance is not None and _module.ACCEPTANCE_TEST in key:
+            return self.acceptance
+        return self.default
 
     @property
     def commands(self) -> list[tuple[str, ...]]:
@@ -92,6 +124,7 @@ def _happy_runner(
     config: Mapping[str, Any] | None = None,
     acceptance_returncode: int = 0,
     git_commit: str = "c0ffee1",
+    junit_xml: str | None = _JUNIT_FIVE_PASSING,
 ) -> FakeRunner:
     """A fake runner for a complete, passing verification of ``_DIGEST_A``."""
     declared = dict(_GOOD_CONFIG if config is None else config)
@@ -99,12 +132,16 @@ def _happy_runner(
     responses: dict[tuple[str, ...], Any] = {
         _argv(_module.image_present_command(image_ref)): _result(0, stdout="sha256:local\n"),
         _argv(_module.image_config_command(image_ref)): _result(0, stdout=json.dumps(declared)),
-        _argv(_module.build_acceptance_command()): _result(acceptance_returncode),
         _argv(_module.git_commit_command()): _result(0, stdout=f"{git_commit}\n"),
     }
     if tag is not None:
         responses[_argv(_module.manifest_digest_command(image_repo, tag))] = _result(0, stdout=json.dumps(_DIGEST_A))
-    return FakeRunner(responses=responses, default=_result(127, stderr="unexpected command"))
+    return FakeRunner(
+        responses=responses,
+        default=_result(127, stderr="unexpected command"),
+        acceptance=_result(acceptance_returncode),
+        junit_xml=junit_xml,
+    )
 
 
 # --------------------------------------------------------------------------- #
@@ -245,6 +282,29 @@ def test_acceptance_command_matches_the_documented_rig_invocation() -> None:
     ]
 
 
+def test_acceptance_command_records_the_junit_report_when_requested() -> None:
+    base = _module.build_acceptance_command()
+    command = _module.build_acceptance_command(Path("/tmp/acceptance-junit.xml"))
+    assert command[:-1] == base
+    assert command[-1] == "--junitxml=/tmp/acceptance-junit.xml"
+
+
+def test_parse_junit_summary_counts_outcomes(tmp_path: Path) -> None:
+    report = tmp_path / "junit.xml"
+    report.write_text(_junit_xml(5, failures=1, errors=1, skipped=1), encoding="utf-8")
+    assert _module.parse_junit_summary(report) == {
+        "total": 5,
+        "passed": 2,
+        "failed": 1,
+        "errors": 1,
+        "skipped": 1,
+    }
+
+
+def test_parse_junit_summary_returns_none_for_a_missing_file(tmp_path: Path) -> None:
+    assert _module.parse_junit_summary(tmp_path / "absent.xml") is None
+
+
 def test_acceptance_env_sets_the_opt_in_flag_and_the_digest_pinned_image() -> None:
     environment = _module.build_acceptance_env(_IMAGE_A, base_env={"PATH": "/usr/bin", "KEEP": "1"})
     assert environment["KEEP"] == "1"
@@ -284,22 +344,31 @@ def test_verification_passes_and_records_full_evidence() -> None:
 def test_verification_runs_acceptance_with_the_opt_in_env_and_backend_cwd() -> None:
     runner = _happy_runner()
     _module.perform_verification(tag=None, digest=_DIGEST_A, runner=runner, repo_root=Path("/repo"))
-    acceptance_calls = [call for call in runner.calls if call["argv"] == _argv(_module.build_acceptance_command())]
+    acceptance_calls = [call for call in runner.calls if _module.ACCEPTANCE_TEST in call["argv"]]
     assert len(acceptance_calls) == 1
     call = acceptance_calls[0]
     assert call["env"][_module.ACCEPTANCE_FLAG] == "1"
     assert call["env"][_module.ACCEPTANCE_IMAGE_ENV] == _IMAGE_A
     assert call["cwd"] == Path("/repo/backend")
+    assert any(part.startswith("--junitxml=") for part in call["argv"])
 
 
-def test_verification_rejects_a_tag_digest_mismatch_without_running_acceptance() -> None:
+def test_verification_rejects_a_tag_digest_mismatch_without_touching_the_image() -> None:
     runner = _happy_runner(tag="v0.3.332-rc2")
     result = _module.perform_verification(tag="v0.3.332-rc2", digest=_DIGEST_B, runner=runner, repo_root=Path("/repo"))
     assert not result.ok
     assert any(_DIGEST_A in failure for failure in result.failures)
     assert any(_DIGEST_B in failure for failure in result.failures)
     assert any("does not match" in failure for failure in result.failures)
-    assert _argv(_module.build_acceptance_command()) not in runner.commands
+    image_b_ref = f"{_REPO}@{_DIGEST_B}"
+    # The mismatch short-circuits before any image work, so it fails on the
+    # conflict itself rather than on a missing fake response for the digest.
+    assert _argv(_module.image_present_command(image_b_ref)) not in runner.commands
+    assert _argv(_module.image_pull_command(image_b_ref)) not in runner.commands
+    assert _argv(_module.image_config_command(image_b_ref)) not in runner.commands
+    assert not any(_module.ACCEPTANCE_TEST in command for command in runner.commands)
+    assert result.evidence["acceptance"]["ran"] is False
+    assert "mismatch" in result.evidence["acceptance"]["skipped_reason"]
 
 
 def test_verification_fails_when_the_tag_cannot_be_resolved() -> None:
@@ -361,6 +430,35 @@ def test_acceptance_failure_propagates_a_non_zero_exit() -> None:
     assert any("acceptance rig failed" in failure for failure in result.failures)
 
 
+def test_verification_fails_when_fewer_tests_pass_than_expected() -> None:
+    # `pytest -m docker -q` exits 0 for a renamed/removed/deselected test, so the
+    # count assertion - not the exit code - is what catches a partial collection.
+    runner = _happy_runner(tag="v0.3.332-rc2", junit_xml=_junit_xml(4))
+    result = _module.perform_verification(tag="v0.3.332-rc2", digest=None, runner=runner, repo_root=Path("/repo"))
+    assert not result.ok
+    assert result.evidence["acceptance"]["exit_code"] == 0
+    assert result.evidence["acceptance"]["summary"]["passed"] == 4
+    assert any("expected exactly 5" in failure for failure in result.failures)
+
+
+def test_verification_fails_when_a_test_is_skipped() -> None:
+    runner = _happy_runner(tag="v0.3.332-rc2", junit_xml=_junit_xml(5, skipped=1))
+    result = _module.perform_verification(tag="v0.3.332-rc2", digest=None, runner=runner, repo_root=Path("/repo"))
+    assert not result.ok
+    summary = result.evidence["acceptance"]["summary"]
+    assert summary["passed"] == 4
+    assert summary["skipped"] == 1
+    assert any("expected exactly 5" in failure for failure in result.failures)
+
+
+def test_verification_fails_when_the_junit_report_is_missing() -> None:
+    runner = _happy_runner(tag="v0.3.332-rc2", junit_xml=None)
+    result = _module.perform_verification(tag="v0.3.332-rc2", digest=None, runner=runner, repo_root=Path("/repo"))
+    assert not result.ok
+    assert result.evidence["acceptance"]["summary"] is None
+    assert any("no readable JUnit report" in failure for failure in result.failures)
+
+
 def test_pull_is_used_only_when_the_image_is_absent_locally() -> None:
     image_ref = _IMAGE_A
     responses = {
@@ -368,10 +466,14 @@ def test_pull_is_used_only_when_the_image_is_absent_locally() -> None:
         _argv(_module.image_present_command(image_ref)): _result(1, stderr="No such image"),
         _argv(_module.image_pull_command(image_ref)): _result(0),
         _argv(_module.image_config_command(image_ref)): _result(0, stdout=json.dumps(_GOOD_CONFIG)),
-        _argv(_module.build_acceptance_command()): _result(0),
         _argv(_module.git_commit_command()): _result(0, stdout="c0ffee1\n"),
     }
-    runner = FakeRunner(responses=responses, default=_result(127, stderr="unexpected command"))
+    runner = FakeRunner(
+        responses=responses,
+        default=_result(127, stderr="unexpected command"),
+        acceptance=_result(0),
+        junit_xml=_JUNIT_FIVE_PASSING,
+    )
     result = _module.perform_verification(tag="v0.3.332-rc2", digest=None, runner=runner, repo_root=Path("/repo"))
     assert result.ok
     assert _argv(_module.image_pull_command(image_ref)) in runner.commands
@@ -457,4 +559,5 @@ def test_evidence_record_carries_every_required_field() -> None:
     }
     assert required.issubset(result.evidence.keys())
     assert {"ok", "expected", "observed", "failures"}.issubset(result.evidence["contract"].keys())
-    assert {"ran", "command", "environment", "exit_code", "expected_tests"}.issubset(result.evidence["acceptance"].keys())
+    assert {"ran", "command", "environment", "exit_code", "expected_tests", "summary"}.issubset(result.evidence["acceptance"].keys())
+    assert result.evidence["acceptance"]["summary"]["passed"] == _module.ACCEPTANCE_EXPECTED_TESTS

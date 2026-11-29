@@ -277,9 +277,15 @@ The workflow is also callable from the release pipeline (`workflow_call` with th
 It checks out the requested tag so the acceptance rig matches that release, and passes only when both criteria hold:
 
 1. the image contract - `ENTRYPOINT` exactly `["/usr/bin/tini", "--"]` with no `sleep` entry, and `CMD` exactly `["sleep", "infinity"]`;
-2. the five docker-marked tests of the merged deny-all-egress acceptance rig (`backend/tests/docker/test_air_gap_acceptance.py`) pass against the digest-pinned published image.
+2. the five docker-marked tests of the merged deny-all-egress acceptance rig (`backend/tests/docker/test_air_gap_acceptance.py`) pass against the digest-pinned published image. The run writes a JUnit report and the workflow requires exactly five passing tests, not merely a zero exit code: `pytest -m docker -q` still exits 0 when a test is renamed, removed, xfailed or deselected, so the pass count is asserted to catch a partial collection.
 
-The workflow uploads `air-gap-runner-verification.json` as the `air-gap-runner-verification` artifact. It records the image reference, digest, the observed entrypoint and CMD, the acceptance exit code and command, the git commit and a UTC timestamp. That record is the artifact published next to an air-gap claim; a run that fails - or that was never dispatched - blocks the unqualified claim, and the failure names the observed values so the image defect is diagnosable from the run log alone.
+The workflow checks out the requested tag, so it can only verify tags that contain the verification tooling - that is, tags cut after this script and the acceptance rig landed. A tag older than that, including the motivating `v0.3.332-rc1`, has no `scripts/verify_air_gap_runner_release.py` in its tree; the workflow fails fast with an explicit message rather than a bare file-not-found. To check the contract of an image that predates the tooling, run the script from a newer checkout against the published digest with `--contract-only` (the contract check inspects the published image and needs no release tree):
+
+```bash
+python scripts/verify_air_gap_runner_release.py --tag v0.3.332-rc1 --contract-only
+```
+
+The workflow uploads `air-gap-runner-verification.json` as the `air-gap-runner-verification` artifact. It records the image reference, digest, the observed entrypoint and CMD, the acceptance exit code, command and passed/collected test counts, the git commit and a UTC timestamp. That record is the artifact published next to an air-gap claim; a run that fails - or that was never dispatched - blocks the unqualified claim, and the failure names the observed values so the image defect is diagnosable from the run log alone.
 
 The same check runs locally, and the acceptance leg needs only a Docker engine and the backend environment:
 
