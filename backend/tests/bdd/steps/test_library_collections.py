@@ -149,7 +149,9 @@ def _start_route_patches(
     grant_collection_agents: AsyncMock | None = None,
     compute_readiness: AsyncMock | None = None,
 ) -> None:
-    patches.append(patch(f"{_ROUTE}._require_library_collection_flag", new=AsyncMock()))
+    # FAR-2839: install/uninstall are deliberately ungated — the
+    # ``library_collection`` flag is AUTHORING-ONLY, so there is no flag gate to
+    # bypass for these routes.
     patches.append(patch(f"{_ROUTE}._set_rls_context", new=AsyncMock()))
     patches.append(patch(f"{_ROUTE}.install_collection", new=install_collection))
     patches.append(
