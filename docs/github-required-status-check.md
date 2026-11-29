@@ -132,8 +132,11 @@ set and `required_checks` is returned so an operator can see each entry's
 `app_id`.
 
 A context counts as **enforced** only when a plain commit status can satisfy it:
-it appears in the legacy `contexts` list, **or** in a `checks` entry whose
-`app_id` is null. Farna Control publishes a plain commit status. A check pinned
+it appears in the legacy `contexts` list **or** in a `checks` entry whose
+`app_id` is null, **and** it is not pinned to a GitHub App. The pin decides:
+real GitHub lists an app-pinned context in *both* the legacy `contexts` array
+and an app-pinned `checks` entry, so legacy presence must not be read as
+satisfiable. Farna Control publishes a plain commit status. A check pinned
 to a specific GitHub App (`app_id` set) is still required by the branch, but a
 plain status can never satisfy it — reporting it enforced would be a fail-open
 false positive, exactly the failure this feature exists to prevent. Such a
@@ -147,7 +150,7 @@ why it is not enforced:
 | `reason` | Meaning |
 |---|---|
 | `required` | The check is in the required set and gates merging. |
-| `required_by_app_only` | The context is required only through a GitHub-App-pinned `checks` entry, which a plain commit status cannot satisfy — not enforced. |
+| `required_by_app_only` | The context is pinned to a GitHub App (a `checks` entry with `app_id` set), which a plain commit status cannot satisfy — not enforced, even when the legacy `contexts` list also names it. |
 | `not_required` | Branch protection exists and requires status checks, but not this context — the verdict is advisory. |
 | `status_checks_not_required` | The branch is protected but "Require status checks to pass" is off — advisory. |
 | `branch_not_protected` | The branch has no protection rule at all — advisory. |
