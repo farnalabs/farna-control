@@ -26,20 +26,14 @@
                 class="absolute right-0 top-full z-50 mt-1 w-56 rounded-lg border bg-card p-2 shadow-lg"
                 data-testid="library-type-filter-dropdown"
               >
-                <label
-                  v-for="opt in typeOptions"
-                  :key="opt.value"
-                  class="flex items-center gap-2 rounded px-2 py-1.5 text-sm hover:bg-accent cursor-pointer"
-                >
-                  <input
-                    type="checkbox"
-                    :checked="selectedTypes.includes(opt.value)"
-                    class="rounded border-input"
-                    @change="toggleType(opt.value)"
-                    :data-testid="`library-type-filter-option-${opt.value}`"
-                  />
-                  {{ $t(opt.labelKey) }}
-                </label>
+                <CheckboxGroup
+                  :model-value="selectedTypes"
+                  :options="typeFilterOptions"
+                  :aria-label="$t('views.LibraryView.all_types')"
+                  option-class="flex items-center gap-2 rounded px-2 py-1.5 text-sm hover:bg-accent cursor-pointer"
+                  control-class="rounded border-input"
+                  @update:model-value="setSelectedTypes"
+                />
               </div>
             </div>
           </template>
@@ -206,6 +200,7 @@ import PageTabs from '../components/PageTabs.vue'
 import FilterBar from '../components/shared/FilterBar.vue'
 import EmptyState from '../components/shared/EmptyState.vue'
 import CardSkeleton from '../components/ui/CardSkeleton.vue'
+import CheckboxGroup from '../components/ui/CheckboxGroup.vue'
 import ErrorAlert from '../components/shared/ErrorAlert.vue'
 import LibraryPrimitiveCard from '../components/library/LibraryPrimitiveCard.vue'
 import { useDataFetch } from '../composables/useDataFetch'
@@ -253,12 +248,21 @@ function typeLabelKey(type: string): string {
   return typeOptions.find(o => o.value === type)?.labelKey ?? type
 }
 
-function toggleType(value: string) {
-  if (selectedTypes.value.includes(value)) {
-    selectedTypes.value = selectedTypes.value.filter(t => t !== value)
-  } else {
-    selectedTypes.value = [...selectedTypes.value, value]
-  }
+/**
+ * The type-filter options as `CheckboxGroup` options - same values, same i18n
+ * labels and the same per-option testids the hand-rolled list carried
+ * (FAR-2909).
+ */
+const typeFilterOptions = computed(() =>
+  typeOptions.map((opt) => ({
+    value: opt.value,
+    label: t(opt.labelKey),
+    testid: `library-type-filter-option-${opt.value}`,
+  })),
+)
+
+function setSelectedTypes(types: string[]) {
+  selectedTypes.value = types
   onFilterChange()
 }
 

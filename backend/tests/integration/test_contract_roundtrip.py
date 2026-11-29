@@ -2,7 +2,7 @@
 
 A test that fakes the transport can only prove our own assumption. This module
 closes one narrow, high-value loop: for a small, explicitly listed sample of
-GET routes it calls the REAL endpoint through the ASGI app against Postgres and
+routes it calls the REAL endpoint through the ASGI app against Postgres and
 checks the LIVE response against two independent statements of the contract:
 
 1. the app's own OpenAPI schema (the same document ``/openapi.json`` serves and
@@ -13,6 +13,9 @@ checks the LIVE response against two independent statements of the contract:
 The sample is deliberately tiny and deterministic. It is not an attempt to
 cover every route: a broad sweep belongs to the schema-freshness gate; this is
 the executable proof that a wire key and its declared type agree end-to-end.
+A sample entry may be a WRITE route (``request_json`` + optional
+``request_path``/``expected_status``); its live case runs against a fresh org
+so the row it creates never perturbs the shared test org.
 
 Because a fixed sample would never touch the route a PR actually changed, the
 sample is paired with a RATCHET. The inventory is every operation in the app's
@@ -143,6 +146,22 @@ SAMPLED_ROUTES: tuple[dict[str, Any], ...] = (
         "expected_status": 202,
         "no_request_body": True,
     },
+    {
+        # FAR-2919 changed ``create_profile`` (the owner-team gate).
+        "path": "/api/v1/environment-profiles",
+        "method": "post",
+        "operation_id": "create_profile_api_v1_environment_profiles_post",
+        "expected_status": 201,
+        "request_json": {"name": "Contract Roundtrip Profile", "provider_type": "local_docker"},
+    },
+    {
+        # FAR-2919 changed ``update_profile``. The path names an existing row, so
+        # the live case seeds one through the same real API before the PUT.
+        "path": "/api/v1/environment-profiles/{profile_id}",
+        "method": "put",
+        "operation_id": "update_profile_api_v1_environment_profiles__profile_id__put",
+        "request_json": {"description": "Updated by the contract round-trip"},
+    },
 )
 
 #: A representative, well-formed payload per sampled route. Shared by the
@@ -207,6 +226,46 @@ SAMPLE_PAYLOADS: dict[str, dict[str, Any]] = {
         "aggregate_cost_usd": "0.000000",
         "gate_fired": False,
         "created_at": "2026-01-02T03:04:05Z",
+    },
+    "/api/v1/environment-profiles": {
+        "id": "00000000-0000-0000-0000-000000000020",
+        "organisation_id": "00000000-0000-0000-0000-000000000001",
+        "name": "Contract Roundtrip Profile",
+        "description": None,
+        "provider_type": "local_docker",
+        "image_ref": None,
+        "capabilities": [],
+        "max_node_seconds": 3300,
+        "config_json": {},
+        "network_policy": "outbound",
+        "initialisation_strategy": "git_clone",
+        "secret_refs": [],
+        "persistence_policy": "ephemeral",
+        "status": "active",
+        "owner_team_id": None,
+        "visibility": "org",
+        "created_at": "2026-01-02T03:04:05Z",
+        "updated_at": "2026-01-02T03:04:05Z",
+    },
+    "/api/v1/environment-profiles/{profile_id}": {
+        "id": "00000000-0000-0000-0000-000000000020",
+        "organisation_id": "00000000-0000-0000-0000-000000000001",
+        "name": "Contract Roundtrip Profile",
+        "description": "Updated by the contract round-trip",
+        "provider_type": "local_docker",
+        "image_ref": None,
+        "capabilities": [],
+        "max_node_seconds": 3300,
+        "config_json": {},
+        "network_policy": "outbound",
+        "initialisation_strategy": "git_clone",
+        "secret_refs": [],
+        "persistence_policy": "ephemeral",
+        "status": "active",
+        "owner_team_id": None,
+        "visibility": "org",
+        "created_at": "2026-01-02T03:04:05Z",
+        "updated_at": "2026-01-02T03:04:05Z",
     },
 }
 
@@ -1288,6 +1347,17 @@ async def test_live_response_matches_openapi_and_generated_type(
     else:
         org_id, account_id = write_org
     headers = {"Authorization": f"Bearer {_token(org_id, account_id)}"}
+    if "{profile_id}" in url:
+        # A write route whose path names an existing row needs one. Create it
+        # through the same real API in the same fresh org, so the seeding path
+        # is exercised too and nothing leaks into the shared test org.
+        seeded = await integration_client.post(
+            "/api/v1/environment-profiles",
+            json={"name": f"contract-roundtrip-{uuid.uuid4().hex[:8]}", "provider_type": "local_docker"},
+            headers=headers,
+        )
+        assert seeded.status_code == 201, f"seed POST /api/v1/environment-profiles -> {seeded.status_code}: {seeded.text}"
+        url = url.replace("{profile_id}", seeded.json()["id"])
     if sample["method"] == "get":
         response = await integration_client.get(url, headers=headers)
     elif sample.get("no_request_body"):

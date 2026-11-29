@@ -54,6 +54,16 @@
       "note": "Daily integration suite against main (05:17). Two days (2880 min) plus two hours of slack, so one skipped day does not alert."
     },
     {
+      "workflow": "lifecycle-stateful-nightly.yml",
+      "expected_max_silence_minutes": 3000,
+      "note": "Daily run-lifecycle state machine with a large Hypothesis budget (04:10). Two days plus two hours of slack."
+    },
+    {
+      "workflow": "postgres-version-matrix.yml",
+      "expected_max_silence_minutes": 3000,
+      "note": "Daily supported-PostgreSQL-version matrix (03:43). Two days plus two hours of slack."
+    },
+    {
       "workflow": "tier1b-nightly.yml",
       "expected_max_silence_minutes": 3000,
       "note": "Daily Tier 1b connector suite (03:07). Two days plus two hours of slack."

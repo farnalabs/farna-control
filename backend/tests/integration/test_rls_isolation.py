@@ -12,7 +12,7 @@ import uuid
 import pytest
 from sqlalchemy import delete, event, select, text, update
 from sqlalchemy.exc import ProgrammingError
-from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker
+from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker, create_async_engine
 from sqlalchemy.orm import Session as SASession
 
 from farna.db.rls import (
@@ -310,29 +310,43 @@ async def test_set_rls_user_context_resets_after_commit(db_engine: AsyncEngine) 
 # ---------------------------------------------------------------------------
 
 
-async def test_register_rls_reset_hook_clears_gucs_on_checkout(db_engine: AsyncEngine) -> None:
+async def test_register_rls_reset_hook_clears_gucs_on_checkout(migrated_db_url: str) -> None:
     """register_rls_reset_hook must set all three GUCs to empty string on checkout.
 
-    Sets a session-level default, registers the hook, checks out a connection,
-    and verifies the GUCs are empty.
+    Registers the hook, sets session-level values, checks the connection out
+    again, and verifies the GUCs are empty.
+
+    The engine is private to this test. A checkout listener cannot be undone for
+    the engine's lifetime, so registering it on the session-scoped ``db_engine``
+    leaves every later test in the same process with ``app.organisation_id = ''``
+    instead of an unset GUC (FAR-2905). The pool holds exactly one connection so
+    the second checkout reuses the backend carrying the stale values; a
+    ``NullPool`` engine would open a clean one and prove nothing about the hook.
     """
-    register_rls_reset_hook(db_engine)
+    engine = create_async_engine(migrated_db_url, pool_size=1, max_overflow=0)
+    try:
+        register_rls_reset_hook(engine)
 
-    # Set session-level defaults (simulates stale context from a prior request)
-    async with db_engine.connect() as conn:
-        await conn.execute(text("SELECT set_config('app.organisation_id', 'stale-org-id', false)"))
-        await conn.execute(text("SELECT set_config('app.user_id', 'stale-user-id', false)"))
-        await conn.execute(text("SELECT set_config('app.org_role', 'stale-role', false)"))
-        await conn.commit()
+        # Set session-level defaults (simulates stale context from a prior request)
+        async with engine.connect() as conn:
+            stale_pid = (await conn.execute(text("SELECT pg_backend_pid()"))).scalar()
+            await conn.execute(text("SELECT set_config('app.organisation_id', 'stale-org-id', false)"))
+            await conn.execute(text("SELECT set_config('app.user_id', 'stale-user-id', false)"))
+            await conn.execute(text("SELECT set_config('app.org_role', 'stale-role', false)"))
+            await conn.commit()
 
-    # On next checkout, the reset hook should clear these
-    async with db_engine.connect() as conn:
-        org_val = (await conn.execute(text("SELECT current_setting('app.organisation_id', true)"))).scalar()
-        uid_val = (await conn.execute(text("SELECT current_setting('app.user_id', true)"))).scalar()
-        role_val = (await conn.execute(text("SELECT current_setting('app.org_role', true)"))).scalar()
-        assert org_val in (None, ""), f"org_id not cleared: {org_val!r}"
-        assert uid_val in (None, ""), f"user_id not cleared: {uid_val!r}"
-        assert role_val in (None, ""), f"org_role not cleared: {role_val!r}"
+        # On next checkout, the reset hook should clear these
+        async with engine.connect() as conn:
+            reused_pid = (await conn.execute(text("SELECT pg_backend_pid()"))).scalar()
+            org_val = (await conn.execute(text("SELECT current_setting('app.organisation_id', true)"))).scalar()
+            uid_val = (await conn.execute(text("SELECT current_setting('app.user_id', true)"))).scalar()
+            role_val = (await conn.execute(text("SELECT current_setting('app.org_role', true)"))).scalar()
+        assert reused_pid == stale_pid, "the pool did not reuse the backend holding the stale values"
+        assert org_val == "", f"org_id not cleared: {org_val!r}"
+        assert uid_val == "", f"user_id not cleared: {uid_val!r}"
+        assert role_val == "", f"org_role not cleared: {role_val!r}"
+    finally:
+        await engine.dispose()
 
 
 # ---------------------------------------------------------------------------
@@ -1176,7 +1190,7 @@ async def test_orm_tenant_filter_select_update_delete(monkeypatch: pytest.Monkey
     """
 
     from sqlalchemy import String, Uuid
-    from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
+    from sqlalchemy.ext.asyncio import async_sessionmaker
     from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
     # Force non-Postgres path so tenant filter activates (SQLite is the
