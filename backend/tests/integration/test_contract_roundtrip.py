@@ -53,10 +53,11 @@ import os
 import re
 import subprocess
 import uuid
+from collections.abc import Generator
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, patch
 
 import pytest
 import pytest_asyncio
@@ -97,14 +98,14 @@ API_SOURCE_PREFIX = "backend/src/farna/api/"
 #: The OpenAPI path-item keys that name an operation.
 _OPENAPI_METHODS = frozenset({"get", "put", "post", "delete", "options", "head", "patch", "trace"})
 
+#: The single ``manual`` node of the pipeline the run-start samples execute. A
+#: manual node needs no agent, so the pipeline snapshots and starts as it is.
+_RUN_START_NODE_ID = "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb"
+
 #: The sample. Every entry must keep a response model AND a generated
 #: frontend type; ``test_sampled_routes_have_a_generated_frontend_type``
 #: enforces that, so a route that loses either drops out loudly.
 _SIMPLEST_WORKFLOW_ID = "00000000-0000-0000-0000-000000000071"
-
-#: The single ``manual`` node of the pipeline the run-start samples execute. A
-#: manual node needs no agent, so the pipeline snapshots and starts as it is.
-_RUN_START_NODE_ID = "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb"
 
 SAMPLED_ROUTES: tuple[dict[str, Any], ...] = (
     {"path": "/api/v1/me", "method": "get", "operation_id": "me_api_v1_me_get"},
@@ -1361,6 +1362,16 @@ def _token(org_id: uuid.UUID, user_id: uuid.UUID) -> str:
     )
 
 
+@pytest.fixture
+def accepting_run_dispatch() -> Generator[None, None, None]:
+    """Stub run dispatch (no Redis/SAQ here) with the accepted-job result.
+
+    Node recovery unpacks the dispatch result, so a bare mock is not enough.
+    """
+    with patch("farna.api.routes.runs.dispatch_run", new=AsyncMock(return_value=("enqueued", "contract-job"))):
+        yield
+
+
 async def _seed_run_start(
     seed: str,
     url: str,
@@ -1434,7 +1445,7 @@ async def _seed_run_start(
 async def test_live_response_matches_openapi_and_generated_type(
     sample: dict[str, Any],
     db_engine: Any,
-    monkeypatch: pytest.MonkeyPatch,
+    accepting_run_dispatch: None,
     integration_client: AsyncClient,
     test_org: uuid.UUID,
     test_user: uuid.UUID,
@@ -1464,9 +1475,6 @@ async def test_live_response_matches_openapi_and_generated_type(
         assert seeded.status_code == 201, f"seed POST /api/v1/environment-profiles -> {seeded.status_code}: {seeded.text}"
         url = url.replace("{profile_id}", seeded.json()["id"])
     if "seed" in sample:
-        # No Redis/SAQ here. Node recovery unpacks the dispatch result, so the
-        # stub answers with the accepted-job shape.
-        monkeypatch.setattr("farna.api.routes.runs.dispatch_run", AsyncMock(return_value=("enqueued", "contract-job")))
         url = await _seed_run_start(sample["seed"], url, integration_client, db_engine, org_id, account_id, headers)
     if sample["method"] == "get":
         response = await integration_client.get(url, headers=headers)
