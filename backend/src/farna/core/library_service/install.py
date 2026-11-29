@@ -262,7 +262,10 @@ async def resolve_connector_types_for_nodes(
     its ``instance_id`` is meaningless here and its portable
     ``connector_type_id`` is the only durable reference. Resolution reuses the
     shared import resolver (:func:`resolve_connector_type`), which picks an
-    active instance of that type in ``org_id``.
+    active instance of that type in ``org_id``, preferring an org-visibility
+    instance because every materialised pipeline here is org-owned
+    (``owner_team_id`` is None) and a newer team-private instance must not win
+    the pick and then fail the connector team gate.
 
     Returns ``connector_type_id -> local instance id``. A type with no active
     local instance — or a binding naming no type at all — is a loud
@@ -282,7 +285,7 @@ async def resolve_connector_types_for_nodes(
             raise ConnectorBindingUnresolvedError(f"Node '{node_name}' of '{item_name}' declares a connector binding with no connector type; add a 'connector_type_id' (or 'type') naming the connector to bind")
         if connector_type_id in instance_ids_by_type:
             continue
-        resolved = await resolve_connector_type(session, org_id, connector_type_id)
+        resolved = await resolve_connector_type(session, org_id, connector_type_id, prefer_org_visibility=True)
         instance_id = resolved.get("instance_id")
         if not instance_id:
             raise ConnectorBindingUnresolvedError(f"Node '{node_name}' of '{item_name}' binds connector type '{connector_type_id}', which has no active connector instance in this organisation; create one before installing")

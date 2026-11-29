@@ -284,8 +284,11 @@ def test_create_lifecycle_map_primitive_returns_403_when_dev_mode_off(client: Te
 
 
 def test_create_lifecycle_map_primitive_rejects_ordinary_operator(operator_client: TestClient) -> None:
+    # Pin dev_mode False so the changed-module batch stays environment
+    # independent: the integration conftest imported into the same process sets
+    # FARNA_CONTROL_DEV_MODE=true, which would otherwise flip the gate's input.
     with (
-        patch("farna.api.routes.library.get_settings", return_value=MagicMock(dev_mode=True)),
+        patch("farna.api.routes.library.get_settings", return_value=MagicMock(dev_mode=False)),
         patch("farna.api.routes.library.get_primitive_by_slug", new_callable=AsyncMock, return_value=None),
         patch("farna.api.routes.library.create_library_primitive", new_callable=AsyncMock) as create_mock,
         patch("farna.api.routes.library.set_rls_org", new_callable=AsyncMock),

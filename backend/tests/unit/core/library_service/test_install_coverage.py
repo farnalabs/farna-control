@@ -1278,7 +1278,7 @@ class TestConnectorBindingResolution:
         ) as resolver:
             resolved = await resolve_connector_types_for_nodes(session, _ORG_ID, nodes, item_name="T")
 
-        resolver.assert_awaited_once_with(session, _ORG_ID, "github")
+        resolver.assert_awaited_once_with(session, _ORG_ID, "github", prefer_org_visibility=True)
         assert resolved == {"github": "local-instance"}
 
     async def test_resolver_refuses_a_binding_with_no_type(self) -> None:
