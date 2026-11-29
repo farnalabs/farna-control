@@ -13,12 +13,18 @@ import subprocess
 import time
 import urllib.request
 import uuid
+from collections.abc import Generator
 from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
+from farna.core.air_gap import AIR_GAP_MODE_KEY
 from farna.core.artifacts.store import LocalArtifactStore
+from farna.core.bundled_runner.runner_dispatch import (
+    AirGapSubstrateRefusedError,
+    SandboxDispatchUnboundError,
+)
 from farna.core.pipeline_engine.event_broker import get_registry
 from farna.core.pipeline_engine.node_runner import (
     _E2B_SANDBOX_USD_PER_HOUR,
@@ -37,10 +43,28 @@ from farna.core.pipeline_engine.node_runner import (
     make_sandbox_agent_fn,
     resolve_env_var_refs,
 )
+from farna.core.runtime_config.store import RuntimeConfigStore, get_runtime_config_store
 from tests.unit.pipeline_engine.conftest import FakeDispatchProvider, FakeFileIOProvider, install_fake_dispatch
 
 _ORG_ID = str(uuid.UUID("11111111-2222-3333-4444-555555555555"))
 _AGENT_COMMAND = "opencode run --auto --format json < /home/user/prompt.md"
+
+
+@pytest.fixture
+def enable_air_gap() -> Generator[None, None, None]:
+    """Turn the FAR-1784 air-gap toggle ON for one test, then restore OFF."""
+    RuntimeConfigStore.reset()
+    get_runtime_config_store().set_override(AIR_GAP_MODE_KEY, "true")
+    yield
+    RuntimeConfigStore.reset()
+
+
+@pytest.fixture
+def disable_air_gap() -> Generator[None, None, None]:
+    """Guarantee the FAR-1784 air-gap toggle is OFF for one test (the default)."""
+    RuntimeConfigStore.reset()
+    yield
+    RuntimeConfigStore.reset()
 
 
 def _read_router(output_json: str, log_content: str = ""):
@@ -3397,3 +3421,43 @@ async def test_provider_commands_helper_dispatched_under_bash():
 
     assert provider.last_command == ["bash", "-c", "set -euo pipefail; echo ok"]
     assert result.exit_code == 0
+
+
+# ---------------------------------------------------------------------------
+# FAR-1784: air-gap substrate enforcement on the legacy E2B sandbox route.
+#
+# A sandbox node with no bound profile takes the legacy E2B route (the
+# provider_type-None default). When air-gap mode is on, the dispatch must be
+# refused before any sandbox is created, with the air-gap error (a
+# SandboxDispatchUnboundError subclass). Off mode is unchanged.
+# ---------------------------------------------------------------------------
+
+
+async def test_air_gap_on_refuses_legacy_e2b_sandbox_route(enable_air_gap: None) -> None:
+    """Air-gap ON refuses the legacy E2B route (no bound profile) before creation."""
+    fn = make_sandbox_agent_fn(_base_node_def())
+    create = AsyncMock(side_effect=AssertionError("no sandbox may be created under air-gap"))
+    with (
+        patch("e2b.AsyncSandbox.create", new=create),
+        pytest.raises(AirGapSubstrateRefusedError) as exc_info,
+    ):
+        await fn(_run_state())
+
+    error = exc_info.value
+    assert isinstance(error, SandboxDispatchUnboundError)
+    message = str(error)
+    assert "e2b" in message
+    assert "runner_docker" in message
+    assert "kubernetes" in message
+    create.assert_not_awaited()
+
+
+async def test_air_gap_off_keeps_legacy_e2b_sandbox_route_dispatchable(disable_air_gap: None) -> None:
+    """Air-gap OFF leaves the legacy E2B route dispatchable (guard must not fire)."""
+    fn = make_sandbox_agent_fn(_base_node_def())
+    create = AsyncMock(return_value=_make_sandbox_mock())
+    with patch("e2b.AsyncSandbox.create", new=create):
+        result = await fn(_run_state())
+
+    assert result["telemetry"]["status"] == "completed"
+    assert create.await_count >= 1
