@@ -87,7 +87,8 @@ Chosen licence start (FAR-2146)
 A first purchase may state when its licence should begin, as ``starts_at`` in
 the checkout/subscription metadata (an ISO 8601 date such as ``2027-03-12``).
 The value is validated HERE, before fulfilment: a past date, one more than 90
-days ahead, or an unparseable value is rejected with 422 and a machine-readable
+days ahead (counted from the date in Pacific/Auckland, as the checkout does),
+or an unparseable value is rejected with 422 and a machine-readable
 ``error`` code (``starts_at_in_past`` / ``starts_at_too_far_ahead`` /
 ``starts_at_malformed``), never silently clamped. Both date rules are judged at
 the time the payment event was created, so a redelivery days later reaches the
@@ -121,7 +122,7 @@ from farna.core.alert_context import (
 )
 from farna.core.audit_coverage import audited_system, bind_audit_org
 from farna.core.email_service import EmailSendingError, send_email
-from farna.core.event_dedup import claim_event_id, is_event_claimed
+from farna.core.event_dedup import LocalClaimRecord, claim_event_id, is_event_claimed
 from farna.core.license import DEFAULT_RENEWAL_MODE, RENEWAL_MODE_AUTO
 from farna.core.stripe_fulfilment import (
     BillingPeriod,
@@ -246,7 +247,7 @@ _ALERT_DEDUP_LOG_NAMESPACE = "stripe.alert"
 
 #: Process-local fallback when Redis is unavailable (single process only, the
 #: same limitation ``stripe_fulfilment`` documents for its own fallback).
-_alerted_event_ids: set[str] = set()
+_alerted_event_ids = LocalClaimRecord()
 
 #: The inline error-path alert is bounded so a slow/retrying SMTP server cannot
 #: hold the 422 open. The normal alert runs as a background task instead; this
@@ -310,11 +311,10 @@ def _event_object(event: dict[str, Any]) -> dict[str, Any]:
 def _renewal_mode_for(event: dict[str, Any]) -> str:
     """Return the ``renewal_mode`` the purchase's licence must carry (FAR-2136).
 
-    Stripe's Invoice object already answers this in the event: ``subscription``
-    holds the subscription id (or the expanded subscription object) for an
-    invoice raised by a subscription, and is ``null`` for a one-off invoice.
-    That single field is the whole signal — no Stripe API call and no
-    seller-side record of what a customer bought.
+    Stripe's Invoice object already answers this in the event: an invoice
+    raised by a subscription names it (see :func:`_subscription_id`) and a
+    one-off invoice does not. That is the whole signal — no Stripe API call and
+    no seller-side record of what a customer bought.
 
     Staleness is accepted deliberately, not engineered around: a subscription
     cancelled AFTER this purchase leaves the minted key claiming ``"auto"``,
@@ -325,7 +325,26 @@ def _renewal_mode_for(event: dict[str, Any]) -> str:
     would add seller-side state (and a callback the instance cannot receive)
     for a case that flow already handles.
     """
-    return RENEWAL_MODE_AUTO if _event_object(event).get("subscription") else DEFAULT_RENEWAL_MODE
+    return RENEWAL_MODE_AUTO if _subscription_id(_event_object(event)) else DEFAULT_RENEWAL_MODE
+
+
+def _subscription_id(obj: dict[str, Any]) -> str | None:
+    """The subscription *obj* names, or ``None``.
+
+    Stripe API 2025-03-31.basil replaced ``Invoice.subscription`` with
+    ``parent.subscription_details.subscription``, which counts only when
+    ``parent.type`` is ``subscription_details``. Earlier API versions, and
+    objects such as a Checkout Session, carry the top-level ``subscription``.
+    Either may be an id or an expanded object.
+    """
+    top_level = _related_id(obj, "subscription")
+    if top_level:
+        return top_level
+    parent = obj.get("parent")
+    if not isinstance(parent, dict) or parent.get("type") != "subscription_details":
+        return None
+    details = parent.get("subscription_details")
+    return _related_id(details, "subscription") if isinstance(details, dict) else None
 
 
 def _metadata_sources(obj: dict[str, Any]) -> list[dict[str, Any]]:
@@ -697,8 +716,11 @@ def _identity_detail_lines(obj: dict[str, Any]) -> list[tuple[str, str]]:
     object_id = obj.get("id")
     if isinstance(object_id, str) and object_id:
         details.append(("Object", object_id))
-    for label, field in (("Payment intent", "payment_intent"), ("Charge", "charge"), ("Subscription", "subscription")):
-        related = _related_id(obj, field)
+    for label, related in (
+        ("Payment intent", _related_id(obj, "payment_intent")),
+        ("Charge", _related_id(obj, "charge")),
+        ("Subscription", _subscription_id(obj)),
+    ):
         if related:
             details.append((label, related))
     return details

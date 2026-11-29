@@ -33,12 +33,14 @@ from farna.api.db_error_handling import handle_db_errors, raise_lock_timeout_con
 from farna.api.dependencies import (
     deny_break_glass_mint,
     get_db_session,
+    get_plan_context,
     require_entitlement,
     require_permission,
     require_system_or_org_admin,
     require_system_permission,
 )
 from farna.api.models.problem import ProblemException, ProblemType
+from farna.api.pagination_params import validate_page
 from farna.api.routes._org_settings import apply_org_settings_patch_or_404
 from farna.api.routes.library import _can_access_lifecycle_map_primitives
 from farna.auth.dependencies import get_current_tenant_user
@@ -48,7 +50,7 @@ from farna.core.audit_coverage import audited
 from farna.core.audit_logger import append_audit_event
 from farna.core.eval_engine.okr import track_okr_progress
 from farna.core.eval_engine.regression import VALID_TRENDS, detect_regressions
-from farna.core.feature_flags import resolve_plan_context
+from farna.core.feature_flags import PlanContext, resolve_plan_context
 from farna.core.hitl_manager.overdue_warning import get_overdue_claims
 from farna.core.lifecycle_map.journeys import dismiss_journey, restore_journey
 from farna.core.principals import is_service_account
@@ -1290,6 +1292,7 @@ async def admin_list_users(
     session: AsyncSession = Depends(get_db_session),
 ) -> UserListResponse:
     _require_admin(current_user, "list users")
+    validate_page(page)
 
     try:
         async with session.begin():
@@ -2135,6 +2138,7 @@ async def admin_list_invitations(
     session: AsyncSession = Depends(get_db_session),
 ) -> InvitationListResponse:
     _require_admin(current_user, "list invitations")
+    validate_page(page)
 
     try:
         async with session.begin():
@@ -2243,6 +2247,7 @@ async def admin_list_teams(
     session: AsyncSession = Depends(get_db_session),
 ) -> AdminTeamListResponse:
     _require_admin(current_user, "list teams")
+    validate_page(page)
 
     try:
         async with session.begin():
@@ -2575,11 +2580,23 @@ async def admin_delete_team(
 async def admin_dashboard_summary(
     current_user: TenantPrincipal = Depends(get_current_tenant_user),
     session: AsyncSession = Depends(get_db_session),
+    plan: PlanContext = Depends(get_plan_context),
 ) -> dict[str, object]:
     _require_admin(current_user, "view dashboard summary")
-    from farna.api.routes.dashboard import dashboard_summary as _dashboard_summary
+    from farna.api.routes.dashboard import build_dashboard_summary
 
-    return await _dashboard_summary(session=session, principal=current_user)
+    # FAR-2860: call the shared builder, never the route handler. The handler's
+    # ``days`` default is a FastAPI ``Query`` marker, not a value, and its
+    # ``Depends`` are resolved only for the route it is registered on - calling
+    # it as a plain function left ``days`` as a Query object and the alias
+    # answered every request with 500. Both dependencies are injected here and
+    # forwarded explicitly, so the alias returns the same body as the public
+    # route (including the ``analytics_page``-gated ``period`` block).
+    #
+    # Rationale lives in a comment, not a docstring: a route docstring lands in
+    # the OpenAPI schema (schema.ts), and this fix must not force a frontend
+    # type regen.
+    return await build_dashboard_summary(session=session, principal=current_user, plan=plan, days=None)
 
 
 # ── SAQ Queue Metrics (API-only, plan F7) ─────────────────────────────────
@@ -3405,6 +3422,7 @@ async def admin_list_publishers(
     session: AsyncSession = Depends(get_db_session),
 ) -> PublisherListResponse:
     _require_admin(current_user, "list publishers")
+    validate_page(page)
 
     try:
         async with session.begin():

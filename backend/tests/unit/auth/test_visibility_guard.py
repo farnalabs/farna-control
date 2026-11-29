@@ -110,7 +110,14 @@ class TestAssertTeamTransitionAllowed:
 
     @pytest.mark.asyncio
     async def test_org_admin_can_do_all_transitions(self, monkeypatch) -> None:
-        """The org-admin bypass applies to every transition (RLS parity)."""
+        """The org-admin bypass covers every membership/permission transition.
+
+        FAR-2781 realigned this helper with ``validate_team_transition_for_update``:
+        the "visibility='team' requires an owner team" INPUT invariant is checked
+        before the org-admin bypass, so it applies to everyone including an admin.
+        An admin still bypasses every membership/permission gate for the valid
+        transitions.
+        """
         stub = _stub_membership(monkeypatch, set())
         admin = _tenant("admin")
         await _assert_team_transition_allowed(
@@ -128,15 +135,20 @@ class TestAssertTeamTransitionAllowed:
         await _assert_team_transition_allowed(
             AsyncMock(),
             admin,
-            _pipeline(owner_team_id=_TEAM_A, visibility="team"),
-            {"owner_team_id": None},
-        )
-        await _assert_team_transition_allowed(
-            AsyncMock(),
-            admin,
             _pipeline(owner_team_id=None, visibility="org"),
             {"owner_team_id": _TEAM_B},
         )
+        # The 422 input invariant is NOT part of the org-admin bypass: clearing the
+        # owner team while the pipeline stays team-visible is rejected even for an
+        # org admin (parity with validate_team_transition_for_update).
+        with pytest.raises(HTTPException) as excinfo:
+            await _assert_team_transition_allowed(
+                AsyncMock(),
+                admin,
+                _pipeline(owner_team_id=_TEAM_A, visibility="team"),
+                {"owner_team_id": None},
+            )
+        assert excinfo.value.status_code == 422
         stub.assert_not_awaited()
 
     @pytest.mark.asyncio

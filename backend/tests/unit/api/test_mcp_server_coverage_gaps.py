@@ -1195,6 +1195,19 @@ class TestMcpAsgiApp:
         response = ms._mcp_exception_handler(request, RuntimeError("boom"))
         assert response.status_code == 500
 
+    def test_transport_is_stateless_json_at_root_path(self, app: Any) -> None:
+        """Pin the mcp v2 transport settings moved off the server constructor.
+
+        ``stateless_http``/``json_response``/``streamable_http_path`` now reach
+        ``streamable_http_app`` inside ``build_mcp_asgi_app``. Dropping or
+        inverting any of them must fail here.
+        """
+        transport_routes = [route for route in app.routes if getattr(route, "path", None) == "/"]
+        assert len(transport_routes) == 1
+        session_manager = transport_routes[0].endpoint.session_manager
+        assert session_manager.stateless is True
+        assert session_manager.json_response is True
+
 
 # ---------------------------------------------------------------------------
 # Tool error-path envelopes

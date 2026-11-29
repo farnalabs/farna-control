@@ -208,6 +208,47 @@ backend:
   # the kubelet kills the container before subsystems initialise — classic
   # liveness/readiness inversion (observed on the live cluster: restart loop
   # every ~75s because dispatcher_reconcile was unavailable during startup).
+  #
+  # FAR-2787 — the COLD START these probes must allow. Measured on guenter
+  # against current main on a clean volume (after the FAR-2785 startup fix):
+  # backend container start to /healthz/ready 200 takes 181-215s (import ~65s
+  # + lifespan ~35s); including a cold Postgres init, `up` to ready is
+  # 309-681s across runs. Allow ~6 minutes (360s) as the outer bound a slow
+  # host must survive. With liveness alone the pod was declared dead at ~75s
+  # (initialDelaySeconds 30 + 15s x 3) — mid-import — so the kubelet restarted
+  # it forever and it never became Ready.
+  #
+  # The 309-681s figure includes waiting on a cold Postgres that runs OUTSIDE
+  # this container; the startup probe is sized on the container's own start,
+  # not on that wait. A cold external database either makes the process exit
+  # (the kubelet then restarts it on restartPolicy, whatever any probe says) or
+  # blocks it in the lifespan's migration-lock poll — where a restart at the
+  # bound simply re-enters startup with the database warmer, so it converges.
+  # The old ~75s kill could not converge: it interrupted the import every time.
+  #
+  # The startup probe below holds liveness and readiness off until /healthz
+  # answers once, so a cold container gets its full start budget while liveness
+  # keeps its fast post-startup detection (it starts counting only after that
+  # first successful answer).
+  #
+  # ARITHMETIC — re-check it when you edit these numbers:
+  #   nominal budget = periodSeconds x failureThreshold       = 10s x 45 = 450s
+  #   kill lands at  = (failureThreshold - 1) x periodSeconds = 44 x 10s = 440s
+  #   (the kubelet kills on the failureThreshold-th CONSECUTIVE failure, and
+  #   the first probe fires at container start, t=0)
+  #   -> 440s >= the 360s (6 min) cold-start bound: ~80s / 22% spare, and more
+  #      than 2x the worst measured /healthz/ready (215s).
+  #   failureThreshold: 36 (a tempting "360s") is NOT enough — its 36th failure
+  #   lands at 35 x 10s = 350s, BEFORE the 360s it is meant to survive. Do not
+  #   shrink this budget, and do not widen liveness/readiness instead: the
+  #   startup probe is the only thing that should carry the cold start.
+  startupProbe:
+    httpGet:
+      path: /healthz
+      port: http-backend
+    periodSeconds: 10
+    timeoutSeconds: 5
+    failureThreshold: 45
   livenessProbe:
     httpGet:
       path: /healthz

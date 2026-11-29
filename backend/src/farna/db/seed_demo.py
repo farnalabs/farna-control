@@ -230,8 +230,11 @@ _RISK_THRESHOLD = "0.5"
 # Implement -> PR risk level -> (risk > 0.50) Human review -> Open PR, with a
 # conditional edge straight to Open PR when risk <= 0.50. Conditional edges are
 # JMESPath ``condition_expression`` edges (the engine's conditional router,
-# graph_cache._make_conditional_router); the HITL node carries the node-level
-# ``hitl_config`` the graph model requires for node_type="hitl".
+# graph_cache._make_conditional_router); the router evaluates the expression
+# against the merged run state, so the PR Risk Scorer's value is addressed as
+# ``output.risk_score`` (its node wrote ``{"output": {"risk_score": ...}}``),
+# never the bare ``risk_score`` the state does not carry. The HITL node carries
+# the node-level ``hitl_config`` the graph model requires for node_type="hitl".
 _GOVERNANCE_PIPELINE = _PipelineSpec(
     name=DEMO_PIPELINE_NAME,
     description=("Implements a ready ticket, scores the PR's risk, routes risky changes (risk > 0.50) to a human reviewer and opens the PR. Read-only demo data."),
@@ -290,14 +293,14 @@ _GOVERNANCE_PIPELINE = _PipelineSpec(
             source="risk",
             target="open_pr",
             edge_type="conditional",
-            condition_expression=f"risk_score <= `{_RISK_THRESHOLD}`",
+            condition_expression=f"output.risk_score <= `{_RISK_THRESHOLD}`",
         ),
         _EdgeSpec(
             key="risk-review",
             source="risk",
             target="review",
             edge_type="conditional",
-            condition_expression=f"risk_score > `{_RISK_THRESHOLD}`",
+            condition_expression=f"output.risk_score > `{_RISK_THRESHOLD}`",
         ),
         _EdgeSpec(key="review-open-pr", source="review", target="open_pr"),
     ),

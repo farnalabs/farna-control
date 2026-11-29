@@ -469,7 +469,7 @@ trivy image --severity CRITICAL,HIGH ghcr.io/farnalabs/farna-control:<version>
 ### 5.2 Minimal Base Images
 
 - Backend image: `python:3.14-slim` (Debian-based, ~120 MB).
-- Frontend image: multi-stage `node:22-alpine` (build stage) → `nginx:alpine`
+- Frontend image: multi-stage `node:26-alpine` (build stage) → `nginx:alpine`
   (final stage, serves the compiled assets); the published prod image runs as
   `USER nginx` (`frontend/Dockerfile.prod`). In dev the Vite server runs as
   `USER node` (`frontend/Dockerfile`).

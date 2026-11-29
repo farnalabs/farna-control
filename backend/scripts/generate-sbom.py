@@ -86,12 +86,39 @@ def _package_name_and_version(key: str, info: dict[str, Any]) -> tuple[str, str]
     return name, version
 
 
+def _select_pnpm_lock_document(documents: list[Any]) -> dict[str, Any]:
+    """Select the project lockfile document from a (possibly multi-document) lockfile.
+
+    pnpm 12 writes the lockfile as two YAML documents: a leading package-manager
+    metadata document (``packageManagerDependencies`` plus the pnpm binary's own
+    platform packages), followed by the project lockfile. The project document is
+    the one whose ``importers['.']`` carries the app's dependencies /
+    devDependencies, so that is the one the SBOM should describe. Single-document
+    lockfiles (pnpm <= 11) and minimal fixtures carry a single mapping and are
+    selected by the fallback below.
+    """
+    mappings = [doc for doc in documents if isinstance(doc, dict)]
+
+    for doc in mappings:
+        importer = (doc.get("importers") or {}).get(".")
+        if isinstance(importer, dict) and (importer.get("dependencies") or importer.get("devDependencies")):
+            return doc
+
+    for doc in reversed(mappings):
+        if doc.get("packages"):
+            return doc
+
+    return mappings[-1] if mappings else {}
+
+
 def parse_pnpm_lock(lock_path: Path) -> list[dict[str, Any]]:
     with lock_path.open(encoding="utf-8") as f:
-        data = yaml.safe_load(f) or {}
+        documents = list(yaml.safe_load_all(f))
+
+    data = _select_pnpm_lock_document(documents)
 
     components: list[dict[str, Any]] = []
-    for key, info in data.get("packages", {}).items():
+    for key, info in (data.get("packages") or {}).items():
         if not key or not isinstance(info, dict):
             continue
 

@@ -98,6 +98,10 @@ repos:
         # Exclude only the Helm templates (Go-templated, not plain YAML).
         # values*.yaml and Chart.yaml are valid plain YAML and must be checked.
         exclude: ^deploy/helm/farna-control/templates/
+        # pnpm 12 writes frontend/pnpm-lock.yaml as two YAML documents (a leading
+        # packageManagerDependencies metadata document, then the project lockfile).
+        # A single-document parser rejects it, so allow multi-document streams.
+        args: [--allow-multiple-documents]
       - id: check-toml
       - id: check-json
       # A file-rewriting fixer at pre-push rewrites the tree AFTER the commit, so

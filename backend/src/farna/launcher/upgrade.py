@@ -919,11 +919,16 @@ def take_upgrade_snapshot(
         dump_path = snapshot_dir / _DUMP_NAME
         try:
             try:
-                size = plain_dump.dump_plain_sql(db_url, dump_path, pg_dump=_resolve_pg_dump(bin_dir))
+                pg_dump_exe = assert_pg_dump_supports_server(db_url, _resolve_pg_dump(bin_dir))
+                size = plain_dump.dump_plain_sql(db_url, dump_path, pg_dump=pg_dump_exe)
             except (plain_dump.DumpError, ValueError) as exc:
                 raise UpgradeError(f"pre-upgrade dump FAILED — upgrade ABORTED, no binary swap was made: {exc}") from exc
             except UpgradeError:
                 raise
+            except RuntimeError as exc:
+                # The version guard's message names the fix (install the matching
+                # client); surface it as the abort reason, not a traceback.
+                raise UpgradeError(f"pre-upgrade dump FAILED — upgrade ABORTED, no binary swap was made: {exc}") from exc
             except OSError as exc:
                 raise UpgradeError(_output_dir_error(snapshot_dir, exc)) from exc
 
@@ -1050,6 +1055,128 @@ def _resolve_pg_dump(bin_dir: Path | None) -> str:
     if on_path is None:
         raise UpgradeError(f"no pg_dump found: neither the bundled {bundled / binary_name('pg_dump')} nor pg_dump on PATH. Install the PostgreSQL client tools (or run from a bundle that ships them) — the upgrade is refused because it cannot take a snapshot.")
     return on_path
+
+
+#: ``pg_dump --version`` prints e.g. ``pg_dump (PostgreSQL) 17.2 (Debian 17.2-1)``.
+_PG_DUMP_VERSION_RE = re.compile(r"pg_dump \(PostgreSQL\) (\d+)")
+#: Versioned client binaries a distro installs beside the default ``pg_dump``.
+_PG_DUMP_MAJOR_CANDIDATES = (
+    "pg_dump{major}",
+    "pg_dump-{major}",
+    "/usr/lib/postgresql/{major}/bin/pg_dump",
+    "/usr/pgsql-{major}/bin/pg_dump",
+)
+
+
+def pg_dump_client_major(executable: str) -> int | None:
+    """The major of a ``pg_dump`` client, or ``None`` when it cannot be read.
+
+    An undeterminable version never blocks a dump by itself: the caller treats
+    ``None`` as "unknown" and lets pg_dump's own failure name the real problem.
+    The probe exists to catch the opposite, silent case early - a client OLDER
+    than the server, which pg_dump refuses part-way through a dump.
+    """
+    resolved = shutil.which(executable) or executable
+    # Popen (not run/check_output) is deliberate: the dump producers' tests
+    # patch `subprocess.run` to capture the pg_dump argv, and that patch also
+    # intercepts `check_output`, so this version probe must stay off it.
+    try:
+        process = subprocess.Popen(  # nosec B603 — literal argv, never shell=True  # noqa: S603
+            [resolved, "--version"],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            text=True,
+        )
+    except OSError:
+        return None
+    try:
+        stdout, _ = process.communicate(timeout=10)
+    except subprocess.TimeoutExpired:
+        process.kill()
+        process.communicate()
+        return None
+    if not isinstance(stdout, str):
+        return None
+    match = _PG_DUMP_VERSION_RE.search(stdout)
+    if match is None:
+        return None
+    return int(match.group(1))
+
+
+def server_major_version(db_url: str, *, timeout_seconds: int = 5) -> int | None:
+    """The target server's major (``server_version_num // 10000``), or ``None``.
+
+    An unreachable server is NOT an error here: pg_dump would fail with the same
+    connection problem and a clearer driver message, so the guard degrades to
+    "unknown" and lets the dump be the authority.
+    """
+    import psycopg
+
+    from farna.db.url_utils import psycopg_connect_args
+
+    try:
+        dsn, password = psycopg_connect_args(db_url)
+        with psycopg.connect(dsn, connect_timeout=timeout_seconds, password=password) as conn, conn.cursor() as cur:
+            cur.execute("SHOW server_version_num")
+            row = cur.fetchone()
+    except Exception as exc:
+        _log.warning("upgrade.server_version_unreadable error=%s", exc)
+        return None
+    if not row or row[0] is None:
+        return None
+    try:
+        return int(row[0]) // 10000
+    except (TypeError, ValueError):
+        return None
+
+
+def _find_matching_pg_dump(server_major: int) -> str | None:
+    """A discoverable pg_dump at least *server_major* new, or ``None``."""
+    for template in _PG_DUMP_MAJOR_CANDIDATES:
+        candidate = template.format(major=server_major)
+        executable = shutil.which(candidate)
+        if executable is None:
+            continue
+        major = pg_dump_client_major(executable)
+        if major is not None and major >= server_major:
+            return executable
+    return None
+
+
+def assert_pg_dump_supports_server(db_url: str, executable: str) -> str:
+    """Return a pg_dump that can dump the target server, or raise actionably.
+
+    A pg_dump client OLDER than the server cannot take a reliable dump (it
+    refuses the unsupported major part-way), so a bundle shipping the PostgreSQL
+    16 client cannot back up a 17 or 18 server. Both majors are probed up front;
+    an older client is replaced by a matching versioned client on the host when
+    one is discoverable, otherwise the caller fails early with the install
+    command in the message rather than after a partial dump.
+    """
+    client_major = pg_dump_client_major(executable)
+    if client_major is None:
+        _log.warning("upgrade.pg_dump_version_unknown executable=%s - relying on pg_dump's own error", executable)
+        return executable
+    server_major = server_major_version(db_url)
+    if server_major is None:
+        _log.warning("upgrade.pg_server_version_unknown executable=%s - relying on pg_dump's own error", executable)
+        return executable
+    if client_major >= server_major:
+        return executable
+    replacement = _find_matching_pg_dump(server_major)
+    if replacement is not None:
+        _log.warning(
+            "upgrade.pg_dump_client_upgraded client_major=%s server_major=%s executable=%s",
+            client_major,
+            server_major,
+            replacement,
+        )
+        return replacement
+    raise RuntimeError(
+        f"pg_dump {client_major} (client) is OLDER than the PostgreSQL {server_major} server it must dump, so it cannot take a reliable backup. "
+        f"Install the PostgreSQL {server_major} client tools (for example `apt-get install postgresql-client-{server_major}`) "
+        f"or point pg_dump at a matching binary, then retry.",
+    )
 
 
 def _alembic_heads() -> list[str]:
