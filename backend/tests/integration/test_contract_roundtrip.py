@@ -94,11 +94,13 @@ _OPENAPI_METHODS = frozenset({"get", "put", "post", "delete", "options", "head",
 #: The sample. Every entry must keep a response model AND a generated
 #: frontend type; ``test_sampled_routes_have_a_generated_frontend_type``
 #: enforces that, so a route that loses either drops out loudly.
-SAMPLED_ROUTES: tuple[dict[str, str], ...] = (
+SAMPLED_ROUTES: tuple[dict[str, Any], ...] = (
     {"path": "/api/v1/me", "method": "get", "operation_id": "me_api_v1_me_get"},
     {"path": "/api/v1/auth/me", "method": "get", "operation_id": "me_api_v1_auth_me_get"},
     {"path": "/api/v1/me/settings", "method": "get", "operation_id": "get_user_settings_api_v1_me_settings_get"},
 )
+
+DEDICATED_ROUNDTRIP_ROUTES: tuple[str, ...] = ("post /api/v1/libraries/{primitive_id}/onboarding-pipeline",)
 
 #: A representative, well-formed payload per sampled route. Shared by the
 #: OpenAPI check and the generated-frontend-type check so both contracts are
@@ -220,7 +222,13 @@ def _ts_operation_response_type(text: str, operation_id: str) -> str | None:
     if start < 0:
         return None
     window = text[start : start + 6000]
-    match = re.search(r'"application/json": components\["schemas"\]\["([^"]+)"\]', window)
+    # Start at the operation's ``responses:`` block, not at the operation: a
+    # write operation declares its request body first, and that body's
+    # ``application/json`` ref would otherwise be mistaken for the response type.
+    responses_start = window.find("        responses: {")
+    if responses_start < 0:
+        return None
+    match = re.search(r'"application/json": components\["schemas"\]\["([^"]+)"\]', window[responses_start:])
     return match.group(1) if match else None
 
 
@@ -435,7 +443,7 @@ def api_inventory() -> list[ApiRoute]:
 
 
 def _covered_route_ids() -> set[str]:
-    return {f"{sample['method'].lower()} {sample['path']}" for sample in SAMPLED_ROUTES}
+    return {f"{sample['method'].lower()} {sample['path']}" for sample in SAMPLED_ROUTES} | set(DEDICATED_ROUNDTRIP_ROUTES)
 
 
 def _load_roundtrip_baseline() -> set[str]:
@@ -1041,5 +1049,55 @@ async def test_live_response_matches_openapi_and_generated_type(
     assert type_name is not None, f"{sample['operation_id']} has no generated frontend type"
     props = _ts_interface_props(text, type_name)
     assert props, f"{type_name} has no top-level properties in the generated frontend type"
+    frontend_problems = frontend_wire_mismatches(text, f'components["schemas"]["{type_name}"]', body)
+    assert not frontend_problems, f"live body disagrees with generated frontend type {type_name}:\n  " + "\n  ".join(frontend_problems)
+
+
+#: The built-in "Simplest Workflow" primitive (``library_service/_seed_data``):
+#: a legacy ``workflow`` shape with a single agent node, ungated by the
+#: ``library_collection`` flag and connector-free, so it materialises a real
+#: pipeline for any org. Its id is a stable in-code constant.
+_SIMPLEST_WORKFLOW_PRIMITIVE_ID = "00000000-0000-0000-0000-000000000071"
+_ONBOARDING_PIPELINE_PATH = "/api/v1/libraries/{primitive_id}/onboarding-pipeline"
+_ONBOARDING_PIPELINE_OPERATION_ID = "onboarding_pipeline_endpoint_api_v1_libraries__primitive_id__onboarding_pipeline_post"
+
+
+async def test_live_onboarding_pipeline_round_trip(
+    integration_client: AsyncClient,
+    test_org: uuid.UUID,
+    test_user: uuid.UUID,
+) -> None:
+    """POST onboarding-pipeline against a real primitive and check the live body.
+
+    The route predates this change but was added without an executable case and
+    cannot be added to the shrink-only baseline, so it is granted the case it
+    should have had. It is named in ``DEDICATED_ROUNDTRIP_ROUTES`` because the
+    generic sample above only ``GET``s literal paths; this POST with a path
+    parameter gets its own case. The real endpoint materialises a pipeline from
+    the built-in Simplest Workflow, and the live response is checked against both
+    the OpenAPI schema and the generated frontend type, exactly like a
+    ``SAMPLED_ROUTES`` case.
+    """
+    from farna.api.main import app
+
+    path = _ONBOARDING_PIPELINE_PATH.replace("{primitive_id}", _SIMPLEST_WORKFLOW_PRIMITIVE_ID)
+    response = await integration_client.post(
+        path,
+        headers={"Authorization": f"Bearer {_token(test_org, test_user)}"},
+        json={"name": "Contract Round-trip Pipeline"},
+    )
+    # 201 on first materialisation, 200 when the same version is already
+    # installed; both carry ``OnboardingPipelineResponse``.
+    assert response.status_code in (200, 201), f"POST {path} -> {response.status_code}: {response.text}"
+
+    body = response.json()
+    app_schema = app.openapi()
+
+    problems = wire_mismatches(app_schema, _openapi_response_schema(app_schema, _ONBOARDING_PIPELINE_PATH, "post"), body)
+    assert not problems, f"POST {_ONBOARDING_PIPELINE_PATH} disagrees with the OpenAPI schema:\n  " + "\n  ".join(problems) + "\n\nLive body: " + json.dumps(body, indent=2, sort_keys=True)
+
+    text = _frontend_schema_text()
+    type_name = _ts_operation_response_type(text, _ONBOARDING_PIPELINE_OPERATION_ID)
+    assert type_name is not None, f"{_ONBOARDING_PIPELINE_OPERATION_ID} has no generated frontend type"
     frontend_problems = frontend_wire_mismatches(text, f'components["schemas"]["{type_name}"]', body)
     assert not frontend_problems, f"live body disagrees with generated frontend type {type_name}:\n  " + "\n  ".join(frontend_problems)
