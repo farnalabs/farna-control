@@ -411,12 +411,15 @@ def _reject_trigger_config_secrets(config_json: dict[str, Any], *, owner: str, n
 
 
 def _validate_trigger_config_keys(config_json: dict[str, Any], *, owner: str, name: str) -> None:
-    """Refuse config keys the trigger engine never reads (same vocabulary as the write gate)."""
-    from farna.core.trigger_engine import _RECOGNISED_TRIGGER_CONFIG_KEYS
+    """Reuse the ONE write-time config-key gate instead of a hand-written duplicate."""
+    from fastapi import HTTPException
 
-    unrecognised = sorted(set(config_json) - _RECOGNISED_TRIGGER_CONFIG_KEYS)
-    if unrecognised:
-        raise CollectionInstallError(f"trigger '{name}' of '{owner}' declares config key(s) the trigger engine does not read: {unrecognised}")
+    from farna.core.trigger_validation import validate_trigger_config_keys
+
+    try:
+        validate_trigger_config_keys(config_json)
+    except HTTPException as exc:
+        raise CollectionInstallError(f"trigger '{name}' of '{owner}' is invalid: {exc.detail}") from exc
 
 
 def _validate_trigger_ongoing_config(fields: dict[str, Any], *, owner: str, name: str) -> None:
