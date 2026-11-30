@@ -184,7 +184,6 @@ function closeDialog() {
         >
           <Input
             v-model="name"
-            :aria-label="$t('components.pipeline.composite.PortDefinitionPanel.name')"
             class="w-full rounded-lg border border-input bg-background px-3 py-2 text-sm"
             :placeholder="$t('components.pipeline.composite.PublishCompositeFlow.code_review_assistant')"
           />
@@ -255,7 +254,6 @@ function closeDialog() {
         >
           <Input
             v-model="version"
-            :aria-label="$t('components.pipeline.composite.PublishCompositeFlow.version')"
             class="w-full rounded-lg border border-input bg-background px-3 py-2 text-sm font-mono"
             placeholder="1.0.0"
           />

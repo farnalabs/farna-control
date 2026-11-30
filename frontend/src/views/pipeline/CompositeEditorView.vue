@@ -115,7 +115,6 @@
           <Field id="compositeeditorview-field-2" :label="$t('views.CompositeEditorView.name')">
             <Input
               v-model="saveAsName"
-              :aria-label="$t('views.CompositeEditorView.name')"
               data-testid="composite-save-as-name"
               class="w-full rounded-lg border border-input bg-background px-3 py-2 text-sm"
               :placeholder="$t('views.CompositeEditorView.name_placeholder')"

@@ -24,9 +24,7 @@
               'flex w-full items-center justify-between px-3 py-2 text-left text-xs hover:bg-accent',
               v.id === currentVersionId ? 'bg-accent font-medium' : '',
             ]"
-            @click="onItemClick($event, v.id, close)"
-            @keydown.enter="onItemKeydown($event, v.id, close)"
-            @keydown.space.prevent="onItemKeydown($event, v.id, close)"
+            @click="selectVersion(v.id, close)"
           >
             <span>v{{ v.version_number }}</span>
             <span class="text-muted-foreground">{{ formatDate(v.created_at) }}</span>
@@ -81,20 +79,5 @@ function formatDate(dateStr: string) {
 function selectVersion(versionId: string, close: (restoreFocus?: boolean) => void) {
   emit('select', versionId)
   close(true)
-}
-
-// MenuItem re-emits its keyboard activation as a click, carrying the original
-// KeyboardEvent; the explicit keydown handler below is the keyboard path, so a
-// pointer click is the only thing that activates through `@click`. Without the
-// split a single Enter/Space press would select the version twice.
-function onItemClick(event: Event, versionId: string, close: (restoreFocus?: boolean) => void) {
-  if (!(event instanceof MouseEvent)) return
-  selectVersion(versionId, close)
-}
-
-function onItemKeydown(event: KeyboardEvent, versionId: string, close: (restoreFocus?: boolean) => void) {
-  if (event.repeat) return
-  event.preventDefault()
-  selectVersion(versionId, close)
 }
 </script>

@@ -161,7 +161,6 @@
           <Field id="lifecyclemaplist-field-2" :label="$t('views.LifecycleMapList.name')">
             <Input
               v-model="newName"
-              :aria-label="$t('views.LifecycleMapList.name')"
               @keydown.space.stop
               class="w-full rounded-lg border border-input bg-background px-3 py-2 text-sm"
               :placeholder="$t('views.LifecycleMapList.name_placeholder')"

@@ -339,7 +339,6 @@
             <Field id="pipelinelistview-field-1" :label="$t('views.PipelineListView.name')">
               <Input
                 v-model="renameName"
-                :aria-label="$t('views.PipelineListView.name')"
                 class="w-full rounded-lg border border-input bg-background px-3 py-2 text-sm"
                 :placeholder="$t('views.PipelineListView.pipeline_name_placeholder')"
                 data-testid="pipeline-list-rename-name"

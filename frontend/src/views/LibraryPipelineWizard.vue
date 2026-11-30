@@ -89,7 +89,6 @@
                 <Input
                   v-model="pipelineName"
                   type="text"
-                  :aria-label="$t('views.LibraryPipelineWizard.pipeline_name')"
                   class="w-full px-3 py-2 border border-input bg-background rounded-lg text-sm ring-offset-background focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                   :placeholder="$t('views.LibraryPipelineWizard.primitivename_pipeline_from_template')"
                   data-testid="library-wizard-pipeline-name"

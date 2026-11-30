@@ -29,9 +29,7 @@
               'bg-accent text-accent-foreground':
                 modelValue?.visibility === 'org' && !modelValue?.owner_team_id,
             }"
-            @click="onOrgClick($event, close)"
-            @keydown.enter="onOrgKeydown($event, close)"
-            @keydown.space.prevent="onOrgKeydown($event, close)"
+            @click="selectOrg(close)"
           >
             <Globe class="mr-2 h-4 w-4 text-muted-foreground shrink-0" />
             <span class="flex-1">{{ $t('components.OwnershipPicker.orgwide') }}</span>
@@ -65,9 +63,7 @@
                 'bg-accent text-accent-foreground':
                   modelValue?.owner_team_id === team.id,
               }"
-              @click="onTeamClick($event, team, close)"
-              @keydown.enter="onTeamKeydown($event, team, close)"
-              @keydown.space.prevent="onTeamKeydown($event, team, close)"
+              @click="selectTeam(team, close)"
             >
               <Users class="mr-2 h-4 w-4 text-muted-foreground shrink-0" />
               <span class="flex-1">{{ team.name }}</span>
@@ -132,32 +128,6 @@ function selectOrg(close: (restoreFocus?: boolean) => void) {
 function selectTeam(team: TeamItem, close: (restoreFocus?: boolean) => void) {
   emit("update:modelValue", { owner_team_id: team.id, visibility: "team" });
   close(true);
-}
-
-// MenuItem re-emits its keyboard activation as a click, carrying the original
-// KeyboardEvent; the explicit keydown handlers below are the keyboard path, so
-// only a real pointer click activates through `@click`. Without the split one
-// Enter/Space press would apply the selection twice.
-function onOrgClick(event: Event, close: (restoreFocus?: boolean) => void) {
-  if (!(event instanceof MouseEvent)) return;
-  selectOrg(close);
-}
-
-function onOrgKeydown(event: KeyboardEvent, close: (restoreFocus?: boolean) => void) {
-  if (event.repeat) return;
-  event.preventDefault();
-  selectOrg(close);
-}
-
-function onTeamClick(event: Event, team: TeamItem, close: (restoreFocus?: boolean) => void) {
-  if (!(event instanceof MouseEvent)) return;
-  selectTeam(team, close);
-}
-
-function onTeamKeydown(event: KeyboardEvent, team: TeamItem, close: (restoreFocus?: boolean) => void) {
-  if (event.repeat) return;
-  event.preventDefault();
-  selectTeam(team, close);
 }
 
 async function loadTeams() {

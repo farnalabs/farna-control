@@ -61,7 +61,6 @@
               <Input
                 v-model="resourceType"
                 type="text"
-                :aria-label="$t('views.SchemaInferenceView.resource_type')"
                 data-testid="schema-inference-resource-type"
                 class="w-full rounded-lg border border-input bg-background px-3 py-2 text-sm ring-offset-background focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                 :placeholder="$t('views.SchemaInferenceView.eg_issues_repositories_pullrequests')"
