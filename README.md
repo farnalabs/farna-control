@@ -198,11 +198,25 @@ Check the public [installation
 documentation](https://farna.dev/control/docs/installation) and the release assets for
 current platform availability, requirements, and installation steps.
 
-Docker Compose remains the supported path for self-hosted server and production
-use. Start with the [system requirements](docs/system-requirements.md), then
+Docker Compose remains the supported path for a single self-hosted server and
+for evaluation. For a Kubernetes cluster, use the [Helm chart](#kubernetes-helm).
+Start with the [system requirements](docs/system-requirements.md), then
 follow the [deployment guide](docs/deployment.md). A native Windows installer is
 coming. Until it ships, use Docker Desktop on Windows; see the installation
 documentation for current availability.
+
+## Kubernetes (Helm)
+
+The Helm chart at `deploy/helm/farna-control` deploys the API, background
+workers and web application to a Kubernetes cluster (Kubernetes 1.25+, Helm
+3.10+), against an external PostgreSQL 16 database; the chart expects an admin
+role with CREATEROLE + CREATEDB and creates the app and system roles on startup.
+Install it by following the
+[chart README](deploy/helm/farna-control/README.md). Validated end to end on an
+EKS cluster on 2026-11-26 (chart and app version 0.3.330). The chart takes no
+pre-upgrade database snapshot, so `helm rollback` reverts Kubernetes objects only
+and does not restore data, and Kubernetes recovery is not validated; see the
+chart README's [Validation Status](deploy/helm/farna-control/README.md#validation-status).
 
 ## Documentation
 
@@ -226,6 +240,7 @@ documentation for current availability.
 | Web application | Vue 3, TypeScript, Pinia, Vite |
 | Data services | PostgreSQL 16 and Redis 8 |
 | Local deployment | Docker Compose |
+| Kubernetes deployment | Helm chart (`deploy/helm/farna-control`) |
 | Quality tooling | pytest, Vitest, Ruff, mypy, ESLint, Semgrep, Bandit |
 
 ## Development and testing
