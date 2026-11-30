@@ -582,12 +582,42 @@ class _UrlTarget:
     literal_ip: str | None  # populated iff host is a canonical IP literal
 
 
+def _canonicalise_idn_host(host: str) -> str:
+    """Return the ASCII (IDNA/punycode) form of ``host`` - the name the HTTP
+    client actually connects to.
+
+    ``urlparse`` hands back the raw Unicode host, while ``httpx`` maps a
+    non-ASCII host through IDNA **before** it dials. That divergence is a
+    validation bypass: the ideographic (``U+3002``) and fullwidth (``U+FF0E``)
+    dot equivalents of an IPv4 literal, and fullwidth digits, are an ordinary
+    DNS name to ``urlparse``/``getaddrinfo`` but the *literal* address to the
+    client. A caller guarded only by :func:`validate_outbound_url` would be
+    cleared against whatever that name resolves to and then connect to
+    loopback/metadata. It also breaks the pinned transport for legitimate IDN
+    hosts, whose pin-map key (the raw Unicode host) never matches the punycode
+    host httpcore dials, so every request is refused as unpinned.
+
+    Canonicalising here keeps the validated host, the pin-map key and the
+    connect host identical. ASCII hosts are returned unchanged: the IDNA codec
+    is stricter than a resolver (it rejects ``_``-labels and other LDH-odd
+    names that resolve fine) and an ASCII host has no mapping divergence.
+    """
+    if host.isascii():
+        return host
+    try:
+        return host.encode("idna").decode("ascii")
+    except UnicodeError:
+        raise ValueError("URL host cannot be normalised to an IDNA/punycode hostname") from None
+
+
 def _parse_url_target(url: str) -> _UrlTarget:
     """Strictly parse and syntax-validate a URL before any resolution.
 
     Rejects: non-http(s) schemes, embedded userinfo, missing hostname,
-    non-canonical IP literals, and odd/out-of-range ports. Does not resolve the
-    host — resolution happens separately and the resolved set is validated.
+    non-canonical IP literals, and odd/out-of-range ports. A non-ASCII host is
+    canonicalised to its IDNA/punycode form so the host validated here is the
+    host the HTTP client dials. Does not resolve the host - resolution happens
+    separately and the resolved set is validated.
     """
     if not url or not isinstance(url, str):
         raise ValueError("URL is required")
@@ -605,6 +635,7 @@ def _parse_url_target(url: str) -> _UrlTarget:
     host = host.rstrip(".").strip("[]")
     if not host:
         raise ValueError(_URL_MISSING_HOSTNAME_MSG)
+    host = _canonicalise_idn_host(host).rstrip(".")
 
     _reject_noncanonical_ip_literal(host)
     port = _validate_port(parsed)
