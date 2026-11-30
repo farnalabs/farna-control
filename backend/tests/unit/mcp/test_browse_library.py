@@ -1,10 +1,14 @@
 """Unit tests for the search_library MCP tool (formerly browse_library)."""
 
+import uuid
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from farna.db.crud.base import PageResult
+from farna.db.models.base import Base
+from farna.db.models.library_primitive import LibraryPrimitive
 
 
 def _make_mock_primitive(
@@ -25,6 +29,35 @@ def _make_mock_primitive(
     p.average_rating = average_rating
     p.tags = tags or []
     return p
+
+
+def _db_primitive(org_id: uuid.UUID, primitive_type: str, slug: str) -> LibraryPrimitive:
+    """A local library row with the registry-style fields NULL (source=local)."""
+    return LibraryPrimitive(
+        id=uuid.uuid4(),
+        organisation_id=org_id,
+        source="local",
+        primitive_type=primitive_type,
+        name=slug,
+        slug=slug,
+        description=None,
+        author="tester",
+        version="1.0",
+        tags=[],
+        content_json={},
+        source_url=None,
+        forked_from=None,
+        checksum=None,
+        ed25519_signature=None,
+        verified=None,
+        download_count=None,
+        average_rating=None,
+        review_count=None,
+        owner_team_id=None,
+        visibility="org",
+        account_id=None,
+        tier="native",
+    )
 
 
 class TestSearchLibrary:
@@ -173,15 +206,14 @@ class TestSearchLibrary:
                 limit=10,
             )
 
-        from farna.core.library_service.primitive_types import PRIMITIVE_TYPES
-
         mock_list.assert_called_once_with(
             mock_session.return_value.__aenter__.return_value,
             "00000000-0000-0000-0000-000000000001",
             primitive_type="agent",
-            # FAR-2200: a caller without the in-dev grant is restricted to the
-            # Alpha-visible primitive types; lifecycle_map never leaks through.
-            primitive_types=[ptype for ptype in PRIMITIVE_TYPES if ptype != "lifecycle_map"],
+            # FAR-2884: a supplied single type must win over the visibility
+            # list (``list_primitives`` gives ``primitive_types`` precedence,
+            # so passing both silently ignored the requested type).
+            primitive_types=None,
             search="test",
             page=1,
             page_size=10,
@@ -191,6 +223,63 @@ class TestSearchLibrary:
             # This caller has no team boundary (org-wide key / user JWT).
             team_id=None,
         )
+
+    async def test_primitive_type_filter_returns_only_that_type(self) -> None:
+        """FAR-2884: a single-type filter must not leak another type's rows.
+
+        Drives the REAL ``list_primitives`` against in-memory SQLite with one
+        ``agent`` and one ``schema`` row seeded. Before the fix the MCP tool
+        passed the full visibility list as ``primitive_types``, which wins over
+        ``primitive_type`` inside ``list_primitives``, so an ``agent`` search
+        returned the schema row (and every non-agent built-in).
+        """
+        from farna.api.mcp_server import _ctx_org_id, search_library
+
+        org_id = uuid.UUID("00000000-0000-0000-0000-000000000001")
+        engine = create_async_engine("sqlite+aiosqlite://")
+        org_token = None
+        try:
+            async with engine.begin() as connection:
+                await connection.run_sync(
+                    lambda sync_connection: Base.metadata.create_all(
+                        sync_connection,
+                        tables=[LibraryPrimitive.__table__],
+                    )
+                )
+            factory = async_sessionmaker(engine, expire_on_commit=False)
+            async with factory() as session:
+                agent = _db_primitive(org_id, "agent", "leak-agent")
+                schema = _db_primitive(org_id, "schema", "leak-schema")
+                session.add_all([agent, schema])
+                await session.commit()
+
+                session_context = AsyncMock()
+                session_context.__aenter__ = AsyncMock(return_value=session)
+                session_context.__aexit__ = AsyncMock(return_value=False)
+
+                self._auth_ctx()
+                org_token = _ctx_org_id.set(org_id)
+                with (
+                    patch("farna.api.mcp_server.validate_current_auth", return_value=True),
+                    patch("farna.api.mcp_server._session", return_value=session_context),
+                    patch("farna.api.mcp_server.get_settings", return_value=MagicMock(dev_mode=False)),
+                ):
+                    filtered = await search_library(primitive_type="agent")
+                    unfiltered = await search_library()
+        finally:
+            if org_token is not None:
+                _ctx_org_id.reset(org_token)
+            await engine.dispose()
+
+        # A filtered call returns only rows of the requested type.
+        assert {item["type"] for item in filtered["items"]} == {"agent"}
+        filtered_ids = {item["id"] for item in filtered["items"]}
+        assert str(agent.id) in filtered_ids
+        # A filter for one type does not return another type's rows.
+        assert str(schema.id) not in filtered_ids
+        # An unfiltered call still returns the full set.
+        unfiltered_ids = {item["id"] for item in unfiltered["items"]}
+        assert {str(agent.id), str(schema.id)} <= unfiltered_ids
 
     async def test_uses_default_limit_of_20(self) -> None:
         from farna.api.mcp_server import search_library
