@@ -3,7 +3,8 @@
   "extends": [
     "config:recommended",
     "group:monorepos",
-    "group:recommended"
+    "group:recommended",
+    "helpers:pinGitHubActionDigests"
   ],
   "timezone": "Europe/London",
   "schedule": [
@@ -88,16 +89,14 @@
       "groupName": "GitHub Actions majors"
     },
     {
-      "description": "Automerge patch and digest updates after required checks",
+      "description": "Patch, digest and lockfile-maintenance updates are still proposed automatically and still wait minimumReleaseAge, but they are merged through the merge train after review like every other change, not by Renovate itself: a Renovate self-merge skips the whole-repo suites that only the train runs. PR #3547 is the observed instance of that bypass.",
       "matchUpdateTypes": [
         "patch",
         "digest",
         "lockFileMaintenance"
       ],
       "matchCurrentVersion": "!/^0/",
-      "automerge": true,
-      "automergeType": "pr",
-      "platformAutomerge": true,
+      "automerge": false,
       "minimumReleaseAge": "3 days"
     },
     {
@@ -106,14 +105,12 @@
       "automerge": false
     },
     {
-      "description": "Major updates merge on green: the merge train's full suite is the gate, so a major no longer waits for a human. The rules below are the exceptions: js-yaml and fast-uri majors are disabled outright (enabled: false); postgres majors are capped to the tested supported range (>=16 <19 - docs/system-requirements.md) and held for review; pytest, Python, primevue/@primevue/themes and @primeuix/styled are capped with allowedVersions, so an out-of-range major is never proposed; and @sentry/vue and github-actions majors are held for manual review (automerge: false); mcp majors follow this global rule because mcp v2 was validated against the real MCP transport (FAR-2869).",
+      "description": "Major updates are proposed and merged through the merge train after review, not by Renovate itself: a Renovate self-merge skips the whole-repo suites that only the train runs. The rules below are the exceptions: js-yaml and fast-uri majors are disabled outright (enabled: false); postgres majors are capped to the tested supported range (>=16 <19 - docs/system-requirements.md) and held for review; pytest, Python, primevue/@primevue/themes and @primeuix/styled are capped with allowedVersions, so an out-of-range major is never proposed; and @sentry/vue and github-actions majors are held for manual review. mcp majors follow this global rule because mcp v2 was validated against the real MCP transport (FAR-2869). Those exception rules keep their explicit automerge: false / dependencyDashboardApproval: true as a statement of policy, so the holds remain correct if automerge is ever re-enabled.",
       "matchUpdateTypes": [
         "major"
       ],
       "matchCurrentVersion": "!/^0/",
-      "automerge": true,
-      "automergeType": "pr",
-      "platformAutomerge": true,
+      "automerge": false,
       "dependencyDashboardApproval": false,
       "minimumReleaseAge": "3 days"
     },
