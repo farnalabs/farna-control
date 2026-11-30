@@ -55,6 +55,7 @@ import argparse
 import ast
 import difflib
 import re
+import string
 import sys
 import tempfile
 from collections.abc import Iterator
@@ -73,18 +74,32 @@ FRONTEND_TEST_ROOTS = ("frontend/src/", "frontend/tests/")
 
 #: The marker line. Tolerates a markdown bullet and surrounding backticks; the
 #: remainder is captured whole so a malformed marker (several refs, prose) is
-#: reported as malformed rather than as absent.
-_MARKER_RE = re.compile(r"^\s*(?:[-*+]\s+)?proves:\s*(?P<rest>.*?)\s*$", re.IGNORECASE)
+#: reported as malformed rather than as absent, and it is stripped by the caller.
+#: Dropping the trailing ``\s*`` removes two adjacent quantifiers over overlapping
+#: characters, which made a long marker line backtrack super-linearly
+#: (SonarCloud python:S8786).
+_MARKER_RE = re.compile(r"^\s*(?:[-*+]\s+)?proves:(?P<rest>.*)$", re.IGNORECASE)
 
 #: ``<test module>::[<Class>::]<test name>`` - a pytest node id under backend/tests.
-_NODE_RE = re.compile(r"^(?P<file>backend/tests/[A-Za-z0-9_./-]+\.py)::(?:(?P<owner>[A-Za-z0-9_]+)::)?(?P<name>test_[A-Za-z0-9_]+)$")
+_NODE_RE = re.compile(r"^(?P<file>backend/tests/[A-Za-z0-9_./-]+\.py)::(?:(?P<owner>\w+)::)?(?P<name>test_\w+)$")
 
 #: ``frontend/(src|tests)/.../*.spec.ts::<test title>`` - a Vitest or Playwright node.
 _SPEC_RE = re.compile(r"^(?P<file>frontend/(?:src|tests)/[A-Za-z0-9_./-]+\.spec\.ts)::(?P<name>[^,]+)$")
 
-#: A JS/TS test call whose first string argument is the test title. Consumes the
-#: modifier chain (``it.skip``, ``it.each([...])(``, ``test.describe``) first.
-_TS_TEST_CALL_RE = re.compile(r"\b(?:it|test)(?:\.[A-Za-z_$][\w$]*(?:\s*\((?:[^()]|\([^()]*\))*\))?)*\s*\(\s*(?P<quote>['\"`])(?P<name>(?:\\.|(?!\1).)*)\1")
+#: A JS/TS test-call head (``it`` / ``test``). The modifier chain and the title
+#: string that follow it are consumed by :func:`_scan_spec_call` in Python: the
+#: one-pattern version needed a nested-parenthesis argument matcher (for
+#: ``it.each(Object.entries(X))(...)``), which pushed the pattern past
+#: SonarCloud's regex-complexity limit (python:S5843). Restricting the pattern to
+#: the head keeps it linear and trivially readable.
+_TS_TEST_CALL_RE = re.compile(r"\b(?:it|test)")
+
+#: The characters a modifier name may start with / continue with (``.skip``,
+#: ``.each``); the first character must be ASCII, the rest is word-ish, exactly
+#: as the previous pattern's ``[A-Za-z_$][\w$]*`` allowed.
+_TS_MODIFIER_FIRST = frozenset(string.ascii_letters + "_$")
+_TS_MODIFIER_PUNCT = frozenset("_$")
+_TS_QUOTES = frozenset("'\"`")
 
 #: A ``describe`` block that is disabled as a whole. Vitest/Playwright skip every
 #: test inside it, so a test call inside one proves nothing even though the call
@@ -502,6 +517,114 @@ def _skipped_describe_ranges(source: str) -> list[tuple[int, int]]:
     return ranges
 
 
+def _is_modifier_rest(char: str) -> bool:
+    """True when *char* may continue a modifier name (``\\w`` or ``$``)."""
+    return char in _TS_MODIFIER_PUNCT or char.isalnum()
+
+
+def _scan_modifier_args(source: str, index: int) -> int | None:
+    """Index just past a modifier's ``(...)`` argument list, or ``None``.
+
+    Accepts one level of nested parentheses (``it.each(Object.entries(X))``).
+    A list that does not balance is not consumed at all, matching the optional
+    group of the pattern this replaces.
+    """
+    cursor = index
+    while cursor < len(source) and source[cursor].isspace():
+        cursor += 1
+    if cursor >= len(source) or source[cursor] != "(":
+        return None
+    cursor += 1
+    while cursor < len(source):
+        char = source[cursor]
+        if char == ")":
+            return cursor + 1
+        if char != "(":
+            cursor += 1
+            continue
+        inner = cursor + 1
+        while inner < len(source) and source[inner] not in "()":
+            inner += 1
+        if inner >= len(source) or source[inner] != ")":
+            return None
+        cursor = inner + 1
+    return None
+
+
+def _modifier_chain_ends(source: str, index: int) -> Iterator[int]:
+    """Yield where the ``.name``/``.name(args)`` chain could stop, deepest first.
+
+    The order mirrors regex backtracking so the SAME call wins when several
+    stopping points can complete: the full greedy chain first, then each
+    modifier's argument list dropped, then that modifier dropped altogether, and
+    finally the empty chain. Reproducing it matters - ``test.trigger('click')``
+    (a local variable named ``test``) matched under the old pattern by dropping
+    ``.trigger``'s argument list and reading ``('click')`` as the call.
+    """
+    segments: list[tuple[int, int | None]] = []
+    cursor = index
+    while cursor < len(source) and source[cursor] == ".":
+        name_start = cursor + 1
+        if name_start >= len(source) or source[name_start] not in _TS_MODIFIER_FIRST:
+            break
+        name_end = name_start + 1
+        while name_end < len(source) and _is_modifier_rest(source[name_end]):
+            name_end += 1
+        args_end = _scan_modifier_args(source, name_end)
+        segments.append((name_end, args_end))
+        cursor = name_end if args_end is None else args_end
+    for name_end, args_end in reversed(segments):
+        if args_end is not None:
+            yield args_end
+        yield name_end
+    yield index
+
+
+def _scan_call_tail(source: str, index: int) -> tuple[int, int, str] | None:
+    """Parse ``( <quote><title><quote>`` at *index*, returning the call span."""
+    cursor = index
+    while cursor < len(source) and source[cursor].isspace():
+        cursor += 1
+    if cursor >= len(source) or source[cursor] != "(":
+        return None
+    cursor += 1
+    while cursor < len(source) and source[cursor].isspace():
+        cursor += 1
+    if cursor >= len(source) or source[cursor] not in _TS_QUOTES:
+        return None
+    quote = source[cursor]
+    quote_index = cursor
+    cursor += 1
+    title_start = cursor
+    while cursor < len(source):
+        char = source[cursor]
+        if char == "\\" and cursor + 1 < len(source) and source[cursor + 1] != "\n":
+            cursor += 2
+            continue
+        if char == quote:
+            return cursor + 1, quote_index, source[title_start:cursor]
+        if char == "\n":
+            return None
+        cursor += 1
+    return None
+
+
+def _scan_spec_call(source: str, index: int) -> tuple[int, int, str] | None:
+    """Parse the test call whose head ends at *index*.
+
+    Returns ``(end, quote_index, title)`` - just past the closing quote, the
+    index of the opening quote, and the title between them - or ``None`` when
+    this head does not begin a call. The title stops at the first matching quote
+    that is not backslash-escaped and never spans a newline, which is exactly the
+    string the previous single pattern captured.
+    """
+    for chain_end in _modifier_chain_ends(source, index):
+        call = _scan_call_tail(source, chain_end)
+        if call is not None:
+            return call
+    return None
+
+
 def iter_spec_test_calls(source: str) -> Iterator[tuple[str, str | None]]:
     """Yield ``(title, skip_reason)`` for every spec test call in *source*.
 
@@ -512,17 +635,25 @@ def iter_spec_test_calls(source: str) -> Iterator[tuple[str, str | None]]:
     test, or a test inside a ``describe.skip`` block, can never resolve as proof.
     """
     skipped_ranges = _skipped_describe_ranges(source)
-    for call in _TS_TEST_CALL_RE.finditer(source):
-        text = call.group(0)
-        prefix = text[: text.index(call.group("quote"))]
+    position = 0
+    while (head := _TS_TEST_CALL_RE.search(source, position)) is not None:
+        call = _scan_spec_call(source, head.end())
+        if call is None:
+            # No call at this head: resume one character on, as a regex scan
+            # would, so a later head inside the same line is still found.
+            position = head.start() + 1
+            continue
+        end, quote_index, title = call
+        position = end
+        prefix = source[head.start() : quote_index]
         if "describe" in prefix:
             continue
         reason: str | None = None
         if _SPEC_SKIP_MODIFIER_RE.search(prefix):
             reason = "it is marked skipped/fixme/todo"
-        elif any(start <= call.start() <= end for start, end in skipped_ranges):
+        elif any(range_start <= head.start() <= range_end for range_start, range_end in skipped_ranges):
             reason = "it sits inside a describe.skip block"
-        yield call.group("name"), reason
+        yield title, reason
 
 
 def runnable_spec_titles(source: str) -> set[str]:
