@@ -2000,6 +2000,13 @@ async def _fire_cron_work_selector(
     connector helpers, so attributing its failures to a nonexistent polling
     trigger would misfile the audit record. ``advance_next_fire_at`` advances
     ``next_fire_at`` exactly as the single-run cron path does.
+
+    Every terminal skip here (WIP refusal, missing/uninitialisable connector,
+    poll error/skip) stamps ``last_fired_at`` (skip-not-defer). ``fire_due_
+    triggers`` already advanced ``next_fire_at`` before this job ran, so a skip
+    that left ``last_fired_at`` stale would be re-fired by
+    ``_fire_missed_cron_epochs`` after the marker TTL — repeatedly, and as an
+    extra off-schedule batch once capacity frees.
     """
     from farna.db.crud.run import create_run
     from farna.db.models.connector_instance import ConnectorInstance
@@ -2015,6 +2022,11 @@ async def _fire_cron_work_selector(
             result="concurrency_limit_reached",
             error_detail=(f"work-in-progress limit {selector.wip_limit} reached ({in_progress} in progress); refusing to start new work"),
         )
+        # skip-not-defer: fire_due_triggers already advanced next_fire_at, so a
+        # refusal that leaves last_fired_at stale is re-fired by the catch-up
+        # scan after the marker TTL. Stamp the consumed epoch, mirroring
+        # _concurrency_limit_skip.
+        await _advance_cron_next_fire_at(session, trigger, cron_expression=cron_expression, advance_next_fire_at=advance_next_fire_at)
         return {"status": "skipped", "reason": "wip_limit", "in_progress": in_progress, "wip_limit": selector.wip_limit}
 
     connector_instance = (
@@ -2033,6 +2045,9 @@ async def _fire_cron_work_selector(
             result="poll_error",
             error_detail=f"Connector instance {selector.connector_instance_id} not found",
         )
+        # skip-not-defer: stamp the consumed epoch so the catch-up scan does not
+        # re-fire a fire whose connector can never resolve.
+        await _advance_cron_next_fire_at(session, trigger, cron_expression=cron_expression, advance_next_fire_at=advance_next_fire_at)
         return {"status": "error", "reason": "connector_not_found"}
 
     from farna.core.trigger_engine.polling import _close_polling_resources
@@ -2043,10 +2058,16 @@ async def _fire_cron_work_selector(
     try:
         connector, redis_client = await _build_polling_connector(session, connector_instance, trigger, org_id, trigger.id, event_log=_log_event)
         if connector is None:
+            # skip-not-defer: a connector that fails to initialise must not leave
+            # the consumed epoch catch-up-eligible (it would re-fire every TTL).
+            await _advance_cron_next_fire_at(session, trigger, cron_expression=cron_expression, advance_next_fire_at=advance_next_fire_at)
             return {"status": "error", "reason": "connector_init_failed"}
 
         query_result, skip = await _run_poll_query(session, connector, trigger, org_id, trigger.id, selector.poll_query, event_log=_log_event)
         if skip is not None:
+            # skip-not-defer: a poll error/skip is a consumed epoch too — stamp it
+            # so the catch-up scan does not hammer the tracker every TTL.
+            await _advance_cron_next_fire_at(session, trigger, cron_expression=cron_expression, advance_next_fire_at=advance_next_fire_at)
             return skip
 
         items = map_records_to_work_items(query_result.records, selector)

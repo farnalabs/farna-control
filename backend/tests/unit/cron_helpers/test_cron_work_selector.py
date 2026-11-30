@@ -213,3 +213,101 @@ class TestAdvanceCronNextFireAtHelper:
         trigger = SimpleNamespace(id=_TRIGGER_ID, cron_timezone="UTC")
         await cron_helpers._advance_cron_next_fire_at(session, trigger, cron_expression="0 * * * *", advance_next_fire_at=False)
         session.execute.assert_awaited_once()
+
+
+class TestTerminalSkipsStampLastFiredAt:
+    """FAR-2931 review fix: every terminal skip consumes the epoch (skip-not-defer).
+
+    ``fire_due_triggers`` advances ``next_fire_at`` BEFORE the per-item fire job
+    runs, so a skip that leaves ``last_fired_at`` stale stays catch-up-eligible:
+    ``_fire_missed_cron_epochs`` re-fires the consumed epoch after the ~960s
+    marker TTL, producing repeated events (and an extra off-schedule batch once
+    capacity frees). Each terminal skip in the selector path must therefore
+    stamp ``last_fired_at`` (reusing ``_advance_cron_next_fire_at``).
+    """
+
+    @staticmethod
+    def _trigger() -> SimpleNamespace:
+        return SimpleNamespace(id=_TRIGGER_ID, cron_timezone="UTC", config_json={})
+
+    async def _invoke(self, session: MagicMock, selector: WorkSelectorConfig) -> dict[str, Any]:
+        return await cron_helpers._fire_cron_work_selector(
+            session,
+            trigger=self._trigger(),
+            selector=selector,
+            org_id=_ORG_ID,
+            pipeline_id=_PIPELINE_ID,
+            snapshot_id=None,
+            cron_expression="0 * * * *",
+            advance_next_fire_at=False,
+        )
+
+    @pytest.mark.asyncio
+    async def test_wip_refusal_stamps_last_fired_at(self) -> None:
+        session = MagicMock()
+        session.execute = AsyncMock()
+        with (
+            patch.object(cron_helpers, "_count_active_runs", new=AsyncMock(return_value=3)),
+            patch.object(cron_helpers, "_log_event", new=AsyncMock()),
+        ):
+            result = await self._invoke(session, _selector(wip_limit=3))
+
+        assert result["reason"] == "wip_limit"
+        # The tracker is never queried; the only write is the last_fired_at stamp.
+        session.execute.assert_awaited_once()
+        assert "last_fired_at" in str(session.execute.await_args.args[0])
+
+    @pytest.mark.asyncio
+    async def test_connector_not_found_stamps_last_fired_at(self) -> None:
+        session = MagicMock()
+        missing = MagicMock()
+        missing.scalar_one_or_none = MagicMock(return_value=None)
+        session.execute = AsyncMock(return_value=missing)
+        with (
+            patch.object(cron_helpers, "_count_active_runs", new=AsyncMock(return_value=0)),
+            patch.object(cron_helpers, "_log_event", new=AsyncMock()),
+            patch.object(cron_helpers, "_advance_cron_next_fire_at", new=AsyncMock()) as advance,
+        ):
+            result = await self._invoke(session, _selector(wip_limit=2))
+
+        assert result["reason"] == "connector_not_found"
+        advance.assert_awaited_once()
+        assert advance.await_args.kwargs["advance_next_fire_at"] is False
+
+    @pytest.mark.asyncio
+    async def test_connector_init_failed_stamps_last_fired_at(self) -> None:
+        session = MagicMock()
+        found = MagicMock()
+        found.scalar_one_or_none = MagicMock(return_value=MagicMock(name="connector-instance"))
+        session.execute = AsyncMock(return_value=found)
+        with (
+            patch.object(cron_helpers, "_count_active_runs", new=AsyncMock(return_value=0)),
+            patch.object(cron_helpers, "_build_polling_connector", new=AsyncMock(return_value=(None, None))),
+            patch.object(cron_helpers, "_advance_cron_next_fire_at", new=AsyncMock()) as advance,
+            patch("farna.core.trigger_engine.polling._close_polling_resources", new=AsyncMock()),
+        ):
+            result = await self._invoke(session, _selector(wip_limit=2))
+
+        assert result["reason"] == "connector_init_failed"
+        advance.assert_awaited_once()
+        assert advance.await_args.kwargs["advance_next_fire_at"] is False
+
+    @pytest.mark.asyncio
+    async def test_poll_skip_stamps_last_fired_at(self) -> None:
+        session = MagicMock()
+        found = MagicMock()
+        found.scalar_one_or_none = MagicMock(return_value=MagicMock(name="connector-instance"))
+        session.execute = AsyncMock(return_value=found)
+        skip = {"status": "error", "reason": "poll_error"}
+        with (
+            patch.object(cron_helpers, "_count_active_runs", new=AsyncMock(return_value=0)),
+            patch.object(cron_helpers, "_build_polling_connector", new=AsyncMock(return_value=(MagicMock(), None))),
+            patch.object(cron_helpers, "_run_poll_query", new=AsyncMock(return_value=(_records(1), skip))),
+            patch.object(cron_helpers, "_advance_cron_next_fire_at", new=AsyncMock()) as advance,
+            patch("farna.core.trigger_engine.polling._close_polling_resources", new=AsyncMock()),
+        ):
+            result = await self._invoke(session, _selector(wip_limit=2))
+
+        assert result == skip
+        advance.assert_awaited_once()
+        assert advance.await_args.kwargs["advance_next_fire_at"] is False
