@@ -107,4 +107,28 @@ describe('canonical pipeline graph schema', () => {
     expect(parsed.nodes).toHaveLength(1)
     expect(parsed.edges).toHaveLength(1)
   })
+
+  it('labels a node with a non-string id by its index instead of stringifying it', () => {
+    const result = safeValidateCanonicalGraph({
+      nodes: [{ id: 42, position: { x: 0, y: 0 }, rawNodes: [] }],
+      edges: [],
+    })
+
+    expect(result.success).toBe(false)
+    if (!result.success) {
+      expect(result.error.message).toContain('Node #0 contains unknown fields')
+    }
+  })
+
+  it('labels an edge with a non-string id by its index instead of "[object Object]"', () => {
+    const result = safeValidateCanonicalGraph({
+      nodes: [],
+      edges: [{ id: { nested: true }, source_node_id: NODE_ID, target_node_id: TARGET_ID, edge_type: 'normal', rawEdges: [] }],
+    })
+
+    expect(result.success).toBe(false)
+    if (!result.success) {
+      expect(result.error.message).toContain('Edge #0 contains unknown fields')
+    }
+  })
 })
