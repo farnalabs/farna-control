@@ -370,6 +370,7 @@ class TestInstallLibraryItemPreWriteValidation:
         session = MagicMock()
         with (
             patch.object(install_mod, "_resolve_visible_primitive", new=AsyncMock(return_value=primitive)),
+            patch.object(install_mod, "_find_live_install_for_slug", new=AsyncMock(return_value=None)),
             patch.object(install_mod, "_build_bundle_from_pins", new=MagicMock(return_value=bundle)),
             patch.object(install_mod, "_persist_collection_row", new=AsyncMock()) as persist,
             pytest.raises(CollectionInstallError, match="daily_spend_limit"),

@@ -2126,6 +2126,20 @@ async def install_library_item(
     else:
         resolved_pins = [primitive]
 
+    # Key the idempotency/different-version check on the item's slug lineage,
+    # not just this version's row id: a distinct version of the same primitive
+    # lives in a different library_primitives row, so an id-only lookup would
+    # miss it and install a second pipeline instead of the documented 422.
+    # Checked BEFORE the bundle is built: a repeat install must return without
+    # resolving the item's content (which may no longer resolve), and creates
+    # nothing. The lineage lookup reads the slug's rows directly, so it does
+    # not depend on ``_persist_collection_row`` having run first.
+    existing = await _find_live_install_for_slug(session, org_id, primitive)
+    if existing is not None:
+        if existing.collection_version == primitive.version:
+            return LibraryItemInstallResult(install=existing, already_installed=True, primitive_type=primitive.primitive_type)
+        raise CollectionInstallError(f"'{primitive.name}' version {existing.collection_version or 'unknown'} is already installed; use the collection upgrade flow to install version {primitive.version}")
+
     if primitive.primitive_type == "library_collection":
         bundle = _build_bundle_from_pins(resolved_pins)
         # The collection's own content may declare triggers in addition to its pins.
@@ -2148,16 +2162,6 @@ async def install_library_item(
     # Persist the backing row (idempotent on the unique tuple) so the install
     # FK always targets a row that exists on disk.
     collection_row_id = await _persist_collection_row(session, org_id, primitive)
-
-    # Key the idempotency/different-version check on the item's slug lineage,
-    # not just this version's row id: a distinct version of the same primitive
-    # lives in a different library_primitives row, so an id-only lookup would
-    # miss it and install a second pipeline instead of the documented 422.
-    existing = await _find_live_install_for_slug(session, org_id, primitive)
-    if existing is not None:
-        if existing.collection_version == primitive.version:
-            return LibraryItemInstallResult(install=existing, already_installed=True, primitive_type=primitive.primitive_type)
-        raise CollectionInstallError(f"'{primitive.name}' version {existing.collection_version or 'unknown'} is already installed; use the collection upgrade flow to install version {primitive.version}")
 
     # A bundle with no graph nodes would install an unusable, empty pipeline —
     # refuse it before any write (MAJOR A).
