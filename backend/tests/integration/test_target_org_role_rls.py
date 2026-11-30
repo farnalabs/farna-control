@@ -28,27 +28,49 @@ def _request(org_id: uuid.UUID) -> MagicMock:
     return request
 
 
+async def _seed_operator_account(engine: AsyncEngine, org_id: uuid.UUID) -> uuid.UUID:
+    """Create a DEDICATED account with an ``operator`` membership in *org_id*.
+
+    A dedicated account is used instead of the session-scoped ``test_user`` so
+    this module never mutates a shared fixture's role. Raising ``test_user`` to
+    ``operator`` and leaving it there is the same shared-state leak class the
+    conftest already guards against with its ``triggers_paused`` teardown, and
+    later integration modules reuse ``test_user`` expecting an org admin.
+    """
+    account_id = uuid.uuid4()
+    async with engine.begin() as connection:
+        await connection.execute(
+            text(
+                "INSERT INTO accounts (id, email, display_name, password_hash, auth_provider, active) VALUES (:id, :email, :name, 'hash', 'local', true)",
+            ),
+            {
+                "id": str(account_id),
+                "email": f"target-org-role-{account_id.hex[:8]}@example.com",
+                "name": "Target Org Role User",
+            },
+        )
+        await connection.execute(
+            text("INSERT INTO org_memberships (id, account_id, organisation_id, role) VALUES (:mid, :aid, :oid, 'operator')"),
+            {"mid": str(uuid.uuid4()), "aid": str(account_id), "oid": str(org_id)},
+        )
+    return account_id
+
+
 @pytest.mark.integration
 @pytest.mark.asyncio
 async def test_a_live_member_can_read_their_own_target_org_under_real_rls(
     app_engine: AsyncEngine,
     db_engine: AsyncEngine,
     test_org: uuid.UUID,
-    test_user: uuid.UUID,
 ) -> None:
     """The dependency returns the principal, not 403, for the caller's own org."""
     dep = require_target_org_role("org.email.view", "operator")
-
-    # Use the fixture's real account and membership, but raise its role to
-    # operator for this read permission. The write is through the test DB owner;
-    # the dependency session itself is the NOBYPASSRLS app engine.
-    async with db_engine.begin() as connection:
-        await connection.execute(text("UPDATE org_memberships SET role = 'operator' WHERE account_id = :account_id AND organisation_id = :org_id"), {"account_id": str(test_user), "org_id": str(test_org)})
+    account_id = await _seed_operator_account(db_engine, test_org)
 
     principal = AuthenticatedPrincipal(
-        username="integration-test@example.com",
+        username="target-org-role@example.com",
         organisation_id=test_org,
-        account_id=test_user,
+        account_id=account_id,
         org_role="operator",
         is_system_admin=False,
     )
@@ -56,7 +78,7 @@ async def test_a_live_member_can_read_their_own_target_org_under_real_rls(
     async with session_factory() as session:
         outcome = await dep.dependency(_request(test_org), current_user=principal, session=session)
 
-    assert outcome.account_id == test_user
+    assert outcome.account_id == account_id
 
 
 @pytest.mark.integration
@@ -65,9 +87,9 @@ async def test_a_live_member_is_refused_a_foreign_target_org_under_real_rls(
     app_engine: AsyncEngine,
     db_engine: AsyncEngine,
     test_org: uuid.UUID,
-    test_user: uuid.UUID,
 ) -> None:
     dep = require_target_org_role("org.email.view", "operator")
+    account_id = await _seed_operator_account(db_engine, test_org)
     foreign_org = uuid.uuid4()
     async with db_engine.begin() as connection:
         await connection.execute(
@@ -76,9 +98,9 @@ async def test_a_live_member_is_refused_a_foreign_target_org_under_real_rls(
         )
 
     principal = AuthenticatedPrincipal(
-        username="integration-test@example.com",
+        username="target-org-role@example.com",
         organisation_id=test_org,
-        account_id=test_user,
+        account_id=account_id,
         org_role="operator",
         is_system_admin=False,
     )

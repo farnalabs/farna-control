@@ -138,10 +138,16 @@ def test_unauthenticated_402_is_expected() -> None:
     assert classify(UNAUTHENTICATED, 402, credential_sent=False) is Verdict.EXPECTED
 
 
-def test_unauthenticated_404_is_expected_for_an_uncredentialed_probe() -> None:
+def test_unauthenticated_404_is_expected_only_on_the_pre_auth_saml_metadata_lookup() -> None:
     # A pre-auth lookup answers 404 for a resource that does not exist before
-    # any credential is consulted; it is not an authorisation answer.
-    assert classify(UNAUTHENTICATED, 404, credential_sent=False) is Verdict.EXPECTED
+    # any credential is consulted; it is not an authorisation answer. It is an
+    # EXACT operation, not a pass-wide allowance: on any other operation a
+    # credential-less 404 stays a finding.
+    pre_auth_lookup = "GET /api/v1/auth/saml/{provider_id}/metadata"
+    assert classify(UNAUTHENTICATED, 404, credential_sent=False, operation=pre_auth_lookup) is Verdict.EXPECTED
+    assert classify(UNAUTHENTICATED, 404, credential_sent=False, operation="GET /api/v1/pipelines") is Verdict.FINDING
+    assert classify(AUTHENTICATED, 404, credential_sent=False, operation=pre_auth_lookup) is Verdict.EXPECTED
+    assert classify(AUTHENTICATED, 404, credential_sent=False, operation="GET /api/v1/pipelines") is Verdict.FINDING
 
 
 def test_unauthenticated_422_is_expected_and_the_reason_names_the_ordering_wart() -> None:
@@ -254,8 +260,8 @@ def test_route_allowances_are_consulted_before_the_pass_rows() -> None:
 def test_the_pass_wide_expectations_are_pinned() -> None:
     # Pinning the data, not just the function: widening any row to make a run
     # green is then a visible test change, reviewed as a policy change.
-    assert expected_status_codes(UNAUTHENTICATED, credential_sent=False) == frozenset({401, 402, 404, 422})
-    assert expected_status_codes(AUTHENTICATED, credential_sent=False) == frozenset({401, 402, 404, 422})
+    assert expected_status_codes(UNAUTHENTICATED, credential_sent=False) == frozenset({401, 402, 422})
+    assert expected_status_codes(AUTHENTICATED, credential_sent=False) == frozenset({401, 402, 422})
     assert expected_status_codes(AUTHENTICATED, credential_sent=True) == frozenset({402, 404, 422})
 
 
@@ -263,6 +269,8 @@ def test_the_route_allowance_set_is_pinned() -> None:
     assert {(rule.pass_name, rule.describe_codes(), rule.operations) for rule in route_allowances()} == {
         (UNAUTHENTICATED, "400", ("GET /api/v1/auth/saml/metadata",)),
         (AUTHENTICATED, "400", ("GET /api/v1/auth/saml/metadata",)),
+        (UNAUTHENTICATED, "404", ("GET /api/v1/auth/saml/{provider_id}/metadata",)),
+        (AUTHENTICATED, "404", ("GET /api/v1/auth/saml/{provider_id}/metadata",)),
         (
             AUTHENTICATED,
             "403",

@@ -622,7 +622,8 @@ jobs:
       # per-run password, so no second secret is created.
       FUZZ_ISOLATION_EMAIL: admin@modulo.run
       # An organisation that exists and that neither seeded account belongs to:
-      # the instance's own sentinel org, seeded by migration 0353. A REAL row is
+      # the "Orphan (unattributed errors)" org, seeded by migration 0353 (the
+      # ...0000 row; the ...0001 row is the _modulo_sentinel org). A REAL row is
       # what makes "no membership in the target organisation" the reason for the
       # 403 the isolation probe asserts (a random uuid would only prove the row
       # is absent).

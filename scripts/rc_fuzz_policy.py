@@ -22,12 +22,15 @@ Pass-wide expectations:
   answered is exactly what the sweep wants to see.
 * A request that carried **no credential** is expected to be refused (the
   coverage phase strips and rewrites the ``Authorization`` header on purpose):
-  ``401`` (not authenticated), ``402`` (the plan/entitlement gate), ``404`` and
-  ``422`` (see the two reasons below). ``404`` and ``422`` without a credential
-  are an ORDERING wart, not an authorisation answer: FastAPI answers a path or
-  query the schema rejects before the route's auth dependency runs, and a
-  pre-auth lookup can answer 404 for a resource that does not exist. They are
-  expected-for-now, with the reason spelled out in the table.
+  ``401`` (not authenticated), ``402`` (the plan/entitlement gate) and ``422``
+  (see the reason below). ``422`` without a credential is an ORDERING wart, not
+  an authorisation answer: FastAPI answers a path or query the schema rejects
+  before the route's auth dependency runs. It is expected-for-now, with the
+  reason spelled out in the table. A ``404`` without a credential is expected
+  ONLY on the pre-auth SAML provider-metadata lookup, which resolves a provider
+  before any credential is consulted; on any other operation a pre-auth ``404``
+  is a finding (a protected route that regressed to a pre-auth not-found would
+  otherwise go unflagged).
 * A request that carried **the seeded token** is expected to get ``402`` (a paid
   feature refusing an unentitled org is not an auth bug), ``404`` (the sweep
   generates identifiers that do not exist) and ``422`` (the sweep generates
@@ -223,7 +226,22 @@ _SSO_METADATA_REASON = (
     "configured (deliberately the case on the disposable stack), and it answers that "
     "with or without a credential because it is a pre-auth route. The request is "
     "well-formed; the operator's feature is off. The provider-scoped sibling route "
-    "answers 404 for the same state, which is why 404 is already expected pass-wide."
+    "answers 404 for the same state; that route is the ONLY operation a credential-less "
+    "404 is expected on (see _PREAUTH_404_OPERATIONS)."
+)
+
+#: The ONLY operation(s) allowed to answer 404 with no credential. The
+#: provider-scoped SAML metadata route resolves its ``provider_id`` before any
+#: credential is consulted, so a fuzzed (non-existent) slug is a genuine
+#: not-found rather than an authorisation answer. This is deliberately an EXACT
+#: tuple, not a pass-wide row: a protected route that regressed to a pre-auth
+#: 404 must still be a finding.
+_PREAUTH_404_OPERATIONS: tuple[str, ...] = ("GET /api/v1/auth/saml/{provider_id}/metadata",)
+_PREAUTH_404_REASON = (
+    "Pre-auth not-found lookup: the provider-scoped SAML metadata route resolves its "
+    "provider_id before any credential is consulted, so a fuzzed (non-existent) slug "
+    "answers 404 rather than 401. This says 'no such resource', not 'authorised'; a "
+    "404 on ANY other operation without a credential stays a finding."
 )
 
 #: Operations behind the package's internal-preview gate. ``require_dev_mode``
@@ -295,12 +313,8 @@ RULES: tuple[Rule, ...] = (
         pass_name=UNAUTHENTICATED,
         credential_sent=False,
         status_codes=frozenset({404}),
-        operations=None,
-        reason=(
-            "Not-found for a probe of a resource that does not exist. Pre-auth lookups "
-            "(the provider-scoped SAML routes) answer 404 before any credential is "
-            "consulted, so a 404 here says 'no such resource', not 'authorised'."
-        ),
+        operations=_PREAUTH_404_OPERATIONS,
+        reason=_PREAUTH_404_REASON,
     ),
     Rule(
         pass_name=UNAUTHENTICATED,
@@ -337,8 +351,8 @@ RULES: tuple[Rule, ...] = (
         pass_name=AUTHENTICATED,
         credential_sent=False,
         status_codes=frozenset({404}),
-        operations=None,
-        reason="Same pre-auth not-found lookup as 401 above: the request carried no credential to reject.",
+        operations=_PREAUTH_404_OPERATIONS,
+        reason=_PREAUTH_404_REASON,
     ),
     Rule(
         pass_name=AUTHENTICATED,
