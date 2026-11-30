@@ -8,7 +8,7 @@ split of that module (structural hardening). Nothing here is reimplemented:
 the decorators, signatures, defaults and docstrings are byte-identical.
 
 Registration: importing this module decorates the handlers with
-``@mcp.tool`` / ``@mcp.resource`` on the SAME ``FastMCP`` app instance created
+``@mcp.tool`` / ``@mcp.resource`` on the SAME ``MCPServer`` app instance created
 in ``farna.api.mcp_server``, so the advertised tool/resource schema is
 unchanged. ``mcp_server`` imports this module at the end of its own body,
 after ``mcp`` and the shared spine exist, and re-exports the names the rest
