@@ -1341,6 +1341,12 @@ class _F6aMockSession:
     def get_bind(self) -> Any:
         return self._get_bind()
 
+    def in_transaction(self) -> bool:
+        # Mirror of AsyncSession.in_transaction — ADR 070's set_rls_* helpers
+        # raise unless a transaction is active. The row loop runs inside
+        # ``async with session.begin():``, so the real session reports True.
+        return True
+
     async def flush(self) -> None:
         # Mirror of AsyncSession.flush — called by the FAR-1329 aged-nodeless
         # router after it delegates to _fail_nodeless_run.
