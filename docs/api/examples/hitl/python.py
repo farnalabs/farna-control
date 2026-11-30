@@ -46,46 +46,29 @@ def login(client: httpx.Client) -> str:
     return resp.json()["access_token"]
 
 
-def main():
-    if not EMAIL or not PASSWORD:
-        bail("FARNA_CONTROL_EMAIL and FARNA_CONTROL_PASSWORD must be set")
-
-    client = httpx.Client(base_url=BASE_URL, timeout=30)
-    token = login(client)
-    headers = {"Authorization": f"Bearer {token}"}
-
-    # Step 1: List all org-pending HITL gates
+def list_pending_gates(client: httpx.Client, headers: dict) -> list[dict]:
+    """Step 1: list all org-pending HITL gates."""
     print("Checking all pending HITL gates in the org ...")
     resp = client.get("/api/v1/hitl/pending", headers=headers)
     if resp.status_code != 200:
         bail(f"list pending gates failed: {resp.status_code} {resp.text}")
     gates = resp.json().get("reviews", [])
     print(f"  {len(gates)} pending gate(s)")
+    return gates
 
-    if not gates:
-        print("\nNo pending gates found.")
-        print("Trigger a pipeline with a human_review node, then re-run.")
-        return
 
-    # Show summary of all pending gates
-    for g in gates:
-        print(f"  - Gate {g['review_id']} | Run {g['run_id']} | Pipeline: {g.get('pipeline_name', 'N/A')}")
-        print(f"    Claimed at: {g.get('claimed_at', 'N/A')}")
-        claimed_by = g.get("claimed_by")
+def show_gate_summary(gates: list[dict]):
+    for gate in gates:
+        print(f"  - Gate {gate['review_id']} | Run {gate['run_id']} | Pipeline: {gate.get('pipeline_name', 'N/A')}")
+        print(f"    Claimed at: {gate.get('claimed_at', 'N/A')}")
+        claimed_by = gate.get("claimed_by")
         print(f"    Claimed: {claimed_by or 'No (available)'}")
 
-    # Step 2: Pick the first available (unclaimed) gate
-    available = [g for g in gates if not g.get("claimed_by")]
-    if not available:
-        print("\nAll gates are already claimed. Waiting for release ...")
-        return
 
-    gate = available[0]
+def claim_gate(client: httpx.Client, headers: dict, gate: dict) -> str:
+    """Step 3: claim the selected gate and return its token."""
     run_id = gate["run_id"]
     review_id = gate["review_id"]
-    print(f"\nUsing gate {review_id} on run {run_id}")
-
-    # Step 3: Claim the gate
     print(f"\nClaiming gate {review_id} ...")
     resp = client.post(
         f"/api/v1/runs/{run_id}/hitl/{review_id}/claim",
@@ -96,38 +79,55 @@ def main():
         if resp.status_code == 409:
             bail("Gate already claimed by someone else (409 Conflict)")
         bail(f"claim failed: {resp.status_code} {resp.text}")
-
     claim = resp.json()
-    claim_token = claim["claim_token"]
-    print(f"  Claimed! Token: {claim_token[:20]}...")
+    print(f"  Claimed! Token: {claim['claim_token'][:20]}...")
     print(f"  Expires at: {claim['expires_at']}")
+    return claim["claim_token"]
 
-    # Step 4: Approve or reject based on input
+
+def decide_gate(client: httpx.Client, headers: dict, gate: dict, claim_token: str):
+    """Step 4: approve or reject the gate from the human's choice."""
+    run_id = gate["run_id"]
+    review_id = gate["review_id"]
     print("\n--- Human Review Step ---")
     print("Gate context:", gate.get("context", "N/A"))
     choice = input("Approve or reject? (a/r) [a]: ").strip().lower() or "a"
+    action = "approve" if choice == "a" else "reject"
+    payload = {"claim_token": claim_token, "notes": "Looks good, proceed."} if action == "approve" else {"claim_token": claim_token, "reason": "Needs revision before proceeding."}
+    verb = "Approving" if action == "approve" else "Rejecting"
+    print(f"\n{verb} gate {review_id} ...")
+    resp = client.post(
+        f"/api/v1/runs/{run_id}/hitl/{review_id}/{action}",
+        json=payload,
+        headers=headers,
+    )
+    if resp.status_code != 200:
+        bail(f"{action} failed: {resp.status_code} {resp.text}")
+    past_tense = "Approved" if action == "approve" else "Rejected"
+    print(f"  {past_tense}! Status: {resp.json()['status']}")
 
-    if choice == "a":
-        print(f"\nApproving gate {review_id} ...")
-        resp = client.post(
-            f"/api/v1/runs/{run_id}/hitl/{review_id}/approve",
-            json={"claim_token": claim_token, "notes": "Looks good, proceed."},
-            headers=headers,
-        )
-        if resp.status_code != 200:
-            bail(f"approve failed: {resp.status_code} {resp.text}")
-        print(f"  Approved! Status: {resp.json()['status']}")
-    else:
-        print(f"\nRejecting gate {review_id} ...")
-        resp = client.post(
-            f"/api/v1/runs/{run_id}/hitl/{review_id}/reject",
-            json={"claim_token": claim_token, "reason": "Needs revision before proceeding."},
-            headers=headers,
-        )
-        if resp.status_code != 200:
-            bail(f"reject failed: {resp.status_code} {resp.text}")
-        print(f"  Rejected! Status: {resp.json()['status']}")
 
+def main():
+    if not EMAIL or not PASSWORD:
+        bail("FARNA_CONTROL_EMAIL and FARNA_CONTROL_PASSWORD must be set")
+
+    client = httpx.Client(base_url=BASE_URL, timeout=30)
+    token = login(client)
+    headers = {"Authorization": f"Bearer {token}"}
+    gates = list_pending_gates(client, headers)
+    if not gates:
+        print("\nNo pending gates found.")
+        print("Trigger a pipeline with a human_review node, then re-run.")
+        return
+    show_gate_summary(gates)
+    available = [gate for gate in gates if not gate.get("claimed_by")]
+    if not available:
+        print("\nAll gates are already claimed. Waiting for release ...")
+        return
+    gate = available[0]
+    print(f"\nUsing gate {gate['review_id']} on run {gate['run_id']}")
+    claim_token = claim_gate(client, headers, gate)
+    decide_gate(client, headers, gate, claim_token)
     print("\nDone.")
 
 

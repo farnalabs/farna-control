@@ -73,361 +73,363 @@ def step(label: str):
     print(f"\n─── {label} {'─' * max(0, 60 - len(label))}")
 
 
+def create_pipeline(client: httpx.Client, headers: dict) -> str:
+    """Step 2: create a pipeline and return its id."""
+    resp = client.post(
+        "/api/v1/pipelines",
+        json={
+            "name": f"Full Workflow Demo {uuid.uuid4().hex[:8]}",
+            "description": "Created by full-workflow.py example",
+            "visibility": "org",
+            "max_concurrent_runs": 3,
+        },
+        headers=headers,
+    )
+    if resp.status_code != 201:
+        bail(f"Create pipeline failed: {resp.status_code} {resp.text}")
+    pipeline = resp.json()
+    print(f"  Pipeline: {pipeline['name']} ({pipeline['id']})")
+    return pipeline["id"]
+
+
+def post_schema_version(
+    client: httpx.Client,
+    headers: dict,
+    schema_id: str,
+    definition_json: dict,
+    failure_label: str,
+):
+    """Publish version 1.0.0 for a schema, shared by both schema steps."""
+    resp = client.post(
+        f"{SCHEMAS_PATH}/{schema_id}/versions",
+        json={
+            "version": "1.0.0",
+            "version_number": 1,
+            "definition_json": definition_json,
+            "published": True,
+        },
+        headers=headers,
+    )
+    if resp.status_code != 201:
+        bail(f"{failure_label}: {resp.status_code} {resp.text}")
+
+
+def find_existing_schema(client: httpx.Client, headers: dict) -> str | None:
+    """Return the id of the first existing schema, or None when there is none."""
+    resp = client.get(SCHEMAS_PATH, params={"page": 1, "page_size": 1}, headers=headers)
+    if resp.status_code == 200 and resp.json()["items"]:
+        return resp.json()["items"][0]["id"]
+    return None
+
+
+def ensure_input_schema(client: httpx.Client, headers: dict) -> str:
+    """Step 3a: create the agent's input schema, reusing an existing one."""
+    resp = client.post(
+        SCHEMAS_PATH,
+        json={
+            "name": "PR Review Input",
+            "description": "Input schema for code review agent",
+        },
+        headers=headers,
+    )
+    schema_id: str | None = None
+    if resp.status_code != 201:
+        print(f"  Schema creation skipped ({resp.status_code}): {resp.text}")
+        # Use existing schema if available
+        schema_id = find_existing_schema(client, headers)
+        if schema_id:
+            print(f"  Using existing input schema: {schema_id}")
+    else:
+        schema = resp.json()
+        schema_id = schema["id"]
+        post_schema_version(
+            client,
+            headers,
+            schema_id,
+            {
+                "type": "object",
+                "properties": {
+                    "pr_url": {"type": "string", "description": "URL of the PR"},
+                    "diff": {"type": "string", "description": "PR diff content"},
+                },
+                "required": ["pr_url"],
+            },
+            "Create input schema version failed",
+        )
+        print(f"  Input schema: {schema['name']} ({schema_id})")
+    if not schema_id:
+        bail("No input schema available; create one before running this example.")
+    return schema_id
+
+
+def create_output_schema(client: httpx.Client, headers: dict, fallback_schema_id: str) -> str:
+    """Step 3b: create the permissive output schema the agent requires."""
+    # The agent requires an output schema as well as an input schema. A
+    # permissive object keeps the demo runnable against any model backend.
+    resp = client.post(
+        SCHEMAS_PATH,
+        json={
+            "name": "PR Review Output",
+            "description": "Output schema for the code review agent",
+        },
+        headers=headers,
+    )
+    if resp.status_code != 201:
+        # Reuse the input schema when output-schema creation is not allowed.
+        print(f"  Output schema creation skipped ({resp.status_code}); reusing {fallback_schema_id}")
+        return fallback_schema_id
+    output_schema = resp.json()
+    output_schema_id = output_schema["id"]
+    post_schema_version(
+        client,
+        headers,
+        output_schema_id,
+        {"type": "object"},
+        "Create output schema version failed",
+    )
+    print(f"  Output schema: {output_schema['name']} ({output_schema_id})")
+    return output_schema_id
+
+
+def create_agent(
+    client: httpx.Client,
+    headers: dict,
+    input_schema_id: str,
+    output_schema_id: str,
+) -> str:
+    """Step 4: create a code-review agent bound to the two schemas."""
+    backends = client.get("/api/v1/model-backends", params={"page": 1, "page_size": 5}, headers=headers)
+    backend_id = None
+    if backends.status_code == 200 and backends.json()["items"]:
+        backend_id = backends.json()["items"][0]["id"]
+    if not backend_id:
+        bail("No model backend is configured. Create one first (POST /api/v1/model-backends) and re-run this example.")
+
+    agent_payload = {
+        "name": "Code Reviewer",
+        "description": "Reviews PR diffs for code quality and security",
+        "prompt_template": ("You are a senior code reviewer. Review the following PR diff and provide feedback on:\n1. Code quality and style\n2. Security concerns\n3. Performance implications\n\nPR URL: {{pr_url}}\n\nDiff:\n{{diff}}"),
+        "input_schema_id": input_schema_id,
+        "output_schema_id": output_schema_id,
+        "model_backend_id": backend_id,
+        # Both fields are required by AgentCreate even when empty/null.
+        "required_environment_capabilities": [],
+        "template_id": None,
+    }
+
+    resp = client.post("/api/v1/agents", json=agent_payload, headers=headers)
+    if resp.status_code != 201:
+        bail(f"Create agent failed: {resp.status_code} {resp.text}")
+    agent = resp.json()
+    print(f"  Agent: {agent['name']} ({agent['id']})")
+    return agent["id"]
+
+
+def configure_connector(client: httpx.Client, headers: dict) -> str | None:
+    """Step 5: reuse a connector, else create a filesystem one."""
+    resp = client.get("/api/v1/connectors", params={"page": 1, "page_size": 5}, headers=headers)
+    if resp.status_code == 200 and resp.json()["items"]:
+        connector = resp.json()["items"][0]
+        print(f"  Using existing connector: {connector['name']} ({connector['id']})")
+        return connector["id"]
+    # Create a filesystem connector (no external credentials needed)
+    resp = client.post(
+        "/api/v1/connectors",
+        json={
+            "name": "Demo Filesystem Connector",
+            "connector_type_id": "filesystem",
+            # ConnectorCreate requires a non-empty credentials string
+            # even for the filesystem connector, which does not use it.
+            "credentials": "unused-for-filesystem",
+            "config_json": {"base_path": "/var/lib/modulo/connector-data/modulo-demo"},
+        },
+        headers=headers,
+    )
+    if resp.status_code != 201:
+        print(f"  Connector creation skipped ({resp.status_code}) - continuing without")
+        return None
+    connector = resp.json()
+    print(f"  Created connector: {connector.get('name', 'N/A')} ({connector['id']})")
+    return connector["id"]
+
+
+def save_pipeline_graph(client: httpx.Client, headers: dict, pipeline_id: str, agent_id: str):
+    """Step 6: put one agent node on the pipeline graph."""
+    # The graph body must round-trip the API's own node shape: a real UUID
+    # ``id`` (PipelineGraphNode.id is uuid.UUID), ``node_type`` and a
+    # position - anything else is a 422 printed below instead of a save.
+    graph = {
+        "nodes": [
+            {
+                "id": str(uuid.uuid4()),
+                "node_type": "agent",
+                "agent_id": agent_id,
+                "label": "Code Review Step",
+                "position": {"x": 200, "y": 200},
+            },
+        ],
+        "edges": [],
+    }
+    resp = client.put(f"/api/v1/pipelines/{pipeline_id}/graph", json=graph, headers=headers)
+    if resp.status_code == 200:
+        print(f"  Graph saved with 1 node (agent: {agent_id})")
+    else:
+        print(f"  Graph update: {resp.status_code} - {resp.text}")
+
+
+def trigger_run(client: httpx.Client, headers: dict, pipeline_id: str) -> str:
+    """Step 7: trigger a run and return its id."""
+    resp = client.post(
+        "/api/v1/runs",
+        json={
+            "pipeline_id": pipeline_id,
+            "input_payload": {
+                "pr_url": "https://github.com/example/org/pull/42",
+                "diff": ("diff --git a/src/main.py b/src/main.py\nindex abc..def 100644\n--- a/src/main.py\n+++ b/src/main.py\n@@ -10,6 +10,8 @@\n def process(data):\n+    # TODO: validate input\n     result = execute(data)\n     return result\n"),
+            },
+        },
+        headers=headers,
+    )
+    if resp.status_code != 202:
+        bail(f"Trigger run failed: {resp.status_code} {resp.text}")
+    run = resp.json()
+    print(f"  Run triggered: {run['run_id']}")
+    print(f"  Initial status: {run['status']}")
+    return run["run_id"]
+
+
+def announce_websocket(client: httpx.Client, headers: dict, run_id: str):
+    """Step 8a: show the WebSocket endpoint when a token is available."""
+    resp = client.post("/api/v1/auth/ws-token", json={}, headers=headers)
+    if resp.status_code != 200:
+        print("  WebSocket token not available - falling back to polling")
+        return
+    ws_token = resp.json()["ws_token"]
+    ws_scheme = "wss" if BASE_URL.startswith("https") else "ws"
+    ws_url = f"{ws_scheme}://{urlparse(BASE_URL).netloc}"
+    print(f"  WebSocket available: {ws_url}/api/v1/runs/{run_id}/ws?token={ws_token[:20]}...")
+
+
+def poll_run(client: httpx.Client, headers: dict, run_id: str) -> str:
+    """Step 8b: poll until terminal (cancelling on timeout), return the status."""
+    terminal = {"completed", "failed", "cancelled"}
+    for i in range(MAX_POLLS):
+        time.sleep(POLL_INTERVAL)
+        resp = client.get(f"/api/v1/runs/{run_id}", headers=headers)
+        if resp.status_code != 200:
+            print(f"  [poll {i + 1}] Error: {resp.status_code}")
+            continue
+        status = resp.json()["status"]
+        print(f"  [{i + 1}] status = {status}")
+        if status in terminal:
+            return status
+    print(f"  Run did not complete in {MAX_POLLS * POLL_INTERVAL}s - cancelling")
+    client.post(f"/api/v1/runs/{run_id}/cancel", headers=headers)
+    return "cancelled"
+
+
+def claim_and_approve_gate(client: httpx.Client, headers: dict, run_id: str, review_id: str):
+    """Claim one HITL gate and approve it."""
+    claim = client.post(
+        f"/api/v1/runs/{run_id}/hitl/{review_id}/claim",
+        json={"expiry_minutes": 5},
+        headers=headers,
+    )
+    if claim.status_code != 200:
+        print(f"      Claim failed: {claim.status_code}")
+        return
+    claim_token = claim.json()["claim_token"]
+    print(f"      Claimed! Token: {claim_token[:20]}...")
+    approve = client.post(
+        f"/api/v1/runs/{run_id}/hitl/{review_id}/approve",
+        json={"claim_token": claim_token, "notes": "Approved by full-workflow.py"},
+        headers=headers,
+    )
+    if approve.status_code == 200:
+        print(f"      Approved! ({approve.json()['status']})")
+    else:
+        print(f"      Approve failed: {approve.status_code}")
+
+
+def handle_hitl_gates(client: httpx.Client, headers: dict, run_id: str):
+    """Step 9: list any HITL gates on the run and approve them."""
+    resp = client.get(f"/api/v1/runs/{run_id}/hitl/pending", headers=headers)
+    if resp.status_code != 200:
+        print(f"  Could not check gates ({resp.status_code})")
+        return
+    gates = resp.json().get("reviews", [])
+    if not gates:
+        print("  No pending HITL gates")
+        return
+    print(f"  {len(gates)} HITL gate(s) to review:")
+    for gate in gates:
+        print(f"    Gate {gate['review_id']} (pipeline: {gate.get('pipeline_name', 'N/A')})")
+        claim_and_approve_gate(client, headers, run_id, gate["review_id"])
+
+
+def print_run_results(client: httpx.Client, headers: dict, run_id: str):
+    """Step 10: print the final status and per-node IO."""
+    resp = client.get(f"/api/v1/runs/{run_id}", headers=headers)
+    if resp.status_code == 200:
+        print(f"  Final status: {resp.json()['status']}")
+
+    resp = client.get(f"/api/v1/runs/{run_id}/io", headers=headers)
+    if resp.status_code != 200:
+        print(f"  IO not available ({resp.status_code})")
+        return
+    io = resp.json()
+    print(f"  Run status:  {io.get('status', 'N/A')}")
+    print(f"  Input:       {json.dumps(io.get('input_payload', {}), indent=2)[:200]}")
+    outputs = io.get("outputs_json")
+    if outputs:
+        print(f"  Output:      {json.dumps(outputs, indent=2)[:300]}")
+    fixtures = io.get("fixture_map", {})
+    if fixtures:
+        print(f"  Fixtures:    {len(fixtures)} available")
+
+
 def main():
     if not EMAIL or not PASSWORD:
         bail("Set FARNA_CONTROL_EMAIL and FARNA_CONTROL_PASSWORD")
-
-    # ── Shared state ──────────────────────────────────────────────
-    token = None
-    headers: dict = {}
-    pipeline_id = None
-    agent_id = None
-    connector_id = None
-    schema_id = None
-    output_schema_id = None
-    run_id = None
 
     # httpx supports both sync and async; we use sync for simplicity
     # and only use asyncio for the WebSocket monitor.
     client = httpx.Client(base_url=BASE_URL, timeout=30)
 
     try:
-        # ═══════════════════════════════════════════════════════════
-        # STEP 1: Login
-        # ═══════════════════════════════════════════════════════════
         step("1. Authentication")
         token, _ = login(client)
         headers = {"Authorization": f"Bearer {token}"}
 
-        # ═══════════════════════════════════════════════════════════
-        # STEP 2: Create a Pipeline
-        # ═══════════════════════════════════════════════════════════
         step("2. Create Pipeline")
-        resp = client.post(
-            "/api/v1/pipelines",
-            json={
-                "name": f"Full Workflow Demo {uuid.uuid4().hex[:8]}",
-                "description": "Created by full-workflow.py example",
-                "visibility": "org",
-                "max_concurrent_runs": 3,
-            },
-            headers=headers,
-        )
-        if resp.status_code != 201:
-            bail(f"Create pipeline failed: {resp.status_code} {resp.text}")
-        pipeline = resp.json()
-        pipeline_id = pipeline["id"]
-        print(f"  Pipeline: {pipeline['name']} ({pipeline_id})")
+        pipeline_id = create_pipeline(client, headers)
 
-        # ═══════════════════════════════════════════════════════════
-        # STEP 3: Create a Schema (input/output contract for the agent)
-        # ═══════════════════════════════════════════════════════════
         step("3. Create Schema")
-        resp = client.post(
-            SCHEMAS_PATH,
-            json={
-                "name": "PR Review Input",
-                "description": "Input schema for code review agent",
-            },
-            headers=headers,
-        )
-        if resp.status_code == 201:
-            schema = resp.json()
-            schema_id = schema["id"]
-            # Create a version of the schema
-            version_resp = client.post(
-                f"{SCHEMAS_PATH}/{schema_id}/versions",
-                json={
-                    "version": "1.0.0",
-                    "version_number": 1,
-                    "definition_json": {
-                        "type": "object",
-                        "properties": {
-                            "pr_url": {"type": "string", "description": "URL of the PR"},
-                            "diff": {"type": "string", "description": "PR diff content"},
-                        },
-                        "required": ["pr_url"],
-                    },
-                    "published": True,
-                },
-                headers=headers,
-            )
-            if version_resp.status_code != 201:
-                bail(f"Create input schema version failed: {version_resp.status_code} {version_resp.text}")
-            print(f"  Input schema: {schema['name']} ({schema_id})")
-        else:
-            print(f"  Schema creation skipped ({resp.status_code}): {resp.text}")
-            # Use existing schema if available
-            schemas = client.get(SCHEMAS_PATH, params={"page": 1, "page_size": 1}, headers=headers)
-            if schemas.status_code == 200 and schemas.json()["items"]:
-                schema_id = schemas.json()["items"][0]["id"]
-                print(f"  Using existing input schema: {schema_id}")
+        input_schema_id = ensure_input_schema(client, headers)
+        output_schema_id = create_output_schema(client, headers, input_schema_id)
 
-        if not schema_id:
-            bail("No input schema available; create one before running this example.")
-
-        # The agent requires an output schema as well as an input schema. A
-        # permissive object keeps the demo runnable against any model backend.
-        resp = client.post(
-            SCHEMAS_PATH,
-            json={
-                "name": "PR Review Output",
-                "description": "Output schema for the code review agent",
-            },
-            headers=headers,
-        )
-        if resp.status_code == 201:
-            output_schema = resp.json()
-            output_schema_id = output_schema["id"]
-            version_resp = client.post(
-                f"{SCHEMAS_PATH}/{output_schema_id}/versions",
-                json={
-                    "version": "1.0.0",
-                    "version_number": 1,
-                    "definition_json": {"type": "object"},
-                    "published": True,
-                },
-                headers=headers,
-            )
-            if version_resp.status_code != 201:
-                bail(f"Create output schema version failed: {version_resp.status_code} {version_resp.text}")
-            print(f"  Output schema: {output_schema['name']} ({output_schema_id})")
-        else:
-            # Reuse the input schema when output-schema creation is not allowed.
-            output_schema_id = schema_id
-            print(f"  Output schema creation skipped ({resp.status_code}); reusing {schema_id}")
-
-        # ═══════════════════════════════════════════════════════════
-        # STEP 4: Create an Agent
-        # ═══════════════════════════════════════════════════════════
         step("4. Create Agent")
-        # Find a model backend to use
-        backends = client.get("/api/v1/model-backends", params={"page": 1, "page_size": 5}, headers=headers)
-        backend_id = None
-        if backends.status_code == 200 and backends.json()["items"]:
-            backend_id = backends.json()["items"][0]["id"]
-        if not backend_id:
-            bail(
-                "No model backend is configured. Create one first "
-                "(POST /api/v1/model-backends) and re-run this example."
-            )
+        agent_id = create_agent(client, headers, input_schema_id, output_schema_id)
 
-        agent_payload = {
-            "name": "Code Reviewer",
-            "description": "Reviews PR diffs for code quality and security",
-            "prompt_template": (
-                "You are a senior code reviewer. Review the following PR diff "
-                "and provide feedback on:\n"
-                "1. Code quality and style\n"
-                "2. Security concerns\n"
-                "3. Performance implications\n\n"
-                "PR URL: {{pr_url}}\n\n"
-                "Diff:\n{{diff}}"
-            ),
-            "input_schema_id": schema_id,
-            "output_schema_id": output_schema_id,
-            "model_backend_id": backend_id,
-            # Both fields are required by AgentCreate even when empty/null.
-            "required_environment_capabilities": [],
-            "template_id": None,
-        }
-
-        resp = client.post("/api/v1/agents", json=agent_payload, headers=headers)
-        if resp.status_code != 201:
-            bail(f"Create agent failed: {resp.status_code} {resp.text}")
-        agent = resp.json()
-        agent_id = agent["id"]
-        print(f"  Agent: {agent['name']} ({agent_id})")
-
-        # ═══════════════════════════════════════════════════════════
-        # STEP 5: Configure a Connector
-        # ═══════════════════════════════════════════════════════════
         step("5. Configure Connector")
-        resp = client.get("/api/v1/connectors", params={"page": 1, "page_size": 5}, headers=headers)
-        if resp.status_code == 200 and resp.json()["items"]:
-            connector = resp.json()["items"][0]
-            connector_id = connector["id"]
-            print(f"  Using existing connector: {connector['name']} ({connector_id})")
-        else:
-            # Create a filesystem connector (no external credentials needed)
-            resp = client.post(
-                "/api/v1/connectors",
-                json={
-                    "name": "Demo Filesystem Connector",
-                    "connector_type_id": "filesystem",
-                    # ConnectorCreate requires a non-empty credentials string
-                    # even for the filesystem connector, which does not use it.
-                    "credentials": "unused-for-filesystem",
-                    "config_json": {"base_path": "/var/lib/modulo/connector-data/modulo-demo"},
-                },
-                headers=headers,
-            )
-            if resp.status_code == 201:
-                connector = resp.json()
-                connector_id = connector["id"]
-                print(f"  Created connector: {connector.get('name', 'N/A')} ({connector_id})")
-            else:
-                print(f"  Connector creation skipped ({resp.status_code}) - continuing without")
+        configure_connector(client, headers)
 
-        # ═══════════════════════════════════════════════════════════
-        # STEP 6: Set Pipeline Graph (add agent node)
-        # ═══════════════════════════════════════════════════════════
         step("6. Set Pipeline Graph")
-        # The graph body must round-trip the API's own node shape: a real UUID
-        # ``id`` (PipelineGraphNode.id is uuid.UUID), ``node_type`` and a
-        # position - anything else is a 422 printed below instead of a save.
-        node_id = str(uuid.uuid4())
-        graph = {
-            "nodes": [
-                {
-                    "id": node_id,
-                    "node_type": "agent",
-                    "agent_id": agent_id,
-                    "label": "Code Review Step",
-                    "position": {"x": 200, "y": 200},
-                },
-            ],
-            "edges": [],
-        }
-        resp = client.put(f"/api/v1/pipelines/{pipeline_id}/graph", json=graph, headers=headers)
-        if resp.status_code == 200:
-            print(f"  Graph saved with 1 node (agent: {agent_id})")
-        else:
-            print(f"  Graph update: {resp.status_code} - {resp.text}")
+        save_pipeline_graph(client, headers, pipeline_id, agent_id)
 
-        # ═══════════════════════════════════════════════════════════
-        # STEP 7: Trigger a Run
-        # ═══════════════════════════════════════════════════════════
         step("7. Trigger Run")
-        resp = client.post(
-            "/api/v1/runs",
-            json={
-                "pipeline_id": pipeline_id,
-                "input_payload": {
-                    "pr_url": "https://github.com/example/org/pull/42",
-                    "diff": (
-                        "diff --git a/src/main.py b/src/main.py\n"
-                        "index abc..def 100644\n"
-                        "--- a/src/main.py\n"
-                        "+++ b/src/main.py\n"
-                        "@@ -10,6 +10,8 @@\n"
-                        " def process(data):\n"
-                        "+    # TODO: validate input\n"
-                        "     result = execute(data)\n"
-                        "     return result\n"
-                    ),
-                },
-            },
-            headers=headers,
-        )
-        if resp.status_code != 202:
-            bail(f"Trigger run failed: {resp.status_code} {resp.text}")
-        run = resp.json()
-        run_id = run["run_id"]
-        print(f"  Run triggered: {run_id}")
-        print(f"  Initial status: {run['status']}")
+        run_id = trigger_run(client, headers, pipeline_id)
 
-        # ═══════════════════════════════════════════════════════════
-        # STEP 8: Poll Run Status + Monitor via WebSocket
-        # ═══════════════════════════════════════════════════════════
         step("8. Monitor Run")
+        announce_websocket(client, headers, run_id)
+        final_status = poll_run(client, headers, run_id)
 
-        # Get a WebSocket token
-        ws_token = None
-        resp = client.post("/api/v1/auth/ws-token", json={}, headers=headers)
-        if resp.status_code == 200:
-            ws_token = resp.json()["ws_token"]
-            ws_scheme = "wss" if BASE_URL.startswith("https") else "ws"
-            ws_url = f"{ws_scheme}://{urlparse(BASE_URL).netloc}"
-            print(f"  WebSocket available: {ws_url}/api/v1/runs/{run_id}/ws?token={ws_token[:20]}...")
-        else:
-            print("  WebSocket token not available - falling back to polling")
-
-        # Poll until terminal
-        terminal = {"completed", "failed", "cancelled"}
-        final_status = None
-
-        for i in range(MAX_POLLS):
-            time.sleep(POLL_INTERVAL)
-            resp = client.get(f"/api/v1/runs/{run_id}", headers=headers)
-            if resp.status_code != 200:
-                print(f"  [poll {i + 1}] Error: {resp.status_code}")
-                continue
-            status = resp.json()["status"]
-            print(f"  [{i + 1}] status = {status}")
-            final_status = status
-            if status in terminal:
-                break
-        else:
-            print(f"  Run did not complete in {MAX_POLLS * POLL_INTERVAL}s - cancelling")
-            client.post(f"/api/v1/runs/{run_id}/cancel", headers=headers)
-            final_status = "cancelled"
-
-        # ═══════════════════════════════════════════════════════════
-        # STEP 9: Handle HITL Gates (if any)
-        # ═══════════════════════════════════════════════════════════
         step("9. Handle HITL Gates")
-        resp = client.get(f"/api/v1/runs/{run_id}/hitl/pending", headers=headers)
-        if resp.status_code == 200:
-            gates = resp.json().get("reviews", [])
-            if gates:
-                print(f"  {len(gates)} HITL gate(s) to review:")
-                for g in gates:
-                    print(f"    Gate {g['review_id']} (pipeline: {g.get('pipeline_name', 'N/A')})")
-                    # Claim the gate
-                    claim = client.post(
-                        f"/api/v1/runs/{run_id}/hitl/{g['review_id']}/claim",
-                        json={"expiry_minutes": 5},
-                        headers=headers,
-                    )
-                    if claim.status_code == 200:
-                        ct = claim.json()["claim_token"]
-                        print(f"      Claimed! Token: {ct[:20]}...")
-                        # Approve it
-                        approve = client.post(
-                            f"/api/v1/runs/{run_id}/hitl/{g['review_id']}/approve",
-                            json={"claim_token": ct, "notes": "Approved by full-workflow.py"},
-                            headers=headers,
-                        )
-                        if approve.status_code == 200:
-                            print(f"      Approved! ({approve.json()['status']})")
-                        else:
-                            print(f"      Approve failed: {approve.status_code}")
-                    else:
-                        print(f"      Claim failed: {claim.status_code}")
-            else:
-                print("  No pending HITL gates")
-        else:
-            print(f"  Could not check gates ({resp.status_code})")
+        handle_hitl_gates(client, headers, run_id)
 
-        # ═══════════════════════════════════════════════════════════
-        # STEP 10: View Run Results
-        # ═══════════════════════════════════════════════════════════
         step("10. View Run Results")
-        # Final status
-        resp = client.get(f"/api/v1/runs/{run_id}", headers=headers)
-        if resp.status_code == 200:
-            final = resp.json()
-            print(f"  Final status: {final['status']}")
+        print_run_results(client, headers, run_id)
 
-        # Run IO (per-node input/output)
-        resp = client.get(f"/api/v1/runs/{run_id}/io", headers=headers)
-        if resp.status_code == 200:
-            io = resp.json()
-            print(f"  Run status:  {io.get('status', 'N/A')}")
-            print(f"  Input:       {json.dumps(io.get('input_payload', {}), indent=2)[:200]}")
-            outputs = io.get("outputs_json")
-            if outputs:
-                print(f"  Output:      {json.dumps(outputs, indent=2)[:300]}")
-            fixtures = io.get("fixture_map", {})
-            if fixtures:
-                print(f"  Fixtures:    {len(fixtures)} available")
-        else:
-            print(f"  IO not available ({resp.status_code})")
-
-        # ═══════════════════════════════════════════════════════════
-        # Summary
-        # ═══════════════════════════════════════════════════════════
         step("Complete")
         print(f"  Pipeline: {pipeline_id}")
         print(f"  Agent:    {agent_id}")
