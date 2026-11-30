@@ -1,11 +1,18 @@
 <template>
-  <div
+  <fieldset
     v-bind="rootAttrs"
-    role="group"
+    class="min-w-0"
     :class="props.class"
-    :aria-label="ariaLabel"
     :aria-labelledby="resolvedLabelledBy"
   >
+    <!-- Native grouping (Web:S6819): a `<fieldset>` IS the group, and the
+         visually-hidden `<legend>` is its accessible name, so no explicit
+         `role` or `aria-label` is needed. Tailwind's preflight already zeroes
+         the fieldset's default border, margin and padding, so the visual result
+         matches the `<div>` this replaced; `min-w-0` restores the div's shrink
+         behaviour, which the UA `min-inline-size: min-content` would otherwise
+         take away. -->
+    <legend v-if="ariaLabel" class="sr-only">{{ ariaLabel }}</legend>
     <button
       v-for="option in options"
       :key="option.value"
@@ -18,7 +25,7 @@
     >
       {{ option.label }}
     </button>
-  </div>
+  </fieldset>
 </template>
 
 <script setup lang="ts">
@@ -28,8 +35,10 @@
  * A set of mutually exclusive view switches that filters what the surrounding
  * surface shows (organisation vs instance scope) but is neither a tablist (the
  * content is the same page) nor a radio group (nothing is submitted as a form
- * value). The WAI-ARIA shape for that is a named `role="group"` whose options
- * are toggle buttons carrying `aria-pressed`, which is what this renders.
+ * value). The native shape for that is a `<fieldset>` group, named by its
+ * visually-hidden `<legend>` (or an external `aria-labelledby` id), whose
+ * options are toggle buttons carrying `aria-pressed` - which is what this
+ * renders.
  *
  * Options are NATIVE `<button type="button">` elements, so Tab moves between
  * them, Enter and Space activate them, and the focused option is visible
@@ -39,7 +48,7 @@
  * `optionClass` is the shared option layout; `selectedClass` and
  * `unselectedClass` are the two visual states, so an adopting site keeps its
  * existing classes exactly. Give the group an accessible name with `ariaLabel`
- * or `ariaLabelledBy`.
+ * (rendered as the legend) or `ariaLabelledBy`.
  */
 import { computed, useAttrs } from 'vue'
 
