@@ -478,7 +478,6 @@
     "post /api/v1/libraries/export/{pipeline_id}",
     "post /api/v1/libraries/import/analyse",
     "post /api/v1/libraries/import/confirm",
-    "post /api/v1/libraries/import/upload-zip",
     "post /api/v1/libraries/{primitive_id}/adapt",
     "post /api/v1/libraries/{primitive_id}/create-lifecycle-map",
     "post /api/v1/libraries/{primitive_id}/ratings",
