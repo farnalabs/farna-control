@@ -108,9 +108,6 @@ def _cron_helpers_db_seams(request: pytest.FixtureRequest) -> Any:
     reports ``used_bytes=0`` / ``capacity_percent=None`` / ``alert_level="ok"``
     and ``capacity_hard_stop`` treats an unknown percent as safe -- i.e. exactly
     what the unreachable-DB path already did, minus the connection attempt.
-
-    A test that genuinely needs the real production path requests the
-    ``allow_real_engine`` fixture; it undoes these patches for that test only.
     """
     import farna.core.cron_helpers as ch
     from farna.db import capacity as db_capacity
@@ -152,18 +149,6 @@ def _cron_helpers_db_seams(request: pytest.FixtureRequest) -> Any:
         yield
     finally:
         default_patch.undo()
-
-
-@pytest.fixture
-def allow_real_engine(request: pytest.FixtureRequest) -> Any:
-    """Opt a single test out of the default DB-seam mocks (real engine path)."""
-    # Ensure the autouse seam fixture is set up (and recorded on the item)
-    # before undoing it, regardless of fixture ordering.
-    request.getfixturevalue("_cron_helpers_db_seams")
-    default_patch = getattr(request.node, "_cron_helpers_default_db_seams", None)
-    if default_patch is not None:
-        default_patch.undo()
-    return default_patch
 
 
 @pytest.fixture(autouse=True)
