@@ -2490,13 +2490,19 @@ class PipelineGraphEdge(BaseModel):
 
     @model_validator(mode="after")
     def _reject_retry_with_compensation(self) -> PipelineGraphEdge:
-        """An edge may not declare BOTH a ``retry`` and an ``on_failure_target``.
+        """An edge may not declare BOTH an actionable ``retry`` and a compensation target.
 
-        Mirrors the GraphValidator's ``EDGE_RETRY_COMPENSATION_EXCLUSIVE`` rule
-        (design §4F) at the earliest boundary so the public write model never
-        accepts a combination the engine refuses.
+        Delegates to the SAME predicate the GraphValidator and engine use
+        (``retry_compensation.edge_retry_and_compensation_conflict``) so the
+        write model cannot refuse a combination the engine accepts. An inert
+        retry block (``max_attempts <= 1`` or empty ``on``) is not a conflict
+        and must persist alongside ``on_failure_target``.
         """
-        if self.retry is not None and self.on_failure_target not in (None, ""):
+        from farna.core.pipeline_engine.retry_compensation import (
+            edge_retry_and_compensation_conflict,
+        )
+
+        if edge_retry_and_compensation_conflict({"retry": self.retry, "on_failure_target": self.on_failure_target}):
             raise ValueError("'retry' and 'on_failure_target' are mutually exclusive on one edge")
         return self
 

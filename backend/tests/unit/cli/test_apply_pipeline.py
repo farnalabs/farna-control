@@ -557,6 +557,36 @@ entities:
             on_failure_target: {_N2}
 """
 
+# An INERT retry (no actionable attempts/events) is not a conflict, so it is
+# accepted alongside a compensation target - the engine executes it.
+_GRAPH_EDGE_INERT_RETRY_WITH_TARGET_CONFIG_TEXT = f"""
+api_version: farna.dev/v1
+entities:
+  pipelines:
+    - name: sample
+      description: Sample pipeline
+      max_concurrent_runs: 3
+      graph:
+        nodes:
+          - id: {_N1}
+            node_type: agent
+            agent: worker
+            label: Do work
+            position: {{x: 0, y: 0}}
+          - id: {_N2}
+            node_type: agent
+            agent: worker
+            label: Do more work
+            position: {{x: 100, y: 0}}
+        edges:
+          - id: {_E1}
+            source_node_id: {_N1}
+            target_node_id: {_N2}
+            edge_type: normal
+            retry: {{max_attempts: 1}}
+            on_failure_target: {_N2}
+"""
+
 
 def _graph_payload_with_edge_failure(*, retry_max_attempts: int = 2) -> dict:
     return {
@@ -717,6 +747,20 @@ class TestGraphEdgeFailurePolicy:
         """An edge may not declare BOTH failure behaviours; load refuses it."""
         with pytest.raises(ApplyLoadError, match="mutually exclusive"):
             parse_apply_documents(_GRAPH_EDGE_BOTH_FAILURE_FIELDS_CONFIG_TEXT)
+
+    def test_inert_retry_with_compensation_target_is_accepted(self) -> None:
+        """An inert ``retry`` is not an actionable conflict, so load accepts it.
+
+        Only a retry with ``max_attempts > 1`` AND a non-empty ``on`` conflicts
+        with ``on_failure_target`` (the engine's own predicate); the config model
+        must not over-reject on bare presence.
+        """
+        config = parse_apply_documents(_GRAPH_EDGE_INERT_RETRY_WITH_TARGET_CONFIG_TEXT)
+        edges = config.entities.pipelines[0].graph.edges
+        assert len(edges) == 1
+        edge = edges[0]
+        assert edge.retry == {"max_attempts": 1}
+        assert edge.on_failure_target == _N2
 
 
 class TestGraphRefreshSecrets:

@@ -725,6 +725,42 @@ class TestEdgeFailurePolicyRoundtrip:
         assert resp.status_code == 422, resp.text
         assert "mutually exclusive" in resp.text
 
+    @pytest.mark.parametrize(
+        "inert_retry",
+        [
+            {},
+            {"max_attempts": 1},
+            {"max_attempts": 3, "on": []},
+        ],
+    )
+    async def test_rest_persists_inert_retry_with_compensation_target(
+        self,
+        asgi_client: AsyncClient,
+        engine: AsyncEngine,
+        inert_retry: dict[str, Any],
+    ) -> None:
+        """An inert ``retry`` is not a conflict, so it persists with a target.
+
+        The GraphValidator/engine only treat an ACTIONABLE retry
+        (``max_attempts > 1`` AND non-empty ``on``) as conflicting with
+        ``on_failure_target``. The write model must accept every block the
+        engine accepts rather than over-rejecting on bare presence.
+        """
+        payload = _build_graph_payload()
+        for edge in payload["edges"]:
+            if edge["id"] == str(_E7_ID):
+                edge["retry"] = dict(inert_retry)
+                edge["on_failure_target"] = str(_MANUAL_ID)
+
+        resp = await asgi_client.put(f"/api/v1/pipelines/{_PIPELINE_ID}/graph", json=payload)
+        assert resp.status_code == 200, resp.text
+
+        async with async_sessionmaker(engine, expire_on_commit=False)() as s:
+            row = await s.get(PipelineEdge, _E7_ID)
+        assert row is not None
+        assert row.retry == inert_retry
+        assert row.on_failure_target == str(_MANUAL_ID)
+
     async def test_rest_rejects_edge_with_unknown_compensation_target(
         self,
         asgi_client: AsyncClient,
