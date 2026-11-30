@@ -47,6 +47,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from farna.core.path_safety import path_component_error
 from farna.core.schema_registry.rendering import (
     SchemaProfile,
     render_for_profile,
@@ -477,15 +478,10 @@ def _is_safe_node_id(node_id: str) -> bool:
     (``workflow_import_export._normalize_graph_nodes`` does not re-type them), so
     a hostile id such as ``../../x`` or ``/etc/x`` can reach this writer at run
     time. Reject anything that could traverse or re-root the path — the same
-    discipline the artifact store applies to its path components.
+    discipline the artifact store applies to its path components, shared via
+    :func:`farna.core.path_safety.path_component_error`.
     """
-    if not node_id or node_id in (".", ".."):
-        return False
-    if ".." in node_id or "/" in node_id or "\\" in node_id or "\x00" in node_id:
-        return False
-    # Reject an absolute Windows drive path (``C:...``); colons elsewhere are
-    # harmless as a single segment on POSIX and Windows cannot name such a file.
-    return not (len(node_id) >= 2 and node_id[1] == ":" and node_id[0].isalpha())
+    return path_component_error(node_id) is None
 
 
 def write_schema_contract(

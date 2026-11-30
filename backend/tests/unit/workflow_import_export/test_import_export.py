@@ -239,7 +239,7 @@ def test_extract_bundle_rejects_oversized_decompressed_manifest(monkeypatch: pyt
     few-KB zip can declare (and ``zipfile.read`` would allocate) gigabytes. The
     DECOMPRESSED size is bounded independently before the read.
     """
-    monkeypatch.setattr(mod, "MAX_BUNDLE_JSON_BYTES", 1024)
+    monkeypatch.setattr(mod, "MAX_BUNDLE_BYTES", 1024)
     payload = json.dumps({"format_version": "1", "pad": "A" * 4096})
     data = _zip_bytes({"bundle.json": payload})
     # The archive itself is tiny — only the EXPANDED size is the risk.

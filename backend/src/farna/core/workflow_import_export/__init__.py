@@ -64,14 +64,13 @@ BUNDLE_FORMAT_VERSION = "1"
 MANIFEST_FILENAME = "bundle.json"
 DEFAULT_SCHEMA_VERSION = "1.0"
 
-#: Cap on the DECOMPRESSED size of the bundle manifest. The COMPRESSED archive
-#: is capped separately (below, and again in the upload route), but a deflated
-#: ``bundle.json`` compresses at ~1000:1, so a small archive can expand to many
-#: gigabytes. ``zipfile.read`` materialises the whole member in memory before
-#: the JSON parse, so without this second bound a tiny upload is an
-#: unbounded-allocation DoS on the authenticated import endpoint. ``file_size``
-#: comes from the central directory, so the check never decompresses the bomb.
-MAX_BUNDLE_JSON_BYTES = 100 * 1024 * 1024
+#: Single size bound for an uploaded bundle, applied to BOTH the COMPRESSED
+#: archive and the DECOMPRESSED manifest. The compressed cap alone cannot stop a
+#: zip bomb: a deflated ``bundle.json`` compresses at ~1000:1, so a small archive
+#: can expand to many gigabytes, and ``zipfile.read`` materialises the whole
+#: member in memory before the JSON parse. The decompressed check uses
+#: ``file_size`` from the central directory, so it never decompresses the bomb.
+MAX_BUNDLE_BYTES = 100 * 1024 * 1024
 
 # Suffix appended to imported names that collide with existing entities.
 _IMPORTED_SUFFIX = "(imported)"
@@ -1363,8 +1362,8 @@ async def get_existing_agent_names(
 
 def extract_bundle_json_from_zip(zip_bytes: bytes) -> dict[str, Any]:
     """Extract bundle.json from a .modulo.zip archive."""
-    if len(zip_bytes) > 100 * 1024 * 1024:
-        raise ValueError(f"Bundle too large: {len(zip_bytes)} bytes (max 100 MB)")
+    if len(zip_bytes) > MAX_BUNDLE_BYTES:
+        raise ValueError(f"Bundle too large: {len(zip_bytes)} bytes (max {MAX_BUNDLE_BYTES // (1024 * 1024)} MB)")
 
     try:
         with zipfile.ZipFile(io.BytesIO(zip_bytes)) as zf:
@@ -1376,8 +1375,8 @@ def extract_bundle_json_from_zip(zip_bytes: bytes) -> dict[str, Any]:
             # whole decompressed member. ``file_size`` is read from the
             # central directory, so this check itself never decompresses.
             declared_size = zf.getinfo(MANIFEST_FILENAME).file_size
-            if declared_size > MAX_BUNDLE_JSON_BYTES:
-                raise ValueError(f"Invalid bundle: {MANIFEST_FILENAME} decompresses to {declared_size} bytes (max {MAX_BUNDLE_JSON_BYTES})")
+            if declared_size > MAX_BUNDLE_BYTES:
+                raise ValueError(f"Invalid bundle: {MANIFEST_FILENAME} decompresses to {declared_size} bytes (max {MAX_BUNDLE_BYTES})")
             result: dict[str, Any] = json.loads(zf.read(MANIFEST_FILENAME))
             return result
     except zipfile.BadZipFile as exc:
