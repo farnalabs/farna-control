@@ -8,6 +8,33 @@ import Tooltip from 'primevue/tooltip'
 import { vi } from 'vitest'
 import enUS from '../locales/en-US.js'
 
+// Node's experimental Web Storage globals (Node >= 26) shadow jsdom's real
+// `Storage` implementation inside the test environment: bare `localStorage` and
+// `window.localStorage` resolve to an in-memory object that is not an instance
+// of the global `Storage`. That breaks `vi.spyOn(Storage.prototype, 'getItem')`
+// (the spy never intercepts the code under test) and makes
+// `new StorageEvent(..., { storageArea: localStorage })` throw. Vitest's jsdom
+// environment skips such a key when it already exists on the Node global, so
+// rebind the storage globals to the environment's jsdom window explicitly.
+const jsdomWindow = (globalThis as typeof globalThis & { jsdom?: { window: Window } }).jsdom?.window
+if (jsdomWindow) {
+  Object.defineProperty(globalThis, 'Storage', {
+    value: (jsdomWindow as unknown as { Storage: typeof Storage }).Storage,
+    configurable: true,
+    writable: true,
+  })
+  Object.defineProperty(globalThis, 'localStorage', {
+    value: jsdomWindow.localStorage,
+    configurable: true,
+    writable: true,
+  })
+  Object.defineProperty(globalThis, 'sessionStorage', {
+    value: jsdomWindow.sessionStorage,
+    configurable: true,
+    writable: true,
+  })
+}
+
 // jsdom does not implement CSS.escape (jsdom#1555), which the UI-command
 // executor and other interactable-introspection code use to build attribute
 // selectors. Provide a spec-compliant polyfill (port of mathiasbynens/css.escape)

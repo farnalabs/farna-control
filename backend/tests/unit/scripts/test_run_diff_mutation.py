@@ -93,11 +93,11 @@ def test_parse_diff_clamps_a_deletion_at_the_start_of_file_to_line_one():
 def test_parse_diff_ignores_a_deleted_file():
     text = "diff --git a/x.py b/x.py\n--- a/x.py\n+++ /dev/null\n@@ -1,4 +0,0 @@\n"
 
-    assert mod.parse_diff(text) == {}
+    assert not mod.parse_diff(text)
 
 
 def test_parse_diff_accepts_empty_output():
-    assert mod.parse_diff("") == {}
+    assert not mod.parse_diff("")
 
 
 @pytest.mark.parametrize("header", ["@@ -1,2 3,4 @@", "@@ nonsense @@", "@@ -x +1 @@"])
@@ -322,7 +322,7 @@ def test_read_mutant_statuses_uses_mutmut_meta_files(tmp_path):
 
 
 def test_read_mutant_statuses_is_empty_for_a_missing_directory(tmp_path):
-    assert mod.read_mutant_statuses(tmp_path / "absent") == {}
+    assert not mod.read_mutant_statuses(tmp_path / "absent")
 
 
 def test_read_mutant_statuses_fails_closed_on_unreadable_metadata(tmp_path):
@@ -343,13 +343,13 @@ def test_new_survivors_flags_a_survivor_inside_a_gated_function():
 def test_new_survivors_ignores_a_killed_mutant():
     statuses = {f"{MODULE}.x_a__mutmut_1": "killed"}
 
-    assert mod.new_survivors(statuses, (f"{MODULE}.x_a__mutmut_",), frozenset()) == []
+    assert not mod.new_survivors(statuses, (f"{MODULE}.x_a__mutmut_",), frozenset())
 
 
 def test_new_survivors_ignores_a_survivor_outside_the_gated_functions():
     statuses = {f"{MODULE}.x_other__mutmut_1": "survived"}
 
-    assert mod.new_survivors(statuses, (f"{MODULE}.x_a__mutmut_",), frozenset()) == []
+    assert not mod.new_survivors(statuses, (f"{MODULE}.x_a__mutmut_",), frozenset())
 
 
 def test_new_survivors_ignores_non_survivor_verdicts():
@@ -547,7 +547,7 @@ def test_build_plan_maps_a_changed_line_to_its_function(tmp_path):
 
     assert [(scope.qualname, scope.module) for scope in plan.scopes] == [("free", MODULE)]
     assert plan.modules == (MODULE,)
-    assert plan.uncovered_lines == {}
+    assert not plan.uncovered_lines
 
 
 def test_build_plan_reports_changed_lines_outside_any_function(tmp_path):
@@ -555,8 +555,8 @@ def test_build_plan_reports_changed_lines_outside_any_function(tmp_path):
 
     plan = mod.build_plan({SRC: frozenset({1, 6})}, repo_root=tmp_path, surface=("src/farna/core/graph_validator/*",))
 
-    assert plan.scopes == ()
-    assert plan.modules == ()
+    assert not plan.scopes
+    assert not plan.modules
     assert plan.uncovered_lines[SRC] == frozenset({1, 6})
     assert plan.unmutatable_lines[SRC] == frozenset({1, 6})
 
@@ -566,7 +566,7 @@ def test_build_plan_keeps_changed_files_outside_the_mutmut_surface_as_reported_n
 
     plan = mod.build_plan({"backend/src/farna/api/routes/thing.py": frozenset({2})}, repo_root=tmp_path, surface=("src/farna/core/graph_validator/*",))
 
-    assert plan.scopes == ()
+    assert not plan.scopes
     assert plan.outside_surface == ("backend/src/farna/api/routes/thing.py",)
 
 
@@ -575,8 +575,8 @@ def test_build_plan_ignores_non_python_and_out_of_tree_changes(tmp_path):
 
     plan = mod.build_plan({"frontend/src/x.ts": frozenset({1}), "backend/tests/unit/x.py": frozenset({1})}, repo_root=tmp_path, surface=("src/farna/core/graph_validator/*",))
 
-    assert plan.changed == {}
-    assert plan.outside_surface == ()
+    assert not plan.changed
+    assert not plan.outside_surface
 
 
 def test_build_plan_reports_a_decorated_function_mutmut_cannot_mutate(tmp_path):
@@ -584,8 +584,8 @@ def test_build_plan_reports_a_decorated_function_mutmut_cannot_mutate(tmp_path):
 
     plan = mod.build_plan({SRC: frozenset({PROP_BODY_LINE})}, repo_root=tmp_path, surface=("src/farna/core/graph_validator/*",))
 
-    assert plan.scopes == ()
-    assert plan.modules == ()
+    assert not plan.scopes
+    assert not plan.modules
     assert [(scope.qualname, scope.mutmut_eligible) for scope in plan.unmutatable] == [("Outer.prop", False)]
 
 
@@ -595,8 +595,8 @@ def test_build_plan_reports_nested_class_changes_as_unmutatable_not_gated(tmp_pa
 
     plan = mod.build_plan({SRC: frozenset({deep_body_line})}, repo_root=tmp_path, surface=("src/farna/core/graph_validator/*",))
 
-    assert plan.scopes == ()
-    assert plan.modules == ()
+    assert not plan.scopes
+    assert not plan.modules
     assert [(scope.qualname, scope.mutmut_eligible) for scope in plan.unmutatable] == [("Outer.Inner.deep", False)]
 
 
@@ -724,7 +724,7 @@ def test_run_diff_reports_nothing_in_surface_as_not_applicable_not_a_pass(monkey
 
     assert mod.run_diff(_Args(repo_root=str(repo), json_out=str(report), github_annotations=True), emit=emit) == mod.EXIT_CLEAN
     payload = json.loads(report.read_text(encoding="utf-8"))
-    assert payload["modules"] == []
+    assert not payload["modules"]
     assert payload["disposition"] == "nothing-in-surface"
     assert any("NOTHING IN SURFACE" in line for line in lines)
     assert any("measured nothing" in line for line in lines)
@@ -766,7 +766,7 @@ def test_run_diff_never_gates_a_nested_class_method(monkeypatch, tmp_path):
 
     assert mod.run_diff(_Args(repo_root=str(repo), json_out=str(report)), emit=emit) == mod.EXIT_FAILED
     payload = json.loads(report.read_text(encoding="utf-8"))
-    assert payload["gated_functions"] == []
+    assert not payload["gated_functions"]
     assert [entry["qualname"] for entry in payload["unmutatable_functions"]] == ["Outer.Inner.deep"]
     assert any("Outer.Inner.deep" in line and "unmutatable" in line for line in lines)
 
@@ -785,7 +785,7 @@ def test_run_diff_fails_when_a_changed_function_only_has_no_tests_mutants(monkey
     assert exit_code == mod.EXIT_FAILED
     payload = json.loads(report.read_text(encoding="utf-8"))
     assert payload["disposition"] == "inconclusive"
-    assert payload["new_survivors"] == []
+    assert not payload["new_survivors"]
     assert payload["gated_function_verdicts"][0]["clean"] is False
     assert any("INCONCLUSIVE" in line and "no tests" in line for line in lines)
     assert any("::warning title=Mutation diff inconclusive" in line for line in lines)

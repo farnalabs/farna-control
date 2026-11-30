@@ -271,7 +271,7 @@ So the test injects:
   stub's configured api key can be a dummy value, so an empty host key is not a
   problem.
 
-**The model-backend and base_url path, stated precisely.** Modulo's Model
+**The model-backend and base_url path, stated precisely.** Farna Control's Model
 Backend `base_url` is a property of the **in-process** HTTP provider
 (`backend/src/farna/model_backends/opencode/__init__.py:29`), which is used by
 agent nodes that call a model from the backend process. It does **not**
