@@ -1,14 +1,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
-import { mount, flushPromises } from '@vue/test-utils'
-import { createRouter, createWebHistory } from 'vue-router'
-import { createPinia, setActivePinia } from 'pinia'
+import { flushPromises } from '@vue/test-utils'
 import { nextTick } from 'vue'
 import { MarkerType } from '@vue-flow/core'
-
-const useApiFns = vi.hoisted(() => ({
-  get: vi.fn(),
-  post: vi.fn(),
-}))
 
 // useDataFetch is mocked here so tests can deterministically flip the loading
 // branch (the loading ref is exported as __loadingRef); the mount-time loader
@@ -113,44 +106,27 @@ const routePost = vi.hoisted(() => (
   return Promise.resolve({ data: {}, error: undefined })
 })
 
-vi.mock('../composables/useDataFetch', async () => {
-  const { ref } = await import('vue')
-  const loadingRef = ref(useDataLoading.value)
-  const loadMock = vi.fn(async () => {})
-  const mod = {
-    useDataFetch: () => ({
-      loading: loadingRef,
-      error: ref(null),
-      data: ref(undefined),
-      fetched: ref(true),
-      load: loadMock,
-    }),
-    __loadingRef: loadingRef,
-    __loadMock: loadMock,
-  }
-  return mod
-})
+vi.mock('../composables/useDataFetch', async () =>
+  (await import('./helpers/pipelineEditorViewApi')).useDataFetchMock({ loading: useDataLoading.value }),
+)
 
-vi.mock('../composables/useApi', () => ({
-  useApi: () => useApiFns,
-}))
+vi.mock('../composables/useApi', async () =>
+  (await import('./helpers/pipelineEditorViewApi')).useApiMock(),
+)
 
-vi.mock('../lib/api/client', () => ({
+vi.mock('../lib/api/client', async () =>
   // The api client substitutes path params internally, so the mock sees the
   // templated route (e.g. `/api/v1/pipelines/{pipeline_id}/graph`).
-  api: {
+  (await import('./helpers/pipelineEditorViewApi')).apiClientMock({
     GET: vi.fn(routeGet),
     POST: vi.fn(routePost),
-    PATCH: vi.fn().mockResolvedValue({ data: {}, error: undefined }),
-    PUT: vi.fn().mockResolvedValue({ data: {}, error: undefined }),
-    DELETE: vi.fn().mockResolvedValue({ data: {}, error: undefined }),
-  },
-  getAccessToken: vi.fn().mockReturnValue(`h.${btoa(JSON.stringify({ org_role: 'operator' }))}.s`),
-}))
+  }),
+)
 
 import { api, getAccessToken } from '../lib/api/client'
 
-import PipelineEditorView from '../views/PipelineEditorView.vue'
+import { useApiFns } from './helpers/pipelineEditorViewApi'
+import { mountPipelineEditor, pipelineEditorRouter as router } from './helpers/pipelineEditorViewHarness'
 import { spotlight } from '../composables/useSpotlight'
 import { usePlanStore } from '../stores/planStore'
 
@@ -158,39 +134,12 @@ import { usePlanStore } from '../stores/planStore'
 // helper onto the typed client, so the spy lives on api.POST.
 const postMock = api.POST as unknown as ReturnType<typeof vi.fn>
 
-const router = createRouter({
-  history: createWebHistory(),
-  routes: [
-    { path: '/pipelines/:id/editor', name: 'pipeline-editor', component: PipelineEditorView },
-    { path: '/runs/:id', name: 'run-detail', component: { template: '<div />' } },
-    { path: '/library', name: 'library', component: { template: '<div />' } },
-    // FAR-2891: the editor links an operator to the model-backend page when a
-    // fresh org has none; the route must resolve for the rendered link.
-    { path: '/admin/model-backends', name: 'admin-model-backends', component: { template: '<div />' } },
-  ],
-})
-
 // `attachTo` is only needed by the focus-trap specs: jsdom cannot move
 // `document.activeElement` to an element that is not in the document, so the
 // Tab-cycle assertions mount into `document.body` while every other spec keeps
 // the default detached mount.
 function mountEditor(attachTo?: HTMLElement) {
-  const pinia = createPinia()
-  setActivePinia(pinia)
-  const store = usePlanStore()
-  store.currentTier = 'team'
-  store.features = { pipeline_delete: true }
-  return mount(PipelineEditorView, {
-    attachTo,
-    global: {
-      plugins: [pinia, router],
-      stubs: {
-        VueFlow: { template: '<div><slot /></div>' },
-        Background: true,
-        Controls: true,
-      },
-    },
-  })
+  return mountPipelineEditor({ attachTo })
 }
 
 // The autonomy-ceiling control is the design-system AppSelect (PrimeVue

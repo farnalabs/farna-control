@@ -363,6 +363,11 @@ def completed_eval_run_with_scores(ctx):
             score=score,
             detail="rubric verdict",
             observed=False,
+            # Mirror the column's server_default: a persisted eval_result is
+            # never untriaged (``resolution`` is NOT NULL DEFAULT 'pending'),
+            # so the row this fixture stands in for carries it too. The route's
+            # response model enforces that wire shape.
+            resolution="pending",
             evaluated_at=evaluated_at + timedelta(minutes=index),
         )
         rows.append(row)

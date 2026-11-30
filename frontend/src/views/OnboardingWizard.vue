@@ -85,6 +85,7 @@
             <Input
               v-model="wizardState.resourceType"
               type="text"
+              :aria-label="$t('views.OnboardingWizard.resource_type')"
               data-testid="onboarding-wizard-resource-type"
               class="w-full rounded-lg border border-input bg-background px-3 py-2 text-sm ring-offset-background focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
               :placeholder="$t('views.OnboardingWizard.resource_type_placeholder')"
@@ -149,6 +150,7 @@
                 <Input
                   v-model="editableSchemaName"
                   type="text"
+                  :aria-label="$t('views.OnboardingWizard.schema_name')"
                   data-testid="onboarding-wizard-schema-name"
                   class="w-full rounded-lg border border-input bg-background px-3 py-2 text-sm ring-offset-background focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                 />
@@ -159,6 +161,7 @@
                 <Input
                   v-model="editableSchemaDescription"
                   type="text"
+                  :aria-label="$t('views.OnboardingWizard.description')"
                   data-testid="onboarding-wizard-schema-description"
                   class="w-full rounded-lg border border-input bg-background px-3 py-2 text-sm ring-offset-background focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                 />
@@ -267,6 +270,7 @@
             <Input
               v-model="wizardState.pipelineName"
               type="text"
+              :aria-label="$t('views.OnboardingWizard.pipeline_name')"
               data-testid="onboarding-wizard-pipeline-name"
               class="w-full rounded-lg border border-input bg-background px-3 py-2 text-sm ring-offset-background focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
               :placeholder="$t('views.OnboardingWizard.pipeline_name_placeholder')"

@@ -14,6 +14,7 @@
         <Input
           v-model="localFilters.keyPrefix"
           type="text"
+          :aria-label="$t('views.RiskAssessmentView.key_prefix_label')"
           placeholder="risk."
           class="w-full rounded-lg border border-input bg-background px-3 py-2 text-sm"
           data-testid="risk-assessment-key-prefix"

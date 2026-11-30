@@ -929,6 +929,52 @@ def test_landing_integrity_merge_chain_is_gated_on_the_stale_train_guard() -> No
     assert not violations, "the merge chain is not gated on the stale-train guard (FAR-2915):\n" + "\n".join(violations)
 
 
+def test_landing_integrity_polls_mergeability_between_verdict_and_merge() -> None:
+    """The mergeability-race poll sits between the verdict and the merge (FAR-2943).
+
+    GitHub recomputes a PR's mergeability asynchronously, so a
+    `merge-gate/verified` status posted immediately before `gh pr merge` can be
+    invisible to the very next call: the merge then fails with "the base branch
+    policy prohibits the merge" for a PR that is in fact mergeable (observed on
+    #3732, which merged unchanged on the next cycle). The landing step must
+    therefore poll `mergeStateStatus` after posting the verdict and before
+    merging, and a poll timeout must still fall through to the merge attempt -
+    the poll is advisory, the merge itself is the authority.
+    """
+    workflow = _load_yaml(MERGE_QUEUE_YML)
+    landing = _landing_steps(workflow)
+    train = [(job_id, step_name, step) for job_id, step_name, step in landing if job_id in REQUIRED_LANDING_JOBS]
+    assert train, "merge-queue.yml: the expected landing job(s) no longer run `gh pr merge` - the landing paths moved; update this test deliberately"
+
+    violations: list[str] = []
+    for job_id, step_name, step in train:
+        run = step.get("run") or ""
+        merge_match = _MERGE_COMMAND_RE.search(run)
+        assert merge_match is not None, "merge-queue.yml: landing step lost its `gh pr merge` command between detection and inspection; update this test deliberately"
+        merge_index = merge_match.start()
+        verdict_index = run.find(MERGE_GATE_STATUS_CONTEXT)
+        poll_index = run.find("MERGE_STATE=")
+        if verdict_index == -1:
+            violations.append(f"  jobs.{job_id} / {step_name!r}: does not post {MERGE_GATE_STATUS_CONTEXT!r}, so there is no verdict for the poll to precede")
+            continue
+        if poll_index == -1:
+            violations.append(f"  jobs.{job_id} / {step_name!r}: does not poll mergeStateStatus - a status posted just before `gh pr merge` can be invisible to GitHub's asynchronous mergeability recompute and the merge then fails on a mergeable PR")
+            continue
+        if not verdict_index < poll_index < merge_index:
+            violations.append(f"  jobs.{job_id} / {step_name!r}: the mergeStateStatus poll does not sit between the {MERGE_GATE_STATUS_CONTEXT!r} post and `gh pr merge`")
+        poll_block = run[poll_index:merge_index]
+        if "--json mergeStateStatus" not in poll_block:
+            violations.append(f"  jobs.{job_id} / {step_name!r}: the poll does not read `gh pr view --json mergeStateStatus`")
+        if "for ATTEMPT in" not in poll_block or "sleep 5" not in poll_block:
+            violations.append(f"  jobs.{job_id} / {step_name!r}: the poll is not a bounded retry loop with a back-off sleep")
+        if "attempting the merge anyway" not in poll_block:
+            violations.append(f"  jobs.{job_id} / {step_name!r}: a poll timeout does not fall through to the merge attempt - the poll must be advisory, never a reason to skip the merge")
+        if "continue" in poll_block or "exit 1" in poll_block:
+            violations.append(f"  jobs.{job_id} / {step_name!r}: a poll timeout skips or aborts instead of attempting the merge - the merge itself is the authority")
+
+    assert not violations, "merge-queue.yml can fail to land a mergeable PR on GitHub's asynchronous mergeability recompute (FAR-2943):\n" + "\n".join(violations)
+
+
 # --- FAR-2915: a failed train is attributed to the PRs that broke it ---------
 #
 # Every admitted PR used to be labelled `merge-queue-failed` (a one-hour
@@ -979,6 +1025,95 @@ def test_failed_train_triage_attributes_the_label_but_never_silently() -> None:
     if 'if [ -f "$ATTR_HELPER" ]' not in run:
         violations.append(f"  {TRIAGE_FAILURE_STEP_NAME!r}: does not tolerate a missing helper - attribution must never fail the pass")
     assert not violations, "merge-queue.yml mis-attributes a failed train (FAR-2915):\n" + "\n".join(violations)
+
+
+def test_failed_train_triage_never_penalises_a_batch_for_a_main_failure() -> None:
+    """A failure no admitted PR touches belongs to main, not the batch (FAR-2943).
+
+    On 2026-11-30 ``main`` was red, so every train failed and each failure applied
+    ``merge-queue-failed`` to the WHOLE admitted batch - including the PRs that
+    fix main - until the queue deadlocked on its own cool-down labels. The helper
+    now reports ``main-red`` when failure paths parse but none belongs to an
+    admitted PR. The step must then label nobody, comment on nobody and dispatch
+    no Branch Fixer, while still failing loudly; it must NOT collapse that case
+    into the parse-empty ``unattributed`` fallback (a failure we cannot locate
+    must not be assumed to be main's).
+    """
+    steps = _merge_job_steps()
+    triage = _merge_step_named(steps, TRIAGE_FAILURE_STEP_NAME)
+    run = triage.get("run") or ""
+    label_loop = "for NUM in $TARGETS; do"
+    violations: list[str] = []
+    if 'ATTR_MODE="main-red"' not in run:
+        violations.append(f"  {TRIAGE_FAILURE_STEP_NAME!r}: does not recognise the main-red outcome the helper reports")
+    if 'ATTR_MODE="unattributed"' not in run:
+        violations.append(f"  {TRIAGE_FAILURE_STEP_NAME!r}: collapses the parse-empty case (unattributed) - it must stay distinct from main-red")
+    if 'TARGETS=""' not in run:
+        violations.append(f"  {TRIAGE_FAILURE_STEP_NAME!r}: never clears TARGETS, so a main-red failure would label the whole batch")
+    if label_loop not in run:
+        violations.append(f"  {TRIAGE_FAILURE_STEP_NAME!r}: the label loop no longer iterates TARGETS")
+    if "::error::The composed train failed in code no admitted PR touches" not in run:
+        violations.append(f"  {TRIAGE_FAILURE_STEP_NAME!r}: a main-red failure is not announced with an ::error::")
+    if 'if [ -n "$DISPATCH_URL" ]; then' not in run:
+        violations.append(f"  {TRIAGE_FAILURE_STEP_NAME!r}: the Branch Fixer dispatch guard moved; update this test deliberately")
+    if "issues/$NUM/labels" not in run:
+        violations.append(f"  {TRIAGE_FAILURE_STEP_NAME!r}: the merge-queue-failed label application is gone")
+
+    if not violations:
+        main_red = run.index('ATTR_MODE="main-red"')
+        cleared = run.index('TARGETS=""')
+        label_loop_index = run.index(label_loop)
+        label_api_index = run.index("issues/$NUM/labels")
+        dispatch_index = run.index('if [ -n "$DISPATCH_URL" ]; then')
+        if not main_red < cleared < label_loop_index:
+            violations.append(f"  {TRIAGE_FAILURE_STEP_NAME!r}: main-red does not clear TARGETS before the label loop - an empty target set is what stops the whole batch being labelled")
+        if label_api_index < label_loop_index:
+            violations.append(f"  {TRIAGE_FAILURE_STEP_NAME!r}: the merge-queue-failed label is applied outside the TARGETS loop")
+        main_red_guard_start = run.rfind('if [ "$ATTR_MODE" = "main-red" ]; then', 0, dispatch_index)
+        if main_red_guard_start == -1:
+            violations.append(f"  {TRIAGE_FAILURE_STEP_NAME!r}: the Branch Fixer dispatch is not preceded by a main-red guard")
+        elif "exit 1" not in run[main_red_guard_start:dispatch_index]:
+            violations.append(f"  {TRIAGE_FAILURE_STEP_NAME!r}: the main-red guard does not fail the step before the dispatch, so the fixer could still be asked to fix main's failure on a batch branch")
+        if '--arg merged_prs "$TARGETS"' not in run:
+            violations.append(f"  {TRIAGE_FAILURE_STEP_NAME!r}: the dispatch payload no longer passes the target set")
+
+    assert not violations, "merge-queue.yml penalises a batch for a failure that belongs to main (FAR-2943):\n" + "\n".join(violations)
+
+
+def test_failed_train_triage_never_infers_main_red_from_incomplete_evidence() -> None:
+    """A missing PR file list must not be read as "the failure belongs to main".
+
+    The triage writes an empty file list for a PR whose ``pulls/<n>/files``
+    fetch failed. Treating that as ``main-red`` would blame nobody, dispatch no
+    fixer and fail the job - the opposite of the safe whole-batch fallback.
+    The step must track the failed fetch and force ``unattributed`` regardless
+    of what the helper inferred from the partial map.
+    """
+    steps = _merge_job_steps()
+    triage = _merge_step_named(steps, TRIAGE_FAILURE_STEP_NAME)
+    run = triage.get("run") or ""
+    violations: list[str] = []
+    if 'FILE_FETCH_FAILED="true"' not in run:
+        violations.append(f"  {TRIAGE_FAILURE_STEP_NAME!r}: does not record a failed changed-file fetch")
+    if 'if [ "$FILE_FETCH_FAILED" = "true" ]; then' not in run:
+        violations.append(f"  {TRIAGE_FAILURE_STEP_NAME!r}: never checks the failed-fetch flag, so incomplete evidence can still reach main-red")
+    if "treating the attribution as incomplete" not in run:
+        violations.append(f"  {TRIAGE_FAILURE_STEP_NAME!r}: does not say why it fell back to the whole batch on incomplete evidence")
+    if "::warning::At least one admitted PR's changed-file fetch failed" not in run:
+        violations.append(f"  {TRIAGE_FAILURE_STEP_NAME!r}: incomplete evidence is not surfaced as a warning")
+
+    if not violations:
+        override_index = run.index('if [ "$FILE_FETCH_FAILED" = "true" ]; then')
+        helper_index = run.index('if [ -f "$ATTR_HELPER" ]')
+        override_body = run[override_index:]
+        if helper_index > override_index:
+            violations.append(f"  {TRIAGE_FAILURE_STEP_NAME!r}: the incomplete-evidence override runs before the helper, so the helper can still set main-red afterwards")
+        if 'ATTR_MODE="unattributed"' not in override_body:
+            violations.append(f"  {TRIAGE_FAILURE_STEP_NAME!r}: the incomplete-evidence override does not force unattributed")
+        if 'TARGETS="$ADMITTED"' not in override_body:
+            violations.append(f"  {TRIAGE_FAILURE_STEP_NAME!r}: the incomplete-evidence override does not restore the whole-batch target set")
+
+    assert not violations, "merge-queue.yml can infer main-red from incomplete PR evidence (FAR-2943):\n" + "\n".join(violations)
 
 
 def test_landing_integrity_tree_proof_certifies_the_landed_tree() -> None:
@@ -1745,29 +1880,105 @@ def test_sonar_new_issues_gate_fail_closed_on_api_error() -> None:
 
 
 def test_sonar_new_issues_gate_is_retired_from_the_pr_tier() -> None:
-    """The PR-scoped Sonar count gate is deliberately gone from ci.yml.
+    """The two 2026-11-27 Sonar job ids stay retired - they must not come back.
 
-    This is a documented, intentional retirement, not an accidental drop: on
-    2026-11-27 the PR tier stopped running a SonarCloud analysis, so the
-    PR-scoped new-issues COUNT gate has nothing to query automatically. The
-    pre-merge quality signal is the SonarCloud quality gate on the train's
-    ``sonar`` scan (new-code ratios); this test pins the retirement so that
-    re-adding a ci.yml job is a deliberate, visible change rather than a
-    resurrection of a gate that could silently no-op.
+    On 2026-11-27 the PR tier stopped running a SonarCloud analysis, so the
+    ``sonarcloud-scan`` and ``sonar-new-issues-gate`` jobs were retired from
+    ci.yml; the analysis and its quality gate moved to the merge train. On
+    FAR-2949 (2026-11-30) the PR tier regained a Sonar analysis under the NEW
+    job id ``sonarcloud`` (pinned by
+    test_pr_tier_sonar_scan_runs_the_new_issues_gate_without_coverage), because
+    the train validates a branch and cannot run a PR-scoped count gate. That is
+    a new, deliberate job - not a resurrection of these ids, which would drag
+    the pre-2026-11-27 shape back in. This test keeps the two old ids retired so
+    a re-add is a visible, deliberate change, never a silent restore of a gate
+    that could once again no-op.
     """
     ci_wf = _load_yaml(CI_YML)
     jobs = ci_wf.get("jobs") or {}
     stale = [name for name in ("sonarcloud-scan", "sonar-new-issues-gate") if name in jobs]
-    assert not stale, (
-        f"ci.yml unexpectedly runs the PR-tier Sonar jobs {stale}; the PR-scoped count gate was retired on 2026-11-27 (it lives in merge-validate.yml, which only enforces it when a PR number is supplied). If this is deliberate, update this test and the merge-validate sonar-new-issues note together."
-    )
+    assert not stale, f"ci.yml resurrected the retired Sonar job id(s) {stale}; the PR tier's live Sonar gate is the `sonarcloud` job (FAR-2949). If you deliberately mean to bring the old ids back, update this test and the new-behaviour pin together."
+
+
+def _sonarcloud_pr_job() -> dict:
+    """Return the PR-tier ``sonarcloud`` job dict from ci.yml (FAR-2949)."""
+    jobs = _load_yaml(CI_YML).get("jobs") or {}
+    job = jobs.get("sonarcloud")
+    assert isinstance(job, dict), "ci.yml: PR-tier `sonarcloud` job missing"
+    return job
+
+
+def _sonarcloud_pr_run_scripts(job: dict) -> str:
+    return "\n".join(str(step.get("run") or "") for step in (job.get("steps") or []) if isinstance(step, dict))
+
+
+def test_pr_tier_sonar_scan_runs_the_new_issues_gate_without_coverage() -> None:
+    """FAR-2949: the PR tier runs a Sonar scan AND the PR-scoped count gate.
+
+    The train validates a composed branch and passes no PR number, so it cannot
+    run a PR-scoped count gate - which left the blocking policy inert until
+    merge, where it is neither attributable to a PR nor fixable on the PR. The
+    PR job must therefore: (a) run on ``pull_request``, (b) NOT import coverage
+    (a PR tier produces no full coverage report), (c) NOT wait on the quality
+    gate (``new_coverage`` would fail a coverage-less scan), and (d) run the
+    SAME blocking count gate as merge-validate.yml (BUG/VULNERABILITY plus
+    BLOCKER/CRITICAL CODE_SMELL), scoped to the PR. A regression on any of these
+    turns the PR signal back into a silent pass, or fails a PR for coverage it
+    was never supposed to produce.
+    """
+    on_block = _on_block(_load_yaml(CI_YML))
+    assert "pull_request" in on_block, "ci.yml no longer triggers on pull_request"
+    job = _sonarcloud_pr_job()
+    condition = str(job.get("if") or "")
+    run = _sonarcloud_pr_run_scripts(job)
+    violations: list[str] = []
+    if PR_ONLY_CONDITION not in condition:
+        violations.append(f"  sonarcloud: job is not PR-only (`if:` = {condition!r})")
+    # Coverage import disabled at scan time: an empty -D beats the props file.
+    if "-Dsonar.python.coverage.reportPaths=" not in run:
+        violations.append("  sonarcloud: Python coverage import not disabled (`-Dsonar.python.coverage.reportPaths=`)")
+    if "-Dsonar.javascript.lcov.reportPaths=" not in run:
+        violations.append("  sonarcloud: JS coverage import not disabled (`-Dsonar.javascript.lcov.reportPaths=`)")
+    if "backend/coverage.xml" in run:
+        violations.append("  sonarcloud: scan still names backend/coverage.xml - a PR tier produces no report")
+    # Quality-gate wait disabled at scan time.
+    if "-Dsonar.qualitygate.wait=false" not in run:
+        violations.append("  sonarcloud: quality-gate wait not disabled (`-Dsonar.qualitygate.wait=false`)")
+    # The SAME blocking count gate as merge-validate.yml, scoped to the PR.
+    if "types=BUG,VULNERABILITY" not in run:
+        violations.append("  sonarcloud: does not query types=BUG,VULNERABILITY")
+    if "types=CODE_SMELL" not in run:
+        violations.append("  sonarcloud: does not query types=CODE_SMELL")
+    if "severities=BLOCKER,CRITICAL" not in run:
+        violations.append("  sonarcloud: does not filter CODE_SMELL to BLOCKER,CRITICAL")
+    if "pullRequest=${PR_NUMBER}" not in run:
+        violations.append("  sonarcloud: issues query is not scoped to the PR (pullRequest=${PR_NUMBER})")
+    if "BLOCKING_TOTAL=$((TOTAL_BV + TOTAL_CS))" not in run:
+        violations.append("  sonarcloud: failing count is not the sum of the two blocking queries")
+    # Fail closed: non-200, unparsable body, and a failed CE task all exit non-zero.
+    if "-w '%{http_code}'" not in run:
+        violations.append("  sonarcloud: no HTTP status capture - cannot distinguish an API failure from an empty result")
+    if '!= "200"' not in run:
+        violations.append("  sonarcloud: no non-200 check - API errors would not fail closed")
+    if "api/ce/task?id=" not in run:
+        violations.append("  sonarcloud: does not wait for the SonarCloud CE task before querying issues")
+    if "::error::" not in run:
+        violations.append("  sonarcloud: no ::error:: annotation - failures would be silent")
+    # The fork / withheld-secret skip must be an explicit notice, never a silent pass.
+    if "::notice::" not in run:
+        violations.append("  sonarcloud: no ::notice:: for the fork / withheld-secret skip")
+    if "head.repo.full_name" not in str(job) and "HEAD_REPO" not in run:
+        violations.append("  sonarcloud: no fork check to decide whether the gate can run")
+    assert not violations, "ci.yml PR-tier Sonar job no longer enforces the PR-scoped count gate (FAR-2949):\n" + "\n".join(violations)
 
 
 def test_sonar_new_issues_gate_counts_only_the_blocking_subset() -> None:
     """Only the two blocking queries can contribute to the failing count.
 
-    The gate lives in merge-validate.yml now (retired from the PR tier - see
-    test_sonar_new_issues_gate_is_retired_from_the_pr_tier). It used to also run
+    The gate lives in merge-validate.yml, and FAR-2949 mirrored the same
+    blocking policy into the PR tier's ``sonarcloud`` job (see
+    test_pr_tier_sonar_scan_runs_the_new_issues_gate_without_coverage). It used
+    to also run
     a third, non-blocking query (INFO/MINOR/MAJOR smells) purely to emit a
     notice. The surviving implementation carries no such query at all, which is
     the strongest form of the same guarantee: nothing outside BUG/VULNERABILITY
@@ -1785,6 +1996,63 @@ def test_sonar_new_issues_gate_counts_only_the_blocking_subset() -> None:
     if "BLOCKING_TOTAL=$((TOTAL_BV + TOTAL_CS))" not in run:
         violations.append("  merge-validate.yml: the failing count is not the sum of the two blocking queries")
     assert not violations, "sonar-new-issues no longer counts only the blocking subset:\n" + "\n".join(violations)
+
+
+def _train_sonar_job() -> dict:
+    """Return the train ``sonar`` job dict from merge-validate.yml (FAR-2949)."""
+    jobs = _load_yaml(VALIDATE_YML).get("jobs") or {}
+    job = jobs.get("sonar")
+    assert isinstance(job, dict), "merge-validate.yml: `sonar` job missing"
+    return job
+
+
+def test_train_sonar_waits_for_frontend_and_requires_its_coverage() -> None:
+    """FAR-2949: the train `sonar` job must not race `frontend` for coverage.
+
+    The frontend-coverage download in `sonar` is now FATAL when the artifact is
+    missing. If `sonar` were sequenced only after `coverage` (which does not
+    produce that artifact), the download could run while `frontend` was still
+    uploading it and fail the train with a misleading "frontend job must produce
+    coverage" message. Two pins, in one test:
+
+    * ``sonar.needs`` includes ``frontend`` (and still ``coverage``): the
+      backend coverage.xml and the frontend lcov are BOTH hard dependencies.
+    * the download step FAILS (``::error::`` + non-zero exit) on a missing
+      artifact instead of warning and continuing, so JavaScript new-code
+      coverage can never silently vanish.
+
+    ``coverage`` also downloads the frontend-coverage artifact for the
+    changed-lines JS leg, so it is pinned to need ``frontend`` too - otherwise
+    that leg silently falls back to ``--allow-missing-js-report``.
+    """
+    job = _train_sonar_job()
+    needs = job.get("needs") or []
+    violations: list[str] = []
+    if "frontend" not in needs:
+        violations.append("  sonar: needs does not include `frontend` - the frontend-coverage download can race the producing job")
+    if "coverage" not in needs:
+        violations.append("  sonar: needs no longer includes `coverage` - backend coverage.xml is still required")
+    steps = job.get("steps") or []
+    step = next(
+        (s for s in steps if isinstance(s, dict) and s.get("name") == "Download frontend coverage report (from the frontend job)"),
+        None,
+    )
+    if step is None:
+        violations.append("  sonar: frontend-coverage download step not found")
+    else:
+        run = _run_script(step)
+        if "::error::" not in run:
+            violations.append("  sonar: frontend-coverage download does not emit ::error:: on a missing artifact")
+        if "exit 1" not in run:
+            violations.append("  sonar: frontend-coverage download does not exit non-zero on a missing artifact")
+        if "::warning::" in run:
+            violations.append("  sonar: frontend-coverage download still warns and continues instead of failing")
+        if "must produce coverage" not in run:
+            violations.append("  sonar: frontend-coverage failure does not name the frontend job as the cause")
+    coverage_needs = ((_load_yaml(VALIDATE_YML).get("jobs") or {}).get("coverage") or {}).get("needs") or []
+    if "frontend" not in coverage_needs:
+        violations.append("  coverage: needs does not include `frontend` - its changed-lines JS leg can silently miss the lcov")
+    assert not violations, "merge-validate.yml train sonar/coverage no longer order after frontend and require its coverage (FAR-2949):\n" + "\n".join(violations)
 
 
 # --- FAR-2139: the deploy escalation email edge is one shared implementation --
@@ -2529,9 +2797,13 @@ PR_ONLY_CONDITION = "github.event_name == 'pull_request'"
 #: must be listed, so this allowlist cannot silently suppress a live job.
 NOTIFIER_NEEDS_EXEMPTIONS: dict[str, dict[str, str]] = {
     "notify-pr-failure": {},
-    # No exemptions: every job in ci.yml now runs on the events this notifier
-    # handles, so every one of them can fail there and must be listed.
-    "notify-main-failure": {},
+    "notify-main-failure": {
+        # `sonarcloud` (FAR-2949) runs only on a pull_request (its own `if:`
+        # carries PR_ONLY_CONDITION), so it never runs - and can never fail - on
+        # a push or workflow_dispatch to main. `notify-pr-failure` DOES list it,
+        # because a Sonar failure on a PR must reach the Branch Fixer.
+        "sonarcloud": "PR-only Sonar gate: its `if:` requires pull_request, so it never runs on a main push/dispatch and cannot fail there",
+    },
 }
 
 

@@ -25,6 +25,7 @@ from farna.api.dependencies import (
 from farna.api.middleware.sensitive_mask import mask_pipeline_graph_node, resolve_and_reject_mask_sentinels
 from farna.api.models.team_visibility import TeamVisibilityMixin
 from farna.api.pagination_params import invalid_cursor_http_exception, validate_page
+from farna.api.routes._connector_team_gate import enforce_connector_team_gate
 from farna.api.routes.lifecycle_maps import LifecycleMapResponse
 from farna.api.run_scope import team_boundary_blocked
 from farna.api.team_scope import validate_owner_team_for_create
@@ -99,12 +100,7 @@ from farna.core.lifecycle_map.import_export import (
 )
 from farna.core.lifecycle_map.validation import LifecycleMapContentError, LifecycleMapPipelineConflictError
 from farna.core.pipeline_engine.git_content import GitContentRefError, validate_agent_git_content_values
-from farna.core.team_visibility import (
-    ConnectorBindingMissingError,
-    connector_team_mismatch_detail,
-    extract_connector_bindings,
-    find_connector_team_mismatches,
-)
+from farna.core.team_visibility import extract_connector_bindings
 from farna.core.workflow_import_export import (
     export_pipeline_bundle,
     export_pipeline_bundle_v2,
@@ -1797,25 +1793,16 @@ async def _enforce_imported_connector_team_gate(
     whole import back rather than leaving half-created entities.
 
     An empty binding list is a no-op — the gate has nothing to judge.
+
+    The shared predicate lives in ``api/routes/_connector_team_gate``; this
+    wrapper exists only so the route handlers keep their call site.
     """
-    if not bindings:
-        return
-    try:
-        mismatches = await find_connector_team_mismatches(
-            session,
-            org_id=org_id,
-            pipeline_owner_team_id=owner_team_id,
-            connector_bindings=bindings,
-        )
-    except ConnectorBindingMissingError as exc:
-        # FAR-1515 CRITICAL 1: same named 409 as the graph-save paths — an
-        # unresolvable binding must not import any more than it must save.
-        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from None
-    if mismatches:
-        raise HTTPException(
-            status_code=status.HTTP_409_CONFLICT,
-            detail=connector_team_mismatch_detail(mismatches),
-        )
+    await enforce_connector_team_gate(
+        session,
+        org_id=org_id,
+        owner_team_id=owner_team_id,
+        bindings=bindings,
+    )
 
 
 @router.post(

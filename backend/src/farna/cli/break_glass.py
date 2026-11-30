@@ -363,7 +363,7 @@ async def deactivate(
     The audit write is pinned to the SAME transaction as the function call.
     """
     rows: list[Account] = []
-    sentinel = _CALLER_SENTINEL
+    caller_sentinel = _CALLER_SENTINEL
     try:
         async with session.begin():
             rows = await _bg_accounts_for_org(session, org_id, only_undeactivated=True)
@@ -377,7 +377,7 @@ async def deactivate(
             for row in rows:
                 await session.execute(
                     text("SELECT public.deactivate_break_glass(:caller, :target, false)"),
-                    {"caller": sentinel, "target": row.id},
+                    {"caller": caller_sentinel, "target": row.id},
                 )
             await append_audit_event(
                 session,
@@ -418,7 +418,7 @@ async def force_last_admin(
     in the same transaction as the SECURITY DEFINER call.
     """
     removed_account_id: str | None = None
-    sentinel = _CALLER_SENTINEL
+    caller_sentinel = _CALLER_SENTINEL
     try:
         async with session.begin():
             admins = await _live_non_bg_admins(session, org_id)
@@ -433,7 +433,7 @@ async def force_last_admin(
             removed_account_id = str(target.id)
             await session.execute(
                 text("SELECT public.deactivate_break_glass(:caller, :target, true)"),
-                {"caller": sentinel, "target": target.id},
+                {"caller": caller_sentinel, "target": target.id},
             )
             await append_audit_event(
                 session,

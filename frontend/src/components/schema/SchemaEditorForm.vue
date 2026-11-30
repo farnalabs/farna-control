@@ -11,6 +11,7 @@
           <Input
             v-model="name"
             type="text"
+            :aria-label="$t('views.SchemaEditorView.name')"
             data-testid="schema-editor-name"
             class="w-full rounded-lg border border-input bg-background px-3 py-2 text-sm ring-offset-background focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
             :placeholder="$t('views.SchemaEditorView.name_placeholder')"
@@ -20,6 +21,7 @@
           <Input
             v-model="description"
             type="text"
+            :aria-label="$t('views.SchemaEditorView.description')"
             data-testid="schema-editor-description"
             class="w-full rounded-lg border border-input bg-background px-3 py-2 text-sm ring-offset-background focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
             :placeholder="$t('views.SchemaEditorView.description_placeholder')"
@@ -29,6 +31,7 @@
           <Input
             v-model="version"
             type="text"
+            :aria-label="$t('views.SchemaEditorView.version')"
             data-testid="schema-editor-version"
             class="w-full rounded-lg border border-input bg-background px-3 py-2 text-sm ring-offset-background focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
             :placeholder="$t('views.SchemaEditorView.version_placeholder')"
