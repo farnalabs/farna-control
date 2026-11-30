@@ -287,13 +287,29 @@ def test_matrix_proves_the_aliased_image_runs_the_target_major() -> None:
 
 def test_renovate_holds_postgres_to_the_range_for_review() -> None:
     data = json.loads(_read(_RENOVATE))
-    postgres_rules = [rule for rule in data["packageRules"] if "postgres" in rule.get("matchPackageNames", []) and "major" in rule.get("matchUpdateTypes", [])]
-    assert postgres_rules, "renovate.json has no postgres major rule - the range hold was deleted, not replaced"
-    rule = postgres_rules[0]
-    assert rule["allowedVersions"] == ">=16 <19"
-    assert rule.get("automerge") is False
+    postgres_rules = [rule for rule in data["packageRules"] if "postgres" in rule.get("matchPackageNames", [])]
+    assert postgres_rules, "renovate.json has no postgres rule - the range hold was deleted, not replaced"
+
+    # Renovate rejects allowedVersions combined with matchUpdateTypes in one
+    # rule, so the range cap and the in-range major hold are two rules. The
+    # contract is unchanged: an out-of-range major (19+) is never proposed, and
+    # an in-range major bump (16 -> 17/18) is held for human review.
+    range_rules = [rule for rule in postgres_rules if "allowedVersions" in rule]
+    assert range_rules, "renovate.json no longer caps postgres with allowedVersions - an out-of-range major could be proposed"
+    range_rule = range_rules[0]
+    assert range_rule["allowedVersions"] == ">=16 <19"
+    # The cap must not be confined to one update type - Renovate rejects an
+    # allowedVersions rule that also sets matchUpdateTypes, and splitting it
+    # that way would let an out-of-range bump through another rule.
+    assert "matchUpdateTypes" not in range_rule, "an allowedVersions rule cannot also set matchUpdateTypes (Renovate rejects that combination)"
+
+    major_rules = [rule for rule in postgres_rules if "major" in rule.get("matchUpdateTypes", [])]
+    assert major_rules, "renovate.json has no postgres major rule - the in-range major hold was deleted, not replaced"
+    assert major_rules[0].get("automerge") is False, "in-range postgres major bumps must be held for review, not merged unattended"
+
     # The hold must not have been reverted to an outright disable.
-    assert rule.get("enabled", True) is not False
+    for rule in postgres_rules:
+        assert rule.get("enabled", True) is not False, "postgres must not be outright disabled - an in-range bump should still be proposed"
 
 
 def test_every_compose_pin_is_inside_the_range() -> None:
