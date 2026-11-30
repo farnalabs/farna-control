@@ -9,10 +9,17 @@
     <FeatureGate feature-name="admin_spend_limits" show-disabled class="space-y-6">
       <!-- STATE-3 (ux-conformance): teams/form layout is known before data
            arrives, so the loading placeholder is a determinate pulse skeleton
-           instead of an indeterminate spinner. -->
-      <div v-if="loading" class="space-y-6" aria-busy="true" data-testid="admin-spend-limits-loading">
-        <span class="sr-only" role="status">{{ $t('common.loading') }}</span>
-        <CardSkeleton v-for="n in 3" :key="n" class="p-6" :lines="3" />
+           instead of an indeterminate spinner. The pending load is announced by
+           a native <output> (implicit status role, Web:S6819); `aria-busy` sits
+           on the skeleton container it actually describes, never on the live
+           region's ancestor - a busy ancestor defers the pending-load
+           announcement until it clears (and this wrapper unmounts instead of
+           clearing busy to false). -->
+      <div v-if="loading" class="space-y-6" data-testid="admin-spend-limits-loading">
+        <output class="sr-only" aria-live="polite">{{ $t('common.loading') }}</output>
+        <div class="space-y-6" aria-hidden="true" aria-busy="true">
+          <CardSkeleton v-for="n in 3" :key="n" class="p-6" :lines="3" />
+        </div>
       </div>
 
       <ErrorAlert v-else-if="loadError" :message="loadError" :on-retry="loadData" />
