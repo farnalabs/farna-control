@@ -16,6 +16,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import random
+from dataclasses import dataclass
 from typing import Any
 
 from langgraph.errors import NodeCancelledError
@@ -489,29 +490,41 @@ def record_retry_redispatch(*, reason: str, schedule_state: str, delay_seconds: 
 # Executor-facing orchestration helpers (pure functions, no executor state).
 # These are called by executor.py which provides the necessary context.
 # ---------------------------------------------------------------------------
+@dataclass(frozen=True)
+class _RetryPolicyRequest:
+    """Immutable inputs for ONE run-level retry_policy decision.
+
+    Bundles the keyword-only parameter set ``maybe_retry_after_policy`` reads so
+    the helper takes a single request instead of twenty loose parameters
+    (SonarQube S107: too many parameters). The callable seams are still invoked
+    exactly as before, so behaviour, ordering and the caller-owned side effects
+    are unchanged. A pure refactor.
+    """
+
+    run_id: Any
+    org_id: Any
+    pipeline_retry_policy: dict[str, Any] | None
+    final_status: str
+    error_code: str | None
+    error_detail: str | None
+    is_correction_run: bool
+    graph_idempotent: bool
+    graph_json: dict[str, Any]
+    model_backend_hub: Any | None
+    connector_hub: Any | None
+    broker: Any
+    claim_token: str | None
+    fenced_pending_reset_fn: Any
+    cleanup_run_resources_fn: Any
+    record_attempt_reset_fn: Any
+    probe_script_lease_fn: Any
+    read_retry_attempt_state_fn: Any
+    graph_has_script_mode_fn: Any
+    node_timeouts: Any
+
+
 async def maybe_retry_after_policy(
-    *,
-    run_id: Any,
-    org_id: Any,
-    pipeline_retry_policy: dict[str, Any] | None,
-    final_status: str,
-    error_code: str | None,
-    error_detail: str | None,
-    is_correction_run: bool,
-    graph_idempotent: bool,
-    graph_json: dict[str, Any],
-    model_backend_hub: Any | None,
-    connector_hub: Any | None,
-    broker: Any,
-    session_factory: Any,
-    claim_token: str | None,
-    fenced_pending_reset_fn: Any,
-    cleanup_run_resources_fn: Any,
-    record_attempt_reset_fn: Any,
-    probe_script_lease_fn: Any,
-    read_retry_attempt_state_fn: Any,
-    graph_has_script_mode_fn: Any,
-    node_timeouts: Any,
+    request: _RetryPolicyRequest,
 ) -> str:
     """Apply the pipeline retry_policy after a terminal outcome.
 
@@ -526,11 +539,11 @@ async def maybe_retry_after_policy(
     ``run_failed`` publish happened here and the caller sets the
     code/detail), or ``"none"`` (nothing to do).
     """
-    retry_budget = retry_after_policy(pipeline_retry_policy, final_status, error_code, error_detail)
+    retry_budget = retry_after_policy(request.pipeline_retry_policy, request.final_status, request.error_code, request.error_detail)
     # FAR-295 / FAR-210: a non-idempotent graph or a correction run is
     # NEVER re-dispatched by the retry_policy (re-running would re-execute
     # a side-effecting node / a correction's budget is owned elsewhere).
-    if not retry_policy_applies(retry_budget, is_correction_run, graph_idempotent):
+    if not retry_policy_applies(retry_budget, request.is_correction_run, request.graph_idempotent):
         return "none"
     # _retry_policy_applies guarantees a budget (not None) here; a defensive
     # narrowing keeps mypy strict-clean without introducing an ``assert``.
@@ -538,27 +551,27 @@ async def maybe_retry_after_policy(
     # policy is already excluded by this same narrowing — folding it in keeps
     # the type of ``pipeline_retry_policy`` narrowed for _redispatch_after_policy
     # without an ``assert`` that would vanish under ``python -O``.
-    if retry_budget is None or pipeline_retry_policy is None:
+    if retry_budget is None or request.pipeline_retry_policy is None:
         return "none"
-    execution_attempt_count, current_claim_token, attempt_started_at = await read_retry_attempt_state_fn(org_id, run_id)
-    superseded = claim_token is not None and current_claim_token is not None and current_claim_token != claim_token
+    execution_attempt_count, current_claim_token, attempt_started_at = await request.read_retry_attempt_state_fn(request.org_id, request.run_id)
+    superseded = request.claim_token is not None and current_claim_token is not None and current_claim_token != request.claim_token
     # FAR-2025: an attempt that already consumed the graph's whole node-budget
     # allowance is an over-budget TASK, not a transient failure — re-running it
     # re-consumes the same budgets and ends the same way. Refuse the retry so the
     # ladder cannot multiply occupancy for no chance of success.
     attempt_consumed_budget = _attempt_consumed_node_budget(
         _attempt_elapsed_seconds(attempt_started_at),
-        node_timeouts,
+        request.node_timeouts,
     )
     if attempt_consumed_budget:
         _log.warning(
             "pipeline.retry_policy_budget_exhausted",
             extra={
-                "run_id": str(run_id),
-                "error_code": error_code,
+                "run_id": str(request.run_id),
+                "error_code": request.error_code,
                 "attempt": execution_attempt_count,
                 "budget": retry_budget,
-                "node_budget_seconds": sum(t for t in node_timeouts if isinstance(t, int) and t > 0),
+                "node_budget_seconds": sum(t for t in request.node_timeouts if isinstance(t, int) and t > 0),
             },
         )
     # FAR-2562: a class with a registry execution cap must not be re-dispatched
@@ -568,7 +581,7 @@ async def maybe_retry_after_policy(
     # The cap is keyed on the run's terminal code, which for a no-output death
     # IS the class code (``sandbox.no_output_json``); every other class carries
     # no cap, so this cannot change their behaviour.
-    attempt_cap = _failure_class_attempt_cap(error_code)
+    attempt_cap = _failure_class_attempt_cap(request.error_code)
     # FAR-2076: ``execution_attempt_count`` counts EXECUTIONS of the graph
     # (one per admitted ``execute_run``), so ``<= retry_budget`` means the
     # budget counts actual RETRIES: budget=1 permits execution 1
@@ -580,8 +593,8 @@ async def maybe_retry_after_policy(
     # FAR-296 Phase 2: before ANY requeue of a script-mode run, prove
     # no script process could still be alive (stale-claim lease probe).
     script_retry_probe_ok = True
-    if graph_has_script_mode_fn(graph_json):
-        script_retry_probe_ok = await probe_script_lease_fn(run_id=run_id, org_id=org_id)
+    if request.graph_has_script_mode_fn(request.graph_json):
+        script_retry_probe_ok = await request.probe_script_lease_fn(run_id=request.run_id, org_id=request.org_id)
     budget_permits = can_retry_after_policy(
         execution_attempt_count,
         retry_budget,
@@ -597,8 +610,8 @@ async def maybe_retry_after_policy(
         _log.warning(
             "pipeline.retry_policy_attempt_cap_reached",
             extra={
-                "run_id": str(run_id),
-                "error_code": error_code,
+                "run_id": str(request.run_id),
+                "error_code": request.error_code,
                 "attempt": execution_attempt_count,
                 "attempt_cap": attempt_cap,
                 "budget": retry_budget,
@@ -606,21 +619,21 @@ async def maybe_retry_after_policy(
         )
     if budget_permits and not attempt_cap_reached:
         await _redispatch_after_policy(
-            run_id=run_id,
-            org_id=org_id,
-            final_status=final_status,
-            error_code=error_code,
+            run_id=request.run_id,
+            org_id=request.org_id,
+            final_status=request.final_status,
+            error_code=request.error_code,
             execution_attempt_count=execution_attempt_count,
             retry_budget=retry_budget,
-            pipeline_retry_policy=pipeline_retry_policy,
-            model_backend_hub=model_backend_hub,
-            connector_hub=connector_hub,
-            fenced_pending_reset_fn=fenced_pending_reset_fn,
-            cleanup_run_resources_fn=cleanup_run_resources_fn,
-            record_attempt_reset_fn=record_attempt_reset_fn,
+            pipeline_retry_policy=request.pipeline_retry_policy,
+            model_backend_hub=request.model_backend_hub,
+            connector_hub=request.connector_hub,
+            fenced_pending_reset_fn=request.fenced_pending_reset_fn,
+            cleanup_run_resources_fn=request.cleanup_run_resources_fn,
+            record_attempt_reset_fn=request.record_attempt_reset_fn,
         )
     if not script_retry_probe_ok:
-        return _publish_script_side_effect_unknown(broker, run_id)
+        return _publish_script_side_effect_unknown(request.broker, request.run_id)
     return "none"
 
 

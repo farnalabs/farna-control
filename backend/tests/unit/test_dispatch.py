@@ -1338,6 +1338,12 @@ class _F6aMockSession:
     def begin(self) -> _F6aMockBegin:
         return self.begin_cm
 
+    def in_transaction(self) -> bool:
+        # Mirror AsyncSession.in_transaction for the real reconcile path, which
+        # calls set_rls_org inside ``async with session.begin():``; the guard in
+        # rls._ensure_active_transaction must see an active transaction.
+        return True
+
     def get_bind(self) -> Any:
         return self._get_bind()
 

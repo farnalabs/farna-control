@@ -3,16 +3,15 @@
   "extends": [
     "config:recommended",
     "group:monorepos",
-    "group:recommended"
+    "group:recommended",
+    "helpers:pinGitHubActionDigests"
   ],
   "timezone": "Europe/London",
   "schedule": [
     "after 1am and before 7am"
   ],
-  "dependencyDashboard": {
-    "enabled": true,
-    "title": "Dependency updates"
-  },
+  "dependencyDashboard": true,
+  "dependencyDashboardTitle": "Dependency updates",
   "dependencyDashboardApproval": false,
   "vulnerabilityAlerts": {
     "enabled": true,
@@ -88,16 +87,14 @@
       "groupName": "GitHub Actions majors"
     },
     {
-      "description": "Automerge patch and digest updates after required checks",
+      "description": "Patch, digest and lockfile-maintenance updates are still proposed automatically and still wait minimumReleaseAge, but they are merged through the merge train after review like every other change, not by Renovate itself: a Renovate self-merge skips the whole-repo suites that only the train runs. PR #3547 is the observed instance of that bypass.",
       "matchUpdateTypes": [
         "patch",
         "digest",
         "lockFileMaintenance"
       ],
       "matchCurrentVersion": "!/^0/",
-      "automerge": true,
-      "automergeType": "pr",
-      "platformAutomerge": true,
+      "automerge": false,
       "minimumReleaseAge": "3 days"
     },
     {
@@ -106,14 +103,12 @@
       "automerge": false
     },
     {
-      "description": "Major updates merge on green: the merge train's full suite is the gate, so a major no longer waits for a human. The rules below are the exceptions: js-yaml and fast-uri majors are disabled outright (enabled: false); postgres majors are capped to the tested supported range (>=16 <19 - docs/system-requirements.md) and held for review; pytest, Python, primevue/@primevue/themes and @primeuix/styled are capped with allowedVersions, so an out-of-range major is never proposed; and @sentry/vue and github-actions majors are held for manual review (automerge: false); mcp majors follow this global rule because mcp v2 was validated against the real MCP transport (FAR-2869).",
+      "description": "Major updates are proposed and merged through the merge train after review, not by Renovate itself: a Renovate self-merge skips the whole-repo suites that only the train runs. The rules below are the exceptions: js-yaml and fast-uri majors are disabled outright (enabled: false); postgres majors are carved out by two rules - one caps them to the tested supported range (>=16 <19 - docs/system-requirements.md) with allowedVersions, and one holds only major bumps (16 -> 17/18) for manual review; pytest, Python, primevue/@primevue/themes and @primeuix/styled are capped with allowedVersions, so an out-of-range major is never proposed; and @sentry/vue and github-actions majors are held for manual review (automerge: false); mcp majors follow this global rule because mcp v2 was validated against the real MCP transport (FAR-2869). Those exception rules keep their explicit automerge: false / dependencyDashboardApproval: true as a statement of policy, so the holds remain correct if automerge is ever re-enabled.",
       "matchUpdateTypes": [
         "major"
       ],
       "matchCurrentVersion": "!/^0/",
-      "automerge": true,
-      "automergeType": "pr",
-      "platformAutomerge": true,
+      "automerge": false,
       "dependencyDashboardApproval": false,
       "minimumReleaseAge": "3 days"
     },
@@ -184,14 +179,20 @@
       "allowedVersions": "<1"
     },
     {
-      "description": "Hold postgres to the tested supported range (16, 17 and 18 - docs/system-requirements.md). allowedVersions blocks an out-of-range major (19+) from ever being proposed, while an in-range major bump (16 -> 17/18) is still held for review rather than merged unattended: it changes the bundled production database image, not just CI, and a green run on one major does not validate the others. The nightly PostgreSQL supported-version matrix proves 16/17/18 before the range is widened.",
+      "description": "Hold postgres inside the tested supported range (16, 17 and 18 - docs/system-requirements.md), so an out-of-range major (19+) is never proposed. Renovate rejects allowedVersions combined with matchUpdateTypes in one rule, so the in-range major hold (16 -> 17/18 stays human-reviewed) is the next rule.",
+      "matchPackageNames": [
+        "postgres"
+      ],
+      "allowedVersions": ">=16 <19"
+    },
+    {
+      "description": "Hold in-range postgres major bumps (16 -> 17/18) for human review: it changes the bundled production database image, not just CI, and a green run on one major does not validate the others. The nightly PostgreSQL supported-version matrix proves 16/17/18 before the range is widened.",
       "matchPackageNames": [
         "postgres"
       ],
       "matchUpdateTypes": [
         "major"
       ],
-      "allowedVersions": ">=16 <19",
       "automerge": false
     },
     {

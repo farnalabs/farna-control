@@ -209,7 +209,7 @@ const manifestPathByName = new Map<string, string>(
 )
 
 function escapeRegExp(value: string): string {
-  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+  return value.replace(/[.*+?^${}()|[\]\\]/g, String.raw`\$&`)
 }
 
 // Compile each manifest key (static routes and `:param` patterns) once, so a
@@ -259,7 +259,7 @@ function resolveMatchedPath(matched: NavActiveRoute['matched']): string | undefi
     const record = records[index]
     const byName = manifestPathForName(record.name)
     if (byName !== undefined) return byName
-    if (Object.prototype.hasOwnProperty.call(manifestRouteTable, record.path)) return record.path
+    if (Object.hasOwn(manifestRouteTable, record.path)) return record.path
   }
   return undefined
 }
@@ -269,7 +269,7 @@ function resolveManifestPath(route: NavActiveRoute): string | undefined {
   if (byName !== undefined) return byName
   const fromMatched = resolveMatchedPath(route.matched)
   if (fromMatched !== undefined) return fromMatched
-  if (Object.prototype.hasOwnProperty.call(manifestRouteTable, route.path)) return route.path
+  if (Object.hasOwn(manifestRouteTable, route.path)) return route.path
   return resolvePatternPath(route.path)
 }
 

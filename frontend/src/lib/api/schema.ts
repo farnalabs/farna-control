@@ -6114,11 +6114,13 @@ export interface paths {
         };
         /**
          * Evidence Pack Endpoint
-         * @description Build and sign the offline-verifiable evidence pack for the org's chain.
+         * @description Build and sign the offline-verifiable evidence pack for ONE run.
          *
          *     The response is a self-contained artefact (signed manifest + Ed25519
          *     signature + published verification key + file bytes) that a third party can
-         *     verify with nothing but this body and the pre-published public key.
+         *     verify with nothing but this body and the pre-published public key. The pack
+         *     contains only the named run's audit events; the wider org chain stays behind
+         *     the ``audit_evidence`` entitlement on the list/export/scan routes.
          */
         get: operations["evidence_pack_endpoint_api_v1_admin_audit_evidence_pack_get"];
         put?: never;
@@ -8577,7 +8579,8 @@ export interface paths {
          *
          *     Returns a paginated list of eval results with the eval definition name
          *     included for convenience. Requires the run to belong to the caller's
-         *     organisation.
+         *     organisation **and** to be inside the caller's team boundary (ADR 070 §4 —
+         *     the eval results are a run child reached by the run id).
          *
          *     Optional query parameters ``node_id`` and ``eval_id`` filter results
          *     by the evaluation's target node or eval definition respectively. When
@@ -11170,6 +11173,9 @@ export interface paths {
          * Get Evidence Endpoint
          * @description Return one evidence row for the caller org, redacted for their role.
          *
+         *     A run/node-subject row also follows its PARENT RUN's team boundary (ADR 070
+         *     §4) — a 404, so a refused row is indistinguishable from a missing one.
+         *
          *     The 404 for a missing row is raised inside the body and passed through
          *     untouched by ``@handle_db_errors``; DB failures use the shared mapping.
          */
@@ -11194,6 +11200,11 @@ export interface paths {
          * @description List a run's evidence rows for the caller org, redacted for their role.
          *
          *     At most :data:`_EVIDENCE_LIST_LIMIT` rows are returned.
+         *
+         *     ADR 070 §4: the list follows the PARENT RUN's team boundary. An
+         *     out-of-boundary or unknown run answers an empty list — the shape this route
+         *     already used for a run that does not exist, so a refusal never confirms the
+         *     run exists.
          *
          *     The org's redaction rules are loaded ONCE per request and each row resolved
          *     in memory from that list — never one rule query per row. DB failures use the
@@ -15440,6 +15451,29 @@ export interface components {
             /** Artifacts */
             artifacts: components["schemas"]["ArtifactEntry"][];
         };
+        /** EvidencePackResponse */
+        EvidencePackResponse: {
+            /** Pack Version */
+            pack_version: string;
+            /** Manifest */
+            manifest: {
+                [key: string]: unknown;
+            };
+            /** Signature */
+            signature: {
+                [key: string]: unknown;
+            };
+            /** Verification Key */
+            verification_key: {
+                [key: string]: unknown;
+            };
+            /** Files */
+            files: {
+                [key: string]: {
+                    [key: string]: unknown;
+                };
+            };
+        };
         /**
          * EvidenceReference
          * @description A reference to evidence without copying or upgrading the source claim.
@@ -15534,6 +15568,15 @@ export interface components {
             updated_at: string;
             /** Action */
             action?: string | null;
+        };
+        /** EvidenceVerificationKeyResponse */
+        EvidenceVerificationKeyResponse: {
+            /** Algorithm */
+            algorithm: string;
+            /** Public Key Pem */
+            public_key_pem: string;
+            /** Key Id */
+            key_id: string;
         };
         /** ExportPreviewResponse */
         ExportPreviewResponse: {
@@ -15690,6 +15733,27 @@ export interface components {
             tier: string;
             /** Active */
             active: boolean;
+        };
+        /** FeedbackCreatedResponse */
+        FeedbackCreatedResponse: {
+            /** Id */
+            id: string;
+            /** Run Id */
+            run_id: string;
+            /** Review Id */
+            review_id: string;
+            /** Rejected By */
+            rejected_by: string;
+            /** Rejection Reason */
+            rejection_reason: string;
+            /** Feedback Status */
+            feedback_status: string;
+            /** Feedback Handler Type */
+            feedback_handler_type: string;
+            /** Eval Gap */
+            eval_gap: boolean | null;
+            /** Correction Run Id */
+            correction_run_id: string | null;
         };
         /** FindingResponse */
         FindingResponse: {
@@ -21313,6 +21377,56 @@ export interface components {
             /** Run Concurrency Limit */
             run_concurrency_limit?: number | null;
         };
+        /**
+         * RunEvalListResponse
+         * @description Paginated eval-result list for a run.
+         */
+        RunEvalListResponse: {
+            /** Items */
+            items: components["schemas"]["RunEvalResultResponse"][];
+            /** Total */
+            total: number;
+            /** Page */
+            page: number;
+            /** Page Size */
+            page_size: number;
+        };
+        /**
+         * RunEvalResultResponse
+         * @description One eval result row for a run, as serialised by ``list_run_evals``.
+         */
+        RunEvalResultResponse: {
+            /** Id */
+            id: string;
+            /** Run Id */
+            run_id: string;
+            /** Node Id */
+            node_id: string | null;
+            /** Eval Id */
+            eval_id: string;
+            /** Outcome */
+            outcome: string;
+            /** Passed */
+            passed: boolean;
+            /** Score */
+            score: number | null;
+            /** Detail */
+            detail: string | null;
+            /** Error Code */
+            error_code: string | null;
+            /** Judge Confidence Kind */
+            judge_confidence_kind: string | null;
+            /** Evaluated At */
+            evaluated_at: string | null;
+            /** Resolution */
+            resolution: string;
+            /** Resolution Reason */
+            resolution_reason: string | null;
+            /** Resolved At */
+            resolved_at: string | null;
+            /** Resolved By */
+            resolved_by: string | null;
+        };
         /** RunEventItem */
         RunEventItem: {
             /** Seq */
@@ -24404,6 +24518,67 @@ export interface components {
             field: string;
             /** Message */
             message: string;
+        };
+        /** VariantBatchDetailResponse */
+        VariantBatchDetailResponse: {
+            /** Batch Id */
+            batch_id: string;
+            /** Name */
+            name: string;
+            /** Pipeline Id */
+            pipeline_id: string;
+            /** Pipeline Name */
+            pipeline_name: string | null;
+            /** Status */
+            status: string;
+            /** Created At */
+            created_at: string;
+            /** Updated At */
+            updated_at: string;
+            /** Runs */
+            runs: components["schemas"]["VariantBatchRunResponse"][];
+        };
+        /** VariantBatchRunEvalResponse */
+        VariantBatchRunEvalResponse: {
+            /** Eval Id */
+            eval_id: string;
+            /** Node Id */
+            node_id: string | null;
+            /** Passed */
+            passed: boolean;
+            /** Score */
+            score: number | null;
+            /** Detail */
+            detail: string | null;
+        };
+        /** VariantBatchRunResponse */
+        VariantBatchRunResponse: {
+            /** Run Id */
+            run_id: string;
+            /** Variant Name */
+            variant_name: string;
+            /** Snapshot Label */
+            snapshot_label: string | null;
+            /** Input Label */
+            input_label: string | null;
+            /** Run Status */
+            run_status: string;
+            /** Pass Rate */
+            pass_rate: number | null;
+            /** Total Cost Usd */
+            total_cost_usd: number | null;
+            /** Total Tokens */
+            total_tokens: number | null;
+            /** Node Token Usage */
+            node_token_usage: {
+                [key: string]: unknown;
+            } | null;
+            /** Eval Results */
+            eval_results: components["schemas"]["VariantBatchRunEvalResponse"][];
+            /** Node Outputs */
+            node_outputs: {
+                [key: string]: unknown;
+            } | null;
         };
         /** VariantDef */
         VariantDef: {
@@ -37833,9 +38008,9 @@ export interface operations {
     };
     evidence_pack_endpoint_api_v1_admin_audit_evidence_pack_get: {
         parameters: {
-            query?: {
-                /** @description Optional run id to name in the pack manifest */
-                run_id?: string | null;
+            query: {
+                /** @description Run id whose signed evidence pack to export */
+                run_id: string;
                 _fresh?: boolean;
             };
             header?: never;
@@ -37850,9 +38025,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    };
+                    "application/json": components["schemas"]["EvidencePackResponse"];
                 };
             };
             /** @description Validation Error */
@@ -37883,9 +38056,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    };
+                    "application/json": components["schemas"]["EvidenceVerificationKeyResponse"];
                 };
             };
             /** @description Validation Error */
@@ -42988,9 +43159,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    };
+                    "application/json": components["schemas"]["RunEvalListResponse"];
                 };
             };
             /** @description Validation Error */
@@ -46684,7 +46853,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": unknown;
+                    "application/json": components["schemas"]["VariantBatchDetailResponse"];
                 };
             };
             /** @description Validation Error */
@@ -46721,9 +46890,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    };
+                    "application/json": components["schemas"]["FeedbackCreatedResponse"];
                 };
             };
             /** @description Validation Error */

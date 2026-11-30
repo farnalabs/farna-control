@@ -190,8 +190,11 @@ async def test_template_crud_filters_type_category_search_and_preview(
     assert page.total == 1
     assert page.items[0].id == matching.id
     assert page.has_more is False
-    assert await get_template(rls_session, matching.id) is matching
-    assert await get_template(rls_session, other_type.id) is None
+    assert await get_template(rls_session, matching.id, org_id=test_org) is matching
+    assert await get_template(rls_session, other_type.id, org_id=test_org) is None
+    # FAR-2928: the explicit organisation predicate (not RLS) also rejects a
+    # real row looked up under a different organisation.
+    assert await get_template(rls_session, matching.id, org_id=uuid.uuid4()) is None
     assert _agent_count_from_content(matching.content_json) == 1
     assert _agent_count_from_content({}) == 0
     assert _preview_data_from_content(matching.content_json) == {
