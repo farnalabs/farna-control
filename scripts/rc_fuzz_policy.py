@@ -174,9 +174,7 @@ def render_report(pass_name: str, findings: Sequence[Finding], status_tally: Map
         lines.append("")
         lines.append("Result: FINDINGS")
     else:
-        lines.append("Distinct findings: 0")
-        lines.append("")
-        lines.append("Result: CLEAN")
+        lines.extend(["Distinct findings: 0", "", "Result: CLEAN"])
     lines.append("")
     lines.append("Status tally (every recorded response):")
     if status_tally:
