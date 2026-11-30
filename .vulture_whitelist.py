@@ -186,6 +186,10 @@ __all__ = [
     "clear_default_rule_tombstone",
     "restore_default_alert_rules_for_org",
     "record_settings_warning",
+    # FAR-2704: clears the process-local terminal-sample memo. Production never
+    # resets it (it is bounded and keyed by run id); tests call it between cases
+    # so one emission cannot suppress another's.
+    "reset_terminal_sample_memo",
     # --- Reporting / polling / scheduler helpers referenced only by tests ---
     "_set_test_engine",
     "_fire_scheduled_report",

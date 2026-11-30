@@ -1,0 +1,382 @@
+# Grafana unified-alerting provisioning - Farnalabs-operated SLOs only.
+#
+# Scope (FAR-2704): these rules are for the Farnalabs-operated deployments
+# (staging-control.farna.dev and control.farna.dev) ONLY. The product itself is
+# self-hosted and air-gap capable; no customer instance reports here and nothing
+# in this file is required to run Modulo. Every rule carries
+# `scope: farnalabs-operated` so a shared receiver can filter on it.
+#
+# Two SLOs, each with a fast and a slow multi-window burn-rate rule:
+#
+#   1. run-success-rate   99.0% of terminal runs succeed       (budget 1.00%)
+#        fast: 1h/5m  at 14.4x burn  (2% of the 30d budget in 1h)
+#        slow: 6h/30m at  6.0x burn  (5% of the 30d budget in 6h)
+#   2. run-queue-wait     95.0% of runs start within 50s      (budget 5.00%)
+#        fast: 1h/5m  at 14.4x burn
+#        slow: 6h/30m at  6.0x burn
+#
+# Each burn-rate rule computes the ELEMENT-WISE MINIMUM of its short and long
+# window (PromQL has no min over two vectors, so `(short < long) or long`), and
+# its `condition` points at the `threshold` expression node that compares that
+# minimum against 14.4x / 6x. Pointing `condition` at the raw query instead
+# would fire on any non-zero value and never use the threshold node.
+#
+# Error-budget policy and the runbook live in docs/observability.md.
+#
+# To provision, mount this directory as an alerting provisioning path:
+#   ./configs/grafana/alerting:/etc/grafana/provisioning/alerting
+# (the bundled local stack mounts datasources + dashboards only; adding the
+# alerting mount is an operator step, documented in docs/observability.md).
+apiVersion: 1
+
+groups:
+  - orgId: 1
+    name: farnalabs-slo-burn-rate
+    folder: Farna Control SLOs
+    interval: 1m
+    rules:
+      # ---------------------------------------------------------------- SLO 1
+      - uid: modulo-slo-run-success-fast
+        title: Run success rate - fast burn (1h / 5m)
+        condition: threshold
+        data:
+          - refId: burnrate
+            relativeTimeRange:
+              from: 3900
+              to: 0
+            datasourceUid: prometheus
+            model:
+              datasource:
+                type: prometheus
+                uid: prometheus
+              editorMode: code
+              expr: |
+                (
+                  (((sum(rate(modulo_runs_total{status="error"}[5m])) or vector(0)) / sum(rate(modulo_runs_total[5m]))) / 0.01)
+                  <
+                  (((sum(rate(modulo_runs_total{status="error"}[1h])) or vector(0)) / sum(rate(modulo_runs_total[1h]))) / 0.01)
+                )
+                or
+                (((sum(rate(modulo_runs_total{status="error"}[1h])) or vector(0)) / sum(rate(modulo_runs_total[1h]))) / 0.01)
+              instant: true
+              intervalMs: 1000
+              legendFormat: burn-rate
+              range: false
+              refId: burnrate
+          - refId: threshold
+            datasourceUid: __expr__
+            model:
+              conditions:
+                - evaluator:
+                    params:
+                      - 14.4
+                    type: gt
+                  operator:
+                    type: and
+                  query:
+                    params:
+                      - burnrate
+                  reducer:
+                    params: []
+                    type: last
+                  type: query
+              datasource:
+                type: __expr__
+                uid: __expr__
+              expression: burnrate
+              intervalMs: 1000
+              refId: threshold
+              type: threshold
+        noDataState: NoData
+        execErrState: Error
+        for: 5m
+        labels:
+          severity: critical
+          slo: run-success-rate
+          slo_window: 1h-5m
+          scope: farnalabs-operated
+        annotations:
+          summary: Run success rate is burning the 99% budget at >14.4x (fast window)
+          description: >-
+            1.0% of the 30-day error budget is being consumed in under 1 hour for
+            the Farnalabs-operated deployments. Check the failing runs and the
+            deploy that preceded them.
+          runbook_url: https://github.com/farnalabs/farna-control/blob/main/docs/observability.md#run-success-rate
+        isPaused: false
+
+      - uid: modulo-slo-run-success-slow
+        title: Run success rate - slow burn (6h / 30m)
+        condition: threshold
+        data:
+          - refId: burnrate
+            relativeTimeRange:
+              from: 22200
+              to: 0
+            datasourceUid: prometheus
+            model:
+              datasource:
+                type: prometheus
+                uid: prometheus
+              editorMode: code
+              expr: |
+                (
+                  (((sum(rate(modulo_runs_total{status="error"}[30m])) or vector(0)) / sum(rate(modulo_runs_total[30m]))) / 0.01)
+                  <
+                  (((sum(rate(modulo_runs_total{status="error"}[6h])) or vector(0)) / sum(rate(modulo_runs_total[6h]))) / 0.01)
+                )
+                or
+                (((sum(rate(modulo_runs_total{status="error"}[6h])) or vector(0)) / sum(rate(modulo_runs_total[6h]))) / 0.01)
+              instant: true
+              intervalMs: 1000
+              legendFormat: burn-rate
+              range: false
+              refId: burnrate
+          - refId: threshold
+            datasourceUid: __expr__
+            model:
+              conditions:
+                - evaluator:
+                    params:
+                      - 6
+                    type: gt
+                  operator:
+                    type: and
+                  query:
+                    params:
+                      - burnrate
+                  reducer:
+                    params: []
+                    type: last
+                  type: query
+              datasource:
+                type: __expr__
+                uid: __expr__
+              expression: burnrate
+              intervalMs: 1000
+              refId: threshold
+              type: threshold
+        noDataState: NoData
+        execErrState: Error
+        for: 30m
+        labels:
+          severity: warning
+          slo: run-success-rate
+          slo_window: 6h-30m
+          scope: farnalabs-operated
+        annotations:
+          summary: Run success rate is burning the 99% budget at >6x (slow window)
+          description: >-
+            5% of the 30-day error budget is being consumed in 6 hours for the
+            Farnalabs-operated deployments. This is the sustained-error signal;
+            the fast window pages sooner.
+          runbook_url: https://github.com/farnalabs/farna-control/blob/main/docs/observability.md#run-success-rate
+        isPaused: false
+
+      # ---------------------------------------------------------------- SLO 2
+      # The 95%-within-50s target reads the queue-wait histogram's le="50"
+      # bucket. 50s is one of the default explicit histogram boundaries, so the
+      # selector is always populated; a custom bucket layout must keep it.
+      - uid: modulo-slo-queue-wait-fast
+        title: p95 queue wait - fast burn (1h / 5m)
+        condition: threshold
+        data:
+          - refId: burnrate
+            relativeTimeRange:
+              from: 3900
+              to: 0
+            datasourceUid: prometheus
+            model:
+              datasource:
+                type: prometheus
+                uid: prometheus
+              editorMode: code
+              expr: |
+                (
+                  (((1 - (sum(rate(modulo_run_queue_wait_seconds_bucket{le="50"}[5m])) / sum(rate(modulo_run_queue_wait_seconds_count[5m])))) or vector(0)) / 0.05)
+                  <
+                  (((1 - (sum(rate(modulo_run_queue_wait_seconds_bucket{le="50"}[1h])) / sum(rate(modulo_run_queue_wait_seconds_count[1h])))) or vector(0)) / 0.05)
+                )
+                or
+                (((1 - (sum(rate(modulo_run_queue_wait_seconds_bucket{le="50"}[1h])) / sum(rate(modulo_run_queue_wait_seconds_count[1h])))) or vector(0)) / 0.05)
+              instant: true
+              intervalMs: 1000
+              legendFormat: burn-rate
+              range: false
+              refId: burnrate
+          - refId: threshold
+            datasourceUid: __expr__
+            model:
+              conditions:
+                - evaluator:
+                    params:
+                      - 14.4
+                    type: gt
+                  operator:
+                    type: and
+                  query:
+                    params:
+                      - burnrate
+                  reducer:
+                    params: []
+                    type: last
+                  type: query
+              datasource:
+                type: __expr__
+                uid: __expr__
+              expression: burnrate
+              intervalMs: 1000
+              refId: threshold
+              type: threshold
+        noDataState: NoData
+        execErrState: Error
+        for: 5m
+        labels:
+          severity: critical
+          slo: run-queue-wait
+          slo_window: 1h-5m
+          scope: farnalabs-operated
+        annotations:
+          summary: p95 queue wait is burning the 95%-within-50s budget at >14.4x (fast window)
+          description: >-
+            Runs are sitting in the claim queue far longer than the SLO allows.
+            Check worker liveness, sandbox concurrency and the SAQ queue depth.
+          runbook_url: https://github.com/farnalabs/farna-control/blob/main/docs/observability.md#run-queue-wait
+        isPaused: false
+
+      - uid: modulo-slo-queue-wait-slow
+        title: p95 queue wait - slow burn (6h / 30m)
+        condition: threshold
+        data:
+          - refId: burnrate
+            relativeTimeRange:
+              from: 22200
+              to: 0
+            datasourceUid: prometheus
+            model:
+              datasource:
+                type: prometheus
+                uid: prometheus
+              editorMode: code
+              expr: |
+                (
+                  (((1 - (sum(rate(modulo_run_queue_wait_seconds_bucket{le="50"}[30m])) / sum(rate(modulo_run_queue_wait_seconds_count[30m])))) or vector(0)) / 0.05)
+                  <
+                  (((1 - (sum(rate(modulo_run_queue_wait_seconds_bucket{le="50"}[6h])) / sum(rate(modulo_run_queue_wait_seconds_count[6h])))) or vector(0)) / 0.05)
+                )
+                or
+                (((1 - (sum(rate(modulo_run_queue_wait_seconds_bucket{le="50"}[6h])) / sum(rate(modulo_run_queue_wait_seconds_count[6h])))) or vector(0)) / 0.05)
+              instant: true
+              intervalMs: 1000
+              legendFormat: burn-rate
+              range: false
+              refId: burnrate
+          - refId: threshold
+            datasourceUid: __expr__
+            model:
+              conditions:
+                - evaluator:
+                    params:
+                      - 6
+                    type: gt
+                  operator:
+                    type: and
+                  query:
+                    params:
+                      - burnrate
+                  reducer:
+                    params: []
+                    type: last
+                  type: query
+              datasource:
+                type: __expr__
+                uid: __expr__
+              expression: burnrate
+              intervalMs: 1000
+              refId: threshold
+              type: threshold
+        noDataState: NoData
+        execErrState: Error
+        for: 30m
+        labels:
+          severity: warning
+          slo: run-queue-wait
+          slo_window: 6h-30m
+          scope: farnalabs-operated
+        annotations:
+          summary: p95 queue wait is burning the 95%-within-50s budget at >6x (slow window)
+          description: >-
+            Sustained queue-wait degradation across 6 hours. Investigate worker
+            capacity and whether runs are being claimed but not started.
+          runbook_url: https://github.com/farnalabs/farna-control/blob/main/docs/observability.md#run-queue-wait
+        isPaused: false
+
+      # ------------------------------------------------------- ZERO TRAFFIC
+      # The burn-rate rules above use `... or vector(0)` on the numerator, so a
+      # HEALTHY system evaluates to burn 0 instead of NoData. That fix alone
+      # would make a DEAD system indistinguishable from a healthy one (both
+      # non-alerting), so this rule covers the case the burn rules cannot: no
+      # terminal runs at all. It also fires on absent data (`noDataState:
+      # Alerting`), which is exactly the "collector or scraper died" signal.
+      - uid: modulo-slo-run-traffic-zero
+        title: No terminal pipeline runs in 30m (traffic or telemetry outage)
+        condition: threshold
+        data:
+          - refId: traffic
+            relativeTimeRange:
+              from: 3900
+              to: 0
+            datasourceUid: prometheus
+            model:
+              datasource:
+                type: prometheus
+                uid: prometheus
+              editorMode: code
+              # `or vector(0)` turns "no series" into an explicit 0 so the
+              # threshold below has a value to compare; absence is still caught
+              # by noDataState.
+              expr: sum(rate(modulo_runs_total[30m])) or vector(0)
+              instant: true
+              intervalMs: 1000
+              legendFormat: runs-per-second
+              range: false
+              refId: traffic
+          - refId: threshold
+            datasourceUid: __expr__
+            model:
+              conditions:
+                - evaluator:
+                    params:
+                      - 0.0001
+                    type: lt
+                  operator:
+                    type: and
+                  query:
+                    params:
+                      - traffic
+                  reducer:
+                    params: []
+                    type: last
+                  type: query
+              datasource:
+                type: __expr__
+                uid: __expr__
+              expression: traffic
+              intervalMs: 1000
+              refId: threshold
+              type: threshold
+        noDataState: Alerting
+        execErrState: Error
+        for: 15m
+        labels:
+          severity: critical
+          slo: run-traffic
+          scope: farnalabs-operated
+        annotations:
+          summary: No terminal pipeline runs have been recorded in 30 minutes
+          description: >-
+            Either the Farnalabs-operated deployment stopped executing runs, or
+            the metrics path is dead (collector, Prometheus scrape, or the
+            worker's OTLP exporter). Both make the run-success SLO unevaluable,
+            so this pages rather than reporting a false healthy green.
+          runbook_url: https://github.com/farnalabs/farna-control/blob/main/docs/observability.md#zero-traffic
+        isPaused: false

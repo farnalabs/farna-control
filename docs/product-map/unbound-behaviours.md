@@ -10,7 +10,7 @@ the stale-entry check until the entry is removed from the baseline.
 A behaviour whose intended test genuinely does not exist is a real coverage gap, not a
 paperwork gap. Write the test and bind it; do not delete the behaviour.
 
-Bound today: 572 of 924 ticked behaviours (184 node, 146 feature, 242 module strength).
+Bound today: 584 of 924 ticked behaviours (196 node, 146 feature, 242 module strength).
 Weak bindings (module-only): 242. This count is ratcheted shrink-only in the baseline.
 
 ## docs/product-map/admin/org.md
@@ -375,35 +375,6 @@ Derived status: `partial`
 - `runtime-provider-core-12` - `read_log_tail` (FAR-1050 R1): bounded tail read (`max_bytes` newest-end
   - why: behaviour text names no test; only code paths (or nothing) are cited
 - `runtime-provider-core-13` - `apply_isolation` + the frozen `IsolationPolicy` carrier (FAR-1050 R3): the
-  - why: behaviour text names no test; only code paths (or nothing) are cited
-
-## docs/product-map/core/secrets-backend.md
-
-Derived status: `partial`
-
-- `secrets-backend-01` - ``SecretsBackend`` ABC with async ``get_secret`` / ``set_secret`` /
-  - why: behaviour text names no test; only code paths (or nothing) are cited
-- `secrets-backend-02` - Secret keys are validated / normalized (non-empty string, stripped) -
-  - why: behaviour text names no test; only code paths (or nothing) are cited
-- `secrets-backend-03` - Factory ``create_secrets_backend`` selects the backend from
-  - why: behaviour text names no test; only code paths (or nothing) are cited
-- `secrets-backend-04` - External backends (``vault`` / ``aws``) are available on ALL tiers with
-  - why: behaviour text names no test; only code paths (or nothing) are cited
-- `secrets-backend-05` - ``fernet`` backend encrypts values with ``cryptography.fernet.Fernet``
-  - why: behaviour text names no test; only code paths (or nothing) are cited
-- `secrets-backend-06` - ``fernet`` backend is RLS-aware - reads the organization id from the
-  - why: behaviour text names no test; only code paths (or nothing) are cited
-- `secrets-backend-07` - ``set_secret`` upserts under ``(organisation_id, key)`` with a
-  - why: behaviour text names no test; only code paths (or nothing) are cited
-- `secrets-backend-08` - ``get_secret`` retrieves and decrypts; a stored value the current key
-  - why: behaviour text names no test; only code paths (or nothing) are cited
-- `secrets-backend-09` - Invalid Fernet keys surface a friendly config ``ValueError`` at
-  - why: behaviour text names no test; only code paths (or nothing) are cited
-- `secrets-backend-10` - ``vault`` / ``aws`` backends call out synchronously via ``run_sync``
-  - why: behaviour text names no test; only code paths (or nothing) are cited
-- `secrets-backend-11` - Implementations never log or leak secret values in exceptions,
-  - why: behaviour text names no test; only code paths (or nothing) are cited
-- `secrets-backend-12` - ``fernet_rotation`` - no-downtime key rotation: ``decrypt_with_fallback``
   - why: behaviour text names no test; only code paths (or nothing) are cited
 
 ## docs/product-map/core/ssrf.md
@@ -960,7 +931,7 @@ Every clean binding is one of three strengths:
 - `feature` - a registered BDD feature file whose scenarios execute; scenario-level proof.
 - `module` - the test module as a whole; the weak form, tolerated while backfilling.
 
-Node: 184  Feature: 146  Module (weak): 242
+Node: 196  Feature: 146  Module (weak): 242
 
 ### Weak (module-only) bindings
 

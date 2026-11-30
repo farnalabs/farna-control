@@ -13,6 +13,10 @@ the two sweeps cannot drift:
 * the compensating daily fact runs UNCONDITIONALLY (a refs-less run still gets
   its fact — a no-refs early return here would silently drop the sweep's
   analytics row, the F3 bug the pre-extraction ``run_admission`` copy had);
+* the terminal run's SLO sample is emitted (FAR-2704) — the raw sweep UPDATEs
+  never run ``finalize_cost``, so without it the heartbeat-stale,
+  never_dispatched, queue-expired, worker-orphaned and zero-progress failures
+  never reach the error-ratio SLO;
 * the terminalisation is recorded on the org's audit chain with a SYSTEM actor
   (FAR-1549) — a run failed by a background sweep is a state change no request
   ever saw, so without this the chain shows nothing where an operator expects
@@ -193,6 +197,35 @@ async def record_terminal_failed_fact(
         _log.warning("run_terminal_advance.facts_advance_failed run=%s", run_id, exc_info=True)
 
 
+async def _emit_terminal_run_telemetry(
+    async_engine: AsyncEngine,
+    run_id: uuid.UUID,
+    org_id: uuid.UUID,
+) -> None:
+    """Post-commit SLO telemetry for a run a raw sweep writer terminalised (FAR-2704).
+
+    The sweeps in ``pipeline_execution`` / ``run_admission`` end runs with a raw
+    ``UPDATE runs`` that never runs ``finalize_cost``, so without this emission
+    the heartbeat-stale-past-budget, never_dispatched, queue.expired,
+    worker_orphaned and zero-progress failures are invisible to the error-ratio
+    SLO and never re-derive the pending-HITL gauge. The terminal UPDATE has
+    already committed, so this opens its own RLS-scoped session (the
+    ``record_terminal_failed_fact`` shape) and re-selects the row. The status is
+    taken from that re-selected row. The emission is memo-idempotent per run id,
+    so a run a later finalise also reaches still counts exactly once.
+    FAIL-OPEN: telemetry must never fail the sweep that already ended the run.
+    """
+    try:
+        from farna.core.cost_controller.finalize import emit_terminal_run_telemetry_for_id
+
+        factory = async_sessionmaker(async_engine, expire_on_commit=False, autobegin=False)
+        await emit_terminal_run_telemetry_for_id(factory, run_id, org_id)
+    except asyncio.CancelledError:
+        raise
+    except Exception:
+        _log.warning("run_terminal_advance.telemetry_failed run=%s", run_id, exc_info=True)
+
+
 async def advance_terminalised_run(
     async_engine: AsyncEngine,
     run_id: uuid.UUID,
@@ -201,12 +234,13 @@ async def advance_terminalised_run(
     source: str,
     status: str = "failed",
 ) -> None:
-    """Advance a terminalised sweep run's journeys, fact and audit record.
+    """Advance a terminalised sweep run's journeys, facts, audit and telemetry.
 
     ``status`` is the terminal status the journey advance sees (FAR-1883: a
     queue-expired run is a SUPERSESSION - ``rejected`` - so it must never
-    increment a journey's failed ``run_count``). The daily fact is derived from
-    the re-selected run row, so it always carries the row's real status.
+    increment a journey's failed ``run_count``). The daily fact and the SLO
+    sample are derived from the re-selected run row, so they always carry the
+    row's real status.
 
     The single orchestration shared by ``pipeline_execution``'s legacy
     stale-run sweep and ``run_admission``'s FAR-604 slot-reconciliation sweep
@@ -217,13 +251,14 @@ async def advance_terminalised_run(
     compensating-fact contract (FAR-162, P6') does not depend on the run
     carrying work-item refs (F3). Each half is fail-open per run.
 
-    Finally the terminalisation is recorded on the org's audit chain
-    (FAR-1549) with the caller's ``source`` as the ``actor_source`` — the raw
-    terminal UPDATEs above run with no request principal in scope, so the
-    event carries the SYSTEM actor instead of an invented user. The append
-    re-selects the run and only records it when the terminal status really
-    landed, so a sweep transaction that rolled back after the id was
-    collected cannot produce a phantom event.
+    Then the SLO telemetry is emitted (:func:`_emit_terminal_run_telemetry`,
+    FAR-2704) so the swept failures reach the error-ratio SLO, and finally the
+    terminalisation is recorded on the org's audit chain (FAR-1549) with the
+    caller's ``source`` as the ``actor_source`` — the raw terminal UPDATEs above
+    run with no request principal in scope, so the event carries the SYSTEM
+    actor instead of an invented user. The append re-selects the run and only
+    records it when the terminal status really landed, so a sweep transaction
+    that rolled back after the id was collected cannot produce a phantom event.
     """
     await advance_journeys_from_stored_refs(async_engine, str(run_id), str(org_id), status)
     try:
@@ -232,6 +267,7 @@ async def advance_terminalised_run(
         raise
     except Exception:
         _log.warning("run_terminal_advance.terminal_facts_failed run=%s", run_id, exc_info=True)
+    await _emit_terminal_run_telemetry(async_engine, run_id, org_id)
     try:
         from farna.core.audit_logger.background import record_run_state_change_audits
 
