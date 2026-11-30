@@ -390,6 +390,29 @@ describe('design-system conformance guard (FAR-2710)', () => {
     expect(counts.primevue_badge).toBe(1)
   })
 
+  it('returns stable per-file counts across repeated calls reusing the shared global patterns', () => {
+    // The detectors share module-level global regexes. A shared pattern whose
+    // scan position is not reset would under-count on a second pass, so pin that
+    // counting the same source twice yields identical, non-zero results.
+    const source = [
+      '<template>',
+      '<button type="button">Save</button>',
+      '<input v-model="value" />',
+      '</template>',
+      '<script setup lang="ts">',
+      "import Dialog from 'primevue/dialog'",
+      "import Badge from 'primevue/badge'",
+      '</script>',
+    ].join('\n')
+    const first = countPatterns(source)
+    const second = countPatterns(source)
+    expect(second).toEqual(first)
+    expect(first.raw_button).toBe(1)
+    expect(first.raw_input).toBe(1)
+    expect(first.raw_dialog).toBe(1)
+    expect(first.primevue_badge).toBe(1)
+  })
+
   it('reads both double- and single-quoted class attributes', () => {
     // Both quote styles are valid SFC markup, so a card shell or header written
     // with single quotes must still be tokenized and counted.
