@@ -479,8 +479,10 @@ mutation transaction, including the clone's separate-connection step-(a)
 
 | Variable | Required | Default | Description |
 |----------|----------|---------|-------------|
-| `FARNA_CONTROL_TELEMETRY_ENABLED` | No | `false` | Enable OpenTelemetry instrumentation |
-| `OTEL_EXPORTER_OTLP_ENDPOINT` | No | – | OTel gRPC exporter endpoint (e.g. `http://otel-collector:4317`) |
+| `FARNA_CONTROL_TELEMETRY_ENABLED` | No | `false` | Enable OpenTelemetry instrumentation (stdout span exporter; still exports nothing off-box on its own) |
+| `FARNA_CONTROL_OTLP_TRACES_ENDPOINT` | No | – | **OTLP/HTTP** collector endpoint (e.g. `http://otel-collector:4318/v1/traces`, port **4318**). When set it installs a real `TracerProvider` AND `MeterProvider` in both the API and the SAQ worker; empty installs neither. Honors `.env` (read through the Pydantic setting, not only `os.environ`). |
+| `OTEL_EXPORTER_OTLP_ENDPOINT` | No | – | Standard OTel spelling of the same **OTLP/HTTP** endpoint, used as a fallback. Do NOT point this at a gRPC endpoint (`:4317`): the shipped exporters are the HTTP/protobuf ones. |
+| `OTEL_EXPORTER_OTLP_METRICS_ENDPOINT` | No | – | Metrics-only override; falls back to `FARNA_CONTROL_OTLP_TRACES_ENDPOINT` (one collector port serves both signals) |
 | `FARNA_CONTROL_OTEL_SERVICE_NAME` | No | `modulo` | OTel service name attribute |
 | `FARNA_CONTROL_SLOW_CALLBACK_WARN_MS` | No | `0` | When greater than `0` (milliseconds), process startup arms asyncio's slow-callback warning at this threshold and starts a low-frequency sampler that records the loop thread's stack, so the readiness stall log can name the blocking callback (`file:line`) - the FAR-1439 class where a synchronous call freezes the event loop and starves every async DB op at once. `0` (the default) is a zero-cost no-op. |
 

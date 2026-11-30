@@ -45,6 +45,7 @@
       },
       {
         "name": "model",
+        "label": "cost component",
         "type": "query",
         "datasource": { "type": "prometheus", "uid": "$datasource" },
         "query": "label_values(modulo_cost_usd_total{cost_org_id=~\"$org\", cost_pipeline_id=~\"$pipeline\"}, cost_model_id)",
@@ -89,7 +90,7 @@
     },
     {
       "id": 2,
-      "title": "Spend by Model",
+      "title": "Spend by Cost Component",
       "type": "piechart",
       "datasource": { "type": "prometheus", "uid": "$datasource" },
       "gridPos": { "h": 8, "w": 12, "x": 12, "y": 0 },

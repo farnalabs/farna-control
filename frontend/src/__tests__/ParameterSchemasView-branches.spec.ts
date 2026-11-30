@@ -11,7 +11,7 @@
  * Setup comes from ./helpers/parameterSchemasViewHarness (shared with
  * ParameterSchemasView.spec.ts, which owns the rendering/tab-flow half).
  */
-import { describe, it, expect, vi, beforeEach } from 'vitest'
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import type { Mock } from 'vitest'
 
 vi.mock('../lib/api/client', () => ({
@@ -39,9 +39,24 @@ import {
   switchTab,
 } from './helpers/parameterSchemasViewHarness'
 
+// PrimeVue's TabList schedules a bare `setTimeout(updateInkBar, 150)` in
+// mounted() and never cancels it in beforeUnmount (primevue/tablist). Under the
+// real clock that timer outlives this file and fires after Vitest has torn the
+// jsdom globals down, surfacing as an unhandled
+// `ReferenceError: HTMLElement is not defined` that fails the whole job while
+// every assertion passes. Faking only the timeout pair keeps the timer on a
+// clock this file owns (setImmediate stays real, so `flush()` still resolves)
+// and the afterEach drops it, so it can never run once a test has ended - no
+// wall-clock wait, no dependence on machine speed or worker count.
 beforeEach(() => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
   vi.clearAllMocks()
   mockGet()
+})
+
+afterEach(() => {
+  vi.clearAllTimers()
+  vi.useRealTimers()
 })
 
 // ── parameters?.length ?? 0 with undefined ──────────────────────────────

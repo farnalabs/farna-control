@@ -381,6 +381,16 @@ CONTRACT_SAMPLED_ROUTES: tuple[dict[str, str], ...] = (
         "operation_id": "list_run_evals_api_v1_runs__run_id__evals_get",
     },
     {
+        "path": "/api/v1/libraries/{primitive_id}/adapt",
+        "method": "post",
+        "operation_id": "copy_to_adapt_endpoint_api_v1_libraries__primitive_id__adapt_post",
+    },
+    {
+        "path": "/api/v1/registry/primitives/{slug}/download",
+        "method": "post",
+        "operation_id": "download_registry_primitive_endpoint_api_v1_registry_primitives__slug__download_post",
+    },
+    {
         # FAR-2960 added the tracker event intake route. A live call needs a
         # seeded trigger with a provider secret and a signed body, so the wire
         # shape is pinned deterministically against ``TrackerIntakeResponse``.
@@ -599,6 +609,61 @@ SAMPLE_PAYLOADS: dict[str, Any] = {
         "accepted": 0,
         "rejected": 0,
         "unmatched": 0,
+    },
+    # FAR-1784 contract-only samples for the air-gap import guard on the adapt
+    # and registry-download routes (each returns ``LibraryPrimitiveResponse`` /
+    # ``PullResponse`` on success; the guard only affects the refusal arm).
+    "/api/v1/libraries/{primitive_id}/adapt": {
+        "id": "00000000-0000-0000-0000-000000000040",
+        "organisation_id": "00000000-0000-0000-0000-000000000001",
+        "source": "registry",
+        "primitive_type": "integration",
+        "name": "Example Field Mapping",
+        "slug": "example-field-mapping",
+        "description": "Adapted by the contract round-trip",
+        "author": "example",
+        "version": "1.0",
+        "tags": [],
+        "content_json": {},
+        "source_url": None,
+        "forked_from": None,
+        "checksum": None,
+        "ed25519_signature": None,
+        "verified": None,
+        "trust_tier": None,
+        "tier": "native",
+        "download_count": None,
+        "average_rating": None,
+        "review_count": None,
+        "owner_team_id": None,
+        "visibility": "org",
+        "created_by": None,
+        "auto_update": True,
+        "status": None,
+        "manifest_pins": None,
+        "trust_header": None,
+        "created_at": "2026-01-02T03:04:05Z",
+        "updated_at": "2026-01-02T03:04:05Z",
+    },
+    "/api/v1/registry/primitives/{slug}/download": {
+        "entry": {
+            "author": "example",
+            "name": "Example Field Mapping",
+            "slug": "example-field-mapping",
+            "version": "1.0",
+            "primitive_type": "integration",
+            "description": "Downloaded by the contract round-trip",
+            "tags": [],
+            "content_json": {},
+            "checksum_sha256": "a" * 64,
+            "ed25519_signature_hex": "b" * 128,
+            "signing_key_fingerprint": "c" * 16,
+            "publisher_status": "community",
+            "published_at": "2026-01-02T03:04:05Z",
+            "download_count": 0,
+        },
+        "verified": True,
+        "integrity_ok": True,
     },
     "/api/v1/environment-profiles": {
         "id": "00000000-0000-0000-0000-000000000020",

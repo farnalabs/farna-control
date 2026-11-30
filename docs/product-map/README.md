@@ -284,6 +284,7 @@ Fresh entries for these features are added to the graph below as behavior tracke
 ### Admin
 - **feat-teams** - Users, teams, and role-based access - routes: `/settings/teams`, `/admin/users`
 - **feat-org** - Organization settings (Feature Flags deferred from the MVP nav – hidden via private_preview; see FAR-548) - routes: `/admin/org`
+- **feat-air-gap** - Read-only air-gap readiness report over the curated in-perimeter registry - routes: `/admin/air-gap`
 - **feat-sso** - Single sign-on (SSO) - routes: `/settings/sso`
 - **feat-plugins** - Plugin registry (deferred from the MVP nav – hidden via private_preview; see FAR-544). Supports connector, model-backend, eval, and schema-type entry point groups via `farna.connectors`, `farna.model_backends`, `modulo.evals`, and `modulo.schema_types` - routes: `/admin/plugins`
 - **feat-audit** - Audit trail and audit log - routes: `/admin/audit`
@@ -1473,6 +1474,7 @@ Behavior-tracker entries in this directory. Infra-only surfaces (no UI route in
 ### Admin
 - [feat-product-analytics](admin/product-analytics.md) => PRD N/A
 - [feat-plugins](admin/plugins.md) => PRD N/A
+- [feat-air-gap](admin/air-gap.md) => PRD N/A
 
 ### Analytics
 - [feat-analytics](analytics/analytics.md) => PRD N/A
