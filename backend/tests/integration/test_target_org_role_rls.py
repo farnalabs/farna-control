@@ -21,6 +21,8 @@ from sqlalchemy.ext.asyncio import AsyncEngine, async_sessionmaker
 from farna.api.dependencies import require_target_org_role
 from farna.auth.jwt import AuthenticatedPrincipal
 
+pytestmark = pytest.mark.integration
+
 
 def _request(org_id: uuid.UUID) -> MagicMock:
     request = MagicMock()
@@ -56,7 +58,6 @@ async def _seed_operator_account(engine: AsyncEngine, org_id: uuid.UUID) -> uuid
     return account_id
 
 
-@pytest.mark.integration
 @pytest.mark.asyncio
 async def test_a_live_member_can_read_their_own_target_org_under_real_rls(
     app_engine: AsyncEngine,
@@ -81,7 +82,6 @@ async def test_a_live_member_can_read_their_own_target_org_under_real_rls(
     assert outcome.account_id == account_id
 
 
-@pytest.mark.integration
 @pytest.mark.asyncio
 async def test_a_live_member_is_refused_a_foreign_target_org_under_real_rls(
     app_engine: AsyncEngine,
