@@ -57,11 +57,25 @@ async def list_templates(
     return PageResult(items=items, total=total, page=page, page_size=page_size, has_more=has_more)
 
 
-async def get_template(session: AsyncSession, template_id: uuid.UUID) -> LibraryPrimitive | None:
+async def get_template(
+    session: AsyncSession,
+    template_id: uuid.UUID,
+    *,
+    org_id: uuid.UUID,
+) -> LibraryPrimitive | None:
+    # FAR-2928: carry an explicit organisation predicate before any
+    # credential-bearing template content is materialised. Without it a lookup
+    # was scoped by row-level security alone, so a BYPASSRLS / misconfigured-RLS
+    # session could return another organisation's template (and the
+    # from-template route would clone its secrets into the caller's org).
+    # Mirrors ``list_templates`` (FAR-2684). ``org_id`` is keyword-only and
+    # REQUIRED (no ``None`` default) so a future caller cannot silently fall
+    # back to the RLS-only shape.
     result = await session.execute(
         select(LibraryPrimitive).where(
             LibraryPrimitive.id == template_id,
             LibraryPrimitive.primitive_type == TEMPLATE_TYPE,
+            LibraryPrimitive.organisation_id == org_id,
         )
     )
     return result.scalar_one_or_none()
