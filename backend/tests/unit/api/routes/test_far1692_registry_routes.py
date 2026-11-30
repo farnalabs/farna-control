@@ -458,7 +458,7 @@ def test_create_mcp_server_applies_defaults_and_stamps_owner(client: TestClient)
         resp = client.post(SERVERS, json={"name": "plain", "transport": "http"})
     assert resp.status_code == 201
     kwargs = create.call_args.kwargs
-    assert not kwargs["declared_scopes"]
+    assert kwargs["declared_scopes"] == []
     assert kwargs["visibility"] == "org"
     assert kwargs["owner_account_id"] == _USER_ID
     assert kwargs["endpoint"] is None
