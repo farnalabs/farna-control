@@ -217,6 +217,35 @@ ALL_SAMPLED_ROUTES: tuple[dict[str, str], ...] = SAMPLED_ROUTES + CONTRACT_SAMPL
 #: OpenAPI check and the generated-frontend-type check so both contracts are
 #: exercised with the same deterministic shape (no database needed).
 SAMPLE_PAYLOADS: dict[str, dict[str, Any]] = {
+    # CONTRACT-ONLY samples for the FAR-2888 changed handlers. Payloads carry
+    # every required wire key; a created pipeline has no graph yet and the two
+    # node conversions return the graph they just rewrote, so empty lists are
+    # the honest minimal ``PipelineGraphResponse``.
+    "/api/v1/pipelines": {
+        "id": "00000000-0000-0000-0000-000000000030",
+        "organisation_id": "00000000-0000-0000-0000-000000000001",
+        "name": "Contract Roundtrip Pipeline",
+        "description": None,
+        "visibility": "private",
+        "max_concurrent_runs": 1,
+        "lock_wait_timeout_seconds": 30,
+        "node_timeout_seconds": 600,
+        "run_context_defaults": {},
+        # Defaulted fields the generated frontend type marks as required
+        # (openapi-typescript drops ``?`` for a field with an OpenAPI default).
+        "stale_run_timeout_minutes": 30,
+        "retry_policy": {},
+        "circuit_breaker_tripped": False,
+        "run_enabled": True,
+        "snapshot_count": 0,
+        "node_count": 0,
+        "connector_rebind_required": False,
+        "created_by": "00000000-0000-0000-0000-000000000002",
+        "created_at": "2026-01-02T03:04:05Z",
+        "updated_at": "2026-01-02T03:04:05Z",
+    },
+    "/api/v1/pipelines/{pipeline_id}/nodes/{node_id}/convert-to-agent": {"nodes": [], "edges": []},
+    "/api/v1/pipelines/{pipeline_id}/nodes/{node_id}/revert-to-manual": {"nodes": [], "edges": []},
     "/api/v1/me": {
         "user": {"username": "someone"},
         "org": {"org_id": "00000000-0000-0000-0000-000000000001", "org_name": "Org", "settings": {}},
@@ -347,35 +376,6 @@ SAMPLE_PAYLOADS: dict[str, dict[str, Any]] = {
         "created_at": "2026-01-02T03:04:05Z",
         "updated_at": "2026-01-02T03:04:05Z",
     },
-    # CONTRACT-ONLY samples for the FAR-2888 changed handlers. Payloads carry
-    # every required wire key; a created pipeline has no graph yet and the two
-    # node conversions return the graph they just rewrote, so empty lists are
-    # the honest minimal ``PipelineGraphResponse``.
-    "/api/v1/pipelines": {
-        "id": "00000000-0000-0000-0000-000000000030",
-        "organisation_id": "00000000-0000-0000-0000-000000000001",
-        "name": "Contract Roundtrip Pipeline",
-        "description": None,
-        "visibility": "private",
-        "max_concurrent_runs": 1,
-        "lock_wait_timeout_seconds": 30,
-        "node_timeout_seconds": 600,
-        "run_context_defaults": {},
-        # Defaulted fields the generated frontend type marks as required
-        # (openapi-typescript drops ``?`` for a field with an OpenAPI default).
-        "stale_run_timeout_minutes": 30,
-        "retry_policy": {},
-        "circuit_breaker_tripped": False,
-        "run_enabled": True,
-        "snapshot_count": 0,
-        "node_count": 0,
-        "connector_rebind_required": False,
-        "created_by": "00000000-0000-0000-0000-000000000002",
-        "created_at": "2026-01-02T03:04:05Z",
-        "updated_at": "2026-01-02T03:04:05Z",
-    },
-    "/api/v1/pipelines/{pipeline_id}/nodes/{node_id}/convert-to-agent": {"nodes": [], "edges": []},
-    "/api/v1/pipelines/{pipeline_id}/nodes/{node_id}/revert-to-manual": {"nodes": [], "edges": []},
 }
 
 
