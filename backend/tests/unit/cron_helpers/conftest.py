@@ -98,10 +98,22 @@ def _cron_helpers_db_seams(request: pytest.FixtureRequest) -> Any:
     ``_open_factory`` fake, so the handful of tests that deliberately exercise
     the real recorder keep working unchanged.
 
+    The new-run creation path (``create_run``) also calls
+    ``enforce_capacity_gate()``, which measures ``pg_database_size(...)``
+    through ``farna.db.capacity._query_used_bytes`` on the process-wide shared
+    engine. With no Postgres every such call spent seconds in a refused
+    connect (FAR-2704: ``TestCreateRunPauseClassification`` paid ~4 s and one
+    ``ConnectionRefusedError`` per case). ``_query_used_bytes`` returning
+    ``None`` is the module's own "unknown" outcome -- ``db_capacity_status``
+    reports ``used_bytes=0`` / ``capacity_percent=None`` / ``alert_level="ok"``
+    and ``capacity_hard_stop`` treats an unknown percent as safe -- i.e. exactly
+    what the unreachable-DB path already did, minus the connection attempt.
+
     A test that genuinely needs the real production path requests the
     ``allow_real_engine`` fixture; it undoes these patches for that test only.
     """
     import farna.core.cron_helpers as ch
+    from farna.db import capacity as db_capacity
 
     default_patch = pytest.MonkeyPatch()
 
@@ -126,6 +138,14 @@ def _cron_helpers_db_seams(request: pytest.FixtureRequest) -> Any:
 
     default_patch.setattr(ch, "_record_fact_for_terminalized_run", _record_fact_without_real_engine)
     default_patch.setattr(ch, "_emit_terminal_run_telemetry", AsyncMock(name="cron_helpers._emit_terminal_run_telemetry"))
+
+    # Never let ``enforce_capacity_gate`` (reached from ``create_run``) open a
+    # real connection to measure ``pg_database_size``; ``None`` is its own
+    # documented "unknown" result and keeps the gate inert. See the docstring.
+    async def _query_used_bytes_unknown(engine: Any, *args: Any, **kwargs: Any) -> None:
+        return None
+
+    default_patch.setattr(db_capacity, "_query_used_bytes", _query_used_bytes_unknown)
 
     vars(request.node)["_cron_helpers_default_db_seams"] = default_patch
     try:
