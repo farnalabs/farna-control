@@ -31,7 +31,7 @@ bdd:
   - backend/tests/bdd/steps/test_schemas.py
 depends-on:
   - feat-connectors
-status: partial
+status: covered
 ---
 
 # Typed JSON Schemas
@@ -47,12 +47,12 @@ applied migration between versions (`core/schema_registry/*`).
 
 - [x] A schema is created with a name that must be unique within the org – duplicate
       name is 409, cross-org read is 404 (`create.feature`)
-      <!-- behaviour: schemas-01 | tests: none -->
+      <!-- behaviour: schemas-01 | tests: backend/tests/bdd/features/schemas/create.feature -->
 - [x] Create accepts an optional initial `definition_json`; a structurally-invalid
       JSON Schema (Draft 2020-12, the same gate as `/validate` and `/import`) is
       rejected with 422 before any write, and a valid definition seeds the `latest`
       placeholder version so agents have something to pin (`create.feature`)
-      <!-- behaviour: schemas-02 | tests: none -->
+      <!-- behaviour: schemas-02 | tests: backend/tests/bdd/features/schemas/create.feature, backend/tests/unit/api/test_schemas_endpoint.py::test_create_schema_rejects_invalid_initial_definition, backend/tests/unit/api/test_schemas_endpoint.py::test_create_schema_with_valid_initial_definition_seeds_latest_version -->
 - [x] Updating a schema creates a new version rather than mutating in place; versions
       list and per-version retrieval are exposed (`version.feature`)
       <!-- behaviour: schemas-03 | tests: backend/tests/bdd/features/schemas/version.feature -->
@@ -67,7 +67,7 @@ applied migration between versions (`core/schema_registry/*`).
       connector instance's sample records with a default sample limit of 200, detects
       field types and suggests enums for constrained fields, flags rarely-used fields,
       and can be published as a schema version (`schema_inference.feature`)
-      <!-- behaviour: schemas-06 | tests: none -->
+      <!-- behaviour: schemas-06 | tests: backend/tests/bdd/features/schemas/schema_inference.feature -->
 - [x] Migration: `/api/v1/schemas/migrate` dry-runs a plan without mutating data, a
       `/migrate/plan` endpoint previews renames/additions and records `schema_migration_planned`
       audit events, applying a migration transforms data and drops removed fields while
@@ -96,6 +96,19 @@ applied migration between versions (`core/schema_registry/*`).
   model-assisted; there is no purely heuristic fallback inference path.
 
 ## QA History
+- 2026-11-30: **Improve Architecture product-map walk**: bound the three
+  remaining unbound behaviours, so the entry's derived status is now `covered`
+  (matching the manifest). `schemas-01` (unique name 409, cross-org read 404) and
+  `schemas-06` (connector-driven inference with the default sample limit, type
+  detection, enum suggestions, rare-field flagging and publish) are proven by the
+  registered `create.feature` and `schema_inference.feature` scenarios;
+  `schemas-02` (optional initial definition, 422 on an invalid Draft 2020-12
+  schema before any write, valid definition seeds the `latest` placeholder) is
+  proven by `create.feature` plus
+  `test_create_schema_rejects_invalid_initial_definition` and
+  `test_create_schema_with_valid_initial_definition_seeds_latest_version`. No
+  product code changed.
+
 - 2026-09-23: **product-map review pass**: implemented agent input/output
   schema (re)assignment and detachment on `PATCH /api/v1/agents/{id}` and closed
   the `schema_assignment.feature` "Remove schema assignment"
