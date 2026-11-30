@@ -167,6 +167,65 @@ class TestWriteOrderAndNamespacing:
 
 
 # ---------------------------------------------------------------------------
+# Path-traversal hardening of the node-id path component
+# ---------------------------------------------------------------------------
+
+
+class TestNodeIdPathTraversal:
+    """A hostile node id must never escape ``<output_dir>/schemas/``.
+
+    The REST/MCP graph models type a node id as a UUID, but a bundle import
+    persists raw node dicts, so a graph loaded from an untrusted bundle can
+    carry a traversal id that reaches this writer at run time.
+    """
+
+    @pytest.mark.parametrize(
+        "node_id",
+        ["../../escaped", "../escaped", "/abs/escaped", "a/b", "a\\b", "..", ".", "C:escaped", "a\x00b"],
+    )
+    def test_write_refuses_unsafe_node_id(self, tmp_path: Path, node_id: str) -> None:
+        result = write_schema_contract(
+            tmp_path,
+            node_id=node_id,
+            input_schema=_SAMPLE_INPUT_SCHEMA,
+            output_schema=_SAMPLE_OUTPUT_SCHEMA,
+            profile="verbatim",
+            provider_id=None,
+        )
+        assert result.schema_files_written is False
+        assert "invalid_node_id" in result.warnings
+
+    def test_write_does_not_create_the_escaped_directory(self, tmp_path: Path) -> None:
+        """The concrete traversal: ``../../escaped`` would land beside tmp_path."""
+        escaped = tmp_path.parent / "escaped"
+        result = write_schema_contract(
+            tmp_path,
+            node_id="../../escaped",
+            input_schema=_SAMPLE_INPUT_SCHEMA,
+            output_schema=_SAMPLE_OUTPUT_SCHEMA,
+            profile="verbatim",
+            provider_id=None,
+        )
+        assert result.schema_files_written is False
+        assert not escaped.exists()
+
+    def test_cleanup_refuses_unsafe_node_id(self, tmp_path: Path) -> None:
+        """cleanup does rmtree; a traversal id must not delete outside schemas/."""
+        victim = tmp_path / "victim"
+        victim.mkdir()
+        marker = victim / "keep.txt"
+        marker.write_text("keep", encoding="utf-8")
+        assert cleanup_schema_contract(tmp_path, "../victim") is False
+        assert marker.exists()
+
+    def test_read_version_refuses_unsafe_node_id(self, tmp_path: Path) -> None:
+        outside = tmp_path / "outside"
+        outside.mkdir()
+        (outside / "output.canonical.json").write_text(json.dumps({"_schema_contract_version": 3}), encoding="utf-8")
+        assert read_schema_contract_version(tmp_path, "../outside") is None
+
+
+# ---------------------------------------------------------------------------
 # Atomicity and rollback
 # ---------------------------------------------------------------------------
 
