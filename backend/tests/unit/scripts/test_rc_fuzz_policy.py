@@ -55,10 +55,9 @@ def test_a_5xx_is_always_a_finding(pass_name: str, credential_sent: bool, status
     assert classify(pass_name, status_code, credential_sent=credential_sent, operation="GET /api/v1/x") is Verdict.FINDING
 
 
-@pytest.mark.parametrize("pass_name", [UNAUTHENTICATED, AUTHENTICATED])
-def test_no_rule_allows_a_server_error(pass_name: str) -> None:
+def test_no_rule_allows_a_server_error() -> None:
     offenders = [rule for rule in RULES if any(500 <= code < 600 for code in rule.status_codes)]
-    assert offenders == [], "no rule may allow a 5xx"
+    assert not offenders, "no rule may allow a 5xx"
 
 
 def test_a_401_with_the_credential_is_always_a_finding() -> None:
