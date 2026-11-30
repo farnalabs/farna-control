@@ -1342,6 +1342,7 @@ class _F6aMockSession:
         # Mirror AsyncSession.in_transaction for the real reconcile path, which
         # calls set_rls_org inside ``async with session.begin():``; the guard in
         # rls._ensure_active_transaction must see an active transaction.
+        """``set_rls_*`` (the background grant) runs inside ``session.begin()``."""
         return True
 
     def get_bind(self) -> Any:
