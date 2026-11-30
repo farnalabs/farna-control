@@ -855,18 +855,25 @@ jobs:
           # fuzzed. The unfiltered document stays as evidence (openapi.json).
           #
           # A location is proxied when its own block contains `proxy_pass`.
-          # Exact (`location = ...`) and regex (`location ~ ...`) locations are
-          # not prefixes, so they are skipped; the SPA catch-all (`location /`)
-          # has no proxy_pass and is skipped for the same reason. Comments are
-          # stripped first so prose that mentions `location /` cannot capture a
-          # later block.
+          # Exact (`location = ...`) and regex (`location ~ ...` / `~* ...`)
+          # locations are not prefixes, so they are skipped. `^~` IS a prefix
+          # modifier (it only suppresses regex evaluation), so `location ^~ /api/`
+          # names the prefix `/api/` and must be kept - treating `^~` itself as a
+          # location would silently drop the surface it proxies while the filter
+          # still exits 0. A bare location names a prefix. The SPA catch-all
+          # (`location /`) has no proxy_pass and is skipped for that reason.
+          # Comments are stripped first so prose that mentions `location /`
+          # cannot capture a later block.
           def proxied_prefixes(config_paths):
               prefixes = []
+              location = re.compile(r"location\s+(?:(=|\^~|~\*|~)\s+)?([^\s{]+)[^{]*\{")
               for config_path in config_paths:
                   config = re.sub(r"#.*$", "", Path(config_path).read_text(encoding="utf-8"), flags=re.MULTILINE)
-                  for match in re.finditer(r"location\s+([^\s{]+)[^{]*\{", config):
-                      prefix = match.group(1)
-                      if prefix in {"=", "~", "~*", "^~"}:
+                  for match in location.finditer(config):
+                      modifier, prefix = match.group(1), match.group(2)
+                      # `=` (exact) and `~`/`~*` (regex) are not prefixes. A bare
+                      # or `^~` location names a prefix URI.
+                      if modifier in {"=", "~", "~*"}:
                           continue
                       depth = 1
                       cursor = match.end()

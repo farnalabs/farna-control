@@ -582,6 +582,27 @@ def test_non_proxied_paths_cannot_produce_an_auth_result(tmp_path: Path) -> None
     assert "/api/v1/auth/login" in filtered["paths"]
 
 
+def test_the_schema_filter_treats_caret_tilde_as_a_prefix(tmp_path: Path) -> None:
+    # `^~` is a PREFIX modifier (it only suppresses regex evaluation), not a
+    # regex location. Treating `^~` as the location token would silently drop the
+    # prefix it names while the filter still exits 0, so the API auth surface
+    # would quietly stop being fuzzed. A bare `/api/` in `location ^~ /api/`
+    # must survive the filter.
+    config = tmp_path / "nginx.conf"
+    config.write_text(
+        "server {\n  location ^~ /api/ {\n    proxy_pass http://app;\n  }\n  location / {\n    try_files $uri /index.html;\n  }\n}\n",
+        encoding="utf-8",
+    )
+    document = _openapi_with({"/api/v1/pipelines": _get_operation(), "/dashboard": _get_operation()})
+
+    return_code, filtered, output = _run_schema_filter(document, tmp_path, (config,))
+
+    assert return_code == 0
+    assert filtered is not None
+    assert set(filtered["paths"]) == {"/api/v1/pipelines"}
+    assert "/api/" in output, "the `^~` prefix must be reported as a proxied prefix"
+
+
 def test_medium_conformance_checks_are_non_blocking_evidence() -> None:
     script = _run(_EVIDENCE_STEP)
 
