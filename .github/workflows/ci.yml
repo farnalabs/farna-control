@@ -1218,7 +1218,11 @@ jobs:
           # With qualitygate.wait=false the scanner returns after upload; the CE
           # task URL is in its output. Capture it so the next step can wait for
           # the report to be processed before the issues API is queried.
-          TASK_ID="$(grep -oE 'api/ce/task\?id=[A-Za-z0-9_-]+' "$LOG" | tail -n 1 | sed 's/.*id=//')"
+          # `|| true` is deliberate: under `set -e` a no-match grep (exit 1) in
+          # the pipeline would abort the step BEFORE the explicit diagnostic
+          # below and before the temp-log cleanup, leaving only an opaque
+          # failure. The emptiness check below still fails closed afterwards.
+          TASK_ID="$(grep -oE 'api/ce/task\?id=[A-Za-z0-9_-]+' "$LOG" | tail -n 1 | sed 's/.*id=//' || true)"
           rm -f "$LOG"
           if [ -z "$TASK_ID" ]; then
             echo "::error::Could not determine the SonarCloud CE task id from the scan output; failing closed."

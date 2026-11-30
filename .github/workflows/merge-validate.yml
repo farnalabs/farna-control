@@ -49,10 +49,16 @@ name: "Merge train: validate"
 #                     so it runs HERE, once per train, against the composed
 #                     branch (path-filtered internally against base_ref). Do not
 #                     let backend/tests/docker/** go unrun before merge.
-#   sonar             former ci.yml sonarcloud-scan (coverage import).
-#   sonar-new-issues  former ci.yml sonar-new-issues-gate (PR-scoped; retired from
-#                     the PR tier - the train passes no PR number so it reports a
-#                     notice - see the job note).
+#   sonar             SonarCloud scan WITH coverage import and the new-code
+#                     quality gate, on the composed tree. Needs BOTH `coverage`
+#                     (backend coverage.xml) and `frontend` (frontend-coverage
+#                     lcov); a missing frontend artifact now fails this job fast
+#                     and loudly (FAR-2949).
+#   sonar-new-issues  PR-scoped BUG/VULNERABILITY + BLOCKER/CRITICAL CODE_SMELL
+#                     count gate for a MANUAL dispatch that passes a PR number;
+#                     the train passes none, so it reports a notice. The PR tier
+#                     now runs the attributable version of this gate on the PR
+#                     itself (ci.yml `sonarcloud`, FAR-2949) - see the job note.
 #   coverage          ci.yml backend-coverage thresholds + coverage-gate
 #                     (diff-cover changed lines).
 #   bdd               bdd.yml's backend pytest-bdd suite against a live app
@@ -850,11 +856,15 @@ jobs:
 
   sonar:
     # SonarCloud scan with coverage import. It needs the combined backend
-    # coverage report (from `coverage`) and runs after it purely as a data
-    # dependency, not a sequencing choice.
+    # coverage report (from `coverage`) AND the frontend-coverage artifact (from
+    # `frontend`); both are hard data dependencies, not a sequencing choice.
+    # `frontend` is explicit because the frontend-coverage download below now
+    # FAILS the job when the artifact is missing (FAR-2949): without the edge the
+    # download could run while `frontend` was still producing it and the train
+    # would fail with a misleading "frontend job must produce coverage" message.
     name: "Validation: sonarcloud"
     if: ${{ inputs.full }}
-    needs: [coverage]
+    needs: [coverage, frontend]
     runs-on: ubicloud-standard-2
     timeout-minutes: 30
     permissions:
@@ -1003,15 +1013,16 @@ jobs:
           exit 1
 
   sonar-new-issues:
-    # The former ci.yml sonar-new-issues-gate, re-homed here on 2026-11-27.
-    # RETIREMENT, stated explicitly: PR CI no longer runs a SonarCloud analysis,
-    # so the automatic PR-scoped BUG/VULNERABILITY + BLOCKER/CRITICAL CODE_SMELL
-    # count gate is retired from the PR tier. The pre-merge quality signal is the
-    # SonarCloud quality gate on the `sonar` scan above (new-code ratios, which
-    # `sonar.qualitygate.wait=true` enforces). This job still runs the full count
-    # gate when a caller supplies a PR number (a manual dispatch); the train
-    # validates a BRANCH with no PR analysis, so it leaves pr_number empty and
-    # this job reports a clear notice rather than a false pass. Wiring a
+    # The PR-scoped blocking count gate, re-homed here on 2026-11-27.
+    # CURRENT SPLIT (FAR-2949): the PR tier runs its own SonarCloud analysis AND
+    # this same count gate on the PR itself (ci.yml `sonarcloud`), so the result
+    # is attributable to the PR and fixable on it by the Branch Fixer. That
+    # PR-tier scan imports NO coverage and does NOT wait on the quality gate (a
+    # PR tier produces no full coverage report). THIS train job belongs to the
+    # full scan above, which imports coverage and enforces the new-code quality
+    # gate; its count gate still serves a MANUAL dispatch that supplies a PR
+    # number. The train itself validates a BRANCH with no PR analysis, so with no
+    # pr_number it reports a clear notice rather than a false pass. Wiring a
     # branch-scoped issue count is a phase-2 refinement, not a silent gap.
     name: "Validation: new issues gate (SonarCloud)"
     if: ${{ always() && inputs.full && needs.sonar.result == 'success' }}
@@ -1081,7 +1092,13 @@ jobs:
     # per-module floors (auth 93, pipeline_engine 91, rls 95) and writes the
     # coverage.xml both Sonar and the changed-lines gate consume.
     name: "Validation: coverage + changed lines"
-    needs: [backend-unit]
+    # `frontend` is a hard data dependency: this job downloads the
+    # frontend-coverage artifact for the changed-lines JS leg. Without the edge
+    # the download could race the producing job and silently fall back to
+    # `--allow-missing-js-report`, leaving changed JS lines ungated. The run
+    # already waits for `frontend` (the summary job needs it), so this orders
+    # coverage after a job that is required anyway; it adds no new required job.
+    needs: [backend-unit, frontend]
     runs-on: ubicloud-standard-2
     timeout-minutes: 20
     permissions:

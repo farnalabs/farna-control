@@ -1998,6 +1998,63 @@ def test_sonar_new_issues_gate_counts_only_the_blocking_subset() -> None:
     assert not violations, "sonar-new-issues no longer counts only the blocking subset:\n" + "\n".join(violations)
 
 
+def _train_sonar_job() -> dict:
+    """Return the train ``sonar`` job dict from merge-validate.yml (FAR-2949)."""
+    jobs = _load_yaml(VALIDATE_YML).get("jobs") or {}
+    job = jobs.get("sonar")
+    assert isinstance(job, dict), "merge-validate.yml: `sonar` job missing"
+    return job
+
+
+def test_train_sonar_waits_for_frontend_and_requires_its_coverage() -> None:
+    """FAR-2949: the train `sonar` job must not race `frontend` for coverage.
+
+    The frontend-coverage download in `sonar` is now FATAL when the artifact is
+    missing. If `sonar` were sequenced only after `coverage` (which does not
+    produce that artifact), the download could run while `frontend` was still
+    uploading it and fail the train with a misleading "frontend job must produce
+    coverage" message. Two pins, in one test:
+
+    * ``sonar.needs`` includes ``frontend`` (and still ``coverage``): the
+      backend coverage.xml and the frontend lcov are BOTH hard dependencies.
+    * the download step FAILS (``::error::`` + non-zero exit) on a missing
+      artifact instead of warning and continuing, so JavaScript new-code
+      coverage can never silently vanish.
+
+    ``coverage`` also downloads the frontend-coverage artifact for the
+    changed-lines JS leg, so it is pinned to need ``frontend`` too - otherwise
+    that leg silently falls back to ``--allow-missing-js-report``.
+    """
+    job = _train_sonar_job()
+    needs = job.get("needs") or []
+    violations: list[str] = []
+    if "frontend" not in needs:
+        violations.append("  sonar: needs does not include `frontend` - the frontend-coverage download can race the producing job")
+    if "coverage" not in needs:
+        violations.append("  sonar: needs no longer includes `coverage` - backend coverage.xml is still required")
+    steps = job.get("steps") or []
+    step = next(
+        (s for s in steps if isinstance(s, dict) and s.get("name") == "Download frontend coverage report (from the frontend job)"),
+        None,
+    )
+    if step is None:
+        violations.append("  sonar: frontend-coverage download step not found")
+    else:
+        run = _run_script(step)
+        if "::error::" not in run:
+            violations.append("  sonar: frontend-coverage download does not emit ::error:: on a missing artifact")
+        if "exit 1" not in run:
+            violations.append("  sonar: frontend-coverage download does not exit non-zero on a missing artifact")
+        if "::warning::" in run:
+            violations.append("  sonar: frontend-coverage download still warns and continues instead of failing")
+        if "must produce coverage" not in run:
+            violations.append("  sonar: frontend-coverage failure does not name the frontend job as the cause")
+    coverage_needs = ((_load_yaml(VALIDATE_YML).get("jobs") or {}).get("coverage") or {}).get("needs") or []
+    if "frontend" not in coverage_needs:
+        violations.append("  coverage: needs does not include `frontend` - its changed-lines JS leg can silently miss the lcov")
+    assert not violations, "merge-validate.yml train sonar/coverage no longer order after frontend and require its coverage (FAR-2949):\n" + "\n".join(violations)
+
+
 # --- FAR-2139: the deploy escalation email edge is one shared implementation --
 
 
