@@ -169,6 +169,15 @@ def _eval_result_row(
     r.score = score
     r.detail = "ok"
     r.evaluated_at = datetime.now(UTC)
+    # ``list_run_evals`` declares a response model, so every field it
+    # serialises must be a real value (a bare MagicMock fails validation).
+    r.outcome = "pass"
+    r.error_code = None
+    r.judge_confidence_kind = None
+    r.resolution = "pending"
+    r.resolution_reason = None
+    r.resolved_at = None
+    r.resolved_by = None
     return r
 
 

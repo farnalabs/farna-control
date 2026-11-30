@@ -189,6 +189,27 @@ CONTRACT_SAMPLED_ROUTES: tuple[dict[str, str], ...] = (
         "method": "get",
         "operation_id": "get_collection_update_endpoint_api_v1_libraries_collections__primitive_id__installs__install_id__update_get",
     },
+    {
+        # ADR 070 §4 changed both evidence reads (the parent-run boundary).
+        # Deterministic-only: the list is a seeded run's evidence and the GET
+        # names a row id, so a fixed sample validates the wire shape without a
+        # live per-route fixture.
+        "path": "/api/v1/evidence",
+        "method": "get",
+        "operation_id": "list_evidence_endpoint_api_v1_evidence_get",
+    },
+    {
+        "path": "/api/v1/evidence/{evidence_id}",
+        "method": "get",
+        "operation_id": "get_evidence_endpoint_api_v1_evidence__evidence_id__get",
+    },
+    {
+        # ADR 070 §4 changed this route (the eval results are a run child
+        # reached by the run id).
+        "path": "/api/v1/runs/{run_id}/evals",
+        "method": "get",
+        "operation_id": "list_run_evals_api_v1_runs__run_id__evals_get",
+    },
 )
 
 #: Every route id the ratchet considers covered, live or contract-only.
@@ -197,7 +218,7 @@ ALL_SAMPLED_ROUTES: tuple[dict[str, str], ...] = SAMPLED_ROUTES + CONTRACT_SAMPL
 #: A representative, well-formed payload per sampled route. Shared by the
 #: OpenAPI check and the generated-frontend-type check so both contracts are
 #: exercised with the same deterministic shape (no database needed).
-SAMPLE_PAYLOADS: dict[str, dict[str, Any]] = {
+SAMPLE_PAYLOADS: dict[str, Any] = {
     "/api/v1/me": {
         "user": {"username": "someone"},
         "org": {"org_id": "00000000-0000-0000-0000-000000000001", "org_name": "Org", "settings": {}},
@@ -327,6 +348,63 @@ SAMPLE_PAYLOADS: dict[str, dict[str, Any]] = {
         "visibility": "org",
         "created_at": "2026-01-02T03:04:05Z",
         "updated_at": "2026-01-02T03:04:05Z",
+    },
+    # The evidence list is an array of ``EvidenceRowResponse``; the single read
+    # carries one. A run/node-subject row is the case ADR 070 §4 bounds by its
+    # parent run.
+    "/api/v1/evidence": [
+        {
+            "id": "00000000-0000-0000-0000-000000000030",
+            "organisation_id": "00000000-0000-0000-0000-000000000001",
+            "key": "run.started",
+            "subject_type": "run",
+            "subject_id": "00000000-0000-0000-0000-000000000004",
+            "value": {"status": "started"},
+            "observed_at": "2026-01-02T03:04:05Z",
+            "producer_type": "runner",
+            "producer_id": "00000000-0000-0000-0000-000000000031",
+            "created_at": "2026-01-02T03:04:05Z",
+            "updated_at": "2026-01-02T03:04:05Z",
+            "action": None,
+        },
+    ],
+    "/api/v1/evidence/{evidence_id}": {
+        "id": "00000000-0000-0000-0000-000000000030",
+        "organisation_id": "00000000-0000-0000-0000-000000000001",
+        "key": "run.started",
+        "subject_type": "run",
+        "subject_id": "00000000-0000-0000-0000-000000000004",
+        "value": {"status": "started"},
+        "observed_at": "2026-01-02T03:04:05Z",
+        "producer_type": "runner",
+        "producer_id": "00000000-0000-0000-0000-000000000031",
+        "created_at": "2026-01-02T03:04:05Z",
+        "updated_at": "2026-01-02T03:04:05Z",
+        "action": None,
+    },
+    "/api/v1/runs/{run_id}/evals": {
+        "items": [
+            {
+                "id": "00000000-0000-0000-0000-000000000040",
+                "run_id": "00000000-0000-0000-0000-000000000004",
+                "node_id": None,
+                "eval_id": "00000000-0000-0000-0000-000000000041",
+                "outcome": "pass",
+                "passed": True,
+                "score": 0.9,
+                "detail": None,
+                "error_code": None,
+                "judge_confidence_kind": None,
+                "evaluated_at": "2026-01-02T03:04:05Z",
+                "resolution": "pending",
+                "resolution_reason": None,
+                "resolved_at": None,
+                "resolved_by": None,
+            },
+        ],
+        "total": 1,
+        "page": 1,
+        "page_size": 20,
     },
 }
 
@@ -1004,6 +1082,9 @@ def test_generated_frontend_types_accept_the_sample_payloads() -> None:
     validated against that type, including nested named refs and arrays. No
     database and no network are involved.
     """
+    from farna.api.main import app
+
+    app_schema = app.openapi()
     text = _frontend_schema_text()
     problems: list[str] = []
     for sample in ALL_SAMPLED_ROUTES:
@@ -1011,7 +1092,14 @@ def test_generated_frontend_types_accept_the_sample_payloads() -> None:
         if type_name is None:
             problems.append(f"{sample['operation_id']}: no named generated frontend type")
             continue
-        problems.extend(f"{sample['operation_id']}: {problem}" for problem in frontend_wire_mismatches(text, f'components["schemas"]["{type_name}"]', SAMPLE_PAYLOADS[sample["path"]]))
+        # A list route's generated response type is ``components["schemas"][X][]``;
+        # ``_ts_operation_response_type`` returns the element name, so re-apply
+        # the array wrapper the OpenAPI response declares.
+        node = _openapi_response_schema(app_schema, sample["path"], sample["method"])
+        expr = f'components["schemas"]["{type_name}"]'
+        if node.get("type") == "array":
+            expr += "[]"
+        problems.extend(f"{sample['operation_id']}: {problem}" for problem in frontend_wire_mismatches(text, expr, SAMPLE_PAYLOADS[sample["path"]]))
     assert not problems, "\n".join(problems)
 
 
