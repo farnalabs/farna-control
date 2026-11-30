@@ -58,7 +58,8 @@ pack:
 
 The `GET /api/v1/admin/audit/evidence-pack` endpoint produces a pack over the
 organization's audit chain (gated by the `audit_evidence` entitlement, which
-bundles `audit_viewer`, plus the `audit.manage` permission).
+bundles the `audit_viewer` and `admin_run_retention` flags, plus the
+`audit.manage` permission).
 
 ## Publishing the verification key
 
