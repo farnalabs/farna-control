@@ -336,9 +336,15 @@ describe('EvalsListView', () => {
     // <output> itself); no explicit role attribute remains on the container.
     expect(region.attributes('role')).toBeUndefined()
     expect(region.find('output').exists()).toBe(true)
-    expect(region.attributes('aria-busy')).toBe('true')
-    expect(region.find('output').attributes('aria-live')).toBe('polite')
-    expect(region.text()).toContain('Loading evals')
+    expect(region.attributes('aria-busy')).toBeUndefined()
+    const live = region.find('output[aria-live="polite"]')
+    expect(live.text()).toContain('Loading evals')
+    // aria-busy must sit on the skeleton it describes, never on the live
+    // region's ancestor - a busy ancestor would defer the announcement.
+    expect(live.element.closest('[aria-busy="true"]')).toBeNull()
+    const skeleton = region.find('[aria-busy="true"]')
+    expect(skeleton.exists()).toBe(true)
+    expect(skeleton.element.tagName).toBe('DIV')
 
     release?.()
     await flush()
