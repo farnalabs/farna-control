@@ -120,7 +120,7 @@ jobs:
   changes:
     # One cheap, checkout-free path detector feeding the step-level path gates
     # on the jobs below. It reads the PR file list from the GitHub API (no
-    # checkout, no toolchain: a few seconds) and publishes three outputs:
+    # checkout, no toolchain: a few seconds) and publishes four outputs:
     #
     #   frontend           - the Frontend lint and type-check job has something
     #                        to validate: anything under frontend/, or this
@@ -136,6 +136,9 @@ jobs:
     #                        guard, or the guard's own invocation (ci.yml /
     #                        pre-commit) changed, so the E2E route-method check
     #                        has something to validate.
+    #   renovate           - renovate.json itself changed, so the Renovate
+    #                        config validator has a config to check. Matched on
+    #                        the exact repo-root filename.
     #
     # Every output is "true" for every event except pull_request (workflow
     # dispatch, merge-queue dispatches, release dispatches ALWAYS run
@@ -155,6 +158,7 @@ jobs:
       frontend: ${{ steps.detect.outputs.frontend }}
       backend: ${{ steps.detect.outputs.backend }}
       e2e_route_methods: ${{ steps.detect.outputs.e2e_route_methods }}
+      renovate: ${{ steps.detect.outputs.renovate }}
     steps:
       - name: Detect changed paths
         id: detect
@@ -170,6 +174,7 @@ jobs:
               echo "frontend=true"
               echo "backend=true"
               echo "e2e_route_methods=true"
+              echo "renovate=true"
             } >> "$GITHUB_OUTPUT"
           }
           if [ "$EVENT_NAME" != "pull_request" ]; then
@@ -192,12 +197,15 @@ jobs:
           fi
           echo "Changed files (${COUNT}):"
           printf '%s\n' "$FILES" | sort -u | sed 's/^/  /'
-          FRONTEND=false; BACKEND=true; E2E_ROUTE_METHODS=false
+          FRONTEND=false; BACKEND=true; E2E_ROUTE_METHODS=false; RENOVATE=false
           if printf '%s\n' "$FILES" | grep -qE '^(frontend/|\.github/workflows/ci\.yml$)'; then
             FRONTEND=true
           fi
           if printf '%s\n' "$FILES" | grep -qE '^(frontend/tests/e2e/|backend/src/farna/api/|scripts/run_check_e2e_route_methods\.py$|\.github/workflows/ci\.yml$|\.pre-commit-config\.yaml$)'; then
             E2E_ROUTE_METHODS=true
+          fi
+          if printf '%s\n' "$FILES" | grep -qxE 'renovate\.json'; then
+            RENOVATE=true
           fi
           # backend: false only when everything is under frontend/ or docs.
           NON_BACKEND_FREE=$(printf '%s\n' "$FILES" | awk 'NF && !/^frontend\// && !/\.mdx?$/ && (/^docs\/api\/examples\// || !/^docs\//)' | wc -l)
@@ -208,8 +216,36 @@ jobs:
             echo "frontend=${FRONTEND}"
             echo "backend=${BACKEND}"
             echo "e2e_route_methods=${E2E_ROUTE_METHODS}"
+            echo "renovate=${RENOVATE}"
           } >> "$GITHUB_OUTPUT"
-          echo "frontend=${FRONTEND} backend=${BACKEND} e2e_route_methods=${E2E_ROUTE_METHODS}"
+          echo "frontend=${FRONTEND} backend=${BACKEND} e2e_route_methods=${E2E_ROUTE_METHODS} renovate=${RENOVATE}"
+
+  renovate-config:
+    name: Validate Renovate configuration
+    needs: changes
+    runs-on: ubicloud-standard-2
+    # npx installs the pinned validator on a cold runner with no cache, measured
+    # at 325 s against a fresh npm cache, so 10 minutes left too little headroom:
+    # a timeout would block any PR touching renovate.json.
+    timeout-minutes: 20
+    steps:
+      - name: Check out the repository
+        if: needs.changes.outputs.renovate == 'true'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Validate renovate.json
+        if: needs.changes.outputs.renovate == 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          RENOVATE_VERSION='41.169.0'
+          echo "Using Renovate ${RENOVATE_VERSION}"
+          npx --yes --package "renovate@${RENOVATE_VERSION}" renovate-config-validator renovate.json
+      - name: Renovate configuration unchanged
+        if: needs.changes.outputs.renovate != 'true'
+        shell: bash
+        run: echo "Renovate configuration unchanged; validation skipped."
 
   backend-lint:
     name: Lint (Backend)
@@ -1122,7 +1158,7 @@ jobs:
     # which is itself a failure. `copy-consistency` (FAR-2778) is a product job
     # with no `if:`, so it runs - and can fail - on every pull_request and must
     # stay listed here.
-    needs: [current-head-gate, changes, backend-lint, uv-lock-check, backend-affected-tests, frontend-lint, schema-freshness, gitleaks, copy-consistency, migration-heads-check, e2e-route-methods-check, transport-policy, contract-roundtrip, break-glass-deploy-gate]
+    needs: [current-head-gate, changes, backend-lint, uv-lock-check, backend-affected-tests, frontend-lint, schema-freshness, gitleaks, copy-consistency, migration-heads-check, e2e-route-methods-check, transport-policy, contract-roundtrip, break-glass-deploy-gate, renovate-config]
     runs-on: ubicloud-standard-2
     permissions:
       actions: write
@@ -1554,7 +1590,7 @@ jobs:
     # (`github.event_name == 'pull_request' && ...`) never runs on a push or
     # dispatch to main, so it cannot fail there.
     if: (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main' && always()
-    needs: [current-head-gate, changes, backend-lint, uv-lock-check, backend-affected-tests, frontend-lint, schema-freshness, gitleaks, copy-consistency, migration-heads-check, e2e-route-methods-check, transport-policy, contract-roundtrip, break-glass-deploy-gate]
+    needs: [current-head-gate, changes, backend-lint, uv-lock-check, backend-affected-tests, frontend-lint, schema-freshness, gitleaks, copy-consistency, migration-heads-check, e2e-route-methods-check, transport-policy, contract-roundtrip, break-glass-deploy-gate, renovate-config]
     runs-on: ubicloud-standard-2
     permissions:
       actions: write
