@@ -409,7 +409,12 @@ def _short(sha: str) -> str:
 # disabling classification again.
 def _normalise_job_name(job_name: str) -> str:
     """Collapse GitHub matrix-expanded display names to a stable lookup key."""
-    return re.sub(r"\s+shard\s+(?:\d+/\d+|\$\{\{\s*matrix\.shard\s*\}\}/\d+)$", "", job_name)
+    # (?:^|(?<=\S)) pins a whitespace run to ONE start position and (?>\s+)
+    # makes that run atomic, so a long non-matching run is not re-scanned at
+    # every offset before the trailing ``shard N/M`` is found (the super-linear
+    # case). Neither changes which whitespace run can satisfy the pattern, so
+    # the matched set is identical to the plain ``\s+`` form.
+    return re.sub(r"(?:^|(?<=\S))(?>\s+)shard\s+(?:\d+/\d+|\$\{\{\s*matrix\.shard\s*\}\}/\d+)$", "", job_name)
 
 
 def _stage_for_job_name(job_name: str) -> str | None:
