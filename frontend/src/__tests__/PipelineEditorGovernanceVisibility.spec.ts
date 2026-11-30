@@ -109,7 +109,9 @@ describe('PipelineEditorView - governance visibility', () => {
     }
     const wrapper = await mountEditor()
 
-    expect(wrapper.find(GROUP).attributes('aria-label')).toBe('Governance visibility')
+    // A native named group (fieldset + legend), not an ARIA role="group".
+    expect(wrapper.find(GROUP).element.tagName).toBe('FIELDSET')
+    expect(wrapper.find(`${GROUP} legend`).text()).toBe('Governance visibility')
     expect(wrapper.find(AUTONOMY).text()).toBe('Ceiling: Notify on complete')
     expect(wrapper.find(CAPACITY).text()).toContain('3 concurrent runs')
     expect(wrapper.find(BREAKER).text()).toContain('$100.00')

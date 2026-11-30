@@ -39,7 +39,11 @@ describe('PipelineGovernanceVisibility', () => {
     expect(wrapper.text()).not.toContain('$47.20')
     // Resolved locale keys, never a raw catalogue key in the DOM.
     expect(wrapper.html()).not.toContain('views.PipelineEditorView.governance_')
-    expect(wrapper.find('[data-testid="pipeline-editor-governance-visibility"]').attributes('aria-label')).toBe('Governance visibility')
+    // The strip is a native <fieldset> whose <legend> carries its name (no ARIA
+    // role), so the group is still named for assistive tech.
+    const toolbar = wrapper.find('[data-testid="pipeline-editor-governance-visibility"]')
+    expect(toolbar.element.tagName).toBe('FIELDSET')
+    expect(toolbar.get('legend').text()).toBe('Governance visibility')
     expect(wrapper.find('[data-testid="pipeline-editor-governance-autonomy"]').attributes('aria-label')).toBe('Autonomy ceiling: Fully autonomous')
     expect(wrapper.find('[data-testid="pipeline-editor-governance-capacity"]').attributes('title')).toContain('Current usage is not loaded')
     wrapper.unmount()

@@ -99,13 +99,13 @@
            fabricated line would read as a misleading zero/flat trend, and an
            svg <text> would be squashed by the non-uniform scale above. Plain
            HTML text plus the dashed-box treatment used elsewhere on the
-           dashboard; role="img" + aria-label keeps the same assistive-tech
-           announcement the svg carried. -->
+           dashboard. The message is real text, so it carries its own accessible
+           name — unlike the chart branch above, which needs the explicit
+           `role="img"` + `aria-label` summary because an <svg> exposes no text
+           of its own. -->
       <div
         v-else
         class="flex h-full w-full items-center justify-center rounded-md border border-dashed border-border px-2 text-center text-xs text-muted-foreground"
-        role="img"
-        :aria-label="accessibleLabel"
         :data-testid="`sparkline-no-data-${sparkUid}`"
       >
         {{ t('components.Sparkline.no_data') }}
