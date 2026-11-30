@@ -127,7 +127,6 @@ backend/src/farna/core/capacity_alerts.py	1
 backend/src/farna/core/composite_engine/expander.py	1
 backend/src/farna/core/connector_hub/__init__.py	1
 backend/src/farna/core/cost_controller/breakdown/metrics.py	19
-backend/src/farna/core/cost_controller/finalize.py	7
 backend/src/farna/core/cost_controller/probe.py	1
 backend/src/farna/core/credential_issuer.py	13
 backend/src/farna/core/cron_helpers.py	2
@@ -251,8 +250,6 @@ backend/src/farna/model_backends/cohere/__init__.py	1
 backend/src/farna/model_backends/mistral/__init__.py	1
 backend/src/farna/model_backends/stub/backend.py	1
 backend/src/farna/model_backends/watsonx/__init__.py	1
-backend/src/farna/otel_bridge/export.py	1
-backend/src/farna/otel_bridge/handler.py	4
 backend/src/farna/settings.py	6
 backend/src/farna/support/bundle.py	9
 backend/src/farna/tools/__init__.py	1
@@ -660,7 +657,6 @@ backend/tests/unit/workflow_import_export/test_import_export.py	19
 configs/grafana/dashboards/cost-tracking.json	13
 configs/grafana/dashboards/hitl-review.json	15
 configs/grafana/dashboards/pipeline-performance.json	15
-configs/otel-collector.yml	1
 deploy/caddy/Caddyfile	1
 deploy/caddy/README.md	1
 deploy/compose/.env.prod.example	1

@@ -283,6 +283,9 @@ def _queried_instrument_names() -> set[str]:
     return backing
 
 
+_DEF_LINE = re.compile(r"^\s*(?:async\s+)?def\s")
+
+
 def _calls_helper(source: str, helpers: tuple[str, ...]) -> bool:
     """True when *source* contains a real CALL to one of *helpers*.
 
@@ -290,8 +293,20 @@ def _calls_helper(source: str, helpers: tuple[str, ...]) -> bool:
     mentions the helper but never calls it, so a dead import would satisfy the
     oracle while the instrument emits nothing. Require the call shape
     ``helper(`` (optionally spaced), which an import line does not satisfy.
+
+    A function DEFINITION carries the same shape (``def _emit_terminal_run_telemetry(``),
+    so a module that merely *defines* the helper - as ``cron_helpers``,
+    ``pipeline_execution`` and ``run_terminal_advance`` all do - would satisfy
+    the oracle without ever emitting anything. Skip every ``def`` / ``async def``
+    line: only a call site counts.
     """
-    return any(re.search(rf"\b{re.escape(helper)}\s*\(", source) for helper in helpers)
+    call_patterns = tuple(re.compile(rf"\b{re.escape(helper)}\s*\(") for helper in helpers)
+    for line in source.splitlines():
+        if _DEF_LINE.match(line):
+            continue
+        if any(pattern.search(line) for pattern in call_patterns):
+            return True
+    return False
 
 
 def test_every_queried_instrument_has_a_production_call_site() -> None:
@@ -376,6 +391,53 @@ def test_the_oracle_fails_when_the_call_is_deleted_but_the_import_remains(tmp_pa
 
     module.write_text(
         "from farna.otel_bridge.export import record_pipeline_run\n\nrecord_pipeline_run(pipeline_name='p', status='ok', duration_seconds=1.0)\n",
+        encoding="utf-8",
+    )
+    test_every_queried_instrument_has_a_production_call_site()  # must NOT raise
+
+
+def test_the_call_site_check_ignores_a_function_definition() -> None:
+    """A local ``def`` must not satisfy the oracle (FAR-2704 gate).
+
+    ``cron_helpers``, ``pipeline_execution`` and ``run_terminal_advance`` each
+    *define* ``_emit_terminal_run_telemetry`` locally. A plain ``helper(``
+    regex matched the ``def`` line, so removing the real call left the oracle
+    green on the definition alone. Only a call site may count.
+    """
+    definition_only = "async def _emit_terminal_run_telemetry(run_id: uuid.UUID, org_id: uuid.UUID) -> None:\n    ...\n"
+    called = definition_only + "\nawait _emit_terminal_run_telemetry(run_id, org_id)\n"
+
+    assert _calls_helper(definition_only, ("_emit_terminal_run_telemetry",)) is False
+    assert _calls_helper(called, ("_emit_terminal_run_telemetry",)) is True
+
+
+def test_the_oracle_fails_when_only_the_definition_remains(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """End-to-end proof through the oracle's own assertion (FAR-2704 gate).
+
+    A module that defines the emit helper but never calls it must fail the
+    oracle: the definition is not an emission.
+    """
+    module = tmp_path / "definition_only_site.py"
+    module.write_text(
+        "async def _emit_terminal_run_telemetry(run_id, org_id):\n    return None\n",
+        encoding="utf-8",
+    )
+    # Derive the instrument name from the registry rather than spelling an
+    # instrument-name literal: this gate's own file is frozen in the brand
+    # baseline, and the test needs no new occurrence of the needle.
+    spec = next(candidate for candidate in INSTRUMENT_REGISTRY if "_emit_terminal_run_telemetry" in _HELPERS_BY_INSTRUMENT.get(candidate.name, ()))
+    this_module = sys.modules[__name__]
+    monkeypatch.setattr(this_module, "INSTRUMENT_REGISTRY", (spec,))
+    monkeypatch.setattr(this_module, "_resolve_module_file", lambda _dotted: module)
+    monkeypatch.setattr(this_module, "_queried_instrument_names", lambda: {spec.name})
+    monkeypatch.setattr(this_module, "_HELPERS_BY_INSTRUMENT", {spec.name: ("_emit_terminal_run_telemetry",)})
+
+    with pytest.raises(AssertionError, match="no production call site"):
+        test_every_queried_instrument_has_a_production_call_site()
+
+    # Adding a real call is the ONLY change - the definition was already there.
+    module.write_text(
+        "async def _emit_terminal_run_telemetry(run_id, org_id):\n    return None\n\n\nasync def _caller():\n    await _emit_terminal_run_telemetry(run_id, org_id)\n",
         encoding="utf-8",
     )
     test_every_queried_instrument_has_a_production_call_site()  # must NOT raise
