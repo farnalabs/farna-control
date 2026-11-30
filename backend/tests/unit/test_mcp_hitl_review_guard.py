@@ -44,6 +44,10 @@ class _PipelineRow:
         self.deleted_at = None
         self.graph_nodes_json = []
         self.owner_team_id = None
+        # FAR-2888: the MCP graph write runs the shared terminal-verdict save
+        # gate against the pipeline's stored defaults, so the row double must
+        # carry the column (an absent opt-in is a valid no-op).
+        self.run_context_defaults = {}
 
 
 class _EdgeRow:
