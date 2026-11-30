@@ -1,6 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
-import { mount, flushPromises, type VueWrapper } from '@vue/test-utils'
-import { createPinia } from 'pinia'
+import { flushPromises, type VueWrapper } from '@vue/test-utils'
 import { nextTick } from 'vue'
 
 // Spies for the VueFlow store surface the editor consumes. The editor must
@@ -30,53 +29,29 @@ vi.mock('@vue-flow/core', async (importOriginal) => {
   }
 })
 
-vi.mock('../composables/useApi', () => ({
-  useApi: vi.fn(() => ({
-    get: vi.fn().mockResolvedValue([]),
-    post: vi.fn().mockResolvedValue({}),
-  })),
-}))
+vi.mock('../composables/useApi', async () =>
+  (await import('./helpers/pipelineEditorViewApi')).useApiMock(),
+)
 
-vi.mock('../lib/api/client', () => ({
-  api: {
+vi.mock('../lib/api/client', async () =>
+  (await import('./helpers/pipelineEditorViewApi')).apiClientMock({
+    // This suite only cares about the toolbar, so every GET answers an empty
+    // collection and every write is a no-op.
     GET: vi.fn().mockResolvedValue({ data: { items: [] }, error: undefined }),
-    POST: vi.fn().mockResolvedValue({ data: {}, error: undefined }),
-    PATCH: vi.fn().mockResolvedValue({ data: {}, error: undefined }),
-    PUT: vi.fn().mockResolvedValue({ data: {}, error: undefined }),
-    DELETE: vi.fn().mockResolvedValue({ data: {}, error: undefined }),
-  },
-  getAccessToken: vi.fn().mockReturnValue(`h.${btoa(JSON.stringify({ org_role: 'operator' }))}.s`),
-}))
+  }),
+)
 
-vi.mock('../composables/useDataFetch', async () => {
-  const { ref } = await import('vue')
-  return {
-    useDataFetch: () => ({
-      loading: ref(false),
-      error: ref(null),
-      data: ref(undefined),
-      fetched: ref(true),
-      load: async () => {},
-    }),
-  }
-})
+vi.mock('../composables/useDataFetch', async () =>
+  (await import('./helpers/pipelineEditorViewApi')).useDataFetchMock(),
+)
 
-import PipelineEditorView from '../views/PipelineEditorView.vue'
+import { useApiFns } from './helpers/pipelineEditorViewApi'
+import { mountPipelineEditor } from './helpers/pipelineEditorViewHarness'
 
 const seededFlowNodes = [{ id: 'node-1', type: 'agent', position: { x: 0, y: 0 }, data: { label: 'Agent Node', description: '' } }]
 
 function mountEditor(attachTo?: HTMLElement) {
-  return mount(PipelineEditorView, {
-    ...(attachTo ? { attachTo } : {}),
-    global: {
-      plugins: [createPinia()],
-      stubs: {
-        VueFlow: { template: '<div><slot /></div>' },
-        Background: true,
-        Controls: true,
-      },
-    },
-  })
+  return mountPipelineEditor({ attachTo, tier: null, features: null })
 }
 
 // The shared AppSelect wrapper is a transparent passthrough, so an attribute
@@ -92,6 +67,8 @@ function componentByTestid(wrapper: VueWrapper, testid: string): { props: (name:
 describe('PipelineEditorView toolbar & fit-on-load', () => {
   beforeEach(() => {
     vi.clearAllMocks()
+    useApiFns.get.mockResolvedValue([])
+    useApiFns.post.mockResolvedValue({})
     // clearAllMocks keeps implementations, so reset the spy fully and restore
     // the real contract: fitView resolves true on a successful fit.
     fitViewSpy.mockReset()
