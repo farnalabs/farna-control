@@ -31,6 +31,7 @@ from farna.api.pagination_params import validate_page
 from farna.api.routes.evals import _PERMISSION_GATE_CREATE, _require_gate_action_permission
 from farna.api.routes.runs import pipeline_not_runnable_http
 from farna.api.run_scope import load_run_in_scope
+from farna.api.team_scope import enforce_run_start_team_gate
 from farna.auth.dependencies import get_current_tenant_user
 from farna.auth.jwt import TenantPrincipal
 from farna.core.audit_coverage import audited
@@ -43,6 +44,7 @@ from farna.core.feedback_manager import (
     FeedbackRecordNotFoundError,
     FeedbackRecordRunNotFoundError,
     InvalidTransitionError,
+    spawns_correction_run,
 )
 from farna.db.crud.run import get_run
 from farna.db.models.eval import Eval
@@ -82,6 +84,18 @@ class CreateFeedbackRequest(BaseModel):
     producing_node_id: str
     producing_agent_id: uuid.UUID | None = None
     feedback_handler_type: str = "human"
+
+
+class FeedbackCreatedResponse(BaseModel):
+    id: str
+    run_id: str
+    review_id: str
+    rejected_by: str
+    rejection_reason: str
+    feedback_status: str
+    feedback_handler_type: str
+    eval_gap: bool | None
+    correction_run_id: str | None
 
 
 class UpdateStatusRequest(BaseModel):
@@ -152,6 +166,7 @@ def _serialise_record(r: Any, pipeline_name: str | None = None, producing_node_n
 
 @router.post(
     "/runs/{run_id}/feedback",
+    response_model=FeedbackCreatedResponse,
     status_code=status.HTTP_201_CREATED,
     dependencies=[Depends(audited("feedback_created", "feedback", principal_dep=get_current_tenant_user))],
 )
@@ -172,6 +187,12 @@ async def create_feedback(
             run = await load_run_in_scope(session, principal, run_id, fetch=get_run)
             if run is None:
                 raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=MSG_RUN_NOT_FOUND)
+
+            # FAR-2910: an AI handler spawns a correction run, so it answers to
+            # the new-run team check. Recording human feedback starts nothing.
+            if spawns_correction_run(req.feedback_handler_type):
+                await set_rls_user_context(session, principal.account_id, principal.org_role)
+                await enforce_run_start_team_gate(session, principal, run.pipeline_id)
 
             mgr = FeedbackManager(session, principal.organisation_id)
             record = await mgr.create_feedback_record(
@@ -1032,6 +1053,21 @@ async def _spawn_correction_run(
     return str(new_run_id), "correcting"
 
 
+async def _require_correction_run_team_gate(
+    session: AsyncSession,
+    principal: TenantPrincipal,
+    record: FeedbackRecord,
+) -> None:
+    """Apply the new-run team check to the pipeline a correction run would execute (FAR-2910)."""
+    if not record.run_id:
+        return  # _spawn_correction_run refuses a record with no run (422)
+    source_run = await get_run(session, record.run_id)
+    if source_run is None:
+        return  # spawn_correction_run reports the missing run (404)
+    await set_rls_user_context(session, principal.account_id, principal.org_role)
+    await enforce_run_start_team_gate(session, principal, source_run.pipeline_id)
+
+
 async def _apply_review_action(
     mgr: FeedbackManager,
     session: AsyncSession,
@@ -1054,6 +1090,7 @@ async def _apply_review_action(
         record = await mgr.update_status(record_id, "dismissed")
         transitioned_to = "dismissed"
     elif req.action == "create_correction_run":
+        await _require_correction_run_team_gate(session, principal, record)
         correction_run_id, transitioned_to = await _spawn_correction_run(mgr, record, record_id)
 
     if req.annotation is not None:

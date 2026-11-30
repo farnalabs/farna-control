@@ -93,3 +93,8 @@ def correction_guardrail_from(
         if block is not None:
             return guardrail, block
     return None, None
+
+
+def spawns_correction_run(handler_type: str) -> bool:
+    """True when creating feedback with *handler_type* also starts a correction run."""
+    return handler_type in _AI_HANDLER_TYPES
