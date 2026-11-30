@@ -129,6 +129,15 @@ describe('RestConnectorConfigForm', () => {
     expect(wrapper.text()).toContain('Advanced JSON is not valid JSON')
   })
 
+  it('accepts whitespace-only advanced JSON without an error', async () => {
+    const { wrapper, config, credentials } = mountForm()
+    credentials.value.token = 'abc'
+    config.value.advanced_json = '   '
+    await wrapper.vm.$nextTick()
+    expect(await validateAndFlush(wrapper)).toBe(true)
+    expect(wrapper.text()).not.toContain('Advanced JSON is not valid JSON')
+  })
+
   it('marks credentials dirty when the auth profile is edited', async () => {
     const { wrapper, credentials, credsDirty } = mountForm()
     credentials.value.token = 'abc'
