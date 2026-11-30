@@ -387,6 +387,7 @@ class TestConnectorTeamGateAtGraphSave:
 
 _PREFIX = "farna.api.routes.pipelines."
 _LIB_PREFIX = "farna.api.routes.library."
+_GATE_PREFIX = "farna.api.routes._connector_team_gate."
 _CONN_PREFIX = "farna.api.routes.connectors."
 
 
@@ -536,7 +537,7 @@ class TestConfirmImportRunsConnectorTeamGate:
             patch(f"{_LIB_PREFIX}validate_owner_team_for_create", new=AsyncMock()),
             patch(f"{_LIB_PREFIX}materialize_import", new=AsyncMock(return_value=materialized)),
             patch(
-                f"{_LIB_PREFIX}find_connector_team_mismatches",
+                _GATE_PREFIX + "find_connector_team_mismatches",
                 new=AsyncMock(return_value=[_mismatch(connector_id=conn_id, pipeline_owner_team_id=_TEAM_A)]),
             ) as find_mismatches,
         ):
@@ -573,7 +574,7 @@ class TestConfirmImportRunsConnectorTeamGate:
         with (
             patch(f"{_LIB_PREFIX}validate_owner_team_for_create", new=AsyncMock()),
             patch(f"{_LIB_PREFIX}materialize_import", new=AsyncMock(return_value=materialized)),
-            patch(f"{_LIB_PREFIX}find_connector_team_mismatches", new=AsyncMock()) as find_mismatches,
+            patch(_GATE_PREFIX + "find_connector_team_mismatches", new=AsyncMock()) as find_mismatches,
         ):
             resp = client.post(
                 "/api/v1/libraries/import/confirm",
@@ -600,7 +601,7 @@ class TestConfirmImportRunsConnectorTeamGate:
         with (
             patch(f"{_LIB_PREFIX}validate_owner_team_for_create", new=AsyncMock()),
             patch(f"{_LIB_PREFIX}materialize_import", new=AsyncMock(return_value=materialized)),
-            patch(f"{_LIB_PREFIX}find_connector_team_mismatches", new=AsyncMock(return_value=[])) as find_mismatches,
+            patch(_GATE_PREFIX + "find_connector_team_mismatches", new=AsyncMock(return_value=[])) as find_mismatches,
         ):
             resp = client.post(
                 "/api/v1/libraries/import/confirm",
@@ -633,7 +634,7 @@ class TestConfirmImportRunsConnectorTeamGate:
             patch(f"{_LIB_PREFIX}validate_owner_team_for_create", new=AsyncMock()),
             patch(f"{_LIB_PREFIX}materialize_import", new=AsyncMock(return_value=materialized)),
             patch(
-                f"{_LIB_PREFIX}find_connector_team_mismatches",
+                _GATE_PREFIX + "find_connector_team_mismatches",
                 new=AsyncMock(side_effect=ConnectorBindingMissingError([(conn_id, "node-1")])),
             ),
         ):
