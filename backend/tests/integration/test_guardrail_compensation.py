@@ -570,3 +570,204 @@ class TestDependentTriggerSuppression:
                 )
             ).scalar_one()
         assert suppressed >= 1
+
+
+# ---------------------------------------------------------------------------
+# FAR-2888: the hard-stop terminal verdict publish, through the REAL tail
+# ---------------------------------------------------------------------------
+
+_VERDICT_NODE_ID = "publish-verdict"
+
+
+class _RecordingWriteConnector:
+    """Records the terminal-verdict write the FINALIZATION TAIL publishes."""
+
+    def __init__(self) -> None:
+        self.writes: list[Any] = []
+
+    async def write(self, payload: Any) -> dict[str, Any]:
+        self.writes.append(payload)
+        return {"check": {"state": payload.data.get("state")}}
+
+
+@pytest_asyncio.fixture
+async def terminal_verdict_rig(
+    db_engine: AsyncEngine,
+    test_org: uuid.UUID,
+    test_user: uuid.UUID,
+) -> dict[str, uuid.UUID | str]:
+    """A dedicated pipeline + snapshot opted into the terminal verdict publish.
+
+    The snapshot graph carries ONE connector write node (``commit_status``) and
+    ``run_context_defaults.terminal_verdict`` names it, so the executor's shared
+    finalization tail resolves the publisher from the FROZEN snapshot row.
+    """
+    pipeline_id = uuid.uuid4()
+    snapshot_id = uuid.uuid4()
+    connector_id = uuid.uuid4()
+    graph = {
+        "nodes": [
+            {
+                "id": _VERDICT_NODE_ID,
+                "node_type": "connector",
+                "connector_binding": {
+                    "instance_id": str(connector_id),
+                    "operation": "write",
+                    "resource": "commit_status",
+                    "data": {
+                        "repo": "",
+                        "sha": "",
+                        "state": "success",
+                        "context": "farna-control/verdict",
+                    },
+                },
+            }
+        ]
+    }
+    defaults = {"terminal_verdict": {"node_id": _VERDICT_NODE_ID}}
+    async with db_engine.connect() as conn, conn.begin():
+        await conn.execute(
+            text(
+                "INSERT INTO pipelines (id, organisation_id, name, account_id, max_concurrent_runs, lock_wait_timeout_seconds, node_timeout_seconds, run_context_defaults, graph_nodes_json) VALUES (:id, :oid, :name, :uid, 10, 30, 300, (:defaults)::json, (:graph)::json)",
+            ),
+            {
+                "id": str(pipeline_id),
+                "oid": str(test_org),
+                "name": f"FAR-2888 Terminal Verdict Pipeline {pipeline_id.hex[:8]}",
+                "uid": str(test_user),
+                "graph": json.dumps(graph),
+                "defaults": json.dumps(defaults),
+            },
+        )
+        await conn.execute(
+            text(
+                "INSERT INTO pipeline_snapshots (id, pipeline_id, organisation_id, "
+                "snapshot_version, graph_json, connector_bindings_json, "
+                "schema_pins_json, prompt_pins_json, model_backend_pins_json, "
+                "run_context_defaults, config_json) "
+                "VALUES (:id, :pid, :oid, 1, (:graph)::json, '[]'::json, "
+                "'[]'::json, '[]'::json, '[]'::json, (:defaults)::json, '{}'::json)",
+            ),
+            {
+                "id": str(snapshot_id),
+                "pid": str(pipeline_id),
+                "oid": str(test_org),
+                "graph": json.dumps(graph),
+                "defaults": json.dumps(defaults),
+            },
+        )
+    return {
+        "org_id": test_org,
+        "pipeline_id": pipeline_id,
+        "snapshot_id": snapshot_id,
+        "connector_id": connector_id,
+    }
+
+
+async def _seed_verdict_run(
+    db_engine: AsyncEngine,
+    rig: dict[str, uuid.UUID | str],
+    *,
+    input_payload: dict[str, Any],
+) -> uuid.UUID:
+    run_id = uuid.uuid4()
+    run_number = int(run_id.int % 10**9) + 1
+    async with db_engine.connect() as conn, conn.begin():
+        await conn.execute(
+            text(
+                "INSERT INTO runs (id, organisation_id, pipeline_id, snapshot_id, trigger_type, input_hash, input_payload, langgraph_thread_id, run_number, status, claim_token) VALUES (:id, :oid, :pid, :sid, 'manual', :ih, (:payload)::json, :thread, :rn, 'running', :tok)",
+            ),
+            {
+                "id": str(run_id),
+                "oid": str(rig["org_id"]),
+                "pid": str(rig["pipeline_id"]),
+                "sid": str(rig["snapshot_id"]),
+                "ih": uuid.uuid4().hex,
+                "payload": json.dumps(input_payload),
+                "thread": f"{rig['org_id']}:{run_id}",
+                "rn": run_number,
+                "tok": "claim-verdict",
+            },
+        )
+    return run_id
+
+
+class TestExecutorTerminalVerdictPublish:
+    """FAR-2888 — a hard-stop run publishes its verdict from the shared tail.
+
+    Driven through ``_finalize_run_after_stream`` (the ONE tail execute() and
+    resume() converge on) against a real Postgres snapshot row, so removing the
+    wiring line fails the test.
+    """
+
+    async def test_hard_stop_publishes_failure_to_the_configured_connector(
+        self,
+        db_engine: AsyncEngine,
+        test_org: uuid.UUID,
+        terminal_verdict_rig: dict[str, uuid.UUID | str],
+    ) -> None:
+        run_id = await _seed_verdict_run(
+            db_engine,
+            terminal_verdict_rig,
+            input_payload={"repo": "acme/thing", "sha": "deadbeef"},
+        )
+
+        connector = _RecordingWriteConnector()
+        fake_hub = _FakeHub(connector)
+        executor = PipelineExecutor(db_engine)
+
+        with patch.object(executor, "_init_connector_hub", new=AsyncMock(return_value=fake_hub)):
+            await executor._finalize_run_after_stream(
+                run_id=run_id,
+                org_id=test_org,
+                pipeline_id=terminal_verdict_rig["pipeline_id"],
+                node_type_map={},
+                final_status="eval_failed",
+                error_code="eval_blocked",
+                error_detail="eval 'no-secrets' blocked the run",
+                node_token_usage=None,
+                completed_node_outputs={},
+                node_ids=set(),
+            )
+
+        assert len(connector.writes) == 1
+        payload = connector.writes[0]
+        assert payload.resource == "commit_status"
+        assert payload.data["state"] == "failure"
+        assert payload.data["repo"] == "acme/thing"
+        assert payload.data["sha"] == "deadbeef"
+        assert payload.data["context"] == "farna-control/verdict"
+        assert "no-secrets" in payload.data["description"]
+
+        # The committed terminal status is untouched by the publish.
+        status, error_code = await _load_run_status(db_engine, run_id)
+        assert status == "eval_failed"
+        assert error_code == "eval_blocked"
+
+    async def test_non_blocked_run_does_not_publish(
+        self,
+        db_engine: AsyncEngine,
+        test_org: uuid.UUID,
+        terminal_verdict_rig: dict[str, uuid.UUID | str],
+    ) -> None:
+        run_id = await _seed_verdict_run(db_engine, terminal_verdict_rig, input_payload={"sha": "deadbeef"})
+
+        connector = _RecordingWriteConnector()
+        fake_hub = _FakeHub(connector)
+        executor = PipelineExecutor(db_engine)
+
+        with patch.object(executor, "_init_connector_hub", new=AsyncMock(return_value=fake_hub)):
+            await executor._finalize_run_after_stream(
+                run_id=run_id,
+                org_id=test_org,
+                pipeline_id=terminal_verdict_rig["pipeline_id"],
+                node_type_map={},
+                final_status="complete",
+                error_code=None,
+                error_detail=None,
+                node_token_usage=None,
+                completed_node_outputs={},
+                node_ids=set(),
+            )
+
+        assert not connector.writes

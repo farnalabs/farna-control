@@ -605,10 +605,17 @@ def _stamp_rejected_zero(node_dict: dict[str, Any], *presented: Any) -> None:
     node_dict["model_cost_rejection_reason"] = reason
 
 
-def _presented_zero_values(raw_output: Any) -> tuple[Any, ...]:
-    """Return cost values explicitly presented by a pure node return."""
+def _presented_zero_values(raw_output: Any) -> tuple[Any, Any]:
+    """Return cost values explicitly presented by a pure node return.
+
+    Always a two-element tuple, so every return path has the same shape: a
+    non-dict return presents nothing, expressed as the ``(None, None)`` pair
+    the callers already handle — ``None`` is never a refusal class in
+    ``_classify_refusal_reason``, so this is the same outcome as the empty
+    tuple it used to return.
+    """
     if not isinstance(raw_output, dict):
-        return ()
+        return None, None
     return raw_output.get("model_cost_usd"), raw_output.get("model_cost_raw_usd")
 
 

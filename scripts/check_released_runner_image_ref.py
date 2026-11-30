@@ -27,6 +27,7 @@ import argparse
 import re
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 #: The published runner image repository the shipped reference must name.
@@ -62,6 +63,40 @@ def _resolve_repo_root() -> Path:
     return _REPO_ROOT
 
 
+def _allowed_input_roots() -> tuple[Path, ...]:
+    """Roots a CLI-supplied template path may live under.
+
+    The default template is repo-relative; local runs and tests point the gate at
+    a copy under the system temp dir. Both are fixed, known roots, so containing
+    the read to them rejects an absolute escape or a ``..`` traversal (S8707)
+    without breaking legitimate use.
+    """
+    return (_resolve_repo_root().resolve(), Path(tempfile.gettempdir()).resolve())
+
+
+def _is_within(root: Path, resolved: Path) -> bool:
+    try:
+        resolved.relative_to(root)
+        return True
+    except ValueError:
+        return False
+
+
+def _safe_input_path(raw: str | Path, label: str) -> Path:
+    """Resolve ``raw`` and require it stays inside a permitted input root.
+
+    Fails closed (raises ``ValueError``) on any path that resolves outside the
+    repo root and the system temp dir. The resolved path is checked, so a symlink
+    pointing outside cannot smuggle a read through it.
+    """
+    resolved = Path(raw).expanduser().resolve()
+    roots = _allowed_input_roots()
+    if not any(_is_within(root, resolved) for root in roots):
+        permitted = ", ".join(str(root) for root in roots)
+        raise ValueError(f"{label} {str(raw)!r} resolves outside the permitted roots ({permitted})")
+    return resolved
+
+
 def extract_image_ref(source: str) -> str:
     """Return the ``BUNDLED_RUNNER_IMAGE_REF`` string literal from ``source``.
 
@@ -89,7 +124,8 @@ def released_runner_image_ref_error(image_ref: str) -> str | None:
 
 def read_shipped_image_ref(template_path: Path) -> str:
     """Read ``template_path`` and extract its ``BUNDLED_RUNNER_IMAGE_REF``."""
-    return extract_image_ref(template_path.read_text(encoding="utf-8"))
+    safe = _safe_input_path(template_path, "template path")
+    return extract_image_ref(safe.read_text(encoding="utf-8"))
 
 
 def _main(argv: list[str] | None = None) -> int:
