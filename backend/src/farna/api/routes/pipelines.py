@@ -44,6 +44,7 @@ from sqlalchemy import Select, select
 from sqlalchemy.exc import IntegrityError, ProgrammingError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from farna.api.connector_team_gate import enforce_connector_team_gate
 from farna.api.constants import MSG_PIPELINE_NOT_FOUND, MSG_THIS_FEATURE_NOT_AVAILABLE
 from farna.api.db_error_handling import handle_db_errors
 from farna.api.db_error_reporting import log_service_unavailable
@@ -122,8 +123,6 @@ from farna.core.schema_registry.rendering import SchemaProfile
 from farna.core.stdout_retention import StdoutRetentionValidatorMixin
 from farna.core.team_visibility import (
     ENVIRONMENT_PROFILE_TEAM_MISMATCH,
-    ConnectorBindingMissingError,
-    connector_team_mismatch_detail,
     environment_profile_team_mismatch,
     extract_connector_bindings,
     find_connector_team_mismatches,
@@ -2904,24 +2903,19 @@ async def _enforce_connector_team_bindings(
     the team-blind org-scoped read cannot resolve
     (``ConnectorBindingMissingError``, FAR-1515 CRITICAL 1) is the same named
     409: a binding the gate cannot validate never saves.
+
+    Delegates to the shared :func:`farna.api.connector_team_gate.enforce_connector_team_gate`
+    (threading this module's ``find_connector_team_mismatches`` binding so the
+    existing monkeypatch seam keeps working) so the conversion cannot drift from
+    the trigger, library and template write paths.
     """
-    try:
-        mismatches = await find_connector_team_mismatches(
-            session,
-            org_id=org_id,
-            pipeline_owner_team_id=pipeline_owner_team_id,
-            connector_bindings=connector_bindings,
-        )
-    except ConnectorBindingMissingError as exc:
-        raise HTTPException(
-            status_code=status.HTTP_409_CONFLICT,
-            detail=str(exc),
-        ) from None
-    if mismatches:
-        raise HTTPException(
-            status_code=status.HTTP_409_CONFLICT,
-            detail=connector_team_mismatch_detail(mismatches),
-        )
+    await enforce_connector_team_gate(
+        session,
+        org_id=org_id,
+        owner_team_id=pipeline_owner_team_id,
+        bindings=connector_bindings,
+        find_mismatches=find_connector_team_mismatches,
+    )
 
 
 async def _enforce_model_backend_team_bindings(
