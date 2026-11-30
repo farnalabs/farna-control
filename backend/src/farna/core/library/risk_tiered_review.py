@@ -541,8 +541,10 @@ def _floor_guard(changed_paths_key: str) -> str:
       so a bad input can never crash the pipeline — it leaves the floor inert);
     * each element is lowercased via the engine's ``lower`` function and
       type-checked (``type(@) == 'string'``) before ``lower`` runs, so a
-      non-string element is ignored exactly as :func:`_as_paths` refuses it
-      rather than raising inside ``lower``.
+      non-string element is skipped by the guard. This deliberately differs from
+      :func:`_as_paths`, which raises on a non-string element: the guard must
+      never crash an installed pipeline on malformed input — it leaves the floor
+      inert for that element instead.
 
     The token set is derived from :data:`ESCALATION_FLOOR`, so the guard cannot
     drift from the Python matcher.
