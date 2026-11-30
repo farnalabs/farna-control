@@ -558,8 +558,8 @@
           data-testid="onboarding-wizard-first-run-running"
           aria-live="polite"
         >
-          <p class="text-sm font-medium">{{ $t('views.OnboardingWizard.first_run_running_title') }}</p>
-          <p class="text-sm text-muted-foreground">{{ $t('views.OnboardingWizard.first_run_running_body') }}</p>
+          <p class="text-sm font-medium">{{ firstRunRunningTitle }}</p>
+          <p class="text-sm text-muted-foreground">{{ firstRunRunningBody }}</p>
           <router-link
             v-if="firstRunRunId"
             :to="{ name: 'run-detail', params: { id: firstRunRunId } }"
@@ -570,15 +570,38 @@
           </router-link>
         </div>
 
+        <!-- Polling budget spent but the run is still live: hand off, never claim done. -->
+        <div
+          v-else-if="firstRunPhase === 'handed_off'"
+          class="space-y-3 rounded-lg border border-warning/30 bg-warning/10 p-4 text-sm text-warning-text"
+          data-testid="onboarding-wizard-first-run-handoff"
+          aria-live="polite"
+        >
+          <p class="font-medium">{{ $t('views.OnboardingWizard.first_run_handoff_title') }}</p>
+          <p>{{ $t('views.OnboardingWizard.first_run_handoff_body') }}</p>
+          <p>
+            <span class="font-medium">{{ $t('views.OnboardingWizard.first_run_status_label') }}:</span>
+            <span data-testid="onboarding-wizard-first-run-status">{{ firstRunRunRecord?.status ?? $t('views.OnboardingWizard.first_run_unknown') }}</span>
+          </p>
+          <router-link
+            v-if="firstRunRunId"
+            :to="{ name: 'run-detail', params: { id: firstRunRunId } }"
+            data-testid="onboarding-wizard-first-run-open-run"
+            class="inline-block text-primary-text underline"
+          >
+            {{ $t('views.OnboardingWizard.first_run_open_run') }}
+          </router-link>
+        </div>
+
         <!-- Complete: the real run record, the gate result, and what happens next. -->
         <div v-else-if="firstRunPhase === 'done'" class="space-y-4" data-testid="onboarding-wizard-first-run-result">
           <div
             class="rounded-lg p-4 text-sm"
-            :class="firstRunSucceeded ? 'bg-success/10 text-success-text' : 'border border-warning/30 bg-warning/10 text-warning-text'"
+            :class="firstRunResultToneClass"
             aria-live="polite"
           >
-            <p class="font-medium">{{ $t('views.OnboardingWizard.first_run_done_title') }}</p>
-            <p class="mt-1">{{ $t('views.OnboardingWizard.first_run_done_body') }}</p>
+            <p class="font-medium">{{ firstRunResultTitle }}</p>
+            <p class="mt-1">{{ firstRunResultBody }}</p>
           </div>
 
           <dl class="grid grid-cols-1 gap-3 sm:grid-cols-2">
@@ -1164,21 +1187,73 @@ const firstRunCostText = computed<string>(() => {
 })
 
 const firstRunTokenCount = computed<number | null>(() => {
-  const usage = firstRunRunRecord.value?.token_consumption
-  if (!usage) return null
-  const total = usage.total
-  if (typeof total === 'number' && total > 0) return total
-  const input = typeof usage.input === 'number' ? usage.input : 0
-  const output = typeof usage.output === 'number' ? usage.output : 0
-  return input + output > 0 ? input + output : null
+  // The run detail endpoint serialises token usage as ``{ total_tokens }``
+  // (``_resolve_token_consumption`` in the runs route). Reading
+  // ``total``/``input``/``output`` would always render "Not reported".
+  const usage = firstRunRunRecord.value?.token_consumption as
+    | { total_tokens?: unknown }
+    | null
+    | undefined
+  const total = usage?.total_tokens
+  return typeof total === 'number' && total > 0 ? total : null
 })
 
 const firstRunHasUsage = computed(
   () => firstRunCostUsd.value !== null || firstRunTokenCount.value !== null,
 )
 
-const firstRunSucceeded = computed(
-  () => firstRunRunRecord.value?.status === 'complete',
+type FirstRunOutcome = 'complete' | 'failed' | 'cancelled' | 'other'
+
+const firstRunOutcome = computed<FirstRunOutcome>(() => {
+  const status = firstRunRunRecord.value?.status
+  if (status === 'complete') return 'complete'
+  if (status === 'failed') return 'failed'
+  if (status === 'cancelled') return 'cancelled'
+  return 'other'
+})
+
+const firstRunResultToneClass = computed(() =>
+  firstRunOutcome.value === 'complete'
+    ? 'bg-success/10 text-success-text'
+    : 'border border-warning/30 bg-warning/10 text-warning-text',
+)
+
+const firstRunResultTitle = computed(() => {
+  switch (firstRunOutcome.value) {
+    case 'complete':
+      return t('views.OnboardingWizard.first_run_done_title')
+    case 'failed':
+      return t('views.OnboardingWizard.first_run_failed_title')
+    case 'cancelled':
+      return t('views.OnboardingWizard.first_run_cancelled_title')
+    default:
+      return t('views.OnboardingWizard.first_run_terminal_title')
+  }
+})
+
+const firstRunResultBody = computed(() => {
+  switch (firstRunOutcome.value) {
+    case 'complete':
+      return t('views.OnboardingWizard.first_run_done_body')
+    case 'failed':
+      return t('views.OnboardingWizard.first_run_failed_body')
+    case 'cancelled':
+      return t('views.OnboardingWizard.first_run_cancelled_body')
+    default:
+      return t('views.OnboardingWizard.first_run_terminal_body')
+  }
+})
+
+const firstRunRunningTitle = computed(() =>
+  firstRunRunRecord.value?.status === 'pending'
+    ? t('views.OnboardingWizard.first_run_queued_title')
+    : t('views.OnboardingWizard.first_run_running_title'),
+)
+
+const firstRunRunningBody = computed(() =>
+  firstRunRunRecord.value?.status === 'pending'
+    ? t('views.OnboardingWizard.first_run_queued_body')
+    : t('views.OnboardingWizard.first_run_running_body'),
 )
 
 function firstRunTextFromValue(value: unknown): string {

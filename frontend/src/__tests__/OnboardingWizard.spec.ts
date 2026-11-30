@@ -73,7 +73,7 @@ const firstRunCompletedRun = {
   aggregate_cost_usd: '0.0123',
   child_runs_cost_usd: '0.000000',
   child_runs_count: 0,
-  token_consumption: { input: 100, output: 50, total: 150 },
+  token_consumption: { total_tokens: 150 },
   gate_fired: false,
   guardrail_summary: null,
 }
@@ -1358,5 +1358,53 @@ describe('OnboardingWizard - first run with one credential and no connector (FAR
 
     // The library step is shown, ready to add a bundle.
     expect(wrapper.find('[data-testid="onboarding-wizard-library-item"]').exists()).toBe(true)
+  })
+
+  it('reflects a failed run outcome instead of a success card', async () => {
+    mockApis({
+      modelBackends: 1,
+      library: [simplestWorkflowItem],
+      run: { ...firstRunCompletedRun, status: 'failed' },
+    })
+    const wrapper = mountWizard()
+    await nextTick()
+
+    await wrapper.find('[data-testid="onboarding-wizard-start-first-run"]').trigger('click')
+    await nextTick()
+    await wrapper.find('[data-testid="onboarding-wizard-first-run-spec"]').setValue('Add a greet function')
+    await wrapper.find('[data-testid="onboarding-wizard-first-run-start"]').trigger('click')
+    await nextTick()
+
+    const result = wrapper.find('[data-testid="onboarding-wizard-first-run-result"]')
+    expect(result.exists()).toBe(true)
+    // A failed run must not read as the green "Your first run" success.
+    expect(result.text()).toContain('This run did not complete')
+    expect(result.text()).not.toContain('Here is the real run record: its status')
+    expect(wrapper.find('[data-testid="onboarding-wizard-first-run-status"]').text()).toContain('failed')
+  })
+
+  it('shows the queued explanation while the run is still pending', async () => {
+    mockApis({
+      modelBackends: 1,
+      library: [simplestWorkflowItem],
+      run: { ...firstRunCompletedRun, status: 'pending' },
+    })
+    const wrapper = mountWizard()
+    await nextTick()
+
+    await wrapper.find('[data-testid="onboarding-wizard-start-first-run"]').trigger('click')
+    await nextTick()
+    await wrapper.find('[data-testid="onboarding-wizard-first-run-spec"]').setValue('Add a greet function')
+    await wrapper.find('[data-testid="onboarding-wizard-first-run-start"]').trigger('click')
+    await nextTick()
+
+    const running = wrapper.find('[data-testid="onboarding-wizard-first-run-running"]')
+    expect(running.exists()).toBe(true)
+    expect(running.text()).toContain('Your run is queued')
+    // A pending run is not rendered as active work ("Running your agent").
+    expect(running.text()).not.toContain('Running your agent')
+
+    // Stop the composable's pending poll timer before the test ends.
+    wrapper.unmount()
   })
 })

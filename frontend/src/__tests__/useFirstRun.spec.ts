@@ -49,7 +49,7 @@ const completedRun = {
   aggregate_cost_usd: '0.0123',
   child_runs_cost_usd: '0.000000',
   child_runs_count: 0,
-  token_consumption: { input: 100, output: 50, total: 150 },
+  token_consumption: { total_tokens: 150 },
   gate_fired: false,
   guardrail_summary: null,
 }
@@ -153,8 +153,91 @@ describe('useFirstRun - fast path to a real run', () => {
 
     expect(firstRun.phase.value).toBe('done')
     expect(firstRun.runRecord.value?.status).toBe('complete')
+    // The run detail wire shape is ``{ total_tokens }`` (not input/output/total).
+    expect(firstRun.runRecord.value?.token_consumption).toEqual({ total_tokens: 150 })
     expect(firstRun.runResult.value?.outputs_json).toEqual(runIo.outputs_json)
     expect(firstRun.readinessRunnable.value).toBe(true)
+  })
+
+  it('polls an in-flight run until it reaches a terminal status', async () => {
+    vi.useFakeTimers()
+    try {
+      let polls = 0
+      ;(api.GET as Mock).mockImplementation(async (url: string) => {
+        if (url === '/api/v1/model-backends') {
+          return { data: { total: 1, items: [] }, error: undefined }
+        }
+        if (url === '/api/v1/libraries') {
+          return { data: { items: [simplestWorkflow] }, error: undefined }
+        }
+        if (url === '/api/v1/runs/{run_id}') {
+          polls += 1
+          return {
+            data: { ...completedRun, status: polls === 1 ? 'running' : 'complete' },
+            error: undefined,
+          }
+        }
+        if (url === '/api/v1/runs/{run_id}/io') {
+          return { data: runIo, error: undefined }
+        }
+        return { data: { items: [] }, error: undefined }
+      })
+
+      const firstRun = useFirstRun({ pollIntervalMs: 1000 })
+      await firstRun.startFirstRun('Add a greet function')
+
+      // First poll returns a live run: not done, still polling.
+      expect(firstRun.phase.value).toBe('running')
+      expect(firstRun.runRecord.value?.status).toBe('running')
+
+      for (let i = 0; i < 5 && firstRun.phase.value !== 'done'; i += 1) {
+        await vi.advanceTimersByTimeAsync(1000)
+        await Promise.resolve()
+        await Promise.resolve()
+      }
+
+      expect(polls).toBe(2)
+      expect(firstRun.phase.value).toBe('done')
+      expect(firstRun.runRecord.value?.status).toBe('complete')
+      expect(firstRun.runResult.value?.outputs_json).toEqual(runIo.outputs_json)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('hands off instead of declaring done when the poll budget is exhausted', async () => {
+    vi.useFakeTimers()
+    try {
+      ;(api.GET as Mock).mockImplementation(async (url: string) => {
+        if (url === '/api/v1/model-backends') {
+          return { data: { total: 1, items: [] }, error: undefined }
+        }
+        if (url === '/api/v1/libraries') {
+          return { data: { items: [simplestWorkflow] }, error: undefined }
+        }
+        if (url === '/api/v1/runs/{run_id}') {
+          // Always non-terminal: the run never reaches a final status.
+          return { data: { ...completedRun, status: 'running' }, error: undefined }
+        }
+        return { data: { items: [] }, error: undefined }
+      })
+
+      const firstRun = useFirstRun({ pollIntervalMs: 1000, maxPolls: 2 })
+      await firstRun.startFirstRun('Add a greet function')
+
+      for (let i = 0; i < 5 && firstRun.phase.value !== 'handed_off'; i += 1) {
+        await vi.advanceTimersByTimeAsync(1000)
+        await Promise.resolve()
+        await Promise.resolve()
+      }
+
+      // Exhausting the budget must NOT render the success state; the live status survives.
+      expect(firstRun.phase.value).toBe('handed_off')
+      expect(firstRun.runRecord.value?.status).toBe('running')
+      expect(firstRun.runResult.value).toBeNull()
+    } finally {
+      vi.useRealTimers()
+    }
   })
 
   it('does not start a run when the readiness gate is blocked', async () => {

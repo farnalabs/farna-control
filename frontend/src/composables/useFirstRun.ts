@@ -4,6 +4,7 @@ import type { components } from '@/lib/api/client'
 import { formatApiError } from '@/lib/api/formatError'
 import { useProductAnalytics } from '@/composables/useProductAnalytics'
 import { ANALYTICS_EVENTS } from '@/composables/productAnalyticsEvents'
+import { isTerminalStatus } from '@/constants/runStatuses'
 
 /**
  * First-run fast path (FAR-2842).
@@ -37,11 +38,14 @@ type RunIo = components['schemas']['RunIOResponse']
 export const SIMPLEST_WORKFLOW_SLUG = 'simplest-workflow'
 export const SIMPLEST_WORKFLOW_NAME = 'Simplest Workflow'
 
-/** Statuses under which a run is still in flight; anything else is final. */
-const IN_FLIGHT_RUN_STATUSES: ReadonlySet<string> = new Set(['pending', 'running'])
-
 export type ModelBackendCheck = 'idle' | 'loading' | 'present' | 'missing' | 'error'
-export type FirstRunPhase = 'idle' | 'creating' | 'running' | 'done' | 'error'
+export type FirstRunPhase =
+  | 'idle'
+  | 'creating'
+  | 'running'
+  | 'done'
+  | 'handed_off'
+  | 'error'
 
 export interface FirstRunOptions {
   /** Delay between run-status polls while the run is in flight. */
@@ -116,13 +120,20 @@ export function useFirstRun(options: FirstRunOptions = {}) {
   }
 
   /**
-   * Resolve the Simplest Workflow primitive. The built-in list surfaces it by
-   * slug; the name is a defensive fallback because the seed copy has been
-   * rebranded before (FAR-2872) and the slug is the stable identity.
+   * Resolve the Simplest Workflow primitive by its stable ``slug`` identity.
+   *
+   * ``GET /api/v1/libraries`` filters its ``search`` term against a primitive's
+   * ``name`` (and the in-code registry's description) only — never its slug — so
+   * searching by name would make the slug match only ever run over name-matched
+   * rows and a seed rename (FAR-2872) would yield a false ``missingWorkflow``.
+   * The Native built-ins are re-merged in full on every page, so listing the
+   * workflow primitives with no ``search`` term surfaces the bundle by slug
+   * regardless of its display name. The name match is retained only as a
+   * defensive fallback for an org-local copy that lacks the expected slug.
    */
   async function resolveSimplestWorkflow(): Promise<LibraryPrimitive | null> {
     const { data, error: err } = await api.GET('/api/v1/libraries', {
-      params: { query: { search: SIMPLEST_WORKFLOW_NAME, page_size: 50 } },
+      params: { query: { primitive_type: 'workflow', page_size: 100 } },
     })
     if (err) {
       error.value = formatApiError(err)
@@ -134,10 +145,6 @@ export function useFirstRun(options: FirstRunOptions = {}) {
       ?? items.find((item) => item.name === SIMPLEST_WORKFLOW_NAME && item.primitive_type === 'workflow')
       ?? null
     )
-  }
-
-  function isRunTerminal(status: string): boolean {
-    return !IN_FLIGHT_RUN_STATUSES.has(status)
   }
 
   async function loadRunResult(id: string): Promise<void> {
@@ -163,16 +170,18 @@ export function useFirstRun(options: FirstRunOptions = {}) {
       return
     }
     runRecord.value = data
-    if (isRunTerminal(data.status)) {
+    if (isTerminalStatus(data.status)) {
       await loadRunResult(id)
       phase.value = 'done'
       return
     }
     pollAttempts += 1
     if (pollAttempts >= maxPolls) {
-      // Still running after the poll budget: stop polling and keep the run
-      // record (with its live status) visible. The user can open the run page.
-      phase.value = 'done'
+      // Still non-terminal after the poll budget: stop polling but do NOT
+      // declare the run done. ``handed_off`` keeps the live run record (and its
+      // status) visible and lets the surface hand off to the run page instead
+      // of rendering a success card for a run that is still in flight.
+      phase.value = 'handed_off'
       return
     }
     clearPollTimer()

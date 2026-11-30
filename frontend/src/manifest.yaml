@@ -4760,6 +4760,9 @@ elements:
       - testid: onboarding-wizard-first-run-running
         type: element
         dynamic_testid: false
+      - testid: onboarding-wizard-first-run-handoff
+        type: element
+        dynamic_testid: false
       - testid: onboarding-wizard-first-run-open-run
         type: link
         dynamic_testid: false
