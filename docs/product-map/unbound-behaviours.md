@@ -10,7 +10,7 @@ the stale-entry check until the entry is removed from the baseline.
 A behaviour whose intended test genuinely does not exist is a real coverage gap, not a
 paperwork gap. Write the test and bind it; do not delete the behaviour.
 
-Bound today: 563 of 924 ticked behaviours (177 node, 144 feature, 242 module strength).
+Bound today: 568 of 924 ticked behaviours (182 node, 144 feature, 242 module strength).
 Weak bindings (module-only): 242. This count is ratcheted shrink-only in the baseline.
 
 ## docs/product-map/admin/org.md
@@ -551,21 +551,6 @@ Derived status: `partial`
 - `evals-18` - The `/evals/editor` view authors evals against a pipeline + node with a
   - why: behaviour text names no test; only code paths (or nothing) are cited
 
-## docs/product-map/improve/feedback.md
-
-Derived status: `partial`
-
-- `feedback-02` - `GET /feedback` returns a paginated (page/page_size) list filterable by status;
-  - why: behaviour text names no test; only code paths (or nothing) are cited
-- `feedback-03` - Status updates enforce the transition machine (`VALID_STATUS_TRANSITIONS`:
-  - why: behaviour text names no test; only code paths (or nothing) are cited
-- `feedback-04` - `GET /feedback/inbox` returns the paginated review queue filterable by type and
-  - why: behaviour text names no test; only code paths (or nothing) are cited
-- `feedback-05` - `POST /feedback/{record_id}/detect-gap` runs eval-gap detection over the feedback
-  - why: behaviour text names no test; only code paths (or nothing) are cited
-- `feedback-06` - Proposals: `GET /feedback/proposals` lists the eval proposals queue and
-  - why: behaviour text names no test; only code paths (or nothing) are cited
-
 ## docs/product-map/improve/variants.md
 
 Derived status: `partial`
@@ -988,7 +973,7 @@ Every clean binding is one of three strengths:
 - `feature` - a registered BDD feature file whose scenarios execute; scenario-level proof.
 - `module` - the test module as a whole; the weak form, tolerated while backfilling.
 
-Node: 177  Feature: 144  Module (weak): 242
+Node: 182  Feature: 144  Module (weak): 242
 
 ### Weak (module-only) bindings
 
