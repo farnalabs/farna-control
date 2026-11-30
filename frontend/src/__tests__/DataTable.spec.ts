@@ -28,7 +28,9 @@ describe('DataTable keyboard accessibility', () => {
     const wrapper = mountTable()
     const region = wrapper.find('[aria-describedby^="data-table-scroll-instructions-"]')
     expect(region.attributes('tabindex')).toBe('0')
-    expect(region.attributes('role')).toBe('region')
+    // A named <section> IS the region landmark; no redundant role attribute.
+    expect(region.element.tagName).toBe('SECTION')
+    expect(region.attributes('role')).toBeUndefined()
     expect(region.attributes('aria-label')).toBe('Scrollable table')
     expect(region.attributes('aria-describedby')).toMatch(/^data-table-scroll-instructions-/)
     expect(wrapper.find(`#${region.attributes('aria-describedby')}`).text()).toContain('Swipe horizontally')
@@ -103,13 +105,15 @@ describe('DataTable keyboard accessibility', () => {
 describe('DataTable horizontal scroll region', () => {
   it('is a keyboard focus stop with a visible ring and claims no interaction it does not have', () => {
     const wrapper = mountTable()
-    const scrollRegion = wrapper.get('div.overflow-x-auto')
+    const scrollRegion = wrapper.get('section.overflow-x-auto')
 
     expect(scrollRegion.attributes('tabindex')).toBe('0')
     // A11Y-3: a focus stop must be visible.
     expect(scrollRegion.classes()).toContain('focus-visible:ring-2')
-    // The named region role identifies this keyboard-reachable scroll viewport.
-    expect(scrollRegion.attributes('role')).toBe('region')
+    // Web:S6819: native <section> + accessible name identifies this
+    // keyboard-reachable scroll viewport, with no explicit ARIA region role.
+    expect(scrollRegion.element.tagName).toBe('SECTION')
+    expect(scrollRegion.attributes('role')).toBeUndefined()
     expect(scrollRegion.attributes('aria-label')).toBe('Scrollable table')
   })
 
@@ -126,7 +130,7 @@ describe('DataTable horizontal scroll region', () => {
 
     expect(wrapper.findAll('thead th[tabindex="0"]')).toHaveLength(0)
     expect(wrapper.findAll('tbody tr[tabindex="0"]')).toHaveLength(0)
-    expect(wrapper.get('div.overflow-x-auto').attributes('tabindex')).toBe('0')
+    expect(wrapper.get('section.overflow-x-auto').attributes('tabindex')).toBe('0')
   })
 })
 
@@ -192,7 +196,7 @@ describe('DataTable empty state placement (FAR-2539)', () => {
 
   it('renders the empty state outside the horizontally scrolling region', () => {
     const wrapper = mountEmpty()
-    const scrollRegion = wrapper.get('div.overflow-x-auto')
+    const scrollRegion = wrapper.get('section.overflow-x-auto')
 
     expect(scrollRegion.find('[data-testid="custom-empty"]').exists()).toBe(false)
     expect(wrapper.get('[data-table-part="empty"]').text()).toBe('Nothing here')
@@ -201,7 +205,7 @@ describe('DataTable empty state placement (FAR-2539)', () => {
 
   it('keeps the column headers inside the scroll region when the table is empty (FAR-2584)', () => {
     const wrapper = mountEmpty()
-    const scrollRegion = wrapper.get('div.overflow-x-auto')
+    const scrollRegion = wrapper.get('section.overflow-x-auto')
 
     // The contract: an empty table is still a table. Every declared column has
     // a header inside the scroll region, so the region is never a dead
@@ -240,7 +244,7 @@ describe('DataTable empty state placement (FAR-2539)', () => {
     const wrapper = mount(DataTable, { props: { columns, rows: [] } })
     const empty = wrapper.get('[data-table-part="empty"]')
     expect(empty.text()).toBe('No data available.')
-    expect(wrapper.find('div.overflow-x-auto [data-table-part="empty"]').exists()).toBe(false)
+    expect(wrapper.find('section.overflow-x-auto [data-table-part="empty"]').exists()).toBe(false)
   })
 })
 
@@ -251,12 +255,12 @@ describe('DataTable canonical shell (FAR-2584)', () => {
     expect(shell.find('table').exists()).toBe(true)
     // the shell is the scroll container's parent, so border + radius + scroll
     // come from one place
-    expect(wrapper.find('.table-wrapper > div.overflow-x-auto').exists()).toBe(true)
+    expect(wrapper.find('.table-wrapper > section.overflow-x-auto').exists()).toBe(true)
   })
 
   it('contains only horizontal overscroll so the page still scrolls vertically', () => {
     const wrapper = mountTable()
-    const scrollRegion = wrapper.get('div.overflow-x-auto')
+    const scrollRegion = wrapper.get('section.overflow-x-auto')
 
     // `overscroll-contain` is the both-axes shorthand and trapped the vertical
     // wheel when the pointer was over a horizontally scrolling table.
