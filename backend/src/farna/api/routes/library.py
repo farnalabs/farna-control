@@ -14,7 +14,6 @@ from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError, ProgrammingError, SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from farna.api.connector_team_gate import enforce_connector_team_gate
 from farna.api.constants import MSG_FEATURE_NOT_AVAILABLE, MSG_PRIMITIVE_NOT_FOUND, MSG_RESOURCE_ALREADY_EXISTS
 from farna.api.db_error_handling import handle_db_errors, raise_session_contract_error
 from farna.api.dependencies import (
@@ -26,6 +25,7 @@ from farna.api.dependencies import (
 from farna.api.middleware.sensitive_mask import mask_pipeline_graph_node, resolve_and_reject_mask_sentinels
 from farna.api.models.team_visibility import TeamVisibilityMixin
 from farna.api.pagination_params import invalid_cursor_http_exception, validate_page
+from farna.api.routes._connector_team_gate import enforce_connector_team_gate
 from farna.api.routes.lifecycle_maps import LifecycleMapResponse
 from farna.api.run_scope import team_boundary_blocked
 from farna.api.team_scope import validate_owner_team_for_create
@@ -100,7 +100,7 @@ from farna.core.lifecycle_map.import_export import (
 )
 from farna.core.lifecycle_map.validation import LifecycleMapContentError, LifecycleMapPipelineConflictError
 from farna.core.pipeline_engine.git_content import GitContentRefError, validate_agent_git_content_values
-from farna.core.team_visibility import extract_connector_bindings, find_connector_team_mismatches
+from farna.core.team_visibility import extract_connector_bindings
 from farna.core.workflow_import_export import (
     export_pipeline_bundle,
     export_pipeline_bundle_v2,
@@ -1792,17 +1792,16 @@ async def _enforce_imported_connector_team_gate(
     and this runs INSIDE the import transaction, so the named 409 rolls the
     whole import back rather than leaving half-created entities.
 
-    An empty binding list is a no-op — the gate has nothing to judge. The
-    conversion to the named 409 lives in
-    :func:`farna.api.connector_team_gate.enforce_connector_team_gate`, shared
-    with the from-template route so the two cannot drift apart.
+    An empty binding list is a no-op — the gate has nothing to judge.
+
+    The shared predicate lives in ``api/routes/_connector_team_gate``; this
+    wrapper exists only so the route handlers keep their call site.
     """
     await enforce_connector_team_gate(
         session,
         org_id=org_id,
         owner_team_id=owner_team_id,
         bindings=bindings,
-        find_mismatches=find_connector_team_mismatches,
     )
 
 
@@ -2717,7 +2716,8 @@ def _convert_template_edges(
 
     Source/target are mapped through ``node_id_map`` so human-readable
     template IDs become UUIDs. Every live graph-edge field the template
-    declares (conditional expression, HITL gate config, ports) is preserved.
+    declares (conditional expression, HITL gate config, retry block, ports,
+    compensation target) is preserved.
     """
     pipeline_edges: list[dict[str, Any]] = []
     for edge in edges:
@@ -2728,6 +2728,12 @@ def _convert_template_edges(
         pipeline_edge["source_node_id"] = node_id_map.get(old_source, old_source)
         pipeline_edge["target_node_id"] = node_id_map.get(old_target, old_target)
         pipeline_edge.setdefault("edge_type", "normal")
+        # FAR-2927: ``on_failure_target`` is a node reference too, so remap it
+        # onto the materialised ids like the endpoints. An unmapped value
+        # references a node outside the template and is left as-is.
+        failure_target = pipeline_edge.get("on_failure_target")
+        if isinstance(failure_target, str) and failure_target in node_id_map:
+            pipeline_edge["on_failure_target"] = node_id_map[failure_target]
         pipeline_edges.append(pipeline_edge)
     return pipeline_edges
 
@@ -2753,6 +2759,8 @@ def _add_pipeline_edges(
                 edge_type=edge_data["edge_type"],
                 condition_expression=edge_data.get("condition_expression"),
                 hitl_review_config=edge_data.get("hitl_review_config"),
+                retry=copy.deepcopy(edge_data.get("retry")),
+                on_failure_target=edge_data.get("on_failure_target"),
                 source_port=edge_data.get("source_port", "out"),
                 target_port=edge_data.get("target_port", "in"),
             )

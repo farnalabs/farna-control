@@ -1117,6 +1117,8 @@ async def _clone_edges(
             edge_type=edge["edge_type"],
             condition_expression=edge.get("condition_expression"),
             hitl_review_config=copy.deepcopy(edge["hitl_review_config"]),
+            retry=copy.deepcopy(edge.get("retry")),
+            on_failure_target=edge.get("on_failure_target"),
             source_port=edge.get("source_port") or "out",
             target_port=edge.get("target_port") or "in",
         )
@@ -1276,6 +1278,8 @@ def _edge_to_plain_dict(e: PipelineEdge) -> dict[str, Any]:
         "target_port": e.target_port or "in",
         "hitl_review_config": copy.deepcopy(e.hitl_review_config),
         "condition_expression": getattr(e, "condition_expression", None),
+        "retry": copy.deepcopy(getattr(e, "retry", None)),
+        "on_failure_target": getattr(e, "on_failure_target", None),
     }
 
 
@@ -2084,6 +2088,8 @@ def _canonical_edge_projection(edge: dict[str, Any]) -> str:
             "type": edge.get("edge_type"),
             "condition": edge.get("condition_expression"),
             "hitl": edge.get("hitl_review_config"),
+            "retry": edge.get("retry"),
+            "on_failure_target": edge.get("on_failure_target"),
             "source_port": edge.get("source_port") or "out",
             "target_port": edge.get("target_port") or "in",
         },
@@ -2296,6 +2302,8 @@ async def replace_pipeline_graph(
             "edge_type": e.edge_type,
             "condition_expression": getattr(e, "condition_expression", None),
             "hitl_review_config": copy.deepcopy(e.hitl_review_config),
+            "retry": copy.deepcopy(getattr(e, "retry", None)),
+            "on_failure_target": getattr(e, "on_failure_target", None),
             "source_port": getattr(e, "source_port", None) or "out",
             "target_port": getattr(e, "target_port", None) or "in",
         }
@@ -2382,6 +2390,8 @@ async def replace_pipeline_graph(
             edge_type=edge["edge_type"],
             condition_expression=edge.get("condition_expression"),
             hitl_review_config=_preserve_omitted_gate_config(edge, old_by_key),
+            retry=copy.deepcopy(edge.get("retry")),
+            on_failure_target=edge.get("on_failure_target"),
             source_port=edge.get("source_port") or "out",
             target_port=edge.get("target_port") or "in",
         )

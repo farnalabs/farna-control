@@ -1495,6 +1495,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/admin/air-gap/readiness": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Air Gap Readiness
+         * @description Report per-category in-perimeter availability for this instance.
+         */
+        get: operations["get_air_gap_readiness_api_v1_admin_air_gap_readiness_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/auth/login": {
         parameters: {
             query?: never;
@@ -11956,6 +11976,29 @@ export interface components {
             /** Output Schema Version */
             output_schema_version?: string | null;
         };
+        /**
+         * AirGapCategoryReadiness
+         * @description One registration category's curated in-perimeter availability.
+         */
+        AirGapCategoryReadiness: {
+            /** Category */
+            category: string;
+            /** Available */
+            available?: string[];
+            /** Gap */
+            gap?: string | null;
+        };
+        /** AirGapReadinessResponse */
+        AirGapReadinessResponse: {
+            /** Enabled */
+            enabled: boolean;
+            /** Categories */
+            categories?: components["schemas"]["AirGapCategoryReadiness"][];
+            /** Known Gaps */
+            known_gaps?: {
+                [key: string]: string;
+            };
+        };
         /** AnalyseBundleRequest */
         AnalyseBundleRequest: {
             /** Bundle */
@@ -15734,6 +15777,27 @@ export interface components {
             /** Active */
             active: boolean;
         };
+        /** FeedbackCreatedResponse */
+        FeedbackCreatedResponse: {
+            /** Id */
+            id: string;
+            /** Run Id */
+            run_id: string;
+            /** Review Id */
+            review_id: string;
+            /** Rejected By */
+            rejected_by: string;
+            /** Rejection Reason */
+            rejection_reason: string;
+            /** Feedback Status */
+            feedback_status: string;
+            /** Feedback Handler Type */
+            feedback_handler_type: string;
+            /** Eval Gap */
+            eval_gap: boolean | null;
+            /** Correction Run Id */
+            correction_run_id: string | null;
+        };
         /** FindingResponse */
         FindingResponse: {
             /** Category */
@@ -18934,6 +18998,18 @@ export interface components {
              * @description JMESPath expression for conditional edge routing. Evaluated against pipeline state; if truthy, routes to target.
              */
             condition_expression?: string | null;
+            /**
+             * Retry
+             * @description Transition-edge retry block (max_attempts/backoff/on); re-executes the source node on the configured events.
+             */
+            retry?: {
+                [key: string]: unknown;
+            } | null;
+            /**
+             * On Failure Target
+             * @description Node id of the compensation node a failure of this edge's source routes to.
+             */
+            on_failure_target?: string | null;
             /**
              * Source Port
              * @description Output port on the source node this edge originates from.
@@ -24498,6 +24574,67 @@ export interface components {
             /** Message */
             message: string;
         };
+        /** VariantBatchDetailResponse */
+        VariantBatchDetailResponse: {
+            /** Batch Id */
+            batch_id: string;
+            /** Name */
+            name: string;
+            /** Pipeline Id */
+            pipeline_id: string;
+            /** Pipeline Name */
+            pipeline_name: string | null;
+            /** Status */
+            status: string;
+            /** Created At */
+            created_at: string;
+            /** Updated At */
+            updated_at: string;
+            /** Runs */
+            runs: components["schemas"]["VariantBatchRunResponse"][];
+        };
+        /** VariantBatchRunEvalResponse */
+        VariantBatchRunEvalResponse: {
+            /** Eval Id */
+            eval_id: string;
+            /** Node Id */
+            node_id: string | null;
+            /** Passed */
+            passed: boolean;
+            /** Score */
+            score: number | null;
+            /** Detail */
+            detail: string | null;
+        };
+        /** VariantBatchRunResponse */
+        VariantBatchRunResponse: {
+            /** Run Id */
+            run_id: string;
+            /** Variant Name */
+            variant_name: string;
+            /** Snapshot Label */
+            snapshot_label: string | null;
+            /** Input Label */
+            input_label: string | null;
+            /** Run Status */
+            run_status: string;
+            /** Pass Rate */
+            pass_rate: number | null;
+            /** Total Cost Usd */
+            total_cost_usd: number | null;
+            /** Total Tokens */
+            total_tokens: number | null;
+            /** Node Token Usage */
+            node_token_usage: {
+                [key: string]: unknown;
+            } | null;
+            /** Eval Results */
+            eval_results: components["schemas"]["VariantBatchRunEvalResponse"][];
+            /** Node Outputs */
+            node_outputs: {
+                [key: string]: unknown;
+            } | null;
+        };
         /** VariantDef */
         VariantDef: {
             /** Id */
@@ -28580,6 +28717,37 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["OrgFeatureFlagItem"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProblemDetail"];
+                };
+            };
+        };
+    };
+    get_air_gap_readiness_api_v1_admin_air_gap_readiness_get: {
+        parameters: {
+            query?: {
+                _fresh?: boolean;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AirGapReadinessResponse"];
                 };
             };
             /** @description Validation Error */
@@ -46771,7 +46939,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": unknown;
+                    "application/json": components["schemas"]["VariantBatchDetailResponse"];
                 };
             };
             /** @description Validation Error */
@@ -46808,9 +46976,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    };
+                    "application/json": components["schemas"]["FeedbackCreatedResponse"];
                 };
             };
             /** @description Validation Error */

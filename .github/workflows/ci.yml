@@ -23,10 +23,13 @@ on:
   #   Playwright mobile-nav / visual-token / canvas @visual / route-coverage
   #   gates, the Bundled Runner docker harness (FAR-773), SonarCloud (scan and
   #   its new-code quality gate) and the changed-lines coverage gate.
-  # The extra PR-scoped Sonar new-issues COUNT gate is retired from the PR tier
-  # (PR CI no longer runs a SonarCloud analysis, so there is no PR analysis to
-  # query); the train's SonarCloud quality gate is the pre-merge quality signal,
-  # and the count gate still runs on a manual dispatch that supplies a PR number.
+  # The PR tier ALSO runs its own SonarCloud PR analysis + new-issues COUNT gate
+  # (the `sonarcloud` job, FAR-2949). The train validates a composed BRANCH and
+  # passes no PR number, so a train-only count gate could neither attribute a
+  # Sonar problem to a PR nor let the Branch Fixer fix it on that PR. The PR job
+  # imports no coverage and does not wait on the quality gate (a PR tier has no
+  # full coverage report), so the COUNT gate is its signal; the train still
+  # enforces the new-code quality gate on the composed tree.
   # A check that is cheap, deterministic and NOT duplicated there still runs
   # here: gitleaks, migration-heads (incl. the numeric-prefix collision check),
   # schema freshness, copy consistency, and the deploy-critical E2E route-method
@@ -120,7 +123,7 @@ jobs:
   changes:
     # One cheap, checkout-free path detector feeding the step-level path gates
     # on the jobs below. It reads the PR file list from the GitHub API (no
-    # checkout, no toolchain: a few seconds) and publishes three outputs:
+    # checkout, no toolchain: a few seconds) and publishes four outputs:
     #
     #   frontend           - the Frontend lint and type-check job has something
     #                        to validate: anything under frontend/, or this
@@ -136,6 +139,9 @@ jobs:
     #                        guard, or the guard's own invocation (ci.yml /
     #                        pre-commit) changed, so the E2E route-method check
     #                        has something to validate.
+    #   renovate           - renovate.json itself changed, so the Renovate
+    #                        config validator has a config to check. Matched on
+    #                        the exact repo-root filename.
     #
     # Every output is "true" for every event except pull_request (workflow
     # dispatch, merge-queue dispatches, release dispatches ALWAYS run
@@ -155,6 +161,7 @@ jobs:
       frontend: ${{ steps.detect.outputs.frontend }}
       backend: ${{ steps.detect.outputs.backend }}
       e2e_route_methods: ${{ steps.detect.outputs.e2e_route_methods }}
+      renovate: ${{ steps.detect.outputs.renovate }}
     steps:
       - name: Detect changed paths
         id: detect
@@ -170,6 +177,7 @@ jobs:
               echo "frontend=true"
               echo "backend=true"
               echo "e2e_route_methods=true"
+              echo "renovate=true"
             } >> "$GITHUB_OUTPUT"
           }
           if [ "$EVENT_NAME" != "pull_request" ]; then
@@ -192,12 +200,15 @@ jobs:
           fi
           echo "Changed files (${COUNT}):"
           printf '%s\n' "$FILES" | sort -u | sed 's/^/  /'
-          FRONTEND=false; BACKEND=true; E2E_ROUTE_METHODS=false
+          FRONTEND=false; BACKEND=true; E2E_ROUTE_METHODS=false; RENOVATE=false
           if printf '%s\n' "$FILES" | grep -qE '^(frontend/|\.github/workflows/ci\.yml$)'; then
             FRONTEND=true
           fi
           if printf '%s\n' "$FILES" | grep -qE '^(frontend/tests/e2e/|backend/src/farna/api/|scripts/run_check_e2e_route_methods\.py$|\.github/workflows/ci\.yml$|\.pre-commit-config\.yaml$)'; then
             E2E_ROUTE_METHODS=true
+          fi
+          if printf '%s\n' "$FILES" | grep -qxE 'renovate\.json'; then
+            RENOVATE=true
           fi
           # backend: false only when everything is under frontend/ or docs.
           NON_BACKEND_FREE=$(printf '%s\n' "$FILES" | awk 'NF && !/^frontend\// && !/\.mdx?$/ && (/^docs\/api\/examples\// || !/^docs\//)' | wc -l)
@@ -208,8 +219,50 @@ jobs:
             echo "frontend=${FRONTEND}"
             echo "backend=${BACKEND}"
             echo "e2e_route_methods=${E2E_ROUTE_METHODS}"
+            echo "renovate=${RENOVATE}"
           } >> "$GITHUB_OUTPUT"
-          echo "frontend=${FRONTEND} backend=${BACKEND} e2e_route_methods=${E2E_ROUTE_METHODS}"
+          echo "frontend=${FRONTEND} backend=${BACKEND} e2e_route_methods=${E2E_ROUTE_METHODS} renovate=${RENOVATE}"
+
+  renovate-config:
+    name: Validate Renovate configuration
+    needs: changes
+    runs-on: ubicloud-standard-2
+    # Installing the pinned validator on a cold runner with no cache was measured
+    # at 325 s against a fresh npm cache, so 10 minutes left too little headroom:
+    # a timeout would block any PR touching renovate.json.
+    timeout-minutes: 20
+    steps:
+      - name: Check out the repository
+        if: needs.changes.outputs.renovate == 'true'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install Renovate
+        if: needs.changes.outputs.renovate == 'true'
+        env:
+          RENOVATE_VERSION: "41.169.0"
+        shell: bash
+        run: |
+          set -euo pipefail
+          # Install renovate explicitly at a pinned version instead of fetching
+          # it on demand with `npx`: an on-demand fetch executes the package's
+          # lifecycle scripts straight from the registry (Sonar githubactions:S6505),
+          # and the pin belongs in one visible place. `--ignore-scripts` disables
+          # those install-time scripts, which renovate does not need: it ships a
+          # prebuilt dist and its native optional deps (re2, better-sqlite3) are
+          # optional, so a missing build does not break the config validator.
+          echo "Installing Renovate ${RENOVATE_VERSION}"
+          npm install --global --ignore-scripts "renovate@${RENOVATE_VERSION}"
+      - name: Validate renovate.json
+        if: needs.changes.outputs.renovate == 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          renovate-config-validator renovate.json
+      - name: Renovate configuration unchanged
+        if: needs.changes.outputs.renovate != 'true'
+        shell: bash
+        run: echo "Renovate configuration unchanged; validation skipped."
 
   backend-lint:
     name: Lint (Backend)
@@ -1101,6 +1154,232 @@ jobs:
           # route in a touched module (which the 682-route baseline made inert).
           FARNA_CONTRACT_BASE_REF: ${{ steps.changed.outputs.base }}
 
+  sonarcloud:
+    # FAR-2949: the PR-tier SonarCloud analysis + new-issues COUNT gate. PR
+    # #3634 moved the analysis into the merge train, which validates a composed
+    # BRANCH and passes no PR number - so the PR-scoped count gate went inert and
+    # a Sonar problem surfaced only at merge time, on a batch it could not be
+    # attributed to, and no Branch Fixer could fix it on the PR. This job runs
+    # the analysis on the PR itself and enforces the SAME blocking policy as
+    # merge-validate.yml's "Validation: new issues gate (SonarCloud)".
+    #
+    # A PR tier produces no full coverage report, so the scan imports NO
+    # coverage and does NOT wait on the quality gate (both overridden at scan
+    # time; sonar-project.properties is untouched so the train's scan keeps the
+    # full behaviour). The COUNT gate is the PR signal; the train still enforces
+    # the new-code quality gate on the composed tree.
+    name: SonarCloud (PR)
+    # PR-only; also skipped on a superseded run (the current-head gate). The
+    # fork / withheld-secret skip lives in the first STEP, not here: a job-level
+    # `if:` skip runs no steps and so could never emit the ::notice:: explaining
+    # why the gate did not run.
+    if: github.event_name == 'pull_request' && needs.current-head-gate.outputs.current == 'true'
+    needs: [current-head-gate]
+    runs-on: ubicloud-standard-2
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - name: Preflight (fork PR / withheld secret)
+        id: preflight
+        shell: bash
+        env:
+          HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
+          BASE_REPO: ${{ github.repository }}
+          SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
+        run: |
+          set -euo pipefail
+          if [ "${HEAD_REPO}" != "${BASE_REPO}" ]; then
+            echo "::notice::SonarCloud new-issues gate does not run for fork PRs: SONAR_TOKEN is withheld from fork events, so the scan cannot authenticate. The merge train's SonarCloud scan (with coverage import and the quality gate) still applies to the composed tree before merge."
+            echo "run=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if [ -z "${SONAR_TOKEN:-}" ]; then
+            echo "::notice::SonarCloud new-issues gate does not run: SONAR_TOKEN is unavailable on this PR (e.g. a dependency-bot PR, where GitHub withholds Actions secrets). The merge train's SonarCloud scan (with coverage import and the quality gate) still applies to the composed tree before merge."
+            echo "run=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          echo "run=true" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: steps.preflight.outputs.run == 'true'
+        with:
+          # Full history so the scanner can compute new code (SCM blame) for the
+          # PR. The PR context (sonar.pullrequest.*) is detected from the Actions
+          # event by the scanner itself.
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Install SonarScanner CLI
+        if: steps.preflight.outputs.run == 'true'
+        env:
+          SONAR_SCANNER_VERSION: "8.1.0.6389"
+          SONAR_SCANNER_BINARIES_URL: https://binaries.sonarsource.com/Distribution/sonar-scanner-cli
+        run: |
+          set -euo pipefail
+          ZIP_URL="${SONAR_SCANNER_BINARIES_URL}/sonar-scanner-cli-${SONAR_SCANNER_VERSION}-linux-x64.zip"
+          INSTALL_DIR="${RUNNER_TOOL_CACHE:-/opt/hostedtoolcache}/sonar-scanner-cli/manual"
+          mkdir -p "$INSTALL_DIR"
+          curl -sSL --proto '=https' --proto-redir '=https' --retry 3 --retry-delay 5 --max-time 300 -o /tmp/sonar-cli.zip "$ZIP_URL"
+          curl -sSL --proto '=https' --proto-redir '=https' --retry 3 --retry-delay 5 --max-time 60 -o /tmp/sonar-cli.zip.asc "${ZIP_URL}.asc"
+          for attempt in 1 2 3; do
+            if gpg --batch --keyserver hkps://keyserver.ubuntu.com \
+                 --keyserver-options timeout=30 \
+                 --recv-keys 679F1EE92B19609DE816FDE81DB198F93525EC1A; then
+              break
+            fi
+            if [ "$attempt" -eq 3 ]; then
+              echo "::error::gpg keyserver fetch failed after 3 attempts; failing closed (no unverified fallback)."
+              exit 1
+            fi
+            echo "::warning::gpg keyserver fetch failed (attempt ${attempt}/3); retrying."
+            sleep $((attempt * 5))
+          done
+          gpg --batch --verify /tmp/sonar-cli.zip.asc /tmp/sonar-cli.zip
+          unzip -q -o /tmp/sonar-cli.zip -d "$INSTALL_DIR"
+          SCANNER="$INSTALL_DIR/sonar-scanner-${SONAR_SCANNER_VERSION}-linux-x64/bin/sonar-scanner"
+          test -x "$SCANNER"
+          echo "SCANNER=$SCANNER" >> "$GITHUB_ENV"
+          "$SCANNER" --version
+      - name: SonarCloud PR scan (no coverage import, no quality-gate wait)
+        id: scan
+        if: steps.preflight.outputs.run == 'true'
+        env:
+          SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
+          SONAR_HOST_URL: https://sonarcloud.io
+        run: |
+          set -uo pipefail
+          LOG="$(mktemp)"
+          # Override the properties file: a PR tier has no coverage report, and
+          # the count gate below (not the quality gate) is the PR signal. The
+          # `sonar.pullrequest.*` parameters are set by the scanner from the
+          # GitHub PR event, never here.
+          #
+          # This tier imports no coverage, so excluding all files from coverage
+          # keeps the full-coverage quality-gate condition inapplicable here.
+          # The merge train still enforces that condition with real coverage.
+          set +e
+          "$SCANNER" \
+            -Dsonar.projectBaseDir=. \
+            -Dsonar.python.coverage.reportPaths= \
+            -Dsonar.javascript.lcov.reportPaths= \
+            -Dsonar.coverage.exclusions='**' \
+            -Dsonar.qualitygate.wait=false 2>&1 | tee "$LOG"
+          RC=${PIPESTATUS[0]}
+          set -e
+          if [ "$RC" -ne 0 ]; then
+            echo "::error::SonarCloud PR scan failed (exit ${RC}); failing closed."
+            rm -f "$LOG"
+            exit "$RC"
+          fi
+          # With qualitygate.wait=false the scanner returns after upload; the CE
+          # task URL is in its output. Capture it so the next step can wait for
+          # the report to be processed before the issues API is queried.
+          # `|| true` is deliberate: under `set -e` a no-match grep (exit 1) in
+          # the pipeline would abort the step BEFORE the explicit diagnostic
+          # below and before the temp-log cleanup, leaving only an opaque
+          # failure. The emptiness check below still fails closed afterwards.
+          TASK_ID="$(grep -oE 'api/ce/task\?id=[A-Za-z0-9_-]+' "$LOG" | tail -n 1 | sed 's/.*id=//' || true)"
+          rm -f "$LOG"
+          if [ -z "$TASK_ID" ]; then
+            echo "::error::Could not determine the SonarCloud CE task id from the scan output; failing closed."
+            exit 1
+          fi
+          echo "task_id=${TASK_ID}" >> "$GITHUB_OUTPUT"
+          echo "SonarCloud PR analysis uploaded; CE task ${TASK_ID}."
+      - name: Wait for the SonarCloud CE task to finish
+        if: steps.preflight.outputs.run == 'true'
+        shell: bash
+        env:
+          SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
+          SONAR_HOST: https://sonarcloud.io
+          TASK_ID: ${{ steps.scan.outputs.task_id }}
+        run: |
+          set -euo pipefail
+          DEADLINE=$((SECONDS + 300))
+          STATUS=""
+          BODY="$(mktemp)"
+          trap 'rm -f "$BODY"' EXIT
+          while [ "$SECONDS" -lt "$DEADLINE" ]; do
+            set +e
+            http=$(curl -sS --max-time 30 -u "${SONAR_TOKEN}:" -o "$BODY" -w '%{http_code}' "${SONAR_HOST}/api/ce/task?id=${TASK_ID}")
+            code=$?
+            set -e
+            if [ "$code" -ne 0 ] || [ "$http" != "200" ]; then
+              echo "::error::Could not poll SonarCloud CE task ${TASK_ID} (curl exit ${code}, HTTP ${http}); failing closed."
+              exit 1
+            fi
+            STATUS="$(jq -r '.task.status // empty' "$BODY" 2>/dev/null || true)"
+            case "$STATUS" in
+              SUCCESS)
+                echo "SonarCloud CE task ${TASK_ID} finished SUCCESS."
+                break
+                ;;
+              FAILED|CANCELED|CANCELLED)
+                echo "::error::SonarCloud CE task ${TASK_ID} ended ${STATUS}; failing closed. Server reason: $(jq -r '.task.errorMessage // .errors[0].msg // empty' "$BODY" 2>/dev/null || true)"
+                exit 1
+                ;;
+              *)
+                # PENDING / IN_PROGRESS / any other status: keep polling until
+                # the deadline; only SUCCESS and the terminal failures above are
+                # acted on, and the loop-end check fails closed on a timeout.
+                ;;
+            esac
+            sleep 10
+          done
+          if [ "$STATUS" != "SUCCESS" ]; then
+            echo "::error::Timed out waiting for SonarCloud CE task ${TASK_ID} (last status: ${STATUS:-unknown}); failing closed."
+            exit 1
+          fi
+      - name: Gate on new blocking SonarCloud issues (PR)
+        if: steps.preflight.outputs.run == 'true'
+        shell: bash
+        env:
+          SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          set -euo pipefail
+          if [ -z "${SONAR_TOKEN:-}" ]; then
+            echo "::error::SONAR_TOKEN secret is not available; cannot evaluate the new-issues gate (failing closed)."
+            exit 1
+          fi
+          SONAR_HOST="https://sonarcloud.io"
+          SONAR_COMPONENT="farnalabs_farna-control"
+          BODY="$(mktemp)"
+          CURL_ERR="$(mktemp)"
+          trap 'rm -f "$BODY" "$CURL_ERR"' EXIT
+          query_total() {
+            local url="$1"
+            local http code
+            set +e
+            http=$(curl -sS --max-time 30 -u "${SONAR_TOKEN}:" -o "$BODY" -w '%{http_code}' "$url" 2>"$CURL_ERR")
+            code=$?
+            set -e
+            if [ "$code" -ne 0 ]; then
+              echo "::error::SonarCloud issues API request failed (curl exit ${code}): $(cat "$CURL_ERR" 2>/dev/null || echo 'no stderr'); failing closed."
+              exit 1
+            fi
+            if [ "$http" != "200" ]; then
+              echo "::error::SonarCloud issues API returned HTTP ${http} (expected 200); failing closed. Body: $(head -c 500 "$BODY")"
+              exit 1
+            fi
+            local total
+            total=$(jq -r '.total' "$BODY" 2>/dev/null || echo "unparsed")
+            if ! [[ "$total" =~ ^[0-9]+$ ]]; then
+              echo "::error::Unexpected SonarCloud API response (no numeric .total); failing closed. Body: $(head -c 500 "$BODY")"
+              exit 1
+            fi
+            printf '%s' "$total"
+          }
+          API_BV="${SONAR_HOST}/api/issues/search?componentKeys=${SONAR_COMPONENT}&pullRequest=${PR_NUMBER}&resolved=false&types=BUG,VULNERABILITY&ps=1"
+          TOTAL_BV="$(query_total "$API_BV")"
+          API_CS="${SONAR_HOST}/api/issues/search?componentKeys=${SONAR_COMPONENT}&pullRequest=${PR_NUMBER}&resolved=false&types=CODE_SMELL&severities=BLOCKER,CRITICAL&ps=1"
+          TOTAL_CS="$(query_total "$API_CS")"
+          BLOCKING_TOTAL=$((TOTAL_BV + TOTAL_CS))
+          if [ "$BLOCKING_TOTAL" -gt 0 ]; then
+            echo "::error::PR ${PR_NUMBER} introduces ${BLOCKING_TOTAL} blocking SonarCloud issue(s) (BUG/VULNERABILITY: ${TOTAL_BV}, CODE_SMELL BLOCKER/CRITICAL: ${TOTAL_CS})."
+            exit 1
+          fi
+          echo "No blocking SonarCloud issues on PR ${PR_NUMBER}."
+
   notify-pr-failure:
     name: Trigger Branch Fixer
     # The `manual-delivery` label must only suppress the webhook dispatch step
@@ -1121,8 +1400,9 @@ jobs:
     # are step-level) or is only skipped because an ancestor already failed,
     # which is itself a failure. `copy-consistency` (FAR-2778) is a product job
     # with no `if:`, so it runs - and can fail - on every pull_request and must
-    # stay listed here.
-    needs: [current-head-gate, changes, backend-lint, uv-lock-check, backend-affected-tests, frontend-lint, schema-freshness, gitleaks, copy-consistency, migration-heads-check, e2e-route-methods-check, transport-policy, contract-roundtrip, break-glass-deploy-gate]
+    # stay listed here. `sonarcloud` (FAR-2949) is PR-only and CAN fail on a
+    # pull_request, so its failure must reach the Branch Fixer and it is listed.
+    needs: [current-head-gate, changes, backend-lint, uv-lock-check, backend-affected-tests, frontend-lint, schema-freshness, gitleaks, copy-consistency, migration-heads-check, e2e-route-methods-check, transport-policy, contract-roundtrip, break-glass-deploy-gate, sonarcloud, renovate-config]
     runs-on: ubicloud-standard-2
     permissions:
       actions: write
@@ -1554,7 +1834,7 @@ jobs:
     # (`github.event_name == 'pull_request' && ...`) never runs on a push or
     # dispatch to main, so it cannot fail there.
     if: (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main' && always()
-    needs: [current-head-gate, changes, backend-lint, uv-lock-check, backend-affected-tests, frontend-lint, schema-freshness, gitleaks, copy-consistency, migration-heads-check, e2e-route-methods-check, transport-policy, contract-roundtrip, break-glass-deploy-gate]
+    needs: [current-head-gate, changes, backend-lint, uv-lock-check, backend-affected-tests, frontend-lint, schema-freshness, gitleaks, copy-consistency, migration-heads-check, e2e-route-methods-check, transport-policy, contract-roundtrip, break-glass-deploy-gate, renovate-config]
     runs-on: ubicloud-standard-2
     permissions:
       actions: write

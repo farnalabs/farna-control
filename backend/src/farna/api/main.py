@@ -40,6 +40,7 @@ from farna.api.middleware.correlation_id import CorrelationIdMiddleware
 from farna.api.middleware.cors_logging import CorsLoggingMiddleware
 from farna.api.middleware.csrf import CsrfMiddleware
 from farna.api.middleware.deprecation_headers import DeprecationHeaderMiddleware
+from farna.api.middleware.query_guard import RejectNullByteQueryMiddleware
 from farna.api.middleware.rate_limiter import AuthRateLimitMiddleware, RateLimitMiddleware, shutdown_rate_limiters
 from farna.api.middleware.request_timeout import RequestTimeoutMiddleware
 from farna.api.middleware.security_headers import SecurityHeadersMiddleware
@@ -69,6 +70,7 @@ from farna.api.routes.admin_system_config import router as admin_system_config_r
 from farna.api.routes.admin_tiers import router as admin_tiers_router
 from farna.api.routes.admin_triggers import router as admin_triggers_router
 from farna.api.routes.agents import router as agents_router
+from farna.api.routes.air_gap import router as air_gap_router
 from farna.api.routes.analytics import router as analytics_router
 from farna.api.routes.api_keys import router as api_keys_router
 from farna.api.routes.assistant import router as assistant_router
@@ -163,7 +165,7 @@ logger = logging.getLogger(__name__)
 
 
 class _TaskGroupSessionManager(Protocol):
-    """FastMCP session-manager surface used by the application lifespan."""
+    """MCPServer session-manager surface used by the application lifespan."""
 
     _task_group: anyio.abc.TaskGroup | None
 
@@ -1109,11 +1111,11 @@ async def _start_background_tasks(settings: Settings) -> dict[str, Any]:
     # context, so on Postgres every batch silently matched zero rows — a
     # duplicated no-op.
 
-    # Start MCP task group so FastMCP's _handle_stateless_request can use tg.start().
+    # Start MCP task group so MCPServer's _handle_stateless_request can use tg.start().
     from farna.api.mcp_server import mcp
 
     mcp_tg = await anyio.create_task_group().__aenter__()
-    # FastMCP annotates this private integration slot as None despite assigning a TaskGroup at runtime.
+    # MCPServer annotates this private integration slot as None despite assigning a TaskGroup at runtime.
     session_manager = cast("_TaskGroupSessionManager", mcp.session_manager)
     session_manager._task_group = mcp_tg
 
@@ -1284,6 +1286,14 @@ app.add_middleware(
     ],
     max_age=_settings.cors_max_age,
 )
+# FAR-2800: a NUL byte in the query string is a request-shape error (422), not a
+# database outage. Starlette's middleware list is built by WRAPPING in reverse
+# registration order, so a middleware registered EARLIER ends up further inside:
+# registering this one before CorrelationIdMiddleware keeps the correlation id
+# outside it, so the problem response carries the same request_id (and
+# X-Request-ID header) as every other error, and the guard still runs before any
+# route - including its auth dependency and any database access.
+app.add_middleware(RejectNullByteQueryMiddleware)
 app.add_middleware(CorrelationIdMiddleware)
 app.add_middleware(CsrfMiddleware)
 app.add_middleware(RateLimitMiddleware)  # type: ignore[arg-type]
@@ -1333,6 +1343,7 @@ app.include_router(admin_housekeeping_router)
 app.include_router(admin_capacity_router)
 app.include_router(admin_org_mcp_authority_router)
 app.include_router(admin_org_feature_flags_router)
+app.include_router(air_gap_router)
 app.include_router(auth_router)
 app.include_router(sso_router)
 app.include_router(org_login_router)

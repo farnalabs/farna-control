@@ -12,7 +12,7 @@ from collections.abc import AsyncGenerator, Generator
 from contextlib import ExitStack
 from datetime import UTC, datetime
 from types import SimpleNamespace
-from typing import Any
+from typing import Any, cast
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pydantic
@@ -1789,10 +1789,15 @@ def test_node_label_and_edge_helpers() -> None:
     assert _node_label({"label": "Custom"}, agents, 0) == "Custom"
     assert _node_label({}, agents, None) == "Node"
     node_map = {"a": str(uuid.uuid4()), "b": str(uuid.uuid4())}
+    retry = {"max_attempts": 2, "backoff": 1.0, "on": ["error"]}
     edges = _convert_template_edges(
         [
             {"source": "a", "target": "b", "edge_type": "normal", "hitl_review_config": {"timeout": 1}},
             {"source_node_id": "missing", "target_node_id": "b"},
+            # FAR-2927: failure policy survives conversion, and the compensation
+            # target is remapped onto the materialised node id.
+            {"source": "b", "target": "a", "edge_type": "normal", "retry": retry},
+            {"source": "a", "target": "b", "edge_type": "normal", "on_failure_target": "b"},
         ],
         node_map,
     )
@@ -1800,6 +1805,35 @@ def test_node_label_and_edge_helpers() -> None:
     assert edges[0]["hitl_review_config"] == {"timeout": 1}
     assert edges[1]["edge_type"] == "normal"
     assert edges[1]["source_node_id"] == "missing"
+    assert edges[2]["retry"] == retry
+    assert edges[3]["on_failure_target"] == node_map["b"]
+
+
+def test_add_pipeline_edges_persists_failure_policy() -> None:
+    """FAR-2927: the template-install edge writer persists retry and compensation."""
+    from farna.api.routes.library import _add_pipeline_edges
+
+    retry = {"max_attempts": 2, "backoff": 1.0, "on": ["stall"]}
+    added: list[Any] = []
+
+    class _Session:
+        def add(self, obj: Any) -> None:
+            added.append(obj)
+
+    source, target = str(uuid.uuid4()), str(uuid.uuid4())
+    _add_pipeline_edges(
+        cast(Any, _Session()),
+        _ORG_ID,
+        SimpleNamespace(id=uuid.uuid4(), owner_team_id=None),
+        [
+            {"source_node_id": source, "target_node_id": target, "edge_type": "normal", "retry": retry},
+            {"source_node_id": target, "target_node_id": source, "edge_type": "normal", "on_failure_target": source},
+        ],
+    )
+
+    assert len(added) == 2
+    assert added[0].retry == retry
+    assert added[1].on_failure_target == source
 
 
 def test_bind_helpers_stamp_resolved_ids() -> None:
@@ -1899,7 +1933,7 @@ def test_create_pipeline_from_template_preserves_live_graph_fields(client: TestC
         patch("farna.api.routes.library.get_primitive", new_callable=AsyncMock, return_value=prim),
         patch("farna.api.routes.library.create_pipeline", new_callable=AsyncMock, return_value=pipeline),
         patch("farna.core.library_service.install.resolve_connector_type", new=_connector_resolver(instance_id)),
-        patch("farna.api.routes.library.find_connector_team_mismatches", new_callable=AsyncMock, return_value=[]),
+        patch("farna.api.routes._connector_team_gate.find_connector_team_mismatches", new_callable=AsyncMock, return_value=[]),
         _rls_patches()[0],
         _rls_patches()[1],
     ):
@@ -1970,7 +2004,7 @@ def test_create_pipeline_from_template_refuses_a_team_private_connector(client: 
         patch("farna.api.routes.library.get_primitive", new_callable=AsyncMock, return_value=prim),
         patch("farna.api.routes.library.create_pipeline", new_callable=AsyncMock, return_value=pipeline),
         patch("farna.core.library_service.install.resolve_connector_type", new=_connector_resolver(uuid.uuid4())),
-        patch("farna.api.routes.library.find_connector_team_mismatches", new_callable=AsyncMock, return_value=[mismatch]),
+        patch("farna.api.routes._connector_team_gate.find_connector_team_mismatches", new_callable=AsyncMock, return_value=[mismatch]),
         _rls_patches()[0],
         _rls_patches()[1],
     ):

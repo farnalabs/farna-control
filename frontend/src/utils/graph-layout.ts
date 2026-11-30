@@ -129,7 +129,12 @@ function topologicalOrder(ids: string[], adjacency: Map<string, string[]>): stri
     }
   }
 
-  const queue = ids.filter((id) => inDegree.get(id)! === 0)
+  // Every id is seeded in `inDegree` above, so the lookup is always a number;
+  // reading it without an assertion keeps the equality test unambiguous.
+  const queue = ids.filter((id) => {
+    const degree = inDegree.get(id)
+    return degree === 0
+  })
   let head = 0
   while (head < queue.length) {
     const id = queue[head++]

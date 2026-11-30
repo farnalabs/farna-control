@@ -10,7 +10,7 @@ split of that module (structural hardening). Nothing here is reimplemented:
 the decorators, signatures, defaults and docstrings are byte-identical.
 
 Registration: importing this module decorates the handlers with
-``@mcp.tool`` / ``@mcp.resource`` on the SAME ``FastMCP`` app instance created
+``@mcp.tool`` / ``@mcp.resource`` on the SAME ``MCPServer`` app instance created
 in ``farna.api.mcp_server``, so the advertised tool/resource schema is
 unchanged. ``mcp_server`` imports this module at the end of its own body,
 after ``mcp`` and the shared spine exist, and re-exports the names the rest
@@ -241,7 +241,7 @@ async def create_pipeline(
     business_owner_id: str | None = None,
     reliability_owner_id: str | None = None,
 ) -> dict[str, Any]:
-    # This flat signature IS the MCP tool's public JSON schema (FastMCP derives
+    # This flat signature IS the MCP tool's public JSON schema (MCPServer derives
     # the parameters from it), so it is deliberately not reshaped to satisfy
     # python:S107 — see the narrow file-scoped exclusion in
     # sonar-project.properties. A nested object here would change the wire
@@ -1306,6 +1306,21 @@ def _validate_graph_update(nodes: list[dict[str, Any]], edges: list[dict[str, An
     if sandbox_err:
         return sandbox_err
 
+    # FAR-2927: MCP intentionally bypasses the full GraphValidator, but a
+    # compensation target is a local graph reference and must never be allowed
+    # to persist when it names no node. Keep this narrow to avoid turning
+    # legacy, otherwise unrelated validator warnings into MCP write failures.
+    node_ids = {str(node.get("id")) for node in nodes if isinstance(node, dict) and node.get("id") is not None}
+    # ``PipelineGraphUpdate.model_validate`` above already rejected any edge that
+    # is not an object, so every edge here is a dict.
+    for edge in edges:
+        target = edge.get("on_failure_target")
+        if target not in (None, "") and str(target) not in node_ids:
+            return {
+                "error": "validation_failed",
+                "detail": (f"Graph validation failed: on_failure_target '{target}' does not match any node id."),
+            }
+
     from farna.core.graph_validator import check_hitl_review_descriptions as _check_hitl_descriptions
 
     hitl_issues = _check_hitl_descriptions({"nodes": nodes, "edges": edges})
@@ -1610,7 +1625,13 @@ async def _replace_pipeline_graph_txn(
         )
 
         try:
-            assert_terminal_verdict_valid({"nodes": nodes}, locked_pipeline.run_context_defaults)
+            assert_terminal_verdict_valid(
+                {"nodes": nodes},
+                # ``getattr``: a unit test double may omit the column; a real
+                # Pipeline row always carries it (absent = no opt-in). Matches
+                # the bind path below so both graph writes resolve it the same.
+                getattr(locked_pipeline, "run_context_defaults", None),
+            )
         except TerminalVerdictConfigError as exc:
             return {"error": "validation_failed", "detail": f"run_context_defaults: {exc}"}
         try:

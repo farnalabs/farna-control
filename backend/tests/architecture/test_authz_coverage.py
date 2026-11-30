@@ -10,6 +10,7 @@ scope still resolves through the same registry.
 from __future__ import annotations
 
 import ast
+import asyncio
 import inspect
 import os
 from collections.abc import Callable
@@ -208,13 +209,13 @@ def test_mcp_entry_points_are_registered_and_resolve_through_central_registry() 
     """Every registered MCP tool is scoped or explicitly read-only.
 
     The MCP scope validator already derives its public views from one internal
-    requirement declaration. This check audits the live FastMCP registry against
+    requirement declaration. This check audits the live MCPServer registry against
     those derived views and resolves every permission key through PERMISSIONS;
     it does not maintain a second tool-to-role registry.
     """
     from farna.api.mcp_server import mcp
 
-    registered = set(mcp._tool_manager._tools)
+    registered = {tool.name for tool in asyncio.run(mcp.list_tools())}
     accounted = set(TOOL_SCOPE_REQUIREMENTS) | set(READ_ONLY_TOOLS)
     missing = sorted(registered - accounted)
     stale = sorted(key for key in accounted if key.split(":", 1)[0] not in registered)
@@ -292,6 +293,9 @@ def test_mcp_handlers_reach_the_shared_runtime_scope_gate() -> None:
     from farna.api.mcp_server import mcp
 
     bypasses: list[str] = []
+    # The public ``list_tools()`` surface advertises metadata only; it does not
+    # expose the handler callable this walk needs, so this one check still reads
+    # the tool manager's registered bindings.
     for name, registered_tool in mcp._tool_manager._tools.items():
         reached = _reachable_function_names(registered_tool.fn)
         if "_check_agent_tool_scope" not in reached and "_check_node_allowed_tools" not in reached:

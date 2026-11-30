@@ -2,8 +2,10 @@
 
 The policy is the only thing that decides whether an RC fuzz response is a
 finding, and it is the only place the two passes differ, so every row of the
-table has its own test. A silent edit to the table fails here rather than
-turning a release red (or green) for the wrong reason.
+table has its own test AND the table's structure is pinned (no rule may allow a
+5xx, no rule may allow a 401 with the credential, every rule carries a reason,
+and no route allowance is a wildcard). A silent edit to the table fails here
+rather than turning a release red (or green) for the wrong reason.
 """
 
 from __future__ import annotations
@@ -14,23 +16,117 @@ from pathlib import Path
 import pytest
 from rc_fuzz_policy import (
     AUTHENTICATED,
-    EXPECTED_STATUS_CODES,
+    EXCLUDED_OPERATIONS,
+    ORG_ID_ENV_VAR,
+    ORG_SCOPED_OPERATIONS,
     PASS_NAMES,
     REDACTED,
+    RULES,
     UNAUTHENTICATED,
+    AllowanceHit,
     Finding,
     Verdict,
     classify,
+    credential_matches,
+    exclude_args,
+    expected_status_codes,
+    finding_explanation,
     findings_payload,
     leaked_paths,
     main,
+    matching_rule,
+    org_scoped_target,
     render_report,
+    route_allowances,
     scrub_text,
     scrub_tree,
 )
 
 # ---------------------------------------------------------------------------
-# One test per row of the policy table
+# The structural invariants: the table may never weaken these
+# ---------------------------------------------------------------------------
+
+_ALL_CREDENTIAL_STATES = [(UNAUTHENTICATED, False), (AUTHENTICATED, False), (AUTHENTICATED, True)]
+
+
+@pytest.mark.parametrize("status_code", [500, 501, 502, 503, 504])
+@pytest.mark.parametrize(("pass_name", "credential_sent"), _ALL_CREDENTIAL_STATES)
+def test_a_5xx_is_always_a_finding(pass_name: str, credential_sent: bool, status_code: int) -> None:
+    assert classify(pass_name, status_code, credential_sent=credential_sent, operation="GET /api/v1/x") is Verdict.FINDING
+
+
+@pytest.mark.parametrize("pass_name", [UNAUTHENTICATED, AUTHENTICATED])
+def test_no_rule_allows_a_server_error(pass_name: str) -> None:
+    offenders = [rule for rule in RULES if any(500 <= code < 600 for code in rule.status_codes)]
+    assert offenders == [], "no rule may allow a 5xx"
+
+
+def test_a_401_with_the_credential_is_always_a_finding() -> None:
+    # The invariant this policy exists for.
+    assert classify(AUTHENTICATED, 401, credential_sent=True, operation="GET /api/v1/x") is Verdict.FINDING
+
+
+def test_no_rule_allows_a_401_with_the_credential() -> None:
+    offenders = [rule for rule in RULES if rule.credential_sent and 401 in rule.status_codes]
+    assert offenders == [], "a rule allowing 401 with the credential presented would weaken the invariant"
+
+
+@pytest.mark.parametrize(("pass_name", "credential_sent"), _ALL_CREDENTIAL_STATES)
+def test_403_is_a_finding_unless_a_route_allowance_names_it(pass_name: str, credential_sent: bool) -> None:
+    # The fixture seeds a system admin so role denials are not noise; a 403 on any
+    # ordinary route then means a fixture regression or a real authorisation
+    # defect. Only the named, documented developer-mode gate may answer 403.
+    assert classify(pass_name, 403, credential_sent=credential_sent, operation="GET /api/v1/admin/audit") is Verdict.FINDING
+    for rule in RULES:
+        if 403 in rule.status_codes:
+            assert rule.operations, "a 403 allowance must name the operations it covers"
+            assert "developer mode" in rule.reason
+
+
+def test_the_developer_mode_gate_is_the_only_403_allowance() -> None:
+    assert classify(AUTHENTICATED, 403, credential_sent=True, operation="GET /api/v1/lifecycle-maps") is Verdict.EXPECTED
+    assert classify(AUTHENTICATED, 403, credential_sent=True, operation="GET /api/v1/lifecycle-maps/{lifecycle_map_id}/export") is Verdict.EXPECTED
+    # A lifecycle-map operation NOT in the enumerated list is still a finding.
+    assert classify(AUTHENTICATED, 403, credential_sent=True, operation="GET /api/v1/lifecycle-maps/{lifecycle_map_id}/stages") is Verdict.FINDING
+
+
+def test_every_rule_carries_a_reason() -> None:
+    assert RULES, "the policy table must not be empty"
+    for rule in RULES:
+        assert rule.reason, f"{rule} has no reason"
+        assert rule.reason.strip(), f"{rule} has a blank reason"
+
+
+@pytest.mark.parametrize("rule", RULES, ids=lambda rule: f"{rule.pass_name}-{rule.credential_sent}-{rule.describe_codes()}")
+def test_every_rule_names_its_status_codes_and_pass(rule: object) -> None:
+    from rc_fuzz_policy import Rule
+
+    assert isinstance(rule, Rule)
+    assert rule.pass_name in PASS_NAMES
+    assert rule.status_codes, "a rule with no statuses would be dead data"
+    assert not (rule.pass_name == UNAUTHENTICATED and rule.credential_sent is True), "the unauthenticated pass cannot carry a credential"
+
+
+def test_route_allowances_are_exact_operation_labels_never_wildcards() -> None:
+    allowances = route_allowances()
+    assert allowances, "the table must carry the enumerated route allowances this run needs"
+    for rule in allowances:
+        assert rule.operations, "a route allowance with no operations is a wildcard"
+        for operation in rule.operations or ():
+            assert "*" not in operation, f"{operation} is a wildcard label"
+            assert operation.startswith("GET /api/"), f"{operation} is not an operation label"
+            assert " " not in operation[4:], f"{operation} is not a single path template"
+
+
+def test_every_expected_status_is_reachable_through_classify() -> None:
+    for rule in RULES:
+        operation = (rule.operations or ("GET /api/v1/probe",))[0]
+        for status_code in rule.status_codes:
+            assert classify(rule.pass_name, status_code, credential_sent=rule.credential_sent, operation=operation) is Verdict.EXPECTED
+
+
+# ---------------------------------------------------------------------------
+# The pass-wide rows, one test each
 # ---------------------------------------------------------------------------
 
 
@@ -42,84 +138,180 @@ def test_unauthenticated_402_is_expected() -> None:
     assert classify(UNAUTHENTICATED, 402, credential_sent=False) is Verdict.EXPECTED
 
 
+def test_unauthenticated_404_is_expected_only_on_the_enumerated_pre_auth_lookups() -> None:
+    # A pre-auth lookup answers 404 for a resource that does not exist before
+    # any credential is consulted; it is not an authorisation answer. It is an
+    # EXACT set of operations, not a pass-wide allowance: on any other operation
+    # a credential-less 404 stays a finding.
+    pre_auth_lookups = (
+        "GET /api/v1/auth/org-login/{slug}",
+        "GET /api/v1/auth/saml/{provider_id}/metadata",
+        "GET /api/v1/mcp/oauth/consent/context",
+        "GET /api/v1/registry/primitives/{slug}",
+        "GET /api/v1/registry/pull/{slug}",
+    )
+    for operation in pre_auth_lookups:
+        assert classify(UNAUTHENTICATED, 404, credential_sent=False, operation=operation) is Verdict.EXPECTED
+        assert classify(AUTHENTICATED, 404, credential_sent=False, operation=operation) is Verdict.EXPECTED
+    assert classify(UNAUTHENTICATED, 404, credential_sent=False, operation="GET /api/v1/pipelines") is Verdict.FINDING
+    assert classify(AUTHENTICATED, 404, credential_sent=False, operation="GET /api/v1/pipelines") is Verdict.FINDING
+
+
+def test_unauthenticated_422_is_expected_and_the_reason_names_the_ordering_wart() -> None:
+    assert classify(UNAUTHENTICATED, 422, credential_sent=False) is Verdict.EXPECTED
+    rule = matching_rule(UNAUTHENTICATED, 422, credential_sent=False, operation="GET /api/v1/pipelines")
+    assert rule is not None
+    assert "ordering" in rule.reason.lower()
+
+
 def test_unauthenticated_403_is_a_finding() -> None:
-    # 403 is NOT allowed in the unauthenticated pass: the plan gate on this stack
-    # answers 402 (observed across a full sweep), so a 403 is not explained by the
-    # gate and must be surfaced rather than waved through.
     assert classify(UNAUTHENTICATED, 403, credential_sent=False) is Verdict.FINDING
 
 
-def test_unauthenticated_500_is_a_finding() -> None:
-    assert classify(UNAUTHENTICATED, 500, credential_sent=False) is Verdict.FINDING
-
-
-def test_authenticated_401_is_a_finding() -> None:
-    # The invariant: a request that presented the valid token and was still
-    # refused is an authorisation bug.
-    assert classify(AUTHENTICATED, 401, credential_sent=True) is Verdict.FINDING
-
-
-def test_authenticated_402_is_expected() -> None:
-    # The plan/entitlement gate is not an authentication answer: a paid feature
-    # refusing an authenticated caller on an unentitled org is expected.
-    assert classify(AUTHENTICATED, 402, credential_sent=True) is Verdict.EXPECTED
-
-
-def test_authenticated_500_is_a_finding() -> None:
-    assert classify(AUTHENTICATED, 500, credential_sent=True) is Verdict.FINDING
-
-
-@pytest.mark.parametrize("pass_name", PASS_NAMES)
-@pytest.mark.parametrize("status_code", [200, 201, 204, 299])
-def test_2xx_is_never_a_finding(pass_name: str, status_code: int) -> None:
-    credential_sent = pass_name == AUTHENTICATED
-    assert classify(pass_name, status_code, credential_sent=credential_sent) is Verdict.EXPECTED
-
-
-# ---------------------------------------------------------------------------
-# The remaining rows and the guard rails around them
-# ---------------------------------------------------------------------------
-
-
 def test_authenticated_401_without_the_credential_is_expected() -> None:
-    # The coverage phase deliberately emits a MISSING_PARAMETER probe for the
-    # required Authorization header and strips the header for it. Such a request
-    # was not authenticated, so a 401 is the CORRECT answer - not a finding. A 401
-    # WITH the token presented stays a finding (see test_authenticated_401_is_a_finding).
     assert classify(AUTHENTICATED, 401, credential_sent=False) is Verdict.EXPECTED
 
 
+def test_authenticated_402_is_expected() -> None:
+    assert classify(AUTHENTICATED, 402, credential_sent=True) is Verdict.EXPECTED
+
+
 def test_authenticated_404_is_expected() -> None:
-    # The sweep generates resource identifiers that do not exist.
     assert classify(AUTHENTICATED, 404, credential_sent=True) is Verdict.EXPECTED
 
 
-def test_authenticated_403_is_a_finding() -> None:
-    assert classify(AUTHENTICATED, 403, credential_sent=True) is Verdict.FINDING
+def test_authenticated_422_is_expected() -> None:
+    assert classify(AUTHENTICATED, 422, credential_sent=True) is Verdict.EXPECTED
+
+
+@pytest.mark.parametrize("status_code", [200, 201, 204, 299])
+@pytest.mark.parametrize(("pass_name", "credential_sent"), _ALL_CREDENTIAL_STATES)
+def test_2xx_is_never_a_finding(pass_name: str, credential_sent: bool, status_code: int) -> None:
+    assert classify(pass_name, status_code, credential_sent=credential_sent, operation="GET /api/v1/x") is Verdict.EXPECTED
+
+
+@pytest.mark.parametrize("status_code", [300, 301, 304, 307, 308])
+def test_a_redirect_is_a_finding_unless_a_route_allowance_names_it(status_code: int) -> None:
+    assert classify(UNAUTHENTICATED, status_code, credential_sent=False, operation="GET /api/v1/pipelines") is Verdict.FINDING
 
 
 @pytest.mark.parametrize("status_code", [400, 405, 409, 428])
 def test_other_4xx_is_a_finding_in_the_unauthenticated_pass(status_code: int) -> None:
-    assert classify(UNAUTHENTICATED, status_code, credential_sent=False) is Verdict.FINDING
-
-
-def test_authenticated_422_is_expected() -> None:
-    # The sweep generates malformed queries; 422 is the documented rejection. A
-    # POSITIVE case answered 422 is still caught by `positive_data_acceptance`,
-    # which is why allowing the status here loses no signal.
-    assert classify(AUTHENTICATED, 422, credential_sent=True) is Verdict.EXPECTED
+    assert classify(UNAUTHENTICATED, status_code, credential_sent=False, operation="GET /api/v1/pipelines") is Verdict.FINDING
 
 
 @pytest.mark.parametrize("status_code", [400, 405, 409, 428])
 def test_other_4xx_is_a_finding_in_the_authenticated_pass(status_code: int) -> None:
-    assert classify(AUTHENTICATED, status_code, credential_sent=True) is Verdict.FINDING
+    assert classify(AUTHENTICATED, status_code, credential_sent=True, operation="GET /api/v1/pipelines") is Verdict.FINDING
 
 
-@pytest.mark.parametrize("status_code", [300, 301, 304])
-def test_a_redirect_is_a_finding(status_code: int) -> None:
-    # An API GET answering a redirect is not "expected" in either pass; only 2xx
-    # is waved through, so a 3xx surfaces rather than silently passing.
-    assert classify(UNAUTHENTICATED, status_code, credential_sent=False) is Verdict.FINDING
+# ---------------------------------------------------------------------------
+# The route-specific allowances, one test each
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "operation",
+    [
+        "GET /api/v1/auth/oidc/{provider}/callback",
+        "GET /api/v1/auth/oidc/{provider}/login",
+        "GET /api/v1/auth/saml/login",
+        "GET /api/v1/auth/saml/{provider_id}/login",
+    ],
+)
+def test_the_sso_navigations_are_excluded_from_the_sweep_not_allowlisted(operation: str) -> None:
+    """The four browser navigations are EXCLUDED, not given a status allowance.
+
+    Schemathesis' transport cannot return a redirect un-followed (``--max-redirects
+    0`` raises TooManyRedirects, which surfaces as a network error), so a 303
+    allowance would never be consulted. The exclusion is the honest form and must
+    name each navigation.
+    """
+    assert operation in {label for label, _reason in EXCLUDED_OPERATIONS}
+    # ...and no status rule covers them at all.
+    assert classify(UNAUTHENTICATED, 303, credential_sent=False, operation=operation) is Verdict.FINDING
+
+
+def test_a_303_on_any_other_operation_is_a_finding() -> None:
+    assert classify(UNAUTHENTICATED, 303, credential_sent=False, operation="GET /api/v1/auth/login") is Verdict.FINDING
+
+
+@pytest.mark.parametrize(("pass_name", "credential_sent"), _ALL_CREDENTIAL_STATES)
+def test_the_saml_metadata_route_may_report_the_feature_is_not_configured(pass_name: str, credential_sent: bool) -> None:
+    # A pre-auth route: the 400 is the same with or without a credential.
+    operation = "GET /api/v1/auth/saml/metadata"
+    assert classify(pass_name, 400, credential_sent=credential_sent, operation=operation) is Verdict.EXPECTED
+    rule = matching_rule(pass_name, 400, credential_sent=credential_sent, operation=operation)
+    assert rule is not None
+    assert "not input validation" in rule.reason
+
+
+def test_a_400_on_any_other_route_is_a_finding() -> None:
+    # The system-maps overview mutual-exclusion guard was changed to 422, so no
+    # other operation is allowed a 400.
+    assert classify(UNAUTHENTICATED, 400, credential_sent=False, operation="GET /api/v1/system-maps/{map_id}/overview") is Verdict.FINDING
+    assert classify(AUTHENTICATED, 400, credential_sent=True, operation="GET /api/v1/system-maps/{map_id}/overview") is Verdict.FINDING
+
+
+def test_route_allowances_are_consulted_before_the_pass_rows() -> None:
+    rule = matching_rule(UNAUTHENTICATED, 400, credential_sent=False, operation="GET /api/v1/auth/saml/metadata")
+    assert rule is not None
+    assert rule.operations is not None
+
+
+# ---------------------------------------------------------------------------
+# The table itself
+# ---------------------------------------------------------------------------
+
+
+def test_the_pass_wide_expectations_are_pinned() -> None:
+    # Pinning the data, not just the function: widening any row to make a run
+    # green is then a visible test change, reviewed as a policy change.
+    assert expected_status_codes(UNAUTHENTICATED, credential_sent=False) == frozenset({401, 402, 422})
+    assert expected_status_codes(AUTHENTICATED, credential_sent=False) == frozenset({401, 402, 422})
+    assert expected_status_codes(AUTHENTICATED, credential_sent=True) == frozenset({402, 404, 422})
+
+
+def test_the_route_allowance_set_is_pinned() -> None:
+    assert {(rule.pass_name, rule.describe_codes(), rule.operations) for rule in route_allowances()} == {
+        (UNAUTHENTICATED, "400", ("GET /api/v1/auth/saml/metadata",)),
+        (AUTHENTICATED, "400", ("GET /api/v1/auth/saml/metadata",)),
+        (
+            UNAUTHENTICATED,
+            "404",
+            (
+                "GET /api/v1/auth/org-login/{slug}",
+                "GET /api/v1/auth/saml/{provider_id}/metadata",
+                "GET /api/v1/mcp/oauth/consent/context",
+                "GET /api/v1/registry/primitives/{slug}",
+                "GET /api/v1/registry/pull/{slug}",
+            ),
+        ),
+        (
+            AUTHENTICATED,
+            "404",
+            (
+                "GET /api/v1/auth/org-login/{slug}",
+                "GET /api/v1/auth/saml/{provider_id}/metadata",
+                "GET /api/v1/mcp/oauth/consent/context",
+                "GET /api/v1/registry/primitives/{slug}",
+                "GET /api/v1/registry/pull/{slug}",
+            ),
+        ),
+        (
+            AUTHENTICATED,
+            "403",
+            (
+                "GET /api/v1/lifecycle-maps",
+                "GET /api/v1/lifecycle-maps/{lifecycle_map_id}",
+                "GET /api/v1/lifecycle-maps/{lifecycle_map_id}/export",
+                "GET /api/v1/lifecycle-maps/{lifecycle_map_id}/journeys",
+                "GET /api/v1/lifecycle-maps/{lifecycle_map_id}/journeys/{kind}/{ref}",
+                "GET /api/v1/lifecycle-maps/{lifecycle_map_id}/versions",
+                "GET /api/v1/lifecycle-maps/{lifecycle_map_id}/versions/{version}",
+            ),
+        ),
+    }
 
 
 def test_an_unknown_pass_name_is_rejected() -> None:
@@ -134,14 +326,95 @@ def test_a_credential_in_the_unauthenticated_pass_is_rejected() -> None:
         classify(UNAUTHENTICATED, 401, credential_sent=True)
 
 
-def test_the_expected_table_is_pinned() -> None:
-    # Pinning the data, not just the function: widening any row to make a run
-    # green is then a visible test change, reviewed as a policy change.
-    assert {
-        (UNAUTHENTICATED, False): frozenset({401, 402}),
-        (AUTHENTICATED, False): frozenset({401, 402, 404, 422}),
-        (AUTHENTICATED, True): frozenset({402, 404, 422}),
-    } == EXPECTED_STATUS_CODES
+def test_the_finding_explanation_names_the_operation_status_and_credential() -> None:
+    explanation = finding_explanation(AUTHENTICATED, 401, credential_sent=True, operation="GET /api/v1/pipelines")
+
+    assert "GET /api/v1/pipelines" in explanation
+    assert "401" in explanation
+    assert "seeded credential was presented" in explanation
+    assert "always a finding" in explanation
+
+
+def test_the_finding_explanation_for_a_403_names_the_allowance_rule() -> None:
+    explanation = finding_explanation(AUTHENTICATED, 403, credential_sent=True, operation="GET /api/v1/admin/audit")
+
+    assert "No rule names this operation for 403" in explanation
+    assert "system admin" in explanation
+
+
+def test_the_finding_explanation_for_an_unlisted_status_lists_the_pass_wide_codes() -> None:
+    explanation = finding_explanation(AUTHENTICATED, 405, credential_sent=True, operation="GET /api/v1/x")
+
+    assert "402/404/422" in explanation
+
+
+# ---------------------------------------------------------------------------
+# Fixture identifiers: the org-scoped rewrite and the exclusion table
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("operation", ORG_SCOPED_OPERATIONS)
+def test_org_scoped_operations_are_rewritten_to_the_callers_own_org(operation: str) -> None:
+    assert org_scoped_target(operation, "11111111-1111-1111-1111-111111111111") == "11111111-1111-1111-1111-111111111111"
+
+
+def test_a_non_org_scoped_operation_is_not_rewritten() -> None:
+    assert org_scoped_target("GET /api/v1/pipelines", "11111111-1111-1111-1111-111111111111") is None
+
+
+def test_an_org_scoped_operation_without_an_own_org_fails_loudly() -> None:
+    with pytest.raises(ValueError, match=ORG_ID_ENV_VAR):
+        org_scoped_target(ORG_SCOPED_OPERATIONS[0], "")
+
+
+def test_the_exclusion_args_are_derived_from_the_table() -> None:
+    args = exclude_args()
+
+    # Schemathesis 4.x `--exclude-path` is an EXACT path-template match, so the
+    # template is passed verbatim - no anchors, no regex (see _operation_path).
+    assert args == [
+        "--exclude-path",
+        "/api/v1/events",
+        "--exclude-path",
+        "/api/v1/auth/oidc/{provider}/login",
+        "--exclude-path",
+        "/api/v1/auth/oidc/{provider}/callback",
+        "--exclude-path",
+        "/api/v1/auth/saml/login",
+        "--exclude-path",
+        "/api/v1/auth/saml/{provider_id}/login",
+    ]
+    assert all(reason.strip() for _operation, reason in EXCLUDED_OPERATIONS)
+
+
+def test_an_exclusion_is_the_exact_path_template() -> None:
+    from rc_fuzz_policy import _operation_path
+
+    assert _operation_path("GET /api/v1/auth/saml/login") == "/api/v1/auth/saml/login"
+    assert _operation_path("GET /api/v1/auth/saml/{provider_id}/login") == "/api/v1/auth/saml/{provider_id}/login"
+
+
+def test_an_exclusion_refuses_a_regex_style_path() -> None:
+    from rc_fuzz_policy import _operation_path
+
+    with pytest.raises(ValueError, match="wildcard"):
+        _operation_path("GET /api/v1/*")
+
+
+def test_the_exclusion_table_refuses_a_non_operation_label(monkeypatch: pytest.MonkeyPatch) -> None:
+    import rc_fuzz_policy
+
+    monkeypatch.setattr(rc_fuzz_policy, "EXCLUDED_OPERATIONS", (("/api/v1/events", "too broad"),))
+    with pytest.raises(ValueError, match="not a 'GET <path>' operation label"):
+        rc_fuzz_policy.exclude_args()
+
+
+def test_the_exclusion_table_refuses_an_entry_without_a_reason(monkeypatch: pytest.MonkeyPatch) -> None:
+    import rc_fuzz_policy
+
+    monkeypatch.setattr(rc_fuzz_policy, "EXCLUDED_OPERATIONS", (("GET /api/v1/events", "  "),))
+    with pytest.raises(ValueError, match="no reason"):
+        rc_fuzz_policy.exclude_args()
 
 
 # ---------------------------------------------------------------------------
@@ -185,6 +458,26 @@ def test_a_clean_pass_says_clean_and_still_shows_the_tally() -> None:
     assert "401: 7610" in report
 
 
+def test_a_clean_pass_says_when_no_route_allowance_was_relied_on() -> None:
+    report = render_report(UNAUTHENTICATED, [], {401: 5})
+
+    assert "Route-specific allowances this run relied on: none" in report
+
+
+def test_the_report_shows_every_allowance_with_its_reason() -> None:
+    allowance = AllowanceHit(
+        operation="GET /api/v1/auth/saml/metadata",
+        status_code=400,
+        credential_sent=False,
+        reason="Documented pre-auth configuration signal.",
+        count=3,
+    )
+
+    report = render_report(UNAUTHENTICATED, [], {400: 3}, [allowance])
+
+    assert "400  GET /api/v1/auth/saml/metadata  (no credential) x3  - Documented pre-auth configuration signal." in report
+
+
 def test_a_pass_with_no_recorded_responses_says_so() -> None:
     report = render_report(UNAUTHENTICATED, [], {})
 
@@ -193,11 +486,13 @@ def test_a_pass_with_no_recorded_responses_says_so() -> None:
 
 def test_the_findings_payload_round_trips_through_json() -> None:
     findings = [Finding(operation="GET /api/v1/agents", status_code=500, credential_sent=True, count=3)]
+    allowances = [AllowanceHit(operation="GET /api/v1/auth/saml/metadata", status_code=400, credential_sent=False, reason="why", count=2)]
 
-    payload = json.loads(json.dumps(findings_payload(AUTHENTICATED, findings, {500: 3})))
+    payload = json.loads(json.dumps(findings_payload(AUTHENTICATED, findings, {500: 3}, allowances)))
 
     assert payload["pass"] == AUTHENTICATED
     assert payload["findings"] == [{"operation": "GET /api/v1/agents", "status_code": 500, "credential_sent": True, "count": 3}]
+    assert payload["route_allowances"] == [{"operation": "GET /api/v1/auth/saml/metadata", "status_code": 400, "credential_sent": False, "reason": "why", "count": 2}]
     assert payload["status_tally"] == {"500": 3}
 
 
@@ -287,9 +582,7 @@ def test_the_scrub_command_refuses_to_pass_without_a_secret(tmp_path: Path, monk
     assert main(["scrub", "--evidence-dir", str(tmp_path)]) == 2
 
 
-def test_the_scrub_command_is_a_no_op_without_evidence(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("FUZZ_JWT", "TOK-123")
-
+def test_the_scrub_command_is_a_no_op_without_evidence(tmp_path: Path) -> None:
     assert main(["scrub", "--evidence-dir", str(tmp_path / "missing")]) == 0
 
 
@@ -312,6 +605,26 @@ def test_the_report_command_renders_a_findings_file(tmp_path: Path, capsys: pyte
     assert "500  GET /api/v1/x" in capsys.readouterr().out
 
 
+def test_the_report_command_renders_the_allowances_it_relied_on(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    findings_file = tmp_path / "findings.json"
+    findings_file.write_text(
+        json.dumps(
+            {
+                "pass": UNAUTHENTICATED,
+                "findings": [],
+                "route_allowances": [{"operation": "GET /api/v1/auth/saml/metadata", "status_code": 400, "credential_sent": False, "reason": "why", "count": 2}],
+                "status_tally": {"400": 2},
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    exit_code = main(["report", "--pass-name", UNAUTHENTICATED, "--findings", str(findings_file)])
+
+    assert exit_code == 0
+    assert "why" in capsys.readouterr().out
+
+
 def test_the_report_command_is_clean_for_an_empty_findings_file(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     findings_file = tmp_path / "findings.json"
     findings_file.write_text(json.dumps({"pass": UNAUTHENTICATED, "findings": [], "status_tally": {}}), encoding="utf-8")
@@ -322,9 +635,65 @@ def test_the_report_command_is_clean_for_an_empty_findings_file(tmp_path: Path, 
     assert "Result: CLEAN" in capsys.readouterr().out
 
 
-def test_the_secret_environment_variable_name_is_the_one_the_workflow_exports() -> None:
-    # The workflow scrubs with FUZZ_JWT exported from $GITHUB_ENV; a rename on one
-    # side alone would silently scrub nothing (and prove nothing).
+def test_the_exclude_args_command_prints_the_table(capsys: pytest.CaptureFixture[str]) -> None:
+    assert main(["exclude-args"]) == 0
+
+    assert capsys.readouterr().out.splitlines() == [
+        "--exclude-path",
+        "/api/v1/events",
+        "--exclude-path",
+        "/api/v1/auth/oidc/{provider}/login",
+        "--exclude-path",
+        "/api/v1/auth/oidc/{provider}/callback",
+        "--exclude-path",
+        "/api/v1/auth/saml/login",
+        "--exclude-path",
+        "/api/v1/auth/saml/{provider_id}/login",
+    ]
+
+
+def test_the_environment_variable_names_are_the_ones_the_workflow_exports() -> None:
+    # The workflow scrubs with FUZZ_JWT and rewrites org ids with RC_FUZZ_ORG_ID;
+    # a rename on one side alone would silently scrub nothing (and prove nothing)
+    # or silently fuzz a foreign org.
     from rc_fuzz_policy import SECRET_ENV_VAR
 
     assert SECRET_ENV_VAR == "FUZZ_JWT"
+    assert ORG_ID_ENV_VAR == "RC_FUZZ_ORG_ID"
+
+
+# ---------------------------------------------------------------------------
+# Credential presentation: compared as BYTES so a fuzzed header cannot raise
+# ---------------------------------------------------------------------------
+
+
+def test_an_exact_bearer_header_is_the_seeded_credential() -> None:
+    assert credential_matches("Bearer TOK-123", "TOK-123") is True
+
+
+def test_a_mutated_header_is_not_the_seeded_credential() -> None:
+    assert credential_matches("Bearer TOK-12", "TOK-123") is False
+    assert credential_matches("Bearer TOK-124", "TOK-123") is False
+    assert credential_matches("toK-123", "TOK-123") is False
+    assert credential_matches("", "TOK-123") is False
+
+
+def test_an_empty_token_never_matches() -> None:
+    # The unauthenticated pass exports no token; nothing may match "".
+    assert credential_matches("Bearer ", "") is False
+    assert credential_matches("", "") is False
+
+
+def test_a_non_ascii_header_does_not_raise_and_is_not_the_credential() -> None:
+    # hmac.compare_digest refuses str arguments with non-ASCII characters; the
+    # string form raised TypeError and left ~243 cases per pass unclassified on
+    # v0.3.333-rc1. Compared as bytes, such a header is simply not our token.
+    assert credential_matches("Bearer TÖK-123", "TOK-123") is False
+    assert credential_matches("Bearer \u4e2d\u6587", "TOK-123") is False
+
+
+def test_a_lone_surrogate_header_does_not_raise() -> None:
+    # A fuzzed value can contain an unpaired surrogate; encoding it with
+    # backslashreplace cannot raise, so the case is classified instead of
+    # becoming a Schemathesis runtime error.
+    assert credential_matches("Bearer \ud800", "TOK-123") is False

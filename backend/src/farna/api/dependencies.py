@@ -525,6 +525,19 @@ def require_target_org_role(
         try:
             try:
                 async with session.begin():
+                    # The live-role read hits ``org_memberships``, whose RLS
+                    # policy is ``organisation_id = current_setting(
+                    # 'app.organisation_id')`` (fail-closed, ADR 070 §2). This
+                    # dependency runs ahead of the route body, on a session with
+                    # no org context yet, so without this bind the read returns
+                    # NO row for a legitimate member and every non-system-admin
+                    # is denied with 403 ("requires 'operator' role in target
+                    # organisation" - measured against v0.3.333-rc1 with a real
+                    # org admin: ``actual: null`` for the caller's OWN org).
+                    # This is also the house pattern for every other org-scoped
+                    # read; ``_verify_identity`` binds the same setting before
+                    # its identical query.
+                    await set_rls_org(session, org_id)
                     role = await _resolve_live_org_role(session, current_user.account_id, org_id)
                     enforce = await resolve_authz_enforce(session, org_id)
                 token = set_authz_enforce(enforce)
