@@ -2480,6 +2480,17 @@ import { useDataFetch } from '../composables/useDataFetch'
 import { FOCUSABLE_SELECTOR, trapTabInElement } from '../composables/useFocusTrap'
 import { usePipelineRestore } from '../composables/usePipelineRestore'
 import { usePipelineVersionQuery } from '../composables/usePipelineVersionQuery'
+import {
+  AUTONOMY_PANEL_METRICS,
+  RETRY_POLICY_PANEL_METRICS,
+  SAVE_AS_DROPDOWN_METRICS,
+  anchoredPopoverStyle as positionAnchoredPopover,
+} from '../composables/overlayPanelPosition'
+import {
+  HITL_DESCRIPTION_MIN_LENGTH,
+  codePointLength,
+  findLegacyHitlDescriptionIssues as findLegacyHitlDescriptionIssuesImpl,
+} from '../composables/legacyHitlIssues'
 import { formatApiError, throwOnError } from '../lib/api/formatError'
 import { usePlanStore } from '../stores/planStore'
 
@@ -3084,109 +3095,10 @@ const ownerlessGateAdvisory = computed(() => {
   return !selectedEdgeData.value.hitl_review_config?.required_team_id
 })
 
-// Viewport margin kept clear on every clamped edge, in px — the class cap
-// `max-w-[calc(100vw-1rem)]` reserves the same 1rem (16px) across both edges.
-const OVERLAY_VIEWPORT_MARGIN_PX = 8
-// Offset between the trigger's near edge and the panel, in px.
-const OVERLAY_TRIGGER_GAP_PX = 4
-// The panel's minimum comfortable height, in px: below this much room under
-// the trigger — and only when the space above is genuinely roomier — the panel
-// flips to sit above it.
-const OVERLAY_MIN_COMFORTABLE_HEIGHT_PX = 160
-// Hard floor for the clamped panel height, in px — a panel is never collapsed
-// below this even when there is no real room.
-const OVERLAY_MIN_HEIGHT_PX = 120
-
-/**
- * A panel's Tailwind width class paired with the same width in px — the single
- * source of truth for both. The class sets the panel's real width; the px value
- * feeds the horizontal clamp in `anchoredPopoverStyle`. They MUST agree: if
- * they drift, only the left-edge fallback clamp degrades (the default
- * right-anchored case is unaffected). Reference `.className` on the panel and
- * `.widthPx` at its positioner — never repeat either literal.
- */
-interface OverlayPanelMetrics {
-  readonly className: string
-  readonly widthPx: number
-}
-
-const SAVE_AS_DROPDOWN_METRICS: OverlayPanelMetrics = { widthPx: 192, className: 'w-48' }
-const RETRY_POLICY_PANEL_METRICS: OverlayPanelMetrics = { widthPx: 288, className: 'w-72' }
-const AUTONOMY_PANEL_METRICS: OverlayPanelMetrics = { widthPx: 320, className: 'w-80' }
-
-/**
- * Viewport-anchored positioning for the toolbar popovers (FAR-1899).
- *
- * FAR-1861 made the editor content column the internal scroll container
- * (`overflow-y-auto`) and clipped the editor root (`overflow-hidden`). A
- * popover that stays in-tree is therefore clipped to the column's box, which
- * in the sub-fit band (a viewport shorter than the wrapped toolbar's
- * min-content height) is only a few pixels tall — the panel is reachable by
- * scrolling the column but can never be seen whole. A `position: fixed`
- * popover escapes that clipping (no ancestor establishes a containing block
- * for it — the editor root only sets height), so it is anchored to the
- * trigger's viewport rect and its height clamped to the room actually
- * available: the panel scrolls its own content rather than being cut off.
- * Returns {} when the trigger ref is not bound yet (jsdom mounts), leaving the
- * CSS class fallback in charge.
- *
- * `preferredWidth` is the panel's CSS width in px, taken from that panel's
- * `OverlayPanelMetrics.widthPx` so it can never drift from its class, clamped
- * here by the same `max-w-[calc(100vw-1rem)]` the class applies. With the
- * default `align: 'right'` the panel is RIGHT-aligned to the
- * trigger's right edge; when that would push its LEFT edge off-screen (a
- * trigger near the left edge — the w-80/w-72 panels are wider than the room
- * left of a left-edge trigger), it falls back to LEFT-anchoring with the left
- * edge clamped inside the margin, so both edges stay on screen. `align: 'left'`
- * (the save-as-template menu, which hangs off the left edge of its trigger)
- * always left-anchors, clamping the left edge inside the margin so a trigger
- * near the right edge does not push the panel off-screen.
- */
-function anchoredPopoverStyle(
-  trigger: HTMLElement | null,
-  preferredWidth: number,
-  align: 'left' | 'right' = 'right',
-): Record<string, string> {
-  if (!trigger) return {}
-  const rect = trigger.getBoundingClientRect()
-  const margin = OVERLAY_VIEWPORT_MARGIN_PX
-  const gap = OVERLAY_TRIGGER_GAP_PX
-  const spaceBelow = window.innerHeight - rect.bottom - gap - margin
-  const spaceAbove = rect.top - gap - margin
-  // Stay below unless that leaves less than a usable panel AND there is
-  // genuinely more room above (so a tall viewport keeps the familiar
-  // below-the-trigger placement).
-  const openUp = spaceBelow < OVERLAY_MIN_COMFORTABLE_HEIGHT_PX && spaceAbove > spaceBelow
-  const available = openUp ? spaceAbove : spaceBelow
-  const maxHeight = Math.max(
-    OVERLAY_MIN_HEIGHT_PX,
-    Math.min(available, window.innerHeight - margin * 2),
-  )
-  // Effective panel width: the class width, capped by the viewport cap.
-  const width = Math.min(preferredWidth, window.innerWidth - margin * 2)
-  let left: string
-  let right: string
-  if (align === 'left') {
-    // Left-anchored to the trigger's left edge, clamped inside the margin.
-    left = `${Math.max(margin, Math.min(rect.left, window.innerWidth - margin - width))}px`
-    right = 'auto'
-  } else {
-    // Right-aligned by default; left-anchor when the panel would overflow the
-    // left edge (a trigger within one panel-width of the viewport's left edge).
-    const overflowsLeft = rect.right - width < margin
-    left = overflowsLeft
-      ? `${Math.max(margin, Math.min(rect.left, window.innerWidth - margin - width))}px`
-      : 'auto'
-    right = overflowsLeft ? 'auto' : `${Math.max(margin, window.innerWidth - rect.right)}px`
-  }
-  return {
-    left,
-    right,
-    top: openUp ? 'auto' : `${rect.bottom + gap}px`,
-    bottom: openUp ? `${Math.max(margin, window.innerHeight - rect.top + gap)}px` : 'auto',
-    maxHeight: `${maxHeight}px`,
-  }
-}
+// The panel metrics and the viewport-anchored geometry live in
+// `composables/overlayPanelPosition`. This alias keeps the positioner
+// addressable under its historical name for the three callers below.
+const anchoredPopoverStyle = positionAnchoredPopover
 
 const retryPolicyOpen = ref(false)
 const retryPolicySaving = ref(false)
@@ -3721,112 +3633,14 @@ const defaultEdgeForm = {
 
 const edgeForm = reactive({ ...defaultEdgeForm })
 
-// FAR-613/FAR-688: a HITL gate must carry a human description of at least
-// this many trimmed characters — ONE constant for the template's
-// aria-invalid hint and the save guard (previously the literal 20 in two
-// places). Counted as CODE POINTS ([...str].length) to match the backend's
-// Python len() — a description padded with astral-plane characters (emoji)
-// must not be miscounted by UTF-16 units.
-const HITL_DESCRIPTION_MIN_LENGTH = 20
-
-function codePointLength(value: string): number {
-  return [...value].length
-}
+// The description minimum, the code-point counter and the legacy-gate scan
+// live in `composables/legacyHitlIssues`. This alias keeps the scan
+// addressable under its historical name for the reactive wrapper below.
+const findLegacyHitlDescriptionIssues = findLegacyHitlDescriptionIssuesImpl
 
 const hitlDescriptionTooShort = computed(
   () => edgeForm.hitl_enabled && codePointLength(edgeForm.description.trim()) < HITL_DESCRIPTION_MIN_LENGTH,
 )
-
-// ---------------------------------------------------------------------------
-// FAR-688: legacy HITL description violations.
-//
-// Graph READS never hard-fail on gate descriptions below the minimum (the
-// forcing function applies to the next SAVE — legacy pipelines stay
-// readable/editable), and the read response's ``validation_issues`` is
-// always empty for reads. So the editor scans the loaded graph CLIENT-SIDE
-// for gates whose description would fail the save-time check and surfaces
-// them in a dismissible banner, listing the offending edges/nodes so the
-// user can find legacy gates without hunting the graph.
-// ---------------------------------------------------------------------------
-
-interface LegacyHitlIssue {
-  /** Stable list key (kind + id). */
-  key: string
-  /** 'edge' gates report the edge; 'node' gates the FAR-402 HITL node. */
-  kind: 'edge' | 'node'
-  /** Human label for the list (node label or shortId pair). */
-  label: string
-}
-
-function hitlConfigDescriptionTooShort(config: unknown): boolean {
-  // Mirrors GraphValidator._hitl_description_issue: a config without a
-  // usable description string of >= HITL_DESCRIPTION_MIN_LENGTH trimmed
-  // code points violates the rule.
-  if (!config || typeof config !== 'object' || Array.isArray(config)) return true
-  const description = (config as Record<string, unknown>).description
-  if (typeof description !== 'string') return true
-  return codePointLength(description.trim()) < HITL_DESCRIPTION_MIN_LENGTH
-}
-
-function isHitlNode(node: any): boolean {
-  if (!node || typeof node !== 'object' || !node.id) return false
-  return node.node_type === 'hitl'
-}
-
-function hitlNodeIds(nodes: any[]): Set<string> {
-  const ids = new Set<string>()
-  for (const node of nodes) {
-    if (isHitlNode(node)) ids.add(String(node.id))
-  }
-  return ids
-}
-
-function hitlNodeIssue(node: any): LegacyHitlIssue {
-  const label = (typeof node.label === 'string' && node.label.trim()) || shortId(String(node.id))
-  return { key: `node:${node.id}`, kind: 'node', label }
-}
-
-function hitlNodeIssues(nodes: any[]): LegacyHitlIssue[] {
-  const issues: LegacyHitlIssue[] = []
-  for (const node of nodes) {
-    if (!isHitlNode(node)) continue
-    if (!hitlConfigDescriptionTooShort(node.hitl_config)) continue
-    issues.push(hitlNodeIssue(node))
-  }
-  return issues
-}
-
-function edgeGateOwnedByHitlNode(edge: any, nodeIds: Set<string>): boolean {
-  return edge.source_node_id != null && nodeIds.has(String(edge.source_node_id))
-}
-
-function hitlEdgeIssue(edge: any, nodeIds: Set<string>): LegacyHitlIssue | null {
-  if (!edge || typeof edge !== 'object') return null
-  const config = edge.hitl_review_config
-  if (!config || typeof config !== 'object') return null
-  // A node-level gate's config is injected onto its outgoing edges at
-  // compile time; the persisted definition carries it on the NODE, and
-  // the node pass already reported it — never double-list one gate.
-  if (edgeGateOwnedByHitlNode(edge, nodeIds)) return null
-  if (!hitlConfigDescriptionTooShort(config)) return null
-  const source = shortId(String(edge.source_node_id ?? edge.source ?? '?'))
-  const target = shortId(String(edge.target_node_id ?? edge.target ?? '?'))
-  const fallbackKey = `${source}->${target}`
-  return { key: `edge:${edge.id ?? fallbackKey}`, kind: 'edge', label: `${source} ? ${target}` }
-}
-
-function hitlEdgeIssues(edges: any[], nodeIds: Set<string>): LegacyHitlIssue[] {
-  const issues: LegacyHitlIssue[] = []
-  for (const edge of edges) {
-    const issue = hitlEdgeIssue(edge, nodeIds)
-    if (issue) issues.push(issue)
-  }
-  return issues
-}
-
-function findLegacyHitlDescriptionIssues(nodes: any[], edges: any[]): LegacyHitlIssue[] {
-  return [...hitlNodeIssues(nodes), ...hitlEdgeIssues(edges, hitlNodeIds(nodes))]
-}
 
 // Reactive over the loaded graph — a save that fixed the last violation
 // clears the banner; a reverted graph brings it back.
