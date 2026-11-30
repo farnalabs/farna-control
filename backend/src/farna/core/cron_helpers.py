@@ -1868,9 +1868,18 @@ async def _validate_cron_trigger(session: AsyncSession, trigger_id: uuid.UUID, o
         return None, {"status": "skipped", "reason": "trigger_inactive_or_missing"}
     if await _org_is_paused_degraded(session, org_id):
         return None, {"status": "skipped", "reason": PAUSE_SKIP_REASON}
-    active_count = await _count_active_runs(session, trigger_id)
-    if active_count >= trigger.max_concurrent_runs:
-        return trigger, await _concurrency_limit_skip(session, trigger, org_id, active_count)
+    # FAR-2931: a trigger carrying a ``work_selector`` governs concurrency by its
+    # OWN ``wip_limit`` (enforced up front in ``_fire_cron_work_selector``), not
+    # by ``max_concurrent_runs``. Applying the ``max_concurrent_runs`` gate here
+    # would refuse the whole tick once one run is in progress even when
+    # ``wip_limit`` admits more (the default ``max_concurrent_runs`` is 1), so the
+    # selector path is exempt from this early gate. Pipeline backpressure below
+    # still applies.
+    has_work_selector = isinstance((trigger.config_json or {}).get("work_selector"), dict)
+    if not has_work_selector:
+        active_count = await _count_active_runs(session, trigger_id)
+        if active_count >= trigger.max_concurrent_runs:
+            return trigger, await _concurrency_limit_skip(session, trigger, org_id, active_count)
     backpressured, bp_reason = await evaluate_backpressure(session, pipeline_id=pipeline_id)
     if backpressured:
         return trigger, await _backpressure_skip(session, trigger, org_id, bp_reason)

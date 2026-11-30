@@ -33,6 +33,7 @@ import logging
 import uuid
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from sqlalchemy import inspect as sa_inspect
@@ -540,6 +541,35 @@ async def _validate_trigger_declarations_pre_write(
         )
 
 
+def _initial_next_fire_at(fields: Mapping[str, Any]) -> datetime | None:
+    """Compute the first due time for a materialised trigger (FAR-2931).
+
+    The cron and polling due scans select only rows with
+    ``next_fire_at IS NOT NULL`` (see ``cron_helpers._process_due_cron_scan`` /
+    ``_process_due_polling_scan``), so a materialised trigger that leaves it
+    NULL can never fire. This mirrors the REST/MCP create path exactly: a cron
+    trigger uses its expression, polling starts one interval out, ongoing fires
+    on the first tick, and every other type (webhook/manual/etc.) is not scanned
+    by time and leaves it NULL.
+    """
+    trigger_type = fields["trigger_type"]
+    if trigger_type == "cron":
+        expression = fields.get("cron_expression")
+        if not isinstance(expression, str) or not expression:
+            return None
+        from farna.core.cron_helpers import compute_next_fire
+
+        return compute_next_fire(expression, timezone=fields.get("cron_timezone") or "UTC")
+    if trigger_type == "polling":
+        raw_interval = (fields.get("config_json") or {}).get("poll_interval_seconds")
+        interval = raw_interval if isinstance(raw_interval, int) and not isinstance(raw_interval, bool) and raw_interval >= 1 else 60
+        return datetime.now(UTC) + timedelta(seconds=interval)
+    if trigger_type == "ongoing":
+        # A fresh ongoing trigger must fire on the first scheduler tick.
+        return datetime.now(UTC)
+    return None
+
+
 async def _materialise_bundle_triggers(
     session: AsyncSession,
     *,
@@ -556,6 +586,10 @@ async def _materialise_bundle_triggers(
     — that record is what makes uninstall symmetric (it disables/deletes the
     triggers this install wrote). A trigger ships inactive when its declaration
     says ``active: false``.
+
+    Each trigger is given its initial ``next_fire_at`` (cron expression, polling
+    interval or ongoing now) so an installed ACTIVE trigger is actually due — the
+    due scans skip a NULL ``next_fire_at``.
     """
     entities: list[dict[str, str]] = []
     seen_names: set[str] = set()
@@ -566,6 +600,7 @@ async def _materialise_bundle_triggers(
             organisation_id=org_id,
             pipeline_id=pipeline_id,
             account_id=created_by,
+            next_fire_at=_initial_next_fire_at(fields),
             **fields,
         )
         session.add(trigger)

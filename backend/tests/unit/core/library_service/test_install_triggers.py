@@ -8,6 +8,7 @@ end-to-end ``_materialise_install`` path proving an entry's trigger is created
 from __future__ import annotations
 
 import uuid
+from datetime import UTC, datetime
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -192,6 +193,73 @@ class TestMaterialiseBundleTriggers:
         )
         assert not entities
         session.add.assert_not_called()
+
+
+class TestMaterialisedTriggerNextFireAt:
+    """FAR-2931 review fix: an installed ACTIVE trigger must be DUE, not NULL.
+
+    The cron/polling due scans require ``next_fire_at IS NOT NULL`` and
+    ``<= now``, so a materialised trigger without a first fire time can never
+    fire (the earlier tests only shipped an INACTIVE trigger, hiding this).
+    """
+
+    async def _materialise(self, declaration: dict[str, Any]) -> Trigger:
+        session = MagicMock(name="session")
+        session.add = MagicMock()
+        session.flush = AsyncMock()
+        await _materialise_bundle_triggers(
+            session,
+            org_id=_ORG_ID,
+            created_by=_USER_ID,
+            pipeline_id=uuid.uuid4(),
+            declarations=[declaration],
+            owner="Tpl",
+        )
+        triggers = [call.args[0] for call in session.add.call_args_list if isinstance(call.args[0], Trigger)]
+        assert len(triggers) == 1
+        return triggers[0]
+
+    async def test_active_cron_trigger_gets_a_future_due_time(self) -> None:
+        trigger = await self._materialise(_cron())
+        assert trigger.active is True
+        assert trigger.next_fire_at is not None
+        # Hourly cron: the first fire is a real, future instant the due scan
+        # will select once time reaches it.
+        assert trigger.next_fire_at > datetime.now(UTC)
+
+    async def test_active_polling_trigger_gets_interval_due_time(self) -> None:
+        declaration = {
+            "name": "Poll",
+            "trigger_type": "polling",
+            "config_json": {"poll_interval_seconds": 120},
+        }
+        trigger = await self._materialise(declaration)
+        assert trigger.next_fire_at is not None
+        remaining = (trigger.next_fire_at - datetime.now(UTC)).total_seconds()
+        assert 100 <= remaining <= 130
+
+    async def test_active_ongoing_trigger_is_due_immediately(self) -> None:
+        declaration = {"name": "Daemon", "trigger_type": "ongoing", "daily_spend_limit": 5.0}
+        trigger = await self._materialise(declaration)
+        assert trigger.next_fire_at is not None
+        assert trigger.next_fire_at <= datetime.now(UTC)
+
+    async def test_non_time_trigger_leaves_next_fire_at_none(self) -> None:
+        declaration = {"name": "Hook", "trigger_type": "webhook"}
+        trigger = await self._materialise(declaration)
+        assert trigger.next_fire_at is None
+
+    def test_cron_without_expression_has_no_next_fire_at(self) -> None:
+        fields: dict[str, Any] = {"trigger_type": "cron", "cron_expression": None, "cron_timezone": None}
+        assert install_mod._initial_next_fire_at(fields) is None
+
+    @pytest.mark.parametrize("bad_interval", [0, -5, True, "60", None])
+    def test_invalid_polling_interval_defaults_to_sixty_seconds(self, bad_interval: object) -> None:
+        fields: dict[str, Any] = {"trigger_type": "polling", "config_json": {"poll_interval_seconds": bad_interval}}
+        next_fire = install_mod._initial_next_fire_at(fields)
+        assert next_fire is not None
+        remaining = (next_fire - datetime.now(UTC)).total_seconds()
+        assert 50 <= remaining <= 70
 
 
 class TestInstallMaterialisesTriggers:
