@@ -160,7 +160,7 @@ post-commit seam: the run and its frozen snapshot are committed before dispatch
 runs, so the terminal branch publishes from the same snapshot config with the
 same forced `state="failure"` semantics as the in-execution path. The run
 remains terminal and is never dispatched or enqueued. The publish is
-failure-isolated — an ordinary error is logged and never changes the committed
+failure-isolated: an ordinary error is logged and never changes the committed
 run status or the dispatch outcome; cancellation alone propagates.
 
 ## Hard-stop verdicts: the engine publishes
