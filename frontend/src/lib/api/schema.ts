@@ -21322,6 +21322,56 @@ export interface components {
             /** Run Concurrency Limit */
             run_concurrency_limit?: number | null;
         };
+        /**
+         * RunEvalListResponse
+         * @description Paginated eval-result list for a run.
+         */
+        RunEvalListResponse: {
+            /** Items */
+            items: components["schemas"]["RunEvalResultResponse"][];
+            /** Total */
+            total: number;
+            /** Page */
+            page: number;
+            /** Page Size */
+            page_size: number;
+        };
+        /**
+         * RunEvalResultResponse
+         * @description One eval result row for a run, as serialised by ``list_run_evals``.
+         */
+        RunEvalResultResponse: {
+            /** Id */
+            id: string;
+            /** Run Id */
+            run_id: string;
+            /** Node Id */
+            node_id: string | null;
+            /** Eval Id */
+            eval_id: string;
+            /** Outcome */
+            outcome: string;
+            /** Passed */
+            passed: boolean;
+            /** Score */
+            score: number | null;
+            /** Detail */
+            detail: string | null;
+            /** Error Code */
+            error_code: string | null;
+            /** Judge Confidence Kind */
+            judge_confidence_kind: string | null;
+            /** Evaluated At */
+            evaluated_at: string | null;
+            /** Resolution */
+            resolution: string;
+            /** Resolution Reason */
+            resolution_reason: string | null;
+            /** Resolved At */
+            resolved_at: string | null;
+            /** Resolved By */
+            resolved_by: string | null;
+        };
         /** RunEventItem */
         RunEventItem: {
             /** Seq */
@@ -42997,9 +43047,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    };
+                    "application/json": components["schemas"]["RunEvalListResponse"];
                 };
             };
             /** @description Validation Error */

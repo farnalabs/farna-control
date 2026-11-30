@@ -2995,7 +2995,36 @@ async def delete_eval_definition(
         ) from None
 
 
-@router.get("/runs/{run_id}/evals", status_code=status.HTTP_200_OK)
+class RunEvalResultResponse(BaseModel):
+    """One eval result row for a run, as serialised by ``list_run_evals``."""
+
+    id: str
+    run_id: str
+    node_id: str | None
+    eval_id: str
+    outcome: str
+    passed: bool
+    score: float | None
+    detail: str | None
+    error_code: str | None
+    judge_confidence_kind: str | None
+    evaluated_at: str | None
+    resolution: str
+    resolution_reason: str | None
+    resolved_at: str | None
+    resolved_by: str | None
+
+
+class RunEvalListResponse(BaseModel):
+    """Paginated eval-result list for a run."""
+
+    items: list[RunEvalResultResponse]
+    total: int
+    page: int
+    page_size: int
+
+
+@router.get("/runs/{run_id}/evals", status_code=status.HTTP_200_OK, response_model=RunEvalListResponse)
 @handle_db_errors(_CODE_EVALS_LIST_RUN_EVALS)
 async def list_run_evals(
     run_id: uuid.UUID,
