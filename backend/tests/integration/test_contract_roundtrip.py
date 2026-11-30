@@ -320,6 +320,16 @@ CONTRACT_SAMPLED_ROUTES: tuple[dict[str, str], ...] = (
         "method": "get",
         "operation_id": "list_run_evals_api_v1_runs__run_id__evals_get",
     },
+    {
+        # The hostile-node-id fix changed ``upload_zip_and_analyse_endpoint``
+        # (the decompressed-size cap now maps a bad archive to 400). A live call
+        # needs a real multipart .modulo.zip upload plus seeded org state, so the
+        # response wire shape is pinned deterministically against
+        # ``ImportBundleResponse``.
+        "path": "/api/v1/libraries/import/upload-zip",
+        "method": "post",
+        "operation_id": "upload_zip_and_analyse_endpoint_api_v1_libraries_import_upload_zip_post",
+    },
 )
 
 #: REFUSAL samples: routes that carry NO success JSON body - they always refuse
@@ -670,6 +680,19 @@ SAMPLE_PAYLOADS: dict[str, Any] = {
         "total": 1,
         "page": 1,
         "page_size": 20,
+    },
+    # The changed upload handler returns the analysis of the extracted bundle.
+    # ``pipeline_name`` and ``bundle_json`` are the required wire keys the
+    # generated frontend type marks non-optional; the rest default to empty.
+    "/api/v1/libraries/import/upload-zip": {
+        "warnings": [],
+        "pipeline_name": "Imported pipeline",
+        "bundle_json": "{}",
+        "resolved_schemas": [],
+        "resolved_connectors": [],
+        "resolved_model_backends": [],
+        "name_conflicts": [],
+        "available_teams": [],
     },
 }
 
