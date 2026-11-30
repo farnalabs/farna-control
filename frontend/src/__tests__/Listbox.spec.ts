@@ -184,6 +184,32 @@ describe('Listbox', () => {
     expect(wrapper.emitted('select')).toEqual([[OPTIONS[2], 2]])
   })
 
+  it('activates an option on Enter pressed on its row', async () => {
+    const wrapper = mountListbox({ activeIndex: 0 })
+
+    const enter = key('Enter')
+    options(wrapper)[2].element.dispatchEvent(enter)
+    await wrapper.vm.$nextTick()
+
+    // The row's own keydown handler is the keyboard equivalent of a click:
+    // without it, Enter on a focused option would not select it.
+    expect(enter.defaultPrevented).toBe(true)
+    expect(wrapper.emitted('update:activeIndex')).toEqual([[2]])
+    expect(wrapper.emitted('select')).toEqual([[OPTIONS[2], 2]])
+  })
+
+  it('activates an option on Space pressed on its row', async () => {
+    const wrapper = mountListbox({ activeIndex: 0 })
+
+    const space = key(' ')
+    options(wrapper)[2].element.dispatchEvent(space)
+    await wrapper.vm.$nextTick()
+
+    expect(space.defaultPrevented).toBe(true)
+    expect(wrapper.emitted('update:activeIndex')).toEqual([[2]])
+    expect(wrapper.emitted('select')).toEqual([[OPTIONS[2], 2]])
+  })
+
   it('keeps focus where it is on a pointer press (mousedown default prevented)', () => {
     const wrapper = mountListbox()
     const press = new MouseEvent('mousedown', { bubbles: true, cancelable: true })
