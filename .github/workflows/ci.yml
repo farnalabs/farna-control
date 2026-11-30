@@ -1262,6 +1262,11 @@ jobs:
                 echo "::error::SonarCloud CE task ${TASK_ID} ended ${STATUS}; failing closed. Server reason: $(jq -r '.task.errorMessage // .errors[0].msg // empty' "$BODY" 2>/dev/null || true)"
                 exit 1
                 ;;
+              *)
+                # PENDING / IN_PROGRESS / any other status: keep polling until
+                # the deadline; only SUCCESS and the terminal failures above are
+                # acted on, and the loop-end check fails closed on a timeout.
+                ;;
             esac
             sleep 10
           done
