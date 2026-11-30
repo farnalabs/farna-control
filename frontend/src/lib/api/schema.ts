@@ -1495,6 +1495,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/admin/air-gap/readiness": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Air Gap Readiness
+         * @description Report per-category in-perimeter availability for this instance.
+         */
+        get: operations["get_air_gap_readiness_api_v1_admin_air_gap_readiness_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/auth/login": {
         parameters: {
             query?: never;
@@ -11955,6 +11975,29 @@ export interface components {
             output_schema_id?: string | null;
             /** Output Schema Version */
             output_schema_version?: string | null;
+        };
+        /**
+         * AirGapCategoryReadiness
+         * @description One registration category's curated in-perimeter availability.
+         */
+        AirGapCategoryReadiness: {
+            /** Category */
+            category: string;
+            /** Available */
+            available?: string[];
+            /** Gap */
+            gap?: string | null;
+        };
+        /** AirGapReadinessResponse */
+        AirGapReadinessResponse: {
+            /** Enabled */
+            enabled: boolean;
+            /** Categories */
+            categories?: components["schemas"]["AirGapCategoryReadiness"][];
+            /** Known Gaps */
+            known_gaps?: {
+                [key: string]: string;
+            };
         };
         /** AnalyseBundleRequest */
         AnalyseBundleRequest: {
@@ -28674,6 +28717,37 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["OrgFeatureFlagItem"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProblemDetail"];
+                };
+            };
+        };
+    };
+    get_air_gap_readiness_api_v1_admin_air_gap_readiness_get: {
+        parameters: {
+            query?: {
+                _fresh?: boolean;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AirGapReadinessResponse"];
                 };
             };
             /** @description Validation Error */
