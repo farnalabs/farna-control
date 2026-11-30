@@ -13506,10 +13506,10 @@ async def _sandbox_reject_unusable_output(
     org_id: str,
     session_factory: Callable[..., Any] | None,
     sandbox_mode: str,
-    sandbox_timeout: int,
     delivery_sentinel: str | None,
     stdout_cap: int,
     _resolved_provider: str,
+    sandbox_timeout: int,
 ) -> None:
     """FAR-188: retain evidence for, and reject, an unusable ``output.json``.
 
@@ -14068,10 +14068,10 @@ async def _sandbox_interpret_result(
         org_id=org_id,
         session_factory=session_factory,
         sandbox_mode=sandbox_mode,
-        sandbox_timeout=sandbox_timeout,
         delivery_sentinel=delivery_sentinel,
         stdout_cap=stdout_cap,
         _resolved_provider=_resolved_provider,
+        sandbox_timeout=sandbox_timeout,
     )
 
     _sandbox_emit_output_span(
