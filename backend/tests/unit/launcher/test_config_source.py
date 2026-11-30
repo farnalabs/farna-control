@@ -31,6 +31,10 @@ from farna.launcher.config_source import (
     resolve_pinned_runtime_keys,
     write_pinned_env_file,
 )
+from farna.launcher.evidence_key import (
+    EVIDENCE_SIGNING_KEY_FILE_ENV,
+    EVIDENCE_SIGNING_KEY_FILENAME,
+)
 from farna.launcher.secrets_file import LauncherSecrets
 from farna.launcher.state import LauncherState, save_state
 from farna.settings import get_settings
@@ -689,3 +693,50 @@ def test_export_analytics_env_never_invents_absent_settings(monkeypatch: pytest.
     assert ANALYTICS_ENDPOINT_URL_KEY not in os.environ
     assert ANALYTICS_INSTANCE_SECRET_KEY not in os.environ
     assert ANALYTICS_ENABLED_KEY not in os.environ
+
+
+def _clear_evidence_key_env(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("FARNA_CONTROL_EVIDENCE_SIGNING_KEY", raising=False)
+    monkeypatch.delenv(EVIDENCE_SIGNING_KEY_FILE_ENV, raising=False)
+
+
+def test_persisted_operator_evidence_key_path_survives_a_boot(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """FAR-2903: a key-file path supplied in config.env must not be clobbered.
+
+    The launcher-derived default may only replace its OWN path; an operator path
+    persisted by an earlier boot (or the installer) wins on every later boot.
+    """
+    _clear_evidence_key_env(monkeypatch)
+    data_dir = tmp_path / "data"
+    data_dir.mkdir()
+    path = data_dir / CONFIG_ENV_FILENAME
+    path.write_text(f"{EVIDENCE_SIGNING_KEY_FILE_ENV}=/operator/managed/key.pem\n", encoding="utf-8")
+
+    write_pinned_env_file(data_dir, _state(), _secrets())
+
+    assert _read_env_file(path)[EVIDENCE_SIGNING_KEY_FILE_ENV] == "/operator/managed/key.pem"
+
+
+def test_operator_env_evidence_key_path_beats_a_persisted_one(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """Process env > persisted config.env > launcher-derived, per key."""
+    _clear_evidence_key_env(monkeypatch)
+    monkeypatch.setenv(EVIDENCE_SIGNING_KEY_FILE_ENV, "/operator/from-env/key.pem")
+    data_dir = tmp_path / "data"
+    data_dir.mkdir()
+    path = data_dir / CONFIG_ENV_FILENAME
+    path.write_text(f"{EVIDENCE_SIGNING_KEY_FILE_ENV}=/operator/persisted/key.pem\n", encoding="utf-8")
+
+    write_pinned_env_file(data_dir, _state(), _secrets())
+
+    assert _read_env_file(path)[EVIDENCE_SIGNING_KEY_FILE_ENV] == "/operator/from-env/key.pem"
+
+
+def test_absent_evidence_key_path_still_mints_the_launcher_default(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """No operator path: the launcher mints/reuses its own 0600 key file."""
+    _clear_evidence_key_env(monkeypatch)
+    data_dir = tmp_path / "data"
+    data_dir.mkdir()
+
+    path = write_pinned_env_file(data_dir, _state(), _secrets())
+
+    assert _read_env_file(path)[EVIDENCE_SIGNING_KEY_FILE_ENV] == str(data_dir / EVIDENCE_SIGNING_KEY_FILENAME)
