@@ -239,6 +239,26 @@ class TestListProfilesAirGap:
         assert mock_list.await_args.kwargs["provider_types"] is None
         assert [item["provider_type"] for item in resp.json()["items"]] == ["e2b"]
 
+    def test_on_mode_with_empty_allowlist_returns_empty_page_without_raising(
+        self,
+        client: TestClient,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """An empty allowlist admits nothing and must not rely on ``IN ()``.
+
+        The real CRUD call runs (not patched) so the empty-allowlist guard in
+        ``list_environment_profiles`` executes: the endpoint must answer a
+        coherent empty page (``total == 0``) rather than raising or emitting a
+        query with an empty ``IN``.
+        """
+        monkeypatch.setattr(f"{_ROUTES}.air_gap_provider_type_filter", lambda: frozenset())
+        with patch(f"{_ROUTES}.set_rls_org"):
+            resp = client.get(self.URL)
+        assert resp.status_code == 200
+        data = resp.json()
+        assert data["total"] == 0
+        assert not data["items"]
+
 
 class TestListProfilesProviderFilterAppliedBeforePagination:
     """The allowlist must narrow the COUNT, not just the page.

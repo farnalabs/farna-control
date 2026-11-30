@@ -15,6 +15,7 @@ Plus the toggle parsing contract: strict, case-insensitive true/1/yes/on.
 from __future__ import annotations
 
 from collections.abc import Generator
+from typing import ClassVar
 
 import pytest
 
@@ -26,10 +27,14 @@ from farna.core.air_gap import (
     AIR_GAP_KNOWN_GAPS,
     AIR_GAP_MODE_KEY,
     air_gap_provider_type_filter,
+    filter_model_provider_ids,
+    filter_model_provider_presets,
     is_air_gap_mode_enabled,
+    ordered_connector_type_ids,
     provider_type_is_air_gap_capable,
 )
 from farna.core.connector_hub import buildable_connector_type_ids
+from farna.core.model_backend_presets import ModelBackendPreset
 from farna.core.runtime_config.store import RuntimeConfigStore, get_runtime_config_store
 from farna.db.models.environment_profile import PROVIDER_TYPES
 
@@ -234,3 +239,118 @@ class TestToggleParsing:
         monkeypatch.setenv(AIR_GAP_MODE_KEY, "yes")
         RuntimeConfigStore.reset()
         assert is_air_gap_mode_enabled() is True
+
+
+class TestToggleUnsetAndCleared:
+    """Direct coverage of the "no value" arm and override clearing."""
+
+    def test_a_store_with_no_value_for_the_key_is_off(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """No value at any tier means off — the helper must not assume a default.
+
+        The shipped key carries a ``"false"`` default, but the helper's own
+        contract is about the store returning ``None``, so pin that arm with a
+        store double rather than depending on the registry default.
+        """
+        store = get_runtime_config_store()
+        monkeypatch.setattr(store, "get", lambda _key: None)
+        assert is_air_gap_mode_enabled() is False
+
+    @pytest.mark.parametrize(
+        ("value", "expected"),
+        [("true", True), ("1", True), ("yes", True), ("on", True), ("false", False), ("0", False), ("no", False), ("off", False)],
+        ids=["true", "one", "yes", "on", "false", "zero", "no", "off"],
+    )
+    def test_override_is_read_then_cleared_back_to_off(self, value: str, expected: bool) -> None:
+        """Set each enabled/disabled spelling, read it, then clear the override.
+
+        Clearing between cases proves the mode falls back to the shipped
+        default rather than the override lingering in the process-global store.
+        """
+        store = get_runtime_config_store()
+        store.set_override(AIR_GAP_MODE_KEY, value)
+        try:
+            assert is_air_gap_mode_enabled() is expected
+        finally:
+            store.clear_override(AIR_GAP_MODE_KEY)
+        assert is_air_gap_mode_enabled() is False
+
+
+class TestOrderedConnectorTypeIds:
+    """The shared REST/MCP catalogue helper, with both inputs pinned."""
+
+    _BUILDABLE = frozenset({"github", "shell", "grafana", "sonarqube", "n8n", "rest", "zzz-plugin"})
+    # Enum declaration order (github < shell < grafana < sonarqube < n8n <
+    # rest), NOT alphabetical (which would put grafana/n8n before shell), so
+    # the assertion proves ordering is preserved. ``zzz-plugin`` is absent from
+    # the enum, so it exercises the sorted-extras tail.
+    _FULL_ORDER: ClassVar[list[str]] = ["github", "shell", "grafana", "sonarqube", "n8n", "rest", "zzz-plugin"]
+
+    def test_off_mode_returns_the_full_ordered_catalogue(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setattr("farna.core.connector_hub.buildable_connector_type_ids", lambda: self._BUILDABLE)
+        monkeypatch.setattr("farna.core.air_gap.is_air_gap_mode_enabled", lambda: False)
+
+        assert ordered_connector_type_ids() == self._FULL_ORDER
+
+    def test_on_mode_keeps_only_capable_ids_and_preserves_order(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setattr("farna.core.connector_hub.buildable_connector_type_ids", lambda: self._BUILDABLE)
+        monkeypatch.setattr("farna.core.air_gap.is_air_gap_mode_enabled", lambda: True)
+
+        # github (cloud-coupled) and zzz-plugin (not curated) are dropped; the
+        # surviving capable ids keep their declaration order.
+        assert ordered_connector_type_ids() == ["shell", "grafana", "sonarqube", "n8n", "rest"]
+
+
+class TestFilterModelProviderPresets:
+    @staticmethod
+    def _presets() -> list[ModelBackendPreset]:
+        return [
+            ModelBackendPreset(
+                id="cloud-openai",
+                provider="openai",
+                display_name="OpenAI",
+                default_model_id="gpt-4o",
+                description="cloud provider",
+                api_key_docs_url="https://example.invalid/openai",
+            ),
+            ModelBackendPreset(
+                id="local-ollama",
+                provider="ollama",
+                display_name="Ollama",
+                default_model_id="llama3",
+                description="local provider",
+                api_key_docs_url="https://example.invalid/ollama",
+            ),
+            ModelBackendPreset(
+                id="local-vllm",
+                provider="vllm",
+                display_name="vLLM",
+                default_model_id="meta-llama",
+                description="local provider",
+                api_key_docs_url="https://example.invalid/vllm",
+            ),
+        ]
+
+    def test_off_mode_returns_the_input_unchanged(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        presets = self._presets()
+        monkeypatch.setattr("farna.core.air_gap.is_air_gap_mode_enabled", lambda: False)
+
+        assert filter_model_provider_presets(presets) is presets
+
+    def test_on_mode_keeps_only_capable_providers(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setattr("farna.core.air_gap.is_air_gap_mode_enabled", lambda: True)
+
+        result = filter_model_provider_presets(self._presets())
+
+        assert [preset.provider for preset in result] == ["ollama", "vllm"]
+
+
+class TestFilterModelProviderIds:
+    def test_off_mode_returns_the_full_list(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setattr("farna.core.air_gap.is_air_gap_mode_enabled", lambda: False)
+
+        assert filter_model_provider_ids(["openai", "ollama", "vllm"]) == ["openai", "ollama", "vllm"]
+
+    def test_on_mode_keeps_only_capable_ids_and_preserves_order(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setattr("farna.core.air_gap.is_air_gap_mode_enabled", lambda: True)
+
+        assert filter_model_provider_ids(["vllm", "openai", "ollama"]) == ["vllm", "ollama"]
