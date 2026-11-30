@@ -9,12 +9,15 @@ from __future__ import annotations
 import asyncio
 import logging
 import uuid
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from redis.asyncio import Redis as AsyncRedis
 from saq.queue.redis import RedisQueue
 from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+
+if TYPE_CHECKING:
+    from farna.db.models.run import Run
 
 # FAR-2076: the retry budget lives in the zero-import leaf module
 # ``farna.core.retry_budget``. Only the enqueue-side adapter helper is needed
@@ -712,6 +715,38 @@ async def _retry_enqueue_saq(
     return None
 
 
+async def _publish_ingestion_terminal_verdict(run: Run, org_id: uuid.UUID) -> None:
+    """Publish the hard-stop verdict for a run terminalised before dispatch (FAR-2950).
+
+    A block-action guardrail at the ingestion edge creates the run
+    ``eval_failed`` / ``eval_blocked`` and it is NEVER dispatched, so it never
+    reaches the executor's terminal tail and the pipeline's configured
+    ``run_context_defaults.terminal_verdict`` publisher would never fire.
+
+    This is a POST-COMMIT seam: the caller commits the run row and its frozen
+    snapshot before ``dispatch_run`` runs, so issuing the publish here observes
+    the same committed row the executor tail would. It constructs a
+    ``PipelineExecutor`` on the app engine and delegates to the ONE publisher
+    (:meth:`PipelineExecutor.publish_terminal_verdict`), never a second verdict
+    implementation.
+
+    Failure-isolated (guard-the-guard): the run is already terminal, so no
+    failure here may raise out of dispatch or alter the run status or the
+    dispatch outcome. Cancellation alone propagates.
+    """
+    try:
+        from farna.api.dependencies import get_or_create_engine
+        from farna.core.pipeline_engine.executor import PipelineExecutor
+        from farna.settings import get_settings
+
+        executor = PipelineExecutor(get_or_create_engine(get_settings()))
+        await executor.publish_terminal_verdict(org_id=org_id, run_id=run.id, final_run=run)
+    except asyncio.CancelledError:
+        raise
+    except Exception:
+        _log.exception("dispatch_run: terminal verdict publish failed run=%s", run.id)
+
+
 async def dispatch_run(
     run_id: str,
     org_id: str,
@@ -800,6 +835,11 @@ async def dispatch_run(
                 # executor would resurrect it to ``running``. Guardrail-blocked
                 # runs reach eval_failed at creation (FAR-208 item 2) and are
                 # refused here; this also hardens resumes against terminal runs.
+                # FAR-2950: an ingestion-edge block never reaches the executor's
+                # terminal tail, so publish the configured hard-stop verdict
+                # here — after the caller has committed the run and snapshot.
+                if run.status == "eval_failed" and run.error_code == "eval_blocked":
+                    await _publish_ingestion_terminal_verdict(run, oid)
                 _log.info("dispatch_run: run %s already terminal (%s) — not dispatched", rid, run.status)
                 return ("terminal_skipped", None)
             if await _capacity_deferred(session, rid):
