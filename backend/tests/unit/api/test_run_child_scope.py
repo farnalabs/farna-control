@@ -234,7 +234,7 @@ class TestRunEvidenceList:
             resp = http.get(self.URL)
 
         assert resp.status_code == 200
-        assert resp.json() == [], "team B's evidence must not be returned to a team-A viewer"
+        assert not resp.json(), "team B's evidence must not be returned to a team-A viewer"
         loader.assert_not_awaited()
 
     def test_viewer_can_list_own_teams_run_evidence(self) -> None:
@@ -409,7 +409,7 @@ class TestRunEvalResults:
             resp = http.get(f"/api/v1/runs/{_RUN_A_ID}/evals")
 
         assert resp.status_code == 200
-        assert resp.json()["items"] == []
+        assert not resp.json()["items"]
 
     def test_admin_can_list_another_teams_run_eval_results(self) -> None:
         session = _session(
