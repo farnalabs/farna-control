@@ -54,11 +54,46 @@ const libraryItem = (id: string, over: Record<string, unknown> = {}) => ({
   ...over,
 })
 
+const simplestWorkflowItem = {
+  id: 'lib-simplest',
+  primitive_type: 'workflow',
+  name: 'Simplest Workflow',
+  slug: 'simplest-workflow',
+  description: 'One agent, no connectors',
+  tags: ['simplest-workflow'],
+  visibility: 'org',
+}
+
+const firstRunCompletedRun = {
+  run_id: 'run-1',
+  status: 'complete',
+  pipeline_id: 'materialised-pipe-1',
+  langgraph_thread_id: 'thread-1',
+  total_cost_usd: '0.0123',
+  aggregate_cost_usd: '0.0123',
+  child_runs_cost_usd: '0.000000',
+  child_runs_count: 0,
+  token_consumption: { input: 100, output: 50, total: 150 },
+  gate_fired: false,
+  guardrail_summary: null,
+}
+
+const firstRunIo = {
+  run_id: 'run-1',
+  status: 'complete',
+  outputs_json: { 'spec-implementer': { output: 'Done: implemented greet()' } },
+  stdout_total_length: 0,
+  stderr_total_length: 0,
+}
+
 function mockApis(over: {
   connectors?: unknown
   connectorsError?: boolean
   library?: unknown
   libraryError?: boolean
+  modelBackends?: number
+  run?: unknown
+  runIo?: unknown
 } = {}) {
   ;(api.GET as Mock).mockImplementation(async (url: string) => {
     if (url === '/api/v1/connectors') {
@@ -68,6 +103,15 @@ function mockApis(over: {
     if (url === '/api/v1/libraries') {
       if (over.libraryError) return { data: undefined, error: { detail: 'library offline' } }
       return { data: { items: over.library ?? [libraryItem('lib-1'), libraryItem('lib-2', { primitive_type: 'pipeline_template', tags: [] })] }, error: undefined }
+    }
+    if (url === '/api/v1/model-backends') {
+      return { data: { total: over.modelBackends ?? 0, items: [] }, error: undefined }
+    }
+    if (url === '/api/v1/runs/{run_id}') {
+      return { data: over.run ?? firstRunCompletedRun, error: undefined }
+    }
+    if (url === '/api/v1/runs/{run_id}/io') {
+      return { data: over.runIo ?? firstRunIo, error: undefined }
     }
     return { data: { items: [] }, error: undefined }
   })
@@ -92,7 +136,7 @@ function mockApis(over: {
          error: undefined,
        }
      }
-    if (url === '/api/v1/runs') return { data: { id: 'run-1' }, error: undefined }
+    if (url === '/api/v1/runs') return { data: { id: 'run-1', run_id: 'run-1' }, error: undefined }
     return { data: null, error: undefined }
   })
 }
@@ -1211,5 +1255,108 @@ describe('OnboardingWizard — telemetry step (FAR-1131)', () => {
     await wrapper.find('[data-testid="onboarding-wizard-telemetry-enable"]').trigger('click')
     await flushPromises()
     expect(wrapper.find('[data-testid="onboarding-wizard-telemetry-saved"]').text()).toContain('Telemetry enabled')
+  })
+})
+
+describe('OnboardingWizard - first run with one credential and no connector (FAR-2842)', () => {
+  it('offers the first-run fast path from the welcome step', async () => {
+    const wrapper = mountWizard()
+    await nextTick()
+    const cta = wrapper.find('[data-testid="onboarding-wizard-start-first-run"]')
+    expect(cta.exists()).toBe(true)
+    expect(cta.text()).toContain('Run your first agent now')
+  })
+
+  it('only needs a model backend: it shows the add-backend affordance when none exists', async () => {
+    mockApis({ modelBackends: 0 })
+    const wrapper = mountWizard()
+    await nextTick()
+
+    await wrapper.find('[data-testid="onboarding-wizard-start-first-run"]').trigger('click')
+    await nextTick()
+
+    expect(api.GET).toHaveBeenCalledWith('/api/v1/model-backends', {
+      params: { query: { page_size: 1 } },
+    })
+    expect(wrapper.find('[data-testid="onboarding-wizard-first-run-needs-backend"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="onboarding-wizard-first-run-add-backend"]').exists()).toBe(true)
+    // The connector and schema steps must NOT be reachable from this branch.
+    expect(wrapper.find('[data-testid="onboarding-wizard-connector-card"]').exists()).toBe(false)
+    // The full wizard stays reachable.
+    expect(wrapper.find('[data-testid="onboarding-wizard-first-run-full-setup"]').exists()).toBe(true)
+  })
+
+  it('reaches a real completed run with a model backend and NO connector or schema', async () => {
+    mockApis({ modelBackends: 1, library: [simplestWorkflowItem] })
+    const wrapper = mountWizard()
+    await nextTick()
+
+    await wrapper.find('[data-testid="onboarding-wizard-start-first-run"]').trigger('click')
+    await nextTick()
+
+    expect(wrapper.find('[data-testid="onboarding-wizard-first-run-outcome-title"]').text()).toContain('Run an agent on a spec')
+
+    await wrapper.find('[data-testid="onboarding-wizard-first-run-spec"]').setValue('Add a greet function')
+    await wrapper.find('[data-testid="onboarding-wizard-first-run-start"]').trigger('click')
+    await nextTick()
+
+    // The bundle is materialised into a REAL pipeline (no stub run).
+    const onboardingCall = (api.POST as Mock).mock.calls.find(
+      ([url]) => url === '/api/v1/libraries/{primitive_id}/onboarding-pipeline',
+    )
+    expect(onboardingCall?.[1]?.params?.path).toEqual({ primitive_id: 'lib-simplest' })
+
+    // The run is started with the spec as input.
+    const runCall = (api.POST as Mock).mock.calls.find(([url]) => url === '/api/v1/runs')
+    expect(runCall?.[1]?.body).toMatchObject({
+      pipeline_id: 'materialised-pipe-1',
+      input_payload: { spec: 'Add a greet function' },
+    })
+
+    // No connector or schema was ever created on this path.
+    const schemaCalls = (api.POST as Mock).mock.calls.filter(([url]) => url === '/api/v1/schemas')
+    expect(schemaCalls).toHaveLength(0)
+
+    // The real run record, its model usage, the gate result and the result render.
+    expect(wrapper.find('[data-testid="onboarding-wizard-first-run-result"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="onboarding-wizard-first-run-status"]').text()).toContain('complete')
+    const usage = wrapper.find('[data-testid="onboarding-wizard-first-run-usage"]').text()
+    expect(usage).toContain('$0.0123')
+    expect(usage).toContain('150 tokens')
+    expect(wrapper.find('[data-testid="onboarding-wizard-first-run-gate"]').text()).toContain('Passed')
+    expect(wrapper.find('[data-testid="onboarding-wizard-first-run-output"]').text()).toContain('Done: implemented greet()')
+  })
+
+  it('opens the full wizard from the fast path when the operator wants connectors or schemas', async () => {
+    mockApis({ modelBackends: 1, library: [simplestWorkflowItem] })
+    const wrapper = mountWizard()
+    await nextTick()
+
+    await wrapper.find('[data-testid="onboarding-wizard-start-first-run"]').trigger('click')
+    await nextTick()
+    await wrapper.find('[data-testid="onboarding-wizard-first-run-full-setup"]').trigger('click')
+    await nextTick()
+
+    // Back in the step wizard at Connect Tools.
+    expect(wrapper.find('[data-testid="onboarding-wizard-first-run-spec"]').exists()).toBe(false)
+    expect(wrapper.text()).toContain('Connect Tools')
+  })
+
+  it('offers bundles as a later step from the same surface after the first run', async () => {
+    mockApis({ modelBackends: 1, library: [simplestWorkflowItem] })
+    const wrapper = mountWizard()
+    await nextTick()
+
+    await wrapper.find('[data-testid="onboarding-wizard-start-first-run"]').trigger('click')
+    await nextTick()
+    await wrapper.find('[data-testid="onboarding-wizard-first-run-spec"]').setValue('Add a greet function')
+    await wrapper.find('[data-testid="onboarding-wizard-first-run-start"]').trigger('click')
+    await nextTick()
+
+    await wrapper.find('[data-testid="onboarding-wizard-first-run-add-bundle"]').trigger('click')
+    await nextTick()
+
+    // The library step is shown, ready to add a bundle.
+    expect(wrapper.find('[data-testid="onboarding-wizard-library-item"]').exists()).toBe(true)
   })
 })

@@ -1,0 +1,297 @@
+import { computed, ref } from 'vue'
+import { api } from '@/lib/api/client'
+import type { components } from '@/lib/api/client'
+import { formatApiError } from '@/lib/api/formatError'
+import { useProductAnalytics } from '@/composables/useProductAnalytics'
+import { ANALYTICS_EVENTS } from '@/composables/productAnalyticsEvents'
+
+/**
+ * First-run fast path (FAR-2842).
+ *
+ * A pre-selected first outcome for a brand-new organisation: run an agent on a
+ * spec using the shipped "Simplest Workflow" bundle (one agent, no connector,
+ * no schema, no trigger). The only precondition is a model backend, so the
+ * first-run surface never asks for a connector or a schema before the user has
+ * seen a real completed run.
+ *
+ * The path reuses the endpoints that already exist:
+ *  - `GET /api/v1/model-backends` to check the single required credential,
+ *  - `GET /api/v1/libraries` to resolve the Simplest Workflow primitive,
+ *  - `POST /api/v1/libraries/{id}/onboarding-pipeline` (FAR-2838) to materialise
+ *    the selected bundle into a REAL pipeline with a real graph,
+ *  - `POST /api/v1/runs` to start the run,
+ *  - `GET /api/v1/runs/{id}` to poll the real run record,
+ *  - `GET /api/v1/runs/{id}/io` to read the real per-node result.
+ *
+ * No stub model backend and no fabricated run: the run the user sees is a real
+ * run against their own model backend, so its usage and result are observed,
+ * not self-reported.
+ */
+
+type LibraryPrimitive = components['schemas']['LibraryPrimitiveResponse']
+type RunRecord = components['schemas']['RunResponse']
+type Readiness = components['schemas']['LibraryReadinessResponse']
+type RunIo = components['schemas']['RunIOResponse']
+
+/** The shipped no-connector bundle the fast path pre-selects. */
+export const SIMPLEST_WORKFLOW_SLUG = 'simplest-workflow'
+export const SIMPLEST_WORKFLOW_NAME = 'Simplest Workflow'
+
+/** Statuses under which a run is still in flight; anything else is final. */
+const IN_FLIGHT_RUN_STATUSES: ReadonlySet<string> = new Set(['pending', 'running'])
+
+export type ModelBackendCheck = 'idle' | 'loading' | 'present' | 'missing' | 'error'
+export type FirstRunPhase = 'idle' | 'creating' | 'running' | 'done' | 'error'
+
+export interface FirstRunOptions {
+  /** Delay between run-status polls while the run is in flight. */
+  pollIntervalMs?: number
+  /** Maximum number of status polls before the surface hands off to the run page. */
+  maxPolls?: number
+}
+
+export function useFirstRun(options: FirstRunOptions = {}) {
+  const pollIntervalMs = options.pollIntervalMs ?? 2000
+  const maxPolls = options.maxPolls ?? 150
+
+  const { track } = useProductAnalytics()
+
+  const modelBackendCheck = ref<ModelBackendCheck>('idle')
+  const modelBackendError = ref<string | null>(null)
+
+  const phase = ref<FirstRunPhase>('idle')
+  const error = ref<string | null>(null)
+  // Set when the shipped bundle could not be resolved; the view renders its own
+  // translated copy for this case rather than a raw API string.
+  const missingWorkflow = ref(false)
+
+  const spec = ref('')
+
+  const pipelineId = ref<string | null>(null)
+  const pipelineName = ref<string | null>(null)
+  const readiness = ref<Readiness | null>(null)
+
+  const runId = ref<string | null>(null)
+  const runRecord = ref<RunRecord | null>(null)
+  const runResult = ref<RunIo | null>(null)
+
+  const starting = computed(
+    () => phase.value === 'creating' || phase.value === 'running',
+  )
+
+  const readinessRunnable = computed(
+    () => readiness.value === null || readiness.value.runnable,
+  )
+
+  let pollTimer: ReturnType<typeof setTimeout> | null = null
+  let pollAttempts = 0
+  let disposed = false
+
+  function clearPollTimer(): void {
+    if (pollTimer !== null) {
+      clearTimeout(pollTimer)
+      pollTimer = null
+    }
+  }
+
+  /** The unique model-backend precondition for the fast path. */
+  async function checkModelBackend(): Promise<void> {
+    modelBackendCheck.value = 'loading'
+    modelBackendError.value = null
+    try {
+      const { data, error: err } = await api.GET('/api/v1/model-backends', {
+        params: { query: { page_size: 1 } },
+      })
+      if (err) {
+        modelBackendCheck.value = 'error'
+        modelBackendError.value = formatApiError(err)
+        return
+      }
+      const total = data?.total ?? data?.items?.length ?? 0
+      modelBackendCheck.value = total > 0 ? 'present' : 'missing'
+    } catch (e: unknown) {
+      modelBackendCheck.value = 'error'
+      modelBackendError.value = formatApiError(e)
+    }
+  }
+
+  /**
+   * Resolve the Simplest Workflow primitive. The built-in list surfaces it by
+   * slug; the name is a defensive fallback because the seed copy has been
+   * rebranded before (FAR-2872) and the slug is the stable identity.
+   */
+  async function resolveSimplestWorkflow(): Promise<LibraryPrimitive | null> {
+    const { data, error: err } = await api.GET('/api/v1/libraries', {
+      params: { query: { search: SIMPLEST_WORKFLOW_NAME, page_size: 50 } },
+    })
+    if (err) {
+      error.value = formatApiError(err)
+      return null
+    }
+    const items = data?.items ?? []
+    return (
+      items.find((item) => item.slug === SIMPLEST_WORKFLOW_SLUG)
+      ?? items.find((item) => item.name === SIMPLEST_WORKFLOW_NAME && item.primitive_type === 'workflow')
+      ?? null
+    )
+  }
+
+  function isRunTerminal(status: string): boolean {
+    return !IN_FLIGHT_RUN_STATUSES.has(status)
+  }
+
+  async function loadRunResult(id: string): Promise<void> {
+    const { data, error: err } = await api.GET('/api/v1/runs/{run_id}/io', {
+      params: { path: { run_id: id } },
+    })
+    if (!err && data) {
+      runResult.value = data
+    }
+    // A failed result read is non-fatal: the run record is still shown and the
+    // run page carries the full IO, so the surface degrades rather than blanks.
+  }
+
+  async function pollOnce(id: string): Promise<void> {
+    if (disposed) return
+    const { data, error: err } = await api.GET('/api/v1/runs/{run_id}', {
+      params: { path: { run_id: id } },
+    })
+    if (disposed) return
+    if (err || !data) {
+      phase.value = 'error'
+      error.value = formatApiError(err)
+      return
+    }
+    runRecord.value = data
+    if (isRunTerminal(data.status)) {
+      await loadRunResult(id)
+      phase.value = 'done'
+      return
+    }
+    pollAttempts += 1
+    if (pollAttempts >= maxPolls) {
+      // Still running after the poll budget: stop polling and keep the run
+      // record (with its live status) visible. The user can open the run page.
+      phase.value = 'done'
+      return
+    }
+    clearPollTimer()
+    pollTimer = setTimeout(() => {
+      void pollOnce(id)
+    }, pollIntervalMs)
+  }
+
+  /**
+   * Materialise the Simplest Workflow into a real pipeline and run it once.
+   * The returned promise resolves after the FIRST status poll, so callers can
+   * show progress; later polls (while the run is in flight) are scheduled.
+   */
+  async function startFirstRun(specText: string): Promise<void> {
+    if (starting.value) return
+    clearPollTimer()
+    pollAttempts = 0
+    error.value = null
+    runRecord.value = null
+    runResult.value = null
+    runId.value = null
+    readiness.value = null
+    pipelineId.value = null
+    pipelineName.value = null
+
+    phase.value = 'creating'
+    missingWorkflow.value = false
+    try {
+      const item = await resolveSimplestWorkflow()
+      if (!item) {
+        phase.value = 'error'
+        missingWorkflow.value = true
+        return
+      }
+
+      const { data: materialised, error: materialiseErr } = await api.POST(
+        '/api/v1/libraries/{primitive_id}/onboarding-pipeline',
+        {
+          params: { path: { primitive_id: item.id } },
+          body: { name: item.name, description: item.description ?? null },
+        },
+      )
+      if (materialiseErr || !materialised) {
+        phase.value = 'error'
+        error.value = formatApiError(materialiseErr)
+        return
+      }
+
+      pipelineId.value = materialised.pipeline_id
+      pipelineName.value = materialised.pipeline_name
+      readiness.value = materialised.readiness
+      track(ANALYTICS_EVENTS.PIPELINE_CREATED, { pipeline_id: materialised.pipeline_id })
+
+      if (!materialised.readiness.runnable) {
+        // The gate says the pipeline cannot run yet (it should never happen on
+        // the no-connector fast path, but a missing backend can still surface).
+        // Surface the unmet requirements instead of starting a doomed run.
+        phase.value = 'idle'
+        return
+      }
+
+      phase.value = 'running'
+      const { data: run, error: runErr } = await api.POST('/api/v1/runs', {
+        body: {
+          pipeline_id: materialised.pipeline_id,
+          input_payload: { spec: specText.trim() },
+        },
+      })
+      if (runErr || !run) {
+        phase.value = 'error'
+        error.value = formatApiError(runErr)
+        return
+      }
+      runId.value = run.run_id
+      track(ANALYTICS_EVENTS.PIPELINE_RUN_STARTED, { pipeline_id: materialised.pipeline_id })
+      await pollOnce(run.run_id)
+    } catch (e: unknown) {
+      phase.value = 'error'
+      error.value = formatApiError(e)
+    }
+  }
+
+  function reset(): void {
+    clearPollTimer()
+    pollAttempts = 0
+    phase.value = 'idle'
+    error.value = null
+    missingWorkflow.value = false
+    runRecord.value = null
+    runResult.value = null
+    runId.value = null
+    readiness.value = null
+    pipelineId.value = null
+    pipelineName.value = null
+  }
+
+  function dispose(): void {
+    disposed = true
+    clearPollTimer()
+  }
+
+  return {
+    modelBackendCheck,
+    modelBackendError,
+    phase,
+    error,
+    missingWorkflow,
+    spec,
+    pipelineId,
+    pipelineName,
+    readiness,
+    readinessRunnable,
+    runId,
+    runRecord,
+    runResult,
+    starting,
+    checkModelBackend,
+    startFirstRun,
+    reset,
+    dispose,
+  }
+}

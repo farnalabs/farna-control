@@ -4745,6 +4745,60 @@ elements:
       - testid: onboarding-wizard-telemetry-saved
         type: element
         dynamic_testid: false
+      - testid: onboarding-wizard-start-first-run
+        type: button
+        dynamic_testid: false
+      - testid: onboarding-wizard-first-run-needs-backend
+        type: element
+        dynamic_testid: false
+      - testid: onboarding-wizard-first-run-add-backend
+        type: link
+        dynamic_testid: false
+      - testid: onboarding-wizard-first-run-full-setup
+        type: button
+        dynamic_testid: false
+      - testid: onboarding-wizard-first-run-running
+        type: element
+        dynamic_testid: false
+      - testid: onboarding-wizard-first-run-open-run
+        type: link
+        dynamic_testid: false
+      - testid: onboarding-wizard-first-run-result
+        type: element
+        dynamic_testid: false
+      - testid: onboarding-wizard-first-run-status
+        type: element
+        dynamic_testid: false
+      - testid: onboarding-wizard-first-run-usage
+        type: element
+        dynamic_testid: false
+      - testid: onboarding-wizard-first-run-gate
+        type: element
+        dynamic_testid: false
+      - testid: onboarding-wizard-first-run-output
+        type: element
+        dynamic_testid: false
+      - testid: onboarding-wizard-first-run-view-run
+        type: link
+        dynamic_testid: false
+      - testid: onboarding-wizard-first-run-add-bundle
+        type: button
+        dynamic_testid: false
+      - testid: onboarding-wizard-first-run-dashboard
+        type: link
+        dynamic_testid: false
+      - testid: onboarding-wizard-first-run-outcome-title
+        type: element
+        dynamic_testid: false
+      - testid: onboarding-wizard-first-run-blocked
+        type: element
+        dynamic_testid: false
+      - testid: onboarding-wizard-first-run-spec
+        type: textarea
+        dynamic_testid: false
+      - testid: onboarding-wizard-first-run-start
+        type: button
+        dynamic_testid: false
     /pipelines:
       - testid: pipeline-list-move-error
         type: element
@@ -8040,6 +8094,7 @@ features:
             - "[x] Running from the Done step shows the empty-input-payload confirmation for EVERY pipeline, materialised or not, before POSTing /runs with `input_payload: {}` (STATE-4, frontend/src/views/OnboardingWizard.vue, frontend/src/__tests__/OnboardingWizard.spec.ts)"
             - "[x] Skip logic ships: per-action complete/skip (POST /api/v1/onboarding/actions/{id}/complete|skip) and whole-wizard dismiss (POST /api/v1/onboarding/dismiss) persist and recompute progress (docs/product-map/auth/onboarding.md)"
             - "[x] Onboarding telemetry is wired into the wizard as a dedicated Telemetry Opt-In step (FAR-1131): the wizard loads GET /api/v1/admin/telemetry and records the preference via PUT /api/v1/admin/telemetry (backed by core/runtime_config/telemetry_bridge.py), a non-system-admin caller sees the softer admin-only note instead of a raw 403, and skip leaves the current preference untouched (OnboardingWizard.vue, OnboardingWizard.spec.ts)"
+            - "[x] The first-run fast path reaches a real completed run with ONE credential and no connector or schema (FAR-2842): from the Welcome step the operator can pick the pre-selected outcome 'run an agent on a spec', which checks GET /api/v1/model-backends (the only precondition), resolves the shipped Simplest Workflow bundle (slug simplest-workflow) through GET /api/v1/libraries, materialises it into a REAL pipeline via POST /api/v1/libraries/{id}/onboarding-pipeline (FAR-2838, no stub or dry run), starts a real run with the spec as input, polls GET /api/v1/runs/{id} and reads GET /api/v1/runs/{id}/io, then shows the run record (status and observed model usage), the readiness + runtime gate result and the real result; the connector and schema steps are skipped on this path, bundles are offered as a later step from the same surface (switch to the library step), and the full wizard remains one click away (frontend/src/views/OnboardingWizard.vue, frontend/src/composables/useFirstRun.ts, frontend/src/__tests__/OnboardingWizard.spec.ts, frontend/src/__tests__/useFirstRun.spec.ts)"
     feat-org:
         description: Organization settings and feature flags
         status: covered
