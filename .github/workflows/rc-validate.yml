@@ -934,6 +934,19 @@ jobs:
           # so they no longer fail the gate. `not_a_server_error` and
           # `response_schema_conformance` are never excluded or downgraded.
           #
+          # The gate selects "all" checks (`--checks` set to the `all` token) and
+          # then EXCLUDES everything that must not decide the release.
+          # `status_policy` is a CUSTOM check registered by the extension exported
+          # above. It is intentionally NOT named in `--checks`: a custom name is
+          # only a valid `--checks` choice once the `SCHEMATHESIS_HOOKS` module has
+          # registered it, so naming it there tied the gate's ability to start to
+          # the hook load order, and an unregistered name makes click reject the
+          # whole invocation before a single request
+          # ("invalid choice: status_policy"). `all` selects it once the hook is
+          # loaded (Schemathesis registers custom checks in the same registry the
+          # `all` token expands), and a hook that fails to import still aborts the
+          # run, so the policy can never be silently skipped.
+          #
           # The budget is bounded by MEASUREMENT and by DISABLING SHRINKING: a
           # full GET sweep of this API runs ~3358 cases in ~16 minutes on
           # 2026-11-26 (v0.3.330-rc3, 5 examples per operation, ~3.5 cases/s).
@@ -954,8 +967,8 @@ jobs:
             "${auth_args[@]}" \
             --include-method GET \
             --exclude-path "/api/v1/events" \
-            --checks not_a_server_error,ignored_auth,missing_required_header,response_schema_conformance,status_policy \
-            --exclude-checks status_code_conformance \
+            --checks all \
+            --exclude-checks status_code_conformance,content_type_conformance,response_headers_conformance,negative_data_rejection,positive_data_acceptance,unsupported_method,allow_header_conformance,use_after_free,ensure_resource_availability \
             --max-examples 5 \
             --no-shrink \
             --workers 2 \

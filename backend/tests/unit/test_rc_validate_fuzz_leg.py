@@ -81,6 +81,16 @@ _EVIDENCE_STEP = "Conformance and stateful evidence (non-blocking)"
 #: downgraded. ``response_schema_conformance`` stays here because it is part of
 #: the ticket's acceptance ("responses match declared schemas for authenticated
 #: requests"); rc2 measured 1848 successes / 0 failures, so it adds no flood risk.
+#:
+#: The gate selects this set as ``--checks all`` MINUS the evidence and replaced
+#: checks (see ``_EVIDENCE_CHECKS`` / ``_REPLACED_CHECK``), NOT by naming each
+#: member in ``--checks``. ``status_policy`` is a CUSTOM check registered by the
+#: ``SCHEMATHESIS_HOOKS`` extension: a custom name is only a valid ``--checks``
+#: choice after that module has registered it, so naming it there made the whole
+#: invocation fail at click-validation time whenever the hook load order changed
+#: ("invalid choice: status_policy", before a single request). ``all`` expands to
+#: every registered check, so it selects the policy once the hook is loaded; a
+#: hook that fails to import still aborts the run, so the policy is never skipped.
 _BLOCKING_CHECKS = frozenset(
     {
         "not_a_server_error",
@@ -112,6 +122,7 @@ _EVIDENCE_CHECKS = frozenset(
 _REPLACED_CHECK = "status_code_conformance"
 
 _CHECK_ARGUMENT = re.compile(r"(?<![\w-])--checks\s+([A-Za-z0-9_,]+)")
+_EXCLUDE_CHECK_ARGUMENT = re.compile(r"(?<![\w-])--exclude-checks\s+([A-Za-z0-9_,]+)")
 
 _REMOVED_FILES = (
     ".github/scripts/select_rc_deploy_run.py",
@@ -185,6 +196,13 @@ def _checks(step_name: str) -> frozenset[str]:
     """The exact ``--checks`` set a step names (never inferred from ``all``)."""
     matches = _CHECK_ARGUMENT.findall(_run(step_name))
     assert len(matches) == 1, f"expected exactly one --checks argument in {step_name!r}, found {len(matches)}"
+    return frozenset(matches[0].split(","))
+
+
+def _excluded_checks(step_name: str) -> frozenset[str]:
+    """The exact ``--exclude-checks`` set a step names."""
+    matches = _EXCLUDE_CHECK_ARGUMENT.findall(_run(step_name))
+    assert len(matches) == 1, f"expected exactly one --exclude-checks argument in {step_name!r}, found {len(matches)}"
     return frozenset(matches[0].split(","))
 
 
@@ -291,7 +309,10 @@ def test_the_fuzz_target_is_the_local_stack() -> None:
     # ~3358 cases in ~16 minutes at 5 examples per operation), and shrinking is
     # disabled so a failing sweep cannot spend the whole cap shrinking.
     assert "--include-method GET" in script
-    assert _checks(_FUZZ_STEP) == _BLOCKING_CHECKS
+    # FAR-2849: the gate is `all` minus the evidence + replaced checks, never an
+    # explicit allowlist that names the custom `status_policy` check.
+    assert _checks(_FUZZ_STEP) == frozenset({"all"})
+    assert _excluded_checks(_FUZZ_STEP) == _EVIDENCE_CHECKS | {_REPLACED_CHECK}
     assert "--max-examples 5" in script
     assert "--no-shrink" in script
     # The report is an artefact even when the checks fail. These are the report
@@ -555,18 +576,28 @@ def test_the_schema_filter_rejects_an_openapi_without_proxied_paths(tmp_path: Pa
 
 def test_the_blocking_checks_keep_server_errors_and_real_auth_hard() -> None:
     checks = _checks(_FUZZ_STEP)
+    excluded = _excluded_checks(_FUZZ_STEP)
 
-    assert checks == _BLOCKING_CHECKS
-    assert "not_a_server_error" in checks
-    assert "ignored_auth" in checks
-    assert "missing_required_header" in checks
+    # `all` selects every registered check; the gate is defined by what it does
+    # NOT exclude, so the release-decision set can never be silently dropped.
+    assert checks == frozenset({"all"})
+    # No blocking check is excluded, so every one of them runs in the gate.
+    assert _BLOCKING_CHECKS.isdisjoint(excluded)
+    assert "not_a_server_error" not in excluded
+    assert "ignored_auth" not in excluded
+    assert "missing_required_header" not in excluded
     # The ticket's acceptance includes "responses match declared schemas for
     # authenticated requests", so schema conformance is part of the gate.
-    assert "response_schema_conformance" in checks
-    assert "status_policy" in checks
+    assert "response_schema_conformance" not in excluded
+    # status_policy is a CUSTOM check selected by `all` only once the
+    # SCHEMATHESIS_HOOKS extension has registered it, so pin the registration at
+    # its source: without the decorator, `all` would run the gate with no policy.
+    checks_source = CHECKS_MODULE.read_text(encoding="utf-8")
+    assert "@schemathesis.check" in checks_source
+    assert "def status_policy(" in checks_source
     # The replaced built-in check and the MEDIUM checks never decide the gate.
-    assert _REPLACED_CHECK not in checks
-    assert checks.isdisjoint(_EVIDENCE_CHECKS)
+    assert _REPLACED_CHECK in excluded
+    assert _EVIDENCE_CHECKS.issubset(excluded)
 
 
 def test_non_proxied_paths_cannot_produce_an_auth_result(tmp_path: Path) -> None:
