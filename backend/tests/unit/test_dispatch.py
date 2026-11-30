@@ -242,6 +242,35 @@ class TestDispatchRunRouting:
         publish.assert_awaited_once()
 
     @pytest.mark.asyncio
+    async def test_terminal_verdict_cancellation_propagates(self) -> None:
+        """FAR-2950: cancellation is NOT swallowed by the failure guard.
+
+        The helper is failure-isolated for ordinary errors, but a
+        ``CancelledError`` raised by the publisher must propagate so an aborted
+        dispatch is never reported as a clean terminal skip. The run is already
+        terminal, so its status is untouched either way.
+        """
+        session = _MockSession()
+        session._run = SimpleNamespace(status="eval_failed", error_code="eval_blocked", id=uuid.UUID(RUN_ID))
+        with (
+            pytest.raises(asyncio.CancelledError),
+            patch.object(dispatch, "get_settings", return_value=_make_settings()),
+            _rls_patch(),
+            patch.object(dispatch, "_open_session", return_value=session),
+            patch("farna.api.dependencies.get_or_create_engine", return_value=MagicMock()),
+            patch("farna.settings.get_settings", return_value=MagicMock()),
+            patch(
+                "farna.core.pipeline_engine.executor.PipelineExecutor.publish_terminal_verdict",
+                new_callable=AsyncMock,
+                side_effect=asyncio.CancelledError,
+            ) as publish,
+        ):
+            await dispatch.dispatch_run(RUN_ID, ORG_ID)
+
+        publish.assert_awaited_once()
+        assert session._run.status == "eval_failed"
+
+    @pytest.mark.asyncio
     async def test_execute_enqueues_and_sets_dispatcher(self) -> None:
         with (
             patch.object(dispatch, "get_settings", return_value=_make_settings()),
