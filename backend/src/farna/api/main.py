@@ -1406,7 +1406,13 @@ app.include_router(variant_batches_router)
 app.include_router(feedback_router)
 app.include_router(guardrail_config_router)
 app.include_router(plugins_router)
-app.include_router(scim_router)
+# FAR-2956: SCIM 2.0 is built and tested but not ready to advertise. No shipped
+# front door routes ``/scim`` and the feature is planned for Beta, so the router
+# is mounted only on an explicit opt-in (``FARNA_CONTROL_SCIM_ENABLED``, default
+# off). While off the routes do not exist and the paths stay out of
+# ``/openapi.json``.
+if _settings.scim_enabled:
+    app.include_router(scim_router)
 app.include_router(templates_router)
 app.include_router(onboarding_router)
 app.include_router(environment_profiles_router)
