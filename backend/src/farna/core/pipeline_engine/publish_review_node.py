@@ -128,7 +128,13 @@ def _human_gate_refusal(state: dict[str, Any], *, node_id: str, binding: dict[st
 
 
 def _resolve_inputs(binding: dict[str, Any], state: dict[str, Any]) -> ReviewPublishInput:
-    """Build the decision inputs from static review config overlaid with upstream output."""
+    """Build the decision inputs from static review config overlaid with upstream output.
+
+    A publish node MUST carry a real verdict: an upstream decision/summary or an
+    explicit static ``decision``. Without one the node is misrouted or
+    unconnected, and defaulting to ``approve`` would post a formal approval for
+    an unreviewed PR - so a missing verdict is refused, never approved.
+    """
     data = binding.get("data") or {}
     review_config = data.get("review")
     if not isinstance(review_config, dict):
@@ -139,7 +145,12 @@ def _resolve_inputs(binding: dict[str, Any], state: dict[str, Any]) -> ReviewPub
             for key in _DECISION_INPUT_KEYS:
                 if source.get(key) is not None:
                     merged[key] = source[key]
-    return parse_review_input(merged)
+    inputs = parse_review_input(merged)
+    if inputs.decision is None and not inputs.summary.strip():
+        raise PublishRefusedError(
+            "publish node has no review verdict to publish: the upstream review produced no decision or summary (refusing to default to approve)",
+        )
+    return inputs
 
 
 def _resolve_pr_ref(binding: dict[str, Any], state: dict[str, Any]) -> dict[str, Any]:

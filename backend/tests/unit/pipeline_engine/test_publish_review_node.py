@@ -154,6 +154,23 @@ def test_resolve_inputs_accepts_shipped_pr_review_decision_shape():
 # ---------------------------------------------------------------------------
 
 
+async def test_make_publish_review_fn_returns_working_node(monkeypatch):
+    # Exercise the public factory that node_runner dispatch actually calls, so
+    # the wrapped node path (not only _run_publish_review_node directly) is
+    # covered end to end.
+    fake = _FakeConnector(result={"id": 77})
+    _patch_connector(monkeypatch, fake)
+    fn = prv.make_publish_review_fn(_node_def())
+    assert fn.__name__ == "publish_review_pub"
+    state = {
+        "run_context": {"_pipeline_default_autonomy": "fully_autonomous"},
+        "output": {"decision": "APPROVE", "summary": "looks good"},
+    }
+    result = await fn(state)
+    assert result["artifacts"][0]["status"] == "completed"
+    assert result["publish_decision"]["posted_review_id"] == "77"
+
+
 async def test_run_refuses_when_human_gated_without_approval():
     state = {"run_context": {"_pipeline_default_autonomy": "manual_approval"}}
     result = await prv._run_publish_review_node(
@@ -268,7 +285,10 @@ async def test_run_missing_review_id_is_failed_artifact(monkeypatch):
 
 async def test_run_connector_error_is_failed_artifact(monkeypatch):
     _patch_connector(monkeypatch, _FakeConnector(exc=RuntimeError("403 missing scope")))
-    state = {"run_context": {"_pipeline_default_autonomy": "fully_autonomous"}}
+    state = {
+        "run_context": {"_pipeline_default_autonomy": "fully_autonomous"},
+        "output": {"decision": "APPROVE", "summary": "ok"},
+    }
     result = await prv._run_publish_review_node(
         state,
         node_id="pub",
@@ -284,7 +304,10 @@ async def test_run_missing_target_ref_refuses(monkeypatch):
     _patch_connector(monkeypatch, _FakeConnector(result={"id": 1}))
     node = _node_def()
     node["connector_binding"]["data"].pop("target")
-    state = {"run_context": {"_pipeline_default_autonomy": "fully_autonomous"}}
+    state = {
+        "run_context": {"_pipeline_default_autonomy": "fully_autonomous"},
+        "output": {"decision": "APPROVE", "summary": "ok"},
+    }
     result = await prv._run_publish_review_node(
         state,
         node_id="pub",
@@ -294,3 +317,22 @@ async def test_run_missing_target_ref_refuses(monkeypatch):
     )
     assert result["artifacts"][0]["status"] == "failed"
     assert "target" in result["artifacts"][0]["error"].lower()
+
+
+async def test_run_refuses_without_upstream_review_output(monkeypatch):
+    # A misrouted / unconnected review node supplies no decision or summary.
+    # The publish node must REFUSE (a failed artifact), never post a formal
+    # APPROVE for an unreviewed PR.
+    fake = _FakeConnector(result={"id": 1})
+    _patch_connector(monkeypatch, fake)
+    state = {"run_context": {"_pipeline_default_autonomy": "fully_autonomous"}}
+    result = await prv._run_publish_review_node(
+        state,
+        node_id="pub",
+        binding=_node_def()["connector_binding"],
+        connector_type="github",
+        allowed_connectors=None,
+    )
+    assert result["artifacts"][0]["status"] == "failed"
+    assert "review verdict" in result["artifacts"][0]["error"].lower()
+    assert fake.calls == []

@@ -42,8 +42,34 @@ class _FakeConnector:
 
 
 def test_derive_approves_with_only_non_critical_findings():
-    inputs = _input(findings=[ReviewFinding(severity="major", message="nit")])
+    # Non-critical findings do not force request_changes: with the reviewer's
+    # explicit APPROVE verdict they yield APPROVE.
+    inputs = _input(decision="approve", findings=[ReviewFinding(severity="major", message="nit")])
     assert derive_decision(inputs) is ReviewDecision.APPROVE
+
+
+def test_derive_approves_on_explicit_approve_decision():
+    assert derive_decision(_input(decision="approve")) is ReviewDecision.APPROVE
+
+
+def test_derive_approves_on_summary_without_decision():
+    # A summary proves the review ran, so an approve verdict is safe.
+    assert derive_decision(_input(summary="All good")) is ReviewDecision.APPROVE
+
+
+def test_derive_refuses_when_no_decision_or_summary():
+    # A disconnected / misrouted review node supplies no verdict at all: never
+    # default to approve an unreviewed PR.
+    with pytest.raises(PublishRefusedError, match="no review verdict"):
+        derive_decision(_input())
+
+
+def test_derive_refuses_findings_only_without_decision_or_summary():
+    # Findings alone are not a verdict - an empty-findings list is
+    # indistinguishable from "the review never ran", so require a decision or
+    # summary before approving.
+    with pytest.raises(PublishRefusedError, match="no review verdict"):
+        derive_decision(_input(findings=[ReviewFinding(severity="major", message="nit")]))
 
 
 def test_derive_request_changes_on_critical_finding():
@@ -93,7 +119,7 @@ def test_verify_reproducible_rejects_tampered_decision():
     record = build_decision_record(
         forge="gitlab",
         pr_ref={"project": "g/p", "iid": 2},
-        inputs=_input(),
+        inputs=_input(decision="approve"),
         posted_review_id="9",
         body="ok",
     )
@@ -194,7 +220,7 @@ async def test_publish_gitlab_maps_to_mr_review():
         connector,
         connector_type="gitlab",
         pr_ref={"project": "g/p", "iid": 3},
-        inputs=_input(),
+        inputs=_input(decision="approve"),
     )
     assert connector.calls[0].resource == "mr_review"
     assert connector.calls[0].data["decision"] == "approve"
@@ -219,7 +245,7 @@ async def test_publish_connector_error_is_refusal_with_reason():
             connector,
             connector_type="github",
             pr_ref={"repo": "o/r", "pull_number": 1},
-            inputs=_input(),
+            inputs=_input(decision="approve"),
         )
 
 
@@ -230,7 +256,7 @@ async def test_publish_missing_review_id_refuses():
             connector,
             connector_type="github",
             pr_ref={"repo": "o/r", "pull_number": 1},
-            inputs=_input(),
+            inputs=_input(decision="approve"),
         )
 
 
@@ -241,5 +267,5 @@ async def test_publish_missing_target_ref_refuses():
             connector,
             connector_type="github",
             pr_ref={"repo": "o/r"},
-            inputs=_input(),
+            inputs=_input(decision="approve"),
         )

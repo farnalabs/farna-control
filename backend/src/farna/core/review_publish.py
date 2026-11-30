@@ -5,8 +5,11 @@ findings. This module is the ONE place that:
 
 * derives the verdict deterministically from its inputs - an explicit veto
   reason, a ``critical`` finding, or a ``request_changes`` verdict from the
-  reviewer each force ``request_changes``; otherwise ``approve`` - so a stored
-  decision always reproduces from the inputs it records;
+  reviewer each force ``request_changes``; an explicit ``approve`` verdict or a
+  non-empty ``summary`` otherwise yields ``approve``. A payload with NEITHER a
+  decision NOR a summary (an unconnected or misrouted review node) is REFUSED
+  rather than defaulted to ``approve``, so an unreviewed PR is never silently
+  approved. The stored decision always reproduces from the inputs it records;
 * maps the verdict onto a forge write: GitHub ``pr_review``
   (``APPROVE`` / ``REQUEST_CHANGES``) or GitLab ``mr_review``
   (``approve`` / ``request_changes``), so one capability serves both forges;
@@ -166,9 +169,14 @@ def derive_decision(inputs: ReviewPublishInput) -> ReviewDecision:
     """Derive the formal verdict from *inputs* (pure and deterministic).
 
     Order of precedence: an explicit veto reason, then a ``critical`` finding,
-    then the reviewer's proposed ``request_changes`` verdict. Anything else is
-    ``approve``. Because every arm reads only ``inputs``, the stored decision
-    reproduces from the inputs it records.
+    then the reviewer's proposed ``request_changes`` verdict each force
+    ``request_changes``. Otherwise the verdict is ``approve`` - but ONLY when
+    there is a genuine review signal: an explicit ``decision`` or a non-empty
+    ``summary``. A payload carrying neither (a disconnected or misrouted review
+    node that supplied no verdict at all) is refused with
+    :class:`PublishRefusedError` rather than defaulted to ``approve``, so an
+    unreviewed PR is never silently approved. Because every arm reads only
+    ``inputs``, the stored decision reproduces from the inputs it records.
     """
     if inputs.veto_reason and inputs.veto_reason.strip():
         return ReviewDecision.REQUEST_CHANGES
@@ -176,6 +184,10 @@ def derive_decision(inputs: ReviewPublishInput) -> ReviewDecision:
         return ReviewDecision.REQUEST_CHANGES
     if inputs.decision is ReviewDecision.REQUEST_CHANGES:
         return ReviewDecision.REQUEST_CHANGES
+    if inputs.decision is None and not inputs.summary.strip():
+        raise PublishRefusedError(
+            "no review verdict to publish: the review produced no decision or summary (refusing to default to approve)",
+        )
     return ReviewDecision.APPROVE
 
 
