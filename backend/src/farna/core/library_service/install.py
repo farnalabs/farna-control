@@ -160,7 +160,17 @@ TEMPLATE_GRAPH_NODE_FIELDS: frozenset[str] = frozenset(
 )
 
 # Live graph-edge fields copied verbatim onto the installed pipeline edge.
-TEMPLATE_GRAPH_EDGE_FIELDS: frozenset[str] = frozenset({"edge_type", "condition_expression", "hitl_review_config", "source_port", "target_port"})
+TEMPLATE_GRAPH_EDGE_FIELDS: frozenset[str] = frozenset(
+    {
+        "edge_type",
+        "condition_expression",
+        "hitl_review_config",
+        "retry",
+        "on_failure_target",
+        "source_port",
+        "target_port",
+    }
+)
 
 # A library template cannot materialise triggers: the install engine creates a
 # pipeline/agents/schemas/edges, never Trigger rows, so a declared trigger would
@@ -1168,8 +1178,8 @@ def _template_edge_entry(edge: dict[str, Any], node_id_map: dict[str, str]) -> d
     """Build one bundle pipeline edge from a template edge.
 
     Carries every live graph-edge field the template declares (conditional
-    expression, HITL gate config, ports) and remaps the endpoints onto the
-    freshly materialised node ids.
+    expression, HITL gate config, retry block, ports, compensation target) and
+    remaps the endpoints onto the freshly materialised node ids.
     """
     source = edge.get("source_node_id", edge.get("source", ""))
     target = edge.get("target_node_id", edge.get("target", ""))
@@ -1178,6 +1188,12 @@ def _template_edge_entry(edge: dict[str, Any], node_id_map: dict[str, str]) -> d
     new_edge["source_node_id"] = node_id_map.get(source, source)
     new_edge["target_node_id"] = node_id_map.get(target, target)
     new_edge.setdefault("edge_type", "normal")
+    # FAR-2927: the compensation target is a NODE reference, so it must be
+    # remapped onto the materialised node ids like the endpoints are. An
+    # unmapped value is a reference to a node outside the template, left as-is.
+    failure_target = new_edge.get("on_failure_target")
+    if isinstance(failure_target, str) and failure_target in node_id_map:
+        new_edge["on_failure_target"] = node_id_map[failure_target]
     return new_edge
 
 
