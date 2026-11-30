@@ -105,6 +105,18 @@ class TestParityWithTheSiblingBudgetPath:
             ({"backoff_schedule": {"initial_seconds": 1}}, 0),
             ({"backoff_schedule": {"initial_seconds": 1}}, 1),
         ],
+        ids=[
+            "explicit-zero-first-execution",
+            "explicit-zero-budget-consumed",
+            "two-retries-within-budget",
+            "two-retries-budget-exhausted",
+            "empty-on-first-execution",
+            "empty-on-budget-consumed",
+            "null-on-first-execution",
+            "null-on-budget-consumed",
+            "backoff-only-first-execution",
+            "backoff-only-budget-consumed",
+        ],
     )
     def test_node_started_gate_agrees_with_the_zero_node_gate(self, policy: dict[str, object], consumed: int) -> None:
         row = _row(retry_policy=policy, execution_attempt_count=consumed)
