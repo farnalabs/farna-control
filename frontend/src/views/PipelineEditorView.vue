@@ -1491,142 +1491,24 @@
               <dd class="font-medium">{{ connectorName(selectedNodeData.connector_binding) }}</dd>
             </div>
             <!-- Parameter Schema + Set -->
-            <div v-if="agentParamSchema(selectedNodeData.agent_id)">
-              <dt class="text-muted-foreground text-xs uppercase tracking-wider">{{ $t('views.PipelineEditorView.param_schema') }}</dt>
-              <dd class="font-medium">{{ agentParamSchemaName(selectedNodeData.agent_id) }}</dd>
-            </div>
-            <div v-if="agentParamSchema(selectedNodeData.agent_id)">
-              <dt class="text-muted-foreground text-xs uppercase tracking-wider">{{ $t('views.PipelineEditorView.param_set') }}</dt>
-              <dd>
-                <AppSelect
-                  :model-value="selectedNodeParamSetId ?? null"
-                  :label="$t('views.PipelineEditorView.param_set')"
-                  :disabled="graphReadOnly"
-                  class="w-full"
-                  :options="paramSetOptions"
-                  option-label="label"
-                  option-value="value"
-                  @update:model-value="onParamSetChange"
-                  data-testid="pipeline-node-param-set"
-                >
-                  <template #option="{ option }">
-                    <span :data-value="option.value">{{ option.label }}</span>
-                  </template>
-                </AppSelect>
-              </dd>
-            </div>
-            <div v-if="selectedNodeParamSetId && paramSetOverridesKeys.length > 0">
-              <dt class="text-muted-foreground text-xs uppercase tracking-wider">{{ $t('views.PipelineEditorView.overrides') }}</dt>
-              <dd class="space-y-2">
-                <div v-for="pkey in paramSetOverridesKeys" :key="pkey" class="flex flex-col gap-0.5">
-                  <label :for="'pipelineeditorview-override-' + pkey" class="text-xs text-muted-foreground">{{ paramDefLabel(pkey) }}</label>
-                  <textarea
-                    v-if="paramDefByKey(pkey)?.type === 'string' && paramDefByKey(pkey)?.multiline"
-                    :id="'pipelineeditorview-override-' + pkey"
-                    v-model="selectedNodeOverrides[pkey]"
-                    :readonly="graphReadOnly"
-                    class="w-full rounded-lg border border-input bg-background px-2 py-1 text-xs"
-                    rows="2"
-                  />
-                  <Input
-                    v-else-if="paramDefByKey(pkey)?.type === 'string'"
-                    :id="'pipelineeditorview-override-' + pkey"
-                    v-model="selectedNodeOverrides[pkey]"
-                    type="text"
-                    :readonly="graphReadOnly"
-                    class="w-full rounded-lg border border-input bg-background px-2 py-1 text-xs"
-                  />
-                  <Input
-                    v-else-if="paramDefByKey(pkey)?.type === 'number'"
-                    :id="'pipelineeditorview-override-' + pkey"
-                    v-model.number="selectedNodeOverrides[pkey]"
-                    type="number"
-                    :disabled="graphReadOnly"
-                    class="w-full rounded-lg border border-input bg-background px-2 py-1 text-xs"
-                  />
-                  <AppSelect
-                    v-else-if="paramDefByKey(pkey)?.type === 'boolean'"
-                    :id="'pipelineeditorview-override-' + pkey"
-                    :model-value="selectedNodeOverrides[pkey] ?? null"
-                    :disabled="graphReadOnly"
-                    class="w-full"
-                    size="small"
-                    :options="BOOLEAN_OVERRIDE_OPTIONS"
-                    option-label="label"
-                    option-value="value"
-                    :label="paramDefLabel(pkey)"
-                    @update:model-value="setOverride(pkey, $event)"
-                  >
-                    <template #option="{ option }">
-                      <span :data-value="option.value">{{ option.label }}</span>
-                    </template>
-                  </AppSelect>
-                  <AppSelect
-                    v-else-if="paramDefByKey(pkey)?.type === 'select'"
-                    :id="'pipelineeditorview-override-' + pkey"
-                    :model-value="selectedNodeOverrides[pkey] ?? null"
-                    :disabled="graphReadOnly"
-                    class="w-full"
-                    size="small"
-                    :options="selectOverrideOptions(pkey)"
-                    option-label="label"
-                    option-value="value"
-                    :label="paramDefLabel(pkey)"
-                    @update:model-value="setOverride(pkey, $event)"
-                  >
-                    <template #option="{ option }">
-                      <span :data-value="option.value">{{ option.label }}</span>
-                    </template>
-                  </AppSelect>
-                  <AppSelect
-                    v-else-if="paramDefByKey(pkey)?.type === 'model_backend_ref'"
-                    :id="'pipelineeditorview-override-' + pkey"
-                    :model-value="selectedNodeOverrides[pkey] ?? null"
-                    :disabled="graphReadOnly"
-                    class="w-full"
-                    size="small"
-                    :options="modelBackendOverrideOptions"
-                    option-label="label"
-                    option-value="value"
-                    :label="paramDefLabel(pkey)"
-                    @update:model-value="setOverride(pkey, $event)"
-                  >
-                    <template #option="{ option }">
-                      <span :data-value="option.value">{{ option.label }}</span>
-                    </template>
-                  </AppSelect>
-                  <AppSelect
-                    v-else-if="paramDefByKey(pkey)?.type === 'schema_ref'"
-                    :id="'pipelineeditorview-override-' + pkey"
-                    :model-value="selectedNodeOverrides[pkey] ?? null"
-                    :disabled="graphReadOnly"
-                    class="w-full"
-                    size="small"
-                    :options="schemaOverrideOptions"
-                    option-label="label"
-                    option-value="value"
-                    :label="paramDefLabel(pkey)"
-                    @update:model-value="setOverride(pkey, $event)"
-                  >
-                    <template #option="{ option }">
-                      <span :data-value="option.value">{{ option.label }}</span>
-                    </template>
-                  </AppSelect>
-                  <span v-else class="text-xs text-muted-foreground">—</span>
-                </div>
-                <Button
-                  v-if="!graphReadOnly && canCreateParamSet"
-                  type="button"
-                  variant="action-link"
-                  size="xs"
-                  class="mt-1"
-                  data-testid="pipeline-save-param-set"
-                  @click="saveAsNewParamSet"
-                >
-                  {{ $t('views.PipelineEditorView.save_as_new_set') }}
-                </Button>
-              </dd>
-            </div>
+            <PipelineNodeParameterBinding
+              :param-schema="agentParamSchema(selectedNodeData.agent_id)"
+              :param-schema-name="agentParamSchemaName(selectedNodeData.agent_id)"
+              :param-set-options="paramSetOptions"
+              :param-set-id="selectedNodeParamSetId"
+              :override-keys="paramSetOverridesKeys"
+              :overrides="selectedNodeOverrides"
+              :param-def-by-key="paramDefByKey"
+              :param-def-label="paramDefLabel"
+              :select-override-options="selectOverrideOptions"
+              :model-backend-override-options="modelBackendOverrideOptions"
+              :schema-override-options="schemaOverrideOptions"
+              :read-only="graphReadOnly"
+              :can-create-param-set="canCreateParamSet"
+              @param-set-id-change="onParamSetChange"
+              @override-change="setOverride"
+              @save-new-set="saveAsNewParamSet"
+            />
           </template>
           <!-- Capability Scope (FAR-437): narrow-not-widen authoring -->
           <div v-if="(selectedNodeData.node_type === 'agent' || selectedNodeData.node_type === 'sandbox_agent') && selectedNodeData.agent_id" data-testid="pipeline-editor-capability-scope">
@@ -2491,6 +2373,7 @@ import FlowControls from '../components/shared/FlowControls.vue'
 import PipelineSnapshotTimeline from '../components/pipeline/PipelineSnapshotTimeline.vue'
 import PipelineSnapshotCompare from '../components/pipeline/PipelineSnapshotCompare.vue'
 import PipelineVersionChip from '../components/pipeline/PipelineVersionChip.vue'
+import PipelineNodeParameterBinding from '../components/pipeline/PipelineNodeParameterBinding.vue'
 import SandboxCommandsEditor from '../components/pipeline/SandboxCommandsEditor.vue'
 import SnapshotLockCard from '../components/pipeline/SnapshotLockCard.vue'
 import ProgressiveAutonomyPanel from '../components/pipeline/ProgressiveAutonomyPanel.vue'
@@ -4159,12 +4042,6 @@ const paramSetOptions = computed(() => [
   { value: null, label: t('views.PipelineEditorView.no_set') },
   ...availableParamSets.value.map((ps: any) => ({ value: ps.id, label: ps.name })),
 ])
-
-const BOOLEAN_OVERRIDE_OPTIONS = [
-  { value: null, label: '' },
-  { value: true, label: 'true' },
-  { value: false, label: 'false' },
-]
 
 function selectOverrideOptions(key: string) {
   const options = paramDefByKey(key)?.options || []
