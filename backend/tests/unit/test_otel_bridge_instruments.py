@@ -12,10 +12,12 @@ FAR-2704. Covers three contracts:
 from __future__ import annotations
 
 import asyncio
+import uuid
 from collections.abc import Callable, Iterator
+from datetime import UTC, datetime
 from types import SimpleNamespace
 from typing import Any, cast
-from unittest.mock import MagicMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 from uuid import UUID
 
 import pytest
@@ -37,15 +39,18 @@ from farna.otel_bridge.export import (
     record_pipeline_run,
     record_run_queue_wait,
     reset_instrument_handles,
+    resolve_metrics_endpoint,
     resolve_trace_endpoint,
     run_finished,
     run_started,
+    set_hitl_reviews_active,
     setup_otel,
 )
 from farna.otel_bridge.export import (
     anonymise_id as _anonymise_id,
 )
 from farna.otel_bridge.handler import LangGraphOtelBridge, normalize_run_outcome
+from tests.unit.api.mock_session import configure_mock_session
 from tests.unit.otel_bridge.conftest import reset_global_provider, span_processors
 
 
@@ -221,8 +226,16 @@ def test_every_emit_helper_is_a_noop_without_a_meter(monkeypatch: pytest.MonkeyP
     record_hitl_review_time(pipeline_name="p", seconds=1)
     record_hitl_claim_token(pipeline_name="p", status="claimed")
     record_run_queue_wait(pipeline_name="p", seconds=1)
+    set_hitl_reviews_active(pipeline_name="p", active=0)
     run_started(pipeline_name="p")
     run_finished(pipeline_name="p")
+
+    # FAR-2704 gate: this test must ASSERT the no-op, not merely not raise. With
+    # no configured meter the instrument handle is None and an emit is silent.
+    assert export_module.get_meter() is None
+    assert get_instrument("modulo_runs_total") is None
+    assert record_pipeline_run(pipeline_name="p", status="ok", duration_seconds=1) is None
+    assert set_hitl_reviews_active(pipeline_name="p", active=0) is None
 
 
 def test_an_instrument_creation_failure_does_not_break_the_caller(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -239,61 +252,172 @@ def test_an_instrument_creation_failure_does_not_break_the_caller(monkeypatch: p
 # ---------------------------------------------------------------------------
 
 
-def test_end_run_root_records_duration_status_and_active_gauge(fake_meter: FakeMeter) -> None:
+def test_end_run_root_ends_the_span_and_active_gauge_only(fake_meter: FakeMeter) -> None:
+    """``end_run_root`` owns the span + active-runs level, NOT the run sample.
+
+    The run-success SLI is emitted by the terminal-status commit
+    (``cost_controller.finalize``), because a span callback cannot name the
+    authoritative outcome (FAR-2704).
+    """
     bridge = LangGraphOtelBridge()
     bridge.set_run_context("org-1", "pipeline-1", "checkout")
 
     bridge.start_run_root("org-1:run-1")
     assert _calls(fake_meter, "modulo_runs_active")[-1] == ("set", 1, {"pipeline_name": "checkout"})
 
-    # FAR-2704: the run outcome comes from the COMMITTED status handed in here,
-    # not from "did any span callback error".
-    bridge.end_run_root("complete")
+    bridge.end_run_root()
 
-    duration_calls = _calls(fake_meter, "modulo_pipeline_duration_seconds")
-    assert len(duration_calls) == 1
-    kind, value, labels = duration_calls[0]
-    assert kind == "record"
-    assert value >= 0
-    assert labels == {"span_name": "pipeline.run", "pipeline_name": "checkout"}
-    assert _calls(fake_meter, "modulo_runs_total") == [("add", 1, {"pipeline_name": "checkout", "status": "ok"})]
     assert _calls(fake_meter, "modulo_runs_active")[-1] == ("set", 0, {"pipeline_name": "checkout"})
-
-
-def test_a_failed_committed_status_records_an_error_run(fake_meter: FakeMeter) -> None:
-    """The run-success SLI follows the COMMITTED status, not span callbacks."""
-    bridge = LangGraphOtelBridge()
-    bridge.set_run_context("org-1", "pipeline-1", "checkout")
-    bridge.start_run_root("org-1:run-1")
-
-    run_id = UUID("11111111-1111-1111-1111-111111111111")
-    bridge.on_chain_start({"name": "node"}, {}, run_id=run_id)
-    bridge.on_chain_error(RuntimeError("boom"), run_id=run_id)
-    # Even a run whose spans all looked fine is an error run when it failed.
-    bridge.end_run_root("failed")
-
-    assert _calls(fake_meter, "modulo_runs_total") == [("add", 1, {"pipeline_name": "checkout", "status": "error"})]
-
-
-def test_a_non_terminal_status_counts_no_run(fake_meter: FakeMeter) -> None:
-    """A run that parks at a HITL gate has not terminated: no run sample."""
-    bridge = LangGraphOtelBridge()
-    bridge.set_run_context("org-1", "pipeline-1", "checkout")
-    bridge.start_run_root("org-1:run-1")
-    bridge.end_run_root("awaiting_human")
-
     assert "modulo_runs_total" not in fake_meter.instruments
     assert "modulo_pipeline_duration_seconds" not in fake_meter.instruments
-    assert _calls(fake_meter, "modulo_runs_active")[-1] == ("set", 0, {"pipeline_name": "checkout"})
 
 
-def test_pipeline_name_defaults_to_unknown_not_an_invented_id(fake_meter: FakeMeter) -> None:
-    bridge = LangGraphOtelBridge()
-    bridge.set_run_context("org-1", "pipeline-1")
-    bridge.start_run_root("org-1:run-1")
-    bridge.end_run_root("complete")
+# ---------------------------------------------------------------------------
+# The run sample comes from the terminal-status commit (no root span needed)
+# ---------------------------------------------------------------------------
 
-    assert _calls(fake_meter, "modulo_runs_total") == [("add", 1, {"pipeline_name": "unknown", "status": "ok"})]
+
+def _terminal_run(status: str) -> MagicMock:
+    """A run row whose finalisation produces the empty-segment terminal path."""
+    run = MagicMock()
+    run.id = uuid.uuid4()
+    run.organisation_id = uuid.uuid4()
+    run.pipeline_id = uuid.uuid4()
+    run.snapshot_id = uuid.uuid4()
+    run.status = status
+    run.cancellation_requested = False
+    run.node_token_usage = None
+    run.created_at = datetime.now(UTC)
+    run.started_at = datetime.now(UTC)
+    return run
+
+
+@pytest.mark.parametrize(("status", "expected"), [("complete", "ok"), ("failed", "error"), ("cancelled", "error"), ("rejected", "error")])
+async def test_a_terminal_run_emits_a_sample_with_no_root_span(
+    fake_meter: FakeMeter,
+    monkeypatch: pytest.MonkeyPatch,
+    status: str,
+    expected: str,
+) -> None:
+    """Every terminal status emits ``modulo_runs_total`` without any OTel span.
+
+    Drives ``finalize_cost`` (the authoritative terminal write) with NO bridge
+    and NO run root span - the case the old ``end_run_root`` early-return
+    dropped for a run with no ``thread_id`` - and for each of the re-raised
+    terminal classes (``cancelled`` / ``failed``) as well as ``complete``.
+    """
+    from farna.core.cost_controller import finalize as finalize_module
+
+    run = _terminal_run("running")
+    session = configure_mock_session(AsyncMock(), allow_empty_execute=True)
+    session.execute = AsyncMock(return_value=MagicMock(scalar_one_or_none=MagicMock(return_value=run)))
+
+    async def _name(*_args: Any, **_kwargs: Any) -> str:
+        return "checkout"
+
+    hitl_refresh = AsyncMock()
+    monkeypatch.setattr(finalize_module, "_metrics_pipeline_name", _name)
+    monkeypatch.setattr(finalize_module, "_refresh_hitl_active_level", hitl_refresh)
+
+    with patch("farna.core.cost_controller.finalize.update_run_status", new=AsyncMock()):
+        await finalize_module.finalize_cost(
+            session,
+            run_id=run.id,
+            org_id=run.organisation_id,
+            status=status,
+            segment_node_token_usage=None,
+            segment_completed_node_outputs=None,
+            node_type_map={},
+            is_terminal=True,
+        )
+
+    assert _calls(fake_meter, "modulo_runs_total") == [("add", 1, {"pipeline_name": "checkout", "status": expected})]
+    duration_calls = _calls(fake_meter, "modulo_pipeline_duration_seconds")
+    assert len(duration_calls) == 1
+    assert duration_calls[0][2] == {"span_name": "pipeline.run", "pipeline_name": "checkout"}
+    hitl_refresh.assert_awaited_once()
+
+
+async def test_an_already_terminal_run_does_not_emit_a_second_sample(
+    fake_meter: FakeMeter,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A duplicate/backfill finalisation of a terminal row emits no extra sample."""
+    from farna.core.cost_controller import finalize as finalize_module
+
+    run = _terminal_run("complete")
+    session = configure_mock_session(AsyncMock(), allow_empty_execute=True)
+    session.execute = AsyncMock(return_value=MagicMock(scalar_one_or_none=MagicMock(return_value=run)))
+
+    async def _name(*_args: Any, **_kwargs: Any) -> str:
+        return "checkout"
+
+    monkeypatch.setattr(finalize_module, "_metrics_pipeline_name", _name)
+    monkeypatch.setattr(finalize_module, "_refresh_hitl_active_level", AsyncMock())
+
+    with patch("farna.core.cost_controller.finalize.update_run_status", new=AsyncMock()):
+        await finalize_module.finalize_cost(
+            session,
+            run_id=run.id,
+            org_id=run.organisation_id,
+            status="complete",
+            segment_node_token_usage=None,
+            segment_completed_node_outputs=None,
+            node_type_map={},
+            is_terminal=True,
+        )
+
+    assert "modulo_runs_total" not in fake_meter.instruments
+
+
+# ---------------------------------------------------------------------------
+# Pending-HITL gauge: an absolute, database-derived level
+# ---------------------------------------------------------------------------
+
+
+class _CountSession:
+    """A session whose only query answers a COUNT with a fixed value."""
+
+    def __init__(self, count: int) -> None:
+        self._count = count
+
+    async def execute(self, *_args: Any, **_kwargs: Any) -> Any:
+        return MagicMock(scalar_one=MagicMock(return_value=self._count))
+
+
+def test_hitl_active_gauge_is_an_absolute_level_that_returns_to_zero(fake_meter: FakeMeter) -> None:
+    """The gauge SETS the DB count, so expiry / supersede / cancel drop it to 0.
+
+    The old helper incremented in the worker and decremented in the API - two
+    process memories - so the level only grew and ``sum(...)`` never returned
+    to zero. The absolute setter makes the database the single source, so the
+    count after a cancelled/expired run is 0 and the gauge follows it down.
+    """
+    set_hitl_reviews_active(pipeline_name="checkout", active=2)
+    set_hitl_reviews_active(pipeline_name="checkout", active=0)
+
+    assert _calls(fake_meter, "modulo_hitl_reviews_active") == [
+        ("set", 2, {"pipeline_name": "checkout"}),
+        ("set", 0, {"pipeline_name": "checkout"}),
+    ]
+
+
+async def test_hitl_manager_publishes_the_database_count_after_expiry_and_cancel(fake_meter: FakeMeter) -> None:
+    """``sync_active_gauge`` reads the DB count: 1 pending, then 0 after cancel.
+
+    The same method runs on gate creation, decision, claim expiry and terminal
+    finalisation, so all of them publish one authoritative level.
+    """
+    from farna.core.hitl_manager import HITLManager
+
+    manager = HITLManager()
+    await manager.sync_active_gauge(_CountSession(1), org_id=uuid.uuid4(), pipeline_id=uuid.uuid4(), pipeline_name="checkout")
+    await manager.sync_active_gauge(_CountSession(0), org_id=uuid.uuid4(), pipeline_id=uuid.uuid4(), pipeline_name="checkout")
+
+    assert _calls(fake_meter, "modulo_hitl_reviews_active") == [
+        ("set", 1, {"pipeline_name": "checkout"}),
+        ("set", 0, {"pipeline_name": "checkout"}),
+    ]
 
 
 def test_llm_end_records_prompt_and_completion_tokens(fake_meter: FakeMeter) -> None:
@@ -403,6 +527,27 @@ def test_resolve_trace_endpoint_reads_the_pydantic_setting_first(monkeypatch: py
     assert resolve_trace_endpoint() == "http://from-dotenv:4318/v1/traces"
 
 
+def test_metrics_endpoint_rewrites_the_traces_signal_path(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The metric exporter must POST to ``/v1/metrics``, never ``/v1/traces``.
+
+    The bug: the metrics URL fell back to the traces URL verbatim, so every
+    batch went to the trace pipeline and no metric could ever arrive.
+    """
+    monkeypatch.delenv("OTEL_EXPORTER_OTLP_METRICS_ENDPOINT", raising=False)
+    assert resolve_metrics_endpoint("http://collector:4318/v1/traces") == "http://collector:4318/v1/metrics"
+    # The collector's base URL (no signal path) gains the metrics path.
+    assert resolve_metrics_endpoint("http://collector:4318") == "http://collector:4318/v1/metrics"
+    assert resolve_metrics_endpoint("http://collector:4318/v1/traces/") == "http://collector:4318/v1/metrics"
+    # None means telemetry is off entirely.
+    assert resolve_metrics_endpoint(None) is None
+
+
+def test_an_explicit_metrics_endpoint_wins_verbatim(monkeypatch: pytest.MonkeyPatch) -> None:
+    """``OTEL_EXPORTER_OTLP_METRICS_ENDPOINT`` is used exactly as the operator gave it."""
+    monkeypatch.setenv("OTEL_EXPORTER_OTLP_METRICS_ENDPOINT", "https://metrics.example.com/otel/v1/metrics")
+    assert resolve_metrics_endpoint("http://collector:4318/v1/traces") == "https://metrics.example.com/otel/v1/metrics"
+
+
 def test_no_otlp_exporter_is_created_when_the_endpoint_setting_is_empty(monkeypatch: pytest.MonkeyPatch) -> None:
     """Telemetry on + no endpoint = stdout only; nothing leaves the process."""
     reset_global_provider()
@@ -448,7 +593,9 @@ def test_an_endpoint_installs_a_real_meter_provider_and_instruments(monkeypatch:
             setup_otel(service_name="probe", telemetry_enabled=True)
 
         mock_metric_exporter.assert_called_once()
-        assert mock_metric_exporter.call_args.kwargs["endpoint"] == "http://collector:4318/v1/traces"
+        # FAR-2704: the metric exporter gets the METRICS signal path, derived
+        # from the traces endpoint - not the traces URL verbatim.
+        assert mock_metric_exporter.call_args.kwargs["endpoint"] == "http://collector:4318/v1/metrics"
         provider = metrics.get_meter_provider()
         assert isinstance(provider, SdkMeterProvider)
         meter = export_module.get_meter()

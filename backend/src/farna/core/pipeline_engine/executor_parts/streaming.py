@@ -716,25 +716,17 @@ class StreamingMixin(_ExecutorHost):
         )
         ctx.run_trace_id = run_trace_id
         run_root_token = _ref("context_api").attach(_ref("set_span_in_context")(run_root_span)) if run_root_span is not None else None
-        # FAR-2704: the terminal status this stream produced, handed to
-        # ``end_run_root`` so the run-success SLI measures the RUN OUTCOME
-        # (from the path that commits it) instead of "did any span callback
-        # error". ``None`` means the exception propagates to the retry
-        # machinery, which owns the outcome for that run.
-        stream_status: str | None = None
         try:
             async for lg_event in compiled.astream_events(initial_state, lg_config, version="v2"):
                 if ctx.guard is not None:
                     ctx.guard.check_duration()
                 outcome = await self._handle_stream_event(state, ctx, lg_event)
                 if outcome is not None:
-                    stream_status = outcome[0]
                     return outcome
 
             self._terminating_rejected_gates = set(state.terminating_rejected_gates)
             terminal: _TerminalOutcome | None = _ref("_stream_terminal_reason")(state, broker, run_id)
             if terminal is not None:
-                stream_status = terminal[0]
                 return terminal
             # FAR-1534: ``run_completed`` is NOT published here. The finalize
             # step can still downgrade this would-be ``complete`` (HITL
@@ -742,18 +734,20 @@ class StreamingMixin(_ExecutorHost):
             # ``failed``), so the event is published by
             # ``_finalize_then_publish_completed`` AFTER the terminal status
             # commit, carrying the final status.
-            stream_status = "complete"
             return "complete", None, None, state.node_token_usage or None
         except Exception as exc:
             # CancelledError / NodeCancelledError / SandboxNodeFailedError
             # propagate via _stream_exception_outcome's re-raise branches so
             # execute()'s retry machinery still decides.
-            exception_outcome = await self._stream_exception_outcome(exc, state=state, ctx=ctx)
-            stream_status = exception_outcome[0]
-            return exception_outcome
+            return await self._stream_exception_outcome(exc, state=state, ctx=ctx)
         finally:
             # FAR-198: tear down the seeded OTel context + run root span on
             # every exit path (returns, exceptions, cancellation).
+            # FAR-2704: the run-success SLI sample is NOT derived here - the
+            # stream cannot name the authoritative terminal status (those three
+            # re-raised classes have none). ``end_run_root`` only ends the span
+            # and the active-runs level; ``cost_controller.finalize`` emits the
+            # run sample from the terminal-status commit.
             if run_root_token is not None:
                 _ref("context_api").detach(run_root_token)
-            self._otel_bridge.end_run_root(stream_status)
+            self._otel_bridge.end_run_root()

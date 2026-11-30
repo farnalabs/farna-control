@@ -22,6 +22,7 @@ import asyncio
 import hashlib
 import logging
 import os
+import re
 import threading
 from dataclasses import dataclass
 from typing import Any
@@ -50,9 +51,24 @@ TRACE_ENDPOINT_SETTING = "FARNA_CONTROL_OTLP_TRACES_ENDPOINT"
 #: different protocol and must not be pointed at this setting).
 TRACE_ENDPOINT_ENV = "OTEL_EXPORTER_OTLP_ENDPOINT"
 
-#: OTLP/HTTP metrics endpoint. Falls back to the traces endpoint, which is
-#: correct because the collector multiplexes both signal types on one port.
+#: OTLP/HTTP metrics endpoint. When unset it is DERIVED from the traces
+#: endpoint by swapping the trailing ``/v1/traces`` signal path for
+#: ``/v1/metrics`` - the collector serves both signals on one port, but each
+#: signal has its own path. Passing the traces URL to the metric exporter
+#: verbatim (the pre-gate behaviour) made every batch POST to ``/v1/traces``,
+#: where the collector's trace pipeline discards it: no metric ever arrived.
 METRICS_ENDPOINT_ENV = "OTEL_EXPORTER_OTLP_METRICS_ENDPOINT"
+
+#: The trailing OTLP signal path (``/v1/traces``, ``/v1/metrics``, ``/v1/logs``).
+_SIGNAL_PATH_RE = re.compile(r"/v1/(?:traces|metrics|logs)/?$")
+
+#: Terminal run statuses that count as a SUCCESSFUL run for the SLO.
+_SUCCESSFUL_RUN_STATUSES = frozenset({"complete"})
+
+#: Run statuses that are NOT terminal: a run in one of these has not finished,
+#: so it must not produce a ``modulo_runs_total`` sample (a HITL pause would
+#: otherwise be counted as an error every time a gate fires).
+_NON_TERMINAL_RUN_STATUSES = frozenset({"pending", "queued", "claimed", "running", "awaiting_human"})
 
 #: The installed MeterProvider, so shutdown can flush and close it.
 _meter_provider: MeterProvider | None = None
@@ -99,6 +115,54 @@ def resolve_trace_endpoint() -> str | None:
         if value:
             return value
     return None
+
+
+def signal_endpoint(endpoint: str, signal: str) -> str:
+    """Return *endpoint* with its OTLP signal path set to ``/v1/<signal>``.
+
+    A collector base URL (``http://collector:4318``) gains the signal path; a
+    full signal URL (``http://collector:4318/v1/traces``) has only that path
+    rewritten, so a path prefix in front of it survives. This is what keeps the
+    metric exporter off the trace pipeline: posting a metrics batch to
+    ``/v1/traces`` is silently dropped by the collector.
+    """
+    base = endpoint.rstrip("/")
+    match = _SIGNAL_PATH_RE.search(base)
+    if match is not None:
+        base = base[: match.start()]
+    return f"{base}/v1/{signal}"
+
+
+def resolve_metrics_endpoint(trace_endpoint: str | None) -> str | None:
+    """Return the OTLP/HTTP metrics endpoint, or ``None`` when unconfigured.
+
+    An explicit ``OTEL_EXPORTER_OTLP_METRICS_ENDPOINT`` always wins (the
+    operator named a metrics URL outright). Otherwise the traces endpoint is
+    reused with its signal path rewritten to ``/v1/metrics`` - one collector
+    port, the correct path for the signal. ``None`` means telemetry is off.
+    """
+    explicit = os.environ.get(METRICS_ENDPOINT_ENV, "").strip()
+    if explicit:
+        return explicit
+    if not trace_endpoint:
+        return None
+    return signal_endpoint(trace_endpoint, "metrics")
+
+
+def normalize_run_outcome(status: str | None) -> str:
+    """Map a committed run status onto the SLI's ``ok`` / ``error`` buckets.
+
+    Only a ``complete`` run is ``ok``. Every other committed TERMINAL status
+    (``failed``, ``cancelled``, ``rejected``, ``eval_failed``, ...) counts as
+    ``error``, because the SLO is "runs that terminated successfully".
+    """
+    return "ok" if (status or "").strip().lower() in _SUCCESSFUL_RUN_STATUSES else "error"
+
+
+def is_terminal_run_status(status: str | None) -> bool:
+    """Return True when *status* is a terminal run status (not a pause/queued state)."""
+    normalized = (status or "").strip().lower()
+    return bool(normalized) and normalized not in _NON_TERMINAL_RUN_STATUSES
 
 
 def setup_otel(
@@ -155,7 +219,7 @@ def setup_otel(
             )
 
     global _meter_provider
-    metrics_endpoint = os.environ.get(METRICS_ENDPOINT_ENV, "").strip() or otlp_endpoint
+    metrics_endpoint = resolve_metrics_endpoint(otlp_endpoint)
     if metrics_endpoint:
         try:
             metric_exporter = OTLPMetricExporter(endpoint=metrics_endpoint)
@@ -256,7 +320,7 @@ INSTRUMENT_REGISTRY: tuple[InstrumentSpec, ...] = (
         unit="s",
         description="Wall-clock duration of a pipeline run, labelled span_name='pipeline.run'",
         labels=("span_name", "pipeline_name"),
-        emitted_at=("farna.otel_bridge.handler",),
+        emitted_at=("farna.core.cost_controller.finalize",),
     ),
     InstrumentSpec(
         name="modulo_node_duration_seconds",
@@ -272,7 +336,7 @@ INSTRUMENT_REGISTRY: tuple[InstrumentSpec, ...] = (
         unit="1",
         description="Pipeline runs that reached a terminal state, by status (ok|error)",
         labels=("pipeline_name", "status"),
-        emitted_at=("farna.otel_bridge.handler",),
+        emitted_at=("farna.core.cost_controller.finalize",),
     ),
     InstrumentSpec(
         name="modulo_runs_active",
@@ -305,7 +369,7 @@ INSTRUMENT_REGISTRY: tuple[InstrumentSpec, ...] = (
         unit="1",
         description="HITL gates currently awaiting a human decision",
         labels=("pipeline_name",),
-        emitted_at=("farna.core.hitl_manager",),
+        emitted_at=("farna.core.hitl_manager", "farna.core.cost_controller.finalize"),
     ),
     InstrumentSpec(
         name="modulo_hitl_claim_tokens_total",
@@ -354,10 +418,6 @@ _handles_lock = threading.Lock()
 #: Live pipeline runs, by pipeline_name, so the active-runs gauge is a level
 #: rather than a rate. Guarded by ``_handles_lock``.
 _active_runs: dict[str, int] = {}
-
-#: HITL gates currently awaiting a decision, by pipeline_name. Same level
-#: discipline as ``_active_runs``; guarded by ``_handles_lock``.
-_active_hitl_reviews: dict[str, int] = {}
 
 
 def get_meter() -> Any | None:
@@ -423,7 +483,6 @@ def reset_instrument_handles() -> None:
     with _handles_lock:
         _handles.clear()
         _active_runs.clear()
-        _active_hitl_reviews.clear()
 
 
 def record_pipeline_run(*, pipeline_name: str, status: str, duration_seconds: float) -> None:
@@ -547,30 +606,25 @@ def record_hitl_claim_token(*, pipeline_name: str, status: str) -> None:
         _log.debug("otel_bridge.metrics.record_hitl_claim_token_failed", exc_info=True)
 
 
-def hitl_review_started(*, pipeline_name: str) -> None:
-    """Mark one HITL gate as awaiting a human; sets the pending-gates gauge."""
+def set_hitl_reviews_active(*, pipeline_name: str, active: int) -> None:
+    """Set the pending-gates gauge to an ABSOLUTE level for one pipeline.
+
+    The gauge used to be a process-local counter incremented where GATES FIRE
+    (the worker) and decremented where they are decided (the API): two process
+    memories, so the worker's count only ever grew and ``sum(...)`` never
+    returned to zero. The level is now computed from the database by the caller
+    (``HITLManager.sync_active_gauge`` / the terminal finaliser) and SET here,
+    so every process publishes the same authoritative count and expiry,
+    supersede and cancellation bring it down instead of leaking a +1 forever.
+
+    ``max(active, 0)`` is defensive only - a count cannot be negative.
+    """
     try:
-        with _handles_lock:
-            _active_hitl_reviews[pipeline_name] = _active_hitl_reviews.get(pipeline_name, 0) + 1
-            active = _active_hitl_reviews[pipeline_name]
         gauge = get_instrument("modulo_hitl_reviews_active")
         if gauge is not None:
-            gauge.set(active, {"pipeline_name": pipeline_name})
+            gauge.set(max(int(active), 0), {"pipeline_name": pipeline_name})
     except Exception:
-        _log.debug("otel_bridge.metrics.hitl_review_started_failed", exc_info=True)
-
-
-def hitl_review_finished(*, pipeline_name: str) -> None:
-    """Mark one HITL gate as no longer pending; re-sets the pending-gates gauge."""
-    try:
-        with _handles_lock:
-            _active_hitl_reviews[pipeline_name] = max(_active_hitl_reviews.get(pipeline_name, 0) - 1, 0)
-            active = _active_hitl_reviews[pipeline_name]
-        gauge = get_instrument("modulo_hitl_reviews_active")
-        if gauge is not None:
-            gauge.set(active, {"pipeline_name": pipeline_name})
-    except Exception:
-        _log.debug("otel_bridge.metrics.hitl_review_finished_failed", exc_info=True)
+        _log.debug("otel_bridge.metrics.set_hitl_reviews_active_failed", exc_info=True)
 
 
 def record_run_queue_wait(*, pipeline_name: str, seconds: float) -> None:

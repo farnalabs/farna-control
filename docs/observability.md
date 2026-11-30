@@ -14,18 +14,27 @@ unless the operator explicitly configures it. Every default is "off".
 | `FARNA_CONTROL_TELEMETRY_ENABLED` | `false` | Enables the local stdout span exporter. Still exports nothing off-box on its own. |
 | `FARNA_CONTROL_OTLP_TRACES_ENDPOINT` | empty | Installs a real `TracerProvider` **and** `MeterProvider` exporting to this endpoint over **OTLP/HTTP** (`:4318`, path `/v1/traces`). Empty = neither provider is installed. |
 | `OTEL_EXPORTER_OTLP_ENDPOINT` | unset | Standard OTel spelling of the same HTTP endpoint, honoured as a fallback. |
-| `OTEL_EXPORTER_OTLP_METRICS_ENDPOINT` | unset | Overrides the metrics endpoint only; falls back to the traces endpoint (one collector port serves both signals). |
+| `OTEL_EXPORTER_OTLP_METRICS_ENDPOINT` | unset | Overrides the metrics endpoint only. When unset, the metrics URL is **derived** from the traces endpoint by rewriting its signal path to `/v1/metrics` (one collector port, the correct path per signal). |
 
 `otel_bridge.export.resolve_trace_endpoint()` reads the Pydantic setting
 `Settings.otlp_traces_endpoint` **first** (so a value supplied through `.env`
 counts, not only the process environment), then the two environment spellings,
 and returns `None` when all are blank.
 
+`resolve_metrics_endpoint(trace_endpoint)` reuses that value with
+`/v1/traces` rewritten to `/v1/metrics` (a base URL gains `/v1/metrics`). This
+is what keeps the metric exporter off the trace pipeline: pointing
+`OTLPMetricExporter` at the traces URL made every batch POST to `/v1/traces`,
+where the collector's trace pipeline drops it, so no metric ever arrived.
+
 **Protocol.** Both exporters are the HTTP/protobuf ones
 (`OTLPSpanExporter` / `OTLPMetricExporter` from
 `opentelemetry-exporter-otlp-proto-http`). An OTLP/HTTP endpoint is port **4318**
-with a `/v1/traces` or `/v1/metrics` path. A gRPC endpoint on **4317** is a
-different protocol and must NOT be configured here.
+with a `/v1/traces` or `/v1/metrics` path. The shipped collector enables BOTH
+receiver transports - `http` on **4318** (what these exporters use) and `grpc`
+on **4317** (for gRPC clients) - and `docker-compose.local.yml` publishes both.
+A gRPC endpoint must NOT be configured in these variables; the SDK exporter here
+speaks HTTP/protobuf.
 
 **Where it is installed.** `setup_otel()` runs in the API process
 (`api/main.py`) *and* in the SAQ worker startup hook
@@ -72,15 +81,15 @@ drift apart again.
 
 | Instrument | Kind | Unit | Labels | Emitted at |
 |---|---|---|---|---|
-| `modulo_pipeline_duration_seconds` | histogram | s | `span_name`, `pipeline_name` | `LangGraphOtelBridge.end_run_root(status=...)` |
+| `modulo_pipeline_duration_seconds` | histogram | s | `span_name`, `pipeline_name` | `core/cost_controller/finalize.py` on every terminal write (not a span callback) |
 | `modulo_node_duration_seconds` | histogram | s | `span_name`, `pipeline_name`, `node_name` | `LangGraphOtelBridge._end_span()` (graph nodes only; the root chain span is excluded) |
-| `modulo_runs_total` | counter | 1 | `pipeline_name`, `status` | `end_run_root(status)` at the stream's terminal outcome |
+| `modulo_runs_total` | counter | 1 | `pipeline_name`, `status` | `core/cost_controller/finalize.py` on every terminal write - independent of the root span |
 | `modulo_runs_active` | gauge | 1 | `pipeline_name` | `start_run_root()` / `end_run_root()` |
 | `modulo_llm_tokens_total` | counter | {token} | `cost_org_id`, `cost_pipeline_id`, `cost_model_id`, `llm_type` | `LangGraphOtelBridge._finalize_llm_span()` |
 | `modulo_cost_usd_total` | counter | USD | `cost_org_id`, `cost_pipeline_id`, `cost_model_id` | `core/cost_controller/finalize.py` after the ledger row commits |
 | `modulo_hitl_reviews_total` | counter | 1 | `pipeline_name`, `hitl_status` | `core/hitl_manager` - gate fire (`reached`) / decision (`approved`\|`rejected`) |
 | `modulo_hitl_review_time_seconds` | histogram | s | `pipeline_name` | `core/hitl_manager::_decide` (decision time - gate fire time) |
-| `modulo_hitl_reviews_active` | gauge | 1 | `pipeline_name` | `core/hitl_manager` - gate fire / decision (level) |
+| `modulo_hitl_reviews_active` | gauge | 1 | `pipeline_name` | `core/hitl_manager::sync_active_gauge` (absolute DB count) and the terminal finaliser |
 | `modulo_hitl_claim_tokens_total` | counter | 1 | `pipeline_name`, `status` | `core/hitl_manager` - `claim()`, `expire_stale()` |
 | `modulo_run_queue_wait_seconds` | histogram | s | `pipeline_name` | `executor_parts/admission.py` at the `pending -> running` claim |
 
@@ -96,6 +105,17 @@ here - it is not terminal; it is counted when its resumed execution terminates.
 Spans without a deterministic `thread_id` are counted too, because the outcome
 comes from the run status, not from a span callback.
 
+The run sample is emitted from the SINGLE path that commits the terminal status
+(`cost_controller.finalize`), so it exists for every terminal run - including
+one with no OTel root span and the terminal classes that reach finalize through
+a re-raised `CancelledError` / `NodeCancelledError` / `SandboxNodeFailedError`.
+
+`modulo_hitl_reviews_active` is a level derived from the DATABASE at each
+transition (`HITLManager.sync_active_gauge`) and at terminal finalisation: an
+undecided gate counts while its run is not terminal. That makes it an absolute
+count in every process, and a decided / superseded / expired / cancelled gate
+brings it back down instead of leaking a process-local `+1` that never returns.
+
 `cost_org_id` / `cost_pipeline_id` are truncated SHA-256 values - the SAME ones
 the span attributes carry. Raw tenant UUIDs are never label values: that would
 break the "cannot be linked to your instance" consent copy and create unbounded
@@ -108,7 +128,7 @@ tokens.
 ### Local stack
 
 `docker-compose.local.yml` (`--profile observability`) provisions:
-otel-collector (4317 gRPC, 8889 prometheus), Prometheus
+otel-collector (4318 OTLP/HTTP, 4317 gRPC, 8889 prometheus), Prometheus
 (`configs/prometheus.yml`, scraping `otel-collector:8889`), Grafana (datasource
 uid `prometheus`, dashboards). The SLO rules are NOT mounted by default; adding
 `./configs/grafana/alerting:/etc/grafana/provisioning/alerting` to the Grafana
@@ -273,7 +293,9 @@ suite.
 
 - **One authentication write per run.** `E2E_SKIP_SEED=true` disables the
   global-setup data seeding, and **global setup performs exactly one real
-  login**, saving `storageState` that every `@smoke` test reuses. The two tests
+  login**, saving `storageState-staging.json`. The `smoke` Playwright project
+  sets `use.storageState` to that file, so every `@smoke` test starts
+  authenticated and none calls `loginAsAdmin` on a remote target. The two tests
   that exercise a real failed login and a real successful login are tagged
   `@regression`, NOT `@smoke`, because they would authenticate again on every
   15-minute tick (and a repeated failed login can trip lockout counters). The

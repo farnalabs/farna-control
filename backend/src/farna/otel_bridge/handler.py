@@ -25,9 +25,10 @@ from opentelemetry.trace import NonRecordingSpan, Span, SpanContext, Status, Sta
 
 from farna.otel_bridge.export import (
     anonymise_id,
+    is_terminal_run_status,
+    normalize_run_outcome,
     record_llm_tokens,
     record_node_duration,
-    record_pipeline_run,
     run_finished,
     run_started,
 )
@@ -41,31 +42,7 @@ _log = logging.getLogger(__name__)
 # call sites and tests read the same function.
 _anonymise_id = anonymise_id
 
-
-#: Terminal run statuses that count as a SUCCESSFUL run for the SLO.
-_SUCCESSFUL_RUN_STATUSES = frozenset({"complete"})
-
-#: Run statuses that are NOT terminal: a run in one of these has not finished,
-#: so it must not produce a ``modulo_runs_total`` sample (a HITL pause would
-#: otherwise be counted as an error every time a gate fires). The run is counted
-#: when its resumed execution reaches a terminal status.
-_NON_TERMINAL_RUN_STATUSES = frozenset({"pending", "queued", "claimed", "running", "awaiting_human"})
-
-
-def normalize_run_outcome(status: str | None) -> str:
-    """Map a committed run status onto the SLI's ``ok`` / ``error`` buckets.
-
-    Only a ``complete`` run is ``ok``. Every other committed TERMINAL status
-    (``failed``, ``cancelled``, ``rejected``, ``eval_failed``, ...) counts as
-    ``error``, because the SLO is "runs that terminated successfully".
-    """
-    return "ok" if (status or "").strip().lower() in _SUCCESSFUL_RUN_STATUSES else "error"
-
-
-def is_terminal_run_status(status: str | None) -> bool:
-    """Return True when *status* is a terminal run status (not a pause/queued state)."""
-    normalized = (status or "").strip().lower()
-    return bool(normalized) and normalized not in _NON_TERMINAL_RUN_STATUSES
+__all__ = ["LangGraphOtelBridge", "is_terminal_run_status", "normalize_run_outcome"]
 
 
 def _error_category_for_export(error: BaseException) -> str:
@@ -131,7 +108,6 @@ class LangGraphOtelBridge(BaseCallbackHandler):
         # label; when the caller does not supply one the value is "unknown"
         # rather than an invented id, so a panel can never misattribute a run.
         self._pipeline_name: str = "unknown"
-        self._run_started_at: float | None = None
         # Per-span start bookkeeping so the bridge can record node durations
         # when a span ends. Keys are str(run_id); entries are removed on end.
         self._span_started_at: dict[str, float] = {}
@@ -192,39 +168,30 @@ class LangGraphOtelBridge(BaseCallbackHandler):
             attributes={"modulo.run.thread_id": thread_id},
         )
         self._root_span = root
-        # FAR-2704: the run root span is the only place the bridge can observe
-        # end-to-end run duration, run count and the active-runs level. A new
-        # run means a new outermost chain span (relevant when one executor
-        # instance handles execute() and a later resume()).
+        # FAR-2704: the run root span carries the deterministic trace id and
+        # publishes the active-runs LEVEL. The run-success SAMPLE is emitted by
+        # the terminal-commit path (cost_controller.finalize), never here.
         with self._lock:
             self._root_chain_seen = False
-        self._run_started_at = time.monotonic()
         run_started(pipeline_name=self._pipeline_name)
         return root
 
-    def end_run_root(self, status: str | None = None) -> None:
+    def end_run_root(self) -> None:
         """End the run root span started by :meth:`start_run_root` (if any).
 
-        ``status`` is the committed terminal run status when the executor has
-        it. Supplying it avoids deriving the run-success SLI from callback
-        errors (which misses runs with no ``thread_id`` and can disagree with
-        the authoritative terminal row).
+        Only the SPAN and the active-runs gauge are handled here. The
+        run-success SLI (``modulo_runs_total`` / the pipeline-duration
+        histogram) is NOT emitted from this method: a span callback cannot see
+        the authoritative terminal status (a run with no ``thread_id`` has no
+        root span at all, and the re-raised ``CancelledError`` /
+        ``NodeCancelledError`` / ``SandboxNodeFailedError`` paths reach here
+        with no outcome). The sample is emitted once, from the path that
+        COMMITS the terminal status - ``farna.core.cost_controller.finalize`` -
+        for every terminal run.
         """
         root, self._root_span = self._root_span, None
         if root is None:
             return
-        # Only a TERMINAL status counts a run for the SLO. A run that parks at a
-        # HITL gate (``awaiting_human``) has not terminated: counting it here
-        # would add one "error" sample every time a gate fires. It is counted
-        # when the resumed execution reaches its terminal status instead.
-        if status is not None and is_terminal_run_status(status) and self._run_started_at is not None:
-            duration = time.monotonic() - self._run_started_at
-            self._run_started_at = None
-            record_pipeline_run(
-                pipeline_name=self._pipeline_name,
-                status=normalize_run_outcome(status),
-                duration_seconds=duration,
-            )
         run_finished(pipeline_name=self._pipeline_name)
         try:
             root.set_status(Status(StatusCode.OK))

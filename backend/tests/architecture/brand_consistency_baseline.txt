@@ -938,3 +938,17 @@ backend/tests/unit/core/test_persisted_value_migration.py	1
 # to match historical rows.
 backend/src/farna/db/migrations/versions/0370_redact_error_detail_tracebacks.py	1
 backend/tests/unit/db/test_migration_0370_redact_error_detail_tracebacks.py	2
+
+# Added by FAR-2704 (smoke probe / SLO telemetry): the `modulo_*` metric
+# instrument names are an internal series namespace (not brand copy), so the
+# dashboards, SLO rules, collector and their tests must spell them.
+backend/tests/architecture/test_dashboard_instruments.py	27
+backend/tests/unit/test_otel_bridge_instruments.py	41
+configs/grafana/alerting/README.md	1
+configs/grafana/alerting/farnalabs-slo-alerts.yml	23
+configs/prometheus.yml	2
+docs/observability.md	35
+backend/src/farna/core/cost_controller/finalize.py	11
+backend/src/farna/otel_bridge/export.py	28
+backend/src/farna/otel_bridge/handler.py	7
+configs/otel-collector.yml	6

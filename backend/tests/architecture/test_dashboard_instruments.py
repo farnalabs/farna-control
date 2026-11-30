@@ -30,10 +30,12 @@ from __future__ import annotations
 
 import json
 import re
+import sys
 from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
+import pytest
 import yaml
 
 from farna.otel_bridge.export import INSTRUMENT_NAMES, INSTRUMENT_REGISTRY
@@ -73,7 +75,7 @@ _HELPERS_BY_INSTRUMENT: dict[str, tuple[str, ...]] = {
     "modulo_runs_active": ("run_started", "run_finished"),
     "modulo_hitl_reviews_total": ("record_hitl_review",),
     "modulo_hitl_review_time_seconds": ("record_hitl_review_time",),
-    "modulo_hitl_reviews_active": ("hitl_review_started", "hitl_review_finished"),
+    "modulo_hitl_reviews_active": ("set_hitl_reviews_active",),
     "modulo_hitl_claim_tokens_total": ("record_hitl_claim_token",),
     "modulo_cost_usd_total": ("record_cost_usd",),
     "modulo_llm_tokens_total": ("record_llm_tokens",),
@@ -281,6 +283,17 @@ def _queried_instrument_names() -> set[str]:
     return backing
 
 
+def _calls_helper(source: str, helpers: tuple[str, ...]) -> bool:
+    """True when *source* contains a real CALL to one of *helpers*.
+
+    A substring check is not enough: ``from ... import record_pipeline_run``
+    mentions the helper but never calls it, so a dead import would satisfy the
+    oracle while the instrument emits nothing. Require the call shape
+    ``helper(`` (optionally spaced), which an import line does not satisfy.
+    """
+    return any(re.search(rf"\b{re.escape(helper)}\s*\(", source) for helper in helpers)
+
+
 def test_every_queried_instrument_has_a_production_call_site() -> None:
     """A metric a panel or SLO queries must be emitted by real production code.
 
@@ -309,11 +322,58 @@ def test_every_queried_instrument_has_a_production_call_site() -> None:
                 missing.append(f"  {spec.name}: emitted_at module does not exist: {module} ({path})")
                 continue
             source = path.read_text(encoding="utf-8")
-            if any(helper in source for helper in helpers):
+            if _calls_helper(source, helpers):
                 resolved = True
         if not resolved:
             missing.append(f"  {spec.name}: none of {helpers} is called in {spec.emitted_at}")
     assert not missing, "a dashboard/SLO-queried instrument has no production call site:\n" + "\n".join(missing)
+
+
+def test_the_call_site_check_requires_a_call_not_a_merely_imported_name() -> None:
+    """A dead import must not satisfy the oracle (FAR-2704 gate).
+
+    The check used to be ``helper in source``, so
+    ``from farna.otel_bridge.export import record_pipeline_run`` alone passed
+    while nothing called it. Deleting the call while keeping the import must
+    now fail.
+    """
+    imported_only = "from farna.otel_bridge.export import record_pipeline_run\n"
+    called = imported_only + "\nrecord_pipeline_run(pipeline_name='p', status='ok', duration_seconds=1.0)\n"
+
+    assert _calls_helper(called, ("record_pipeline_run",)) is True
+    assert _calls_helper(imported_only, ("record_pipeline_run",)) is False
+
+
+def test_the_oracle_fails_when_the_call_is_deleted_but_the_import_remains(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """End-to-end proof through the oracle's own assertion (FAR-2704 gate).
+
+    ``_resolve_module_file`` is pointed at a temporary module, so the test
+    proves the ORACLE fails on an import-only call site (rather than only the
+    ``_calls_helper`` predicate).
+    """
+    module = tmp_path / "fake_emit_site.py"
+    module.write_text("from farna.otel_bridge.export import record_pipeline_run\n", encoding="utf-8")
+    spec = INSTRUMENT_REGISTRY[0].__class__(
+        name="modulo_pipeline_duration_seconds",
+        kind="histogram",
+        unit="s",
+        description="temporary fake spec",
+        labels=("span_name",),
+        emitted_at=("fake.emit.site",),
+    )
+    this_module = sys.modules[__name__]
+    monkeypatch.setattr(this_module, "INSTRUMENT_REGISTRY", (spec,))
+    monkeypatch.setattr(this_module, "_resolve_module_file", lambda _dotted: module)
+    monkeypatch.setattr(this_module, "_queried_instrument_names", lambda: {"modulo_pipeline_duration_seconds"})
+
+    with pytest.raises(AssertionError, match="no production call site"):
+        test_every_queried_instrument_has_a_production_call_site()
+
+    module.write_text(
+        "from farna.otel_bridge.export import record_pipeline_run\n\nrecord_pipeline_run(pipeline_name='p', status='ok', duration_seconds=1.0)\n",
+        encoding="utf-8",
+    )
+    test_every_queried_instrument_has_a_production_call_site()  # must NOT raise
 
 
 # ---------------------------------------------------------------------------

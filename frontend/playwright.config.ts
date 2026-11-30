@@ -24,6 +24,14 @@ if (target === 'staging') {
   workers = 2
 }
 
+// FAR-2704: global setup performs the run's ONE real login for a non-local
+// target and writes this file. The `smoke` project restores it, so no @smoke
+// test performs a second authentication write on the 15-minute probe (a second
+// login per test used to be 3 real logins per probe run). A local run writes no
+// file - global setup returns before login - so its smoke tests keep the mock
+// session helper (`authenticateSmoke`).
+const smokeStorageState = target === 'local' ? undefined : 'storageState-staging.json'
+
 export default defineConfig({
   testDir: './tests/e2e',
   retries: target !== 'local' ? 2 : 0,
@@ -84,7 +92,7 @@ export default defineConfig({
     // request volume) against a degraded target, and a probe's job is to
     // REPORT a failure fast, not to hide a flake. `full` keeps the suite-wide
     // retry policy above; `--retries` still overrides on the CLI.
-    { name: 'smoke', grep: /@smoke/, retries: 0 },
+    { name: 'smoke', grep: /@smoke/, retries: 0, use: { storageState: smokeStorageState } },
     { name: 'full', grepInvert: /@smoke/ },
   ],
   webServer: !noServer && target === 'local' ? {

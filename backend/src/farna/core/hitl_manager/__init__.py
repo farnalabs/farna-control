@@ -50,13 +50,12 @@ from farna.db.models.hitl_claim import HitlClaim
 from farna.db.models.pipeline import Pipeline
 from farna.db.models.run import Run
 from farna.db.models.team_membership import TeamMembership
-from farna.lifecycle import HITL_ACTIONABLE_RUN_STATUSES, HITL_CLAIMABLE_RUN_STATUSES
+from farna.lifecycle import HITL_ACTIONABLE_RUN_STATUSES, HITL_CLAIMABLE_RUN_STATUSES, TERMINAL_STATUSES
 from farna.otel_bridge.export import (
-    hitl_review_finished,
-    hitl_review_started,
     record_hitl_claim_token,
     record_hitl_review,
     record_hitl_review_time,
+    set_hitl_reviews_active,
 )
 from farna.settings import HITL_CLAIM_TTL_SECONDS
 
@@ -329,8 +328,48 @@ class HITLManager:
         # replay, which must not double count).
         metric_name = await self._pipeline_name_for_metrics(session, pipeline_id=pipeline_id, org_id=org_id)
         record_hitl_review(pipeline_name=metric_name, hitl_status="reached")
-        hitl_review_started(pipeline_name=metric_name)
+        await self.sync_active_gauge(session, org_id=org_id, pipeline_id=pipeline_id, pipeline_name=metric_name)
         return gate
+
+    async def sync_active_gauge(
+        self,
+        session: AsyncSession,
+        *,
+        org_id: uuid.UUID,
+        pipeline_id: uuid.UUID,
+        pipeline_name: str | None = None,
+    ) -> None:
+        """Publish the pending-gates gauge from a DATABASE count (FAR-2704).
+
+        The gauge is an absolute level, not a process-local counter: a gate is
+        "awaiting a human" while it is undecided and its run is not terminal.
+        Deriving it from the database at each transition means every process
+        publishes the same count, and an expired review, a supersede and a run
+        cancellation all bring it back down instead of leaking a +1 forever.
+        Failure-isolated: a metrics problem never blocks a transition.
+        """
+        try:
+            name = pipeline_name or await self._pipeline_name_for_metrics(session, pipeline_id=pipeline_id, org_id=org_id)
+            result = await session.execute(
+                select(func.count())
+                .select_from(HitlClaim)
+                .join(Run, Run.id == HitlClaim.run_id)
+                .where(
+                    HitlClaim.organisation_id == org_id,
+                    HitlClaim.pipeline_id == pipeline_id,
+                    HitlClaim.decision.is_(None),
+                    Run.status.not_in(TERMINAL_STATUSES),
+                )
+            )
+            set_hitl_reviews_active(pipeline_name=name, active=int(result.scalar_one() or 0))
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            _log.debug(
+                "hitl_manager.active_gauge_refresh_failed",
+                extra={"pipeline_id": str(pipeline_id)},
+                exc_info=True,
+            )
 
     @staticmethod
     async def _pipeline_name_for_metrics(session: AsyncSession, *, pipeline_id: uuid.UUID, org_id: uuid.UUID) -> str:
@@ -1029,6 +1068,13 @@ class HITLManager:
             pipeline_name = await self._pipeline_name_for_metrics(session, pipeline_id=pipeline_id, org_id=org_id) if pipeline_id is not None else "unknown"
             record_hitl_claim_token(pipeline_name=pipeline_name, status="expired")
             expired.append({"run_id": row.run_id, "review_id": row.review_id})
+        # FAR-2704: re-derive the pending-gates level from the database after the
+        # expiry pass (distinct pipelines only). An expired CLAIM leaves the gate
+        # pending; an expired REVIEW that cancelled its run does not, so the
+        # absolute count is what brings the gauge back down.
+        expired_pipeline_ids: set[uuid.UUID] = {row.pipeline_id for row in rows if isinstance(getattr(row, "pipeline_id", None), uuid.UUID)}
+        for pipeline_id in expired_pipeline_ids:
+            await self.sync_active_gauge(session, org_id=org_id, pipeline_id=pipeline_id)
         return expired
 
     # ------------------------------------------------------------------
@@ -1303,7 +1349,7 @@ class HITLManager:
         if isinstance(fired_at, datetime):
             fired_utc = fired_at if fired_at.tzinfo is not None else fired_at.replace(tzinfo=UTC)
             record_hitl_review_time(pipeline_name=metric_name, seconds=max((now - fired_utc).total_seconds(), 0.0))
-        hitl_review_finished(pipeline_name=metric_name)
+        await self.sync_active_gauge(session, org_id=org_id, pipeline_id=gate.pipeline_id, pipeline_name=metric_name)
         return gate
 
     @staticmethod

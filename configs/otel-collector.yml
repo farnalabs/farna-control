@@ -1,6 +1,13 @@
 receivers:
   otlp:
     protocols:
+      # FAR-2704: BOTH transports. The SDK exporters in this repo are the
+      # HTTP/protobuf ones (`OTLPSpanExporter` / `OTLPMetricExporter` from
+      # `opentelemetry-exporter-otlp-proto-http`), so they POST to port 4318
+      # with `/v1/traces` / `/v1/metrics`. With only `grpc:` enabled every
+      # export was refused at the receiver and no span or metric ever arrived.
+      http:
+        endpoint: 0.0.0.0:4318
       grpc:
         endpoint: 0.0.0.0:4317
 
