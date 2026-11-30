@@ -1338,6 +1338,10 @@ class _F6aMockSession:
     def begin(self) -> _F6aMockBegin:
         return self.begin_cm
 
+    def in_transaction(self) -> bool:
+        """``set_rls_*`` (the background grant) runs inside ``session.begin()``."""
+        return True
+
     def get_bind(self) -> Any:
         return self._get_bind()
 
