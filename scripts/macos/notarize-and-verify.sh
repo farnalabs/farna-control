@@ -51,6 +51,10 @@ IDENTITY_OUT=""
 EVIDENCE=""
 SUBMISSION_OUT=""
 EXIT_PENDING=3
+# Apple's own spelling of a submission that is still being processed. It is
+# both compared against and stamped into the submission record, so it is
+# defined once here (FAR-366).
+readonly STATUS_IN_PROGRESS="In Progress"
 
 usage() {
   cat >&2 <<'USAGE'
@@ -313,7 +317,7 @@ wait_timed_out() {
 poll_submission() {
   local deadline remaining nap info_exit polled
   deadline=$(($(date -u +%s) + POLL_BUDGET))
-  while [[ -z "$status" || "$status" == "In Progress" ]]; do
+  while [[ -z "$status" || "$status" == "$STATUS_IN_PROGRESS" ]]; do
     remaining=$((deadline - $(date -u +%s)))
     if [[ "$remaining" -le 0 ]]; then
       return 0
@@ -389,7 +393,7 @@ if [[ "$submit_exit" -ne 0 ]]; then
   if wait_timed_out && [[ -n "$submission_id" ]]; then
     # The status is PENDING, not unknown: Apple holds the upload under this id
     # and is still processing it. Poll it towards a verdict within the budget.
-    [[ -n "$status" && "$status" != "In Progress" ]] || status="In Progress"
+    [[ -n "$status" && "$status" != "$STATUS_IN_PROGRESS" ]] || status="$STATUS_IN_PROGRESS"
     write_submission_record pending "$submission_id" "$status"
     log "notarytool --wait timed out with submission $submission_id still processing; polling notarytool info for up to ${POLL_BUDGET}s"
     poll_submission
@@ -402,8 +406,8 @@ fi
 # 3. Still processing when the budget ran out: a distinct PENDING outcome. It is
 #    not a success (no ticket exists yet) and not a failure (Apple may still
 #    accept it). The caller decides; the submission id is the hand-off.
-if [[ -z "$status" || "$status" == "In Progress" ]]; then
-  status="In Progress"
+if [[ -z "$status" || "$status" == "$STATUS_IN_PROGRESS" ]]; then
+  status="$STATUS_IN_PROGRESS"
   verify_post_submit_identity
   write_submission_record pending "$submission_id" "$status"
   write_evidence pending
