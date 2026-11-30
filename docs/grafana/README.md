@@ -2,25 +2,21 @@
 
 Pre-built Grafana dashboards for Farna Control's OpenTelemetry metrics. These provide observability into pipeline performance, human-in-the-loop review workflow, and LLM cost tracking.
 
-> **Known gap (re-verified 2026-10-15):** the shipped collector config
-> (`configs/otel-collector.yml`) has **no `traces` pipeline and no spanmetrics
-> connector** - only a `metrics` pipeline, so spans are not ingested at all. Even
-> if they were, the bridge (`backend/src/farna/otel_bridge/handler.py`) emits
-> spans named `modulo.pipeline.run` and `langgraph.chain/llm/tool.*`, not the
-> `pipeline.run` / `node.execute` names these dashboards filter on, with
-> `pipeline_id` / `organisation_id` truncated-hash attributes (there is no
-> `pipeline_name` attribute). None of the `modulo_runs_*` or `modulo_hitl_*`
-> instruments, and none of the two the cost dashboard queries
-> (`modulo_cost_usd_total`, `modulo_llm_tokens_total`), are emitted either.
-> (Sixteen *other* `modulo_cost_*` instruments **are** emitted, by
-> `backend/src/farna/core/cost_controller/breakdown/metrics.py` - ledger,
-> component and probe counters. They are not the ones these panels query, and
-> the collector's Prometheus exporter prefixes them a second time - see
-> [Metric prefix](#metric-prefix) below.)
-> Until a spanmetrics connector mapping the real span names (or equivalent
-> recording rules) is added, these panels show no data. The attribute and
-> metric tables below describe what the dashboards query, not what the
-> current pipeline exports.
+> **Status (FAR-2704):** every metric these panels use is declared in
+> `farna.otel_bridge.export.INSTRUMENT_REGISTRY`, emitted by the call site the
+> spec names in `emitted_at` (bridge, `core/hitl_manager`, `core/cost_controller`,
+> the run-claim path), and checked by
+> `backend/tests/architecture/test_dashboard_instruments.py`. The oracle also
+> recomputes the EXPORTED series names from `configs/otel-collector.yml` and
+> fails on a mismatch, so a panel can neither query an undeclared metric nor one
+> the collector renames.
+>
+> The bundled collector config (`configs/otel-collector.yml`) has no `traces`
+> pipeline, so span ingestion remains opt-in and unimplemented here; the
+> dashboards are fed by metrics, not spans. Metrics ARE exported when both
+> `FARNA_CONTROL_TELEMETRY_ENABLED=true` (the master switch) and
+> `FARNA_CONTROL_OTLP_TRACES_ENDPOINT` name a collector. The endpoint alone does
+> not install the `MeterProvider`.
 
 ## Prerequisites
 
@@ -43,7 +39,10 @@ the one-line generation command.
 
 `docker-compose.local.yml` mounts `configs/grafana/dashboards/` (provider `Farna Control`,
 folder `Farna Control`, `editable: false`) into Grafana and `configs/grafana/datasources/` as the
-default Prometheus datasource. The JSON files in `configs/grafana/dashboards/` are
+default Prometheus datasource (uid `prometheus`, which the SLO rules address). Prometheus
+mounts `configs/prometheus.yml`, which scrapes the collector's prometheus endpoint
+(`otel-collector:8889`) - without that job the stack provisions dashboards over an
+empty database. The JSON files in `configs/grafana/dashboards/` are
 currently byte-identical copies of the ones in this directory, so Grafana's provisioned
 copy does not pick up an edit made only here: change the file in
 `configs/grafana/dashboards/` (or change both). Grafana is on <http://localhost:3000>
@@ -122,7 +121,7 @@ Expected metrics:
 |---|---|---|
 | `cost_org_id` | Cost metrics | Variable filter, org breakdown |
 | `cost_pipeline_id` | Cost metrics | Variable filter, pipeline breakdown |
-| `cost_model_id` | Cost metrics | Variable filter, model breakdown |
+| `cost_model_id` | Token metrics: the model name. Cost metrics: a CURATED cost-component key (`llm_tokens`, `sandbox_infra`, ...) | Variable filter, breakdown |
 | `llm_type` (`"input"` / `"output"`) | Token metrics | Input vs output split |
 
 Expected metrics:
@@ -196,11 +195,15 @@ Replace `"type": "prometheus"` with your data source type (e.g. `"mimir"`, `"vic
 
 If your OTel collector uses a different metric prefix (e.g. `acme_modulo_` instead of `modulo_`), replace all occurrences.
 
-Watch for the exporter's own `namespace:` option. The bundled collector sets
-`namespace: modulo` in its Prometheus exporter, so the application instruments
-already prefixed `modulo_` (for example `modulo_errors_total`) are exported to
-Prometheus **double-prefixed** as `modulo_modulo_errors_total`. Query the name your
-scraped series actually carries; `modulo_errors_total` on its own returns nothing.
+The bundled collector (`configs/otel-collector.yml`) sets **no** `namespace:`
+and `add_metric_suffixes: false`, deliberately. Every application instrument is
+already `modulo_`-prefixed, so a `namespace: modulo` would export it
+double-prefixed as `modulo_modulo_*` - and every panel, which queries
+`modulo_*`, would read "No data" while the pipeline looked healthy. With the
+shipped config the Prometheus series name IS the instrument name (plus
+`_bucket` / `_sum` / `_count` for a histogram). If you add a namespace to your
+own collector, rewrite every query accordingly; the architecture oracle derives
+the names from the collector file so a mismatch fails CI.
 
 ## Notes
 

@@ -53,12 +53,14 @@ class _PipelineRowWithoutRunContextDefaults(_PipelineRow):
     The save-time terminal-verdict gate must read the column defensively
     (``getattr(..., None)``) so an absent attribute cannot turn a structural
     HITL denial into ``server_error``.
+
+    ``_PipelineRow`` models the real column now, so the subclass has to drop
+    the attribute again; inheriting it would make this double indistinguishable
+    from a real row and stop the test exercising the fallback.
     """
 
     def __init__(self) -> None:
         super().__init__()
-        # The base double now models the column; this one must genuinely not
-        # have it, or the test asserts the base attribute back into existence.
         del self.run_context_defaults
 
 

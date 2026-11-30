@@ -88,6 +88,7 @@ const AdminEvidenceRedactionView = () => import('../views/AdminEvidenceRedaction
 const ComplianceEvidenceIndexView = () => import('../views/ComplianceEvidenceIndexView.vue')
 const AdminModelBackendsView = () => import('../views/AdminModelBackendsView.vue')
 const AdminOrgSettingsView = () => import('../views/AdminOrgSettingsView.vue')
+const AdminAirGapView = () => import('../views/AdminAirGapView.vue')
 const AdminRunRetentionView = () => import('../views/AdminRunRetentionView.vue')
 const NotificationsPage = () => import('../views/NotificationsPage.vue')
 const MyProfileView = () => import('../views/MyProfileView.vue')
@@ -476,6 +477,13 @@ const router = createRouter({
       path: '/admin/org',
       name: 'admin-org',
       component: AdminOrgSettingsView,
+    },
+    {
+      // FAR-1784: read-only air-gap readiness. Meta (breadcrumb, roles) hydrates
+      // from the manifest entry like the sibling admin routes.
+      path: '/admin/air-gap',
+      name: 'admin-air-gap',
+      component: AdminAirGapView,
     },
     {
       path: '/admin/run-retention',

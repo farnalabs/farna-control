@@ -34,9 +34,10 @@ given its own clamped helper instead.
 
 import logging
 import uuid
+from collections.abc import Collection
 from typing import Any, Required, TypedDict, Unpack
 
-from sqlalchemy import false, func, select, update
+from sqlalchemy import false, func, or_, select, update
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.sql.elements import ColumnElement
@@ -137,6 +138,7 @@ def _build_list_conditions(
     source: str | None,
     excluded_tiers: list[str] | None,
     team_id: uuid.UUID | None = None,
+    air_gap_connector_types: Collection[str] | None = None,
 ) -> list[ColumnElement[bool]]:
     """Build the WHERE predicates shared by the cursor and offset list paths.
 
@@ -163,6 +165,21 @@ def _build_list_conditions(
     reads team B's team-private rows unless the caller's team is applied here
     explicitly. ``None`` (JWT / org-wide key) adds nothing, so org-wide callers
     see every live row exactly as before.
+
+    ``air_gap_connector_types`` (FAR-1784) is the curated set of in-perimeter
+    connector types the listing service passes on EVERY listing request while
+    air-gap mode is on. When supplied, org ``integration`` rows are narrowed in
+    SQL to that set BEFORE the COUNT and the page are built, so ``total`` /
+    ``has_more`` / pagination stay exact; a row with no ``connector_type``
+    cannot prove capability and is excluded. The predicate keys on
+    ``content_json["connector_type"].as_string()`` — the dialect-correct
+    extraction (``->>`` on PostgreSQL ``jsonb`` and ``JSON_EXTRACT`` on the
+    SQLite test backend) — and is scoped to ``primitive_type='integration'``
+    rows, so a general or mixed-type request never hides another type yet still
+    cannot leak a cloud integration. ``None`` (the default, i.e. off mode)
+    emits nothing, so off mode is byte-identical. The set is passed as an
+    argument, not imported, so this module keeps its dependency-free leaf
+    contract with ``farna.core``.
     """
     tiers = ["in_dev"] if excluded_tiers is None else excluded_tiers
 
@@ -183,6 +200,14 @@ def _build_list_conditions(
         conditions.append(LibraryPrimitive.primitive_type.in_(primitive_types))
     elif primitive_type is not None:
         conditions.append(LibraryPrimitive.primitive_type == primitive_type)
+
+    if air_gap_connector_types is not None:
+        # Scoped to integration rows: a non-integration row has no
+        # ``connector_type`` and must not be required to prove one, so a
+        # general catalogue request (no type filter) or a search still returns
+        # every non-integration row while hiding cloud integrations.
+        capable_connector_types = LibraryPrimitive.content_json["connector_type"].as_string().in_(air_gap_connector_types)
+        conditions.append(or_(LibraryPrimitive.primitive_type != "integration", capable_connector_types))
 
     if search is not None and search.strip():
         term = f"%{search.strip()}%"
@@ -281,6 +306,7 @@ async def list_library_primitives(
     cursor: str | None = None,
     excluded_tiers: list[str] | None = None,
     team_id: uuid.UUID | None = None,
+    air_gap_connector_types: Collection[str] | None = None,
 ) -> PageResult[LibraryPrimitive]:
     """List the caller's library primitives.
 
@@ -305,6 +331,7 @@ async def list_library_primitives(
         source=source,
         excluded_tiers=excluded_tiers,
         team_id=team_id,
+        air_gap_connector_types=air_gap_connector_types,
     )
 
     if cursor is not None:

@@ -54,6 +54,7 @@ from farna.api.mcp_tools._patch_surface import (
 )
 from farna.api.middleware.sensitive_mask import mask_pipeline_graph_node
 from farna.api.run_scope import team_boundary_blocked
+from farna.core.library_service import AirGapIntegrationImportError
 from farna.core.library_service.primitive_types import PRIMITIVE_TYPES
 from farna.core.mcp.scope_validator import MCPAuthorizationError
 
@@ -87,6 +88,11 @@ async def copy_library_primitive(
             result = await library_copy_to_adapt(s, org_id, pid, via_mcp=False)
         except LookupError:
             return {"error": "not_found", "primitive_id": primitive_id}
+        except AirGapIntegrationImportError as exc:
+            # FAR-1784: an air-gap refusal is a policy decision, not a server
+            # fault — surface it as a distinct, branchable refusal code with
+            # the refusal text instead of the generic server_error arm.
+            return {"error": "air_gap_refused", "detail": str(exc)}
         except ProgrammingError:
             _log.exception("copy_library_primitive failed")
             return {"error": "migration_required", "detail": _MSG_DB_MIGRATION_REQUIRED}

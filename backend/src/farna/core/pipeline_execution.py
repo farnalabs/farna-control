@@ -1761,7 +1761,42 @@ async def fail_run_terminal(
         # them all. The fenced write above landed, so the outcome is ours
         # (a fence loss returns ``ok=False`` above and never reaches here).
         await _close_attempt_for_terminal_row(aeng, run_id, org_id, status="failed", error_code=error_code)
+        # FAR-2704: this raw writer never runs ``finalize_cost``, so without an
+        # explicit emission a run it terminalises is invisible to the
+        # error-ratio SLO and never re-derives the pending-HITL gauge. Covers
+        # every one of this function's 11 call sites; the emission is
+        # idempotent per run id, so a later re-finalise of the same row does
+        # not double count.
+        await _emit_terminal_run_telemetry(aeng, run_id, org_id, status="failed")
     return ok
+
+
+async def _emit_terminal_run_telemetry(
+    aeng: AsyncEngine,
+    run_id: str,
+    org_id: str,
+    *,
+    status: str | None = None,
+) -> None:
+    """Post-commit SLO telemetry for a run a raw writer terminalised (FAR-2704).
+
+    Opens its own session (the terminal write above has already committed) and
+    is FAIL-OPEN: a metric must never resurrect a failure on a path whose whole
+    purpose is to end the run quietly.
+    """
+    try:
+        from farna.core.cost_controller.finalize import emit_terminal_run_telemetry_for_id
+
+        await emit_terminal_run_telemetry_for_id(
+            engine_session_factory(aeng),
+            uuid.UUID(str(run_id)),
+            uuid.UUID(str(org_id)),
+            status=status,
+        )
+    except asyncio.CancelledError:
+        raise
+    except Exception:
+        _log.warning("pipeline_execution.terminal_run_telemetry_failed run=%s", run_id, exc_info=True)
 
 
 #: FAR-1831: the closed HITL gate-decision action vocabulary a committed
