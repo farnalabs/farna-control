@@ -18,6 +18,7 @@ Covers:
 from __future__ import annotations
 
 import ast
+import uuid
 from pathlib import Path
 
 import pytest
@@ -47,11 +48,16 @@ _TRIGGER_CONFIG_SOURCES: tuple[str, ...] = (
     "core/trigger_engine/agent_signal.py",
     "core/trigger_engine/slack_app_mention.py",
     "core/trigger_engine/tracker_intake.py",
+    "core/trigger_engine/work_selector.py",
     "core/trigger_streak.py",
 )
 
 #: Local variable names bound to a trigger's ``config_json`` at the read sites.
-_CONFIG_VAR_NAMES: frozenset[str] = frozenset({"cfg", "config"})
+#: ``config_json`` is the parameter name ``work_selector.parse_work_selector``
+#: takes (it reads ``config_json.get("work_selector")``), so omitting it left the
+#: selector's key invisible to this drift scan — exactly how ``work_selector``
+#: stayed out of both recognised-key sets while every sync test passed.
+_CONFIG_VAR_NAMES: frozenset[str] = frozenset({"cfg", "config", "config_json"})
 
 
 def _module_string_constants(tree: ast.Module) -> dict[str, str]:
@@ -176,6 +182,27 @@ class TestValidateTriggerConfigKeys:
         with pytest.raises(HTTPException) as exc_info:
             _validate_trigger_config_keys({"events": ["push"]})
         assert "null" in exc_info.value.detail.lower()
+
+
+class TestWorkSelectorConfigKeyAccepted:
+    """FAR-2931 — the cron work-selector block passes the write-time key gate.
+
+    The read-site drift scan above catches a missing key only when it is fed the
+    right source file/variable; this pins the acceptance directly.
+    """
+
+    def test_work_selector_key_accepted(self) -> None:
+        block = {
+            "kind": "linear",
+            "connector_instance_id": str(uuid.uuid4()),
+            "poll_query": "issues",
+            "wip_limit": 3,
+        }
+        assert _validate_trigger_config_keys({"work_selector": block}) is None
+
+    def test_work_selector_key_accepted_in_merged_config(self) -> None:
+        merged = _merge_trigger_config({}, {"work_selector": {"kind": "jira"}})
+        assert _validate_trigger_config_keys(merged, context="merged config_json") is None
 
 
 class TestMergeTriggerConfigNoneRemoval:

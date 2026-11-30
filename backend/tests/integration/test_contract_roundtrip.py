@@ -78,6 +78,11 @@ from farna.auth.jwt import create_access_token
 pytestmark = [pytest.mark.integration, pytest.mark.transport_allow_live_http]
 
 _VALID_32 = "a" * 32
+
+#: Sentinel returned by ``_ts_operation_response_type`` when a route's success
+#: response is emitted inline (``{ [key: string]: unknown; }``) rather than as a
+#: named ``components["schemas"]`` type - e.g. a handler annotated ``dict[str, Any]``.
+INLINE_RESPONSE_TYPE = "__inline_response__"
 _REPO_ROOT = Path(__file__).resolve().parents[3]
 _SCHEMA_TS = _REPO_ROOT / "frontend" / "src" / "lib" / "api" / "schema.ts"
 _ROUNDTRIP_BASELINE = Path(__file__).resolve().parents[1] / "architecture" / "contract_roundtrip_baseline.json"
@@ -311,6 +316,20 @@ CONTRACT_SAMPLED_ROUTES: tuple[dict[str, str], ...] = (
         "method": "get",
         "operation_id": "get_collection_update_endpoint_api_v1_libraries_collections__primitive_id__installs__install_id__update_get",
     },
+    # ``/api/v1/runs/{run_id}/rerun`` is a LIVE sample (``_RERUN_ROUTE_PATH`` in
+    # ``SAMPLED_ROUTES``) after merging main, so it must not also appear here -
+    # the two sample sets are disjoint
+    # (``test_the_two_sample_sets_are_not_conflated``).
+    {
+        "path": "/api/v1/runs",
+        "method": "post",
+        "operation_id": "trigger_run_api_v1_runs_post",
+    },
+    {
+        "path": "/api/v1/triggers/{trigger_id}/test",
+        "method": "post",
+        "operation_id": "test_trigger_api_v1_triggers__trigger_id__test_post",
+    },
     {
         # FAR-2800 changed ``get_system_map_overview_endpoint`` (a 400 -> 422
         # on mutually exclusive revision_id/at). The live case needs a
@@ -369,6 +388,16 @@ CONTRACT_SAMPLED_ROUTES: tuple[dict[str, str], ...] = (
         "method": "post",
         "operation_id": "receive_tracker_event_api_v1_triggers__trigger_id__tracker__provider__post",
         "status": "202",
+    },
+    {
+        # The hostile-node-id fix changed ``upload_zip_and_analyse_endpoint``
+        # (the decompressed-size cap now maps a bad archive to 400). A live call
+        # needs a real multipart .modulo.zip upload plus seeded org state, so the
+        # response wire shape is pinned deterministically against
+        # ``ImportBundleResponse``.
+        "path": "/api/v1/libraries/import/upload-zip",
+        "method": "post",
+        "operation_id": "upload_zip_and_analyse_endpoint_api_v1_libraries_import_upload_zip_post",
     },
 )
 
@@ -512,6 +541,21 @@ SAMPLE_PAYLOADS: dict[str, Any] = {
         "current_version": "1.0",
         "available_version": None,
         "available_version_id": None,
+    },
+    "/api/v1/runs": {
+        "run_id": "00000000-0000-0000-0000-000000000010",
+        "status": "pending",
+        "pipeline_id": "00000000-0000-0000-0000-000000000011",
+        "langgraph_thread_id": "contract-roundtrip-thread",
+        "child_runs_cost_usd": "0.000000",
+        "child_runs_count": 0,
+        "aggregate_cost_usd": "0.000000",
+        "gate_fired": False,
+    },
+    "/api/v1/triggers/{trigger_id}/test": {
+        "event_id": "00000000-0000-0000-0000-000000000010",
+        "run_id": None,
+        "status": "test_event_created",
     },
     "/api/v1/libraries/{primitive_id}/create-pipeline": {
         "id": "00000000-0000-0000-0000-000000000010",
@@ -762,6 +806,19 @@ SAMPLE_PAYLOADS: dict[str, Any] = {
         "total": 1,
         "page": 1,
         "page_size": 20,
+    },
+    # The changed upload handler returns the analysis of the extracted bundle.
+    # ``pipeline_name`` and ``bundle_json`` are the required wire keys the
+    # generated frontend type marks non-optional; the rest default to empty.
+    "/api/v1/libraries/import/upload-zip": {
+        "warnings": [],
+        "pipeline_name": "Imported pipeline",
+        "bundle_json": "{}",
+        "resolved_schemas": [],
+        "resolved_connectors": [],
+        "resolved_model_backends": [],
+        "name_conflicts": [],
+        "available_teams": [],
     },
     "/api/v1/connectors/types": {
         "items": [{"id": "github", "display_name": "Github"}],
@@ -1030,8 +1087,53 @@ def _ts_operation_response_type(text: str, operation_id: str) -> str | None:
     responses_start = window.find("responses: {")
     if responses_start < 0:
         return None
-    match = re.search(r'"application/json": components\["schemas"\]\["([^"]+)"\]', window[responses_start:])
-    return match.group(1) if match else None
+    response_window = window[responses_start:]
+    success_match = re.search(r"\n\s{12}2\d\d: \{(?P<body>.*?)(?=\n\s{12}\d{3}: \{|\n\s{8}\},)", response_window, re.DOTALL)
+    response_window = success_match.group("body") if success_match else response_window
+    match = re.search(r'"application/json": components\["schemas"\]\["([^"]+)"\]', response_window)
+    if match:
+        return match.group(1)
+    if '"application/json": {' in response_window:
+        return INLINE_RESPONSE_TYPE
+    return None
+
+
+def _ts_inline_response_expression(text: str, operation_id: str) -> str:
+    """Return the literal inline response type expression for *operation_id*.
+
+    A route that returns ``dict[str, Any]`` (e.g. ``test_trigger``) publishes an
+    inline ``{ [key: string]: unknown; }`` object rather than a named schema.
+    ``frontend_wire_mismatches`` treats a bare ``{...}`` expression as a
+    free-form object, so sampling such a route proves its status/shape without
+    demanding a named model the generator never emits.
+    """
+    start = text.find(f"    {operation_id}: {{")
+    if start < 0:
+        return "{}"
+    block_end = re.search(r"\n    (?=\S)", text[start + 1 :])
+    end = start + 1 + block_end.start() if block_end else len(text)
+    window = text[start:end]
+    responses_start = window.find("responses: {")
+    if responses_start < 0:
+        return "{}"
+    success_match = re.search(r"\n\s{12}2\d\d: \{(?P<body>.*?)(?=\n\s{12}\d{3}: \{|\n\s{8}\},)", window[responses_start:], re.DOTALL)
+    response_window = success_match.group("body") if success_match else window[responses_start:]
+    marker = response_window.find('"application/json": ')
+    if marker < 0:
+        return "{}"
+    brace = response_window.find("{", marker)
+    if brace < 0:
+        return "{}"
+    depth = 0
+    for index in range(brace, len(response_window)):
+        char = response_window[index]
+        if char == "{":
+            depth += 1
+        elif char == "}":
+            depth -= 1
+            if depth == 0:
+                return response_window[brace : index + 1]
+    return "{}"
 
 
 def _ts_type_body(text: str, type_name: str) -> str | None:
@@ -1507,9 +1609,10 @@ def test_sampled_routes_have_a_generated_frontend_type() -> None:
                 f"{sample['method'].upper()} {sample['path']}: operationId is {operation.get('operationId')!r}, the sample expects {sample['operation_id']!r}",
             )
             continue
-        if _ts_operation_response_type(text, sample["operation_id"]) is None:
+        response_type = _ts_operation_response_type(text, sample["operation_id"])
+        if response_type is None:
             problems.append(
-                f"{sample['operation_id']}: no named frontend type in {_SCHEMA_TS.name} (regenerate it with the pinned generator)",
+                f"{sample['operation_id']}: no response type in {_SCHEMA_TS.name} (regenerate it with the pinned generator)",
             )
 
     assert not problems, "\n".join(problems)
@@ -1719,7 +1822,11 @@ def test_generated_frontend_types_accept_the_sample_payloads() -> None:
     for sample in ALL_SAMPLED_ROUTES:
         type_name = _ts_operation_response_type(text, sample["operation_id"])
         if type_name is None:
-            problems.append(f"{sample['operation_id']}: no named generated frontend type")
+            problems.append(f"{sample['operation_id']}: no response type in {_SCHEMA_TS.name}")
+            continue
+        if type_name == INLINE_RESPONSE_TYPE:
+            expression = _ts_inline_response_expression(text, sample["operation_id"])
+            problems.extend(f"{sample['operation_id']}: {problem}" for problem in frontend_wire_mismatches(text, expression, SAMPLE_PAYLOADS[sample["path"]]))
             continue
         # A list route's generated response type is ``components["schemas"][X][]``;
         # ``_ts_operation_response_type`` returns the element name, so re-apply

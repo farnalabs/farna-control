@@ -247,6 +247,36 @@ def test_decode_principal_multiple_allowed_purposes() -> None:
     assert principal_refresh.username == "bob"
 
 
+def test_decode_principal_rejects_refresh_token_on_default_access_path() -> None:
+    """A refresh token must NOT be redeemable as a bearer access token.
+
+    ``decode_principal`` without ``allowed_purposes`` is the access-token
+    verifier (``get_current_user`` and friends). A refresh token carries a
+    ``purpose`` claim and a longer TTL; accepting it here would let a stolen
+    refresh credential drive the whole API for its full lifetime without ever
+    triggering the token-family rotation/theft detection it is supposed to.
+    """
+    token = create_refresh_token(
+        "alice",
+        _KEY,
+        organisation_id=_ORG,
+        account_id=_ACCOUNT,
+        org_role="admin",
+        token_family="f",
+        token_sequence=1,
+        client_kind="browser",
+    )
+    with pytest.raises(JWTError, match="purpose"):
+        decode_principal(token, _KEY)
+
+
+def test_decode_principal_rejects_ws_token_on_default_access_path() -> None:
+    """A WS-purpose token must not be accepted as a bearer access token either."""
+    token = create_ws_token("alice", _KEY, organisation_id=_ORG, account_id=_ACCOUNT, org_role="admin")
+    with pytest.raises(JWTError, match="purpose"):
+        decode_principal(token, _KEY)
+
+
 # ---------------------------------------------------------------------------
 # create_refresh_token / refresh_access_token
 # ---------------------------------------------------------------------------

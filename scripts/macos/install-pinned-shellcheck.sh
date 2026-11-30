@@ -66,12 +66,12 @@ sha256_digest() {
 verify_and_install_shellcheck() {
   local archive="$1" expected_sha256="$2" prefix="$3" version="$4" work_dir="$5"
   local actual candidate binary=''
-  if [ ! -s "$archive" ]; then
+  if [[ ! -s "$archive" ]]; then
     printf '::error::install-pinned-shellcheck: downloaded archive is missing or empty: %s\n' "$archive" >&2
     return 1
   fi
   actual="$(sha256_digest "$archive")"
-  if [ "$actual" != "$expected_sha256" ]; then
+  if [[ "$actual" != "$expected_sha256" ]]; then
     printf '::error::install-pinned-shellcheck: checksum verification failed (expected %s, got %s)\n' \
       "$expected_sha256" "$actual" >&2
     return 1
@@ -80,12 +80,12 @@ verify_and_install_shellcheck() {
   mkdir -p "$work_dir/unpacked"
   tar -xzf "$archive" -C "$work_dir/unpacked"
   for candidate in "$work_dir/unpacked/shellcheck-${version}/shellcheck" "$work_dir/unpacked/shellcheck"; do
-    if [ -f "$candidate" ]; then
+    if [[ -f "$candidate" ]]; then
       binary="$candidate"
       break
     fi
   done
-  if [ -z "$binary" ]; then
+  if [[ -z "$binary" ]]; then
     printf '::error::install-pinned-shellcheck: shellcheck binary not found in %s\n' "$archive" >&2
     return 1
   fi
@@ -107,7 +107,7 @@ download_verified() {
   local attempt=1 status curl_rc delay jitter retry_delay temporary status_file
   temporary="${destination}.part"
   rm -f -- "$temporary"
-  while [ "$attempt" -le "$SHELLCHECK_MAX_ATTEMPTS" ]; do
+  while [[ "$attempt" -le "$SHELLCHECK_MAX_ATTEMPTS" ]]; do
     status_file="${temporary}.status"
     printf 'download %s: attempt %s/%s\n' "$label" "$attempt" "$SHELLCHECK_MAX_ATTEMPTS" >&2
     set +e
@@ -117,7 +117,7 @@ download_verified() {
     set -e
     status="$(cat "$status_file" 2>/dev/null || true)"
     rm -f -- "$status_file"
-    if [ "$curl_rc" -eq 0 ]; then
+    if [[ "$curl_rc" -eq 0 ]]; then
       mv -- "$temporary" "$destination"
       printf 'download %s: saved %s\n' "$label" "$destination" >&2
       return 0
@@ -146,14 +146,14 @@ download_verified() {
         ;;
     esac
     rm -f -- "$temporary"
-    if [ "$attempt" -eq "$SHELLCHECK_MAX_ATTEMPTS" ]; then
+    if [[ "$attempt" -eq "$SHELLCHECK_MAX_ATTEMPTS" ]]; then
       printf '::error::download %s: exhausted %s attempts\n' "$label" "$SHELLCHECK_MAX_ATTEMPTS" >&2
       return 1
     fi
     delay=$((1 << (attempt - 1)))
     jitter=$((RANDOM % 3))
     retry_delay=$((delay + jitter))
-    if [ "$retry_delay" -gt 10 ]; then
+    if [[ "$retry_delay" -gt 10 ]]; then
       retry_delay=10
     fi
     printf 'download %s: retrying in %ss\n' "$label" "$retry_delay" >&2

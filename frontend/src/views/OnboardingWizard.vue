@@ -1,7 +1,13 @@
 <template>
   <div class="page-narrow">
-    <PageHeader :title="$t('views.OnboardingWizard.sdlc_onboarding')" :subtitle="$t('views.OnboardingWizard.guided_setup_wizard_mdash_connect_tools_infer_schemas_browse')" />
+    <PageHeader
+      :title="$t('views.OnboardingWizard.sdlc_onboarding')"
+      :subtitle="firstRunActive
+        ? $t('views.OnboardingWizard.first_run_page_subtitle')
+        : $t('views.OnboardingWizard.guided_setup_wizard_mdash_connect_tools_infer_schemas_browse')"
+    />
 
+    <template v-if="!firstRunActive">
     <div class="flex items-center justify-center gap-0">
       <template v-for="(_, i) in steps" :key="i">
         <div class="flex items-center">
@@ -38,6 +44,12 @@
             <span><strong>{{ s.title }}:</strong> {{ s.subtitle }}</span>
           </li>
         </ul>
+        <div class="mx-auto max-w-md space-y-2 pt-2">
+          <Button class="w-full" data-testid="onboarding-wizard-start-first-run" @click="enterFirstRun">
+            {{ $t('views.OnboardingWizard.first_run_cta') }}
+          </Button>
+          <p class="text-xs text-muted-foreground">{{ $t('views.OnboardingWizard.first_run_cta_hint') }}</p>
+        </div>
       </div>
 
       <!-- Step 1: Connect Tools -->
@@ -500,11 +512,242 @@
         </Button>
       </div>
     </div>
+    </template>
+
+    <!-- FAR-2842: first-run fast path. Pre-selected outcome, model backend only. -->
+    <BaseCard v-else padding="lg" elevation="sm">
+      <header class="mb-6">
+        <h2 class="text-xl font-semibold">{{ $t('views.OnboardingWizard.first_run_title') }}</h2>
+        <p class="mt-1 text-sm text-muted-foreground">{{ $t('views.OnboardingWizard.first_run_subtitle') }}</p>
+      </header>
+
+      <div v-if="modelBackendCheck === 'loading'" class="space-y-3 py-4" aria-hidden="true">
+        <SkeletonBlock height-class="h-16 w-full" />
+      </div>
+
+      <ErrorAlert
+        v-else-if="modelBackendCheck === 'error'"
+        :message="`${$t('views.OnboardingWizard.first_run_model_check_failed')}${modelBackendError ?? ''}`"
+        :on-retry="checkModelBackend"
+      />
+
+      <!-- The single prerequisite: a model backend, and nothing else. -->
+      <div
+        v-else-if="modelBackendCheck === 'missing'"
+        class="rounded-lg border border-warning/30 bg-warning/10 p-4 text-sm text-warning-text"
+        data-testid="onboarding-wizard-first-run-needs-backend"
+        aria-live="polite"
+      >
+        <p class="font-medium">{{ $t('views.OnboardingWizard.first_run_needs_backend_title') }}</p>
+        <p class="mt-1">{{ $t('views.OnboardingWizard.first_run_needs_backend_body') }}</p>
+        <div class="mt-3 flex flex-wrap items-center gap-3">
+          <router-link
+            :to="{ name: 'admin-model-backends' }"
+            data-testid="onboarding-wizard-first-run-add-backend"
+            class="rounded-lg border border-input bg-background px-4 py-2 text-sm font-medium hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+          >
+            {{ $t('views.OnboardingWizard.first_run_add_backend') }}
+          </router-link>
+          <Button variant="secondary" data-testid="onboarding-wizard-first-run-full-setup" @click="exitFirstRunToFullSetup">
+            {{ $t('views.OnboardingWizard.first_run_use_full_setup') }}
+          </Button>
+        </div>
+      </div>
+
+      <template v-else-if="modelBackendCheck === 'present'">
+        <!-- In flight: creating the pipeline, then running the agent. -->
+        <div
+          v-if="firstRunPhase === 'running'"
+          class="space-y-3 py-6 text-center"
+          data-testid="onboarding-wizard-first-run-running"
+          aria-live="polite"
+        >
+          <p class="text-sm font-medium">{{ firstRunRunningTitle }}</p>
+          <p class="text-sm text-muted-foreground">{{ firstRunRunningBody }}</p>
+          <router-link
+            v-if="firstRunRunId"
+            :to="{ name: 'run-detail', params: { id: firstRunRunId } }"
+            data-testid="onboarding-wizard-first-run-open-run"
+            class="inline-block text-sm text-primary-text underline"
+          >
+            {{ $t('views.OnboardingWizard.first_run_open_run') }}
+          </router-link>
+        </div>
+
+        <!-- Polling budget spent but the run is still live: hand off, never claim done. -->
+        <div
+          v-else-if="firstRunPhase === 'handed_off'"
+          class="space-y-3 rounded-lg border border-warning/30 bg-warning/10 p-4 text-sm text-warning-text"
+          data-testid="onboarding-wizard-first-run-handoff"
+          aria-live="polite"
+        >
+          <p class="font-medium">{{ $t('views.OnboardingWizard.first_run_handoff_title') }}</p>
+          <p>{{ $t('views.OnboardingWizard.first_run_handoff_body') }}</p>
+          <p>
+            <span class="font-medium">{{ $t('views.OnboardingWizard.first_run_status_label') }}:</span>
+            <span data-testid="onboarding-wizard-first-run-status">{{ firstRunRunRecord?.status ?? $t('views.OnboardingWizard.first_run_unknown') }}</span>
+          </p>
+          <router-link
+            v-if="firstRunRunId"
+            :to="{ name: 'run-detail', params: { id: firstRunRunId } }"
+            data-testid="onboarding-wizard-first-run-open-run"
+            class="inline-block text-primary-text underline"
+          >
+            {{ $t('views.OnboardingWizard.first_run_open_run') }}
+          </router-link>
+        </div>
+
+        <!-- Complete: the real run record, the gate result, and what happens next. -->
+        <div v-else-if="firstRunPhase === 'done'" class="space-y-4" data-testid="onboarding-wizard-first-run-result">
+          <div
+            class="rounded-lg p-4 text-sm"
+            :class="firstRunResultToneClass"
+            aria-live="polite"
+          >
+            <p class="font-medium">{{ firstRunResultTitle }}</p>
+            <p class="mt-1">{{ firstRunResultBody }}</p>
+          </div>
+
+          <dl class="grid grid-cols-1 gap-3 sm:grid-cols-2">
+            <div class="rounded-lg border p-3">
+              <dt class="text-xs uppercase tracking-wide text-muted-foreground">{{ $t('views.OnboardingWizard.first_run_status_label') }}</dt>
+              <dd class="mt-1 text-sm font-medium" data-testid="onboarding-wizard-first-run-status">
+                {{ firstRunRunRecord?.status ?? $t('views.OnboardingWizard.first_run_unknown') }}
+              </dd>
+            </div>
+            <div class="rounded-lg border p-3">
+              <dt class="text-xs uppercase tracking-wide text-muted-foreground">{{ $t('views.OnboardingWizard.first_run_usage_label') }}</dt>
+              <dd class="mt-1 text-sm font-medium" data-testid="onboarding-wizard-first-run-usage">
+                <template v-if="firstRunHasUsage">
+                  <span v-if="firstRunCostUsd !== null">{{ firstRunCostText }}</span>
+                  <span v-if="firstRunTokenCount !== null" class="text-muted-foreground">
+                    {{ $t('views.OnboardingWizard.first_run_tokens', { count: firstRunTokenCount }) }}
+                  </span>
+                </template>
+                <span v-else class="text-muted-foreground">{{ $t('views.OnboardingWizard.first_run_usage_not_reported') }}</span>
+              </dd>
+            </div>
+            <div class="rounded-lg border p-3 sm:col-span-2">
+              <dt class="text-xs uppercase tracking-wide text-muted-foreground">{{ $t('views.OnboardingWizard.first_run_gate_label') }}</dt>
+              <dd class="mt-1 text-sm" data-testid="onboarding-wizard-first-run-gate">
+                <p>
+                  <span class="font-medium">{{ $t('views.OnboardingWizard.first_run_readiness_gate') }}:</span>
+                  {{ firstRunReadinessRunnable ? $t('views.OnboardingWizard.first_run_gate_passed') : $t('views.OnboardingWizard.first_run_gate_blocked') }}
+                </p>
+                <p class="mt-1">
+                  <span class="font-medium">{{ $t('views.OnboardingWizard.first_run_runtime_gate') }}:</span>
+                  {{ firstRunRunRecord?.gate_fired ? $t('views.OnboardingWizard.first_run_gate_fired') : $t('views.OnboardingWizard.first_run_gate_not_fired') }}
+                </p>
+                <ul v-if="firstRunGuardrailEntries.length > 0" class="mt-1 list-disc space-y-1 pl-5 text-muted-foreground">
+                  <li v-for="[name, count] in firstRunGuardrailEntries" :key="name">{{ name }}: {{ count }}</li>
+                </ul>
+              </dd>
+            </div>
+            <div class="rounded-lg border p-3 sm:col-span-2">
+              <dt class="text-xs uppercase tracking-wide text-muted-foreground">{{ $t('views.OnboardingWizard.first_run_result_label') }}</dt>
+              <dd class="mt-1 whitespace-pre-wrap break-words text-sm" data-testid="onboarding-wizard-first-run-output">
+                {{ firstRunResultPreview || $t('views.OnboardingWizard.first_run_result_not_reported') }}
+              </dd>
+            </div>
+          </dl>
+
+          <div class="rounded-lg bg-muted p-4 text-sm">
+            <p class="font-medium">{{ $t('views.OnboardingWizard.first_run_next_title') }}</p>
+            <p class="mt-1 text-muted-foreground">{{ $t('views.OnboardingWizard.first_run_next_body') }}</p>
+            <div class="mt-3 flex flex-wrap items-center gap-3">
+              <router-link
+                v-if="firstRunRunId"
+                :to="{ name: 'run-detail', params: { id: firstRunRunId } }"
+                data-testid="onboarding-wizard-first-run-view-run"
+                class="rounded-lg border border-input bg-background px-4 py-2 text-sm font-medium hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              >
+                {{ $t('views.OnboardingWizard.first_run_view_run') }}
+              </router-link>
+              <Button data-testid="onboarding-wizard-first-run-add-bundle" @click="exitFirstRunToLibrary">
+                {{ $t('views.OnboardingWizard.first_run_add_bundle') }}
+              </Button>
+              <router-link
+                :to="{ name: 'dashboard' }"
+                data-testid="onboarding-wizard-first-run-dashboard"
+                class="text-sm text-muted-foreground hover:text-foreground underline"
+              >
+                {{ $t('views.OnboardingWizard.first_run_go_dashboard') }}
+              </router-link>
+            </div>
+          </div>
+        </div>
+
+        <!-- Idle / creating / error: the pre-selected outcome + spec + run button. -->
+        <div v-else class="space-y-4">
+          <div class="rounded-lg border p-4">
+            <span class="inline-block rounded bg-muted px-1.5 py-0.5 text-xs font-medium text-muted-foreground">
+              {{ $t('views.OnboardingWizard.first_run_outcome_badge') }}
+            </span>
+            <h3 class="mt-2 text-base font-semibold" data-testid="onboarding-wizard-first-run-outcome-title">
+              {{ $t('views.OnboardingWizard.first_run_outcome_title') }}
+            </h3>
+            <p class="mt-1 text-sm text-muted-foreground">{{ $t('views.OnboardingWizard.first_run_outcome_body') }}</p>
+            <ul class="mt-2 list-disc space-y-1 pl-5 text-sm text-muted-foreground">
+              <li>{{ $t('views.OnboardingWizard.first_run_outcome_point_backend') }}</li>
+              <li>{{ $t('views.OnboardingWizard.first_run_outcome_point_no_connector') }}</li>
+            </ul>
+          </div>
+
+          <div
+            v-if="firstRunReadiness && !firstRunReadiness.runnable"
+            class="rounded-lg border border-warning/30 bg-warning/10 p-3 text-sm text-warning-text"
+            data-testid="onboarding-wizard-first-run-blocked"
+            aria-live="polite"
+          >
+            <p class="font-medium">{{ $t('views.OnboardingWizard.first_run_blocked_title') }}</p>
+            <ul class="mt-2 list-disc space-y-1 pl-5">
+              <li v-for="requirement in firstRunReadiness.unmet" :key="`${requirement.code}-${requirement.detail}`">
+                {{ requirement.detail }}
+              </li>
+            </ul>
+          </div>
+
+          <div>
+            <label for="onboarding-first-run-spec" class="mb-1 block text-sm font-medium">{{ $t('views.OnboardingWizard.first_run_spec_label') }}</label>
+            <textarea
+              id="onboarding-first-run-spec"
+              v-model="firstRunSpec"
+              rows="6"
+              data-testid="onboarding-wizard-first-run-spec"
+              class="w-full rounded-lg border border-input bg-background px-3 py-2 text-sm ring-offset-background focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              :placeholder="$t('views.OnboardingWizard.first_run_spec_placeholder')"
+            />
+          </div>
+
+          <div class="flex flex-wrap items-center gap-3">
+            <Button :disabled="!firstRunSpec.trim() || firstRunStarting || !firstRunReadinessRunnable" data-testid="onboarding-wizard-first-run-start" @click="runFirstRun">
+              {{ firstRunStarting ? $t('views.OnboardingWizard.first_run_creating') : $t('views.OnboardingWizard.first_run_start') }}
+            </Button>
+            <button
+              type="button"
+              data-testid="onboarding-wizard-first-run-full-setup"
+              class="text-sm text-muted-foreground hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              @click="exitFirstRunToFullSetup"
+            >
+              {{ $t('views.OnboardingWizard.first_run_use_full_setup') }}
+            </button>
+          </div>
+
+          <ErrorAlert
+            v-if="firstRunPhase === 'error'"
+            :message="firstRunMissingWorkflow
+              ? $t('views.OnboardingWizard.first_run_workflow_missing')
+              : (firstRunError ?? $t('views.OnboardingWizard.first_run_failed'))"
+            :on-retry="runFirstRun"
+          />
+        </div>
+      </template>
+    </BaseCard>
   </div>
 </template>
 
 <script setup lang="ts">
-import { ref, reactive, computed, onMounted, watch } from 'vue'
+import { ref, reactive, computed, onMounted, onBeforeUnmount, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { Check, ChartLine, Layers } from '@lucide/vue'
 import { api } from '../lib/api/client'
@@ -518,6 +761,7 @@ import Notice from '../components/shared/Notice.vue'
 import { formatApiError } from '../lib/api/formatError'
 import { useProductAnalytics } from '../composables/useProductAnalytics'
 import { ANALYTICS_EVENTS } from '../composables/productAnalyticsEvents'
+import { useFirstRun } from '../composables/useFirstRun'
 import Button from '../components/ui/Button.vue'
 import Field from '../components/ui/Field.vue'
 import Input from '../components/ui/Input.vue'
@@ -549,6 +793,32 @@ const steps = computed(() => [
 const currentStep = ref(0)
 
 const { track } = useProductAnalytics()
+
+// FAR-2842: the first-run fast path. A pre-selected outcome (run an agent on a
+// spec with the no-connector Simplest Workflow) that needs only a model
+// backend. It is a distinct surface rendered in place of the step wizard, so a
+// new user can reach a real completed run without a connector or a schema while
+// the full wizard stays one click away.
+const {
+  modelBackendCheck,
+  modelBackendError,
+  phase: firstRunPhase,
+  error: firstRunError,
+  missingWorkflow: firstRunMissingWorkflow,
+  spec: firstRunSpec,
+  readiness: firstRunReadiness,
+  readinessRunnable: firstRunReadinessRunnable,
+  runId: firstRunRunId,
+  runRecord: firstRunRunRecord,
+  runResult: firstRunIo,
+  starting: firstRunStarting,
+  checkModelBackend,
+  startFirstRun,
+  reset: resetFirstRun,
+  dispose: disposeFirstRun,
+} = useFirstRun()
+
+const firstRunActive = ref(false)
 
 const wizardState = reactive({
   connectorId: '',
@@ -897,6 +1167,153 @@ async function runPipeline() {
   }
 }
 
+// ---- First-run fast path (FAR-2842) ----
+
+const firstRunCostUsd = computed<number | null>(() => {
+  const record = firstRunRunRecord.value
+  if (!record) return null
+  // ``total_cost_usd`` is the run's own model spend; ``aggregate_cost_usd``
+  // includes child runs. Show the first non-zero value, and if neither reports
+  // a cost, leave it to the token figure rather than claim a fake $0.
+  for (const raw of [record.total_cost_usd, record.aggregate_cost_usd]) {
+    if (raw === null || raw === undefined || raw === '') continue
+    const parsed = Number(raw)
+    if (Number.isFinite(parsed) && parsed > 0) return parsed
+  }
+  return null
+})
+
+const firstRunCostText = computed<string>(() => {
+  const value = firstRunCostUsd.value
+  if (value === null) return ''
+  const fixed = value.toFixed(6).replace(/0+$/, '').replace(/\.$/, '')
+  return `$${fixed}`
+})
+
+const firstRunTokenCount = computed<number | null>(() => {
+  // The run detail endpoint serialises token usage as ``{ total_tokens }``
+  // (``_resolve_token_consumption`` in the runs route). Reading
+  // ``total``/``input``/``output`` would always render "Not reported".
+  const usage = firstRunRunRecord.value?.token_consumption as
+    | { total_tokens?: unknown }
+    | null
+    | undefined
+  const total = usage?.total_tokens
+  return typeof total === 'number' && total > 0 ? total : null
+})
+
+const firstRunHasUsage = computed(
+  () => firstRunCostUsd.value !== null || firstRunTokenCount.value !== null,
+)
+
+type FirstRunOutcome = 'complete' | 'failed' | 'cancelled' | 'other'
+
+const firstRunOutcome = computed<FirstRunOutcome>(() => {
+  const status = firstRunRunRecord.value?.status
+  if (status === 'complete') return 'complete'
+  if (status === 'failed') return 'failed'
+  if (status === 'cancelled') return 'cancelled'
+  return 'other'
+})
+
+const firstRunResultToneClass = computed(() =>
+  firstRunOutcome.value === 'complete'
+    ? 'bg-success/10 text-success-text'
+    : 'border border-warning/30 bg-warning/10 text-warning-text',
+)
+
+const firstRunResultTitle = computed(() => {
+  switch (firstRunOutcome.value) {
+    case 'complete':
+      return t('views.OnboardingWizard.first_run_done_title')
+    case 'failed':
+      return t('views.OnboardingWizard.first_run_failed_title')
+    case 'cancelled':
+      return t('views.OnboardingWizard.first_run_cancelled_title')
+    default:
+      return t('views.OnboardingWizard.first_run_terminal_title')
+  }
+})
+
+const firstRunResultBody = computed(() => {
+  switch (firstRunOutcome.value) {
+    case 'complete':
+      return t('views.OnboardingWizard.first_run_done_body')
+    case 'failed':
+      return t('views.OnboardingWizard.first_run_failed_body')
+    case 'cancelled':
+      return t('views.OnboardingWizard.first_run_cancelled_body')
+    default:
+      return t('views.OnboardingWizard.first_run_terminal_body')
+  }
+})
+
+const firstRunRunningTitle = computed(() =>
+  firstRunRunRecord.value?.status === 'pending'
+    ? t('views.OnboardingWizard.first_run_queued_title')
+    : t('views.OnboardingWizard.first_run_running_title'),
+)
+
+const firstRunRunningBody = computed(() =>
+  firstRunRunRecord.value?.status === 'pending'
+    ? t('views.OnboardingWizard.first_run_queued_body')
+    : t('views.OnboardingWizard.first_run_running_body'),
+)
+
+function firstRunTextFromValue(value: unknown): string {
+  if (typeof value === 'string') return value.trim()
+  if (value && typeof value === 'object') {
+    const record = value as Record<string, unknown>
+    for (const key of ['output', 'text', 'result', 'message']) {
+      const candidate = record[key]
+      if (typeof candidate === 'string' && candidate.trim()) return candidate.trim()
+    }
+    try {
+      return JSON.stringify(value)
+    } catch {
+      return ''
+    }
+  }
+  return ''
+}
+
+const firstRunResultPreview = computed<string>(() => {
+  const outputs = firstRunIo.value?.outputs_json
+  if (!outputs) return ''
+  for (const entry of Object.values(outputs)) {
+    const text = firstRunTextFromValue(entry)
+    if (text) return text.length > 1600 ? `${text.slice(0, 1600)}…` : text
+  }
+  return ''
+})
+
+const firstRunGuardrailEntries = computed<Array<[string, number]>>(() => {
+  const summary = firstRunRunRecord.value?.guardrail_summary
+  if (!summary) return []
+  return Object.entries(summary).filter(([, count]) => typeof count === 'number')
+})
+
+function enterFirstRun() {
+  firstRunActive.value = true
+  void checkModelBackend()
+}
+
+function runFirstRun() {
+  void startFirstRun(firstRunSpec.value)
+}
+
+function exitFirstRunToFullSetup() {
+  firstRunActive.value = false
+  resetFirstRun()
+  currentStep.value = 1
+}
+
+function exitFirstRunToLibrary() {
+  firstRunActive.value = false
+  resetFirstRun()
+  currentStep.value = 4
+}
+
 function nextStep() {
   if (currentStep.value < steps.value.length - 1) {
     currentStep.value++
@@ -988,5 +1405,9 @@ watch(currentStep, (step) => {
 
 onMounted(() => {
   void loadConnectors()
+})
+
+onBeforeUnmount(() => {
+  disposeFirstRun()
 })
 </script>

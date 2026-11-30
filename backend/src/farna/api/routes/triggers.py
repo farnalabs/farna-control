@@ -47,7 +47,11 @@ from farna.api.middleware.sensitive_mask import (
     merge_masked_config_json,
 )
 from farna.api.pagination_params import validate_page
-from farna.api.routes.runs import pipeline_not_runnable_http
+from farna.api.routes.runs import (
+    deployment_drain_http,
+    pipeline_not_runnable_http,
+    triggers_paused_http,
+)
 from farna.api.team_scope import (
     enforce_principal_team_scope,
     evaluate_team_gate,
@@ -64,9 +68,11 @@ from farna.core.cron_helpers import (
     validate_cron_expression,
 )
 from farna.core.exceptions import (
+    DeploymentDrainError,
     OrgDeletedError,
     PipelineNotRunnableError,
     SnapshotLockNotAvailableError,
+    TriggersPausedError,
 )
 from farna.core.secret_patterns import TRIGGER_CONFIG_SECRET_KEYS
 from farna.core.team_visibility import find_connector_team_mismatches
@@ -77,7 +83,7 @@ from farna.core.trigger_streak import (
     clear_trigger_streak_after_reenable,
     get_trigger_streak_status,
 )
-from farna.core.trigger_validation import validate_ongoing_config
+from farna.core.trigger_validation import validate_ongoing_config, validate_trigger_config_keys
 from farna.db.capacity import StorageExhaustedError
 from farna.db.crud.pipeline_snapshot import create_snapshot_from_live_graph
 from farna.db.crud.row_lock import set_mutation_row_lock_timeout
@@ -153,6 +159,8 @@ _RECOGNISED_TRIGGER_CONFIG_KEYS: frozenset[str] = frozenset(
         "poll_query",
         "condition_expression",
         "connector_instance_id",
+        # Cron work-item selector (core/trigger_engine/work_selector.py — FAR-2931)
+        "work_selector",
         # Agent-signal source matching (agent_signal)
         "source_pipeline_id",
         "source_node_id",
@@ -181,29 +189,15 @@ def _validate_trigger_config_keys(
 ) -> None:
     """Reject config_json keys the trigger engine does not read.
 
-    Raises ``HTTPException`` 400 naming every offending key and the set of
-    keys the engine recognises.  A ``None`` or empty config passes through —
-    there are no keys to mis-declare.
+    Thin delegation to the ONE write-time gate in
+    :func:`farna.core.trigger_validation.validate_trigger_config_keys`, shared
+    with the library install path so the two can never drift. Raises
+    ``HTTPException`` 400 naming every offending key and the recognised set.
 
     *context* labels the source in the error message (e.g. ``"config_json"``
     for create, ``"merged config_json"`` for update-after-merge).
     """
-    if not config:
-        return
-    unrecognised = sorted(set(config) - _RECOGNISED_TRIGGER_CONFIG_KEYS)
-    if unrecognised:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail=(
-                f"{context} contains key(s) the trigger engine does not read: "
-                f"{unrecognised}. "
-                f"Recognised keys: {sorted(_RECOGNISED_TRIGGER_CONFIG_KEYS)}. "
-                "If you intended to filter events, use 'accepted_events' "
-                "(event-type gate) or 'event_filters' (value gate). "
-                "To remove a stale key, send it as null "
-                '(e.g. {"events": null}).'
-            ),
-        )
+    validate_trigger_config_keys(config, context=context)
 
 
 _log = logging.getLogger(__name__)
@@ -1891,6 +1885,15 @@ async def test_trigger(
             exc.state,
         )
         raise pipeline_not_runnable_http(exc) from None
+    except DeploymentDrainError as exc:
+        # The deployment drain (a TriggersPausedError subclass) refuses at the
+        # create_run choke point. This route's in-body generic arm must not
+        # convert that typed refusal to a 500 before @handle_db_errors sees it.
+        raise deployment_drain_http(exc) from None
+    except TriggersPausedError as exc:
+        # The org-wide pause kill-switch reaches the same choke point; map it
+        # here for the same reason.
+        raise triggers_paused_http(exc) from None
     except SnapshotLockNotAvailableError as exc:
         # FAR-527 parity: the manual test run's snapshot creation can lose the
         # advisory-lock race under concurrent triggers. Surface it as a

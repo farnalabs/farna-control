@@ -58,7 +58,7 @@ confirm=""
 snapshot=""
 compose_file=""
 
-while [ $# -gt 0 ]; do
+while [[ $# -gt 0 ]]; do
   case "$1" in
     --confirm | -c)
       confirm=1
@@ -74,9 +74,9 @@ while [ $# -gt 0 ]; do
       exit 2
       ;;
     *)
-      if [ -z "$snapshot" ]; then
+      if [[ -z "$snapshot" ]]; then
         snapshot="$1"
-      elif [ -z "$compose_file" ]; then
+      elif [[ -z "$compose_file" ]]; then
         compose_file="$1"
       else
         printf 'unexpected extra argument: %s\n' "$1" >&2
@@ -88,10 +88,10 @@ while [ $# -gt 0 ]; do
   esac
 done
 
-if [ -z "$compose_file" ]; then
-  if [ -n "${COMPOSE_FILE:-}" ]; then
+if [[ -z "$compose_file" ]]; then
+  if [[ -n "${COMPOSE_FILE:-}" ]]; then
     compose_file="$COMPOSE_FILE"
-  elif [ -f deploy/compose/docker-compose.prod.yml ]; then
+  elif [[ -f deploy/compose/docker-compose.prod.yml ]]; then
     compose_file=deploy/compose/docker-compose.prod.yml
   else
     # Extracted compose release bundle layout: the helper sits beside it.
@@ -99,16 +99,16 @@ if [ -z "$compose_file" ]; then
   fi
 fi
 
-if [ -z "$snapshot" ]; then
+if [[ -z "$snapshot" ]]; then
   usage
   exit 2
 fi
-if [ -z "$confirm" ]; then
+if [[ -z "$confirm" ]]; then
   printf 'refusing to restore without --confirm: this OVERWRITES the current database.\n' >&2
   printf 're-run as: %s --confirm %s\n' "$(basename "$0")" "$snapshot" >&2
   exit 2
 fi
-if [ ! -f "$compose_file" ]; then
+if [[ ! -f "$compose_file" ]]; then
   printf 'compose file not found: %s\n' "$compose_file" >&2
   exit 2
 fi

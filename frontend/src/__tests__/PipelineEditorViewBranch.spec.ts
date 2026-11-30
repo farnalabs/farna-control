@@ -12,6 +12,7 @@ import {
   setPipelineEditorRoute,
 } from './helpers/pipelineEditorViewHarness'
 import { useApiFns } from './helpers/pipelineEditorViewApi'
+import { findLegacyHitlDescriptionIssues } from '../composables/legacyHitlIssues'
 
 vi.mock('../composables/useDataFetch', async () => (await import('./helpers/pipelineEditorViewApi')).useDataFetchMock())
 vi.mock('../composables/useApi', async () => (await import('./helpers/pipelineEditorViewApi')).useApiMock())
@@ -408,7 +409,6 @@ describe('PipelineEditorView — branch coverage sweep', () => {
     await router.isReady()
     const wrapper = mountEditor()
     await flushPromises()
-    const vm = wrapper.vm as any
 
     const nodes = [
       { id: 'h1', node_type: 'hitl', hitl_config: { description: 'Short' } },
@@ -421,7 +421,7 @@ describe('PipelineEditorView — branch coverage sweep', () => {
       { id: 'e3', source_node_id: 'n3', target_node_id: 'n4', hitl_review_config: { label: 'Gate', description: 'This is a long enough description for the gate' } },
     ]
 
-    const issues = vm.findLegacyHitlDescriptionIssues(nodes, edges)
+    const issues = findLegacyHitlDescriptionIssues(nodes, edges)
     expect(issues.some((i: any) => i.kind === 'node')).toBe(true)
     expect(issues.some((i: any) => i.kind === 'edge' && i.key === 'edge:e1')).toBe(true)
     // e2 is from a hitl node, should be skipped (not double-listed)
@@ -434,14 +434,13 @@ describe('PipelineEditorView — branch coverage sweep', () => {
     await router.isReady()
     const wrapper = mountEditor()
     await flushPromises()
-    const vm = wrapper.vm as any
 
     const nodes = [{ id: 'n1', node_type: 'agent' }]
     const edges = [
       { source_node_id: 'n1', target_node_id: 'n2', hitl_review_config: { label: 'Gate', description: 'Short' } },
     ]
 
-    const issues = vm.findLegacyHitlDescriptionIssues(nodes, edges)
+    const issues = findLegacyHitlDescriptionIssues(nodes, edges)
     expect(issues).toHaveLength(1)
     expect(issues[0].key).toBe('edge:#n1->#n2')
     wrapper.unmount()
@@ -452,7 +451,6 @@ describe('PipelineEditorView — branch coverage sweep', () => {
     await router.isReady()
     const wrapper = mountEditor()
     await flushPromises()
-    const vm = wrapper.vm as any
 
     const nodes = [null, { id: 'h1', node_type: 'hitl', hitl_config: { description: 'Short' } }]
     const edges = [
@@ -461,7 +459,7 @@ describe('PipelineEditorView — branch coverage sweep', () => {
       { hitl_review_config: { label: 'Gate', description: 'Short' } },
     ]
 
-    const issues = vm.findLegacyHitlDescriptionIssues(nodes, edges)
+    const issues = findLegacyHitlDescriptionIssues(nodes, edges)
     expect(issues).toHaveLength(3)
     expect(issues.some((i: any) => i.kind === 'node')).toBe(true)
     expect(issues.some((i: any) => i.key === 'edge:#s1->#t1')).toBe(true)
