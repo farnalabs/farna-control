@@ -1338,6 +1338,12 @@ class _F6aMockSession:
     def begin(self) -> _F6aMockBegin:
         return self.begin_cm
 
+    def in_transaction(self) -> bool:
+        # Mirror of AsyncSession.in_transaction — the RLS grant preamble
+        # (rls._ensure_active_transaction) requires an active transaction, and
+        # the reconcile row loop runs inside ``begin()``.
+        return True
+
     def get_bind(self) -> Any:
         return self._get_bind()
 
