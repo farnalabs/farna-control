@@ -298,7 +298,7 @@ async def create_pipeline_from_template_endpoint(
         async with session.begin():
             await set_rls_org(session, principal.organisation_id)
             await set_rls_user_context(session, principal.account_id, principal.org_role)
-            template = await get_template(session, template_id)
+            template = await get_template(session, template_id, org_id=principal.organisation_id)
         if template is None:
             raise HTTPException(
                 status_code=status.HTTP_404_NOT_FOUND,
