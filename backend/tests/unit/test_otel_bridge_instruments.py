@@ -767,6 +767,50 @@ def test_an_endpoint_installs_a_real_meter_provider_and_instruments(monkeypatch:
         reset_global_provider()
 
 
+def test_reenabling_telemetry_binds_metrics_to_a_live_meter_provider(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A disable -> re-enable must not leave metrics on the shut-down provider.
+
+    ``metrics.set_meter_provider()`` is once-per-process (opentelemetry-sdk >=
+    1.24), so after ``toggle_telemetry(False)`` shuts the meter provider down a
+    later re-enable cannot replace the process-global provider: it stays on the
+    dead one. ``get_meter()`` must resolve from the module's own swapped handle
+    (``_meter_provider``) so instruments rebind to the NEW provider.
+    """
+    reset_global_provider()
+    _empty_settings(monkeypatch)
+    monkeypatch.setenv("FARNA_CONTROL_OTLP_TRACES_ENDPOINT", "http://collector:4318/v1/traces")
+
+    def _fresh_reader(*_args: object, **_kwargs: object) -> MagicMock:
+        reader = MagicMock()
+        reader._instrument_class_cardinality_limit = {}
+        return reader
+
+    try:
+        with (
+            patch("farna.otel_bridge.export.OTLPSpanExporter"),
+            patch("farna.otel_bridge.export.OTLPMetricExporter"),
+            patch("farna.otel_bridge.export.PeriodicExportingMetricReader", side_effect=_fresh_reader),
+        ):
+            setup_otel(service_name="probe", telemetry_enabled=True)
+            assert export_module.get_meter() is not None
+            first_global = metrics.get_meter_provider()
+            assert isinstance(first_global, SdkMeterProvider)
+
+            # Toggle off: the meter provider is shut down and cleared.
+            setup_otel(service_name="probe", telemetry_enabled=False)
+            assert export_module.get_meter() is None
+
+            # Toggle back on: the global provider cannot be replaced, but the
+            # bridge must record against the freshly installed one regardless.
+            setup_otel(service_name="probe", telemetry_enabled=True)
+            assert metrics.get_meter_provider() is first_global, "the global provider is once-per-process and cannot be swapped"
+            assert export_module.get_meter() is not None, "get_meter must follow the module handle, not the dead global"
+            assert export_module.get_instrument("modulo_runs_total") is not None
+            record_pipeline_run(pipeline_name="checkout", status="ok", duration_seconds=1.0)
+    finally:
+        reset_global_provider()
+
+
 def test_run_outcome_normalisation_is_explicit() -> None:
     assert normalize_run_outcome("complete") == "ok"
     for status in ("failed", "cancelled", "rejected", "eval_failed", "cost_ceiling_exceeded", None):

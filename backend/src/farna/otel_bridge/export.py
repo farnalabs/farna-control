@@ -171,8 +171,14 @@ def setup_otel(
     self-hosted, air-gapped instance never exports traces unless an operator
     names a collector.
 
-    Call once at application startup before any spans are created. Idempotent —
-    replaces the global provider if already set.
+    Call once at application startup before any spans are created. Safe to call
+    again to reconfigure (``toggle_telemetry`` relies on this): it shuts the
+    previous providers down and swaps in fresh ones. The tracer provider is
+    replaced through ``trace.set_tracer_provider``. The meter provider is stored
+    on the module handle (``_meter_provider``) rather than relying on
+    ``metrics.set_meter_provider`` being callable again - that setter is
+    once-per-process, so ``get_meter`` resolves the live provider from the
+    handle. This is what makes a disable -> re-enable actually restore metrics.
     """
     shutdown_otel()
     # A (re)configured provider invalidates every cached instrument handle:
@@ -430,25 +436,36 @@ _active_runs: dict[str, int] = {}
 def get_meter() -> Any | None:
     """Return the meter the bridge records against, or ``None`` when unconfigured.
 
+    The meter is resolved from this module's own ``_meter_provider`` handle, NOT
+    from ``metrics.get_meter_provider()``. ``metrics.set_meter_provider()`` is
+    once-per-process (opentelemetry-sdk >= 1.24): after ``toggle_telemetry(False)``
+    shuts the provider down, a later re-enable installs a fresh provider into
+    ``_meter_provider``, but the process-global still points at the dead one, so
+    reading the global would keep handing back instruments bound to a shut-down
+    provider. Our handle is swapped on every ``setup_otel()`` and cleared on
+    ``shutdown_otel()``, so it always names the live provider.
+
     The OTel SDK's metrics API returns a ``_ProxyMeterProvider`` when no
     provider has been installed. That proxy silently swallows every record, so
     treating "not ``None``" as "configured" - the previous check - meant every
-    helper wrote into a no-op and no series ever reached the collector. Detect
-    the proxy explicitly, warn once per process, and return ``None`` so the
-    helpers take their documented no-op path.
+    helper wrote into a no-op and no series ever reached the collector. When
+    ``_meter_provider`` is unset the helpers take their documented no-op path,
+    with one warning per process when the global is still the unconfigured proxy.
 
     A missing metrics SDK must never break a run: every emit helper treats
     ``None`` (or any error) as a no-op.
     """
     global _proxy_warning_logged
     try:
-        from opentelemetry.metrics._internal import _ProxyMeterProvider
-
-        provider = metrics.get_meter_provider()
-        if provider is None or isinstance(provider, _ProxyMeterProvider):
+        provider = _meter_provider
+        if provider is None:
             if not _proxy_warning_logged:
-                _log.warning("OTel metrics are unconfigured (no MeterProvider installed); metric helpers are no-ops. Set an OTLP endpoint to export them.")
-                _proxy_warning_logged = True
+                from opentelemetry.metrics._internal import _ProxyMeterProvider
+
+                global_provider = metrics.get_meter_provider()
+                if global_provider is None or isinstance(global_provider, _ProxyMeterProvider):
+                    _log.warning("OTel metrics are unconfigured (no MeterProvider installed); metric helpers are no-ops. Set an OTLP endpoint to export them.")
+                    _proxy_warning_logged = True
             return None
         return provider.get_meter("modulo.otel_bridge", version="0.1.0")
     except Exception:

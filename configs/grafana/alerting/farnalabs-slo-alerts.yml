@@ -15,6 +15,12 @@
 #        fast: 1h/5m  at 14.4x burn
 #        slow: 6h/30m at  6.0x burn
 #
+# Each burn-rate rule computes the ELEMENT-WISE MINIMUM of its short and long
+# window (PromQL has no min over two vectors, so `(short < long) or long`), and
+# its `condition` points at the `threshold` expression node that compares that
+# minimum against 14.4x / 6x. Pointing `condition` at the raw query instead
+# would fire on any non-zero value and never use the threshold node.
+#
 # Error-budget policy and the runbook live in docs/observability.md.
 #
 # To provision, mount this directory as an alerting provisioning path:
@@ -32,7 +38,7 @@ groups:
       # ---------------------------------------------------------------- SLO 1
       - uid: modulo-slo-run-success-fast
         title: Run success rate - fast burn (1h / 5m)
-        condition: burnrate
+        condition: threshold
         data:
           - refId: burnrate
             relativeTimeRange:
@@ -45,14 +51,13 @@ groups:
                 uid: prometheus
               editorMode: code
               expr: |
-                min by () (
-                  (
-                    ((sum(rate(modulo_runs_total{status="error"}[5m])) or vector(0)) / sum(rate(modulo_runs_total[5m]))) / 0.01
-                  ) * vector(1),
-                  (
-                    ((sum(rate(modulo_runs_total{status="error"}[1h])) or vector(0)) / sum(rate(modulo_runs_total[1h]))) / 0.01
-                  ) * vector(1)
+                (
+                  (((sum(rate(modulo_runs_total{status="error"}[5m])) or vector(0)) / sum(rate(modulo_runs_total[5m]))) / 0.01)
+                  <
+                  (((sum(rate(modulo_runs_total{status="error"}[1h])) or vector(0)) / sum(rate(modulo_runs_total[1h]))) / 0.01)
                 )
+                or
+                (((sum(rate(modulo_runs_total{status="error"}[1h])) or vector(0)) / sum(rate(modulo_runs_total[1h]))) / 0.01)
               instant: true
               intervalMs: 1000
               legendFormat: burn-rate
@@ -101,7 +106,7 @@ groups:
 
       - uid: modulo-slo-run-success-slow
         title: Run success rate - slow burn (6h / 30m)
-        condition: burnrate
+        condition: threshold
         data:
           - refId: burnrate
             relativeTimeRange:
@@ -114,14 +119,13 @@ groups:
                 uid: prometheus
               editorMode: code
               expr: |
-                min by () (
-                  (
-                    ((sum(rate(modulo_runs_total{status="error"}[30m])) or vector(0)) / sum(rate(modulo_runs_total[30m]))) / 0.01
-                  ) * vector(1),
-                  (
-                    ((sum(rate(modulo_runs_total{status="error"}[6h])) or vector(0)) / sum(rate(modulo_runs_total[6h]))) / 0.01
-                  ) * vector(1)
+                (
+                  (((sum(rate(modulo_runs_total{status="error"}[30m])) or vector(0)) / sum(rate(modulo_runs_total[30m]))) / 0.01)
+                  <
+                  (((sum(rate(modulo_runs_total{status="error"}[6h])) or vector(0)) / sum(rate(modulo_runs_total[6h]))) / 0.01)
                 )
+                or
+                (((sum(rate(modulo_runs_total{status="error"}[6h])) or vector(0)) / sum(rate(modulo_runs_total[6h]))) / 0.01)
               instant: true
               intervalMs: 1000
               legendFormat: burn-rate
@@ -174,7 +178,7 @@ groups:
       # selector is always populated; a custom bucket layout must keep it.
       - uid: modulo-slo-queue-wait-fast
         title: p95 queue wait - fast burn (1h / 5m)
-        condition: burnrate
+        condition: threshold
         data:
           - refId: burnrate
             relativeTimeRange:
@@ -187,14 +191,13 @@ groups:
                 uid: prometheus
               editorMode: code
               expr: |
-                min by () (
-                  (
-                    ((1 - (sum(rate(modulo_run_queue_wait_seconds_bucket{le="50"}[5m])) / sum(rate(modulo_run_queue_wait_seconds_count[5m])))) or vector(0)) / 0.05
-                  ) * vector(1),
-                  (
-                    ((1 - (sum(rate(modulo_run_queue_wait_seconds_bucket{le="50"}[1h])) / sum(rate(modulo_run_queue_wait_seconds_count[1h])))) or vector(0)) / 0.05
-                  ) * vector(1)
+                (
+                  (((1 - (sum(rate(modulo_run_queue_wait_seconds_bucket{le="50"}[5m])) / sum(rate(modulo_run_queue_wait_seconds_count[5m])))) or vector(0)) / 0.05)
+                  <
+                  (((1 - (sum(rate(modulo_run_queue_wait_seconds_bucket{le="50"}[1h])) / sum(rate(modulo_run_queue_wait_seconds_count[1h])))) or vector(0)) / 0.05)
                 )
+                or
+                (((1 - (sum(rate(modulo_run_queue_wait_seconds_bucket{le="50"}[1h])) / sum(rate(modulo_run_queue_wait_seconds_count[1h])))) or vector(0)) / 0.05)
               instant: true
               intervalMs: 1000
               legendFormat: burn-rate
@@ -242,7 +245,7 @@ groups:
 
       - uid: modulo-slo-queue-wait-slow
         title: p95 queue wait - slow burn (6h / 30m)
-        condition: burnrate
+        condition: threshold
         data:
           - refId: burnrate
             relativeTimeRange:
@@ -255,14 +258,13 @@ groups:
                 uid: prometheus
               editorMode: code
               expr: |
-                min by () (
-                  (
-                    ((1 - (sum(rate(modulo_run_queue_wait_seconds_bucket{le="50"}[30m])) / sum(rate(modulo_run_queue_wait_seconds_count[30m])))) or vector(0)) / 0.05
-                  ) * vector(1),
-                  (
-                    ((1 - (sum(rate(modulo_run_queue_wait_seconds_bucket{le="50"}[6h])) / sum(rate(modulo_run_queue_wait_seconds_count[6h])))) or vector(0)) / 0.05
-                  ) * vector(1)
+                (
+                  (((1 - (sum(rate(modulo_run_queue_wait_seconds_bucket{le="50"}[30m])) / sum(rate(modulo_run_queue_wait_seconds_count[30m])))) or vector(0)) / 0.05)
+                  <
+                  (((1 - (sum(rate(modulo_run_queue_wait_seconds_bucket{le="50"}[6h])) / sum(rate(modulo_run_queue_wait_seconds_count[6h])))) or vector(0)) / 0.05)
                 )
+                or
+                (((1 - (sum(rate(modulo_run_queue_wait_seconds_bucket{le="50"}[6h])) / sum(rate(modulo_run_queue_wait_seconds_count[6h])))) or vector(0)) / 0.05)
               instant: true
               intervalMs: 1000
               legendFormat: burn-rate
@@ -317,7 +319,7 @@ groups:
       # Alerting`), which is exactly the "collector or scraper died" signal.
       - uid: modulo-slo-run-traffic-zero
         title: No terminal pipeline runs in 30m (traffic or telemetry outage)
-        condition: traffic
+        condition: threshold
         data:
           - refId: traffic
             relativeTimeRange:

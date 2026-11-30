@@ -193,6 +193,7 @@ DEFAULT_EXPIRY_SECONDS = HITL_CLAIM_TTL_SECONDS
 _DECISION_APPROVED = "approved"
 _DECISION_REJECTED = "rejected"
 _DECISION_DELIVER_MANUAL = "deliver_manual"
+_APPROVAL_EQUIVALENT_DECISIONS = frozenset({_DECISION_APPROVED, _DECISION_DELIVER_MANUAL})
 # Bounded decision payload at write (B1): refuse payloads over this size with a
 # clear 422 instead of silently truncating a human's manual output.
 _DECISION_PAYLOAD_MAX_BYTES = 256 * 1024
@@ -1343,7 +1344,7 @@ class HITLManager:
         # _decide is the SINGLE decision authority (approve / approve-with-
         # modification / reject / deliver_manual all route through it).
         metric_name = await self._pipeline_name_for_metrics(session, pipeline_id=gate.pipeline_id, org_id=org_id)
-        hitl_status = "approved" if decision == _DECISION_APPROVED else "rejected"
+        hitl_status = "approved" if decision in _APPROVAL_EQUIVALENT_DECISIONS else "rejected"
         record_hitl_review(pipeline_name=metric_name, hitl_status=hitl_status)
         fired_at = getattr(gate, "created_at", None) or getattr(gate, "claimed_at", None)
         if isinstance(fired_at, datetime):

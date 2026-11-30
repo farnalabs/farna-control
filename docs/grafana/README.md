@@ -13,9 +13,10 @@ Pre-built Grafana dashboards for Farna Control's OpenTelemetry metrics. These pr
 >
 > The bundled collector config (`configs/otel-collector.yml`) has no `traces`
 > pipeline, so span ingestion remains opt-in and unimplemented here; the
-> dashboards are fed by metrics, not spans. Metrics ARE exported: the API and
-> the SAQ worker both install a `MeterProvider` when
-> `FARNA_CONTROL_OTLP_TRACES_ENDPOINT` names a collector.
+> dashboards are fed by metrics, not spans. Metrics ARE exported when both
+> `FARNA_CONTROL_TELEMETRY_ENABLED=true` (the master switch) and
+> `FARNA_CONTROL_OTLP_TRACES_ENDPOINT` name a collector. The endpoint alone does
+> not install the `MeterProvider`.
 
 ## Prerequisites
 

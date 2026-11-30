@@ -11,8 +11,8 @@ unless the operator explicitly configures it. Every default is "off".
 
 | Knob | Default | Effect when set |
 |---|---|---|
-| `FARNA_CONTROL_TELEMETRY_ENABLED` | `false` | Enables the local stdout span exporter. Still exports nothing off-box on its own. |
-| `FARNA_CONTROL_OTLP_TRACES_ENDPOINT` | empty | Installs a real `TracerProvider` **and** `MeterProvider` exporting to this endpoint over **OTLP/HTTP** (`:4318`, path `/v1/traces`). Empty = neither provider is installed. |
+| `FARNA_CONTROL_TELEMETRY_ENABLED` | `false` | **Master switch.** When `false` no exporters are installed at all - not the stdout span exporter and not the OTLP trace/metric providers, even if an endpoint is named. When `true`, the stdout exporter is active and the OTLP providers are installed only if an endpoint is set. |
+| `FARNA_CONTROL_OTLP_TRACES_ENDPOINT` | empty | With telemetry **enabled**, installs a real `TracerProvider` **and** `MeterProvider` exporting to this endpoint over **OTLP/HTTP** (`:4318`, path `/v1/traces`). Empty = neither OTLP provider is installed. Setting only the endpoint (without `FARNA_CONTROL_TELEMETRY_ENABLED=true`) exports nothing. |
 | `OTEL_EXPORTER_OTLP_ENDPOINT` | unset | Standard OTel spelling of the same HTTP endpoint, honoured as a fallback. |
 | `OTEL_EXPORTER_OTLP_METRICS_ENDPOINT` | unset | Overrides the metrics endpoint only. When unset, the metrics URL is **derived** from the traces endpoint by rewriting its signal path to `/v1/metrics` (one collector port, the correct path per signal). |
 
@@ -51,7 +51,9 @@ that looks configured.
 The shipped Fly configs (`fly.toml`, `deploy/fly/fly.staging.toml`) set
 `FARNA_CONTROL_OTLP_TRACES_ENDPOINT = ""` deliberately: the variable exists so an
 operator has one documented place to fill in, and its empty default keeps the
-air-gap guarantee.
+air-gap guarantee. To activate the metrics and OTLP exporters after filling in
+an endpoint, also set `FARNA_CONTROL_TELEMETRY_ENABLED=true`; the endpoint alone
+never enables telemetry.
 
 ---
 
@@ -172,17 +174,24 @@ Both SLOs cover the Farnalabs-operated deployments only.
 - **Fast rule (critical, `for: 5m`), relative window 1h:**
 
   ```promql
-  min by () (
-    (
-      ((sum(rate(modulo_runs_total{status="error"}[5m])) or vector(0)) / sum(rate(modulo_runs_total[5m]))) / 0.01
-    ) * vector(1),
-    (
-      ((sum(rate(modulo_runs_total{status="error"}[1h])) or vector(0)) / sum(rate(modulo_runs_total[1h]))) / 0.01
-    ) * vector(1)
+  (
+    (((sum(rate(modulo_runs_total{status="error"}[5m])) or vector(0)) / sum(rate(modulo_runs_total[5m]))) / 0.01)
+    <
+    (((sum(rate(modulo_runs_total{status="error"}[1h])) or vector(0)) / sum(rate(modulo_runs_total[1h]))) / 0.01)
   )
+  or
+  (((sum(rate(modulo_runs_total{status="error"}[1h])) or vector(0)) / sum(rate(modulo_runs_total[1h]))) / 0.01)
   ```
 - **Slow rule (warning, `for: 30m`), relative window 6h:** the same expression
   with `[30m]` / `[6h]` and a threshold of `6`.
+
+`(short < long) or long` is the element-wise minimum of the short and long
+window burn rates - PromQL has no `min()` over two vectors, and a multi-argument
+aggregation (`min by () (a, b)`) does not parse. Taking the minimum means the
+rule fires only when BOTH windows breach the threshold. Each rule's Grafana
+`condition` points at the `threshold` expression node (the `gt 14.4` / `gt 6`
+comparison), not at the raw query: a condition on the bare query fires on any
+non-zero value.
 
 The numerator carries `or vector(0)`: with no errors the selector is empty, and
 without the fallback the whole expression is empty (`NoData`) on a HEALTHY
@@ -199,16 +208,18 @@ system. A healthy system now evaluates to burn 0.
 - **Fast rule (critical, `for: 5m`):**
 
   ```promql
-  min by () (
-    (
-      ((1 - (sum(rate(modulo_run_queue_wait_seconds_bucket{le="50"}[5m])) / sum(rate(modulo_run_queue_wait_seconds_count[5m])))) or vector(0)) / 0.05
-    ) * vector(1),
-    (
-      ((1 - (sum(rate(modulo_run_queue_wait_seconds_bucket{le="50"}[1h])) / sum(rate(modulo_run_queue_wait_seconds_count[1h])))) or vector(0)) / 0.05
-    ) * vector(1)
+  (
+    (((1 - (sum(rate(modulo_run_queue_wait_seconds_bucket{le="50"}[5m])) / sum(rate(modulo_run_queue_wait_seconds_count[5m])))) or vector(0)) / 0.05)
+    <
+    (((1 - (sum(rate(modulo_run_queue_wait_seconds_bucket{le="50"}[1h])) / sum(rate(modulo_run_queue_wait_seconds_count[1h])))) or vector(0)) / 0.05)
   )
+  or
+  (((1 - (sum(rate(modulo_run_queue_wait_seconds_bucket{le="50"}[1h])) / sum(rate(modulo_run_queue_wait_seconds_count[1h])))) or vector(0)) / 0.05)
   ```
 - **Slow rule (warning, `for: 30m`)** uses `[30m]` / `[6h]` and a threshold of `6`.
+  As with the run-success rule, `(short < long) or long` takes the element-wise
+  minimum so both windows must breach, and the rule's `condition` points at the
+  `threshold` node.
 - **Data path:** the histogram is recorded in `admission.py` at the claim
   transition, so this SLO has real samples; it is not `NoData` by construction.
 
