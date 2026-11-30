@@ -28,7 +28,7 @@
 .github/workflows/pr-conflict-reconcile.yml	7
 .github/workflows/pr-review.yml	1
 .github/workflows/publish-images.yml	1
-.github/workflows/rc-validate.yml	10
+.github/workflows/rc-validate.yml	12
 .github/workflows/release-unified.yml	7
 .github/workflows/windows-artifacts.yml	7
 .github/workflows/windows-installer.yml	5

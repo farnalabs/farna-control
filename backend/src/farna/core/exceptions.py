@@ -13,7 +13,9 @@ class TriggersPausedError(RuntimeError):
     The org-wide "pause all pipeline triggers" kill-switch. Raised by the
     ``create_run`` gate and by the pre-flight checks in the webhook engine and
     the cron/polling fire jobs. ``trigger_id``, ``org_id``, and ``trigger_type``
-    are all optional so every call site can supply whatever context it holds.
+    are all optional so every call site can supply whatever context it holds;
+    ``message`` lets a subclass name a distinct refusal without changing the
+    base wire mapping.
 
     NOTE: this is the ONLY exception the pause feature introduces. Read
     failures are NEVER converted to this error — a SQLAlchemyError read failure
@@ -26,11 +28,29 @@ class TriggersPausedError(RuntimeError):
         trigger_id: uuid.UUID | None = None,
         org_id: uuid.UUID | None = None,
         trigger_type: str | None = None,
+        message: str | None = None,
     ) -> None:
         self.trigger_id = trigger_id
         self.org_id = org_id
         self.trigger_type = trigger_type
-        super().__init__(f"Triggers paused for org {org_id}")
+        super().__init__(message or f"Triggers paused for org {org_id}")
+
+
+class DeploymentDrainError(TriggersPausedError):
+    """Raised by ``create_run`` when a deployment drain blocks a sandbox run.
+
+    Subclasses :class:`TriggersPausedError` so every origin that already maps
+    the pause refusal keeps treating a drain as a typed refusal (never an
+    unexpected crash). REST and MCP origins that can distinguish it answer a
+    drain-specific 409 / branchable error envelope, because the drain is an
+    operator deploy control and not the org-wide pause kill-switch.
+    """
+
+    def __init__(self) -> None:
+        super().__init__(
+            trigger_type="deployment_drain",
+            message="Deployment drain is active; new sandbox runs are refused",
+        )
 
 
 class OrgDeletedError(RuntimeError):

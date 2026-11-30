@@ -78,6 +78,11 @@ from farna.auth.jwt import create_access_token
 pytestmark = [pytest.mark.integration, pytest.mark.transport_allow_live_http]
 
 _VALID_32 = "a" * 32
+
+#: Sentinel returned by ``_ts_operation_response_type`` when a route's success
+#: response is emitted inline (``{ [key: string]: unknown; }``) rather than as a
+#: named ``components["schemas"]`` type - e.g. a handler annotated ``dict[str, Any]``.
+INLINE_RESPONSE_TYPE = "__inline_response__"
 _REPO_ROOT = Path(__file__).resolve().parents[3]
 _SCHEMA_TS = _REPO_ROOT / "frontend" / "src" / "lib" / "api" / "schema.ts"
 _ROUNDTRIP_BASELINE = Path(__file__).resolve().parents[1] / "architecture" / "contract_roundtrip_baseline.json"
@@ -198,6 +203,37 @@ SAMPLED_ROUTES: tuple[dict[str, Any], ...] = (
         "operation_id": "update_profile_api_v1_environment_profiles__profile_id__put",
         "request_json": {"description": "Updated by the contract round-trip"},
     },
+    {
+        # FAR-1784 changed ``list_profiles`` (the air-gap provider-type filter).
+        "path": "/api/v1/environment-profiles",
+        "method": "get",
+        "operation_id": "list_profiles_api_v1_environment_profiles_get",
+    },
+    {
+        # FAR-1784 changed ``list_connector_types`` (the shared air-gap filter).
+        "path": "/api/v1/connectors/types",
+        "method": "get",
+        "operation_id": "list_connector_types_api_v1_connectors_types_get",
+    },
+    {
+        # FAR-1784 changed ``list_model_backend_presets_endpoint`` (the air-gap
+        # preset filter).
+        "path": "/api/v1/model-backends/presets",
+        "method": "get",
+        "operation_id": "list_model_backend_presets_endpoint_api_v1_model_backends_presets_get",
+    },
+    {
+        # FAR-1784 changed ``get_runners_status`` (the shared provider-type filter).
+        "path": "/api/v1/runners/status",
+        "method": "get",
+        "operation_id": "get_runners_status_api_v1_runners_status_get",
+    },
+    {
+        # FAR-1784 added the air-gap readiness route.
+        "path": "/api/v1/admin/air-gap/readiness",
+        "method": "get",
+        "operation_id": "get_air_gap_readiness_api_v1_admin_air_gap_readiness_get",
+    },
     # FAR-2910 changed these five run-starting handlers (the new-run team check).
     # Each path names existing rows; ``seed`` says what ``_seed_run_start`` must
     # create in the fresh org before the call.
@@ -279,6 +315,30 @@ CONTRACT_SAMPLED_ROUTES: tuple[dict[str, str], ...] = (
         "path": "/api/v1/libraries/collections/{primitive_id}/installs/{install_id}/update",
         "method": "get",
         "operation_id": "get_collection_update_endpoint_api_v1_libraries_collections__primitive_id__installs__install_id__update_get",
+    },
+    # ``/api/v1/runs/{run_id}/rerun`` is a LIVE sample (``_RERUN_ROUTE_PATH`` in
+    # ``SAMPLED_ROUTES``) after merging main, so it must not also appear here -
+    # the two sample sets are disjoint
+    # (``test_the_two_sample_sets_are_not_conflated``).
+    {
+        "path": "/api/v1/runs",
+        "method": "post",
+        "operation_id": "trigger_run_api_v1_runs_post",
+    },
+    {
+        "path": "/api/v1/triggers/{trigger_id}/test",
+        "method": "post",
+        "operation_id": "test_trigger_api_v1_triggers__trigger_id__test_post",
+    },
+    {
+        # FAR-2800 changed ``get_system_map_overview_endpoint`` (a 400 -> 422
+        # on mutually exclusive revision_id/at). The live case needs a
+        # published system map with a revision, which a fixed-sample harness
+        # cannot seed without a per-route fixture, so its wire shape is pinned
+        # deterministically here.
+        "path": "/api/v1/system-maps/{map_id}/overview",
+        "method": "get",
+        "operation_id": "get_system_map_overview_endpoint_api_v1_system_maps__map_id__overview_get",
     },
     {
         "path": "/api/v1/pipelines",
@@ -473,6 +533,21 @@ SAMPLE_PAYLOADS: dict[str, Any] = {
         "available_version": None,
         "available_version_id": None,
     },
+    "/api/v1/runs": {
+        "run_id": "00000000-0000-0000-0000-000000000010",
+        "status": "pending",
+        "pipeline_id": "00000000-0000-0000-0000-000000000011",
+        "langgraph_thread_id": "contract-roundtrip-thread",
+        "child_runs_cost_usd": "0.000000",
+        "child_runs_count": 0,
+        "aggregate_cost_usd": "0.000000",
+        "gate_fired": False,
+    },
+    "/api/v1/triggers/{trigger_id}/test": {
+        "event_id": "00000000-0000-0000-0000-000000000010",
+        "run_id": None,
+        "status": "test_event_created",
+    },
     "/api/v1/libraries/{primitive_id}/create-pipeline": {
         "id": "00000000-0000-0000-0000-000000000010",
         "organisation_id": "00000000-0000-0000-0000-000000000001",
@@ -555,6 +630,48 @@ SAMPLE_PAYLOADS: dict[str, Any] = {
         "visibility": "org",
         "created_at": "2026-01-02T03:04:05Z",
         "updated_at": "2026-01-02T03:04:05Z",
+    },
+    # ``GET /api/v1/environment-profiles`` shares its path with the POST sample
+    # above but returns a different model (a page, not one profile), so its
+    # payload is keyed by method. ``_sample_payload`` prefers that key.
+    "get /api/v1/environment-profiles": {
+        "items": [
+            {
+                "id": "00000000-0000-0000-0000-000000000020",
+                "organisation_id": "00000000-0000-0000-0000-000000000001",
+                "name": "Contract Roundtrip Profile",
+                "description": None,
+                "provider_type": "local_docker",
+                "image_ref": None,
+                "capabilities": [],
+                "max_node_seconds": 3300,
+                "config_json": {},
+                "network_policy": "outbound",
+                "initialisation_strategy": "git_clone",
+                "secret_refs": [],
+                "persistence_policy": "ephemeral",
+                "status": "active",
+                "owner_team_id": None,
+                "visibility": "org",
+                "created_at": "2026-01-02T03:04:05Z",
+                "updated_at": "2026-01-02T03:04:05Z",
+            },
+        ],
+        "total": 1,
+        "page": 1,
+        "page_size": 20,
+    },
+    "/api/v1/system-maps/{map_id}/overview": {
+        "system_map_id": "00000000-0000-0000-0000-000000000030",
+        "revision_id": "00000000-0000-0000-0000-000000000031",
+        "revision_number": 1,
+        "generated_at": "2026-01-02T03:04:05Z",
+        "window_days": 7,
+        "window_start": "2025-12-26T00:00:00Z",
+        "window_end": "2026-01-02T00:00:00Z",
+        "nodes": [],
+        "loop_configs": [],
+        "bottlenecks": [],
     },
     "/api/v1/runs/{run_id}/nodes/{node_id}/recover": {
         "run_id": "00000000-0000-0000-0000-000000000030",
@@ -694,7 +811,56 @@ SAMPLE_PAYLOADS: dict[str, Any] = {
         "name_conflicts": [],
         "available_teams": [],
     },
+    "/api/v1/connectors/types": {
+        "items": [{"id": "github", "display_name": "Github"}],
+    },
+    "/api/v1/model-backends/presets": {
+        "items": [
+            {
+                "id": "openai",
+                "provider": "openai",
+                "display_name": "OpenAI",
+                "default_model_id": "gpt-4",
+                "description": "Hosted OpenAI models.",
+                "api_key_docs_url": "https://platform.openai.com/api-keys",
+                "default_params": {},
+            },
+        ],
+        "base_url_providers": ["openai"],
+    },
+    "/api/v1/runners/status": {
+        "aggregate_state": "healthy",
+        "engine_configured": True,
+        "probe_interval_seconds": 30,
+        "staleness_threshold_seconds": 120,
+        "machines": [],
+        "profiles": [],
+        "concurrency": {
+            "sandbox_concurrency_limit": None,
+            "is_default": True,
+            "preflight": {"state": "ok"},
+        },
+    },
+    "/api/v1/admin/air-gap/readiness": {
+        "enabled": False,
+        "categories": [
+            {"category": "forge", "available": ["gitea", "gitlab"], "gap": None},
+            {"category": "secrets", "available": [], "gap": "No curated in-perimeter secret manager."},
+        ],
+        "known_gaps": {"secrets": "No curated in-perimeter secret manager."},
+    },
 }
+
+
+def _sample_payload(sample: dict[str, Any]) -> dict[str, Any]:
+    """The representative payload for *sample*.
+
+    Keyed by ``"<method> <path>"`` when that is present, so a path that hosts a
+    write route and a differently-shaped read route can sample both; otherwise
+    it falls back to the bare ``path`` key (the historical shape).
+    """
+    qualified = SAMPLE_PAYLOADS.get(f"{sample['method']} {sample['path']}")
+    return qualified if qualified is not None else SAMPLE_PAYLOADS[sample["path"]]
 
 
 @pytest_asyncio.fixture
@@ -908,8 +1074,53 @@ def _ts_operation_response_type(text: str, operation_id: str) -> str | None:
     responses_start = window.find("responses: {")
     if responses_start < 0:
         return None
-    match = re.search(r'"application/json": components\["schemas"\]\["([^"]+)"\]', window[responses_start:])
-    return match.group(1) if match else None
+    response_window = window[responses_start:]
+    success_match = re.search(r"\n\s{12}2\d\d: \{(?P<body>.*?)(?=\n\s{12}\d{3}: \{|\n\s{8}\},)", response_window, re.DOTALL)
+    response_window = success_match.group("body") if success_match else response_window
+    match = re.search(r'"application/json": components\["schemas"\]\["([^"]+)"\]', response_window)
+    if match:
+        return match.group(1)
+    if '"application/json": {' in response_window:
+        return INLINE_RESPONSE_TYPE
+    return None
+
+
+def _ts_inline_response_expression(text: str, operation_id: str) -> str:
+    """Return the literal inline response type expression for *operation_id*.
+
+    A route that returns ``dict[str, Any]`` (e.g. ``test_trigger``) publishes an
+    inline ``{ [key: string]: unknown; }`` object rather than a named schema.
+    ``frontend_wire_mismatches`` treats a bare ``{...}`` expression as a
+    free-form object, so sampling such a route proves its status/shape without
+    demanding a named model the generator never emits.
+    """
+    start = text.find(f"    {operation_id}: {{")
+    if start < 0:
+        return "{}"
+    block_end = re.search(r"\n    (?=\S)", text[start + 1 :])
+    end = start + 1 + block_end.start() if block_end else len(text)
+    window = text[start:end]
+    responses_start = window.find("responses: {")
+    if responses_start < 0:
+        return "{}"
+    success_match = re.search(r"\n\s{12}2\d\d: \{(?P<body>.*?)(?=\n\s{12}\d{3}: \{|\n\s{8}\},)", window[responses_start:], re.DOTALL)
+    response_window = success_match.group("body") if success_match else window[responses_start:]
+    marker = response_window.find('"application/json": ')
+    if marker < 0:
+        return "{}"
+    brace = response_window.find("{", marker)
+    if brace < 0:
+        return "{}"
+    depth = 0
+    for index in range(brace, len(response_window)):
+        char = response_window[index]
+        if char == "{":
+            depth += 1
+        elif char == "}":
+            depth -= 1
+            if depth == 0:
+                return response_window[brace : index + 1]
+    return "{}"
 
 
 def _ts_type_body(text: str, type_name: str) -> str | None:
@@ -1385,9 +1596,10 @@ def test_sampled_routes_have_a_generated_frontend_type() -> None:
                 f"{sample['method'].upper()} {sample['path']}: operationId is {operation.get('operationId')!r}, the sample expects {sample['operation_id']!r}",
             )
             continue
-        if _ts_operation_response_type(text, sample["operation_id"]) is None:
+        response_type = _ts_operation_response_type(text, sample["operation_id"])
+        if response_type is None:
             problems.append(
-                f"{sample['operation_id']}: no named frontend type in {_SCHEMA_TS.name} (regenerate it with the pinned generator)",
+                f"{sample['operation_id']}: no response type in {_SCHEMA_TS.name} (regenerate it with the pinned generator)",
             )
 
     assert not problems, "\n".join(problems)
@@ -1457,7 +1669,7 @@ def test_sampled_routes_validate_a_representative_payload() -> None:
     problems = []
     for sample in ALL_SAMPLED_ROUTES:
         path = sample["path"]
-        payload = SAMPLE_PAYLOADS[path]
+        payload = _sample_payload(sample)
         node = _openapi_response_schema(app_schema, path, sample["method"], sample.get("expected_status", sample.get("status", "200")))
         problems.extend(f"{sample['method'].upper()} {path}: {problem}" for problem in wire_mismatches(app_schema, node, payload))
     for sample in SAMPLED_ROUTES:
@@ -1597,7 +1809,11 @@ def test_generated_frontend_types_accept_the_sample_payloads() -> None:
     for sample in ALL_SAMPLED_ROUTES:
         type_name = _ts_operation_response_type(text, sample["operation_id"])
         if type_name is None:
-            problems.append(f"{sample['operation_id']}: no named generated frontend type")
+            problems.append(f"{sample['operation_id']}: no response type in {_SCHEMA_TS.name}")
+            continue
+        if type_name == INLINE_RESPONSE_TYPE:
+            expression = _ts_inline_response_expression(text, sample["operation_id"])
+            problems.extend(f"{sample['operation_id']}: {problem}" for problem in frontend_wire_mismatches(text, expression, SAMPLE_PAYLOADS[sample["path"]]))
             continue
         # A list route's generated response type is ``components["schemas"][X][]``;
         # ``_ts_operation_response_type`` returns the element name, so re-apply
@@ -1606,7 +1822,7 @@ def test_generated_frontend_types_accept_the_sample_payloads() -> None:
         expr = f'components["schemas"]["{type_name}"]'
         if node.get("type") == "array":
             expr += "[]"
-        problems.extend(f"{sample['operation_id']}: {problem}" for problem in frontend_wire_mismatches(text, expr, SAMPLE_PAYLOADS[sample["path"]]))
+        problems.extend(f"{sample['operation_id']}: {problem}" for problem in frontend_wire_mismatches(text, expr, _sample_payload(sample)))
     assert not problems, "\n".join(problems)
 
 

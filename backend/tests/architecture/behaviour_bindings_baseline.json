@@ -165,10 +165,6 @@
       "entry": "docs/product-map/build/dashboard.md",
       "reason": "behaviour text names no test; only code paths (or nothing) are cited"
     },
-    "deployment-drain-10": {
-      "entry": "docs/product-map/infra/deployment-drain.md",
-      "reason": "behaviour text names no test; only code paths (or nothing) are cited"
-    },
     "deployment-drain-11": {
       "entry": "docs/product-map/infra/deployment-drain.md",
       "reason": "behaviour text names no test; only code paths (or nothing) are cited"
@@ -663,14 +659,6 @@
     },
     "mcp-17": {
       "entry": "docs/product-map/configure/mcp.md",
-      "reason": "behaviour text names no test; only code paths (or nothing) are cited"
-    },
-    "mcp-server-registry-02": {
-      "entry": "docs/product-map/configure/mcp-server-registry.md",
-      "reason": "behaviour text names no test; only code paths (or nothing) are cited"
-    },
-    "mcp-server-registry-13": {
-      "entry": "docs/product-map/configure/mcp-server-registry.md",
       "reason": "behaviour text names no test; only code paths (or nothing) are cited"
     },
     "model-backends-08": {
@@ -1900,7 +1888,7 @@
     "deployment-drain-07": "431976757673be85",
     "deployment-drain-08": "1991295d5c2ef620",
     "deployment-drain-09": "5fe98a26c5eab7d1",
-    "deployment-drain-10": "7cc8c117139077f5",
+    "deployment-drain-10": "d1745b6b36b2277f",
     "deployment-drain-11": "633e21cc8dabd583",
     "determination-01": "9a0bef87f79bfa01",
     "determination-02": "6489a8a6414ee0d5",
