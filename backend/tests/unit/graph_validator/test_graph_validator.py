@@ -705,6 +705,36 @@ async def test_nesting_depth_exceeded_is_error():
     assert any(i.code == "TOPOLOGY_NESTING_EXCEEDED" for i in result.issues)
 
 
+async def test_topology_rejection_still_reports_dangling_on_failure_target():
+    """FAR-2927: a topology error must not short-circuit the failure/retry rules.
+
+    A graph deeper than ``MAX_NESTING_DEPTH`` makes the topology check fail and
+    ``validate_definition`` return early. Before the fix that early return also
+    skipped ``_check_failure_and_retry``, so a dangling ``on_failure_target`` on
+    exactly these deep graphs was never reported. Prove both issues surface.
+    """
+    snap = _snapshot(
+        graph_json={
+            "nodes": [{"id": "a"}, {"id": "b"}, {"id": "c"}, {"id": "d"}, {"id": "e"}],
+            "edges": [
+                # Depth 4 (a→b→c→d→e) exceeds MAX_NESTING_DEPTH (3).
+                {"source": "a", "target": "b", "type": "normal", "on_failure_target": "does-not-exist"},
+                {"source": "b", "target": "c", "type": "normal"},
+                {"source": "c", "target": "d", "type": "normal"},
+                {"source": "d", "target": "e", "type": "normal"},
+            ],
+        }
+    )
+    session = _session_returning([])
+    result = await GraphValidator().validate(snap, session)
+
+    codes = {issue.code for issue in result.issues}
+    assert "TOPOLOGY_NESTING_EXCEEDED" in codes
+    # The regression: before the early-return fix the failure/retry check never
+    # ran on this graph, so this code was absent.
+    assert "COMPENSATION_TARGET_NOT_FOUND" in codes
+
+
 def test_nesting_depth_recursion_guard_caps_depth():
     """A path longer than the internal recursion budget caps depth at 1000.
 
