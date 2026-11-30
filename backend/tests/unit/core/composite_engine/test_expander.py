@@ -448,6 +448,88 @@ class TestExpandCompositesInGraph:
         assert loop["max_iterations"] == 3
         assert loop["default_target"] == sub_id
 
+    async def test_internal_edge_on_failure_target_remapped(self) -> None:
+        """An on_failure_target naming an internal sub-node lands on its leaf id."""
+        template_id = uuid.uuid4()
+        template = _orm_template(
+            template_id,
+            [
+                {"id": "a", "node_type": "agent", "prompt": "A"},
+                {"id": "b", "node_type": "agent", "prompt": "B"},
+            ],
+            edges=[
+                {"id": "s1", "source": "a", "target": "b", "type": "normal", "on_failure_target": "a"},
+            ],
+        )
+        session = _session_returns(template)
+        composite_id = uuid.uuid4()
+        nodes = [_composite_node(composite_id, template_id)]
+        out_nodes, out_edges, _ = await expand_composites_in_graph(session, None, nodes, [])
+
+        a_id = next(n["id"] for n in out_nodes if n.get("prompt") == "A")
+        edge = next(e for e in out_edges if e["id"] == "s1")
+        assert edge["on_failure_target"] == a_id
+        assert edge["on_failure_target"] != "a"
+
+    async def test_on_failure_target_to_composite_node_resolves_to_entry(self) -> None:
+        """A compensation target naming a composite resolves to its entry leaf."""
+        template_id = uuid.uuid4()
+        template = _orm_template(
+            template_id,
+            [
+                {"id": "a", "node_type": "agent", "prompt": "A"},
+                {"id": "b", "node_type": "agent", "prompt": "B"},
+            ],
+            edges=[{"id": "s1", "source": "a", "target": "b", "type": "normal"}],
+        )
+        session = _session_returns(template)
+        composite_id = uuid.uuid4()
+        upstream = uuid.uuid4()
+        nodes = [
+            {"id": str(upstream), "node_type": "agent"},
+            _composite_node(composite_id, template_id),
+        ]
+        edges = [
+            {
+                "id": "e1",
+                "source": str(upstream),
+                "target": str(upstream),
+                "type": "normal",
+                "on_failure_target": str(composite_id),
+            },
+        ]
+        out_nodes, out_edges, _ = await expand_composites_in_graph(session, None, nodes, edges)
+
+        entry_id = next(n["id"] for n in out_nodes if n.get("prompt") == "A")
+        edge = next(e for e in out_edges if e["id"] == "e1")
+        assert edge["on_failure_target"] == entry_id
+        assert edge["on_failure_target"] != str(composite_id)
+
+    async def test_on_failure_target_unknown_node_id_passes_through(self) -> None:
+        """An unresolved on_failure_target is left unchanged, not dropped."""
+        template_id = uuid.uuid4()
+        template = _orm_template(template_id, [{"id": "only", "node_type": "agent"}])
+        session = _session_returns(template)
+        composite_id = uuid.uuid4()
+        upstream = uuid.uuid4()
+        ghost = uuid.uuid4()
+        nodes = [
+            {"id": str(upstream), "node_type": "agent"},
+            _composite_node(composite_id, template_id),
+        ]
+        edges = [
+            {
+                "id": "e1",
+                "source": str(upstream),
+                "target": str(upstream),
+                "type": "normal",
+                "on_failure_target": str(ghost),
+            },
+        ]
+        _, out_edges, _ = await expand_composites_in_graph(session, None, nodes, edges)
+        edge = next(e for e in out_edges if e["id"] == "e1")
+        assert edge["on_failure_target"] == str(ghost)
+
 
 class TestCompositeExpanderErrorPaths:
     async def test_composite_node_missing_composite_ref_raises(self) -> None:

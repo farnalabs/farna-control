@@ -539,8 +539,10 @@ async def _load_pipeline_and_edges(session: AsyncSession, pipeline_id: uuid.UUID
             # FAR-2927: the frozen run graph must carry a transition edge's
             # failure policy, or every run (and every rollback replay) silently
             # loses the retry block and compensation target on the way in.
-            "retry": copy.deepcopy(edge.retry),
-            "on_failure_target": edge.on_failure_target,
+            # getattr matches the sibling serialisers in db/crud/pipeline.py and
+            # tolerates older row/double shapes that predate these columns.
+            "retry": copy.deepcopy(getattr(edge, "retry", None)),
+            "on_failure_target": getattr(edge, "on_failure_target", None),
         }
         for edge in edges
     ]
