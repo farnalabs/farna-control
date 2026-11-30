@@ -802,10 +802,16 @@ async def test_load_handback_row_reads_evidence_through_the_blob_chokepoint() ->
 
 
 def test_node_started_policy_treats_empty_on_list_as_no_veto() -> None:
-    """An explicit empty ``on`` is the GUI's inert no-op save — not a veto."""
+    """An explicit empty ``on`` is the GUI's inert no-op save — not a veto.
+
+    It is still a budget: an absent ``max_retries`` normalises to ``0`` (one
+    execution), so the verdict is checked here with that execution still
+    available. The exhausted side of the same policy is pinned by
+    ``test_worker_handoff_retry_budget_parity``.
+    """
     from farna.core.worker_handoff import _node_started_policy_allows
 
-    ok, reason = _node_started_policy_allows(_row(retry_policy={"on": []}))
+    ok, reason = _node_started_policy_allows(_row(retry_policy={"on": []}, execution_attempt_count=0))
     assert ok is True
     assert reason == ""
 
