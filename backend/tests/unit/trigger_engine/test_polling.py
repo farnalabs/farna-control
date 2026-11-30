@@ -212,6 +212,9 @@ def mock_db_components(mock_settings):
     session.add = MagicMock()
     session.flush = AsyncMock()
     session.begin_nested = MagicMock(return_value=begin_cm)
+    # ``set_rls_*`` refuses to run outside a transaction; every lane here is
+    # inside ``session.begin()``.
+    session.in_transaction = MagicMock(return_value=True)
 
     factory = MagicMock()
     factory.return_value = session
@@ -1044,6 +1047,13 @@ class TestFirePollingTriggerNoMatch:
 
 
 class TestSetRlsOrg:
+    """The polling lane's grant delegates to the ONE background-grant helper.
+
+    It used to be a standalone copy of the ``set_config`` block, which wrote the
+    GUCs but no ``session.info`` markers and therefore tripped the non-production
+    RLS tripwire on every team-scoped read in this lane.
+    """
+
     async def test_sqlite_dialect_sets_session_info(self, mock_db_components) -> None:
         """On non-Postgres backends RLS context is stored in session.info."""
         session = mock_db_components
@@ -1055,6 +1065,7 @@ class TestSetRlsOrg:
         await _set_rls_org(session, _ORG_ID)
 
         assert session.info["org_id"] == _ORG_ID
+        assert session.info["execution_context"] is True
 
     async def test_postgres_dialect_sets_config(self, mock_db_components) -> None:
         """On Postgres, RLS context is applied via SET LOCAL set_config."""
@@ -1072,9 +1083,21 @@ class TestSetRlsOrg:
         assert session.execute.await_count == 2
         org_stmt, org_params = session.execute.await_args_list[0].args
         assert "set_config" in str(org_stmt).lower()
-        assert org_params == {"val": str(_ORG_ID)}
+        assert "app.organisation_id" in str(org_stmt).lower()
+        assert org_params["oid"] == str(_ORG_ID)
         exec_stmt = session.execute.await_args_list[1].args[0]
         assert "app.execution_context" in str(exec_stmt).lower()
+        # The markers the non-production RLS tripwire reads.
+        assert session.info["execution_context"] is True
+
+    async def test_delegates_to_apply_background_grant(self, mock_db_components) -> None:
+        """One implementation: a change there must not need a change here."""
+        session = mock_db_components
+
+        with patch("farna.core.trigger_engine.polling.apply_background_grant", new_callable=AsyncMock) as grant:
+            await _set_rls_org(session, _ORG_ID)
+
+        grant.assert_awaited_once_with(session, _ORG_ID)
 
 
 # ---------------------------------------------------------------------------
