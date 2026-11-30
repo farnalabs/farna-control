@@ -7,7 +7,7 @@ protection enforces it. This document is the contract for that publication
 
 The reason this is more than "post a status": a published check that is **not**
 marked required in branch protection blocks nothing. The value of the feature is
-the pair of operations —
+the pair of operations –
 
 1. publish the verdict as a status, and
 2. read branch protection back to prove the status is a **required** check.
@@ -29,7 +29,7 @@ stores this exact string, so renaming it silently un-blocks every merge until an
 operator updates the rule. Do not change it without a documented migration.
 
 The context is namespaced under `farna-control/` so it cannot collide with a CI
-job's check name, and `verdict` names exactly what it publishes — Farna
+job's check name, and `verdict` names exactly what it publishes – Farna
 Control's pass/fail decision, not a build.
 
 ## The verdict states
@@ -45,7 +45,7 @@ GitHub's commit-status API also accepts `pending` and `error`, but neither is a
 verdict (`pending` is not a decision; `error` is a plumbing/transport failure),
 so the connector rejects them before publishing anything.
 
-## Publishing the verdict — `write("commit_status")`
+## Publishing the verdict – `write("commit_status")`
 
 ```python
 ConnectorPayload(
@@ -91,14 +91,14 @@ Every input is validated before the network call, so a malformed payload never
 publishes a status. Two inputs are also shape-checked because they are
 interpolated into the request path:
 
-- `repo` must be exactly `owner/name` — two non-empty segments, no leading,
+- `repo` must be exactly `owner/name` – two non-empty segments, no leading,
   trailing or doubled slash, no `.`/`..` segment and no whitespace. Anything
   else is rejected with a `ValueError` rather than risking a path that reaches a
   different endpoint.
 - `sha` must be a **full** Git object id: 40 hex characters (SHA-1) or 64
   (SHA-256). A short, relative or slash-bearing value is rejected.
 
-## Reading enforcement — `query("branch_protection")`
+## Reading enforcement – `query("branch_protection")`
 
 ```python
 ConnectorQuery(
@@ -138,7 +138,7 @@ real GitHub lists an app-pinned context in *both* the legacy `contexts` array
 and an app-pinned `checks` entry, so legacy presence must not be read as
 satisfiable. Farna Control publishes a plain commit status. A check pinned
 to a specific GitHub App (`app_id` set) is still required by the branch, but a
-plain status can never satisfy it — reporting it enforced would be a fail-open
+plain status can never satisfy it – reporting it enforced would be a fail-open
 false positive, exactly the failure this feature exists to prevent. Such a
 context is reported with `enforced: false` and the distinct reason
 `required_by_app_only`.
@@ -150,11 +150,11 @@ why it is not enforced:
 | `reason` | Meaning |
 |---|---|
 | `required` | The check is in the required set and gates merging. |
-| `required_by_app_only` | The context is pinned to a GitHub App (a `checks` entry with `app_id` set), which a plain commit status cannot satisfy — not enforced, even when the legacy `contexts` list also names it. |
-| `not_required` | Branch protection exists and requires status checks, but not this context — the verdict is advisory. |
-| `status_checks_not_required` | The branch is protected but "Require status checks to pass" is off — advisory. |
-| `branch_not_protected` | The branch has no protection rule at all — advisory. |
-| `protection_unreadable` | A `200` response whose configuration could not be interpreted — `state` is `unknown`, not advisory (see below). |
+| `required_by_app_only` | The context is pinned to a GitHub App (a `checks` entry with `app_id` set), which a plain commit status cannot satisfy – not enforced, even when the legacy `contexts` list also names it. |
+| `not_required` | Branch protection exists and requires status checks, but not this context – the verdict is advisory. |
+| `status_checks_not_required` | The branch is protected but "Require status checks to pass" is off – advisory. |
+| `branch_not_protected` | The branch has no protection rule at all – advisory. |
+| `protection_unreadable` | A `200` response whose configuration could not be interpreted – `state` is `unknown`, not advisory (see below). |
 
 ## What happens when the check is not required
 
@@ -221,8 +221,8 @@ not actually read the configuration:
 
 | Situation | Behaviour |
 |---|---|
-| Branch exists but is not protected | GitHub returns `404 {"message": "Branch not protected"}`; the connector reports `protected: false`, `enforced: false` — a legitimate advisory answer, not an error. |
-| Repository or branch genuinely missing | Any other `404` propagates as `GitHubNotFoundError` — never silently reported as advisory. |
+| Branch exists but is not protected | GitHub returns `404 {"message": "Branch not protected"}`; the connector reports `protected: false`, `enforced: false` – a legitimate advisory answer, not an error. |
+| Repository or branch genuinely missing | Any other `404` propagates as `GitHubNotFoundError` – never silently reported as advisory. |
 | Protection response is unreadable | A `200` whose body or `required_status_checks` shape cannot be interpreted reports `state: "unknown"`, `reason: "protection_unreadable"` (never advisory). |
 | Token lacks permissions (status write or branch-protection read) | `403` propagates as `GitHubAuthError` (`error_code="insufficient_scope"`). When `branch` is supplied the read runs first, so this fails before any status is published. |
 | Rate limited / transient upstream failure | The connector's existing retry + circuit-breaker machinery applies; a terminal failure surfaces a structured `GitHubError`. |

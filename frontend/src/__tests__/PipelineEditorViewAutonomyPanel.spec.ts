@@ -2,64 +2,30 @@
 // the pipeline editor toolbar — open/close/Escape/focus wiring plus the
 // toggle→panel aria-controls relationship.
 import { describe, it, expect, vi, beforeEach } from 'vitest'
-import { mount, flushPromises } from '@vue/test-utils'
-import { createRouter, createWebHistory } from 'vue-router'
-import { createPinia, setActivePinia } from 'pinia'
-import { nextTick, computed } from 'vue'
+import { flushPromises } from '@vue/test-utils'
+import { nextTick } from 'vue'
 
 const state = vi.hoisted(() => ({
   pipeline: {} as Record<string, unknown>,
 }))
 
-vi.mock('../composables/useApi', () => ({
-  useApi: () => ({ get: vi.fn().mockResolvedValue({ items: [] }), post: vi.fn().mockResolvedValue({}) }),
-}))
+vi.mock('../composables/useApi', async () =>
+  (await import('./helpers/pipelineEditorViewApi')).useApiMock(),
+)
 
-vi.mock('../composables/useCurrentUser', () => ({
-  useCurrentUser: () => ({
-    jwtPayload: computed(() => null),
-    userId: computed(() => 'user-1'),
-    orgId: computed(() => 'org-1'),
-    orgRole: computed(() => 'admin'),
-    isSystemAdmin: computed(() => false),
-    isOperator: computed(() => true),
-    permissions: computed(() => null),
+vi.mock('../composables/useCurrentUser', async () =>
+  (await import('./helpers/pipelineEditorViewApi')).useCurrentUserMock(),
+)
+
+vi.mock('../lib/api/client', async () =>
+  (await import('./helpers/pipelineEditorViewApi')).apiClientMock({
+    pipeline: () => ({ data: { ...state.pipeline }, error: undefined }),
   }),
-}))
-
-vi.mock('../lib/api/client', () => {
-  const get = (url: string) => {
-    if (url.includes('/pipelines/{pipeline_id}/graph')) {
-      return Promise.resolve({ data: { nodes: [], edges: [] }, error: undefined })
-    }
-    if (url.includes('/pipelines/{pipeline_id}')) {
-      return Promise.resolve({ data: { ...state.pipeline }, error: undefined })
-    }
-    return Promise.resolve({ data: { items: [] }, error: undefined })
-  }
-  return {
-    api: {
-      GET: vi.fn(get),
-      POST: vi.fn().mockResolvedValue({ data: {}, error: undefined }),
-      PATCH: vi.fn().mockResolvedValue({ data: {}, error: undefined }),
-      PUT: vi.fn().mockResolvedValue({ data: {}, error: undefined }),
-      DELETE: vi.fn().mockResolvedValue({ data: {}, error: undefined }),
-    },
-    getAccessToken: vi.fn().mockReturnValue(`h.${btoa(JSON.stringify({ org_role: 'operator' }))}.s`),
-  }
-})
+)
 
 import { api } from '../lib/api/client'
-import PipelineEditorView from '../views/PipelineEditorView.vue'
-import { usePlanStore } from '../stores/planStore'
-
-const router = createRouter({
-  history: createWebHistory(),
-  routes: [
-    { path: '/pipelines/:id/editor', name: 'pipeline-editor', component: PipelineEditorView },
-    { path: '/library', name: 'library', component: { template: '<div />' } },
-  ],
-})
+import { useApiFns } from './helpers/pipelineEditorViewApi'
+import { mountPipelineEditor, setPipelineEditorRoute } from './helpers/pipelineEditorViewHarness'
 
 const TOGGLE = '[data-testid="pipeline-editor-autonomy-panel-toggle"]'
 const DIALOG = '[data-testid="pipeline-editor-autonomy-panel-dialog"]'
@@ -79,19 +45,7 @@ function defaultPipeline(): Record<string, unknown> {
 }
 
 async function mountEditor() {
-  router.push('/pipelines/test-pipeline-id/editor')
-  await router.isReady()
-  const pinia = createPinia()
-  setActivePinia(pinia)
-  const store = usePlanStore()
-  store.currentTier = 'community'
-  store.features = {}
-  const wrapper = mount(PipelineEditorView, {
-    global: {
-      plugins: [pinia, router],
-      stubs: { VueFlow: { template: '<div><slot /></div>' }, Background: true, Controls: true },
-    },
-  })
+  const wrapper = mountPipelineEditor({ tier: 'community', features: {} })
   await flushPromises()
   await nextTick()
   return wrapper
@@ -103,12 +57,12 @@ function pipelineGetCalls(): unknown[] {
     .mock.calls.filter((c) => c[0] === PIPELINE_PATH)
 }
 
-beforeEach(async () => {
+beforeEach(() => {
   vi.clearAllMocks()
+  useApiFns.get.mockResolvedValue({ items: [] })
+  useApiFns.post.mockResolvedValue({})
   state.pipeline = defaultPipeline()
-  const { useRoute } = await import('vue-router')
-  const route = (useRoute as unknown as () => { params: Record<string, string> })()
-  route.params = { id: 'test-pipeline-id' }
+  setPipelineEditorRoute()
 })
 
 describe('PipelineEditorView - progressive autonomy panel popover', () => {

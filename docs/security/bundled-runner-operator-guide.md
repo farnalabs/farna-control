@@ -85,7 +85,7 @@ is empty, still carries the release placeholder digest, or points at the
 first-party runner repository (`BUNDLED_RUNNER_IMAGE_REPOSITORY`,
 `ghcr.io/farnalabs/farna-control/runner-opencode`, or the legacy pre-rename
 `modulo-runner:opencode` name) at any digest. In that state it reports drift
-whenever the release constant advances, and apply writes the new digest — which
+whenever the release constant advances, and apply writes the new digest – which
 is what makes an upgrade from one release to the next work, not only the first
 advance off the placeholder. Once you point the profile at any other
 repository it is operator-owned: it survives untouched and is not reported as
@@ -190,7 +190,7 @@ Every org gets a **"Bundled Runner (Docker)"** environment profile at
 org-creation (owned by the org's admin account). The first tenant org is also
 re-seeded idempotently at API boot, so an install upgraded from a build that
 predates the hook gains the profile. Re-seeding never rewrites an existing
-row. A template change — including an advanced first-party image digest —
+row. A template change – including an advanced first-party image digest –
 surfaces as drift on any row the template still owns (empty, the placeholder,
 or a first-party runner reference at any digest) and is applied from the
 Runners page; a row the operator has pointed at another repository is never

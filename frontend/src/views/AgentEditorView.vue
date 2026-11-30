@@ -36,6 +36,7 @@
         >
           <Input
             v-model="form.name"
+            :aria-label="$t('views.AgentEditorView.name')"
             type="text"
             class="w-full rounded-lg border border-input bg-background px-3 py-2 text-sm"
             :placeholder="$t('views.AgentEditorView.name_placeholder')"
@@ -52,6 +53,7 @@
         >
           <Textarea
             v-model="form.description"
+            :aria-label="$t('views.AgentEditorView.description')"
             rows="3"
             class="w-full rounded-lg border border-input bg-background px-3 py-2 text-sm"
             :placeholder="$t('views.AgentEditorView.description_placeholder')"
@@ -68,6 +70,7 @@
         >
           <Textarea
             v-model="form.prompt_template"
+            :aria-label="$t('views.AgentEditorView.prompt_template')"
             rows="8"
             class="w-full rounded-lg border border-input bg-background px-3 py-2 font-mono text-xs"
             :placeholder="$t('views.AgentEditorView.prompt_template_placeholder')"
@@ -178,6 +181,7 @@
         >
           <Input
             v-model="form.template_id"
+            :aria-label="$t('views.AgentEditorView.template_id')"
             type="text"
             class="w-full rounded-lg border border-input bg-background px-3 py-2 text-sm"
             :placeholder="$t('views.AgentEditorView.template_id_placeholder')"
@@ -192,6 +196,7 @@
         >
           <Input
             v-model="form.required_environment_capabilities"
+            :aria-label="$t('views.AgentEditorView.required_environment_capabilities')"
             type="text"
             class="w-full rounded-lg border border-input bg-background px-3 py-2 text-sm"
             :placeholder="$t('views.AgentEditorView.required_environment_capabilities_placeholder')"
@@ -206,6 +211,7 @@
         >
           <Textarea
             v-model="form.agent_commands"
+            :aria-label="$t('views.AgentEditorView.agent_commands')"
             rows="4"
             class="w-full rounded-lg border border-input bg-background px-3 py-2 font-mono text-xs"
             :placeholder="$t('views.AgentEditorView.agent_commands_placeholder')"

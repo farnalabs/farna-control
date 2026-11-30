@@ -99,8 +99,12 @@ describe('Sparkline', () => {
   it('exposes the localized no-data string to assistive tech when empty', () => {
     const wrapper = mount(Sparkline, { props: { data: [] } })
     const empty = wrapper.get('[data-testid^="sparkline-no-data-"]')
-    expect(empty.attributes('role')).toBe('img')
-    expect(empty.attributes('aria-label')).toBe('No data')
+    // The message is real text, so it is its own accessible name. An explicit
+    // `role="img"` + `aria-label` on a text-bearing <div> is invalid ARIA
+    // (Web:S6819), and the visible string already reaches assistive tech.
+    expect(empty.attributes('role')).toBeUndefined()
+    expect(empty.attributes('aria-label')).toBeUndefined()
+    expect(empty.text()).toContain('No data')
   })
 
   it('shows a tooltip with label, value and unit on pointermove', async () => {

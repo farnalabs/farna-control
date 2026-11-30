@@ -3,33 +3,48 @@ import { mount } from '@vue/test-utils'
 import { setActivePinia, createPinia } from 'pinia'
 import { nextTick } from 'vue'
 
-vi.mock('../../components/ui/tabs/Tabs.vue', () => ({
+// SchemaMappingPanel renders PrimeVue's tab primitives directly (it imports
+// `primevue/tabs`, `primevue/tablist`, ...), not the local `ui/tabs` wrappers.
+// Stub the ACTUAL modules the component imports: the real PrimeVue TabList
+// schedules an `updateInkBar` setTimeout that touches `HTMLElement`, which
+// fires after this file's jsdom environment is torn down and surfaces as an
+// unhandled `ReferenceError: HTMLElement is not defined` (failing the 4-worker
+// merge-queue parity run even though every assertion passed). Stubbing the
+// real tab modules keeps this a unit test of the panel, not of PrimeVue.
+vi.mock('primevue/tabs', () => ({
   default: {
     name: 'Tabs',
     template: '<div data-testid="mock-tabs"><slot /></div>',
   },
 }))
 
-vi.mock('../../components/ui/tabs/TabsList.vue', () => ({
+vi.mock('primevue/tablist', () => ({
   default: {
-    name: 'TabsList',
-    template: '<div data-testid="mock-tabs-list"><slot /></div>',
+    name: 'TabList',
+    template: '<div data-testid="mock-tablist"><slot /></div>',
   },
 }))
 
-vi.mock('../../components/ui/tabs/TabsTrigger.vue', () => ({
+vi.mock('primevue/tab', () => ({
   default: {
-    name: 'TabsTrigger',
+    name: 'Tab',
     props: ['value'],
-    template: '<button type="button" data-testid="mock-tabs-trigger"><slot /></button>',
+    template: '<button type="button" data-testid="mock-tab"><slot /></button>',
   },
 }))
 
-vi.mock('../../components/ui/tabs/TabsContent.vue', () => ({
+vi.mock('primevue/tabpanels', () => ({
   default: {
-    name: 'TabsContent',
+    name: 'TabPanels',
+    template: '<div data-testid="mock-tabpanels"><slot /></div>',
+  },
+}))
+
+vi.mock('primevue/tabpanel', () => ({
+  default: {
+    name: 'TabPanel',
     props: ['value'],
-    template: '<div data-testid="mock-tabs-content"><slot /></div>',
+    template: '<div data-testid="mock-tabpanel"><slot /></div>',
   },
 }))
 

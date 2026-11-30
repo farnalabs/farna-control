@@ -310,7 +310,7 @@ Operator mitigations that reduce the blast radius without changing the design:
 run the deployment on a host the app process cannot use as a foothold for other
 tenants' hosts, apply the image's unprivileged user (the image runs as
 `www-data`), keep `snapshot_data` on encrypted storage if the threat model
-includes disk theft, and copy snapshots off-host — a snapshot on the same host
+includes disk theft, and copy snapshots off-host – a snapshot on the same host
 as the database is not a backup.
 
 Follow-up (out of scope here): a separate, short-lived snapshot container with a
