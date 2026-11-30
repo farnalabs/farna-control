@@ -748,6 +748,20 @@ async def _publish_ingestion_terminal_verdict(run: Run, org_id: uuid.UUID) -> No
         _log.exception("dispatch_run: terminal verdict publish failed run=%s", run.id)
 
 
+async def _handle_terminal_run_at_dispatch(run: Run, org_id: uuid.UUID, rid: uuid.UUID) -> None:
+    """Refuse a terminal run at dispatch and publish an ingestion hard stop if due.
+
+    FAR-2950: an ingestion-edge block (``eval_failed`` / ``eval_blocked``) is
+    never dispatched, so it never reaches the executor's terminal tail and the
+    pipeline's configured ``run_context_defaults.terminal_verdict`` publisher
+    would never fire. Publish it here instead; every other terminal run already
+    reached that tail, so it is not published again.
+    """
+    if run.status == "eval_failed" and run.error_code == "eval_blocked":
+        await _publish_ingestion_terminal_verdict(run, org_id)
+    _log.info("dispatch_run: run %s already terminal (%s) — not dispatched", rid, run.status)
+
+
 async def dispatch_run(
     run_id: str,
     org_id: str,
@@ -836,12 +850,9 @@ async def dispatch_run(
                 # executor would resurrect it to ``running``. Guardrail-blocked
                 # runs reach eval_failed at creation (FAR-208 item 2) and are
                 # refused here; this also hardens resumes against terminal runs.
-                # FAR-2950: an ingestion-edge block never reaches the executor's
-                # terminal tail, so publish the configured hard-stop verdict
-                # here — after the caller has committed the run and snapshot.
-                if run.status == "eval_failed" and run.error_code == "eval_blocked":
-                    await _publish_ingestion_terminal_verdict(run, oid)
-                _log.info("dispatch_run: run %s already terminal (%s) — not dispatched", rid, run.status)
+                # The helper also publishes the FAR-2950 ingestion hard-stop
+                # verdict — after the caller has committed the run and snapshot.
+                await _handle_terminal_run_at_dispatch(run, oid, rid)
                 return ("terminal_skipped", None)
             if await _capacity_deferred(session, rid):
                 _log.info("dispatch_run: run %s capacity-deferred (no enqueue)", rid)
