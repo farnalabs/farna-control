@@ -20,7 +20,7 @@
 # blocking failure (see docs/testing/mutation-testing.md).
 #
 # On `continue-on-error`: .semgrep/continue-on-error-in-ci.yaml bans the literal
-# `continue-on-error: true` because it silently masks a failure. This job is
+# hard-coded true because it silently masks a failure. This job is
 # the deliberate, variable-gated exception the ticket asks for: the failure is
 # NOT masked (the check reports red, with an annotation naming every survivor);
 # only its ability to block the merge is gated, and the gate is an explicit
