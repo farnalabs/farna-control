@@ -141,6 +141,7 @@ from farna.core.pipeline_engine.input_truncation import truncate_input
 from farna.core.pipeline_engine.jmespath_eval import (
     compile_jmespath,
     evaluate_jmespath_condition,
+    evaluate_jmespath_result,
 )
 from farna.core.pipeline_engine.llm_judge import (
     invoke_backend,
@@ -6229,11 +6230,10 @@ def _hitl_review_condition_evaluate(review_id: str, condition_expr: str | None, 
     if not condition_expr:
         return None, None
     try:
-        compiled = compile_jmespath(condition_expr)
+        result = evaluate_jmespath_result(state, condition_expr)
     except ValueError:
         _log.exception("hitl_review.invalid_condition", extra={"condition": condition_expr})
         raise ValueError(f"Invalid HITL gate condition expression: {condition_expr}") from None
-    result = compiled.search(state)
     if not bool(result):
         # Condition falsy — skip the gate entirely. Preserve the raw result
         # in the artifact (mirrors the pre-refactor behaviour).
@@ -8171,6 +8171,14 @@ def make_connector_fn(
     node_id: str = str(node_def["id"])
     binding = node_def.get("connector_binding") or {}
     node_type: str = str(node_def.get("node_type") or "agent")
+    # A write of a formal forge review decision is the "publish node" (FAR-2932):
+    # it reads the upstream review verdict from state and stores the decision
+    # with its inputs, so it is a dedicated node rather than a raw connector
+    # write. Lazy import keeps this module free of a build-time cycle.
+    from farna.core.pipeline_engine.publish_review_node import is_publish_review_binding, make_publish_review_fn
+
+    if is_publish_review_binding(node_def):
+        return make_publish_review_fn(node_def, timeout=timeout, session_factory=session_factory)
     # FAR-1141: the verb comes from the ONE shared resolver
     # (``graph_validator.connector_binding_operation``) — the engine's route,
     # the run's ``execution_origin`` classification and the executor's

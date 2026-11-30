@@ -1001,6 +1001,32 @@ class TestFireWrappersDispatchRuns:
         ch.assert_awaited_once()
 
     @pytest.mark.asyncio
+    async def test_fire_cron_trigger_dispatches_each_work_selector_run(self) -> None:
+        """A work-selector fire reports ``run_ids``; EVERY created run is dispatched.
+
+        Without this the selector's runs would only start via the 60s
+        ``dispatcher_reconcile`` backstop.
+        """
+        fired = {"status": "fired", "run_ids": ["run-a", "run-b", "run-c"]}
+        with (
+            patch("farna.core.cron_helpers.fire_cron_trigger", new_callable=AsyncMock, return_value=fired),
+            patch("farna.core.dispatch.dispatch_run", new_callable=AsyncMock, side_effect=[("enqueued", "job-a"), ("enqueued", "job-b"), ("enqueued", "job-c")]) as dispatch,
+            patch.object(sw, "get_settings", return_value=_settings(saq_runs_queue="runs")),
+        ):
+            result = await sw.fire_cron_trigger(
+                {},
+                trigger_id="11111111-1111-4111-8111-111111111111",
+                org_id="8c3f3f8f-4b0b-4f6d-9b1f-2b3c4d5e6f70",
+                pipeline_id="22222222-2222-4222-8222-222222222222",
+                cron_expression="* * * * *",
+            )
+        assert result["status"] == "fired"
+        dispatched = [call.args[0] for call in dispatch.await_args_list]
+        assert dispatched == ["run-a", "run-b", "run-c"]
+        assert [entry["run_id"] for entry in result["dispatches"]] == ["run-a", "run-b", "run-c"]
+        assert [entry["job_id"] for entry in result["dispatches"]] == ["job-a", "job-b", "job-c"]
+
+    @pytest.mark.asyncio
     async def test_fire_cron_trigger_not_fired_no_dispatch(self) -> None:
         with (
             patch("farna.core.cron_helpers.fire_cron_trigger", new_callable=AsyncMock, return_value={"status": "skipped"}),

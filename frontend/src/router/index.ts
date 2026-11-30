@@ -17,6 +17,13 @@ import {
   manifestPathToName,
   type ManifestEntry,
 } from './manifestIndex'
+import {
+  decideRoleTierVisibility,
+  hiddenSurfaceWarning,
+  roleTierFacts,
+  type RoleTierOutcome,
+  type RoleTierPlanFacts,
+} from './roleTierVisibility'
 
 declare module 'vue-router' {
   interface RouteMeta {
@@ -999,107 +1006,72 @@ function activePlanStore(): ReturnType<typeof usePlanStore> | null {
 }
 
 /**
+ * The plan facts the role/tier decision reads, snapshotted after any fetch this
+ * guard performed — an org whose plan resolves during the guard must be judged
+ * on the resolved payload, not on the pre-fetch bootstrap default.
+ */
+function planFactsFor(planStore: ReturnType<typeof usePlanStore>): RoleTierPlanFacts {
+  return {
+    loaded: planStore.loaded,
+    devMode: planStore.devMode,
+    hasEntitlement: (entitlement) => planStore.hasEntitlement(entitlement),
+  }
+}
+
+/** Turn a gate decision into what the navigation guard hands back. */
+function guardResultFor(decision: RoleTierOutcome, to: RouteLocationTarget): GuardDenial | true {
+  switch (decision.outcome) {
+    case 'allow':
+      return true
+    case 'locked':
+      return lockedRouteFor(to, decision.reason)
+    case 'dashboard':
+      // FAR-2248: a hidden preview surface bounces to the dashboard by design
+      // (FAR-542 MVP cut), but a silent bounce is indistinguishable from a bug,
+      // so the cause is named in the console.
+      if (decision.reason === 'hidden_surface') {
+        console.warn(hiddenSurfaceWarning(to.name, to.meta?.visibility))
+      }
+      return { name: 'dashboard' }
+  }
+}
+
+/**
  * Enforce role, ENTITLEMENT and devMode/visibility access rules.  Returns a
  * redirect/locked route-object when access is denied, or `true` when the
- * caller may continue.  The plan store is lazily fetched so the guard sees the
- * real licence grant — the first navigation resolves *before*
- * AppLayout.onMounted kicks off `fetchPlan()`.
+ * caller may continue.
+ *
+ * The decision itself lives in `roleTierVisibility.ts`, which is pure; this
+ * function is its driver. It supplies the two asynchronously resolved inputs
+ * only when the decision reaches the gate that reads them, so the plan is
+ * lazily fetched (the first navigation resolves *before* AppLayout.onMounted
+ * kicks off `fetchPlan()`) and the permission list is never fetched for a route
+ * an earlier gate has already refused.
  */
 export async function enforceRoleTierVisibility(
   to: Parameters<Parameters<typeof router.beforeEach>[0]>[0],
   token: string,
 ): Promise<GuardDenial | true> {
-  const payload = decodeJwtPayload(token)
+  let facts = roleTierFacts(to.meta, decodeJwtPayload(token))
+  let decision = decideRoleTierVisibility(facts)
 
-  if (to.meta?.requiresSystemAdmin && !payload?.is_system_admin) {
-    // FAR-2688: an instance-admin refusal is not a broken application — land
-    // on the locked page, which names the instance-level restriction and the
-    // one person who can lift it, instead of a silent bounce to the Dashboard.
-    // The locked page carries no gate of its own (it is not in the manifest),
-    // so this cannot loop. The copy and the view branch already existed
-    // (FAR-2664); only this denial was still returning the Dashboard.
-    return lockedRouteFor(to, 'system_admin')
+  // At most two deferrals, in gate order: the resolved permissions, then the
+  // plan snapshot. Each input is resolved only once (the evaluator defers only
+  // on a `null` input), so this loop cannot spin.
+  while (decision.outcome === 'defer') {
+    if (decision.needs === 'permissions') {
+      facts = { ...facts, hasRequiredPermission: await hasRequiredPermissions(to) }
+    } else {
+      const planStore = usePlanStore()
+      if (!planStore.loaded) {
+        await planStore.fetchPlan()
+      }
+      facts = { ...facts, plan: planFactsFor(planStore) }
+    }
+    decision = decideRoleTierVisibility(facts)
   }
 
-  if (!(await hasRequiredPermissions(to))) {
-    // FAR-2688 (deliberate): a permission refusal keeps the Dashboard bounce.
-    // Unlike role / instance-admin / tier — all decided from OBSERVED token
-    // claims or a resolved tier — the permission list is resolved
-    // asynchronously and FAILS CLOSED: `fetchPermissions` sets
-    // `permissionsSource='unavailable'` with an empty list on a 4xx/5xx/
-    // timeout, which is indistinguishable here from a caller who genuinely
-    // holds none (stores/planStore.ts, FAR-2020). Explaining "your role cannot
-    // open this" would therefore assert a role change is needed during a
-    // transient fetch failure, when a retry is the actual fix. An explanation
-    // needs the unknown state separated from the observed one first; until
-    // then a silent bounce states nothing false.
-    return { name: 'dashboard' }
-  }
-
-  if (to.meta?.requiredRoles?.length) {
-    const orgRole = payload?.org_role
-    if (typeof orgRole !== 'string' || !to.meta.requiredRoles.includes(orgRole)) {
-      // FAR-2687: a role denial is not a broken application, exactly like a
-      // below-tier one — land on the locked page, which names the role the
-      // caller needs and the administrator who can grant it, instead of a
-      // silent bounce to the Dashboard. The locked page carries no role gate
-      // of its own (it is not in the manifest), so this cannot loop.
-      return lockedRouteFor(to, 'role')
-    }
-  }
-
-  const needsEntitlementOrVisibility =
-    // Boolean OR is deliberate: a falsy-but-present requiredEntitlement must
-    // still trigger the guard rather than fail open via `??`.
-    Boolean(to.meta?.requiredEntitlement) || // NOSONAR: fail closed on any falsy non-null requiredEntitlement
-    (to.meta?.visibility === 'private_preview' || to.meta?.visibility === 'in_dev')
-
-  if (needsEntitlementOrVisibility) {
-    const planStore = usePlanStore()
-    if (!planStore.loaded) {
-      await planStore.fetchPlan()
-    }
-    if (
-      to.meta?.requiredEntitlement &&
-      // Entitlement check keyed on PLAN KNOWLEDGE, not flag-map emptiness
-      // (FAR-1809 / FAR-2665). The two distinct states:
-      //   - KNOWN: a payload applied, so the licence answer is observed truth.
-      //     `loaded` is set together with the plan context, so a resolved
-      //     UNENTITLED org must still be refused — an empty flag map says
-      //     nothing about the grant.
-      //   - UNKNOWN: no server payload has ever applied (fetch failed ->
-      //     flagsSource 'unavailable', `loaded` stays false). Refusing on the
-      //     bootstrap default would bounce licensed users to the locked page on
-      //     a transient /plan failure — the exact wrong-tier defect FAR-1809
-      //     removed. Fail open here; the backend 402 still enforces the real
-      //     licence on the gated API routes.
-      // The devMode/visibility branch below is deliberately NOT flipped: a
-      // private_preview surface stays hidden when dev mode is unknown, which
-      // is the safe default for a hidden surface.
-      planStore.loaded &&
-      !planStore.hasEntitlement(to.meta.requiredEntitlement)
-    ) {
-      // FAR-2664: the caller is otherwise permitted — this route is simply
-      // outside their licence. Show the capability and the upgrade path instead
-      // of a silent dashboard bounce. The redirect stays for the genuinely
-      // unknown route, and for the role / instance-admin refusals above (a
-      // licence upgrade cannot fix those).
-      return lockedRouteFor(to)
-    }
-    const isPrivateOrDev =
-      to.meta?.visibility === 'private_preview' || to.meta?.visibility === 'in_dev'
-    if (isPrivateOrDev && !planStore.devMode) {
-      // FAR-2248: a hidden preview surface bounces to the dashboard by design
-      // (FAR-542 MVP cut), but the bounce used to be fully silent and so
-      // indistinguishable from a bug. Name the cause in the console.
-      console.warn(
-        `[router] ${String(to.name)} is a ${String(to.meta?.visibility)} surface and dev mode is off; redirecting to the dashboard`,
-      )
-      return { name: 'dashboard' }
-    }
-  }
-
-  return true
+  return guardResultFor(decision, to)
 }
 
 // Note: the phantom `variant_batch_compare` feature flag was removed in FAR-926.

@@ -503,6 +503,8 @@ _RECOGNISED_TRIGGER_CONFIG_KEYS: frozenset[str] = frozenset(
         "poll_query",
         "condition_expression",
         "connector_instance_id",
+        # Cron work-item selector (core/trigger_engine/work_selector.py — FAR-2931)
+        "work_selector",
         # Agent-signal source matching
         "source_pipeline_id",
         "source_node_id",

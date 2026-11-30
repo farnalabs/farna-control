@@ -68,22 +68,13 @@
       <div v-if="localNodes.length === 0" class="absolute inset-0 flex items-center justify-center text-sm text-muted-foreground">
         {{ $t('views.SystemMapDetailView.add_node_hint') }}
       </div>
-      <div
-        v-for="node in localNodes"
-        :key="node.node_key"
-        class="absolute w-48 rounded-lg border bg-card p-3 shadow-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-        :style="{ left: `${nodeLeft(node)}px`, top: `${nodeTop(node)}px` }"
-        tabindex="0"
-        role="group"
-        :aria-label="node.display_name"
-        :aria-current="selectedNodeKey === node.node_key ? 'true' : undefined"
-        :data-testid="`system-map-node-${node.node_key}`"
-        :data-selected="rendererModel.nodes.find((renderNode) => renderNode.nodeKey === node.node_key)?.selected ? 'true' : 'false'"
-        @click="selectedNodeKey = node.node_key"
-        @focusin="selectedNodeKey = node.node_key"
-        @keydown.enter.self="selectedNodeKey = node.node_key"
-        @keydown.space.self.prevent="selectedNodeKey = node.node_key"
-      >
+      <fieldset v-for="node in localNodes" :key="node.node_key" class="absolute w-48 min-w-0 rounded-lg border bg-card p-3 shadow-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring" :style="{ left: `${nodeLeft(node)}px`, top: `${nodeTop(node)}px` }" tabindex="0" :aria-current="selectedNodeKey === node.node_key ? 'true' : undefined" :data-testid="`system-map-node-${node.node_key}`" :data-selected="isNodeSelected(node.node_key) ? 'true' : 'false'" @click="selectedNodeKey = node.node_key" @focusin="selectedNodeKey = node.node_key" @keydown.enter.self="selectedNodeKey = node.node_key" @keydown.space.self.prevent="selectedNodeKey = node.node_key"> <!-- NOSONAR (Web:S6845): the node card is a keyboard focus stop that selects the node (focus order and Enter/Space are pinned by tests); an interactive role would be wrong because the card contains its own inputs and buttons. -->
+        <!-- Native grouping (Web:S6819): the fieldset groups the node's own
+             controls, and the visually-hidden legend supplies its accessible
+             name without becoming a visible caption. Tailwind's preflight
+             already zeroes the fieldset's default border, margin and padding;
+             `min-w-0` restores the div's shrink behaviour. -->
+        <legend class="sr-only">{{ node.display_name }}</legend>
         <div class="flex items-start justify-between gap-2">
           <div class="min-w-0 flex-1">
             <span class="text-[10px] uppercase tracking-wide text-muted-foreground">{{ node.node_type }}</span>
@@ -103,7 +94,7 @@
           <button type="button" class="rounded p-1 text-muted-foreground hover:text-destructive disabled:opacity-50" :disabled="readOnly" :aria-label="$t('views.SystemMapDetailView.remove_node', { name: node.display_name })" @click="removeNode(node.node_key)" :data-testid="`system-map-remove-node-${node.node_key}`">×</button>
         </div>
         <input v-model="node.config_json.label" class="mt-2 w-full rounded border bg-background px-2 py-1 text-xs" :placeholder="$t('views.SystemMapDetailView.metadata_placeholder')" :aria-label="$t('views.SystemMapDetailView.metadata')" :disabled="readOnly" @change="emitNodes" />
-      </div>
+      </fieldset>
 
       <svg v-if="edgeLines.length" class="pointer-events-none absolute inset-0 h-full w-full" aria-hidden="true">
         <line
@@ -194,6 +185,11 @@ const canAddRelationship = computed(() => Boolean(relationshipSource.value) && B
 
 function nodeLeft(node: SystemMapRendererNode | SystemMapNode): number { return ('x' in node ? node.x : Number(node.position_x)) + OFFSET }
 function nodeTop(node: SystemMapRendererNode | SystemMapNode): number { return ('y' in node ? node.y : Number(node.position_y)) + OFFSET }
+
+/** Whether the renderer model marks this node as selected. */
+function isNodeSelected(nodeKey: string): boolean {
+  return rendererModel.value.nodes.find((candidate) => candidate.nodeKey === nodeKey)?.selected === true
+}
 
 function centreFor(nodeKey: string): { x: number; y: number } | null {
   const node = rendererModel.value.nodes.find((candidate) => candidate.nodeKey === nodeKey)
