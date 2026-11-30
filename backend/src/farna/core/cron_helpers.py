@@ -1102,48 +1102,49 @@ def _skip_repeated_fold_minute(
     local_base: datetime,
     tz: ZoneInfo,
 ) -> datetime:
-    """Do not serve a fall-back wall minute twice (Vixie cron semantics).
+    """Do not serve a fall-back wall time twice (Vixie cron semantics).
 
     A wall time inside a DST fold occurs twice. ``croniter`` returns the FIRST
     occurrence when the base precedes the fold, but the SECOND one when the
-    base already lies inside the repeated hour — which is exactly where the
-    scheduler sits one tick AFTER it fired the first occurrence
+    base already lies inside or after the repeated hour — which is exactly
+    where the scheduler sits one tick AFTER it fired the first occurrence
     (``_advance_cron_next_fire`` / ``_advance_catchup_epoch`` both advance
     from ``now``). The consequence was a duplicate fire: a daily
     ``30 1 * * *`` trigger in ``America/New_York`` fired at 05:30Z and again
-    at 06:30Z on 2026-11-01, and an hourly trigger fired local 01:00 twice
-    (once at +01:00, once at +00:00).
+    at 06:30Z on 2026-11-01, an hourly trigger fired local 01:00 twice (once
+    at +01:00, once at +00:00), and a sub-hourly ``*/30`` schedule repeated
+    every wall minute in the fold hour.
 
     Unix cron never re-runs a job for a repeated wall time, and this module's
     contract is "ambiguous local times use the first occurrence". So when the
-    candidate is the SECOND occurrence (``fold == 1``) of the very wall minute
-    the base is already inside, the wall time has been served — take the match
-    after it instead.
+    candidate is the SECOND occurrence (``fold == 1``) and the SAME wall
+    time's first occurrence (``fold == 0``) is at or before the base, that
+    wall time has already been served — take the match after the candidate
+    instead.
 
-    Scoping: the comparison is to the wall MINUTE, so it never touches a
-    distinct wall time. A base that is not inside the candidate's minute (the
-    common case, and every UTC trigger, where ``fold`` is always 0) is
-    returned unchanged. Residual: a tick delayed past the fired minute (more
-    than one minute late) is no longer "inside" the fold minute, so the second
-    occurrence can still be selected — that is a late-tick artefact, not the
-    duplicate this guards.
+    Scoping: comparing the whole wall time's two instants (not just the
+    base's own minute) is what makes this cadence-independent — a ``*/30`` or
+    ``*/15`` advance from 01:30+01:00 to 01:00+00:00 is caught even though the
+    base minute differs. One skip is not enough for a sub-hourly cadence:
+    advancing past 01:00+00:00 lands on 01:30+00:00, whose first occurrence
+    (01:30+01:00) is also already served, so the loop keeps advancing until a
+    candidate is not a repeat. A base that precedes the fold (every UTC
+    trigger, and every candidate whose first occurrence is still in the
+    future) exits the loop unchanged, because ``fold`` is 0 or the first
+    occurrence is after the base.
     """
-    local_next = next_dt.astimezone(tz)
-    if local_next.fold != 1:
-        return next_dt
-    if (local_next.date(), local_next.hour, local_next.minute) != (
-        local_base.date(),
-        local_base.hour,
-        local_base.minute,
-    ):
-        return next_dt
-    following = croniter(cron_expression, local_next).get_next(datetime)
-    if not isinstance(following, datetime):
-        msg = f"croniter returned unexpected type: {type(following)}"
-        raise TypeError(msg)
-    if following.tzinfo is None:
-        following = following.replace(tzinfo=local_next.tzinfo)
-    return following
+    candidate = next_dt
+    local_candidate = candidate.astimezone(tz)
+    while local_candidate.fold == 1 and local_candidate.replace(fold=0) <= local_base:
+        following = croniter(cron_expression, local_candidate).get_next(datetime)
+        if not isinstance(following, datetime):
+            msg = f"croniter returned unexpected type: {type(following)}"
+            raise TypeError(msg)
+        if following.tzinfo is None:
+            following = following.replace(tzinfo=local_candidate.tzinfo)
+        candidate = following
+        local_candidate = candidate.astimezone(tz)
+    return candidate
 
 
 def compute_next_send(cron_expression: str, after: datetime | None = None) -> datetime:

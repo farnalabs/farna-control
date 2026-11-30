@@ -71,9 +71,7 @@ class TestAmbiguousHourIsServedOnce:
 
         advanced = compute_next_fire("30 1 * * *", after=first + timedelta(seconds=12), timezone=_NY_TZ)
 
-        assert advanced == datetime(2026, 11, 2, 6, 30, tzinfo=UTC), (
-            "the advance re-served the 01:30 wall time (second occurrence 06:30Z on 2026-11-01) instead of skipping to the next day"
-        )
+        assert advanced == datetime(2026, 11, 2, 6, 30, tzinfo=UTC), "the advance re-served the 01:30 wall time (second occurrence 06:30Z on 2026-11-01) instead of skipping to the next day"
 
     def test_daily_trigger_fires_once_per_wall_clock_day_across_fall_back(self) -> None:
         """A full loop across the transition: one fire per local date."""
@@ -91,6 +89,25 @@ class TestAmbiguousHourIsServedOnce:
         # 01:00 local is the only wall time that occurs twice that day.
         assert sum(1 for moment in local if (moment.hour, moment.minute) == (1, 0) and moment.date() == _LONDON_FALL_BACK_DAY) == 1, f"the fold hour fired twice: {[m.isoformat() for m in local]}"
         assert list(fires) == sorted(fires)
+
+    def test_sub_hourly_cadence_does_not_repeat_the_fold_wall_minutes(self) -> None:
+        """``*/30`` is finer than the base tick: a one-minute fix missed it.
+
+        From 01:30+01:00 the next ``croniter`` candidate is 01:00+00:00 (the
+        repeated hour's second pass), then 01:30+00:00 — so a single skip that
+        only compared the base's own wall minute left both duplicated. The
+        whole fold hour must be skipped and the cadence land straight on
+        02:00+00:00, each wall minute served once at its first occurrence.
+        """
+        fires = _fire_sequence("*/30 * * * *", _LONDON_TZ, datetime(2026, 10, 24, 23, 30, tzinfo=UTC), count=4)
+
+        assert fires == [
+            datetime(2026, 10, 25, 0, 0, tzinfo=UTC),  # 01:00 BST (first occurrence)
+            datetime(2026, 10, 25, 0, 30, tzinfo=UTC),  # 01:30 BST (first occurrence)
+            datetime(2026, 10, 25, 2, 0, tzinfo=UTC),  # 02:00 GMT — the fold hour is not re-served
+            datetime(2026, 10, 25, 2, 30, tzinfo=UTC),
+        ]
+        assert all(_local(f, _LONDON_TZ).fold == 0 for f in fires), "a fold=1 (second occurrence) wall time was served"
 
 
 class TestUnaffectedDstBehaviour:
