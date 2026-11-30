@@ -233,6 +233,25 @@ CONTRACT_SAMPLED_ROUTES: tuple[dict[str, str], ...] = (
         "operation_id": "get_collection_update_endpoint_api_v1_libraries_collections__primitive_id__installs__install_id__update_get",
     },
     {
+        "path": "/api/v1/pipelines",
+        "method": "post",
+        "operation_id": "create_pipeline_endpoint_api_v1_pipelines_post",
+    },
+    {
+        # FAR-2888 added the shared terminal_verdict save gate that these node
+        # conversions call. A live call needs a seeded pipeline + graph node, so
+        # the wire shape is pinned deterministically against ``PipelineGraphResponse``.
+        "path": "/api/v1/pipelines/{pipeline_id}/nodes/{node_id}/convert-to-agent",
+        "method": "post",
+        "operation_id": "convert_node_to_agent_endpoint_api_v1_pipelines__pipeline_id__nodes__node_id__convert_to_agent_post",
+    },
+    {
+        # Same gate, same seeded-state limitation as ``convert-to-agent``.
+        "path": "/api/v1/pipelines/{pipeline_id}/nodes/{node_id}/revert-to-manual",
+        "method": "post",
+        "operation_id": "revert_node_to_manual_endpoint_api_v1_pipelines__pipeline_id__nodes__node_id__revert_to_manual_post",
+    },
+    {
         # ADR 070 §4 changed both evidence reads (the parent-run boundary).
         # Deterministic-only: the list is a seeded run's evidence and the GET
         # names a row id, so a fixed sample validates the wire shape without a
@@ -262,6 +281,35 @@ ALL_SAMPLED_ROUTES: tuple[dict[str, str], ...] = SAMPLED_ROUTES + CONTRACT_SAMPL
 #: OpenAPI check and the generated-frontend-type check so both contracts are
 #: exercised with the same deterministic shape (no database needed).
 SAMPLE_PAYLOADS: dict[str, Any] = {
+    # CONTRACT-ONLY samples for the FAR-2888 changed handlers. Payloads carry
+    # every required wire key; a created pipeline has no graph yet and the two
+    # node conversions return the graph they just rewrote, so empty lists are
+    # the honest minimal ``PipelineGraphResponse``.
+    "/api/v1/pipelines": {
+        "id": "00000000-0000-0000-0000-000000000030",
+        "organisation_id": "00000000-0000-0000-0000-000000000001",
+        "name": "Contract Roundtrip Pipeline",
+        "description": None,
+        "visibility": "private",
+        "max_concurrent_runs": 1,
+        "lock_wait_timeout_seconds": 30,
+        "node_timeout_seconds": 600,
+        "run_context_defaults": {},
+        # Defaulted fields the generated frontend type marks as required
+        # (openapi-typescript drops ``?`` for a field with an OpenAPI default).
+        "stale_run_timeout_minutes": 30,
+        "retry_policy": {},
+        "circuit_breaker_tripped": False,
+        "run_enabled": True,
+        "snapshot_count": 0,
+        "node_count": 0,
+        "connector_rebind_required": False,
+        "created_by": "00000000-0000-0000-0000-000000000002",
+        "created_at": "2026-01-02T03:04:05Z",
+        "updated_at": "2026-01-02T03:04:05Z",
+    },
+    "/api/v1/pipelines/{pipeline_id}/nodes/{node_id}/convert-to-agent": {"nodes": [], "edges": []},
+    "/api/v1/pipelines/{pipeline_id}/nodes/{node_id}/revert-to-manual": {"nodes": [], "edges": []},
     "/api/v1/me": {
         "user": {"username": "someone"},
         "org": {"org_id": "00000000-0000-0000-0000-000000000001", "org_name": "Org", "settings": {}},

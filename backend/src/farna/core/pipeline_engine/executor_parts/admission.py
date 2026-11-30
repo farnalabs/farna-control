@@ -731,6 +731,14 @@ class AdmissionMixin(_ExecutorHost):
         The terminalizing write happens in the CALLER's transaction
         (*session* is caller-owned so the execute() and resume() paths can
         pass a session that already holds the run's row lock).
+
+        A halted row is returned ONLY when the fenced write actually landed
+        AND the reloaded row is the ``eval_failed`` / ``eval_blocked`` pair.
+        When the fence rejects the write (stale claim token, or a cancellation
+        pending for a non-cancel write) this raises
+        :class:`RetryBudgetGateRefusedError` — the existing non-terminal
+        admission refusal — so execution aborts and the caller never publishes
+        a verdict for a run it does not own.
         """
         fingerprint = snapshot.policy_gate_pins_fingerprint
         if not isinstance(fingerprint, str):
@@ -748,7 +756,15 @@ class AdmissionMixin(_ExecutorHost):
         )
         if not blocked:
             return None
-        await _ref("update_run_status")(
+        # The fenced write RETURNS None when its WHERE clause rejects it — a
+        # superseded claim token, or a cancellation requested while this write
+        # is not a cancel write. Do NOT fall through to a plain re-read and
+        # hand the row back: both call sites publish a hard-stop verdict for
+        # whatever ``pin_run`` they receive, so a stale/pending row would
+        # publish a failure for a run that is not blocked. Only the landed
+        # write + the reloaded ``eval_failed`` / ``eval_blocked`` pair is a
+        # pin-halt.
+        halted_run: Run | None = await _ref("update_run_status")(
             session,
             run_id,
             "eval_failed",
@@ -756,9 +772,30 @@ class AdmissionMixin(_ExecutorHost):
             error_detail=block_message,
             claim_token=claim_token,
         )
-        halted_run: Run | None = await _ref("get_run")(session, run_id)
         if halted_run is None:
-            raise RunNotFoundError(run_id)
+            # The gap the fence exists to close. ``populate_existing`` forces a
+            # REAL row read: the fenced write is raw SQL, so a session that
+            # already loaded the run (the resume path does) would otherwise
+            # return the STALE pre-write object.
+            authoritative = await session.get(Run, run_id, populate_existing=True)
+            if authoritative is None:
+                raise RunNotFoundError(run_id)
+            if authoritative.cancellation_requested:
+                raise RetryBudgetGateRefusedError(run_id, reason="cancellation pending")
+            if claim_token is not None and authoritative.claim_token != claim_token:
+                raise RetryBudgetGateRefusedError(run_id, reason="superseded claim token")
+            raise RetryBudgetGateRefusedError(
+                run_id,
+                reason=f"pin-halt terminal write lost the fence (row is {authoritative.status!r})",
+            )
+        if halted_run.status != "eval_failed" or halted_run.error_code != "eval_blocked":
+            # A concurrent writer resolved the row to something other than the
+            # blocked pair (for example a cancellation rewrite). It is not this
+            # attempt's terminal outcome, so it must not publish.
+            raise RetryBudgetGateRefusedError(
+                run_id,
+                reason=f"pin-halt write resolved to {halted_run.status!r}/{halted_run.error_code!r}, not the eval_blocked terminal pair",
+            )
         _log.error(
             "policy_gates.pin_fingerprint_mismatch_terminalized",
             extra={
