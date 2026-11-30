@@ -117,6 +117,11 @@ def _response_text(response: Any) -> str:
     return text
 
 
+def _reject_json_constant(value: str) -> Any:
+    """``json.loads(parse_constant=...)`` hook: NaN/Infinity are malformed."""
+    raise ValueError(value)
+
+
 def _safe_addition_keys(safe_additions: Sequence[Mapping[str, Any]]) -> set[str]:
     return {str(item["node_key"]) for item in safe_additions if isinstance(item.get("node_key"), str) and item["node_key"]}
 
@@ -237,7 +242,7 @@ async def enhance_discovery_with_outcome(
             response = await backend(messages, ENHANCEMENT_OUTPUT_SCHEMA)
         raw = json.loads(
             _response_text(response),
-            parse_constant=lambda value: (_ for _ in ()).throw(ValueError(value)),
+            parse_constant=_reject_json_constant,
         )
         enhancement = _validate_contract(raw, draft, safe_additions, prompt_version, rubric_version)
         if enhancement is None:

@@ -1,6 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
-import { mount, flushPromises } from '@vue/test-utils'
-import { createPinia, setActivePinia } from 'pinia'
+import { flushPromises, type VueWrapper } from '@vue/test-utils'
 import { nextTick } from 'vue'
 
 // FAR-2464: canvas-scoped keyboard operation. These cover the command palette
@@ -9,52 +8,19 @@ import { nextTick } from 'vue'
 // shortcuts are scoped to the canvas element, so typing in a real input must
 // never open the palette.
 
-const useApiFns = vi.hoisted(() => ({
-  get: vi.fn(),
-  post: vi.fn(),
-}))
+vi.mock('../composables/useDataFetch', async () =>
+  (await import('./helpers/pipelineEditorViewApi')).useDataFetchMock(),
+)
 
-vi.mock('../composables/useDataFetch', async () => {
-  const { ref } = await import('vue')
-  return {
-    useDataFetch: () => ({
-      loading: ref(false),
-      error: ref(null),
-      data: ref(undefined),
-      fetched: ref(true),
-      load: async () => {},
-    }),
-  }
-})
+vi.mock('../composables/useApi', async () =>
+  (await import('./helpers/pipelineEditorViewApi')).useApiMock(),
+)
 
-vi.mock('../composables/useApi', () => ({
-  useApi: () => useApiFns,
-}))
+vi.mock('../lib/api/client', async () =>
+  (await import('./helpers/pipelineEditorViewApi')).apiClientMock(),
+)
 
-vi.mock('../lib/api/client', () => {
-  const get = (url: string) => {
-    if (url.includes('/pipelines/{pipeline_id}/graph')) {
-      return Promise.resolve({ data: { nodes: [], edges: [] }, error: undefined })
-    }
-    if (url.includes('/api/v1/pipelines/{pipeline_id}')) {
-      return Promise.resolve({ data: { id: 'test-pipeline-id', name: 'Test Pipeline' }, error: undefined })
-    }
-    return Promise.resolve({ data: { items: [] }, error: undefined })
-  }
-  return {
-    api: {
-      GET: vi.fn(get),
-      POST: vi.fn().mockResolvedValue({ data: {}, error: undefined }),
-      PATCH: vi.fn().mockResolvedValue({ data: {}, error: undefined }),
-      PUT: vi.fn().mockResolvedValue({ data: {}, error: undefined }),
-      DELETE: vi.fn().mockResolvedValue({ data: {}, error: undefined }),
-    },
-    getAccessToken: vi.fn().mockReturnValue(`h.${btoa(JSON.stringify({ org_role: 'operator' }))}.s`),
-  }
-})
-
-import PipelineEditorView from '../views/PipelineEditorView.vue'
-import { usePlanStore } from '../stores/planStore'
+import { mountPipelineEditor, setPipelineEditorRoute } from './helpers/pipelineEditorViewHarness'
 
 const originalMatchMedia = window.matchMedia
 
@@ -72,30 +38,16 @@ function setMatchMedia(matches: boolean) {
 }
 
 async function mountEditor() {
-  const pinia = createPinia()
-  setActivePinia(pinia)
-  const store = usePlanStore()
-  store.currentTier = 'team'
-  store.features = { pipeline_delete: true, pipeline_diff_rollback: true }
-  const { useRoute } = await import('vue-router')
-  const route = (useRoute as unknown as () => { params: Record<string, string> })()
-  route.params = { id: 'test-pipeline-id' }
-  const wrapper = mount(PipelineEditorView, {
+  setPipelineEditorRoute()
+  const wrapper = mountPipelineEditor({
     attachTo: document.body,
-    global: {
-      plugins: [pinia],
-      stubs: {
-        VueFlow: { template: '<div><slot /></div>' },
-        Background: true,
-        Controls: true,
-      },
-    },
+    features: { pipeline_delete: true, pipeline_diff_rollback: true },
   })
   await flushPromises()
   return wrapper
 }
 
-function canvasOf(wrapper: ReturnType<typeof mount>): HTMLElement {
+function canvasOf(wrapper: VueWrapper): HTMLElement {
   return wrapper.find('[data-testid="pipeline-editor-canvas"]').element as HTMLElement
 }
 
@@ -105,15 +57,15 @@ function keydown(target: Element, key: string, init: KeyboardEventInit = {}) {
   )
 }
 
-function announcement(wrapper: ReturnType<typeof mount>): string {
+function announcement(wrapper: VueWrapper): string {
   return wrapper.find('[data-testid="pipeline-editor-canvas-announcement"]').text()
 }
 
-function palette(wrapper: ReturnType<typeof mount>) {
+function palette(wrapper: VueWrapper) {
   return wrapper.find('[data-testid="pipeline-editor-command-palette"]')
 }
 
-const mounted: ReturnType<typeof mount>[] = []
+const mounted: VueWrapper[] = []
 
 beforeEach(() => {
   setMatchMedia(true)

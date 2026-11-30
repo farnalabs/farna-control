@@ -13,8 +13,17 @@ import type { components } from '../../lib/api/schema'
 
 export type ProposalConfidence = components['schemas']['ProposalFact']['confidence']
 
-/** Badge classes for a confidence value. */
-export function confidenceBadgeClass(confidence: ProposalConfidence | string): string {
+/**
+ * Badge classes for a confidence value.
+ *
+ * The parameter is a plain `string`, not the contract's literal union: callers
+ * legitimately pass values that came from a previous run or an older payload,
+ * so anything outside the vocabulary (`high` / `medium` / `low` / `unknown`)
+ * falls back to the muted style instead of being rendered as an empty badge.
+ * Widening the union with `string` would swallow the literals (typescript
+ * S6571), and narrowing it would reject the very fallback this function owns.
+ */
+export function confidenceBadgeClass(confidence: string): string {
   switch (confidence) {
     case 'high':
       return 'bg-success/10 text-success-text'

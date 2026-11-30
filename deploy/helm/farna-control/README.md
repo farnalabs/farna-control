@@ -12,7 +12,7 @@ Vendor-neutral Helm chart for the Farna Control stack. Deploys backend API, SAQ 
 ## Quick Start
 
 ```bash
-# Add the chart (requires two Postgres roles: admin + app)
+# Add the chart (the operator provisions the admin role; the chart creates the app and system roles)
 helm install farna-control ./deploy/helm/farna-control \
   --set postgres.host=your-rds-host \
   --set postgres.password=your-password \
@@ -285,7 +285,7 @@ helm install farna-control ./deploy/helm/farna-control \
 # Create kind cluster
 kind create cluster --name farna-control-dev
 
-# Deploy with embedded Redis (requires two Postgres roles: admin + app)
+# Deploy with embedded Redis (the operator provisions the admin role; the chart creates the app and system roles)
 helm install farna-control ./deploy/helm/farna-control \
   --set redis.embedded=true \
   --set redis.password=replace-with-a-development-password \

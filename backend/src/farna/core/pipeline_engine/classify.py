@@ -805,7 +805,7 @@ def classify_run(
     from farna.db.models.run import TERMINAL_STATUSES
 
     computed_at = datetime.now(UTC)
-    declared_success_nodes = len(_declared_success_nodes(outputs_json, telemetry_json))
+    declared_success_nodes = len(_declared_success_nodes(telemetry_json))
 
     # operator/HITL-cancelled + budget_exceeded + router_no_match + rejected -> EXCLUDED. A
     # cancelled run is never countable, even with an unparseable reason;

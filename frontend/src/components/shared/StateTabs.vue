@@ -21,7 +21,7 @@
       v-for="(tab, index) in tabs"
       :key="tab.id"
       class="flex shrink-0 items-center gap-1"
-      role="none"
+      role="presentation"
     >
       <button
         :id="domId(tab)"
