@@ -981,6 +981,59 @@ def test_failed_train_triage_attributes_the_label_but_never_silently() -> None:
     assert not violations, "merge-queue.yml mis-attributes a failed train (FAR-2915):\n" + "\n".join(violations)
 
 
+def test_failed_train_triage_never_penalises_a_batch_for_a_main_failure() -> None:
+    """A failure no admitted PR touches belongs to main, not the batch (FAR-2943).
+
+    On 2026-11-30 ``main`` was red, so every train failed and each failure applied
+    ``merge-queue-failed`` to the WHOLE admitted batch - including the PRs that
+    fix main - until the queue deadlocked on its own cool-down labels. The helper
+    now reports ``main-red`` when failure paths parse but none belongs to an
+    admitted PR. The step must then label nobody, comment on nobody and dispatch
+    no Branch Fixer, while still failing loudly; it must NOT collapse that case
+    into the parse-empty ``unattributed`` fallback (a failure we cannot locate
+    must not be assumed to be main's).
+    """
+    steps = _merge_job_steps()
+    triage = _merge_step_named(steps, TRIAGE_FAILURE_STEP_NAME)
+    run = triage.get("run") or ""
+    label_loop = "for NUM in $TARGETS; do"
+    violations: list[str] = []
+    if 'ATTR_MODE="main-red"' not in run:
+        violations.append(f"  {TRIAGE_FAILURE_STEP_NAME!r}: does not recognise the main-red outcome the helper reports")
+    if 'ATTR_MODE="unattributed"' not in run:
+        violations.append(f"  {TRIAGE_FAILURE_STEP_NAME!r}: collapses the parse-empty case (unattributed) - it must stay distinct from main-red")
+    if 'TARGETS=""' not in run:
+        violations.append(f"  {TRIAGE_FAILURE_STEP_NAME!r}: never clears TARGETS, so a main-red failure would label the whole batch")
+    if label_loop not in run:
+        violations.append(f"  {TRIAGE_FAILURE_STEP_NAME!r}: the label loop no longer iterates TARGETS")
+    if "::error::The composed train failed in code no admitted PR touches" not in run:
+        violations.append(f"  {TRIAGE_FAILURE_STEP_NAME!r}: a main-red failure is not announced with an ::error::")
+    if 'if [ -n "$DISPATCH_URL" ]; then' not in run:
+        violations.append(f"  {TRIAGE_FAILURE_STEP_NAME!r}: the Branch Fixer dispatch guard moved; update this test deliberately")
+    if "issues/$NUM/labels" not in run:
+        violations.append(f"  {TRIAGE_FAILURE_STEP_NAME!r}: the merge-queue-failed label application is gone")
+
+    if not violations:
+        main_red = run.index('ATTR_MODE="main-red"')
+        cleared = run.index('TARGETS=""')
+        label_loop_index = run.index(label_loop)
+        label_api_index = run.index("issues/$NUM/labels")
+        dispatch_index = run.index('if [ -n "$DISPATCH_URL" ]; then')
+        if not main_red < cleared < label_loop_index:
+            violations.append(f"  {TRIAGE_FAILURE_STEP_NAME!r}: main-red does not clear TARGETS before the label loop - an empty target set is what stops the whole batch being labelled")
+        if label_api_index < label_loop_index:
+            violations.append(f"  {TRIAGE_FAILURE_STEP_NAME!r}: the merge-queue-failed label is applied outside the TARGETS loop")
+        main_red_guard_start = run.rfind('if [ "$ATTR_MODE" = "main-red" ]; then', 0, dispatch_index)
+        if main_red_guard_start == -1:
+            violations.append(f"  {TRIAGE_FAILURE_STEP_NAME!r}: the Branch Fixer dispatch is not preceded by a main-red guard")
+        elif "exit 1" not in run[main_red_guard_start:dispatch_index]:
+            violations.append(f"  {TRIAGE_FAILURE_STEP_NAME!r}: the main-red guard does not fail the step before the dispatch, so the fixer could still be asked to fix main's failure on a batch branch")
+        if '--arg merged_prs "$TARGETS"' not in run:
+            violations.append(f"  {TRIAGE_FAILURE_STEP_NAME!r}: the dispatch payload no longer passes the target set")
+
+    assert not violations, "merge-queue.yml penalises a batch for a failure that belongs to main (FAR-2943):\n" + "\n".join(violations)
+
+
 def test_landing_integrity_tree_proof_certifies_the_landed_tree() -> None:
     """The landed main tree must be proven equal to the validated train tree.
 

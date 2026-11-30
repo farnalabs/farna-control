@@ -50,6 +50,7 @@ def test_mypy_file_line_error_attributes_only_the_owning_pr() -> None:
 
     assert result.attributed_prs == (LIBRARY_PR,)
     assert result.attributed is True
+    assert result.mode == "attributed"
     assert "file-line-error" in result.shapes
     assert result.matched[LIBRARY_PR] == ("src/farna/api/routes/library.py",)
 
@@ -60,6 +61,7 @@ def test_pytest_node_id_attributes_the_owning_pr() -> None:
 
     assert result.attributed_prs == (LIBRARY_PR,)
     assert "pytest-node-id" in result.shapes
+    assert result.mode == "attributed"
 
 
 def test_python_traceback_file_line_attributes_the_owning_pr() -> None:
@@ -68,6 +70,7 @@ def test_python_traceback_file_line_attributes_the_owning_pr() -> None:
 
     assert result.attributed_prs == (LIBRARY_PR,)
     assert "python-traceback" in result.shapes
+    assert result.mode == "attributed"
 
 
 def test_file_line_col_shape_attributes_the_owning_pr() -> None:
@@ -76,6 +79,7 @@ def test_file_line_col_shape_attributes_the_owning_pr() -> None:
 
     assert result.attributed_prs == (LIBRARY_PR,)
     assert "file-line-col" in result.shapes
+    assert result.mode == "attributed"
 
 
 def test_no_recognised_failure_shape_attributes_nothing() -> None:
@@ -86,6 +90,8 @@ def test_no_recognised_failure_shape_attributes_nothing() -> None:
     assert result.attributed is False
     assert not result.failure_paths
     assert not result.shapes
+    # Nothing was parsed: this is the "could not locate it" case, NOT main-red.
+    assert result.mode == "unattributed"
 
 
 def test_failure_path_that_belongs_to_no_admitted_pr_attributes_nothing() -> None:
@@ -96,6 +102,27 @@ def test_failure_path_that_belongs_to_no_admitted_pr_attributes_nothing() -> Non
     assert not result.attributed_prs
     assert result.attributed is False
     assert result.failure_paths == ("backend/src/farna/core/trigger_engine.py",)
+    # Paths parsed but none touched by an admitted PR -> the failure is main's.
+    assert result.mode == "main-red"
+
+
+def test_real_main_red_incident_shape_is_not_attributed_to_unrelated_prs() -> None:
+    """The 2026-11-30 incident: main was red in a file no admitted PR touches.
+
+    The log names ``src/farna/api/routes/library.py:3642``; the admitted PRs only
+    change unrelated files. Nothing may be blamed, and the mode must be
+    ``main-red`` (not ``unattributed``, which would hold the whole batch).
+    """
+    log = 'src/farna/api/routes/library.py:3642: error: Name "_require_library_collection_flag" is not defined  [name-defined]\n'
+    unrelated = {
+        3720: ["frontend/src/views/DashboardView.vue"],
+        3721: ["backend/src/farna/core/trigger_engine.py"],
+    }
+    result = attribute.attribute_failure(log, unrelated)
+
+    assert not result.attributed_prs
+    assert result.failure_paths == ("src/farna/api/routes/library.py",)
+    assert result.mode == "main-red"
 
 
 def test_relative_backend_prefix_normalises_on_both_sides() -> None:
@@ -104,6 +131,7 @@ def test_relative_backend_prefix_normalises_on_both_sides() -> None:
     result = attribute.attribute_failure(log, {"3707": ["backend/src/farna/api/routes/library.py"]})
 
     assert result.attributed_prs == (3707,)
+    assert result.mode == "attributed"
 
 
 def test_two_prs_touching_one_failing_file_are_both_attributed() -> None:
@@ -118,6 +146,7 @@ def test_two_prs_touching_one_failing_file_are_both_attributed() -> None:
 
     assert result.attributed_prs == (3704, 3707)
     assert result.file_prs["src/farna/api/routes/library.py"] == (3704, 3707)
+    assert result.mode == "attributed"
 
 
 def test_urls_and_site_packages_are_not_treated_as_repo_paths() -> None:
@@ -143,12 +172,14 @@ def test_cli_returns_json_for_the_failing_train(tmp_path: Path) -> None:
         capture_output=True,
         text=True,
         check=False,
+        timeout=60,
     )
 
     assert completed.returncode == 0
     payload = json.loads(completed.stdout)
     assert payload["attributed_prs"] == [LIBRARY_PR]
     assert payload["attributed"] is True
+    assert payload["mode"] == "attributed"
 
 
 def test_cli_rejects_a_non_object_pr_files_document(tmp_path: Path) -> None:
@@ -162,6 +193,7 @@ def test_cli_rejects_a_non_object_pr_files_document(tmp_path: Path) -> None:
         capture_output=True,
         text=True,
         check=False,
+        timeout=60,
     )
 
     assert completed.returncode == 2

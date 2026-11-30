@@ -715,10 +715,23 @@ jobs:
           ATTR_MODE="fallback"
           TARGETS="$ADMITTED"
           if [ -f "$ATTR_HELPER" ] && python3 "$ATTR_HELPER" --log-file "$ATTR_LOG" --pr-files "$PR_FILES_JSON" > "$ATTR_JSON" 2> "$ATTR_ERR"; then
+            HELPER_MODE=$(jq -r '.mode // empty' "$ATTR_JSON" 2>/dev/null || true)
             ATTRIBUTED=$(jq -r '(.attributed_prs // []) | map(tostring) | join(" ")' "$ATTR_JSON" 2>/dev/null || true)
-            if [ -n "$ATTRIBUTED" ]; then
+            if [ "$HELPER_MODE" = "attributed" ] && [ -n "$ATTRIBUTED" ]; then
               ATTR_MODE="attributed"
               TARGETS="$ATTRIBUTED"
+            elif [ "$HELPER_MODE" = "main-red" ]; then
+              # Failure locations parsed, but NONE belongs to an admitted PR:
+              # the composed tree failed in code the batch never touched, so
+              # `main` itself is red. Blame nobody, label nobody, dispatch no
+              # fixer - the fix belongs on main, not in this batch.
+              ATTR_MODE="main-red"
+              TARGETS=""
+            else
+              # Nothing could be parsed: a failure we cannot locate must not be
+              # assumed to be main's, so keep the safe whole-batch fallback.
+              ATTR_MODE="unattributed"
+              TARGETS="$ADMITTED"
             fi
           else
             echo "::warning::The attribution helper could not analyse the failing logs; falling back to holding every admitted PR."
@@ -734,6 +747,8 @@ jobs:
           done
           if [ "$ATTR_MODE" = "attributed" ]; then
             echo "Attribution: holding PR(s) ${TARGETS}; leaving admitted PR(s)${UNATTRIBUTED:- (none)} eligible for the next train."
+          elif [ "$ATTR_MODE" = "main-red" ]; then
+            echo "::error::The composed train failed in code no admitted PR touches (parsed failure location(s): ${ATTR_PATHS:-unknown}). main itself is red - the fix belongs on main, not in this batch. Holding NO admitted PR and dispatching no Branch Fixer."
           else
             echo "Attribution found nothing attributable (parsed shapes: ${ATTR_SHAPES:-none}); holding the WHOLE admitted batch: ${ADMITTED}"
           fi
@@ -802,7 +817,7 @@ jobs:
             echo "- Mode: **${ATTR_MODE}**"
             echo "- Failing job(s): ${FAILING}"
             echo "- Admitted PR(s): ${ADMITTED}"
-            echo "- Held PR(s): ${TARGETS}"
+            echo "- Held PR(s): ${TARGETS:-none}"
             if [ -n "$ATTR_PATHS" ]; then
               echo "- Failure location(s) parsed (shapes: ${ATTR_SHAPES}): ${ATTR_PATHS}"
             else
@@ -811,10 +826,21 @@ jobs:
             echo ""
             if [ "$ATTR_MODE" = "attributed" ]; then
               echo "Attribution named the PR(s) whose changed files hold the failure location(s). The remaining admitted PR(s)${UNATTRIBUTED:- (none)} were left unlabelled so the next train can land them."
+            elif [ "$ATTR_MODE" = "main-red" ]; then
+              echo "The composed tree failed in code no admitted PR touches, so \`main\` itself is red: NO admitted PR was labelled and NO Branch Fixer was dispatched. The fix belongs on main, not in this batch."
             else
               echo "Attribution found nothing attributable, so the WHOLE admitted batch was held and labelled (the safe fallback)."
             fi
           } >> "$GITHUB_STEP_SUMMARY"
+
+          if [ "$ATTR_MODE" = "main-red" ]; then
+            # The batch is not at fault; main is. Blame nobody, dispatch no
+            # fixer, and fail the step loudly so a main-side failure is never
+            # mistaken for a resolved/benign train.
+            echo "main-red: not dispatching the Branch Fixer - the failure belongs to main, not to this batch."
+            echo "Failing the triage step: the failure belongs to main and nothing in this batch can fix it."
+            exit 1
+          fi
 
           if [ -n "$DISPATCH_URL" ]; then
             BODY_PAYLOAD=$(jq -n \

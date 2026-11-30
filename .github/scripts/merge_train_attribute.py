@@ -17,9 +17,23 @@ to it; each green alone, composed they fail mypy with
 This module turns the failing job logs into a set of repo-relative file paths,
 intersects that set with each admitted PR's changed files, and reports the PRs
 that can actually be implicated. It is deliberately small, deterministic and
-dependency-free: a pure function over (log text, PR -> files mapping). The
-caller keeps the safe fallback - when nothing can be attributed, it labels the
-whole admitted batch exactly as before.
+dependency-free: a pure function over (log text, PR -> files mapping).
+
+Three outcomes are distinguished (the ``mode`` field), because "we could not
+parse the failure" and "the failure is in code no admitted PR touches" are
+different facts with different safe responses:
+
+* ``attributed``   - failure paths were parsed AND at least one admitted PR
+  changes a failing path. Only those PRs are implicated.
+* ``main-red``     - failure paths were parsed, but NONE belongs to any admitted
+  PR: the composed tree failed in code the batch never touched, i.e. ``main``
+  itself is red. No admitted PR is at fault, so none may be labelled; the fix
+  belongs on ``main``, not in this batch (2026-11-30: main was red, batches
+  kept failing, and each failure labelled the whole batch - including the PRs
+  that fix main - until the queue deadlocked on its own cool-down labels).
+* ``unattributed`` - nothing could be parsed. A failure we cannot locate must
+  NOT be assumed to be main's, so the caller keeps the safe whole-batch
+  fallback.
 
 Recognised failure shapes
 =========================
@@ -50,12 +64,18 @@ The command prints one JSON object on stdout::
       "shapes": ["file-line-error"],
       "matched": {"3707": ["src/farna/api/routes/library.py"]},
       "file_prs": {"src/farna/api/routes/library.py": [3704, 3707]},
-      "attributed": true
+      "attributed": true,
+      "mode": "attributed"
     }
+
+``mode`` is exactly one of ``attributed``, ``main-red`` or ``unattributed``,
+derived from the parse result first (empty failure-path set -> ``unattributed``)
+and then the intersection (no matched PR -> ``main-red``).
 
 Exit codes: 0 = analysed (whether or not anything was attributed), 2 = bad
 usage / unreadable input. The workflow treats any non-zero exit as "nothing
-attributed" and takes the safe fallback, so a broken helper never fails a run.
+attributed" and takes the safe (``unattributed``) whole-batch fallback, so a
+broken helper never silently blames - or clears - a PR.
 """
 
 from __future__ import annotations
@@ -126,6 +146,21 @@ class Attribution:
     def attributed(self) -> bool:
         return bool(self.attributed_prs)
 
+    @property
+    def mode(self) -> str:
+        """One of ``attributed``, ``main-red`` or ``unattributed``.
+
+        Parse-result emptiness is checked FIRST: an empty failure-path set means
+        we could not locate the failure at all (``unattributed``), which must
+        never be read as "main is red". Only a parsed-but-unmatched failure set
+        is ``main-red``.
+        """
+        if not self.failure_paths:
+            return "unattributed"
+        if not self.attributed_prs:
+            return "main-red"
+        return "attributed"
+
     def as_dict(self) -> dict[str, Any]:
         return {
             "attributed_prs": list(self.attributed_prs),
@@ -134,6 +169,7 @@ class Attribution:
             "matched": {str(pr): list(paths) for pr, paths in self.matched.items()},
             "file_prs": {path: list(prs) for path, prs in self.file_prs.items()},
             "attributed": self.attributed,
+            "mode": self.mode,
         }
 
 
