@@ -235,7 +235,7 @@ async def test_run_suppressed_when_write_already_delivered(monkeypatch):
         allowed_connectors=None,
     )
     assert result == envelope
-    assert fake.calls == []
+    assert not fake.calls
 
 
 async def test_run_returns_success_phase_block(monkeypatch):
@@ -335,4 +335,4 @@ async def test_run_refuses_without_upstream_review_output(monkeypatch):
     )
     assert result["artifacts"][0]["status"] == "failed"
     assert "review verdict" in result["artifacts"][0]["error"].lower()
-    assert fake.calls == []
+    assert not fake.calls

@@ -412,7 +412,11 @@ class TestPreWriteValidationCoverage:
 
     async def test_empty_declarations_is_a_noop(self) -> None:
         session = MagicMock()
-        await install_mod._validate_trigger_declarations_pre_write(session, org_id=_ORG_ID, declarations=[], owner="Tpl")
+        result = await install_mod._validate_trigger_declarations_pre_write(session, org_id=_ORG_ID, declarations=[], owner="Tpl")
+        # No declaration means the pre-write gate touches nothing (no read,
+        # write or flush on the session) and reports its no-op None.
+        assert not session.mock_calls
+        assert result is None
 
     async def test_valid_work_selector_is_accepted(self) -> None:
         session = MagicMock()
