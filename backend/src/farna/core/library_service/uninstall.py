@@ -27,6 +27,8 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from farna.db.models import Agent, CollectionInstall, CollectionInstallEntity, Pipeline, Schema
+from farna.db.models.run import Run
+from farna.db.models.trigger import Trigger
 from farna.db.soft_delete import include_soft_deleted
 
 __all__ = ["uninstall_collection"]
@@ -167,8 +169,10 @@ async def _entity_exists(
     return False
 
 
-# Reverse topological order: pipelines → agents → schemas
-_UNINSTALL_ORDER: list[str] = ["pipeline", "agent", "schema"]
+# Reverse topological order: triggers → pipelines → agents → schemas.
+# Triggers go FIRST so each can be disabled/deleted deliberately (and its
+# disable-vs-delete decision recorded) before a pipeline cascade could remove it.
+_UNINSTALL_ORDER: list[str] = ["trigger", "pipeline", "agent", "schema"]
 
 
 async def uninstall_collection(
@@ -254,6 +258,13 @@ async def _process_uninstall_entity(
     blocked: list[dict[str, str]],
 ) -> None:
     """Delete an unmodified entity, or detach a modified one, into the report."""
+    # Triggers carry no ``collection_install_id`` provenance column; their
+    # "unmodified vs attached-to-other-work" decision is the run-history check
+    # in the dedicated handler.
+    if entity_row.entity_type == "trigger":
+        await _process_uninstall_trigger(session, entity_row, deleted=deleted, blocked=blocked)
+        return
+
     # The underlying entity may have been removed out-of-band. Skip it:
     # there is nothing to delete or detach, and reporting it as "detached"
     # would be misleading. Its tracking row is kept as provenance — the
@@ -267,6 +278,59 @@ async def _process_uninstall_entity(
 
     await _detach_entity(session, entity_row.entity_type, entity_row.entity_id)
     detached.append(_entity_ref(entity_row))
+
+
+async def _process_uninstall_trigger(
+    session: AsyncSession,
+    entity_row: Any,
+    *,
+    deleted: list[dict[str, str]],
+    blocked: list[dict[str, str]],
+) -> None:
+    """Remove a trigger this install created, or disable it if it has run history.
+
+    FAR-2931: install and uninstall are SYMMETRIC for triggers. A trigger that
+    never ran is deleted with the entry. A trigger the customer has attached to
+    other work — proven by the runs it has fired — is DISABLED (``active=False``)
+    and reported with the reason, never silently deleted (its run history stays
+    meaningful). Either way no ACTIVE trigger survives the uninstall.
+    """
+    trigger = await session.scalar(include_soft_deleted(select(Trigger).where(Trigger.id == entity_row.entity_id)))
+    if trigger is None or trigger.deleted_at is not None:
+        return
+
+    fired_runs = await session.scalar(select(func.count()).select_from(Run).where(Run.trigger_id == entity_row.entity_id))
+    if fired_runs:
+        trigger.active = False
+        blocked.append(_disabled_trigger_ref(entity_row, blocked_by="run_history", reason="trigger has run history; disabled rather than deleted"))
+        return
+
+    try:
+        async with session.begin_nested():
+            await session.delete(trigger)
+        deleted.append(_entity_ref(entity_row))
+    except IntegrityError:
+        # A RESTRICT/cascade block must not leave the trigger ACTIVE — fall back
+        # to disabling it (the acceptance guarantee: no active trigger survives).
+        # Attribute the cause as a delete block, not run history: the trigger had
+        # no runs (we checked), a foreign-key/DB block prevented the delete.
+        trigger.active = False
+        blocked.append(_disabled_trigger_ref(entity_row, blocked_by="delete_blocked", reason="trigger could not be deleted; disabled instead"))
+
+
+def _disabled_trigger_ref(entity_row: Any, *, blocked_by: str, reason: str) -> dict[str, str]:
+    """Report entry for a trigger disabled (not deleted) on uninstall.
+
+    ``blocked_by`` names the ACTUAL cause: ``run_history`` (the trigger has fired
+    runs, so it is retained) or ``delete_blocked`` (a DB integrity block stopped
+    the delete). Hardcoding one value misattributed the other path.
+    """
+    return {
+        "entity_type": entity_row.entity_type,
+        "entity_id": str(entity_row.entity_id),
+        "blocked_by": blocked_by,
+        "error": reason,
+    }
 
 
 async def _delete_unmodified_entity(

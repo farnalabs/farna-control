@@ -237,6 +237,44 @@ does NOT prune `farna-control backup` directories - delete those yourself.
 The `farna-control` and `alembic` commands in this section run from `backend/`, where
 `alembic.ini` and the `farna-control` entry point live - run the commands below from it.
 
+### Native install: the launcher may keep serving
+
+A native install is backed up **while the launcher runs**. This is the
+supported flow, and on a native install it is the only flow available: the
+bundled PostgreSQL is a child of the launcher, so `farna-control stop` takes
+the database down with it and a stopped install has nothing to dump.
+
+```bash
+farna-control backup --data-dir "${DATA_DIR}" --output-dir "backup-$(date +%Y%m%d-%H%M%S)"
+```
+
+Why running alongside the launcher is safe:
+
+- the database artifact is a **logical `pg_dump`**, not a copy of the live
+  `pgdata` directory. PostgreSQL takes a consistent server-side snapshot of an
+  actively written database, which is the same instrument the enforced
+  pre-upgrade snapshot uses;
+- the launcher files in the archive (`state.json`, and with `--include-secrets`
+  `secrets.json` / `config.env`, plus `tls/`) are small configuration files that
+  the launcher does not rewrite while it serves; `state.json` is itself written
+  atomically (temp file, fsync, rename), so a reader can never catch it torn;
+- the only write inside the data dir is the atomic `state.json` rewrite that
+  records the backup timestamp (temp file, fsync, rename, never a torn file);
+  nothing else is renamed, moved or deleted there, and the launcher's lock
+  record is left untouched for the whole run. The backup also records its own
+  presence in a sibling readers registry, so a `restore` refuses while the dump
+  is still running instead of rewriting the database underneath it.
+
+What is refused: the data-dir lock still refuses a backup while a **mutating**
+holder owns the dir — a `farna-control restore` in progress — naming its holder
+PID. Never run a backup concurrently with a restore or an upgrade: the stop an
+upgrade performs takes PostgreSQL down mid-dump, which fails the backup rather
+than producing a partial archive.
+
+If you want a quiescent database for other reasons, stop the writers yourself
+and point the dump at a server you keep running (the compose path), or accept
+the live snapshot above.
+
 ### 1. Take the dump
 
 ```bash

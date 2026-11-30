@@ -87,7 +87,7 @@ def test_create_ws_token_is_short_lived():
         account_id=str(_USER_ID),
         org_role="admin",
     )
-    principal = decode_principal(token, settings.secret_key)
+    principal = decode_principal(token, settings.secret_key, allowed_purposes=["ws"])
     assert principal.username == "testuser"
     assert principal.organisation_id == _ORG_ID
 
@@ -137,7 +137,7 @@ def test_create_ws_token_carries_identity():
         account_id=str(user_id),
         org_role="operator",
     )
-    principal = decode_principal(token, settings.secret_key)
+    principal = decode_principal(token, settings.secret_key, allowed_purposes=["ws"])
     assert principal.username == "alice"
     assert principal.organisation_id == org_id
     assert principal.account_id == user_id

@@ -18,11 +18,13 @@ import uuid
 from collections.abc import AsyncGenerator
 from datetime import UTC, datetime
 from typing import Any, cast
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 from sqlalchemy import Table, select
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker, create_async_engine
 
+from farna.core.dispatch import dispatch_run
 from farna.db.crud.run import create_run
 from farna.db.models.account import Account
 from farna.db.models.audit_event import AuditChainHead, AuditEvent
@@ -84,7 +86,13 @@ async def session(engine: AsyncEngine) -> AsyncGenerator[AsyncSession, None]:
         yield s
 
 
-async def _seed(session: AsyncSession, *, kill_switch: bool = False) -> None:
+async def _seed(
+    session: AsyncSession,
+    *,
+    kill_switch: bool = False,
+    graph_json: dict[str, Any] | None = None,
+    run_context_defaults: dict[str, Any] | None = None,
+) -> None:
     session.add(
         Organisation(
             id=_ORG,
@@ -102,13 +110,13 @@ async def _seed(session: AsyncSession, *, kill_switch: bool = False) -> None:
             organisation_id=_ORG,
             pipeline_id=_PIPELINE,
             snapshot_version=1,
-            graph_json={"nodes": [], "edges": []},
+            graph_json=graph_json or {"nodes": [], "edges": []},
             connector_bindings_json=[],
             schema_pins_json=[],
             prompt_pins_json=[],
             model_backend_pins_json=[],
             guardrail_pins_json=None,
-            run_context_defaults={},
+            run_context_defaults=run_context_defaults or {},
         )
     )
     await session.flush()
@@ -225,3 +233,92 @@ async def test_kill_switch_downgrades_block_to_observe(session: AsyncSession):
     assert rows[0].observed is True
     assert rows[0].passed is True  # regex matched = violation detected in observe mode
     assert "SECRET_ABC12345" not in (rows[0].detail or "")
+
+
+# FAR-2950: the frozen snapshot config the real dispatch seam must read. The
+# live pipeline row carries NO graph/defaults, so a read of it cannot produce a
+# verdict — that is what proves the snapshot is the source.
+_VERDICT_INSTANCE = uuid.UUID("00000000-0000-0000-0000-0000000000c1")
+_VERDICT_GRAPH: dict[str, Any] = {
+    "nodes": [
+        {
+            "id": "publish-verdict",
+            "node_type": "connector",
+            "connector_binding": {
+                "instance_id": str(_VERDICT_INSTANCE),
+                "operation": "write",
+                "resource": "commit_status",
+                "data": {
+                    "repo": "",
+                    "sha": "",
+                    "state": "success",
+                    "context": "farna-control/verdict",
+                },
+            },
+        }
+    ],
+    "edges": [],
+}
+
+
+async def test_block_e2e_publishes_terminal_verdict_through_real_dispatch(
+    session: AsyncSession,
+    engine: AsyncEngine,
+) -> None:
+    """FAR-2950: a guardrail-blocked run publishes its snapshot-configured verdict.
+
+    The run is created terminal at the ingestion edge, committed, then passed
+    through the REAL ``dispatch_run``: the terminal branch detects the
+    ``eval_failed`` / ``eval_blocked`` pair and publishes through the executor's
+    ONE publisher. The config and binding come from the run's frozen SNAPSHOT
+    (the live pipeline read is asserted not to happen), and the forced verdict
+    overrides the binding's ``state: success`` placeholder.
+    """
+    await _seed(
+        session,
+        graph_json=_VERDICT_GRAPH,
+        run_context_defaults={"terminal_verdict": {"node_id": "publish-verdict"}},
+    )
+    await _seed_guardrail(session, name="no-secrets", action="block")
+    run = await _create(
+        session,
+        input_payload={"body": "leak SECRET_ABC12345", "repo": "acme/thing", "sha": "deadbeef"},
+    )
+    await session.commit()
+    assert run.status == "eval_failed"
+    assert run.error_code == "eval_blocked"
+
+    connector = MagicMock()
+    connector.write = AsyncMock(return_value={"state": "failure"})
+    hub = MagicMock()
+    hub.get = MagicMock(return_value=connector)
+    teardown = AsyncMock()
+
+    with (
+        patch("farna.api.dependencies.get_or_create_engine", return_value=engine),
+        patch(
+            "farna.core.pipeline_engine.executor.PipelineExecutor._init_connector_hub",
+            new_callable=AsyncMock,
+            return_value=hub,
+        ),
+        patch("farna.core.pipeline_engine.executor._teardown_hub", new=teardown),
+        patch("farna.core.pipeline_engine.executor.set_connector_hub", new=MagicMock()),
+        # The verdict must come from the SNAPSHOT. Any live-pipeline read is a
+        # test failure, not a fallback.
+        patch("farna.core.pipeline_engine.executor.get_pipeline", side_effect=AssertionError("live pipeline read")),
+        patch("farna.core.dispatch.get_settings", return_value=MagicMock(saq_run_retries=5, saq_runs_queue="runs")),
+    ):
+        outcome, job_id = await dispatch_run(str(run.id), str(_ORG))
+
+    assert outcome == "terminal_skipped"
+    assert job_id is None
+    connector.write.assert_awaited_once()
+    payload = connector.write.await_args.args[0]
+    assert payload.resource == "commit_status"
+    assert payload.data["state"] == "failure"
+    assert payload.data["repo"] == "acme/thing"
+    assert payload.data["sha"] == "deadbeef"
+    assert payload.data["context"] == "farna-control/verdict"
+    assert "no-secrets" in payload.data["description"]
+    hub.get.assert_called_once_with(_VERDICT_INSTANCE)
+    teardown.assert_awaited_once_with(hub)

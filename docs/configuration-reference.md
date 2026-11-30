@@ -750,12 +750,20 @@ An in-process asyncio task running in the web-process FastAPI lifespan that read
 
 ---
 
-## SCIM Provisioning
+## SCIM Provisioning (disabled by default, planned for Beta)
+
+The SCIM 2.0 provisioning surface is built into the codebase but switched OFF by
+default. While off, its router is not mounted: the `/scim/v2/...` routes do not
+exist and the paths are absent from `/openapi.json`. The shipped front door does
+not proxy `/scim` either, so the feature is not reachable in a normal
+deployment. It is planned for Beta; turning it on before then is an explicit
+opt-in for development and validation only.
 
 | Variable | Required | Default | Description |
 |----------|----------|---------|-------------|
-| `FARNA_CONTROL_SCIM_TOKEN` | No | – | SCIM bearer token for identity provider provisioning |
-| `FARNA_CONTROL_SCIM_DEFAULT_ORG_ID` | No | – | Default org ID for SCIM provisioning; uses first org if empty |
+| `FARNA_CONTROL_SCIM_ENABLED` | No | `false` | Mount the SCIM 2.0 router. Explicit opt-in; when false the `/scim/v2/...` routes and OpenAPI paths do not exist. |
+| `FARNA_CONTROL_SCIM_TOKEN` | No | – | SCIM bearer token for identity provider provisioning. Read only when the surface is enabled. |
+| `FARNA_CONTROL_SCIM_DEFAULT_ORG_ID` | When SCIM is enabled | – | The organisation SCIM provisions into. **Required when `FARNA_CONTROL_SCIM_ENABLED=true`:** there is no first-org fallback, and an enabled request with this unset fails closed with `SCIM is enabled but no target organisation is configured — set FARNA_CONTROL_SCIM_DEFAULT_ORG_ID to the organisation SCIM should provision into`. |
 
 ---
 

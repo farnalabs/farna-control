@@ -1519,6 +1519,8 @@ class TestInstallCollectionService:
             "schemas": {},
             "agents": {},
             "pipeline_id": None,
+            # FAR-2931: install-time trigger provenance snapshot.
+            "trigger_ids": [],
             "warnings": [],
             # FAR-759: install-time upgrade snapshot.
             "pins": [{"slug": "my-schema", "version": "1.0", "primitive_type": "schema"}],

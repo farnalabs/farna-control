@@ -1741,7 +1741,12 @@ async def upload_zip_and_analyse_endpoint(
     zip_bytes = await _read_zip_upload(file)
     try:
         bundle = extract_bundle_json_from_zip(zip_bytes)
-    except (LookupError, json.JSONDecodeError) as e:
+    except (LookupError, ValueError) as e:
+        # ``extract_bundle_json_from_zip`` raises ``ValueError`` for every bad
+        # archive (bad ZIP, malformed JSON, oversized decompressed manifest);
+        # ``json.JSONDecodeError`` is a ``ValueError`` subclass and is already
+        # converted to ``ValueError`` inside, so catching ``ValueError`` here
+        # maps each bad-bundle input to a 400 instead of a generic 500.
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail=str(e),

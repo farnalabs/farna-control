@@ -16,7 +16,7 @@ from sqlalchemy.exc import (
 
 from farna.api.constants import MSG_UNEXPECTED_ERROR
 from farna.api.db_error_reporting import log_service_unavailable
-from farna.core.exceptions import OrgDeletedError, PipelineNotRunnableError, TriggersPausedError
+from farna.core.exceptions import DeploymentDrainError, OrgDeletedError, PipelineNotRunnableError, TriggersPausedError
 from farna.db.capacity import StorageExhaustedError
 from farna.db.crud.pipeline import ManualNodeOutputSchemaError
 from farna.db.sqlstates import LOCK_NOT_AVAILABLE_SQLSTATE, sqlstate_of
@@ -197,6 +197,20 @@ def _handle_pipeline_not_runnable(exc: PipelineNotRunnableError, log_prefix: str
     ) from None
 
 
+def _handle_deployment_drain(exc: DeploymentDrainError, log_prefix: str) -> NoReturn:
+    """Map the deployment-drain admission refusal to 409 (FAR-1589 sibling).
+
+    A drain is an operator deploy control, not the org-wide pause kill-switch,
+    so the response names it plainly instead of reporting a paused org. Must be
+    classified BEFORE the ``TriggersPausedError`` arm it subclasses.
+    """
+    _log.warning("%s.deployment_drain", log_prefix)
+    raise HTTPException(
+        status_code=status.HTTP_409_CONFLICT,
+        detail=str(exc),
+    ) from None
+
+
 def _handle_triggers_paused(exc: TriggersPausedError, log_prefix: str) -> NoReturn:
     """Map the org-wide ``triggers_paused`` kill-switch refusal to 409 (FAR-1589).
 
@@ -262,7 +276,8 @@ def _handle_unexpected_error(_exc: Exception, log_prefix: str) -> NoReturn:
 #: ``ProgrammingError`` -> 501, ``PendingRollbackError`` -> 503,
 #: ``InvalidRequestError`` -> 500, ``SQLAlchemyError`` -> 503,
 #: ``pydantic.ValidationError`` -> 422, ``ManualNodeOutputSchemaError`` -> 422,
-#: ``PipelineNotRunnableError`` -> 409, ``TriggersPausedError`` -> 409,
+#: ``PipelineNotRunnableError`` -> 409, ``DeploymentDrainError`` -> 409,
+#: ``TriggersPausedError`` -> 409,
 #: ``OrgDeletedError`` -> 409/404. Passthrough arms re-raise for
 #: ``CancelledError`` / ``StorageExhaustedError`` / ``HTTPException``; anything
 #: unmatched falls through to the ``Exception`` -> 500 backstop.
@@ -280,6 +295,7 @@ _EXCEPTION_HANDLERS: tuple[tuple[type[BaseException], _ExcHandler], ...] = (
     (StorageExhaustedError, _reraise),
     (HTTPException, _reraise),
     (PipelineNotRunnableError, _handle_pipeline_not_runnable),
+    (DeploymentDrainError, _handle_deployment_drain),
     (TriggersPausedError, _handle_triggers_paused),
     (OrgDeletedError, _handle_org_deleted),
 )
