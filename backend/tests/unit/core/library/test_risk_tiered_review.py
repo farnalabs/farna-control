@@ -1,0 +1,433 @@
+"""FAR-2933 — risk-tiered review content (entry 2).
+
+Two halves are covered here:
+
+* the deterministic decision support in
+  :mod:`farna.core.library.risk_tiered_review` — the escalation floor, the
+  ``max(classifier, floor)`` routing, the context routing table, the per-review
+  cost model and the install-time tier→backend mapping;
+* the shipped content — the risk classifier + output schema, the three reviewer
+  tiers, the pipeline template that wires them behind a router, and the
+  installable collection.
+
+The routing is proven against the REAL engine function
+:func:`farna.core.pipeline_engine.node_runner.make_router_node_fn` (a pure
+decision function), so a guard that the shipped template declares is executed,
+not just inspected. A drift-proof matrix asserts the router and the Python
+``escalate_tier`` reach the same tier for every case.
+"""
+
+from __future__ import annotations
+
+import copy
+import json
+from typing import Any, ClassVar
+
+import jmespath
+import pytest
+
+from farna.core.library import risk_tiered_review as r
+from farna.core.library_service import _seed_data
+from farna.core.library_service.install import _build_bundle_from_pins, template_declares_triggers
+from farna.core.pipeline_engine.node_runner import make_router_node_fn
+
+# ---------------------------------------------------------------------------
+# Helpers
+# ---------------------------------------------------------------------------
+
+#: One representative protected path per escalation-floor category.
+_PROTECTED_PATHS: dict[str, str] = {
+    "auth": "backend/src/app/auth/login.py",
+    "migrations": "backend/src/farna/db/migrations/0300_add_thing.py",
+    "payments": "backend/src/billing/payments.py",
+    "crypto": "backend/src/core/crypto/fernet_rotation.py",
+    "infra": "deploy/fly/entrypoint.sh",
+}
+
+_SAFE_PATH = "docs/guides/getting-started.md"
+
+
+def _route_tier(classifier_tier: str, changed_paths: list[str]) -> str:
+    """Run the shipped router rules through the real engine and return the node id."""
+    router = make_router_node_fn({"rules": r.build_review_router_rules()}, node_id=r.ROUTE_NODE_ID)
+    state: dict[str, Any] = {
+        "output": {"tier": classifier_tier},
+        "run_context": {"input": {"changed_paths": changed_paths}},
+    }
+    return router(state)
+
+
+def _primitive_by_slug(slug: str) -> Any:
+    matches = [p for p in _seed_data._BUILTIN_PRIMITIVES if p.slug == slug]
+    assert len(matches) == 1, f"expected exactly one built-in with slug {slug!r}"
+    return matches[0]
+
+
+# ---------------------------------------------------------------------------
+# Tier vocabulary
+# ---------------------------------------------------------------------------
+
+
+class TestTierVocabulary:
+    def test_order_is_cheapest_to_most_thorough(self) -> None:
+        assert r.tier_rank(r.TIER_LIGHT) < r.tier_rank(r.TIER_STANDARD)
+        assert r.tier_rank(r.TIER_STANDARD) < r.tier_rank(r.TIER_DEEP)
+
+    def test_max_tier_picks_the_highest_rank(self) -> None:
+        assert r.max_tier(r.TIER_LIGHT, r.TIER_DEEP) == r.TIER_DEEP
+        assert r.max_tier(r.TIER_DEEP, r.TIER_LIGHT) == r.TIER_DEEP
+        assert r.max_tier(r.TIER_LIGHT, r.TIER_STANDARD) == r.TIER_STANDARD
+
+    def test_unknown_tier_is_refused_loudly(self) -> None:
+        with pytest.raises(ValueError, match="unknown review tier"):
+            r.tier_rank("paranoid")
+
+    def test_escalate_refuses_an_unknown_classifier_tier(self) -> None:
+        with pytest.raises(ValueError, match="classifier returned unknown tier"):
+            r.escalate_tier("paranoid", [_SAFE_PATH])
+
+
+# ---------------------------------------------------------------------------
+# Deterministic escalation floor
+# ---------------------------------------------------------------------------
+
+
+class TestEscalationFloor:
+    @pytest.mark.parametrize(("category", "path"), sorted(_PROTECTED_PATHS.items()))
+    def test_each_protected_category_is_detected(self, category: str, path: str) -> None:
+        matches = r.classify_escalation_floor([path])
+        assert matches, f"floor did not match {category} path {path!r}"
+        assert category in {m.category for m in matches}
+
+    @pytest.mark.parametrize("path", sorted(_PROTECTED_PATHS.values()))
+    def test_protected_change_always_routes_deep_whatever_the_classifier_says(self, path: str) -> None:
+        decision = r.escalate_tier(r.TIER_LIGHT, [path])
+        assert decision.tier == r.TIER_DEEP
+
+    def test_safe_change_does_not_match_the_floor(self) -> None:
+        assert not r.classify_escalation_floor([_SAFE_PATH])
+        decision = r.escalate_tier(r.TIER_LIGHT, [_SAFE_PATH])
+        assert decision.floor_tier is None
+
+    def test_matching_is_case_insensitive(self) -> None:
+        assert r.classify_escalation_floor(["backend/src/app/AUTH/Login.py"])
+
+    def test_empty_paths_are_ignored(self) -> None:
+        assert not r.classify_escalation_floor([])
+        assert not r.classify_escalation_floor([""])
+        assert not r.classify_escalation_floor("")
+
+    def test_a_single_string_path_is_accepted(self) -> None:
+        matches = r.classify_escalation_floor("backend/src/app/auth/login.py")
+        assert matches
+
+    def test_floor_tier_is_deep_only_when_something_matched(self) -> None:
+        assert r.escalation_floor_tier(r.classify_escalation_floor(["db/migrations/0001.py"])) == r.TIER_DEEP
+        assert r.escalation_floor_tier(r.classify_escalation_floor([_SAFE_PATH])) is None
+
+
+# ---------------------------------------------------------------------------
+# max(classifier, floor) routing
+# ---------------------------------------------------------------------------
+
+#: (classifier tier, changed paths, expected final tier)
+_ROUTING_CASES: list[tuple[str, list[str], str]] = [
+    (r.TIER_LIGHT, [_SAFE_PATH], r.TIER_LIGHT),
+    (r.TIER_STANDARD, [_SAFE_PATH], r.TIER_STANDARD),
+    (r.TIER_DEEP, [_SAFE_PATH], r.TIER_DEEP),
+    (r.TIER_LIGHT, ["backend/src/app/auth/login.py"], r.TIER_DEEP),
+    (r.TIER_STANDARD, ["backend/src/farna/db/migrations/0300_x.py"], r.TIER_DEEP),
+    (r.TIER_DEEP, ["backend/src/billing/payments.py"], r.TIER_DEEP),
+    (r.TIER_LIGHT, [], r.TIER_LIGHT),
+]
+
+
+class TestEscalateTier:
+    @pytest.mark.parametrize(("classifier", "paths", "expected"), _ROUTING_CASES)
+    def test_final_tier_is_max_of_classifier_and_floor(self, classifier: str, paths: list[str], expected: str) -> None:
+        assert r.escalate_tier(classifier, paths).tier == expected
+
+    def test_model_may_raise_but_the_floor_never_lowers(self) -> None:
+        raised = r.escalate_tier(r.TIER_DEEP, [_SAFE_PATH])
+        assert raised.tier == r.TIER_DEEP
+        floored = r.escalate_tier(r.TIER_LIGHT, [_PROTECTED_PATHS["auth"]])
+        assert floored.tier == r.TIER_DEEP
+
+    def test_escalated_flag_tracks_a_floor_raise(self) -> None:
+        assert r.escalate_tier(r.TIER_LIGHT, [_PROTECTED_PATHS["auth"]]).escalated
+        assert not r.escalate_tier(r.TIER_DEEP, [_SAFE_PATH]).escalated
+
+    def test_reasons_carry_both_the_classifier_and_the_floor(self) -> None:
+        decision = r.escalate_tier(r.TIER_LIGHT, [_PROTECTED_PATHS["migrations"]], classifier_reasons=["touches one file"])
+        assert "touches one file" in decision.reasons
+        assert r.ESCALATION_FLOOR[1].reason in decision.reasons
+
+    def test_cost_follows_the_final_tier(self) -> None:
+        decision = r.escalate_tier(r.TIER_LIGHT, [_PROTECTED_PATHS["payments"]])
+        assert decision.cost.tier == r.TIER_DEEP
+        assert decision.cost.model_role == r.TIER_MODEL_ROLES[r.TIER_DEEP].role
+
+    def test_protected_change_never_below_deep_for_every_category(self) -> None:
+        for path in _PROTECTED_PATHS.values():
+            for classifier in r.TIER_ORDER:
+                assert r.escalate_tier(classifier, [path]).tier == r.TIER_DEEP
+
+
+# ---------------------------------------------------------------------------
+# Router rules proven through the real engine function (drift-proof)
+# ---------------------------------------------------------------------------
+
+
+class TestReviewRouter:
+    def test_guards_are_valid_jmespath(self) -> None:
+        rules = r.build_review_router_rules()
+        guarded = [rule for rule in rules if "guard" in rule]
+        assert len(guarded) == 2
+        for rule in guarded:
+            assert jmespath.compile(rule["guard"]) is not None
+
+    @pytest.mark.parametrize(("classifier", "paths", "expected"), _ROUTING_CASES)
+    def test_router_and_escalate_tier_agree(self, classifier: str, paths: list[str], expected: str) -> None:
+        routed_node = _route_tier(classifier, paths)
+        assert routed_node == r.ROUTER_TARGET_NODES[expected]
+        # Cross-check: the router and the Python decision reach the SAME tier.
+        assert r.ROUTER_TARGET_NODES[r.escalate_tier(classifier, paths).tier] == routed_node
+
+    def test_floor_forces_deep_over_a_confident_light_classifier(self) -> None:
+        assert _route_tier(r.TIER_LIGHT, [_PROTECTED_PATHS["auth"]]) == r.ROUTER_TARGET_NODES[r.TIER_DEEP]
+        assert _route_tier(r.TIER_LIGHT, [_PROTECTED_PATHS["infra"]]) == r.ROUTER_TARGET_NODES[r.TIER_DEEP]
+
+    def test_missing_changed_paths_falls_through_to_the_classifier_tier(self) -> None:
+        router = make_router_node_fn({"rules": r.build_review_router_rules()}, node_id=r.ROUTE_NODE_ID)
+        assert router({"output": {"tier": r.TIER_STANDARD}}) == r.ROUTER_TARGET_NODES[r.TIER_STANDARD]
+        assert router({"output": {"tier": r.TIER_LIGHT}}) == r.ROUTER_TARGET_NODES[r.TIER_LIGHT]
+
+    def test_router_has_a_default_rule(self) -> None:
+        rules = r.build_review_router_rules()
+        assert any(rule.get("default") for rule in rules)
+
+
+# ---------------------------------------------------------------------------
+# Context routing table
+# ---------------------------------------------------------------------------
+
+
+class TestContextRouting:
+    def test_api_change_routes_api_contracts(self) -> None:
+        ids = {ref.id for ref in r.route_context(["backend/src/farna/api/routes/pipelines.py"])}
+        assert "api-contracts" in ids
+
+    def test_frontend_change_routes_design_tokens(self) -> None:
+        ids = {ref.id for ref in r.route_context(["frontend/src/views/PipelineListView.vue"])}
+        assert "design-tokens" in ids
+
+    def test_migration_change_routes_migration_and_rls_rules(self) -> None:
+        ids = {ref.id for ref in r.route_context(["backend/src/farna/db/migrations/0300_x.py"])}
+        assert "migration-rls" in ids
+
+    def test_architecture_change_routes_adrs(self) -> None:
+        ids = {ref.id for ref in r.route_context(["Repos/devtools/adr/050-x.md"])}
+        assert "adr" in ids
+
+    def test_multiple_files_of_one_kind_route_once(self) -> None:
+        refs = r.route_context(["frontend/src/a.vue", "frontend/src/b.vue"])
+        assert [ref.id for ref in refs].count("design-tokens") == 1
+
+    def test_safe_change_routes_no_context(self) -> None:
+        assert not r.route_context([_SAFE_PATH])
+
+
+# ---------------------------------------------------------------------------
+# Cost per review + route record
+# ---------------------------------------------------------------------------
+
+
+class TestCostAndRouteRecord:
+    def test_cost_increases_with_the_tier(self) -> None:
+        light = r.estimate_review_cost(r.TIER_LIGHT).estimated_usd
+        standard = r.estimate_review_cost(r.TIER_STANDARD).estimated_usd
+        deep = r.estimate_review_cost(r.TIER_DEEP).estimated_usd
+        assert light < standard
+        assert standard < deep
+
+    def test_cost_model_covers_every_tier(self) -> None:
+        assert set(r.COST_PER_REVIEW) == set(r.TIER_ORDER)
+        assert set(r.TIER_MODEL_ROLES) == set(r.TIER_ORDER)
+
+    def test_route_record_is_json_serialisable(self) -> None:
+        record = r.build_route_record(r.escalate_tier(r.TIER_LIGHT, [_PROTECTED_PATHS["auth"]]))
+        rendered = json.dumps(record)
+        assert isinstance(rendered, str)
+
+    def test_route_record_carries_tier_reasons_and_cost(self) -> None:
+        decision = r.escalate_tier(r.TIER_LIGHT, [_PROTECTED_PATHS["crypto"]], classifier_reasons=["renamed a helper"])
+        record = r.build_route_record(decision)
+        assert record["tier"] == r.TIER_DEEP
+        assert record["escalated"] is True
+        assert "renamed a helper" in record["reasons"]
+        assert record["cost"]["estimated_usd"] == r.estimate_review_cost(r.TIER_DEEP).estimated_usd
+
+    def test_route_record_context_is_rendered(self) -> None:
+        record = r.build_route_record(r.escalate_tier(r.TIER_STANDARD, ["frontend/src/a.vue"]))
+        assert any(entry["id"] == "design-tokens" for entry in record["context"])
+
+
+# ---------------------------------------------------------------------------
+# Install-time tier → backend mapping (survives edits to the entry)
+# ---------------------------------------------------------------------------
+
+
+class TestTierBackendMapping:
+    _BACKENDS: ClassVar[dict[str, str]] = {"light": "backend-cheap", "standard": "backend-mid", "deep": "backend-best"}
+
+    def test_builds_a_complete_mapping(self) -> None:
+        mapping = r.build_tier_backend_mapping(self._BACKENDS)
+        assert mapping.backend_for(r.TIER_DEEP) == "backend-best"
+
+    def test_install_config_round_trips(self) -> None:
+        mapping = r.build_tier_backend_mapping(self._BACKENDS)
+        config = mapping.to_install_config()
+        assert r.INSTALL_CONFIG_KEY in config
+        restored = r.tier_backend_mapping_from_install_config(config)
+        assert restored.mapping == mapping.mapping
+
+    def test_every_tier_requires_a_backend(self) -> None:
+        with pytest.raises(r.TierBackendMappingError, match="missing backend"):
+            r.build_tier_backend_mapping({"light": "b", "standard": "c"})
+
+    def test_unknown_tier_is_refused(self) -> None:
+        with pytest.raises(r.TierBackendMappingError, match="unknown review tier"):
+            r.build_tier_backend_mapping({**self._BACKENDS, "paranoid": "x"})
+
+    def test_empty_backend_id_is_refused(self) -> None:
+        with pytest.raises(r.TierBackendMappingError, match="empty backend id"):
+            r.build_tier_backend_mapping({"light": "b", "standard": "  ", "deep": "d"})
+
+    def test_mapping_survives_edits_to_the_entry(self) -> None:
+        mapping = r.build_tier_backend_mapping(self._BACKENDS)
+        entry = copy.deepcopy(r.REVIEW_TIER_COLLECTION)
+        # Simulate someone editing the entry content after install.
+        entry["tier_backend_mapping"]["model_roles"]["light"] = "tampered"
+        entry["tier_backend_mapping"]["requires"] = ["light"]
+        # The install-scoped mapping is its own object; entry edits never reach it.
+        assert mapping.mapping == self._BACKENDS
+        assert mapping.backend_for(r.TIER_LIGHT) == "backend-cheap"
+
+    def test_entry_ships_roles_not_backends(self) -> None:
+        roles = r.REVIEW_TIER_COLLECTION["tier_backend_mapping"]["model_roles"]
+        assert set(roles) == set(r.TIER_ORDER)
+        for role in roles.values():
+            assert role in {"cheap", "mid", "best"}
+
+
+# ---------------------------------------------------------------------------
+# Content integrity
+# ---------------------------------------------------------------------------
+
+
+class TestContentIntegrity:
+    def test_schema_requires_tier_and_reasons(self) -> None:
+        required = set(r.RISK_VERDICT_SCHEMA["required"])
+        assert {"tier", "classifier_tier", "reasons"} <= required
+
+    def test_classifier_prompt_states_the_floor_for_every_category(self) -> None:
+        prompt = r.RISK_CLASSIFIER_AGENT["prompt_template"]
+        for rule in r.ESCALATION_FLOOR:
+            assert rule.category in prompt
+
+    def test_pipeline_has_a_router_and_three_tier_nodes(self) -> None:
+        nodes = r.REVIEW_TIER_PIPELINE["graph_nodes"]
+        routers = [n for n in nodes if n["node_type"] == "router"]
+        assert len(routers) == 1
+        node_ids = {n["id"] for n in nodes}
+        assert set(r.ROUTER_TARGET_NODES.values()) <= node_ids
+
+    def test_router_targets_the_three_tiers_with_a_default(self) -> None:
+        router = next(n for n in r.REVIEW_TIER_PIPELINE["graph_nodes"] if n["node_type"] == "router")
+        targets = {rule.get("target") for rule in router["router_config"]["rules"]}
+        assert set(r.ROUTER_TARGET_NODES.values()) <= targets
+        assert any(rule.get("default") for rule in router["router_config"]["rules"])
+
+    def test_classifier_node_carries_the_output_schema(self) -> None:
+        classifier = next(n for n in r.REVIEW_TIER_PIPELINE["graph_nodes"] if n["id"] == r.CLASSIFY_NODE_ID)
+        assert classifier["output_schema_json"]["required"]
+
+    @pytest.mark.parametrize(
+        ("tier", "needle"),
+        [
+            (r.TIER_LIGHT, "LIGHT tier"),
+            (r.TIER_STANDARD, "STANDARD tier"),
+            (r.TIER_DEEP, "DEEP tier"),
+        ],
+    )
+    def test_reviewer_prompts_describe_their_depth(self, tier: str, needle: str) -> None:
+        assert needle in r.REVIEWER_AGENTS[tier]["prompt_template"]
+
+    def test_deep_reviewer_is_adversarial_with_full_context(self) -> None:
+        prompt = r.REVIEWER_AGENTS[r.TIER_DEEP]["prompt_template"]
+        assert "ADVERSARIAL" in prompt
+        assert "FULL context" in prompt
+
+    def test_collection_pins_the_schema_and_pipeline(self) -> None:
+        slugs = {pin["slug"] for pin in r.REVIEW_TIER_COLLECTION["manifest_pins"]}
+        assert slugs == {r.SCHEMA_SLUG, r.PIPELINE_SLUG}
+
+    def test_collection_ships_floor_context_and_cost(self) -> None:
+        collection = r.REVIEW_TIER_COLLECTION
+        assert {entry["category"] for entry in collection["escalation_floor"]} == set(r.PROTECTED_CATEGORIES)
+        assert collection["context_routing_table"]
+        assert set(collection["cost_per_review"]) == set(r.TIER_ORDER)
+
+
+# ---------------------------------------------------------------------------
+# Seed registration + materialisation (pure, no DB)
+# ---------------------------------------------------------------------------
+
+
+class TestSeedRegistration:
+    def test_every_content_primitive_is_registered(self) -> None:
+        expected = [
+            (r.SCHEMA_SLUG, "schema"),
+            (r.CLASSIFIER_AGENT_SLUG, "agent"),
+            (r.REVIEWER_AGENT_SLUGS[r.TIER_LIGHT], "agent"),
+            (r.REVIEWER_AGENT_SLUGS[r.TIER_STANDARD], "agent"),
+            (r.REVIEWER_AGENT_SLUGS[r.TIER_DEEP], "agent"),
+            (r.PIPELINE_SLUG, "pipeline_template"),
+            (r.COLLECTION_SLUG, "library_collection"),
+        ]
+        for slug, primitive_type in expected:
+            primitive = _primitive_by_slug(slug)
+            assert primitive.primitive_type == primitive_type
+
+    def test_collection_is_published(self) -> None:
+        assert _primitive_by_slug(r.COLLECTION_SLUG).status == "published"
+
+    def test_pins_resolve_within_the_builtin_registry(self) -> None:
+        collection = _primitive_by_slug(r.COLLECTION_SLUG)
+        known = {(p.slug, p.version) for p in _seed_data._BUILTIN_PRIMITIVES}
+        for pin in collection.content_json["manifest_pins"]:
+            assert (pin["slug"], pin["version"]) in known
+
+    def test_pipeline_declares_no_triggers(self) -> None:
+        assert not template_declares_triggers(_primitive_by_slug(r.PIPELINE_SLUG).content_json)
+
+    def test_builtin_ids_and_slugs_are_unique(self) -> None:
+        ids = [p.id for p in _seed_data._BUILTIN_PRIMITIVES]
+        assert len(ids) == len(set(ids))
+        keys = [(p.primitive_type, p.slug) for p in _seed_data._BUILTIN_PRIMITIVES]
+        assert len(keys) == len(set(keys))
+
+
+class TestMaterialisation:
+    def test_collection_materialises_a_routed_pipeline(self) -> None:
+        collection = _primitive_by_slug(r.COLLECTION_SLUG)
+        pins = [_primitive_by_slug(pin["slug"]) for pin in collection.content_json["manifest_pins"]]
+        bundle = _build_bundle_from_pins(pins)
+        graph_nodes = bundle["pipeline"]["graph_nodes_json"]
+        router = next(n for n in graph_nodes if n.get("node_type") == "router")
+        node_ids = {n["id"] for n in graph_nodes}
+        targets = {rule.get("target") for rule in router["router_config"]["rules"]}
+        # Router rule targets are remapped to the freshly materialised node ids.
+        assert targets <= node_ids
+        assert len(bundle["agents"]) == 4
+        assert len(bundle["schemas"]) == 1
