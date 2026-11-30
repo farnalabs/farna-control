@@ -5,6 +5,7 @@ Each test drives the dependency's inner coroutine directly (the same style
 """
 
 import uuid
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
@@ -190,6 +191,51 @@ class TestRequireTargetOrgRoleReads:
             await dep.dependency(request, current_user=_auth(), session=session)
         assert excinfo.value.status_code == 400
 
+    @pytest.mark.asyncio
+    async def test_the_live_role_read_runs_under_the_target_orgs_rls_context(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """The membership read must be RLS-scoped to the TARGET organisation.
+
+        ``org_memberships`` carries a fail-closed RLS policy
+        (``organisation_id = current_setting('app.organisation_id')``), and this
+        dependency runs before the route body on a session with no org context.
+        Without the bind the read resolves NULL for a legitimate member and every
+        non-system-admin is denied - measured as a 403 on the caller's OWN org
+        against v0.3.333-rc1. ``tests/integration/test_target_org_role_rls.py``
+        proves the behaviour against real Postgres; this pins the call.
+        """
+        import farna.api.dependencies as dependencies_module
+
+        bound: list[uuid.UUID] = []
+
+        async def _record_bind(_session: object, org_id: uuid.UUID) -> None:
+            bound.append(org_id)
+
+        monkeypatch.setattr(dependencies_module, "set_rls_org", _record_bind)
+        dep = require_target_org_role("org.email.view", "operator")
+        session = _make_session(role="operator")
+
+        await dep.dependency(_request(org_id=_ORG_A), current_user=_auth(), session=session)
+
+        assert bound == [_ORG_A]
+
+    @pytest.mark.asyncio
+    async def test_a_system_admin_does_not_need_the_rls_bind(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        # The system-admin short-circuit precedes the membership read, so no
+        # session work (and no org context) is required for that path.
+        import farna.api.dependencies as dependencies_module
+
+        bound: list[uuid.UUID] = []
+
+        async def _record_bind(_session: object, org_id: uuid.UUID) -> None:
+            bound.append(org_id)
+
+        monkeypatch.setattr(dependencies_module, "set_rls_org", _record_bind)
+        dep = require_target_org_role("org.email.view", "operator")
+
+        await dep.dependency(_request(org_id=_ORG_A), current_user=_auth(is_system_admin=True), session=AsyncMock())
+
+        assert bound == []
+
 
 class TestRequireTargetOrgRoleMutations:
     """Scoped-hybrid mutations: ``org.email.manage`` @ admin."""
@@ -328,6 +374,20 @@ def _request(org_id: uuid.UUID) -> MagicMock:
     return request
 
 
+def _rls_capable(session: AsyncMock) -> AsyncMock:
+    """Make an ``AsyncMock`` session satisfy ``set_rls_org``'s preconditions.
+
+    ``set_rls_org`` requires an active transaction and a bind with a dialect: on
+    the ``sqlite`` branch it stores the org in ``session.info`` (no SQL), which
+    keeps the mocked ``execute`` sequence meaningful. Without these the scoped
+    dependency's RLS bind raises instead of reading the role.
+    """
+    session.in_transaction = MagicMock(return_value=True)
+    session.get_bind = MagicMock(return_value=SimpleNamespace(dialect=SimpleNamespace(name="sqlite")))
+    session.info = {}
+    return session
+
+
 def _make_session(*, role: str | None) -> AsyncMock:
     """Return a session whose live-role lookup resolves to ``role``.
 
@@ -344,7 +404,7 @@ def _make_session(*, role: str | None) -> AsyncMock:
     result = MagicMock()
     result.scalar_one_or_none.return_value = role
     session.execute.return_value = result
-    return session
+    return _rls_capable(session)
 
 
 def _make_session_with_enforce(*, role: str | None, enforce: bool) -> AsyncMock:
@@ -367,4 +427,4 @@ def _make_session_with_enforce(*, role: str | None, enforce: bool) -> AsyncMock:
         return result
 
     session.execute = _execute
-    return session
+    return _rls_capable(session)

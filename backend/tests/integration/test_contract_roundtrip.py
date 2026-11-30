@@ -312,6 +312,16 @@ CONTRACT_SAMPLED_ROUTES: tuple[dict[str, str], ...] = (
         "operation_id": "get_collection_update_endpoint_api_v1_libraries_collections__primitive_id__installs__install_id__update_get",
     },
     {
+        # FAR-2800 changed ``get_system_map_overview_endpoint`` (a 400 -> 422
+        # on mutually exclusive revision_id/at). The live case needs a
+        # published system map with a revision, which a fixed-sample harness
+        # cannot seed without a per-route fixture, so its wire shape is pinned
+        # deterministically here.
+        "path": "/api/v1/system-maps/{map_id}/overview",
+        "method": "get",
+        "operation_id": "get_system_map_overview_endpoint_api_v1_system_maps__map_id__overview_get",
+    },
+    {
         "path": "/api/v1/pipelines",
         "method": "post",
         "operation_id": "create_pipeline_endpoint_api_v1_pipelines_post",
@@ -606,6 +616,18 @@ SAMPLE_PAYLOADS: dict[str, Any] = {
         "total": 1,
         "page": 1,
         "page_size": 20,
+    },
+    "/api/v1/system-maps/{map_id}/overview": {
+        "system_map_id": "00000000-0000-0000-0000-000000000030",
+        "revision_id": "00000000-0000-0000-0000-000000000031",
+        "revision_number": 1,
+        "generated_at": "2026-01-02T03:04:05Z",
+        "window_days": 7,
+        "window_start": "2025-12-26T00:00:00Z",
+        "window_end": "2026-01-02T00:00:00Z",
+        "nodes": [],
+        "loop_configs": [],
+        "bottlenecks": [],
     },
     "/api/v1/runs/{run_id}/nodes/{node_id}/recover": {
         "run_id": "00000000-0000-0000-0000-000000000030",

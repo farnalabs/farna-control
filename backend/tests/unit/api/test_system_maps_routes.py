@@ -2828,7 +2828,15 @@ def test_overview_with_at_timestamp_returns_200(client: tuple[TestClient, _Harne
     harness.repository.get_revision_by_time.assert_awaited_once()
 
 
-def test_overview_with_both_revision_id_and_at_rejects_400(client: tuple[TestClient, _Harness]) -> None:
+def test_overview_with_both_revision_id_and_at_rejects_422(client: tuple[TestClient, _Harness]) -> None:
+    """One convention for query validation: 422, like every other rejection.
+
+    This branch hand-rolls a mutually-exclusive-parameter check the schema cannot
+    express. It answered 400 until FAR-2800, which made this one endpoint
+    disagree with the 422 FastAPI returns for every path/query the schema
+    refuses (the RC fuzz leg flagged it as the only 400 outside the pre-auth
+    SAML metadata route).
+    """
     http, _ = client
 
     resp = http.get(
@@ -2836,7 +2844,7 @@ def test_overview_with_both_revision_id_and_at_rejects_400(client: tuple[TestCli
         params={"revision_id": str(_REV_ID), "at": datetime.now(UTC).isoformat()},
     )
 
-    assert resp.status_code == 400
+    assert resp.status_code == 422
     assert "Cannot specify both" in resp.json()["detail"]
 
 
