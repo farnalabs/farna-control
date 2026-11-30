@@ -10,11 +10,14 @@ from __future__ import annotations
 
 import uuid
 from contextlib import ExitStack
-from typing import Any
+from typing import Any, Self
 from unittest.mock import AsyncMock, MagicMock, patch
 
+import pytest
+from sqlalchemy.exc import ProgrammingError
+
 from farna.api.routes import webhooks
-from farna.core.trigger_engine import DuplicateWebhookError
+from farna.core.trigger_engine import DuplicateWebhookError, WorkItemRefsRequiredHTTPError
 from farna.core.trigger_engine.tracker_intake import TrackerAuthError
 from farna.db.models.trigger import Trigger
 
@@ -125,3 +128,168 @@ async def test_intake_sets_the_run_on_success() -> None:
     assert state.run is run
     assert state.refusal is None
     assert state.duplicate is False
+
+
+# ---------------------------------------------------------------------------
+# Route-body tests: exercise ``receive_tracker_event`` itself (the transaction
+# and outcome mapping), not just the ``_receive_tracker_intake`` helper. The
+# intake is patched to drive each post-transaction branch.
+# ---------------------------------------------------------------------------
+
+
+class _AsyncCM:
+    async def __aenter__(self) -> Self:
+        return self
+
+    async def __aexit__(self, *exc: object) -> bool:
+        return False
+
+
+def _request(payload: dict[str, Any] | None = None) -> MagicMock:
+    request = MagicMock()
+    request.body = AsyncMock(return_value=b"{}")
+    request.json = AsyncMock(return_value=payload if payload is not None else {})
+    request.headers = {}
+    request.state = MagicMock()
+    return request
+
+
+def _session() -> MagicMock:
+    session = MagicMock()
+    session.begin = MagicMock(return_value=_AsyncCM())
+    return session
+
+
+async def _call_route(
+    intake: Any,
+    *,
+    request: MagicMock | None = None,
+    session: MagicMock | None = None,
+) -> tuple[Any, MagicMock, MagicMock]:
+    request = request or _request()
+    session = session or _session()
+    background = MagicMock()
+    bind = MagicMock()
+    with (
+        patch("farna.api.routes.webhooks._receive_tracker_intake", new=intake),
+        patch("farna.api.routes.webhooks.system_engine_is_fallback", return_value=False),
+        patch("farna.api.routes.webhooks.bind_audit_actor_source", new=bind),
+    ):
+        result = await webhooks.receive_tracker_event(
+            uuid.uuid4(),
+            "github",
+            request,
+            background,
+            session=session,
+            system_session=MagicMock(),
+            principal=None,
+            _engine=MagicMock(),
+        )
+    return result, background, bind
+
+
+def _run(error_code: str | None = None) -> MagicMock:
+    run = MagicMock()
+    run.id = uuid.uuid4()
+    run.error_code = error_code
+    return run
+
+
+async def test_route_promotes_actor_source_and_dispatches_on_accept() -> None:
+    run = _run()
+
+    async def _intake(**kwargs: Any) -> None:
+        kwargs["state"].run = run
+        kwargs["state"].org_id = uuid.uuid4()
+
+    result, background, bind = await _call_route(_intake)
+
+    assert result.status == "accepted"
+    assert result.run_id == run.id
+    bind.assert_called_once()
+    assert bind.call_args.args[1] == "signature_verified"
+    background.add_task.assert_called_once()
+
+
+async def test_route_promotes_actor_source_on_duplicate() -> None:
+    async def _intake(**kwargs: Any) -> None:
+        kwargs["state"].duplicate = True
+
+    result, background, bind = await _call_route(_intake)
+
+    assert result.status == "duplicate"
+    assert result.run_id is None
+    bind.assert_called_once()
+    assert bind.call_args.args[1] == "signature_verified"
+    background.add_task.assert_not_called()
+
+
+async def test_route_does_not_promote_on_paused() -> None:
+    async def _intake(**kwargs: Any) -> None:
+        kwargs["state"].paused_ack = {"run_id": None, "status": "paused"}
+
+    result, _background, bind = await _call_route(_intake)
+
+    assert result.status == "paused"
+    bind.assert_not_called()
+
+
+async def test_route_answers_422_without_dispatch_for_guardrail_blocked_run() -> None:
+    async def _intake(**kwargs: Any) -> None:
+        kwargs["state"].run = _run(error_code="eval_blocked")
+        kwargs["state"].org_id = uuid.uuid4()
+
+    with pytest.raises(webhooks.HTTPException) as excinfo:
+        await _call_route(_intake)
+
+    assert excinfo.value.status_code == 422
+
+
+async def test_route_rerecords_required_refs_refusal() -> None:
+    async def _intake(**kwargs: Any) -> None:
+        kwargs["state"].org_id = uuid.uuid4()
+        raise WorkItemRefsRequiredHTTPError(uuid.uuid4())
+
+    recorder = AsyncMock()
+    with (
+        patch("farna.api.routes.webhooks._record_rejected_delivery", new=recorder),
+        pytest.raises(webhooks.HTTPException) as excinfo,
+    ):
+        await _call_route(_intake)
+
+    assert excinfo.value.status_code == 422
+    recorder.assert_awaited_once()
+    assert recorder.call_args.kwargs["kind"] == "required_refs_missing"
+
+
+async def test_route_maps_db_programming_error_to_501() -> None:
+    async def _intake(**kwargs: Any) -> None:
+        kwargs["state"].org_id = uuid.uuid4()
+        raise ProgrammingError("stmt", {}, Exception("orig"))
+
+    with pytest.raises(webhooks.HTTPException) as excinfo:
+        await _call_route(_intake)
+
+    assert excinfo.value.status_code == 501
+
+
+async def test_route_passes_http_exception_through() -> None:
+    async def _intake(**kwargs: Any) -> None:
+        kwargs["state"].org_id = uuid.uuid4()
+        raise webhooks.HTTPException(status_code=503, detail="snapshot unavailable")
+
+    with pytest.raises(webhooks.HTTPException) as excinfo:
+        await _call_route(_intake)
+
+    assert excinfo.value.status_code == 503
+
+
+async def test_route_maps_unexpected_error_to_500() -> None:
+    async def _intake(**kwargs: Any) -> None:
+        kwargs["state"].org_id = uuid.uuid4()
+        raise RuntimeError("boom")
+
+    with pytest.raises(webhooks.HTTPException) as excinfo:
+        await _call_route(_intake)
+
+    assert excinfo.value.status_code == 500

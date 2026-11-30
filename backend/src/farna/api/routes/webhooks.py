@@ -1818,14 +1818,43 @@ async def receive_tracker_event(
             detail="Pipeline busy - delivery not accepted; retry",
             headers={"Retry-After": "5"},
         ) from exc
-    except HTTPException:
-        raise
     except Exception as exc:
+        # Mirror the generic receive ladder: re-record a refs refusal in a fresh
+        # transaction (the in-transaction write rolled back with the unwind), map
+        # DB failures to the documented 501/503 contract, and pass HTTP errors
+        # through. WorkItemRefsRequiredHTTPError is an HTTPException subclass, so
+        # it MUST be handled before the generic passthrough.
+        if isinstance(exc, WorkItemRefsRequiredHTTPError):
+            _log.info("webhooks.receive_tracker_event.required_refs_missing trigger=%s pipeline=%s", trigger_id, exc.pipeline_id)
+            await _record_rejected_delivery(
+                kind="required_refs_missing",
+                trigger_id=trigger_id,
+                org_id=state.org_id,
+                raw_body=raw_body,
+                raw_payload=raw_payload,
+            )
+            raise
+        if isinstance(exc, (ProgrammingError, SQLAlchemyError)):
+            _raise_webhook_db_error(
+                exc,
+                code=_CODE_TRACKER_RECEIVE,
+                detail="transient database error; tracker delivery failed closed",
+            )
+        if isinstance(exc, HTTPException):
+            raise
         _log.exception(_CODE_TRACKER_RECEIVE)
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail=MSG_INTERNAL_SERVER_ERROR,
-        ) from exc
+        ) from None
+
+    # Provenance promotion (mirrors receive_webhook, FAR-1516): a delivery that
+    # authenticated — a run was created, or an authenticated replayed delivery
+    # was deduplicated — is recorded as signature_verified rather than the
+    # default unauthenticated actor source. A refusal / paused ack carries no
+    # authenticated delivery, so it stays at the declared default.
+    if state.run is not None or state.duplicate:
+        bind_audit_actor_source(request, "signature_verified")
 
     if state.paused_ack is not None:
         return TrackerIntakeResponse(run_id=None, status="paused")
@@ -1840,6 +1869,15 @@ async def receive_tracker_event(
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail="Tracker intake produced no run and no recorded outcome",
+        )
+    # FAR-213 ack-after-validate: a guardrail-blocked run (terminal eval_failed /
+    # eval_blocked) is created only for visibility — never dispatch it and never
+    # answer a false "accepted". Mirror the generic receive path's 422.
+    if state.run.error_code == "eval_blocked":
+        _log.info("webhooks.receive_tracker_event.guardrail_blocked run=%s", state.run.id)
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="Delivery rejected: payload violates a bound guardrail (run created as eval_failed for visibility)",
         )
     background_tasks.add_task(_dispatch_webhook_run, str(state.run.id), str(state.org_id))
     return TrackerIntakeResponse(run_id=state.run.id, status="accepted")
