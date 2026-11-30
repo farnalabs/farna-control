@@ -8,7 +8,15 @@ Two commands:
   embedded audit chain. Exits 0 when the pack is valid, 1 otherwise.
 * ``farna-control evidence public-key`` — print the instance's verification key (the
   same key published by the admin verification-key endpoint and embedded in
-  every exported pack).
+  every exported pack). On a native install the launcher mints this key on first
+  boot; this command reads it from the data dir's 0600 ``config.env`` when the
+  process environment does not carry it.
+
+To hand a pack to an outside auditor, publish the key once and give them the two
+commands::
+
+    farna-control evidence public-key --data-dir <data-dir> > verification-key.pem
+    farna-control evidence verify <pack.json> --public-key verification-key.pem
 
 IMPORT HYGIENE: module scope is click + stdlib only; the core evidence module
 is imported lazily inside the commands, so ``farna-control evidence verify`` never
@@ -26,6 +34,10 @@ import click
 if TYPE_CHECKING:
     from farna.core.evidence_pack import OfflineVerificationResult
 
+_CONFIG_ENV_FILENAME = "config.env"
+_INLINE_KEY_ENV = "FARNA_CONTROL_EVIDENCE_SIGNING_KEY"
+_KEY_FILE_ENV = "FARNA_CONTROL_EVIDENCE_SIGNING_KEY_FILE"
+
 
 def _format_result(result: OfflineVerificationResult) -> str:
     """Render an offline verification result for a human (non-JSON output)."""
@@ -41,9 +53,72 @@ def _format_result(result: OfflineVerificationResult) -> str:
     return "\n".join(lines)
 
 
+def _read_config_env(data_dir: Path) -> dict[str, str]:
+    """Read the launcher's pinned ``config.env`` (single-line values only).
+
+    An absent or unreadable file yields an empty mapping — the caller then
+    reports the "no key configured" error instead of treating "no config" as a
+    key. Blank lines and ``#`` comments are ignored and quotes stripped, matching
+    the launcher's own dotenv handling.
+    """
+    try:
+        text = (data_dir / _CONFIG_ENV_FILENAME).read_text(encoding="utf-8")
+    except (OSError, ValueError):
+        return {}
+    values: dict[str, str] = {}
+    for raw_line in text.splitlines():
+        line = raw_line.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        key, _, value = line.partition("=")
+        key = key.strip()
+        value = value.strip().strip("'\"")
+        if key and value:
+            values.setdefault(key, value)
+    return values
+
+
+def _default_data_dir() -> Path | None:
+    """The native launcher data dir, or ``None`` when this host has none.
+
+    ``evidence public-key`` must also work in a container (no launcher, no data
+    dir), so a resolution failure degrades to ``None`` rather than erroring: the
+    caller then falls back to the configured-key error.
+    """
+    try:
+        from farna.launcher.entry import default_data_dir
+
+        return default_data_dir()
+    except (ImportError, OSError, RuntimeError):
+        return None
+
+
+def _private_key_from_data_dir(data_dir: Path | None) -> str | None:
+    """Resolve a PEM private key from the launcher data dir, if one is there."""
+    resolved = data_dir if data_dir is not None else _default_data_dir()
+    if resolved is None:
+        return None
+    values = _read_config_env(resolved)
+    inline = values.get(_INLINE_KEY_ENV)
+    if inline:
+        return inline
+    key_file = values.get(_KEY_FILE_ENV)
+    if not key_file:
+        return None
+    try:
+        return Path(key_file).read_text(encoding="utf-8")
+    except OSError as exc:
+        raise click.ClickException(f"could not read the evidence signing key file {key_file!r}: {exc}") from exc
+
+
 @click.group("evidence")
 def evidence() -> None:
-    """Verify offline-verifiable evidence packs and publish the verification key."""
+    """Verify offline-verifiable evidence packs and publish the verification key.
+
+    Publish the key for an auditor with ``evidence public-key`` and have them run
+    ``evidence verify <pack.json> --public-key <key.pem>`` — no Farna Control
+    service, no network and no login is needed.
+    """
 
 
 @evidence.command("verify")
@@ -81,23 +156,49 @@ def verify(ctx: click.Context, pack: Path, public_key_path: Path, as_json: bool)
 
 
 @evidence.command("public-key")
+@click.option(
+    "--data-dir",
+    "data_dir",
+    type=click.Path(file_okay=False, path_type=Path),
+    default=None,
+    help="Native launcher data dir (default: the per-OS launcher root, when one exists).",
+)
 @click.option("--json", "as_json", is_flag=True, default=False, help="Emit as JSON.")
-def public_key(as_json: bool) -> None:
-    """Print the instance's Ed25519 evidence verification key (PEM)."""
+def public_key(data_dir: Path | None, as_json: bool) -> None:
+    """Print the instance's Ed25519 evidence verification key (PEM).
+
+    Reads the configured key first (environment / Settings); on a native install
+    with no environment key it reads the key the launcher minted on first boot
+    from the data dir's 0600 ``config.env``. Only the PUBLIC key is printed — the
+    private key is never read out to stdout.
+    """
     from farna.core.evidence_pack import (
         EvidenceSigningError,
         configured_public_key_pem,
         key_fingerprint,
+        public_key_pem_from_private,
     )
 
     try:
         public_key_pem = configured_public_key_pem()
-    except EvidenceSigningError as exc:
-        raise click.ClickException(str(exc)) from exc
+    except EvidenceSigningError as configured_error:
+        private_pem = _private_key_from_data_dir(data_dir)
+        if private_pem is None:
+            raise click.ClickException(str(configured_error)) from configured_error
+        try:
+            public_key_pem = public_key_pem_from_private(private_pem)
+        except (TypeError, ValueError) as exc:
+            # A malformed data-dir key (e.g. a half-written or non-Ed25519 PEM)
+            # is an operator error to report, not a traceback to leak.
+            raise click.ClickException(f"the evidence signing key in the data dir is not a usable Ed25519 private key: {exc}") from exc
     if as_json:
         click.echo(
             json.dumps(
-                {"algorithm": "ed25519", "public_key_pem": public_key_pem, "key_id": key_fingerprint(public_key_pem)},
+                {
+                    "algorithm": "ed25519",
+                    "public_key_pem": public_key_pem,
+                    "key_id": key_fingerprint(public_key_pem),
+                },
                 sort_keys=True,
             )
         )
