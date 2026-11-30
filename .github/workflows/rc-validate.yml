@@ -561,10 +561,12 @@ jobs:
     needs: [clean-host-compose, docker-upgrade-rollback]
     runs-on: ubicloud-standard-2
     # No deploy wait is involved: the budget covers the image pull and first boot
-    # (up to 10 minutes of readiness polling), the smoke bootstrap, the
-    # Schemathesis run (capped at 45 by its own step timeout), the credential
-    # scrub and teardown.
-    timeout-minutes: 75
+    # (up to 10 minutes of readiness polling), the smoke bootstrap, the bounded
+    # blocking Schemathesis pass (capped at 45 by its own step timeout), the
+    # non-blocking conformance evidence pass (capped at 30), the credential scrub
+    # and teardown. FAR-2849: the cap grew from 75 because the fuzz work is now
+    # two bounded passes instead of one all-checks sweep.
+    timeout-minutes: 100
     strategy:
       # Both passes must report, even when the first one fails: the point of the
       # pair is the 401 invariant, and half the evidence is worse than none.
@@ -836,16 +838,67 @@ jobs:
           (cd "$stack_dir" && docker compose -f docker-compose.prod.yml exec -T "$APP_SERVICE" \
             python3 -c 'import sys, urllib.request; sys.stdout.buffer.write(urllib.request.urlopen("http://127.0.0.1:8000/openapi.json", timeout=60).read())') \
             > "$evidence_dir/schemathesis/openapi.json"
-          python3 - "$evidence_dir/schemathesis/openapi.json" <<'PY'
+          python3 - "$evidence_dir/schemathesis/openapi.json" "$evidence_dir/schemathesis/openapi-proxied.json" \
+            "$GITHUB_WORKSPACE/deploy/nginx/all-in-one.conf" "$GITHUB_WORKSPACE/deploy/nginx/default.conf" <<'PY'
           import json
+          import re
           import sys
+          from pathlib import Path
 
-          with open(sys.argv[1], encoding="utf-8") as handle:
+          # Fuzz only the paths the shipped nginx config actually proxies to the
+          # application. Everything else falls through to the SPA (`location /`
+          # -> try_files ... /index.html), so it answers 200 text/html and a
+          # check scored against it is not an auth result at all - the false
+          # IgnoredAuth / MissingHeaderNotRejected findings FAR-2849 exists to
+          # remove. The prefix list is DERIVED from the config rather than copied,
+          # so a new proxied location cannot silently start (or stop) being
+          # fuzzed. The unfiltered document stays as evidence (openapi.json).
+          #
+          # A location is proxied when its own block contains `proxy_pass`.
+          # Exact (`location = ...`) and regex (`location ~ ...`) locations are
+          # not prefixes, so they are skipped; the SPA catch-all (`location /`)
+          # has no proxy_pass and is skipped for the same reason. Comments are
+          # stripped first so prose that mentions `location /` cannot capture a
+          # later block.
+          def proxied_prefixes(config_paths):
+              prefixes = []
+              for config_path in config_paths:
+                  config = re.sub(r"#.*$", "", Path(config_path).read_text(encoding="utf-8"), flags=re.MULTILINE)
+                  for match in re.finditer(r"location\s+([^\s{]+)[^{]*\{", config):
+                      prefix = match.group(1)
+                      if prefix in {"=", "~", "~*", "^~"}:
+                          continue
+                      depth = 1
+                      cursor = match.end()
+                      while cursor < len(config) and depth:
+                          if config[cursor] == "{":
+                              depth += 1
+                          elif config[cursor] == "}":
+                              depth -= 1
+                          cursor += 1
+                      if "proxy_pass" in config[match.end():cursor]:
+                          prefixes.append(prefix)
+              return tuple(dict.fromkeys(prefixes))
+
+          source, target = sys.argv[1], sys.argv[2]
+          prefixes = proxied_prefixes(sys.argv[3:])
+          if not prefixes:
+              sys.exit("no proxied location found in the shipped nginx config; refusing to guess the public surface")
+          with open(source, encoding="utf-8") as handle:
               document = json.load(handle)
           paths = document.get("paths") or {}
           if not paths:
               sys.exit("the RC's OpenAPI document declares no paths")
+          proxied = {path: item for path, item in paths.items() if path.startswith(prefixes)}
+          excluded = sorted(path for path in paths if not path.startswith(prefixes))
+          if not proxied:
+              sys.exit("no OpenAPI path is served by the public surface; refusing to fuzz the SPA fallback")
+          document["paths"] = proxied
+          with open(target, "w", encoding="utf-8") as handle:
+              json.dump(document, handle, indent=2, sort_keys=True)
           print(f"OpenAPI document read from the stack: {len(paths)} paths")
+          print(f"Proxied prefixes from the shipped nginx config: {', '.join(prefixes)}")
+          print(f"Fuzzing {len(proxied)} proxied path(s); excluded {len(excluded)} non-proxied path(s): {', '.join(excluded) or '<none>'}")
           PY
           # --no-build (S8541): install only from pre-built wheels - never run
           # arbitrary setup scripts during installation. schemathesis publishes
@@ -866,13 +919,20 @@ jobs:
           if [ "$RC_FUZZ_PASS" = "authenticated" ]; then
             auth_args+=(--header "Authorization: Bearer ${FUZZ_JWT}")
           fi
-          # v1 severity policy: every check, GET operations only, blocking on any
-          # finding. The example budget is bounded by MEASUREMENT, not taste: a
+          # FAR-2849 blocking gate: GET operations only, and only the checks that
+          # decide the release - no 5xx, authentication enforced, and the status
+          # policy (which blocks a 401 WITH the seeded token). The MEDIUM
+          # conformance checks run in the non-blocking evidence step below, so
+          # they no longer fail the gate. `not_a_server_error` is never excluded
+          # or downgraded.
+          #
+          # The budget is bounded by MEASUREMENT and by DISABLING SHRINKING: a
           # full GET sweep of this API runs ~3358 cases in ~16 minutes on
-          # 2026-11-26 (v0.3.330-rc3, 5 examples per operation, ~3.5 cases/s), so
-          # the 50 that the never-executed previous invocation carried would need
-          # hours and blow this step's timeout. Raise both together if a deeper
-          # budget is wanted.
+          # 2026-11-26 (v0.3.330-rc3, 5 examples per operation, ~3.5 cases/s).
+          # The previous 45-minute cap was spent re-running each failure to
+          # shrink it, so the report was never written; `--no-shrink` turns each
+          # failure into one observation, and the non-empty report checks below
+          # still fail a run that died before writing one.
           #
           # --workers 2 pins the load to one worker per runner vCPU (which is what
           # `auto` resolves to on ubicloud-standard-2) so a local run reproduces
@@ -881,14 +941,15 @@ jobs:
           # spending 4 x the timeout retrying it. --exclude-path drops the SSE
           # endpoint: its body never completes, so a request/response sweep hangs
           # on it (measured: one such scenario blocked for 4.5 hours locally).
-          schemathesis run "$evidence_dir/schemathesis/openapi.json" \
+          schemathesis run "$evidence_dir/schemathesis/openapi-proxied.json" \
             --url "http://127.0.0.1:${PORT}" \
             "${auth_args[@]}" \
             --include-method GET \
             --exclude-path "/api/v1/events" \
-            --checks all \
+            --checks not_a_server_error,ignored_auth,missing_required_header,status_policy \
             --exclude-checks status_code_conformance \
             --max-examples 5 \
+            --no-shrink \
             --workers 2 \
             --request-retries 0 \
             --request-timeout 15 \
@@ -901,6 +962,46 @@ jobs:
           test -s "$evidence_dir/schemathesis/policy-report.txt"
           test -s "$evidence_dir/schemathesis/findings.json"
           cat "$evidence_dir/schemathesis/policy-report.txt"
+
+      - name: Conformance and stateful evidence (non-blocking)
+        # FAR-2849: status/content-type/schema/header conformance, negative- and
+        # positive-data handling, unsupported methods and the stateful checks are
+        # MEDIUM findings that flood a GET sweep. They still execute and report,
+        # so conformance work is not lost, but `continue-on-error` keeps them out
+        # of the release decision. `if: always()` runs this even when the blocking
+        # pass failed. The bounded load profile, the SSE exclusion and the
+        # credential handling are identical to the blocking pass.
+        if: always()
+        continue-on-error: true
+        shell: bash
+        timeout-minutes: 30
+        run: |
+          set -euo pipefail
+          evidence_dir="${RUNNER_TEMP}/rc-fuzz-evidence"
+          if [ ! -f "$evidence_dir/schemathesis/openapi-proxied.json" ]; then
+            echo "::warning::the filtered schema was not written (an earlier step failed); skipping conformance evidence."
+            exit 0
+          fi
+          command -v schemathesis >/dev/null 2>&1 || uv tool install --no-build "schemathesis==4.25.2"
+          auth_args=()
+          if [ "$RC_FUZZ_PASS" = "authenticated" ]; then
+            auth_args+=(--header "Authorization: Bearer ${FUZZ_JWT}")
+          fi
+          schemathesis run "$evidence_dir/schemathesis/openapi-proxied.json" \
+            --url "http://127.0.0.1:${PORT}" \
+            "${auth_args[@]}" \
+            --include-method GET \
+            --exclude-path "/api/v1/events" \
+            --checks content_type_conformance,response_headers_conformance,response_schema_conformance,negative_data_rejection,positive_data_acceptance,unsupported_method,allow_header_conformance,use_after_free,ensure_resource_availability \
+            --max-examples 5 \
+            --no-shrink \
+            --workers 2 \
+            --request-retries 0 \
+            --request-timeout 15 \
+            --report junit,ndjson \
+            --report-junit-path "$evidence_dir/schemathesis/conformance-junit.xml" \
+            --report-ndjson-path "$evidence_dir/schemathesis/conformance-events.ndjson" \
+            2>&1 | tee "$evidence_dir/schemathesis/conformance-console.log"
 
       - name: Capture stack diagnostics
         if: always()
