@@ -43,6 +43,7 @@ import ast
 import fnmatch
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -53,6 +54,55 @@ BACKEND = REPO_ROOT / "backend"
 BASELINE = BACKEND / "tests" / "architecture" / "transport_policy_baseline.json"
 ENV_FLAG = "FARNA_STRICT_TRANSPORT"
 ENV_REPORT = "FARNA_STRICT_TRANSPORT_REPORT"
+
+#: A base ref is a revision NAME, never an option. It already cannot start with
+#: ``-``; this stricter allow-list means a tainted value can never be read as a
+#: git option or smuggled as a second argument (S8705). It admits SHAs, branch
+#: and tag names (``origin/main``), ancestor/range forms (``HEAD~3``, ``a..b``)
+#: and refspec punctuation, and nothing else.
+_SAFE_REF_RE = re.compile(r"[A-Za-z0-9_][A-Za-z0-9._/~^@{}-]*")
+
+
+def _allowed_input_roots() -> tuple[Path, ...]:
+    """Roots a CLI-supplied baseline file may live under.
+
+    The default baseline is repo-relative; local runs and tests write it under
+    the system temp dir. Both are fixed, known roots, so containing the read/write
+    to them rejects an absolute escape or a ``..`` traversal (S8707) without
+    breaking legitimate use.
+    """
+    return (REPO_ROOT, Path(tempfile.gettempdir()).resolve())
+
+
+def _is_within(root: Path, resolved: Path) -> bool:
+    try:
+        resolved.relative_to(root)
+        return True
+    except ValueError:
+        return False
+
+
+def _safe_input_path(raw: str | Path, label: str) -> Path:
+    """Resolve ``raw`` and require it stays inside a permitted input root.
+
+    Fails closed (raises ``ValueError``) on any path that resolves outside the
+    repo root and the system temp dir. The check runs on the fully resolved path,
+    so a symlink pointing outside an allowed directory cannot smuggle a
+    read/write through it.
+    """
+    resolved = Path(raw).expanduser().resolve()
+    roots = _allowed_input_roots()
+    if not any(_is_within(root, resolved) for root in roots):
+        permitted = ", ".join(str(root) for root in roots)
+        raise ValueError(f"{label} {str(raw)!r} resolves outside the permitted roots ({permitted})")
+    return resolved
+
+
+def _is_safe_module(path: Path) -> bool:
+    """True when an explicitly requested module is a collectable file under ``backend/``."""
+    resolved = path.resolve()
+    return _is_within(BACKEND.resolve(), resolved) and _is_collectable(resolved.name)
+
 
 #: Repo-relative globs that the changed-module scan must never auto-select.
 #: The Tier-1b suites (``tests/integration/test_tier1b_*.py``) pull multi-GB
@@ -95,9 +145,10 @@ class BaseRefError(RuntimeError):
 
 
 def _load_baseline(path: Path) -> dict:
-    if not path.exists():
+    safe = _safe_input_path(path, "baseline path")
+    if not safe.exists():
         return {"version": 2, "modules": [], "violations": {}}
-    return json.loads(path.read_text(encoding="utf-8"))
+    return json.loads(safe.read_text(encoding="utf-8"))
 
 
 def _baseline_keys(baseline: dict) -> set[tuple[str, str, str]]:
@@ -105,8 +156,8 @@ def _baseline_keys(baseline: dict) -> set[tuple[str, str, str]]:
 
 
 def _git_diff_changed_modules(base_ref: str) -> list[Path]:
-    if not base_ref or base_ref.startswith("-"):
-        raise BaseRefError(f"base ref {base_ref!r} is empty or option-like")
+    if not base_ref or base_ref.startswith("-") or _SAFE_REF_RE.fullmatch(base_ref) is None:
+        raise BaseRefError(f"base ref {base_ref!r} is empty, option-like or not a safe revision name")
     resolved = subprocess.run(
         ["git", "rev-parse", "--verify", "--quiet", f"{base_ref}^{{commit}}"],
         cwd=REPO_ROOT,
@@ -220,7 +271,6 @@ def _run_pytest(modules: list[Path], report: Path, timeout: int, jobs: int, base
         "run",
         "--no-sync",
         "pytest",
-        *relative,
         "-q",
         "--tb=short",
         f"--timeout={timeout}",
@@ -234,6 +284,12 @@ def _run_pytest(modules: list[Path], report: Path, timeout: int, jobs: int, base
     ]
     if jobs > 1:
         command.extend(["-n", str(jobs)])
+    # ``--`` ends option parsing, so a CLI-supplied module path can never be read
+    # as a pytest flag (S8705). Options stay BEFORE it so they are still parsed
+    # as options; every argument after it is unconditionally a path.
+    if relative:
+        command.append("--")
+        command.extend(relative)
     print("+ " + " ".join(command))
     completed = subprocess.run(command, cwd=BACKEND, env=env, check=False)
     return completed.returncode
@@ -274,6 +330,7 @@ def _write_baseline(path: Path, baseline: dict, report: set[tuple[str, str, str]
     loss) can happen behind a green exit. Removing entries stays the explicit
     ``--shrink-baseline`` action.
     """
+    path = _safe_input_path(path, "baseline path")
     # Refresh the module inventory too: a new respx-using module must be
     # enumerated for the policy scan to cover it, and a module that stopped
     # importing respx must leave (shrink-only).
@@ -335,6 +392,12 @@ def main(argv: list[str] | None = None) -> int:
     )
     args = parser.parse_args(argv)
 
+    try:
+        args.baseline = _safe_input_path(args.baseline, "--baseline")
+    except ValueError as exc:
+        print(f"::error::strict transport policy: {exc}", file=sys.stderr)
+        return 2
+
     baseline = _load_baseline(args.baseline)
 
     explicitly_requested = bool(args.paths)
@@ -347,6 +410,15 @@ def main(argv: list[str] | None = None) -> int:
             # into a green no-op.
             print(
                 f"::error::strict transport policy was given module(s) that do not exist or are not collectable: {', '.join(str(path) for path in missing)}. Refusing to pass.",
+                file=sys.stderr,
+            )
+            return 2
+        # Reject any module that resolves outside backend/, so a CLI argument can
+        # never point pytest at an arbitrary file elsewhere on disk (S8705).
+        unsafe = [path for path in requested if not _is_safe_module(path)]
+        if unsafe:
+            print(
+                f"::error::strict transport policy was given module(s) outside backend/: {', '.join(str(path) for path in unsafe)}. Refusing to pass.",
                 file=sys.stderr,
             )
             return 2
