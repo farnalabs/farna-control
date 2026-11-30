@@ -741,7 +741,7 @@ def test_stale_reader_presence_is_pruned_so_restore_is_not_blocked(tmp_path: Pat
 
     assert _reader_is_live(LockHolder(pid=os.getpid(), mode="backup", acquired_at=1.0)) is True
     assert _reader_is_live(LockHolder(pid=4_194_305, mode="backup", acquired_at=1.0)) is False
-    assert _live_readers(lock_path) == []
+    assert not _live_readers(lock_path)
     assert not (readers / "dead.json").exists()
     assert not (readers / "corrupt.json").exists()
     assert (readers / "partial.tmp").exists()
@@ -781,7 +781,7 @@ def test_lock_refuses_when_the_serve_holder_vanishes_before_the_reader_records(m
     with pytest.raises(DataDirLockError, match="stopped"):
         reader.acquire()
     assert reader.shared_with is None
-    assert _live_readers(lock_path) == []
+    assert not _live_readers(lock_path)
 
 
 @requires_posix
