@@ -449,7 +449,7 @@ def _http_json(url: str, *, token: str, opener: Callable[..., Any], timeout: flo
             body = response.read()
     except urllib.error.HTTPError as exc:
         raise GithubApiError(f"HTTP {exc.code} from {url}: {exc.reason}") from exc
-    except (urllib.error.URLError, TimeoutError, OSError) as exc:
+    except OSError as exc:  # URLError and TimeoutError both derive from OSError.
         raise GithubApiError(f"could not reach {url}: {exc}") from exc
     try:
         return json.loads(body.decode("utf-8"))
