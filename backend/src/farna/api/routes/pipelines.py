@@ -2475,36 +2475,17 @@ class PipelineGraphEdge(BaseModel):
     @field_validator("retry")
     @classmethod
     def _validate_retry(cls, value: dict[str, Any] | None) -> dict[str, Any] | None:
-        """Reject a malformed edge ``retry`` block using the engine's parser.
+        """Reject a malformed edge ``retry`` block using the engine's parser."""
+        from farna.core.pipeline_engine.retry_compensation import validate_edge_retry_field
 
-        Reuses ``retry_compensation.parse_edge_retry`` (the SAME shape the
-        executor parses) so the write model and runtime cannot drift; a
-        ``RetryConfigError`` is a ``ValueError`` and surfaces as a clean 422.
-        """
-        if value is None:
-            return value
-        from farna.core.pipeline_engine.retry_compensation import parse_edge_retry
-
-        parse_edge_retry(value)
-        return value
+        return validate_edge_retry_field(value)
 
     @model_validator(mode="after")
     def _reject_retry_with_compensation(self) -> PipelineGraphEdge:
-        """An edge may not declare BOTH an actionable ``retry`` and a compensation target.
+        """An edge may not declare BOTH an actionable ``retry`` and a compensation target."""
+        from farna.core.pipeline_engine.retry_compensation import reject_edge_retry_with_compensation
 
-        Delegates to the SAME predicate the GraphValidator and engine use
-        (``retry_compensation.edge_retry_and_compensation_conflict``) so the
-        write model cannot refuse a combination the engine accepts. An inert
-        retry block (``max_attempts <= 1`` or empty ``on``) is not a conflict
-        and must persist alongside ``on_failure_target``.
-        """
-        from farna.core.pipeline_engine.retry_compensation import (
-            edge_retry_and_compensation_conflict,
-        )
-
-        if edge_retry_and_compensation_conflict({"retry": self.retry, "on_failure_target": self.on_failure_target}):
-            raise ValueError("'retry' and 'on_failure_target' are mutually exclusive on one edge")
-        return self
+        return reject_edge_retry_with_compensation(self)
 
     model_config = {"from_attributes": True}
 
