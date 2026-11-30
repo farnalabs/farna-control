@@ -4662,7 +4662,6 @@ describe('PipelineEditorView — FAR-2410 canvas layout & edge direction', () =>
   it('lays an unplaced graph out on load but never silently replaces saved positions', async () => {
     const wrapper = await mountEditorLoaded()
     const vm = wrapper.vm as any
-    vm.userOwnedLayoutPipelines.delete('test-pipeline-id')
 
     ;(api.GET as ReturnType<typeof vi.fn>).mockImplementation((url: string) => {
       if (url.includes('/pipelines/{pipeline_id}/graph')) {
@@ -4793,12 +4792,10 @@ describe('PipelineEditorView — FAR-2410 canvas layout & edge direction', () =>
     vm.rawNodes = [rawNode]
     vm.flowNodes = [{ id: 'a', type: 'agent', position: { x: 333, y: 444 }, data: { label: 'A' } }]
     vm.rawEdges = []
-    vm.userOwnedLayoutPipelines.delete('test-pipeline-id')
 
     vm.onNodeDragStop()
     expect(vm.rawNodes[0].position).toEqual({ x: 333, y: 444 })
     expect(vm.layoutUserOwned).toBe(true)
-    expect(vm.userOwnedLayoutPipelines.get('test-pipeline-id')).toBe(true)
     expect(JSON.parse(localStorage.getItem('modulo.pipeline.layoutOwnership') ?? '{}')['test-pipeline-id']).toBeUndefined()
 
     const putMock = api.PUT as ReturnType<typeof vi.fn>
@@ -4994,7 +4991,6 @@ describe('PipelineEditorView — FAR-2410 canvas layout & edge direction', () =>
   it('honours user-owned ownership and handles position-less graphs safely', async () => {
     const wrapper = await mountEditorLoaded()
     const vm = wrapper.vm as any
-    const pipeline = 'test-pipeline-id'
 
     // Empty graph: generated layout is a no-op.
     vm.rawNodes = []
@@ -5010,7 +5006,6 @@ describe('PipelineEditorView — FAR-2410 canvas layout & edge direction', () =>
     vm.applyGeneratedLayoutIfUnplaced()
     expect(vm.rawNodes[0].position).toBeUndefined()
     expect(vm.layoutUserOwned).toBe(true)
-    vm.userOwnedLayoutPipelines.delete(pipeline)
 
     // Position-less nodes count as unplaced; only finite non-zero coordinates
     // count as a real saved arrangement.
@@ -5127,7 +5122,6 @@ describe('PipelineEditorView — FAR-2410 canvas layout & edge direction', () =>
     vm.setDraftLayoutOwnership('user')
     vm.commitLayoutOwnership('generated')
     expect(vm.readLayoutOwnership()).toEqual({ 'test-pipeline-id': 'generated' })
-    expect(vm.layoutOwnershipPipelines.get('test-pipeline-id')).toBe('generated')
 
     // getLayoutOwnership prefers the draft, then falls back to storage.
     vm.setDraftLayoutOwnership('user')

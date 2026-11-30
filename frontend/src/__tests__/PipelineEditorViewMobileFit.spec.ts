@@ -26,6 +26,7 @@ vi.mock('../lib/api/client', async () => (await import('./helpers/pipelineEditor
 import PipelineEditorView from '../views/PipelineEditorView.vue'
 import { usePlanStore } from '../stores/planStore'
 import { FOCUSABLE_SELECTOR } from '../composables/useFocusTrap'
+import { anchoredPopoverStyle } from '../lib/anchoredPopover'
 
 const originalMatchMedia = window.matchMedia
 const originalInnerHeight = Object.getOwnPropertyDescriptor(window, 'innerHeight')
@@ -642,7 +643,7 @@ describe('PipelineEditorView — toolbar popover anchoring (FAR-1899 changed-lin
     const wrapper = mountEditor()
     await flushPromises()
     const vm = wrapper.vm as any
-    expect(vm.anchoredPopoverStyle(null, 288)).toEqual({})
+    expect(anchoredPopoverStyle(null, 288)).toEqual({})
     // …and the panel positioner falls back to the class default.
     vm.retryPolicyToggleRef = null
     vm.positionRetryPolicyPanel()
@@ -798,11 +799,10 @@ describe('PipelineEditorView — toolbar popover anchoring (FAR-1899 changed-lin
   it('drives the left-align branch of anchoredPopoverStyle directly', async () => {
     const wrapper = mountEditor()
     await flushPromises()
-    const vm = wrapper.vm as any
     setViewport(800)
     const el = document.createElement('button')
     el.getBoundingClientRect = () => fakeRect({ top: 60, right: 140, bottom: 100, left: 40 })
-    expect(vm.anchoredPopoverStyle(el, 192, 'left')).toMatchObject({ left: '40px', right: 'auto' })
+    expect(anchoredPopoverStyle(el, 192, 'left')).toMatchObject({ left: '40px', right: 'auto' })
     wrapper.unmount()
   })
 

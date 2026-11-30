@@ -175,7 +175,7 @@ describe('PipelineEditorView canvas keyboard (FAR-2464)', () => {
     keydown(canvasOf(wrapper), 'k', { ctrlKey: true })
     await nextTick()
 
-    const option = wrapper.findAll('[data-testid="pipeline-editor-command-palette-list"] [role="option"]')[0]
+    const option = wrapper.findAll('[data-testid="pipeline-editor-command-palette-list"] button')[0]
     ;(option.element as HTMLElement).focus()
     keydown(option.element, 'Escape')
     await nextTick()
@@ -203,7 +203,7 @@ describe('PipelineEditorView canvas keyboard (FAR-2464)', () => {
     search.dispatchEvent(new Event('input', { bubbles: true }))
     await nextTick()
 
-    const options = wrapper.findAll('[data-testid="pipeline-editor-command-palette-list"] [role="option"]')
+    const options = wrapper.findAll('[data-testid="pipeline-editor-command-palette-list"] button')
     expect(options).toHaveLength(1)
     expect(options[0].text()).toContain('Fit view')
 
@@ -234,7 +234,7 @@ describe('PipelineEditorView canvas keyboard (FAR-2464)', () => {
     await nextTick()
 
     expect(vm.canvasPaletteIndex).toBe(0)
-    const options = wrapper.findAll('[data-testid="pipeline-editor-command-palette-list"] [role="option"]')
+    const options = wrapper.findAll('[data-testid="pipeline-editor-command-palette-list"] button')
     expect(options).toHaveLength(1)
     expect(options[0].text()).toContain('Fit view')
 
@@ -255,7 +255,7 @@ describe('PipelineEditorView canvas keyboard (FAR-2464)', () => {
     search.dispatchEvent(new Event('input', { bubbles: true }))
     await nextTick()
 
-    expect(wrapper.findAll('[data-testid="pipeline-editor-command-palette-list"] [role="option"]')).toHaveLength(0)
+    expect(wrapper.findAll('[data-testid="pipeline-editor-command-palette-list"] button')).toHaveLength(0)
     expect(wrapper.text()).toContain('No matching canvas commands')
   })
 
@@ -401,7 +401,7 @@ describe('PipelineEditorView canvas keyboard — branch coverage (FAR-2464)', ()
     keydown(canvasOf(wrapper), 'k', { ctrlKey: true })
     await nextTick()
 
-    await wrapper.findAll('[data-testid="pipeline-editor-command-palette-list"] [role="option"]')[0].trigger('click')
+    await wrapper.findAll('[data-testid="pipeline-editor-command-palette-list"] button')[0].trigger('click')
     await nextTick()
 
     expect(palette(wrapper).exists()).toBe(false)
