@@ -6,9 +6,6 @@
   "frontend/src/views/EvalEditorView.vue": {
     "lines": 2250
   },
-  "frontend/src/views/ParameterSchemasView.vue": {
-    "lines": 1230
-  },
   "frontend/src/views/PipelineEditorView.vue": {
     "lines": 6811
   },
