@@ -45,7 +45,7 @@ import tempfile
 from collections.abc import Sequence
 from importlib.util import module_from_spec, spec_from_file_location
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 FAST_TIER_WORKFLOW = "CI: Fast Validation"
 APPROVER_LOGINS = {"farnalabs", "farna-reviewbot"}
@@ -260,7 +260,10 @@ def fast_tier_state(branch: str, head_sha: str) -> tuple[str, str]:
         return "waiting", f"could not read fast-tier runs ({exc})"
     if not isinstance(runs_raw, list):
         return "waiting", "no fast-tier runs returned"
-    runs: list[dict[str, object]] = [r for r in runs_raw if isinstance(r, dict)]
+    # ``_gh_json`` returns ``object``; the isinstance guard above proves list
+    # shape, and the comprehension keeps only the dict entries it iterates.
+    raw_runs = cast(list[object], runs_raw)
+    runs: list[dict[str, object]] = [r for r in raw_runs if isinstance(r, dict)]
     matching = [r for r in runs if r.get("headSha") == head_sha]
     if not matching:
         return "waiting", f"no fast-tier run for head {head_sha[:12]}"
