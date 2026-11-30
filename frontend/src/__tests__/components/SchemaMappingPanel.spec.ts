@@ -3,33 +3,41 @@ import { mount } from '@vue/test-utils'
 import { setActivePinia, createPinia } from 'pinia'
 import { nextTick } from 'vue'
 
-vi.mock('../../components/ui/tabs/Tabs.vue', () => ({
+vi.mock('primevue/tabs', () => ({
   default: {
     name: 'Tabs',
+    props: ['value'],
     template: '<div data-testid="mock-tabs"><slot /></div>',
   },
 }))
 
-vi.mock('../../components/ui/tabs/TabsList.vue', () => ({
+vi.mock('primevue/tablist', () => ({
   default: {
-    name: 'TabsList',
-    template: '<div data-testid="mock-tabs-list"><slot /></div>',
+    name: 'TabList',
+    template: '<div data-testid="mock-tab-list"><slot /></div>',
   },
 }))
 
-vi.mock('../../components/ui/tabs/TabsTrigger.vue', () => ({
+vi.mock('primevue/tab', () => ({
   default: {
-    name: 'TabsTrigger',
+    name: 'Tab',
     props: ['value'],
-    template: '<button type="button" data-testid="mock-tabs-trigger"><slot /></button>',
+    template: '<button type="button" data-testid="mock-tab"><slot /></button>',
   },
 }))
 
-vi.mock('../../components/ui/tabs/TabsContent.vue', () => ({
+vi.mock('primevue/tabpanels', () => ({
   default: {
-    name: 'TabsContent',
+    name: 'TabPanels',
+    template: '<div data-testid="mock-tab-panels"><slot /></div>',
+  },
+}))
+
+vi.mock('primevue/tabpanel', () => ({
+  default: {
+    name: 'TabPanel',
     props: ['value'],
-    template: '<div data-testid="mock-tabs-content"><slot /></div>',
+    template: '<div data-testid="mock-tab-panel"><slot /></div>',
   },
 }))
 
