@@ -6,8 +6,8 @@
  * `beforeEach` navigation guard), so a
  * bootstrap 502 sits on the first-mount path and could strand `#app` empty.
  *
- * These tests exercise the REAL guard callback (retrieved from the callback
- * `router/index.ts` registered on `router.beforeEach`) and the REAL plan store,
+ * These tests exercise the REAL guard callback (`routeTierGuard`, the callback
+ * `router/index.ts` registers on `router.beforeEach`) and the REAL plan store,
  * stubbing only the API client so every bootstrap read returns the shape a 502
  * from the Vite dev proxy produces. They pin the observed invariant:
  *
@@ -24,8 +24,7 @@
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { setActivePinia, createPinia } from 'pinia'
-import { createRouter } from 'vue-router'
-import { enforceRoleTierVisibility } from '../router'
+import { enforceRoleTierVisibility, routeTierGuard } from '../router'
 import { usePlanStore } from '../stores/planStore'
 import { clearAllRegistrations } from '../stores/syncRegistry'
 import { getAccessToken } from '../lib/api/client'
@@ -44,7 +43,6 @@ vi.mock('../lib/api/client', async (importOriginal) => {
 
 type GuardRoute = Parameters<typeof enforceRoleTierVisibility>[0]
 type Guard = (to: GuardRoute) => Promise<unknown>
-type RouterStub = { beforeEach: { mock: { calls: Array<[Guard]> } } }
 
 function encodeSegment(payload: Record<string, unknown>): string {
   return btoa(JSON.stringify(payload)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '')
@@ -73,26 +71,18 @@ async function mockBootstrap502(): Promise<void> {
 }
 
 /**
- * Capture the REAL guard callback `router/index.ts` registers on the shared
- * router stub.
+ * The REAL guard callback `router/index.ts` registers on `router.beforeEach`.
  *
- * `router/index.ts` constructs the router exactly once, when this module
- * imports it. Vitest 5 defaults `clearMocks` to true, which wipes every mock's
- * recorded calls and results before each test — so by the time a test asks for
- * the construction, the shared `createRouter`/`beforeEach` mocks no longer
- * remember it. Capture the callback at module evaluation time, while the
- * record still exists; the callback itself is unaffected by the clear.
+ * Imported directly as the named export rather than fished out of
+ * `createRouter.mock.results`: the global `vue-router` setup mock can be
+ * instantiated more than once across the module graph, so the test's
+ * `createRouter` mock is not reliably the same `vi.fn` the router module called.
+ * The named export is the exact function the router registers, so this remains
+ * non-vacuous (the tests below assert it drives the real plan store).
  */
-function captureRegisteredGuard(): Guard {
-  const stub = (createRouter as unknown as { mock: { results: Array<{ value: RouterStub }> } })
-    .mock.results[0]?.value
-  if (!stub) throw new Error('router/index.ts did not construct a router')
-  const call = stub.beforeEach.mock.calls[0]
-  if (!call) throw new Error('router/index.ts did not register a beforeEach guard')
-  return call[0]
+function registeredGuard(): Guard {
+  return routeTierGuard as unknown as Guard
 }
-
-const registeredGuard = captureRegisteredGuard()
 
 beforeEach(() => {
   localStorage.clear()
@@ -143,7 +133,7 @@ describe('FAR-1888 — a 502 on a bootstrap call cannot block the SPA mount', ()
     const GET = api.GET as unknown as ReturnType<typeof vi.fn>
     GET.mockClear()
     vi.mocked(getAccessToken).mockReturnValue(jwt({ org_id: 'acme', org_role: 'admin' }))
-    const guard = registeredGuard
+    const guard = registeredGuard()
 
     const started = Date.now()
     await expect(guard(route({ requiredEntitlement: 'identity' }))).resolves.toBeUndefined()
@@ -162,7 +152,7 @@ describe('FAR-1888 — a 502 on a bootstrap call cannot block the SPA mount', ()
     GET.mockClear()
     vi.mocked(getAccessToken).mockReturnValue(null)
 
-    const guard = registeredGuard
+    const guard = registeredGuard()
     await expect(guard(route({}, 'pipelines'))).resolves.toEqual({ name: 'login' })
 
     const paths = GET.mock.calls.map((call: unknown[]) => call[0])
