@@ -34,7 +34,7 @@ os.environ.setdefault("FERNET_KEY", "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
 # the feature tests into 404s. The production default (off) is proven separately
 # in ``tests/architecture/test_scim_feature_switch.py``, which runs a clean
 # interpreter where this conftest is not loaded.
-os.environ["FARNA_CONTROL_SCIM_ENABLED"] = "true"
+os.environ["FARNA_CONTROL_SCIM_ENABLED"] = "true"  # nosemgrep: environ-mutation-without-monkeypatch — module-level conftest bootstrap: monkeypatch is unavailable before test collection, and an ambient false must not silently turn the feature suites into 404s
 
 # pydantic.root_model residency guard — WHY this import exists:
 #
