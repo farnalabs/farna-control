@@ -881,6 +881,22 @@ def test_data_dir_lock_release_without_file_locking_closes_without_flock(monkeyp
         os.close(fd)  # release already closed it
 
 
+def test_release_flock_after_refusal_without_file_locking_closes_without_flock(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """The refusal cleanup must still close the fd when file locking is unavailable."""
+    fake = FakeFcntl()
+    _install_fake_fcntl(monkeypatch, fake)
+    monkeypatch.setattr(supervisor_module, "supports_posix_file_locking", lambda: False)
+    lock = supervisor_module.DataDirLock(tmp_path / "data", mode="serve")
+    fd = os.open(str(tmp_path / "held.lock"), os.O_RDWR | os.O_CREAT, 0o644)
+
+    lock._release_flock_after_refusal(fd)
+
+    assert not fake.flock_calls
+    assert lock._fd is None
+    with pytest.raises(OSError, match="Bad file descriptor"):
+        os.close(fd)  # the refusal cleanup already closed it
+
+
 def test_lock_is_free_is_false_without_file_locking(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     monkeypatch.setattr(supervisor_module, "supports_posix_file_locking", lambda: False)
     lock_path = tmp_path / "data.lock"
