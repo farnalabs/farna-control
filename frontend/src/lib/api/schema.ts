@@ -15734,6 +15734,27 @@ export interface components {
             /** Active */
             active: boolean;
         };
+        /** FeedbackCreatedResponse */
+        FeedbackCreatedResponse: {
+            /** Id */
+            id: string;
+            /** Run Id */
+            run_id: string;
+            /** Review Id */
+            review_id: string;
+            /** Rejected By */
+            rejected_by: string;
+            /** Rejection Reason */
+            rejection_reason: string;
+            /** Feedback Status */
+            feedback_status: string;
+            /** Feedback Handler Type */
+            feedback_handler_type: string;
+            /** Eval Gap */
+            eval_gap: boolean | null;
+            /** Correction Run Id */
+            correction_run_id: string | null;
+        };
         /** FindingResponse */
         FindingResponse: {
             /** Category */
@@ -24497,6 +24518,67 @@ export interface components {
             field: string;
             /** Message */
             message: string;
+        };
+        /** VariantBatchDetailResponse */
+        VariantBatchDetailResponse: {
+            /** Batch Id */
+            batch_id: string;
+            /** Name */
+            name: string;
+            /** Pipeline Id */
+            pipeline_id: string;
+            /** Pipeline Name */
+            pipeline_name: string | null;
+            /** Status */
+            status: string;
+            /** Created At */
+            created_at: string;
+            /** Updated At */
+            updated_at: string;
+            /** Runs */
+            runs: components["schemas"]["VariantBatchRunResponse"][];
+        };
+        /** VariantBatchRunEvalResponse */
+        VariantBatchRunEvalResponse: {
+            /** Eval Id */
+            eval_id: string;
+            /** Node Id */
+            node_id: string | null;
+            /** Passed */
+            passed: boolean;
+            /** Score */
+            score: number | null;
+            /** Detail */
+            detail: string | null;
+        };
+        /** VariantBatchRunResponse */
+        VariantBatchRunResponse: {
+            /** Run Id */
+            run_id: string;
+            /** Variant Name */
+            variant_name: string;
+            /** Snapshot Label */
+            snapshot_label: string | null;
+            /** Input Label */
+            input_label: string | null;
+            /** Run Status */
+            run_status: string;
+            /** Pass Rate */
+            pass_rate: number | null;
+            /** Total Cost Usd */
+            total_cost_usd: number | null;
+            /** Total Tokens */
+            total_tokens: number | null;
+            /** Node Token Usage */
+            node_token_usage: {
+                [key: string]: unknown;
+            } | null;
+            /** Eval Results */
+            eval_results: components["schemas"]["VariantBatchRunEvalResponse"][];
+            /** Node Outputs */
+            node_outputs: {
+                [key: string]: unknown;
+            } | null;
         };
         /** VariantDef */
         VariantDef: {
@@ -46771,7 +46853,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": unknown;
+                    "application/json": components["schemas"]["VariantBatchDetailResponse"];
                 };
             };
             /** @description Validation Error */
@@ -46808,9 +46890,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    };
+                    "application/json": components["schemas"]["FeedbackCreatedResponse"];
                 };
             };
             /** @description Validation Error */

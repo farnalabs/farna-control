@@ -119,10 +119,16 @@ def _boundary_session(run: MagicMock) -> AsyncMock:
     session = configure_mock_session(AsyncMock())
     authz = _result()
     run_result = _result(scalar_one_or_none=run)
+    # The run-start team check on recover / guardrail-override reads the
+    # pipeline's (owner_team_id, visibility); the pipeline owns the run here.
+    pipeline_result = _result()
+    pipeline_result.first = MagicMock(return_value=(run.owner_team_id, "org" if run.owner_team_id is None else "team"))
 
     async def _execute(stmt: object, *_args: object, **_kwargs: object) -> MagicMock:
         if "authz_enforce" in str(stmt):
             return authz
+        if str(stmt).startswith("SELECT pipelines.owner_team_id, pipelines.visibility"):
+            return pipeline_result
         return run_result
 
     session.execute = AsyncMock(side_effect=_execute)
