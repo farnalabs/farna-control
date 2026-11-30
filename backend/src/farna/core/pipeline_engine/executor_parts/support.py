@@ -26,7 +26,7 @@ import re
 import uuid
 from collections.abc import Callable
 from dataclasses import dataclass, field
-from typing import Any, Literal, NamedTuple
+from typing import TYPE_CHECKING, Any, Literal, NamedTuple
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -38,6 +38,9 @@ from farna.db.crud.run_node_outputs import DualWriteError
 from farna.db.models.pipeline import Pipeline
 from farna.db.models.pipeline_snapshot import PipelineSnapshot
 from farna.db.sqlstates import is_lock_abort
+
+if TYPE_CHECKING:
+    from farna.core.model_backend_hub import ModelBackendHub
 
 _ORIGINAL_MODULE: Any = None
 
@@ -447,3 +450,57 @@ class _StreamConfig:
     broker: RunEventBroker
     pipeline_retry_policy: dict[str, Any] | None = None
     idempotency_key: Callable[[str, dict[str, Any]], str | None] | None = None
+
+
+@dataclass(frozen=True)
+class _ResumeStreamRequest:
+    """Immutable inputs for one resume's stream phase.
+
+    Bundles the fixed per-resume values ``_resume_stream_phase`` needs so the
+    method takes a single request instead of fourteen loose parameters
+    (SonarQube S107: too many parameters). A pure refactor - no behaviour,
+    ordering, or state-transition change.
+    """
+
+    compiled: Any
+    config: dict[str, Any]
+    node_ids: set[str]
+    broker: RunEventBroker
+    run_id: uuid.UUID
+    pipeline_id: uuid.UUID
+    org_id: uuid.UUID
+    resume_data: dict[str, Any]
+    completed_node_outputs: dict[str, Any]
+    guard: RunawayGuard | None
+    node_token_budgets: dict[str, int]
+    eval_defs_by_node: dict[str, list[EvalDefDTO]]
+    node_type_map: dict[str, str]
+    model_backend_hub: ModelBackendHub | None
+
+
+@dataclass(frozen=True)
+class _ExecuteStreamInputs:
+    """Immutable inputs ``_build_execute_stream_config`` reads.
+
+    Bundles the per-run values the config builder needs so it takes a single
+    input object instead of sixteen loose parameters (SonarQube S107: too many
+    parameters). A pure refactor - the builder still returns the same
+    ``(_RunScope, _StreamConfig)`` pair built from these exact values.
+    """
+
+    run_id: uuid.UUID
+    org_id: uuid.UUID
+    pipeline_id: uuid.UUID
+    snapshot_id: uuid.UUID
+    thread_id: str
+    snapshot: PipelineSnapshot
+    input_payload: dict[str, Any]
+    variant_config_snapshot: dict[str, Any] | None
+    graph_json: dict[str, Any]
+    eval_defs_by_node: dict[str, list[EvalDefDTO]]
+    guard: Any
+    node_type_map: dict[str, str]
+    pipeline_node_timeout_seconds: int
+    broker: RunEventBroker
+    pipeline_retry_policy: dict[str, Any] | None
+    run_number: int
