@@ -1715,7 +1715,6 @@ async def _receive_tracker_intake(
 @router.post(
     "/{trigger_id}/tracker/{provider}",
     status_code=status.HTTP_202_ACCEPTED,
-    response_model=TrackerIntakeResponse,
     dependencies=[Depends(audited_system("tracker_event_received", "trigger", actor_source="unauthenticated"))],
     responses={
         400: {"description": "Unparseable or non-actionable tracker event"},

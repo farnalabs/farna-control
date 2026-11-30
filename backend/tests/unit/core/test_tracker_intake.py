@@ -234,6 +234,16 @@ def test_missing_provider_signature_is_refused_without_shared_secret() -> None:
         )
 
 
+def test_unsupported_provider_authentication_is_refused() -> None:
+    with pytest.raises(TrackerPayloadError):
+        authenticate_tracker_delivery(
+            provider="asana",
+            secret=_SECRET,
+            headers={},
+            raw_body=b"{}",
+        )
+
+
 # ---------------------------------------------------------------------------
 # Actionability
 # ---------------------------------------------------------------------------

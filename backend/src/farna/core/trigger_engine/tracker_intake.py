@@ -38,7 +38,7 @@ import hashlib
 import hmac
 import logging
 import time
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -239,6 +239,63 @@ def _verify_shared_secret(lower_headers: Mapping[str, str], secret: str, raw_bod
     return _compare(signature, _SHA256_PREFIX + _hmac_hex(secret, signed))
 
 
+@dataclass(frozen=True)
+class _ProviderAuth:
+    """How one tracker provider's deliveries are authenticated.
+
+    ``verify`` is the provider-specific signature verifier; ``missing`` and
+    ``failed`` are the refusal reasons used when the signature header is absent
+    (and the shared-secret fallback does not authenticate) or present but wrong.
+    """
+
+    header: str
+    verify: Callable[[bytes, str, str | None], bool]
+    missing: str
+    failed: str
+
+
+#: Per-provider authentication spec: the signature header to read, the verifier
+#: for that scheme, and the refusal reasons.
+_PROVIDER_AUTH: dict[str, _ProviderAuth] = {
+    "github": _ProviderAuth(
+        header="x-hub-signature-256",
+        verify=_verify_prefixed_signature,
+        missing="missing X-Hub-Signature-256 header",
+        failed="GitHub signature verification failed",
+    ),
+    "linear": _ProviderAuth(
+        header="linear-signature",
+        verify=_verify_bare_signature,
+        missing="missing Linear-Signature header",
+        failed="Linear signature verification failed",
+    ),
+    "jira": _ProviderAuth(
+        header="x-hub-signature",
+        verify=_verify_prefixed_or_bare_signature,
+        missing="missing X-Hub-Signature header",
+        failed="Jira signature verification failed",
+    ),
+}
+
+
+def _authenticate_provider_signature(
+    spec: _ProviderAuth,
+    *,
+    lower_headers: Mapping[str, str],
+    secret: str,
+    raw_body: bytes,
+) -> None:
+    """Verify the provider signature, or the shared-secret scheme when absent."""
+    signature = lower_headers.get(spec.header)
+    if signature is not None:
+        if spec.verify(raw_body, secret, signature):
+            return
+        raise TrackerAuthError(spec.failed)
+    if _verify_shared_secret(lower_headers, secret, raw_body):
+        return
+    raise TrackerAuthError(spec.missing)
+
+
 def authenticate_tracker_delivery(
     *,
     provider: str,
@@ -256,39 +313,11 @@ def authenticate_tracker_delivery(
     """
     if not secret:
         raise TrackerAuthError("trigger has no shared secret configured; tracker deliveries must be authenticated")
+    spec = _PROVIDER_AUTH.get(provider)
+    if spec is None:
+        raise TrackerPayloadError(f"unsupported tracker provider {provider!r}")
     lower = {str(key).lower(): value for key, value in headers.items()}
-
-    if provider == "github":
-        signature = lower.get("x-hub-signature-256")
-        if signature is None:
-            if _verify_shared_secret(lower, secret, raw_body):
-                return
-            raise TrackerAuthError("missing X-Hub-Signature-256 header")
-        if not _verify_prefixed_signature(raw_body, secret, signature):
-            raise TrackerAuthError("GitHub signature verification failed")
-        return
-
-    if provider == "linear":
-        signature = lower.get("linear-signature")
-        if signature is None:
-            if _verify_shared_secret(lower, secret, raw_body):
-                return
-            raise TrackerAuthError("missing Linear-Signature header")
-        if not _verify_bare_signature(raw_body, secret, signature):
-            raise TrackerAuthError("Linear signature verification failed")
-        return
-
-    if provider == "jira":
-        signature = lower.get("x-hub-signature")
-        if signature is None:
-            if _verify_shared_secret(lower, secret, raw_body):
-                return
-            raise TrackerAuthError("missing X-Hub-Signature header")
-        if not _verify_prefixed_or_bare_signature(raw_body, secret, signature):
-            raise TrackerAuthError("Jira signature verification failed")
-        return
-
-    raise TrackerPayloadError(f"unsupported tracker provider {provider!r}")
+    _authenticate_provider_signature(spec, lower_headers=lower, secret=secret, raw_body=raw_body)
 
 
 # ---------------------------------------------------------------------------
