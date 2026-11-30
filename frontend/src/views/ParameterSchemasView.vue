@@ -755,6 +755,7 @@ import { ref, computed, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { api } from '../lib/api/client'
 import { useDataFetch } from '../composables/useDataFetch'
+import { useParameterSets } from '../composables/useParameterSets'
 import { formatApiError } from '../lib/api/formatError'
 import { shortId } from '../utils/format'
 import SkeletonBlock from '../components/shared/SkeletonBlock.vue'
@@ -808,18 +809,6 @@ interface SchemaListResponse {
   total: number
   page: number
   page_size: number
-}
-
-interface SetItem {
-  id: string
-  parameter_schema_id: string
-  name: string
-  description?: string
-  version: number
-  schema_version: number
-  values: Record<string, any>
-  created_at: string
-  updated_at: string
 }
 
 interface ReferenceResponse {
@@ -1017,127 +1006,30 @@ async function doDelete() {
   }
 }
 
-// Parameter Sets
-const setsLoading = ref(false)
-const setsError = ref<string | null>(null)
-const sets = ref<SetItem[]>([])
-
-const editingSet = ref(false)
-const editingSetId = ref<string | null>(null)
-const setForm = ref<{ name: string; description?: string; values: Record<string, any> }>({ name: '', description: '', values: {} })
-const setSaving = ref(false)
-const setSaveError = ref<string | null>(null)
-
-async function loadSets() {
-  if (!editingSchema.value?.id) return
-  setsLoading.value = true
-  setsError.value = null
-  try {
-    const resp = await api.GET('/api/v1/parameter-schemas/{schema_id}/sets', {
-      params: { path: { schema_id: editingSchema.value.id } },
-    })
-    if (resp.error) {
-      setsError.value = formatApiError(resp.error)
-      return
-    }
-    sets.value = (resp.data as any) ?? []
-  } catch (err: unknown) {
-    setsError.value = formatApiError(err)
-  } finally {
-    setsLoading.value = false
-  }
-}
-
-function startNewSet() {
-  editingSet.value = true
-  editingSetId.value = null
-  setForm.value = { name: '', description: '', values: {} }
-  setSaveError.value = null
-}
-
-function editSet(set: SetItem) {
-  editingSet.value = true
-  editingSetId.value = set.id
-  setForm.value = { name: set.name, description: set.description || '', values: { ...set.values } }
-  setSaveError.value = null
-}
-
-function cloneSet(set: SetItem) {
-  editingSet.value = true
-  editingSetId.value = null
-  setForm.value = { name: t('views.ParameterSchemasView.cloned_set_name', { name: set.name }), description: set.description || '', values: { ...set.values } }
-  setSaveError.value = null
-}
-
-function cancelSetEdit() {
-  editingSet.value = false
-  editingSetId.value = null
-  setSaveError.value = null
-}
-
-async function saveSet() {
-  if (!editingSchema.value?.id) return
-  setSaving.value = true
-  setSaveError.value = null
-  try {
-    const payload = { name: setForm.value.name, description: setForm.value.description || null, values: setForm.value.values }
-    let resp
-    if (editingSetId.value) {
-      resp = await api.PUT('/api/v1/parameter-schemas/{schema_id}/sets/{set_id}', {
-        params: { path: { schema_id: editingSchema.value.id, set_id: editingSetId.value } },
-        body: { ...payload as any, version: sets.value.find(s => s.id === editingSetId.value)?.version ?? 1 },
-      })
-    } else {
-      resp = await api.POST('/api/v1/parameter-schemas/{schema_id}/sets', {
-        params: { path: { schema_id: editingSchema.value.id } },
-        body: payload as any,
-      })
-    }
-    if (resp?.error) {
-      setSaveError.value = formatApiError(resp.error)
-      return
-    }
-    cancelSetEdit()
-    await loadSets()
-  } catch (err: unknown) {
-    setSaveError.value = formatApiError(err)
-  } finally {
-    setSaving.value = false
-  }
-}
-
-// Delete set
-const deleteSetConfirmId = ref<string | null>(null)
-const deleteSetConfirmName = ref('')
-const deletingSet = ref(false)
-const deleteSetError = ref<string | null>(null)
-
-function confirmDeleteSet(set: SetItem) {
-  deleteSetConfirmId.value = set.id
-  deleteSetConfirmName.value = set.name
-  deleteSetError.value = null
-}
-
-async function doDeleteSet() {
-  if (!deleteSetConfirmId.value || !editingSchema.value?.id) return
-  deletingSet.value = true
-  deleteSetError.value = null
-  try {
-    const resp = await api.DELETE('/api/v1/parameter-schemas/{schema_id}/sets/{set_id}', {
-      params: { path: { schema_id: editingSchema.value.id, set_id: deleteSetConfirmId.value } },
-    })
-    if (resp.error) {
-      deleteSetError.value = formatApiError(resp.error)
-      return
-    }
-    deleteSetConfirmId.value = null
-    await loadSets()
-  } catch (err: unknown) {
-    deleteSetError.value = formatApiError(err)
-  } finally {
-    deletingSet.value = false
-  }
-}
+// Parameter Sets (list, editor and delete state live in useParameterSets; the
+// composable no-ops until the schema itself is persisted and has an id)
+const {
+  setsLoading,
+  setsError,
+  sets,
+  editingSet,
+  editingSetId,
+  setForm,
+  setSaving,
+  setSaveError,
+  loadSets,
+  startNewSet,
+  editSet,
+  cloneSet,
+  cancelSetEdit,
+  saveSet,
+  deleteSetConfirmId,
+  deleteSetConfirmName,
+  deletingSet,
+  deleteSetError,
+  confirmDeleteSet,
+  doDeleteSet,
+} = useParameterSets(() => editingSchema.value?.id)
 
 // References
 const refsLoading = ref(false)
