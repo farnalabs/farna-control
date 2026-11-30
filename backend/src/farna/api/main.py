@@ -69,6 +69,7 @@ from farna.api.routes.admin_system_config import router as admin_system_config_r
 from farna.api.routes.admin_tiers import router as admin_tiers_router
 from farna.api.routes.admin_triggers import router as admin_triggers_router
 from farna.api.routes.agents import router as agents_router
+from farna.api.routes.air_gap import router as air_gap_router
 from farna.api.routes.analytics import router as analytics_router
 from farna.api.routes.api_keys import router as api_keys_router
 from farna.api.routes.assistant import router as assistant_router
@@ -1333,6 +1334,7 @@ app.include_router(admin_housekeeping_router)
 app.include_router(admin_capacity_router)
 app.include_router(admin_org_mcp_authority_router)
 app.include_router(admin_org_feature_flags_router)
+app.include_router(air_gap_router)
 app.include_router(auth_router)
 app.include_router(sso_router)
 app.include_router(org_login_router)
