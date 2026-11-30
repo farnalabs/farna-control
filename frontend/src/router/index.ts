@@ -1,3 +1,5 @@
+import agentRoutes from './agentRoutes'
+import lifecycleMapRoutes from './lifecycleMapRoutes'
 import { formatApiError } from '../lib/api/formatError'
 import { decodeJwtPayload } from '../lib/jwt'
 import { createRouter, createWebHistory, type RouteMeta } from 'vue-router'
@@ -10,8 +12,6 @@ import LoginView from '../views/LoginView.vue'
 import OrgLoginView from '../views/OrgLoginView.vue'
 import AuthCallbackView from '../views/AuthCallbackView.vue'
 import { resolveDemoEntry } from '../lib/api/demo'
-import agentRoutes from './agentRoutes'
-import lifecycleMapRoutes from './lifecycleMapRoutes'
 
 declare module 'vue-router' {
   interface RouteMeta {
