@@ -6114,11 +6114,13 @@ export interface paths {
         };
         /**
          * Evidence Pack Endpoint
-         * @description Build and sign the offline-verifiable evidence pack for the org's chain.
+         * @description Build and sign the offline-verifiable evidence pack for ONE run.
          *
          *     The response is a self-contained artefact (signed manifest + Ed25519
          *     signature + published verification key + file bytes) that a third party can
-         *     verify with nothing but this body and the pre-published public key.
+         *     verify with nothing but this body and the pre-published public key. The pack
+         *     contains only the named run's audit events; the wider org chain stays behind
+         *     the ``audit_evidence`` entitlement on the list/export/scan routes.
          */
         get: operations["evidence_pack_endpoint_api_v1_admin_audit_evidence_pack_get"];
         put?: never;
@@ -15440,6 +15442,29 @@ export interface components {
             /** Artifacts */
             artifacts: components["schemas"]["ArtifactEntry"][];
         };
+        /** EvidencePackResponse */
+        EvidencePackResponse: {
+            /** Pack Version */
+            pack_version: string;
+            /** Manifest */
+            manifest: {
+                [key: string]: unknown;
+            };
+            /** Signature */
+            signature: {
+                [key: string]: unknown;
+            };
+            /** Verification Key */
+            verification_key: {
+                [key: string]: unknown;
+            };
+            /** Files */
+            files: {
+                [key: string]: {
+                    [key: string]: unknown;
+                };
+            };
+        };
         /**
          * EvidenceReference
          * @description A reference to evidence without copying or upgrading the source claim.
@@ -15534,6 +15559,15 @@ export interface components {
             updated_at: string;
             /** Action */
             action?: string | null;
+        };
+        /** EvidenceVerificationKeyResponse */
+        EvidenceVerificationKeyResponse: {
+            /** Algorithm */
+            algorithm: string;
+            /** Public Key Pem */
+            public_key_pem: string;
+            /** Key Id */
+            key_id: string;
         };
         /** ExportPreviewResponse */
         ExportPreviewResponse: {
@@ -37833,9 +37867,9 @@ export interface operations {
     };
     evidence_pack_endpoint_api_v1_admin_audit_evidence_pack_get: {
         parameters: {
-            query?: {
-                /** @description Optional run id to name in the pack manifest */
-                run_id?: string | null;
+            query: {
+                /** @description Run id whose signed evidence pack to export */
+                run_id: string;
                 _fresh?: boolean;
             };
             header?: never;
@@ -37850,9 +37884,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    };
+                    "application/json": components["schemas"]["EvidencePackResponse"];
                 };
             };
             /** @description Validation Error */
@@ -37883,9 +37915,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    };
+                    "application/json": components["schemas"]["EvidenceVerificationKeyResponse"];
                 };
             };
             /** @description Validation Error */
