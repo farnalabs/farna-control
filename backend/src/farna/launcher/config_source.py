@@ -42,6 +42,11 @@ from urllib.parse import quote_plus
 
 from farna.db.url_utils import APP_ROLE, OWNER_ROLE, derive_system_database_url
 from farna.launcher.entry import APP_DB_NAME
+from farna.launcher.evidence_key import (
+    EVIDENCE_SIGNING_KEY_FILE_ENV,
+    EVIDENCE_SIGNING_KEY_FILENAME,
+    load_or_create_evidence_signing_key,
+)
 from farna.launcher.secrets_file import LauncherSecrets
 from farna.launcher.state import STATE_FILENAME, LauncherState, load_state
 
@@ -105,6 +110,14 @@ ANALYTICS_ENDPOINT_URL_KEY = "FARNA_CONTROL_PRODUCT_ANALYTICS_ENDPOINT_URL"
 ANALYTICS_INSTANCE_SECRET_KEY = "FARNA_CONTROL_PRODUCT_ANALYTICS_INSTANCE_SECRET"
 ANALYTICS_ENABLED_KEY = "FARNA_CONTROL_PRODUCT_ANALYTICS_ENABLED"
 
+# Offline-verifiable evidence (FAR-2903). A default install must sign one run's
+# evidence pack with no manual step, so the launcher mints an Ed25519 key on first
+# boot (see ``farna.launcher.evidence_key``) and points Settings at the 0600 file.
+# This is a PATH, not the key, so it fits the single-line ``config.env`` format;
+# an operator-supplied inline ``FARNA_CONTROL_EVIDENCE_SIGNING_KEY`` (Settings
+# alias) wins over it and is never persisted here.
+EVIDENCE_SIGNING_KEY_INLINE_ENV = "FARNA_CONTROL_EVIDENCE_SIGNING_KEY"
+
 # The application-level keys config.env persists. Each one resolves with the
 # installer's precedence: operator environment > the value already persisted
 # in config.env > the launcher-derived value. Never logged.
@@ -116,6 +129,7 @@ _RUNTIME_KEY_NAMES: tuple[str, ...] = (
     ANALYTICS_ENDPOINT_URL_KEY,
     ANALYTICS_INSTANCE_SECRET_KEY,
     ANALYTICS_ENABLED_KEY,
+    EVIDENCE_SIGNING_KEY_FILE_ENV,
 )
 
 
@@ -247,7 +261,41 @@ def resolve_pinned_runtime_keys(composed: dict[str, str], path: Path) -> dict[st
     if composed.get(ANALYTICS_ENDPOINT_URL_KEY) and not composed.get(ANALYTICS_INSTANCE_SECRET_KEY):
         composed[ANALYTICS_INSTANCE_SECRET_KEY] = token_hex(32)
         _log.info("launcher.product_analytics_instance_secret_generated path=%s", path)
+    _resolve_evidence_signing_key(composed, path.parent)
     return composed
+
+
+def _resolve_evidence_signing_key(composed: dict[str, str], data_dir: Path) -> None:
+    """Point the composed config at the instance's evidence signing key.
+
+    Three cases, in the same precedence order as every other runtime key:
+
+    * an operator-supplied inline ``FARNA_CONTROL_EVIDENCE_SIGNING_KEY`` wins and
+      is never persisted - the key file is dropped from the composed config so a
+      stale path cannot shadow the operator's value in an older install;
+    * an operator-supplied ``FARNA_CONTROL_EVIDENCE_SIGNING_KEY_FILE`` wins (a
+      process environment value already sits in ``composed``);
+    * an existing persisted key-file path wins over launcher derivation;
+    * otherwise the launcher mints the Ed25519 key on first boot (and reuses it
+      forever after) and points Settings at the 0600 file.
+
+    A mint failure raises out of the boot: an install must not start silently
+    unable to sign evidence. Never logs key material - only completion.
+    """
+    if os.environ.get(EVIDENCE_SIGNING_KEY_INLINE_ENV):
+        composed.pop(EVIDENCE_SIGNING_KEY_FILE_ENV, None)
+        return
+    if os.environ.get(EVIDENCE_SIGNING_KEY_FILE_ENV):
+        composed[EVIDENCE_SIGNING_KEY_FILE_ENV] = os.environ[EVIDENCE_SIGNING_KEY_FILE_ENV]
+        return
+    minted_default = str(data_dir / EVIDENCE_SIGNING_KEY_FILENAME)
+    persisted_or_env = composed.get(EVIDENCE_SIGNING_KEY_FILE_ENV)
+    if persisted_or_env and persisted_or_env != minted_default:
+        # A path the operator supplied (process env or persisted config.env)
+        # always wins over the launcher-derived key. Only the launcher's own
+        # default path falls through to mint/reuse (and re-create if deleted).
+        return
+    composed[EVIDENCE_SIGNING_KEY_FILE_ENV] = str(load_or_create_evidence_signing_key(data_dir))
 
 
 def write_pinned_env_file(
