@@ -4,7 +4,7 @@ Run with::
 
     FARNA_CONTROL_AIR_GAP_ACCEPTANCE=1 \
     FARNA_CONTROL_AIR_GAP_RUNNER_IMAGE='ghcr.io/farnalabs/farna-control/runner-opencode@sha256:7c6fc4dea44fed37a1e7194a364ae2e513929e67b61384c76f26f441d486e147' \
-    uv run --no-sync pytest tests/docker/test_air_gap_acceptance.py -m docker -q --tb=short --timeout=900
+    uv run --no-sync pytest tests/docker/test_air_gap_acceptance.py -m docker -q --tb=short --timeout=900 -W error::pytest.PytestUnraisableExceptionWarning --disable-warnings
 
 from ``backend/``.
 
