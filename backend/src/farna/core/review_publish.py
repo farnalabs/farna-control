@@ -24,9 +24,10 @@ from __future__ import annotations
 import enum
 import hashlib
 import json
+from dataclasses import dataclass
 from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator, model_validator
 
 from farna.connectors.base import ConnectorPayload
 
@@ -37,11 +38,14 @@ __all__ = [
     "ReviewDecision",
     "ReviewFinding",
     "ReviewPublishInput",
+    "ReviewWritePlan",
     "build_decision_record",
     "compute_inputs_digest",
     "derive_decision",
     "parse_review_input",
+    "plan_review_write",
     "publish_review_decision",
+    "record_from_result",
     "render_review_body",
     "verify_reproducible",
 ]
@@ -88,7 +92,12 @@ class PublishRefusedError(Exception):
 
 
 class ReviewFinding(BaseModel):
-    """One issue found by the review, with its location when known."""
+    """One issue found by the review, with its location when known.
+
+    The shipped ``pr-review-decision`` schema calls the finding text ``comment``;
+    accept that key and alias it to ``message`` so the stock review agent's real
+    output parses without a translation layer.
+    """
 
     model_config = ConfigDict(extra="ignore")
 
@@ -96,6 +105,13 @@ class ReviewFinding(BaseModel):
     message: str = Field(min_length=1)
     file: str | None = None
     line: int | None = None
+
+    @model_validator(mode="before")
+    @classmethod
+    def _alias_comment_to_message(cls, data: Any) -> Any:
+        if isinstance(data, dict) and not data.get("message") and data.get("comment") is not None:
+            return {**data, "message": data["comment"]}
+        return data
 
 
 class ReviewPublishInput(BaseModel):
@@ -117,6 +133,19 @@ class ReviewPublishInput(BaseModel):
     decision: ReviewDecision | None = None
     summary: str = ""
     veto_reason: str | None = None
+
+    @field_validator("decision", mode="before")
+    @classmethod
+    def _normalise_decision(cls, value: Any) -> Any:
+        """Accept the shipped schema's ``APPROVE`` / ``REQUEST_CHANGES`` casing.
+
+        The stock ``pr-review-decision`` schema emits uppercase verdicts, while
+        this model stores the lowercase ``ReviewDecision`` value. Normalise the
+        separators too so ``Request Changes`` / ``request-changes`` all resolve.
+        """
+        if isinstance(value, str):
+            return value.strip().lower().replace("-", "_").replace(" ", "_")
+        return value
 
 
 class PublishDecisionRecord(BaseModel):
@@ -273,6 +302,73 @@ def _extract_posted_review_id(result: Any) -> str | None:
     return None
 
 
+@dataclass(frozen=True)
+class ReviewWritePlan:
+    """The resolved forge write a publish step will perform.
+
+    Separating the plan from the write lets the node wrap the actual connector
+    call in the shared FAR-458 idempotency gate (which derives its key from
+    ``resource`` + ``data``) and the conformance gate, instead of posting outside
+    those guards.
+    """
+
+    forge: Literal["github", "gitlab"]
+    decision: ReviewDecision
+    body: str
+    resource: str
+    data: dict[str, Any]
+    pr_ref: dict[str, Any]
+    inputs: ReviewPublishInput
+
+
+def plan_review_write(
+    connector_type: str,
+    pr_ref: dict[str, Any],
+    inputs: ReviewPublishInput,
+    body: str | None = None,
+) -> ReviewWritePlan:
+    """Resolve the forge, verdict, body and connector write payload for *inputs*.
+
+    Raises :class:`PublishRefusedError` on an unsupported forge or a missing
+    target reference, before any side effect.
+    """
+    forge = _FORGE_BY_CONNECTOR.get(str(connector_type or "").strip().lower())
+    if forge is None:
+        raise PublishRefusedError(
+            f"unsupported forge {connector_type!r}: expected one of {sorted(_FORGE_BY_CONNECTOR)}",
+        )
+    decision = derive_decision(inputs)
+    rendered_body = body if body is not None else render_review_body(inputs, decision)
+    resource, data = _build_write_payload(forge, pr_ref, decision, rendered_body)
+    return ReviewWritePlan(
+        forge=forge,
+        decision=decision,
+        body=rendered_body,
+        resource=resource,
+        data=data,
+        pr_ref=dict(pr_ref),
+        inputs=inputs,
+    )
+
+
+def record_from_result(plan: ReviewWritePlan, result: Any) -> PublishDecisionRecord:
+    """Build (and verify) the stored record from a successful connector result.
+
+    A forge that returns no review id is a refusal: the decision cannot be
+    recorded as posted.
+    """
+    posted_review_id = _extract_posted_review_id(result)
+    if posted_review_id is None:
+        raise PublishRefusedError(f"{plan.forge} did not return a review id for the posted decision")
+    return build_decision_record(
+        forge=plan.forge,
+        pr_ref=plan.pr_ref,
+        inputs=plan.inputs,
+        posted_review_id=posted_review_id,
+        body=plan.body,
+    )
+
+
 async def publish_review_decision(
     connector: Any,
     *,
@@ -288,30 +384,14 @@ async def publish_review_decision(
     forge that returns no review id - raises :class:`PublishRefusedError` with
     the reason; it never silently skips.
     """
-    forge = _FORGE_BY_CONNECTOR.get(str(connector_type or "").strip().lower())
-    if forge is None:
-        raise PublishRefusedError(
-            f"unsupported forge {connector_type!r}: expected one of {sorted(_FORGE_BY_CONNECTOR)}",
-        )
-    decision = derive_decision(inputs)
-    rendered_body = body if body is not None else render_review_body(inputs, decision)
-    resource, data = _build_write_payload(forge, pr_ref, decision, rendered_body)
+    plan = plan_review_write(connector_type, pr_ref, inputs, body)
     try:
-        result = await connector.write(ConnectorPayload(resource=resource, data=data))
+        result = await connector.write(ConnectorPayload(resource=plan.resource, data=plan.data))
     except PublishRefusedError:
         raise
     except Exception as exc:  # any connector failure is a refusal to post
-        raise PublishRefusedError(f"{forge} refused the review decision: {exc}") from exc
-    posted_review_id = _extract_posted_review_id(result)
-    if posted_review_id is None:
-        raise PublishRefusedError(f"{forge} did not return a review id for the posted decision")
-    return build_decision_record(
-        forge=forge,
-        pr_ref=pr_ref,
-        inputs=inputs,
-        posted_review_id=posted_review_id,
-        body=rendered_body,
-    )
+        raise PublishRefusedError(f"{plan.forge} refused the review decision: {exc}") from exc
+    return record_from_result(plan, result)
 
 
 def parse_review_input(payload: dict[str, Any]) -> ReviewPublishInput:

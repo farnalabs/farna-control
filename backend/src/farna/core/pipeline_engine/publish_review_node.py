@@ -21,16 +21,18 @@ resource (``pr_review`` for GitHub, ``mr_review`` for GitLab) whose
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from typing import Any
 
-from farna.connectors.base import connector_binding_operation
+from farna.connectors.base import ConnectorPayload, connector_binding_operation
 from farna.core.pipeline_engine.decorator import cancellable_node
 from farna.core.review_publish import (
     PublishRefusedError,
     ReviewPublishInput,
     parse_review_input,
-    publish_review_decision,
+    plan_review_write,
+    record_from_result,
 )
 from farna.core.run_context.autonomy import AutonomyLevel, resolve_autonomy
 
@@ -73,12 +75,37 @@ def _failed(node_id: str, reason: str) -> dict[str, Any]:
     return {"artifacts": [{"node_id": node_id, "status": "failed", "error": reason}]}
 
 
-def _human_gate_refusal(state: dict[str, Any]) -> str | None:
+def _configured_gate_ids(binding: dict[str, Any]) -> set[str]:
+    """Gate ids this publish node accepts a human approval stamp for (config-declared).
+
+    A pipeline that human-gates the publish step records the decision against the
+    upstream HITL gate's ``review_id``; that id is declared on the binding's
+    ``review`` block (or the binding data) as ``gate_id`` / ``gate_ids``. The
+    node's own id is always accepted (a HITL gate placed ON the publish node).
+    """
+    data: dict[str, Any] = binding.get("data") or {}
+    review_raw = data.get("review")
+    review_config: dict[str, Any] = review_raw if isinstance(review_raw, dict) else {}
+    gate_ids: set[str] = set()
+    for source in (data, review_config):
+        raw = source.get("gate_id")
+        if isinstance(raw, str) and raw.strip():
+            gate_ids.add(raw.strip())
+        raw_list = source.get("gate_ids")
+        if isinstance(raw_list, (list, tuple)):
+            gate_ids.update(str(item).strip() for item in raw_list if str(item).strip())
+    return gate_ids
+
+
+def _human_gate_refusal(state: dict[str, Any], *, node_id: str, binding: dict[str, Any] | None = None) -> str | None:
     """Reason the decision may not be posted yet, or ``None`` when it may.
 
     Under ``manual_approval`` the decision is human-gated: it must not post
-    unless a human approval is recorded in state (the HITL gate upstream stamps
-    ``_hitl_decision`` with ``action == "approved"``). Under the automatic levels
+    unless a human approval is recorded in state AND that approval is stamped
+    for THIS node (its ``review_id`` equals the publish node id or a configured
+    upstream gate id). ``_hitl_decision`` persists for the whole run after ANY
+    HITL resume (FAR-541), so an approval given at an earlier unrelated gate
+    must never authorise posting a formal review. Under the automatic levels
     (``notify_on_complete`` / ``fully_autonomous``) the node posts directly.
     """
     run_context = state.get("run_context") or {}
@@ -87,9 +114,17 @@ def _human_gate_refusal(state: dict[str, Any]) -> str | None:
     if effective is not AutonomyLevel.MANUAL_APPROVAL:
         return None
     decision = state.get("_hitl_decision")
-    if isinstance(decision, dict) and decision.get("action") == "approved":
+    if not (isinstance(decision, dict) and decision.get("action") in {"approved", "deliver_manual"}):
+        return "review decision is human-gated (manual_approval) but no human approval is recorded"
+    stamped_gate = decision.get("review_id")
+    accepted_stamps = {node_id} | _configured_gate_ids(binding or {})
+    if stamped_gate is not None and str(stamped_gate) in accepted_stamps:
         return None
-    return "review decision is human-gated (manual_approval) but no human approval is recorded"
+    _log.warning(
+        "publish_review.foreign_gate_approval_ignored",
+        extra={"node_id": node_id, "decision_review_id": stamped_gate},
+    )
+    return "review decision is human-gated (manual_approval) but the approval is stamped for a different gate"
 
 
 def _resolve_inputs(binding: dict[str, Any], state: dict[str, Any]) -> ReviewPublishInput:
@@ -129,15 +164,25 @@ async def _run_publish_review_node(
     binding: dict[str, Any],
     connector_type: str,
     allowed_connectors: list[str] | None,
+    session_factory: Any | None = None,
+    node_def: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     # Import lazily: node_runner imports this module, so a top-level import would cycle.
-    from farna.core.pipeline_engine.node_runner import _connector_resolve_or_error
+    from farna.core.pipeline_engine import node_runner
 
-    refusal = _human_gate_refusal(state)
+    instance_id = node_runner._parse_uuid_opt(binding.get("instance_id"))
+    await node_runner._run_conformance_gate(
+        state,
+        node_id=node_id,
+        connector_instance_ids=node_runner._conformance_instance_ids(instance_id),
+        node_def=node_def,
+    )
+
+    refusal = _human_gate_refusal(state, node_id=node_id, binding=binding)
     if refusal is not None:
         return _failed(node_id, refusal)
 
-    connector, error_artifact = _connector_resolve_or_error(
+    connector, error_artifact = node_runner._connector_resolve_or_error(
         binding,
         node_id,
         connector_type,
@@ -149,17 +194,64 @@ async def _run_publish_review_node(
     try:
         inputs = _resolve_inputs(binding, state)
         pr_ref = _resolve_pr_ref(binding, state)
+        plan = plan_review_write(connector_type, pr_ref, inputs)
     except PublishRefusedError as exc:
         _log.info("publish_review.inputs_refused", extra={"node_id": node_id, "reason": exc.reason})
         return _failed(node_id, exc.reason)
 
+    # FAR-458/FAR-531: a formal review post is a connector WRITE, so it must pass
+    # through the same read-before-write suppression and delivery_done stamp as
+    # any other connector write — otherwise a retried/replayed publish node
+    # double-posts the review.
+    suppress_envelope, intent_active = await node_runner._connector_write_gate_phase(
+        state,
+        session_factory,
+        node_id,
+        connector,
+        plan.resource,
+        {},
+        plan.data,
+    )
+    if suppress_envelope is not None:
+        return suppress_envelope
+
     try:
-        record = await publish_review_decision(
+        result = await connector.write(ConnectorPayload(resource=plan.resource, data=plan.data))
+    except asyncio.CancelledError:
+        raise
+    except Exception as exc:  # any connector failure is a refusal to post
+        await node_runner._connector_write_outcome_for_state(
+            session_factory,
             connector,
-            connector_type=connector_type,
-            pr_ref=pr_ref,
-            inputs=inputs,
+            state,
+            node_id,
+            plan.resource,
+            {},
+            plan.data,
+            result=None,
+            intent_active=intent_active,
+            exception=exc,
         )
+        _log.info("publish_review.refused", extra={"node_id": node_id, "reason": str(exc)})
+        return _failed(node_id, f"{plan.forge} refused the review decision: {exc}")
+
+    success_block = await node_runner._connector_success_phase(
+        session_factory,
+        connector,
+        state,
+        node_id,
+        "write",
+        plan.resource,
+        {},
+        plan.data,
+        intent_active,
+        result,
+    )
+    if success_block is not None:
+        return success_block
+
+    try:
+        record = record_from_result(plan, result)
     except PublishRefusedError as exc:
         _log.info("publish_review.refused", extra={"node_id": node_id, "reason": exc.reason})
         return _failed(node_id, exc.reason)
@@ -176,7 +268,7 @@ def make_publish_review_fn(
     node_def: dict[str, Any],
     *,
     timeout: float | None = None,
-    session_factory: Any | None = None,  # NOSONAR S1172 - parity with the connector factory; unused
+    session_factory: Any | None = None,
 ) -> Any:
     """Return the node function that posts a formal forge review decision."""
     node_id: str = str(node_def["id"])
@@ -193,6 +285,8 @@ def make_publish_review_fn(
             binding=binding,
             connector_type=connector_type,
             allowed_connectors=allowed_connectors,
+            session_factory=session_factory,
+            node_def=node_def,
         )
 
     _publish_node.__name__ = f"publish_review_{node_id}"

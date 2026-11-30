@@ -10,6 +10,7 @@ from farna.core.review_publish import (
     build_decision_record,
     compute_inputs_digest,
     derive_decision,
+    parse_review_input,
     publish_review_decision,
     render_review_body,
     verify_reproducible,
@@ -114,6 +115,56 @@ def test_render_body_lists_summary_and_findings():
     body = render_review_body(inputs, ReviewDecision.REQUEST_CHANGES)
     assert "Overall fine" in body
     assert "[major] rename me (a.py:3)" in body
+
+
+# ---------------------------------------------------------------------------
+# shipped pr-review-decision contract
+# ---------------------------------------------------------------------------
+
+
+def _shipped_review_schema() -> dict:
+    from farna.core.seed_data.library_schemas import SCHEMAS
+
+    return next(s for s in SCHEMAS if s["name"] == "pr-review-decision")["definition"]
+
+
+def test_parse_accepts_shipped_pr_review_decision_shape():
+    schema = _shipped_review_schema()
+    # Pin the SHAPE this parser must accept: uppercase verdict, finding key `comment`.
+    assert set(schema["properties"]["decision"]["enum"]) == {"APPROVE", "REQUEST_CHANGES"}
+    assert "comment" in schema["properties"]["findings"]["items"]["properties"]
+
+    payload = {
+        "decision": "REQUEST_CHANGES",
+        "summary": "Needs work",
+        "findings": [
+            {"severity": "critical", "file": "a.py", "line": 2, "comment": "boom"},
+            {"severity": "minor", "comment": "nit"},
+        ],
+        "question_set_version": "qs-3",
+        "model": "gpt-x",
+        "tier": "standard",
+    }
+    parsed = parse_review_input(payload)
+
+    assert parsed.decision is ReviewDecision.REQUEST_CHANGES
+    assert parsed.findings[0].message == "boom"
+    assert parsed.findings[1].message == "nit"
+    assert derive_decision(parsed) is ReviewDecision.REQUEST_CHANGES
+
+
+def test_parse_accepts_uppercase_approve():
+    parsed = parse_review_input(
+        {
+            "decision": "APPROVE",
+            "summary": "Looks good",
+            "findings": [],
+            "question_set_version": "qs-3",
+            "model": "gpt-x",
+            "tier": "standard",
+        },
+    )
+    assert parsed.decision is ReviewDecision.APPROVE
 
 
 # ---------------------------------------------------------------------------

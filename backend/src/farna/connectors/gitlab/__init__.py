@@ -1308,6 +1308,16 @@ class GitLabConnector(ConnectorBase):
             )
             result = _safe_json_object(r)
             result["decision"] = "approve"
+            if str(body).strip():
+                # GitLab's approve endpoint carries no body, so the rendered
+                # summary/findings would be invisible on the MR. Post them as a
+                # note; the record then genuinely stores a body that was posted.
+                note_r = await self._call_api(
+                    "POST",
+                    f"/projects/{encoded}/merge_requests/{mr_iid}/notes",
+                    json={"body": body},
+                )
+                result["note"] = _safe_json_object(note_r)
             return result
 
         if not str(body).strip():
@@ -1321,22 +1331,33 @@ class GitLabConnector(ConnectorBase):
             json={"body": body},
         )
         note = _safe_json_object(r)
-        return {"decision": "request_changes", "id": note.get("id"), "note": note, "unapproved": unapproved}
+        # The note IS the posted review artefact. A note response without an id
+        # must not fail AFTER the side effect (a retry would duplicate the note),
+        # so fall back to a deterministic id derived from the target.
+        note_id = note.get("id")
+        if note_id is None:
+            note_id = f"mr-{mr_iid}-request-changes"
+        return {"decision": "request_changes", "id": note_id, "note": note, "unapproved": unapproved}
 
     async def _unapprove_mr(self, encoded: str, mr_iid: Any) -> bool:
         """Withdraw an existing approval on a merge request.
 
         Best-effort: GitLab answers 404 when the request has no approval of the
         caller's to withdraw, which is not a refusal to post a decision, so it is
-        reported as ``False`` rather than raised.
+        reported as ``False`` rather than raised. Every OTHER ``ValueError``
+        (401/403 auth, network, exhausted retries) is a real failure and
+        propagates — silently treating it as "nothing to unapprove" would post
+        the note while the stale approval stands.
         """
         try:
             await self._call_api(
                 "POST",
                 f"/projects/{encoded}/merge_requests/{mr_iid}/unapprove",
             )
-        except ValueError:
-            return False
+        except ValueError as exc:
+            if "HTTP 404" in str(exc):
+                return False
+            raise
         return True
 
     async def _write_mr_approval_request(self, payload: ConnectorPayload) -> dict[str, Any]:

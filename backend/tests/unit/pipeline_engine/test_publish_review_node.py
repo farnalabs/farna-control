@@ -70,20 +70,83 @@ def test_is_publish_review_binding_false_for_query():
 
 def test_human_gate_refuses_without_approval():
     state = {"run_context": {"_pipeline_default_autonomy": "manual_approval"}}
-    assert prv._human_gate_refusal(state) is not None
+    assert prv._human_gate_refusal(state, node_id="pub", binding=_node_def()["connector_binding"]) is not None
 
 
-def test_human_gate_allows_with_recorded_approval():
+def test_human_gate_allows_approval_stamped_for_this_node():
+    state = {
+        "run_context": {"_pipeline_default_autonomy": "manual_approval"},
+        "_hitl_decision": {"action": "approved", "review_id": "pub"},
+    }
+    assert prv._human_gate_refusal(state, node_id="pub", binding=_node_def()["connector_binding"]) is None
+
+
+def test_human_gate_allows_configured_upstream_gate_stamp():
+    node = _node_def()
+    node["connector_binding"]["data"]["review"]["gate_ids"] = ["review-gate"]
+    state = {
+        "run_context": {"_pipeline_default_autonomy": "manual_approval"},
+        "_hitl_decision": {"action": "approved", "review_id": "review-gate"},
+    }
+    assert prv._human_gate_refusal(state, node_id="pub", binding=node["connector_binding"]) is None
+
+
+def test_human_gate_allows_singular_configured_gate_id():
+    node = _node_def()
+    node["connector_binding"]["data"]["gate_id"] = "single-gate"
+    state = {
+        "run_context": {"_pipeline_default_autonomy": "manual_approval"},
+        "_hitl_decision": {"action": "approved", "review_id": "single-gate"},
+    }
+    assert prv._human_gate_refusal(state, node_id="pub", binding=node["connector_binding"]) is None
+
+
+def test_human_gate_allows_deliver_manual_override():
+    state = {
+        "run_context": {"_pipeline_default_autonomy": "manual_approval"},
+        "_hitl_decision": {"action": "deliver_manual", "review_id": "pub"},
+    }
+    assert prv._human_gate_refusal(state, node_id="pub", binding=_node_def()["connector_binding"]) is None
+
+
+def test_human_gate_refuses_approval_stamped_for_another_gate():
+    # FAR-541: _hitl_decision persists run-wide; an approval for an earlier,
+    # unrelated gate must NOT authorise posting a formal review here.
+    state = {
+        "run_context": {"_pipeline_default_autonomy": "manual_approval"},
+        "_hitl_decision": {"action": "approved", "review_id": "some-other-gate"},
+    }
+    assert prv._human_gate_refusal(state, node_id="pub", binding=_node_def()["connector_binding"]) is not None
+
+
+def test_human_gate_refuses_approval_without_review_id_stamp():
     state = {
         "run_context": {"_pipeline_default_autonomy": "manual_approval"},
         "_hitl_decision": {"action": "approved"},
     }
-    assert prv._human_gate_refusal(state) is None
+    assert prv._human_gate_refusal(state, node_id="pub", binding=_node_def()["connector_binding"]) is not None
 
 
 def test_human_gate_allows_when_fully_autonomous():
     state = {"run_context": {"_pipeline_default_autonomy": "fully_autonomous"}}
-    assert prv._human_gate_refusal(state) is None
+    assert prv._human_gate_refusal(state, node_id="pub", binding=_node_def()["connector_binding"]) is None
+
+
+def test_resolve_inputs_accepts_shipped_pr_review_decision_shape():
+    # The stock PR Review Agent emits uppercase verdicts and finding key
+    # `comment`; the publish node must parse that real payload, not only an
+    # idealized lowercase/`message` one.
+    state = {
+        "output": {
+            "decision": "REQUEST_CHANGES",
+            "summary": "Needs work",
+            "findings": [{"severity": "critical", "file": "a.py", "line": 6, "comment": "boom"}],
+        },
+    }
+    inputs = prv._resolve_inputs(_node_def()["connector_binding"], state)
+    assert inputs.decision is ReviewDecision.REQUEST_CHANGES
+    assert inputs.findings[0].message == "boom"
+    assert derive_decision(inputs) is ReviewDecision.REQUEST_CHANGES
 
 
 # ---------------------------------------------------------------------------
@@ -127,6 +190,80 @@ async def test_run_posts_and_stores_reproducible_record(monkeypatch):
     assert fake.calls[0].data["event"] == "REQUEST_CHANGES"
     reproduced = derive_decision(ReviewPublishInput.model_validate(record["inputs"]))
     assert reproduced is ReviewDecision.REQUEST_CHANGES
+
+
+async def test_run_suppressed_when_write_already_delivered(monkeypatch):
+    # FAR-458: a replayed publish node must NOT double-post. The shared
+    # read-before-write gate's suppression envelope is returned as-is and the
+    # connector write never fires.
+    import farna.core.pipeline_engine.node_runner as node_runner
+
+    fake = _FakeConnector(result={"id": 1})
+    _patch_connector(monkeypatch, fake)
+    envelope = {"artifacts": [{"node_id": "pub", "status": "skipped", "output": {"suppressed": True}}]}
+
+    async def _gate(*_args, **_kwargs):
+        return envelope, False
+
+    monkeypatch.setattr(node_runner, "_connector_write_gate_phase", _gate)
+    state = {
+        "run_context": {"_pipeline_default_autonomy": "fully_autonomous"},
+        "output": {"decision": "APPROVE", "summary": "looks good"},
+    }
+    result = await prv._run_publish_review_node(
+        state,
+        node_id="pub",
+        binding=_node_def()["connector_binding"],
+        connector_type="github",
+        allowed_connectors=None,
+    )
+    assert result == envelope
+    assert fake.calls == []
+
+
+async def test_run_returns_success_phase_block(monkeypatch):
+    # A post-write guard (secret-output hygiene / reported failure) returns a
+    # block envelope; the node must surface it rather than store a record.
+    import farna.core.pipeline_engine.node_runner as node_runner
+
+    fake = _FakeConnector(result={"id": 5})
+    _patch_connector(monkeypatch, fake)
+    block = {"artifacts": [{"node_id": "pub", "status": "failed", "error": "secret"}]}
+
+    async def _success(*_args, **_kwargs):
+        return block
+
+    monkeypatch.setattr(node_runner, "_connector_success_phase", _success)
+    state = {
+        "run_context": {"_pipeline_default_autonomy": "fully_autonomous"},
+        "output": {"decision": "APPROVE", "summary": "ok"},
+    }
+    result = await prv._run_publish_review_node(
+        state,
+        node_id="pub",
+        binding=_node_def()["connector_binding"],
+        connector_type="github",
+        allowed_connectors=None,
+    )
+    assert result == block
+
+
+async def test_run_missing_review_id_is_failed_artifact(monkeypatch):
+    # A forge that returns no id cannot be recorded as posted: a refusal.
+    _patch_connector(monkeypatch, _FakeConnector(result={"state": "APPROVED"}))
+    state = {
+        "run_context": {"_pipeline_default_autonomy": "fully_autonomous"},
+        "output": {"decision": "APPROVE", "summary": "ok"},
+    }
+    result = await prv._run_publish_review_node(
+        state,
+        node_id="pub",
+        binding=_node_def()["connector_binding"],
+        connector_type="github",
+        allowed_connectors=None,
+    )
+    assert result["artifacts"][0]["status"] == "failed"
+    assert "did not return a review id" in result["artifacts"][0]["error"]
 
 
 async def test_run_connector_error_is_failed_artifact(monkeypatch):
