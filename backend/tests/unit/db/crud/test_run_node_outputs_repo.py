@@ -470,6 +470,43 @@ class TestReplaceSemantics:
         _assert_bytes_round_trip(blobs.telemetry, {"a": {"ms": 9}})
 
 
+class TestMetadataFlagDerivation:
+    """FAR-366: pin the metadata-flag decision in ``_refresh_metadata_row``.
+
+    A side that is EXPLICITLY present decides its own emptiness; only an
+    ABSENT (``None``) side falls back to the flag already recorded on the
+    metadata row. The cases below exercise both halves, so a regression that
+    re-nests the two conditionals and inverts a path fails here rather than
+    silently changing which side an empty run reassembles as.
+    """
+
+    async def _flags(self, session: AsyncSession, run: Run) -> dict[str, Any] | None:
+        async with session.begin():
+            row = (await session.execute(_meta_rows_query(run.id))).scalar_one_or_none()
+        return row.outputs_json if row is not None else None
+
+    async def test_explicit_present_side_decides_its_own_emptiness(self, session: AsyncSession) -> None:
+        run = await _seed_run(session)
+        # outputs present-and-empty -> True; telemetry ABSENT with no recorded
+        # flag -> False (a populated-or-NULL side is never "empty").
+        await _replace(session, run, outputs={}, telemetry=None)
+        assert await self._flags(session, run) == {"empty_outputs": True, "empty_telemetry": False}
+        # A present-and-populated outputs side overrides the recorded True
+        # flag: neither side is empty any more, so the metadata row is dropped.
+        await _replace(session, run, outputs={"a": {"v": 1}}, telemetry=None)
+        assert await self._flags(session, run) is None
+
+    async def test_absent_side_falls_back_to_the_recorded_flag(self, session: AsyncSession) -> None:
+        run = await _seed_run(session)
+        await _replace(session, run, outputs={}, telemetry=None)
+        assert await self._flags(session, run) == {"empty_outputs": True, "empty_telemetry": False}
+        # A REPLACE that touches NEITHER side (both None) must re-derive both
+        # flags from the row: the recorded empty_outputs=True survives, so the
+        # metadata row is kept and the empty-outputs signal is not lost.
+        await _replace(session, run, outputs=None, telemetry=None)
+        assert await self._flags(session, run) == {"empty_outputs": True, "empty_telemetry": False}
+
+
 class TestMarkers:
     async def test_multi_attempt_markers_round_trip(self, session: AsyncSession) -> None:
         run = await _seed_run(session)

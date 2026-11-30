@@ -957,8 +957,14 @@ async def _refresh_metadata_row(
     if meta_row is not None and isinstance(meta_row.outputs_json, dict):
         existing_flags = meta_row.outputs_json
 
-    empty_outputs = outputs == {} if outputs is not None else bool(existing_flags.get("empty_outputs")) if existing_flags is not None else False
-    empty_telemetry = telemetry == {} if telemetry is not None else bool(existing_flags.get("empty_telemetry")) if existing_flags is not None else False
+    # A side that is explicitly present decides its own emptiness. Only an
+    # ABSENT side falls back to the flag already recorded on the metadata row,
+    # so hoist that fallback out rather than nesting the two conditionals.
+    recorded_empty_outputs = bool(existing_flags.get("empty_outputs")) if existing_flags is not None else False
+    recorded_empty_telemetry = bool(existing_flags.get("empty_telemetry")) if existing_flags is not None else False
+
+    empty_outputs = outputs == {} if outputs is not None else recorded_empty_outputs
+    empty_telemetry = telemetry == {} if telemetry is not None else recorded_empty_telemetry
 
     if empty_outputs or empty_telemetry:
         payload = {"empty_outputs": empty_outputs, "empty_telemetry": empty_telemetry}
