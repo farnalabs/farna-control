@@ -10,18 +10,31 @@ it trustworthy rather than noisy or dangerous:
 * it fires on a TEAM table with neither a user identity nor an execution-context
   grant, and stays quiet when either is present;
 * it logs once per table-set per process and never raises.
+
+The last section is the regression guard for the false positive this listener
+shipped with: a background lane that granted RLS with a hand-rolled
+``set_config`` wrote the GUCs but no ``session.info`` markers, so a CORRECTLY
+granted cron/polling read logged ``team_table_without_context``. The grant now
+goes through ``farna.db.background.apply_background_grant``, and these tests
+drive the real helpers to prove the markers land and the tripwire stays quiet.
 """
 
 from __future__ import annotations
 
 import logging
+import uuid
+from collections.abc import AsyncGenerator
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import MagicMock
 
 import pytest
+import pytest_asyncio
 from sqlalchemy import event, select
+from sqlalchemy.ext.asyncio import AsyncEngine, async_sessionmaker, create_async_engine
+from sqlalchemy.orm import ORMExecuteState
 from sqlalchemy.orm import Session as SASession
+from sqlalchemy.pool import StaticPool
 
 import farna.db.rls_tripwire as tripwire
 from farna.db.models.agent import Agent
@@ -177,3 +190,109 @@ def test_the_runs_family_is_declared_team_scoped() -> None:
     assert "runs" in TEAM_SCOPED_TABLES
     assert "run_node_outputs" in TEAM_SCOPED_TABLES
     assert "pipelines" in TEAM_SCOPED_TABLES
+
+
+# ---------------------------------------------------------------------------
+# Regression: a CORRECTLY granted background lane must not trip the tripwire
+# ---------------------------------------------------------------------------
+
+
+@pytest_asyncio.fixture
+async def sqlite_engine() -> AsyncGenerator[AsyncEngine, None]:
+    """A private in-memory DB so the REAL grant helpers can run un-stubbed."""
+    engine = create_async_engine(
+        "sqlite+aiosqlite://",
+        echo=False,
+        poolclass=StaticPool,
+        connect_args={"check_same_thread": False},
+    )
+    try:
+        yield engine
+    finally:
+        await engine.dispose()
+
+
+def _real_state(info: dict[str, Any]) -> ORMExecuteState:
+    """A REAL ``ORMExecuteState`` over a Postgres-reporting session double.
+
+    The listener is Postgres-only and its evidence is ``session.info``, so the
+    markers are supplied by a real grant while the bind reports Postgres (the
+    SQLite test backend would make the listener return before it reads them).
+    """
+    bind = SimpleNamespace(dialect=SimpleNamespace(name="postgresql"))
+    session = SimpleNamespace(info=info, get_bind=lambda: bind)
+    return ORMExecuteState(
+        session=session,
+        statement=select(Pipeline),
+        parameters=None,
+        execution_options={},
+        bind_arguments={},
+        compile_state_cls=None,
+        events_todo=[],
+    )
+
+
+async def _apply_real_grant(grant: Any, sqlite_engine: AsyncEngine) -> dict[str, Any]:
+    """Run ``grant(session, org_id)`` in a real transaction; return its markers."""
+    org_id = uuid.uuid4()
+    factory = async_sessionmaker(sqlite_engine, expire_on_commit=False, autobegin=False)
+    async with factory() as session, session.begin():
+        await grant(session, org_id)
+        assert session.info["org_id"] == org_id
+        return dict(session.info)
+
+
+async def test_a_cron_granted_session_does_not_trip_the_tripwire(
+    sqlite_engine: AsyncEngine,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Before: the raw ``set_config`` copy left ``session.info`` empty -> ERROR.
+
+    After: ``cron_helpers._set_rls_org`` delegates to the one background grant,
+    so the markers the listener reads are present and a correctly granted
+    team-scoped read logs nothing.
+    """
+    from farna.core import cron_helpers
+
+    markers = await _apply_real_grant(cron_helpers._set_rls_org, sqlite_engine)
+    assert markers["execution_context"] is True
+
+    with caplog.at_level(logging.ERROR, logger=_LOGGER):
+        tripwire._rls_context_tripwire(_real_state(markers))
+
+    assert not [record for record in caplog.records if record.name == _LOGGER]
+    assert not tripwire._REPORTED
+
+
+async def test_a_polling_granted_session_does_not_trip_the_tripwire(
+    sqlite_engine: AsyncEngine,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Same guard for ``trigger_engine.polling._set_rls_org``."""
+    from farna.core.trigger_engine import polling
+
+    markers = await _apply_real_grant(polling._set_rls_org, sqlite_engine)
+    assert markers["execution_context"] is True
+
+    with caplog.at_level(logging.ERROR, logger=_LOGGER):
+        tripwire._rls_context_tripwire(_real_state(markers))
+
+    assert not [record for record in caplog.records if record.name == _LOGGER]
+    assert not tripwire._REPORTED
+
+
+def test_an_ungranted_session_still_trips_the_tripwire(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Negative control: the same real state WITHOUT a grant must still fire.
+
+    Without this, "the tripwire stays quiet" could pass because the listener
+    stopped working, not because the grant is now correct.
+    """
+    with caplog.at_level(logging.ERROR, logger=_LOGGER):
+        tripwire._rls_context_tripwire(_real_state({}))
+
+    messages = [record.getMessage() for record in caplog.records if record.name == _LOGGER]
+    assert len(messages) == 1
+    assert "rls_context_tripwire.team_table_without_context" in messages[0]
+    assert "pipelines" in messages[0]

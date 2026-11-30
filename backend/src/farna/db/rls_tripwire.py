@@ -30,6 +30,14 @@ Evidence source: ``session.info``.  ``set_rls_user_context`` and
 listener cannot read the server-side GUCs.  That marker is exactly as good as
 "this session object was told it has a grant", which is what a call site bug
 looks like.
+
+Consequence for anyone writing a grant: EVERY background grant must go through
+``farna.db.background.apply_background_grant`` (org, then execution context),
+which is the only grant path that records the markers read here.  A hand-rolled
+``set_config('app.execution_context', 'true', true)`` authorises correctly on
+Postgres but writes no marker, so this listener logs a FALSE POSITIVE on every
+team-scoped ORM read in that lane.  Grant helpers that receive an already-open
+session should alias that function rather than copy its statements.
 """
 
 import logging
@@ -149,6 +157,11 @@ def _has_identity_or_grant(session_info: object) -> bool:
     ``session.info`` may not be a dict on a lightweight session double; treat an
     unreadable container as "has a grant" (stay quiet) — a tripwire must never
     fire on a shape it cannot inspect.
+
+    These markers are written ONLY by the RLS grant helpers (``db.rls``), so a
+    background grant that bypasses ``db.background.apply_background_grant`` is
+    invisible here.  See this module's docstring: alias that function, never
+    hand-roll ``set_config``.
     """
     if not isinstance(session_info, dict):
         return True

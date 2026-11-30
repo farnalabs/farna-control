@@ -51,14 +51,31 @@ __all__ = ["apply_background_grant", "background_session"]
 async def apply_background_grant(session: AsyncSession, org_id: uuid.UUID) -> None:
     """Apply the background RLS grant to an ALREADY-OPEN transaction.
 
-    Org first, then the execution-context arm — the order the hand-rolled
-    ``_set_rls_org`` copies used.  Both are transaction-scoped; call this only
-    inside an active transaction (``set_rls_*`` raises otherwise).
+    This is the ONE definition of "what a background grant is": org scope
+    first (``app.organisation_id``), then the execution-context arm
+    (``app.execution_context``).  Both are written transaction-locally
+    (``set_config(..., is_local=true)`` on Postgres, the ``session.info``
+    tenant key on the generic test backend), so the grant dies at
+    COMMIT/ROLLBACK and never widens past the organisation.
 
-    Exposed for the few helpers that receive an open session rather than
-    acquiring one (``cron_helpers._set_rls_org``, ``trigger_engine.polling``,
-    ``reports.scheduler``): they delegate here so there is exactly ONE
-    implementation of "what a background grant is".
+    ``set_rls_org`` / ``set_rls_execution_context`` also record the in-process
+    ``session.info`` markers that the non-production ``db.rls_tripwire``
+    listener reads (a sync listener cannot read server-side GUCs).  That is
+    why a raw ``set_config`` copy is never acceptable: it grants correctly on
+    Postgres but leaves no marker, so the tripwire logs a FALSE POSITIVE for
+    every team-scoped ORM read in that lane.
+
+    Callers, all of which hold an open session/transaction rather than
+    acquiring one:
+
+    * ``background_session`` (below), which applies it to the transaction it
+      opens;
+    * ``cron_helpers._set_rls_org``, ``trigger_engine.polling._set_rls_org``
+      and ``reports.scheduler._set_rls_org`` - thin aliases kept under their
+      historical names for the lanes that receive a session from their caller.
+      They delegate here so there is exactly ONE implementation.
+
+    Requires an active transaction (``set_rls_*`` raises otherwise).
     """
     await set_rls_org(session, org_id)
     await set_rls_execution_context(session)

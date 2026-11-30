@@ -45,6 +45,7 @@ from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker, create_async_engine
 
 from farna.core.ssrf import pinned_async_client
+from farna.db.background import apply_background_grant
 from farna.db.models.scheduled_report import ScheduledReport
 from farna.db.url_utils import split_engine_sslmode
 from farna.settings import get_settings
@@ -170,19 +171,16 @@ def compute_next_send(cron_expression: str, after: datetime.datetime | None = No
 
 
 async def _set_rls_org(session: AsyncSession, org_id: uuid.UUID) -> None:
-    """Set the background grant on an open scheduled-report transaction.
+    """Apply the background grant on an open scheduled-report transaction.
 
     Scheduled-report generation is background machinery (no user principal), so
-    the execution hatch lets it read team-scoped tables org-wide — the same
-    org-then-``app.execution_context`` grant
-    ``farna.db.background.background_session`` applies when a lane acquires its
-    own session.
+    it needs the execution hatch to read team-scoped tables org-wide. Thin
+    alias for :func:`farna.db.background.apply_background_grant`, the ONE
+    definition of that grant (org, then ``app.execution_context``, plus the
+    ``session.info`` markers the non-production ``db.rls_tripwire`` reads).
+    The name is kept for its call sites and the tests that patch it.
     """
-    from farna.db.rls import set_rls_execution_context
-    from farna.db.rls import set_rls_org as _set_rls
-
-    await _set_rls(session, org_id)
-    await set_rls_execution_context(session)
+    await apply_background_grant(session, org_id)
 
 
 # ---------------------------------------------------------------------------

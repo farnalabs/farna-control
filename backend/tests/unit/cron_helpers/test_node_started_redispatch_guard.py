@@ -87,6 +87,10 @@ class _MockSession:
     def get_bind(self) -> Any:
         return self._get_bind()
 
+    def in_transaction(self) -> bool:
+        """``set_rls_*`` (the background grant) runs inside ``session.begin()``."""
+        return True
+
     async def flush(self) -> None:
         return
 
