@@ -161,6 +161,24 @@ def compute_inputs_digest(inputs: ReviewPublishInput) -> str:
     return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
 
 
+def _format_finding(finding: ReviewFinding) -> str:
+    """Render one finding as a bullet line, with its location when known."""
+    if not finding.file:
+        return f"- [{finding.severity.value}] {finding.message}"
+    location = f" ({finding.file}"
+    if finding.line:
+        location += f":{finding.line}"
+    return f"- [{finding.severity.value}] {finding.message}{location})"
+
+
+def _append_findings(lines: list[str], findings: list[ReviewFinding]) -> None:
+    """Append the findings block to *lines*."""
+    if lines:
+        lines.append("")
+    lines.append("Findings:")
+    lines.extend(_format_finding(finding) for finding in findings)
+
+
 def render_review_body(inputs: ReviewPublishInput, decision: ReviewDecision) -> str:
     """Render the human-readable reason posted with the decision.
 
@@ -174,17 +192,7 @@ def render_review_body(inputs: ReviewPublishInput, decision: ReviewDecision) -> 
     if inputs.veto_reason and inputs.veto_reason.strip():
         lines.append(f"Veto: {inputs.veto_reason.strip()}")
     if inputs.findings:
-        if lines:
-            lines.append("")
-        lines.append("Findings:")
-        for finding in inputs.findings:
-            location = ""
-            if finding.file:
-                location = f" ({finding.file}"
-                if finding.line:
-                    location += f":{finding.line}"
-                location += ")"
-            lines.append(f"- [{finding.severity.value}] {finding.message}{location}")
+        _append_findings(lines, inputs.findings)
     if not lines:
         lines.append(
             "No blocking findings." if decision is ReviewDecision.APPROVE else "Changes requested.",
