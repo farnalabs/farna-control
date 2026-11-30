@@ -160,10 +160,27 @@ function consumeLegacyCollapsePreference(): boolean | null {
  * "any" serializer, which reads the string "false" back as a truthy value).
  */
 const legacyCollapsed = consumeLegacyCollapsePreference()
+
+/**
+ * Parse the stored collapse preference.
+ *
+ * Only the two literal booleans are meaningful; anything else (an empty value,
+ * a value written by another tab, or a legacy writer) is "no preference" and
+ * must not be read as a choice. Extracted from the serializer literal so the
+ * parse is a plain statement rather than a nested ternary.
+ */
+function readStoredCollapsed(raw: string): boolean | null {
+  if (raw === 'true') return true
+  if (raw === 'false') return false
+  return null
+}
+
 const storedCollapsed = useStorage<boolean | null>(COLLAPSE_STORAGE_KEY, null, undefined, {
   serializer: {
-    read: (raw: string): boolean | null => (raw === 'true' ? true : raw === 'false' ? false : null),
-    write: (value: boolean | null): string => String(value),
+    read: readStoredCollapsed,
+    // `String` is the conversion itself; wrapping it in an arrow would add a
+    // function whose only body is the built-in call.
+    write: String,
   },
   writeDefaults: false,
 })

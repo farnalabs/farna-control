@@ -90,14 +90,17 @@ const resolvedAutocomplete = computed(() => resolveAutocomplete(props.autocomple
 // (Vue's own v-model behaviour), and `v-model.number` does so explicitly. Match
 // both so replacing a raw input with this wrapper cannot change the emitted
 // type.
-function onUpdate(value: string | undefined) {
-  const next = value ?? ''
+//
+// PrimeVue emits `string | undefined` when the field is cleared; the default
+// parameter is that same empty-string fallback, so no separate `next` alias (and
+// no literal-fallback reassignment) is needed.
+function onUpdate(value: string = '') {
   const numeric = props.modelModifiers?.number || props.type === 'number'
-  if (numeric && next !== '') {
-    emit('update:modelValue', Number(next))
+  if (numeric && value !== '') {
+    emit('update:modelValue', Number(value))
     return
   }
-  emit('update:modelValue', next)
+  emit('update:modelValue', value)
 }
 </script>
 
