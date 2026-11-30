@@ -5,6 +5,18 @@ the live DB, but run over plain event dicts decoded from the pack's
 ``audit-events.ndjson`` file — no session, no RLS, no chain-head row. It reuses
 the ONE hash implementation (``farna.core.audit_logger.compute_event_hash``),
 so it can never agree with a tampered claim by re-implementing the digest.
+
+Two scopes exist (FAR-2903):
+
+* ``scope="org"`` — the whole organisation chain, a gapless linked list from
+  the genesis event. Any broken link is tamper evidence.
+* ``scope="run"`` — a single run's events, which are a *subsequence* of the org
+  chain: other events interleave, so a stored ``previous_hash`` that does not
+  match the prior included event is an expected GAP, not tampering. The walk
+  re-anchors on each event's recorded predecessor, so the summary is still a
+  deterministic function of the exported events (and thus still catches a
+  post-signing mutation via the signed manifest) while honestly marking the
+  chain as run-scoped and recording how many gaps it crossed.
 """
 
 from __future__ import annotations
@@ -14,7 +26,11 @@ from typing import Any
 
 from farna.core.audit_logger.hashing import compute_event_hash
 
-__all__ = ["recompute_chain"]
+__all__ = ["CHAIN_SCOPES", "recompute_chain"]
+
+#: Valid chain scopes. ``org`` is the whole estate; ``run`` is one run's
+#: events, exported free on every tier (FAR-2903).
+CHAIN_SCOPES: tuple[str, ...] = ("org", "run")
 
 
 def _event_hash(event: Mapping[str, Any], previous_hash: str | None, organisation_id: str) -> str:
@@ -39,6 +55,7 @@ def recompute_chain(
     organisation_id: str,
     *,
     truncated: bool = False,
+    scope: str = "org",
 ) -> dict[str, Any]:
     """Walk *events* and re-derive the hash chain.
 
@@ -49,10 +66,20 @@ def recompute_chain(
     * ``head_hash`` — hash of the final event (``None`` for an empty chain)
     * ``first_gap_index`` / ``first_tampered_id`` — the first broken link
     * ``truncated`` — whether the exporter capped the event set
+    * ``scope`` — ``"org"`` (whole chain) or ``"run"`` (one run's subsequence)
+    * ``gaps`` — interleaved-event gaps crossed in a ``run``-scoped chain
+      (always ``0`` for an ``org`` chain)
 
     An empty sequence is a valid empty chain (``valid=True``, ``head_hash=None``)
     — mirroring ``audit_logger.verify_chain``'s degenerate handling.
+
+    A ``run``-scoped chain is a subsequence of the org chain, so it cannot be
+    gapless: a mismatch against the prior included event is treated as an
+    interleaved-event gap and re-anchored, never as a break. Org-scoped chains
+    keep the strict gapless check.
     """
+    if scope == "run":
+        return _recompute_run_chain(events, organisation_id, truncated=truncated)
     expected_prev: str | None = None
     for index, event in enumerate(events):
         if event.get("previous_hash") != expected_prev:
@@ -64,6 +91,8 @@ def recompute_chain(
                 "first_gap_index": index,
                 "first_tampered_id": _as_optional_str(event.get("id")),
                 "truncated": truncated,
+                "scope": "org",
+                "gaps": 0,
             }
         expected_prev = _event_hash(event, expected_prev, organisation_id)
     return {
@@ -74,6 +103,42 @@ def recompute_chain(
         "first_gap_index": None,
         "first_tampered_id": None,
         "truncated": truncated,
+        "scope": "org",
+        "gaps": 0,
+    }
+
+
+def _recompute_run_chain(
+    events: Sequence[Mapping[str, Any]],
+    organisation_id: str,
+    *,
+    truncated: bool,
+) -> dict[str, Any]:
+    """Re-derive a run's event subsequence, re-anchoring across interleaved gaps."""
+    expected_prev: str | None = None
+    gaps = 0
+    for index, event in enumerate(events):
+        recorded = event.get("previous_hash")
+        if index == 0:
+            # Anchor the first included event at its recorded predecessor.
+            previous_for_hash = recorded
+        elif recorded == expected_prev:
+            previous_for_hash = expected_prev
+        else:
+            # A different run's event sits between the two included events.
+            gaps += 1
+            previous_for_hash = recorded
+        expected_prev = _event_hash(event, previous_for_hash, organisation_id)
+    return {
+        "organisation_id": organisation_id,
+        "event_count": len(events),
+        "head_hash": expected_prev,
+        "valid": True,
+        "first_gap_index": None,
+        "first_tampered_id": None,
+        "truncated": truncated,
+        "scope": "run",
+        "gaps": gaps,
     }
 
 
