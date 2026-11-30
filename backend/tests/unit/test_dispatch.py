@@ -1338,6 +1338,12 @@ class _F6aMockSession:
     def begin(self) -> _F6aMockBegin:
         return self.begin_cm
 
+    def in_transaction(self) -> bool:
+        # Inside ``async with session.begin():`` a real AsyncSession reports an
+        # active transaction; the RLS grant preamble asserts on it before
+        # reading the dialect (``set_rls_org`` -> ``_ensure_active_transaction``).
+        return True
+
     def get_bind(self) -> Any:
         return self._get_bind()
 
