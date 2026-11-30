@@ -419,6 +419,39 @@ def test_bundled_quickstart_documents_the_init_step():
     assert "docker compose up -d" in md
 
 
+# ---------------------------------------------------------------------------
+# FAR-2961: a fresh install must be told how to create the FIRST admin
+#
+# The generated quickstart used to stop at "start the stack" and "check
+# readiness", so a self-hoster ended up with a healthy deployment where every
+# login answered 401 - none of the generated secrets creates an account. The
+# step must run before the first `up`, because the seeded account is created at
+# boot. The bundled .env.example must also carry FARNA_CONTROL_USERS so the
+# operator has somewhere to set it.
+# ---------------------------------------------------------------------------
+
+
+def test_bundled_quickstart_documents_creating_the_first_admin() -> None:
+    md = _bundled_files()["quickstart.md"]
+
+    assert "FARNA_CONTROL_USERS" in md, "the quickstart never sets FARNA_CONTROL_USERS, so a fresh install has no login"
+    assert "admin role" in md, "the quickstart must explain that only the built-in admin email gets the admin role"
+    assert "POST /api/v1/auth/login" in md, "the quickstart does not show how to verify the login"
+    assert "401" in md, "the quickstart must say a 401 means no account exists or the password is wrong"
+    assert "200" in md, "the quickstart must say a 200 means the login works"
+    assert md.index("FARNA_CONTROL_USERS") < md.index("docker compose up -d"), "the first-admin step must come before the first `docker compose up`"
+
+
+def test_bundled_env_example_carries_the_first_admin_variable() -> None:
+    env = _bundled_files()[".env.example"]
+
+    assert "FARNA_CONTROL_USERS" in env, "the packaged .env.example never mentions FARNA_CONTROL_USERS"
+    assert "admin role" in env, "the packaged .env.example must carry the admin-role caveat"
+    # It ships commented so no literal credential is baked into the published asset.
+    commented = [line for line in env.splitlines() if line.lstrip().startswith("# FARNA_CONTROL_USERS=")]
+    assert commented, "FARNA_CONTROL_USERS must ship as commented guidance, not a literal value"
+
+
 def test_bundle_ships_the_all_in_one_executor_overlay() -> None:
     """FAR-2854: the package carries an executor overlay that fits its own stack.
 
