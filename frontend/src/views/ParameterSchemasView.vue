@@ -755,9 +755,9 @@ import { ref, computed, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { api } from '../lib/api/client'
 import { useDataFetch } from '../composables/useDataFetch'
+import { booleanOptions, parameterOptionValues, parameterTypeOptions } from '../composables/parameterSchemaOptions'
 import { formatApiError } from '../lib/api/formatError'
 import { shortId } from '../utils/format'
-import { booleanOptions, parameterOptionValues } from '../utils/parameterSchemaOptions'
 import SkeletonBlock from '../components/shared/SkeletonBlock.vue'
 import TableSkeleton from '../components/shared/TableSkeleton.vue'
 import ErrorAlert from '../components/shared/ErrorAlert.vue'
@@ -834,15 +834,6 @@ interface ModelBackendItem {
 }
 
 const { t } = useI18n()
-
-const parameterTypeOptions = [
-  { value: 'string', label: 'string' },
-  { value: 'number', label: 'number' },
-  { value: 'boolean', label: 'boolean' },
-  { value: 'select', label: 'select' },
-  { value: 'model_backend_ref', label: 'model_backend_ref' },
-  { value: 'schema_ref', label: 'schema_ref' },
-]
 
 const { loading, error, data: schemasResp, load: loadSchemas } = useDataFetch<SchemaListResponse>(
   () => api.GET('/api/v1/parameter-schemas', {

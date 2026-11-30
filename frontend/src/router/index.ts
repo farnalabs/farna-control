@@ -5,11 +5,18 @@ import { getActivePinia } from 'pinia'
 import { getAccessToken } from '../lib/api/client'
 import { usePlanStore } from '../stores/planStore'
 import i18n from '../i18n'
-import manifest from '@/manifest.yaml'
 import LoginView from '../views/LoginView.vue'
 import OrgLoginView from '../views/OrgLoginView.vue'
 import AuthCallbackView from '../views/AuthCallbackView.vue'
 import { resolveDemoEntry } from '../lib/api/demo'
+import {
+  manifestRoutes,
+  manifestSidebarGroups,
+  manifestByName,
+  manifestByPath,
+  manifestPathToName,
+  type ManifestEntry,
+} from './manifestIndex'
 
 declare module 'vue-router' {
   interface RouteMeta {
@@ -25,39 +32,6 @@ declare module 'vue-router' {
     public?: boolean
     bare?: boolean
     title?: string
-  }
-}
-
-interface ManifestEntry {
-  name: string
-  breadcrumb: string
-  parent: string | null
-  testid: string
-  required_roles: string[] | null
-  required_entitlement: string | null
-  required_permissions: string[] | null
-  feature_flag: string | null
-  visibility?: 'public' | 'public_preview' | 'private_preview' | 'in_dev'
-  system_admin_only?: boolean
-  sidebar_group?: string | null
-}
-
-const manifestRoutes = (manifest as { routes?: Record<string, ManifestEntry> })?.routes ?? {}
-const manifestSidebarGroups = (manifest as { sidebar_groups?: Record<string, { system_admin_only?: boolean }> })?.sidebar_groups ?? {}
-const manifestByName = new Map<string, ManifestEntry & { path: string }>()
-// FAR-1950: the same entries indexed by their manifest path. A navigation can
-// resolve to a route record whose `name` is undefined (a named parent with an
-// unnamed, empty-path default child — Vue Router R0103), so the path index is
-// the fallback that keeps the gate bound to the record the manifest describes.
-const manifestByPath = new Map<string, ManifestEntry & { path: string }>()
-const manifestPathToName = new Map<string, string>()
-for (const [path, entry] of Object.entries(manifestRoutes)) {
-  if (!entry) continue
-  const withPath = { ...entry, path }
-  manifestByPath.set(path, withPath)
-  if (entry.name) {
-    manifestByName.set(entry.name, withPath)
-    manifestPathToName.set(path, entry.name)
   }
 }
 
