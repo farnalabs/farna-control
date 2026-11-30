@@ -33,7 +33,7 @@
 # match the fingerprint exactly.
 set -uo pipefail
 
-if [ -z "${FIX_FINGERPRINT:-}" ] || [ -z "${REPO:-}" ]; then
+if [[ -z "${FIX_FINGERPRINT:-}" ]] || [[ -z "${REPO:-}" ]]; then
   echo "::warning::main_failure_fix_pr_open.sh: FIX_FINGERPRINT and REPO are required — cannot check for an open fix PR, dispatching the Branch Fixer anyway."
   exit 2
 fi
@@ -51,7 +51,7 @@ if ! FIX_PR=$(printf '%s' "${PRS_JSON}" | jq -r --arg fp "${FIX_FINGERPRINT}" \
   exit 2
 fi
 
-if [ -z "${FIX_PR}" ]; then
+if [[ -z "${FIX_PR}" ]]; then
   echo "No open PR carries fingerprint '${FIX_FINGERPRINT}' — dispatching the Branch Fixer."
   exit 1
 fi
@@ -61,7 +61,7 @@ echo "::notice::Main failure '${FIX_FINGERPRINT}' already has open fix PR #${FIX
 # Evidence for the open fix PR: the failure is still live on a newer main run.
 # Best-effort — the skip decision is already made; a failed comment is a
 # visible warning, never a silent no-op.
-if [ -n "${RUN_URL:-}" ]; then
+if [[ -n "${RUN_URL:-}" ]]; then
   COMMENT="Main is still failing with the same fingerprint (\`${FIX_FINGERPRINT}\`) on a newer run: ${RUN_URL}. The Branch Fixer was not re-dispatched because this PR is open for it."
   if ! COMMENT_ERR=$(gh pr comment "${FIX_PR}" --repo "${REPO}" --body "${COMMENT}" 2>&1); then
     echo "::warning::Could not comment the failing run on fix PR #${FIX_PR} (${COMMENT_ERR}) — the dispatch was still skipped."
