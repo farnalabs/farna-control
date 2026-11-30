@@ -1610,7 +1610,13 @@ async def _replace_pipeline_graph_txn(
         )
 
         try:
-            assert_terminal_verdict_valid({"nodes": nodes}, locked_pipeline.run_context_defaults)
+            assert_terminal_verdict_valid(
+                {"nodes": nodes},
+                # ``getattr``: a unit test double may omit the column; a real
+                # Pipeline row always carries it (absent = no opt-in). Matches
+                # the bind path below so both graph writes resolve it the same.
+                getattr(locked_pipeline, "run_context_defaults", None),
+            )
         except TerminalVerdictConfigError as exc:
             return {"error": "validation_failed", "detail": f"run_context_defaults: {exc}"}
         try:
