@@ -698,14 +698,20 @@ def test_an_endpoint_installs_a_real_meter_provider_and_instruments(monkeypatch:
     reset_global_provider()
     _empty_settings(monkeypatch)
     monkeypatch.setenv("FARNA_CONTROL_OTLP_TRACES_ENDPOINT", "http://collector:4318/v1/traces")
+    # The real reader starts an export thread against a live endpoint; a stub
+    # reader keeps this a unit test while still proving the provider the bridge
+    # records into is the SDK one. The stub must carry a CONCRETE (empty)
+    # per-instrument cardinality-limit map: a bare MagicMock attribute makes the
+    # SDK compare an int against a MagicMock on the first measurement, and any
+    # module that cached an instrument on this provider (e.g. the cost or
+    # lifecycle counters) then raises when a later test records into it.
+    stub_reader = MagicMock()
+    stub_reader._instrument_class_cardinality_limit = {}
     try:
         with (
             patch("farna.otel_bridge.export.OTLPSpanExporter"),
             patch("farna.otel_bridge.export.OTLPMetricExporter") as mock_metric_exporter,
-            # The real reader starts an export thread against a live endpoint;
-            # a stub reader keeps this a unit test while still proving the
-            # provider the bridge records into is the SDK one.
-            patch("farna.otel_bridge.export.PeriodicExportingMetricReader", return_value=MagicMock()),
+            patch("farna.otel_bridge.export.PeriodicExportingMetricReader", return_value=stub_reader),
         ):
             setup_otel(service_name="probe", telemetry_enabled=True)
 
@@ -967,5 +973,32 @@ async def test_two_terminal_paths_on_one_run_emit_one_sample(fake_meter: FakeMet
             derived_from="node_deadline_watchdog",
             sandbox_evidence=True,
         )
+
+    assert _sample_calls(fake_meter) == [("add", 1, {"pipeline_name": "checkout", "status": "error"})]
+
+
+async def test_advance_terminalised_run_emits_exactly_one_run_sample(fake_meter: FakeMeter) -> None:
+    """The shared sweep advance funnel emits the SLO sample (FAR-2704).
+
+    ``saq_worker.stale_run_recovery_sweep`` and
+    ``saq_worker.reconcile_pipeline_slots`` both terminalise runs through
+    ``run_terminal_advance.advance_terminalised_run``, whose raw sweep UPDATEs
+    never reach ``finalize_cost``. Calling the funnel twice for one run id
+    proves the emission is memo-idempotent: the heartbeat-stale /
+    never_dispatched / queue.expired / worker_orphaned / zero-progress failures
+    reach the error-ratio SLO without double counting.
+    """
+    from farna.core import run_terminal_advance as advance_module
+
+    run = _terminal_run("failed")
+    session = _TelemetrySession(run=run, pending=0)
+    with (
+        patch.object(advance_module, "advance_journeys_from_stored_refs", new=AsyncMock()),
+        patch.object(advance_module, "record_terminal_failed_fact", new=AsyncMock()),
+        patch.object(advance_module, "async_sessionmaker", lambda *_args, **_kwargs: lambda: session),
+        patch("farna.core.audit_logger.background.record_run_state_change_audits", new=AsyncMock()),
+    ):
+        await advance_module.advance_terminalised_run(MagicMock(), run.id, run.organisation_id, source="test_sweep")
+        await advance_module.advance_terminalised_run(MagicMock(), run.id, run.organisation_id, source="test_sweep")
 
     assert _sample_calls(fake_meter) == [("add", 1, {"pipeline_name": "checkout", "status": "error"})]

@@ -326,7 +326,16 @@ INSTRUMENT_REGISTRY: tuple[InstrumentSpec, ...] = (
         unit="1",
         description="Pipeline runs that reached a terminal state, by status (ok|error)",
         labels=("pipeline_name", "status"),
-        emitted_at=("farna.core.cost_controller.finalize",),
+        # ``finalize_cost`` writes it via ``record_pipeline_run``; every raw
+        # terminal writer (the stale/slot sweeps, the reconcile terminalizers,
+        # ``fail_run_terminal``) goes through its module's
+        # ``_emit_terminal_run_telemetry`` post-commit wrapper instead.
+        emitted_at=(
+            "farna.core.cost_controller.finalize",
+            "farna.core.cron_helpers",
+            "farna.core.pipeline_execution",
+            "farna.core.run_terminal_advance",
+        ),
     ),
     InstrumentSpec(
         name="modulo_runs_active",

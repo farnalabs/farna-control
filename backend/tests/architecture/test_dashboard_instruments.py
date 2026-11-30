@@ -71,7 +71,7 @@ _PROMQL_KEYWORDS = frozenset({"by", "without", "on", "ignoring", "group_left", "
 _HELPERS_BY_INSTRUMENT: dict[str, tuple[str, ...]] = {
     "modulo_pipeline_duration_seconds": ("record_pipeline_run",),
     "modulo_node_duration_seconds": ("record_node_duration",),
-    "modulo_runs_total": ("record_pipeline_run",),
+    "modulo_runs_total": ("record_pipeline_run", "_emit_terminal_run_telemetry"),
     "modulo_runs_active": ("run_started", "run_finished"),
     "modulo_hitl_reviews_total": ("record_hitl_review",),
     "modulo_hitl_review_time_seconds": ("record_hitl_review_time",),
