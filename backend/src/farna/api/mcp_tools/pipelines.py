@@ -1311,9 +1311,9 @@ def _validate_graph_update(nodes: list[dict[str, Any]], edges: list[dict[str, An
     # to persist when it names no node. Keep this narrow to avoid turning
     # legacy, otherwise unrelated validator warnings into MCP write failures.
     node_ids = {str(node.get("id")) for node in nodes if isinstance(node, dict) and node.get("id") is not None}
+    # ``PipelineGraphUpdate.model_validate`` above already rejected any edge that
+    # is not an object, so every edge here is a dict.
     for edge in edges:
-        if not isinstance(edge, dict):
-            continue
         target = edge.get("on_failure_target")
         if target not in (None, "") and str(target) not in node_ids:
             return {

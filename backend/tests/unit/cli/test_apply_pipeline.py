@@ -15,12 +15,12 @@ import httpx
 import pytest
 import respx
 
-from farna.api.routes.pipelines import PipelineCreate, PipelineUpdate
+from farna.api.routes.pipelines import PipelineCreate, PipelineGraphEdge, PipelineUpdate
 from farna.cli.apply.executor import (
     PAGE_SIZE,
     ApplyExecutor,
 )
-from farna.cli.apply.loader import parse_apply_documents
+from farna.cli.apply.loader import ApplyLoadError, parse_apply_documents
 from tests.unit.cli.test_apply_executor import _backend_item, _mock_current, _schema_item
 
 CONFIG_TEXT = """
@@ -498,6 +498,64 @@ entities:
             on_failure_target: {_N1}
 """
 
+# An explicit ``retry: null`` is the default value but must still route through
+# the field validator, so the config pairs it with a plain edge.
+_GRAPH_EDGE_RETRY_NULL_CONFIG_TEXT = f"""
+api_version: farna.dev/v1
+entities:
+  pipelines:
+    - name: sample
+      description: Sample pipeline
+      max_concurrent_runs: 3
+      graph:
+        nodes:
+          - id: {_N1}
+            node_type: agent
+            agent: worker
+            label: Do work
+            position: {{x: 0, y: 0}}
+          - id: {_N2}
+            node_type: agent
+            agent: worker
+            label: Do more work
+            position: {{x: 100, y: 0}}
+        edges:
+          - id: {_E1}
+            source_node_id: {_N1}
+            target_node_id: {_N2}
+            edge_type: normal
+            retry: null
+"""
+
+# Both failure fields on ONE edge is the combination the model must refuse.
+_GRAPH_EDGE_BOTH_FAILURE_FIELDS_CONFIG_TEXT = f"""
+api_version: farna.dev/v1
+entities:
+  pipelines:
+    - name: sample
+      description: Sample pipeline
+      max_concurrent_runs: 3
+      graph:
+        nodes:
+          - id: {_N1}
+            node_type: agent
+            agent: worker
+            label: Do work
+            position: {{x: 0, y: 0}}
+          - id: {_N2}
+            node_type: agent
+            agent: worker
+            label: Do more work
+            position: {{x: 100, y: 0}}
+        edges:
+          - id: {_E1}
+            source_node_id: {_N1}
+            target_node_id: {_N2}
+            edge_type: normal
+            retry: {{max_attempts: 2, backoff: 1.0, "on": [error]}}
+            on_failure_target: {_N2}
+"""
+
 
 def _graph_payload_with_edge_failure(*, retry_max_attempts: int = 2) -> dict:
     return {
@@ -597,6 +655,26 @@ class TestGraphEdgeFailurePolicy:
         edges = update.graph_json.edges
         assert any(edge.retry is not None for edge in edges)
         assert any(edge.on_failure_target == _N1 for edge in edges)
+
+    def test_explicit_null_retry_validates_and_round_trips(self) -> None:
+        """``retry: null`` is validated (no-op) and survives the API contract."""
+        config = parse_apply_documents(_GRAPH_EDGE_RETRY_NULL_CONFIG_TEXT)
+        declared = config.entities.pipelines[0].graph.edges
+        assert len(declared) == 1
+        edge = declared[0]
+        assert edge.retry is None
+        payload = edge.api_edge_payload()
+        assert payload["retry"] is None
+        # The payload is accepted by the REAL API edge model (contract round-trip),
+        # proving the empty retry is neither dropped nor coerced.
+        api_edge = PipelineGraphEdge.model_validate(payload)
+        assert api_edge.retry is None
+        assert api_edge.on_failure_target is None
+
+    def test_retry_and_compensation_target_together_are_rejected(self) -> None:
+        """An edge may not declare BOTH failure behaviours; load refuses it."""
+        with pytest.raises(ApplyLoadError, match="mutually exclusive"):
+            parse_apply_documents(_GRAPH_EDGE_BOTH_FAILURE_FIELDS_CONFIG_TEXT)
 
 
 class TestGraphRefreshSecrets:
