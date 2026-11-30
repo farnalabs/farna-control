@@ -41,6 +41,7 @@ from farna.core.lifecycle_map.advancement import advance_journeys, confirm_repor
 from farna.db.lifecycle_refs import canonical_work_item_id
 from farna.db.models.base import Base
 from farna.db.models.journey import Journey
+from tests.unit.api.mock_session import configure_mock_session
 
 _ORG_ID = uuid.UUID("00000000-0000-0000-0000-000000000001")
 _USER_ID = uuid.UUID("00000000-0000-0000-0000-000000000002")
@@ -66,12 +67,7 @@ def _map(owner_team_id: uuid.UUID | None) -> SimpleNamespace:
 
 
 def _session() -> AsyncMock:
-    session = AsyncMock()
-    transaction = AsyncMock()
-    transaction.__aenter__ = AsyncMock(return_value=None)
-    transaction.__aexit__ = AsyncMock(return_value=False)
-    session.begin = lambda: transaction
-    return session
+    return configure_mock_session(AsyncMock())
 
 
 async def _call_endpoint(
