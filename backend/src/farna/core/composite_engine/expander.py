@@ -491,7 +491,11 @@ def _rewire_edge_metadata(
     ``type``, ``condition_expression``, ``max_iterations`` and other routing
     metadata are preserved verbatim. ``default_target`` (used by loop
     edges) is remapped through the same id resolution so a default that points
-    at a composite node lands on its first entry sub-node.
+    at a composite node lands on its first entry sub-node. ``on_failure_target``
+    (the compensation target on a retrying edge, FAR-2927) is remapped the same
+    way so a compensation reference to an internal/composite node is resolved
+    to a concrete expanded node id rather than failing
+    COMPENSATION_TARGET_NOT_FOUND at run start.
     """
     remapped = dict(edge)
     remapped["source"] = source
@@ -505,6 +509,11 @@ def _rewire_edge_metadata(
         resolved = _resolve_endpoint(str(default_target), leaf_map, composite_map, endpoint="entry")
         if resolved:
             remapped["default_target"] = resolved[0]
+    on_failure_target = remapped.get("on_failure_target")
+    if on_failure_target is not None:
+        resolved = _resolve_endpoint(str(on_failure_target), leaf_map, composite_map, endpoint="entry")
+        if resolved:
+            remapped["on_failure_target"] = resolved[0]
     return remapped
 
 

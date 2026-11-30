@@ -628,8 +628,38 @@ class ApplyGraphEdge(BaseModel):
     edge_type: str = Field(pattern=r"^(normal|reject|conditional|loop)$")
     hitl_review_config: dict[str, Any] | None = None
     condition_expression: str | None = Field(default=None, max_length=500)
+    retry: dict[str, Any] | None = None
+    on_failure_target: str | None = Field(default=None, max_length=64)
     source_port: str = "out"
     target_port: str = "in"
+
+    @field_validator("retry")
+    @classmethod
+    def _validate_retry(cls, value: dict[str, Any] | None) -> dict[str, Any] | None:
+        """Reuse the engine's parser so config and runtime cannot drift."""
+        if value is None:
+            return value
+        from farna.core.pipeline_engine.retry_compensation import parse_edge_retry
+
+        parse_edge_retry(value)
+        return value
+
+    @model_validator(mode="after")
+    def _reject_retry_with_compensation(self) -> ApplyGraphEdge:
+        """An edge may not declare BOTH an actionable ``retry`` and a compensation target.
+
+        Delegates to the SAME predicate the GraphValidator and engine use
+        (``retry_compensation.edge_retry_and_compensation_conflict``) so the
+        config model cannot refuse a combination the engine accepts. An inert
+        retry block (``max_attempts <= 1`` or empty ``on``) is not a conflict.
+        """
+        from farna.core.pipeline_engine.retry_compensation import (
+            edge_retry_and_compensation_conflict,
+        )
+
+        if edge_retry_and_compensation_conflict({"retry": self.retry, "on_failure_target": self.on_failure_target}):
+            raise ValueError("'retry' and 'on_failure_target' are mutually exclusive on one edge")
+        return self
 
     def api_edge_payload(self) -> dict[str, Any]:
         """Config edge -> API edge dict."""

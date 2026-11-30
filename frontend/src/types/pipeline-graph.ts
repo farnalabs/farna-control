@@ -27,6 +27,10 @@ const NODE_FIELDS = new Set([
 ])
 const EDGE_FIELDS = new Set([
   'id', 'source_node_id', 'target_node_id', 'edge_type', 'hitl_review_config', 'condition_expression',
+  // FAR-2927: transition-edge failure handling the backend now emits on every
+  // edge (even null). The strict schema rejects unknown keys, so omitting them
+  // here broke every editor save once the GET started returning both.
+  'retry', 'on_failure_target',
   'source_port', 'target_port', 'default_target', 'max_iterations', 'routing_label',
   'source', 'target', 'type',
 ])

@@ -129,6 +129,8 @@ async def test_live_graph_becomes_executable_snapshot_with_dependency_pins() -> 
     edge.edge_type = "normal"
     edge.hitl_review_config = None
     edge.condition_expression = None
+    edge.retry = None
+    edge.on_failure_target = None
 
     agent = MagicMock()
     agent.id = agent_id
@@ -216,6 +218,8 @@ async def test_live_graph_becomes_executable_snapshot_with_dependency_pins() -> 
             "type": "normal",
             "hitl_review_config": None,
             "condition_expression": None,
+            "retry": None,
+            "on_failure_target": None,
         }
     ]
     assert snapshot.connector_bindings_json[0]["instance_name"] == "Workspace"
@@ -374,6 +378,8 @@ async def test_snapshot_carries_condition_expression_for_conditional_edge() -> N
     edge.edge_type = "conditional"
     edge.hitl_review_config = None
     edge.condition_expression = expr
+    edge.retry = None
+    edge.on_failure_target = None
 
     session = AsyncMock(spec=AsyncSession)
     session.execute.side_effect = [
@@ -398,6 +404,8 @@ async def test_snapshot_carries_condition_expression_for_conditional_edge() -> N
             "type": "conditional",
             "hitl_review_config": None,
             "condition_expression": expr,
+            "retry": None,
+            "on_failure_target": None,
         }
     ]
     session.add.assert_called_once_with(snapshot)
