@@ -93,7 +93,7 @@ from farna.core.trigger_engine import (  # noqa: F401
     verify_timestamp,
 )
 from farna.core.trigger_engine.pre_guardrail import GuardrailBlockedAtIntakeError
-from farna.core.trigger_engine.tracker_intake import TrackerIntakeError
+from farna.core.trigger_engine.tracker_intake import TrackerIntakeError, TrackerPayloadError
 from farna.core.trigger_secrets import resolve_trigger_secret_scoped
 from farna.db.crud import pipeline_snapshot
 from farna.db.crud.trigger import load_trigger_and_org_global
@@ -119,6 +119,9 @@ _CODE_TRACKER_RECEIVE = "webhooks.receive_tracker_event"
 # Used by the generic receive, replay and tracker intake paths so the contract
 # text is defined once (SonarCloud python:S1192).
 _GUARDRAIL_BLOCKED_DETAIL = "Delivery rejected: payload violates a bound guardrail (run created as eval_failed for visibility)"
+
+# Body-shape refusal shared by the generic webhook parse and the tracker parse.
+_MSG_BODY_MUST_BE_JSON_OBJECT = "Request body must be a JSON object"
 
 # FAR-1034 handled-no-op ack. Deliberately a 2xx "handled" message, never a
 # "rejected" 4xx: the delivery was suppressed, not rejected, so a retry-on-4xx
@@ -798,7 +801,7 @@ async def _parse_webhook_body(request: Request) -> dict[str, Any]:
         _log.exception(_CODE_WEBHOOKS_RECEIVE_WEBHOOK)
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Request body must be a JSON object",
+            detail=_MSG_BODY_MUST_BE_JSON_OBJECT,
         ) from exc
     return raw_payload
 
@@ -1594,10 +1597,12 @@ class _TrackerState:
 
     trigger: Trigger | None = None
     org_id: uuid.UUID | None = None
+    raw_payload: dict[str, Any] | None = None
     run: Any = None
     refusal: TrackerIntakeError | None = None
     duplicate: bool = False
     paused_ack: dict[str, Any] | None = None
+    guardrail_block_detail: str | None = None
 
 
 async def _record_tracker_refusal(
@@ -1645,6 +1650,40 @@ async def _record_tracker_refusal(
     )
 
 
+async def _parse_tracker_payload(request: Request) -> dict[str, Any]:
+    """Parse the tracker body as a JSON object, or raise ``TrackerPayloadError``.
+
+    Runs INSIDE the request transaction (after the trigger is resolved) so an
+    unparseable delivery is recorded as a ``parse_failed`` TriggerEvent before
+    the 400 is answered — the route docstring's audit contract (FAR-2960
+    review). The generic webhook parse happens pre-transaction; the tracker
+    path must not inherit that gap.
+    """
+    try:
+        payload = await request.json()
+    except Exception as exc:
+        raise TrackerPayloadError(_MSG_BODY_MUST_BE_JSON_OBJECT) from exc
+    if not isinstance(payload, dict):
+        raise TrackerPayloadError(_MSG_BODY_MUST_BE_JSON_OBJECT)
+    return payload
+
+
+async def _create_tracker_snapshot(session: AsyncSession, pipeline_id: uuid.UUID) -> Any:
+    """Create the pipeline snapshot for an already-authenticated tracker run.
+
+    Called by the engine only AFTER authentication, the guardrail pass, dedup
+    and the concurrency cap — so a refused, replayed or paused delivery never
+    performs durable snapshot work (FAR-2960 review).
+    """
+    snapshot = await pipeline_snapshot.create_snapshot_from_live_graph(session, pipeline_id=pipeline_id, account_id=None)
+    if snapshot is None:
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="Failed to create pipeline snapshot for tracker trigger",
+        )
+    return snapshot
+
+
 async def _receive_tracker_intake(
     *,
     session: AsyncSession,
@@ -1654,18 +1693,17 @@ async def _receive_tracker_intake(
     provider: str,
     request: Request,
     raw_body: bytes,
-    raw_payload: dict[str, Any],
     headers: dict[str, str],
     state: _TrackerState,
 ) -> None:
-    """The tracker route's in-transaction intake (bootstrap → engine).
+    """The tracker route's in-transaction intake (bootstrap → parse → engine).
 
     The engine authenticates and maps the delivery and writes every refusal
-    event inside this transaction. The three refusal families the route must
-    commit — paused org, unauthenticated / unparseable / non-actionable event,
-    and a replayed delivery — are caught HERE (not in the route) so the
-    transaction commits the recorded event; the route then answers after the
-    block.
+    event inside this transaction. The refusal families the route must commit —
+    paused org, unauthenticated / unparseable / non-actionable event, a
+    guardrail-blocked delivery and a replayed delivery — are caught HERE (not in
+    the route) so the transaction commits the recorded event; the route then
+    answers after the block.
     """
     trigger, org_id = await load_trigger_and_org_global(system_session, trigger_id, principal.organisation_id if principal else None)
     state.trigger = trigger
@@ -1677,15 +1715,26 @@ async def _receive_tracker_intake(
         await enforce_run_start_team_gate(session, principal, trigger.pipeline_id)
     await set_rls_execution_context(session)
 
+    # Parse inside the transaction: a non-object / malformed body must be
+    # recorded as a parse_failed event and committed, not raised pre-transaction.
+    try:
+        raw_payload = await _parse_tracker_payload(request)
+    except TrackerPayloadError as exc:
+        await _trigger_engine.record_tracker_refusal(
+            session,
+            trigger=trigger,
+            org_id=org_id,
+            raw_body=raw_body,
+            result=exc.validation_result,
+            reason=exc.reason,
+        )
+        state.refusal = exc
+        return
+    state.raw_payload = raw_payload
+
     try:
         if trigger.active:
             await ensure_triggers_resumable(session, org_id, trigger_id=trigger_id, trigger_type="webhook")
-        snapshot = await pipeline_snapshot.create_snapshot_from_live_graph(session, pipeline_id=trigger.pipeline_id, account_id=None)
-        if snapshot is None:
-            raise HTTPException(
-                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-                detail="Failed to create pipeline snapshot for tracker trigger",
-            )
         state.run, _event, _payload = await _trigger_engine.handle_tracker_event(
             session,
             trigger_id=trigger_id,
@@ -1694,7 +1743,7 @@ async def _receive_tracker_intake(
             headers=headers,
             raw_body=raw_body,
             raw_payload=raw_payload,
-            snapshot_id=snapshot.id,
+            create_snapshot=lambda: _create_tracker_snapshot(session, trigger.pipeline_id),
         )
     except TriggersPausedError:
         await write_paused_trigger_event(
@@ -1711,6 +1760,11 @@ async def _receive_tracker_intake(
         # The engine wrote the ``deduplicated`` event in this transaction;
         # catching here commits it, then the route answers ``duplicate``.
         state.duplicate = True
+    except GuardrailBlockedAtIntakeError as exc:
+        # The engine wrote the ``guardrail_blocked`` event and stored the raw
+        # payload in this transaction; catching here commits them, then the
+        # route answers 400 (reject-and-retry, never a false accept).
+        state.guardrail_block_detail = exc.detail
     except TrackerIntakeError as exc:
         # The engine wrote the refusal event (hmac_failed / parse_failed /
         # event_type_not_accepted) with its reason in this transaction.
@@ -1767,7 +1821,6 @@ async def _run_tracker_intake(
     provider: str,
     request: Request,
     raw_body: bytes,
-    raw_payload: dict[str, Any],
     headers: dict[str, str],
     state: _TrackerState,
 ) -> None:
@@ -1782,7 +1835,6 @@ async def _run_tracker_intake(
                 provider=provider,
                 request=request,
                 raw_body=raw_body,
-                raw_payload=raw_payload,
                 headers=headers,
                 state=state,
             )
@@ -1794,7 +1846,7 @@ async def _run_tracker_intake(
             trigger_id=trigger_id,
             org_id=state.org_id,
             raw_body=raw_body,
-            raw_payload=raw_payload,
+            raw_payload=state.raw_payload or {},
         )
         raise HTTPException(
             status_code=status.HTTP_429_TOO_MANY_REQUESTS,
@@ -1816,7 +1868,7 @@ async def _run_tracker_intake(
                 trigger_type="webhook",
                 payload_hash=sha256_hex(raw_body),
                 raw_body=raw_body,
-                raw_payload=raw_payload,
+                raw_payload=state.raw_payload or {},
             )
         raise HTTPException(
             status_code=status.HTTP_429_TOO_MANY_REQUESTS,
@@ -1829,7 +1881,7 @@ async def _run_tracker_intake(
             trigger_id=trigger_id,
             org_id=state.org_id,
             raw_body=raw_body,
-            raw_payload=raw_payload,
+            raw_payload=state.raw_payload or {},
         )
 
 
@@ -1847,6 +1899,10 @@ def _finish_tracker_intake(
     """
     if state.paused_ack is not None:
         return TrackerIntakeResponse(run_id=None, status="paused")
+    if state.guardrail_block_detail is not None:
+        # A block-action guardrail rejected the delivery at intake: no run, no
+        # dedup slot consumed — reject-and-retry with the generic path's 400.
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=state.guardrail_block_detail)
     if state.refusal is not None:
         raise HTTPException(status_code=state.refusal.status_code, detail=state.refusal.reason)
     if state.duplicate:
@@ -1918,7 +1974,6 @@ async def receive_tracker_event(
     non-actionable event; 401 on an authentication failure.
     """
     raw_body = await request.body()
-    raw_payload = await _parse_webhook_body(request)
     _require_system_engine(_CODE_TRACKER_RECEIVE)
     headers = dict(request.headers.items())
     state = _TrackerState()
@@ -1931,17 +1986,17 @@ async def receive_tracker_event(
         provider=provider,
         request=request,
         raw_body=raw_body,
-        raw_payload=raw_payload,
         headers=headers,
         state=state,
     )
 
     # Provenance promotion (mirrors receive_webhook, FAR-1516): a delivery that
-    # authenticated — a run was created, or an authenticated replayed delivery
-    # was deduplicated — is recorded as signature_verified rather than the
-    # default unauthenticated actor source. A refusal / paused ack carries no
-    # authenticated delivery, so it stays at the declared default.
-    if state.run is not None or state.duplicate:
+    # authenticated — a run was created, an authenticated replay was
+    # deduplicated, or a guardrail blocked an already-authenticated delivery —
+    # is recorded as signature_verified rather than the default unauthenticated
+    # actor source. A refusal / paused ack carries no authenticated delivery, so
+    # it stays at the declared default.
+    if state.run is not None or state.duplicate or state.guardrail_block_detail is not None:
         bind_audit_actor_source(request, "signature_verified")
 
     return _finish_tracker_intake(state, background_tasks)

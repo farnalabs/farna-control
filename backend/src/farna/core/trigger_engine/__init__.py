@@ -58,7 +58,7 @@ import json
 import logging
 import time
 import uuid
-from collections.abc import Mapping
+from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any, NoReturn
@@ -946,7 +946,10 @@ class TriggerEngine:
         # and row-loading semantics; detection is never reimplemented.
         post_guardrail_payload, dedup_hash, guardrail_results = await self._run_pre_trigger_guardrail(
             session,
-            delivery,
+            org_id=delivery.org_id,
+            trigger=delivery.trigger,
+            raw_payload=delivery.raw_payload,
+            raw_body=delivery.raw_body,
             payload_hash=payload_hash,
             is_replay=False,
         )
@@ -1116,7 +1119,7 @@ class TriggerEngine:
         headers: Mapping[str, str],
         raw_body: bytes,
         raw_payload: dict[str, Any],
-        snapshot_id: uuid.UUID,
+        create_snapshot: Callable[[], Awaitable[Any]],
     ) -> tuple[Run, TriggerEvent, dict[str, Any]]:
         """Validate a tracker delivery and start a run with its ticket id (FAR-2960).
 
@@ -1185,12 +1188,27 @@ class TriggerEngine:
                     headers=headers,
                     raw_body=raw_body,
                 )
+                # Pre-trigger guardrail pass (FAR-214) BEFORE mapping + dedup:
+                # a block-action guardrail rejects the delivery (recorded event,
+                # raw payload stored for replay, no dedup slot consumed) and a
+                # redact-action guardrail masks the payload before it is mapped,
+                # so tracker deliveries get the same intake-edge safety as the
+                # generic webhook path (FAR-2960 review).
+                post_guardrail_payload, _, guardrail_results = await self._run_pre_trigger_guardrail(
+                    session,
+                    org_id=org_id,
+                    trigger=trigger,
+                    raw_payload=raw_payload,
+                    raw_body=raw_body,
+                    payload_hash=raw_payload_hash,
+                    is_replay=False,
+                )
                 tracker_event: TrackerEvent = map_tracker_event(
                     provider=configured_provider,
                     config=cfg,
                     headers=headers,
                     raw_body=raw_body,
-                    raw_payload=raw_payload,
+                    raw_payload=post_guardrail_payload,
                 )
             except TrackerIntakeError as exc:
                 # The adapter's refusal is recorded with its own vocabulary value
@@ -1235,12 +1253,19 @@ class TriggerEngine:
 
             refs = [{"kind": tracker_event.ref_kind, "ref": tracker_event.work_item_ref, "source": "derived"}]
             work_item_id = canonical_work_item_id(org_id, tracker_event.ref_kind, tracker_event.work_item_ref)
+            # Create the snapshot only NOW — after the delivery authenticated,
+            # passed the guardrail, was not deduplicated, and cleared the
+            # concurrency cap. A refused, replayed or paused delivery never
+            # performs durable snapshot work (FAR-2960 review: the snapshot used
+            # to be created before authentication, and the refusal/duplicate
+            # transaction committed it).
+            snapshot = await create_snapshot()
             try:
                 run = await create_run(
                     session,
                     org_id=org_id,
                     pipeline_id=trigger.pipeline_id,
-                    snapshot_id=snapshot_id,
+                    snapshot_id=snapshot.id,
                     trigger_type="webhook",
                     input_payload=tracker_event.input_payload,
                     trigger_id=trigger.id,
@@ -1268,6 +1293,14 @@ class TriggerEngine:
                 result="accepted",
                 run_id=run.id,
                 trigger_type="webhook",
+            )
+            # Persist the pre-trigger guardrail evidence against the accepted
+            # event, mirroring the generic webhook path (FAR-214).
+            self._persist_pre_trigger_guardrail_evidence(
+                session,
+                org_id=org_id,
+                trigger_event_id=trigger_event.id,
+                guardrail_results=guardrail_results,
             )
             trigger.last_fired_at = datetime.now(UTC)
             _log.info(
@@ -1389,7 +1422,10 @@ class TriggerEngine:
             # canonical POST-guardrail hash feeds the post-guardrail events.
             post_guardrail_payload, payload_hash, guardrail_results = await self._run_pre_trigger_guardrail(
                 session,
-                delivery,
+                org_id=org_id,
+                trigger=trigger,
+                raw_payload=raw_payload,
+                raw_body=raw_body,
                 payload_hash=raw_body_hash,
                 is_replay=True,
             )
@@ -1884,6 +1920,35 @@ class TriggerEngine:
         await session.flush()
         return event
 
+    async def record_tracker_refusal(
+        self,
+        session: AsyncSession,
+        *,
+        trigger: Trigger,
+        org_id: uuid.UUID,
+        raw_body: bytes,
+        result: str,
+        reason: str,
+    ) -> TriggerEvent:
+        """Record a tracker refusal discovered at the route boundary.
+
+        The engine writes every refusal it detects in-transaction through
+        :meth:`_log_tracker_refusal`; a body that cannot even be parsed as a
+        JSON object is detected before the engine is reached, so the route
+        calls this with the raw body to persist the same ``webhook``
+        TriggerEvent (result ``parse_failed``) the engine would have written
+        (FAR-2960 review: an unparseable delivery must not be silently dropped
+        by returning the 400 before any event row is committed).
+        """
+        return await self._log_tracker_refusal(
+            session,
+            trigger=trigger,
+            org_id=org_id,
+            payload_hash=sha256_hex(raw_body),
+            result=result,
+            reason=reason,
+        )
+
     async def _log_tracker_refusal(
         self,
         session: AsyncSession,
@@ -1984,8 +2049,11 @@ class TriggerEngine:
     async def _run_pre_trigger_guardrail(
         self,
         session: AsyncSession,
-        delivery: _WebhookDelivery,
         *,
+        org_id: uuid.UUID,
+        trigger: Trigger,
+        raw_payload: dict[str, Any],
+        raw_body: bytes,
         payload_hash: str,
         is_replay: bool,
     ) -> tuple[dict[str, Any], str, list[Any]]:
@@ -1995,6 +2063,11 @@ class TriggerEngine:
         never block) records a ``guardrail_blocked`` TriggerEvent, stores the
         raw payload for replay, and raises ``GuardrailBlockedAtIntakeError``.
         The canonical POST-guardrail payload hash is the dedup key (FAR-214).
+
+        Takes the delivery primitives (not a ``_WebhookDelivery``) so the
+        tracker intake can reuse the SAME seam before mapping its event — the
+        guardrail boundary applies to every intake path, not just the generic
+        webhook (FAR-2960 review).
         """
         from farna.core.trigger_engine.pre_guardrail import (
             GuardrailBlockedAtIntakeError,
@@ -2004,23 +2077,23 @@ class TriggerEngine:
 
         outcome = await run_pre_trigger_guardrail_pass(
             session,
-            org_id=delivery.org_id,
-            pipeline_id=delivery.trigger.pipeline_id,
-            raw_payload=delivery.raw_payload,
+            org_id=org_id,
+            pipeline_id=trigger.pipeline_id,
+            raw_payload=raw_payload,
             detection_only=is_replay,
         )
         if outcome.blocked:
             block_event = await self._log_event(
                 session,
-                trigger=delivery.trigger,
-                org_id=delivery.org_id,
+                trigger=trigger,
+                org_id=org_id,
                 payload_hash=payload_hash,
                 result="guardrail_blocked",
                 error_detail=outcome.block_message[:2000],
             )
             self._persist_pre_trigger_guardrail_evidence(
                 session,
-                org_id=delivery.org_id,
+                org_id=org_id,
                 trigger_event_id=block_event.id,
                 guardrail_results=outcome.results,
             )
@@ -2030,9 +2103,9 @@ class TriggerEngine:
             await self._store_raw_payload(
                 session,
                 trigger_event_id=block_event.id,
-                raw_body=delivery.raw_body,
-                raw_payload=delivery.raw_payload,
-                org_id=delivery.org_id,
+                raw_body=raw_body,
+                raw_payload=raw_payload,
+                org_id=org_id,
             )
             raise GuardrailBlockedAtIntakeError(
                 outcome.block_message,
@@ -2042,16 +2115,16 @@ class TriggerEngine:
             _log.info(
                 "guardrails.pre_trigger replay detection evaluated=%d for trigger %s pipeline %s",
                 outcome.evaluated_count,
-                delivery.trigger.id,
-                delivery.trigger.pipeline_id,
+                trigger.id,
+                trigger.pipeline_id,
             )
         else:
             _log.info(
                 "guardrails.pre_trigger evaluated=%d redactions=%d for trigger %s pipeline %s",
                 outcome.evaluated_count,
                 len(outcome.redactions),
-                delivery.trigger.id,
-                delivery.trigger.pipeline_id,
+                trigger.id,
+                trigger.pipeline_id,
             )
         return outcome.payload, canonical_payload_hash(outcome.payload), outcome.results
 

@@ -156,7 +156,10 @@ async def _call(
     delivery: _Delivery,
     *,
     provider: str | None = None,
+    create_snapshot: AsyncMock | None = None,
 ) -> tuple[Any, TriggerEvent, dict[str, Any]]:
+    if create_snapshot is None:
+        create_snapshot = AsyncMock(return_value=_snapshot())
     return await engine.handle_tracker_event(
         session,
         trigger_id=trigger.id,
@@ -165,8 +168,19 @@ async def _call(
         headers=delivery.headers,
         raw_body=delivery.body,
         raw_payload=delivery.payload,
-        snapshot_id=_SNAPSHOT_ID,
+        create_snapshot=create_snapshot,
     )
+
+
+def _snapshot() -> MagicMock:
+    snapshot = MagicMock()
+    snapshot.id = _SNAPSHOT_ID
+    return snapshot
+
+
+def _fake_guardrail(session: Any, *, raw_payload: dict[str, Any], **_: Any) -> tuple[dict[str, Any], str, list[Any]]:
+    """Pass the delivery through unchanged (no configured guardrail fires)."""
+    return raw_payload, "canonical-hash", []
 
 
 @contextmanager
@@ -177,6 +191,7 @@ def _patched_engine(create_run: AsyncMock) -> Iterator[None]:
         patch.object(TriggerEngine, "_release_trigger_lock", new=AsyncMock()),
         patch.object(TriggerEngine, "_enforce_concurrency_limit", new=AsyncMock()),
         patch.object(TriggerEngine, "_resolve_webhook_hmac_secret", new=AsyncMock(return_value=_SECRET)),
+        patch.object(TriggerEngine, "_run_pre_trigger_guardrail", new=AsyncMock(side_effect=_fake_guardrail)),
         patch("farna.core.trigger_engine.create_run", new=create_run),
     ):
         yield
@@ -305,3 +320,79 @@ async def test_trigger_without_tracker_provider_is_refused_and_recorded() -> Non
     events = _added_events(session)
     assert len(events) == 1
     assert events[0].validation_result == "event_type_not_accepted"
+
+
+async def test_refused_delivery_does_not_create_snapshot() -> None:
+    """An unauthenticated delivery never performs durable snapshot work.
+
+    The snapshot used to be created before authentication, so a refusal commit
+    persisted it (FAR-2960 review). It is now created only after auth + dedup.
+    """
+    delivery = _github_delivery()
+    delivery.headers.pop("x-hub-signature-256")
+    trigger = _make_trigger("github")
+    session = _make_session(trigger)
+    create_run = AsyncMock()
+    create_snapshot = AsyncMock()
+
+    with _patched_engine(create_run), pytest.raises(TrackerAuthError):
+        await _call(TriggerEngine(), session, trigger, delivery, create_snapshot=create_snapshot)
+
+    create_run.assert_not_awaited()
+    create_snapshot.assert_not_awaited()
+
+
+async def test_replayed_delivery_does_not_create_snapshot() -> None:
+    """A deduplicated delivery never creates a snapshot."""
+    delivery = _github_delivery()
+    trigger = _make_trigger("github")
+    session = _make_session(trigger, dedup_exists=True)
+    create_run = AsyncMock()
+    create_snapshot = AsyncMock()
+
+    with _patched_engine(create_run), pytest.raises(DuplicateWebhookError):
+        await _call(TriggerEngine(), session, trigger, delivery, create_snapshot=create_snapshot)
+
+    create_run.assert_not_awaited()
+    create_snapshot.assert_not_awaited()
+
+
+async def test_accepted_delivery_creates_the_snapshot_once() -> None:
+    """An accepted delivery creates exactly one snapshot, after dedup."""
+    delivery = _github_delivery()
+    trigger = _make_trigger("github")
+    session = _make_session(trigger)
+    run = MagicMock()
+    run.id = uuid.uuid4()
+    create_run = AsyncMock(return_value=run)
+    create_snapshot = AsyncMock(return_value=_snapshot())
+
+    with _patched_engine(create_run):
+        await _call(TriggerEngine(), session, trigger, delivery, create_snapshot=create_snapshot)
+
+    create_snapshot.assert_awaited_once()
+    assert create_run.await_args.kwargs["snapshot_id"] == _SNAPSHOT_ID
+
+
+async def test_a_guardrail_block_refuses_before_dedup_and_snapshot() -> None:
+    """A block-action guardrail rejects the delivery before dedup and snapshot."""
+    from farna.core.trigger_engine.pre_guardrail import GuardrailBlockedAtIntakeError
+
+    delivery = _github_delivery()
+    trigger = _make_trigger("github")
+    session = _make_session(trigger)
+    create_run = AsyncMock()
+    create_snapshot = AsyncMock()
+
+    def _block(session: Any, *, raw_payload: dict[str, Any], **_: Any) -> tuple[dict[str, Any], str, list[Any]]:
+        raise GuardrailBlockedAtIntakeError("payload blocked at intake")
+
+    with (
+        _patched_engine(create_run),
+        patch.object(TriggerEngine, "_run_pre_trigger_guardrail", new=AsyncMock(side_effect=_block)),
+        pytest.raises(GuardrailBlockedAtIntakeError),
+    ):
+        await _call(TriggerEngine(), session, trigger, delivery, create_snapshot=create_snapshot)
+
+    create_run.assert_not_awaited()
+    create_snapshot.assert_not_awaited()

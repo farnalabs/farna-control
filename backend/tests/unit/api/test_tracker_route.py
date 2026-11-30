@@ -18,7 +18,8 @@ from sqlalchemy.exc import ProgrammingError
 
 from farna.api.routes import webhooks
 from farna.core.trigger_engine import DuplicateWebhookError, WorkItemRefsRequiredHTTPError
-from farna.core.trigger_engine.tracker_intake import TrackerAuthError
+from farna.core.trigger_engine.pre_guardrail import GuardrailBlockedAtIntakeError
+from farna.core.trigger_engine.tracker_intake import TrackerAuthError, TrackerPayloadError
 from farna.db.models.trigger import Trigger
 
 
@@ -37,6 +38,7 @@ async def _run_intake(
     org_id: uuid.UUID,
     engine: AsyncMock,
     resumable_error: Exception | None = None,
+    parse_error: Exception | None = None,
 ) -> tuple[webhooks._TrackerState, AsyncMock]:
     session = MagicMock()
     session.flush = AsyncMock()
@@ -45,6 +47,8 @@ async def _run_intake(
     snapshot.id = uuid.uuid4()
     state = webhooks._TrackerState()
     paused_writer = AsyncMock()
+    request = MagicMock()
+    request.json = AsyncMock(return_value={}) if parse_error is None else AsyncMock(side_effect=parse_error)
 
     patches = [
         patch("farna.api.routes.webhooks.load_trigger_and_org_global", new=AsyncMock(return_value=(trigger, org_id))),
@@ -68,9 +72,8 @@ async def _run_intake(
             principal=None,
             trigger_id=trigger.id,
             provider="github",
-            request=MagicMock(),
+            request=request,
             raw_body=b"{}",
-            raw_payload={},
             headers={},
             state=state,
         )
@@ -128,6 +131,41 @@ async def test_intake_sets_the_run_on_success() -> None:
     assert state.run is run
     assert state.refusal is None
     assert state.duplicate is False
+
+
+async def test_intake_records_a_parse_failure_in_the_transaction() -> None:
+    """A malformed body is recorded as a parse_failed event, not dropped.
+
+    The parse now runs INSIDE the transaction, so the refusal event commits and
+    the route answers 400 with the event log intact (FAR-2960 review).
+    """
+    recorder = AsyncMock()
+    with patch.object(webhooks._trigger_engine, "record_tracker_refusal", new=recorder):
+        state, _writer = await _run_intake(
+            trigger=_trigger(),
+            org_id=uuid.uuid4(),
+            engine=AsyncMock(),
+            parse_error=ValueError("not json"),
+        )
+
+    assert isinstance(state.refusal, TrackerPayloadError)
+    assert state.refusal.status_code == 400
+    assert state.run is None
+    recorder.assert_awaited_once()
+    assert recorder.call_args.kwargs["result"] == "parse_failed"
+
+
+async def test_intake_records_a_guardrail_block_so_it_commits() -> None:
+    """A pre-trigger guardrail block is caught in-transaction so it commits."""
+    state, _writer = await _run_intake(
+        trigger=_trigger(),
+        org_id=uuid.uuid4(),
+        engine=AsyncMock(side_effect=GuardrailBlockedAtIntakeError("blocked at intake")),
+    )
+
+    assert state.guardrail_block_detail == "blocked at intake"
+    assert state.run is None
+    assert state.refusal is None
 
 
 # ---------------------------------------------------------------------------
@@ -243,6 +281,18 @@ async def test_route_answers_422_without_dispatch_for_guardrail_blocked_run() ->
         await _call_route(_intake)
 
     assert excinfo.value.status_code == 422
+
+
+async def test_route_answers_400_for_an_intake_guardrail_block() -> None:
+    async def _intake(**kwargs: Any) -> None:
+        kwargs["state"].guardrail_block_detail = "blocked at intake"
+        kwargs["state"].org_id = uuid.uuid4()
+
+    with pytest.raises(webhooks.HTTPException) as excinfo:
+        await _call_route(_intake)
+
+    assert excinfo.value.status_code == 400
+    assert excinfo.value.detail == "blocked at intake"
 
 
 async def test_route_rerecords_required_refs_refusal() -> None:
