@@ -1,6 +1,6 @@
 import { formatApiError } from '../lib/api/formatError'
 import { decodeJwtPayload } from '../lib/jwt'
-import { createRouter, createWebHistory, type RouteMeta } from 'vue-router'
+import { createRouter, createWebHistory } from 'vue-router'
 import { getActivePinia } from 'pinia'
 import { getAccessToken } from '../lib/api/client'
 import { usePlanStore } from '../stores/planStore'
@@ -146,35 +146,8 @@ const SystemMapDetailView = () => import('../views/SystemMapDetailView.vue')
 const DeterminationView = () => import('../views/DeterminationView.vue')
 const LockedRouteView = () => import('../views/LockedRouteView.vue')
 
-/**
- * Move focus to the newly entered route's content.
- *
- * The page heading is the preferred target. A route that renders no
- * `[data-page-heading]` (a bare `/assistant`, for example) otherwise leaves
- * focus on the outgoing view's detached element, so the shell `<main>` carries
- * `tabindex="-1"` as the deterministic fallback: programmatically focusable,
- * never tab-reachable. Focusing a landmark rather than the heading is also
- * what keeps a skip-link target honest.
- */
-export function focusRouteContent() {
-  const target =
-    document.querySelector<HTMLElement>('[data-page-heading]') ??
-    document.querySelector<HTMLElement>('[data-main-landmark]')
-  if (target && document.activeElement !== target && !target.contains(document.activeElement)) {
-    target.focus({ preventScroll: true })
-  }
-}
-
-/**
- * The `document.title` for a navigated route.
- *
- * A route with neither a manifest `title` nor a breadcrumb label falls back to
- * the bare product name rather than repeating it as "<product> | <product>".
- */
-export function documentTitleFor(meta: RouteMeta): string {
-  const pageTitle = meta.title ?? meta.breadcrumb
-  return pageTitle ? `${pageTitle} | Farna Control` : 'Farna Control'
-}
+import { documentTitleFor, focusRouteContent } from './pageMeta'
+export { documentTitleFor, focusRouteContent }
 
 const router = createRouter({
   history: createWebHistory(),
@@ -1242,7 +1215,7 @@ export function noteNavigationStarted(to: { fullPath: string }): void {
   _chunkRetryTarget = to.fullPath
 }
 
-router.beforeEach(async (to) => {
+export async function routeTierGuard(to: RouteLocationTarget) {
   noteNavigationStarted(to)
   try {
     // FAR-535 demo auto-login: /demo never renders as a page. The guard owns
@@ -1303,7 +1276,9 @@ router.beforeEach(async (to) => {
     console.error('[router] navigation guard error:', err)
     return { name: 'dashboard' }
   }
-})
+}
+
+router.beforeEach(routeTierGuard)
 
 /**
  * FAR-2594: a route's lazy chunk can be missing even though the SPA itself is
