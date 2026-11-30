@@ -1716,6 +1716,57 @@ def test_presets_surface_the_hub_capability_map(client: TestClient) -> None:
     assert "bedrock" not in providers
 
 
+# ── FAR-1784: air-gap mode filters the provider preset catalogue ──────────
+
+
+def test_presets_off_are_unchanged(client: TestClient) -> None:
+    """Toggle OFF is byte-identical to the pre-FAR-1784 preset catalogue."""
+    from farna.core import air_gap
+    from farna.core.model_backend_hub import BASE_URL_CAPABLE_PROVIDERS
+    from farna.core.model_backend_presets import MODEL_BACKEND_PRESETS
+
+    with patch.object(air_gap, "is_air_gap_mode_enabled", return_value=False):
+        resp = client.get("/api/v1/model-backends/presets")
+    assert resp.status_code == 200
+    body = resp.json()
+    assert [item["provider"] for item in body["items"]] == [preset.provider for preset in MODEL_BACKEND_PRESETS]
+    assert set(body["base_url_providers"]) == set(BASE_URL_CAPABLE_PROVIDERS)
+
+
+def test_presets_on_are_filtered_to_air_gap_capable_providers(client: TestClient) -> None:
+    """Toggle ON hides cloud presets and cloud base-URL providers."""
+    from farna.core import air_gap
+    from farna.core.model_backend_hub import BASE_URL_CAPABLE_PROVIDERS
+
+    with patch.object(air_gap, "is_air_gap_mode_enabled", return_value=True):
+        resp = client.get("/api/v1/model-backends/presets")
+    assert resp.status_code == 200
+    body = resp.json()
+    providers = {item["provider"] for item in body["items"]}
+    assert providers <= air_gap.AIR_GAP_CAPABLE_MODEL_PROVIDERS
+    assert "openai" not in providers
+    assert "anthropic" not in providers
+    assert set(body["base_url_providers"]) == set(BASE_URL_CAPABLE_PROVIDERS) & set(air_gap.AIR_GAP_CAPABLE_MODEL_PROVIDERS)
+    assert "ollama" in body["base_url_providers"]
+    assert "vllm" in body["base_url_providers"]
+    assert "openai" not in body["base_url_providers"]
+    assert "anthropic" not in body["base_url_providers"]
+
+
+def test_air_gap_mode_does_not_mutate_the_provider_vocabulary(client: TestClient) -> None:
+    """Hiding a provider from the catalogue must never invalidate stored backends."""
+    from farna.api.routes import model_backends as model_backends_module
+    from farna.core import air_gap
+
+    before = set(model_backends_module._VALID_PROVIDERS)
+    with patch.object(air_gap, "is_air_gap_mode_enabled", return_value=True):
+        resp = client.get("/api/v1/model-backends/presets")
+    assert resp.status_code == 200
+    assert before == model_backends_module._VALID_PROVIDERS
+    assert "openai" in model_backends_module._VALID_PROVIDERS
+    assert "anthropic" in model_backends_module._VALID_PROVIDERS
+
+
 def test_update_endpoint_change_without_api_key_is_rejected(client: TestClient) -> None:
     """A stored key must never be sent to a new host without re-supplying it."""
     stub = _secrets_with({"api_key": "sk-ORG-SECRET"})
