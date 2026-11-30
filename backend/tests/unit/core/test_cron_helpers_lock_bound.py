@@ -135,6 +135,10 @@ class _OrgSession:
     def get_bind(self) -> MagicMock:
         return self._bind
 
+    def in_transaction(self) -> bool:
+        """``set_rls_*`` (the background grant) runs inside ``session.begin()``."""
+        return True
+
     async def __aenter__(self) -> Self:
         return self
 

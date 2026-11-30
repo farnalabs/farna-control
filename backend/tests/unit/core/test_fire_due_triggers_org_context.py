@@ -111,6 +111,11 @@ class _SeqSession:
         bind.dialect.name = "postgresql"
         return bind
 
+    def in_transaction(self) -> bool:
+        # The background grant (apply_background_grant -> set_rls_org) requires
+        # an active transaction; mirror a real session so the cron lane runs.
+        return True
+
     async def execute(self, stmt: Any, params: dict[str, Any] | None = None) -> MagicMock:
         rendered = str(stmt)
         self.executed.append(rendered)
