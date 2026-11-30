@@ -875,9 +875,12 @@ jobs:
         with:
           node-version: "26"
       - name: Download frontend coverage report (from the frontend job)
-        # A missing lcov is a NON-FATAL Sonar warning, never a job failure;
-        # `gh run download` inside an `if` keeps a missing artifact non-fatal
-        # without the banned continue-on-error setting.
+        # A missing lcov is FATAL here: without it Sonar imports no JS coverage,
+        # so JavaScript new-code coverage collapses and the quality gate fails
+        # for a reason that belongs to the FRONTEND job, not this one. Fail
+        # loudly and name the cause instead of letting it surface downstream in
+        # Sonar. `gh run download` inside an `if` keeps a missing artifact from
+        # aborting the step without the banned continue-on-error setting.
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
@@ -887,7 +890,8 @@ jobs:
           if gh run download "$RUN_ID" --repo "$REPO" --name frontend-coverage --dir frontend/coverage; then
             ls -l frontend/coverage/lcov.info
           else
-            echo "::warning::frontend-coverage artifact unavailable (the frontend job failed before producing coverage, or the artifact expired); Sonar will import no JS coverage for this run."
+            echo "::error::frontend-coverage artifact unavailable. The frontend job must produce coverage before Sonar can run: without frontend/coverage/lcov.info Sonar imports no JS coverage, which collapses new-code coverage and fails the SonarCloud quality gate for a reason that belongs to the frontend job, not this one."
+            exit 1
           fi
       - name: Install SonarScanner CLI
         env:
