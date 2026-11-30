@@ -461,4 +461,16 @@ describe('NodeCategoryEditor', () => {
     resolveSave!({ data: { id: '1' }, error: undefined })
     await flushPromises()
   })
+
+  it('labels the name and sort-order inputs for assistive technology', () => {
+    const wrapper = mount(NodeCategoryEditor, {
+      global: { plugins: [i18n] },
+    })
+
+    // FAR-366: both flagged inputs now carry :aria-label bound to the same i18n
+    // key as their Field label. Without the labels these attributes are absent,
+    // so this test fails on the pre-fix component.
+    expect(wrapper.find('input[type="text"]').attributes('aria-label')).toBe('Name')
+    expect(wrapper.find('input[type="number"]').attributes('aria-label')).toBe('Sort Order')
+  })
 })

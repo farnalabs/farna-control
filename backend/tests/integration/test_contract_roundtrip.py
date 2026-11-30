@@ -102,6 +102,10 @@ API_SOURCE_PREFIX = "backend/src/farna/api/"
 #: The OpenAPI path-item keys that name an operation.
 _OPENAPI_METHODS = frozenset({"get", "put", "post", "delete", "options", "head", "patch", "trace"})
 
+#: The single ``manual`` node of the pipeline the run-start samples execute. A
+#: manual node needs no agent, so the pipeline snapshots and starts as it is.
+_RUN_START_NODE_ID = "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb"
+
 #: The sample. Every entry must keep a response model AND a generated
 #: frontend type; ``test_sampled_routes_have_a_generated_frontend_type``
 #: enforces that, so a route that loses either drops out loudly.
@@ -194,6 +198,50 @@ SAMPLED_ROUTES: tuple[dict[str, Any], ...] = (
         "operation_id": "update_profile_api_v1_environment_profiles__profile_id__put",
         "request_json": {"description": "Updated by the contract round-trip"},
     },
+    # FAR-2910 changed these five run-starting handlers (the new-run team check).
+    # Each path names existing rows; ``seed`` says what ``_seed_run_start`` must
+    # create in the fresh org before the call.
+    {
+        "path": "/api/v1/runs/{run_id}/nodes/{node_id}/recover",
+        "method": "post",
+        "operation_id": "recover_run_node_api_v1_runs__run_id__nodes__node_id__recover_post",
+        "seed": "failed_run",
+        "request_json": {"input_data": {"result": "recovered by the contract round-trip"}},
+    },
+    {
+        "path": "/api/v1/runs/{run_id}/feedback",
+        "method": "post",
+        "operation_id": "create_feedback_api_v1_runs__run_id__feedback_post",
+        "expected_status": 201,
+        "seed": "run",
+        "request_json": {
+            "review_id": "contract-roundtrip",
+            "rejection_reason": "Recorded by the contract round-trip",
+            "producing_node_id": _RUN_START_NODE_ID,
+            "feedback_handler_type": "human",
+        },
+    },
+    {
+        "path": "/api/v1/variant-groups/{group_id}/run",
+        "method": "post",
+        "operation_id": "run_variant_api_v1_variant_groups__group_id__run_post",
+        "seed": "variant_group",
+        "request_json": {"input_payload": {"topic": "contract round-trip"}},
+    },
+    {
+        "path": "/api/v1/variant-groups/{group_id}/batch-run",
+        "method": "post",
+        "operation_id": "run_batch_api_v1_variant_groups__group_id__batch_run_post",
+        "seed": "variant_group",
+        "request_json": {"input_payload": {"topic": "contract round-trip"}},
+    },
+    {
+        "path": "/api/v1/variant-batches/{batch_id}/re-fire",
+        "method": "post",
+        "operation_id": "re_fire_batch_api_v1_variant_batches__batch_id__re_fire_post",
+        "seed": "variant_batch",
+        "no_request_body": True,
+    },
 )
 
 #: CONTRACT-ONLY samples: routes covered by the deterministic OpenAPI +
@@ -243,6 +291,25 @@ CONTRACT_SAMPLED_ROUTES: tuple[dict[str, str], ...] = (
         "operation_id": "get_system_map_overview_endpoint_api_v1_system_maps__map_id__overview_get",
     },
     {
+        "path": "/api/v1/pipelines",
+        "method": "post",
+        "operation_id": "create_pipeline_endpoint_api_v1_pipelines_post",
+    },
+    {
+        # FAR-2888 added the shared terminal_verdict save gate that these node
+        # conversions call. A live call needs a seeded pipeline + graph node, so
+        # the wire shape is pinned deterministically against ``PipelineGraphResponse``.
+        "path": "/api/v1/pipelines/{pipeline_id}/nodes/{node_id}/convert-to-agent",
+        "method": "post",
+        "operation_id": "convert_node_to_agent_endpoint_api_v1_pipelines__pipeline_id__nodes__node_id__convert_to_agent_post",
+    },
+    {
+        # Same gate, same seeded-state limitation as ``convert-to-agent``.
+        "path": "/api/v1/pipelines/{pipeline_id}/nodes/{node_id}/revert-to-manual",
+        "method": "post",
+        "operation_id": "revert_node_to_manual_endpoint_api_v1_pipelines__pipeline_id__nodes__node_id__revert_to_manual_post",
+    },
+    {
         # ADR 070 §4 changed both evidence reads (the parent-run boundary).
         # Deterministic-only: the list is a seeded run's evidence and the GET
         # names a row id, so a fixed sample validates the wire shape without a
@@ -265,6 +332,38 @@ CONTRACT_SAMPLED_ROUTES: tuple[dict[str, str], ...] = (
     },
 )
 
+#: REFUSAL samples: routes that carry NO success JSON body - they always refuse
+#: with a non-2xx status and declare only that status. There is no response
+#: model and no named generated frontend type to validate, so a full
+#: ``SAMPLE_PAYLOADS``/frontend-type case cannot express them. A round-trip
+#: "case" here is the deterministic assertion (see
+#: ``test_refusal_sampled_routes_declare_their_refusal_status``) that the route
+#: still exists with its expected operationId, still declares its documented
+#: refusal status, and still serves NO success (2xx) response. That keeps the
+#: ratchet honest for a refusal route whose handler changed: it cannot be
+#: silently dropped from coverage, and if it ever grows a success body the check
+#: fails and forces it into ``SAMPLED_ROUTES``/``CONTRACT_SAMPLED_ROUTES``.
+REFUSAL_SAMPLED_ROUTES: tuple[dict[str, str], ...] = (
+    {
+        "path": "/api/v1/admin/org",
+        "method": "delete",
+        "operation_id": "delete_org_immediate_api_v1_admin_org_delete",
+        "refusal_status": "403",
+    },
+    {
+        "path": "/api/v1/admin/org/deletion-confirm",
+        "method": "post",
+        "operation_id": "confirm_org_deletion_api_v1_admin_org_deletion_confirm_post",
+        "refusal_status": "403",
+    },
+    {
+        "path": "/api/v1/admin/org/deletion-request",
+        "method": "post",
+        "operation_id": "request_org_deletion_api_v1_admin_org_deletion_request_post",
+        "refusal_status": "403",
+    },
+)
+
 #: Every route id the ratchet considers covered, live or contract-only.
 ALL_SAMPLED_ROUTES: tuple[dict[str, str], ...] = SAMPLED_ROUTES + CONTRACT_SAMPLED_ROUTES
 
@@ -272,6 +371,35 @@ ALL_SAMPLED_ROUTES: tuple[dict[str, str], ...] = SAMPLED_ROUTES + CONTRACT_SAMPL
 #: OpenAPI check and the generated-frontend-type check so both contracts are
 #: exercised with the same deterministic shape (no database needed).
 SAMPLE_PAYLOADS: dict[str, Any] = {
+    # CONTRACT-ONLY samples for the FAR-2888 changed handlers. Payloads carry
+    # every required wire key; a created pipeline has no graph yet and the two
+    # node conversions return the graph they just rewrote, so empty lists are
+    # the honest minimal ``PipelineGraphResponse``.
+    "/api/v1/pipelines": {
+        "id": "00000000-0000-0000-0000-000000000030",
+        "organisation_id": "00000000-0000-0000-0000-000000000001",
+        "name": "Contract Roundtrip Pipeline",
+        "description": None,
+        "visibility": "private",
+        "max_concurrent_runs": 1,
+        "lock_wait_timeout_seconds": 30,
+        "node_timeout_seconds": 600,
+        "run_context_defaults": {},
+        # Defaulted fields the generated frontend type marks as required
+        # (openapi-typescript drops ``?`` for a field with an OpenAPI default).
+        "stale_run_timeout_minutes": 30,
+        "retry_policy": {},
+        "circuit_breaker_tripped": False,
+        "run_enabled": True,
+        "snapshot_count": 0,
+        "node_count": 0,
+        "connector_rebind_required": False,
+        "created_by": "00000000-0000-0000-0000-000000000002",
+        "created_at": "2026-01-02T03:04:05Z",
+        "updated_at": "2026-01-02T03:04:05Z",
+    },
+    "/api/v1/pipelines/{pipeline_id}/nodes/{node_id}/convert-to-agent": {"nodes": [], "edges": []},
+    "/api/v1/pipelines/{pipeline_id}/nodes/{node_id}/revert-to-manual": {"nodes": [], "edges": []},
     "/api/v1/me": {
         "user": {"username": "someone"},
         "org": {"org_id": "00000000-0000-0000-0000-000000000001", "org_name": "Org", "settings": {}},
@@ -439,6 +567,74 @@ SAMPLE_PAYLOADS: dict[str, Any] = {
         "nodes": [],
         "loop_configs": [],
         "bottlenecks": [],
+    },
+    "/api/v1/runs/{run_id}/nodes/{node_id}/recover": {
+        "run_id": "00000000-0000-0000-0000-000000000030",
+        "node_id": _RUN_START_NODE_ID,
+        "action": "replay",
+        "status": "running",
+    },
+    "/api/v1/runs/{run_id}/feedback": {
+        "id": "00000000-0000-0000-0000-000000000031",
+        "run_id": "00000000-0000-0000-0000-000000000030",
+        "review_id": "contract-roundtrip",
+        "rejected_by": "00000000-0000-0000-0000-000000000003",
+        "rejection_reason": "Recorded by the contract round-trip",
+        "feedback_status": "pending",
+        "feedback_handler_type": "human",
+        "eval_gap": None,
+        "correction_run_id": None,
+    },
+    "/api/v1/variant-groups/{group_id}/run": {
+        "run_id": "00000000-0000-0000-0000-000000000030",
+        "variant_name": "baseline",
+        "merged_payload": {"topic": "contract round-trip"},
+    },
+    "/api/v1/variant-groups/{group_id}/batch-run": {
+        "runs": [
+            {
+                "run_id": "00000000-0000-0000-0000-000000000030",
+                "variant_name": "baseline",
+                "merged_payload": {"topic": "contract round-trip"},
+            }
+        ],
+        "count": 1,
+        "batch_id": "00000000-0000-0000-0000-000000000032",
+        "has_evals": False,
+    },
+    # Populated nested rows, so both checkers reach the run and eval shapes (a
+    # freshly re-fired live batch has no eval results yet).
+    "/api/v1/variant-batches/{batch_id}/re-fire": {
+        "batch_id": "00000000-0000-0000-0000-000000000032",
+        "name": "baseline comparison",
+        "pipeline_id": "00000000-0000-0000-0000-000000000033",
+        "pipeline_name": None,
+        "status": "pending",
+        "created_at": "2026-01-02T03:04:05+00:00",
+        "updated_at": "2026-01-02T03:04:05+00:00",
+        "runs": [
+            {
+                "run_id": "00000000-0000-0000-0000-000000000030",
+                "variant_name": "baseline",
+                "snapshot_label": "00000000-0000-0000-0000-000000000034",
+                "input_label": None,
+                "run_status": "complete",
+                "pass_rate": 0.5,
+                "total_cost_usd": 0.25,
+                "total_tokens": 42,
+                "node_token_usage": {_RUN_START_NODE_ID: {"total_tokens": 42}},
+                "eval_results": [
+                    {
+                        "eval_id": "00000000-0000-0000-0000-000000000035",
+                        "node_id": None,
+                        "passed": True,
+                        "score": 1.0,
+                        "detail": None,
+                    }
+                ],
+                "node_outputs": None,
+            }
+        ],
     },
     # The evidence list is an array of ``EvidenceRowResponse``; the single read
     # carries one. A run/node-subject row is the case ADR 070 §4 bounds by its
@@ -990,7 +1186,8 @@ def api_inventory() -> list[ApiRoute]:
 
 
 def _covered_route_ids() -> set[str]:
-    return {f"{sample['method'].lower()} {sample['path']}" for sample in (*ALL_SAMPLED_ROUTES, *SHAPED_SAMPLED_ROUTES)}
+    """Route ids the ratchet treats as covered (live, contract-only, refusal, shaped)."""
+    return {f"{sample['method'].lower()} {sample['path']}" for sample in (*ALL_SAMPLED_ROUTES, *REFUSAL_SAMPLED_ROUTES, *SHAPED_SAMPLED_ROUTES)}
 
 
 def _load_roundtrip_baseline() -> set[str]:
@@ -1277,6 +1474,40 @@ def test_sampled_routes_validate_a_representative_payload() -> None:
         operation = app_schema["paths"][sample["path"]][sample["method"]]
         if _write_sample_missing_its_body(sample, operation):
             problems.append(f"{sample['path']}: the contract declares a request body, so the live sample needs a representative request payload")
+    assert not problems, "\n".join(problems)
+
+
+def test_refusal_sampled_routes_declare_their_refusal_status() -> None:
+    """A refusal route's round-trip case: it still refuses and serves no 2xx body.
+
+    These routes always raise a non-2xx refusal, so they have no response model
+    and no named generated frontend type to round-trip. The deterministic case
+    pins the parts of the contract that exist: the operation is present with its
+    declared operationId, it still declares the documented refusal status, and it
+    declares NO success (2xx) response. If a refusal route ever grows a success
+    body, this fails and forces it into ``SAMPLED_ROUTES``/``CONTRACT_SAMPLED_ROUTES``
+    so the new body is actually round-tripped.
+    """
+    from farna.api.main import app
+
+    app_schema = app.openapi()
+    problems: list[str] = []
+    for sample in REFUSAL_SAMPLED_ROUTES:
+        label = f"{sample['method'].upper()} {sample['path']}"
+        operation = app_schema["paths"].get(sample["path"], {}).get(sample["method"])
+        if operation is None:
+            problems.append(f"{label}: route missing from the OpenAPI schema")
+            continue
+        if operation.get("operationId") != sample["operation_id"]:
+            problems.append(f"{label}: operationId is {operation.get('operationId')!r}, the sample expects {sample['operation_id']!r}")
+            continue
+        responses = operation.get("responses", {})
+        if sample["refusal_status"] not in responses:
+            problems.append(f"{label}: refuses with {sample['refusal_status']} but that status is not declared")
+        success = sorted(code for code in responses if code.startswith("2"))
+        if success:
+            problems.append(f"{label}: now declares a success response {success}; give it a full round-trip case in SAMPLED_ROUTES or CONTRACT_SAMPLED_ROUTES")
+
     assert not problems, "\n".join(problems)
 
 
@@ -1704,7 +1935,7 @@ def test_changed_api_routes_are_covered_or_baselined() -> None:
 
     findings = ratchet_findings(api_inventory(), _covered_route_ids(), _load_roundtrip_baseline(), changed_handlers())
     message = "A route whose handler changed or was added has no contract round-trip case:\n  " + "\n  ".join(findings)
-    message += "\nAdd it to SAMPLED_ROUTES (a live case with a real payload) or CONTRACT_SAMPLED_ROUTES (deterministic-only). The baseline only covers routes that predate the mechanism and were not changed in this PR."
+    message += "\nAdd it to SAMPLED_ROUTES (a live case with a real payload), CONTRACT_SAMPLED_ROUTES (deterministic-only), or REFUSAL_SAMPLED_ROUTES (a route that always refuses and serves no success body). The baseline only covers routes that predate the mechanism and were not changed in this PR."
     assert not findings, message
 
 
@@ -1752,9 +1983,89 @@ async def _seed_template_primitive(engine: Any, org_id: uuid.UUID, account_id: u
         return primitive.id
 
 
+@pytest.fixture
+def accepting_run_dispatch() -> Generator[None, None, None]:
+    """Stub run dispatch (no Redis/SAQ here) with the accepted-job result.
+
+    Node recovery unpacks the dispatch result, so a bare mock is not enough.
+    """
+    with patch("farna.api.routes.runs.dispatch_run", new=AsyncMock(return_value=("enqueued", "contract-job"))):
+        yield
+
+
+async def _seed_run_start(
+    seed: str,
+    url: str,
+    client: AsyncClient,
+    db_engine: Any,
+    org_id: uuid.UUID,
+    account_id: uuid.UUID,
+    headers: dict[str, str],
+) -> str:
+    """Create the rows a run-start sample's path names, and fill the path in.
+
+    Only the pipeline (and the failed status a recovery needs) is written
+    directly. The run, its snapshot, the variant group and the source batch all
+    come from the real API, so each row has the shape production gives it.
+    """
+    pipeline_id = uuid.uuid4()
+    name = f"contract-run-start-{pipeline_id.hex[:8]}"
+    async with db_engine.connect() as conn, conn.begin():
+        await conn.execute(
+            text(
+                "INSERT INTO pipelines (id, organisation_id, name, account_id, "
+                "max_concurrent_runs, lock_wait_timeout_seconds, node_timeout_seconds, "
+                "run_context_defaults, graph_nodes_json, default_autonomy_level, visibility) "
+                "VALUES (:id, :oid, :name, :uid, 50, 120, 300, "
+                "'{}'::json, (:graph)::json, 'manual_approval', 'org')",
+            ),
+            {
+                "id": str(pipeline_id),
+                "oid": str(org_id),
+                "name": name,
+                "uid": str(account_id),
+                "graph": json.dumps([{"id": _RUN_START_NODE_ID, "node_type": "manual", "position": {"x": 0, "y": 0}}]),
+            },
+        )
+
+    triggered = await client.post("/api/v1/runs", json={"pipeline_id": str(pipeline_id)}, headers=headers)
+    assert triggered.status_code == 202, f"seed POST /api/v1/runs -> {triggered.status_code}: {triggered.text}"
+    run_id = triggered.json()["run_id"]
+    if seed == "run":
+        return url.replace("{run_id}", run_id)
+    if seed == "failed_run":
+        async with db_engine.connect() as conn, conn.begin():
+            await conn.execute(text("UPDATE runs SET status = 'failed', completed_at = now() WHERE id = :id"), {"id": run_id})
+        return url.replace("{run_id}", run_id).replace("{node_id}", _RUN_START_NODE_ID)
+
+    async with db_engine.connect() as conn:
+        snapshot_id = (await conn.execute(text("SELECT snapshot_id FROM runs WHERE id = :id"), {"id": run_id})).scalar_one()
+    group = await client.post(
+        "/api/v1/variant-groups",
+        json={
+            "pipeline_id": str(pipeline_id),
+            "name": name,
+            "variants": [{"snapshot_id": str(snapshot_id), "name": "baseline"}],
+            # The quota counts the pipeline's pending runs, the seed run included.
+            "max_concurrent_runs": 50,
+        },
+        headers=headers,
+    )
+    assert group.status_code == 201, f"seed POST /api/v1/variant-groups -> {group.status_code}: {group.text}"
+    group_id = group.json()["id"]
+    if seed == "variant_group":
+        return url.replace("{group_id}", group_id)
+
+    assert seed == "variant_batch", f"unknown seed {seed!r}"
+    fired = await client.post(f"/api/v1/variant-groups/{group_id}/batch-run", json={"input_payload": {}}, headers=headers)
+    assert fired.status_code == 200, f"seed batch-run -> {fired.status_code}: {fired.text}"
+    return url.replace("{batch_id}", fired.json()["batch_id"])
+
+
 @pytest.mark.parametrize("sample", SAMPLED_ROUTES, ids=[route["operation_id"] for route in SAMPLED_ROUTES])
 async def test_live_response_matches_openapi_and_generated_type(
     sample: dict[str, Any],
+    accepting_run_dispatch: None,
     integration_client: AsyncClient,
     test_org: uuid.UUID,
     test_user: uuid.UUID,
@@ -1792,6 +2103,8 @@ async def test_live_response_matches_openapi_and_generated_type(
         )
         assert seeded.status_code == 201, f"seed POST /api/v1/environment-profiles -> {seeded.status_code}: {seeded.text}"
         url = url.replace("{profile_id}", seeded.json()["id"])
+    if "seed" in sample:
+        url = await _seed_run_start(sample["seed"], url, integration_client, db_engine, org_id, account_id, headers)
     if sample["method"] == "get":
         response = await integration_client.get(url, headers=headers, params=sample.get("params"))
     else:

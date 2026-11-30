@@ -1,8 +1,10 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { mount } from '@vue/test-utils'
+import { createI18n } from 'vue-i18n'
 import { nextTick } from 'vue'
 import SsoProviderForm from '../components/SsoProviderForm.vue'
 import type { SsoFormState, SsoPresetInfo } from '../components/SsoProviderForm.vue'
+import enUS from '../locales/en-US.js'
 
 const SelectStub = {
   name: 'Select',
@@ -385,5 +387,42 @@ describe('SsoProviderForm — domain input keyboard and validation (FAR-974 #3/#
     const emitted = wrapper.emitted('update:data')!
     const lastEmit = emitted[emitted.length - 1][0] as SsoFormState
     expect(lastEmit.allowed_domains).toEqual(['corp.com'])
+  })
+})
+
+describe('SsoProviderForm — accessible names (FAR-366 a11y)', () => {
+  const i18n = createI18n({ legacy: false, locale: 'en-US', messages: { 'en-US': enUS } })
+
+  it('gives each OIDC text input an aria-label matching its visible field label', async () => {
+    const wrapper = mountForm(makeData({ provider_type: 'oidc', preset: 'custom' }))
+    await nextTick()
+
+    const expected: Record<string, string> = {
+      '#ssoproviderform-field-9': i18n.global.t('components.SsoProviderForm.name'),
+      '#ssoproviderform-field-8': i18n.global.t('components.SsoProviderForm.client_id'),
+      '#ssoproviderform-field-7': i18n.global.t('components.SsoProviderForm.client_secret'),
+      '#ssoproviderform-field-6': i18n.global.t('components.SsoProviderForm.discovery_url'),
+      '#ssoproviderform-field-5': i18n.global.t('components.SsoProviderForm.scopes'),
+    }
+    for (const [selector, label] of Object.entries(expected)) {
+      const control = wrapper.find(selector)
+      expect(control.exists(), selector).toBe(true)
+      expect(control.attributes('aria-label'), selector).toBe(label)
+    }
+  })
+
+  it('gives each SAML text input an aria-label matching its visible field label', async () => {
+    const wrapper = mountForm(makeData({ provider_type: 'saml' }))
+    await nextTick()
+
+    const expected: Record<string, string> = {
+      '#ssoproviderform-field-4': i18n.global.t('components.SsoProviderForm.metadata_url'),
+      '#ssoproviderform-field-2': i18n.global.t('components.SsoProviderForm.entity_id'),
+    }
+    for (const [selector, label] of Object.entries(expected)) {
+      const control = wrapper.find(selector)
+      expect(control.exists(), selector).toBe(true)
+      expect(control.attributes('aria-label'), selector).toBe(label)
+    }
   })
 })

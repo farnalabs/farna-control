@@ -164,7 +164,7 @@ logger = logging.getLogger(__name__)
 
 
 class _TaskGroupSessionManager(Protocol):
-    """FastMCP session-manager surface used by the application lifespan."""
+    """MCPServer session-manager surface used by the application lifespan."""
 
     _task_group: anyio.abc.TaskGroup | None
 
@@ -1110,11 +1110,11 @@ async def _start_background_tasks(settings: Settings) -> dict[str, Any]:
     # context, so on Postgres every batch silently matched zero rows — a
     # duplicated no-op.
 
-    # Start MCP task group so FastMCP's _handle_stateless_request can use tg.start().
+    # Start MCP task group so MCPServer's _handle_stateless_request can use tg.start().
     from farna.api.mcp_server import mcp
 
     mcp_tg = await anyio.create_task_group().__aenter__()
-    # FastMCP annotates this private integration slot as None despite assigning a TaskGroup at runtime.
+    # MCPServer annotates this private integration slot as None despite assigning a TaskGroup at runtime.
     session_manager = cast("_TaskGroupSessionManager", mcp.session_manager)
     session_manager._task_group = mcp_tg
 

@@ -55,6 +55,21 @@ describe('canonical pipeline graph schema', () => {
     expect(parsed.target_port).toBe('in')
   })
 
+  it('accepts edge retry and on_failure_target fields on a canonical edge', () => {
+    // The backend GET emits both keys on every edge (even null), and the
+    // strict schema rejects unknown keys, so a missing entry broke every save.
+    const retryEdge = { ...edge, retry: { max_attempts: 2, backoff: 1 } }
+    const compensationEdge = { ...edge, id: '00000000-0000-0000-0000-000000000004', on_failure_target: TARGET_ID }
+    const parsed = validateCanonicalGraph({ nodes: [node], edges: [retryEdge, compensationEdge] })
+
+    expect(parsed.edges[0].retry).toEqual({ max_attempts: 2, backoff: 1 })
+    expect(parsed.edges[1].on_failure_target).toBe(TARGET_ID)
+
+    // The allowlist is still strict: an unknown edge key must throw.
+    const unknownEdge = safeValidateCanonicalGraph({ nodes: [node], edges: [{ ...edge, rawEdge: true }] })
+    expect(unknownEdge.success).toBe(false)
+  })
+
   it('rejects unknown graph fields instead of silently dropping them', () => {
     const result = safeValidateCanonicalGraph({
       nodes: [{ ...node, rawNodes: [] }],
@@ -106,5 +121,29 @@ describe('canonical pipeline graph schema', () => {
 
     expect(parsed.nodes).toHaveLength(1)
     expect(parsed.edges).toHaveLength(1)
+  })
+
+  it('labels a node with a non-string id by its index instead of stringifying it', () => {
+    const result = safeValidateCanonicalGraph({
+      nodes: [{ id: 42, position: { x: 0, y: 0 }, rawNodes: [] }],
+      edges: [],
+    })
+
+    expect(result.success).toBe(false)
+    if (!result.success) {
+      expect(result.error.message).toContain('Node #0 contains unknown fields')
+    }
+  })
+
+  it('labels an edge with a non-string id by its index instead of "[object Object]"', () => {
+    const result = safeValidateCanonicalGraph({
+      nodes: [],
+      edges: [{ id: { nested: true }, source_node_id: NODE_ID, target_node_id: TARGET_ID, edge_type: 'normal', rawEdges: [] }],
+    })
+
+    expect(result.success).toBe(false)
+    if (!result.success) {
+      expect(result.error.message).toContain('Edge #0 contains unknown fields')
+    }
   })
 })

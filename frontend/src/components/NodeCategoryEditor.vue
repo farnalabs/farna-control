@@ -4,6 +4,7 @@
       <Input
         v-model="form.name"
         type="text"
+        :aria-label="$t('components.NodeCategoryEditor.name')"
         class="w-full rounded-lg border border-input bg-background px-3 py-2 text-sm ring-offset-background focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
         :placeholder="$t('components.NodeCategoryEditor.eg_llm_call_connector_read')"
       />
@@ -60,6 +61,7 @@
         v-model.number="form.sort_order"
         type="number"
         min="0"
+        :aria-label="$t('components.NodeCategoryEditor.sort_order')"
         class="w-full rounded-lg border border-input bg-background px-3 py-2 text-sm ring-offset-background focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
       />
     </Field>

@@ -43,6 +43,7 @@
                   type="text"
                   class="w-full rounded-lg border border-input bg-background px-3 py-2 text-sm"
                   :placeholder="$t('views.AdminConnectorsView.name_placeholder')"
+                  :aria-label="$t('views.AdminConnectorsView.name')"
                   data-testid="admin-connectors-name-input"
                 />
               </Field>
@@ -78,6 +79,7 @@
                   type="text"
                   class="w-full rounded-lg border border-input bg-background px-3 py-2 text-sm"
                   :placeholder="$t('views.AdminConnectorsView.description_placeholder')"
+                  :aria-label="$t('views.AdminConnectorsView.description')"
                   data-testid="admin-connectors-description-input"
                 />
               </Field>
@@ -251,6 +253,7 @@
                   v-model="formData.name"
                   type="text"
                   class="w-full rounded-lg border border-input bg-background px-3 py-2 text-sm"
+                  :aria-label="$t('views.AdminConnectorsView.name')"
                   data-testid="admin-connectors-edit-name"
                 />
               </Field>
@@ -261,6 +264,7 @@
                   v-model="formData.description"
                   type="text"
                   class="w-full rounded-lg border border-input bg-background px-3 py-2 text-sm"
+                  :aria-label="$t('views.AdminConnectorsView.description')"
                   data-testid="admin-connectors-edit-description"
                 />
               </Field>

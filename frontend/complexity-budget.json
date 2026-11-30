@@ -13,8 +13,7 @@
     "lines": 6811
   },
   "frontend/src/views/RunDetailView.vue": {
-    "lines": 2884,
-    "maxFunctionComplexity": 30
+    "lines": 2575
   },
   "frontend/src/views/SettingsTriggersView.vue": {
     "lines": 1327

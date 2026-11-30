@@ -1,0 +1,109 @@
+"""The FAR-2706 mutation gate's CI wiring, pinned.
+
+`scripts/run_diff_mutation.py` is only a control while the two workflows that
+invoke it stay wired the way the ticket specifies. Nothing in the unit suite
+reads them, so a rename, a flipped `continue-on-error`, a budget edit or a
+dropped module would silently disarm the gate while every script test stayed
+green. This module is the structural guard for that seam:
+
+* the diff gate's advisory-to-blocking switch must stay variable-gated and must
+  actually pass `--blocking`, so a run can never block (or fail to block) on a
+  hard-coded value;
+* the diff gate must still be triggered by the paths it claims to cover;
+* the weekly trend must run `--kill-rate` over exactly the modules the baseline
+  has floors for - a module that is scored but has no floor fails closed, and a
+  module with a floor that is not scored is a floor nobody checks.
+"""
+
+from __future__ import annotations
+
+import json
+import re
+from pathlib import Path
+
+REPO_ROOT = Path(__file__).resolve().parents[3]
+WORKFLOWS = REPO_ROOT / ".github" / "workflows"
+DIFF_WORKFLOW = WORKFLOWS / "mutation-diff.yml"
+WEEKLY_WORKFLOW = WORKFLOWS / "mutation-testing.yml"
+BASELINE = REPO_ROOT / "backend" / "tests" / "architecture" / "mutation_survivor_baseline.json"
+
+#: The modules the weekly job scores. Kept in sync with the workflow's
+#: ``--modules`` argument; ``test_every_scored_module_has_a_baseline_floor``
+#: checks the other half of the contract.
+WEEKLY_MODULES = ("farna.core.graph_validator", "farna.db.rls")
+
+
+def _workflow_text(path: Path) -> str:
+    assert path.is_file(), f"{path} is missing: the mutation gate has no workflow"
+    return path.read_text(encoding="utf-8")
+
+
+def _job_block(text: str, job: str) -> str:
+    """The lines of one jobs.<job> block, up to the next top-level job key."""
+    match = re.search(rf"^  {re.escape(job)}:\n(?P<body>(?:^ {{4}}.*\n|^\n)*)", text, re.MULTILINE)
+    assert match, f"jobs.{job} not found"
+    return match.group("body")
+
+
+def test_diff_gate_blocks_only_through_the_repository_variable():
+    """`continue-on-error` must be the variable expression, never a literal."""
+    job = _job_block(_workflow_text(DIFF_WORKFLOW), "mutation-diff")
+
+    assert "continue-on-error: ${{ vars.MUTATION_DIFF_BLOCKING != 'true' }}" in job
+
+
+def test_diff_gate_passes_blocking_from_the_repository_variable():
+    """A variable that is read but never forwarded would make the flip a no-op."""
+    text = _workflow_text(DIFF_WORKFLOW)
+
+    assert "BLOCKING: ${{ vars.MUTATION_DIFF_BLOCKING }}" in text
+    assert 'if [ "$BLOCKING" = "true" ]; then' in text
+    assert 'blocking_flag="--blocking"' in text
+    assert "$blocking_flag" in text
+
+
+def test_diff_gate_is_triggered_by_the_paths_it_claims_to_cover():
+    text = _workflow_text(DIFF_WORKFLOW)
+    pull_request = text[text.index("on:") : text.index("permissions:")]
+
+    for needed in (
+        '"backend/src/farna/**"',
+        '"backend/tests/architecture/mutation_survivor_baseline.json"',
+        '"backend/pyproject.toml"',
+        '"scripts/run_diff_mutation.py"',
+        '".github/workflows/mutation-diff.yml"',
+    ):
+        assert needed in pull_request, f"{needed} is missing from the pull_request path filter"
+
+
+def test_weekly_job_runs_kill_rate_over_exactly_the_scored_modules():
+    text = _workflow_text(WEEKLY_WORKFLOW)
+
+    assert "--kill-rate" in text
+    match = re.search(r'--modules\s+"(?P<modules>[^"]+)"', text)
+    assert match, "--modules argument not found in the weekly workflow"
+    assert tuple(module.strip() for module in match.group("modules").split(",")) == WEEKLY_MODULES
+
+
+def test_every_scored_module_has_a_baseline_floor():
+    """A scored module with no floor fails closed, so the two lists must agree."""
+    payload = json.loads(BASELINE.read_text(encoding="utf-8"))
+    floors = payload["kill_rate"]
+
+    assert set(WEEKLY_MODULES) == set(floors)
+
+
+def test_the_floors_are_just_under_their_measured_values():
+    """A floor far below the measurement would let a module lose a lot before alerting.
+
+    ``measured`` is the last full weekly run. When the suite improves, RAISE the
+    floor and update ``measured`` here in the same change: the test fails both
+    ways otherwise, which is the point - it is the ratchet's own ratchet.
+    """
+    floors = {module: entry["min_rate"] for module, entry in json.loads(BASELINE.read_text(encoding="utf-8"))["kill_rate"].items()}
+
+    measured = {"farna.core.graph_validator": 0.796, "farna.db.rls": 0.685}
+    for module, value in measured.items():
+        assert floors[module] <= value, f"{module}: floor {floors[module]} is above the measured {value}"
+        assert value - floors[module] <= 0.05, f"{module}: floor {floors[module]} is more than 5 points below the measured {value}"
+        assert f"{value}" in json.dumps(json.loads(BASELINE.read_text(encoding="utf-8"))["kill_rate"][module]["reason"])

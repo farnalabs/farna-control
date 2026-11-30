@@ -323,6 +323,10 @@ def test_create_from_template_returns_201(client: TestClient) -> None:
     assert data["agent_count"] == 1
     assert data["edge_count"] == 0
     mock_get.assert_awaited_once()
+    # FAR-2928: the lookup is clamped to the caller's organisation so a
+    # template is never materialised from another org by RLS alone.
+    assert mock_get.await_args is not None
+    assert mock_get.await_args.kwargs["org_id"] == _ORG_ID
     mock_create.assert_awaited_once()
 
 
@@ -648,12 +652,21 @@ def _live_field_template_content(*, triggers: list[dict[str, object]] | None = N
             },
         ],
         "edges": [
-            {"source_node_id": "connector", "target_node_id": "router", "edge_type": "conditional", "condition_expression": "status == 'ok'"},
+            {
+                "source_node_id": "connector",
+                "target_node_id": "router",
+                "edge_type": "conditional",
+                "condition_expression": "status == 'ok'",
+                # FAR-2927: failure policy must survive template materialisation.
+                "retry": {"max_attempts": 2, "backoff": 1.0, "on": ["error"]},
+            },
             {
                 "source_node_id": "hitl",
                 "target_node_id": "sandbox",
                 "edge_type": "normal",
                 "hitl_review_config": {"label": "Approve", "human_only": True},
+                # Names the template's "router" node; must be remapped.
+                "on_failure_target": "router",
             },
         ],
         "connector_type_refs": [],
@@ -683,7 +696,7 @@ def test_create_from_template_preserves_live_graph_fields(client: TestClient) ->
         patch("farna.api.routes.templates.get_template", new_callable=AsyncMock, return_value=template_prim),
         patch("farna.api.routes.templates.create_pipeline", new_callable=AsyncMock, return_value=mock_pipeline),
         patch("farna.core.library_service.install.resolve_connector_type", new=_connector_resolver(instance_id)),
-        patch("farna.api.routes.templates.find_connector_team_mismatches", new_callable=AsyncMock, return_value=[]),
+        patch("farna.api.routes._connector_team_gate.find_connector_team_mismatches", new_callable=AsyncMock, return_value=[]),
     ):
         resp = client.post(f"/api/v1/pipelines/from-template/{template_id}")
 
@@ -711,8 +724,12 @@ def test_create_from_template_preserves_live_graph_fields(client: TestClient) ->
     edges = [call.args[0] for call in client.mock_session.add.call_args_list if call.args and isinstance(call.args[0], PipelineEdge)]  # type: ignore[attr-defined]
     conditional = next(edge for edge in edges if edge.edge_type == "conditional")
     assert conditional.condition_expression == "status == 'ok'"
+    assert conditional.retry == {"max_attempts": 2, "backoff": 1.0, "on": ["error"]}
     gated = next(edge for edge in edges if edge.hitl_review_config)
     assert gated.hitl_review_config == {"label": "Approve", "human_only": True}
+    # FAR-2927: the compensation target is a node reference and is remapped onto
+    # the freshly materialised Router node id.
+    assert gated.on_failure_target == by_type["router"]["id"]
 
 
 def test_create_from_template_refuses_an_unresolvable_connector(client: TestClient) -> None:
@@ -752,7 +769,7 @@ def test_create_from_template_refuses_a_team_private_connector(client: TestClien
         patch("farna.api.routes.templates.get_template", new_callable=AsyncMock, return_value=template_prim),
         patch("farna.api.routes.templates.create_pipeline", new_callable=AsyncMock, return_value=mock_pipeline),
         patch("farna.core.library_service.install.resolve_connector_type", new=_connector_resolver(uuid.uuid4())),
-        patch("farna.api.routes.templates.find_connector_team_mismatches", new_callable=AsyncMock, return_value=[mismatch]),
+        patch("farna.api.routes._connector_team_gate.find_connector_team_mismatches", new_callable=AsyncMock, return_value=[mismatch]),
     ):
         resp = client.post(f"/api/v1/pipelines/from-template/{template_id}")
 

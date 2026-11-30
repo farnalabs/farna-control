@@ -8,7 +8,7 @@ split of that module (structural hardening). Nothing here is reimplemented:
 the decorators, signatures, defaults and docstrings are byte-identical.
 
 Registration: importing this module decorates the handlers with
-``@mcp.tool`` / ``@mcp.resource`` on the SAME ``FastMCP`` app instance created
+``@mcp.tool`` / ``@mcp.resource`` on the SAME ``MCPServer`` app instance created
 in ``farna.api.mcp_server``, so the advertised tool/resource schema is
 unchanged. ``mcp_server`` imports this module at the end of its own body,
 after ``mcp`` and the shared spine exist, and re-exports the names the rest
@@ -63,6 +63,7 @@ from farna.api.mcp_tools._patch_surface import (
     _log,
     _parse_uuid_param,
     _pipeline_owner_team_id,
+    _pipeline_team_gate,
     _run_owner_team_id,
     _session,
     _team_scoped_key_mismatch,
@@ -207,8 +208,10 @@ async def _create_manual_run(
     pipeline = await get_pipeline(s, pid, organisation_id=org_id)
     if pipeline is None:
         return None, None, {"error": "pipeline_not_found", "pipeline_id": pipeline_id}
-    if _team_scoped_key_mismatch(pipeline.owner_team_id):
-        return None, None, _team_scope_error("pipeline", pipeline_id)
+    # FAR-2910: the same team check as POST /runs, on the pipeline's current owner.
+    _, gate_denial = await _pipeline_team_gate(s, pid)
+    if gate_denial is not None:
+        return None, None, gate_denial
     snapshot = await create_snapshot_from_live_graph(s, pipeline_id=pid, account_id=uid)
     if snapshot is None:
         return None, None, {"error": "snapshot_failed", "pipeline_id": pipeline_id}

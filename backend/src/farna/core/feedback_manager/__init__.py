@@ -23,6 +23,7 @@ __all__ = [
     "ValidationError",
     "dispatch_reject_correction",
     "paginate_feedback_records",
+    "spawns_correction_run",
 ]
 
 import asyncio
@@ -101,6 +102,7 @@ from farna.core.feedback_manager.status import (  # noqa: F401
     _VALID_FEEDBACK_HANDLER_TYPES,
     CORRECTION_TERMINAL_STATUSES,
     VALID_STATUS_TRANSITIONS,
+    spawns_correction_run,
 )
 from farna.core.feedback_manager.status import (
     correction_guardrail_from as _correction_guardrail_from,
@@ -297,7 +299,7 @@ class FeedbackManager:
         self._session.add(record)
         await self._session.flush()
 
-        if feedback_handler_type in _AI_HANDLER_TYPES:
+        if spawns_correction_run(feedback_handler_type):
             await self.update_status(record.id, "correcting")
             await self.spawn_correction_run(record.id)
 
