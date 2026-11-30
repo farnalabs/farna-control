@@ -12,12 +12,14 @@ const apiState = vi.hoisted(() => ({
   ceilingError: undefined as Record<string, unknown> | undefined,
   ceilingReject: undefined as Error | undefined,
   costsGate: null as null | { promise: Promise<void>; release: () => void },
+  limitsGate: null as null | { promise: Promise<void>; release: () => void },
 }))
 
 vi.mock('../lib/api/client', () => ({
   api: {
     GET: vi.fn().mockImplementation(async (path: string) => {
        if (path === '/api/v1/admin/costs/limits') {
+         if (apiState.limitsGate) await apiState.limitsGate.promise
          return Promise.resolve({
             data: apiState.limitsOverride ?? {
               organisation_id: 'test-org',
@@ -85,6 +87,7 @@ describe('AdminSpendLimitsView', () => {
      apiState.costsOverride = undefined
      apiState.ceilingError = undefined
      apiState.costsGate = null
+     apiState.limitsGate = null
 
   })
 
@@ -309,6 +312,44 @@ describe('AdminSpendLimitsView', () => {
     await nextTick()
     expect(wrapper.find('[data-testid="admin-spend-limits-costs-loading"]').exists()).toBe(false)
     expect(wrapper.text()).toContain('$42.50')
+    wrapper.unmount()
+  })
+
+  it('announces the pending org-limits load as a busy status region off the live-region ancestor', async () => {
+    let release!: () => void
+    const promise = new Promise<void>((resolve) => { release = resolve })
+    apiState.limitsGate = { promise, release }
+
+    const pinia = createPinia()
+    setActivePinia(pinia)
+    const store = usePlanStore()
+    store.$patch({
+      features: { admin_spend_limits: true, admin_cost_controls: true },
+      currentTier: 'team',
+    })
+    const wrapper = mount(AdminSpendLimitsView, { global: { plugins: [pinia] } })
+    await nextTick()
+
+    const region = wrapper.find('[data-testid="admin-spend-limits-loading"]')
+    expect(region.exists()).toBe(true)
+    // The status role is carried by a native <output>; the wrapper must not be
+    // marked busy, or the pending-load announcement is deferred until it clears
+    // (and this wrapper unmounts instead of clearing).
+    expect(region.attributes('aria-busy')).toBeUndefined()
+    const live = region.find('output[aria-live="polite"]')
+    expect(live.exists()).toBe(true)
+    // aria-busy must sit on the skeleton it describes, never on the live
+    // region's ancestor.
+    expect(live.element.closest('[aria-busy="true"]')).toBeNull()
+    const skeleton = region.find('[aria-busy="true"]')
+    expect(skeleton.exists()).toBe(true)
+    expect(skeleton.element.tagName).toBe('DIV')
+
+    release()
+    apiState.limitsGate = null
+    await flushPromises()
+    await nextTick()
+    expect(wrapper.find('[data-testid="admin-spend-limits-loading"]').exists()).toBe(false)
     wrapper.unmount()
   })
 

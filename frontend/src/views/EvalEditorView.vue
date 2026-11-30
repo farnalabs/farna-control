@@ -1663,7 +1663,7 @@ function syncPipelineQuery() {
   if (current === next) return
   // The eval id belongs to the pipeline that carried it, so a pipeline change
   // drops it rather than leaving a stale id in a shareable URL.
-  replacePipelineQuery(next, undefined)
+  replacePipelineQuery(next)
 }
 
 /**
@@ -1723,7 +1723,7 @@ async function resolveLinkedEval(
     // never throws — so a missing eval simply has no data and is treated as
     // "nothing to preselect".
     const fetched = (data ?? null) as EvalDefinition | null
-    if (fetched && fetched.pipeline_id === pipelineId) return fetched
+    if (fetched?.pipeline_id === pipelineId) return fetched
   } catch {
     // Network-level failure only — treat as "no such eval".
   }

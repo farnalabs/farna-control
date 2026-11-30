@@ -125,18 +125,14 @@
              sr-only instructions and focus ring mirror the DataTable and
              PipelineListView scroll-region patterns so keyboard users can
              reach the right-hand columns when the table is wider than the
-             viewport. -->
+             viewport. A native <section> with aria-label is the region (Web:S6819);
+             Web:S6845 does not model scrollable containers, so the tabindex that
+             WCAG 2.1.1 / axe `scrollable-region-focusable` requires is kept and
+             the rule scoped below. -->
         <p id="dashboard-team-breakdown-scroll-instructions" class="sr-only">
           {{ $t('views.DashboardView.team_breakdown_scroll_instructions') }}
         </p>
-        <div
-          class="max-w-full overflow-x-auto overscroll-x-contain focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
-          role="region"
-          tabindex="0"
-          :aria-label="$t('views.DashboardView.team_breakdown_scroll_label')"
-          aria-describedby="dashboard-team-breakdown-scroll-instructions"
-          data-scroll="team-breakdown"
-        > <!-- NOSONAR: named, focusable scroll region preserves keyboard access to the wide table. -->
+        <section class="max-w-full overflow-x-auto overscroll-x-contain focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset" tabindex="0" :aria-label="$t('views.DashboardView.team_breakdown_scroll_label')" aria-describedby="dashboard-team-breakdown-scroll-instructions" data-scroll="team-breakdown"> <!-- NOSONAR: tabindex is required for WCAG 2.1.1 keyboard scrolling; Web:S6845 does not model scrollable containers. -->
         <table class="w-full min-w-max text-sm">
           <thead>
             <tr>
@@ -188,7 +184,7 @@
             </tr>
           </tbody>
         </table>
-        </div>
+        </section>
       </DataCard>
       <!-- Trend chart section -->
       <DataCard

@@ -266,7 +266,7 @@ async function loadData(): Promise<void> {
 }
 
 async function diffRevision(revisionId: string): Promise<void> {
-  if (!activeMap.value || !activeMap.value.published_revision_id) return
+  if (!activeMap.value?.published_revision_id) return
   actionError.value = null
   try {
     diffResult.value = await store.diffRevision(activeMap.value.id, revisionId, activeMap.value.published_revision_id)

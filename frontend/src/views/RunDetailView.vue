@@ -1608,8 +1608,7 @@ const prContext = computed<{ fullName: string; number: string; title: string | n
   const pr = payload.pull_request as Record<string, unknown> | null | undefined
   const fullName = typeof repo?.full_name === 'string' ? repo.full_name.trim() : ''
   if (!fullName) return null
-  const rawNumber = pr?.number
-  const number = rawNumber == null ? '' : typeof rawNumber === 'string' || typeof rawNumber === 'number' ? String(rawNumber).trim() : ''
+  const number = typeof pr?.number === 'string' || typeof pr?.number === 'number' ? String(pr?.number).trim() : ''
   const title = typeof pr?.title === 'string' && pr.title.trim() ? pr.title.trim() : null
   return { fullName, number, title }
 })
@@ -1747,8 +1746,8 @@ async function revealPrompt(nodeName: string) {
     if (err || !data) {
       if (typeof err === 'object' && err !== null && 'name' in err && (err as Record<string, unknown>).name === 'AbortError') throw err
       revealedPrompts.value = { ...revealedPrompts.value, [nodeName]: null }
-      const detail = (err as Record<string, unknown>)?.detail
-      const detailText = typeof detail === 'string' ? detail : detail == null ? '' : JSON.stringify(detail)
+      const detail = (err as Record<string, unknown>)?.detail ?? ''
+      const detailText = typeof detail === 'string' ? detail : JSON.stringify(detail)
       error.value = `${t('views.RunDetailView.prompt_reveal_error')} ${detailText}`
       return
     }
