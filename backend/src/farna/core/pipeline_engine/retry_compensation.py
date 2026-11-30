@@ -29,7 +29,7 @@ from __future__ import annotations
 import json
 import re
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, Protocol
 
 from farna.core.pipeline_engine.idempotency import stable_idempotency_key
 from farna.core.retry_budget import RETRY_POLICY_MAX_RETRIES, retry_policy_max_retries
@@ -58,6 +58,7 @@ __all__ = [
     "node_retries_on",
     "parse_edge_retry",
     "parse_node_retry",
+    "reject_edge_retry_with_compensation",
     "resolve_backoff_schedule",
     "resolve_node_retry",
     "run_idempotency_key",
@@ -66,6 +67,7 @@ __all__ = [
     "validate_compensation_target_exists",
     "validate_edge_mutual_exclusion",
     "validate_edge_retry_config",
+    "validate_edge_retry_field",
     "validate_node_retry_config",
 ]
 
@@ -487,6 +489,42 @@ def edge_retry_and_compensation_conflict(edge: dict[str, Any]) -> bool:
     target, never both (design §4F). The GraphValidator emits a typed error.
     """
     return edge_retry_reattempts_source(edge) and edge_has_compensation(edge)
+
+
+class _RetryCompensationEdge(Protocol):
+    """Minimal edge shape the write-model retry/compensation guard reads."""
+
+    retry: dict[str, Any] | None
+    on_failure_target: str | None
+
+
+def validate_edge_retry_field(value: dict[str, Any] | None) -> dict[str, Any] | None:
+    """Field-validator body for an edge ``retry`` block on a write model.
+
+    Reuses :func:`parse_edge_retry` (the SAME shape the executor parses) so the
+    REST and CLI write models cannot drift from the runtime; a
+    ``RetryConfigError`` is a ``ValueError`` and surfaces as a clean 422. The
+    REST and CLI models both delegate here so the rule lives in one place.
+    """
+    if value is None:
+        return value
+    parse_edge_retry(value)
+    return value
+
+
+def reject_edge_retry_with_compensation[EdgeT: _RetryCompensationEdge](edge: EdgeT) -> EdgeT:
+    """Model-validator body: refuse an actionable retry plus a compensation target.
+
+    Delegates to the SAME predicate the GraphValidator and engine use
+    (:func:`edge_retry_and_compensation_conflict`) so a write model cannot refuse
+    a combination the engine accepts. An inert retry block (``max_attempts <= 1``
+    or empty ``on``) is not a conflict and must persist alongside
+    ``on_failure_target``. Returns the edge so a Pydantic ``mode="after"``
+    validator can return it directly.
+    """
+    if edge_retry_and_compensation_conflict({"retry": edge.retry, "on_failure_target": edge.on_failure_target}):
+        raise ValueError("'retry' and 'on_failure_target' are mutually exclusive on one edge")
+    return edge
 
 
 # ---------------------------------------------------------------------------

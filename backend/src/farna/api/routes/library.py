@@ -2684,7 +2684,8 @@ def _convert_template_edges(
 
     Source/target are mapped through ``node_id_map`` so human-readable
     template IDs become UUIDs. Every live graph-edge field the template
-    declares (conditional expression, HITL gate config, ports) is preserved.
+    declares (conditional expression, HITL gate config, retry block, ports,
+    compensation target) is preserved.
     """
     pipeline_edges: list[dict[str, Any]] = []
     for edge in edges:
@@ -2695,6 +2696,12 @@ def _convert_template_edges(
         pipeline_edge["source_node_id"] = node_id_map.get(old_source, old_source)
         pipeline_edge["target_node_id"] = node_id_map.get(old_target, old_target)
         pipeline_edge.setdefault("edge_type", "normal")
+        # FAR-2927: ``on_failure_target`` is a node reference too, so remap it
+        # onto the materialised ids like the endpoints. An unmapped value
+        # references a node outside the template and is left as-is.
+        failure_target = pipeline_edge.get("on_failure_target")
+        if isinstance(failure_target, str) and failure_target in node_id_map:
+            pipeline_edge["on_failure_target"] = node_id_map[failure_target]
         pipeline_edges.append(pipeline_edge)
     return pipeline_edges
 
@@ -2720,6 +2727,8 @@ def _add_pipeline_edges(
                 edge_type=edge_data["edge_type"],
                 condition_expression=edge_data.get("condition_expression"),
                 hitl_review_config=edge_data.get("hitl_review_config"),
+                retry=copy.deepcopy(edge_data.get("retry")),
+                on_failure_target=edge_data.get("on_failure_target"),
                 source_port=edge_data.get("source_port", "out"),
                 target_port=edge_data.get("target_port", "in"),
             )

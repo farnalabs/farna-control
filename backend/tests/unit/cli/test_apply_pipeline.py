@@ -15,12 +15,12 @@ import httpx
 import pytest
 import respx
 
-from farna.api.routes.pipelines import PipelineCreate, PipelineUpdate
+from farna.api.routes.pipelines import PipelineCreate, PipelineGraphEdge, PipelineUpdate
 from farna.cli.apply.executor import (
     PAGE_SIZE,
     ApplyExecutor,
 )
-from farna.cli.apply.loader import parse_apply_documents
+from farna.cli.apply.loader import ApplyLoadError, parse_apply_documents
 from tests.unit.cli.test_apply_executor import _backend_item, _mock_current, _schema_item
 
 CONFIG_TEXT = """
@@ -109,6 +109,7 @@ _MASKED_SECRET_GRAPH = {
 _AGENT_ID = "00000000-0000-0000-0000-0000000000ff"
 _AGENT_LIST_PARAMS = {"page": "1", "page_size": str(PAGE_SIZE)}
 _LIST_PARAMS = {"page": "1", "page_size": str(PAGE_SIZE)}
+_BACKENDS_LIST_PARAMS = {**_LIST_PARAMS, "include_in_dev": "true"}
 
 
 def _pipeline_item(name: str, pipeline_id: str, *, description: str | None = "Sample pipeline") -> dict:
@@ -457,6 +458,309 @@ class TestGraphSecretParity:
             report = executor.run(config, dry_run=True)
         updated = [e["name"] for e in report["updated"] if e["kind"] == "pipeline"]
         assert updated == ["sample"]
+
+
+_N1 = "00000000-0000-0000-0000-0000000000a1"
+_N2 = "00000000-0000-0000-0000-0000000000a2"
+_E1 = "00000000-0000-0000-0000-0000000000e1"
+_E2 = "00000000-0000-0000-0000-0000000000e2"
+
+# FAR-2927: an edge may carry EITHER a transition retry OR a compensation
+# target (never both), so the config exercises each new field on its own edge.
+_GRAPH_EDGE_FAILURE_CONFIG_TEXT = f"""
+api_version: farna.dev/v1
+entities:
+  pipelines:
+    - name: sample
+      description: Sample pipeline
+      max_concurrent_runs: 3
+      graph:
+        nodes:
+          - id: {_N1}
+            node_type: agent
+            agent: worker
+            label: Do work
+            position: {{x: 0, y: 0}}
+          - id: {_N2}
+            node_type: agent
+            agent: worker
+            label: Do more work
+            position: {{x: 100, y: 0}}
+        edges:
+          - id: {_E1}
+            source_node_id: {_N1}
+            target_node_id: {_N2}
+            edge_type: normal
+            retry: {{max_attempts: 2, backoff: 1.0, "on": [error]}}
+          - id: {_E2}
+            source_node_id: {_N2}
+            target_node_id: {_N1}
+            edge_type: normal
+            on_failure_target: {_N1}
+"""
+
+# An explicit ``retry: null`` is the default value but must still route through
+# the field validator, so the config pairs it with a plain edge.
+_GRAPH_EDGE_RETRY_NULL_CONFIG_TEXT = f"""
+api_version: farna.dev/v1
+entities:
+  pipelines:
+    - name: sample
+      description: Sample pipeline
+      max_concurrent_runs: 3
+      graph:
+        nodes:
+          - id: {_N1}
+            node_type: agent
+            agent: worker
+            label: Do work
+            position: {{x: 0, y: 0}}
+          - id: {_N2}
+            node_type: agent
+            agent: worker
+            label: Do more work
+            position: {{x: 100, y: 0}}
+        edges:
+          - id: {_E1}
+            source_node_id: {_N1}
+            target_node_id: {_N2}
+            edge_type: normal
+            retry: null
+"""
+
+# Both failure fields on ONE edge is the combination the model must refuse.
+_GRAPH_EDGE_BOTH_FAILURE_FIELDS_CONFIG_TEXT = f"""
+api_version: farna.dev/v1
+entities:
+  pipelines:
+    - name: sample
+      description: Sample pipeline
+      max_concurrent_runs: 3
+      graph:
+        nodes:
+          - id: {_N1}
+            node_type: agent
+            agent: worker
+            label: Do work
+            position: {{x: 0, y: 0}}
+          - id: {_N2}
+            node_type: agent
+            agent: worker
+            label: Do more work
+            position: {{x: 100, y: 0}}
+        edges:
+          - id: {_E1}
+            source_node_id: {_N1}
+            target_node_id: {_N2}
+            edge_type: normal
+            retry: {{max_attempts: 2, backoff: 1.0, "on": [error]}}
+            on_failure_target: {_N2}
+"""
+
+# An INERT retry (no actionable attempts/events) is not a conflict, so it is
+# accepted alongside a compensation target - the engine executes it.
+_GRAPH_EDGE_INERT_RETRY_WITH_TARGET_CONFIG_TEXT = f"""
+api_version: farna.dev/v1
+entities:
+  pipelines:
+    - name: sample
+      description: Sample pipeline
+      max_concurrent_runs: 3
+      graph:
+        nodes:
+          - id: {_N1}
+            node_type: agent
+            agent: worker
+            label: Do work
+            position: {{x: 0, y: 0}}
+          - id: {_N2}
+            node_type: agent
+            agent: worker
+            label: Do more work
+            position: {{x: 100, y: 0}}
+        edges:
+          - id: {_E1}
+            source_node_id: {_N1}
+            target_node_id: {_N2}
+            edge_type: normal
+            retry: {{max_attempts: 1}}
+            on_failure_target: {_N2}
+"""
+
+
+def _graph_payload_with_edge_failure(*, retry_max_attempts: int = 2) -> dict:
+    return {
+        "nodes": [
+            {"id": _N1, "node_type": "agent", "agent_id": _AGENT_ID, "label": "Do work", "position": {"x": 0, "y": 0}},
+            {"id": _N2, "node_type": "agent", "agent_id": _AGENT_ID, "label": "Do more work", "position": {"x": 100, "y": 0}},
+        ],
+        "edges": [
+            {
+                "id": _E1,
+                "source_node_id": _N1,
+                "target_node_id": _N2,
+                "edge_type": "normal",
+                "retry": {"max_attempts": retry_max_attempts, "backoff": 1.0, "on": ["error"]},
+                "on_failure_target": None,
+                "source_port": "out",
+                "target_port": "in",
+            },
+            {
+                "id": _E2,
+                "source_node_id": _N2,
+                "target_node_id": _N1,
+                "edge_type": "normal",
+                "retry": None,
+                "on_failure_target": _N1,
+                "source_port": "out",
+                "target_port": "in",
+            },
+        ],
+        "validation_issues": [],
+    }
+
+
+def _mock_pipeline_apply_routes(
+    pipelines: list[dict],
+    *,
+    agent_id: str = _AGENT_ID,
+    graphs: dict[str, dict] | None = None,
+    writes: bool = False,
+) -> dict[str, respx.Route]:
+    """Register ONLY the routes a pipeline-only apply actually calls.
+
+    ``_mock_current_with_pipelines`` also stubs the schema/backend write and
+    version routes; a pipeline-only config never touches them, so they are dead
+    stubs. The strict transport policy (FAR-2702) records every never-called
+    route as ``unused_route``, and the baseline that grandfathers those stubs in
+    the pre-existing tests is shrink-only - a NEW test cannot add them. Stubbing
+    the exact call set keeps a new test free of findings. ``writes`` adds the
+    create/patch routes only for a non-dry-run apply.
+    """
+    respx.get("https://api.test/api/v1/schemas", params=_LIST_PARAMS).respond(json={"items": [], "total": 0, "page": 1, "page_size": 100})
+    respx.get("https://api.test/api/v1/model-backends", params=_BACKENDS_LIST_PARAMS).respond(json={"items": [], "total": 0, "page": 1, "page_size": 100})
+    routes: dict[str, respx.Route] = {}
+    routes["pipelines_get"] = respx.get("https://api.test/api/v1/pipelines", params=_LIST_PARAMS).respond(json={"items": pipelines, "total": len(pipelines), "page": 1, "page_size": 100})
+    routes["agents_get"] = respx.get("https://api.test/api/v1/agents", params=_AGENT_LIST_PARAMS).respond(json={"items": [{"id": agent_id, "name": "worker"}], "total": 1, "page": 1, "page_size": 100})
+    for name, graph in (graphs or {}).items():
+        row = next(item for item in pipelines if item["name"] == name)
+        respx.get(f"https://api.test/api/v1/pipelines/{row['id']}/graph").respond(json=dict(graph))
+    if writes:
+        routes["pipelines_post"] = respx.post("https://api.test/api/v1/pipelines").mock(return_value=httpx.Response(201, json=_pipeline_item("sample", str(uuid.uuid4()))))
+        routes["pipeline_patch"] = respx.patch(re.compile(r"https://api\.test/api/v1/pipelines/[^/]+$")).mock(return_value=httpx.Response(200, json=_pipeline_item("sample", str(uuid.uuid4()))))
+    return routes
+
+
+class TestGraphEdgeFailurePolicy:
+    """FAR-2927: ``retry`` / ``on_failure_target`` are part of the managed graph.
+
+    Before the fields existed on ``ApplyGraphEdge`` the config was rejected at
+    load (``extra="forbid"``); once declared they must reach the write payload
+    AND participate in the drift hash, or an apply that never changed them
+    would drop them from the full-graph replace.
+    """
+
+    @respx.mock
+    def test_edge_failure_fields_round_trip_and_do_not_drift(self) -> None:
+        existing = dict(_pipeline_item("sample", "00000000-0000-0000-0000-0000000000aa"))
+        _mock_pipeline_apply_routes(
+            [existing],
+            graphs={"sample": _graph_payload_with_edge_failure()},
+        )
+        config = parse_apply_documents(_GRAPH_EDGE_FAILURE_CONFIG_TEXT)
+
+        # The declared config must round-trip the two new fields through the
+        # REAL API edge model (no schema duplication, no silent drop).
+        declared_edges = config.entities.pipelines[0].graph.edges
+        assert any(edge.retry == {"max_attempts": 2, "backoff": 1.0, "on": ["error"]} for edge in declared_edges)
+        assert any(edge.on_failure_target == _N1 for edge in declared_edges)
+
+        with httpx.Client() as client:
+            executor = ApplyExecutor("https://api.test", "key", client=client)
+            report = executor.run(config, dry_run=True)
+
+        unchanged = [e["name"] for e in report["unchanged"] if e["kind"] == "pipeline"]
+        assert unchanged == ["sample"]
+        assert not report["updated"]
+        # No PATCH route is registered for a dry run, so a stray write would
+        # surface as an unmatched request (the strict sentinel raises) rather
+        # than a silently-passing call against a dead stub.
+
+    @respx.mock
+    def test_a_retry_delta_still_drifts(self) -> None:
+        """Prove the field is actually hashed: a live retry difference drifts."""
+        existing = dict(_pipeline_item("sample", "00000000-0000-0000-0000-0000000000aa"))
+        _mock_pipeline_apply_routes(
+            [existing],
+            graphs={"sample": _graph_payload_with_edge_failure(retry_max_attempts=5)},
+        )
+        config = parse_apply_documents(_GRAPH_EDGE_FAILURE_CONFIG_TEXT)
+
+        with httpx.Client() as client:
+            executor = ApplyExecutor("https://api.test", "key", client=client)
+            report = executor.run(config, dry_run=True)
+
+        updated = [e["name"] for e in report["updated"] if e["kind"] == "pipeline"]
+        assert updated == ["sample"]
+
+    @respx.mock
+    @pytest.mark.transport_exempt_write_headers
+    def test_apply_writes_the_edge_failure_fields(self) -> None:
+        """A create applies a graph that carries both new fields.
+
+        The CLI apply executor sends no ``Idempotency-Key`` (a pre-existing
+        property of the whole apply suite, grandfather-claused throughout the
+        FAR-2702 baseline); the strict transport policy's write-header rule is
+        therefore opted out here rather than widening that shrink-only baseline
+        for a new test.
+        """
+        routes = _mock_pipeline_apply_routes([], writes=True)
+        config = parse_apply_documents(_GRAPH_EDGE_FAILURE_CONFIG_TEXT)
+        with httpx.Client() as client:
+            executor = ApplyExecutor("https://api.test", "key", client=client)
+            report = executor.run(config, dry_run=False)
+
+        assert not report["failed"]
+        patch_payload = json.loads(routes["pipeline_patch"].calls.last.request.content)
+        update = PipelineUpdate.model_validate(patch_payload)
+        assert update.graph_json is not None
+        edges = update.graph_json.edges
+        assert any(edge.retry is not None for edge in edges)
+        assert any(edge.on_failure_target == _N1 for edge in edges)
+
+    def test_explicit_null_retry_validates_and_round_trips(self) -> None:
+        """``retry: null`` is validated (no-op) and survives the API contract."""
+        config = parse_apply_documents(_GRAPH_EDGE_RETRY_NULL_CONFIG_TEXT)
+        declared = config.entities.pipelines[0].graph.edges
+        assert len(declared) == 1
+        edge = declared[0]
+        assert edge.retry is None
+        payload = edge.api_edge_payload()
+        assert payload["retry"] is None
+        # The payload is accepted by the REAL API edge model (contract round-trip),
+        # proving the empty retry is neither dropped nor coerced.
+        api_edge = PipelineGraphEdge.model_validate(payload)
+        assert api_edge.retry is None
+        assert api_edge.on_failure_target is None
+
+    def test_retry_and_compensation_target_together_are_rejected(self) -> None:
+        """An edge may not declare BOTH failure behaviours; load refuses it."""
+        with pytest.raises(ApplyLoadError, match="mutually exclusive"):
+            parse_apply_documents(_GRAPH_EDGE_BOTH_FAILURE_FIELDS_CONFIG_TEXT)
+
+    def test_inert_retry_with_compensation_target_is_accepted(self) -> None:
+        """An inert ``retry`` is not an actionable conflict, so load accepts it.
+
+        Only a retry with ``max_attempts > 1`` AND a non-empty ``on`` conflicts
+        with ``on_failure_target`` (the engine's own predicate); the config model
+        must not over-reject on bare presence.
+        """
+        config = parse_apply_documents(_GRAPH_EDGE_INERT_RETRY_WITH_TARGET_CONFIG_TEXT)
+        edges = config.entities.pipelines[0].graph.edges
+        assert len(edges) == 1
+        edge = edges[0]
+        assert edge.retry == {"max_attempts": 1}
+        assert edge.on_failure_target == _N2
 
 
 class TestGraphRefreshSecrets:

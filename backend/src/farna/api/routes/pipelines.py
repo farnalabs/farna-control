@@ -18,6 +18,7 @@ declarative and in-product surfaces serialise against each other.
 
 from __future__ import annotations
 
+import copy
 import json
 import logging
 import re
@@ -379,6 +380,8 @@ class GraphEdgeData:
     condition_expression: str | None
     hitl_review_config: dict[str, Any] | None
     hitl_review_config_present: bool
+    retry: dict[str, Any] | None
+    on_failure_target: str | None
     source_port: str = "out"
     target_port: str = "in"
 
@@ -393,6 +396,8 @@ def _edge_to_data(edge: PipelineGraphEdge) -> GraphEdgeData:
         condition_expression=edge.condition_expression,
         hitl_review_config=(edge.hitl_review_config.model_dump(mode="json") if edge.hitl_review_config is not None else None),
         hitl_review_config_present="hitl_review_config" in edge.model_fields_set,
+        retry=copy.deepcopy(edge.retry),
+        on_failure_target=edge.on_failure_target,
         source_port=edge.source_port,
         target_port=edge.target_port,
     )
@@ -407,6 +412,8 @@ def _edge_data_to_dict(edge: GraphEdgeData) -> dict[str, Any]:
         "condition_expression": edge.condition_expression,
         "hitl_review_config": edge.hitl_review_config,
         "hitl_review_config_present": edge.hitl_review_config_present,
+        "retry": edge.retry,
+        "on_failure_target": edge.on_failure_target,
         "source_port": edge.source_port,
         "target_port": edge.target_port,
     }
@@ -420,6 +427,8 @@ def _edge_data_to_validator(edge: GraphEdgeData) -> dict[str, Any]:
         "type": edge.edge_type,
         "condition_expression": edge.condition_expression,
         "hitl_review_config": edge.hitl_review_config,
+        "retry": edge.retry,
+        "on_failure_target": edge.on_failure_target,
         "source_port": edge.source_port,
         "target_port": edge.target_port,
     }
@@ -445,6 +454,13 @@ def _reject_graph_validation_issues(issues: list[Any]) -> None:
     derived requirement (``connector_binding_required_acl_operations``) means it
     fires on real customer input rather than on a key no producer ever wrote.
 
+    ``EDGE_RETRY_COMPENSATION_EXCLUSIVE`` and ``COMPENSATION_TARGET_NOT_FOUND``
+    (FAR-2927) are hard-blocking because the engine cannot execute either
+    shape: a failure is edge-retried OR routed to a compensation node (never
+    both), and an ``on_failure_target`` naming no node is a dangling edge. The
+    write model rejects both, so the validator issue is the save-time gate that
+    keeps a REST/MCP write from persisting an un-runnable graph.
+
     Everything else stays advisory on purpose: a pre-existing inactive connector
     or a legacy topology issue must not block an unrelated edit of a live
     pipeline (the editor surfaces those separately).
@@ -455,6 +471,8 @@ def _reject_graph_validation_issues(issues: list[Any]) -> None:
             "REDACT_CORRECT_BLOCKED",
             "HITL_REVIEW_DESCRIPTION_REQUIRED",
             "CONNECTOR_MISSING_OPERATIONS",
+            "EDGE_RETRY_COMPENSATION_EXCLUSIVE",
+            "COMPENSATION_TARGET_NOT_FOUND",
         ):
             raise HTTPException(
                 status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
@@ -2428,6 +2446,20 @@ class PipelineGraphEdge(BaseModel):
         max_length=500,
         description="JMESPath expression for conditional edge routing. Evaluated against pipeline state; if truthy, routes to target.",
     )
+    # FAR-2927: transition-edge retry (re-executes the source node) and
+    # ``on_failure_target`` (a compensation node) are persisted on the ORM and
+    # consumed by the retry/compensation wrapper, so the public write model must
+    # carry them rather than silently dropping them on every save. Mutually
+    # exclusive per failure - enforced below and again by the GraphValidator.
+    retry: dict[str, Any] | None = Field(
+        default=None,
+        description="Transition-edge retry block (max_attempts/backoff/on); re-executes the source node on the configured events.",
+    )
+    on_failure_target: str | None = Field(
+        default=None,
+        max_length=64,
+        description="Node id of the compensation node a failure of this edge's source routes to.",
+    )
     # FAR-416 (FAR-402 F1): port addressing. Defaults mirror the flat-state keys
     # used before ports existed, so legacy edges route identically.
     source_port: str = Field(
@@ -2438,6 +2470,21 @@ class PipelineGraphEdge(BaseModel):
         default="in",
         description="Input port on the target node this edge delivers into.",
     )
+
+    @field_validator("retry")
+    @classmethod
+    def _validate_retry(cls, value: dict[str, Any] | None) -> dict[str, Any] | None:
+        """Reject a malformed edge ``retry`` block using the engine's parser."""
+        from farna.core.pipeline_engine.retry_compensation import validate_edge_retry_field
+
+        return validate_edge_retry_field(value)
+
+    @model_validator(mode="after")
+    def _reject_retry_with_compensation(self) -> PipelineGraphEdge:
+        """An edge may not declare BOTH an actionable ``retry`` and a compensation target."""
+        from farna.core.pipeline_engine.retry_compensation import reject_edge_retry_with_compensation
+
+        return reject_edge_retry_with_compensation(self)
 
     model_config = {"from_attributes": True}
 
@@ -5561,6 +5608,8 @@ def _sub_graph_edges(edge_rows: Sequence[Any], node_ids: set[str]) -> list[dict[
             "edge_type": edge.edge_type,
             "condition_expression": edge.condition_expression,
             "hitl_review_config": edge.hitl_review_config,
+            "retry": copy.deepcopy(edge.retry),
+            "on_failure_target": edge.on_failure_target,
         }
         for edge in edge_rows
         if str(edge.source_node_id) in node_ids and str(edge.target_node_id) in node_ids
@@ -6540,6 +6589,8 @@ def _edge_row_to_validator(edge: Any) -> dict[str, Any]:
         "type": row["edge_type"],
         "condition_expression": row.get("condition_expression"),
         "hitl_review_config": row.get("hitl_review_config"),
+        "retry": row.get("retry"),
+        "on_failure_target": row.get("on_failure_target"),
         "source_port": row.get("source_port") or "out",
         "target_port": row.get("target_port") or "in",
     }
@@ -6985,6 +7036,8 @@ def _edge_to_dict(e: Any) -> dict[str, Any]:
         "edge_type": e.edge_type,
         "condition_expression": getattr(e, "condition_expression", None),
         "hitl_review_config": (dict(e.hitl_review_config) if isinstance(e.hitl_review_config, dict) else e.hitl_review_config),
+        "retry": copy.deepcopy(getattr(e, "retry", None)),
+        "on_failure_target": getattr(e, "on_failure_target", None),
         "hitl_review_config_present": True,
         "source_port": getattr(e, "source_port", "out"),
         "target_port": getattr(e, "target_port", "in"),
