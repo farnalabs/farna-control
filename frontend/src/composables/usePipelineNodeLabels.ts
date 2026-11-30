@@ -106,7 +106,10 @@ export function usePipelineNodeLabels() {
   /** Resolved label for a node, or null when it is unresolved/unknown. */
   function nodeLabel(pipelineId: string, nodeId: string): string | null {
     const label = labelsByPipeline.value[pipelineId]?.[nodeId]
-    return label ? label : null
+    // `||`, not `??`: a node with neither a label nor a node_type is cached as
+    // an empty string and must still resolve to null so the view shows the
+    // short id.
+    return label || null
   }
 
   /** True when the pipeline's graph could not be read (short id is shown). */
