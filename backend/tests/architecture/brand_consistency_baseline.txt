@@ -939,12 +939,25 @@ backend/tests/unit/db/test_migration_0370_redact_error_detail_tracebacks.py	2
 # instrument names are an internal series namespace (not brand copy), so the
 # dashboards, SLO rules, collector and their tests must spell them.
 backend/tests/architecture/test_dashboard_instruments.py	30
-backend/tests/unit/test_otel_bridge_instruments.py	49
+backend/tests/unit/test_otel_bridge_instruments.py	52
 configs/grafana/alerting/README.md	1
-configs/grafana/alerting/farnalabs-slo-alerts.yml	23
+configs/grafana/alerting/farnalabs-slo-alerts.yml	31
 configs/prometheus.yml	2
-docs/observability.md	35
+docs/observability.md	39
 backend/src/farna/core/cost_controller/finalize.py	13
-backend/src/farna/otel_bridge/export.py	28
+backend/src/farna/otel_bridge/export.py	27
 backend/src/farna/otel_bridge/handler.py	7
 configs/otel-collector.yml	6
+
+# Added by the FAR-2933 risk-tiered review entry: the frozen trust-header
+# provenance literal {"source": "modulo", ...}. This is an internal identifier,
+# not brand copy — the persisted-value migration plan deliberately KEPT the
+# builtin trust source as "modulo", and test_persisted_identifier_contract.py
+# pins that exact literal.
+backend/src/farna/core/library/risk_tiered_review.py	1
+
+# Retained internal identifiers that are not brand copy: ``.modulo.zip`` is the
+# accepted upload suffix (FAR-2702) and ``modulo_hitl_reviews_total`` is the
+# Prometheus metric named by the FAR-2704 HITL metric test.
+backend/tests/integration/test_contract_roundtrip.py	1
+backend/tests/unit/hitl_manager/test_hitl_manager.py	1
