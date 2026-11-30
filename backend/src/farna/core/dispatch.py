@@ -9,21 +9,19 @@ from __future__ import annotations
 import asyncio
 import logging
 import uuid
-from typing import TYPE_CHECKING, Any
+from typing import Any
 
 from redis.asyncio import Redis as AsyncRedis
 from saq.queue.redis import RedisQueue
 from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-if TYPE_CHECKING:
-    from farna.db.models.run import Run
-
 # FAR-2076: the retry budget lives in the zero-import leaf module
 # ``farna.core.retry_budget``. Only the enqueue-side adapter helper is needed
 # here; every other consumer imports from the leaf directly, so this module
 # deliberately does not re-export names it does not use.
 from farna.core.retry_budget import clamp_saq_retries
+from farna.db.models.run import Run
 from farna.db.sqlstates import is_row_lock_timeout
 from farna.settings import get_settings
 
@@ -741,9 +739,12 @@ async def _publish_ingestion_terminal_verdict(run: Run, org_id: uuid.UUID) -> No
 
         executor = PipelineExecutor(get_or_create_engine(get_settings()))
         await executor.publish_terminal_verdict(org_id=org_id, run_id=run.id, final_run=run)
-    except asyncio.CancelledError:
-        raise
     except Exception:
+        # ``asyncio.CancelledError`` derives from ``BaseException``, not
+        # ``Exception``, so a cancellation propagates un-swallowed without an
+        # explicit re-raise branch: the language guarantees the cancellation
+        # behaviour the ticket requires, not a redundant handler. Only ordinary
+        # errors are caught here and logged (never re-raised).
         _log.exception("dispatch_run: terminal verdict publish failed run=%s", run.id)
 
 
