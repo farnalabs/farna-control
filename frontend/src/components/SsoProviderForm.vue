@@ -192,9 +192,9 @@
       <output v-if="copySuccess" class="ml-2 text-xs text-primary-text" aria-live="polite" data-testid="sso-callback-url-copied">
         {{ $t('components.SsoProviderForm.copied') }}
       </output>
-      <span v-if="copyFailed" role="status" class="ml-2 text-xs text-destructive" data-testid="sso-callback-url-copy-failed">
+      <output v-if="copyFailed" class="ml-2 text-xs text-destructive" aria-live="polite" data-testid="sso-callback-url-copy-failed">
         {{ $t('components.SsoProviderForm.copy_failed') }}
-      </span>
+      </output>
     </div>
 
     <!-- Provisioning mode -->
