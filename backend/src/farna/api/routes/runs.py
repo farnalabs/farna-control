@@ -59,10 +59,12 @@ from farna.core.audit_coverage import audited
 from farna.core.cost_controller.breakdown.params import compute_run_warnings, compute_run_warnings_count
 from farna.core.dispatch import dispatch_run
 from farna.core.exceptions import (
+    DeploymentDrainError,
     OrgDeletedError,
     PipelineNotRunnableError,
     RateLimitConflictError,
     SnapshotLockNotAvailableError,
+    TriggersPausedError,
 )
 from farna.core.guardrails import GuardrailSummary
 from farna.core.guardrails.coverage import SeamCoverageStatement, parse_seam_coverage
@@ -1779,6 +1781,32 @@ async def _create_manual_run(
     return run
 
 
+def deployment_drain_http(exc: DeploymentDrainError) -> HTTPException:
+    """Map a deployment-drain refusal to its own 409 response.
+
+    The drain subclasses ``TriggersPausedError`` so existing background origins
+    keep handling it, but a REST caller must be told the drain is active rather
+    than that some organisation is paused (the drain carries no org).
+    """
+    return HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc))
+
+
+def triggers_paused_http(exc: TriggersPausedError) -> HTTPException:
+    """Map the org-wide pause refusal to its 409 response (FAR-1589).
+
+    Shared by the REST routes that catch the refusal inside their own
+    transaction (manual trigger, rerun, test trigger), so it matches the shared
+    ``@handle_db_errors`` arm instead of falling through to their local generic
+    500. ``DeploymentDrainError`` is a subclass and is mapped just before this
+    helper by ``deployment_drain_http``; background origins catch both via the
+    base type.
+    """
+    return HTTPException(
+        status_code=status.HTTP_409_CONFLICT,
+        detail=f"Cannot create run: triggers are paused for organisation {exc.org_id}",
+    )
+
+
 def _org_deleted_http(exc: OrgDeletedError) -> HTTPException:
     """Map an ``OrgDeletedError`` to 409 (deleted) or 404 (not found).
 
@@ -1902,6 +1930,12 @@ async def trigger_run(
             exc.state,
         )
         raise pipeline_not_runnable_http(exc) from None
+
+    except DeploymentDrainError as exc:
+        raise deployment_drain_http(exc) from None
+
+    except TriggersPausedError as exc:
+        raise triggers_paused_http(exc) from None
 
     except WorkItemRefsRequiredError as exc:
         # FAR-794 slice 2a: the pipeline declares work_item_refs_required and
@@ -2120,6 +2154,12 @@ async def trigger_rerun(
             exc.state,
         )
         raise pipeline_not_runnable_http(exc) from None
+
+    except DeploymentDrainError as exc:
+        raise deployment_drain_http(exc) from None
+
+    except TriggersPausedError as exc:
+        raise triggers_paused_http(exc) from None
 
     except WorkItemRefsRequiredError as exc:
         # FAR-794 slice 2a: the rerun copied the source payload server-side and

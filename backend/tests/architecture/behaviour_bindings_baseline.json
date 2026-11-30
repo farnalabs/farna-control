@@ -165,10 +165,6 @@
       "entry": "docs/product-map/build/dashboard.md",
       "reason": "behaviour text names no test; only code paths (or nothing) are cited"
     },
-    "deployment-drain-10": {
-      "entry": "docs/product-map/infra/deployment-drain.md",
-      "reason": "behaviour text names no test; only code paths (or nothing) are cited"
-    },
     "deployment-drain-11": {
       "entry": "docs/product-map/infra/deployment-drain.md",
       "reason": "behaviour text names no test; only code paths (or nothing) are cited"
@@ -1045,18 +1041,6 @@
       "entry": "docs/product-map/auth/saml-integration.md",
       "reason": "behaviour text cites a test artefact that does not resolve to a proving test"
     },
-    "schemas-01": {
-      "entry": "docs/product-map/schemas/schemas.md",
-      "reason": "behaviour text cites a test artefact that does not resolve to a proving test"
-    },
-    "schemas-02": {
-      "entry": "docs/product-map/schemas/schemas.md",
-      "reason": "behaviour text cites a test artefact that does not resolve to a proving test"
-    },
-    "schemas-06": {
-      "entry": "docs/product-map/schemas/schemas.md",
-      "reason": "behaviour text cites a test artefact that does not resolve to a proving test"
-    },
     "scim-provisioning-02": {
       "entry": "docs/product-map/auth/scim-provisioning.md",
       "reason": "behaviour text names no test; only code paths (or nothing) are cited"
@@ -1790,7 +1774,7 @@
     "backup-restore-01": "504b13275e9cad64",
     "backup-restore-02": "f52503affbca3545",
     "backup-restore-03": "fdaaa68e3334f44a",
-    "backup-restore-04": "03714be681eba6ea",
+    "backup-restore-04": "819c63dd2fb4fc60",
     "backup-restore-05": "87faa646c6ddb2cb",
     "backup-restore-06": "ac28a5ac33b851ae",
     "backup-restore-07": "47aeab2fc01dcc3f",
@@ -1898,7 +1882,7 @@
     "deployment-drain-07": "431976757673be85",
     "deployment-drain-08": "1991295d5c2ef620",
     "deployment-drain-09": "5fe98a26c5eab7d1",
-    "deployment-drain-10": "7cc8c117139077f5",
+    "deployment-drain-10": "d1745b6b36b2277f",
     "deployment-drain-11": "633e21cc8dabd583",
     "determination-01": "9a0bef87f79bfa01",
     "determination-02": "6489a8a6414ee0d5",
@@ -2450,7 +2434,7 @@
     "schemas-08": "8f225eaf16a3eac5",
     "schemas-09": "b2df93aefdba7cd7",
     "schemas-10": "b06f1cdcac966169",
-    "scim-provisioning-01": "daa638553f2c1fd0",
+    "scim-provisioning-01": "59ad2fff5befc255",
     "scim-provisioning-02": "2a2ef1b77fe68c8d",
     "scim-provisioning-03": "077a1d3866c23585",
     "scim-provisioning-04": "91ca13bc051feab7",

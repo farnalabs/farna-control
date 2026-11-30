@@ -10,7 +10,7 @@ the stale-entry check until the entry is removed from the baseline.
 A behaviour whose intended test genuinely does not exist is a real coverage gap, not a
 paperwork gap. Write the test and bind it; do not delete the behaviour.
 
-Bound today: 569 of 930 ticked behaviours (183 node, 144 feature, 242 module strength).
+Bound today: 573 of 930 ticked behaviours (185 node, 146 feature, 242 module strength).
 Weak bindings (module-only): 242. This count is ratcheted shrink-only in the baseline.
 
 ## docs/product-map/admin/org.md
@@ -609,8 +609,6 @@ Derived status: `partial`
 
 Derived status: `partial`
 
-- `deployment-drain-10` - The refusal is mapped to a typed outcome by the origins that catch it:
-  - why: behaviour text names no test; only code paths (or nothing) are cited
 - `deployment-drain-11` - The production deploy composes the control: it enters the drain before
   - why: behaviour text names no test; only code paths (or nothing) are cited
 
@@ -873,17 +871,6 @@ Derived status: `partial`
 - `system-maps-36` - The dashboard card's "Discover My System" control runs the real
   - why: behaviour text cites a test artefact that does not resolve to a proving test
 
-## docs/product-map/schemas/schemas.md
-
-Derived status: `partial`
-
-- `schemas-01` - A schema is created with a name that must be unique within the org – duplicate
-  - why: behaviour text cites a test artefact that does not resolve to a proving test
-- `schemas-02` - Create accepts an optional initial `definition_json`; a structurally-invalid
-  - why: behaviour text cites a test artefact that does not resolve to a proving test
-- `schemas-06` - Inference at `/api/v1/schemas/infer` builds a `definition_json` draft from a
-  - why: behaviour text cites a test artefact that does not resolve to a proving test
-
 ## docs/product-map/system/key-rotation.md
 
 Derived status: `partial`
@@ -988,7 +975,7 @@ Every clean binding is one of three strengths:
 - `feature` - a registered BDD feature file whose scenarios execute; scenario-level proof.
 - `module` - the test module as a whole; the weak form, tolerated while backfilling.
 
-Node: 183  Feature: 144  Module (weak): 242
+Node: 185  Feature: 146  Module (weak): 242
 
 ### Weak (module-only) bindings
 

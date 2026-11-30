@@ -271,15 +271,25 @@ def test_backup_include_secrets_copies_and_warns_loudly(tmp_path: Path) -> None:
     assert "--include-secrets" in result.output
 
 
-def test_backup_refuses_while_a_launcher_is_running(tmp_path: Path) -> None:
+def test_backup_refuses_while_a_mutating_holder_owns_the_data_dir(tmp_path: Path) -> None:
+    """A lock refusal fails the backup before any dump is taken (FAR-2942).
+
+    Only a MUTATING holder refuses a backup now: a serving launcher may be
+    accompanied (see ``test_backup.py::test_backup_runs_while_the_launcher_serves``
+    and ``test_supervisor.py::test_lock_lets_a_backup_acquire_accompany_a_serve_holder``),
+    because the dump is a logical pg_dump and a native install's database only
+    runs while its launcher does.
+    """
     data_dir = _seed_data_dir(tmp_path)
     dump_mock = MagicMock()
+    mutating_holder = "Refusing to start: data dir /data is locked by another launcher (holder PID 4242, mode 'restore'); the requested acquire (mode 'backup') is refused."
     with contextlib.ExitStack() as stack:
         stack.enter_context(patch("farna.cli.backup._run_pg_dump", dump_mock))
-        _enter_click_refusal(stack, _LOCK_REFUSAL)
+        _enter_click_refusal(stack, mutating_holder)
         result = CliRunner().invoke(cli, ["backup", "--data-dir", str(data_dir)], input="y\n")
     assert result.exit_code != 0
     assert "4242" in result.output
+    assert "mode 'restore'" in result.output
     assert dump_mock.called is False
 
 
@@ -497,6 +507,41 @@ def test_restore_refused_while_data_dir_is_locked(tmp_path: Path) -> None:
         result = CliRunner().invoke(cli, args, input="y\n")
     assert result.exit_code != 0
     assert "Restore complete" not in result.output
+
+
+@pytest.mark.skipif(os.name != "posix", reason="the data-dir lock is POSIX-only")
+def test_restore_refuses_while_a_backup_is_reading_the_data_dir(tmp_path: Path) -> None:
+    """FAR-2942: a lock-free coexisting backup blocks a restore (finding 5).
+
+    A backup that accompanies a serving launcher holds no flock, so stopping the
+    launcher and taking the data-dir lock used to let a restore rewrite the
+    database mid-dump. The restore must refuse BEFORE it stops anything, so a
+    running launcher is left running.
+    """
+    from farna.launcher.supervisor import DataDirLock
+
+    data_dir = _seed_data_dir(tmp_path)
+    archive = _make_archive(tmp_path, MANIFEST_VERSION, _target_mac(data_dir))
+    serve = DataDirLock(data_dir, mode="serve")
+    serve.acquire()
+    backup = DataDirLock(data_dir, mode="backup")
+    try:
+        backup.acquire()
+        # The launcher stops between the dump starting and the restore: the
+        # backup keeps reading with no flock.
+        serve.release()
+        with contextlib.ExitStack() as stack:
+            _enter_restore_patches(stack, lock=MagicMock())
+            stop = stack.enter_context(patch("farna.cli.backup._stop_launcher_writers"))
+            args = ["restore", str(archive), "--yes", "--data-dir", str(data_dir)]
+            result = CliRunner().invoke(cli, args, input="y\n")
+        assert result.exit_code != 0
+        assert "still reading" in result.output
+        assert "Restore complete" not in result.output
+        stop.assert_not_called()
+    finally:
+        backup.release()
+        serve.release()
 
 
 def test_restore_disk_preflight_refuses_dump_too_large_for_disk(tmp_path: Path) -> None:

@@ -33,6 +33,8 @@ from typing import Any, Protocol, runtime_checkable
 
 import zstandard
 
+from farna.core.path_safety import path_component_error
+
 _log = logging.getLogger(__name__)
 
 # File suffixes
@@ -163,18 +165,18 @@ class LocalArtifactStore:
 
         ``../``, ``..\\``, ``/``, and ``\\`` would escape the intended
         directory tree.  An absolute path (starting with ``/`` or a drive
-        letter on Windows) is also rejected.
+        letter on Windows) is also rejected.  Delegates to the shared
+        :func:`farna.core.path_safety.path_component_error` so the artifact
+        store and the schema-contract writer enforce the same rule.
 
         Note: colons are NOT rejected here — real ``attempt_key`` values
         contain them (e.g. ``run:{run_id}:node:{node_id}:0``).  They are
         encoded to ``%3A`` by ``_encode_segment`` before being used as
         filesystem path components.
         """
-        if ".." in value or "/" in value or "\\" in value:
-            raise ValueError(f"Invalid {name}: path traversal characters not allowed")
-        # Allow "./something" (relative) but reject "C:\..." (absolute Windows path)
-        if len(value) >= 2 and value[1] == ":" and value[0] != "." and value[0].isalpha():
-            raise ValueError(f"Invalid {name}: absolute path not allowed")
+        reason = path_component_error(value)
+        if reason is not None:
+            raise ValueError(f"Invalid {name}: {reason}")
 
     def _node_dir(self, org_id: str, run_id: str, node_id: str) -> Path:
         self._validate_path_component("org_id", org_id)
