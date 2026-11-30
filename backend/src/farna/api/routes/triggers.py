@@ -83,7 +83,7 @@ from farna.core.trigger_streak import (
     clear_trigger_streak_after_reenable,
     get_trigger_streak_status,
 )
-from farna.core.trigger_validation import validate_ongoing_config
+from farna.core.trigger_validation import validate_ongoing_config, validate_trigger_config_keys
 from farna.db.capacity import StorageExhaustedError
 from farna.db.crud.pipeline_snapshot import create_snapshot_from_live_graph
 from farna.db.crud.row_lock import set_mutation_row_lock_timeout
@@ -154,6 +154,8 @@ _RECOGNISED_TRIGGER_CONFIG_KEYS: frozenset[str] = frozenset(
         "poll_query",
         "condition_expression",
         "connector_instance_id",
+        # Cron work-item selector (core/trigger_engine/work_selector.py — FAR-2931)
+        "work_selector",
         # Agent-signal source matching (agent_signal)
         "source_pipeline_id",
         "source_node_id",
@@ -182,29 +184,15 @@ def _validate_trigger_config_keys(
 ) -> None:
     """Reject config_json keys the trigger engine does not read.
 
-    Raises ``HTTPException`` 400 naming every offending key and the set of
-    keys the engine recognises.  A ``None`` or empty config passes through —
-    there are no keys to mis-declare.
+    Thin delegation to the ONE write-time gate in
+    :func:`farna.core.trigger_validation.validate_trigger_config_keys`, shared
+    with the library install path so the two can never drift. Raises
+    ``HTTPException`` 400 naming every offending key and the recognised set.
 
     *context* labels the source in the error message (e.g. ``"config_json"``
     for create, ``"merged config_json"`` for update-after-merge).
     """
-    if not config:
-        return
-    unrecognised = sorted(set(config) - _RECOGNISED_TRIGGER_CONFIG_KEYS)
-    if unrecognised:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail=(
-                f"{context} contains key(s) the trigger engine does not read: "
-                f"{unrecognised}. "
-                f"Recognised keys: {sorted(_RECOGNISED_TRIGGER_CONFIG_KEYS)}. "
-                "If you intended to filter events, use 'accepted_events' "
-                "(event-type gate) or 'event_filters' (value gate). "
-                "To remove a stale key, send it as null "
-                '(e.g. {"events": null}).'
-            ),
-        )
+    validate_trigger_config_keys(config, context=context)
 
 
 _log = logging.getLogger(__name__)
