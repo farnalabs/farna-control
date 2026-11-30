@@ -122,6 +122,12 @@ _MODULE_SKIP_CALLS = frozenset({_PYTEST_SKIP, "pytest.importorskip"})
 #: (pythonsecurity:S8707).
 _PATH_CHARS_RE = re.compile(r"[A-Za-z0-9._/\\:-]+", re.ASCII)
 
+#: A Windows absolute path (drive-letter, or a leading UNC ``\\\\server``). On a
+#: POSIX host ``Path`` does not treat it as absolute - the whole string is one
+#: relative filename component - so ``resolve()`` would land it inside the
+#: checkout and slip past the root-confined check. Detected explicitly instead.
+_WINDOWS_ABSOLUTE_RE = re.compile(r"^(?:[A-Za-z]:[\\/]|\\\\)")
+
 
 def _allowed_read_roots(repo_root: Path) -> tuple[Path, ...]:
     """The only roots the gate may read its two inputs from.
@@ -146,7 +152,14 @@ def _sanitize_read_path(value: str, name: str, repo_root: Path) -> Path:
     safe = matched.group(0)
     if safe.startswith("-") or any(part in {".", ".."} for part in re.split(r"[\\/]", safe)):
         raise ValueError(f"invalid {name}: {value!r} contains a traversal segment or a leading '-'")
-    resolved = Path(safe).resolve()
+    candidate = Path(safe)
+    if _WINDOWS_ABSOLUTE_RE.match(safe) and not candidate.is_absolute():
+        # A Windows drive/UNC absolute path cannot name a file under a POSIX
+        # root: ``Path`` treats the whole string as one relative component, so
+        # ``resolve()`` would land it inside the checkout and pass the check
+        # below. Refuse it rather than accept it by accident (S8707).
+        raise ValueError(f"invalid {name}: {value!r} resolves outside the repository and the temp directory")
+    resolved = candidate.resolve()
     if not any(resolved.is_relative_to(root) for root in _allowed_read_roots(repo_root)):
         raise ValueError(f"invalid {name}: {value!r} resolves outside the repository and the temp directory")
     return resolved

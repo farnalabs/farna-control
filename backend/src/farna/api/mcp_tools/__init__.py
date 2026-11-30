@@ -1,6 +1,6 @@
 """Extracted MCP tool/resource domains.
 
-Each module in this package registers its handlers on the ``FastMCP`` app
+Each module in this package registers its handlers on the ``MCPServer`` app
 instance created in ``farna.api.mcp_server``, at import time, with the same
 ``@mcp.tool`` / ``@mcp.resource`` decorators, signatures, defaults and
 docstrings the handlers had before the split -- so the advertised schema is
