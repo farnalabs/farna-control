@@ -205,6 +205,41 @@ def test_cost_and_hitl_and_queue_wait_helpers_record_the_declared_labels(fake_me
     assert _calls(fake_meter, "modulo_run_queue_wait_seconds") == [("record", 4, {"pipeline_name": "checkout"})]
 
 
+def test_emit_cost_usd_metric_emits_each_billable_component_and_skips_junk(fake_meter: FakeMeter) -> None:
+    """Only billable, parseable, positive components become cost samples."""
+    from farna.core.cost_controller.finalize import _emit_cost_usd_metric
+
+    _emit_cost_usd_metric(
+        org_id=uuid.uuid4(),
+        pipeline_id=None,
+        breakdown=[
+            "not-a-dict",
+            {"component": "skipped", "billable": False, "amount_usd": "5.00"},
+            {"component": "junk", "amount_usd": "not-a-number"},
+            {"component": "zero", "amount_usd": "0"},
+            {"component": "LLM Tokens", "amount_usd": "1.50"},
+        ],
+        total="9.00",
+    )
+
+    calls = _calls(fake_meter, "modulo_cost_usd_total")
+    assert [call[1] for call in calls] == [1.5]
+    assert calls[0][2]["cost_model_id"] == "llm_tokens"
+    assert calls[0][2]["cost_pipeline_id"] == "unknown"
+
+
+def test_emit_cost_usd_metric_falls_back_to_unattributed_only_for_a_positive_total(fake_meter: FakeMeter) -> None:
+    """No billable component: emit one unattributed sample, unless the total is void."""
+    from farna.core.cost_controller.finalize import _emit_cost_usd_metric
+
+    _emit_cost_usd_metric(org_id=uuid.uuid4(), pipeline_id=uuid.uuid4(), breakdown=[], total="3.25")
+    _emit_cost_usd_metric(org_id=uuid.uuid4(), pipeline_id=None, breakdown=None, total="0")
+    _emit_cost_usd_metric(org_id=uuid.uuid4(), pipeline_id=None, breakdown=None, total="not-a-number")
+
+    calls = _calls(fake_meter, "modulo_cost_usd_total")
+    assert [(call[1], call[2]["cost_model_id"]) for call in calls] == [(3.25, "unattributed")]
+
+
 def test_active_runs_gauge_is_a_level_per_pipeline(fake_meter: FakeMeter) -> None:
     run_started(pipeline_name="checkout")
     run_started(pipeline_name="checkout")

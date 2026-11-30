@@ -46,8 +46,38 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  plan:
+    name: Plan the environments to probe
+    runs-on: ubicloud-standard-2
+    timeout-minutes: 5
+    outputs:
+      matrix: ${{ steps.plan.outputs.matrix }}
+    steps:
+      - name: Build the probe matrix from the dispatch input
+        id: plan
+        shell: bash
+        env:
+          DISPATCH_ENV: ${{ github.event.inputs.environment }}
+        run: |
+          set -euo pipefail
+          # The matrix is built here rather than filtering legs on the smoke job
+          # with a ``matrix`` context: that context is NOT available in
+          # ``jobs.<job_id>.if`` (only github/needs/vars/inputs are), so a manual
+          # single-environment dispatch narrows the matrix before it fans out.
+          STAGING='{"environment":"staging","e2e_target":"staging","default_base_url":"https://staging-control.farna.dev","base_url_var":"SMOKE_BASE_URL_STAGING"}'
+          PRODUCTION='{"environment":"production","e2e_target":"app","default_base_url":"https://control.farna.dev","base_url_var":"SMOKE_BASE_URL_PROD"}'
+          # The schedule always probes both (an empty dispatch input means both).
+          case "${DISPATCH_ENV:-both}" in
+            both) MEMBERS="${STAGING},${PRODUCTION}" ;;
+            staging) MEMBERS="${STAGING}" ;;
+            production) MEMBERS="${PRODUCTION}" ;;
+            *) echo "::error::unexpected environment '${DISPATCH_ENV}'" >&2; exit 1 ;;
+          esac
+          echo "matrix={\"include\":[${MEMBERS}]}" >> "$GITHUB_OUTPUT"
+
   smoke:
     name: Smoke probe - ${{ matrix.environment }}
+    needs: [plan]
     runs-on: ubicloud-standard-2
     # The probe must be able to FINISH: install + browser download + a global
     # setup that polls a restarting deployment for up to 5 minutes, then the
@@ -55,23 +85,9 @@ jobs:
     # run step could not absorb a routine restart, so the step (below) and the
     # job are sized for it instead of timing out mid-health-poll.
     timeout-minutes: 25
-    # A manual single-environment dispatch skips the other matrix leg; the
-    # schedule (and a "both" dispatch) probes both. The leg filter is applied
-    # when the matrix is built, because the `matrix` context is not available
-    # in a job-level `if`.
     strategy:
       fail-fast: false
-      matrix:
-        environment: ${{ (github.event_name == 'workflow_dispatch' && github.event.inputs.environment != 'both') && fromJSON(format('["{0}"]', github.event.inputs.environment)) || fromJSON('["staging","production"]') }}
-        include:
-          - environment: staging
-            e2e_target: staging
-            default_base_url: https://staging-control.farna.dev
-            base_url_var: SMOKE_BASE_URL_STAGING
-          - environment: production
-            e2e_target: app
-            default_base_url: https://control.farna.dev
-            base_url_var: SMOKE_BASE_URL_PROD
+      matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
     defaults:
       run:
         working-directory: frontend

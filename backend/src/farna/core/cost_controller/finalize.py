@@ -350,15 +350,43 @@ def _curate_cost_component(raw: Any) -> str:
     return safe[:_COST_COMPONENT_LABEL_MAX]
 
 
-def _positive_finite_decimal(raw: Any) -> Decimal | None:
-    """Parse ``raw`` to a finite ``Decimal`` greater than zero, or ``None``."""
+def _emit_billable_component(entry: Any, *, org_label: str, pipeline_label: str) -> bool:
+    """Emit one billable breakdown component; return ``True`` when a sample was emitted.
+
+    Skips a non-dict entry, an entry marked ``billable: false``, and an amount
+    that is unparseable, non-finite or non-positive, so a malformed component can
+    never produce an unattributable or misleading cost series.
+    """
+    if not isinstance(entry, dict) or entry.get("billable") is False:
+        return False
     try:
-        amount = Decimal(str(raw or "0"))
+        amount = Decimal(str(entry.get("amount_usd") or "0"))
     except (ArithmeticError, ValueError):
-        return None
+        return False
     if not amount.is_finite() or amount <= 0:
-        return None
-    return amount
+        return False
+    record_cost_usd(
+        cost_org_id=org_label,
+        cost_pipeline_id=pipeline_label,
+        cost_model_id=_curate_cost_component(entry.get("component")),
+        usd=float(amount),
+    )
+    return True
+
+
+def _emit_fallback_cost_sample(total: Any, *, org_label: str, pipeline_label: str) -> None:
+    """Emit the single ``unattributed`` sample when no billable component emitted."""
+    try:
+        fallback_total = Decimal(str(total or "0"))
+    except (ArithmeticError, ValueError):
+        return
+    if fallback_total.is_finite() and fallback_total > 0:
+        record_cost_usd(
+            cost_org_id=org_label,
+            cost_pipeline_id=pipeline_label,
+            cost_model_id="unattributed",
+            usd=float(fallback_total),
+        )
 
 
 def _emit_cost_usd_metric(*, org_id: uuid.UUID, pipeline_id: uuid.UUID | None, breakdown: Any, total: Any) -> None:
@@ -371,30 +399,13 @@ def _emit_cost_usd_metric(*, org_id: uuid.UUID, pipeline_id: uuid.UUID | None, b
     """
     try:
         org_label = anonymise_id(str(org_id)) or "unknown"
-        pipeline_label = anonymise_id(str(pipeline_id)) if pipeline_id is not None else None
+        pipeline_label = (anonymise_id(str(pipeline_id)) if pipeline_id is not None else None) or "unknown"
         emitted = False
         for entry in breakdown or []:
-            if not isinstance(entry, dict) or entry.get("billable") is False:
-                continue
-            amount = _positive_finite_decimal(entry.get("amount_usd"))
-            if amount is None:
-                continue
-            record_cost_usd(
-                cost_org_id=org_label,
-                cost_pipeline_id=pipeline_label or "unknown",
-                cost_model_id=_curate_cost_component(entry.get("component")),
-                usd=float(amount),
-            )
-            emitted = True
+            if _emit_billable_component(entry, org_label=org_label, pipeline_label=pipeline_label):
+                emitted = True
         if not emitted:
-            fallback_total = _positive_finite_decimal(total)
-            if fallback_total is not None:
-                record_cost_usd(
-                    cost_org_id=org_label,
-                    cost_pipeline_id=pipeline_label or "unknown",
-                    cost_model_id="unattributed",
-                    usd=float(fallback_total),
-                )
+            _emit_fallback_cost_sample(total, org_label=org_label, pipeline_label=pipeline_label)
     except asyncio.CancelledError:
         raise
     except Exception:

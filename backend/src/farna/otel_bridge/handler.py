@@ -41,10 +41,10 @@ _log = logging.getLogger(__name__)
 # call sites and tests read the same function.
 _anonymise_id = anonymise_id
 
-#: LangGraph emits its graph/node execution as chain spans named
-#: ``langgraph.chain.<node>``. The prefix is matched, sliced and re-emitted in
-#: several places, so it lives in one constant.
-_LANGGRAPH_CHAIN_PREFIX = "langgraph.chain."
+#: LangChain's chain-span name prefix. The graph invocation and every node span
+#: carry it, so the bridge maps them onto the dashboard's node-duration
+#: contract from a single shared literal.
+_CHAIN_SPAN_PREFIX = "langgraph.chain."
 
 __all__ = ["LangGraphOtelBridge", "normalize_run_outcome"]
 
@@ -323,8 +323,8 @@ class LangGraphOtelBridge(BaseCallbackHandler):
             # FAR-2704: start bookkeeping for the node-duration metric. The
             # FIRST chain span this bridge sees is the graph invocation - that
             # one is the run, not a node; every later chain span is a node.
-            is_root_chain = name.startswith(_LANGGRAPH_CHAIN_PREFIX) and not self._root_chain_seen
-            if name.startswith(_LANGGRAPH_CHAIN_PREFIX):
+            is_root_chain = name.startswith(_CHAIN_SPAN_PREFIX) and not self._root_chain_seen
+            if name.startswith(_CHAIN_SPAN_PREFIX):
                 self._root_chain_seen = True
             self._span_started_at[str(run_id)] = time.monotonic()
             self._span_names[str(run_id)] = name
@@ -337,13 +337,13 @@ class LangGraphOtelBridge(BaseCallbackHandler):
             started_at = self._span_started_at.pop(key, None)
             span_name = self._span_names.pop(key, None)
             is_root_chain = self._span_is_root_chain.pop(key, False)
-        if started_at is not None and span_name and span_name.startswith(_LANGGRAPH_CHAIN_PREFIX) and not is_root_chain:
+        if started_at is not None and span_name and span_name.startswith(_CHAIN_SPAN_PREFIX) and not is_root_chain:
             # LangGraph chain callbacks are the graph/node execution spans; map
             # them onto the dashboard's span_name="node.execute" contract.
             # The outermost chain is the run root, not a node.
             record_node_duration(
                 pipeline_name=self._pipeline_name,
-                node_name=span_name[len(_LANGGRAPH_CHAIN_PREFIX) :] or "unknown",
+                node_name=span_name[len(_CHAIN_SPAN_PREFIX) :] or "unknown",
                 duration_seconds=time.monotonic() - started_at,
             )
         if span is None:
@@ -454,7 +454,7 @@ class LangGraphOtelBridge(BaseCallbackHandler):
     ) -> Any:
         name = self._serialized_name(serialized)
         self._start_span(
-            f"{_LANGGRAPH_CHAIN_PREFIX}{name}",
+            f"{_CHAIN_SPAN_PREFIX}{name}",
             run_id,
             parent_run_id,
             {"langgraph.chain.name": name},
