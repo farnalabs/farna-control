@@ -105,6 +105,7 @@ from farna.db.models.webhook import WebhookDedupHash, WebhookPayload
 from farna.db.rls import set_rls_execution_context
 from farna.db.settings_resolver import ensure_triggers_resumable
 from farna.db.unique_violation import is_unique_violation
+from farna.util import sanitise_log_value
 
 _log = logging.getLogger(__name__)
 
@@ -1394,8 +1395,8 @@ class TriggerEngine:
             _log.info(
                 "Tracker event accepted for trigger %s (%s %s) → run %s",
                 trigger.id,
-                configured_provider,
-                tracker_event.provider_event_type,
+                sanitise_log_value(configured_provider),
+                sanitise_log_value(tracker_event.provider_event_type),
                 run.id,
             )
             return run, trigger_event, tracker_event.input_payload
