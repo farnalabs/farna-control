@@ -1081,54 +1081,6 @@
       "entry": "docs/product-map/auth/scim-provisioning.md",
       "reason": "behaviour text names no test; only code paths (or nothing) are cited"
     },
-    "secrets-backend-01": {
-      "entry": "docs/product-map/core/secrets-backend.md",
-      "reason": "behaviour text names no test; only code paths (or nothing) are cited"
-    },
-    "secrets-backend-02": {
-      "entry": "docs/product-map/core/secrets-backend.md",
-      "reason": "behaviour text names no test; only code paths (or nothing) are cited"
-    },
-    "secrets-backend-03": {
-      "entry": "docs/product-map/core/secrets-backend.md",
-      "reason": "behaviour text names no test; only code paths (or nothing) are cited"
-    },
-    "secrets-backend-04": {
-      "entry": "docs/product-map/core/secrets-backend.md",
-      "reason": "behaviour text names no test; only code paths (or nothing) are cited"
-    },
-    "secrets-backend-05": {
-      "entry": "docs/product-map/core/secrets-backend.md",
-      "reason": "behaviour text names no test; only code paths (or nothing) are cited"
-    },
-    "secrets-backend-06": {
-      "entry": "docs/product-map/core/secrets-backend.md",
-      "reason": "behaviour text names no test; only code paths (or nothing) are cited"
-    },
-    "secrets-backend-07": {
-      "entry": "docs/product-map/core/secrets-backend.md",
-      "reason": "behaviour text names no test; only code paths (or nothing) are cited"
-    },
-    "secrets-backend-08": {
-      "entry": "docs/product-map/core/secrets-backend.md",
-      "reason": "behaviour text names no test; only code paths (or nothing) are cited"
-    },
-    "secrets-backend-09": {
-      "entry": "docs/product-map/core/secrets-backend.md",
-      "reason": "behaviour text names no test; only code paths (or nothing) are cited"
-    },
-    "secrets-backend-10": {
-      "entry": "docs/product-map/core/secrets-backend.md",
-      "reason": "behaviour text names no test; only code paths (or nothing) are cited"
-    },
-    "secrets-backend-11": {
-      "entry": "docs/product-map/core/secrets-backend.md",
-      "reason": "behaviour text names no test; only code paths (or nothing) are cited"
-    },
-    "secrets-backend-12": {
-      "entry": "docs/product-map/core/secrets-backend.md",
-      "reason": "behaviour text names no test; only code paths (or nothing) are cited"
-    },
     "snapshot-versioning-01": {
       "entry": "docs/product-map/pipelines/snapshot-versioning.md",
       "reason": "behaviour text names no test; only code paths (or nothing) are cited"
