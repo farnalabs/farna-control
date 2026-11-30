@@ -51,15 +51,39 @@ const SECRET_VALUE_PATTERNS: readonly RegExp[] = [
   /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----/,
 ]
 
-// A field named like a credential followed by a value: ``api_key=...``,
-// ``token: ...``, ``client_secret = ...``. The value must be non-empty.
-const SECRET_ASSIGNMENT =
-  /(?:api[_-]?key|apikey|client[_-]?secret|secret|password|passwd|token|access[_-]?token|refresh[_-]?token|auth[_-]?token|private[_-]?key|authorization)\s*[:=]\s*\S+/i
+// The credential names that may precede an assignment operator, immediately
+// followed by a value: ``api_key=...``, ``token: ...``, ``client_secret = ...``.
+//
+// The list is deliberately shorter than the field names it covers: the match is
+// NOT anchored, so a name is found wherever it occurs. ``access_token=``,
+// ``refresh-token:`` and ``authtoken=`` are all found on their trailing
+// ``token``, ``client_secret=`` on ``secret`` and ``apikey=`` on
+// ``api[_-]?key`` (the separator is optional). Listing those forms separately
+// widened the alternation without changing a single result. Keeping the names
+// in an array rather than one long literal keeps the covered set reviewable when
+// a new provider is added.
+const SECRET_ASSIGNMENT_NAMES: readonly string[] = [
+  'api[_-]?key',
+  'client[_-]?secret',
+  'secret',
+  'password',
+  'passwd',
+  'token',
+  'private[_-]?key',
+  'authorization',
+]
+
+const SECRET_ASSIGNMENT = new RegExp(
+  `(?:${SECRET_ASSIGNMENT_NAMES.join('|')})\\s*[:=]\\s*\\S+`,
+  'i',
+)
 
 // ``https://user:password@host`` — password-bearing URL userinfo.
 const URL_USERINFO_PASSWORD = /\/\/[^/\s:@]+:[^/\s@]+@/
 
-const BEARER_TOKEN = /\bbearer\s+[A-Za-z0-9._~+/=-]{16,}/i
+// The ``i`` flag already makes ``a-z`` match both cases, so ``A-Z`` would only
+// duplicate every character in the class.
+const BEARER_TOKEN = /\bbearer\s+[a-z0-9._~+/=-]{16,}/i
 
 // A long run of token-safe characters. A plain hex digest (a commit id, a
 // sha256) is deliberately NOT treated as a secret: it is a locator, and hiding
@@ -71,7 +95,7 @@ function isHexDigest(value: string): boolean {
 }
 
 function hasMixedEntropy(value: string): boolean {
-  return /[A-Z]/.test(value) && /[a-z]/.test(value) && /[0-9]/.test(value)
+  return /[A-Z]/.test(value) && /[a-z]/.test(value) && /\d/.test(value)
 }
 
 /** True when a free-text value looks like it carries a credential. */

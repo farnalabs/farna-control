@@ -96,6 +96,7 @@
     "tests/unit/connectors/test_gitlab.py",
     "tests/unit/connectors/test_gitlab_issues.py",
     "tests/unit/connectors/test_gitlab_resilience.py",
+    "tests/unit/connectors/test_gitlab_review.py",
     "tests/unit/connectors/test_grafana.py",
     "tests/unit/connectors/test_health_check_contract.py",
     "tests/unit/connectors/test_health_check_credential_redaction.py",

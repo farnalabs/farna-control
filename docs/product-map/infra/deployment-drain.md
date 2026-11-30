@@ -4,6 +4,9 @@ prd: N/A
 adr: []
 code:
   - backend/src/farna/api/routes/deployment.py
+  - backend/src/farna/api/routes/runs.py
+  - backend/src/farna/api/routes/triggers.py
+  - backend/src/farna/api/mcp_tools/runs.py
   - backend/src/farna/db/crud/run.py
   - backend/src/farna/db/crud/_gate_advisory_lock.py
   - backend/src/farna/db/models/system_config.py
@@ -14,6 +17,11 @@ code:
   - .github/workflows/deploy.yml
 unit-tests:
   - backend/tests/unit/api/test_deployment_endpoint.py
+  - backend/tests/unit/api/test_db_error_handling.py
+  - backend/tests/unit/api/test_runs_endpoint.py
+  - backend/tests/unit/api/test_runs_rerun_endpoint.py
+  - backend/tests/unit/api/test_triggers_routes_coverage.py
+  - backend/tests/unit/api/test_mcp_server_coverage_gaps.py
   - backend/tests/unit/db/test_journey_create_run.py
   - backend/tests/integration/test_runner_capacity_gate.py
 bdd: []
@@ -109,17 +117,20 @@ manifest `features:` registry.
       flag propagates rather than silently admitting a sandbox run while a
       drain may be active (`test_drain_flag_read_failure_propagates`).
       <!-- behaviour: deployment-drain-09 | tests: backend/tests/unit/db/test_journey_create_run.py::test_drain_flag_read_failure_propagates -->
-- [x] The refusal is mapped to a typed outcome by the origins that catch it:
+- [x] The refusal is mapped to a typed outcome by every origin that catches it:
       the cron, polling and agent-signal fire jobs return a typed
       `{status: skipped}` result (`core/cron_helpers.py`,
-      `core/trigger_engine/agent_signal.py`), and the webhook and Slack routes
+      `core/trigger_engine/agent_signal.py`), the webhook and Slack routes
       return their own paused payload (`api/routes/webhooks.py`,
-      `api/routes/slack.py`). The test-trigger route, the manual run and rerun
-      REST routes, and the MCP `trigger_pipeline` tool do NOT map it: each has
-      a generic `except Exception` arm (or generic tool error arm) that converts
-      the refusal to `500`/`server_error` before `handle_db_errors`'
-      `TriggersPausedError` arm can see it (see Known Gaps).
-      <!-- behaviour: deployment-drain-10 | tests: none -->
+      `api/routes/slack.py`), the manual run/rerun and test-trigger REST routes
+      answer a typed `409` (`deployment_drain_http` / `triggers_paused_http` in
+      `api/routes/runs.py`), and the MCP `trigger_pipeline` tool returns a
+      branchable `deployment_drain` envelope. A drain raises
+      `DeploymentDrainError`, a `TriggersPausedError` subclass whose message
+      names the drain, so the background origins keep catching the base type
+      while REST/MCP callers no longer read "triggers are paused for
+      organisation None".
+      <!-- behaviour: deployment-drain-10 | tests: backend/tests/unit/api/test_db_error_handling.py, backend/tests/unit/api/test_runs_endpoint.py::test_trigger_run_deployment_drain_returns_typed_409, backend/tests/unit/api/test_runs_rerun_endpoint.py::test_rerun_deployment_drain_returns_typed_409, backend/tests/unit/api/test_triggers_routes_coverage.py::test_test_trigger_deployment_drain_returns_typed_409, backend/tests/unit/api/test_mcp_server_coverage_gaps.py::test_deployment_drain_error_mapping, backend/tests/unit/db/test_journey_create_run.py::test_active_drain_refuses_sandbox_graph -->
 - [x] The production deploy composes the control: it enters the drain before
       pre-deploy migrations, waits for `active_sandbox_runs` to converge, and
       clears the drain after the deploy; a genuine control failure refuses the
@@ -137,28 +148,6 @@ manifest `features:` registry.
   pipeline runs. Already-running sandbox runs keep going, and the workflow
   separately waits for the live population to drain (bounded by the deploy
   step's own timeout). There is no cancel-on-drain.
-- **The refusal reuses `TriggersPausedError`.** The drain raises the same
-  exception as the org-wide pause kill-switch (with no context arguments), so
-  the mapped `409` reads "triggers are paused for organisation None" and does
-  not name the deployment drain. A caller cannot tell the two refusals apart
-  from the mapped response alone.
-- **Several origins answer `500`/`server_error` rather than a typed drain
-  refusal.** Three origins do not catch `TriggersPausedError`, so a drain
-  refusal falls into a generic arm instead of a typed response:
-  - the manual `trigger_run` and `trigger_rerun` REST routes
-    (`api/routes/runs.py`) have bespoke `except` chains that map
-    `OrgDeletedError`, `PipelineNotRunnableError` and the rate-limit/lock errors
-    but not the pause refusal, so it reaches the generic `except Exception` and
-    returns `500`;
-  - the test-trigger route (`test_trigger`, `api/routes/triggers.py`) has the
-    same shape: its in-body generic `except Exception` converts the refusal to
-    `500` before the `@handle_db_errors` `TriggersPausedError` arm (which would
-    return `409`) ever sees it;
-  - the MCP `trigger_pipeline` tool (`api/mcp_server.py`) falls into its generic
-    `except Exception` and returns a `server_error`, not a typed drain refusal.
-
-  The cron, polling and agent-signal fire jobs (typed skip) and the webhook and
-  Slack routes (paused payload) do map it correctly.
 - **The sandbox-node scan is top-level and fail-open.** `_graph_contains_sandbox_agent`
   returns `False` for a non-dict graph or a missing `nodes` list, so a malformed
   snapshot would be admitted during a drain. Normal creation always expands a
@@ -169,6 +158,17 @@ manifest `features:` registry.
 
 ## QA History
 
+- 2026-11-29: **Improve Architecture walk** - closed the two recorded refusal
+  gaps. The drain now raises `DeploymentDrainError` (a `TriggersPausedError`
+  subclass carrying its own "Deployment drain is active" message) instead of
+  the bare base error, and the shared `handle_db_errors` table classifies it
+  before its pause base. The manual trigger/rerun routes, the test-trigger
+  route's in-body chain and the MCP `trigger_pipeline` tool now catch it and
+  answer a typed 409 / `deployment_drain` envelope rather than
+  `500`/`server_error`. Background origins keep catching the base type
+  unchanged. Pinned by `TestDeploymentDrainMapping`, the three route-level
+  drain tests, `TestTriggerPipelinePaths::test_deployment_drain_error_mapping`
+  and the updated `TestDeploymentDrainAdmission` (asserts the new type).
 - 2026-11-24: **Improve Architecture product-map walk** - entry added for a
   shipped but untracked operational surface. The public readout, the
   bearer-token drain toggle, the advisory-lock plus audit write, the

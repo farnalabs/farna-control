@@ -634,23 +634,43 @@ async def resume_run(
 
 
 async def _dispatch_created_run(result: dict[str, Any], *, org_id: str, log_context: str) -> dict[str, Any]:
-    """Dispatch a run the fire job just created, sharing the dispatch path.
+    """Dispatch the run(s) a fire job just created, sharing the dispatch path.
 
-    Called only when a fire helper reports successful creation with a run id;
-    attaches the dispatch outcome and the enqueued job id to ``result``. The
-    ``dispatch_run`` import stays lazy, matching the surrounding worker jobs.
+    A single-run fire reports ``run_id``; a cron work-selector fire reports
+    ``run_ids`` (one run per selected work item). BOTH shapes are dispatched
+    here — otherwise the selector's runs would only start via the 60s
+    ``dispatcher_reconcile`` backstop. The single-run outcome keeps its existing
+    ``dispatch`` / ``job_id`` fields; the multi-run outcome records one entry per
+    run under ``dispatches``. A dispatch failure is logged and does not lose the
+    created run (it stays queued for the reconcile backstop).
     """
     from farna.core.dispatch import dispatch_run
 
-    if result.get("status") == "fired" and result.get("run_id"):
+    if result.get("status") != "fired":
+        return result
+
+    queue = get_settings().saq_runs_queue
+    run_ids = list(result.get("run_ids") or [])
+    if not run_ids and result.get("run_id"):
+        run_ids = [result["run_id"]]
+
+    dispatches: list[dict[str, Any]] = []
+    for run_id in run_ids:
         try:
-            outcome, job_id = await dispatch_run(result["run_id"], org_id, queue=get_settings().saq_runs_queue)
-            result["dispatch"] = outcome
-            result["job_id"] = job_id
+            outcome, job_id = await dispatch_run(run_id, org_id, queue=queue)
         except asyncio.CancelledError:
             raise
         except Exception:
-            _log.exception("%s: dispatch failed for run %s", log_context, result["run_id"])
+            _log.exception("%s: dispatch failed for run %s", log_context, run_id)
+            continue
+        dispatches.append({"run_id": run_id, "dispatch": outcome, "job_id": job_id})
+
+    if len(run_ids) == 1 and dispatches:
+        # Preserve the single-run contract existing callers rely on.
+        result["dispatch"] = dispatches[0]["dispatch"]
+        result["job_id"] = dispatches[0]["job_id"]
+    if dispatches:
+        result["dispatches"] = dispatches
     return result
 
 

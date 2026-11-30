@@ -1,5 +1,6 @@
 """Unit tests for SCIM auth: token validation, plan context, feature gating."""
 
+import inspect
 import uuid
 from unittest.mock import AsyncMock, MagicMock
 
@@ -11,6 +12,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from farna.api.models.problem import ProblemException
 from farna.auth.scim_auth import (
+    SCIM_TARGET_ORG_NOT_CONFIGURED,
     ScimPrincipal,
     get_scim_plan_context,
     get_scim_principal,
@@ -33,52 +35,49 @@ def _credentials(token: str = "valid-scim-token") -> HTTPAuthorizationCredential
     return HTTPAuthorizationCredentials(scheme="Bearer", credentials=token)
 
 
-def _make_session(org_id: uuid.UUID | None = None) -> AsyncMock:
-    session = AsyncMock()
-    result = MagicMock()
-    result.scalar_one_or_none.return_value = MagicMock(id=org_id) if org_id else None
-    session.execute.return_value = result
-    return session
-
-
 class TestGetScimPrincipal:
     async def test_valid_token_with_default_org_id(self) -> None:
         org_id = uuid.uuid4()
         settings = _settings(default_org_id=str(org_id))
-        session = _make_session()
-        principal = await get_scim_principal(_credentials(), settings, session)
+        principal = await get_scim_principal(_credentials(), settings)
         assert isinstance(principal, ScimPrincipal)
         assert principal.organisation_id == org_id
 
-    async def test_valid_token_without_default_org_lookup(self) -> None:
-        org_id = uuid.uuid4()
+    async def test_missing_default_org_id_fails_closed(self) -> None:
+        """FAR-2956: no explicit target org is a configuration error, not a guess.
+
+        The retired behaviour resolved whichever organisation was created first,
+        which meant enabling SCIM could silently provision into an organisation
+        the operator never named. The auth dependency no longer receives a
+        database session at all, so the fallback cannot be reintroduced without
+        failing this test.
+        """
         settings = _settings()
-        session = _make_session(org_id=org_id)
-        principal = await get_scim_principal(_credentials(), settings, session)
-        assert isinstance(principal, ScimPrincipal)
-        assert principal.organisation_id == org_id
+        with pytest.raises(HTTPException) as exc:
+            await get_scim_principal(_credentials(), settings)
+        assert exc.value.status_code == 500
+        assert exc.value.detail == SCIM_TARGET_ORG_NOT_CONFIGURED
+        assert "FARNA_CONTROL_SCIM_DEFAULT_ORG_ID" in exc.value.detail
+        assert "session" not in inspect.signature(get_scim_principal).parameters, "get_scim_principal must not take a database session: the target org is configured explicitly, never discovered from the database"
 
     async def test_missing_credentials_returns_401(self) -> None:
         settings = _settings()
-        session = _make_session()
         with pytest.raises(HTTPException) as exc:
-            await get_scim_principal(None, settings, session)
+            await get_scim_principal(None, settings)
         assert exc.value.status_code == 401
         assert "Missing SCIM token" in exc.value.detail
 
     async def test_missing_scim_token_returns_501(self) -> None:
         settings = _settings(scim_token="")
-        session = _make_session()
         with pytest.raises(HTTPException) as exc:
-            await get_scim_principal(_credentials(), settings, session)
+            await get_scim_principal(_credentials(), settings)
         assert exc.value.status_code == 501
         assert "SCIM is not configured" in exc.value.detail
 
     async def test_wrong_token_returns_401(self) -> None:
         settings = _settings()
-        session = _make_session()
         with pytest.raises(HTTPException) as exc:
-            await get_scim_principal(_credentials("wrong-token"), settings, session)
+            await get_scim_principal(_credentials("wrong-token"), settings)
         assert exc.value.status_code == 401
         assert "Invalid SCIM token" in exc.value.detail
 
@@ -91,27 +90,17 @@ class TestGetScimPrincipal:
         False.
         """
         settings = _settings()
-        session = _make_session()
         with pytest.raises(HTTPException) as exc:
-            await get_scim_principal(_credentials("valid-scim-token-é"), settings, session)
+            await get_scim_principal(_credentials("valid-scim-token-é"), settings)
         assert exc.value.status_code == 401
         assert "Invalid SCIM token" in exc.value.detail
 
     async def test_invalid_uuid_in_default_org_id_returns_500(self) -> None:
         settings = _settings(default_org_id="not-a-uuid")
-        session = _make_session()
         with pytest.raises(HTTPException) as exc:
-            await get_scim_principal(_credentials(), settings, session)
+            await get_scim_principal(_credentials(), settings)
         assert exc.value.status_code == 500
         assert "not a valid UUID" in exc.value.detail
-
-    async def test_no_org_in_db_returns_500(self) -> None:
-        settings = _settings()
-        session = _make_session(org_id=None)
-        with pytest.raises(HTTPException) as exc:
-            await get_scim_principal(_credentials(), settings, session)
-        assert exc.value.status_code == 500
-        assert "No organisation exists" in exc.value.detail
 
 
 class TestGetScimPlanContext:
