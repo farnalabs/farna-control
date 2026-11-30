@@ -350,6 +350,17 @@ def _curate_cost_component(raw: Any) -> str:
     return safe[:_COST_COMPONENT_LABEL_MAX]
 
 
+def _positive_finite_decimal(raw: Any) -> Decimal | None:
+    """Parse ``raw`` to a finite ``Decimal`` greater than zero, or ``None``."""
+    try:
+        amount = Decimal(str(raw or "0"))
+    except (ArithmeticError, ValueError):
+        return None
+    if not amount.is_finite() or amount <= 0:
+        return None
+    return amount
+
+
 def _emit_cost_usd_metric(*, org_id: uuid.UUID, pipeline_id: uuid.UUID | None, breakdown: Any, total: Any) -> None:
     """Emit ``modulo_cost_usd_total`` for a finalised run (never raises).
 
@@ -365,11 +376,8 @@ def _emit_cost_usd_metric(*, org_id: uuid.UUID, pipeline_id: uuid.UUID | None, b
         for entry in breakdown or []:
             if not isinstance(entry, dict) or entry.get("billable") is False:
                 continue
-            try:
-                amount = Decimal(str(entry.get("amount_usd") or "0"))
-            except (ArithmeticError, ValueError):
-                continue
-            if not amount.is_finite() or amount <= 0:
+            amount = _positive_finite_decimal(entry.get("amount_usd"))
+            if amount is None:
                 continue
             record_cost_usd(
                 cost_org_id=org_label,
@@ -379,11 +387,8 @@ def _emit_cost_usd_metric(*, org_id: uuid.UUID, pipeline_id: uuid.UUID | None, b
             )
             emitted = True
         if not emitted:
-            try:
-                fallback_total = Decimal(str(total or "0"))
-            except (ArithmeticError, ValueError):
-                fallback_total = Decimal(0)
-            if fallback_total.is_finite() and fallback_total > 0:
+            fallback_total = _positive_finite_decimal(total)
+            if fallback_total is not None:
                 record_cost_usd(
                     cost_org_id=org_label,
                     cost_pipeline_id=pipeline_label or "unknown",

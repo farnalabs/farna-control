@@ -56,14 +56,13 @@ jobs:
     # job are sized for it instead of timing out mid-health-poll.
     timeout-minutes: 25
     # A manual single-environment dispatch skips the other matrix leg; the
-    # schedule always probes both.
-    if: >-
-      github.event_name == 'schedule'
-      || github.event.inputs.environment == 'both'
-      || github.event.inputs.environment == matrix.environment
+    # schedule (and a "both" dispatch) probes both. The leg filter is applied
+    # when the matrix is built, because the `matrix` context is not available
+    # in a job-level `if`.
     strategy:
       fail-fast: false
       matrix:
+        environment: ${{ (github.event_name == 'workflow_dispatch' && github.event.inputs.environment != 'both') && fromJSON(format('["{0}"]', github.event.inputs.environment)) || fromJSON('["staging","production"]') }}
         include:
           - environment: staging
             e2e_target: staging

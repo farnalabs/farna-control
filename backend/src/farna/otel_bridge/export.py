@@ -72,6 +72,13 @@ _meter_provider: MeterProvider | None = None
 #: per emit: an unconfigured deployment emits thousands of metrics per run.
 _proxy_warning_logged = False
 
+#: Dotted module paths reused across the instrument registry's ``emitted_at``
+#: tuples. Defined once so the production-call-site oracle's targets cannot
+#: drift between entries and a rename is a single edit.
+_MODULE_COST_FINALIZE = "farna.core.cost_controller.finalize"
+_MODULE_OTEL_HANDLER = "farna.otel_bridge.handler"
+_MODULE_HITL_MANAGER = "farna.core.hitl_manager"
+
 
 def anonymise_id(raw: str | None) -> str | None:
     """Truncated SHA-256 used for BOTH span attributes and metric label values.
@@ -310,7 +317,7 @@ INSTRUMENT_REGISTRY: tuple[InstrumentSpec, ...] = (
         unit="s",
         description="Wall-clock duration of a pipeline run, labelled span_name='pipeline.run'",
         labels=("span_name", "pipeline_name"),
-        emitted_at=("farna.core.cost_controller.finalize",),
+        emitted_at=(_MODULE_COST_FINALIZE,),
     ),
     InstrumentSpec(
         name="modulo_node_duration_seconds",
@@ -318,7 +325,7 @@ INSTRUMENT_REGISTRY: tuple[InstrumentSpec, ...] = (
         unit="s",
         description="Wall-clock duration of a graph node, labelled span_name='node.execute'",
         labels=("span_name", "pipeline_name", "node_name"),
-        emitted_at=("farna.otel_bridge.handler",),
+        emitted_at=(_MODULE_OTEL_HANDLER,),
     ),
     InstrumentSpec(
         name="modulo_runs_total",
@@ -331,7 +338,7 @@ INSTRUMENT_REGISTRY: tuple[InstrumentSpec, ...] = (
         # ``fail_run_terminal``) goes through its module's
         # ``_emit_terminal_run_telemetry`` post-commit wrapper instead.
         emitted_at=(
-            "farna.core.cost_controller.finalize",
+            _MODULE_COST_FINALIZE,
             "farna.core.cron_helpers",
             "farna.core.pipeline_execution",
             "farna.core.run_terminal_advance",
@@ -343,7 +350,7 @@ INSTRUMENT_REGISTRY: tuple[InstrumentSpec, ...] = (
         unit="1",
         description="Pipeline runs currently executing",
         labels=("pipeline_name",),
-        emitted_at=("farna.otel_bridge.handler",),
+        emitted_at=(_MODULE_OTEL_HANDLER,),
     ),
     # --- HITL review (configs/grafana/dashboards/hitl-review.json)
     InstrumentSpec(
@@ -352,7 +359,7 @@ INSTRUMENT_REGISTRY: tuple[InstrumentSpec, ...] = (
         unit="1",
         description="HITL gate transitions, by hitl_status (reached|approved|rejected)",
         labels=("pipeline_name", "hitl_status"),
-        emitted_at=("farna.core.hitl_manager",),
+        emitted_at=(_MODULE_HITL_MANAGER,),
     ),
     InstrumentSpec(
         name="modulo_hitl_review_time_seconds",
@@ -360,7 +367,7 @@ INSTRUMENT_REGISTRY: tuple[InstrumentSpec, ...] = (
         unit="s",
         description="Time a HITL gate waited for a human decision",
         labels=("pipeline_name",),
-        emitted_at=("farna.core.hitl_manager",),
+        emitted_at=(_MODULE_HITL_MANAGER,),
     ),
     InstrumentSpec(
         name="modulo_hitl_reviews_active",
@@ -368,7 +375,7 @@ INSTRUMENT_REGISTRY: tuple[InstrumentSpec, ...] = (
         unit="1",
         description="HITL gates currently awaiting a human decision",
         labels=("pipeline_name",),
-        emitted_at=("farna.core.hitl_manager", "farna.core.cost_controller.finalize"),
+        emitted_at=(_MODULE_HITL_MANAGER, _MODULE_COST_FINALIZE),
     ),
     InstrumentSpec(
         name="modulo_hitl_claim_tokens_total",
@@ -376,7 +383,7 @@ INSTRUMENT_REGISTRY: tuple[InstrumentSpec, ...] = (
         unit="1",
         description="HITL claim-token lifecycle events, by status (claimed|expired)",
         labels=("pipeline_name", "status"),
-        emitted_at=("farna.core.hitl_manager",),
+        emitted_at=(_MODULE_HITL_MANAGER,),
     ),
     # --- cost tracking (configs/grafana/dashboards/cost-tracking.json)
     InstrumentSpec(
@@ -385,7 +392,7 @@ INSTRUMENT_REGISTRY: tuple[InstrumentSpec, ...] = (
         unit="USD",
         description="Finalised run spend in USD, by curated cost component (cost_model_id is a component key, not a model)",
         labels=("cost_org_id", "cost_pipeline_id", "cost_model_id"),
-        emitted_at=("farna.core.cost_controller.finalize",),
+        emitted_at=(_MODULE_COST_FINALIZE,),
     ),
     InstrumentSpec(
         name="modulo_llm_tokens_total",
@@ -393,7 +400,7 @@ INSTRUMENT_REGISTRY: tuple[InstrumentSpec, ...] = (
         unit="{token}",
         description="LLM tokens consumed, by llm_type (input|output); cost_org_id/cost_pipeline_id are anonymised, cost_model_id is the model name",
         labels=("cost_org_id", "cost_pipeline_id", "cost_model_id", "llm_type"),
-        emitted_at=("farna.otel_bridge.handler",),
+        emitted_at=(_MODULE_OTEL_HANDLER,),
     ),
     # --- SLO instruments (configs/grafana/alerting/, docs/observability.md)
     InstrumentSpec(
