@@ -224,6 +224,10 @@ defineExpose({ handleKeydown, activeOptionId, listboxId, resolvedActiveIndex })
     :aria-label="ariaLabel"
     :aria-labelledby="ariaLabelledBy"
   >
+    <!-- Rows are intentionally NOT focusable: the caller's input keeps focus
+         and drives `aria-activedescendant`, so Enter is handled at the listbox
+         level. The row keydown handlers exist for assistive tech that focuses
+         an option directly, and mirror the click selection. -->
     <div
       v-for="(option, index) in options"
       :id="optionId(option, index)"
@@ -234,6 +238,8 @@ defineExpose({ handleKeydown, activeOptionId, listboxId, resolvedActiveIndex })
       :class="rowClass(option, index)"
       @mousedown.prevent
       @click="onOptionClick(option, index)"
+      @keydown.enter.prevent="onOptionClick(option, index)"
+      @keydown.space.prevent="onOptionClick(option, index)"
       @mouseenter="setActive(index)"
     >
       <slot name="option" :option="option" :index="index" :active="isActive(index)" :selected="isActive(index)">

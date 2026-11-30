@@ -112,7 +112,9 @@
                             <MenuItem
                               v-else
                               :class="`flex w-full items-center px-3 py-2 text-left text-sm hover:bg-accent ${item.class ?? ''}`"
-                              @click="runAction(item, close)"
+                              @click="onActionMenuClick($event, item, close)"
+                              @keydown.enter="onActionMenuKeydown($event, item, close)"
+                              @keydown.space.prevent="onActionMenuKeydown($event, item, close)"
                             >
                               {{ item.label }}
                             </MenuItem>
@@ -312,6 +314,21 @@ function onActionMenuOpen(map: SystemMap, open: boolean): void {
 function runAction(item: ActionMenuItem, close: (restoreFocus?: boolean) => void): void {
   close(true)
   item.command?.()
+}
+
+// MenuItem re-emits its keyboard activation as a click, carrying the original
+// KeyboardEvent; the explicit keydown handler below is the keyboard path, so
+// only a real pointer click runs the command through `@click`. Without the
+// split one Enter/Space press would fire the action twice (delete included).
+function onActionMenuClick(event: Event, item: ActionMenuItem, close: (restoreFocus?: boolean) => void): void {
+  if (!(event instanceof MouseEvent)) return
+  runAction(item, close)
+}
+
+function onActionMenuKeydown(event: KeyboardEvent, item: ActionMenuItem, close: (restoreFocus?: boolean) => void): void {
+  if (event.repeat) return
+  event.preventDefault()
+  runAction(item, close)
 }
 
 async function runDiscovery(map: SystemMap): Promise<void> {

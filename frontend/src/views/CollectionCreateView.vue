@@ -17,6 +17,7 @@
           <Field id="collection-name" :label="$t('views.LibraryView.collection_name')">
             <Input
               v-model="name"
+              :aria-label="$t('views.LibraryView.collection_name')"
               class="w-full rounded-lg border border-input bg-background px-3 py-2 text-sm"
               required
               data-testid="collection-name"
@@ -27,6 +28,7 @@
           <Field id="collection-slug" :label="$t('views.LibraryView.collection_slug')">
             <Input
               v-model="slug"
+              :aria-label="$t('views.LibraryView.collection_slug')"
               class="w-full rounded-lg border border-input bg-background px-3 py-2 text-sm"
               pattern="[a-z0-9-]+"
               required
