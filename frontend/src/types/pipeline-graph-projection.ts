@@ -56,7 +56,7 @@ export type CanvasNodeType = NodeTypeId
  * graph-load path for both the live graph and a viewed snapshot).
  */
 export function getCanvasType(backendType: string): CanvasNodeType {
-  if (!Object.prototype.hasOwnProperty.call(NODE_REGISTRY, backendType)) {
+  if (!Object.hasOwn(NODE_REGISTRY, backendType)) {
     return 'agent'
   }
   return getNodeRegistryEntry(backendType).id as CanvasNodeType
