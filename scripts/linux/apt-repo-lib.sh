@@ -16,7 +16,8 @@ APT_POOL_DIR="pool/${APT_COMPONENT}/f/${APT_PACKAGE}"
 # apt_deb_version <deb-file-name>: print X.Y.Z for farna-control_X.Y.Z_amd64.deb,
 # fail for any other name.
 apt_deb_version() {
-  [[ "$1" =~ ^farna-control_([0-9]+\.[0-9]+\.[0-9]+)_amd64\.deb$ ]] || return 1
+  local deb="$1"
+  [[ "${deb}" =~ ^farna-control_([0-9]+\.[0-9]+\.[0-9]+)_amd64\.deb$ ]] || return 1
   printf '%s\n' "${BASH_REMATCH[1]}"
 }
 
