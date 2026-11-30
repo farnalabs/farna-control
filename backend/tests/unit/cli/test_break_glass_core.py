@@ -10,6 +10,7 @@ import pytest
 from sqlalchemy.exc import SQLAlchemyError
 
 from farna.cli.break_glass import (
+    _CALLER_SENTINEL,
     ActivationTxnError,
     DeactivateAtomicityError,
     DeactivateRefusedError,
@@ -233,6 +234,34 @@ class TestCoreDeactivate:
         assert audit.call_args.kwargs["payload_json"]["actor"] == "operator"
         assert "Break-glass deactivated" in audit.call_args.kwargs["payload_json"]["summary"]
 
+    async def test_binds_operator_sentinel_as_caller(self) -> None:
+        # Pins the caller binding the S5806 ``sentinel`` -> ``caller_sentinel``
+        # rename carries: every deactivation call must pass the operator sentinel
+        # as ``:caller`` (the session_user operator branch keys on it). A
+        # mis-wired or dropped local would bind the wrong caller here.
+        session = _mock_session()
+        rows = [
+            _bg_row(),
+            _bg_row(id=uuid.UUID("00000000-0000-0000-0000-00000000000c")),
+        ]
+        with (
+            patch("farna.cli.break_glass._bg_accounts_for_org", AsyncMock(return_value=rows)),
+            patch("farna.cli.break_glass.append_audit_event", AsyncMock(return_value=None)),
+        ):
+            await deactivate(
+                session,
+                org_id=_ORG_ID,
+                account_id=None,
+                actor="operator",
+                reason="r",
+                force=True,
+                now=_NOW,
+            )
+        calls = [call for call in session.execute.await_args_list if "deactivate_break_glass(:caller, :target, false)" in str(call.args[0])]
+        assert len(calls) == len(rows)
+        assert [call.args[1]["caller"] for call in calls] == [_CALLER_SENTINEL, _CALLER_SENTINEL]
+        assert [call.args[1]["target"] for call in calls] == [row.id for row in rows]
+
     async def test_specific_account_filters_out_others(self) -> None:
         session = _mock_session()
         rows = [_bg_row(), _bg_row(id=uuid.UUID("00000000-0000-0000-0000-00000000000c"))]
@@ -361,6 +390,21 @@ class TestCoreForceLastAdmin:
         assert audit.call_args.kwargs["payload_json"]["actor"] == "operator"
         assert "forcibly removed" in audit.call_args.kwargs["payload_json"]["summary"]
         assert str(admins[0].id) in audit.call_args.kwargs["payload_json"]["summary"]
+
+    async def test_binds_operator_sentinel_as_caller(self) -> None:
+        # Companion to the deactivate pin: force-last-admin must also carry the
+        # operator sentinel as ``:caller`` after the S5806 rename, or the
+        # session_user operator branch would not match.
+        session = _mock_session()
+        admins = [self._admin()]
+        with (
+            patch("farna.cli.break_glass._live_non_bg_admins", AsyncMock(return_value=admins)),
+            patch("farna.cli.break_glass.append_audit_event", AsyncMock(return_value=None)),
+        ):
+            await force_last_admin(session, org_id=_ORG_ID, actor="operator", reason="r", now=_NOW)
+        calls = [call for call in session.execute.await_args_list if "deactivate_break_glass(:caller, :target, true)" in str(call.args[0])]
+        assert len(calls) == 1
+        assert calls[0].args[1] == {"caller": _CALLER_SENTINEL, "target": admins[0].id}
 
     async def test_custom_error_maps_to_atomicity(self) -> None:
         from farna.cli.break_glass import DeactivateAtomicityError
