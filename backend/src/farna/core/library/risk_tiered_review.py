@@ -684,8 +684,10 @@ def _reviewer_prompt(tier: str) -> str:
         "Review the following change.\n\n"
         "Change under review:\n"
         "{{ input }}\n\n"
-        "Route context supplied by the risk classifier (consult any listed sources):\n"
+        "Routed context (populated by the entry's context router when installed; may be empty):\n"
         "{{ run_context.review_context }}\n\n"
+        "Consult the context that matters for this change: ADRs for architectural change, API contracts for backend change, "
+        "design tokens and component rules for frontend change, and migration and RLS rules for database change.\n\n"
         "Report, for each finding: severity (critical/major/minor), the file and line, a concise description, "
         "and a suggested fix. End with an overall verdict of APPROVE or REQUEST_CHANGES and a one-paragraph summary."
     )
