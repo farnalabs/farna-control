@@ -107,13 +107,26 @@ _OPENAPI_METHODS = frozenset({"get", "put", "post", "delete", "options", "head",
 #: ``request_json`` body and an ``expected_status`` so it can be called live
 #: against its own freshly seeded org (``write_org``), while its response
 #: schema and generated frontend type are also checked deterministically
-#: against ``SAMPLE_PAYLOADS``.
+#: against ``SAMPLE_PAYLOADS``. An entry may also carry ``params`` for a route
+#: that requires a query argument (the evidence pack is scoped to one run and
+#: 422s without ``run_id``).
 _SIMPLEST_WORKFLOW_ID = "00000000-0000-0000-0000-000000000071"
 
 SAMPLED_ROUTES: tuple[dict[str, Any], ...] = (
     {"path": "/api/v1/me", "method": "get", "operation_id": "me_api_v1_me_get"},
     {"path": "/api/v1/auth/me", "method": "get", "operation_id": "me_api_v1_auth_me_get"},
     {"path": "/api/v1/me/settings", "method": "get", "operation_id": "get_user_settings_api_v1_me_settings_get"},
+    {
+        "path": "/api/v1/admin/audit/evidence-pack",
+        "method": "get",
+        "operation_id": "evidence_pack_endpoint_api_v1_admin_audit_evidence_pack_get",
+        "params": {"run_id": "00000000-0000-0000-0000-0000000000b3"},
+    },
+    {
+        "path": "/api/v1/admin/audit/verification-key",
+        "method": "get",
+        "operation_id": "verification_key_endpoint_api_v1_admin_audit_verification_key_get",
+    },
     {
         "path": "/api/v1/libraries/{primitive_id}/create-pipeline",
         "request_path": f"/api/v1/libraries/{_SIMPLEST_WORKFLOW_ID}/create-pipeline",
@@ -219,6 +232,18 @@ SAMPLE_PAYLOADS: dict[str, dict[str, Any]] = {
         "must_change_password": False,
     },
     "/api/v1/me/settings": {},
+    "/api/v1/admin/audit/evidence-pack": {
+        "pack_version": "1",
+        "manifest": {},
+        "signature": {},
+        "verification_key": {},
+        "files": {},
+    },
+    "/api/v1/admin/audit/verification-key": {
+        "algorithm": "ed25519",
+        "public_key_pem": "-----BEGIN PUBLIC KEY-----\nkey\n-----END PUBLIC KEY-----\n",
+        "key_id": "a" * 16,
+    },
     "/api/v1/pipelines/from-template/{template_id}": {
         "pipeline_id": "00000000-0000-0000-0000-000000000004",
         "pipeline_name": "Template pipeline",
@@ -1368,7 +1393,7 @@ async def test_live_response_matches_openapi_and_generated_type(
         assert seeded.status_code == 201, f"seed POST /api/v1/environment-profiles -> {seeded.status_code}: {seeded.text}"
         url = url.replace("{profile_id}", seeded.json()["id"])
     if sample["method"] == "get":
-        response = await integration_client.get(url, headers=headers)
+        response = await integration_client.get(url, headers=headers, params=sample.get("params"))
     else:
         request_kwargs = {"json": sample["request_json"]} if sample.get("request_json") is not None else {}
         response = await integration_client.request(sample["method"].upper(), url, headers=headers, **request_kwargs)
