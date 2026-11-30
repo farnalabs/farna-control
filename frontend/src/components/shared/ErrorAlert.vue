@@ -7,7 +7,7 @@
       <button type="button"
         v-if="onRetry && retryable !== false"
         class="ml-2 underline"
-        data-testid="error-alert-retry"
+        :data-testid="retryTestId"
         @click="onRetry"
       >
         {{ $t('components.ErrorAlert.retry') }}
@@ -67,11 +67,12 @@ const props = withDefaults(defineProps<{
   message?: string | ProblemDetail | null
   onRetry?: () => void
   retryable?: boolean
+  retryTestId?: string
   onDismiss?: () => void
   dismissLabel?: string
   compact?: boolean
   dismissIcon?: boolean
-}>(), { retryable: true, compact: false, dismissIcon: false })
+}>(), { retryable: true, compact: false, dismissIcon: false, retryTestId: 'error-alert-retry' })
 
 const isProblem = computed(() => props.message && isProblemDetail(props.message))
 const problem = computed(() => isProblem.value ? props.message as ProblemDetail : null)

@@ -29,18 +29,13 @@
       <span>{{ $t('views.AdminAirGapView.loading') }}</span>
     </div>
 
-    <div v-else-if="error" class="space-y-2" data-testid="air-gap-load-error-region">
-      <p class="text-sm text-destructive" role="alert" data-testid="air-gap-load-error">
-        {{ $t('views.AdminAirGapView.load_error', { error }) }}
-      </p>
-      <button
-        type="button"
-        class="text-sm font-medium text-primary-text underline underline-offset-2 hover:no-underline"
-        data-testid="air-gap-retry"
-        @click="load"
-      >
-        {{ $t('views.AdminAirGapView.retry') }}
-      </button>
+    <div v-else-if="error" data-testid="air-gap-load-error-region">
+      <ErrorAlert
+        data-testid="air-gap-load-error"
+        :message="$t('views.AdminAirGapView.load_error', { error })"
+        :on-retry="load"
+        retry-test-id="air-gap-retry"
+      />
     </div>
 
     <template v-else>
@@ -134,6 +129,7 @@ import { useI18n } from 'vue-i18n'
 import PageHeader from '../components/shared/PageHeader.vue'
 import DataCard from '../components/ui/DataCard.vue'
 import EmptyState from '../components/shared/EmptyState.vue'
+import ErrorAlert from '../components/shared/ErrorAlert.vue'
 import LoadingSpinner from '../components/shared/LoadingSpinner.vue'
 import { api } from '../lib/api/client'
 import { useDataFetch } from '../composables/useDataFetch'
