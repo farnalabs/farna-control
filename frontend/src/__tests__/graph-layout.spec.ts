@@ -112,6 +112,22 @@ describe('layoutNodes', () => {
     }
   })
 
+  it('treats every node with no incoming edges as a root on the first rank', () => {
+    const result = layoutNodes(
+      [{ id: 'r1' }, { id: 'r2' }, { id: 'child' }],
+      [
+        { source: 'r1', target: 'child' },
+        { source: 'r2', target: 'child' },
+      ],
+    )
+    const nodes = byId(result)
+    // Both roots have in-degree 0 and share the first rank; only the child,
+    // whose in-degree reaches 0 once both predecessors are placed, moves on.
+    expect(nodes.r1.position.x).toBe(0)
+    expect(nodes.r2.position.x).toBe(0)
+    expect(nodes.child.position.x).toBe(240)
+  })
+
   it('handles cycles without hanging and keeps the forward chain left to right', () => {
     const result = layoutNodes(
       [{ id: 'a' }, { id: 'b' }, { id: 'c' }],

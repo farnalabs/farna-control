@@ -150,4 +150,26 @@ describe('AgentEditorView', () => {
     expect(routerMock.replace).not.toHaveBeenCalled()
     wrapper.unmount()
   })
+
+  it('gives each labelled text control an accessible name via aria-label (FAR-366 a11y)', async () => {
+    const wrapper = mountEdit()
+    await flushPromises()
+    await nextTick()
+
+    const i18n = createI18n({ legacy: false, locale: 'en-US', messages: { 'en-US': enUS } })
+    const expected: Record<string, string> = {
+      'agent-editor-name': i18n.global.t('views.AgentEditorView.name'),
+      'agent-editor-description': i18n.global.t('views.AgentEditorView.description'),
+      'agent-editor-prompt': i18n.global.t('views.AgentEditorView.prompt_template'),
+      'agent-editor-template-id': i18n.global.t('views.AgentEditorView.template_id'),
+      'agent-editor-capabilities': i18n.global.t('views.AgentEditorView.required_environment_capabilities'),
+      'agent-editor-commands': i18n.global.t('views.AgentEditorView.agent_commands'),
+    }
+    for (const [testid, label] of Object.entries(expected)) {
+      const control = wrapper.find(`[data-testid="${testid}"]`)
+      expect(control.exists(), testid).toBe(true)
+      expect(control.attributes('aria-label'), testid).toBe(label)
+    }
+    wrapper.unmount()
+  })
 })

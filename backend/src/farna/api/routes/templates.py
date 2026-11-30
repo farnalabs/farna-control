@@ -18,6 +18,7 @@ from farna.api.dependencies import (
     require_permission_any_credential,
 )
 from farna.api.pagination_params import validate_page
+from farna.api.routes._connector_team_gate import enforce_connector_team_gate
 from farna.auth.dependencies import get_current_tenant_user
 from farna.auth.jwt import TenantPrincipal
 from farna.core.audit_coverage import audited
@@ -29,12 +30,7 @@ from farna.core.library_service.install import (
     remap_template_node_references,
     template_declares_triggers,
 )
-from farna.core.team_visibility import (
-    ConnectorBindingMissingError,
-    connector_team_mismatch_detail,
-    extract_connector_bindings,
-    find_connector_team_mismatches,
-)
+from farna.core.team_visibility import extract_connector_bindings
 from farna.db.crud.pipeline import (
     ManualNodeOutputSchemaError,
     create_pipeline,
@@ -299,27 +295,18 @@ async def _enforce_connector_team_gate(
     FAR-1515 MAJOR 4 parity with every other graph-save path: the connector
     bindings this route persists are the same ones the REST/MCP graph writers
     gate, so a team pipeline must not inherit another team's team-private
-    connector. The team-visibility predicates are imported from
-    ``farna.core.team_visibility`` (never from the library routes module — a
-    route module is not an importable service). An empty binding list has
-    nothing to judge.
+    connector. The shared predicate lives in ``api/routes/_connector_team_gate``,
+    which imports the team-visibility helpers from the service layer
+    (``farna.core.team_visibility``, never from another route module). An empty
+    binding list has nothing to judge; this wrapper exists only so the route
+    handler keeps its call site.
     """
-    if not bindings:
-        return
-    try:
-        mismatches = await find_connector_team_mismatches(
-            session,
-            org_id=org_id,
-            pipeline_owner_team_id=owner_team_id,
-            connector_bindings=bindings,
-        )
-    except ConnectorBindingMissingError as exc:
-        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from None
-    if mismatches:
-        raise HTTPException(
-            status_code=status.HTTP_409_CONFLICT,
-            detail=connector_team_mismatch_detail(mismatches),
-        )
+    await enforce_connector_team_gate(
+        session,
+        org_id=org_id,
+        owner_team_id=owner_team_id,
+        bindings=bindings,
+    )
 
 
 @router.post(
@@ -337,7 +324,7 @@ async def create_pipeline_from_template_endpoint(
         async with session.begin():
             await set_rls_org(session, principal.organisation_id)
             await set_rls_user_context(session, principal.account_id, principal.org_role)
-            template = await get_template(session, template_id)
+            template = await get_template(session, template_id, org_id=principal.organisation_id)
         if template is None:
             raise HTTPException(
                 status_code=status.HTTP_404_NOT_FOUND,

@@ -3500,6 +3500,25 @@ jobs:
           echo "Release candidate tag exposed to dependent jobs: '${rc_tag}' (target ${target_sha}, pinned=${target_pinned})"
 
   # ---------------------------------------------------------------------------
+  # Post-release air-gap verification (FAR-1770)
+  #
+  # Deliberately remains independent of bundle, release-notes and
+  # publish-release: it runs in parallel and marks the workflow red without
+  # stopping publication when verification fails.
+  # ---------------------------------------------------------------------------
+  air-gap-runner-verification:
+    name: Verify air-gap runner image
+    needs: [release]
+    if: needs.release.result == 'success'
+    permissions:
+      contents: read
+      packages: read
+    uses: ./.github/workflows/air-gap-runner-verification.yml
+    with:
+      tag: ${{ needs.release.outputs.rc_tag || needs.release.outputs.ga_tag }}
+      digest: ${{ needs.release.outputs.runner_opencode_digest }}
+
+  # ---------------------------------------------------------------------------
   # FAR-2745 resume: the immutable release artefact set.
   #
   # A cut/recut that fails after its RC tag exists must never rebuild the

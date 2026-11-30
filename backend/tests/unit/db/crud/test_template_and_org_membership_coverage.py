@@ -150,8 +150,8 @@ async def test_template_lookup_and_content_preview_helpers(session: AsyncSession
     )
     await session.flush()
 
-    found = await get_template(session, template_id)
-    missing = await get_template(session, uuid.uuid4())
+    found = await get_template(session, template_id, org_id=_ORG_A)
+    missing = await get_template(session, uuid.uuid4(), org_id=_ORG_A)
 
     assert found is not None
     assert missing is None
@@ -173,6 +173,51 @@ async def test_template_lookup_and_content_preview_helpers(session: AsyncSession
             {"source": "", "target": "", "edge_type": "normal"},
         ],
     }
+
+
+@pytest.mark.anyio
+async def test_get_template_excludes_another_organisations_template(session: AsyncSession) -> None:
+    """FAR-2928: the lookup clamps on organisation_id explicitly.
+
+    This in-memory SQLite session registers no RLS listeners, so the assertions
+    prove the query predicate itself (not the RLS layer) hides another
+    organisation's credential-bearing template.
+    """
+    org_a_template = LibraryPrimitive(
+        id=uuid.uuid4(),
+        organisation_id=_ORG_A,
+        primitive_type="pipeline_template",
+        name="Org A template",
+        source="local",
+        slug="org-a-template",
+        author="tester",
+        version="1.0.0",
+        content_json={"agents": [{"name": "org-a-secret-agent"}]},
+    )
+    org_b_template = LibraryPrimitive(
+        id=uuid.uuid4(),
+        organisation_id=_ORG_B,
+        primitive_type="pipeline_template",
+        name="Org B template",
+        source="local",
+        slug="org-b-template",
+        author="tester",
+        version="1.0.0",
+        content_json={"agents": [{"name": "org-b-secret-agent"}]},
+    )
+    session.add_all([org_a_template, org_b_template])
+    await session.flush()
+
+    found_a = await get_template(session, org_a_template.id, org_id=_ORG_A)
+    assert found_a is not None
+    assert found_a.id == org_a_template.id
+    found_b = await get_template(session, org_b_template.id, org_id=_ORG_B)
+    assert found_b is not None
+    assert found_b.id == org_b_template.id
+
+    # Same row ids, asked for as the wrong organisation: never materialised.
+    assert await get_template(session, org_b_template.id, org_id=_ORG_A) is None
+    assert await get_template(session, org_a_template.id, org_id=_ORG_B) is None
 
 
 @pytest.mark.anyio

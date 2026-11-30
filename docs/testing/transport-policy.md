@@ -7,10 +7,10 @@ The gap they address: 124 test modules fake 3,000+ tests through `respx`, and
 only three recorded cassettes exist. A stub was never diffed against a real
 provider response, so a test can prove an assumption nobody wrote down.
 
-- **Strict transport policy** — makes fake transport *visible*: an outbound
+- **Strict transport policy** – makes fake transport *visible*: an outbound
   request nobody stubbed, a stub that was never exercised, or a write to our
   own API without the required headers is a finding.
-- **Contract round-trip** — makes one narrow slice of the real wire format
+- **Contract round-trip** – makes one narrow slice of the real wire format
   *executable*: a sampled set of GET routes is called for real and checked
   against the OpenAPI schema and the generated frontend type, and a ratchet
   requires every route whose HANDLER changed (or is new) to have a case.
@@ -27,7 +27,7 @@ whole reason these two mechanisms are additive, not a substitute.
 ### What it checks
 
 When enabled, every `respx` router is instrumented (`backend/tests/_transport_strict.py`),
-however the test builds it — the bare `respx.mock` context manager/decorator,
+however the test builds it – the bare `respx.mock` context manager/decorator,
 `respx.mock(...)` scoped routers, or a router the test module constructs itself.
 A test records a finding when:
 
@@ -92,7 +92,7 @@ ordinary consequence of running a module whose known findings are baselined.
   `tests/connectors/test_rest_contract.py` (real socket plus `httpx.MockTransport`),
   `tests/integration/test_contract_roundtrip.py` (real app over `ASGITransport`)
   and `tests/unit/model_backends/test_protocol_local_openai.py`. The exempt set is
-  the modules that call httpx outside respx — not only the ones that leave the
+  the modules that call httpx outside respx – not only the ones that leave the
   machine.
 
 `quiet=True` teardown (the test already raised) suppresses `unused_route`
@@ -137,20 +137,20 @@ Findings are recorded in
   identity. Two dead stubs in one test are two entries.
 - The baseline is **shrink-only**: an identity that is not in it fails the gate.
   An entry that no longer reproduces is reported as "baseline may shrink" and
-  never fails — remove it when convenient.
+  never fails – remove it when convenient.
 
 Enforcement lives in three places:
 
-- `backend/tests/architecture/test_transport_policy.py` — module inventory,
+- `backend/tests/architecture/test_transport_policy.py` – module inventory,
   baseline well-formedness (version, kinds, module/function existence,
   fingerprints), the new-violation check against a supplied report, a
   fingerprint negative test, and a meta-test that drives the instrumentation and
   asserts every kind is recorded.
-- `scripts/run_transport_strict.py` — the runner. It selects modules (default:
+- `scripts/run_transport_strict.py` – the runner. It selects modules (default:
   test files changed versus `--base-ref`, i.e. the PR base), runs them with the
   flag on, prints the report, compares identities, and exits non-zero on a new
   violation **or any pytest exit code outside `{0, 5}`**.
-- `scripts/run_check_ratchet_baseline.py` — the FAR-2699 guard compares this
+- `scripts/run_check_ratchet_baseline.py` – the FAR-2699 guard compares this
   file against the base revision. An **added violation identity** is a loosening
   and fails, so the same PR cannot both break a test and widen the baseline that
   excuses it.
@@ -174,7 +174,7 @@ never wraps that diff in `|| true`.
 python scripts/run_transport_strict.py --all --shrink-baseline
 
 # record the current findings for the scanned modules (use ONLY for a
-# pre-existing defect deliberately out of scope — say why in the PR).
+# pre-existing defect deliberately out of scope – say why in the PR).
 # Refuses (exit 1) when pytest failed, and (exit 2) when an explicitly named
 # module produced no rows; a baseline-scanned module that produced no rows keeps
 # its existing entries, so nothing is silently deleted.
@@ -229,12 +229,17 @@ materialisation POST routes, called live against Postgres. What this adds is an
 that would need seeded state (a collection + install, or a lifecycle map +
 journey) to reach a 2xx is declared here instead of being called live. Its
 response schema, generated frontend type and a `SAMPLE_PAYLOADS` entry are still
-checked without a database or network, and the ratchet counts it as covered.
+checked without a database or network, and the ratchet counts it as a covered
+case - not as a live call.
 
 A WRITE route in the live `SAMPLED_ROUTES` (a request body, a seeded row, a
-created resource) is a sample entry too: it carries `request_json` plus an
-optional `request_path` (to fill a path parameter) and `expected_status` (a
-create answers 201), and its live case runs against a fresh org seeded with the
+created resource) is a sample entry too. What its live call needs is derived
+from the operation's contract, not from a fixed set of sample keys: an operation
+that declares a `requestBody` carries a representative `request_json`, while one
+whose contract declares none (for example the from-template POST, which uses
+`seed_template` to materialise its row) legitimately sends no body. Entries may
+also carry a `request_path` (to fill a path parameter) and `expected_status` (a
+create answers 201), and each live case runs against a fresh org seeded with the
 prerequisites the route needs, so the row it creates never perturbs the shared
 test org. A route whose path names an existing row is seeded through the same
 real API before the call.

@@ -36,6 +36,7 @@ from farna.core.pipeline_engine.eval_persist_order import EvalDefDTO
 from farna.core.pipeline_engine.modulo_saver import ModuloPostgresSaver
 from farna.core.pipeline_engine.port_resolver import compute_port_topology_hash
 from farna.core.pipeline_engine.runaway_protection import RunawayGuard, RunawayRunError
+from farna.core.pipeline_engine.terminal_publisher import TERMINAL_VERDICT_KEY
 from farna.core.run_context.autonomy import (
     PIPELINE_MAX_AUTONOMY_KEY,
     AutonomyLevel,
@@ -63,8 +64,11 @@ _GATED_EVAL_MODES_KEY = "gated_eval_modes"
 # import executor) UNION ``_run_overrides``, which is NOT in that set (it is
 # a node_runner override boundary key, not a context-setter write guard) but
 # is equally engine-managed: it is seeded ONLY from the run's frozen
-# ``variant_config_snapshot`` in ``_seed_state`` below.
-_ENGINE_MANAGED_SEED_KEYS: frozenset[str] = _RESERVED_RUN_CONTEXT_KEYS | {"_run_overrides"}
+# ``variant_config_snapshot`` in ``_seed_state`` below. ``terminal_verdict``
+# belongs here too: it is engine CONFIG the finalize path reads straight from
+# the snapshot, never node/agent context, so it must not leak into every run's
+# run_context (FAR-2888 review).
+_ENGINE_MANAGED_SEED_KEYS: frozenset[str] = _RESERVED_RUN_CONTEXT_KEYS | {"_run_overrides", TERMINAL_VERDICT_KEY}
 
 # Node types that can PAUSE a run for human input and therefore REQUIRE a
 # LangGraph checkpointer to be able to resume. Any pipeline containing one is
