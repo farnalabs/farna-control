@@ -20,6 +20,12 @@ from pathlib import Path
 
 import pytest
 
+#: This module drives ``scripts/uv_sync_with_retry.sh`` through a real POSIX
+#: ``bash`` with a stubbed ``uv`` script, so it needs a POSIX shell.
+#: ``backend/tests/conftest.py`` is the single platform gate that skips it on
+#: Windows; Linux CI runs it for real.
+pytestmark = pytest.mark.posix_only
+
 REPO_ROOT = Path(__file__).resolve().parents[4]
 SCRIPT = REPO_ROOT / "scripts" / "uv_sync_with_retry.sh"
 
