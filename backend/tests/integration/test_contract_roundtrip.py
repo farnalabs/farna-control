@@ -322,6 +322,38 @@ CONTRACT_SAMPLED_ROUTES: tuple[dict[str, str], ...] = (
     },
 )
 
+#: REFUSAL samples: routes that carry NO success JSON body - they always refuse
+#: with a non-2xx status and declare only that status. There is no response
+#: model and no named generated frontend type to validate, so a full
+#: ``SAMPLE_PAYLOADS``/frontend-type case cannot express them. A round-trip
+#: "case" here is the deterministic assertion (see
+#: ``test_refusal_sampled_routes_declare_their_refusal_status``) that the route
+#: still exists with its expected operationId, still declares its documented
+#: refusal status, and still serves NO success (2xx) response. That keeps the
+#: ratchet honest for a refusal route whose handler changed: it cannot be
+#: silently dropped from coverage, and if it ever grows a success body the check
+#: fails and forces it into ``SAMPLED_ROUTES``/``CONTRACT_SAMPLED_ROUTES``.
+REFUSAL_SAMPLED_ROUTES: tuple[dict[str, str], ...] = (
+    {
+        "path": "/api/v1/admin/org",
+        "method": "delete",
+        "operation_id": "delete_org_immediate_api_v1_admin_org_delete",
+        "refusal_status": "403",
+    },
+    {
+        "path": "/api/v1/admin/org/deletion-confirm",
+        "method": "post",
+        "operation_id": "confirm_org_deletion_api_v1_admin_org_deletion_confirm_post",
+        "refusal_status": "403",
+    },
+    {
+        "path": "/api/v1/admin/org/deletion-request",
+        "method": "post",
+        "operation_id": "request_org_deletion_api_v1_admin_org_deletion_request_post",
+        "refusal_status": "403",
+    },
+)
+
 #: Every route id the ratchet considers covered, live or contract-only.
 ALL_SAMPLED_ROUTES: tuple[dict[str, str], ...] = SAMPLED_ROUTES + CONTRACT_SAMPLED_ROUTES
 
@@ -1132,7 +1164,8 @@ def api_inventory() -> list[ApiRoute]:
 
 
 def _covered_route_ids() -> set[str]:
-    return {f"{sample['method'].lower()} {sample['path']}" for sample in (*ALL_SAMPLED_ROUTES, *SHAPED_SAMPLED_ROUTES)}
+    """Route ids the ratchet treats as covered (live, contract-only, refusal, shaped)."""
+    return {f"{sample['method'].lower()} {sample['path']}" for sample in (*ALL_SAMPLED_ROUTES, *REFUSAL_SAMPLED_ROUTES, *SHAPED_SAMPLED_ROUTES)}
 
 
 def _load_roundtrip_baseline() -> set[str]:
@@ -1419,6 +1452,40 @@ def test_sampled_routes_validate_a_representative_payload() -> None:
         operation = app_schema["paths"][sample["path"]][sample["method"]]
         if _write_sample_missing_its_body(sample, operation):
             problems.append(f"{sample['path']}: the contract declares a request body, so the live sample needs a representative request payload")
+    assert not problems, "\n".join(problems)
+
+
+def test_refusal_sampled_routes_declare_their_refusal_status() -> None:
+    """A refusal route's round-trip case: it still refuses and serves no 2xx body.
+
+    These routes always raise a non-2xx refusal, so they have no response model
+    and no named generated frontend type to round-trip. The deterministic case
+    pins the parts of the contract that exist: the operation is present with its
+    declared operationId, it still declares the documented refusal status, and it
+    declares NO success (2xx) response. If a refusal route ever grows a success
+    body, this fails and forces it into ``SAMPLED_ROUTES``/``CONTRACT_SAMPLED_ROUTES``
+    so the new body is actually round-tripped.
+    """
+    from farna.api.main import app
+
+    app_schema = app.openapi()
+    problems: list[str] = []
+    for sample in REFUSAL_SAMPLED_ROUTES:
+        label = f"{sample['method'].upper()} {sample['path']}"
+        operation = app_schema["paths"].get(sample["path"], {}).get(sample["method"])
+        if operation is None:
+            problems.append(f"{label}: route missing from the OpenAPI schema")
+            continue
+        if operation.get("operationId") != sample["operation_id"]:
+            problems.append(f"{label}: operationId is {operation.get('operationId')!r}, the sample expects {sample['operation_id']!r}")
+            continue
+        responses = operation.get("responses", {})
+        if sample["refusal_status"] not in responses:
+            problems.append(f"{label}: refuses with {sample['refusal_status']} but that status is not declared")
+        success = sorted(code for code in responses if code.startswith("2"))
+        if success:
+            problems.append(f"{label}: now declares a success response {success}; give it a full round-trip case in SAMPLED_ROUTES or CONTRACT_SAMPLED_ROUTES")
+
     assert not problems, "\n".join(problems)
 
 
@@ -1846,7 +1913,7 @@ def test_changed_api_routes_are_covered_or_baselined() -> None:
 
     findings = ratchet_findings(api_inventory(), _covered_route_ids(), _load_roundtrip_baseline(), changed_handlers())
     message = "A route whose handler changed or was added has no contract round-trip case:\n  " + "\n  ".join(findings)
-    message += "\nAdd it to SAMPLED_ROUTES (a live case with a real payload) or CONTRACT_SAMPLED_ROUTES (deterministic-only). The baseline only covers routes that predate the mechanism and were not changed in this PR."
+    message += "\nAdd it to SAMPLED_ROUTES (a live case with a real payload), CONTRACT_SAMPLED_ROUTES (deterministic-only), or REFUSAL_SAMPLED_ROUTES (a route that always refuses and serves no success body). The baseline only covers routes that predate the mechanism and were not changed in this PR."
     assert not findings, message
 
 

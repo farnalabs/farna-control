@@ -102,6 +102,12 @@ _SYSTEM_MAPS_HTTP_ERROR_CODES: dict[int, str] = {
 
 _SYSTEM_MAPS_AI_ERROR_CODES = frozenset({"model_backend_unauthorised", "eval_definition_unauthorised", "eval_gate_failed"})
 
+#: Log message and audit-scope tag for the System Maps overview tool. Each is
+#: emitted from three error arms, so they are named once (SonarCloud S1192)
+#: rather than repeated as bare string literals.
+_MSG_GET_SYSTEM_MAP_OVERVIEW_FAILED = "get_system_map_overview failed"
+_GET_SYSTEM_MAP_OVERVIEW_SCOPE = "mcp.get_system_map_overview"
+
 
 def _system_maps_http_error_payload(exc: StarletteHTTPException) -> dict[str, Any]:
     """Render a System Maps route refusal as the MCP tool-error envelope.
@@ -226,16 +232,16 @@ async def get_system_map_overview(
     except StarletteHTTPException as exc:
         return _system_maps_http_error_payload(exc)
     except ProgrammingError:
-        _log.exception("get_system_map_overview failed")
+        _log.exception(_MSG_GET_SYSTEM_MAP_OVERVIEW_FAILED)
         return {"error": "migration_required", "detail": _MSG_DB_MIGRATION_REQUIRED}
     except SQLAlchemyError as exc:
-        if (contract_error := _tool_session_contract_error(exc, "mcp.get_system_map_overview")) is not None:
+        if (contract_error := _tool_session_contract_error(exc, _GET_SYSTEM_MAP_OVERVIEW_SCOPE)) is not None:
             return contract_error
-        _log.exception("get_system_map_overview failed")
-        return _sqlalchemy_exception_response(exc, _MSG_DB_OPERATION_FAILED, "mcp.get_system_map_overview")
+        _log.exception(_MSG_GET_SYSTEM_MAP_OVERVIEW_FAILED)
+        return _sqlalchemy_exception_response(exc, _MSG_DB_OPERATION_FAILED, _GET_SYSTEM_MAP_OVERVIEW_SCOPE)
     except Exception as exc:
-        _log.exception("get_system_map_overview failed")
-        return _tool_exception_error("Failed to get System Maps overview", exc, "mcp.get_system_map_overview")
+        _log.exception(_MSG_GET_SYSTEM_MAP_OVERVIEW_FAILED)
+        return _tool_exception_error("Failed to get System Maps overview", exc, _GET_SYSTEM_MAP_OVERVIEW_SCOPE)
 
 
 @mcp.tool(
