@@ -31,7 +31,11 @@ from tests.unit.api.mock_session import configure_mock_session
 def make_session_mock() -> AsyncMock:
     """Create an AsyncSession mock that supports async with session.begin()."""
     session = configure_mock_session(AsyncMock())
-    session.execute = AsyncMock()
+    # The run-start team check reads (owner_team_id, visibility): an org-level
+    # pipeline row keeps it open for these route-shape tests.
+    gate_row = MagicMock()
+    gate_row.first.return_value = (None, "org")
+    session.execute = AsyncMock(return_value=gate_row)
     begin_ctx = AsyncMock()
     begin_ctx.__aenter__ = AsyncMock(return_value=session)
     begin_ctx.__aexit__ = AsyncMock(return_value=None)

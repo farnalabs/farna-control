@@ -56,6 +56,7 @@ from farna.api.mcp_server import (
     update_trigger,
 )
 from farna.api.team_scope import TeamGateDenial, evaluate_team_gate
+from farna.db.crud.team_scope import BlindPipelineScope
 from tests.unit.api.mock_session import configure_mock_session, make_session_scope
 
 _PLACEHOLDER_ORG_ID = uuid.UUID("00000000-0000-0000-0000-000000000001")
@@ -200,6 +201,11 @@ class TestTriggerPipelineTeamScope(_AuthContext):
         with (
             patch("farna.api.mcp_server.get_pipeline") as mock_get_pipeline,
             patch("farna.api.mcp_server._session") as mock_session,
+            patch(
+                "farna.db.crud.team_scope.pipeline_team_scope_team_blind",
+                new_callable=AsyncMock,
+                return_value=BlindPipelineScope(owner_team_id=_TEAM_B, visibility="org"),
+            ),
             patch("farna.db.crud.pipeline_snapshot.create_snapshot_from_live_graph") as mock_snapshot,
             patch("farna.db.crud.run.create_run") as mock_create_run,
             patch("farna.api.mcp_server.dispatch_run") as mock_dispatch,
@@ -228,6 +234,11 @@ class TestTriggerPipelineTeamScope(_AuthContext):
         with (
             patch("farna.api.mcp_server.get_pipeline") as mock_get_pipeline,
             patch("farna.api.mcp_server._session") as mock_session,
+            patch(
+                "farna.db.crud.team_scope.pipeline_team_scope_team_blind",
+                new_callable=AsyncMock,
+                return_value=BlindPipelineScope(owner_team_id=_TEAM_A, visibility="org"),
+            ),
             patch("farna.db.crud.pipeline_snapshot.create_snapshot_from_live_graph") as mock_snapshot,
             patch("farna.db.crud.run.create_run") as mock_create_run,
             patch("farna.api.mcp_server.dispatch_run") as mock_dispatch,
@@ -256,6 +267,11 @@ class TestTriggerPipelineTeamScope(_AuthContext):
         with (
             patch("farna.api.mcp_server.get_pipeline") as mock_get_pipeline,
             patch("farna.api.mcp_server._session") as mock_session,
+            patch(
+                "farna.db.crud.team_scope.pipeline_team_scope_team_blind",
+                new_callable=AsyncMock,
+                return_value=BlindPipelineScope(owner_team_id=_TEAM_B, visibility="org"),
+            ),
             patch("farna.db.crud.pipeline_snapshot.create_snapshot_from_live_graph") as mock_snapshot,
             patch("farna.db.crud.run.create_run") as mock_create_run,
             patch("farna.api.mcp_server.dispatch_run") as mock_dispatch,

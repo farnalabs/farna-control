@@ -34,6 +34,7 @@ from farna.api.mcp_server import (
 )
 from farna.auth.api_key import ApiKeyInvalidError
 from farna.db.capacity import StorageExhaustedError
+from farna.db.crud.team_scope import BlindPipelineScope
 from farna.settings import Settings
 from tests.unit.api.mock_session import configure_rls_preamble
 
@@ -627,6 +628,10 @@ async def test_trigger_pipeline_storage_exhausted_returns_error() -> None:
         patch("farna.api.mcp_server.validate_current_auth", new=AsyncMock(return_value=True)),
         patch("farna.api.mcp_server._session") as mock_session,
         patch("farna.api.mcp_server.get_pipeline", return_value=pipeline),
+        patch(
+            "farna.db.crud.team_scope.pipeline_team_scope_team_blind",
+            new=AsyncMock(return_value=BlindPipelineScope(owner_team_id=None, visibility="org")),
+        ),
         patch(
             "farna.db.crud.pipeline_snapshot.create_snapshot_from_live_graph",
             new=AsyncMock(return_value=snapshot),

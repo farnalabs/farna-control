@@ -41,7 +41,11 @@ def make_session_mock() -> AsyncMock:
     # ``execute`` must yield a plain MagicMock result so the SYNC
     # ``scalar_one_or_none``/``all`` readers do not orphan a coroutine.
     session = configure_rls_preamble(AsyncMock())
-    session.execute = AsyncMock(return_value=make_empty_execute_result())
+    result = make_empty_execute_result()
+    # The run-start team check reads (owner_team_id, visibility) via first():
+    # an org-level pipeline row keeps it open for these route-shape tests.
+    result.first.return_value = (None, "org")
+    session.execute = AsyncMock(return_value=result)
     begin_ctx = AsyncMock()
     begin_ctx.__aenter__ = AsyncMock(return_value=session)
     begin_ctx.__aexit__ = AsyncMock(return_value=None)

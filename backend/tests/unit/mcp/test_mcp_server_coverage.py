@@ -61,6 +61,7 @@ from farna.api.mcp_server import (
     _validate_trigger_numbers,
 )
 from farna.core.mcp.scope_validator import MCPAuthorizationError
+from farna.db.crud.team_scope import BlindPipelineScope
 from tests.unit.mcp.helpers import API_KEY, ORG_ID, USER_ID, AuthContext, make_session_context
 
 _TEAM = uuid.UUID("00000000-0000-0000-0000-000000000009")
@@ -1640,6 +1641,11 @@ class TestCreateManualRun(_Ctx):
             patch("farna.api.mcp_server.get_pipeline", new_callable=AsyncMock, return_value=pipeline),
             patch("farna.api.mcp_server._team_scoped_key_mismatch", return_value=False),
             patch(
+                "farna.db.crud.team_scope.pipeline_team_scope_team_blind",
+                new_callable=AsyncMock,
+                return_value=BlindPipelineScope(owner_team_id=None, visibility="org"),
+            ),
+            patch(
                 "farna.db.crud.pipeline_snapshot.create_snapshot_from_live_graph",
                 new_callable=AsyncMock,
                 return_value=None,
@@ -1665,6 +1671,11 @@ class TestCreateManualRun(_Ctx):
             patch.object(ms, "_session", return_value=make_session_context(session)),
             patch("farna.api.mcp_server.get_pipeline", new_callable=AsyncMock, return_value=pipeline),
             patch("farna.api.mcp_server._team_scoped_key_mismatch", return_value=False),
+            patch(
+                "farna.db.crud.team_scope.pipeline_team_scope_team_blind",
+                new_callable=AsyncMock,
+                return_value=BlindPipelineScope(owner_team_id=None, visibility="org"),
+            ),
             patch(
                 "farna.db.crud.pipeline_snapshot.create_snapshot_from_live_graph",
                 new_callable=AsyncMock,
@@ -1900,6 +1911,11 @@ class TestCreateManualRunTeamScope(_Ctx):
             patch(
                 "farna.api.mcp_server._team_scoped_key_mismatch",
                 return_value=True,
+            ),
+            patch(
+                "farna.db.crud.team_scope.pipeline_team_scope_team_blind",
+                new_callable=AsyncMock,
+                return_value=BlindPipelineScope(owner_team_id=pipeline.owner_team_id, visibility="org"),
             ),
         ):
             _run_id, _thread_id, err = await _create_manual_run(
