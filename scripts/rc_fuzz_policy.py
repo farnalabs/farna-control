@@ -552,9 +552,7 @@ def render_report(pass_name: str, findings: Sequence[Finding], status_tally: Map
         lines.append("")
         lines.append("Result: FINDINGS")
     else:
-        lines.append("Distinct findings: 0")
-        lines.append("")
-        lines.append("Result: CLEAN")
+        lines.extend(["Distinct findings: 0", "", "Result: CLEAN"])
     lines.append("")
     if allowances:
         lines.append("Route-specific allowances this run relied on (each with its reason):")
