@@ -499,13 +499,73 @@ def test_pull_failure_is_a_failure_and_the_image_is_not_inspected() -> None:
 # --------------------------------------------------------------------------- #
 # CLI and evidence file
 # --------------------------------------------------------------------------- #
-def test_cli_writes_the_evidence_record_and_returns_zero(tmp_path: Path) -> None:
+def test_resolve_output_path_accepts_a_plain_relative_name(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.chdir(tmp_path)
+    resolved = _module.resolve_output_path("air-gap-runner-verification.json")
+    assert resolved == Path.cwd() / "air-gap-runner-verification.json"
+
+
+def test_resolve_output_path_accepts_a_nested_relative_path(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.chdir(tmp_path)
+    resolved = _module.resolve_output_path("evidence/run.json")
+    assert resolved == Path.cwd() / "evidence" / "run.json"
+
+
+def test_resolve_output_path_stays_under_the_current_directory(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.chdir(tmp_path)
+    resolved = _module.resolve_output_path("evidence/nested/run.json")
+    assert resolved.is_relative_to(Path.cwd())
+
+
+def test_resolve_output_path_rejects_an_absolute_path(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.chdir(tmp_path)
+    with pytest.raises(ValueError, match="must be relative"):
+        _module.resolve_output_path(str(tmp_path / "air-gap-runner-verification.json"))
+
+
+def test_resolve_output_path_rejects_a_parent_component(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.chdir(tmp_path)
+    with pytest.raises(ValueError, match=r"'\.\.'"):
+        _module.resolve_output_path("../escape.json")
+
+
+def test_cli_rejects_an_absolute_output_before_verifying(tmp_path: Path) -> None:
+    runner = _happy_runner()
+    stderr = io.StringIO()
+    exit_code = _module.main(
+        ["--digest", _DIGEST_A, "--output", str(tmp_path / "air-gap-runner-verification.json")],
+        runner=runner,
+        stdout=io.StringIO(),
+        stderr=stderr,
+    )
+    assert exit_code == 1
+    assert "must be relative" in stderr.getvalue()
+    assert not runner.commands
+
+
+def test_cli_rejects_a_parent_component_before_verifying(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.chdir(tmp_path)
+    runner = _happy_runner()
+    stderr = io.StringIO()
+    exit_code = _module.main(
+        ["--digest", _DIGEST_A, "--output", "../escape.json"],
+        runner=runner,
+        stdout=io.StringIO(),
+        stderr=stderr,
+    )
+    assert exit_code == 1
+    assert "'..'" in stderr.getvalue()
+    assert not runner.commands
+
+
+def test_cli_writes_the_evidence_record_and_returns_zero(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.chdir(tmp_path)
     runner = _happy_runner(tag="v0.3.332-rc2")
     output = tmp_path / "evidence" / "air-gap-runner-verification.json"
     stdout = io.StringIO()
     stderr = io.StringIO()
     exit_code = _module.main(
-        ["--tag", "v0.3.332-rc2", "--digest", _DIGEST_A, "--output", str(output)],
+        ["--tag", "v0.3.332-rc2", "--digest", _DIGEST_A, "--output", "evidence/air-gap-runner-verification.json"],
         runner=runner,
         stdout=stdout,
         stderr=stderr,
@@ -520,13 +580,14 @@ def test_cli_writes_the_evidence_record_and_returns_zero(tmp_path: Path) -> None
     assert "PASS" in stdout.getvalue()
 
 
-def test_cli_returns_non_zero_and_still_writes_evidence_on_contract_failure(tmp_path: Path) -> None:
+def test_cli_returns_non_zero_and_still_writes_evidence_on_contract_failure(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.chdir(tmp_path)
     runner = _happy_runner(tag="v0.3.332-rc1", config=_DEFECTIVE_RC1_CONFIG)
     output = tmp_path / "air-gap-runner-verification.json"
     stdout = io.StringIO()
     stderr = io.StringIO()
     exit_code = _module.main(
-        ["--tag", "v0.3.332-rc1", "--output", str(output)],
+        ["--tag", "v0.3.332-rc1", "--output", "air-gap-runner-verification.json"],
         runner=runner,
         stdout=stdout,
         stderr=stderr,

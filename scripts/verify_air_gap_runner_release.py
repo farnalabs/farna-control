@@ -36,7 +36,9 @@ deselected.
 A JSON evidence record (default ``air-gap-runner-verification.json``) is written
 on success *and* on failure, and a Markdown summary is printed to stdout. The
 record is the artifact published next to an air-gap claim; a failure blocks the
-unqualified claim.
+unqualified claim. The ``--output`` path is operator-supplied and is constrained
+to a relative path inside the current directory: an absolute path or a ``..``
+component is rejected with a non-zero exit before any verification runs.
 
 The module is import-safe: helpers and :func:`perform_verification` can be
 imported and exercised without running the CLI, which is how the unit tests in
@@ -677,6 +679,23 @@ def render_markdown(evidence: Mapping[str, Any]) -> str:
     return "\n".join(lines).rstrip() + "\n"
 
 
+def resolve_output_path(value: str) -> Path:
+    """Resolve ``value`` to a path under the current working directory.
+
+    The evidence path is operator-supplied, so it is constrained rather than
+    trusted: an absolute path or any path containing a ``..`` component is
+    rejected with :class:`ValueError`, and the returned path is anchored to
+    :func:`Path.cwd`. A plain relative name (the default) and a nested relative
+    path such as ``evidence/run.json`` both resolve normally.
+    """
+    candidate = Path(value)
+    if candidate.is_absolute():
+        raise ValueError(f"evidence output path must be relative to the current directory, got absolute path {value!r}")
+    if ".." in candidate.parts:
+        raise ValueError(f"evidence output path must not contain a '..' component: {value!r}")
+    return Path.cwd() / candidate
+
+
 def write_evidence(path: Path, evidence: Mapping[str, Any]) -> None:
     """Write the evidence record as UTF-8 JSON with a trailing newline."""
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -694,7 +713,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--tag", default=None, help="Published runner image tag to verify (resolved to its digest).")
     parser.add_argument("--digest", default=None, help="Image digest (sha256:<64 hex>); must match --tag when both are given.")
     parser.add_argument("--image-repo", default=DEFAULT_IMAGE_REPO, help=f"Image repository (default: {DEFAULT_IMAGE_REPO}).")
-    parser.add_argument("--output", default=DEFAULT_OUTPUT, type=Path, help=f"Evidence JSON path (default: {DEFAULT_OUTPUT}).")
+    parser.add_argument("--output", default=DEFAULT_OUTPUT, help=f"Evidence JSON path, relative to the current directory (default: {DEFAULT_OUTPUT}).")
     parser.add_argument("--contract-only", action="store_true", help="Check the image contract only; skip the acceptance rig.")
     return parser
 
@@ -713,6 +732,11 @@ def main(
     args = parser.parse_args(list(argv) if argv is not None else None)
     if not args.tag and not args.digest:
         parser.error("at least one of --tag or --digest is required")
+    try:
+        output_path = resolve_output_path(args.output)
+    except ValueError as exc:
+        print(f"verify-air-gap-runner-release: FAILED - {exc}", file=err)
+        return 1
 
     result = perform_verification(
         tag=args.tag,
@@ -724,7 +748,7 @@ def main(
     print(render_markdown(result.evidence), end="", file=out)
 
     try:
-        write_evidence(args.output, result.evidence)
+        write_evidence(output_path, result.evidence)
     except OSError as exc:
         print(f"verify-air-gap-runner-release: FAILED - could not write {args.output}: {exc}", file=err)
         return 1
