@@ -929,6 +929,52 @@ def test_landing_integrity_merge_chain_is_gated_on_the_stale_train_guard() -> No
     assert not violations, "the merge chain is not gated on the stale-train guard (FAR-2915):\n" + "\n".join(violations)
 
 
+def test_landing_integrity_polls_mergeability_between_verdict_and_merge() -> None:
+    """The mergeability-race poll sits between the verdict and the merge (FAR-2943).
+
+    GitHub recomputes a PR's mergeability asynchronously, so a
+    `merge-gate/verified` status posted immediately before `gh pr merge` can be
+    invisible to the very next call: the merge then fails with "the base branch
+    policy prohibits the merge" for a PR that is in fact mergeable (observed on
+    #3732, which merged unchanged on the next cycle). The landing step must
+    therefore poll `mergeStateStatus` after posting the verdict and before
+    merging, and a poll timeout must still fall through to the merge attempt -
+    the poll is advisory, the merge itself is the authority.
+    """
+    workflow = _load_yaml(MERGE_QUEUE_YML)
+    landing = _landing_steps(workflow)
+    train = [(job_id, step_name, step) for job_id, step_name, step in landing if job_id in REQUIRED_LANDING_JOBS]
+    assert train, "merge-queue.yml: the expected landing job(s) no longer run `gh pr merge` - the landing paths moved; update this test deliberately"
+
+    violations: list[str] = []
+    for job_id, step_name, step in train:
+        run = step.get("run") or ""
+        merge_match = _MERGE_COMMAND_RE.search(run)
+        assert merge_match is not None, "merge-queue.yml: landing step lost its `gh pr merge` command between detection and inspection; update this test deliberately"
+        merge_index = merge_match.start()
+        verdict_index = run.find(MERGE_GATE_STATUS_CONTEXT)
+        poll_index = run.find("MERGE_STATE=")
+        if verdict_index == -1:
+            violations.append(f"  jobs.{job_id} / {step_name!r}: does not post {MERGE_GATE_STATUS_CONTEXT!r}, so there is no verdict for the poll to precede")
+            continue
+        if poll_index == -1:
+            violations.append(f"  jobs.{job_id} / {step_name!r}: does not poll mergeStateStatus - a status posted just before `gh pr merge` can be invisible to GitHub's asynchronous mergeability recompute and the merge then fails on a mergeable PR")
+            continue
+        if not verdict_index < poll_index < merge_index:
+            violations.append(f"  jobs.{job_id} / {step_name!r}: the mergeStateStatus poll does not sit between the {MERGE_GATE_STATUS_CONTEXT!r} post and `gh pr merge`")
+        poll_block = run[poll_index:merge_index]
+        if "--json mergeStateStatus" not in poll_block:
+            violations.append(f"  jobs.{job_id} / {step_name!r}: the poll does not read `gh pr view --json mergeStateStatus`")
+        if "for ATTEMPT in" not in poll_block or "sleep 5" not in poll_block:
+            violations.append(f"  jobs.{job_id} / {step_name!r}: the poll is not a bounded retry loop with a back-off sleep")
+        if "attempting the merge anyway" not in poll_block:
+            violations.append(f"  jobs.{job_id} / {step_name!r}: a poll timeout does not fall through to the merge attempt - the poll must be advisory, never a reason to skip the merge")
+        if "continue" in poll_block or "exit 1" in poll_block:
+            violations.append(f"  jobs.{job_id} / {step_name!r}: a poll timeout skips or aborts instead of attempting the merge - the merge itself is the authority")
+
+    assert not violations, "merge-queue.yml can fail to land a mergeable PR on GitHub's asynchronous mergeability recompute (FAR-2943):\n" + "\n".join(violations)
+
+
 # --- FAR-2915: a failed train is attributed to the PRs that broke it ---------
 #
 # Every admitted PR used to be labelled `merge-queue-failed` (a one-hour

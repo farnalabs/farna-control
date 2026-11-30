@@ -31,6 +31,11 @@ different facts with different safe responses:
   belongs on ``main``, not in this batch (2026-11-30: main was red, batches
   kept failing, and each failure labelled the whole batch - including the PRs
   that fix main - until the queue deadlocked on its own cool-down labels).
+  The rule is file-path based: a composed failure whose log names only files no
+  admitted PR changes (for example a shared fixture the batch exercises but does
+  not edit) is also ``main-red``. That false negative is the accepted cost of a
+  deterministic rule; the loud ``::error::`` and non-zero exit keep it visible
+  rather than silent, and a file it does name re-attributes the batch next pass.
 * ``unattributed`` - nothing could be parsed, OR the PR evidence is incomplete
   (no PR file map at all, or any admitted PR's file list could not be fetched
   and so is empty). A failure we cannot locate must NOT be assumed to be main's,

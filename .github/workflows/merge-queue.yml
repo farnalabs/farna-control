@@ -626,10 +626,12 @@ jobs:
       #   * intersected with each admitted PR's changed files (paths normalised,
       #     `backend/` prefix differences absorbed on both sides);
       #   * a PR is held only when at least one parsed failure path is one of the
-      #     files it changes. When nothing can be attributed (no parse, a broken
-      #     helper, or a failure path on main), every admitted PR is held - the
-      #     previous behaviour, which is the safe fallback. The Branch Fixer gets
-      #     the same set that was labelled, so it repairs what is at fault.
+      #     files it changes. When failure locations parse but none belongs to an
+      #     admitted PR, `main` itself is red: NO admitted PR is held or labelled,
+      #     no Branch Fixer is dispatched, and the step exits 1 (`main-red`).
+      #     When nothing can be parsed at all (no parse, a broken helper), every
+      #     admitted PR is held - the safe fallback. The Branch Fixer gets the
+      #     same set that was labelled, so it repairs what is at fault.
       #   * when any admitted PR's changed-file fetch fails, the evidence is
       #     incomplete: an unmatched failure path cannot be proven to belong to
       #     main, so the whole-batch fallback wins and `main-red` is never
