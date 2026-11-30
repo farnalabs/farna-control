@@ -212,7 +212,7 @@ digest into `BUNDLED_RUNNER_IMAGE_REF` in the CI checkout, and gates it with
 `scripts/check_released_runner_image_ref.py` before the remaining images are
 built. The committed default on `main` is the all-zero placeholder digest (it
 never names a real pin), and a released digest reaches ordinary rows through
-template drift — a row still pointing at the first-party runner repository at
+template drift – a row still pointing at the first-party runner repository at
 any digest advances on apply. The CI rig's proxy pin in
 `deploy/compose/runner-ci.yml` is ALIGNED to production's digest – digest bumps
 must move the two compose files together, asserted by the harness composition
