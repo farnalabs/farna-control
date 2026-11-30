@@ -22,6 +22,7 @@ from sqlalchemy import func, select
 from sqlalchemy.exc import ProgrammingError, SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from farna.api.connector_team_gate import enforce_connector_team_gate
 from farna.api.constants import (
     MSG_DB_OPERATION_FAILED,
     MSG_FEATURE_NOT_AVAILABLE,
@@ -74,11 +75,7 @@ from farna.core.exceptions import (
     TriggersPausedError,
 )
 from farna.core.secret_patterns import TRIGGER_CONFIG_SECRET_KEYS
-from farna.core.team_visibility import (
-    ConnectorBindingMissingError,
-    connector_team_mismatch_detail,
-    find_connector_team_mismatches,
-)
+from farna.core.team_visibility import find_connector_team_mismatches
 from farna.core.trigger_engine import TriggerEngine
 from farna.core.trigger_streak import (
     _streak_config,
@@ -441,9 +438,14 @@ async def _validate_connector_instance_team_scope(
     Uses the SHARED graph-save machinery — ``find_connector_team_mismatches``'s
     team-blind org-scoped read (FAR-1515 CRITICAL 1) — so a hidden cross-team
     row is judged rather than skipped, and the refusal is the same named
-    ``connector_team_mismatch`` detail every other binding surface returns. A
-    reference the widened read cannot resolve raises the same named 409
-    (``ConnectorBindingMissingError``) rather than riding through the gate.
+    ``connector_team_mismatch`` detail every other binding surface returns. It
+    rides through the shared
+    :func:`farna.api.connector_team_gate.enforce_connector_team_gate` (threading
+    this module's ``find_connector_team_mismatches`` binding so the existing
+    monkeypatch seam keeps working), so a reference the widened read cannot
+    resolve raises the same named 409 (``ConnectorBindingMissingError``) as a
+    cross-team binding, and the conversion cannot drift from the other write
+    paths.
 
     Only the TEAM-PRIVATE direction is refused here: an ORG-visible connector
     is usable by any team's pipeline (polling carries no caller visibility
@@ -471,23 +473,13 @@ async def _validate_connector_instance_team_scope(
             extra={"value": str(raw)[:100]},
         )
         return
-    try:
-        mismatches = await find_connector_team_mismatches(
-            session,
-            org_id=org_id,
-            pipeline_owner_team_id=pipeline_owner_team_id,
-            connector_bindings=[{"node_id": None, "connector_instance_id": str(connector_id)}],
-        )
-    except ConnectorBindingMissingError as exc:
-        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from None
-    # ``find_connector_team_mismatches`` only ever reports the team-PRIVATE
-    # direction (FAR-1618: an org-visibility row never mismatches), so every
-    # reported mismatch blocks this reference.
-    if mismatches:
-        raise HTTPException(
-            status_code=status.HTTP_409_CONFLICT,
-            detail=connector_team_mismatch_detail(mismatches),
-        )
+    await enforce_connector_team_gate(
+        session,
+        org_id=org_id,
+        owner_team_id=pipeline_owner_team_id,
+        bindings=[{"node_id": None, "connector_instance_id": str(connector_id)}],
+        find_mismatches=find_connector_team_mismatches,
+    )
 
 
 def _merge_trigger_config(current: dict[str, Any] | None, update: dict[str, Any]) -> dict[str, Any]:

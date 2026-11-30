@@ -8,6 +8,7 @@ pack is then verified offline by an independent verifier.
 
 from __future__ import annotations
 
+import base64
 import uuid
 from collections.abc import AsyncIterator
 from types import SimpleNamespace
@@ -23,23 +24,34 @@ import farna.core.evidence_pack.signing as evidence_signing
 from farna.api.routes import audit as route
 from farna.auth.jwt import TenantPrincipal
 from farna.core.crypto import generate_keypair
-from farna.core.evidence_pack import EvidenceSigningError, verify_evidence_pack
+from farna.core.evidence_pack import (
+    AUDIT_EVENTS_FILE,
+    EvidenceSigningError,
+    decode_ndjson,
+    verify_evidence_pack,
+)
 
 _ORG = uuid.UUID("00000000-0000-0000-0000-0000000000b1")
 _ACCOUNT = uuid.UUID("00000000-0000-0000-0000-0000000000b2")
+_RUN_ID = uuid.UUID("00000000-0000-0000-0000-0000000000b3")
 
 
 def _principal() -> TenantPrincipal:
     return TenantPrincipal(username="evidence-user", organisation_id=_ORG, account_id=_ACCOUNT, org_role="admin")
 
 
-def _event(event_id: str = "evt-1") -> dict[str, Any]:
+def _event(
+    event_id: str = "evt-1",
+    *,
+    resource_type: str | None = "run",
+    resource_id: str | None = None,
+) -> dict[str, Any]:
     return {
         "id": event_id,
         "event_type": "event.a",
         "actor_user_id": None,
-        "resource_type": None,
-        "resource_id": None,
+        "resource_type": resource_type,
+        "resource_id": str(_RUN_ID) if resource_id is None else resource_id,
         "payload_json": {},
         "request_id": None,
         "previous_hash": None,
@@ -60,7 +72,7 @@ async def _call_pack(
     *,
     key_pem: str,
     stream: Any = None,
-    run_id: str | None = None,
+    run_id: str | None = str(_RUN_ID),
 ) -> dict[str, Any]:
     streamer = stream if stream is not None else (lambda **_: _stream(_event()))
     with (
@@ -76,13 +88,41 @@ class TestEvidencePackRoute:
     async def test_returns_a_pack_that_verifies_offline(self) -> None:
         private_pem, public_pem = generate_keypair()
 
-        pack = await _call_pack(key_pem=private_pem, run_id="run-42")
+        pack = await _call_pack(key_pem=private_pem)
 
         assert pack["manifest"]["organisation_id"] == str(_ORG)
-        assert pack["manifest"]["run_ids"] == ["run-42"]
+        assert pack["manifest"]["run_ids"] == [str(_RUN_ID)]
+        assert pack["manifest"]["audit_chain"]["scope"] == "run"
         result = verify_evidence_pack(pack, public_key_pem=public_pem)
         assert result.valid is True
         assert not result.errors
+
+    async def test_pack_contains_only_the_named_run_events(self) -> None:
+        """A stream carrying other runs' events must be scoped down to this run."""
+        private_pem, public_pem = generate_keypair()
+        other = _event("evt-other", resource_type="run", resource_id=str(uuid.uuid4()))
+        login = _event("evt-login", resource_type="account", resource_id=str(_ACCOUNT))
+        own = _event("evt-own")
+        streamer = lambda **_: _stream(other, login, own)  # noqa: E731
+
+        pack = await _call_pack(key_pem=private_pem, stream=streamer)
+
+        events = decode_ndjson(base64.b64decode(pack["files"][AUDIT_EVENTS_FILE]["content_b64"]))
+        assert [event["id"] for event in events] == ["evt-own"]
+        assert all(event["resource_id"] == str(_RUN_ID) for event in events)
+        assert verify_evidence_pack(pack, public_key_pem=public_pem).valid is True
+
+    async def test_missing_run_id_is_rejected(self) -> None:
+        with pytest.raises(HTTPException) as exc_info:
+            await _call_pack(key_pem="unused", run_id=None)
+        assert exc_info.value.status_code == 422
+        assert "run_id is required" in str(exc_info.value.detail)
+
+    async def test_malformed_run_id_is_rejected(self) -> None:
+        with pytest.raises(HTTPException) as exc_info:
+            await _call_pack(key_pem="unused", run_id="not-a-uuid")
+        assert exc_info.value.status_code == 422
+        assert "Invalid run_id format" in str(exc_info.value.detail)
 
     async def test_signing_unavailable_maps_to_503(self) -> None:
         with pytest.raises(HTTPException) as exc_info:
