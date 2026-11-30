@@ -46,6 +46,16 @@ _PROTECTED_PATHS: dict[str, str] = {
     "infra": "deploy/fly/entrypoint.sh",
 }
 
+#: Real in-repo auth/secret file names that live OUTSIDE an ``auth/`` directory.
+#: The floor must catch these by file name, not only by directory: a model can
+#: otherwise downgrade a change to the auth route or a secret model below deep.
+_REAL_REPO_PROTECTED_PATHS = [
+    "backend/src/farna/api/routes/auth.py",
+    "backend/src/farna/api/routes/org_login.py",
+    "backend/src/farna/db/models/secret.py",
+    "backend/src/farna/core/secret_patterns.py",
+]
+
 _SAFE_PATH = "docs/guides/getting-started.md"
 
 
@@ -136,6 +146,11 @@ class TestEscalationFloor:
     def test_floor_tier_is_deep_only_when_something_matched(self) -> None:
         assert r.escalation_floor_tier(r.classify_escalation_floor(["db/migrations/0001.py"])) == r.TIER_DEEP
         assert r.escalation_floor_tier(r.classify_escalation_floor([_SAFE_PATH])) is None
+
+    @pytest.mark.parametrize("path", _REAL_REPO_PROTECTED_PATHS)
+    def test_real_repo_auth_and_secret_paths_are_floored(self, path: str) -> None:
+        assert r.classify_escalation_floor([path]), f"floor did not match real repo path {path!r}"
+        assert r.escalate_tier(r.TIER_LIGHT, [path]).tier == r.TIER_DEEP
 
 
 # ---------------------------------------------------------------------------
@@ -238,6 +253,10 @@ class TestReviewRouter:
     def test_router_has_a_default_rule(self) -> None:
         rules = r.build_review_router_rules()
         assert any(rule.get("default") for rule in rules)
+
+    @pytest.mark.parametrize("path", _REAL_REPO_PROTECTED_PATHS)
+    def test_router_floors_real_repo_auth_and_secret_paths(self, path: str) -> None:
+        assert _route_tier(r.TIER_LIGHT, [path]) == r.ROUTER_TARGET_NODES[r.TIER_DEEP]
 
 
 class TestChangedPathsProducer:

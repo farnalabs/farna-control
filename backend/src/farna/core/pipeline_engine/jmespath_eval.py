@@ -4,12 +4,16 @@ Centralises the one truthiness rule (``bool(...)``) used across the
 pipeline-engine JMESPath guard sites (conditional edges, loop counters, HITL
 gate conditions, and the Router node). Previously each site compiled +
 searched inline; consolidating here keeps the semantics identical and gives
-the Router a single evaluator to lower onto.
+the Router a single evaluator to lower onto. Every guard site goes through
+:func:`evaluate_jmespath_result` (or :func:`evaluate_jmespath_condition`), so
+the additive guard functions below (notably ``lower``) are available to all of
+them.
 
-Polling-trigger conditions are NOT evaluated here: ``trigger_engine/polling.py``
-uses its own type-aware ``jmespath.compile`` path (truthy bool/number/list/dict/
-str handling) because trigger conditions evaluate a connector result's
-``records`` rather than pipeline state.
+Data-extraction JMESPath is NOT evaluated here: polling-trigger conditions
+(``trigger_engine/polling.py``), composite schema mapping and scatter/join
+projection compile and search directly, because they project a connector
+result's ``records`` or a node's output rather than deciding a pipeline guard.
+They intentionally do not receive the guard functions.
 
 The truthiness rule is deliberately ``bool(result)`` — NOT a richer
 list/dict/number-aware check — to preserve the exact behaviour of the original
@@ -66,15 +70,23 @@ def compile_jmespath(expr: str | None) -> Any:
     return compiled
 
 
+def evaluate_jmespath_result(state: Any, expr: str | None) -> Any:
+    """Evaluate JMESPath *expr* against *state* with the guard functions.
+
+    Returns the raw result (so callers that need the matched value, such as the
+    HITL gate condition, get it). An empty/``None`` expr evaluates to ``None``.
+    """
+    if not expr:
+        return None
+    compiled = compile_jmespath(expr)
+    if compiled is None:
+        return None
+    return compiled.search(state, options=_GUARD_OPTIONS)
+
+
 def evaluate_jmespath_condition(state: Any, expr: str | None) -> bool:
     """Evaluate JMESPath *expr* against *state*, returning ``bool(...)`` truthiness.
 
     An empty/``None`` expr is treated as falsy (no guard present).
     """
-    if not expr:
-        return False
-    compiled = compile_jmespath(expr)
-    if compiled is None:
-        return False
-    result = compiled.search(state, options=_GUARD_OPTIONS)
-    return bool(result)
+    return bool(evaluate_jmespath_result(state, expr))

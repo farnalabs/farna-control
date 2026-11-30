@@ -25,19 +25,23 @@ Design contracts
   :func:`escalate_tier` takes the classifier's tier and the deterministic floor
   and returns ``max(classifier, floor)`` by tier rank. A path matching a
   protected category always lands in :data:`TIER_DEEP`.
-* **The route is recorded with its reasons.** :func:`build_route_record`
-  produces the JSON record the run surfaces next to the decision: the chosen
-  tier, whether the floor escalated it, the classifier verdict, the matched
-  floor reasons, the routed context sources, and the per-review cost.
+* **The route record is an available helper, not wired into the shipped
+  pipeline.** :func:`build_route_record` renders a JSON-serialisable record of
+  the chosen tier, whether the floor escalated it, the classifier verdict, the
+  matched floor reasons, the routed context sources, and the per-review cost.
+  The shipped pipeline does not currently emit it: the classifier agent records
+  its verdict and reasons through its output schema, and the engine records the
+  run's observed cost on the run row. A caller that wants the richer record can
+  build it from :func:`escalate_tier`.
 * **The tier mapping is set at install, not pinned by the entry.** An entry is
   a built-in shared across organisations, so it cannot name a customer's model
   backend. :class:`TierBackendMapping` is a first-class, install-scoped object
   stored on the install record (under :data:`INSTALL_CONFIG_KEY`), so editing
   the entry's content never rewrites an existing install's mapping.
-* **Cost per review is visible next to the decision.** The entry ships
-  :data:`COST_PER_REVIEW` estimates per tier and each route record carries the
-  matching estimate; the run's own observed cost is recorded by the engine on
-  the run row (``total_cost_usd`` / ``cost_breakdown``).
+* **Cost per review is visible in the entry data.** The entry ships
+  :data:`COST_PER_REVIEW` estimates per tier and :func:`estimate_review_cost`
+  returns the matching estimate; the run's own observed cost is recorded by the
+  engine on the run row (``total_cost_usd`` / ``cost_breakdown``).
 * **Changed paths are a run input, not something the router invents.** The
   deterministic floor reads the run's ``input_payload["changed_paths"]`` (the
   engine seeds it at :data:`DEFAULT_CHANGED_PATHS_KEY`), and the classifier's
@@ -133,7 +137,22 @@ ESCALATION_FLOOR: tuple[EscalationFloorRule, ...] = (
     EscalationFloorRule(
         category="auth",
         label="Authentication and authorisation",
-        tokens=("auth/", "authentication", "authorization", "oauth", "jwt", "sso", "credential", "permission", "rbac", "/rls", "_rls"),
+        tokens=(
+            "auth/",
+            "auth.",
+            "_auth",
+            "authentication",
+            "authorization",
+            "oauth",
+            "jwt",
+            "sso",
+            "credential",
+            "permission",
+            "rbac",
+            "login",
+            "/rls",
+            "_rls",
+        ),
         reason="Change touches authentication, authorisation or tenant isolation",
     ),
     EscalationFloorRule(
@@ -151,7 +170,7 @@ ESCALATION_FLOOR: tuple[EscalationFloorRule, ...] = (
     EscalationFloorRule(
         category="crypto",
         label="Cryptography and signing",
-        tokens=("crypto", "cipher", "encrypt", "decrypt", "fernet", "kms", "hmac", "signing", "ed25519", "secrets"),
+        tokens=("crypto", "cipher", "encrypt", "decrypt", "fernet", "kms", "hmac", "signing", "ed25519", "secret"),
         reason="Change touches cryptography, secrets or signing",
     ),
     EscalationFloorRule(
@@ -381,7 +400,7 @@ COST_PER_REVIEW: dict[str, TierCost] = {
 
 @dataclass(frozen=True)
 class CostEstimate:
-    """The cost figures attached to a route record."""
+    """The cost figures returned with a :class:`RouteDecision`."""
 
     tier: str
     model_role: str
@@ -450,7 +469,7 @@ def escalate_tier(
     silent coercion would hide a broken classifier.
 
     *classifier_reasons* are the model's own explanations; they are carried into
-    the route record alongside the deterministic floor reasons.
+    the decision alongside the deterministic floor reasons.
     """
     if not is_valid_tier(classifier_tier):
         raise ValueError(f"classifier returned unknown tier {classifier_tier!r}; expected one of {TIER_ORDER}")
@@ -472,11 +491,12 @@ def escalate_tier(
 
 
 def build_route_record(decision: RouteDecision) -> dict[str, Any]:
-    """Render a :class:`RouteDecision` as the JSON record kept on the run.
+    """Render a :class:`RouteDecision` as a JSON-serialisable route record.
 
-    This is the artefact shown next to the decision: the tier, why it was
-    chosen, which context was routed, and what the review is expected to cost.
-    Every value is JSON-serialisable.
+    The record carries the tier, why it was chosen, which context was routed,
+    and what the review is expected to cost. The shipped pipeline does not
+    currently emit it; it is the helper a caller uses when it wants the richer
+    record surfaced next to the decision.
     """
     return {
         "tier": decision.tier,
@@ -690,7 +710,7 @@ RISK_VERDICT_SCHEMA: dict[str, Any] = {
             "type": "array",
             "items": {"type": "string"},
             "minItems": 1,
-            "description": "Why this tier was chosen — the reasons recorded next to the decision.",
+            "description": "Why this tier was chosen.",
         },
         "signals": {
             "type": "array",
@@ -732,7 +752,7 @@ def _reviewer_prompt(tier: str) -> str:
         "Review the following change.\n\n"
         "Change under review:\n"
         "{{ input }}\n\n"
-        "Routed context (populated by the entry's context router when installed; may be empty):\n"
+        "Additional routed context (optional; supplied by the caller when available, otherwise empty):\n"
         "{{ run_context.review_context }}\n\n"
         "Consult the context that matters for this change: ADRs for architectural change, API contracts for backend change, "
         "design tokens and component rules for frontend change, and migration and RLS rules for database change.\n\n"
@@ -809,7 +829,7 @@ RISK_CLASSIFIER_AGENT: dict[str, Any] = {
         "Respond with a JSON object:\n"
         "- tier: 'light', 'standard' or 'deep' — your final recommended tier (after applying the floor).\n"
         "- classifier_tier: your own verdict before the floor, same values.\n"
-        "- reasons: array of strings — the concrete reasons for the tier (the record shown next to the decision).\n"
+        "- reasons: array of strings — the concrete reasons for the tier.\n"
         "- signals: optional array of risk signals you noticed.\n"
         "- estimated_cost_usd: optional estimate of the review cost."
     ),
@@ -931,7 +951,7 @@ REVIEW_TIER_PIPELINE: dict[str, Any] = {
     "description": (
         "Review every pull request at the depth its risk deserves. A risk classifier routes the change, a deterministic "
         "escalation floor forces auth, migrations, payments, crypto and infra to the deep tier, and three reviewer tiers "
-        "(light, standard, deep) run behind conditional edges. The route, its reasons and the per-review cost are recorded with the decision."
+        "(light, standard, deep) run behind conditional edges. The classifier records its verdict and reasons, and the run row records the observed cost."
     ),
     "version": "1.0.0",
     "author": AUTHOR,
@@ -1016,7 +1036,7 @@ REVIEW_TIER_COLLECTION: dict[str, Any] = {
         "model_roles": {tier: TIER_MODEL_ROLES[tier].role for tier in TIER_ORDER},
         "role_descriptions": {tier: TIER_MODEL_ROLES[tier].description for tier in TIER_ORDER},
     },
-    # Item 9: cost per review, visible next to the decision.
+    # Item 9: cost per review, shipped as entry data.
     "cost_per_review": _cost_per_review_content(),
     # Item 7: context routing table shipped as entry data.
     "context_routing_table": _context_routes_content(),
