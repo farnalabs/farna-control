@@ -53,26 +53,13 @@
           role="alert"
         />
 
-        <div v-if="loading" aria-hidden="true" class="table-wrapper">
-          <table class="w-full text-left text-sm">
-            <thead>
-              <tr>
-                <th class="table-header">{{ $t('views.SchemaListView.name') }}</th>
-                <th class="table-header">{{ $t('views.SchemaListView.description') }}</th>
-                <th class="table-header capitalize">{{ $t('views.SchemaListView.status') }}</th>
-                <th class="table-header table-cell-numeric">{{ $t('views.SchemaListView.actions') }}</th>
-              </tr>
-            </thead>
-            <tbody class="divide-y divide-border">
-              <tr v-for="row in 6" :key="row">
-                <td class="table-cell"><div class="h-4 w-32 rounded bg-muted/50" /></td>
-                <td class="table-cell"><div class="h-4 w-full max-w-md rounded bg-muted/50" /></td>
-                <td class="table-cell"><div class="h-4 w-16 rounded bg-muted/50" /></td>
-                <td class="table-cell"><div class="ml-auto h-4 w-8 rounded bg-muted/50" /></td>
-              </tr>
-            </tbody>
-          </table>
-        </div>
+        <!-- STATE-3 (ux-conformance): the column count is known before the
+             first row arrives, so the loading placeholder is the shared
+             determinate TableSkeleton (4 columns / 6 rows, matching the real
+             <th> row and row count) instead of a hand-rolled pulse table.
+             `aria-hidden` keeps the loading placeholder out of the
+             accessibility tree, as the bespoke placeholder was. -->
+        <TableSkeleton v-if="loading" :columns="4" :rows="6" aria-hidden="true" />
 
         <ErrorAlert v-else-if="error" :message="error" :on-retry="loadSchemas" />
 
@@ -96,16 +83,16 @@
           </div>
 
           <!-- Breadcrumb navigation -->
-          <div class="mb-4 flex items-center gap-2 text-sm">
-            <template v-if="selectedFolderId && selectedFolderName">
-              <button type="button" class="text-muted-foreground hover:text-foreground transition-colors" data-testid="schema-list-all-schemas" @click="onSelectFolder(null)">
-                {{ $t('views.SchemaListView.all_schemas') }}
-              </button>
-              <ChevronRight class="h-3 w-3 text-muted-foreground" aria-hidden="true" />
-              <span class="font-medium text-foreground">{{ selectedFolderName }}</span>
-            </template>
-            <h2 v-else class="text-base font-semibold text-foreground">{{ $t('views.SchemaListView.all_schemas') }}</h2>
-          </div>
+          <FolderBreadcrumbs
+            v-if="selectedFolderId && selectedFolderName"
+            class="mb-4"
+            :root-label="$t('views.SchemaListView.all_schemas')"
+            root-testid="schema-list-all-schemas"
+            :current-label="selectedFolderName"
+            :aria-label="$t('views.SchemaListView.folders')"
+            @root-click="onSelectFolder(null)"
+          />
+          <h2 v-else class="mb-4 text-base font-semibold text-foreground">{{ $t('views.SchemaListView.all_schemas') }}</h2>
 
           <EmptyState
             v-if="schemas.length === 0"
@@ -177,38 +164,37 @@
     </div>
 
     <!-- Deprecation Confirmation Dialog -->
-    <Dialog v-model:visible="deprecateDialogOpen" :modal="true" :dismissable-mask="true" :style="{ width: '28rem' }" data-testid="schema-deprecate-dialog">
-      <template #header>
-        <div>
-          <div class="text-lg font-semibold">{{ $t('views.SchemaListView.deprecation_title', { name: deprecateConfirmName }) }}</div>
-          <div class="mt-0.5 text-sm text-muted-foreground">{{ $t('views.SchemaListView.deprecation_description') }}</div>
-        </div>
-      </template>
+    <FormDialog
+      v-model:open="deprecateDialogOpen"
+      :title="$t('views.SchemaListView.deprecation_title', { name: deprecateConfirmName })"
+      :description="$t('views.SchemaListView.deprecation_description')"
+      :confirm-text="$t('views.SchemaListView.deprecate')"
+      :confirm-loading-text="$t('views.SchemaListView.deprecating')"
+      :loading="deprecating"
+      confirm-severity="danger"
+      cancel-test-id="schema-deprecate-cancel"
+      confirm-test-id="schema-deprecate-confirm"
+      data-testid="schema-deprecate-dialog"
+      @confirm="deprecateSchema"
+    >
       <!-- Retry is deliberately omitted (retryable=false): a failed deprecate is
            retried via the dialog's Confirm button, which re-invokes deprecateSchema. -->
       <ErrorAlert v-if="deprecateError" :message="deprecateError" :retryable="false" />
-      <template #footer>
-        <div class="flex gap-2 justify-end">
-          <Button severity="secondary" outlined data-testid="schema-deprecate-cancel" @click="deprecateDialogOpen = false">
-            {{ $t('views.SchemaListView.cancel') }}
-          </Button>
-          <Button severity="danger" data-testid="schema-deprecate-confirm" :disabled="deprecating" :loading="deprecating" @click="deprecateSchema">
-            {{ deprecating ? $t('views.SchemaListView.deprecating') : $t('views.SchemaListView.deprecate') }}
-          </Button>
-        </div>
-      </template>
-    </Dialog>
+    </FormDialog>
 
     <!-- Move to Folder Dialog -->
-    <Dialog v-model:visible="showMoveToFolder" :modal="true" :dismissable-mask="true" :style="{ width: '28rem' }" data-testid="schema-move-dialog">
-      <template #header>
-        <div>
-          <div class="text-lg font-semibold">{{ $t('views.SchemaListView.move_to_folder') }}</div>
-          <div v-if="moveTarget" class="mt-0.5 text-sm text-muted-foreground">
-            {{ $t('views.SchemaListView.move_to_folder_description', { name: moveTarget.name }) }}
-          </div>
-        </div>
-      </template>
+    <FormDialog
+      v-model:open="showMoveToFolder"
+      :title="$t('views.SchemaListView.move_to_folder')"
+      :description="moveTarget ? $t('views.SchemaListView.move_to_folder_description', { name: moveTarget.name }) : undefined"
+      :confirm-text="$t('common.save')"
+      :confirm-loading-text="$t('common.saving')"
+      :loading="moving"
+      cancel-test-id="schema-move-cancel"
+      confirm-test-id="schema-move-confirm"
+      data-testid="schema-move-dialog"
+      @confirm="handleMoveToFolder"
+    >
       <div class="space-y-2">
         <button
           type="button"
@@ -238,17 +224,7 @@
              Confirm button re-invokes handleMoveToFolder, so keep it non-retryable. -->
         <ErrorAlert v-if="moveError" :message="moveError" :retryable="false" role="alert" />
       </div>
-      <template #footer>
-        <div class="flex gap-2 justify-end">
-          <Button severity="secondary" outlined data-testid="schema-move-cancel" @click="showMoveToFolder = false">
-            {{ $t('common.cancel') }}
-          </Button>
-          <Button data-testid="schema-move-confirm" :disabled="moving" :loading="moving" @click="handleMoveToFolder">
-            {{ moving ? $t('common.saving') : $t('common.save') }}
-          </Button>
-        </div>
-      </template>
-    </Dialog>
+    </FormDialog>
 
     <Menu ref="actionMenuRef" :model="actionMenuItems" popup />
   </div>
@@ -264,14 +240,15 @@ import { useApi } from '../composables/useApi'
 import { formatApiError } from '../lib/api/formatError'
 import { invalidFolderListMessage, isFolderList, type FolderItem } from '../lib/api/folders'
 import type { components } from '../lib/api/client'
+import FormDialog from '../components/shared/FormDialog.vue'
 import ErrorAlert from '../components/shared/ErrorAlert.vue'
 import EmptyState from '../components/shared/EmptyState.vue'
 import PageHeader from '../components/shared/PageHeader.vue'
+import TableSkeleton from '../components/shared/TableSkeleton.vue'
+import FolderBreadcrumbs from '../components/ui/FolderBreadcrumbs.vue'
 import FolderTree from '../components/pipelines/FolderTree.vue'
 import FolderListError from '../components/pipelines/FolderListError.vue'
-import { ChevronRight, Folder, FolderOpen, MoreVertical } from '@lucide/vue'
-import Button from 'primevue/button'
-import Dialog from 'primevue/dialog'
+import { Folder, FolderOpen, MoreVertical } from '@lucide/vue'
 import Menu from 'primevue/menu'
 import Select from '../components/shared/AppSelect.vue'
 

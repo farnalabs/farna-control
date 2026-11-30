@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import hmac
 import inspect
+import json
 import logging
 from contextlib import asynccontextmanager
 from datetime import UTC, date, datetime, timedelta
@@ -16,6 +17,8 @@ import pytest
 from farna.core.product_analytics.consent import apply_consent_action, default_consent_state
 from farna.core.product_analytics.constants import (
     DUMP_COUNT_KEY,
+    DUMP_LAST_FAILURE_AT_KEY,
+    DUMP_LAST_FAILURE_SUMMARY_KEY,
     DUMP_WATERMARK_KEY,
     coerce_dump_count,
 )
@@ -23,24 +26,29 @@ from farna.core.product_analytics.metrics_dump import (
     _BACKFILL_MAX_DAYS,
     _DUMP_EXECUTION_WINDOW_MINUTES,
     _DUMP_WINDOW_MINUTES,
+    _MAX_FAILURE_SUMMARY_LEN,
     _OFFSET_KEY,
     SCHEMA_VERSION,
     _build_instance_metadata,
     _build_payload,
     _check_instance_switch,
+    _clear_dump_failure,
     _dump_date_range,
     _get_consenting_orgs,
     _get_or_create_instance_id,
     _get_or_create_system_config,
     _parse_iso_date,
+    _record_dump_failure,
     _resolve_start_date,
     _should_dump_now,
+    _summarise_dump_failure,
     metrics_dump,
 )
 from farna.core.product_analytics.vendor_client import (
     MAX_ATTEMPTS,
     RETRY_DELAYS,
     VendorClient,
+    _canonical_payload_bytes,
     sign_outbound_batch,
 )
 from tests.unit.api.mock_session import configure_mock_session
@@ -68,7 +76,7 @@ def _stub_purge_staging(monkeypatch: pytest.MonkeyPatch) -> None:
 
 class TestSignOutboundBatch:
     def test_deterministic(self) -> None:
-        payload = b'{"test": true}'
+        payload = {"test": True}
         ts = 1700000000.0
         seq = 20260821
         secret = "test-secret-key-at-least-32-bytes!!"
@@ -78,7 +86,7 @@ class TestSignOutboundBatch:
         assert sig1 == sig2
 
     def test_different_secret_produces_different_sig(self) -> None:
-        payload = b'{"test": true}'
+        payload = {"test": True}
         ts = 1700000000.0
         seq = 20260821
 
@@ -91,18 +99,79 @@ class TestSignOutboundBatch:
         ts = 1700000000.0
         seq = 20260821
 
-        sig1 = sign_outbound_batch(secret, b'{"a":1}', ts, seq)
-        sig2 = sign_outbound_batch(secret, b'{"b":2}', ts, seq)
+        sig1 = sign_outbound_batch(secret, {"a": 1}, ts, seq)
+        sig2 = sign_outbound_batch(secret, {"b": 2}, ts, seq)
         assert sig1 != sig2
 
-    def test_matches_manual_hmac(self) -> None:
+    def test_matches_receiver_algorithm(self) -> None:
+        """The signer mirrors the receiver: canonical payload + ts + seq, no separator.
+
+        This is the receiver's real algorithm, written out independently here
+        (``farnalabs/farna-control-telemetry``, ``hmac_verify.compute_hmac``)::
+
+            message = payload_bytes + str(timestamp).encode() + str(sequence).encode()
+
+        A non-integral float timestamp is used deliberately so a ``%.6f``
+        rendering (``"100.25"`` -> ``"100.250000"``) cannot pass by accident.
+        """
         secret = "my-secret"
-        payload = b"hello"
-        ts = 100.0
-        seq = 1
-        message = payload + f"{ts}:{seq}".encode()
+        payload = {"z": 1, "a": {"nested": [1, 2]}, "m": "value"}
+        ts = 100.25
+        seq = 20260810
+
+        payload_bytes = json.dumps(payload, sort_keys=True, separators=(",", ":")).encode()
+        message = payload_bytes + str(ts).encode() + str(seq).encode()
         expected = hmac.new(secret.encode(), message, hashlib.sha256).hexdigest()
+
         assert sign_outbound_batch(secret, payload, ts, seq) == expected
+
+    def test_canonical_bytes_escape_non_ascii(self) -> None:
+        """Pin ``ensure_ascii=True`` in the canonical signing bytes.
+
+        The sender canonicalises with ``json.dumps``' default (``ensure_ascii``
+        left ``True``), so a non-ASCII value is signed as its ``\\uXXXX``
+        escapes. The receiver canonicalises the same way; switching the sender
+        to ``ensure_ascii=False`` would produce valid UTF-8 bytes that the
+        receiver's HMAC does not match. This pins the exact bytes.
+        """
+        payload = {"name": "café"}
+        canonical = _canonical_payload_bytes(payload)
+        assert canonical == b'{"name":"caf\\u00e9"}'
+
+        secret = "my-secret"
+        ts = 100.25
+        seq = 7
+        expected = hmac.new(
+            secret.encode(),
+            canonical + str(ts).encode() + str(seq).encode(),
+            hashlib.sha256,
+        ).hexdigest()
+        assert sign_outbound_batch(secret, payload, ts, seq) == expected
+
+    def test_colon_separated_message_does_not_match(self) -> None:
+        """Pin the exact defect: a ``ts:seq`` message must NOT verify.
+
+        The live receiver concatenates ``str(timestamp)`` and ``str(sequence)``
+        with no separator.  The earlier colon-separated form produced a digest
+        that passed this suite but failed against the receiver, so assert both
+        directions here: the receiver layout matches and the colon layout does
+        not.
+        """
+        secret = "test-secret-key-at-least-32-bytes!!"
+        payload = {"instance_id": "i-1", "date": "2026-08-10", "schema_version": 2}
+        ts = 1700000000.5
+        seq = 20260810
+
+        payload_bytes = json.dumps(payload, sort_keys=True, separators=(",", ":")).encode()
+        receiver_message = payload_bytes + str(ts).encode() + str(seq).encode()
+        receiver_mac = hmac.new(secret.encode(), receiver_message, hashlib.sha256).hexdigest()
+        colon_message = payload_bytes + f"{ts}:{seq}".encode()
+        colon_mac = hmac.new(secret.encode(), colon_message, hashlib.sha256).hexdigest()
+
+        assert receiver_mac != colon_mac
+        signature = sign_outbound_batch(secret, payload, ts, seq)
+        assert signature == receiver_mac
+        assert signature != colon_mac
 
 
 # --- Schema version ---
@@ -525,6 +594,17 @@ class TestMetricsDumpSkipConditions:
                 new_callable=AsyncMock,
                 return_value=None,
             ),
+            # The skip now also records the failure and alerts (FAR-2740); the
+            # detailed assertions live in TestDumpFailureObservability, so stub
+            # the durable/alert side here to keep this test about the skip gate.
+            patch(
+                "farna.core.product_analytics.metrics_dump._record_dump_failure",
+                new_callable=AsyncMock,
+            ),
+            patch(
+                "farna.core.product_analytics.metrics_dump._raise_dump_failure_alert",
+                new_callable=AsyncMock,
+            ),
             patch(
                 "farna.settings.get_settings",
                 return_value=MagicMock(
@@ -632,6 +712,30 @@ class TestSystemSessionFactory:
 # --- Vendor client ---
 
 
+def _aggregate_payload(**overrides: object) -> dict:
+    """A minimal but complete aggregate payload as ``_build_payload`` emits it.
+
+    ``VendorClient.post_batch`` sources the envelope's ``instance_id``,
+    ``date`` and ``schema_version`` from this dict, so every field those
+    envelope keys read must be present.
+    """
+    payload: dict = {
+        "schema_version": 3,
+        "date": "2026-08-10",
+        "timestamp": "2026-08-10T00:00:00+00:00",
+        "instance_id": "instance-123",
+        "org_count": 1,
+        "entity_counts": {},
+        "run_stats": {},
+        "errors": [],
+        "event_counts": {},
+        "integration_inventory": {},
+        "instance_metadata": {},
+    }
+    payload.update(overrides)
+    return payload
+
+
 class TestVendorClient:
     @pytest.fixture(autouse=True)
     def _stub_pinned_client(self, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -649,9 +753,9 @@ class TestVendorClient:
             raise ValueError("blocked internal address")
 
         monkeypatch.setattr("farna.core.product_analytics.vendor_client.pinned_async_client", _reject)
-        client = VendorClient("http://169.254.169.254", "test-secret")
+        client = VendorClient("https://169.254.169.254", "test-secret")
 
-        success, code, error = await client.post_batch(b'{"test":1}', 100.0, 1)
+        success, code, error = await client.post_batch(_aggregate_payload(), 100.0, 1)
 
         assert success is False
         assert code is None
@@ -669,7 +773,7 @@ class TestVendorClient:
         client._http_client = mock_http
 
         with patch("farna.core.product_analytics.vendor_client.asyncio.sleep", new_callable=AsyncMock):
-            success, code, error = await client.post_batch(b'{"test":1}', 100.0, 1)
+            success, code, error = await client.post_batch(_aggregate_payload(), 100.0, 1)
 
         assert success is False
         assert code is None
@@ -692,7 +796,7 @@ class TestVendorClient:
         mock_http.is_closed = False
         client._http_client = mock_http
 
-        success, code, error = await client.post_batch(b'{"test":1}', 100.0, 1)
+        success, code, error = await client.post_batch(_aggregate_payload(), 100.0, 1)
         assert success is True
         assert code == 200
         assert error is None
@@ -713,7 +817,7 @@ class TestVendorClient:
         mock_http.is_closed = False
         client._http_client = mock_http
 
-        success, code, error = await client.post_batch(b'{"test":1}', 100.0, 1)
+        success, code, error = await client.post_batch(_aggregate_payload(), 100.0, 1)
         assert success is False
         assert code == 400
         assert "terminal" in error
@@ -739,7 +843,7 @@ class TestVendorClient:
         client._http_client = mock_http
 
         with patch("farna.core.product_analytics.vendor_client.asyncio.sleep", new_callable=AsyncMock):
-            success, code, _error = await client.post_batch(b'{"test":1}', 100.0, 1)
+            success, code, _error = await client.post_batch(_aggregate_payload(), 100.0, 1)
 
         assert success is True
         assert code == 200
@@ -762,12 +866,195 @@ class TestVendorClient:
         client._http_client = mock_http
 
         with patch("farna.core.product_analytics.vendor_client.asyncio.sleep", new_callable=AsyncMock):
-            success, code, _error = await client.post_batch(b'{"test":1}', 100.0, 1)
+            success, code, _error = await client.post_batch(_aggregate_payload(), 100.0, 1)
 
         assert success is False
         assert code == 500
         assert mock_http.post.call_count == MAX_ATTEMPTS
 
+        await client.close()
+
+
+class TestBatchEnvelopeContract:
+    """The wire body must match the telemetry receiver's ``BatchRequest``.
+
+    These tests pin the exact contract the receiver enforces: the envelope
+    fields with their types, the HMAC over the canonical payload sub-object, the
+    secret header, and that a 422 is surfaced as a failure.
+    """
+
+    async def _capture_request(
+        self,
+        *,
+        secret: str = "test-secret",
+        response: object | None = None,
+        payload: dict | None = None,
+        timestamp: float = 100.0,
+        sequence: int = 20260810,
+    ) -> tuple[tuple[bool, int | None, str | None], bytes, dict, VendorClient]:
+        client = VendorClient("https://vendor.example.com", secret)
+        ok = response if response is not None else MagicMock(status_code=200, is_success=True, text="", headers={})
+        mock_http = AsyncMock(is_closed=False)
+        mock_http.post = AsyncMock(return_value=ok)
+        client._http_client = mock_http
+        with patch("farna.core.product_analytics.vendor_client.asyncio.sleep", new_callable=AsyncMock):
+            result = await client.post_batch(payload or _aggregate_payload(), timestamp, sequence)
+        body = mock_http.post.await_args.kwargs["content"]
+        headers = mock_http.post.await_args.kwargs["headers"]
+        return result, body, headers, client
+
+    @pytest.mark.asyncio
+    async def test_envelope_has_every_required_field_with_correct_type(self) -> None:
+        payload = _aggregate_payload()
+        result, raw_body, _headers, client = await self._capture_request(payload=payload, timestamp=100.0, sequence=20260810)
+        assert result == (True, 200, None)
+
+        body = json.loads(raw_body)
+        assert isinstance(body, dict)
+        assert body["instance_id"] == "instance-123"
+        assert isinstance(body["instance_id"], str)
+        # org_id is the INSTANCE id on purpose: the batch is instance-level.
+        assert body["org_id"] == "instance-123"
+        assert isinstance(body["org_id"], str)
+        assert body["date"] == "2026-08-10"
+        assert isinstance(body["date"], str)
+        assert body["schema_version"] == 3
+        assert isinstance(body["schema_version"], int)
+        assert body["sequence"] == 20260810
+        assert isinstance(body["sequence"], int)
+        assert body["payload"] == payload
+        assert isinstance(body["payload"], dict)
+        assert body["timestamp"] == 100.0
+        assert isinstance(body["timestamp"], float)
+        assert isinstance(body["hmac"], str)
+
+        await client.close()
+
+    @pytest.mark.asyncio
+    async def test_hmac_matches_receiver_algorithm_independently(self) -> None:
+        """Recompute the HMAC the way the receiver does — no shared helper.
+
+        The receiver builds ``payload_bytes + str(timestamp).encode() +
+        str(sequence).encode()`` with NO separator, so this recomputes exactly
+        that and asserts the colon-separated form would not match.
+        """
+        secret = "receiver-side-secret"
+        result, raw_body, _headers, client = await self._capture_request(secret=secret, timestamp=1700000000.5, sequence=20260810)
+        assert result[0] is True
+
+        body = json.loads(raw_body)
+        payload_bytes = json.dumps(body["payload"], sort_keys=True, separators=(",", ":")).encode()
+        receiver_message = payload_bytes + str(body["timestamp"]).encode() + str(body["sequence"]).encode()
+        expected = hmac.new(secret.encode(), receiver_message, hashlib.sha256).hexdigest()
+        assert body["hmac"] == expected
+
+        colon_message = payload_bytes + f"{body['timestamp']}:{body['sequence']}".encode()
+        colon_mac = hmac.new(secret.encode(), colon_message, hashlib.sha256).hexdigest()
+        assert body["hmac"] != colon_mac
+
+        await client.close()
+
+    @pytest.mark.asyncio
+    async def test_secret_header_sent_on_every_attempt(self) -> None:
+        """``X-Farna-Secret`` must accompany EVERY retry, not just the first.
+
+        The receiver needs it on first contact to bootstrap an unknown
+        instance; a retry that dropped it would 401/403 the second attempt.
+        """
+        retry = MagicMock(status_code=500, is_success=False, text="server error", headers={})
+        accepted = MagicMock(status_code=200, is_success=True, text='{"status":"accepted"}', headers={})
+        client = VendorClient("https://vendor.example.com", "shh-secret")
+        mock_http = AsyncMock(is_closed=False)
+        mock_http.post = AsyncMock(side_effect=[retry, retry, accepted])
+        client._http_client = mock_http
+
+        with patch("farna.core.product_analytics.vendor_client.asyncio.sleep", new_callable=AsyncMock):
+            result = await client.post_batch(_aggregate_payload(), 100.0, 1)
+
+        assert result == (True, 200, None)
+        assert mock_http.post.await_count == 3
+        for call in mock_http.post.await_args_list:
+            assert call.kwargs["headers"]["X-Farna-Secret"] == "shh-secret"
+            assert call.kwargs["headers"]["Content-Type"] == "application/json"
+        await client.close()
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("body_status", ["accepted", "stale_sequence"])
+    async def test_200_with_documented_body_status_is_delivered(self, body_status: str) -> None:
+        response = MagicMock(status_code=200, is_success=True, text=json.dumps({"status": body_status}), headers={})
+        result, _body, _headers, client = await self._capture_request(response=response)
+        assert result == (True, 200, None)
+        await client.close()
+
+    @pytest.mark.asyncio
+    async def test_422_is_reported_as_failure_not_success(self) -> None:
+        response = MagicMock(
+            status_code=422,
+            is_success=False,
+            text='{"detail":[{"loc":["body","org_id"],"msg":"field required"}]}',
+            headers={},
+        )
+        result, _body, _headers, client = await self._capture_request(response=response)
+        success, code, error = result
+        assert success is False
+        assert code == 422
+        assert error is not None
+        assert "422" in error
+        await client.close()
+
+    @pytest.mark.asyncio
+    async def test_200_with_unrecognised_body_status_is_not_delivered(self, caplog: pytest.LogCaptureFixture) -> None:
+        """A 200 whose body status is neither documented value is a failure.
+
+        Anything else (e.g. ``queued``) is a contract mismatch; counting it as
+        delivered would advance the watermark past a date the receiver never
+        stored.
+        """
+        response = MagicMock(status_code=200, is_success=True, text='{"status":"queued"}', headers={})
+        with caplog.at_level(logging.ERROR, logger="farna.core.product_analytics.vendor_client"):
+            result, _body, _headers, client = await self._capture_request(response=response)
+
+        success, code, error = result
+        assert success is False
+        assert code == 200
+        assert error is not None
+        assert "queued" in error
+        assert "product_analytics.vendor_success_body_unrecognised" in caplog.messages
+        await client.close()
+
+    @pytest.mark.asyncio
+    async def test_200_without_body_is_accepted_with_a_warning(self, caplog: pytest.LogCaptureFixture) -> None:
+        """An empty 200 is accepted, but loudly.
+
+        The receiver is not documented to always return a body; failing here
+        would re-send the same batch forever against a healthy receiver.
+        """
+        response = MagicMock(status_code=200, is_success=True, text="", headers={})
+        with caplog.at_level(logging.WARNING, logger="farna.core.product_analytics.vendor_client"):
+            result, _body, _headers, client = await self._capture_request(response=response)
+
+        assert result == (True, 200, None)
+        assert "product_analytics.vendor_success_body_unparseable" in caplog.messages
+        await client.close()
+
+    @pytest.mark.asyncio
+    async def test_non_2xx_logged_at_error_with_status_and_truncated_body(self, caplog: pytest.LogCaptureFixture) -> None:
+        # Comfortably longer than the 500-character log cap, with a marker in
+        # the tail that must NOT survive truncation.
+        detail = "timestamp should be a valid number " + "x" * 800
+        body = json.dumps({"detail": detail, "tail": "TAIL-MARKER"})
+        assert len(body) > 500
+        response = MagicMock(status_code=422, is_success=False, text=body, headers={})
+        with caplog.at_level(logging.ERROR, logger="farna.core.product_analytics.vendor_client"):
+            _result, _body, _headers, client = await self._capture_request(response=response)
+
+        error_records = [record for record in caplog.records if record.levelno == logging.ERROR]
+        assert error_records
+        assert any(getattr(record, "status_code", None) == 422 for record in error_records)
+        logged = next(str(getattr(record, "response_body", "")) for record in error_records if getattr(record, "status_code", None) == 422)
+        assert len(logged) == 500
+        assert logged == body[:500]
+        assert "TAIL-MARKER" not in logged
         await client.close()
 
 
@@ -1165,6 +1452,101 @@ class TestDumpDateRange:
         assert result == [date(2026, 8, 10), date(2026, 8, 11), date(2026, 8, 12)]
 
     @pytest.mark.asyncio
+    async def test_failed_run_notifies_once_per_run_not_per_vendor_attempt(self) -> None:
+        """One failure notification per run, not one per internal retry.
+
+        ``VendorClient.post_batch`` retries internally (``MAX_ATTEMPTS``) and
+        returns a single terminal failure, and ``_dump_date_range`` stops on the
+        first failed day. The sink must therefore fire exactly once even when the
+        range spans several days and the client retried each POST.
+        """
+        factory = _FakeSessionFactory()
+        orgs = [{"id": "org-1", "level_changed_at": None}]
+        sink = MagicMock()
+        with (
+            patch(
+                "farna.core.product_analytics.metrics_dump._build_payload",
+                new_callable=AsyncMock,
+                return_value={"schema_version": 1},
+            ),
+            patch(
+                "farna.core.product_analytics.metrics_dump.VendorClient",
+            ) as mock_client_cls,
+        ):
+            mock_client = AsyncMock()
+            mock_client.post_batch = AsyncMock(return_value=(False, 500, "HTTP 500: boom"))
+            mock_client.close = AsyncMock()
+            mock_client_cls.return_value = mock_client
+            result = await _dump_date_range(
+                factory,
+                orgs,
+                date(2026, 8, 10),
+                date(2026, 8, 12),
+                "https://vendor.example.com",
+                "secret",
+                on_failure=sink,
+            )
+
+        assert result == []
+        assert mock_client.post_batch.await_count == 1
+        sink.assert_called_once_with(500, "HTTP 500: boom")
+
+    @pytest.mark.asyncio
+    async def test_vendor_error_echoing_secret_is_redacted_in_log_and_sink(self, caplog: pytest.LogCaptureFixture) -> None:
+        """The failed-POST warning must not log the secret the vendor echoed.
+
+        The vendor client's error text carries the response body verbatim
+        (``HTTP <code>: <body>``), and a rejection body can quote the secret it
+        refused. ``_dump_date_range`` logs that error and hands it to the
+        failure sink, so it is redacted on both paths — not only inside the
+        persisted summary (FAR-2740).
+        """
+        factory = _FakeSessionFactory()
+        orgs = [{"id": "org-1", "level_changed_at": None}]
+        secret = "shh-secret"
+        sink = MagicMock()
+        with (
+            patch(
+                "farna.core.product_analytics.metrics_dump._build_payload",
+                new_callable=AsyncMock,
+                return_value={"schema_version": 1},
+            ),
+            patch(
+                "farna.core.product_analytics.metrics_dump.VendorClient",
+            ) as mock_client_cls,
+        ):
+            mock_client = AsyncMock()
+            mock_client.post_batch = AsyncMock(return_value=(False, 500, f"HTTP 500: secret rejected {secret}"))
+            mock_client.close = AsyncMock()
+            mock_client_cls.return_value = mock_client
+            with caplog.at_level(logging.WARNING, logger="farna.core.product_analytics.metrics_dump"):
+                result = await _dump_date_range(
+                    factory,
+                    orgs,
+                    date(2026, 8, 10),
+                    date(2026, 8, 10),
+                    "https://vendor.example.com",
+                    secret,
+                    on_failure=sink,
+                )
+
+        assert result == []
+        sink.assert_called_once()
+        status_code, error = sink.call_args.args
+        assert status_code == 500
+        assert secret not in error
+        assert "[redacted]" in error
+        assert "secret rejected" in error
+
+        failed = [record for record in caplog.records if record.message == "product_analytics.dump_failed"]
+        assert len(failed) == 1
+        # ``caplog.text`` renders only the message, so inspect the record's own
+        # attributes (the body is attached via ``extra=``) to prove it is clean.
+        for value in failed[0].__dict__.values():
+            assert secret not in str(value)
+        assert "[redacted]" in failed[0].error
+
+    @pytest.mark.asyncio
     async def test_raising_close_logged_and_swallowed(self, caplog: pytest.LogCaptureFixture) -> None:
         """A ``close()`` that raises never escapes ``_dump_date_range``.
 
@@ -1331,6 +1713,64 @@ class TestBuildPayload:
         assert payload["instance_id"] == "test-instance-id"
         assert payload["org_count"] == 1
 
+    @pytest.mark.asyncio
+    async def test_error_stats_mapped_to_errors_list(self) -> None:
+        """``error_stats`` reaches the receiver under ``errors`` as ``{family, count}``.
+
+        The receiver only reads ``payload["errors"]``; a payload that still
+        carries ``error_stats`` would silently drop the whole error rollup.
+        """
+        factory = _FakeSessionFactory()
+        orgs = [{"id": "org-1", "level_changed_at": None}]
+        target_date = date(2026, 8, 10)
+
+        with (
+            patch(
+                "farna.core.product_analytics.metrics_dump._count_entities",
+                new_callable=AsyncMock,
+                return_value={},
+            ),
+            patch(
+                "farna.core.product_analytics.metrics_dump._aggregate_run_stats",
+                new_callable=AsyncMock,
+                return_value={},
+            ),
+            patch(
+                "farna.core.product_analytics.metrics_dump._aggregate_error_stats",
+                new_callable=AsyncMock,
+                return_value={"total": 8, "by_level": {"error": 5, "warning": 3}},
+            ),
+            patch(
+                "farna.core.product_analytics.metrics_dump._aggregate_staged_events",
+                new_callable=AsyncMock,
+                return_value={},
+            ),
+            patch(
+                "farna.core.product_analytics.metrics_dump._build_integration_inventory",
+                new_callable=AsyncMock,
+                return_value={},
+            ),
+            patch(
+                "farna.core.product_analytics.metrics_dump._get_or_create_instance_id",
+                new_callable=AsyncMock,
+                return_value="test-instance-id",
+            ),
+            patch(
+                "farna.core.product_analytics.metrics_dump._build_instance_metadata",
+                return_value={},
+            ),
+        ):
+            payload = await _build_payload(factory, orgs, target_date)
+
+        assert "error_stats" not in payload
+        # Compare order-independently: production iterates a DB ``GROUP BY``
+        # whose row order is not guaranteed, so the list order is not part of
+        # the contract.
+        assert {entry["family"]: entry["count"] for entry in payload["errors"]} == {
+            "error": 5,
+            "warning": 3,
+        }
+
 
 # --- _get_or_create_instance_id ---
 
@@ -1417,6 +1857,10 @@ class TestMetricsDumpSuccess:
                 "farna.core.product_analytics.metrics_dump._dump_date_range",
                 new_callable=AsyncMock,
                 return_value=[date(2026, 8, 10)],
+            ),
+            patch(
+                "farna.core.product_analytics.metrics_dump._clear_dump_failure",
+                new_callable=AsyncMock,
             ),
             patch(
                 "farna.core.product_analytics.metrics_dump.acquire_kv_lock",
@@ -1554,6 +1998,93 @@ class TestMetricsDumpSuccess:
         assert not result["dumped_dates"]
         write_cfg.assert_not_awaited()
 
+    @pytest.mark.asyncio
+    async def test_partial_success_records_failure_and_does_not_clear_it(self) -> None:
+        """Delivered days AND a failure in one run: the failure record wins.
+
+        A run that delivered earlier days but stopped on a later one did NOT
+        fully succeed: the watermark advances for what was delivered, yet the
+        transparency page must still show why the run stopped, so the failure is
+        recorded and the previous failure is NOT cleared (FAR-2740).
+        """
+        factory = _FakeSessionFactory()
+        orgs = [{"id": "org-1", "level_changed_at": None}]
+        delivered = date(2026, 8, 10)
+
+        async def _fake_dump_range(*_args: object, on_failure=None, **_kwargs: object) -> list[date]:
+            assert on_failure is not None
+            on_failure(500, "vendor boom")
+            return [delivered]
+
+        with (
+            patch(
+                "farna.core.product_analytics.metrics_dump._should_dump_now",
+                new_callable=AsyncMock,
+                return_value=True,
+            ),
+            patch(
+                "farna.core.product_analytics.metrics_dump._check_instance_switch",
+                new_callable=AsyncMock,
+                return_value=True,
+            ),
+            patch(
+                "farna.core.product_analytics.metrics_dump._get_consenting_orgs",
+                new_callable=AsyncMock,
+                return_value=orgs,
+            ),
+            patch(
+                "farna.core.product_analytics.metrics_dump.read_system_config",
+                new_callable=AsyncMock,
+                return_value=None,
+            ),
+            patch(
+                "farna.core.product_analytics.metrics_dump._dump_date_range",
+                new=_fake_dump_range,
+            ),
+            patch(
+                "farna.core.product_analytics.metrics_dump._record_dump_failure",
+                new_callable=AsyncMock,
+            ) as record_cfg,
+            patch(
+                "farna.core.product_analytics.metrics_dump._clear_dump_failure",
+                new_callable=AsyncMock,
+            ) as clear_cfg,
+            patch(
+                "farna.core.health_alerts.send_operator_alert",
+                new_callable=AsyncMock,
+            ),
+            patch(
+                "farna.core.product_analytics.metrics_dump.write_system_config",
+                new_callable=AsyncMock,
+            ) as write_cfg,
+            patch(
+                "farna.core.product_analytics.metrics_dump.acquire_kv_lock",
+                new_callable=AsyncMock,
+            ),
+            patch(
+                "farna.core.saq_worker._make_system_session_factory",
+                return_value=factory,
+            ),
+            patch(
+                "farna.settings.get_settings",
+                return_value=MagicMock(
+                    product_analytics_endpoint_url="https://vendor.example.com",
+                    product_analytics_instance_secret="secret",
+                ),
+            ),
+        ):
+            result = await metrics_dump({})
+
+        assert result["dumped_dates"] == [delivered.isoformat()]
+        # The failure is recorded with the vendor's status and message...
+        record_cfg.assert_awaited_once()
+        assert record_cfg.await_args.args[1:] == (500, "vendor boom")
+        # ...and the pre-existing failure record is NOT cleared.
+        clear_cfg.assert_not_awaited()
+        # The days that did deliver still advance the watermark and count.
+        written = {call.args[1]: call.args[2] for call in write_cfg.await_args_list}
+        assert written[DUMP_WATERMARK_KEY] == delivered.isoformat()
+
 
 # --- Dump counter ---
 
@@ -1594,6 +2125,10 @@ class TestDumpCount:
                 "farna.core.product_analytics.metrics_dump._dump_date_range",
                 new_callable=AsyncMock,
                 return_value=[date(2026, 8, 10)],
+            ),
+            patch(
+                "farna.core.product_analytics.metrics_dump._clear_dump_failure",
+                new_callable=AsyncMock,
             ),
             patch(
                 "farna.core.product_analytics.metrics_dump.acquire_kv_lock",
@@ -1654,6 +2189,10 @@ class TestDumpCount:
                 "farna.core.product_analytics.metrics_dump._dump_date_range",
                 new_callable=AsyncMock,
                 return_value=[date(2026, 8, 10)],
+            ),
+            patch(
+                "farna.core.product_analytics.metrics_dump._clear_dump_failure",
+                new_callable=AsyncMock,
             ),
             patch(
                 "farna.core.product_analytics.metrics_dump.acquire_kv_lock",
@@ -1989,3 +2528,336 @@ class TestBuildIntegrationInventory:
         assert not result["model_providers"]
         assert not result["connector_types"]
         assert not result["trigger_types"]
+
+
+# --- FAR-2740: durable failure record + operator alert ---
+
+
+class TestDumpFailureObservability:
+    """A failed dump must be durable and alertable, not just a log line.
+
+    Before FAR-2740 a failed POST emitted ``product_analytics.dump_failed`` and
+    nothing else: no durable record, no operator alert, and the transparency
+    page could not tell that an opted-in instance had never delivered anything.
+    """
+
+    def test_summary_is_status_and_truncated_message(self) -> None:
+        summary = _summarise_dump_failure(422, "detail: " + "x" * 2000)
+        assert summary.startswith("status=422: detail: ")
+        assert len(summary) == _MAX_FAILURE_SUMMARY_LEN
+
+    def test_summary_handles_missing_status_and_error(self) -> None:
+        assert _summarise_dump_failure(None, None) == "status=no_status: unknown error"
+
+    def test_summary_redacts_a_response_body_echoing_the_secret(self) -> None:
+        """The vendor error text can echo the response body verbatim.
+
+        That text reaches ``system_config``, the log, the transparency API and
+        the operator email, so the instance secret must be scrubbed before any
+        of them (FAR-2740).
+        """
+        summary = _summarise_dump_failure(500, "HTTP 500: token=secret rejected", secret="secret")
+
+        assert "secret" not in summary
+        assert "[redacted]" in summary
+
+    def test_summary_is_unchanged_without_a_secret(self) -> None:
+        assert _summarise_dump_failure(500, "boom", secret=None) == "status=500: boom"
+
+    @pytest.mark.asyncio
+    async def test_record_writes_timestamp_and_summary_keys(self) -> None:
+        factory = _FakeSessionFactory()
+        with patch(
+            "farna.core.product_analytics.metrics_dump.write_system_config",
+            new_callable=AsyncMock,
+        ) as write_cfg:
+            await _record_dump_failure(factory, 503, "upstream unavailable")
+
+        written = {call.args[1]: call.args[2] for call in write_cfg.await_args_list}
+        assert set(written) == {DUMP_LAST_FAILURE_AT_KEY, DUMP_LAST_FAILURE_SUMMARY_KEY}
+        assert written[DUMP_LAST_FAILURE_SUMMARY_KEY] == "status=503: upstream unavailable"
+        # A parseable ISO-8601 UTC timestamp, not a bare string.
+        parsed = datetime.fromisoformat(written[DUMP_LAST_FAILURE_AT_KEY])
+        assert parsed.tzinfo is not None
+
+    @pytest.mark.asyncio
+    async def test_clear_deletes_both_failure_keys(self) -> None:
+        factory = _FakeSessionFactory()
+        with patch(
+            "farna.db.crud.system_config.delete_config",
+            new_callable=AsyncMock,
+        ) as delete_cfg:
+            await _clear_dump_failure(factory)
+
+        deleted = [call.args[1] for call in delete_cfg.await_args_list]
+        assert set(deleted) == {DUMP_LAST_FAILURE_AT_KEY, DUMP_LAST_FAILURE_SUMMARY_KEY}
+
+    @pytest.mark.asyncio
+    async def test_failed_dump_records_failure_and_raises_operator_alert(self) -> None:
+        factory = _FakeSessionFactory()
+        orgs = [{"id": "org-1", "level_changed_at": None}]
+
+        async def _fake_dump_range(*_args: object, on_failure=None, **_kwargs: object) -> list[date]:
+            assert on_failure is not None
+            on_failure(500, "vendor boom")
+            return []
+
+        with (
+            patch(
+                "farna.core.product_analytics.metrics_dump._should_dump_now",
+                new_callable=AsyncMock,
+                return_value=True,
+            ),
+            patch(
+                "farna.core.product_analytics.metrics_dump._check_instance_switch",
+                new_callable=AsyncMock,
+                return_value=True,
+            ),
+            patch(
+                "farna.core.product_analytics.metrics_dump._get_consenting_orgs",
+                new_callable=AsyncMock,
+                return_value=orgs,
+            ),
+            patch(
+                "farna.core.product_analytics.metrics_dump.read_system_config",
+                new_callable=AsyncMock,
+                return_value=None,
+            ),
+            patch(
+                "farna.core.product_analytics.metrics_dump._dump_date_range",
+                new=_fake_dump_range,
+            ),
+            patch(
+                "farna.core.product_analytics.metrics_dump._record_dump_failure",
+                new_callable=AsyncMock,
+            ) as record_cfg,
+            patch(
+                "farna.core.product_analytics.metrics_dump._clear_dump_failure",
+                new_callable=AsyncMock,
+            ) as clear_cfg,
+            patch(
+                "farna.core.health_alerts.send_operator_alert",
+                new_callable=AsyncMock,
+            ) as alert_cfg,
+            patch(
+                "farna.core.saq_worker._make_system_session_factory",
+                return_value=factory,
+            ),
+            patch(
+                "farna.settings.get_settings",
+                return_value=MagicMock(
+                    product_analytics_endpoint_url="https://vendor.example.com",
+                    product_analytics_instance_secret="secret",
+                ),
+            ),
+        ):
+            await metrics_dump({})
+
+        record_cfg.assert_awaited_once()
+        assert record_cfg.await_args.args[1:] == (500, "vendor boom")
+        assert record_cfg.await_args.kwargs["secret"] == "secret"
+        alert_cfg.assert_awaited_once()
+        clear_cfg.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_missing_vendor_config_is_recorded_and_alerted(self) -> None:
+        """An instance that can never deliver must be visible to the operator.
+
+        Previously the missing endpoint/secret skip recorded nothing and
+        alerted nobody, so a never-configured instance looked healthy forever.
+        """
+        factory = _FakeSessionFactory()
+        orgs = [{"id": "org-1", "level_changed_at": None}]
+        with (
+            patch(
+                "farna.core.product_analytics.metrics_dump._should_dump_now",
+                new_callable=AsyncMock,
+                return_value=True,
+            ),
+            patch(
+                "farna.core.product_analytics.metrics_dump._check_instance_switch",
+                new_callable=AsyncMock,
+                return_value=True,
+            ),
+            patch(
+                "farna.core.product_analytics.metrics_dump._get_consenting_orgs",
+                new_callable=AsyncMock,
+                return_value=orgs,
+            ),
+            patch(
+                "farna.core.product_analytics.metrics_dump.read_system_config",
+                new_callable=AsyncMock,
+                return_value=None,
+            ),
+            patch(
+                "farna.core.product_analytics.metrics_dump._record_dump_failure",
+                new_callable=AsyncMock,
+            ) as record_cfg,
+            patch(
+                "farna.core.product_analytics.metrics_dump._raise_dump_failure_alert",
+                new_callable=AsyncMock,
+            ) as alert_cfg,
+            patch(
+                "farna.core.product_analytics.metrics_dump._dump_date_range",
+                new_callable=AsyncMock,
+            ) as dump_cfg,
+            patch(
+                "farna.core.saq_worker._make_system_session_factory",
+                return_value=factory,
+            ),
+            patch(
+                "farna.settings.get_settings",
+                return_value=MagicMock(
+                    product_analytics_endpoint_url=None,
+                    product_analytics_instance_secret=None,
+                ),
+            ),
+        ):
+            result = await metrics_dump({})
+
+        assert result["skipped"] == "missing_vendor_config"
+        record_cfg.assert_awaited_once()
+        status_code, error = record_cfg.await_args.args[1], record_cfg.await_args.args[2]
+        assert status_code is None
+        assert "missing_vendor_config" in error
+        # The fixed reason carries no configuration values.
+        assert "None" not in error
+        alert_cfg.assert_awaited_once()
+        dump_cfg.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_failed_run_alerts_once_and_never_leaks_the_secret(self) -> None:
+        factory = _FakeSessionFactory()
+        orgs = [{"id": "org-1", "level_changed_at": None}]
+        with (
+            patch(
+                "farna.core.product_analytics.metrics_dump._should_dump_now",
+                new_callable=AsyncMock,
+                return_value=True,
+            ),
+            patch(
+                "farna.core.product_analytics.metrics_dump._check_instance_switch",
+                new_callable=AsyncMock,
+                return_value=True,
+            ),
+            patch(
+                "farna.core.product_analytics.metrics_dump._get_consenting_orgs",
+                new_callable=AsyncMock,
+                return_value=orgs,
+            ),
+            patch(
+                "farna.core.product_analytics.metrics_dump.read_system_config",
+                new_callable=AsyncMock,
+                return_value=None,
+            ),
+            patch(
+                "farna.core.product_analytics.metrics_dump._build_payload",
+                new_callable=AsyncMock,
+                return_value={"schema_version": 1},
+            ),
+            patch(
+                "farna.core.product_analytics.metrics_dump.write_system_config",
+                new_callable=AsyncMock,
+            ) as write_cfg,
+            patch(
+                "farna.core.product_analytics.metrics_dump.VendorClient",
+            ) as mock_client_cls,
+            patch(
+                "farna.core.health_alerts.send_operator_alert",
+                new_callable=AsyncMock,
+            ) as alert_cfg,
+            patch(
+                "farna.core.saq_worker._make_system_session_factory",
+                return_value=factory,
+            ),
+            patch(
+                "farna.settings.get_settings",
+                return_value=MagicMock(
+                    product_analytics_endpoint_url="https://vendor.example.com",
+                    product_analytics_instance_secret="secret",
+                ),
+            ),
+        ):
+            mock_client = AsyncMock()
+            # A vendor body that echoes the instance secret back at us.
+            mock_client.post_batch = AsyncMock(return_value=(False, 500, "HTTP 500: secret rejected"))
+            mock_client.close = AsyncMock()
+            mock_client_cls.return_value = mock_client
+            await metrics_dump({})
+
+        assert alert_cfg.await_count == 1
+        alert_kwargs = alert_cfg.await_args.kwargs
+        assert "secret" not in alert_kwargs["body_text"]
+        assert "secret" not in alert_kwargs["body_html"]
+        written = {call.args[1]: call.args[2] for call in write_cfg.await_args_list}
+        summary = written[DUMP_LAST_FAILURE_SUMMARY_KEY]
+        assert "secret" not in summary
+        assert "[redacted]" in summary
+
+    @pytest.mark.asyncio
+    async def test_successful_dump_clears_record_and_does_not_alert(self) -> None:
+        factory = _FakeSessionFactory()
+        orgs = [{"id": "org-1", "level_changed_at": None}]
+        with (
+            patch(
+                "farna.core.product_analytics.metrics_dump._should_dump_now",
+                new_callable=AsyncMock,
+                return_value=True,
+            ),
+            patch(
+                "farna.core.product_analytics.metrics_dump._check_instance_switch",
+                new_callable=AsyncMock,
+                return_value=True,
+            ),
+            patch(
+                "farna.core.product_analytics.metrics_dump._get_consenting_orgs",
+                new_callable=AsyncMock,
+                return_value=orgs,
+            ),
+            patch(
+                "farna.core.product_analytics.metrics_dump.read_system_config",
+                new_callable=AsyncMock,
+                return_value=None,
+            ),
+            patch(
+                "farna.core.product_analytics.metrics_dump._dump_date_range",
+                new_callable=AsyncMock,
+                return_value=[date(2026, 8, 10)],
+            ),
+            patch(
+                "farna.core.product_analytics.metrics_dump.acquire_kv_lock",
+                new_callable=AsyncMock,
+            ),
+            patch(
+                "farna.core.product_analytics.metrics_dump.write_system_config",
+                new_callable=AsyncMock,
+            ),
+            patch(
+                "farna.core.product_analytics.metrics_dump._record_dump_failure",
+                new_callable=AsyncMock,
+            ) as record_cfg,
+            patch(
+                "farna.core.product_analytics.metrics_dump._clear_dump_failure",
+                new_callable=AsyncMock,
+            ) as clear_cfg,
+            patch(
+                "farna.core.health_alerts.send_operator_alert",
+                new_callable=AsyncMock,
+            ) as alert_cfg,
+            patch(
+                "farna.core.saq_worker._make_system_session_factory",
+                return_value=factory,
+            ),
+            patch(
+                "farna.settings.get_settings",
+                return_value=MagicMock(
+                    product_analytics_endpoint_url="https://vendor.example.com",
+                    product_analytics_instance_secret="secret",
+                ),
+            ),
+        ):
+            await metrics_dump({})
+
+        record_cfg.assert_not_awaited()
+        alert_cfg.assert_not_awaited()
+        clear_cfg.assert_awaited_once()

@@ -8,9 +8,12 @@ import { nextTick } from 'vue'
 // fit the view before first render), latch its guard only on a SUCCESSFUL
 // fit, and keep re-attempting on pane-ready / node changes while fitView
 // keeps resolving false — these mocks prove it.
-const { fitViewSpy, paneReadyHandlers } = vi.hoisted(() => ({
+const { fitViewSpy, paneReadyHandlers, findNodeSpy } = vi.hoisted(() => ({
   fitViewSpy: vi.fn(),
   paneReadyHandlers: [] as Array<() => void>,
+  // The stubbed VueFlow never measures a node, so Arrange sees no canvas size
+  // and falls back to the layout's default dimensions (FAR-2815).
+  findNodeSpy: vi.fn(() => undefined),
 }))
 
 vi.mock('@vue-flow/core', async (importOriginal) => {
@@ -19,6 +22,7 @@ vi.mock('@vue-flow/core', async (importOriginal) => {
     ...actual,
     useVueFlow: () => ({
       fitView: fitViewSpy,
+      findNode: findNodeSpy,
       onPaneReady: (cb: () => void) => {
         paneReadyHandlers.push(cb)
       },
@@ -41,7 +45,7 @@ vi.mock('../lib/api/client', () => ({
     PUT: vi.fn().mockResolvedValue({ data: {}, error: undefined }),
     DELETE: vi.fn().mockResolvedValue({ data: {}, error: undefined }),
   },
-  getAccessToken: vi.fn().mockReturnValue('mock-token'),
+  getAccessToken: vi.fn().mockReturnValue(`h.${btoa(JSON.stringify({ org_role: 'operator' }))}.s`),
 }))
 
 vi.mock('../composables/useDataFetch', async () => {
@@ -193,6 +197,43 @@ describe('PipelineEditorView toolbar & fit-on-load', () => {
     expect(arrangeButton.text()).toContain('Arrange graph')
     // No layout action has run yet, so the one-step undo stays unmounted.
     expect(wrapper.find('[data-testid="pipeline-editor-undo-arrange"]').exists()).toBe(false)
+  })
+
+  it('renders every toolbar control through the shared Button at the compact size', async () => {
+    const wrapper = mountEditor()
+    await flushPromises()
+
+    // FAR-2825: the hand-written `btnToolbar*` classes are gone. Each control is
+    // the shared Button, and `size="xs"` is what pins the toolbar's 1.75rem row
+    // and padding (a raw <button> would carry neither `p-button` nor the class).
+    const run = wrapper.find('[data-testid="pipeline-editor-run"]')
+    expect(run.classes()).toContain('p-button')
+    expect(run.classes()).toContain('ui-button-action')
+    expect(run.classes()).toContain('ui-button-xs')
+
+    const save = wrapper.find('[data-testid="pipeline-editor-save"]')
+    expect(save.classes()).toContain('p-button-secondary')
+    expect(save.classes()).toContain('p-button-outlined')
+    expect(save.classes()).toContain('ui-button-xs')
+
+    // The icon-only form needs no hand-written padding/box at the call site.
+    const rename = wrapper.find('[data-testid="pipeline-editor-rename"]')
+    expect(rename.classes()).toContain('p-button-icon-only')
+    expect(rename.classes()).toContain('ui-button-xs')
+    expect(rename.classes()).not.toContain('p-1')
+    expect(rename.classes()).not.toContain('h-7')
+    expect(rename.attributes('aria-label')).toBeTruthy()
+
+    // The destructive toolbar action uses the AA-safe text-ink treatment: Aura's
+    // outlined red-500 label is 3.76:1 in light mode, below WCAG AA.
+    const remove = wrapper.find('[data-testid="pipeline-editor-delete"]')
+    expect(remove.classes()).toContain('ui-button-danger-text')
+    expect(remove.classes()).not.toContain('p-button-outlined')
+
+    // The keyboard-owned disclosure still lives on the shared Button.
+    const toggle = wrapper.find('[data-testid="pipeline-editor-settings-toggle"]')
+    expect(toggle.classes()).toContain('p-button')
+    expect(toggle.classes()).toContain('md:hidden')
   })
 
   it('progressively discloses secondary settings on narrow layouts', async () => {

@@ -9,24 +9,24 @@
       :subtitle="$t('views.DeterminationView.subtitle')"
     >
       <template #right>
-        <button
-          type="button"
+        <Button
+          variant="secondary"
           class="rounded-md border px-3 py-2 text-sm font-medium disabled:opacity-60"
           :disabled="scanLoading"
           data-testid="determination-run-scan"
           @click="runScan()"
         >
           {{ scanLoading ? $t('views.DeterminationView.running_scan') : $t('views.DeterminationView.run_scan') }}
-        </button>
-        <button
-          type="button"
+        </Button>
+        <Button
+          variant="primary"
           class="rounded-md bg-primary px-3 py-2 text-sm font-medium text-primary-foreground disabled:opacity-60"
           :disabled="draftLoading"
           data-testid="determination-generate-draft"
           @click="generateDraft()"
         >
           {{ draftLoading ? $t('views.DeterminationView.generating_draft') : $t('views.DeterminationView.generate_draft') }}
-        </button>
+        </Button>
       </template>
     </PageHeader>
 
@@ -83,6 +83,7 @@
 <script setup lang="ts">
 import { ref } from 'vue'
 import PageHeader from '../components/shared/PageHeader.vue'
+import Button from '../components/ui/Button.vue'
 import DeterminationScanPanel from '../components/determination/DeterminationScanPanel.vue'
 import DeterminationProposalPanel from '../components/determination/DeterminationProposalPanel.vue'
 import DeterminationComparisonPanel from '../components/determination/DeterminationComparisonPanel.vue'

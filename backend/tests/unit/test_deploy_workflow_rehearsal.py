@@ -84,8 +84,10 @@ def test_promote_rebuilds_compose_bundle_from_ga_tag_and_replaces_release_assets
     pull_idx = names.index("Verify the GA image is anonymously pullable")
     package_idx = names.index("Package final GA compose release bundle")
     sign_idx = names.index("Generate SHA256SUMS and sign the final GA manifest")
-    upload_idx = names.index("Replace GA compose assets without clobbering")
+    upload_idx = names.index("Publish the GA compose assets (idempotent, verified)")
+    verify_idx = names.index("Verify the published GA compose assets")
     assert pull_idx < package_idx < sign_idx < upload_idx
+    assert upload_idx < verify_idx
 
     pull_script = job["steps"][pull_idx]["run"]
     assert 'docker pull "$IMAGE"' in pull_script
@@ -107,7 +109,11 @@ def test_promote_rebuilds_compose_bundle_from_ga_tag_and_replaces_release_assets
     upload_script = job["steps"][upload_idx]["run"]
     assert 'gh release view "$TAG"' in upload_script
     assert 'gh release upload "$TAG"' in upload_script
+    assert "--clobber" in upload_script
     assert "farna-control-${VERSION}-compose.tar.gz" in upload_script
+
+    verify_script = job["steps"][verify_idx]["run"]
+    assert "verify_release_from_files" in verify_script
 
 
 def test_promote_retag_publishes_the_v_prefixed_ga_tag_the_compose_bundle_pins() -> None:
@@ -974,25 +980,25 @@ def test_portable_artifact_presence_check_is_not_signature_gate() -> None:
     assert "verify_release_from_files" not in steps[portable_idx]["run"]
 
 
-def test_release_deploy_dispatch_runs_from_main_for_serialisation() -> None:
-    """Deploy must be dispatched from ``main``, not the RC tag.
+def test_release_dispatches_validation_and_not_a_deploy() -> None:
+    """FAR-2829: the release flow's dispatch step validates, it does not deploy.
 
-    ``deploy.yml`` serialises on ``deploy-pipeline-${{ github.ref_name }}``. A
-    dispatch ``--ref ${RC_TAG}`` gives every RC its own concurrency group, so
-    two forced RC deploys can run concurrently against the same Fly apps and
-    the older RC can win. The RC commit is still deployed from ``main`` because
-    ``deploy.yml`` checks out ``release_ref``/``release_sha`` explicitly.
+    ``control.farna.dev`` tracks ``main``, so an RC tag - an ancestor of
+    ``main`` - would be a downgrade there and the FAR-2659 startup guard refuses
+    it. Validation runs on the RC's own disposable stack, so the release step
+    dispatches ``rc-validate.yml`` and nothing else. ``deploy.yml`` keeps its
+    ``release_ref``/``release_sha`` inputs for a deliberate manual deploy.
     """
     workflow = yaml.safe_load(RELEASE_WORKFLOW.read_text(encoding="utf-8"))
     steps = workflow["jobs"]["release"]["steps"]
     names = _step_names(steps)
-    dispatch = steps[names.index("Dispatch Deploy and rc-validate")]["run"]
+    dispatch = steps[names.index("Dispatch rc-validate")]["run"]
 
-    assert 'gh workflow run "Deploy: Staging + Prod" --ref main' in dispatch
-    assert 'gh workflow run "Deploy: Staging + Prod" --ref "${RC_TAG}"' not in dispatch
-    assert "-f force_deploy=true" in dispatch
-    assert '-f release_ref="${RC_TAG}"' in dispatch
-    assert '-f release_sha="${RC_SHA}"' in dispatch
+    assert 'gh workflow run rc-validate.yml --ref main -f rc_tag="${RC_TAG}"' in dispatch
+    assert "Deploy: Staging + Prod" not in dispatch
+    assert "force_deploy" not in dispatch
+    assert "release_ref" not in dispatch
+    assert "release_sha" not in dispatch
 
 
 def test_release_cut_state_gate_checks_all_retry_safety_conditions() -> None:
@@ -1983,6 +1989,298 @@ def test_schema_gate_wait_budget_fits_the_release_job_timeout() -> None:
     assert budget <= jobs["schema-gate"]["timeout-minutes"] * 60
 
 
+# ---------------------------------------------------------------------------
+# FAR-2752: the release target is resolved ONCE (origin/main sampled once, or
+# an explicit target_sha pin) and the schema gate and every publishing job
+# consume that one value. These tests execute the resolve step for real.
+# ---------------------------------------------------------------------------
+_RESOLVE_TARGET_STEP_NAME = "Resolve the target commit (pin or origin/main)"
+
+
+def _resolve_target_run() -> str:
+    workflow = yaml.safe_load(RELEASE_WORKFLOW.read_text(encoding="utf-8"))
+    steps = workflow["jobs"]["resolve-target"]["steps"]
+    step = steps[_step_names(steps).index(_RESOLVE_TARGET_STEP_NAME)]
+    run = step.get("run")
+    assert isinstance(run, str), "the resolve step must contain a shell run block"
+    return run
+
+
+def _resolve_target_repo(tmp_path: Path) -> tuple[Path, dict[str, str], dict[str, str]]:
+    """A repo with a base commit, an advanced main, a divergent commit, an
+    ahead-of-main commit and a tag - enough to exercise every refusal."""
+    repo = tmp_path / "resolve-repo"
+    remote = tmp_path / "resolve-remote.git"
+    repo.mkdir()
+    _cut_git("init", "--bare", str(remote))
+    _cut_git("init", "-b", "main", str(repo))
+    identity = ("-c", "user.name=Test", "-c", "user.email=test@example.com")
+
+    def commit(name: str, message: str) -> str:
+        (repo / name).write_text(message, encoding="utf-8")
+        _cut_git("add", ".", cwd=repo)
+        _cut_git(*identity, "commit", "-m", message, cwd=repo)
+        return _cut_git("rev-parse", "HEAD", cwd=repo).stdout.strip()
+
+    base = commit("base.txt", "base")
+    _cut_git("remote", "add", "origin", str(remote), cwd=repo)
+    _cut_git("push", "origin", "main", cwd=repo)
+
+    # Advance main so a divergent side branch shares a merge base with it but is
+    # neither its ancestor nor its descendant.
+    main_tip = commit("main.txt", "main-2")
+    _cut_git("push", "origin", "main", cwd=repo)
+
+    _cut_git("checkout", "-q", "-b", "side", base, cwd=repo)
+    divergent = commit("side.txt", "side")
+    _cut_git("checkout", "-q", "main", cwd=repo)
+
+    # A commit that descends main: "newer than origin/main".
+    _cut_git("checkout", "-q", "-b", "ahead", main_tip, cwd=repo)
+    ahead = commit("ahead.txt", "ahead")
+    _cut_git("checkout", "-q", "main", cwd=repo)
+
+    _cut_git(*identity, "tag", "-a", "v9.9.9", "-m", "test tag", base, cwd=repo)
+
+    env = os.environ.copy()
+    env.update(
+        {
+            "GITHUB_OUTPUT": str(tmp_path / "resolve-output"),
+            "GITHUB_STEP_SUMMARY": str(tmp_path / "resolve-summary"),
+        }
+    )
+    return repo, env, {"base": base, "main": main_tip, "divergent": divergent, "ahead": ahead}
+
+
+def _run_resolve_target(repo: Path, env: dict[str, str], *, mode: str, requested: str) -> tuple[subprocess.CompletedProcess[str], dict[str, str]]:
+    run_env = {**env, "MODE": mode, "REQUESTED_SHA": requested}
+    result = _run_bash(_resolve_target_run(), cwd=repo, env=run_env)
+    outputs: dict[str, str] = {}
+    path = Path(env["GITHUB_OUTPUT"])
+    if path.exists():
+        for line in path.read_text(encoding="utf-8").splitlines():
+            if "=" in line:
+                key, value = line.split("=", 1)
+                outputs[key] = value
+    return result, outputs
+
+
+@pytest.mark.posix_only
+def test_resolve_target_defaults_to_a_single_origin_main_sample(tmp_path: Path) -> None:
+    repo, env, refs = _resolve_target_repo(tmp_path)
+    result, outputs = _run_resolve_target(repo, env, mode="recut", requested="")
+
+    assert result.returncode == 0, result.stderr
+    assert outputs["target_sha"] == refs["main"]
+    assert outputs["target_pinned"] == "false"
+
+
+@pytest.mark.posix_only
+def test_resolve_target_accepts_a_pin_to_an_ancestor_of_main(tmp_path: Path) -> None:
+    repo, env, refs = _resolve_target_repo(tmp_path)
+    result, outputs = _run_resolve_target(repo, env, mode="recut", requested=refs["base"])
+
+    assert result.returncode == 0, result.stderr
+    assert outputs["target_sha"] == refs["base"]
+    assert outputs["target_pinned"] == "true"
+
+
+@pytest.mark.posix_only
+def test_resolve_target_refuses_a_pin_that_is_not_on_main(tmp_path: Path) -> None:
+    repo, env, refs = _resolve_target_repo(tmp_path)
+    result, outputs = _run_resolve_target(repo, env, mode="recut", requested=refs["divergent"])
+
+    assert result.returncode != 0
+    combined = result.stdout + result.stderr
+    assert "[target_sha_not_on_main]" in combined
+    assert "not on main's history" in combined
+    assert outputs == {}
+
+
+@pytest.mark.posix_only
+def test_resolve_target_refuses_a_pin_that_is_newer_than_main(tmp_path: Path) -> None:
+    repo, env, refs = _resolve_target_repo(tmp_path)
+    result, _outputs = _run_resolve_target(repo, env, mode="recut", requested=refs["ahead"])
+
+    assert result.returncode != 0
+    combined = result.stdout + result.stderr
+    assert "[target_sha_newer_than_main]" in combined
+    assert "newer than origin/main" in combined
+
+
+@pytest.mark.posix_only
+def test_resolve_target_refuses_a_pin_that_does_not_exist(tmp_path: Path) -> None:
+    repo, env, _refs = _resolve_target_repo(tmp_path)
+    result, _outputs = _run_resolve_target(repo, env, mode="recut", requested="0" * 40)
+
+    assert result.returncode != 0
+    assert "[target_sha_missing]" in result.stdout + result.stderr
+
+
+@pytest.mark.posix_only
+def test_resolve_target_refuses_a_tag_instead_of_a_commit(tmp_path: Path) -> None:
+    repo, env, _refs = _resolve_target_repo(tmp_path)
+    result, _outputs = _run_resolve_target(repo, env, mode="recut", requested="v9.9.9")
+
+    assert result.returncode != 0
+    combined = result.stdout + result.stderr
+    assert "[target_sha_is_tag]" in combined
+    assert "names a git tag" in combined
+
+
+@pytest.mark.posix_only
+def test_resolve_target_refuses_a_pin_for_promote(tmp_path: Path) -> None:
+    repo, env, refs = _resolve_target_repo(tmp_path)
+    result, _outputs = _run_resolve_target(repo, env, mode="promote", requested=refs["base"])
+
+    assert result.returncode != 0
+    combined = result.stdout + result.stderr
+    assert "[target_sha_unsupported_mode]" in combined
+    assert "not supported for mode 'promote'" in combined
+
+
+@pytest.mark.posix_only
+def test_resolve_target_refuses_a_pin_for_cut(tmp_path: Path) -> None:
+    """`cut` tags the merge commit of a version-bump PR, so a pin cannot
+    describe the commit it will publish."""
+    repo, env, refs = _resolve_target_repo(tmp_path)
+    result, _outputs = _run_resolve_target(repo, env, mode="cut", requested=refs["base"])
+
+    assert result.returncode != 0
+    combined = result.stdout + result.stderr
+    assert "[target_sha_unsupported_mode]" in combined
+    assert "not supported for mode 'cut'" in combined
+    assert "version-bump PR" in combined
+
+
+def test_release_schema_gate_and_publish_share_the_single_resolved_target() -> None:
+    """One resolved value reaches the gate, the tag and the release notes."""
+    workflow = yaml.safe_load(RELEASE_WORKFLOW.read_text(encoding="utf-8"))
+    jobs = workflow["jobs"]
+
+    assert jobs["schema-gate"]["needs"] == ["resolve-target"]
+    assert jobs["release"]["needs"] == ["preflight", "resolve-target"]
+    # publish-release consumes the value re-exported by the release job, never a
+    # second resolution of its own.
+    assert jobs["release"]["outputs"]["target_sha"] == "${{ steps.rc-output.outputs.target_sha }}"
+    assert "resolve-target" not in jobs["publish-release"]["needs"]
+
+    inputs = workflow["on"]["workflow_dispatch"]["inputs"]
+    assert inputs["target_sha"]["type"] == "string"
+    assert inputs["target_sha"].get("required", False) is False
+
+    release_steps = jobs["release"]["steps"]
+    release_names = _step_names(release_steps)
+    schema_env = release_steps[release_names.index("Assert schema-freshness gate green on exact cut/recut commit")]["env"]
+    recut_step = release_steps[release_names.index("Recut from current main")]
+    assert schema_env["TARGET_SHA"] == "${{ needs.resolve-target.outputs.target_sha }}"
+    assert recut_step["env"]["TARGET_SHA"] == "${{ needs.resolve-target.outputs.target_sha }}"
+
+    # The recut tag is cut from the resolved value, never a second live read.
+    recut_script = recut_step["run"]
+    assert 'git checkout --detach "$TARGET_SHA"' in recut_script
+    assert "git rev-parse origin/main" not in recut_script
+    assert "git checkout --detach origin/main" not in recut_script
+
+    # And the published RC trace records the same commit.
+    publish_steps = jobs["publish-release"]["steps"]
+    publish_names = _step_names(publish_steps)
+    create = publish_steps[publish_names.index("Create GitHub Release with assets")]
+    assert create["env"]["TARGET_SHA"] == "${{ needs.release.outputs.target_sha }}"
+    assert create["env"]["MODE"] == "${{ inputs.mode }}"
+    assert "Target commit:" in create["run"]
+
+
+@pytest.mark.posix_only
+def test_release_notes_target_for_cut_is_the_rc_tag_commit(tmp_path: Path) -> None:
+    """FAR-2752: for ``mode=cut`` the notes must record the version-bump merge
+    commit the RC tag points at, never the origin/main sample resolve-target took
+    at dispatch. A recut records the single resolved (pinned) target, and the
+    pinned/resolved wording is scoped to a recut only."""
+    workflow = yaml.safe_load(RELEASE_WORKFLOW.read_text(encoding="utf-8"))
+    jobs = workflow["jobs"]
+
+    release_steps = jobs["release"]["steps"]
+    release_names = _step_names(release_steps)
+    rc_output = release_steps[release_names.index("Expose release candidate tag")]
+    # The normaliser selects the published target per mode from the cut step's
+    # own merged commit.
+    assert rc_output["env"]["MODE"] == "${{ inputs.mode }}"
+    assert rc_output["env"]["CUT_SHA"] == "${{ steps.cut.outputs.cut_sha }}"
+
+    main_sample = "a" * 40
+    cut_sha = "b" * 40
+    resolved = "c" * 40
+
+    def _outputs_for(mode: str, cut: str, target: str, pinned: str) -> dict[str, str]:
+        out = tmp_path / f"output-{mode}-{cut or 'none'}"
+        run_env = {
+            **os.environ,
+            "GITHUB_OUTPUT": str(out),
+            "MODE": mode,
+            "CUT_SHA": cut,
+            "CUT_RC_TAG": "v0.2.0-rc1" if mode == "cut" else "",
+            "RECUT_RC_TAG": "v0.2.0-rc2" if mode == "recut" else "",
+            "TARGET_SHA": target,
+            "TARGET_PINNED": pinned,
+        }
+        result = _run_bash(rc_output["run"], cwd=tmp_path, env=run_env)
+        assert result.returncode == 0, result.stderr
+        parsed: dict[str, str] = {}
+        for line in out.read_text(encoding="utf-8").splitlines():
+            if "=" in line:
+                key, value = line.split("=", 1)
+                parsed[key] = value
+        return parsed
+
+    # cut: the target is the cut step's merged commit, NOT the origin/main sample.
+    cut_outputs = _outputs_for("cut", cut_sha, main_sample, "false")
+    assert cut_outputs["target_sha"] == cut_sha
+    assert cut_outputs["target_pinned"] == "false"
+
+    # recut: the single resolved (here pinned) target survives untouched.
+    recut_outputs = _outputs_for("recut", "", resolved, "true")
+    assert recut_outputs["target_sha"] == resolved
+    assert recut_outputs["target_pinned"] == "true"
+
+    # A cut that produced no merged commit fails closed instead of publishing the
+    # origin/main sample as the target.
+    missing = tmp_path / "output-cut-missing"
+    result = _run_bash(
+        rc_output["run"],
+        cwd=tmp_path,
+        env={
+            **os.environ,
+            "GITHUB_OUTPUT": str(missing),
+            "MODE": "cut",
+            "CUT_SHA": "",
+            "CUT_RC_TAG": "v0.2.0-rc1",
+            "RECUT_RC_TAG": "",
+            "TARGET_SHA": main_sample,
+            "TARGET_PINNED": "false",
+        },
+    )
+    assert result.returncode != 0
+    assert "no exact merged commit SHA" in result.stdout + result.stderr
+
+    # The cut step tags its merged commit, so the cut_sha IS the RC tag commit the
+    # notes must name.
+    cut_step = release_steps[release_names.index("Cut release candidate and freeze main")]
+    assert 'git tag -a "$RC_TAG"' in cut_step["run"]
+    assert "cut_sha=$(git rev-parse HEAD)" in cut_step["run"]
+
+    # The notes step consumes that target, cross-checks it against the tag it
+    # publishes, and scopes the pinned/resolved wording to a recut.
+    publish_steps = jobs["publish-release"]["steps"]
+    create = publish_steps[_step_names(publish_steps).index("Create GitHub Release with assets")]
+    assert create["env"]["TARGET_SHA"] == "${{ needs.release.outputs.target_sha }}"
+    assert create["env"]["MODE"] == "${{ inputs.mode }}"
+    note_script = create["run"]
+    assert 'git rev-parse "${RC_TAG}^{commit}"' in note_script
+    assert "the version-bump merge commit tagged as this release candidate" in note_script
+    assert 'elif [ "${MODE:-}" = "cut" ]' in note_script
+
+
 @pytest.mark.posix_only
 def test_protected_cut_cleanup_executes_hold_deletion_after_preparation_failure(tmp_path: Path) -> None:
     repo, _log, env = _cut_harness(tmp_path)
@@ -2689,6 +2987,13 @@ case "${1:-}" in
   registry)
     if [[ " $* " == *" --password-stdin "* ]]; then cat >/dev/null; fi
     printf 'helm login marker\\n' >> "$HARNESS_DIR/publication-markers" ;;
+  pull)
+    # FAR-2802: the promote step probes the registry for an already-published
+    # chart version before pushing. Nothing is published in this rehearsal, so
+    # the probe answers with the not-found error a real registry returns and the
+    # step pushes as before.
+    printf 'Error: failed to pull "oci://ghcr.io/example/repo/charts/farna-control": not found\\n' >&2
+    exit 1 ;;
   package)
     destination=""
     version=""
@@ -3345,7 +3650,12 @@ def test_freeze_cleanup_is_a_dedicated_finalizer_job_after_publication() -> None
     jobs = cast(dict[str, Any], workflow["jobs"])
     assert _FREEZE_CLEANUP_JOB_ID in jobs
     job = cast(dict[str, Any], jobs[_FREEZE_CLEANUP_JOB_ID])
-    assert job["if"] == ("always() && (inputs.mode == 'cut' || inputs.mode == 'recut') && needs.preflight.result == 'success' && failure()")
+    assert job["if"] == ("always() && (inputs.mode == 'cut' || inputs.mode == 'recut') && needs.preflight.result == 'success' && inputs.resume != true && failure()")
+    # The finalizer exists to clear a freeze after a FAILED publication, so the
+    # condition must stay named even if the surrounding expression is edited.
+    assert "failure()" in job["if"]
+    # FAR-2745: a resume never mutates release state, so it must stay excluded.
+    assert "inputs.resume != true" in job["if"]
     # The preflight discovery gate must succeed before the finalizer may clear
     # a freeze: a run whose gate never passed created no freeze of its own.
     assert "preflight" in job["needs"]
@@ -3866,14 +4176,56 @@ def test_attest_artefacts_verify_step_uses_oci_prefix() -> None:
     assert 'gh attestation verify "$subject" --repo "${{ github.repository }}"' in script
 
 
-def test_attest_artefacts_job_timeout_is_30_minutes() -> None:
-    """attest-artefacts timeout must be 30 minutes to accommodate artifact download variance."""
+def test_attest_artefacts_job_timeout_covers_artifact_download_variance() -> None:
+    """attest-artefacts timeout must comfortably cover artifact download variance."""
     workflow = yaml.safe_load(RELEASE_WORKFLOW.read_text(encoding="utf-8"))
     attest_job = workflow["jobs"]["attest-artefacts"]
     # Run 41770073539 spent ~14.5 min downloading final-release-artefacts
-    # and ~5 min on the macOS artifact before attesting. The 20-minute cap
-    # left no headroom for artifact download variance.
-    assert attest_job.get("timeout-minutes") == 30, f"attest-artefacts timeout-minutes must be 30, got: {attest_job.get('timeout-minutes')}"
+    # and ~5 min on the macOS artifact before attesting. FAR-2744 raised this
+    # from 30 to 90 minutes after a 100-minute cut was cancelled at the
+    # publication boundary: the macOS installers grew the artefact set and a
+    # download timeout must never be the thing that fails a completed cut.
+    timeout = attest_job.get("timeout-minutes")
+    assert timeout is not None, "attest-artefacts must declare a job timeout-minutes"
+    assert timeout >= 90, f"attest-artefacts timeout-minutes must be at least 90, got: {timeout}"
+
+
+def test_attest_artefacts_saves_the_cache_before_its_image_attestations() -> None:
+    """The resumability boundary `docs/release-process.md` states.
+
+    The doc says a failure before or at the cache-save step leaves no cache entry
+    and is not resumable, while a failure in the final Verify image attestations
+    step or downstream leaves the cache entry and IS resumable. Saving the cache
+    before the image-attestation steps means a failure in the image digest
+    validation or an image-attestation step still leaves the cache entry, so it
+    is recovered by re-running the failed jobs rather than by a resume (a resume
+    re-proves every reused image and fails closed while those attestations are
+    missing). Re-ordering the save after the image attestations would turn those
+    failures into a full rebuild instead - so keep them after the save.
+    """
+    workflow = yaml.safe_load(RELEASE_WORKFLOW.read_text(encoding="utf-8"))
+    names = _step_names(workflow["jobs"]["attest-artefacts"]["steps"])
+    save_index = names.index("Save the immutable artefact set under its single (version, commit) key")
+    for after_save in (
+        "Validate image digest outputs",
+        "Attest all-in-one image",
+        "Attest backend image",
+        "Attest frontend image",
+        "Attest runner-opencode image",
+        "Verify image attestations",
+    ):
+        assert names.index(after_save) > save_index, f"{after_save!r} must run AFTER the cache save or docs/release-process.md's recovery rule changes"
+
+    # The resume re-proves every reused image, so it fails closed while the
+    # image attestations are missing - the reason digest-validation and
+    # image-attestation failures are recovered by a re-run, not by a resume.
+    # Pin that dependency so the documented boundary cannot silently drift.
+    release_steps = workflow["jobs"]["release"]["steps"]
+    resume_images = next(step for step in release_steps if step.get("id") == "resume_images")
+    resume_script = resume_images["run"]
+    assert "gh attestation verify" in resume_script
+    for image in ("all-in-one", "backend", "frontend", "runner-opencode"):
+        assert image in resume_script, f"resume_images must re-prove the {image} image"
 
 
 @pytest.mark.posix_only
@@ -4121,6 +4473,15 @@ def _bundle_tag_harness(
     *,
     scenario: str,
 ) -> tuple[subprocess.CompletedProcess[str], Path]:
+    """Execute the bundle-tag step against a git/gh stub.
+
+    The step now distinguishes the immutable ``bundle-v*`` ref from the GA
+    ``v*`` tag and proves ancestry through the compare API, so the stub models
+    each ref separately and answers ``gh api .../compare``. Scenarios with an
+    existing ``bundle-v`` tag that points elsewhere (``different``, ``behind``,
+    ``converge``, ``converge-identical``, ``promoted``) take the recut path and
+    differ only in the GA-tag and compare answers.
+    """
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
     calls = tmp_path / "calls.log"
@@ -4136,56 +4497,69 @@ case "$*" in
   'rev-parse HEAD') printf '%s\\n' {target} ;;
   'ls-remote --exit-code origin refs/tags/bundle-v0.1.0')
     case "$SCENARIO" in
-      annotated|lightweight|different|lightweight-fallback)
-        if [[ "$SCENARIO" == lightweight-fallback && ! -f {shlex.quote(str(state))} ]]; then
-          exit 2
-        fi
-        tag_sha={target}
-        [[ "$SCENARIO" == different ]] && tag_sha={other}
-        printf '%s\\trefs/tags/bundle-v0.1.0\\n' "$tag_sha"
-        exit 0
+      annotated|lightweight) printf '%s\\trefs/tags/bundle-v0.1.0\\n' {target}; exit 0 ;;
+      different|behind|converge|converge-identical|promoted)
+        printf '%s\\trefs/tags/bundle-v0.1.0\\n' {other}; exit 0
         ;;
       absent|push-mismatch|push-unknown|push-lightweight)
-        if [[ -f {shlex.quote(str(state))} && "$SCENARIO" == push-lightweight ]]; then
-          printf '%s\\trefs/tags/bundle-v0.1.0\\n' {target}; exit 0
+        if [[ -f {shlex.quote(str(state))} ]]; then
+          if [[ "$SCENARIO" == push-mismatch ]]; then
+            printf '%s\\trefs/tags/bundle-v0.1.0\\n' {other}
+          else
+            printf '%s\\trefs/tags/bundle-v0.1.0\\n' {target}
+          fi
+          exit 0
         fi
-        if [[ -f {shlex.quote(str(state))} && "$SCENARIO" == push-mismatch ]]; then
-          printf '%s\\trefs/tags/bundle-v0.1.0\\n' {other}; exit 0
-        fi
-        if [[ -f {shlex.quote(str(state))} && "$SCENARIO" == push-lightweight ]]; then
-          printf '%s\\trefs/tags/bundle-v0.1.0\\n' {target}; exit 0
-        fi
-        if [[ -f {shlex.quote(str(state))} && "$SCENARIO" == push-unknown ]]; then exit 128; fi
         exit 2
         ;;
       unknown) exit 128 ;;
     esac
     ;;
-      'ls-remote --exit-code origin refs/tags/bundle-v0.1.0^{{}}')
+  'ls-remote --exit-code origin refs/tags/bundle-v0.1.0^{{}}')
     case "$SCENARIO" in
       annotated) printf '%s\\trefs/tags/bundle-v0.1.0^{{}}\\n' {target}; exit 0 ;;
-      different) printf '%s\\trefs/tags/bundle-v0.1.0^{{}}\\n' {other}; exit 0 ;;
-      push-lightweight) exit 2 ;;
+      lightweight|push-lightweight|push-mismatch) exit 2 ;;
+      different|behind|converge|converge-identical|promoted)
+        printf '%s\\trefs/tags/bundle-v0.1.0^{{}}\\n' {other}; exit 0
+        ;;
       absent)
         if [[ -f {shlex.quote(str(state))} ]]; then printf '%s\\trefs/tags/bundle-v0.1.0^{{}}\\n' {target}; exit 0; fi
         exit 2
         ;;
-      push-mismatch) exit 2 ;;
       push-unknown) exit 128 ;;
+      *) exit 2 ;;
+    esac
+    ;;
+  'ls-remote --exit-code origin refs/tags/v0.1.0'*)
+    case "$SCENARIO" in
+      promoted) exit 0 ;;
+      ga-unknown) exit 128 ;;
       *) exit 2 ;;
     esac
     ;;
   'tag -a bundle-v0.1.0 -m Bundle release bundle-v0.1.0') exit 0 ;;
   'push origin bundle-v0.1.0') touch {shlex.quote(str(state))}; exit 0 ;;
-  *)
-    if [[ "$*" == 'ls-remote --exit-code origin refs/tags/bundle-v0.1.0^{{}}' ]]; then
-      if [[ -f {shlex.quote(str(state))} && "$SCENARIO" == absent ]]; then
-        printf '%s\\trefs/tags/bundle-v0.1.0^{{}}\\n' {target}; exit 0
-      fi
-      exit 2
-    fi
-    exit 0
+  *) exit 0 ;;
+esac
+""",
+    )
+    _write_executable(
+        bin_dir / "gh",
+        f"""#!/usr/bin/env bash
+set -euo pipefail
+printf '%s\\n' "$*" >> {shlex.quote(str(calls))}
+case "$*" in
+  api*compare*)
+    case "$SCENARIO" in
+      different) printf 'diverged\\n' ;;
+      behind) printf 'behind\\n' ;;
+      converge-identical) printf 'identical\\n' ;;
+      compare-unknown) exit 1 ;;
+      compare-weird) printf 'unexpected-status\\n' ;;
+      *) printf 'ahead\\n' ;;
+    esac
     ;;
+  *) exit 0 ;;
 esac
 """,
     )
@@ -4194,6 +4568,7 @@ esac
         "PATH": f"{bin_dir}:{os.environ['PATH']}",
         "VERSION": "0.1.0",
         "SCENARIO": scenario,
+        "GITHUB_REPOSITORY": "farnalabs/farna-control",
     }
     result = _run_bash(_bundle_tag_script(), cwd=tmp_path, env=env)
     return result, calls
@@ -4216,10 +4591,61 @@ def test_bundle_tag_existing_exact_lightweight_target_is_idempotent(tmp_path: Pa
 
 
 @pytest.mark.posix_only
-def test_bundle_tag_existing_different_target_fails_without_push(tmp_path: Path) -> None:
-    result, calls = _bundle_tag_harness(tmp_path, scenario="different")
+@pytest.mark.parametrize("scenario", ["different", "behind"])
+def test_bundle_tag_unrelated_recut_target_fails_without_push(tmp_path: Path, scenario: str) -> None:
+    """A recut whose existing tag is not an ancestor is refused.
+
+    This is the genuine recut refusal: the bundle tag exists at another commit,
+    the GA tag is absent, and the compare status is ``diverged``/``behind``, so
+    the step must not push or repoint the immutable tag.
+    """
+    result, calls = _bundle_tag_harness(tmp_path, scenario=scenario)
     assert result.returncode != 0
-    assert "refusing to overwrite" in result.stdout
+    assert "bundle tag points at a commit unrelated to this release target" in result.stdout
+    assert "push origin bundle-v0.1.0" not in calls.read_text(encoding="utf-8")
+    assert "api" in calls.read_text(encoding="utf-8")
+
+
+@pytest.mark.posix_only
+@pytest.mark.parametrize("scenario", ["converge", "converge-identical"])
+def test_bundle_tag_recut_converges_on_an_ancestor_tag(tmp_path: Path, scenario: str) -> None:
+    """GA absent + compare ahead/identical converges without moving the tag."""
+    result, calls = _bundle_tag_harness(tmp_path, scenario=scenario)
+    assert result.returncode == 0, result.stderr
+    assert f"stays at {'b' * 40}" in result.stdout
+    assert "first published commit for this version" in result.stdout
+    assert f"Verified bundle-v0.1.0 at {'b' * 40} (converged tag)" in result.stdout
+    log = calls.read_text(encoding="utf-8")
+    assert "push origin bundle-v0.1.0" not in log
+    assert "api" in log
+    assert "compare" in log
+
+
+@pytest.mark.posix_only
+def test_bundle_tag_recut_refuses_once_the_ga_tag_is_promoted(tmp_path: Path) -> None:
+    """A recut of an already-promoted version is refused before any compare."""
+    result, calls = _bundle_tag_harness(tmp_path, scenario="promoted")
+    assert result.returncode != 0
+    assert "is already promoted (tag v0.1.0 exists); refusing to republish its bundle" in result.stdout
+    assert "refusing to overwrite the published bundle-v0.1.0 tag" in result.stdout
+    log = calls.read_text(encoding="utf-8")
+    assert "push origin bundle-v0.1.0" not in log
+    assert "compare" not in log
+
+
+@pytest.mark.posix_only
+def test_bundle_tag_recut_fails_when_the_compare_is_unknown(tmp_path: Path) -> None:
+    result, calls = _bundle_tag_harness(tmp_path, scenario="compare-unknown")
+    assert result.returncode != 0
+    assert "state UNKNOWN, refusing to republish" in result.stdout
+    assert "push origin bundle-v0.1.0" not in calls.read_text(encoding="utf-8")
+
+
+@pytest.mark.posix_only
+def test_bundle_tag_recut_fails_on_an_unexpected_compare_status(tmp_path: Path) -> None:
+    result, calls = _bundle_tag_harness(tmp_path, scenario="compare-weird")
+    assert result.returncode != 0
+    assert "Unexpected compare status 'unexpected-status'" in result.stdout
     assert "push origin bundle-v0.1.0" not in calls.read_text(encoding="utf-8")
 
 
@@ -4270,14 +4696,145 @@ def test_bundle_tag_publication_has_no_overwrite_escape_hatches() -> None:
     assert 'git push origin "$BUNDLE_TAG"' in script
 
 
+def _upload_step_script() -> str:
+    return _extract_publish_release_step_script("Create GitHub Release with assets")
+
+
+def _upload_step_harness(
+    tmp_path: Path,
+    *,
+    include_windows: bool,
+    release_has_windows: bool,
+) -> tuple[subprocess.CompletedProcess[str], Path]:
+    """Execute the upload step against git/gh stubs to prove asset reconciliation.
+
+    The recut arm must delete a stale Windows installer BEFORE it replaces the
+    rest of the inventory, or the post-upload "unexpected asset" check fails
+    with no documented recovery (FAR-2789). A logical-line ordering assertion
+    cannot see the guard actually fire, so this runs the real step: the gh stub
+    models the existing release and its asset list and records every subcommand
+    in the order the script issues it.
+    """
+    version = "0.1.0"
+    target = "a" * 40
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    calls = tmp_path / "calls.log"
+    artefacts = tmp_path / "release-artefacts"
+    artefacts.mkdir()
+
+    for name in (
+        f"farna-control-{version}-linux-amd64.tar.gz",
+        f"FarnaControl-{version}-macos-arm64.dmg",
+        f"FarnaControl-{version}-macos-x86_64.dmg",
+        f"farna-control-{version}-compose.tar.gz",
+        f"farna-control_{version}_amd64.deb",
+        "openapi.json",
+        "SHA256SUMS",
+        "RELEASE_MANIFEST.json",
+        "RELEASE_MANIFEST.json.sig",
+        f"farna-control-{version}-windows-amd64.exe",
+    ):
+        (artefacts / name).write_bytes(b"payload")
+
+    calls_path = shlex.quote(str(calls))
+    _write_executable(
+        bin_dir / "git",
+        f"#!/usr/bin/env bash\nset -euo pipefail\nprintf '%s\\n' \"$*\" >> {calls_path}\ncase \"$1\" in\n  rev-parse) printf '%s\\n' {target} ;;\n  describe) printf 'v0.0.0\\n' ;;\n  rev-list) printf '%s\\n' {target} ;;\n  *) exit 0 ;;\nesac\n",
+    )
+    _write_executable(
+        bin_dir / "python3",
+        "#!/usr/bin/env bash\nprintf 'generated changelog\\n'\n",
+    )
+    _write_executable(
+        bin_dir / "gh",
+        "#!/usr/bin/env bash\n"
+        "set -euo pipefail\n"
+        f"printf '%s\\n' \"$*\" >> {calls_path}\n"
+        'case "$1 $2" in\n'
+        f"  'release list') printf 'bundle-v{version}\\n' ;;\n"
+        "  'release view')\n"
+        '    if [[ "$*" == *"--json assets"* ]] && [ "$RELEASE_HAS_WINDOWS" = "true" ]; then\n'
+        f"      printf '%s\\n' 'farna-control-{version}-windows-amd64.exe'\n"
+        "    fi ;;\n"
+        "  *) exit 0 ;;\n"
+        "esac\n",
+    )
+
+    env = {
+        **os.environ,
+        "PATH": f"{bin_dir}:{os.environ['PATH']}",
+        "VERSION": version,
+        "TAG": f"bundle-v{version}",
+        "RC_TAG": f"v{version}-rc1",
+        "INCLUDE_WINDOWS": "true" if include_windows else "false",
+        "MODE": "recut",
+        "TARGET_SHA": target,
+        "TARGET_PINNED": "false",
+        "GITHUB_REPOSITORY": "farnalabs/farna-control",
+        "RUNNER_TEMP": str(tmp_path),
+        "RELEASE_HAS_WINDOWS": "true" if release_has_windows else "false",
+    }
+    result = _run_bash(_upload_step_script(), cwd=tmp_path, env=env)
+    return result, calls
+
+
+@pytest.mark.posix_only
+def test_upload_step_removes_a_dropped_windows_asset_before_replacing(tmp_path: Path) -> None:
+    """A recut that shrinks the inventory deletes the stale .exe before upload."""
+    result, calls = _upload_step_harness(tmp_path, include_windows=False, release_has_windows=True)
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "removed farna-control-0.1.0-windows-amd64.exe" in result.stdout
+
+    commands = calls.read_text(encoding="utf-8").splitlines()
+    delete_index = next(i for i, line in enumerate(commands) if line.startswith("release delete-asset"))
+    upload_index = next(i for i, line in enumerate(commands) if line.startswith("release upload"))
+    assert delete_index < upload_index, "the dropped Windows asset must be removed before the replacement upload"
+
+    delete = commands[delete_index]
+    assert "bundle-v0.1.0" in delete
+    assert "farna-control-0.1.0-windows-amd64.exe" in delete
+    assert "--yes" in delete.split()
+    assert "windows-amd64.exe" not in commands[upload_index], "a recut built without Windows must not re-upload the .exe"
+
+
+@pytest.mark.posix_only
+def test_upload_step_keeps_the_windows_asset_when_this_recut_includes_it(tmp_path: Path) -> None:
+    result, calls = _upload_step_harness(tmp_path, include_windows=True, release_has_windows=True)
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    commands = calls.read_text(encoding="utf-8").splitlines()
+    assert not any(line.startswith("release delete-asset") for line in commands)
+    uploads = [line for line in commands if line.startswith("release upload")]
+    assert any("farna-control-0.1.0-windows-amd64.exe" in line for line in uploads)
+
+
+@pytest.mark.posix_only
+def test_upload_step_does_not_delete_a_windows_asset_the_release_lacks(tmp_path: Path) -> None:
+    result, calls = _upload_step_harness(tmp_path, include_windows=False, release_has_windows=False)
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    commands = calls.read_text(encoding="utf-8").splitlines()
+    assert not any(line.startswith("release delete-asset") for line in commands)
+    assert any(line.startswith("release upload") for line in commands)
+
+
 def test_publish_release_guard_covers_exactly_its_needs() -> None:
     """The set of jobs the guard checks must equal the set of ``needs``.
 
     A job added to ``needs`` without a matching check is a dependency whose
     failure (or skip) can no longer be reported by the guard, and a check left
     behind for a job that is no longer a need reads an empty result forever. The
-    guard's ``for job in ...`` list is the single enumeration, so drifting it
+    guard's ``for job in ...`` lists are the single enumeration, so drifting them
     from ``needs`` fails here instead of silently weakening the gate.
+
+    The guard is split into "always must succeed" and "a proven resume may skip"
+    loops (FAR-2745), and ``resume-artefacts`` is deliberately not enumerated:
+    its result and ``proven_hit`` output GATE the second loop instead. So the
+    union of every loop must equal ``needs`` minus that one explicit exemption,
+    and the exemption must be real - a proven-resume condition bound to
+    ``needs.resume-artefacts`` - never an unguarded membership test.
     """
     workflow = yaml.safe_load(RELEASE_WORKFLOW.read_text(encoding="utf-8"))
     job = workflow["jobs"]["publish-release"]
@@ -4285,19 +4842,34 @@ def test_publish_release_guard_covers_exactly_its_needs() -> None:
     needs = {declared} if isinstance(declared, str) else set(declared)
 
     script = _extract_publish_release_guard_script()
-    match = re.search(r"for job in (?P<items>[^;\n]+); do", script)
-    assert match is not None, "guard must enumerate its dependencies in one `for job in ...; do` list"
+    matches = list(re.finditer(r"for job in (?P<items>[^;\n]+); do", script))
+    assert matches, "guard must enumerate its dependencies in `for job in ...; do` lists"
     guarded: dict[str, str] = {}
-    for pair in shlex.split(match.group("items")):
-        name, _, variable = pair.partition("=")
-        assert name, f"guard entry {pair!r} must be name=$VAR"
-        assert variable.startswith("$"), f"guard entry {pair!r} must map to an env variable"
-        guarded[name] = variable.lstrip("$")
-    assert set(guarded) == needs, f"guard and needs: drifted - needs={sorted(needs)} guard={sorted(guarded)}"
+    for match in matches:
+        for pair in shlex.split(match.group("items")):
+            name, _, variable = pair.partition("=")
+            assert name, f"guard entry {pair!r} must be name=$VAR"
+            assert variable.startswith("$"), f"guard entry {pair!r} must map to an env variable"
+            assert name not in guarded, f"guard entry {name!r} is enumerated twice across the loops"
+            guarded[name] = variable.lstrip("$")
+
+    # The proven-resume exemption is the ONLY need the guard does not enumerate.
+    resume_exemption = {"resume-artefacts"}
+    assert set(guarded) | resume_exemption == needs, f"guard and needs: drifted - needs={sorted(needs)} guard={sorted(guarded)} exemptions={sorted(resume_exemption)}"
+    assert not set(guarded) & resume_exemption, "resume-artefacts gates the guard, so it must not also be read as a plain success requirement"
+
+    # ... and the exemption must be a real proven-resume gate, not a bare skip.
+    proven_resume_condition = 'if [ "${RESUME:-false}" = "true" ] && [ "${RESUME_RESULT:-}" = "success" ] && [ "${PROVEN_HIT:-}" = "true" ]; then'
+    assert proven_resume_condition in script, "the skipped-build exemption must require a proven resume"
+    skipped_exemption = 'if [ "$result" = "skipped" ] && [ "$is_proven_resume" = "true" ]; then'
+    assert skipped_exemption in script, "a skipped need may only be tolerated through the proven-resume branch"
 
     env = job["steps"][0].get("env") or {}
     for name, variable in guarded.items():
         assert env.get(variable) == "${{ needs." + name + ".result }}", f"guard variable {variable} must read needs.{name}.result"
+    # FAR-2745: the exemption's own inputs must be the resume job's result/output.
+    assert env.get("RESUME_RESULT") == "${{ needs.resume-artefacts.result }}"
+    assert env.get("PROVEN_HIT") == "${{ needs.resume-artefacts.outputs.proven_hit }}"
 
 
 @pytest.mark.posix_only
@@ -4838,3 +5410,188 @@ def test_bundle_workflow_keeps_sha256sum_manifests_relative_to_the_download_dir(
                 if "cd downloads" in line and "sha256sum --check" in line and "downloads/" in line:
                     offenders.append(f"{job_id}: {step.get('name', '')}: {line.strip()}")
     assert not offenders, "sha256sum --check runs inside downloads/ but the manifest path is downloads/-prefixed: " + "; ".join(offenders)
+
+
+# ---------------------------------------------------------------------------
+# FAR-2831 release-freeze ordering: EXECUTE the assert helper, the create-only
+# early-freeze lease and the early-freeze finalizer.
+#
+# The architecture test (``tests/architecture/test_release_freeze_ordering.py``)
+# only parses the workflow YAML, so it cannot prove the shipped shell actually
+# refuses an already-advanced main, refuses to displace an existing freeze, or
+# clears only the commit it froze. These tests run the real script and the real
+# step bodies against a throwaway git checkout + bare origin, with
+# RELEASE_MARKER_REMOTE pointed at the local bare repo so nothing hits the
+# network or the real admin-token push path.
+# ---------------------------------------------------------------------------
+
+FAR2831_FREEZE_STEP_NAME = "Establish release freeze at the exact cut commit (cut only)"
+FAR2831_FINALIZER_STEP_NAME = "Clear the early release freeze recorded by this run (FAR-2831)"
+FAR2831_ASSERT_HELPER = REPO_ROOT / "scripts" / "release-assert-main-at-rc.sh"
+
+
+def _workflow_step_run(workflow_path: Path, job_id: str, step_name: str) -> str:
+    """Return a step's shell ``run`` block from any job in a workflow."""
+    workflow = yaml.safe_load(workflow_path.read_text(encoding="utf-8"))
+    steps = cast(list[dict[str, Any]], workflow["jobs"][job_id]["steps"])
+    names = _step_names(steps)
+    assert step_name in names, f"{step_name!r} not found in job {job_id!r}"
+    run = steps[names.index(step_name)].get("run")
+    assert isinstance(run, str), f"{step_name!r} must contain a shell run block"
+    return run
+
+
+def _far2831_repo(tmp_path: Path) -> tuple[Path, Path, str, str]:
+    """A real checkout + bare origin with two commits and the shipped helper.
+
+    Returns ``(repo, origin, first_sha, second_sha)``. ``origin/main`` is at
+    ``second_sha``; asserting against ``first_sha`` simulates main having moved
+    during the long schema proof. The shipped assert helper is copied into the
+    checkout so the step's relative ``scripts/...`` invocation runs the real
+    code, not a stub.
+    """
+    repo = tmp_path / "repo"
+    origin = tmp_path / "origin.git"
+    repo.mkdir(parents=True)
+    _git(repo, "init", "-b", "main")
+    _git(repo, "config", "user.email", "test@example.invalid")
+    _git(repo, "config", "user.name", "test")
+    helper = repo / "scripts" / "release-assert-main-at-rc.sh"
+    helper.parent.mkdir(parents=True)
+    helper.write_bytes(FAR2831_ASSERT_HELPER.read_bytes())
+    (repo / "README.md").write_text("base\n", encoding="utf-8")
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-m", "base")
+    first_sha = _git(repo, "rev-parse", "HEAD")
+    (repo / "README.md").write_text("second\n", encoding="utf-8")
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-m", "second")
+    second_sha = _git(repo, "rev-parse", "HEAD")
+    _git(repo, "init", "--bare", str(origin))
+    _git(repo, "remote", "add", "origin", str(origin))
+    _git(repo, "push", "origin", "main")
+    return repo, origin, first_sha, second_sha
+
+
+def _far2831_env(origin: Path, tmp_path: Path) -> dict[str, str]:
+    env = os.environ.copy()
+    env.update(
+        {
+            "GITHUB_REPOSITORY": "example/repo",
+            "GITHUB_OUTPUT": str(tmp_path / "output"),
+            "RELEASE_MARKER_TOKEN": _MARKER_TOKEN,
+            # Offline admin marker remote: a file:// spelling of the bare repo
+            # the checkout calls origin, so the marker push/delete never touches
+            # the network or the real token path.
+            "RELEASE_MARKER_REMOTE": f"file://{origin}",
+            "GIT_AUTHOR_NAME": "Test",
+            "GIT_AUTHOR_EMAIL": "test@example.invalid",
+            "GIT_COMMITTER_NAME": "Test",
+            "GIT_COMMITTER_EMAIL": "test@example.invalid",
+        }
+    )
+    return env
+
+
+@pytest.mark.posix_only
+def test_release_assert_main_at_rc_fails_when_main_has_moved_past_the_rc(tmp_path: Path) -> None:
+    """The shipped helper refuses an RC that origin/main has already advanced past."""
+    repo, origin, first_sha, second_sha = _far2831_repo(tmp_path)
+    env = _far2831_env(origin, tmp_path)
+    helper = shlex.quote(str(FAR2831_ASSERT_HELPER))
+
+    # origin/main is at second_sha; asserting the older first_sha must fail and
+    # name BOTH commits so a recurrence is diagnosable from the failure itself.
+    moved = _run_bash(f"bash {helper} {first_sha}", cwd=repo, env=env)
+    assert moved.returncode != 0, "the assert must fail when main moved past the RC"
+    assert "origin/main has moved past the release candidate" in moved.stdout
+    assert first_sha in moved.stdout
+    assert second_sha in moved.stdout
+
+    # The same helper passes when main still equals the RC.
+    aligned = _run_bash(f"bash {helper} {second_sha}", cwd=repo, env=env)
+    assert aligned.returncode == 0, aligned.stdout + aligned.stderr
+    assert "origin/main still equals the release candidate" in aligned.stdout
+
+
+@pytest.mark.posix_only
+def test_early_freeze_lease_creates_the_freeze_at_the_cut_commit(tmp_path: Path) -> None:
+    """With no existing marker, the early freeze lands exactly on the cut commit."""
+    repo, origin, _first_sha, second_sha = _far2831_repo(tmp_path)
+    env = _far2831_env(origin, tmp_path)
+    env["CUT_SHA"] = second_sha
+
+    result = _run_bash(_workflow_step_run(RELEASE_WORKFLOW, "release", FAR2831_FREEZE_STEP_NAME), cwd=repo, env=env)
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "Release freeze established at the cut commit" in result.stdout
+    freeze = _git(repo, "ls-remote", "origin", "refs/heads/release-freeze")
+    assert freeze.split()[0] == second_sha, "the freeze must point at the exact cut commit"
+
+
+@pytest.mark.posix_only
+def test_early_freeze_lease_refuses_to_displace_an_existing_freeze(tmp_path: Path) -> None:
+    """Create-only: another release's freeze is never fast-forwarded or taken over."""
+    repo, origin, first_sha, second_sha = _far2831_repo(tmp_path)
+    # Another release already owns a freeze at first_sha.
+    _git(repo, "push", "origin", f"{first_sha}:refs/heads/release-freeze")
+    env = _far2831_env(origin, tmp_path)
+    env["CUT_SHA"] = second_sha
+
+    result = _run_bash(_workflow_step_run(RELEASE_WORKFLOW, "release", FAR2831_FREEZE_STEP_NAME), cwd=repo, env=env)
+
+    assert result.returncode != 0, "the early freeze must not displace an existing marker"
+    assert "refs/heads/release-freeze already exists" in result.stdout
+    # The existing freeze is untouched.
+    freeze = _git(repo, "ls-remote", "origin", "refs/heads/release-freeze")
+    assert freeze.split()[0] == first_sha
+
+
+@pytest.mark.posix_only
+def test_early_freeze_finalizer_clears_the_recorded_commit(tmp_path: Path) -> None:
+    """A failed cut before tagging clears the exact freeze it recorded."""
+    repo, origin, _first_sha, second_sha = _far2831_repo(tmp_path)
+    _git(repo, "push", "origin", f"{second_sha}:refs/heads/release-freeze")
+    env = _far2831_env(origin, tmp_path)
+    env.update({"VERSION": "0.2.0", "EARLY_FREEZE_SHA": second_sha})
+
+    result = _run_bash(_workflow_step_run(RELEASE_WORKFLOW, "freeze-cleanup", FAR2831_FINALIZER_STEP_NAME), cwd=repo, env=env)
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "Cleared the early release freeze" in result.stdout
+    assert not _git(repo, "ls-remote", "origin", "refs/heads/release-freeze")
+
+
+@pytest.mark.posix_only
+def test_early_freeze_finalizer_preserves_a_published_bundle(tmp_path: Path) -> None:
+    """A published bundle wins: the freeze survives for promote even on failure()."""
+    repo, origin, _first_sha, second_sha = _far2831_repo(tmp_path)
+    _git(repo, "push", "origin", f"{second_sha}:refs/heads/release-freeze")
+    _git(repo, "tag", "bundle-v0.2.0", second_sha)
+    _git(repo, "push", "origin", "refs/tags/bundle-v0.2.0")
+    env = _far2831_env(origin, tmp_path)
+    env.update({"VERSION": "0.2.0", "EARLY_FREEZE_SHA": second_sha})
+
+    result = _run_bash(_workflow_step_run(RELEASE_WORKFLOW, "freeze-cleanup", FAR2831_FINALIZER_STEP_NAME), cwd=repo, env=env)
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "keeping release-freeze for promotion" in result.stdout
+    freeze = _git(repo, "ls-remote", "origin", "refs/heads/release-freeze")
+    assert freeze.split()[0] == second_sha, "a published bundle must keep the freeze"
+
+
+@pytest.mark.posix_only
+def test_early_freeze_finalizer_leaves_a_freeze_it_did_not_create(tmp_path: Path) -> None:
+    """The finalizer only ever deletes the commit THIS run recorded."""
+    repo, origin, first_sha, second_sha = _far2831_repo(tmp_path)
+    # The live freeze sits at first_sha, but this run recorded second_sha.
+    _git(repo, "push", "origin", f"{first_sha}:refs/heads/release-freeze")
+    env = _far2831_env(origin, tmp_path)
+    env.update({"VERSION": "0.2.0", "EARLY_FREEZE_SHA": second_sha})
+
+    result = _run_bash(_workflow_step_run(RELEASE_WORKFLOW, "freeze-cleanup", FAR2831_FINALIZER_STEP_NAME), cwd=repo, env=env)
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "is not the commit this run froze" in result.stdout
+    freeze = _git(repo, "ls-remote", "origin", "refs/heads/release-freeze")
+    assert freeze.split()[0] == first_sha, "a freeze this run did not record must be left alone"

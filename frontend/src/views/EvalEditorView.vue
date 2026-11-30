@@ -12,15 +12,18 @@
          (deleted, or never visible to this org): the page falls back to the
          all-pipelines state instead of rendering an empty editor, and says so
          so the fallback is never mistaken for a broken link. -->
-    <p
+    <Notice
       v-if="pipelineLinkNotice"
-      class="mb-4 rounded-lg border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-sm"
+      variant="warning"
+      live="polite"
       role="status"
-      aria-live="polite"
+      :icon="false"
+      padding="none"
+      class="mb-4 px-3 py-2 text-sm"
       data-testid="eval-editor-pipeline-link-notice"
     >
       {{ $t('views.EvalEditorView.pipeline_link_notice') }}
-    </p>
+    </Notice>
 
     <LoadingSpinner v-if="loading" />
 
@@ -82,7 +85,7 @@
             <div class="space-y-4">
               <div>
                 <label for="evaleditorview-field-6" class="mb-1 block text-sm font-medium">{{ $t('views.EvalEditorView.name') }}</label>
-                <input id="evaleditorview-field-6"
+                <Input id="evaleditorview-field-6"
                   v-model="form.name"
                   type="text"
                   data-testid="eval-editor-name"
@@ -120,19 +123,20 @@
                 </div>
 
                 <template v-if="isTyped">
-                  <div v-if="legacyMode" class="mt-3 rounded border border-amber-500/40 bg-amber-500/10 p-3 text-xs" data-testid="eval-editor-legacy-notice">
+                  <Notice v-if="legacyMode" variant="warning" :icon="false" padding="sm" radius="sm" class="mt-3 text-xs" data-testid="eval-editor-legacy-notice">
                     <p class="font-medium">{{ $t('views.EvalEditorView.judging.legacyNoticeTitle') }}</p>
                     <p class="mt-1 text-muted-foreground">{{ $t('views.EvalEditorView.judging.legacyNoticeBody') }}</p>
                     <pre class="mt-2 max-h-40 overflow-auto rounded bg-background p-2 font-mono text-[11px]">{{ legacyConfigJson }}</pre>
-                    <button
+                    <Button
                       type="button"
+                      size="sm"
+                      class="mt-2"
                       data-testid="eval-editor-migrate-legacy"
-                      class="mt-2 rounded bg-primary px-2 py-1 text-xs font-medium text-primary-foreground hover:bg-primary/90"
                       @click="migrateLegacyConfig"
                     >
                       {{ $t('views.EvalEditorView.judging.migrateLegacy') }}
-                    </button>
-                  </div>
+                    </Button>
+                  </Notice>
 
                   <div v-else class="mt-3 space-y-3" data-testid="eval-editor-config">
                     <div>
@@ -176,7 +180,7 @@
 
                     <div v-else>
                       <label for="evaleditorview-backing-vendor" class="mb-1 block text-sm font-medium">{{ $t('views.EvalEditorView.judging.decisionVendor') }}</label>
-                      <input
+                      <Input
                         id="evaleditorview-backing-vendor"
                         v-model="typedDraft.decisionVendor"
                         type="text"
@@ -185,7 +189,7 @@
                         :placeholder="$t('views.EvalEditorView.judging.decisionVendorPlaceholder')"
                       />
                       <label for="evaleditorview-backing-model-class" class="mb-1 mt-2 block text-sm font-medium">{{ $t('views.EvalEditorView.judging.decisionModelClass') }}</label>
-                      <input
+                      <Input
                         id="evaleditorview-backing-model-class"
                         v-model="typedDraft.decisionModelClass"
                         type="text"
@@ -216,19 +220,22 @@
                         </template>
                       </Select>
                     </div>
-                    <div
+                    <Notice
                       v-if="typedDraft.verdictKind === 'derivation'"
-                      role="alert"
-                      aria-live="assertive"
+                      variant="danger"
+                      :icon="false"
+                      padding="xs"
+                      radius="sm"
+                      live="assertive"
                       data-testid="eval-editor-derivation-warning"
-                      class="rounded border border-destructive/30 bg-destructive/5 p-2 text-xs text-destructive-text"
+                      class="text-xs"
                     >
                       {{ $t('views.EvalEditorView.judging.derivationWarning') }}
-                    </div>
+                    </Notice>
 
                     <div>
                       <label for="evaleditorview-field" class="mb-1 block text-sm font-medium">{{ $t('views.EvalEditorView.judging.judgedField') }}</label>
-                      <input
+                      <Input
                         id="evaleditorview-field"
                         v-model="typedDraft.field"
                         type="text"
@@ -237,20 +244,19 @@
                         class="w-full rounded-lg border border-input bg-background px-3 py-2 font-mono text-xs ring-offset-background focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50"
                         :placeholder="$t('views.EvalEditorView.judging.judgedFieldPlaceholder')"
                       />
-                      <label class="mt-2 flex items-center gap-2 text-xs">
-                        <input
-                          v-model="typedDraft.judgeWholeOutput"
-                          type="checkbox"
-                          data-testid="eval-editor-judge-whole-output"
-                          class="accent-primary"
-                        />
+                      <Checkbox
+                        v-model="typedDraft.judgeWholeOutput"
+                        class="mt-2 flex items-center gap-2 text-xs"
+                        control-class="accent-primary"
+                        data-testid="eval-editor-judge-whole-output"
+                      >
                         <span>{{ $t('views.EvalEditorView.judging.judgeWholeOutput') }}</span>
-                      </label>
+                      </Checkbox>
                     </div>
 
                     <div>
                       <label for="evaleditorview-context-fields" class="mb-1 block text-sm font-medium">{{ $t('views.EvalEditorView.judging.contextFields') }}</label>
-                      <input
+                      <Input
                         id="evaleditorview-context-fields"
                         v-model="typedDraft.contextFields"
                         type="text"
@@ -263,14 +269,15 @@
                     <div class="rounded border border-dashed p-3">
                       <div class="mb-2 flex items-center justify-between gap-2">
                         <h4 class="text-xs font-semibold uppercase tracking-wide">{{ $t('views.EvalEditorView.judging.questions') }}</h4>
-                        <button
+                        <Button
                           type="button"
+                          variant="secondary"
+                          size="sm"
                           data-testid="eval-editor-question-add"
-                          class="rounded border border-input px-2 py-1 text-xs font-medium hover:bg-accent"
                           @click="addQuestion"
                         >
                           {{ $t('views.EvalEditorView.judging.addQuestion') }}
-                        </button>
+                        </Button>
                       </div>
 
                       <div
@@ -281,21 +288,22 @@
                       >
                         <div class="flex items-center justify-between gap-2">
                           <span class="text-xs font-medium">{{ $t('views.EvalEditorView.judging.questionNumber', { index: questionIndex + 1 }) }}</span>
-                          <button
+                          <Button
                             type="button"
+                            variant="danger-text"
+                            size="xs"
                             data-testid="eval-editor-question-remove"
                             :aria-label="$t('views.EvalEditorView.judging.removeQuestionAria', { index: questionIndex + 1 })"
-                            class="rounded p-1 text-destructive hover:bg-destructive/10"
                             @click="removeQuestion(questionIndex)"
                           >
-                            <Trash2 class="h-3.5 w-3.5" aria-hidden="true" />
-                          </button>
+                            <template #icon><Trash2 class="h-3.5 w-3.5" aria-hidden="true" /></template>
+                          </Button>
                         </div>
 
                         <div class="grid gap-2 sm:grid-cols-2">
                           <div>
                             <span class="mb-1 block text-xs font-medium">{{ $t('views.EvalEditorView.judging.questionId') }}</span>
-                            <input
+                            <Input
                               v-model="question.id"
                               type="text"
                               data-testid="eval-editor-question-id"
@@ -348,7 +356,7 @@
                         <div class="grid gap-2 sm:grid-cols-3">
                           <div>
                             <span class="mb-1 block text-xs font-medium">{{ $t('views.EvalEditorView.judging.weight') }}</span>
-                            <input
+                            <Input
                               v-model="question.weight"
                               type="number"
                               min="0"
@@ -360,7 +368,7 @@
                           </div>
                           <div>
                             <span class="mb-1 block text-xs font-medium">{{ $t('views.EvalEditorView.judging.minPassConfidence') }}</span>
-                            <input
+                            <Input
                               v-model="question.minPassConfidence"
                               type="number"
                               min="0"
@@ -371,37 +379,37 @@
                               class="w-full rounded-lg border border-input bg-background px-2 py-1.5 text-xs ring-offset-background focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                             />
                           </div>
-                          <label class="flex items-end gap-2 pb-1 text-xs">
-                            <input
-                              v-model="question.required"
-                              type="checkbox"
-                              data-testid="eval-editor-question-required"
-                              :aria-label="$t('views.EvalEditorView.judging.requiredAria', { index: questionIndex + 1 })"
-                              class="accent-primary"
-                            />
+                          <Checkbox
+                            v-model="question.required"
+                            class="flex items-end gap-2 pb-1 text-xs"
+                            control-class="accent-primary"
+                            data-testid="eval-editor-question-required"
+                            :aria-label="$t('views.EvalEditorView.judging.requiredAria', { index: questionIndex + 1 })"
+                          >
                             <span>{{ $t('views.EvalEditorView.judging.required') }}</span>
-                          </label>
+                          </Checkbox>
                         </div>
 
                         <div v-if="question.type === 'choice'" class="rounded border border-dashed p-2">
                           <div class="mb-2 flex items-center justify-between gap-2">
                             <span class="text-xs font-medium">{{ $t('views.EvalEditorView.judging.options') }}</span>
-                            <button
+                            <Button
                               type="button"
+                              variant="secondary"
+                              size="sm"
                               data-testid="eval-editor-question-add-option"
                               :disabled="question.options.length >= maxChoiceOptions"
-                              class="rounded border border-input px-2 py-0.5 text-xs font-medium hover:bg-accent disabled:opacity-50"
                               @click="addOption(question)"
                             >
                               {{ $t('views.EvalEditorView.judging.addOption') }}
-                            </button>
+                            </Button>
                           </div>
                           <div
                             v-for="(option, optionIndex) in question.options"
                             :key="optionIndex"
                             class="mb-2 grid gap-2 sm:grid-cols-12"
                           >
-                            <input
+                            <Input
                               v-model="option.key"
                               type="text"
                               data-testid="eval-editor-question-option-key"
@@ -409,7 +417,7 @@
                               :placeholder="$t('views.EvalEditorView.judging.optionKey')"
                               class="rounded-lg border border-input bg-background px-2 py-1.5 font-mono text-xs sm:col-span-3"
                             />
-                            <input
+                            <Input
                               v-model="option.description"
                               type="text"
                               data-testid="eval-editor-question-option-description"
@@ -417,17 +425,16 @@
                               :placeholder="$t('views.EvalEditorView.judging.optionDescription')"
                               class="rounded-lg border border-input bg-background px-2 py-1.5 text-xs sm:col-span-4"
                             />
-                            <label class="flex items-center gap-1 text-xs sm:col-span-2">
-                              <input
-                                v-model="option.passing"
-                                type="checkbox"
-                                data-testid="eval-editor-question-option-passing"
-                                :aria-label="$t('views.EvalEditorView.judging.optionPassingAria', { question: questionIndex + 1, option: optionIndex + 1 })"
-                                class="accent-primary"
-                              />
+                            <Checkbox
+                              v-model="option.passing"
+                              class="flex items-center gap-1 text-xs sm:col-span-2"
+                              control-class="accent-primary"
+                              data-testid="eval-editor-question-option-passing"
+                              :aria-label="$t('views.EvalEditorView.judging.optionPassingAria', { question: questionIndex + 1, option: optionIndex + 1 })"
+                            >
                               <span>{{ $t('views.EvalEditorView.judging.passing') }}</span>
-                            </label>
-                            <input
+                            </Checkbox>
+                            <Input
                               v-model="option.score"
                               type="number"
                               min="0"
@@ -438,15 +445,17 @@
                               :placeholder="$t('views.EvalEditorView.judging.optionScore')"
                               class="rounded-lg border border-input bg-background px-2 py-1.5 text-xs sm:col-span-2"
                             />
-                            <button
+                            <Button
                               type="button"
+                              variant="danger-text"
+                              size="xs"
+                              class="sm:col-span-1"
                               data-testid="eval-editor-question-remove-option"
                               :aria-label="$t('views.EvalEditorView.judging.removeOptionAria', { question: questionIndex + 1, option: optionIndex + 1 })"
-                              class="rounded p-1 text-destructive hover:bg-destructive/10 sm:col-span-1"
                               @click="removeOption(question, optionIndex)"
                             >
-                              <Trash2 class="h-3.5 w-3.5" aria-hidden="true" />
-                            </button>
+                              <template #icon><Trash2 class="h-3.5 w-3.5" aria-hidden="true" /></template>
+                            </Button>
                           </div>
                           <p class="text-[11px] text-muted-foreground">{{ $t('views.EvalEditorView.judging.optionsHint') }}</p>
                         </div>
@@ -454,22 +463,23 @@
                         <div v-if="question.type === 'score'" class="rounded border border-dashed p-2">
                           <div class="mb-2 flex items-center justify-between gap-2">
                             <span class="text-xs font-medium">{{ $t('views.EvalEditorView.judging.levels') }}</span>
-                            <button
+                            <Button
                               type="button"
+                              variant="secondary"
+                              size="sm"
                               data-testid="eval-editor-question-add-level"
                               :disabled="question.levels.length >= maxScoreLevels"
-                              class="rounded border border-input px-2 py-0.5 text-xs font-medium hover:bg-accent disabled:opacity-50"
                               @click="addLevel(question)"
                             >
                               {{ $t('views.EvalEditorView.judging.addLevel') }}
-                            </button>
+                            </Button>
                           </div>
                           <div
                             v-for="(level, levelIndex) in question.levels"
                             :key="levelIndex"
                             class="mb-2 grid gap-2 sm:grid-cols-12"
                           >
-                            <input
+                            <Input
                               v-model="level.score"
                               type="number"
                               data-testid="eval-editor-question-level-score"
@@ -477,7 +487,7 @@
                               :placeholder="$t('views.EvalEditorView.judging.levelScore')"
                               class="rounded-lg border border-input bg-background px-2 py-1.5 text-xs sm:col-span-3"
                             />
-                            <input
+                            <Input
                               v-model="level.description"
                               type="text"
                               data-testid="eval-editor-question-level-description"
@@ -485,20 +495,22 @@
                               :placeholder="$t('views.EvalEditorView.judging.levelDescription')"
                               class="rounded-lg border border-input bg-background px-2 py-1.5 text-xs sm:col-span-8"
                             />
-                            <button
+                            <Button
                               type="button"
+                              variant="danger-text"
+                              size="xs"
+                              class="sm:col-span-1"
                               data-testid="eval-editor-question-remove-level"
                               :aria-label="$t('views.EvalEditorView.judging.removeLevelAria', { question: questionIndex + 1, level: levelIndex + 1 })"
-                              class="rounded p-1 text-destructive hover:bg-destructive/10 sm:col-span-1"
                               @click="removeLevel(question, levelIndex)"
                             >
-                              <Trash2 class="h-3.5 w-3.5" aria-hidden="true" />
-                            </button>
+                              <template #icon><Trash2 class="h-3.5 w-3.5" aria-hidden="true" /></template>
+                            </Button>
                           </div>
                           <div class="grid gap-2 sm:grid-cols-2">
                             <div>
                               <span class="mb-1 block text-xs font-medium">{{ $t('views.EvalEditorView.judging.passFrom') }}</span>
-                              <input
+                              <Input
                                 v-model="question.passFrom"
                                 type="number"
                                 data-testid="eval-editor-question-pass-from"
@@ -515,7 +527,7 @@
                     <div class="grid gap-2 sm:grid-cols-3">
                       <div>
                         <label for="evaleditorview-pass-rule" class="mb-1 block text-xs font-medium">{{ $t('views.EvalEditorView.judging.passRuleThreshold') }}</label>
-                        <input
+                        <Input
                           id="evaleditorview-pass-rule"
                           v-model="typedDraft.threshold"
                           type="number"
@@ -528,7 +540,7 @@
                       </div>
                       <div>
                         <label for="evaleditorview-timeout-question" class="mb-1 block text-xs font-medium">{{ $t('views.EvalEditorView.judging.perQuestionSeconds') }}</label>
-                        <input
+                        <Input
                           id="evaleditorview-timeout-question"
                           v-model="typedDraft.perQuestionSeconds"
                           type="number"
@@ -540,7 +552,7 @@
                       </div>
                       <div>
                         <label for="evaleditorview-timeout-definition" class="mb-1 block text-xs font-medium">{{ $t('views.EvalEditorView.judging.perDefinitionSeconds') }}</label>
-                        <input
+                        <Input
                           id="evaleditorview-timeout-definition"
                           v-model="typedDraft.perDefinitionSeconds"
                           type="number"
@@ -553,18 +565,22 @@
                     </div>
                   </div>
 
-                  <div
+                  <Notice
                     v-if="!legacyMode && clientErrors.length > 0"
-                    aria-live="polite"
+                    variant="danger"
+                    :icon="false"
+                    padding="xs"
+                    radius="sm"
+                    live="polite"
                     data-testid="eval-editor-client-errors"
-                    class="mt-3 rounded border border-destructive/30 bg-destructive/5 p-2 text-xs text-destructive-text"
+                    class="mt-3 text-xs"
                   >
                     <ul class="list-disc space-y-0.5 pl-4">
                       <li v-for="(error, errorIndex) in clientErrors" :key="`${error.path}-${errorIndex}`">
                         {{ $t('views.EvalEditorView.judging.errors.' + error.key, error.params ?? {}) }}
                       </li>
                     </ul>
-                  </div>
+                  </Notice>
                 </template>
 
                 <template v-else>
@@ -600,16 +616,19 @@
                   </div>
                 </template>
 
-                <div
+                <Notice
                   v-if="serverConfigError"
-                  role="alert"
-                  aria-live="assertive"
+                  variant="danger"
+                  :icon="false"
+                  padding="xs"
+                  radius="sm"
+                  live="assertive"
                   data-testid="eval-editor-server-error"
-                  class="mt-3 rounded border border-destructive/30 bg-destructive/5 p-2 text-xs text-destructive-text"
+                  class="mt-3 text-xs"
                 >
                   <p class="font-medium">{{ serverConfigErrorHeading }}</p>
                   <p class="mt-1">{{ serverConfigError.message }}</p>
-                </div>
+                </Notice>
               </DataCard>
 
               <div>
@@ -670,7 +689,7 @@
                    </p>
                    <div v-if="policyGate.exists && gateSnapshot.action === 'block' && policyGate.action === 'warn'" class="space-y-1">
                      <label for="policy-gate-reason" class="mb-1 block text-xs font-medium">{{ $t('common.reason') }}</label>
-                     <input
+                     <Input
                        id="policy-gate-reason"
                        v-model="policyGate.reason"
                        type="text"
@@ -683,23 +702,14 @@
 
                   <!-- Operator enable/disable toggle (CO-5) -->
                   <div v-if="policyGate.exists" class="flex items-center gap-2">
-                    <button
-                      type="button"
-                      role="switch"
-                      :aria-checked="policyGate.enabled"
-                      :aria-label="$t('views.EvalEditorView.policyGate.toggleAriaLabel')"
-                      data-testid="policy-gate-toggle"
-                      class="inline-flex h-5 w-9 shrink-0 cursor-pointer items-center rounded-full border-2 border-transparent transition-colors"
-                      :class="policyGate.enabled ? 'bg-primary' : 'bg-input'"
+                    <ToggleSwitch
+                      :checked="policyGate.enabled"
+                      :label="$t('views.EvalEditorView.policyGate.toggleAriaLabel')"
                       :disabled="gateToggleBusy"
-                      @click="requestToggleGate"
-                    >
-                      <span
-                        class="pointer-events-none inline-block h-3.5 w-3.5 transform rounded-full bg-white shadow transition-transform"
-                        :class="policyGate.enabled ? 'translate-x-4' : 'translate-x-0.5'"
-                        aria-hidden="true"
-                      />
-                    </button>
+                      :toggling="gateToggleBusy"
+                      data-testid="policy-gate-toggle"
+                      @toggle="requestToggleGate"
+                    />
                     <span class="text-xs text-muted-foreground">
                       {{ policyGate.enabled
                         ? $t('views.EvalEditorView.policyGate.enabledDescription')
@@ -714,102 +724,124 @@
                     open
                     :aria-label="$t('views.EvalEditorView.policyGate.toggleDisableConfirm')"
                     data-testid="policy-gate-toggle-confirm-dialog"
-                    class="static m-0 flex w-full items-center gap-2 rounded border border-destructive/30 bg-destructive/5 p-2 text-xs text-foreground"
+                    class="static m-0 w-full border-0 bg-transparent p-0"
                     @keydown="onGateToggleDialogKeydown"
                   >
-                    <span>
-                      {{ $t('views.EvalEditorView.policyGate.toggleDisableConfirm') }}
-                      <template v-if="policyGate.action === 'block'">
-                        {{ $t('views.EvalEditorView.policyGate.toggleDisableBlockWarning') }}
-                      </template>
-                    </span>
-                    <button
-                      type="button"
-                      data-testid="policy-gate-confirm-toggle-disable"
-                      class="rounded bg-destructive-fill px-2 py-0.5 text-xs font-medium text-destructive-foreground hover:bg-destructive-fill/90"
-                      @click="confirmToggleGate"
-                      ref="gateToggleConfirmBtnRef"
+                    <Notice
+                      variant="danger"
+                      :icon="false"
+                      padding="xs"
+                      radius="sm"
+                      class="flex w-full items-center gap-2 text-xs"
                     >
-                      {{ $t('views.EvalEditorView.policyGate.toggleConfirmDisable') }}
-                    </button>
-                    <button
-                      type="button"
-                      data-testid="policy-gate-cancel-toggle-disable"
-                      class="rounded px-2 py-0.5 text-xs font-medium hover:bg-accent"
-                      @click="cancelToggleGate"
-                    >
-                      {{ $t('common.no') }}
-                    </button>
+                      <span>
+                        {{ $t('views.EvalEditorView.policyGate.toggleDisableConfirm') }}
+                        <template v-if="policyGate.action === 'block'">
+                          {{ $t('views.EvalEditorView.policyGate.toggleDisableBlockWarning') }}
+                        </template>
+                      </span>
+                      <Button
+                        type="button"
+                        variant="danger"
+                        size="xs"
+                        data-testid="policy-gate-confirm-toggle-disable"
+                        ref="gateToggleConfirmBtnRef"
+                        @click="confirmToggleGate"
+                      >
+                        {{ $t('views.EvalEditorView.policyGate.toggleConfirmDisable') }}
+                      </Button>
+                      <Button
+                        type="button"
+                        variant="plain"
+                        size="xs"
+                        data-testid="policy-gate-cancel-toggle-disable"
+                        @click="cancelToggleGate"
+                      >
+                        {{ $t('common.no') }}
+                      </Button>
+                    </Notice>
                   </dialog>
 
                   <!-- Delete gate button -->
                   <div v-if="policyGate.exists" class="flex items-center gap-2">
                     <template v-if="!gateDeleteConfirming">
-                      <button
+                      <Button
                         type="button"
+                        variant="danger"
+                        outlined
+                        size="xs"
                         data-testid="policy-gate-delete"
                         ref="gateDeleteBtnRef"
                         :aria-label="$t('views.EvalEditorView.policyGate.deleteAriaLabel')"
-                        class="inline-flex items-center gap-1 rounded border border-destructive/30 px-2 py-1 text-xs text-destructive hover:bg-destructive/10"
                         @click="gateDeleteConfirming = true"
                       >
-                        <Trash2 class="h-3 w-3" aria-hidden="true" />
-                      </button>
+                        <template #icon><Trash2 class="h-3 w-3" aria-hidden="true" /></template>
+                      </Button>
                     </template>
                     <template v-else>
                       <dialog
                         open
                         :aria-label="$t('views.EvalEditorView.policyGate.deleteConfirm')"
                         data-testid="policy-gate-confirm-dialog"
-                        class="static m-0 flex w-full items-center gap-2 rounded border border-destructive/30 bg-destructive/5 p-2 text-xs text-foreground"
+                        class="static m-0 w-full border-0 bg-transparent p-0"
                         @keydown="onGateDialogKeydown"
                       >
-                        <span>
-                          {{ $t('views.EvalEditorView.policyGate.deleteConfirm') }}
-                          <template v-if="policyGate.action === 'block'">
-                            {{ $t('views.EvalEditorView.policyGate.deleteConfirmBlockWarning') }}
-                          </template>
-                        </span>
-                        <button
-                          type="button"
-                          data-testid="policy-gate-confirm-delete"
-                          class="rounded bg-destructive-fill px-2 py-0.5 text-xs font-medium text-destructive-foreground hover:bg-destructive-fill/90"
-                          @click="deletePolicyGate"
-                          ref="gateDeleteConfirmBtnRef"
+                        <Notice
+                          variant="danger"
+                          :icon="false"
+                          padding="xs"
+                          radius="sm"
+                          class="flex w-full items-center gap-2 text-xs"
                         >
-                          {{ $t('common.confirm') }}
-                        </button>
-                        <button
-                          type="button"
-                          data-testid="policy-gate-cancel-delete"
-                          class="rounded px-2 py-0.5 text-xs font-medium hover:bg-accent"
-                          @click="cancelGateDelete"
-                        >
-                          {{ $t('common.no') }}
-                        </button>
+                          <span>
+                            {{ $t('views.EvalEditorView.policyGate.deleteConfirm') }}
+                            <template v-if="policyGate.action === 'block'">
+                              {{ $t('views.EvalEditorView.policyGate.deleteConfirmBlockWarning') }}
+                            </template>
+                          </span>
+                          <Button
+                            type="button"
+                            variant="danger"
+                            size="xs"
+                            data-testid="policy-gate-confirm-delete"
+                            ref="gateDeleteConfirmBtnRef"
+                            @click="deletePolicyGate"
+                          >
+                            {{ $t('common.confirm') }}
+                          </Button>
+                          <Button
+                            type="button"
+                            variant="plain"
+                            size="xs"
+                            data-testid="policy-gate-cancel-delete"
+                            @click="cancelGateDelete"
+                          >
+                            {{ $t('common.no') }}
+                          </Button>
+                        </Notice>
                       </dialog>
                     </template>
                   </div>
 
                   <!-- Gate error state -->
-                  <div
+                  <ErrorAlert
                     v-if="gateError"
-                    role="alert"
-                    aria-live="assertive"
+                    compact
                     data-testid="policy-gate-error"
-                    class="flex items-center gap-2 rounded border border-destructive/30 bg-destructive/5 p-2 text-xs text-destructive-text"
                   >
                     <span>{{ $t('views.EvalEditorView.policyGate.errorState') }}</span>
-                    <button
-                      type="button"
-                      data-testid="policy-gate-retry"
-                      :aria-label="$t('views.EvalEditorView.policyGate.retryAriaLabel')"
-                      class="rounded bg-destructive/10 px-2 py-0.5 text-xs font-medium text-destructive-text hover:bg-destructive/20"
-                      @click="retryPolicyGate"
-                    >
-                      {{ $t('views.EvalEditorView.policyGate.retry') }}
-                    </button>
-                  </div>
+                    <template #actions>
+                      <button
+                        type="button"
+                        data-testid="policy-gate-retry"
+                        :aria-label="$t('views.EvalEditorView.policyGate.retryAriaLabel')"
+                        class="rounded bg-destructive/10 px-2 py-0.5 text-xs font-medium text-destructive-text hover:bg-destructive/20"
+                        @click="retryPolicyGate"
+                      >
+                        {{ $t('views.EvalEditorView.policyGate.retry') }}
+                      </button>
+                    </template>
+                  </ErrorAlert>
                 </div>
               </div>
 
@@ -819,42 +851,52 @@
                 open
                 :aria-label="$t('views.EvalEditorView.policyGate.dirtyConfirmAriaLabel')"
                 data-testid="dirty-confirm-dialog"
-                class="static m-0 flex w-full items-center gap-2 rounded border border-destructive/30 bg-destructive/5 p-2 text-xs text-foreground"
+                class="static m-0 w-full border-0 bg-transparent p-0"
                 @keydown="onDirtyDialogKeydown"
               >
-                <span>{{ $t('views.EvalEditorView.policyGate.unsavedChangesConfirm') }}</span>
-                <button
-                  type="button"
-                  data-testid="dirty-confirm-proceed"
-                  class="rounded bg-destructive-fill px-2 py-0.5 text-xs font-medium text-destructive-foreground hover:bg-destructive-fill/90"
-                  @click="resolveDirtyConfirm(true)"
-                  ref="dirtyConfirmProceedBtnRef"
+                <Notice
+                  variant="danger"
+                  :icon="false"
+                  padding="xs"
+                  radius="sm"
+                  class="flex w-full items-center gap-2 text-xs"
                 >
-                  {{ $t('views.EvalEditorView.policyGate.dirtyConfirmProceed') }}
-                </button>
-                <button
-                  type="button"
-                  data-testid="dirty-confirm-stay"
-                  class="rounded px-2 py-0.5 text-xs font-medium hover:bg-accent"
-                  @click="resolveDirtyConfirm(false)"
-                >
-                  {{ $t('views.EvalEditorView.policyGate.dirtyConfirmStay') }}
-                </button>
+                  <span>{{ $t('views.EvalEditorView.policyGate.unsavedChangesConfirm') }}</span>
+                  <Button
+                    type="button"
+                    data-testid="dirty-confirm-proceed"
+                    variant="danger"
+                    size="xs"
+                    @click="resolveDirtyConfirm(true)"
+                    ref="dirtyConfirmProceedBtnRef"
+                  >
+                    {{ $t('views.EvalEditorView.policyGate.dirtyConfirmProceed') }}
+                  </Button>
+                  <Button
+                    type="button"
+                    data-testid="dirty-confirm-stay"
+                    variant="plain"
+                    size="xs"
+                    @click="resolveDirtyConfirm(false)"
+                  >
+                    {{ $t('views.EvalEditorView.policyGate.dirtyConfirmStay') }}
+                  </Button>
+                </Notice>
               </dialog>
 
               <div class="flex items-center gap-2 pt-2">
               <Button :disabled="!canSave || saving" data-testid="eval-editor-save" @click="saveEval">
                 {{ saving ? $t('common.saving') : editingEvalId ? $t('views.EvalEditorView.update') : $t('common.save') }}
               </Button>
-                <button
+                <Button
                   type="button"
                   v-if="editingEvalId"
+                  variant="secondary"
                   data-testid="eval-editor-cancel"
-                  class="rounded-lg border border-input bg-background px-4 py-2 text-sm font-medium hover:bg-accent"
                   @click="handleCancel"
                 >
                   {{ $t('common.cancel') }}
-                </button>
+                </Button>
               </div>
 
               <div v-if="formError" class="text-sm text-destructive">{{ formError }}</div>
@@ -863,13 +905,8 @@
           </DataCard>
         </div>
 
-        <DataCard
-          :title="$t('views.EvalEditorView.existing_evals')"
-          heading-level="h2"
-          variant="bordered"
-          padding="md"
-          class="lg:col-span-2"
-        >
+        <section class="lg:col-span-2">
+          <CardHeader heading-level="h2" :title="$t('views.EvalEditorView.existing_evals')" />
           <ErrorAlert v-if="evalsError" :message="evalsError" :on-retry="loadEvals" compact class="mb-2" />
 
           <div v-if="!selectedPipelineId" class="rounded-lg border bg-card p-6 text-center text-sm text-muted-foreground">
@@ -911,7 +948,7 @@
                     <span
                       v-if="evalGateActions[ev.id]"
                       class="inline-block rounded px-2 py-0.5 text-xs font-medium"
-                      :class="evalGateActions[ev.id] === 'block' ? 'bg-destructive/10 text-destructive-text' : 'bg-amber-500/10 text-amber-700 dark:text-amber-400'"
+                      :class="evalGateActions[ev.id] === 'block' ? 'bg-destructive/10 text-destructive-text' : 'bg-warning/10 text-warning-text'"
                       data-testid="policy-gate-badge"
                     >
                       {{ evalGateActions[ev.id] === 'block' ? $t('views.EvalEditorView.policyGate.badgeBlock') : $t('views.EvalEditorView.policyGate.badgeWarn') }}
@@ -925,51 +962,55 @@
                   </div>
                 </div>
                 <div class="flex shrink-0 items-center gap-1">
-                  <button
+                  <Button
                     type="button"
                     data-testid="eval-editor-edit"
+                    variant="secondary-text"
+                    size="xs"
                     :aria-label="$t('common.edit')"
-                    class="rounded p-1 text-muted-foreground hover:bg-accent"
                     :title="$t('common.edit')"
                     @click="startEdit(ev)"
                   >
-                    <Pencil class="h-4 w-4" aria-hidden="true" />
-                  </button>
-                  <button
+                    <template #icon><Pencil class="h-4 w-4" aria-hidden="true" /></template>
+                  </Button>
+                  <Button
                     type="button"
                     v-if="canDeleteEval && deletingEvalId !== ev.id"
                     data-testid="eval-editor-delete"
+                    variant="danger-text"
+                    size="xs"
                     :aria-label="$t('common.delete')"
-                    class="rounded p-1 text-destructive hover:bg-destructive/10"
                     :title="$t('common.delete')"
                     @click="confirmDelete(ev.id)"
                   >
-                    <Trash2 class="h-4 w-4" aria-hidden="true" />
-                  </button>
+                    <template #icon><Trash2 class="h-4 w-4" aria-hidden="true" /></template>
+                  </Button>
                   <div v-else-if="canDeleteEval" class="flex items-center gap-1">
-                    <button
+                    <Button
                       type="button"
+                      variant="danger"
+                      size="sm"
                       :disabled="deleting"
                       data-testid="eval-editor-confirm-delete"
-                      class="rounded bg-destructive-fill px-2 py-1 text-xs font-medium text-destructive-foreground hover:bg-destructive-fill/90 disabled:opacity-50"
                       @click="deleteEval(ev.id)"
                     >
                       {{ deleting ? $t('common.deleting') : $t('common.confirm') }}
-                    </button>
-                    <button
+                    </Button>
+                    <Button
                       type="button"
+                      variant="plain"
+                      size="xs"
                       data-testid="eval-editor-cancel-delete"
-                      class="rounded px-2 py-1 text-xs font-medium hover:bg-accent"
                       @click="deletingEvalId = null"
                     >
                       {{ $t('common.no') }}
-                    </button>
+                    </Button>
                   </div>
                 </div>
               </div>
             </BaseCard>
           </div>
-        </DataCard>
+        </section>
       </div>
     </template>
   </div>
@@ -983,6 +1024,7 @@ import { useRoute, useRouter, type LocationQueryRaw } from 'vue-router'
 import { useDataFetch } from '../composables/useDataFetch'
 import LoadingSpinner from '../components/shared/LoadingSpinner.vue'
 import ErrorAlert from '../components/shared/ErrorAlert.vue'
+import Notice from '../components/shared/Notice.vue'
 import { shortId } from '../utils/format'
 import { formatApiError } from '../lib/api/formatError'
 import { useProductAnalytics } from '../composables/useProductAnalytics'
@@ -991,11 +1033,15 @@ import EmptyState from '../components/shared/EmptyState.vue'
 import SkeletonBlock from '../components/shared/SkeletonBlock.vue'
 import DataCard from '../components/ui/DataCard.vue'
 import BaseCard from '../components/ui/BaseCard.vue'
+import CardHeader from '../components/ui/CardHeader.vue'
 import { usePlanStore } from '../stores/planStore'
 import { useCurrentUser } from '../composables/useCurrentUser'
 import FeatureGate from '../components/FeatureGate.vue'
 import PageHeader from '../components/shared/PageHeader.vue'
-import Button from 'primevue/button'
+import ToggleSwitch from '../components/shared/ToggleSwitch.vue'
+import Button from '../components/ui/Button.vue'
+import Checkbox from '../components/ui/Checkbox.vue'
+import Input from '../components/ui/Input.vue'
 import Select from '../components/shared/AppSelect.vue'
 import { Pencil, Trash2 } from '@lucide/vue'
 import { api } from '../lib/api/client'
@@ -1012,6 +1058,12 @@ import {
   type QuestionType,
   type TypedJudgeDraft,
 } from '../components/eval/typedJudge'
+
+/**
+ * The shared Button exposes its element and a `focus()`, so a confirm control
+ * that used to hold a raw `<button>` ref keeps the same focus wiring.
+ */
+type ButtonInstance = InstanceType<typeof Button>
 
 const { t } = useI18n()
 const route = useRoute()
@@ -1186,18 +1238,18 @@ const gateError = ref(false)
 // create, where editingEvalId is still null — §3.3 retry mechanics).
 const gatePendingEvalId = ref<string | null>(null)
 const gateDeleteConfirming = ref(false)
-const gateDeleteBtnRef = ref<HTMLElement | null>(null)
-const gateDeleteConfirmBtnRef = ref<HTMLElement | null>(null)
+const gateDeleteBtnRef = ref<ButtonInstance | null>(null)
+const gateDeleteConfirmBtnRef = ref<ButtonInstance | null>(null)
 const evalGateActions = ref<Record<string, string>>({})
 
 // Operator enable/disable toggle state (CO-5)
 const gateToggleBusy = ref(false)
 const gateToggleConfirming = ref(false)
-const gateToggleConfirmBtnRef = ref<HTMLElement | null>(null)
+const gateToggleConfirmBtnRef = ref<ButtonInstance | null>(null)
 
 // §3.2 dirty-gate confirm dialog state
 const dirtyConfirmVisible = ref(false)
-const dirtyConfirmProceedBtnRef = ref<HTMLElement | null>(null)
+const dirtyConfirmProceedBtnRef = ref<ButtonInstance | null>(null)
 let dirtyConfirmResolve: ((value: boolean) => void) | null = null
 
 const isTyped = computed(() => form.eval_type === 'model_judge')

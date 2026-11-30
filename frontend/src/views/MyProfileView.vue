@@ -102,16 +102,15 @@
        </div>
       <div v-else class="space-y-4">
         <div>
-          <label for="my-profile-hitl-email-default" class="flex items-center gap-2 text-sm font-medium">
-            <input
-              id="my-profile-hitl-email-default"
-              v-model="hitlDefault"
-              type="checkbox"
-              class="h-4 w-4"
-              data-testid="my-profile-hitl-email-default"
-            />
+          <Checkbox
+            id="my-profile-hitl-email-default"
+            v-model="hitlDefault"
+            class="flex items-center gap-2 text-sm font-medium"
+            control-class="h-4 w-4"
+            data-testid="my-profile-hitl-email-default"
+          >
             <span>{{ $t('views.MyProfileView.hitl_email_default_label') }}</span>
-          </label>
+          </Checkbox>
           <p class="mt-1 text-xs text-muted-foreground">{{ $t('views.MyProfileView.hitl_email_default_help') }}</p>
         </div>
 
@@ -145,13 +144,13 @@
           </div>
         </div>
 
-        <p
+        <ErrorAlert
           v-if="hitlSaveError"
-          role="alert"
-          aria-live="assertive"
-          class="text-sm text-destructive"
           data-testid="my-profile-hitl-email-error"
-        >{{ hitlSaveError }}</p>
+          compact
+          :message="hitlSaveError"
+          :retryable="false"
+        />
         <p v-if="hitlSaveSuccess" class="text-sm text-success-text" aria-live="polite" data-testid="my-profile-hitl-email-success">{{ $t('views.MyProfileView.hitl_email_saved') }}</p>
 
         <Button type="button" :disabled="hitlSaving" class="border border-primary/30 w-full sm:w-auto" data-testid="my-profile-hitl-email-save" @click="saveHitlEmailPrefs">
@@ -172,6 +171,7 @@ import { useI18n } from 'vue-i18n'
 import PageHeader from '../components/shared/PageHeader.vue'
 import AppSelect from '../components/shared/AppSelect.vue'
 import BaseCard from '../components/ui/BaseCard.vue'
+import Checkbox from '../components/ui/Checkbox.vue'
 import FeatureGate from '../components/FeatureGate.vue'
 import ChangePasswordForm from '../components/shared/ChangePasswordForm.vue'
 import EmptyState from '../components/shared/EmptyState.vue'

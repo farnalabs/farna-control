@@ -64,7 +64,6 @@ from farna.core.dispatch_phases import (
 )
 from farna.db.background import background_session
 from farna.db.crud.run import get_run
-from farna.db.models.run import ACTIVE_RUN_STATUSES, TERMINAL_STATUSES
 from farna.db.models.run_attempt import (
     ATTEMPT_TERMINAL_REASON_COMPLETED,
     ATTEMPT_TERMINAL_REASON_DEADLINE,
@@ -74,6 +73,7 @@ from farna.db.models.run_attempt import (
     ATTEMPT_TERMINAL_REASON_WORKER_LOST,
 )
 from farna.db.sqlstates import LOCK_NOT_AVAILABLE_SQLSTATE, sqlstate_of
+from farna.lifecycle import ACTIVE_RUN_STATUSES, HITL_ACTIONABLE_RUN_STATUSES, PIPELINE_CAPACITY_STATUSES, TERMINAL_STATUSES
 
 __all__ = [
     "PHASE_CAPACITY_CHECK",
@@ -3287,9 +3287,14 @@ async def _write_node_completion(
                 )
             ).scalar_one_or_none()
             if row is None:
+                from farna.db.run_ownership import resolve_run_owner_team_id
+
                 row = RunNodeOutput(
                     run_id=uuid.UUID(run_id),
                     organisation_id=uuid.UUID(org_id),
+                    # ADR 070 Phase 1A: a completion marker row inherits the parent
+                    # RUN's team in this transaction (never the live pipeline's).
+                    owner_team_id=await resolve_run_owner_team_id(session, uuid.UUID(run_id)),
                     node_id=node_id,
                     attempt_key=_completion_attempt_key(run_id, node_id, claim_token),
                 )
@@ -4226,6 +4231,12 @@ async def _sweep_org_saq_zero_progress_runs(
     Runs inside the caller's RLS-scoped transaction (re-issues the org
     ``set_config`` and the hot-``runs`` row-lock bound so the helper is
     self-contained; both are idempotent transaction-scoped statements).
+    PRECONDITION (FAR-2782): the LangGraph ``checkpoints`` relation must exist.
+    The inherited zero-progress shape references it, and PostgreSQL resolves
+    relations at parse time, so calling this before the backend's boot-time
+    checkpointer DDL has run raises ``UndefinedTable`` for the whole statement
+    even when it would match no rows. The only caller gates on
+    ``checkpoint_schema_present`` (see :func:`langgraph_checkpoint_schema_present`).
     Appends each terminalised ``(run_id, org_id)`` to ``terminalised_run_ids``
     so the caller's post-commit machinery advances journeys and writes the
     compensating daily facts (FAR-143 follow-up / FAR-162 P6'), exactly like
@@ -4419,11 +4430,69 @@ async def _attribute_swept_run_derived_cost(
         )
 
 
+# FAR-2782: the LangGraph checkpoint tables (``checkpoints`` and its siblings)
+# are NOT created by Alembic - the BACKEND's boot-time saver DDL creates them
+# (``api.main._init_checkpointer`` -> the saver's ``setup``), inside the
+# app's lifespan and AFTER the migrations. ``saq-system`` on the other hand
+# starts as soon as ``db`` answers ``pg_isready``: it does not run
+# ``entrypoint.sh`` at all (its ``command`` replaces the image CMD) and nothing
+# orders it after the backend's lifespan. On a fresh install its 5-min sweeps
+# therefore tick against a fully-migrated database whose ``checkpoints`` table
+# does not exist yet. That is fatal for the zero-progress arm only: PostgreSQL
+# resolves every relation in a statement at parse/plan time, so the arm's
+# ``UPDATE runs ... WHERE ... NOT EXISTS (SELECT 1 FROM checkpoints cp ...)``
+# raises ``relation "checkpoints" does not exist`` even when it would match no
+# rows - and the wrapper then persisted that as the sweep's reported FAILURE
+# for the whole 15-min stale window, long after the table existed.
+#
+# The probe is a catalog lookup: ``to_regclass`` returns NULL for a missing
+# relation instead of raising, and it resolves through the session
+# ``search_path`` exactly as the unqualified ``checkpoints`` reference in the
+# arm's SQL does (hardcoding ``public.`` would diverge if a search_path were
+# ever set).
+_CHECKPOINT_SCHEMA_PROBE_SQL = text("SELECT to_regclass('checkpoints') IS NOT NULL")
+
+# FAR-2782: the coded deferral reason the sweep result / stats blob carries when
+# the zero-progress arm is skipped because the checkpointer schema does not
+# exist yet. A CODE (not prose) so the reader can branch on it and the health
+# detail stays short.
+_ZERO_PROGRESS_DEFERRED_CHECKPOINTER_SCHEMA = "checkpointer_schema_missing"
+
+
+async def langgraph_checkpoint_schema_present(async_engine: AsyncEngine) -> bool:
+    """True when the LangGraph ``checkpoints`` relation exists and is resolvable.
+
+    FAR-2782: the ``stale_run_recovery`` sweep's SAQ zero-progress arm embeds
+    ``cron_helpers._ZERO_PROGRESS_SHAPE_SQL``, whose ``NOT EXISTS (SELECT 1 FROM
+    checkpoints ...)`` leg makes the WHOLE statement unparseable while the
+    backend's boot-time checkpointer DDL has not yet created the table. A caller
+    that cannot yet see it passes the result as
+    ``stale_run_recovery_sweep(..., checkpoint_schema_present=False)`` so that
+    one arm is deferred (and reported as deferred) instead of the sweep
+    recording a failure it did not have.
+
+    Fail-open to True on a probe error: an unevaluable probe must leave the
+    sweep's behaviour exactly as it was - run the arm and report whatever the
+    real statements do - rather than silently suppressing a genuine failure.
+    The warning keeps an unexpected probe error visible.
+    """
+    try:
+        async with async_engine.connect() as conn:
+            present = await conn.scalar(_CHECKPOINT_SCHEMA_PROBE_SQL)
+    except asyncio.CancelledError:
+        raise
+    except Exception:
+        _log.warning("pipeline_execution.checkpoint_schema_probe_failed", exc_info=True)
+        return True
+    return bool(present)
+
+
 async def stale_run_recovery_sweep(
     async_engine: AsyncEngine,
     *,
     never_dispatched_window: int | None = None,
     worker_lost_window: int | None = None,
+    checkpoint_schema_present: bool = True,
 ) -> dict[str, Any]:
     """Sweep stale pending and running pipeline runs.
 
@@ -4466,6 +4535,15 @@ async def stale_run_recovery_sweep(
       nodeless router, sharing its predicate shape and knob
       (:func:`_sweep_org_saq_zero_progress_runs`). The ``status='running'``
       guard makes double-firing with the reconcile path a no-op.
+      FAR-2782: that arm is the ONLY arm whose SQL references the LangGraph
+      ``checkpoints`` table, which the backend's boot-time saver DDL creates
+      (Alembic never does). A caller that cannot yet see it - a fresh
+      install's first ticks, before the backend lifespan finishes - passes
+      ``checkpoint_schema_present=False``: the arm is SKIPPED for that tick and
+      the result carries ``zero_progress_deferred='checkpointer_schema_missing'``
+      so the deferral is reported rather than becoming a phantom
+      ``sweep_failed``. Every other arm still runs, so a genuine failure is
+      still a failure.
     - Every run terminalised by the sweep (never_dispatched / queue.expired /
       worker_lost / worker_orphaned / saq zero-progress) has its journeys advanced from its
       CREATE-STAMPED refs
@@ -4528,6 +4606,12 @@ async def stale_run_recovery_sweep(
     orphaned_count = 0
     queue_expired_count = 0
     zero_progress_count = 0
+    # FAR-2782: the coded reason the SAQ zero-progress arm did not run this
+    # tick (None when it ran). Reported in every return shape so the wrapper
+    # can persist a DEFERRAL instead of a failure — never an ``error``.
+    zero_progress_deferred: str | None = None
+    if not checkpoint_schema_present:
+        zero_progress_deferred = _ZERO_PROGRESS_DEFERRED_CHECKPOINTER_SCHEMA
     stranded_rows: list[Any] = []
     # Runs terminalised to ``failed`` by this sweep — (run_id, org_id) —
     # whose journeys must advance once the UPDATEs commit (FAR-143 follow-up).
@@ -4573,6 +4657,7 @@ async def stale_run_recovery_sweep(
                 "derived_cost_attempted": 0,
                 "derived_cost_deferred": 0,
                 "terminalised_run_ids": [],
+                "zero_progress_deferred": zero_progress_deferred,
             }
 
         for org_id in org_ids:
@@ -4597,12 +4682,18 @@ async def stale_run_recovery_sweep(
                 # the SAME per-org transaction, after the legacy branches (its
                 # row-lock bound and org set_config are re-issued — both
                 # idempotent transaction-scoped statements).
-                zero_progress_delta = await _sweep_org_saq_zero_progress_runs(
-                    conn,
-                    org_id=org_id,
-                    max_age_minutes=zero_progress_max_age,
-                    max_rows=zero_progress_max_rows,
-                    terminalised_run_ids=terminalised_run_ids,
+                # FAR-2782: skipped while the LangGraph ``checkpoints`` table
+                # does not exist yet — see ``checkpoint_schema_present`` above.
+                zero_progress_delta = (
+                    await _sweep_org_saq_zero_progress_runs(
+                        conn,
+                        org_id=org_id,
+                        max_age_minutes=zero_progress_max_age,
+                        max_rows=zero_progress_max_rows,
+                        terminalised_run_ids=terminalised_run_ids,
+                    )
+                    if checkpoint_schema_present
+                    else 0
                 )
                 never_count += never_delta
                 queue_expired_count += queue_expired_delta
@@ -4678,6 +4769,9 @@ async def stale_run_recovery_sweep(
             # (run_id, org_id) pair shape — stringified so the result stays
             # JSON-serialisable for the cron stats blob (/healthz/ready).
             "terminalised_run_ids": [_json_id_pair(run_id, org_id) for run_id, org_id in terminalised_run_ids],
+            # FAR-2782: a DEFERRAL, never an error — the arm simply could not
+            # run yet; the next tick retries it.
+            "zero_progress_deferred": zero_progress_deferred,
         }
     except asyncio.CancelledError:
         raise
@@ -4702,6 +4796,9 @@ async def stale_run_recovery_sweep(
             "derived_cost_attempted": 0,
             "derived_cost_deferred": 0,
             "terminalised_run_ids": [_json_id_pair(run_id, org_id) for run_id, org_id in terminalised_run_ids[:committed_terminalised_len]],
+            # FAR-2782: the deferral still holds on the error path — it is a
+            # fact about what this tick attempted, independent of the failure.
+            "zero_progress_deferred": zero_progress_deferred,
             "error": f"sweep_failed ({type(exc).__name__}: {exc})"[:200],
         }
 
@@ -4711,11 +4808,12 @@ async def stale_run_recovery_sweep(
 # ---------------------------------------------------------------------------
 
 
-# Claimable resume statuses: 'awaiting_human'/'claimed' (F6a) plus 'hitl_parked'
-# (FAR-604). The parked status literal matches db.models.run:HITL_PARKED_STATUS —
-# it cannot be interpolated into these templates (raw-sql-fstring), so keep the
-# two in sync by hand; the runs status CHECK constraint (ck_runs_status) pins the
-# vocabulary. Parked rows are claimable UNCONDITIONALLY of heartbeat freshness:
+# Claimable resume statuses: the gate-claim endpoints derived from the lifecycle
+# transition table (FAR-2705) — ``awaiting_human``/``claimed`` (F6a) plus
+# ``hitl_parked`` (FAR-604). The SQL list below is built from that projection, so
+# a status added to the table can never desynchronise these templates (there is
+# no second hand-written literal list). Parked rows are claimable
+# UNCONDITIONALLY of heartbeat freshness:
 # nothing heartbeats a parked run (no worker owns it), so a heartbeat gate would
 # strand it forever. Atomicity fences concurrent claims instead: the first
 # claimer moves the row to 'running', a concurrent claimer then sees a fresh
@@ -4730,24 +4828,71 @@ async def stale_run_recovery_sweep(
 # unconditional and safe for every other resume-claim caller (HITL resume,
 # recover-node): those rows already carry false, so the write is a no-op
 # for them.
+#: The resume-claim source statuses as a SQL literal list, derived from
+#: ``HITL_ACTIONABLE_RUN_STATUSES`` (the lifecycle table keeps it authoritative).
+_RESUME_CLAIM_SOURCE_STATUS_SQL = ", ".join(f"'{status}'" for status in sorted(HITL_ACTIONABLE_RUN_STATUSES))
+
+#: The statuses a resume claim would make / keep capacity-holding, derived from
+#: ``PIPELINE_CAPACITY_STATUSES`` (the lifecycle table is the authority).
+_PIPELINE_CAPACITY_STATUS_SQL = ", ".join(f"'{status}'" for status in sorted(PIPELINE_CAPACITY_STATUSES))
+
+#: The RESUME claim's capacity predicate (FAR-2705, capacity-leak fix).
+#:
+#: A resume claim moves a parked / awaiting_human run straight into ``running``,
+#: and both that status and the ``claimed`` a reviewer's gate claim takes hold a
+#: PIPELINE slot (``PIPELINE_CAPACITY_STATUSES``). Without this predicate the
+#: resume was the one entry into execution capacity that never consulted the
+#: pipeline cap: a decided gate on a run parked while other runs filled the
+#: pipeline resumed BESIDE them, over-admitting the pipeline until something
+#: finished (the stateful FAR-2705 invariant caught exactly that at cap 2).
+#:
+#: The occupancy and the cap are read INSIDE this UPDATE, so the admission is
+#: as atomic as the claim itself and no caller-supplied number can widen it:
+#:
+#: * the count EXCLUDES this row (``r2.id <> runs.id``) — a ``claimed`` or
+#:   stale-``running`` row already holds its own slot, so it must not count
+#:   itself out of its own re-claim;
+#: * the cap is the pipeline's own ``max_concurrent_runs``, where ``<= 0`` means
+#:   unlimited (the same convention ``PipelineExecutor._check_capacity`` uses);
+#: * a cancellation-requested run is excluded (``cancellation_requested = false``),
+#:   matching ``_count_active_runs`` / ``count_active_runs_for_pipeline`` used by
+#:   ``evaluate_gate_claim_admission`` so both admissions agree while a
+#:   cancellation is pending.
+#:
+#: A claim refused here matches no row, so the run stays ``awaiting_human`` /
+#: ``claimed`` / ``hitl_parked`` with its committed decision intact and
+#: ``dispatcher_reconcile``'s F6a branch re-dispatches the resume once a slot
+#: frees — the same queued-not-failed contract as a row-lock timeout (FAR-1831:
+#: a committed human decision is never bounced).
+_RESUME_CLAIM_CAPACITY_SQL = (
+    "AND ("  # nosec B608  # noqa: S608 - concatenates module constants only (never caller data)
+    "coalesce((SELECT p.max_concurrent_runs FROM pipelines p WHERE p.id = runs.pipeline_id), 0) <= 0 "
+    "OR ("
+    "SELECT count(*) FROM runs r2 WHERE r2.pipeline_id = runs.pipeline_id "
+    "AND r2.organisation_id = runs.organisation_id "
+    "AND r2.id <> runs.id "
+    f"AND r2.status IN ({_PIPELINE_CAPACITY_STATUS_SQL}) "
+    "AND r2.cancellation_requested = false "
+    ") < (SELECT p.max_concurrent_runs FROM pipelines p WHERE p.id = runs.pipeline_id)"
+    ") "
+)
+
 _RESUME_CLAIM_UPDATE_SQL = text(
     "UPDATE runs SET status='running', heartbeat_at=now(), claim_count=claim_count+1, "  # nosec B608  # noqa: S608 - concatenates module constants only (never caller data)
     "dispatch_phase='claimed', dispatch_phase_entered_at=now(), "
     "guardrail_override_resume_pending=false, " + _CLAIM_HISTORY_APPEND + "WHERE id=:rid AND organisation_id=:oid "
-    "AND (status IN ('awaiting_human', 'claimed', 'hitl_parked') "
+    f"AND (status IN ({_RESUME_CLAIM_SOURCE_STATUS_SQL}) "
     "     OR (status = 'running' AND heartbeat_at < now() - (:stale_seconds * interval '1 second'))) "
-    "AND claim_count < :claim_cap "
-    "RETURNING id"
+    "AND claim_count < :claim_cap " + _RESUME_CLAIM_CAPACITY_SQL + "RETURNING id"
 )
 
 _RESUME_CLAIM_UPDATE_SQL_WITH_TOKEN = text(
     "UPDATE runs SET status='running', heartbeat_at=now(), claim_count=claim_count+1, claim_token=:tok, "  # nosec B608  # noqa: S608 - concatenates module constants only (never caller data)
     "dispatch_phase='claimed', dispatch_phase_entered_at=now(), "
     "guardrail_override_resume_pending=false, " + _CLAIM_HISTORY_APPEND + "WHERE id=:rid AND organisation_id=:oid "
-    "AND (status IN ('awaiting_human', 'claimed', 'hitl_parked') "
+    f"AND (status IN ({_RESUME_CLAIM_SOURCE_STATUS_SQL}) "
     "     OR (status = 'running' AND heartbeat_at < now() - (:stale_seconds * interval '1 second'))) "
-    "AND claim_count < :claim_cap "
-    "RETURNING id"
+    "AND claim_count < :claim_cap " + _RESUME_CLAIM_CAPACITY_SQL + "RETURNING id"
 )
 
 
@@ -4761,22 +4906,32 @@ def build_resume_claim_update(
 
     Claimable rows (plan F6a + FAR-604):
 
-      * ``status IN ('awaiting_human', 'claimed', 'hitl_parked')`` — the gate
-        decision has already been committed by the caller, the run is waiting
-        to resume. ``hitl_parked`` (FAR-604) is the parked counterpart of
-        ``awaiting_human``: the park-sweep vs decide race (decision tx commits
-        while the park UPDATE is in flight) leaves a run parked with a
-        committed decision, the reconcile loop re-enqueues ``resume_run`` for
-        it, and the claim must match it or the resume is a silent no-op that
-        re-enqueues forever (``status='running'`` is the correct resume
-        transition out of parked). Literal ``'hitl_parked'`` mirrors
-        ``db.models.run.HITL_PARKED_STATUS`` (see the template comment).
+      * the source statuses are DERIVED from ``HITL_ACTIONABLE_RUN_STATUSES``
+        (``awaiting_human`` / ``claimed`` / ``hitl_parked``) — the ``from_status``
+        and ``to_status`` of the lifecycle table's gate-claim transitions — and
+        interpolated into the template as ``_RESUME_CLAIM_SOURCE_STATUS_SQL``.
+        There is no second hand-written literal list to keep in step: a status
+        added to the table (or a new gate-claim endpoint) reaches this claim
+        automatically. The gate decision has already been committed by the
+        caller, so the run is waiting to resume. ``hitl_parked`` (FAR-604) is
+        the parked counterpart of ``awaiting_human``: the park-sweep vs decide
+        race (decision tx commits while the park UPDATE is in flight) leaves a
+        run parked with a committed decision, the reconcile loop re-enqueues
+        ``resume_run`` for it, and the claim must match it or the resume is a
+        silent no-op that re-enqueues forever (``status='running'`` is the
+        correct resume transition out of parked).
       * ``status = 'running'`` with a stale heartbeat — a mid-resume crash left
         the run running but the worker died.
 
     The single ``UPDATE ... WHERE ... RETURNING id`` claims atomically
     (no check-then-act window); a concurrent claimer loses because the row
     transitions out of the claimable state in the same statement.
+
+    The claim is also CAPACITY-ADMITTED in that same statement (FAR-2705): a
+    resumed run holds a PIPELINE slot, so the UPDATE additionally requires the
+    pipeline's ``max_concurrent_runs`` to have room for it. See
+    ``_RESUME_CLAIM_CAPACITY_SQL`` — a refused claim matches no row and the run
+    stays parked with its decision for ``dispatcher_reconcile`` to retry.
 
     ``claim_cap`` bounds the number of claims (claim_count) per run; callers
     resolve it from settings (``SAQ_RUN_CLAIM_CAP``, default 20) via
@@ -4830,6 +4985,14 @@ async def claim_resume_run_async(
     heartbeat and loses the atomic UPDATE. The gate decision itself is committed
     by the caller (HITL endpoints / recover-node) before dispatch. Rotates
     ``runs.claim_token`` to a fresh per-claim value (plan F3a).
+
+    Capacity-admitted (FAR-2705): the claim also requires room in the pipeline's
+    ``max_concurrent_runs``, read in the same statement, because the transition
+    this claim performs (parked -> ``running``) acquires a PIPELINE slot. At cap
+    the claim matches no row, returns ``None``, and the run stays parked with
+    its committed decision for ``dispatcher_reconcile`` to re-dispatch — the
+    resume is never over-admitted beside the runs already holding the slots.
+    The source-status set is derived from ``HITL_ACTIONABLE_RUN_STATUSES``.
 
     ``claim_cap`` bounds the number of claims (claim_count) per run; when
     omitted it resolves from settings (``SAQ_RUN_CLAIM_CAP``, default 20) via
@@ -4917,7 +5080,11 @@ async def resume_run(
     cap = _resolve_claim_cap(claim_cap)
     claim_token = await claim_resume_run_async(async_engine, str(rid), str(oid), claim_cap=cap)
     if not claim_token:
-        _log.warning("resume_run: run %s not claimed (wrong state or claim cap)", rid)
+        # FAR-2705: a pipeline-capacity refusal lands here too (the claim is
+        # capacity-admitted). The run keeps its committed decision and stays
+        # parked; dispatcher_reconcile's F6a branch re-dispatches this job once a
+        # PIPELINE slot frees, so this is a bounded wait, not a lost resume.
+        _log.warning("resume_run: run %s not claimed (wrong state, claim cap, or pipeline at capacity)", rid)
         return {"status": "not_claimed"}
 
     # FAR-1627: scope this claim's ownership for the worker-shutdown handoff.

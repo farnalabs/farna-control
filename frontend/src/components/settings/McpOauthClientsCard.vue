@@ -26,14 +26,17 @@
           </Button>
         </div>
 
-        <div
+        <Notice
           v-if="!publicUrlConfigured"
-          class="rounded-lg border border-warning/50 bg-warning/10 p-3 text-sm text-warning-text"
+          variant="warning"
+          live="polite"
+          :icon="false"
+          padding="sm"
+          class="text-sm"
           data-testid="settings-mcp-oauth-public-url-warning"
-          aria-live="polite"
         >
           {{ $t('views.SettingsMcpView.set_modulo_public_url_before_registering_oauth') }}
-        </div>
+        </Notice>
 
         <div
           v-if="listError"
@@ -44,47 +47,51 @@
 
         <div
           v-else-if="clients.length === 0"
-          class="py-8 text-center text-sm text-muted-foreground"
           data-testid="settings-mcp-oauth-empty"
           aria-live="polite"
         >
-          {{ $t('views.SettingsMcpView.no_oauth_clients_registered_yet') }}
+          <EmptyState
+            variant="bare"
+            :title="$t('views.SettingsMcpView.no_oauth_clients_registered_yet')"
+          />
         </div>
 
-        <div v-else class="table-wrapper">
-          <table class="w-full text-sm">
-            <thead>
-              <tr>
-                <th class="table-header">{{ $t('views.SettingsMcpView.name') }}</th>
-                <th class="table-header">{{ $t('views.SettingsMcpView.client_id') }}</th>
-                <th class="table-header">{{ $t('views.SettingsMcpView.scopes') }}</th>
-                <th class="table-header">{{ $t('views.SettingsMcpView.redirect_uris') }}</th>
-                <th class="table-header">{{ $t('views.SettingsMcpView.created') }}</th>
-                <th class="table-header" />
-              </tr>
-            </thead>
-            <tbody class="divide-y divide-border">
-              <tr v-for="client in clients" :key="client.id" class="transition-colors hover:bg-muted/20">
-                <td class="table-cell font-medium">{{ client.name }}</td>
-                <td class="table-cell font-mono text-muted-foreground">{{ client.client_id }}</td>
-                <td class="table-cell">
-                  <span
-                    v-for="scope in client.scopes"
-                    :key="scope"
-                    class="mr-1 inline-block rounded bg-muted px-1.5 py-0.5 font-mono text-xs"
-                  >{{ scope }}</span>
-                </td>
-                <td class="table-cell max-w-xs font-mono text-xs break-all text-muted-foreground">{{ client.redirect_uris.join(', ') }}</td>
-                <td class="table-cell text-muted-foreground">{{ formatDate(client.created_at) }}</td>
-                <td class="table-cell-numeric">
-                  <Button severity="danger" size="small" data-testid="settings-mcp-revoke-oauth-client" @click="confirmRevokeOauth(client)">
-                    {{ $t('views.SettingsMcpView.revoke') }}
-                  </Button>
-                </td>
-              </tr>
-            </tbody>
-          </table>
-        </div>
+        <DataTable
+          v-else
+          :columns="clientColumns"
+          :rows="clientRows"
+          :row-clickable="false"
+        >
+          <template #cell-name="{ value }">
+            <span class="font-medium">{{ value }}</span>
+          </template>
+          <template #cell-client_id="{ value }">
+            <span class="font-mono text-muted-foreground">{{ value }}</span>
+          </template>
+          <template #cell-scopes="{ row }">
+            <span
+              v-for="scope in (row.scopes as string[])"
+              :key="scope"
+              class="mr-1 inline-block rounded bg-muted px-1.5 py-0.5 font-mono text-xs"
+            >{{ scope }}</span>
+          </template>
+          <template #cell-redirect_uris="{ value }">
+            <span class="max-w-xs font-mono text-xs break-all text-muted-foreground">{{ value }}</span>
+          </template>
+          <template #cell-created="{ value }">
+            <span class="text-muted-foreground">{{ value }}</span>
+          </template>
+          <template #cell-actions="{ row }">
+            <Button
+              variant="danger"
+              size="sm"
+              data-testid="settings-mcp-revoke-oauth-client"
+              @click="confirmRevokeOauth(row.client as OAuthClientItem)"
+            >
+              {{ $t('views.SettingsMcpView.revoke') }}
+            </Button>
+          </template>
+        </DataTable>
       </template>
       </div>
   </DataCard>
@@ -99,15 +106,16 @@
   >
     <div class="space-y-4 py-2">
       <div>
-        <label for="settingsmcpview-oauth-name" class="mb-1 block text-sm font-medium">{{ $t('views.SettingsMcpView.oauth_client_name') }}</label>
-        <input id="settingsmcpview-oauth-name"
-          v-model="oauthName"
-          type="text"
-          data-testid="settings-mcp-oauth-name"
-          class="w-full rounded-lg border border-input bg-background px-3 py-2 text-sm ring-offset-background focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-          :placeholder="$t('views.SettingsMcpView.oauth_client_name_placeholder')"
-          @blur="oauthNameTouched = true"
-        />
+        <Field id="settingsmcpview-oauth-name" :label="$t('views.SettingsMcpView.oauth_client_name')">
+          <Input
+            v-model="oauthName"
+            type="text"
+            data-testid="settings-mcp-oauth-name"
+            class="w-full rounded-lg border border-input bg-background px-3 py-2 text-sm ring-offset-background focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+            :placeholder="$t('views.SettingsMcpView.oauth_client_name_placeholder')"
+            @blur="oauthNameTouched = true"
+          />
+        </Field>
         <p
           v-if="oauthNameTouched && !oauthName.trim()"
           class="mt-1 text-sm text-destructive"
@@ -117,16 +125,20 @@
       </div>
 
       <div>
-        <label for="settingsmcpview-oauth-redirects" class="mb-1 block text-sm font-medium">{{ $t('views.SettingsMcpView.redirect_uris') }}</label>
-        <textarea id="settingsmcpview-oauth-redirects"
-          v-model="oauthRedirectUris"
-          rows="3"
-          data-testid="settings-mcp-oauth-redirect-uris"
-          class="w-full rounded-lg border border-input bg-background px-3 py-2 font-mono text-sm ring-offset-background focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-          :placeholder="$t('views.SettingsMcpView.redirect_uri_placeholder')"
-          @blur="oauthRedirectTouched = true"
-        />
-        <p class="mt-1 text-xs text-muted-foreground">{{ $t('views.SettingsMcpView.redirect_uris_hint') }}</p>
+        <Field
+          id="settingsmcpview-oauth-redirects"
+          :label="$t('views.SettingsMcpView.redirect_uris')"
+          :help="$t('views.SettingsMcpView.redirect_uris_hint')"
+        >
+          <Textarea
+            v-model="oauthRedirectUris"
+            rows="3"
+            data-testid="settings-mcp-oauth-redirect-uris"
+            class="w-full rounded-lg border border-input bg-background px-3 py-2 font-mono text-sm ring-offset-background focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+            :placeholder="$t('views.SettingsMcpView.redirect_uri_placeholder')"
+            @blur="oauthRedirectTouched = true"
+          />
+        </Field>
         <p
           v-if="oauthRedirectTouched && oauthRedirectList.length === 0"
           class="mt-1 text-sm text-destructive"
@@ -145,17 +157,19 @@
         <legend class="mb-1 block text-sm font-medium">{{ $t('views.SettingsMcpView.scopes') }}</legend>
 
         <div v-if="scopesLoaded" class="mb-2">
-          <label for="settingsmcpview-oauth-scope-search" class="mb-1 block text-xs font-medium text-muted-foreground">
-            {{ $t('views.SettingsMcpView.scope_search_label') }}
-          </label>
-          <input
+          <Field
             id="settingsmcpview-oauth-scope-search"
-            v-model="scopeFilter"
-            type="search"
-            data-testid="settings-mcp-oauth-scope-filter"
-            :placeholder="$t('views.SettingsMcpView.scope_search_placeholder')"
-            class="w-full rounded-lg border border-input bg-background px-3 py-2 text-sm ring-offset-background focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-          />
+            :label="$t('views.SettingsMcpView.scope_search_label')"
+            label-class="mb-1 block text-xs font-medium text-muted-foreground"
+          >
+            <Input
+              v-model="scopeFilter"
+              type="search"
+              data-testid="settings-mcp-oauth-scope-filter"
+              :placeholder="$t('views.SettingsMcpView.scope_search_placeholder')"
+              class="w-full rounded-lg border border-input bg-background px-3 py-2 text-sm ring-offset-background focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+            />
+          </Field>
         </div>
 
         <p
@@ -172,9 +186,8 @@
             aria-live="assertive"
           >{{ $t('views.SettingsMcpView.scopes_load_failed') }}</p>
           <Button
-            severity="secondary"
-            outlined
-            size="small"
+            variant="secondary"
+            size="sm"
             data-testid="settings-mcp-oauth-scopes-retry"
             @click="retryScopeLoad"
           >{{ $t('views.SettingsMcpView.scopes_retry') }}</Button>
@@ -194,24 +207,20 @@
               :id="`settingsmcpview-oauth-scope-group-${group.namespace}`"
               class="mb-1 text-xs font-semibold uppercase text-muted-foreground"
             >{{ scopeGroupLabel(group.namespace) }}</legend>
-            <label
+            <Checkbox
               v-for="scope in group.items"
               :key="scope.key"
-              :for="scopeInputId(scope.key)"
+              :id="scopeInputId(scope.key)"
+              :model-value="oauthScopes.includes(scope.key)"
               class="flex items-center gap-2 py-0.5"
+              control-class="h-4 w-4 rounded border-muted-foreground"
+              :data-testid="scopeTestid(scope.key)"
+              @update:model-value="toggleOauthScope(scope.key)"
             >
-              <input
-                :id="scopeInputId(scope.key)"
-                type="checkbox"
-                class="h-4 w-4 rounded border-muted-foreground"
-                :data-testid="scopeTestid(scope.key)"
-                :checked="oauthScopes.includes(scope.key)"
-                @change="toggleOauthScope(scope.key)"
-              />
               <span class="font-mono text-xs">{{ scope.key }}</span>
               <span aria-hidden="true" class="rounded bg-muted px-1 py-0.5 text-[10px] text-muted-foreground">{{ scope.min_role }}</span>
               <span class="sr-only">{{ $t('views.SettingsMcpView.scope_min_role', { role: scope.min_role }) }}</span>
-            </label>
+            </Checkbox>
           </fieldset>
           <p
             v-if="filteredScopeCount === 0"
@@ -257,14 +266,14 @@
       <div>
         <p class="mb-1 text-sm font-medium">{{ $t('views.SettingsMcpView.client_id') }}</p>
         <div class="relative">
-          <input :aria-label="$t('views.SettingsMcpView.client_id')"
+          <Input :aria-label="$t('views.SettingsMcpView.client_id')"
             type="text"
-            :value="createdOauthClientId"
+            :model-value="createdOauthClientId"
             readonly
             data-testid="settings-mcp-oauth-client-id"
             class="w-full rounded-lg border border-input bg-muted px-3 py-2 font-mono text-sm"
           />
-          <Button severity="secondary" outlined size="small" class="absolute right-1 top-1" data-testid="settings-mcp-copy-oauth-client-id" @click="copyToClipboard(createdOauthClientId, 'oauth-client-id')">
+          <Button variant="secondary" size="sm" class="absolute right-1 top-1" data-testid="settings-mcp-copy-oauth-client-id" @click="copyToClipboard(createdOauthClientId, 'oauth-client-id')">
             {{ copiedField === 'oauth-client-id' ? $t('views.SettingsMcpView.copied') : $t('views.SettingsMcpView.copy') }}
           </Button>
         </div>
@@ -278,14 +287,14 @@
       <div>
         <p class="mb-1 text-sm font-medium">{{ $t('views.SettingsMcpView.client_secret') }}</p>
         <div class="relative">
-          <input :aria-label="$t('views.SettingsMcpView.client_secret')"
+          <Input :aria-label="$t('views.SettingsMcpView.client_secret')"
             :type="oauthSecretMasked ? 'password' : 'text'"
-            :value="createdOauthClientSecret"
+            :model-value="createdOauthClientSecret"
             readonly
             data-testid="settings-mcp-oauth-client-secret"
             class="w-full rounded-lg border border-input bg-muted px-3 py-2 font-mono text-sm"
           />
-          <Button severity="secondary" outlined size="small" class="absolute right-1 top-1" data-testid="settings-mcp-copy-oauth-client-secret" @click="copyToClipboard(createdOauthClientSecret, 'oauth-client-secret')">
+          <Button variant="secondary" size="sm" class="absolute right-1 top-1" data-testid="settings-mcp-copy-oauth-client-secret" @click="copyToClipboard(createdOauthClientSecret, 'oauth-client-secret')">
             {{ copiedField === 'oauth-client-secret' ? $t('views.SettingsMcpView.copied') : $t('views.SettingsMcpView.copy') }}
           </Button>
         </div>
@@ -330,9 +339,16 @@ import { ref, computed, onUnmounted } from 'vue'
 import { api } from '../../lib/api/client'
 import { formatApiError } from '../../lib/api/formatError'
 import type { components } from '../../lib/api/client'
-import Button from 'primevue/button'
+import Button from '../ui/Button.vue'
+import Checkbox from '../ui/Checkbox.vue'
 import DataCard from '../ui/DataCard.vue'
+import Field from '../ui/Field.vue'
+import Input from '../ui/Input.vue'
+import Textarea from '../ui/Textarea.vue'
+import { DataTable, type Column, type DataTableRow } from '../ui/data-table'
 import Dialog from 'primevue/dialog'
+import EmptyState from '../shared/EmptyState.vue'
+import Notice from '../shared/Notice.vue'
 import FormDialog from '../shared/FormDialog.vue'
 import { formatDateShort } from '../../lib/formatDate'
 import { useSecretReveal } from '../../composables/useSecretReveal'
@@ -390,7 +406,7 @@ const registerOauthError = ref<string | null>(null)
 // is fetched from `GET /api/v1/mcp/oauth/scopes` (registry -> `is_delegable`
 // -> filtered to the caller's role) when the register dialog opens, and the
 // picker groups it by namespace and filters it by search term.
-const { te: translationExists, t: translate } = useI18n()
+const { te: translationExists, t } = useI18n()
 const scopeFilter = ref('')
 const availableScopes = ref<OAuthScopeItem[]>([])
 const scopesLoading = ref(false)
@@ -460,7 +476,7 @@ const filteredScopeCount = computed(() => filteredScopes.value.length)
 /** Namespace heading: reuse the grants group label when one exists, else title-case. */
 function scopeGroupLabel(namespace: string): string {
   const key = `views.SettingsMcpView.grants_group_${namespace}`
-  if (translationExists(key)) return translate(key)
+  if (translationExists(key)) return t(key)
   return namespace.charAt(0).toUpperCase() + namespace.slice(1).replaceAll('_', ' ')
 }
 
@@ -496,6 +512,32 @@ function formatDate(iso: string): string {
     return iso
   }
 }
+
+// Read-only client table (FAR-2728): DataTable owns the shell, the header row
+// and the rows. The last column keeps its empty header (the revoke action) and
+// stays right-aligned via `numeric`, and every cell whose content is styled or
+// composed beyond plain text is a cell slot. `id` carries the source key so the
+// row key stays stable; `client` keeps the raw row for the revoke action.
+const clientColumns: Column[] = [
+  { key: 'name', label: t('views.SettingsMcpView.name') },
+  { key: 'client_id', label: t('views.SettingsMcpView.client_id') },
+  { key: 'scopes', label: t('views.SettingsMcpView.scopes') },
+  { key: 'redirect_uris', label: t('views.SettingsMcpView.redirect_uris') },
+  { key: 'created', label: t('views.SettingsMcpView.created') },
+  { key: 'actions', label: '', numeric: true },
+]
+
+const clientRows = computed<DataTableRow[]>(() =>
+  props.clients.map((client) => ({
+    id: client.id,
+    name: client.name,
+    client_id: client.client_id,
+    scopes: client.scopes,
+    redirect_uris: client.redirect_uris.join(', '),
+    created: formatDate(client.created_at),
+    client,
+  })),
+)
 
 // ─── OAuth client registration ─────────────────────────────────────────
 

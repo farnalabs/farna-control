@@ -2,15 +2,14 @@
   <div class="page-narrow space-y-6" data-testid="evidence-index-page">
     <PageHeader :title="$t('views.EvidenceIndexView.title')" :subtitle="$t('views.EvidenceIndexView.subtitle')">
       <template #right>
-        <button
-          type="button"
+        <Button variant="secondary"
           class="rounded-lg border border-input bg-background px-4 py-2 text-sm font-medium hover:bg-muted disabled:opacity-50"
           data-testid="evidence-index-refresh"
           :disabled="store.isLoading"
           @click="store.fetchIndex"
         >
           {{ store.isLoading ? $t('views.EvidenceIndexView.refreshing') : $t('views.EvidenceIndexView.refresh') }}
-        </button>
+        </Button>
       </template>
     </PageHeader>
 
@@ -44,7 +43,7 @@
           </table>
         </div>
       </DataCard>
-      <p v-if="store.index.missing_artifact_types.length" aria-live="polite" class="rounded-lg border border-amber-300 bg-amber-50 p-3 text-sm text-amber-900">{{ $t('views.EvidenceIndexView.missing', { count: store.index.missing_artifact_types.length }) }}</p>
+      <Notice v-if="store.index.missing_artifact_types.length" variant="warning" live="polite" :icon="false" padding="sm" class="text-sm">{{ $t('views.EvidenceIndexView.missing', { count: store.index.missing_artifact_types.length }) }}</Notice>
     </template>
   </div>
 </template>
@@ -55,7 +54,9 @@ import PageHeader from '../components/shared/PageHeader.vue'
 import LoadingSpinner from '../components/shared/LoadingSpinner.vue'
 import EmptyState from '../components/shared/EmptyState.vue'
 import ErrorAlert from '../components/shared/ErrorAlert.vue'
+import Notice from '../components/shared/Notice.vue'
 import StatCard from '../components/ui/StatCard.vue'
+import Button from '../components/ui/Button.vue'
 import DataCard from '../components/ui/DataCard.vue'
 import { useEvidenceStore } from '../stores/evidence'
 

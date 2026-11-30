@@ -52,15 +52,16 @@
                 <td class="table-cell">v{{ schema.version }}</td>
                 <td class="table-cell">{{ schema.parameters?.length ?? 0 }}</td>
                 <td class="table-cell-numeric">
-                  <button
+                  <Button
                     type="button"
-                    class="rounded p-1 text-muted-foreground hover:bg-accent hover:text-destructive"
+                    variant="danger-text"
+                    size="xs"
                     :aria-label="$t('views.ParameterSchemasView.delete')"
                     data-testid="paramschema-delete"
                     @click.stop="confirmDelete(schema)"
                   >
-                    <Trash2 class="h-4 w-4" aria-hidden="true" />
-                  </button>
+                    <template #icon><Trash2 class="h-4 w-4" aria-hidden="true" /></template>
+                  </Button>
                 </td>
               </tr>
             </tbody>
@@ -73,17 +74,17 @@
           </p>
           <p v-if="deleteRefError" class="mt-1 text-sm text-destructive-text">{{ deleteRefError }}</p>
           <div class="mt-3 flex items-center gap-2">
-            <Button :disabled="deleting" severity="danger" data-testid="paramschema-delete-confirm" @click="doDelete">
+            <Button :disabled="deleting" variant="danger" data-testid="paramschema-delete-confirm" @click="doDelete">
               {{ deleting ? $t('views.ParameterSchemasView.deleting') : $t('views.ParameterSchemasView.delete') }}
             </Button>
-            <button
+            <Button
               type="button"
-              class="rounded-lg border border-input bg-background px-4 py-2 text-sm font-medium hover:bg-accent"
+              variant="secondary"
               data-testid="paramschema-delete-cancel"
               @click="deleteConfirmId = null"
             >
               {{ $t('views.ParameterSchemasView.cancel') }}
-            </button>
+            </Button>
           </div>
         </div>
       </template>
@@ -92,15 +93,17 @@
     <!-- Schema Editor -->
     <template v-else>
       <div class="mb-4">
-        <button
+        <Button
           type="button"
-          class="inline-flex items-center gap-1 text-sm text-muted-foreground hover:text-foreground"
+          variant="secondary-text"
+          size="sm"
+          class="gap-1"
           data-testid="paramschema-back"
           @click="closeEditor"
         >
           <ChevronLeft class="h-4 w-4" aria-hidden="true" />
           {{ $t('views.ParameterSchemasView.back') }}
-        </button>
+        </Button>
       </div>
 
       <!-- Schema details tabs -->
@@ -125,14 +128,14 @@
               <Button :disabled="saving || !schemaForm.name.trim()" data-testid="paramschema-save" @click="saveSchema">
                 {{ saving ? $t('views.ParameterSchemasView.saving') : (isNew ? $t('views.ParameterSchemasView.create') : $t('views.ParameterSchemasView.save_as_new_version')) }}
               </Button>
-              <button
+              <Button
                 type="button"
-                class="rounded-lg border border-input bg-background px-4 py-2 text-sm font-medium hover:bg-accent"
+                variant="secondary"
                 data-testid="paramschema-cancel"
                 @click="closeEditor"
               >
                 {{ $t('views.ParameterSchemasView.cancel') }}
-              </button>
+              </Button>
             </div>
           </header>
 
@@ -141,20 +144,21 @@
             an automatic Retry could double-create, so none is offered.
           -->
           <ErrorAlert v-if="saveError" :message="saveError" :retryable="false" />
-          <div v-if="saveSuccess" class="rounded-lg border border-success/50 bg-success/10 p-4 text-sm text-success-text">
+          <Notice v-if="saveSuccess" variant="success" :icon="false" class="text-sm">
             {{ saveSuccess }}
-          </div>
+          </Notice>
 
           <div class="space-y-4">
             <div>
-              <label for="paramschema-name" class="mb-1 block text-sm font-medium">{{ $t('views.ParameterSchemasView.name') }}</label>
-              <input id="paramschema-name"
-                v-model="schemaForm.name"
-                type="text"
-                class="w-full rounded-lg border border-input bg-background px-3 py-2 text-sm"
-                :placeholder="$t('views.ParameterSchemasView.name_placeholder')"
-                data-testid="paramschema-name-input"
-              />
+              <Field id="paramschema-name" :label="$t('views.ParameterSchemasView.name')">
+                <Input
+                  v-model="schemaForm.name"
+                  type="text"
+                  class="w-full rounded-lg border border-input bg-background px-3 py-2 text-sm"
+                  :placeholder="$t('views.ParameterSchemasView.name_placeholder')"
+                  data-testid="paramschema-name-input"
+                />
+              </Field>
             </div>
             <div>
               <label for="paramschema-description" class="mb-1 block text-sm font-medium">{{ $t('views.ParameterSchemasView.description') }}</label>
@@ -172,7 +176,7 @@
           <div>
             <div class="flex items-center justify-between mb-3">
               <h3 class="text-sm font-semibold">{{ $t('views.ParameterSchemasView.parameters') }}</h3>
-              <Button severity="secondary" outlined size="small" data-testid="paramschema-add-param" @click="addParameter">
+              <Button variant="secondary" size="sm" data-testid="paramschema-add-param" @click="addParameter">
                 {{ $t('views.ParameterSchemasView.add_parameter') }}
               </Button>
             </div>
@@ -192,38 +196,38 @@
                   <div class="flex-1 space-y-3">
                     <div class="grid grid-cols-2 gap-3">
                       <div>
-                      <label :for="'paramschema-param-name-' + idx" class="mb-1 block text-xs text-muted-foreground">{{ $t('views.ParameterSchemasView.param_name') }}</label>
-                      <input
-                        :id="'paramschema-param-name-' + idx"
-                        v-model="param.name"
-                        type="text"
-                        class="w-full rounded-lg border border-input bg-background px-3 py-1.5 text-sm font-mono"
-                        :placeholder="$t('views.ParameterSchemasView.param_name_placeholder')"
-                        :data-testid="`paramschema-param-name-${idx}`"
-                      />
+                      <Field :id="'paramschema-param-name-' + idx" :label="$t('views.ParameterSchemasView.param_name')" label-class="mb-1 block text-xs text-muted-foreground">
+                        <Input
+                          v-model="param.name"
+                          type="text"
+                          class="w-full rounded-lg border border-input bg-background px-3 py-1.5 text-sm font-mono"
+                          :placeholder="$t('views.ParameterSchemasView.param_name_placeholder')"
+                          :data-testid="`paramschema-param-name-${idx}`"
+                        />
+                      </Field>
                       </div>
                       <div>
-                      <label :for="'paramschema-param-label-' + idx" class="mb-1 block text-xs text-muted-foreground">{{ $t('views.ParameterSchemasView.param_label') }}</label>
-                      <input
-                        :id="'paramschema-param-label-' + idx"
-                        v-model="param.label"
-                        type="text"
-                        class="w-full rounded-lg border border-input bg-background px-3 py-1.5 text-sm"
-                        :placeholder="$t('views.ParameterSchemasView.param_label_placeholder')"
-                        :data-testid="`paramschema-param-label-${idx}`"
-                      />
+                      <Field :id="'paramschema-param-label-' + idx" :label="$t('views.ParameterSchemasView.param_label')" label-class="mb-1 block text-xs text-muted-foreground">
+                        <Input
+                          v-model="param.label"
+                          type="text"
+                          class="w-full rounded-lg border border-input bg-background px-3 py-1.5 text-sm"
+                          :placeholder="$t('views.ParameterSchemasView.param_label_placeholder')"
+                          :data-testid="`paramschema-param-label-${idx}`"
+                        />
+                      </Field>
                       </div>
                     </div>
                     <div>
-                      <label :for="'paramschema-param-desc-' + idx" class="mb-1 block text-xs text-muted-foreground">{{ $t('views.ParameterSchemasView.param_desc') }}</label>
-                      <input
-                        :id="'paramschema-param-desc-' + idx"
-                        v-model="param.description"
-                        type="text"
-                        class="w-full rounded-lg border border-input bg-background px-3 py-1.5 text-sm"
-                        :placeholder="$t('views.ParameterSchemasView.param_desc_placeholder')"
-                        :data-testid="`paramschema-param-desc-${idx}`"
-                      />
+                      <Field :id="'paramschema-param-desc-' + idx" :label="$t('views.ParameterSchemasView.param_desc')" label-class="mb-1 block text-xs text-muted-foreground">
+                        <Input
+                          v-model="param.description"
+                          type="text"
+                          class="w-full rounded-lg border border-input bg-background px-3 py-1.5 text-sm"
+                          :placeholder="$t('views.ParameterSchemasView.param_desc_placeholder')"
+                          :data-testid="`paramschema-param-desc-${idx}`"
+                        />
+                      </Field>
                     </div>
                     <div class="grid grid-cols-2 gap-3">
                       <div>
@@ -241,46 +245,44 @@
                       />
                       </div>
                       <div class="flex items-end gap-2 pb-1">
-                        <label class="flex items-center gap-1.5 text-sm cursor-pointer">
-<input
-                          type="checkbox"
-                          v-model="param.required"
-                          class="h-4 w-4 rounded border-gray-300"
+                        <Checkbox
+                          :model-value="param.required"
+                          :label="$t('views.ParameterSchemasView.param_required')"
+                          wrapper-class="flex items-center gap-1.5 text-sm cursor-pointer"
+                          control-class="h-4 w-4 rounded border-gray-300"
                           :data-testid="`paramschema-param-required-${idx}`"
+                          @update:model-value="param.required = $event"
                         />
-                        {{ $t('views.ParameterSchemasView.param_required') }}
-                        </label>
-                        <label v-if="param.type === 'string'" class="flex items-center gap-1.5 text-sm cursor-pointer">
-                          <input
-                            type="checkbox"
-                            v-model="param.multiline"
-                            class="h-4 w-4 rounded border-gray-300"
-                            :data-testid="`paramschema-param-multiline-${idx}`"
-                          />
-                          {{ $t('views.ParameterSchemasView.param_multiline') }}
-                        </label>
+                        <Checkbox v-if="param.type === 'string'"
+                          :model-value="param.multiline"
+                          :label="$t('views.ParameterSchemasView.param_multiline')"
+                          wrapper-class="flex items-center gap-1.5 text-sm cursor-pointer"
+                          control-class="h-4 w-4 rounded border-gray-300"
+                          :data-testid="`paramschema-param-multiline-${idx}`"
+                          @update:model-value="param.multiline = $event"
+                        />
                       </div>
                     </div>
                     <div v-if="param.type === 'number'" class="grid grid-cols-2 gap-3">
                       <div>
-                      <label :for="'paramschema-param-min-' + idx" class="mb-1 block text-xs text-muted-foreground">{{ $t('views.ParameterSchemasView.param_min') }}</label>
-                      <input
-                        :id="'paramschema-param-min-' + idx"
-                        v-model.number="param.minimum"
-                        type="number"
-                        class="w-full rounded-lg border border-input bg-background px-3 py-1.5 text-sm"
-                        :data-testid="`paramschema-param-min-${idx}`"
-                      />
+                      <Field :id="'paramschema-param-min-' + idx" :label="$t('views.ParameterSchemasView.param_min')" label-class="mb-1 block text-xs text-muted-foreground">
+                        <Input
+                          v-model.number="param.minimum"
+                          type="number"
+                          class="w-full rounded-lg border border-input bg-background px-3 py-1.5 text-sm"
+                          :data-testid="`paramschema-param-min-${idx}`"
+                        />
+                      </Field>
                       </div>
                       <div>
-                      <label :for="'paramschema-param-max-' + idx" class="mb-1 block text-xs text-muted-foreground">{{ $t('views.ParameterSchemasView.param_max') }}</label>
-                      <input
-                        :id="'paramschema-param-max-' + idx"
-                        v-model.number="param.maximum"
-                        type="number"
-                        class="w-full rounded-lg border border-input bg-background px-3 py-1.5 text-sm"
-                        :data-testid="`paramschema-param-max-${idx}`"
-                      />
+                      <Field :id="'paramschema-param-max-' + idx" :label="$t('views.ParameterSchemasView.param_max')" label-class="mb-1 block text-xs text-muted-foreground">
+                        <Input
+                          v-model.number="param.maximum"
+                          type="number"
+                          class="w-full rounded-lg border border-input bg-background px-3 py-1.5 text-sm"
+                          :data-testid="`paramschema-param-max-${idx}`"
+                        />
+                      </Field>
                       </div>
                     </div>
                     <div v-if="param.type === 'select'">
@@ -290,7 +292,7 @@
                       <span class="mb-1 block text-xs text-muted-foreground">{{ $t('views.ParameterSchemasView.param_options') }}</span>
                       <div class="space-y-1">
                         <div v-for="(_, oi) in (param.options || [])" :key="oi" class="flex items-center gap-1">
-                          <input
+                          <Input
                             v-model="(param.options ?? [])[oi]"
                             type="text"
                             :aria-label="$t('views.ParameterSchemasView.param_options')"
@@ -298,29 +300,32 @@
                             :placeholder="$t('views.ParameterSchemasView.option_placeholder')"
                             :data-testid="`paramschema-param-option-${idx}-${oi}`"
                           />
-                          <button
+                          <Button
                             type="button"
-                            class="rounded p-1 text-muted-foreground hover:text-destructive"
+                            variant="danger-text"
+                            size="xs"
                             :aria-label="$t('views.ParameterSchemasView.remove_option')"
                             data-testid="paramschema-remove-option"
                             @click="(param.options ?? []).splice(oi, 1)"
                           >
-                            <X class="h-3 w-3" aria-hidden="true" />
-                          </button>
+                            <template #icon><X class="h-3 w-3" aria-hidden="true" /></template>
+                          </Button>
                         </div>
-                        <button
+                        <Button
                           type="button"
-                          class="text-xs text-primary-text hover:underline"
+                          variant="link"
+                          size="sm"
+                          class="text-xs"
                           data-testid="paramschema-add-option"
                           @click="(param.options = param.options || []).push('')"
                         >
                           {{ $t('views.ParameterSchemasView.add_option') }}
-                        </button>
+                        </Button>
                       </div>
                     </div>
                     <div>
                       <label :for="'paramschema-param-default-' + idx" class="mb-1 block text-xs text-muted-foreground">{{ $t('views.ParameterSchemasView.param_default') }}</label>
-                      <input
+                      <Input
                         :id="'paramschema-param-default-' + idx"
                         v-if="param.type === 'string'"
                         v-model="param.default_value"
@@ -328,7 +333,7 @@
                         class="w-full rounded-lg border border-input bg-background px-3 py-1.5 text-sm"
                         :data-testid="`paramschema-param-default-${idx}`"
                       />
-                      <input
+                      <Input
                         :id="'paramschema-param-default-' + idx"
                         v-else-if="param.type === 'number'"
                         v-model.number="param.default_value"
@@ -361,15 +366,17 @@
                       <span v-else class="text-sm text-muted-foreground">—</span>
                     </div>
                   </div>
-                  <button
+                  <Button
                     type="button"
-                    class="shrink-0 rounded p-1 text-muted-foreground hover:bg-accent hover:text-destructive"
+                    variant="danger-text"
+                    size="xs"
+                    class="shrink-0"
                     :aria-label="$t('views.ParameterSchemasView.remove_param')"
                     @click="removeParameter(idx)"
                     data-testid="paramschema-remove-param"
                   >
-                    <X class="h-4 w-4" aria-hidden="true" />
-                  </button>
+                    <template #icon><X class="h-4 w-4" aria-hidden="true" /></template>
+                  </Button>
                 </div>
               </div>
             </div>
@@ -378,101 +385,108 @@
 
         <!-- Parameter Sets Tab -->
         <TabPanel value="sets" class="space-y-4 pt-4">
-          <DataCard :title="$t('views.ParameterSchemasView.parameter_sets')" heading-level="h2" variant="bordered" padding="md">
-            <template #headerActions>
-              <Button size="small" @click="startNewSet" data-testid="paramschema-new-set">
-                {{ $t('views.ParameterSchemasView.new_set') }}
-              </Button>
-            </template>
+          <section class="space-y-4">
+            <CardHeader heading-level="h2" header-class="mb-0!" :title="$t('views.ParameterSchemasView.parameter_sets')">
+              <template #actions>
+                <Button size="sm" @click="startNewSet" data-testid="paramschema-new-set">
+                  {{ $t('views.ParameterSchemasView.new_set') }}
+                </Button>
+              </template>
+            </CardHeader>
 
-          <div v-if="setsLoading">
-            <output class="sr-only" aria-live="polite">{{ $t('views.ParameterSchemasView.loading_sets') }}</output>
-            <div class="space-y-2" aria-busy="true">
-              <div
-                v-for="n in 4"
-                :key="`paramschema-sets-skeleton-${n}`"
-                class="flex items-center justify-between rounded-lg border bg-card px-4 py-3"
-              >
-                <div class="space-y-2">
-                  <SkeletonBlock height-class="h-4 w-40" />
-                  <SkeletonBlock height-class="h-3 w-56" />
+            <div v-if="setsLoading">
+              <output class="sr-only" aria-live="polite">{{ $t('views.ParameterSchemasView.loading_sets') }}</output>
+              <div class="space-y-2" aria-busy="true">
+                <div
+                  v-for="n in 4"
+                  :key="`paramschema-sets-skeleton-${n}`"
+                  class="flex items-center justify-between rounded-lg border bg-card px-4 py-3"
+                >
+                  <div class="space-y-2">
+                    <SkeletonBlock height-class="h-4 w-40" />
+                    <SkeletonBlock height-class="h-3 w-56" />
+                  </div>
+                  <SkeletonBlock height-class="h-6 w-24" />
                 </div>
-                <SkeletonBlock height-class="h-6 w-24" />
               </div>
             </div>
-          </div>
-          <ErrorAlert v-else-if="setsError" :message="setsError" :on-retry="loadSets" />
+            <ErrorAlert v-else-if="setsError" :message="setsError" :on-retry="loadSets" />
 
-          <div v-else-if="sets.length === 0" class="rounded-lg border border-dashed p-6 text-center text-sm text-muted-foreground">
-            {{ $t('views.ParameterSchemasView.no_sets') }}
-          </div>
+            <div v-else-if="sets.length === 0" class="rounded-lg border border-dashed p-6 text-center text-sm text-muted-foreground">
+              {{ $t('views.ParameterSchemasView.no_sets') }}
+            </div>
 
-          <div v-else class="space-y-2">
-            <div
-              v-for="set in sets"
-              :key="set.id"
-              class="flex items-center justify-between rounded-lg border bg-card px-4 py-3"
-              :data-testid="`paramschema-set-${set.id}`"
-            >
-              <div>
-                <p class="text-sm font-medium">{{ set.name }}</p>
-                <p class="text-xs text-muted-foreground">{{ set.description || '—' }}</p>
-              </div>
-              <div class="flex items-center gap-1">
-                <button
-                  type="button"
-                  class="rounded px-2 py-1 text-xs text-muted-foreground hover:bg-accent"
-                  @click="editSet(set)"
-                  data-testid="paramschema-edit-set"
-                >
-                  {{ $t('views.ParameterSchemasView.edit') }}
-                </button>
-                <button
-                  type="button"
-                  class="rounded px-2 py-1 text-xs text-muted-foreground hover:text-destructive"
-                  @click="cloneSet(set)"
-                  data-testid="paramschema-clone-set"
-                >
-                  {{ $t('views.ParameterSchemasView.clone') }}
-                </button>
-                <button
-                  type="button"
-                  class="rounded px-2 py-1 text-xs text-muted-foreground hover:text-destructive"
-                  :aria-label="$t('views.ParameterSchemasView.delete')"
-                  data-testid="paramschema-delete-set"
-                  @click="confirmDeleteSet(set)"
-                >
-                  <Trash2 class="h-3 w-3" aria-hidden="true" />
-                </button>
+            <div v-else class="space-y-2">
+              <div
+                v-for="set in sets"
+                :key="set.id"
+                class="flex items-center justify-between rounded-lg border bg-card px-4 py-3"
+                :data-testid="`paramschema-set-${set.id}`"
+              >
+                <div>
+                  <p class="text-sm font-medium">{{ set.name }}</p>
+                  <p class="text-xs text-muted-foreground">{{ set.description || '—' }}</p>
+                </div>
+                <div class="flex items-center gap-1">
+                  <Button
+                    type="button"
+                    variant="secondary-text"
+                    size="sm"
+                    class="text-xs"
+                    @click="editSet(set)"
+                    data-testid="paramschema-edit-set"
+                  >
+                    {{ $t('views.ParameterSchemasView.edit') }}
+                  </Button>
+                  <button
+                    type="button"
+                    class="rounded px-2 py-1 text-xs text-muted-foreground hover:text-destructive"
+                    @click="cloneSet(set)"
+                    data-testid="paramschema-clone-set"
+                  >
+                    {{ $t('views.ParameterSchemasView.clone') }}
+                  </button>
+                  <Button
+                    type="button"
+                    variant="danger-text"
+                    size="xs"
+                    :aria-label="$t('views.ParameterSchemasView.delete')"
+                    data-testid="paramschema-delete-set"
+                    @click="confirmDeleteSet(set)"
+                  >
+                    <template #icon><Trash2 class="h-3 w-3" aria-hidden="true" /></template>
+                  </Button>
+                </div>
               </div>
             </div>
-          </div>
-          </DataCard>
+          </section>
 
           <!-- Set Editor -->
-          <div v-if="editingSet" class="rounded-lg border bg-card p-4 space-y-4">
+          <BaseCard v-if="editingSet" padding="md" class="space-y-4">
             <h4 class="text-sm font-semibold">{{ editingSetId ? $t('views.ParameterSchemasView.edit_set') : $t('views.ParameterSchemasView.new_set') }}</h4>
 
             <div class="space-y-3">
               <div>
-              <label for="paramschema-set-name" class="mb-1 block text-sm font-medium">{{ $t('views.ParameterSchemasView.name') }}</label>
-              <input id="paramschema-set-name"
-                v-model="setForm.name"
-                type="text"
-                class="w-full rounded-lg border border-input bg-background px-3 py-2 text-sm"
-                :placeholder="$t('views.ParameterSchemasView.set_name_placeholder')"
-                data-testid="paramschema-set-name"
-              />
+              <Field id="paramschema-set-name" :label="$t('views.ParameterSchemasView.name')">
+                <Input
+                  v-model="setForm.name"
+                  type="text"
+                  class="w-full rounded-lg border border-input bg-background px-3 py-2 text-sm"
+                  :placeholder="$t('views.ParameterSchemasView.set_name_placeholder')"
+                  data-testid="paramschema-set-name"
+                />
+              </Field>
               </div>
               <div>
-              <label for="paramschema-set-desc" class="mb-1 block text-sm font-medium">{{ $t('views.ParameterSchemasView.description') }}</label>
-              <input id="paramschema-set-desc"
-                v-model="setForm.description"
-                type="text"
-                class="w-full rounded-lg border border-input bg-background px-3 py-2 text-sm"
-                :placeholder="$t('views.ParameterSchemasView.desc_placeholder')"
-                data-testid="paramschema-set-desc"
-              />
+              <Field id="paramschema-set-desc" :label="$t('views.ParameterSchemasView.description')">
+                <Input
+                  v-model="setForm.description"
+                  type="text"
+                  class="w-full rounded-lg border border-input bg-background px-3 py-2 text-sm"
+                  :placeholder="$t('views.ParameterSchemasView.desc_placeholder')"
+                  data-testid="paramschema-set-desc"
+                />
+              </Field>
               </div>
             </div>
 
@@ -497,7 +511,7 @@
                 :placeholder="param.placeholder || ''"
                 :data-testid="`paramschema-set-value-${param.name}`"
               />
-              <input
+              <Input
                 v-else-if="param.type === 'string'"
                 :id="'paramschema-set-value-' + param.name"
                 v-model="setForm.values[param.name]"
@@ -506,7 +520,7 @@
                 :placeholder="param.placeholder || ''"
                 :data-testid="`paramschema-set-value-${param.name}`"
               />
-                <input
+                <Input
                   v-else-if="param.type === 'number'"
                   :id="'paramschema-set-value-' + param.name"
                   v-model.number="setForm.values[param.name]"
@@ -572,15 +586,15 @@
               <Button :disabled="setSaving || !setForm.name.trim()" @click="saveSet" data-testid="paramschema-set-save">
                 {{ setSaving ? $t('views.ParameterSchemasView.saving') : $t('views.ParameterSchemasView.save') }}
               </Button>
-              <button type="button"
-                class="rounded-lg border border-input bg-background px-4 py-2 text-sm font-medium hover:bg-accent"
+              <Button type="button"
+                variant="secondary"
                 data-testid="paramschema-set-cancel"
                 @click="cancelSetEdit"
               >
                 {{ $t('views.ParameterSchemasView.cancel') }}
-              </button>
+              </Button>
             </div>
-          </div>
+          </BaseCard>
 
           <div v-if="deleteSetConfirmId" class="rounded-lg border border-destructive/50 bg-destructive/10 p-4">
             <p class="text-sm font-medium text-destructive-text">
@@ -588,16 +602,16 @@
             </p>
             <p v-if="deleteSetError" class="mt-1 text-sm text-destructive-text">{{ deleteSetError }}</p>
             <div class="mt-3 flex items-center gap-2">
-              <Button :disabled="deletingSet" severity="danger" data-testid="paramschema-delete-set-confirm" @click="doDeleteSet">
+              <Button :disabled="deletingSet" variant="danger" data-testid="paramschema-delete-set-confirm" @click="doDeleteSet">
                 {{ deletingSet ? $t('views.ParameterSchemasView.deleting') : $t('views.ParameterSchemasView.delete') }}
               </Button>
-              <button type="button"
-                class="rounded-lg border border-input bg-background px-4 py-2 text-sm font-medium hover:bg-accent"
+              <Button type="button"
+                variant="secondary"
                 data-testid="paramschema-delete-set-cancel"
                 @click="deleteSetConfirmId = null"
               >
                 {{ $t('views.ParameterSchemasView.cancel') }}
-              </button>
+              </Button>
             </div>
           </div>
         </TabPanel>
@@ -671,7 +685,7 @@
                 rows="2"
                 :data-testid="`paramschema-validate-value-${param.name}`"
               />
-              <input
+              <Input
                 v-else-if="param.type === 'string'"
                 :id="'paramschema-validate-value-' + param.name"
                 v-model="validateValues[param.name]"
@@ -679,7 +693,7 @@
                 class="w-full rounded-lg border border-input bg-background px-3 py-2 text-sm"
                 :data-testid="`paramschema-validate-value-${param.name}`"
               />
-              <input
+              <Input
                 v-else-if="param.type === 'number'"
                 :id="'paramschema-validate-value-' + param.name"
                 v-model.number="validateValues[param.name]"
@@ -719,15 +733,15 @@
           </div>
 
           <div v-if="validateResult !== null" class="space-y-2">
-            <div v-if="validateResult.valid" class="rounded-lg border border-success/50 bg-success/10 p-3 text-sm text-success-text">
+            <Notice v-if="validateResult.valid" variant="success" :icon="false" padding="sm" class="text-sm">
               {{ $t('views.ParameterSchemasView.validation_passed') }}
-            </div>
-            <div v-else class="rounded-lg border border-destructive/50 bg-destructive/10 p-3">
+            </Notice>
+            <ErrorAlert v-else compact>
               <p class="text-sm font-medium text-destructive-text">{{ $t('views.ParameterSchemasView.validation_failed') }}</p>
               <ul v-if="validateResult.errors?.length" class="mt-1 list-inside list-disc text-sm text-destructive-text">
                 <li v-for="e in validateResult.errors" :key="e">{{ e.field || e.message || e }}</li>
               </ul>
-            </div>
+            </ErrorAlert>
           </div>
         </TabPanel>
       </TabPanels>
@@ -746,11 +760,16 @@ import { shortId } from '../utils/format'
 import SkeletonBlock from '../components/shared/SkeletonBlock.vue'
 import TableSkeleton from '../components/shared/TableSkeleton.vue'
 import ErrorAlert from '../components/shared/ErrorAlert.vue'
+import Notice from '../components/shared/Notice.vue'
 import EmptyState from '../components/shared/EmptyState.vue'
 import PageHeader from '../components/shared/PageHeader.vue'
-import DataCard from '../components/ui/DataCard.vue'
+import BaseCard from '../components/ui/BaseCard.vue'
+import Checkbox from '../components/ui/Checkbox.vue'
+import CardHeader from '../components/ui/CardHeader.vue'
 import AppSelect from '../components/shared/AppSelect.vue'
-import Button from 'primevue/button'
+import Button from '../components/ui/Button.vue'
+import Field from '../components/ui/Field.vue'
+import Input from '../components/ui/Input.vue'
 import Tabs from 'primevue/tabs'
 import TabList from 'primevue/tablist'
 import Tab from 'primevue/tab'

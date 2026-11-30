@@ -28,6 +28,7 @@ from farna.api.constants import (
     MSG_DATABASE_TEMPORARILY_UNAVAILABLE,
     MSG_FEATURE_NOT_AVAILABLE_CONTACT_SUPPORT,
     MSG_RESOURCE_ALREADY_EXISTS,
+    MSG_RUN_NOT_FOUND,
     MSG_UNEXPECTED_ERROR,
 )
 from farna.api.db_error_handling import (
@@ -48,8 +49,10 @@ from farna.api.middleware.sensitive_mask import (
     is_sensitive_key,
     mask_sensitive_value,
 )
+from farna.api.pagination_params import invalid_cursor_http_exception, validate_page
 from farna.api.routes.pipelines import _masked_snapshot_graph
-from farna.api.team_scope import resolve_trigger_run_team_scope
+from farna.api.run_scope import load_run_in_scope, run_visible_to_principal
+from farna.api.team_scope import enforce_principal_team_scope, resolve_trigger_run_team_scope
 from farna.auth.dependencies import get_current_tenant_user, get_current_tenant_user_or_api_key
 from farna.auth.jwt import TenantPrincipal
 from farna.core.audit_coverage import audited
@@ -134,12 +137,12 @@ from farna.db.models.run_node_outputs import RunNodeOutput
 from farna.db.models.trigger import Trigger
 from farna.db.rls import set_rls_org, set_rls_user_context
 from farna.db.sqlstates import LOCK_NOT_AVAILABLE_SQLSTATE, sqlstate_of
+from farna.lifecycle import HITL_ACTIONABLE_RUN_STATUSES
 from farna.otel_bridge import trace_id_for_thread
 from farna.settings import Settings, get_settings
 
 _CODE_ROUTE_DB_ERROR = "route.db_error"
 _CODE_PIPELINE_EXECUTION_UNEXPECTED_ERROR = "pipeline_execution.unexpected_error"
-_MSG_RUN_NOT_FOUND = "Run not found"
 _CODE_RUN_OUTPUT = "run.output"
 _MASKED_PLACEHOLDER = "••••••"
 _CODE_RUNS_OBSERVE_RUN_NODE = "runs.observe_run_node"
@@ -253,31 +256,30 @@ async def _run_owned_by_another_team(
     principal: TenantPrincipal,
     run: Run,
 ) -> bool:
-    """True when a team-scoped API key must not access *run* (FAR-681 boundary).
+    """True when the principal is outside the run's boundary (ADR 070 §4).
 
-    ``runs`` carries only org-isolation RLS (ADR 038 §5 has no ``visibility``
-    column here), so a team-scoped ``mk_`` key's hard team boundary
-    (``principal.team_id``) has to be applied explicitly on every run read and
-    mutation, exactly as the MCP run tools do via
-    ``_team_scoped_key_mismatch``. The run's stamped ``owner_team_id`` is the
-    source of truth; a pre-stamp row (NULL) falls back to the pipeline's current
-    owner, resolved TEAM-BLIND (``run_effective_owner_team_id``) so another
-    team's ``visibility='team'`` pipeline — hidden from a caller-facing read by
-    ``rls_team_isolation`` — cannot resolve to None and fail open. A pipeline
-    that is absent (or soft-deleted) even team-blind is a denial, never an
-    org-level run. Org-level runs (no owner team) remain visible to every
-    team-scoped key, matching the list filter (``team_scope_clause``). JWT
-    principals and org-wide keys carry ``team_id=None`` and are unaffected.
+    Backwards-compatible negative form of
+    :func:`farna.api.run_scope.run_visible_to_principal`. The predicate itself
+    lives once in :mod:`farna.api.run_scope`; this wrapper keeps the #3398
+    call sites and their tests working against the same single implementation.
     """
-    if getattr(principal, "team_id", None) is None:
-        return False
-    from farna.db.crud.team_scope import run_effective_owner_team_id
+    return not await run_visible_to_principal(session, principal, run)
 
-    resolved = await run_effective_owner_team_id(session, run)
-    if not resolved.pipeline_present:
-        return True
-    owner_team_id = resolved.owner_team_id
-    return owner_team_id is not None and owner_team_id != principal.team_id
+
+async def _load_run_in_scope(
+    session: AsyncSession,
+    principal: TenantPrincipal,
+    run_id: uuid.UUID,
+) -> Run | None:
+    """``get_run`` + the shared per-run team clamp (ADR 070 §4).
+
+    A run outside the principal's boundary answers ``None`` exactly like a
+    missing one, so every sibling's "run is None → 404" path is the refusal.
+    The two clauses live once in :mod:`farna.api.run_scope`; this wrapper only
+    feeds that loader this module's ``get_run`` binding (the seam the detail
+    readers are tested through).
+    """
+    return await load_run_in_scope(session, principal, run_id, fetch=get_run)
 
 
 async def _do_get_run(
@@ -291,7 +293,11 @@ async def _do_get_run(
         run = (await session.execute(_run_detail_statement(principal, run_id))).scalar_one_or_none()
         if run is None:
             raise RunNotFoundError(run_id)
-        if await _run_owned_by_another_team(session, principal, run):
+        # ADR 070 §4: ``runs`` has no team RLS policy of its own, so the
+        # per-run read applies the shared two-clause clamp (team-bound
+        # credential, viewer membership). A refusal is NOT FOUND — the run's
+        # existence is never confirmed outside its boundary.
+        if not await run_visible_to_principal(session, principal, run):
             raise RunNotFoundError(run_id)
         return run
 
@@ -323,7 +329,9 @@ async def _do_get_run_with_gate(
         run = (await session.execute(_run_detail_statement(principal, run_id).options(selectinload(Run.snapshot).load_only(PipelineSnapshot.snapshot_version)))).scalar_one_or_none()
         if run is None:
             raise RunNotFoundError(run_id)
-        if await _run_owned_by_another_team(session, principal, run):
+        # ADR 070 §4: same shared per-run clamp as ``_do_get_run`` — the detail
+        # read must answer NOT FOUND across a team boundary, never the row.
+        if not await run_visible_to_principal(session, principal, run):
             raise RunNotFoundError(run_id)
         return run, await _run_gate_fired(session, run)
 
@@ -958,6 +966,15 @@ async def _do_list_runs(
             variant_group_id=query.variant_group_id,
             batch_id=query.batch_id,
             account_id=user.account_id if user.org_role == "viewer" else None,
+            # FAR-2726: the list now accepts mk_ keys, so a TEAM-SCOPED key's
+            # hard team boundary must be applied here exactly as every other
+            # run surface applies it (`_run_owned_by_another_team` on detail,
+            # `team_scope_clause` in the MCP list). JWT principals and org-wide
+            # keys carry team_id=None, so this is a no-op for them and the
+            # existing viewer/account clause above is unchanged. `team_id`
+            # takes precedence over `account_id` in `_runs_list_scope_filters`,
+            # which is the intended boundary for a team-scoped credential.
+            team_id=user.team_id,
         )
         # Child-run cost rollup: ONE GROUP BY query for the whole page, joined
         # in Python — never a per-row aggregate (avoids N+1).
@@ -1029,8 +1046,17 @@ async def list_runs_endpoint(
     variant_group_id: uuid.UUID | None = Query(None),
     batch_id: uuid.UUID | None = Query(None),
     factory: async_sessionmaker[AsyncSession] = Depends(_get_session_factory),
-    user: TenantPrincipal = require_permission(_CODE_RUN_LIST),
+    # any_credential (FAR-2726): the run DETAIL route already accepts an mk_ org
+    # API key (``require_permission_any_credential("run.status")``); the LIST
+    # is the same read family and must not 401 the same credential. Tenant
+    # isolation is unchanged (org predicate + RLS below); the viewer/account
+    # clause is role-based, and ``_do_list_runs`` threads the principal's
+    # ``team_id`` into the shared team filter so a team-scoped key keeps its
+    # hard team boundary on this surface too (matching the MCP list and every
+    # other run read).
+    user: TenantPrincipal = require_permission_any_credential(_CODE_RUN_LIST),
 ) -> dict[str, Any]:
+    validate_page(page)
     try:
         query = _ListRunsQuery(
             pipeline_id=pipeline_id,
@@ -1044,17 +1070,15 @@ async def list_runs_endpoint(
             batch_id=batch_id,
         )
         return await _run_with_retry(lambda: _do_list_runs(factory, user, query))
-    except ValueError:
+    except ValueError as exc:
         # Malformed cursor (CursorPaginator.decode_cursor raises ValueError) —
         # only mappable to 422 when a cursor was actually supplied; a
         # non-cursor ValueError must not be mis-mapped to a client error.
-        if cursor is None:
+        mapped_cursor_error = invalid_cursor_http_exception(exc, cursor_supplied=cursor is not None)
+        if mapped_cursor_error is None:
             raise
         _log.warning("runs.list_runs_endpoint: invalid cursor")
-        raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
-            detail="Invalid cursor value",
-        ) from None
+        raise mapped_cursor_error from None
     except IntegrityError:
         _log.exception("runs.list_runs_endpoint")
         raise HTTPException(
@@ -1707,6 +1731,12 @@ async def _create_manual_run(
     pipeline = await get_pipeline(session, req.pipeline_id, organisation_id=principal.organisation_id)
     if pipeline is None:
         raise HTTPException(status_code=404, detail=f"Pipeline {req.pipeline_id} not found")
+    # FAR-2880: a team-scoped credential is confined to its own team on the
+    # RESOLVED pipeline owner, before any run row exists. The request-time body
+    # resolver (``resolve_trigger_run_team_scope``) only bounds a TEAM-PRIVATE
+    # pipeline, so without this a team-A key could trigger runs on a
+    # team-B-owned ORG-VISIBLE pipeline.
+    enforce_principal_team_scope(principal, pipeline.owner_team_id)
     snapshot = await create_snapshot_from_live_graph(
         session,
         pipeline_id=pipeline.id,
@@ -1896,7 +1926,7 @@ async def trigger_run(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail=MSG_UNEXPECTED_ERROR,
         ) from None
-    await dispatch_run(str(run_id), str(org_id), queue="runs")
+    await dispatch_run(str(run_id), str(org_id))
 
     return run_response
 
@@ -1904,6 +1934,28 @@ async def trigger_run(
 # ---------------------------------------------------------------------------
 # Rerun (FAR-788): re-execute a terminal run against its pinned snapshot
 # ---------------------------------------------------------------------------
+
+
+async def _require_rerun_team_gate(session: AsyncSession, principal: TenantPrincipal, pipeline: Pipeline) -> None:
+    """Apply the new-run team gate to the pipeline a rerun would execute (FAR-2908).
+
+    The same ``evaluate_team_gate`` matrix that ``trigger_run`` reaches through
+    its team dependency, evaluated on the pipeline's CURRENT owner and
+    visibility: the rerun is a new run of that pipeline, so the source run's
+    stamped owner does not decide who may start it.
+    """
+    from farna.api.team_scope import evaluate_team_gate
+
+    denial = await evaluate_team_gate(
+        session,
+        owner_team_id=pipeline.owner_team_id,
+        visibility=pipeline.visibility,
+        account_id=principal.account_id,
+        org_role=principal.org_role,
+        team_key_id=principal.team_id,
+    )
+    if denial is not None:
+        raise HTTPException(status_code=denial.status_code, detail=denial.detail)
 
 
 async def _create_rerun_run(session: AsyncSession, principal: TenantPrincipal, source_run: Run) -> Run:
@@ -1942,6 +1994,7 @@ async def _create_rerun_run(session: AsyncSession, principal: TenantPrincipal, s
             status_code=status.HTTP_404_NOT_FOUND,
             detail=f"Pipeline {source_run.pipeline_id} not found",
         )
+    await _require_rerun_team_gate(session, principal, pipeline)
 
     snapshot_result = await session.execute(select(PipelineSnapshot).where(PipelineSnapshot.id == source_run.snapshot_id))
     snapshot = snapshot_result.scalar_one_or_none()
@@ -2008,6 +2061,10 @@ async def trigger_rerun(
     run carries ``trigger_type='rerun'``, ``parent_run_id=<source run id>``,
     the source run's ``snapshot_id`` and a server-side copy of its input
     payload. Only runs in a terminal status can be re-run (409 otherwise).
+
+    A rerun applies the same team check as a new run: for a team-private
+    pipeline (visibility='team'), only members of the owning team (or org
+    admins) may re-run it.
     """
     org_id = principal.organisation_id
 
@@ -2016,11 +2073,11 @@ async def trigger_rerun(
         async with session.begin():
             await set_rls_org(session, org_id)
             await set_rls_user_context(session, principal.account_id, principal.org_role)
-            source_run = await get_run(session, run_id, organisation_id=org_id)
+            source_run = await _load_run_in_scope(session, principal, run_id)
             if source_run is None:
-                raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=_MSG_RUN_NOT_FOUND)
+                raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=MSG_RUN_NOT_FOUND)
             if await _run_owned_by_another_team(session, principal, source_run):
-                raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=_MSG_RUN_NOT_FOUND)
+                raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=MSG_RUN_NOT_FOUND)
             run = await _create_rerun_run(session, principal, source_run)
             run_id_new = run.id
             # Build the response while the transaction is still open (same
@@ -2085,7 +2142,7 @@ async def trigger_rerun(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail=MSG_UNEXPECTED_ERROR,
         ) from None
-    await dispatch_run(str(run_id_new), str(org_id), queue="runs")
+    await dispatch_run(str(run_id_new), str(org_id))
 
     return run_response
 
@@ -2224,7 +2281,7 @@ async def get_run_status(
     except RunNotFoundError:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
-            detail=_MSG_RUN_NOT_FOUND,
+            detail=MSG_RUN_NOT_FOUND,
         ) from None
     except HTTPException:
         raise
@@ -2271,8 +2328,9 @@ async def _cancel_run(session: AsyncSession, principal: TenantPrincipal, run_id:
 
     FAR-1610 lock bound: this is a REQUEST path on the hot ``runs`` row, and the
     FIRST lock in the caller's transaction is ``request_cancellation``'s
-    ``SELECT ... FOR UPDATE`` below (``get_run`` is a plain read). The bound is
-    issued HERE — the caller of the shared ``request_cancellation`` — before
+    ``SELECT ... FOR UPDATE`` below (the scoped load's ``get_run`` is a plain
+    read). The bound is issued HERE — the caller of the shared
+    ``request_cancellation`` — before
     that lock, so a contended row surfaces as a bounded 55P03 the route maps to
     a visible 409 rather than an unbounded wait. It is transaction-scoped, so
     it also bounds the ``finalize_cancelled_run`` write that follows. (Bounding
@@ -2280,10 +2338,13 @@ async def _cancel_run(session: AsyncSession, principal: TenantPrincipal, run_id:
     Exception`` caller swallow the 55P03 into a silent lost write — FAR-1601.)
     """
     await set_mutation_row_lock_timeout(session)
-    run = await get_run(session, run_id, organisation_id=principal.organisation_id)
+    # ADR 070 §4: the shared per-run clamp, applied before anything is written.
+    # A run outside the principal's team boundary answers ``None`` exactly like
+    # a missing run, so the cancel is never requested for another team's run.
+    run = await _load_run_in_scope(session, principal, run_id)
 
     if run is None:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=_MSG_RUN_NOT_FOUND)
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=MSG_RUN_NOT_FOUND)
 
     if run.status in TERMINAL_STATUSES:
         raise HTTPException(
@@ -2295,7 +2356,7 @@ async def _cancel_run(session: AsyncSession, principal: TenantPrincipal, run_id:
     # decisions were never finalize-eligible (it is the awaiting_human state
     # after expiry), so cancelling it must NOT run finalize_cost (the run
     # holds no accrued-spend accounting the cancel path owns).
-    was_paused = run.status in ("awaiting_human", "claimed", "hitl_parked")
+    was_paused = run.status in HITL_ACTIONABLE_RUN_STATUSES
     # FAR-1233: record WHY (an operator asked) and WHO (the acting account)
     # in the same write that flips the run cancelled.
     await request_cancellation(
@@ -2598,7 +2659,7 @@ async def get_run_io_endpoint(
     try:
         async with session.begin():
             await set_rls_org(session, principal.organisation_id)
-            run = await get_run(session, run_id, organisation_id=principal.organisation_id)
+            run = await _load_run_in_scope(session, principal, run_id)
             snapshot = await _load_snapshot_for_run(session, run)
             # FAR-583 read-switch: reassemble the blobs INSIDE the transaction
             # (one batched repo query + the legacy fallback SELECT).
@@ -2633,7 +2694,7 @@ async def get_run_io_endpoint(
             detail=MSG_UNEXPECTED_ERROR,
         ) from None
     if run is None or blobs is None:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=_MSG_RUN_NOT_FOUND)
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=MSG_RUN_NOT_FOUND)
 
     node_labels = _build_node_labels(snapshot.graph_json if snapshot else None)
     return _build_run_io_response(run, node_labels, blobs)
@@ -2682,11 +2743,11 @@ async def get_run_work_item_enrichment(
     try:
         async with session.begin():
             await set_rls_org(session, principal.organisation_id)
-            run = await get_run(session, run_id, organisation_id=principal.organisation_id)
+            run = await _load_run_in_scope(session, principal, run_id)
             if run is None:
-                raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=_MSG_RUN_NOT_FOUND)
+                raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=MSG_RUN_NOT_FOUND)
             if await _run_owned_by_another_team(session, principal, run):
-                raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=_MSG_RUN_NOT_FOUND)
+                raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=MSG_RUN_NOT_FOUND)
             refs = run.work_item_refs
             raw_payload = getattr(run, "input_payload", None)
             payload = raw_payload if isinstance(raw_payload, dict) else None
@@ -2745,9 +2806,9 @@ async def export_run_fixture(
     try:
         async with session.begin():
             await set_rls_org(session, principal.organisation_id)
-            run = await get_run(session, run_id, organisation_id=principal.organisation_id)
+            run = await _load_run_in_scope(session, principal, run_id)
             if run is None:
-                raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=_MSG_RUN_NOT_FOUND)
+                raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=MSG_RUN_NOT_FOUND)
             snapshot = await _load_snapshot_for_run(session, run)
             # FAR-583 read-switch: reassemble the blobs INSIDE the transaction
             # (the response body is built after the tx closes).
@@ -2856,9 +2917,9 @@ async def get_run_workspace_events(
             # instead of answering with an (empty) event list, and pin the
             # audit-event query to the caller's organisation explicitly rather
             # than relying on RLS alone.
-            run = await get_run(session, run_id, organisation_id=principal.organisation_id)
+            run = await _load_run_in_scope(session, principal, run_id)
             if run is None:
-                raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=_MSG_RUN_NOT_FOUND)
+                raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=MSG_RUN_NOT_FOUND)
 
             result = await session.execute(
                 select(AuditEvent)
@@ -2952,9 +3013,9 @@ async def _do_get_run_logs(
     """
     from farna.db.models.audit_event import AuditEvent
 
-    run = await get_run(session, run_id, organisation_id=principal.organisation_id)
+    run = await _load_run_in_scope(session, principal, run_id)
     if run is None:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=_MSG_RUN_NOT_FOUND)
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=MSG_RUN_NOT_FOUND)
     event_rows = (
         (
             await session.execute(
@@ -3091,7 +3152,7 @@ async def get_run_node_output(
     try:
         async with session.begin():
             await set_rls_org(session, principal.organisation_id)
-            run = await get_run(session, run_id, organisation_id=principal.organisation_id)
+            run = await _load_run_in_scope(session, principal, run_id)
             # FAR-583 read-switch: reassemble the blobs INSIDE the transaction
             # (one batched repo query + the legacy fallback SELECT).
             blobs = None if run is None else await read_run_blobs(session, run_id=run_id, organisation_id=principal.organisation_id)
@@ -3125,7 +3186,7 @@ async def get_run_node_output(
             detail=MSG_UNEXPECTED_ERROR,
         ) from None
     if run is None or blobs is None:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=_MSG_RUN_NOT_FOUND)
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=MSG_RUN_NOT_FOUND)
 
     outputs = blobs.outputs or {}
     telemetry = blobs.telemetry or {}
@@ -3222,11 +3283,11 @@ async def list_run_attempts(
         async with session.begin():
             await set_rls_org(session, principal.organisation_id)
             await set_rls_user_context(session, principal.account_id, principal.org_role)
-            run = await get_run(session, run_id, organisation_id=principal.organisation_id)
+            run = await _load_run_in_scope(session, principal, run_id)
             if run is None:
-                raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=_MSG_RUN_NOT_FOUND)
+                raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=MSG_RUN_NOT_FOUND)
             if await _run_owned_by_another_team(session, principal, run):
-                raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=_MSG_RUN_NOT_FOUND)
+                raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=MSG_RUN_NOT_FOUND)
             attempts = await db_list_attempts(session, run_id, org_id=principal.organisation_id)
     except IntegrityError:
         _log.exception(_CODE_RUNS_LIST_RUN_ATTEMPTS)
@@ -3311,7 +3372,7 @@ async def get_run_events(
     try:
         run = await _run_with_retry(lambda: _do_get_run(factory, principal, run_id))
     except RunNotFoundError:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=_MSG_RUN_NOT_FOUND) from None
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=MSG_RUN_NOT_FOUND) from None
     broker = get_registry().get(run.id)
     events: list[RunEventItem] = []
     if broker is not None:
@@ -3374,7 +3435,11 @@ async def observe_run_node(
     try:
         async with session.begin():
             await set_rls_org(session, principal.organisation_id)
-            run = await get_run(session, run_id, organisation_id=principal.organisation_id)
+            # ADR 070 §4: load through the shared per-run clamp, so a
+            # team-scoped credential outside the run's team boundary is served
+            # the same NOT FOUND as a missing run and ``observe_node`` below is
+            # never reached.
+            run = await _load_run_in_scope(session, principal, run_id)
     except IntegrityError:
         _log.exception(_CODE_RUNS_OBSERVE_RUN_NODE)
         raise HTTPException(
@@ -3405,7 +3470,7 @@ async def observe_run_node(
             detail=MSG_UNEXPECTED_ERROR,
         ) from None
     if run is None:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=_MSG_RUN_NOT_FOUND)
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=MSG_RUN_NOT_FOUND)
 
     try:
         async with session.begin():
@@ -3585,7 +3650,6 @@ async def _resume_recovered_node(
         outcome, _job_id = await dispatch_run(
             str(run_id),
             str(org_id),
-            queue="runs",
             job_type="resume_run",
             resume_data=resume_data,
         )
@@ -3667,6 +3731,12 @@ async def recover_run_node(
         async with session.begin():
             await set_rls_org(session, principal.organisation_id)
             await set_rls_user_context(session, principal.account_id, principal.org_role)
+            # ADR 070 §4: ``recover_node`` resolves the run itself, so the
+            # boundary is applied HERE, at the route, before the core call. A
+            # run outside the principal's team boundary is the caller's normal
+            # NOT FOUND — no stamp is resolved and no recovery is attempted.
+            if await _load_run_in_scope(session, principal, run_id) is None:
+                raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=MSG_RUN_NOT_FOUND)
             stamp_review_id = await _resolve_recovery_stamp(session, principal, run_id, node_id)
             run = await _recover_node_or_http_error(session, principal, run_id, node_id, req.input_data)
     except IntegrityError:
@@ -3742,9 +3812,16 @@ async def _do_guardrail_override(
     Persists the post-redaction payload and flips the run (FAR-208 /
     FAR-1711), mapping every domain failure to its HTTP contract. The caller
     keeps only the transaction's DB-error mapping.
+
+    ADR 070 §4: ``guardrail_override`` resolves the run itself, so the boundary
+    is applied HERE, in the route-level wrapper, before the core call. A run
+    outside the principal's team boundary is the caller's normal NOT FOUND and
+    nothing is persisted or re-dispatched.
     """
     await set_rls_org(session, principal.organisation_id)
     await set_rls_user_context(session, principal.account_id, principal.org_role)
+    if await _load_run_in_scope(session, principal, run_id) is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=MSG_RUN_NOT_FOUND)
     try:
         return await guardrail_override(
             session,
@@ -3792,7 +3869,6 @@ async def _redispatch_guardrail_override(*, run_id: uuid.UUID, org_id: uuid.UUID
         outcome, _job_id = await dispatch_run(
             str(run_id),
             str(org_id),
-            queue="runs",
             job_type=job_type,
         )
     except Exception as exc:
@@ -4319,10 +4395,10 @@ async def reveal_node_prompt(
     try:
         async with session.begin():
             await set_rls_org(session, principal.organisation_id)
-            run = await get_run(session, run_id, organisation_id=principal.organisation_id)
+            run = await _load_run_in_scope(session, principal, run_id)
 
             if run is None:
-                raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=_MSG_RUN_NOT_FOUND)
+                raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=MSG_RUN_NOT_FOUND)
 
             # Load snapshot to get graph definition.
             snapshot = await _load_snapshot_for_run(session, run)
@@ -4455,8 +4531,8 @@ async def diff_node_output(
     try:
         async with session.begin():
             await set_rls_org(session, principal.organisation_id)
-            run_a = await get_run(session, req.run_id_a, organisation_id=principal.organisation_id)
-            run_b = await get_run(session, req.run_id_b, organisation_id=principal.organisation_id)
+            run_a = await _load_run_in_scope(session, principal, req.run_id_a)
+            run_b = await _load_run_in_scope(session, principal, req.run_id_b)
             # FAR-583 read-switch: reassemble BOTH runs' blobs INSIDE the
             # transaction (one batched repo query per run + the legacy
             # fallback SELECT); the response body is built after the tx closes.
@@ -4562,6 +4638,11 @@ async def list_run_artifacts(
     try:
         async with session.begin():
             await set_rls_org(session, principal.organisation_id)
+            # The artifact rows carry org RLS only, so the per-run team clamp is
+            # applied on the run load before any pointer is read.
+            run = await _load_run_in_scope(session, principal, run_id)
+            if run is None:
+                raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=MSG_RUN_NOT_FOUND)
             rows = (
                 (
                     await session.execute(
@@ -4591,7 +4672,7 @@ async def list_run_artifacts(
     if not rows:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
-            detail=_MSG_RUN_NOT_FOUND,
+            detail=MSG_RUN_NOT_FOUND,
         )
 
     # Sort rows by the trailing attempt suffix descending so the listing is
@@ -4815,6 +4896,17 @@ async def get_run_artifact(
             detail=_MSG_ARTIFACT_NOT_CONFIGURED,
         ) from None
 
+    async with session.begin():
+        await set_rls_org(session, principal.organisation_id)
+        # ADR 070 §4: the side-car pointers are keyed by run id only, so the
+        # run must clear the per-run team clamp before any attempt row is read.
+        run = await _load_run_in_scope(session, principal, run_id)
+    if run is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=_MSG_ARTIFACT_STREAM_NOT_FOUND,
+        )
+
     row = await _load_attempt_row(session, principal, run_id, node_id, attempt_key)
     base_attempt_key = _strip_full_attempt_suffix(attempt_key)
 
@@ -4923,7 +5015,7 @@ async def get_run_schema_enforcement(
     try:
         run = await _do_get_run(session_factory, current_user, run_id)
     except RunNotFoundError:
-        raise HTTPException(status_code=404, detail=_MSG_RUN_NOT_FOUND) from None
+        raise HTTPException(status_code=404, detail=MSG_RUN_NOT_FOUND) from None
 
     async with session_factory() as session, session.begin():
         await set_rls_org(session, current_user.organisation_id)

@@ -37,16 +37,14 @@
       </p>
     </section>
 
-    <div
+    <ErrorAlert
       v-if="error"
-      role="alert"
-      aria-live="assertive"
-      class="rounded-lg border border-destructive/50 bg-destructive/10 p-3 text-destructive-text"
+      compact
       data-testid="determination-review-error"
     >
       <p class="text-sm font-medium">{{ $t('views.DeterminationView.review_failed') }}</p>
       <p class="text-sm">{{ error }}</p>
-    </div>
+    </ErrorAlert>
 
     <section class="space-y-2" data-testid="determination-review-derived">
       <h3 class="text-sm font-medium">{{ $t('views.DeterminationView.review_derived_title') }}</h3>
@@ -66,29 +64,31 @@
             <span v-if="isRemoved(element.id)" class="text-xs font-medium text-destructive-text">
               {{ $t('views.DeterminationView.review_derived_removed') }}
             </span>
-            <button
+            <Button
               type="button"
-              class="rounded border px-2 py-1 text-xs"
+              class="text-xs"
               :aria-pressed="isRemoved(element.id)"
               :data-testid="`determination-review-remove-${element.id}`"
               @click="toggleRemoved(element.id)"
+              variant="secondary" size="sm"
             >
               {{ isRemoved(element.id) ? $t('views.DeterminationView.review_derived_restore') : $t('views.DeterminationView.review_derived_remove') }}
-            </button>
+            </Button>
           </div>
-          <div class="space-y-1">
-            <label class="block text-xs text-muted-foreground" :for="statementId(element.id)">
-              {{ $t('views.DeterminationView.review_derived_statement') }}
-            </label>
-            <input
-              :id="statementId(element.id)"
+          <Field
+            :id="statementId(element.id)"
+            :label="$t('views.DeterminationView.review_derived_statement')"
+            label-class="block text-xs text-muted-foreground"
+            class="space-y-1"
+          >
+            <Input
               v-model="drafts[element.id].statement"
               type="text"
               class="w-full rounded border px-2 py-1 text-sm disabled:opacity-60"
               :disabled="isRemoved(element.id)"
               :data-testid="`determination-review-statement-${element.id}`"
             />
-          </div>
+          </Field>
           <div class="space-y-1">
             <label class="block text-xs text-muted-foreground" :for="confidenceId(element.id)">
               {{ $t('views.DeterminationView.review_derived_confidence') }}
@@ -130,14 +130,14 @@
         <p class="text-sm text-muted-foreground">{{ $t('views.DeterminationView.review_acknowledgements_hint') }}</p>
         <ul class="space-y-2">
           <li v-for="assumption in blockingAssumptions" :key="assumption.id">
-            <label class="flex items-start gap-2 rounded-lg border p-3 text-sm">
-              <input
-                v-model="acknowledgedIds"
-                type="checkbox"
-                :value="assumption.id"
-                class="mt-1"
-                :data-testid="`determination-review-acknowledge-${assumption.id}`"
-              />
+            <Checkbox
+              :model-value="acknowledgedIds.includes(assumption.id)"
+              :value="assumption.id"
+              class="flex items-start gap-2 rounded-lg border p-3 text-sm"
+              control-class="mt-1"
+              :data-testid="`determination-review-acknowledge-${assumption.id}`"
+              @update:model-value="toggleAcknowledged(assumption.id)"
+            >
               <span>
                 <span class="block font-medium">{{ assumption.statement }}</span>
                 <span class="block text-xs text-muted-foreground">
@@ -145,7 +145,7 @@
                   {{ $t('views.DeterminationView.confidence_' + assumption.confidence) }}
                 </span>
               </span>
-            </label>
+            </Checkbox>
           </li>
         </ul>
         <p
@@ -160,17 +160,20 @@
     </section>
 
     <section class="space-y-2">
-      <label class="block text-sm font-medium" :for="reasonId">
-        {{ $t('views.DeterminationView.review_reason') }}
-      </label>
-      <textarea
+      <Field
         :id="reasonId"
-        v-model="reason"
-        rows="3"
-        class="w-full rounded border px-3 py-2 text-sm"
-        data-testid="determination-review-reason"
-      />
-      <p class="text-xs text-muted-foreground">{{ $t('views.DeterminationView.review_reason_hint') }}</p>
+        :label="$t('views.DeterminationView.review_reason')"
+        label-class="block text-sm font-medium"
+        :help="$t('views.DeterminationView.review_reason_hint')"
+        help-class="text-xs text-muted-foreground"
+      >
+        <Textarea
+          v-model="reason"
+          rows="3"
+          class="w-full rounded border px-3 py-2 text-sm"
+          data-testid="determination-review-reason"
+        />
+      </Field>
       <p
         v-if="showReasonRequired"
         class="text-sm text-destructive-text"
@@ -182,33 +185,32 @@
     </section>
 
     <div class="flex flex-wrap gap-2">
-      <button
+      <Button
         type="button"
-        class="rounded-md bg-primary px-3 py-2 text-sm font-medium text-primary-foreground disabled:opacity-50"
         :disabled="!canApprove"
         data-testid="determination-review-approve"
         @click="submit('approve')"
       >
         {{ loading ? $t('views.DeterminationView.review_recording') : $t('views.DeterminationView.review_approve') }}
-      </button>
-      <button
+      </Button>
+      <Button
         type="button"
-        class="rounded-md border border-destructive px-3 py-2 text-sm font-medium text-destructive-text disabled:opacity-50"
         :disabled="!canReject"
         data-testid="determination-review-reject"
         @click="onRejectClick"
+        variant="danger" outlined
       >
         {{ $t('views.DeterminationView.review_reject') }}
-      </button>
-      <button
+      </Button>
+      <Button
         type="button"
-        class="rounded-md border px-3 py-2 text-sm font-medium disabled:opacity-50"
         :disabled="!canNeedsReview"
         data-testid="determination-review-needs-review"
         @click="submit('needs_review')"
+        variant="secondary"
       >
         {{ $t('views.DeterminationView.review_needs_review') }}
-      </button>
+      </Button>
     </div>
     </div>
   </DataCard>
@@ -218,7 +220,13 @@
 import { computed, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import AppSelect from '../shared/AppSelect.vue'
+import Button from '../ui/Button.vue'
+import ErrorAlert from '../shared/ErrorAlert.vue'
 import DataCard from '../ui/DataCard.vue'
+import Checkbox from '../ui/Checkbox.vue'
+import Field from '../ui/Field.vue'
+import Input from '../ui/Input.vue'
+import Textarea from '../ui/Textarea.vue'
 import { formatDateShortWithTime } from '../../lib/formatDate'
 import { isUnsettledConfidence } from './confidencePresentation'
 import type {
@@ -265,6 +273,14 @@ const removedIds = ref<string[]>([])
 const acknowledgedIds = ref<string[]>([])
 const reason = ref('')
 const showReasonRequired = ref(false)
+
+function toggleAcknowledged(id: string): void {
+  const next = [...acknowledgedIds.value]
+  const index = next.indexOf(id)
+  if (index === -1) next.push(id)
+  else next.splice(index, 1)
+  acknowledgedIds.value = next
+}
 
 const derivedElements = computed(() => props.proposal.derived_elements ?? [])
 

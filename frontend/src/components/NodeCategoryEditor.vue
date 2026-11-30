@@ -1,14 +1,13 @@
 <template>
   <div class="space-y-4">
-    <div>
-      <label for="nodecategoryeditor-field-5" class="mb-1 block text-sm font-medium">{{ $t('components.NodeCategoryEditor.name') }}</label>
-      <input id="nodecategoryeditor-field-5"
+    <Field id="nodecategoryeditor-field-5" :label="$t('components.NodeCategoryEditor.name')">
+      <Input
         v-model="form.name"
         type="text"
         class="w-full rounded-lg border border-input bg-background px-3 py-2 text-sm ring-offset-background focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
         :placeholder="$t('components.NodeCategoryEditor.eg_llm_call_connector_read')"
       />
-    </div>
+    </Field>
 
     <div>
       <label for="nodecategoryeditor-field-4" class="mb-1 block text-sm font-medium">{{ $t('components.NodeCategoryEditor.description') }}</label>
@@ -28,7 +27,7 @@
           type="color"
           class="h-9 w-14 cursor-pointer rounded border border-input bg-background p-0.5"
         />
-        <input aria-label="#6366f1"
+        <Input aria-label="#6366f1"
           v-model="form.color"
           type="text"
           class="flex-1 rounded-lg border border-input bg-background px-3 py-2 text-sm font-mono ring-offset-background focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
@@ -56,15 +55,14 @@
 </Select>
     </div>
 
-    <div>
-      <label for="nodecategoryeditor-field-1" class="mb-1 block text-sm font-medium">{{ $t('components.NodeCategoryEditor.sort_order') }}</label>
-      <input id="nodecategoryeditor-field-1"
+    <Field id="nodecategoryeditor-field-1" :label="$t('components.NodeCategoryEditor.sort_order')">
+      <Input
         v-model.number="form.sort_order"
         type="number"
         min="0"
         class="w-full rounded-lg border border-input bg-background px-3 py-2 text-sm ring-offset-background focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
       />
-    </div>
+    </Field>
 
     <div v-if="error" class="text-sm text-destructive">{{ error }}</div>
 
@@ -78,12 +76,11 @@
               : "Create Category"
         }}
       </Button>
-      <button type="button"
-        class="rounded-lg border border-input bg-background px-4 py-2 text-sm font-medium hover:bg-accent"
+      <Button variant="secondary" type="button"
         @click="emit('cancelled')"
       >
         Cancel
-      </button>
+      </Button>
     </div>
   </div>
 </template>
@@ -92,7 +89,9 @@
 import { ref, reactive, computed, watch } from "vue";
 import { api } from "../lib/api/client";
 import { formatApiError } from "../lib/api/formatError";
-import Button from 'primevue/button'
+import Button from './ui/Button.vue'
+import Field from './ui/Field.vue'
+import Input from './ui/Input.vue'
 import Select from './shared/AppSelect.vue'
 
 export interface NodeCategoryForm {

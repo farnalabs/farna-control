@@ -15,6 +15,7 @@ from farna.db.models.library_primitive import LibraryPrimitive
 from farna.db.models.model_backend import ModelBackend
 from farna.db.models.pipeline import Pipeline
 from farna.db.models.team import Team
+from farna.db.pipeline_ownership import reassign_pipeline_children_to_org
 
 
 class TeamUpdateOutcome(Enum):
@@ -184,6 +185,14 @@ async def reassign_team_resources_to_org(
         if count:
             reassigned += count
             touched.append(label)
+    # ADR 070 Phase 1A: the moved pipelines' live definition follows them. The
+    # children are not part of the four-way delete-blocking set (they are not in
+    # ``_REASSIGN_MODELS`` and carry no ``visibility`` column), so their owner is
+    # rewritten by one UPDATE per child table and they are NOT counted in the
+    # returned totals - the endpoint's contract (how many blockers were cleared)
+    # is unchanged. Bounded on the child's own denormalised owner, so a re-run is
+    # a no-op and it cannot touch another team's children.
+    await reassign_pipeline_children_to_org(session, org_id=org_id, team_id=team_id)
     return reassigned, touched
 
 

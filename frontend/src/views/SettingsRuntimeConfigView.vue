@@ -5,19 +5,18 @@
     <FeatureGate feature-name="runtime_config" show-disabled>
 
     <div class="flex items-center gap-3">
-      <div v-if="hasDrift" class="flex items-center gap-2 rounded-lg border border-warning/50 bg-warning/10 px-4 py-2 text-sm text-warning-text">
-        <AlertTriangle class="h-4 w-4 shrink-0" aria-hidden="true" focusable="false" />
+      <Notice v-if="hasDrift" variant="warning" padding="none" class="flex items-center gap-2 px-4 py-2 text-sm">
         <span>{{ $t('views.SettingsRuntimeConfigView.some_values_differ_from_environment_restart_to_sync') }}</span>
-      </div>
-      <button
-        type="button"
+      </Notice>
+      <Button
+        variant="secondary"
         class="rounded-lg border border-input bg-background px-4 py-2 text-sm font-medium hover:bg-accent disabled:opacity-50"
         data-testid="settings-runtime-config-reload"
         :disabled="loading"
         @click="reloadConfig"
       >
         {{ $t('views.SettingsRuntimeConfigView.reload_from_env') }}
-      </button>
+      </Button>
     </div>
 
     <!-- STATE-3 + VIS-3 (ux-conformance): the column layout is known before the
@@ -65,19 +64,19 @@
                   <AlertTriangle v-if="entryHasDrift(entry)" class="h-4 w-4 shrink-0 text-warning-text" aria-hidden="true" focusable="false" />
                   <span v-if="entryHasDrift(entry)" class="sr-only">{{ $t('views.SettingsRuntimeConfigView.value_differs_from_environment') }}</span>
                 <code class="text-sm font-mono">{{ entry.key }}</code>
-                  <span
+                  <Badge
                     v-if="entry.hot_reloadable"
-                    class="badge badge-status-success"
+                    variant="success"
                   >
                     {{ $t('views.SettingsRuntimeConfigView.hot') }}
-                  </span>
-                  <span
+                  </Badge>
+                  <Badge
                     v-else
-                    class="badge badge-status-muted"
+                    variant="neutral"
                     :title="$t('views.SettingsRuntimeConfigView.requires_server_restart')"
                   >
                     {{ $t('views.SettingsRuntimeConfigView.static') }}
-                  </span>
+                  </Badge>
               </div>
             </td>
 
@@ -85,14 +84,14 @@
               <template v-if="isKeySensitive(entry.key) && !revealedKeys.has(entry.key)">
                 <div class="flex items-center gap-2">
                   <code class="text-sm font-mono">********</code>
-                  <button
-                    type="button"
+                  <Button
+                    variant="link"
                     class="text-xs text-primary-text hover:underline"
                     :data-testid="'settings-runtime-config-reveal-current-' + entry.key"
                     @click="revealKey(entry.key)"
                   >
                     {{ $t('views.SettingsRuntimeConfigView.reveal') }}
-                  </button>
+                  </Button>
                 </div>
               </template>
               <template v-else>
@@ -114,14 +113,14 @@
               <template v-if="isKeySensitive(entry.key) && !revealedKeys.has(entry.key)">
                 <div class="flex items-center gap-2">
                   <code class="text-sm font-mono text-muted-foreground">********</code>
-                  <button
-                    type="button"
+                  <Button
+                    variant="link"
                     class="text-xs text-primary-text hover:underline"
                     :data-testid="'settings-runtime-config-reveal-env-' + entry.key"
                     @click="revealKey(entry.key)"
                   >
                     {{ $t('views.SettingsRuntimeConfigView.reveal') }}
-                  </button>
+                  </Button>
                 </div>
               </template>
               <code v-else class="text-sm font-mono text-muted-foreground break-all max-w-xs inline-block">
@@ -133,14 +132,14 @@
               <template v-if="isKeySensitive(entry.key) && !revealedKeys.has(entry.key)">
                 <div class="flex items-center gap-2">
                   <code class="text-sm text-muted-foreground">********</code>
-                  <button
-                    type="button"
+                  <Button
+                    variant="link"
                     class="text-xs text-primary-text hover:underline"
                     :data-testid="'settings-runtime-config-reveal-default-' + entry.key"
                     @click="revealKey(entry.key)"
                   >
                     {{ $t('views.SettingsRuntimeConfigView.reveal') }}
-                  </button>
+                  </Button>
                 </div>
               </template>
               <code v-else class="text-sm text-muted-foreground break-all max-w-xs inline-block">
@@ -155,8 +154,8 @@
             </td>
 
             <td class="table-cell">
-              <button
-                type="button"
+              <Button
+                variant="link"
                 v-if="isEdited(entry.key)"
                 class="text-sm text-primary-text hover:underline"
                 data-testid="settings-runtime-config-apply"
@@ -164,17 +163,18 @@
                 @click="applyOverride(entry.key)"
               >
                 {{ $t('views.SettingsRuntimeConfigView.apply') }}
-              </button>
-              <button
+              </Button>
+              <Button
                 type="button"
                 v-if="entry.override_value"
+                variant="link"
                 class="ml-2 text-sm text-destructive hover:underline"
                 data-testid="settings-runtime-config-reset"
                 :disabled="saving"
                 @click="clearOverride(entry.key)"
               >
                 {{ $t('views.SettingsRuntimeConfigView.reset') }}
-              </button>
+              </Button>
             </td>
           </tr>
         </tbody>
@@ -184,9 +184,9 @@
     <!-- Save action error: no refetch loader; the Save button is the retry
          path. -->
     <ErrorAlert v-if="formError" :message="formError" :retryable="false" />
-    <div v-if="formSuccess" class="rounded-lg border border-success/50 bg-success/10 p-4 text-sm text-success-text">
+    <Notice v-if="formSuccess" variant="success" :icon="false" class="text-sm">
       {{ formSuccess }}
-    </div>
+    </Notice>
     </FeatureGate>
   </div>
 </template>
@@ -199,8 +199,11 @@ import { api } from '../lib/api/client'
 import { formatApiError, isFeatureRequiredProblem } from '../lib/api/formatError'
 import PageHeader from '../components/shared/PageHeader.vue'
 import ErrorAlert from '../components/shared/ErrorAlert.vue'
+import Notice from '../components/shared/Notice.vue'
 import EmptyState from '../components/shared/EmptyState.vue'
 import TableSkeleton from '../components/shared/TableSkeleton.vue'
+import Badge from '../components/ui/Badge.vue'
+import Button from '../components/ui/Button.vue'
 import FeatureGate from '../components/FeatureGate.vue'
 import { AlertTriangle } from '@lucide/vue'
 

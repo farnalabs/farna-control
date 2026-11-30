@@ -42,9 +42,10 @@
           </Select>
         </label>
 
-        <label class="flex items-center gap-2 text-sm">
+        <label for="variant-builder-name" class="flex items-center gap-2 text-sm">
           <span class="text-muted-foreground">{{ $t('views.variantCreator.comparison_name') }}</span>
-          <input
+          <Input
+            id="variant-builder-name"
             v-model="comparisonName"
             data-testid="variant-builder-name"
             type="text"
@@ -55,17 +56,17 @@
       </div>
 
       <div v-if="selectedPipelineId" class="space-y-1">
-        <label class="flex items-center gap-2 text-sm">
-          <input
-            id="variant-builder-degraded-evals"
-            v-model="degradedEvals"
-            data-testid="variant-builder-degraded-evals"
-            type="checkbox"
-            class="h-4 w-4 rounded border-input"
-            aria-describedby="variant-builder-degraded-evals-help"
-          />
-          <span class="font-medium">{{ $t('views.variantCreator.degraded_evals_label') }}</span>
-        </label>
+        <Checkbox
+          id="variant-builder-degraded-evals"
+          :model-value="degradedEvals"
+          :label="$t('views.variantCreator.degraded_evals_label')"
+          data-testid="variant-builder-degraded-evals"
+          aria-describedby="variant-builder-degraded-evals-help"
+          wrapper-class="flex items-center gap-2 text-sm"
+          label-class="font-medium"
+          control-class="h-4 w-4 rounded border-input"
+          @update:model-value="degradedEvals = $event"
+        />
         <p id="variant-builder-degraded-evals-help" class="text-xs text-muted-foreground">
           {{ $t('views.variantCreator.degraded_evals_help') }}
         </p>
@@ -137,7 +138,7 @@
                   class="align-top hover:bg-muted/30"
                 >
                   <td class="table-cell">
-                    <input
+                    <Input
                       v-model="v.label"
                       :data-testid="`variant-builder-label-${i}`"
                       type="text"
@@ -198,16 +199,18 @@
                     </Select>
                   </td>
                   <td class="table-cell-numeric whitespace-nowrap">
-                    <button
+                    <UiButton
                       type="button"
+                      variant="secondary-text"
+                      size="sm"
                       :data-testid="`variant-builder-duplicate-${i}`"
                       :disabled="variants.length >= MAX_VARIANTS"
-                      class="mr-2 text-xs text-muted-foreground hover:text-foreground disabled:cursor-not-allowed disabled:opacity-50"
+                      class="mr-2 text-xs"
                       :aria-label="$t('views.variantCreator.duplicate')"
                       @click="duplicateVariant(i)"
                     >
                       {{ $t('views.variantCreator.duplicate') }}
-                    </button>
+                    </UiButton>
                     <button
                       type="button"
                       :data-testid="`variant-builder-remove-${i}`"
@@ -267,46 +270,23 @@
     </template>
     </div>
 
-    <Dialog
-      v-if="showFireDialog"
-      :visible="showFireDialog"
-      :modal="true"
-      :dismissable-mask="true"
+    <FormDialog
+      v-model:open="showFireDialog"
+      :title="$t('views.variantCreator.confirm_title')"
+      :confirm-text="$t('views.variantCreator.confirm_fire')"
+      :confirm-loading-text="$t('views.variantCreator.firing')"
+      :loading="firing"
+      :cancel-disabled="firing"
+      cancel-test-id="variant-builder-cancel"
+      confirm-test-id="variant-builder-confirm-fire"
       data-testid="variant-builder-confirm"
-      @update:visible="showFireDialog = false"
+      @confirm="fireBatch"
     >
-      <template #header>
-        <div class="text-lg font-semibold">{{ $t('views.variantCreator.confirm_title') }}</div>
-      </template>
       <p class="text-sm text-muted-foreground">
         {{ $t('views.variantCreator.confirm_body', { count: variants.length }) }}
       </p>
       <ErrorAlert v-if="fireError" :message="fireError" class="mt-3" />
-      <template #footer>
-        <div class="flex justify-end gap-3">
-          <Button
-            severity="secondary"
-            outlined
-            type="button"
-            :disabled="firing"
-            data-testid="variant-builder-cancel"
-            @click="showFireDialog = false"
-          >
-            {{ $t('views.variantCreator.cancel') }}
-          </Button>
-          <Button
-            severity="primary"
-            type="button"
-            :disabled="firing"
-            data-testid="variant-builder-confirm-fire"
-            @click="fireBatch"
-          >
-            <span v-if="firing" class="inline-block h-4 w-4 animate-spin rounded-full border-2 border-current border-t-transparent" />
-            {{ firing ? $t('views.variantCreator.firing') : $t('views.variantCreator.confirm_fire') }}
-          </Button>
-        </div>
-      </template>
-    </Dialog>
+    </FormDialog>
   </DataCard>
 </template>
 
@@ -315,13 +295,16 @@ import { ref, computed, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import { api } from '../../lib/api/client'
+import UiButton from '../ui/Button.vue'
+import Checkbox from '../ui/Checkbox.vue'
+import Input from '../ui/Input.vue'
 import type { components } from '../../lib/api/client'
 import { useDataFetch } from '../../composables/useDataFetch'
 import LoadingSpinner from '../shared/LoadingSpinner.vue'
 import ErrorAlert from '../shared/ErrorAlert.vue'
+import FormDialog from '../shared/FormDialog.vue'
 import Button from 'primevue/button'
 import EmptyState from '../shared/EmptyState.vue'
-import Dialog from 'primevue/dialog'
 import Select from '../shared/AppSelect.vue'
 import { formatApiError } from '../../lib/api/formatError'
 import DataCard from '../ui/DataCard.vue'

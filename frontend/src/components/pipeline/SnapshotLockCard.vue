@@ -50,7 +50,7 @@
       <span v-if="loading" class="text-muted-foreground">
         {{ $t('views.PipelineEditorView.snapshot_lock_checking') }}
       </span>
-      <span v-else-if="isHeld" class="badge badge-status-destructive">{{ heldLabel }}</span>
+      <Badge v-else-if="isHeld" variant="danger">{{ heldLabel }}</Badge>
       <span v-else-if="statusKnown" class="text-muted-foreground">
         {{ $t('views.PipelineEditorView.snapshot_lock_not_held') }}
       </span>
@@ -68,11 +68,7 @@
       {{ errorMessage }}
     </div>
 
-    <div
-      v-if="holders.length > 0"
-      class="mt-1 overflow-x-auto"
-      data-testid="pipeline-editor-snapshot-lock-holders"
-    >
+    <div v-if="holders.length > 0" class="table-wrapper mt-1" data-testid="pipeline-editor-snapshot-lock-holders">
       <table class="w-full text-xs">
         <caption class="sr-only">
           {{ $t('views.PipelineEditorView.snapshot_lock_holders_caption') }}
@@ -135,6 +131,7 @@ import { computed, onMounted, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { RefreshCw as RefreshCwIcon } from '@lucide/vue'
 import FormDialog from '../shared/FormDialog.vue'
+import Badge from '../ui/Badge.vue'
 import { api } from '../../lib/api/client'
 import type { components } from '../../lib/api/client'
 import { formatApiError, isProblemDetail } from '../../lib/api/formatError'

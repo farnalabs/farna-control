@@ -51,45 +51,44 @@
 
     <div v-if="showAutoUpdate && prim.forked_from" class="flex items-center gap-2 mb-3">
       <span class="text-xs text-muted-foreground">{{ $t('views.LibraryView.auto_update') }}</span>
-      <button type="button"
-        class="relative inline-flex h-5 w-9 items-center rounded-full transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 disabled:opacity-50"
-        :class="prim.auto_update ? 'bg-primary' : 'bg-muted'"
-        role="switch"
-        :aria-checked="prim.auto_update"
-        :disabled="toggleLoading[prim.id]"
-        @click="$emit('toggle-auto-update', prim)"
+      <ToggleSwitch
+        :checked="prim.auto_update"
+        :disabled="!!toggleLoading[prim.id]"
+        :toggling="!!toggleLoading[prim.id]"
+        :label="$t('views.LibraryView.auto_update')"
         :data-testid="`auto-update-toggle-${prim.id}`"
-      >
-        <span
-          class="inline-block h-3.5 w-3.5 rounded-full bg-background transition-transform"
-          :class="prim.auto_update ? 'translate-x-[18px]' : 'translate-x-[2px]'"
-        />
-      </button>
+        @toggle="$emit('toggle-auto-update', prim)"
+      />
     </div>
 
     <div class="flex items-center gap-2 mt-auto">
-      <button type="button"
-        v-if="prim.primitive_type === 'pipeline_template' || prim.primitive_type === 'composite'"
-        class="flex-1 px-3 py-2 border border-primary/30 hover:border-primary/60"
+      <Button type="button"
+        v-if="canCreatePipeline"
+        class="flex-1 border-primary/30 hover:border-primary/60"
         @click="$emit('create-pipeline', prim)"
         data-testid="library-create-pipeline"
+        variant="secondary"
       >
         {{ $t('views.LibraryView.create_pipeline') }}
-      </button>
+      </Button>
 
-      <button type="button"
-        class="flex-1 px-3 py-2 border border-border bg-background text-foreground text-sm font-medium rounded-lg hover:bg-accent transition-colors"
+      <Button type="button"
+        class="flex-1"
         @click="$emit('view-details', prim)"
         data-testid="library-view-details"
+        variant="secondary"
       >
         {{ $t('views.LibraryView.view_details') }}
-      </button>
+      </Button>
     </div>
   </BaseCard>
 </template>
 
 <script setup lang="ts">
+import { computed } from 'vue'
 import BaseCard from '../ui/BaseCard.vue'
+import Button from '../ui/Button.vue'
+import ToggleSwitch from '../shared/ToggleSwitch.vue'
 
 export interface LibraryPrimitive {
   id: string
@@ -101,9 +100,10 @@ export interface LibraryPrimitive {
   forked_from: string | null
   auto_update: boolean
   tier?: 'native' | 'preview' | 'in_dev'
+  content_json?: Record<string, unknown>
 }
 
-withDefaults(defineProps<{
+const props = withDefaults(defineProps<{
   prim: LibraryPrimitive
   badge: 'modulo' | 'preview' | 'collection'
   showTags?: boolean
@@ -123,6 +123,49 @@ defineEmits<{
   'view-details': [prim: LibraryPrimitive]
   'toggle-auto-update': [prim: LibraryPrimitive]
 }>()
+
+/**
+ * FAR-2870: a workflow primitive installs as a pipeline when it carries the
+ * same graph the backend builder consumes (`graph_nodes` or the declarative
+ * `nodes` shape, one unique id per node, and edges — when present — that
+ * connect declared nodes). The Create Pipeline action must be hidden for a
+ * workflow the endpoint would reject with a 400, so this mirrors the backend's
+ * duplicate-id and dangling-edge checks rather than only the non-empty-id check.
+ */
+function workflowHasUsableGraph(prim: LibraryPrimitive): boolean {
+  const content = prim.content_json
+  if (!content || typeof content !== 'object') return false
+  const raw = Object.prototype.hasOwnProperty.call(content, 'graph_nodes')
+    ? content.graph_nodes
+    : content.nodes
+  if (!Array.isArray(raw) || raw.length === 0) return false
+  const nodeIds = new Set<string>()
+  for (const node of raw) {
+    if (!node || typeof node !== 'object') return false
+    const id = (node as Record<string, unknown>).id
+    if (typeof id !== 'string' || id === '' || nodeIds.has(id)) return false
+    nodeIds.add(id)
+  }
+  if (Object.prototype.hasOwnProperty.call(content, 'edges')) {
+    const edges = content.edges
+    if (!Array.isArray(edges)) return false
+    for (const edge of edges) {
+      if (!edge || typeof edge !== 'object') return false
+      const record = edge as Record<string, unknown>
+      const source = record.source ?? record.source_node_id
+      const target = record.target ?? record.target_node_id
+      if (typeof source !== 'string' || !nodeIds.has(source)) return false
+      if (typeof target !== 'string' || !nodeIds.has(target)) return false
+    }
+  }
+  return true
+}
+
+const canCreatePipeline = computed(() => {
+  const type = props.prim.primitive_type
+  if (type === 'pipeline_template' || type === 'composite') return true
+  return type === 'workflow' && workflowHasUsableGraph(props.prim)
+})
 
 function typeBadgeClass(type: string): string {
   const map: Record<string, string> = {

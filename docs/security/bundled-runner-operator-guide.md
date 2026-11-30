@@ -15,8 +15,11 @@ operations.
 - Docker engine reachable from the Farna Control backend and SAQ workers (the same
   host in the default compose; a remote engine works identically – see
   "Remote engine" below).
-- The runner image available at the pinned digest (see §3 – until the GHCR
-  publish job is live, build it yourself: `deploy/docker/runner-opencode.Dockerfile`).
+- The runner image available at the pinned digest (see §3). Releases publish
+  it and bake the digest; to self-build, use `deploy/docker/runner-opencode.Dockerfile`.
+- The digest-pinned `docker-socket-proxy` image the overlay starts (see §2 and
+  "Air-gapped installation"). It is a separate image from the runner and must
+  be pullable, or pre-loaded, on the engine.
 
 ## 2. Enable the overlay
 
@@ -49,10 +52,11 @@ silent fallback.
 
 ## 3. The runner image + digest pinning
 
-The shipped profile pins `modulo-runner:opencode@sha256:<digest>` (the
-per-minor constant in `backend/src/farna/db/bundled_runner_template.py`;
-the compose overlay's `bundled-runner` service builds the same Dockerfile
-for self-builders):
+The shipped profile pins
+`ghcr.io/farnalabs/farna-control/runner-opencode@sha256:<digest>` (the
+constant in `backend/src/farna/db/bundled_runner_template.py`; the compose
+overlay's `bundled-runner` service builds the same Dockerfile for
+self-builders):
 
 ```bash
 docker compose -f deploy/compose/runner.yml --profile runner build bundled-runner
@@ -65,49 +69,132 @@ while still installing the native Linux binary required by the image. The
 package version is pinned by `OPENCODE_VERSION`; do not replace the explicit
 postinstall with a wildcard or a general lifecycle-script enablement.
 
-Pin-advance process: the GHCR publish job (GA item) bumps `OPENCODE_VERSION`
-(current minor + N-1 support window), scans (trivy/grype fail high/critical
-with a documented time-boxed CVE-allowlist), runs container-structure-test,
-publishes `released-<minor>`, and advances the seed/docs digest constant
-(the digest-drift guard asserts the constant matches the published tag).
-Until that job is live, an operator advance is manual: build, scan, pin the
-new digest in the template constants, and apply it from the Runners page
-(re-seeding does not update an existing profile).
+At release time the digest is advanced automatically: `release-unified.yml`
+builds and pushes `ghcr.io/farnalabs/farna-control/runner-opencode:<rc-tag>`
+first, resolves its manifest digest, rewrites `BUNDLED_RUNNER_IMAGE_REF` in
+the CI checkout to that digest **before** the all-in-one and backend images
+are built, and runs `scripts/check_released_runner_image_ref.py` as a release
+gate. The released image therefore bakes the real digest; the committed
+default stays the all-zero placeholder and is never pushed back to `main`.
+The gate refuses a placeholder digest, a mutable tag, or a reference that does
+not name the runner-opencode repository.
 
 Template-owned values are refreshed by the per-row "shipped template updated
-- apply" action, never silently. The image reference is template-owned only
-while the profile still carries the release placeholder digest (or no image):
-that state reports drift when the release constant advances, and apply writes
-the new digest. Once you set your own image it survives untouched and is not
-reported as drift.
+- apply" action, never silently. The image reference is template-owned while it
+is empty, still carries the release placeholder digest, or points at the
+first-party runner repository (`BUNDLED_RUNNER_IMAGE_REPOSITORY`,
+`ghcr.io/farnalabs/farna-control/runner-opencode`, or the legacy pre-rename
+`modulo-runner:opencode` name) at any digest. In that state it reports drift
+whenever the release constant advances, and apply writes the new digest — which
+is what makes an upgrade from one release to the next work, not only the first
+advance off the placeholder. Once you point the profile at any other
+repository it is operator-owned: it survives untouched and is not reported as
+drift.
 
-> **⚠️ Dispatch breakage window – placeholder digest (known GA follow-up).**
-> As shipped, `BUNDLED_RUNNER_IMAGE_REF` is the **all-zero `sha256:0000…0000`
-> placeholder** digest. A seeded or backfilled profile that still carries this
-> digest **cannot provision a workspace** – the image does not exist in any
-> registry, so a dispatch fails at container-create. This is **fail-loud by
-> design, not silent**: resolving the dispatch route raises a typed
-> `SandboxDispatchUnboundError` naming the placeholder digest and pointing here,
-> instead of letting the run appear to complete and then error at pull time.
-> Until the GHCR publish job lands the real released digest (or an operator
-> pins a built digest into the template constants and applies), **every
-> pipeline bound to a Bundled Runner profile fails at dispatch.** Critically, the
-> migration `0191_bundled_runner_seed_backfill` re-points the legacy `modulo-dev`
-> `local_docker` row to the Bundled Runner, so any pipeline that previously ran
-> on E2B via `modulo-dev` will **also fail at dispatch** on this branch until the
-> digest is provisioned. Remediation before relying on it: either wait for the
-> GA digest bump, or self-build the runner image
-> (`deploy/docker/runner-opencode.Dockerfile`), pin its digest in
-> `bundled_runner_template.py`, and re-seed/apply.
+**If your profile still points at an older first-party image.** A profile
+seeded by an older build keeps that release's digest when a later release
+advances the constant. Because it is still a first-party reference, the Runners
+page reports the row as drifted ("shipped template updated - apply"); apply the
+template to write the current release's digest. Until you do, a profile still
+carrying the placeholder digest fails a dispatch loudly with a typed
+`SandboxDispatchUnboundError` naming the placeholder digest instead of failing
+later at container-create. To pin a different image yourself, self-build it
+(`deploy/docker/runner-opencode.Dockerfile`), set its digest on the profile, and
+it becomes operator-owned.
+
+### Air-gapped installation
+
+An air-gapped deployment must have the exact runner image available on the
+Docker engine before it starts a `sandbox_agent` run. Pre-load an exported
+image archive on that engine:
+
+```bash
+docker load --input runner-opencode.tar
+```
+
+Alternatively, copy the image into a registry reachable from the deployment
+and set the environment profile's `image_ref` to that mirror repository at the
+same immutable digest. A mirror reference is operator-owned, so the shipped
+template does not overwrite it or report it as template drift. Keep the digest
+unchanged when mirroring; changing the repository is acceptable, changing the
+content under the digest is not.
+
+The overlay also starts `docker-socket-proxy`, a separate digest-pinned image
+from the runner:
+`lscr.io/linuxserver/socket-proxy@sha256:cba12c42b1df30a6446856028f5ab726e9d8921f1ea74be509216c5e41357d42`
+(`deploy/compose/runner.yml`). An air-gapped install must pre-load or mirror
+that proxy image on the engine too, before enabling the overlay; otherwise the
+filtered Docker endpoint cannot start and the backend and SAQ workers cannot
+reach the Docker API.
+
+The compose overlay's `bundled-runner` target is a build target, not an offline
+image source. `deploy/docker/runner-opencode.Dockerfile` starts from the
+pinned Debian base image and downloads these build inputs:
+
+- Debian `apt` metadata and the packages `ca-certificates`, `curl`, `git`,
+  `gnupg2`, `jq`, `openssh-client`, `procps`, `tini`, `unzip`, `vim-tiny`,
+  `wget`, and `xz-utils`.
+- The NodeSource signing key and the `https://deb.nodesource.com/node_22.x`
+  Debian repository, followed by the `nodejs` package.
+- The pinned `opencode-ai@${OPENCODE_VERSION}` npm package. npm lifecycle
+  scripts are disabled during installation; the Dockerfile then runs that
+  exact package's `postinstall.mjs` to install the native binary.
+
+The Dockerfile itself does not make an offline build possible. A build in an
+air-gapped environment needs an internal mirror or cache for the pinned base
+image, Debian packages, NodeSource repository/key, and npm package and its
+postinstall downloads. The simpler alternative is to build in a connected
+build environment, export the resulting image, transfer it through the
+approved channel, and load it with `docker load`. Do not treat the committed
+all-zero release placeholder as a usable image digest: it is deliberately not
+published and dispatch refuses it.
+
+For an air-gapped profile, set the explicit no-egress policy on the environment
+profile. Use the Edit form on the Runners page (Profiles tab), or call the
+environment-profile update endpoint with the profile ID and this JSON field:
+
+```http
+PUT /api/v1/environment-profiles/{profile_id}
+Content-Type: application/json
+
+{"network_policy": "none"}
+```
+
+This updates the existing profile and provisions its workspaces with Docker
+`--network=none` (loopback only). It is an explicit per-profile opt-in; the
+default remains egress-permitted. The policy prevents workspace egress at
+runtime, but it does not make image builds, image transfer, registry access, or
+host operations offline. Plan those operations separately before enabling the
+profile.
+
+Digest ownership is part of the installation procedure. Keep the shipped
+first-party digest only when the engine has that exact image. If you mirror or
+self-build, record the resulting immutable digest in the profile and retain the
+exported archive or mirror as the local source of truth.
+
+Startup re-seeding never rewrites an existing profile row: if the org already
+has a Bundled Runner profile, boot-time seeding leaves it untouched, so
+re-seeding cannot advance a row's digest or policy. Only the Runners page's
+per-row apply action
+(`POST /api/v1/runners/profiles/{profile_id}/apply-template`, which runs
+`apply_bundled_runner_template()`) updates a template-owned row. It writes the
+shipped first-party digest and refreshes the template-owned network defaults,
+including setting `network_policy` back to `outbound`, so re-apply the no-egress
+policy after an apply. An operator-owned mirror or self-built reference is left
+unchanged. Apply only when you intend to accept a newly shipped first-party
+digest.
 
 ## 4. The seeded profile
 
 Every org gets a **"Bundled Runner (Docker)"** environment profile at
-org-creation (owned by the org's admin account). Orgs that predate the hook
-receive it via the one-time migration `0191_bundled_runner_seed_backfill`,
-which also re-points the legacy `modulo-dev` `local_docker` row to the
-Bundled Runner (release note covers the change; the rollback path restores
-the row, and the inserted backfill rows are left in place – additive).
+org-creation (owned by the org's admin account). The first tenant org is also
+re-seeded idempotently at API boot, so an install upgraded from a build that
+predates the hook gains the profile. Re-seeding never rewrites an existing
+row. A template change — including an advanced first-party image digest —
+surfaces as drift on any row the template still owns (empty, the placeholder,
+or a first-party runner reference at any digest) and is applied from the
+Runners page; a row the operator has pointed at another repository is never
+touched.
 
 Locked property: **`persistence_policy` is `ephemeral`** – the CRUD
 validator rejects `retained`/`cache` for `runner_docker` (dispatch
@@ -116,9 +203,10 @@ re-checks). Runner workspaces are throwaway by design.
 Template drift is computed live against the shipped constants; the Runners
 page (D5) will surface per-row "shipped template updated - apply". The apply
 action refreshes template-owned fields (provider, hardening, network
-defaults) and rewrites the image reference only while the row still carries
-the release placeholder digest (or no image). An operator-set image reference
-survives and is not reported as drift.
+defaults) and rewrites the image reference only while the template still owns
+it (empty, the placeholder, or a first-party runner reference at any digest).
+An operator-set image reference in another repository survives and is not
+reported as drift.
 
 ## 5. What runs where (network shape)
 
@@ -204,6 +292,39 @@ A system cron sweeps labelled workspace containers every 5 min:
 4. Docker-marked acceptance suite (requires a live engine):
    `uv run pytest tests/docker -m docker -W "error::pytest.PytestUnraisableExceptionWarning" --disable-warnings` from `backend/`
    (`FARNA_CONTROL_RUNNER_DIND_TESTS=1` adds the dind engine-kill strip, ~560 MB).
+
+### Air-gapped verification checklist
+
+Use these checks alongside steps 1-4. Skip any step whose tooling must pull an
+image or reach a registry, and run the local substitutes below:
+
+1. Confirm the image is present on the engine at the expected digest:
+   `docker image inspect <repository>@sha256:<digest>` returns data and names
+   the same digest you recorded on the profile. Use the loaded archive or the
+   mirror reference, not the all-zero placeholder.
+2. Start one `sandbox_agent` node on the air-gapped profile and confirm the
+   workspace container is created from that image with the hardening config
+   (read-only rootfs, dropped caps, uid 1001) and reaches a running state. The
+   image must be present locally: on current releases the provider still
+   attempts a best-effort image pull before container create, even when the
+   image is already local, but an unreachable registry is tolerated and create
+   proceeds from the local image. A missing local image fails at container
+   create.
+3. With `network_policy: none`, confirm the workspace starts with
+   `--network=none` (`docker inspect` reports `"NetworkMode": "none"`),
+   completes a script-mode node that needs no egress, and streams and collects
+   output.json as usual.
+4. Re-run original step 3 (kill mid-exec): the node still fails RETRYABLE on
+   the air-gapped engine, with no fabricated zero exit.
+5. Confirm the health probe reads the same pinned image as present (the
+   Runners page strip shows healthy; see §10) so a missing local image is
+   visible before a run is dispatched.
+
+These steps show the runner works with a locally loaded image and no workspace
+egress. They do not prove a deny-all-egress acceptance run. This document has
+not been exercised against a full host-level firewall that denies every
+outbound connection for the backend, workers, and engine; treat that as a
+separate validation before you claim an air-gapped deployment is proven.
 
 ## 8. Remote engine
 

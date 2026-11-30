@@ -1,0 +1,131 @@
+{
+  "Demo Governance Pipeline": {
+    "nodes": [
+      {
+        "id": "f681e3ec-c4b8-5ebf-9022-b478c9270796",
+        "label": "Implement",
+        "node_type": "agent"
+      },
+      {
+        "id": "fba45112-0780-522a-8bc4-646bc5bf6079",
+        "label": "PR risk level",
+        "node_type": "agent"
+      },
+      {
+        "id": "cce5a07e-8214-583a-ab05-b3ba52621e55",
+        "label": "Human review",
+        "node_type": "hitl"
+      },
+      {
+        "id": "34776bdf-c34e-5bf2-8a51-025fc4796ee4",
+        "label": "Open PR",
+        "node_type": "agent"
+      }
+    ],
+    "edges": [
+      {
+        "source": "f681e3ec-c4b8-5ebf-9022-b478c9270796",
+        "target": "fba45112-0780-522a-8bc4-646bc5bf6079",
+        "edge_type": "normal"
+      },
+      {
+        "source": "fba45112-0780-522a-8bc4-646bc5bf6079",
+        "target": "34776bdf-c34e-5bf2-8a51-025fc4796ee4",
+        "edge_type": "conditional"
+      },
+      {
+        "source": "fba45112-0780-522a-8bc4-646bc5bf6079",
+        "target": "cce5a07e-8214-583a-ab05-b3ba52621e55",
+        "edge_type": "conditional"
+      },
+      {
+        "source": "cce5a07e-8214-583a-ab05-b3ba52621e55",
+        "target": "34776bdf-c34e-5bf2-8a51-025fc4796ee4",
+        "edge_type": "normal"
+      }
+    ]
+  },
+  "PR Review & Triage": {
+    "nodes": [
+      {
+        "id": "f9db8d58-85ce-5c5b-b8d2-ae9c953adc3a",
+        "label": "Classify PR",
+        "node_type": "agent"
+      },
+      {
+        "id": "515ac41b-e56b-520f-89a8-cf80fa178933",
+        "label": "Code Review",
+        "node_type": "agent"
+      },
+      {
+        "id": "51ebc016-b3e9-5c7f-9676-672025f172f2",
+        "label": "Post Summary",
+        "node_type": "agent"
+      }
+    ],
+    "edges": [
+      {
+        "source": "f9db8d58-85ce-5c5b-b8d2-ae9c953adc3a",
+        "target": "515ac41b-e56b-520f-89a8-cf80fa178933",
+        "edge_type": "normal"
+      },
+      {
+        "source": "515ac41b-e56b-520f-89a8-cf80fa178933",
+        "target": "51ebc016-b3e9-5c7f-9676-672025f172f2",
+        "edge_type": "normal"
+      }
+    ]
+  },
+  "Release Notes Generator": {
+    "nodes": [
+      {
+        "id": "6ef11090-5bfa-5a14-b13a-48fe2b055bcc",
+        "label": "Collect PRs",
+        "node_type": "agent"
+      },
+      {
+        "id": "d3df26a0-f0e2-507d-8dda-0140099d705c",
+        "label": "Format Notes",
+        "node_type": "agent"
+      }
+    ],
+    "edges": [
+      {
+        "source": "6ef11090-5bfa-5a14-b13a-48fe2b055bcc",
+        "target": "d3df26a0-f0e2-507d-8dda-0140099d705c",
+        "edge_type": "normal"
+      }
+    ]
+  },
+  "Docs Sync": {
+    "nodes": [
+      {
+        "id": "cef549a5-f145-578b-8072-a7216e3841f4",
+        "label": "Detect Changes",
+        "node_type": "agent"
+      },
+      {
+        "id": "1d2a5bed-754a-59e0-bef4-a73f796bdf18",
+        "label": "Update Docs",
+        "node_type": "agent"
+      },
+      {
+        "id": "6abdbc27-f413-569e-a54b-4e3d30a6c568",
+        "label": "Validate Links",
+        "node_type": "agent"
+      }
+    ],
+    "edges": [
+      {
+        "source": "cef549a5-f145-578b-8072-a7216e3841f4",
+        "target": "1d2a5bed-754a-59e0-bef4-a73f796bdf18",
+        "edge_type": "normal"
+      },
+      {
+        "source": "1d2a5bed-754a-59e0-bef4-a73f796bdf18",
+        "target": "6abdbc27-f413-569e-a54b-4e3d30a6c568",
+        "edge_type": "normal"
+      }
+    ]
+  }
+}

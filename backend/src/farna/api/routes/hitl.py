@@ -51,7 +51,12 @@ from sqlalchemy import func, nullslast, select, update
 from sqlalchemy.exc import PendingRollbackError, ProgrammingError, SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker
 
-from farna.api.constants import MSG_DB_ERROR_PLEASE_TRY, MSG_FEATURE_NOT_AVAILABLE, MSG_UNEXPECTED_ERROR_NO_PERIOD
+from farna.api.constants import (
+    MSG_DB_ERROR_PLEASE_TRY,
+    MSG_FEATURE_NOT_AVAILABLE,
+    MSG_RUN_NOT_FOUND,
+    MSG_UNEXPECTED_ERROR_NO_PERIOD,
+)
 from farna.api.db_error_handling import handle_db_errors, raise_session_contract_error
 from farna.api.db_error_reporting import log_service_unavailable
 from farna.api.dependencies import (
@@ -69,6 +74,7 @@ from farna.api.hitl_answer_validation import (
     validate_hitl_answer,
 )
 from farna.api.models.problem import ProblemException, ProblemType
+from farna.api.pagination_params import validate_page
 from farna.auth.dependencies import get_current_tenant_user
 from farna.auth.jwt import CLIENT_KIND_BROWSER, TenantPrincipal
 from farna.core.audit_coverage import audited
@@ -87,6 +93,7 @@ from farna.core.hitl_manager import (
 )
 from farna.core.notifier import Notifier
 from farna.core.pipeline_engine.executor import PipelineExecutor, SandboxCapacityExceededError
+from farna.core.run_admission import GATE_ACTION_CLAIM, GATE_ACTION_RESUME, GateClaimAdmission, evaluate_gate_claim_admission
 from farna.db.crud.hitl_review_config import (
     EVENT_HUMAN_ONLY_DENIED,
     edge_source_or_target,
@@ -106,9 +113,10 @@ from farna.db.models.hitl_claim import HitlClaim
 from farna.db.models.pipeline import Pipeline
 from farna.db.models.pipeline_snapshot import PipelineSnapshot
 from farna.db.models.pipeline_snapshot import PipelineSnapshot as SnapModel
-from farna.db.models.run import AWAITING_HUMAN_STATUS, HITL_ACTIONABLE_RUN_STATUSES, Run
+from farna.db.models.run import Run
 from farna.db.rls import set_rls_org, set_rls_user_context
 from farna.db.sqlstates import LOCK_NOT_AVAILABLE_SQLSTATE, sqlstate_of
+from farna.lifecycle import ACTION_CLAIM_GATE, AWAITING_HUMAN_STATUS, HITL_ACTIONABLE_RUN_STATUSES, STATUS_CLAIMED, transitions_for_action
 from farna.settings import get_settings
 
 _CODE_HITL_APPROVE = "hitl.approve"
@@ -119,6 +127,12 @@ _CODE_HITL_LIST_ORG_PENDING_REVIEWS = "hitl.list_org_pending_reviews"
 _CODE_HITL_LIST_ORG_REVIEWS = "hitl.list_org_reviews"
 
 logger = logging.getLogger(__name__)
+
+#: The gate-claim status write's admissible source statuses, DERIVED from the
+#: lifecycle transition table (FAR-2705): the sources of the ``claim_gate``
+#: edges that land in ``claimed``. A source without a declared edge can never be
+#: written, so the table — not a hand-written literal — decides.
+_GATE_CLAIM_TO_CLAIMED_ALLOWED_FROM: frozenset[str] = frozenset(transition.from_status for transition in transitions_for_action(ACTION_CLAIM_GATE) if transition.to_status == STATUS_CLAIMED and transition.from_status is not None)
 
 
 def _build_resume_executor(engine: AsyncEngine) -> PipelineExecutor:
@@ -426,6 +440,53 @@ def _capacity_deferred_response(run_id: uuid.UUID, action: str) -> dict[str, str
     """
     logger.info("hitl.resume_capacity_deferred action=%s run=%s", action, run_id)
     return {"status": "queued", "run_id": str(run_id)}
+
+
+def _pipeline_capacity_conflict_detail(admission: GateClaimAdmission, action: str) -> str:
+    """The ONE 409 detail for a capacity-refused HITL gate action.
+
+    The claim route and every approval path (which evaluate the decision's
+    resume capacity BEFORE recording the decision, FAR-2705) share this status,
+    problem type and detail shape, so the operator sees the same attributable
+    conflict on both entry points and no route can invent a different one.
+
+    ``action`` only selects the retry guidance: a refused CLAIM leaves the gate
+    open for another claim; a refused DECISION writes nothing, so the reviewer
+    retries the decision once a slot frees. Both say the run is still parked
+    with its gate undecided — the state the transaction rollback guarantees.
+    """
+    retry = "claim it again once a slot frees." if action == GATE_ACTION_CLAIM else "the decision was not recorded — retry once a slot frees."
+    return f"Pipeline is at its concurrency limit ({admission.used}/{admission.limit} run slots in use); the review is still open — {retry}"
+
+
+def _raise_pipeline_capacity_conflict(admission: GateClaimAdmission, action: str) -> NoReturn:
+    """Raise :func:`_pipeline_capacity_conflict_detail` as the shared 409."""
+    raise ProblemException(
+        ProblemType.CONFLICT,
+        detail=_pipeline_capacity_conflict_detail(admission, action),
+    )
+
+
+async def _admit_gate_action(
+    session: AsyncSession,
+    principal: TenantPrincipal,
+    run_id: uuid.UUID,
+    action: str,
+) -> None:
+    """Refuse *action* with the shared 409 when it would over-admit the pipeline.
+
+    Runs INSIDE the caller's transaction, BEFORE the claim or the decision is
+    written, so a refusal rolls back to the untouched HITL state — the run stays
+    parked/awaiting and its gate stays open/undecided.
+    """
+    admission = await evaluate_gate_claim_admission(
+        session,
+        run_id=run_id,
+        org_id=principal.organisation_id,
+        action=action,
+    )
+    if not admission.allowed:
+        _raise_pipeline_capacity_conflict(admission, action)
 
 
 def _client_type(principal: TenantPrincipal) -> str:
@@ -801,6 +862,18 @@ async def claim_review(
                 # on claim exactly like on the decision routes. The check
                 # short-circuits browser JWTs before writing anything.
                 await _enforce_human_only_gate(session, principal, run_id, review_id, "claim")
+                # FAR-2705: a claim that moves an awaiting_human run to
+                # ``claimed`` acquires a PIPELINE execution slot (the committed
+                # decision resumes straight into execution), so the claim is
+                # capacity-admitted through the SAME production decision the
+                # run-lifecycle state machine drives. At cap the claim is
+                # refused (409) and NOTHING is written: the transaction rolls
+                # back, the run stays ``awaiting_human`` and its gate stays open
+                # for a later claim once a slot frees. Without this check a
+                # reviewer claiming a gate could push the pipeline past its
+                # ``max_concurrent_runs`` cap (reproduced at cap 2 with three
+                # capacity-holding runs).
+                await _admit_gate_action(session, principal, run_id, GATE_ACTION_CLAIM)
                 gate = await mgr.claim(
                     session,
                     run_id=run_id,
@@ -849,8 +922,8 @@ async def claim_review(
                 session,
                 run_id,
                 principal.organisation_id,
-                target_status="claimed",
-                allowed_from=frozenset({"awaiting_human"}),
+                target_status=STATUS_CLAIMED,
+                allowed_from=_GATE_CLAIM_TO_CLAIMED_ALLOWED_FROM,
             )
     except ProgrammingError as exc:
         logger.exception(_CODE_HITL_CLAIM_REVIEW)
@@ -977,6 +1050,7 @@ async def _run_hitl_manager(
     answer: dict[str, Any] | None = None,
     validate_answer: bool = False,
     require_answer: bool = False,
+    admit_capacity: bool = False,
     **call_kwargs: Any,
 ) -> Any:
     """Open a tenant-scoped transaction and invoke a HITLManager decision method.
@@ -1009,6 +1083,18 @@ async def _run_hitl_manager(
     both require a declared choice to be answered), and it IMPLIES
     ``validate_answer`` — see the note directly below: an enforcement
     flag must never be able to silently switch its own enforcement off.
+
+    ``admit_capacity`` (FAR-2705): the pipeline-capacity admission for the
+    resume this decision triggers (``action=GATE_ACTION_RESUME``), evaluated
+    inside this transaction AFTER the human-only/answer guards and BEFORE the
+    decision is written. The approval paths set it; a refusal raises the shared
+    409 and rolls the transaction back, so the gate stays UNDECIDED and the run
+    stays parked. Without it a reviewer could claim a ``hitl_parked`` run (a
+    claim takes no slot) and approve it at cap: the decision un-parks the run
+    and its resume takes a third capacity-holding slot. Reject does not set it
+    (a rejection may terminate the run and must not be bounced by capacity);
+    its slot-taking resume is still gated at the resume write, where a denial
+    defers the resume rather than discarding the committed decision.
     """
     audit_action = action or mgr_method
     # FAR-907: ``require_answer`` is an ENFORCEMENT flag, so it must never be
@@ -1036,6 +1122,13 @@ async def _run_hitl_manager(
                 audit_action=audit_action,
                 call_kwargs=call_kwargs,
             )
+            if admit_capacity:
+                # FAR-2705: the resume this decision triggers acquires a
+                # PIPELINE slot, so it is admitted BEFORE the decision is
+                # recorded. A refusal raises the shared 409 here, inside the
+                # decision transaction: nothing is written and the gate stays
+                # undecided for a later approval once a slot frees.
+                await _admit_gate_action(session, principal, run_id, GATE_ACTION_RESUME)
             return await _invoke_hitl_manager(
                 mgr,
                 session,
@@ -1137,6 +1230,9 @@ async def approve_review(
         answer=req.answer,
         validate_answer=True,
         require_answer=True,
+        # FAR-2705: the committed approval resumes the graph, which takes a
+        # PIPELINE slot — admit it BEFORE the decision is recorded.
+        admit_capacity=True,
     )
 
     try:
@@ -1230,6 +1326,8 @@ async def approve_review_with_modification(
         answer=req.answer,
         validate_answer=True,
         require_answer=True,
+        # FAR-2705: admit the resume's PIPELINE slot BEFORE the decision commits.
+        admit_capacity=True,
     )
 
     try:
@@ -1328,6 +1426,15 @@ async def reject_review(
             resume_data=resume_data,
             check_sandbox_capacity=False,
         )
+    except SandboxCapacityExceededError:
+        # FAR-2705: the reject path is NOT pre-decision capacity-admitted (a
+        # rejection must never be bounced off the gate by a capacity limit — it
+        # may terminate the run and take no slot at all). The resume write is
+        # still gated, so a reject whose resume WOULD take a pipeline slot at
+        # cap lands here: the decision is already committed, the resume
+        # transaction rolled back, and dispatcher_reconcile's F6a leg retries it
+        # once a slot frees — the same queued-success contract as approve.
+        return _capacity_deferred_response(run_id, "reject")
     except Exception as exc:
         logger.exception("hitl.reject_review.resume_failed")
         raise HTTPException(
@@ -1394,6 +1501,8 @@ async def deliver_manual_output(
         output=req.output,
         decision_payload=resume_data,
         client_type=_client_type(principal),
+        # FAR-2705: admit the resume's PIPELINE slot BEFORE the decision commits.
+        admit_capacity=True,
     )
 
     try:
@@ -1461,6 +1570,8 @@ async def submit_manual_output(
         claim_token=req.claim_token,
         decision_payload=resume_data,
         client_type=_client_type(principal),
+        # FAR-2705: admit the resume's PIPELINE slot BEFORE the decision commits.
+        admit_capacity=True,
     )
 
     try:
@@ -1568,14 +1679,14 @@ async def _load_pending_run_data(
     # were misconfigured.
     run = await get_run(session, run_id, organisation_id=principal.organisation_id)
     if run is None:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Run not found")
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=MSG_RUN_NOT_FOUND)
 
     viewer_account_id = _viewer_account_scope_id(principal)
     if viewer_account_id is not None and not await viewer_run_scope_visible(session, run_id, viewer_account_id):
         # Mirror the MCP ``get_hitl_review`` not-found mapping: the unclamped
         # existence check above would otherwise answer 200-with-empty-gates for
         # a foreign team-private run, i.e. a cross-team run-existence oracle.
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Run not found")
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=MSG_RUN_NOT_FOUND)
 
     gate_stmt = select(HitlClaim).where(
         HitlClaim.run_id == run_id,
@@ -1798,6 +1909,7 @@ async def list_org_reviews(
     mirrors the repo's standard list convention (items/total/page/page_size,
     as the runs list uses) with the existing ``ReviewResponse`` items.
     """
+    validate_page(page)
     decision_filters = _review_decision_filters(status_filter)
 
     # Pending-work fence (FAR-612/FAR-604): the undecided family must match

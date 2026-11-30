@@ -22,24 +22,21 @@
             {{ $t('components.DismissDialog.dismiss_choice_description') }}
           </p>
         </div>
-        <div class="mt-3 flex flex-col gap-2">
-          <label for="dismissdialog-radio-self" class="flex items-center gap-2 text-sm">
-            <input id="dismissdialog-radio-self" type="radio" v-model="selectedScope" value="self" />
-            {{ $t('components.DismissDialog.dismiss_for_me') }}
-          </label>
-          <label v-if="canDismissAtScope" for="dismissdialog-radio-scope" class="flex items-center gap-2 text-sm">
-            <input id="dismissdialog-radio-scope" type="radio" v-model="selectedScope" value="scope" />
-            {{ scopeLabel }}
-          </label>
-        </div>
+        <RadioGroup
+          v-model="selectedScope"
+          name="dismiss-dialog-scope"
+          :aria-label="$t('components.DismissDialog.dismiss_this_notification')"
+          :options="scopeOptions"
+          class="mt-3 flex flex-col gap-2"
+          option-class="flex items-center gap-2 text-sm"
+        />
         <div class="mt-4 flex justify-end gap-2">
-          <button
+          <Button variant="secondary"
             type="button"
-            class="rounded-md border px-3 py-1.5 text-sm font-medium text-muted-foreground hover:bg-muted transition-colors"
             @click="$emit('update:modelValue', false)"
           >
             {{ $t('common.cancel') }}
-          </button>
+          </Button>
           <Button type="button" @click="onConfirm">
             {{ $t('components.DismissDialog.dismiss') }}
           </Button>
@@ -52,7 +49,8 @@
 <script setup lang="ts">
 import { ref, computed, watch, nextTick } from "vue";
 import { useI18n } from "vue-i18n";
-import Button from 'primevue/button'
+import Button from './ui/Button.vue'
+import RadioGroup from './ui/RadioGroup.vue'
 
 const { t } = useI18n();
 
@@ -82,6 +80,16 @@ const scopeLabel = computed(() => {
     user: t('components.DismissDialog.dismiss_for_everyone'),
   };
   return labels[props.notification.scope] || t('components.DismissDialog.dismiss_for_everyone');
+});
+
+const scopeOptions = computed(() => {
+  const options: { value: 'self' | 'scope'; label: string; id: string }[] = [
+    { value: 'self', label: t('components.DismissDialog.dismiss_for_me'), id: 'dismissdialog-radio-self' },
+  ];
+  if (canDismissAtScope.value) {
+    options.push({ value: 'scope', label: scopeLabel.value, id: 'dismissdialog-radio-scope' });
+  }
+  return options;
 });
 
 function positionPanel() {

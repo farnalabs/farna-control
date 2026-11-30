@@ -22,7 +22,7 @@ from tests.helpers.tier1b_backends import (
     ssrf_loopback_consent,  # noqa: F401 — imported fixture, autouse via module namespace
 )
 
-pytestmark = pytest.mark.integration
+pytestmark = [pytest.mark.integration, pytest.mark.transport_allow_live_http]
 
 QWEN_05B_REPO_ID = "Qwen/Qwen2.5-0.5B-Instruct"
 

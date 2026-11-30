@@ -7,12 +7,15 @@
     heading-level="h2"
   >
     <div class="space-y-5">
-    <p
-      class="rounded-lg border border-warning/40 bg-warning/10 p-3 text-sm"
+    <Notice
+      variant="warning"
+      :icon="false"
+      padding="sm"
+      class="text-sm"
       data-testid="determination-comparison-not-activated"
     >
       {{ $t('views.DeterminationView.comparison_not_activated') }}
-    </p>
+    </Notice>
 
     <section class="rounded-lg border p-3 space-y-2" data-testid="determination-comparison-baseline">
       <h3 class="text-sm font-medium">{{ $t('views.DeterminationView.comparison_baseline_title') }}</h3>
@@ -43,33 +46,32 @@
     </section>
 
     <div class="flex flex-wrap gap-2">
-      <button
+      <Button
         type="button"
-        class="rounded-md border px-3 py-2 text-sm font-medium disabled:opacity-60"
         :disabled="!target"
         data-testid="determination-comparison-hold"
         @click="emit('hold')"
+        variant="secondary"
       >
         {{ baseline ? $t('views.DeterminationView.comparison_replace') : $t('views.DeterminationView.comparison_hold') }}
-      </button>
-      <button
+      </Button>
+      <Button
         type="button"
-        class="rounded-md border px-3 py-2 text-sm font-medium disabled:opacity-60"
         :disabled="!baseline"
         data-testid="determination-comparison-clear"
         @click="emit('clear')"
+        variant="secondary"
       >
         {{ $t('views.DeterminationView.comparison_clear') }}
-      </button>
-      <button
+      </Button>
+      <Button
         type="button"
-        class="rounded-md bg-primary px-3 py-2 text-sm font-medium text-primary-foreground disabled:opacity-60"
         :disabled="!baseline || !target || loading"
         data-testid="determination-comparison-run"
         @click="emit('compare')"
       >
         {{ loading ? $t('views.DeterminationView.comparison_running') : $t('views.DeterminationView.comparison_run') }}
-      </button>
+      </Button>
     </div>
 
     <p class="text-xs text-muted-foreground">
@@ -89,16 +91,14 @@
       <span>{{ $t('views.DeterminationView.comparison_loading') }}</span>
     </div>
 
-    <div
+    <ErrorAlert
       v-else-if="error"
-      role="alert"
-      aria-live="assertive"
-      class="rounded-lg border border-destructive/50 bg-destructive/10 p-3 text-destructive-text"
+      compact
       data-testid="determination-comparison-error"
     >
       <p class="text-sm font-medium">{{ $t('views.DeterminationView.comparison_failed') }}</p>
       <p class="text-sm">{{ error }}</p>
-    </div>
+    </ErrorAlert>
 
     <p
       v-else-if="!comparison"
@@ -149,13 +149,16 @@
         </article>
       </section>
 
-      <p
+      <Notice
         v-if="isEmpty"
-        class="rounded-lg border border-success/40 bg-success/5 p-3 text-sm"
+        variant="success"
+        :icon="false"
+        padding="sm"
+        class="text-sm"
         data-testid="determination-comparison-identical"
       >
         {{ $t('views.DeterminationView.comparison_identical') }}
-      </p>
+      </Notice>
 
       <template v-else>
         <section class="space-y-2" data-testid="determination-comparison-behaviour">
@@ -417,6 +420,9 @@
 import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
 import LoadingSpinner from '../shared/LoadingSpinner.vue'
+import Button from '../ui/Button.vue'
+import ErrorAlert from '../shared/ErrorAlert.vue'
+import Notice from '../shared/Notice.vue'
 import DataCard from '../ui/DataCard.vue'
 import DeterminationComparisonProvenance from './DeterminationComparisonProvenance.vue'
 import { confidenceBadgeClass } from './confidencePresentation'

@@ -3,7 +3,9 @@ import { ref, computed, onMounted, nextTick } from "vue";
 import { useRouter } from "vue-router";
 import { useApi } from "../../../composables/useApi";
 import type { ParameterPort } from "../../../types/pipeline";
-import Button from 'primevue/button'
+import Button from '../../ui/Button.vue'
+import Field from '../../ui/Field.vue'
+import Input from '../../ui/Input.vue'
 import ErrorAlert from '../../shared/ErrorAlert.vue'
 import { formatApiError } from "../../../lib/api/formatError";
 
@@ -149,9 +151,9 @@ function closeDialog() {
             class="flex h-7 w-7 items-center justify-center rounded-full text-xs font-medium"
             :class="
               step === s.num
-                ? 'bg-indigo-600 text-white'
+                ? 'bg-action-build text-white'
                 : step > s.num
-                  ? 'bg-green-700 text-white'
+                  ? 'bg-success text-white'
                   : 'bg-muted text-muted-foreground'
             "
           >
@@ -176,14 +178,16 @@ function closeDialog() {
         <p class="text-sm text-muted-foreground">
           Give your composite template a name and description.
         </p>
-        <div>
-          <label for="publishcompositeflow-field-3" class="mb-1 block text-sm font-medium">{{ $t('components.pipeline.composite.PortDefinitionPanel.name') }}</label>
-          <input id="publishcompositeflow-field-3"
+        <Field
+          id="publishcompositeflow-field-3"
+          :label="$t('components.pipeline.composite.PortDefinitionPanel.name')"
+        >
+          <Input
             v-model="name"
             class="w-full rounded-lg border border-input bg-background px-3 py-2 text-sm"
             :placeholder="$t('components.pipeline.composite.PublishCompositeFlow.code_review_assistant')"
           />
-        </div>
+        </Field>
         <div>
           <label for="publishcompositeflow-field-2" class="mb-1 block text-sm font-medium">{{ $t('components.pipeline.composite.PublishCompositeFlow.description') }}</label>
           <textarea id="publishcompositeflow-field-2"
@@ -232,7 +236,7 @@ function closeDialog() {
           >
             {{ port.description }}
           </p>
-          <code class="mt-1 block text-[10px] text-indigo-400">{{
+          <code class="mt-1 block text-[10px] text-node-port-soft">{{
             portRef(port)
           }}</code>
         </div>
@@ -244,14 +248,16 @@ function closeDialog() {
           Set the version for this composite template. Semantic versioning
           recommended.
         </p>
-        <div>
-          <label for="publishcompositeflow-field-1" class="mb-1 block text-sm font-medium">{{ $t('components.pipeline.composite.PublishCompositeFlow.version') }}</label>
-          <input id="publishcompositeflow-field-1"
+        <Field
+          id="publishcompositeflow-field-1"
+          :label="$t('components.pipeline.composite.PublishCompositeFlow.version')"
+        >
+          <Input
             v-model="version"
             class="w-full rounded-lg border border-input bg-background px-3 py-2 text-sm font-mono"
             placeholder="1.0.0"
           />
-        </div>
+        </Field>
       </div>
 
       <!-- Step 4: Confirm -->
@@ -285,14 +291,14 @@ function closeDialog() {
       <!-- Success -->
       <div v-if="success" class="space-y-4">
         <div
-          class="flex items-center gap-3 rounded-lg border border-green-600/30 bg-green-600/10 p-4"
+          class="flex items-center gap-3 rounded-lg border border-success/30 bg-success/10 p-4"
         >
           <span
-            class="flex h-8 w-8 items-center justify-center rounded-full bg-green-700 text-lg font-bold text-white"
+            class="flex h-8 w-8 items-center justify-center rounded-full bg-success text-lg font-bold text-white"
             >✓</span
           >
           <div>
-            <p class="text-sm font-medium text-green-700 dark:text-green-300">
+            <p class="text-sm font-medium text-success-text">
               Published!
             </p>
             <p class="text-xs text-muted-foreground">
@@ -301,12 +307,12 @@ function closeDialog() {
           </div>
         </div>
         <div class="flex justify-end gap-2">
-          <button type="button"
-            class="rounded-lg border border-input bg-background px-4 py-2 text-sm hover:bg-accent"
+          <Button type="button"
             @click="emit('close')"
+            variant="secondary"
           >
             Stay Here
-          </button>
+          </Button>
           <Button @click="goToLibrary">
             Go to Library
           </Button>
@@ -319,21 +325,22 @@ function closeDialog() {
 
       <!-- Navigation -->
       <div v-if="!success" class="mt-6 flex justify-between">
-        <button type="button"
+        <Button type="button"
           v-if="step > 1"
-          class="rounded-lg border border-input bg-background px-4 py-2 text-sm hover:bg-accent"
           @click="prevStep"
+          variant="secondary"
         >
           Back
-        </button>
+        </Button>
         <div v-else />
-        <button type="button"
+        <Button type="button"
+          variant="action"
           :disabled="!canProceed || loading"
-          class="rounded-lg bg-indigo-600 px-4 py-2 text-sm font-medium text-white hover:bg-indigo-500 disabled:opacity-50"
+          class="rounded-lg px-4 py-2 text-sm font-medium disabled:opacity-50"
           @click="nextStep"
         >
           {{ primaryLabel }}
-        </button>
+        </Button>
       </div>
     </div>
   </dialog>

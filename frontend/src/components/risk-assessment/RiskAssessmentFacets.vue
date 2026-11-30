@@ -7,19 +7,18 @@
     <div class="space-y-4">
     <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
       <!-- Key Prefix Filter -->
-      <div>
-        <label for="risk-assessment-key-prefix" class="mb-1 block text-sm font-medium">
-          {{ $t('views.RiskAssessmentView.key_prefix_label') }}
-        </label>
-        <input
-          id="risk-assessment-key-prefix"
+      <Field
+        id="risk-assessment-key-prefix"
+        :label="$t('views.RiskAssessmentView.key_prefix_label')"
+      >
+        <Input
           v-model="localFilters.keyPrefix"
           type="text"
           placeholder="risk."
           class="w-full rounded-lg border border-input bg-background px-3 py-2 text-sm"
           data-testid="risk-assessment-key-prefix"
         />
-      </div>
+      </Field>
 
       <!-- Pipeline Filter -->
       <div>
@@ -86,17 +85,25 @@
         <p v-if="facetDegraded" class="mt-1 text-xs text-warning-text" data-testid="risk-assessment-facet-degraded-note">
           {{ $t('views.RiskAssessmentView.facet_degraded_note') }}
         </p>
-        <div v-if="pipelinesError" class="mt-1 flex items-center gap-2 text-xs text-destructive-text" data-testid="risk-assessment-pipelines-error">
+        <ErrorAlert
+          v-if="pipelinesError"
+          compact
+          class="mt-1"
+          data-testid="risk-assessment-pipelines-error"
+        >
           <span data-testid="risk-assessment-pipelines-error-message">{{ pipelinesError }}</span>
-          <button
-            type="button"
-            class="underline"
-            data-testid="risk-assessment-pipelines-retry"
-            @click="retryPipelines"
-          >
-            {{ $t('components.ErrorAlert.retry') }}
-          </button>
-        </div>
+          <template #actions>
+            <Button
+              type="button"
+              class="underline"
+              data-testid="risk-assessment-pipelines-retry"
+              @click="retryPipelines"
+              variant="link" size="sm"
+            >
+              {{ $t('components.ErrorAlert.retry') }}
+            </Button>
+          </template>
+        </ErrorAlert>
       </div>
     </div>
 
@@ -127,7 +134,10 @@ import { computed, reactive, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import Button from 'primevue/button'
 import AppSelect from '../shared/AppSelect.vue'
+import ErrorAlert from '../shared/ErrorAlert.vue'
 import DataCard from '../ui/DataCard.vue'
+import Field from '../ui/Field.vue'
+import Input from '../ui/Input.vue'
 import {
   RISK_ACTIONS,
   RISK_WINDOW_CHOICES,

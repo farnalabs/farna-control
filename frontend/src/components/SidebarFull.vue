@@ -6,8 +6,8 @@
         <!-- The name and tier badge stack: "Farna Control" plus a badge does not
              fit one row in the 256px sidebar, and the name must never wrap. -->
         <span class="flex min-w-0 flex-col items-start gap-1">
-          <h2 data-testid="sidebar-product-name" class="whitespace-nowrap text-lg font-bold leading-tight tracking-tight">{{ $t('components.AppLayout.modulo') }}</h2>
-          <Badge v-if="planStore.currentTier" data-testid="sidebar-tier-badge" severity="secondary" class="max-w-full truncate border border-border text-[10px] px-1.5 py-0 leading-none">
+          <span data-testid="sidebar-product-name" class="whitespace-nowrap text-lg font-bold leading-tight tracking-tight">{{ $t('components.AppLayout.modulo') }}</span>
+          <Badge v-if="planStore.currentTier" data-testid="sidebar-tier-badge" variant="neutral" class="max-w-full truncate border border-border text-[10px] px-1.5 py-0 leading-none">
             {{ planStore.getTierLabel(planStore.currentTier) }}
           </Badge>
         </span>
@@ -68,13 +68,13 @@
           <Sun v-if="isLight" class="h-3 w-3" aria-hidden="true" />
           <Moon v-else class="h-3 w-3" aria-hidden="true" />
         </span>
-        <input
+        <Checkbox
+          bare
           id="applayout-field-2"
-          type="checkbox"
           class="sr-only"
           :aria-label="$t('components.AppLayout.toggle_theme')"
-          @change="$emit('toggle-theme')"
-          :checked="isLight"
+          :model-value="isLight"
+          @update:model-value="$emit('toggle-theme')"
         />
       </label>
       <div class="flex-1" />
@@ -94,7 +94,8 @@
 
 <script setup lang="ts">
 import { usePlanStore } from "../stores/planStore";
-import Badge from "primevue/badge";
+import Badge from "./ui/Badge.vue";
+import Checkbox from "./ui/Checkbox.vue";
 import LogoMark from "./LogoMark.vue";
 import NotificationBell from "./NotificationBell.vue";
 import SidebarFooter from "./SidebarFooter.vue";

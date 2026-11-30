@@ -36,7 +36,8 @@
             <Button
               type="button"
               data-testid="variant-batch-back"
-              variant="outlined"
+              variant="primary"
+              :outlined="true"
               class="border border-input bg-background text-sm font-medium hover:bg-muted/50"
               @click="router.push('/variants/compare')"
             >
@@ -45,10 +46,10 @@
           </div>
         </div>
 
-        <output v-if="hasPartialResults" data-testid="variant-batch-partial" aria-labelledby="variant-batch-partial-label" class="rounded-lg border border-warning/40 bg-warning/10 px-4 py-3 text-sm text-warning-text">
+        <Notice v-if="hasPartialResults" variant="warning" live="polite" :icon="false" padding="none" aria-labelledby="variant-batch-partial-label" class="px-4 py-3 text-sm" data-testid="variant-batch-partial">
           <span class="sr-only" id="variant-batch-partial-label">{{ $t('views.variantBatch.aria_partial_results') }}</span>
           {{ $t('views.variantBatch.partialResults') }}
-        </output>
+        </Notice>
         <output v-if="batchFailed" data-testid="variant-batch-failed" aria-labelledby="variant-batch-failed-label" class="rounded-lg border border-destructive/40 bg-destructive/10 px-4 py-3 text-sm text-destructive-text">
           <span class="sr-only" id="variant-batch-failed-label">{{ $t('views.variantBatch.aria_batch_failed') }}</span>
           {{ $t('views.variantBatch.batchFailed') }}
@@ -139,35 +140,37 @@
             </div>
             <div v-if="tokenRows(run).length > 0" class="mb-3" data-testid="variant-batch-token-breakdown">
               <div class="mb-1 text-xs font-medium text-muted-foreground">{{ $t('views.variantBatch.tokensByNode') }}</div>
-              <table class="w-full text-left text-xs">
-                <thead>
-                  <tr class="border-b text-muted-foreground">
-                    <th class="py-1 pr-3 font-medium">{{ $t('views.variantBatch.node') }}</th>
-                    <th class="py-1 pr-3 text-right font-medium tabular-nums">{{ $t('views.variantBatch.inputTokens') }}</th>
-                    <th class="py-1 pr-3 text-right font-medium tabular-nums">{{ $t('views.variantBatch.outputTokens') }}</th>
-                    <th class="py-1 pr-3 text-right font-medium tabular-nums">{{ $t('views.variantBatch.totalTokens') }}</th>
-                    <th v-if="showCostColumn(run)" class="py-1 text-right font-medium tabular-nums">{{ $t('views.variantBatch.cost') }}</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  <tr v-for="row in tokenRows(run)" :key="row.node" class="border-b last:border-b-0">
-                    <td class="py-1 pr-3 font-mono text-[11px]">{{ row.node }}</td>
-                    <td class="py-1 pr-3 text-right tabular-nums">{{ row.input_tokens ?? '—' }}</td>
-                    <td class="py-1 pr-3 text-right tabular-nums">{{ row.output_tokens ?? '—' }}</td>
-                    <td class="py-1 pr-3 text-right font-medium tabular-nums">{{ row.total_tokens ?? '—' }}</td>
-                    <td v-if="showCostColumn(run)" class="py-1 text-right tabular-nums">{{ row.cost_usd !== null ? formatMoney(Number(row.cost_usd), currencyCode, 6) : '—' }}</td>
-                  </tr>
-                </tbody>
-                <tfoot v-if="run.total_tokens !== null">
-                  <tr class="border-t font-medium">
-                    <td class="py-1 pr-3">{{ $t('views.variantBatch.total') }}</td>
-                    <td class="py-1 pr-3" />
-                    <td class="py-1 pr-3" />
-                    <td class="py-1 pr-3 text-right tabular-nums">{{ run.total_tokens }}</td>
-                    <td v-if="showCostColumn(run)" class="py-1 text-right tabular-nums">{{ run.total_cost_usd != null ? formatMoney(Number(run.total_cost_usd), currencyCode, 6) : '—' }}</td>
-                  </tr>
-                </tfoot>
-              </table>
+              <div class="table-wrapper">
+                <table class="w-full text-left text-xs">
+                  <thead>
+                    <tr class="border-b text-muted-foreground">
+                      <th class="py-1 pr-3 font-medium">{{ $t('views.variantBatch.node') }}</th>
+                      <th class="py-1 pr-3 text-right font-medium tabular-nums">{{ $t('views.variantBatch.inputTokens') }}</th>
+                      <th class="py-1 pr-3 text-right font-medium tabular-nums">{{ $t('views.variantBatch.outputTokens') }}</th>
+                      <th class="py-1 pr-3 text-right font-medium tabular-nums">{{ $t('views.variantBatch.totalTokens') }}</th>
+                      <th v-if="showCostColumn(run)" class="py-1 text-right font-medium tabular-nums">{{ $t('views.variantBatch.cost') }}</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    <tr v-for="row in tokenRows(run)" :key="row.node" class="border-b last:border-b-0">
+                      <td class="py-1 pr-3 font-mono text-[11px]">{{ row.node }}</td>
+                      <td class="py-1 pr-3 text-right tabular-nums">{{ row.input_tokens ?? '—' }}</td>
+                      <td class="py-1 pr-3 text-right tabular-nums">{{ row.output_tokens ?? '—' }}</td>
+                      <td class="py-1 pr-3 text-right font-medium tabular-nums">{{ row.total_tokens ?? '—' }}</td>
+                      <td v-if="showCostColumn(run)" class="py-1 text-right tabular-nums">{{ row.cost_usd !== null ? formatMoney(Number(row.cost_usd), currencyCode, 6) : '—' }}</td>
+                    </tr>
+                  </tbody>
+                  <tfoot v-if="run.total_tokens !== null">
+                    <tr class="border-t font-medium">
+                      <td class="py-1 pr-3">{{ $t('views.variantBatch.total') }}</td>
+                      <td class="py-1 pr-3" />
+                      <td class="py-1 pr-3" />
+                      <td class="py-1 pr-3 text-right tabular-nums">{{ run.total_tokens }}</td>
+                      <td v-if="showCostColumn(run)" class="py-1 text-right tabular-nums">{{ run.total_cost_usd != null ? formatMoney(Number(run.total_cost_usd), currencyCode, 6) : '—' }}</td>
+                    </tr>
+                  </tfoot>
+                </table>
+              </div>
             </div>
             <div v-if="run.node_outputs" class="overflow-auto rounded border">
               <JsonViewer :data="run.node_outputs" :show-toolbar="false" :max-height="'16rem'" />
@@ -195,9 +198,7 @@
     <LoadingSpinner v-if="comparisonsLoading" />
     <ErrorAlert v-else-if="comparisonsError" :message="comparisonsError" :on-retry="loadComparisons" />
     <template v-else>
-      <div v-if="comparisons.length === 0" class="rounded-lg border bg-card p-8 text-center text-sm text-muted-foreground">
-        {{ $t('views.variantBatch.noComparisons') }}
-      </div>
+      <EmptyState v-if="comparisons.length === 0" :title="$t('views.variantBatch.noComparisons')" />
       <div v-else class="table-wrapper">
         <table class="w-full text-left text-sm">
           <thead>
@@ -248,9 +249,10 @@ import { useI18n } from 'vue-i18n'
 import { useRoute, useRouter } from 'vue-router'
 import LoadingSpinner from '../components/shared/LoadingSpinner.vue'
 import ErrorAlert from '../components/shared/ErrorAlert.vue'
+import Notice from '../components/shared/Notice.vue'
 import JsonViewer from '../components/shared/JsonViewer.vue'
 import PageHeader from '../components/shared/PageHeader.vue'
-import Button from 'primevue/button'
+import Button from '../components/ui/Button.vue'
 import EmptyState from '../components/shared/EmptyState.vue'
 import BaseCard from '../components/ui/BaseCard.vue'
 import CardHeader from '../components/ui/CardHeader.vue'
@@ -328,7 +330,7 @@ function statusBadgeClass(run: VariantBatchRun): string {
     return 'badge badge-status-destructive capitalize'
   }
   if (run.run_status === 'cancelled' || run.run_status === 'eval_failed') return 'badge badge-status-warning capitalize'
-  if (nonTerminalStatuses.has(run.run_status)) return 'badge badge-status-info capitalize'
+  if (nonTerminalStatuses.has(run.run_status)) return 'badge badge-status-primary capitalize'
   return 'badge badge-status-muted capitalize'
 }
 
@@ -342,7 +344,7 @@ function batchStatusBadgeClass(status: string): string {
   if (status === 'complete') return 'badge badge-status-success capitalize'
   if (status === 'failed') return 'badge badge-status-destructive capitalize'
   if (status === 'partial' || status === 'cancelled') return 'badge badge-status-warning capitalize'
-  if (status === 'running' || status === 'pending') return 'badge badge-status-info capitalize'
+  if (status === 'running' || status === 'pending') return 'badge badge-status-primary capitalize'
   return 'badge badge-status-muted capitalize'
 }
 

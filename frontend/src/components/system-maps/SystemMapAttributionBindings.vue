@@ -8,7 +8,7 @@
       <LoadingSpinner v-if="loading" />
     </div>
 
-    <div v-if="error" class="mt-3 rounded border border-destructive/40 bg-destructive/5 p-2 text-xs text-destructive" role="alert">{{ error }}</div>
+    <ErrorAlert v-if="error" compact class="mt-3" :message="error" :retryable="false" />
 
     <form v-if="!readOnly" class="mt-4 grid gap-3 md:grid-cols-4" @submit.prevent="createBinding">
       <div class="grid gap-1 text-xs">
@@ -81,13 +81,13 @@
           </template>
         </AppSelect>
       </div>
-      <button type="submit" class="rounded border px-3 py-1.5 text-xs hover:bg-accent disabled:opacity-50 md:col-start-4" :disabled="saving || !nodeKey || !pipelineId || (bindingKind === 'trigger' && !triggerId)" data-testid="system-map-binding-create">{{ $t('views.SystemMapDetailView.add_binding') }}</button>
+      <Button variant="secondary" size="sm" type="submit" class="text-xs md:col-start-4" :disabled="saving || !nodeKey || !pipelineId || (bindingKind === 'trigger' && !triggerId)" data-testid="system-map-binding-create">{{ $t('views.SystemMapDetailView.add_binding') }}</Button>
     </form>
 
     <ul v-if="bindings.length" class="mt-4 divide-y rounded border text-xs" data-testid="system-map-binding-list">
       <li v-for="binding in bindings" :key="binding.id" class="flex items-center justify-between gap-3 p-2">
         <span>{{ binding.binding_kind }} · {{ binding.node_key }} · {{ binding.pipeline_id }}<span v-if="binding.trigger_id"> · {{ binding.trigger_id }}</span></span>
-        <button v-if="!readOnly" type="button" class="rounded px-2 py-1 text-destructive hover:bg-destructive/10 disabled:opacity-50" :disabled="saving" :data-testid="`system-map-binding-delete-${binding.id}`" @click="removeBinding(binding.id)">{{ $t('views.SystemMapDetailView.remove') }}</button>
+        <Button v-if="!readOnly" type="button" variant="danger-text" size="sm" class="rounded px-2 py-1 text-destructive hover:bg-destructive/10 disabled:opacity-50" :disabled="saving" :data-testid="`system-map-binding-delete-${binding.id}`" @click="removeBinding(binding.id)">{{ $t('views.SystemMapDetailView.remove') }}</Button>
       </li>
     </ul>
     <p v-else class="mt-4 text-xs text-muted-foreground" data-testid="system-map-binding-empty">{{ $t('views.SystemMapDetailView.no_attribution_bindings') }}</p>
@@ -99,7 +99,9 @@ import { computed, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import type { AttributionBinding, AttributionBindingCreate, SystemMapNode } from '../../stores/systemMaps'
 import { api } from '../../lib/api/client'
+import Button from '../ui/Button.vue'
 import LoadingSpinner from '../shared/LoadingSpinner.vue'
+import ErrorAlert from '../shared/ErrorAlert.vue'
 import AppSelect from '../shared/AppSelect.vue'
 
 interface Pipeline { id: string; name: string }

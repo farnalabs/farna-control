@@ -34,6 +34,11 @@ test_test_suite_quality.py EXCLUDED_PACKAGES an added package
 .trivyignore                                 an added entry
 .semgrepignore                               an added entry
 sonar-project.properties coverage.exclusions an added pattern
+read_credential_jwt_only_allowlist.txt       an added route, or a changed kind
+backend/tests/architecture/transport_policy_baseline.json
+                                             an added violation fingerprint
+backend/tests/architecture/contract_roundtrip_baseline.json
+                                             an added uncovered route
 ===========================================  ==================================
 
 Tightening any of them passes: a removed entry, a lowered count, a raised
@@ -62,6 +67,33 @@ group (or untangling a member) only removes pairs and passes. The message /
 constant value in an entry is deliberately not part of the comparison - the
 ratchet measures the extent of tolerated duplication, not its wording.
 
+The read-credential allowlist (``read_credential_jwt_only_allowlist.txt``,
+FAR-2727) is compared PER ENTRY, keyed by ``(method, path)`` - not per count. A
+count-only ratchet would let one route be swapped for another (remove A, add B)
+while the frozen total held, which is exactly the loosening that matters: an
+added route tolerates a read that does not accept an ``mk_`` key. The entry's
+``kind`` (``jwt_only`` or ``shared_secret``) describes which non-``mk_``
+credential the route trusts, so a KIND change on an existing route is reported
+as a loosening and needs a human decision: both kinds reject ``mk_`` keys, so
+neither direction is a tightening, and the "moved to ``jwt_only``" case is the
+one this guard exists to make visible. The freeform ``reason`` is documentation,
+not identity, so rewording it passes. The file header freezes the counts it was
+created with; the parser asserts ``jwt_only`` and ``shared_secret`` each equal
+the parsed entries of that kind (and so their sum equals the entry count) and
+that ``read routes total`` equals ``jwt_only + shared_secret + any_credential +
+public/exempt``. ``jwt_only`` and ``shared_secret`` are therefore pinned to the
+parsed entries: they cannot be edited on their own or alongside an added entry.
+``any_credential`` and ``public/exempt`` are human-recorded (only the four-way
+sum constrains them), so raising those two together with ``read routes total``
+still parses - they are a review invariant, not a derived count.
+
+The contract round-trip baseline (``contract_roundtrip_baseline.json``, FAR-2702)
+records the routes the integration test tolerates WITHOUT an executable
+round-trip case. It is compared as a set of ``"<method> <path>"`` route ids, so
+adding an uncovered route is a loosening: otherwise an agent could dodge the
+round-trip ratchet - which asks whether a PR that changed a route's handler has
+a case - by adding that route to the baseline. Removing one is a tightening.
+
 Base revision
 -------------
 The base is resolved once, in this order, and the choice is printed so a reader
@@ -69,37 +101,66 @@ can see what was compared:
 
 1. ``--base <rev>`` (explicit; used locally, e.g. ``--base origin/main``). An
    explicit rev that does not resolve is a hard failure - never a silent pass.
-2. ``RATCHET_BASE_REV`` in the environment (the workflow passes a push event's
-   ``github.event.before``, i.e. the previous main tip). An unresolvable hint
-   falls through: on a brand-new branch it is the all-zero SHA, which names no
-   commit.
-3. ``HEAD^`` when ``HEAD^2`` exists - a pull_request checkout is the PR merge
-   commit, whose first parent is the base branch tip. No ``origin/<base>``
-   fetch is needed, which is why this comes before the ref lookup (see the
-   integration-test note in ``ci.yml``: ``actions/checkout`` does not always
-   create ``origin/<base>``).
-4. ``origin/$GITHUB_BASE_REF`` then ``$GITHUB_BASE_REF`` when
-   ``GITHUB_BASE_REF`` is set. If neither resolves the base is unreadable and
-   the guard FAILS CLOSED.
+2. ``origin/$GITHUB_BASE_REF`` then ``$GITHUB_BASE_REF``. ``GITHUB_BASE_REF`` is
+   the PR's target branch, so it names the base directly. This is AUTHORITATIVE
+   and comes before the push hint: whenever ``GITHUB_BASE_REF`` is set the
+   environment is describing a pull_request event, so the push-only
+   ``RATCHET_BASE_REV`` hint is ignored outright - correctness must not depend on
+   ``ci.yml`` blanking it. It also comes BEFORE ``HEAD^2``: when the PR base ref
+   WAS fetched (``fetch-depth: 0`` fetches ``refs/heads/*``), comparing against
+   the target branch is exact, whereas the merge-ref parent is a snapshot of main
+   taken when GitHub minted the merge commit. If neither candidate resolves we
+   fall through rather than abort - ``HEAD^2`` below is then the true base and
+   aborting would turn a fetch gap into a red PR.
+3. ``RATCHET_BASE_REV`` in the environment, when non-empty and resolvable, and
+   only when ``GITHUB_BASE_REF`` is unset. This is a PUSH-event hint: the
+   workflow passes ``github.event.before`` (the previous main tip), so a raise
+   buried mid-push is caught. On a pull_request event ``github.event.before`` is
+   the branch's own previous head, not a base, so the hint is never consulted
+   there. An unresolvable hint falls through (a brand-new branch's ``before`` is
+   the all-zero SHA, which names no commit).
+4. ``HEAD^`` when ``HEAD^2`` exists - a pull_request checkout is the PR merge
+   commit, whose first parent is the base branch tip. This is the real-CI path
+   when ``actions/checkout`` does not fetch ``origin/<base>`` (see the
+   integration-test note in ``ci.yml``).
 5. ``HEAD^`` - the previous commit. This is the documented non-PR fallback: a
    push to main compares the new tip against the commit before it, so a raised
-   baseline in the pushed commit is caught. With no parent commit at all the
-   guard FAILS CLOSED.
+   baseline in the pushed commit is caught.
+
+``ci.yml`` still blanks ``RATCHET_BASE_REV`` on a pull_request event. That is now
+belt-and-braces rather than load-bearing: rule 2 ignores the hint whenever
+``GITHUB_BASE_REF`` is set, so the resolver is correct even if the workflow
+passes a PR branch's ``before``. Do not "simplify" the workflow guard away - it
+keeps the two layers agreeing, and a workflow-contract test pins it.
+
+With none of the above resolvable the guard FAILS CLOSED.
 
 Fail-closed rules (an unreadable base must never look like a pass):
 
 * an explicit ``--base`` that does not resolve;
-* ``GITHUB_BASE_REF`` set but neither candidate ref resolves;
 * a git failure reading a ratchet at a base that does resolve;
-* a ratchet file missing from the working tree, or unparseable - the failure
+* a ratchet file missing from the WORKING TREE, or unparseable - the failure
   names the ratchet;
 * for the brand baseline, a malformed ``<path>\\t<count>`` line (no separator,
-  a non-integer count, a duplicate path).
+  a non-integer count, a duplicate path);
+* no base revision resolving at all.
 
-A ratchet file that does not exist at the base revision is the one legitimate
-"nothing to compare" case: it means this change introduces that ratchet, so the
-guard passes it with a loud notice. (Every ratchet exists on main today, so
-this branch is only reachable when a new ratchet is added.)
+Base versus working tree
+------------------------
+A BASE file that cannot be parsed (or whose frozen header disagrees with its
+entries) is NOT a defect in this change and must not block it: the base is
+simply unusable as a baseline, so no comparison is possible. The guard prints a
+loud WARNING naming the ratchet and the base revision and SKIPS that ratchet;
+every other ratchet is still compared and the run succeeds. This is the one
+asymmetry in an otherwise fail-closed guard, and it was added after a PR was
+blocked by a malformed header in its own merge-base (FAR-2699 follow-up). The
+WORKING TREE keeps failing closed: a malformed file being introduced by this
+change is exactly what a reviewer must see, so it is never skipped.
+
+A ratchet file that does not exist at the base revision is the one other
+legitimate "nothing to compare" case: it means this change introduces that
+ratchet, so the guard passes it with a loud notice. (Every ratchet exists on
+main today, so this branch is only reachable when a new ratchet is added.)
 
 Usage
 -----
@@ -112,7 +173,8 @@ Usage
     # Legacy single-ratchet mode (counted baseline only), exactly as before:
     python scripts/run_check_ratchet_baseline.py --baseline backend/tests/architecture/brand_consistency_baseline.txt
 
-Exit 0 clean, 1 loosened / unreadable / malformed.
+Exit 0 clean, or clean with a ratchet skipped because its BASE is unreadable
+(loud warning), 1 loosened / a malformed WORKING TREE / no resolvable base.
 """
 
 from __future__ import annotations
@@ -126,6 +188,7 @@ import shutil
 import subprocess
 import sys
 import tomllib
+from collections import Counter
 from collections.abc import Callable
 from dataclasses import dataclass
 from itertools import combinations
@@ -144,6 +207,9 @@ _PARENT_REV = "HEAD^"
 _ARCH = "backend/tests/architecture"
 
 _PYPROJECT_TOML = "backend/pyproject.toml"
+
+#: The shrink-only read-credential allowlist introduced by FAR-2727.
+_READ_CREDENTIAL_ALLOWLIST = "backend/tests/unit/api/read_credential_jwt_only_allowlist.txt"
 
 _MISSING = object()
 
@@ -203,30 +269,60 @@ def _rev_exists(repo_root: Path, rev: str) -> bool:
 
 
 def _resolve_base(repo_root: Path, explicit: str | None) -> tuple[str, str]:
-    """Return ``(rev, why)`` for the revision the ratchets are compared against."""
+    """Return ``(rev, why)`` for the revision the ratchets are compared against.
+
+    Order (and why it is this order):
+
+    1. ``--base`` - the caller asked for a specific revision; an explicit rev
+       that does not resolve is a hard failure, never a silent pass.
+    2. ``origin/$GITHUB_BASE_REF`` then ``$GITHUB_BASE_REF`` - the PR's target
+       branch. It is AUTHORITATIVE: whenever ``GITHUB_BASE_REF`` is set the
+       environment describes a pull_request event, so the push-only
+       ``RATCHET_BASE_REV`` hint is ignored outright. It also beats ``HEAD^2``
+       because it is the branch itself rather than a snapshot of it; a fetch gap
+       falls through instead of aborting, because ``HEAD^2`` below is then the
+       true base.
+    3. ``RATCHET_BASE_REV`` - a PUSH-only hint (``github.event.before``, the
+       previous main tip), consulted only when ``GITHUB_BASE_REF`` is unset. On a
+       pull_request event ``before`` is the branch's own previous head, so the
+       hint is never used there.
+    4. ``HEAD^2``'s first parent - the pull_request merge-ref checkout, whose
+       parent is the base-branch tip even when no ``origin/<base>`` was fetched.
+    5. ``HEAD^`` - the documented non-PR fallback (previous commit).
+
+    Note this is deliberately NOT ``HEAD^`` while a PR base is knowable: that
+    compares a PR against its own previous commit, which makes the verdict
+    meaningless and can flag a change the PR never made.
+    """
     if explicit:
         if not _rev_exists(repo_root, explicit):
             raise RatchetError(f"--base {explicit!r} does not resolve to a commit in this repository; refusing to pass with an unreadable base")
         return explicit, "explicit --base"
 
-    hint = os.environ.get(BASE_ENV_VAR, "").strip()
-    if hint and _rev_exists(repo_root, hint):
-        return hint, f"{BASE_ENV_VAR} (push event's previous tip)"
-
-    if _rev_exists(repo_root, "HEAD^2"):
-        return _PARENT_REV, "HEAD^ (first parent of the PR merge commit)"
-
+    # GITHUB_BASE_REF is authoritative. It is set only on a pull_request event,
+    # where the push-only RATCHET_BASE_REV hint would be the branch's own
+    # previous head (never a base), so the hint is ignored outright whenever it
+    # is present - correctness must not depend on ci.yml blanking the hint.
     base_ref = os.environ.get("GITHUB_BASE_REF", "").strip()
     if base_ref:
         for candidate in (f"origin/{base_ref}", base_ref):
             if _rev_exists(repo_root, candidate):
-                return candidate, f"{candidate} (GITHUB_BASE_REF)"
-        raise RatchetError(f"GITHUB_BASE_REF={base_ref!r} is set but neither 'origin/{base_ref}' nor '{base_ref}' resolves; refusing to pass with an unreadable base")
+                return candidate, f"{candidate} (GITHUB_BASE_REF, the pull request's target branch)"
+        # Neither candidate resolves (a depth-1 checkout can omit both): fall
+        # through to the merge-ref parent, which IS the base branch tip. Aborting
+        # here would turn a fetch gap into a red PR on an otherwise valid change.
+
+    hint = os.environ.get(BASE_ENV_VAR, "").strip()
+    if not base_ref and hint and _rev_exists(repo_root, hint):
+        return hint, f"{BASE_ENV_VAR} (push event's previous tip)"
+
+    if _rev_exists(repo_root, "HEAD^2"):
+        return _PARENT_REV, "HEAD^ (first parent of the PR merge commit; origin/<base> was not fetched)"
 
     if _rev_exists(repo_root, _PARENT_REV):
         return _PARENT_REV, "HEAD^ (previous commit; no pull-request base available)"
 
-    raise RatchetError("no base revision could be resolved (no --base, no usable RATCHET_BASE_REV, no PR merge commit, no GITHUB_BASE_REF, and HEAD has no parent); refusing to pass with an unreadable base")
+    raise RatchetError("no base revision could be resolved (no --base, no usable RATCHET_BASE_REV, no GITHUB_BASE_REF ref, no PR merge commit, and HEAD has no parent); refusing to pass with an unreadable base")
 
 
 def parse_baseline(text: str, *, source: str) -> dict[str, int]:
@@ -694,6 +790,171 @@ def _parse_sonar_coverage_exclusions(text: str, source: str) -> frozenset[str]:
     return found
 
 
+_COMPLEXITY_BUDGET_DIMENSIONS = frozenset({"lines", "maxFunctionComplexity"})
+
+
+def _parse_complexity_budget(text: str, source: str) -> dict[str, dict[str, int]]:
+    """The frontend complexity budget: ``path -> {dimension: allowance}``.
+
+    Mirrors the shape validated by ``frontend/complexity-budget.json``'s own
+    spec so a hand-edited budget the gate would reject is also rejected here.
+    """
+    try:
+        raw = json.loads(text)
+    except json.JSONDecodeError as exc:
+        raise RatchetError(f"{source}: not valid JSON: {exc}") from exc
+    if not isinstance(raw, dict):
+        raise RatchetError(f"{source}: must be a JSON object keyed by repo-relative path")
+    budget: dict[str, dict[str, int]] = {}
+    for path, entry in raw.items():
+        if not isinstance(path, str) or not path.startswith("frontend/src/"):
+            raise RatchetError(f"{source}: entry key {path!r} must be a repo-relative path under frontend/src/")
+        if not isinstance(entry, dict) or not entry:
+            raise RatchetError(f"{source}: entry {path!r} must be a non-empty object")
+        unknown = set(entry) - _COMPLEXITY_BUDGET_DIMENSIONS
+        if unknown:
+            raise RatchetError(f"{source}: entry {path!r} has unknown key(s): {sorted(unknown)}")
+        pinned: dict[str, int] = {}
+        for dimension, value in entry.items():
+            if not isinstance(value, int) or isinstance(value, bool) or value < 1:
+                raise RatchetError(f"{source}: entry {path!r}.{dimension} must be a positive integer")
+            pinned[dimension] = value
+        budget[path] = pinned
+    return budget
+
+
+_READ_CREDENTIAL_KINDS = frozenset({"jwt_only", "shared_secret"})
+
+#: Fields the read-credential allowlist header freezes. Each appears once.
+_READ_CREDENTIAL_COUNT_FIELDS = (
+    "read routes total",
+    "jwt_only",
+    "shared_secret",
+    "any_credential",
+    "public/exempt",
+)
+
+
+@dataclass(frozen=True)
+class ReadCredentialAllowlist:
+    """Parsed read-credential allowlist: ``(method, path) -> kind`` and header counts."""
+
+    entries: dict[tuple[str, str], str]
+    counts: dict[str, int]
+
+
+def _parse_transport_policy_violations(text: str, source: str) -> frozenset[tuple[str, str, str]]:
+    """The ``(nodeid, kind, fingerprint)`` identities a strict-policy baseline records.
+
+    Comparing identities rather than per-node counts is what stops one closed
+    hole being re-opened by editing a node's kind list: an added fingerprint is
+    an added tolerated violation. A removed one is a tightening and passes.
+    """
+    try:
+        payload = json.loads(text)
+    except json.JSONDecodeError as exc:
+        raise RatchetError(f"{source}: not valid JSON: {exc}") from exc
+    if not isinstance(payload, dict):
+        raise RatchetError(f"{source}: expected a JSON object")
+    violations = payload.get("violations")
+    if not isinstance(violations, dict):
+        raise RatchetError(f"{source}: 'violations' must be an object")
+    tokens: set[tuple[str, str, str]] = set()
+    for node, entries in violations.items():
+        if not isinstance(node, str) or not isinstance(entries, list):
+            raise RatchetError(f"{source}: malformed violations entry for {node!r}")
+        for entry in entries:
+            if not isinstance(entry, dict):
+                raise RatchetError(f"{source}: {node!r} entry {entry!r} is not an object (legacy kind-only entry)")
+            kind = entry.get("kind")
+            fingerprint = entry.get("fingerprint")
+            if not isinstance(kind, str) or not isinstance(fingerprint, str) or not fingerprint:
+                raise RatchetError(f"{source}: {node!r} entry {entry!r} needs a kind and a fingerprint")
+            tokens.add((node, kind, fingerprint))
+    return frozenset(tokens)
+
+
+def _parse_contract_roundtrip_uncovered_routes(text: str, source: str) -> frozenset[str]:
+    """The ``uncovered_routes`` set from the contract round-trip baseline.
+
+    Each entry is one ``"<method> <path>"`` route id the round-trip ratchet
+    tolerates *without* an executable case. The baseline is shrink-only: an
+    added route is a new tolerated gap (the ratchet that asks "did this PR
+    change a route's handler without a case?" would otherwise be dodged by
+    adding that route to the baseline), while removing one is a tightening.
+    Route ids are compared PER ENTRY, not per count - swapping one route for
+    another keeps the total constant and is exactly the loosening that matters.
+    """
+    try:
+        payload = json.loads(text)
+    except json.JSONDecodeError as exc:
+        raise RatchetError(f"{source}: not valid JSON: {exc}") from exc
+    if not isinstance(payload, dict):
+        raise RatchetError(f"{source}: expected a JSON object")
+    routes = payload.get("uncovered_routes")
+    if not isinstance(routes, list) or not all(isinstance(route, str) for route in routes):
+        raise RatchetError(f"{source}: 'uncovered_routes' must be a list of strings")
+    duplicates = sorted(route for route, count in Counter(routes).items() if count > 1)
+    if duplicates:
+        raise RatchetError(f"{source}: duplicate uncovered_routes entries: {duplicates}")
+    return frozenset(routes)
+
+
+def _read_credential_header_counts(text: str, source: str) -> dict[str, int]:
+    """The frozen counts from the ``#`` header block, exactly one of each."""
+    header = "\n".join(line for line in text.splitlines() if line.lstrip().startswith("#"))
+    counts: dict[str, int] = {}
+    for field in _READ_CREDENTIAL_COUNT_FIELDS:
+        matches = re.findall(rf"{re.escape(field)}:\s*(\d+)", header)
+        if len(matches) != 1:
+            raise RatchetError(f"{source}: frozen header needs exactly one '{field}: <int>', found {len(matches)}")
+        counts[field] = int(matches[0])
+    return counts
+
+
+def _assert_read_credential_counts(text: str, source: str, entries: dict[tuple[str, str], str]) -> dict[str, int]:
+    """Tie the header's frozen counts to the parsed entries (fail closed on drift)."""
+    counts = _read_credential_header_counts(text, source)
+    actual = {kind: sum(1 for entry_kind in entries.values() if entry_kind == kind) for kind in _READ_CREDENTIAL_KINDS}
+    for kind in sorted(_READ_CREDENTIAL_KINDS):
+        if actual[kind] != counts[kind]:
+            raise RatchetError(f"{source}: frozen header says {counts[kind]} {kind} entries, but the file declares {actual[kind]}")
+    four_way = counts["jwt_only"] + counts["shared_secret"] + counts["any_credential"] + counts["public/exempt"]
+    if four_way != counts["read routes total"]:
+        raise RatchetError(f"{source}: frozen header is inconsistent: read routes total {counts['read routes total']} != {four_way} (jwt_only + shared_secret + any_credential + public/exempt)")
+    return counts
+
+
+def _parse_read_credential_allowlist(text: str, source: str) -> ReadCredentialAllowlist:
+    """Parse ``kind<TAB>METHOD<TAB>path<TAB>reason`` lines plus the frozen counts.
+
+    One entry per route, keyed ``(method, path)``. The frozen header counts are
+    asserted against the entries here, so a number edited on its own (or to keep
+    pace with an added entry) cannot diverge from the file silently.
+    """
+    entries: dict[tuple[str, str], str] = {}
+    for lineno, raw in enumerate(text.splitlines(), start=1):
+        line = raw.strip()
+        if not line or line.startswith("#"):
+            continue
+        fields = [field.strip() for field in raw.split("\t")]
+        if len(fields) != 4:
+            raise RatchetError(f"{source}:{lineno}: expected 4 tab-separated fields, got {len(fields)}: {raw!r}")
+        kind, method, path, reason = fields
+        if kind not in _READ_CREDENTIAL_KINDS:
+            raise RatchetError(f"{source}:{lineno}: unknown credential kind {kind!r} (expected one of {sorted(_READ_CREDENTIAL_KINDS)}): {raw!r}")
+        if not method or not path:
+            raise RatchetError(f"{source}:{lineno}: entry needs a non-empty method and path: {raw!r}")
+        if not reason:
+            raise RatchetError(f"{source}:{lineno}: entry needs a reason: {raw!r}")
+        key = (method, path)
+        if key in entries:
+            raise RatchetError(f"{source}:{lineno}: duplicate allowlist entry for {method} {path}")
+        entries[key] = kind
+    counts = _assert_read_credential_counts(text, source, entries)
+    return ReadCredentialAllowlist(entries=entries, counts=counts)
+
+
 # ---------------------------------------------------------------------------
 # Loosening comparisons (direction is explicit in the function name)
 # ---------------------------------------------------------------------------
@@ -706,6 +967,41 @@ def _counted_loosenings(base: Any, current: Any) -> list[str]:
 
 def _added_set_loosenings(base: Any, current: Any) -> list[str]:
     return [f"ADDED {entry}" for entry in sorted(current - base)]
+
+
+def _complexity_budget_loosenings(base: dict[str, dict[str, int]], current: dict[str, dict[str, int]]) -> list[str]:
+    """The complexity budget may only shrink.
+
+    A loosening is a NEW entry (an allowance that did not exist before), a NEW
+    pinned dimension on an existing entry, or a RAISED value. Removals and
+    lowerings are tightenings. (New-file entries are dropped before this runs
+    for the ratchet guard; the writer refuses every add regardless.)
+    """
+    findings: list[str] = []
+    for path in sorted(current):
+        before = base.get(path)
+        if before is None:
+            findings.append(f"ADDED {path}: not in the base complexity budget")
+            continue
+        for dimension in sorted(current[path]):
+            value = current[path][dimension]
+            was = before.get(dimension)
+            if was is None:
+                findings.append(f"ADDED {path}.{dimension} = {value} (was ceiling-policed only)")
+            elif value > was:
+                findings.append(f"RAISED {path}.{dimension}: {value} > {was}")
+    return findings
+
+
+def _read_credential_loosenings(base: ReadCredentialAllowlist, current: ReadCredentialAllowlist) -> list[str]:
+    """An added route, or a changed kind on an existing route, is a loosening.
+
+    The reason text is deliberately not compared: it is documentation, not the
+    allowance. A removed route is a tightening and passes.
+    """
+    findings = [f"ADDED {current.entries[key]} {key[0]} {key[1]}: route not in the base allowlist (a new non-mk_ read is a loosening)" for key in sorted(current.entries.keys() - base.entries.keys())]
+    findings.extend(f"CHANGED {key[0]} {key[1]}: kind {base.entries[key]} -> {current.entries[key]} (a credential-surface change needs a human decision)" for key in sorted(base.entries.keys() & current.entries.keys()) if current.entries[key] != base.entries[key])
+    return findings
 
 
 def _lowered_floor_loosenings(base: dict[str, float], current: dict[str, float]) -> list[str]:
@@ -927,6 +1223,35 @@ RATCHETS: tuple[Ratchet, ...] = (
         _parse_sonar_coverage_exclusions,
         _added_set_loosenings,
     ),
+    Ratchet(
+        "complexity-budget",
+        "frontend/complexity-budget.json",
+        "frontend complexity allowances (add an entry/pin or raise a value = looser)",
+        _parse_complexity_budget,
+        _complexity_budget_loosenings,
+        allow_new_file_entries=True,
+    ),
+    Ratchet(
+        "read-credential-allowlist",
+        _READ_CREDENTIAL_ALLOWLIST,
+        "read routes exempt from mk_ capability (added route or changed kind = looser)",
+        _parse_read_credential_allowlist,
+        _read_credential_loosenings,
+    ),
+    Ratchet(
+        "transport-policy",
+        f"{_ARCH}/transport_policy_baseline.json",
+        "tolerated strict-transport violation fingerprints (add = looser)",
+        _parse_transport_policy_violations,
+        _added_set_loosenings,
+    ),
+    Ratchet(
+        "contract-roundtrip",
+        f"{_ARCH}/contract_roundtrip_baseline.json",
+        "routes tolerated without an executable contract round-trip (add = looser)",
+        _parse_contract_roundtrip_uncovered_routes,
+        _added_set_loosenings,
+    ),
 )
 
 
@@ -976,10 +1301,16 @@ def _run_counted(repo_root: Path, baseline_rel: str, explicit_base: str | None) 
                 file=sys.stderr,
             )
             return 0
-        base = parse_baseline(base_text, source=f"{baseline_rel}@{rev}")
     except RatchetError as exc:
         print(f"ratchet-baseline guard: FAILED CLOSED - {exc}", file=sys.stderr)
         return 1
+
+    try:
+        base = parse_baseline(base_text, source=f"{baseline_rel}@{rev}")
+    except RatchetError as exc:
+        _print_unreadable_base(baseline_rel, rev, why, exc)
+        print(f"ratchet-baseline guard: OK - {baseline_rel} skipped: no comparison is possible against an unreadable base.", file=sys.stderr)
+        return 0
 
     comparison_current = _without_new_file_entries(repo_root, rev, base, current)
     added, raised = compare(base, comparison_current)
@@ -994,6 +1325,69 @@ def _run_counted(repo_root: Path, baseline_rel: str, explicit_base: str | None) 
     return 0
 
 
+def _print_unreadable_base(ratchet_key: str, rev: str, why: str, exc: RatchetError) -> None:
+    """The base is unusable as a baseline: say so loudly and skip, never fail.
+
+    An unreadable WORKING TREE is a defect in this change and fails closed (see
+    the callers). An unreadable BASE is not this change's doing and cannot be
+    compared against, so the only honest behaviour is to skip that ratchet with
+    a warning that names it and the base revision.
+    """
+    print(
+        f"ratchet-baseline guard: WARNING - [{ratchet_key}] the base revision {rev} ({why}) "
+        f"cannot be read as a baseline: {exc}. SKIPPING this ratchet - an unreadable base "
+        "is not a comparison, and it is not a defect in this change. The working tree was "
+        "still checked for a malformed file, and every other ratchet is still compared.",
+        file=sys.stderr,
+    )
+
+
+def _check_ratchet(repo_root: Path, rev: str, why: str, ratchet: Ratchet) -> tuple[str, list[str]]:
+    """Classify one ratchet against the base, isolating its fail/skip branches.
+
+    Returns ``(status, findings)`` where status is one of ``"fatal"`` (already
+    reported; the caller must fail), ``"introduced"``, ``"skipped"``, ``"ok"``
+    or ``"loosened"``.
+    """
+    # A malformed WORKING-TREE file is this change's doing: fail closed.
+    try:
+        current = ratchet.parse(_read_working_tree(repo_root, ratchet.path), source=ratchet.path)
+    except RatchetError as exc:
+        print(f"ratchet-baseline guard: FAILED CLOSED - [{ratchet.key}] {ratchet.path}: {exc}", file=sys.stderr)
+        return "fatal", []
+
+    # A git failure reading a resolved base is a hard failure.
+    try:
+        base_text = read_baseline_at_rev(repo_root, rev, ratchet.path)
+    except RatchetError as exc:
+        print(f"ratchet-baseline guard: FAILED CLOSED - [{ratchet.key}] {ratchet.path}: {exc}", file=sys.stderr)
+        return "fatal", []
+
+    if base_text is None:
+        return "introduced", []
+
+    # A malformed BASE file is not this change's doing: warn and skip.
+    try:
+        base = ratchet.parse(base_text, source=f"{ratchet.path}@{rev}")
+    except RatchetError as exc:
+        _print_unreadable_base(ratchet.key, rev, why, exc)
+        return "skipped", []
+
+    try:
+        comparison_current = _without_new_file_entries(repo_root, rev, base, current) if ratchet.allow_new_file_entries else current
+        findings = ratchet.loosenings(base, comparison_current)
+    except RatchetError as exc:
+        # A working-tree-side comparison failure (e.g. an unclassified mypy
+        # option polarity) is the change's own defect: still fail closed.
+        print(f"ratchet-baseline guard: FAILED CLOSED - [{ratchet.key}] {ratchet.path}: {exc}", file=sys.stderr)
+        return "fatal", []
+
+    if findings:
+        return "loosened", findings
+    print(f"ratchet-baseline guard: OK - [{ratchet.key}] {ratchet.path} is not loosened against {rev}.", file=sys.stderr)
+    return "ok", []
+
+
 def _run_all(repo_root: Path, explicit_base: str | None) -> int:
     """Check every enabled ratchet against one base revision."""
     try:
@@ -1005,33 +1399,29 @@ def _run_all(repo_root: Path, explicit_base: str | None) -> int:
     print(f"ratchet-baseline guard: base revision {rev} ({why}); checking {len(RATCHETS)} ratchets.", file=sys.stderr)
     failures: list[tuple[Ratchet, list[str]]] = []
     introduced: list[Ratchet] = []
+    skipped: list[Ratchet] = []
 
     for ratchet in RATCHETS:
-        try:
-            current = ratchet.parse(_read_working_tree(repo_root, ratchet.path), source=ratchet.path)
-            base_text = read_baseline_at_rev(repo_root, rev, ratchet.path)
-            if base_text is None:
-                introduced.append(ratchet)
-                continue
-            base = ratchet.parse(base_text, source=f"{ratchet.path}@{rev}")
-            comparison_current = _without_new_file_entries(repo_root, rev, base, current) if ratchet.allow_new_file_entries else current
-            findings = ratchet.loosenings(base, comparison_current)
-        except RatchetError as exc:
-            print(f"ratchet-baseline guard: FAILED CLOSED - [{ratchet.key}] {ratchet.path}: {exc}", file=sys.stderr)
+        status, findings = _check_ratchet(repo_root, rev, why, ratchet)
+        if status == "fatal":
             return 1
-        if findings:
+        if status == "introduced":
+            introduced.append(ratchet)
+        elif status == "skipped":
+            skipped.append(ratchet)
+        elif status == "loosened":
             failures.append((ratchet, findings))
-        else:
-            print(f"ratchet-baseline guard: OK - [{ratchet.key}] {ratchet.path} is not loosened against {rev}.", file=sys.stderr)
 
     _print_introduced(introduced, rev)
+    _print_skipped(skipped, rev)
 
     if failures:
         _print_all_failures(failures, rev, why)
         return 1
 
+    skipped_note = f" ({len(skipped)} skipped: unreadable base)" if skipped else ""
     print(
-        f"ratchet-baseline guard: OK - none of the {len(RATCHETS)} ratchets is loosened against {rev} ({why}).",
+        f"ratchet-baseline guard: OK - none of the checked ratchets is loosened against {rev} ({why}){skipped_note}.",
         file=sys.stderr,
     )
     return 0
@@ -1041,6 +1431,14 @@ def _print_introduced(introduced: list[Ratchet], rev: str) -> None:
     for ratchet in introduced:
         print(
             f"ratchet-baseline guard: OK - [{ratchet.key}] {ratchet.path} does not exist at {rev}; this change introduces the ratchet, so there is nothing to compare yet.",
+            file=sys.stderr,
+        )
+
+
+def _print_skipped(skipped: list[Ratchet], rev: str) -> None:
+    for ratchet in skipped:
+        print(
+            f"ratchet-baseline guard: WARNING - [{ratchet.key}] {ratchet.path} SKIPPED: the base revision {rev} is unreadable as a baseline (see the warning above).",
             file=sys.stderr,
         )
 

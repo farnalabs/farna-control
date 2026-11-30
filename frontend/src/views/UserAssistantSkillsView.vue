@@ -1,5 +1,5 @@
 <template>
-  <div data-theme="agent" class="page-wide">
+  <div class="page-wide">
     <PageHeader :title="$t('views.UserAssistantSkillsView.my_assistant_skills')" :subtitle="$t('views.UserAssistantSkillsView.manage_your_personal_skills_for_the_assistant_ai_assistant')">
       <template #right>
         <Button class="border border-primary/30" data-testid="assistant-user-skills-add" @click="skillDialogRef?.openCreate()">
@@ -66,8 +66,7 @@
               </td>
               <td class="table-cell-numeric">
                 <div class="flex items-center justify-end gap-1">
-                  <button
-                    type="button"
+                  <Button variant="ghost" size="sm"
                     :data-testid="`assistant-user-skill-edit-${rowKey(skill, index)}`"
                     class="rounded p-1 text-muted-foreground hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                     :aria-label="$t('views.AdminAssistantView.edit_skill')"
@@ -75,24 +74,25 @@
                     @click="skillDialogRef?.openEdit(skill)"
                   >
                     <Pencil class="h-4 w-4" aria-hidden="true" focusable="false" />
-                  </button>
-                  <button
+                  </Button>
+                  <Button
                     type="button"
+                    variant="danger-text"
+                    class="rounded p-1 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                     :data-testid="`assistant-user-skill-delete-${rowKey(skill, index)}`"
-                    class="rounded p-1 text-destructive hover:bg-destructive/10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                     :aria-label="$t('views.AdminAssistantView.delete_skill')"
                     :title="$t('components.assistant.AssistantSkillDialog.delete_skill')"
                     @click="skillDialogRef?.openDelete(skill)"
                   >
                     <Trash2 class="h-4 w-4" aria-hidden="true" focusable="false" />
-                  </button>
+                  </Button>
                 </div>
               </td>
             </tr>
           </tbody>
         </table>
       </div>
-      <div v-if="skillToggleError" class="px-4 pt-2 text-sm text-destructive">{{ skillToggleError }}</div>
+      <ErrorAlert v-if="skillToggleError" compact class="mx-4 mt-2" :message="skillToggleError" :retryable="false" />
     </template>
     <AssistantSkillDialog
       ref="skillDialogRef"
@@ -106,7 +106,7 @@
 </template>
 <script setup lang="ts">
 import { ref, computed, watch } from 'vue'
-import Button from 'primevue/button'
+import Button from '../components/ui/Button.vue'
 import { Pencil, Trash2 } from '@lucide/vue'
 import { api } from '../lib/api/client'
 import { useDataFetch } from '../composables/useDataFetch'

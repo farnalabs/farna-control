@@ -44,7 +44,7 @@ from tests.integration.auth._keycloak_harness import (
     walk_saml_postback,
 )
 
-pytestmark = pytest.mark.integration
+pytestmark = [pytest.mark.integration, pytest.mark.transport_allow_live_http]
 
 _PUBLIC_BASE = HARNESS_PUBLIC_BASE
 _FRONTEND_BASE = HARNESS_FRONTEND_BASE
@@ -143,7 +143,16 @@ async def _get_membership_role(
     account_id: Any,
     org_id: uuid.UUID,
 ) -> str | None:
-    async with engine.connect() as conn:
+    # ``org_memberships`` is org-scoped and carries no NULL-context arm since
+    # ADR 070 §2 / migration 0367, so this verification read must bind the org it
+    # is asking about (the JIT write itself is already org-scoped). Without the
+    # binding an unbound NON-superuser session reads zero rows — which is the
+    # fail-closed behaviour this suite's ``app_engine`` now enforces.
+    async with engine.connect() as conn, conn.begin():
+        await conn.execute(
+            text("SELECT set_config('app.organisation_id', :oid, true)"),
+            {"oid": str(org_id)},
+        )
         row = (
             (
                 await conn.execute(

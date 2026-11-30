@@ -1,5 +1,5 @@
 <template>
-  <div data-theme="agent" class="page-wide">
+  <div class="page-wide">
     <PageHeader
       :title="$t('views.AdminCostBreakdownView.cost_controls')"
       :subtitle="$t('views.AdminCostControlsView.budget_overview_team_budgets_alert_thresholds_and_billing_se')"
@@ -76,7 +76,7 @@
               :row-clickable="false"
             >
               <template #cell-budget="{ row }">
-                <InputText :aria-label="$t('views.AdminCostControlsView.budget')"
+                <Input :aria-label="$t('views.AdminCostControlsView.budget')"
                   :model-value="(row as any).editingBudget == null ? '' : String((row as any).editingBudget)" @update:model-value="(v: any) => (row as any).editingBudget = v === '' ? null : Number(v)"
                   type="number"
                   min="0"
@@ -92,7 +92,7 @@
               </template>
               <template #cell-actions="{ row }">
                 <div class="text-right">
-                  <Button size="small" :disabled="(row as any).saving" :data-testid="'cc-team-save-' + (row as any).id" @click="saveTeamBudget(row as any)">
+                  <Button size="sm" :disabled="(row as any).saving" :data-testid="'cc-team-save-' + (row as any).id" @click="saveTeamBudget(row as any)">
                     {{ (row as any).saving ? $t('views.AdminCostControlsView.saving') : $t('views.AdminCostControlsView.save') }}
                   </Button>
                 </div>
@@ -109,28 +109,52 @@
            <template #default>
             <div class="space-y-3">
               <label for="admincostcontrolsview-field-7" class="flex items-center gap-3 rounded-lg border p-3" data-testid="cc-threshold-50">
-                <input id="admincostcontrolsview-field-7" type="checkbox" :checked="settings.alertThresholds.includes(50)" @change="toggleThreshold(50)" class="h-4 w-4 rounded border-muted-foreground" />
+                <Checkbox
+                  bare
+                  id="admincostcontrolsview-field-7"
+                  class="h-4 w-4 rounded border-muted-foreground"
+                  :model-value="settings.alertThresholds.includes(50)"
+                  @update:model-value="toggleThreshold(50)"
+                />
                 <div>
                   <p class="text-sm font-medium">{{ $t('views.AdminCostControlsView.caution_50') }}</p>
                   <p class="text-xs text-muted-foreground">{{ $t('views.AdminCostControlsView.notify_when_half_budget_consumed') }}</p>
                 </div>
               </label>
               <label for="admincostcontrolsview-field-6" class="flex items-center gap-3 rounded-lg border p-3" data-testid="cc-threshold-75">
-                <input id="admincostcontrolsview-field-6" type="checkbox" :checked="settings.alertThresholds.includes(75)" @change="toggleThreshold(75)" class="h-4 w-4 rounded border-muted-foreground" />
+                <Checkbox
+                  bare
+                  id="admincostcontrolsview-field-6"
+                  class="h-4 w-4 rounded border-muted-foreground"
+                  :model-value="settings.alertThresholds.includes(75)"
+                  @update:model-value="toggleThreshold(75)"
+                />
                 <div>
                   <p class="text-sm font-medium">{{ $t('views.AdminCostControlsView.warning_75') }}</p>
                   <p class="text-xs text-muted-foreground">{{ $t('views.AdminCostControlsView.notify_when_three_quarters_consumed') }}</p>
                 </div>
               </label>
               <label for="admincostcontrolsview-field-5" class="flex items-center gap-3 rounded-lg border p-3" data-testid="cc-threshold-90">
-                <input id="admincostcontrolsview-field-5" type="checkbox" :checked="settings.alertThresholds.includes(90)" @change="toggleThreshold(90)" class="h-4 w-4 rounded border-muted-foreground" />
+                <Checkbox
+                  bare
+                  id="admincostcontrolsview-field-5"
+                  class="h-4 w-4 rounded border-muted-foreground"
+                  :model-value="settings.alertThresholds.includes(90)"
+                  @update:model-value="toggleThreshold(90)"
+                />
                 <div>
                   <p class="text-sm font-medium">{{ $t('views.AdminCostControlsView.critical_90') }}</p>
                   <p class="text-xs text-muted-foreground">{{ $t('views.AdminCostControlsView.notify_when_budget_nearly_exhausted') }}</p>
                 </div>
               </label>
               <label for="admincostcontrolsview-field-4" class="flex items-center gap-3 rounded-lg border p-3" data-testid="cc-threshold-100">
-                <input id="admincostcontrolsview-field-4" type="checkbox" :checked="settings.alertThresholds.includes(100)" @change="toggleThreshold(100)" class="h-4 w-4 rounded border-muted-foreground" />
+                <Checkbox
+                  bare
+                  id="admincostcontrolsview-field-4"
+                  class="h-4 w-4 rounded border-muted-foreground"
+                  :model-value="settings.alertThresholds.includes(100)"
+                  @update:model-value="toggleThreshold(100)"
+                />
                 <div>
                   <p class="text-sm font-medium">{{ $t('views.AdminCostControlsView.exceeded_100') }}</p>
                   <p class="text-xs text-muted-foreground">{{ $t('views.AdminCostControlsView.notify_when_budget_exceeded') }}</p>
@@ -155,7 +179,14 @@
                 </p>
               </div>
               <label for="admincostcontrolsview-field-3" class="relative inline-flex cursor-pointer items-center" data-testid="cc-circuit-breaker">
-                <input id="admincostcontrolsview-field-3" type="checkbox" class="peer sr-only" :aria-label="$t('views.AdminCostControlsView.auto_stop_on_budget_exceeded')" :checked="settings.circuitBreakerEnabled" @change="toggleCircuitBreaker" />
+                <Checkbox
+                  bare
+                  id="admincostcontrolsview-field-3"
+                  class="peer sr-only"
+                  :aria-label="$t('views.AdminCostControlsView.auto_stop_on_budget_exceeded')"
+                  :model-value="settings.circuitBreakerEnabled"
+                  @update:model-value="toggleCircuitBreaker"
+                />
                 <div class="peer h-6 w-11 rounded-full bg-muted-foreground/30 after:absolute after:start-[2px] after:top-[2px] after:h-5 after:w-5 after:rounded-full after:border after:border-muted after:bg-background after:transition-all peer-checked:bg-primary peer-checked:after:translate-x-full" />
               </label>
             </div>
@@ -212,23 +243,27 @@
               </div>
             </div>
             <div class="mt-6">
-              <span class="mb-1.5 block text-xs font-medium text-muted-foreground">{{ $t('views.AdminCostControlsView.monthly_budget', { currency: settings.currency }) }}</span>
-              <div class="flex items-end gap-3">
-                <div class="flex-1">
-                  <InputText :aria-label="$t('views.AdminCostControlsView.monthly_budget', { currency: settings.currency })"
-                    :model-value="settings.budget == null ? '' : String(settings.budget)"
-                    @update:model-value="(v: any) => settings.budget = v === '' ? 0 : Number(v)"
-                    type="number"
-                    min="0"
-                    step="0.01"
-                    placeholder="0.00"
-                    data-testid="cc-budget-input"
-                  />
+              <Field
+                :label="$t('views.AdminCostControlsView.monthly_budget', { currency: settings.currency })"
+                label-class="mb-1.5 block text-xs font-medium text-muted-foreground"
+              >
+                <div class="flex items-end gap-3">
+                  <div class="flex-1">
+                    <Input :aria-label="$t('views.AdminCostControlsView.monthly_budget', { currency: settings.currency })"
+                      :model-value="settings.budget == null ? '' : String(settings.budget)"
+                      @update:model-value="(v: any) => settings.budget = v === '' ? 0 : Number(v)"
+                      type="number"
+                      min="0"
+                      step="0.01"
+                      placeholder="0.00"
+                      data-testid="cc-budget-input"
+                    />
+                  </div>
+                  <Button :disabled="savingBudget" data-testid="cc-budget-save" @click="saveBudget">
+                    {{ savingBudget ? $t('views.AdminCostControlsView.saving') : $t('views.AdminCostControlsView.save') }}
+                  </Button>
                 </div>
-                <Button :disabled="savingBudget" data-testid="cc-budget-save" @click="saveBudget">
-                  {{ savingBudget ? $t('views.AdminCostControlsView.saving') : $t('views.AdminCostControlsView.save') }}
-                </Button>
-              </div>
+              </Field>
               <p v-if="budgetSaveError" class="mt-2 text-xs text-destructive">{{ budgetSaveError }}</p>
               <p v-if="budgetSaveSuccess" class="mt-2 text-xs text-success-text">{{ $t('views.AdminCostControlsView.budget_updated') }}</p>
             </div>
@@ -251,9 +286,11 @@ import { usePlanStore } from '../stores/planStore'
 import FeatureGate from '../components/FeatureGate.vue'
 import LoadingSpinner from '../components/shared/LoadingSpinner.vue'
 import DataCard from '../components/ui/DataCard.vue'
+import Checkbox from '../components/ui/Checkbox.vue'
+import Field from '../components/ui/Field.vue'
+import Input from '../components/ui/Input.vue'
 import StatCard from '../components/ui/StatCard.vue'
-import InputText from 'primevue/inputtext'
-import Button from 'primevue/button'
+import Button from '../components/ui/Button.vue'
 import { DataTable } from '../components/ui/data-table'
 import Select from '../components/shared/AppSelect.vue'
 import { formatMoney } from '../lib/money'
@@ -398,7 +435,9 @@ const progressBarClass = computed(() => {
   const pct = percentUsed.value
   if (pct >= 100) return 'bg-destructive'
   if (pct >= 90) return 'bg-warning'
-  if (pct >= 75) return 'bg-amber-500'
+  // Both caution tiers share the warning token; they stay separate branches so a
+  // spend between 75% and 89% is still a caution, not the healthy primary fill.
+  if (pct >= 75) return 'bg-warning'
   return 'bg-primary'
 })
 

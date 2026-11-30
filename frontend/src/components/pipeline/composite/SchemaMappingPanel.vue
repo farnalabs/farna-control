@@ -8,6 +8,7 @@ import Tab from 'primevue/tab'
 import TabPanels from 'primevue/tabpanels'
 import TabPanel from 'primevue/tabpanel'
 import FieldMappingPair from './FieldMappingPair.vue'
+import EmptyState from '../../shared/EmptyState.vue'
 import type { SchemaField } from '../../../types/pipeline'
 
 const props = defineProps<{
@@ -103,16 +104,14 @@ watch(
 
 <template>
   <div class="space-y-3">
-    <div v-if="!composite" class="py-4 text-center text-sm text-muted-foreground">
-      No composite selected.
-    </div>
+    <EmptyState v-if="!composite" variant="bare" title="No composite selected." />
 
     <template v-else>
       <div class="flex items-center gap-2">
         <h4 class="text-sm font-medium">{{ $t('components.pipeline.composite.SchemaMappingPanel.schema_mapping') }}</h4>
         <span
           v-if="inputSchemaId || outputSchemaId"
-          class="rounded border border-indigo-500/30 bg-indigo-500/10 px-1.5 py-0.5 text-[10px] text-indigo-300"
+          class="rounded border border-node-composite/30 bg-node-composite/10 px-1.5 py-0.5 text-[10px] text-node-composite-muted"
         >
           {{ Object.keys(props.inputMapping).length + Object.keys(props.outputMapping).length }} mapped
         </span>
@@ -133,19 +132,21 @@ watch(
             <div v-if="loading" class="py-4 text-center text-xs text-muted-foreground">
               Loading schemas...
             </div>
-            <div v-else-if="sourceFields.length === 0 && targetFields.length === 0" class="py-4 text-center text-sm text-muted-foreground">
-              No schemas available for input mapping.
-            </div>
+            <EmptyState
+              v-else-if="sourceFields.length === 0 && targetFields.length === 0"
+              variant="bare"
+              title="No schemas available for input mapping."
+            />
             <div v-else>
               <div class="mb-2 flex items-center gap-3 text-xs text-muted-foreground">
                 <span v-if="sourceFields.length > 0">
                   Source: {{ sourceFields.length }} field{{ sourceFields.length !== 1 ? 's' : '' }}
                 </span>
-                <span v-else class="text-amber-400">{{ $t('components.pipeline.composite.SchemaMappingPanel.no_preceding_node_schema') }}</span>
+                <span v-else class="text-warning-text">{{ $t('components.pipeline.composite.SchemaMappingPanel.no_preceding_node_schema') }}</span>
                 <span v-if="targetFields.length > 0">
                   Target: {{ targetFields.length }} field{{ targetFields.length !== 1 ? 's' : '' }}
                 </span>
-                <span v-else class="text-amber-400">{{ $t('components.pipeline.composite.SchemaMappingPanel.no_composite_input_schema') }}</span>
+                <span v-else class="text-warning-text">{{ $t('components.pipeline.composite.SchemaMappingPanel.no_composite_input_schema') }}</span>
               </div>
               <FieldMappingPair
                 :source-fields="sourceFields"
@@ -161,19 +162,21 @@ watch(
             <div v-if="loading" class="py-4 text-center text-xs text-muted-foreground">
               Loading schemas...
             </div>
-            <div v-else-if="outputSourceFields.length === 0 && outputTargetFields.length === 0" class="py-4 text-center text-sm text-muted-foreground">
-              No schemas available for output mapping.
-            </div>
+            <EmptyState
+              v-else-if="outputSourceFields.length === 0 && outputTargetFields.length === 0"
+              variant="bare"
+              title="No schemas available for output mapping."
+            />
             <div v-else>
               <div class="mb-2 flex items-center gap-3 text-xs text-muted-foreground">
                 <span v-if="outputSourceFields.length > 0">
                   Source: {{ outputSourceFields.length }} field{{ outputSourceFields.length !== 1 ? 's' : '' }}
                 </span>
-                <span v-else class="text-amber-400">{{ $t('components.pipeline.composite.SchemaMappingPanel.no_composite_output_schema') }}</span>
+                <span v-else class="text-warning-text">{{ $t('components.pipeline.composite.SchemaMappingPanel.no_composite_output_schema') }}</span>
                 <span v-if="outputTargetFields.length > 0">
                   Target: {{ outputTargetFields.length }} field{{ outputTargetFields.length !== 1 ? 's' : '' }}
                 </span>
-                <span v-else class="text-amber-400">{{ $t('components.pipeline.composite.SchemaMappingPanel.no_downstream_schema') }}</span>
+                <span v-else class="text-warning-text">{{ $t('components.pipeline.composite.SchemaMappingPanel.no_downstream_schema') }}</span>
               </div>
               <FieldMappingPair
                 :source-fields="outputSourceFields"

@@ -33,12 +33,14 @@ from farna.api.db_error_handling import handle_db_errors, raise_lock_timeout_con
 from farna.api.dependencies import (
     deny_break_glass_mint,
     get_db_session,
+    get_plan_context,
     require_entitlement,
     require_permission,
     require_system_or_org_admin,
     require_system_permission,
 )
 from farna.api.models.problem import ProblemException, ProblemType
+from farna.api.pagination_params import validate_page
 from farna.api.routes._org_settings import apply_org_settings_patch_or_404
 from farna.api.routes.library import _can_access_lifecycle_map_primitives
 from farna.auth.dependencies import get_current_tenant_user
@@ -48,7 +50,7 @@ from farna.core.audit_coverage import audited
 from farna.core.audit_logger import append_audit_event
 from farna.core.eval_engine.okr import track_okr_progress
 from farna.core.eval_engine.regression import VALID_TRENDS, detect_regressions
-from farna.core.feature_flags import resolve_plan_context
+from farna.core.feature_flags import PlanContext, resolve_plan_context
 from farna.core.hitl_manager.overdue_warning import get_overdue_claims
 from farna.core.lifecycle_map.journeys import dismiss_journey, restore_journey
 from farna.core.principals import is_service_account
@@ -834,6 +836,12 @@ async def _existing_account_or_conflict(
     inline (extracted to keep the route's control flow shallow, S3776).
     """
     async with session.begin():
+        # Migration 0367 fail-closes ``org_memberships`` with no org GUC: its
+        # ``FOR ALL USING`` clause is also the INSERT WITH CHECK, and a read
+        # without the scope sees zero rows. Bind the org BEFORE the membership
+        # lookup so the conflict check is correct (``accounts`` is global and
+        # carries no RLS policy, so scoping here is strictly narrower).
+        await set_rls_org(session, org_id)
         existing = await get_account_by_email(session, req.email)
         if existing is not None:
             membership = await get_membership_by_account_and_org(session, existing.id, org_id)
@@ -866,6 +874,11 @@ async def _create_or_adopt_account(
     (SonarQube S3776). Returns ``(account, membership)``.
     """
     async with session.begin():
+        # Migration 0367 fail-closes ``org_memberships`` with no org GUC (the
+        # ``FOR ALL USING`` clause doubles as the INSERT WITH CHECK). set_config
+        # is transaction-local, so bind the org at the START of this transaction,
+        # before the membership INSERT.
+        await set_rls_org(session, current_user.organisation_id)
         if existing is not None:
             account = existing
             # SECURITY (#1185): only allow password hash overwrite for
@@ -899,9 +912,11 @@ async def _create_or_adopt_account(
 
         # Audit is fail-open-with-alert (mirrors me.change_password): the
         # user creation ALWAYS commits; a failed audit write is loudly
-        # logged and never rolls back the change.
+        # logged and never rolls back the change. The org GUC was bound at the
+        # start of this same transaction, and ``set_config(..., is_local=true)``
+        # survives to COMMIT, so the audit write is already org-scoped - no
+        # second binding is needed here.
         try:
-            await set_rls_org(session, current_user.organisation_id)
             await append_audit_event(
                 session,
                 org_id=current_user.organisation_id,
@@ -1277,6 +1292,7 @@ async def admin_list_users(
     session: AsyncSession = Depends(get_db_session),
 ) -> UserListResponse:
     _require_admin(current_user, "list users")
+    validate_page(page)
 
     try:
         async with session.begin():
@@ -1720,8 +1736,13 @@ async def admin_deactivate_user(
     # expire_on_commit off) a plain re-SELECT would return the same stale
     # identity-map instance. is_active must reflect the caller's-org tombstone
     # (gh-1794/FAR-533). With autobegin=False (production session config),
-    # explicitly begin a transaction for the refresh.
+    # explicitly begin a transaction for the refresh. That new transaction
+    # starts WITHOUT the org GUC (set_config is transaction-local), and 0367
+    # fail-closes org_memberships with no context — so re-establish the org
+    # scope or the refresh SELECT matches zero rows and raises
+    # InvalidRequestError.
     async with session.begin():
+        await set_rls_org(session, current_user.organisation_id)
         await session.refresh(membership)
     return _to_user_list_item(account, org_role, org_membership=membership)
 
@@ -1823,8 +1844,13 @@ async def admin_reactivate_user(
     # UPDATE does not refresh the in-session ORM object (same identity-map
     # caveat as the deactivate route). is_active must reflect the caller's-org
     # state (gh-1794/FAR-533). With autobegin=False (production session config),
-    # explicitly begin a transaction for the refresh.
+    # explicitly begin a transaction for the refresh. That new transaction
+    # starts WITHOUT the org GUC (set_config is transaction-local), and 0367
+    # fail-closes org_memberships with no context — so re-establish the org
+    # scope or the refresh SELECT matches zero rows and raises
+    # InvalidRequestError.
     async with session.begin():
+        await set_rls_org(session, current_user.organisation_id)
         await session.refresh(membership)
     return _to_user_list_item(account, org_role, org_membership=membership)
 
@@ -2112,6 +2138,7 @@ async def admin_list_invitations(
     session: AsyncSession = Depends(get_db_session),
 ) -> InvitationListResponse:
     _require_admin(current_user, "list invitations")
+    validate_page(page)
 
     try:
         async with session.begin():
@@ -2220,6 +2247,7 @@ async def admin_list_teams(
     session: AsyncSession = Depends(get_db_session),
 ) -> AdminTeamListResponse:
     _require_admin(current_user, "list teams")
+    validate_page(page)
 
     try:
         async with session.begin():
@@ -2552,11 +2580,23 @@ async def admin_delete_team(
 async def admin_dashboard_summary(
     current_user: TenantPrincipal = Depends(get_current_tenant_user),
     session: AsyncSession = Depends(get_db_session),
+    plan: PlanContext = Depends(get_plan_context),
 ) -> dict[str, object]:
     _require_admin(current_user, "view dashboard summary")
-    from farna.api.routes.dashboard import dashboard_summary as _dashboard_summary
+    from farna.api.routes.dashboard import build_dashboard_summary
 
-    return await _dashboard_summary(session=session, principal=current_user)
+    # FAR-2860: call the shared builder, never the route handler. The handler's
+    # ``days`` default is a FastAPI ``Query`` marker, not a value, and its
+    # ``Depends`` are resolved only for the route it is registered on - calling
+    # it as a plain function left ``days`` as a Query object and the alias
+    # answered every request with 500. Both dependencies are injected here and
+    # forwarded explicitly, so the alias returns the same body as the public
+    # route (including the ``analytics_page``-gated ``period`` block).
+    #
+    # Rationale lives in a comment, not a docstring: a route docstring lands in
+    # the OpenAPI schema (schema.ts), and this fix must not force a frontend
+    # type regen.
+    return await build_dashboard_summary(session=session, principal=current_user, plan=plan, days=None)
 
 
 # ── SAQ Queue Metrics (API-only, plan F7) ─────────────────────────────────
@@ -3382,6 +3422,7 @@ async def admin_list_publishers(
     session: AsyncSession = Depends(get_db_session),
 ) -> PublisherListResponse:
     _require_admin(current_user, "list publishers")
+    validate_page(page)
 
     try:
         async with session.begin():

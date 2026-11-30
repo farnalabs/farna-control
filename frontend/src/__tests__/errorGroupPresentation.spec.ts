@@ -3,24 +3,24 @@ import {
   errorGroupRowId,
   formatErrorAssignee,
   formatErrorDate,
-  levelBadgeClass,
-  statusBadgeClass,
+  levelBadgeVariant,
+  statusBadgeVariant,
 } from '../utils/errorGroupPresentation'
 
 describe('error group presentation helpers', () => {
-  it('maps every peak level to its badge class', () => {
-    expect(levelBadgeClass('critical')).toBe('badge badge-status-destructive')
-    expect(levelBadgeClass('warning')).toBe('badge badge-status-warning')
-    expect(levelBadgeClass('error')).toBe('badge badge-context-blue')
-    expect(levelBadgeClass('unknown')).toBe('badge badge-context-blue')
+  it('maps every peak level to its badge variant', () => {
+    expect(levelBadgeVariant('critical')).toBe('danger')
+    expect(levelBadgeVariant('warning')).toBe('warning')
+    expect(levelBadgeVariant('error')).toBe('info')
+    expect(levelBadgeVariant('unknown')).toBe('info')
   })
 
-  it('maps every triage status to its badge class', () => {
-    expect(statusBadgeClass('new')).toBe('badge badge-status-destructive')
-    expect(statusBadgeClass('acknowledged')).toBe('badge badge-status-warning')
-    expect(statusBadgeClass('resolved')).toBe('badge badge-status-success')
-    expect(statusBadgeClass('archived')).toBe('badge badge-status-muted')
-    expect(statusBadgeClass('other')).toBe('badge')
+  it('maps every triage status to its badge variant', () => {
+    expect(statusBadgeVariant('new')).toBe('danger')
+    expect(statusBadgeVariant('acknowledged')).toBe('warning')
+    expect(statusBadgeVariant('resolved')).toBe('success')
+    expect(statusBadgeVariant('archived')).toBe('neutral')
+    expect(statusBadgeVariant('other')).toBeUndefined()
   })
 
   it('formats a timestamp and falls back to an em dash when absent', () => {

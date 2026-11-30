@@ -44,13 +44,13 @@
           <Button data-testid="settings-trigger-event-log-apply" @click="applyFilters">
             {{ $t('views.SettingsTriggerEventLogView.apply') }}
           </Button>
-          <button type="button"
+          <Button variant="secondary"
             data-testid="settings-trigger-event-log-reset"
             class="rounded-lg border border-input bg-background px-4 py-2 text-sm font-medium hover:bg-accent"
             @click="resetFilters"
           >
             {{ $t('views.SettingsTriggerEventLogView.reset') }}
-          </button>
+          </Button>
         </div>
       </div>
       <div v-if="total > 0" class="mt-3 text-sm text-muted-foreground">
@@ -105,12 +105,11 @@
 
     <ErrorAlert v-else-if="error" :message="error" :on-retry="loadEvents" />
 
-    <div v-else-if="items.length === 0" class="rounded-lg border bg-card p-8 text-center">
-      <p class="text-lg font-medium">{{ $t('views.SettingsTriggerEventLogView.no_trigger_events_found') }}</p>
-      <p class="mt-1 text-sm text-muted-foreground">
-        {{ $t('views.SettingsTriggerEventLogView.try_adjusting_filters') }}
-      </p>
-    </div>
+    <EmptyState
+      v-else-if="items.length === 0"
+      :title="$t('views.SettingsTriggerEventLogView.no_trigger_events_found')"
+      :description="$t('views.SettingsTriggerEventLogView.try_adjusting_filters')"
+    />
 
     <template v-else>
       <!-- FAR-2226: the pipeline column makes the table wider than a narrow
@@ -190,25 +189,25 @@
       </div>
 
       <div class="flex items-center justify-between">
-        <button type="button"
+        <Button variant="secondary"
           :disabled="!canGoPrevious"
           data-testid="settings-trigger-event-log-previous"
           class="rounded-lg border border-input bg-background px-4 py-2 text-sm font-medium hover:bg-accent disabled:opacity-30 disabled:cursor-not-allowed"
           @click="goToPreviousPage"
         >
           {{ $t('views.SettingsTriggerEventLogView.previous') }}
-        </button>
+        </Button>
         <span class="text-sm text-muted-foreground">
           {{ $t('views.SettingsTriggerEventLogView.showing_of_total_events', { count: items.length, total: total }) }}
         </span>
-        <button type="button"
+        <Button variant="secondary"
           :disabled="!nextCursor"
           data-testid="settings-trigger-event-log-next"
           class="rounded-lg border border-input bg-background px-4 py-2 text-sm font-medium hover:bg-accent disabled:opacity-30 disabled:cursor-not-allowed"
           @click="goToNextPage"
         >
           {{ $t('views.SettingsTriggerEventLogView.next') }}
-        </button>
+        </Button>
       </div>
     </template>
   </div>
@@ -223,9 +222,10 @@ import { useCursorPageStack } from '../composables/useCursorPageStack'
 import PageHeader from '../components/shared/PageHeader.vue'
 import LoadingSpinner from '../components/shared/LoadingSpinner.vue'
 import ErrorAlert from '../components/shared/ErrorAlert.vue'
+import EmptyState from '../components/shared/EmptyState.vue'
 import DataCard from '../components/ui/DataCard.vue'
 import { shortId } from '../utils/format'
-import Button from 'primevue/button'
+import Button from '../components/ui/Button.vue'
 import Select from '../components/shared/AppSelect.vue'
 import { formatDateLogTimestamp } from '../lib/formatDate'
 

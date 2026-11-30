@@ -36,7 +36,11 @@
     </div>
 
     <template v-else>
-      <p v-if="snapshots.length === 0" class="text-sm text-muted-foreground">{{ $t('components.PipelineSnapshotTimeline.no_snapshots_yet') }}</p>
+      <EmptyState
+        v-if="snapshots.length === 0"
+        variant="bare"
+        :title="$t('components.PipelineSnapshotTimeline.no_snapshots_yet')"
+      />
 
       <template v-else>
         <!-- FAR-1817: PRIMARY rows are SUBSTANTIVE versions only
@@ -286,7 +290,7 @@
         <p v-else class="text-[11px] text-muted-foreground">{{ $t('components.PipelineSnapshotTimeline.no_breaking_port_changes') }}</p>
       </div>
 
-      <div class="mt-3 flex justify-end border-t pt-2">
+      <div v-if="canRestore" class="mt-3 flex justify-end border-t pt-2">
         <!-- FAR-1816: "Restore this version" replaces the old "Rollback to
              selected" label. The action no longer POSTs the rollback itself —
              it asks the host editor to open the SHARED restore dialog (backed
@@ -315,6 +319,7 @@ import { useI18n } from 'vue-i18n'
 import Select from '../shared/AppSelect.vue'
 import Button from 'primevue/button'
 import LoadingSpinner from '../shared/LoadingSpinner.vue'
+import EmptyState from '../shared/EmptyState.vue'
 import { formatDateShort } from '../../lib/formatDate'
 import { api } from '../../lib/api/client'
 import { formatApiError } from '../../lib/api/formatError'
@@ -353,7 +358,7 @@ interface VersionGroup {
   runs: TimelineSnapshot[]
 }
 
-const props = defineProps<{
+const props = withDefaults(defineProps<{
   pipelineId: string
   /**
    * FAR-1895: the pipeline's resolved CURRENT version (the same value the
@@ -364,7 +369,9 @@ const props = defineProps<{
    * "no version in the loaded history" state instead of inventing one.
    */
   currentVersion?: TimelineSnapshot | null
-}>()
+  /** FAR-2855: false for a role that cannot restore (rollback) a version. */
+  canRestore?: boolean
+}>(), { currentVersion: null, canRestore: true })
 // FAR-1812: `view` asks the host editor to open this snapshot as a read-only
 // historical version (deep link).
 // FAR-1816: `restore` hands the selected version to the host editor's shared

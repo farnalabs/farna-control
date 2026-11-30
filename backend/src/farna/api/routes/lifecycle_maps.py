@@ -26,8 +26,10 @@ from farna.api.dependencies import (
     require_team_membership_or_admin_any_credential,
 )
 from farna.api.models.team_visibility import TeamVisibilityMixin
+from farna.api.pagination_params import validate_page
 from farna.api.team_scope import (
     TeamScopedResource,
+    enforce_principal_team_scope,
     resolve_lifecycle_map_team_scope,
     validate_owner_team_for_create,
     validate_team_transition_for_update,
@@ -118,17 +120,51 @@ _INTERNAL_LIFECYCLE_MAP_PERMISSION = "library.search.in_dev"
 _log = logging.getLogger(__name__)
 
 
-def _require_internal_lifecycle_map_access(
-    principal: TenantPrincipal = Depends(get_current_tenant_user_or_api_key),
-    settings: Settings = Depends(get_settings),
-) -> TenantPrincipal:
-    """Keep the retained lifecycle-map API surface on the internal path only."""
+def _enforce_internal_lifecycle_map_access(principal: TenantPrincipal, settings: Settings) -> None:
+    """Single-sourced body of the internal lifecycle-map access gate.
+
+    The two wrappers below differ ONLY in the credential they resolve (the
+    ``_team_membership_or_admin_dep`` precedent): the gate matrix itself is
+    never duplicated.
+    """
     require_in_dev_operator(
         principal,
         _INTERNAL_LIFECYCLE_MAP_PERMISSION,
         require_dev_mode=True,
         settings=settings,
     )
+
+
+def _require_internal_lifecycle_map_access(
+    principal: TenantPrincipal = Depends(get_current_tenant_user_or_api_key),
+    settings: Settings = Depends(get_settings),
+) -> TenantPrincipal:
+    """Keep the retained lifecycle-map API surface on the internal path only.
+
+    Any-credential flavour, used by the MUTATION routes. ``POST
+    /{lifecycle_map_id}/journeys/self-report`` is the documented GitHub-Actions
+    writer (PRD §5.2) and declares the any-credential permission/team pair, so
+    its route depends on a probe that resolves the same credential kinds.
+    """
+    _enforce_internal_lifecycle_map_access(principal, settings)
+    return principal
+
+
+def _require_internal_lifecycle_map_read_access(
+    principal: TenantPrincipal = Depends(get_current_tenant_user),
+    settings: Settings = Depends(get_settings),
+) -> TenantPrincipal:
+    """JWT-only twin of the internal access gate for the READ routes (FAR-2730).
+
+    Every lifecycle-map read carries a JWT-only ``require_permission`` gate
+    (``lifecycle_map.list`` / ``run.list``) plus the JWT-only team gate, so an
+    ``mk_`` key is rejected regardless of this probe. Resolving the probe with
+    the any-credential principal did not widen the route — it only implied a
+    capability the read cannot deliver. The reads are an internal, dev-mode
+    dogfood surface (see the product map: "not Alpha-facing"), so the honest
+    contract is JWT-only throughout.
+    """
+    _enforce_internal_lifecycle_map_access(principal, settings)
     return principal
 
 
@@ -153,7 +189,6 @@ def _raise_if_rls_denied(exc: SQLAlchemyError) -> None:
 router = APIRouter(
     prefix="/api/v1/lifecycle-maps",
     tags=["lifecycle_maps"],
-    dependencies=[Depends(_require_internal_lifecycle_map_access)],
 )
 
 
@@ -574,7 +609,7 @@ def _build_detail(lm: Any) -> LifecycleMapDetailResponse:
     )
 
 
-@router.get("")
+@router.get("", dependencies=[Depends(_require_internal_lifecycle_map_read_access)])
 @handle_db_errors(_CODE_LIFECYCLE_MAPS_LIST_LIFECYCLE_MAPS_ENDPOINT)
 async def list_lifecycle_maps_endpoint(
     page: int = Query(default=1, ge=1),
@@ -584,6 +619,7 @@ async def list_lifecycle_maps_endpoint(
     session: AsyncSession = Depends(get_db_session),
     principal: TenantPrincipal = require_permission(_CODE_LIFECYCLE_MAP_LIST),
 ) -> LifecycleMapListResponse:
+    validate_page(page)
     try:
         async with session.begin():
             await set_rls_org(session, principal.organisation_id)
@@ -627,7 +663,7 @@ async def list_lifecycle_maps_endpoint(
 @router.post(
     "",
     status_code=status.HTTP_201_CREATED,
-    dependencies=[Depends(audited("lifecycle_map_created", "lifecycle_map", principal_dep=get_current_tenant_user))],
+    dependencies=[Depends(_require_internal_lifecycle_map_access), Depends(audited("lifecycle_map_created", "lifecycle_map", principal_dep=get_current_tenant_user))],
 )
 @handle_db_errors(_CODE_LIFECYCLE_MAPS_CREATE_LIFECYCLE)
 async def create_lifecycle_map_endpoint(
@@ -696,7 +732,7 @@ async def create_lifecycle_map_endpoint(
 @router.post(
     "/import",
     status_code=status.HTTP_201_CREATED,
-    dependencies=[Depends(audited("lifecycle_map_imported", "lifecycle_map", principal_dep=get_current_tenant_user))],
+    dependencies=[Depends(_require_internal_lifecycle_map_access), Depends(audited("lifecycle_map_imported", "lifecycle_map", principal_dep=get_current_tenant_user))],
 )
 @handle_db_errors(_CODE_LIFECYCLE_MAPS_IMPORT_LIFECYCLE)
 async def import_lifecycle_map_endpoint(
@@ -767,7 +803,7 @@ async def import_lifecycle_map_endpoint(
     return LifecycleMapResponse.model_validate(lifecycle_map)
 
 
-@router.get("/{lifecycle_map_id}/export")
+@router.get("/{lifecycle_map_id}/export", dependencies=[Depends(_require_internal_lifecycle_map_read_access)])
 @handle_db_errors(_CODE_LIFECYCLE_MAPS_EXPORT_LIFECYCLE_MAP_ENDPOINT)
 async def export_lifecycle_map_endpoint(
     lifecycle_map_id: uuid.UUID,
@@ -810,7 +846,7 @@ async def export_lifecycle_map_endpoint(
     return LifecycleMapTransfer(**envelope)
 
 
-@router.get("/{lifecycle_map_id}")
+@router.get("/{lifecycle_map_id}", dependencies=[Depends(_require_internal_lifecycle_map_read_access)])
 @handle_db_errors(_CODE_LIFECYCLE_MAPS_GET_LIFECYCLE_MAP_ENDPOINT)
 async def get_lifecycle_map_endpoint(
     lifecycle_map_id: uuid.UUID,
@@ -851,7 +887,7 @@ async def get_lifecycle_map_endpoint(
 
 @router.put(
     "/{lifecycle_map_id}",
-    dependencies=[Depends(audited("lifecycle_map_updated", "lifecycle_map", principal_dep=get_current_tenant_user))],
+    dependencies=[Depends(_require_internal_lifecycle_map_access), Depends(audited("lifecycle_map_updated", "lifecycle_map", principal_dep=get_current_tenant_user))],
 )
 @handle_db_errors(_CODE_LIFECYCLE_MAPS_UPDATE_LIFECYCLE)
 async def update_lifecycle_map_endpoint(
@@ -952,7 +988,7 @@ async def update_lifecycle_map_endpoint(
 @router.delete(
     "/{lifecycle_map_id}",
     status_code=status.HTTP_204_NO_CONTENT,
-    dependencies=[Depends(audited("lifecycle_map_deleted", "lifecycle_map", principal_dep=get_current_tenant_user, fail_closed=True))],
+    dependencies=[Depends(_require_internal_lifecycle_map_access), Depends(audited("lifecycle_map_deleted", "lifecycle_map", principal_dep=get_current_tenant_user, fail_closed=True))],
 )
 @handle_db_errors(_CODE_LIFECYCLE_MAPS_DELETE_LIFECYCLE_MAP_ENDPOINT)
 async def delete_lifecycle_map_endpoint(
@@ -1055,7 +1091,7 @@ async def _resolve_lifecycle_map_team_scope_including_deleted(
 
 @router.post(
     "/{lifecycle_map_id}/restore",
-    dependencies=[Depends(audited("lifecycle_map_restored", "lifecycle_map", principal_dep=get_current_tenant_user))],
+    dependencies=[Depends(_require_internal_lifecycle_map_access), Depends(audited("lifecycle_map_restored", "lifecycle_map", principal_dep=get_current_tenant_user))],
 )
 @handle_db_errors(_CODE_LIFECYCLE_MAPS_RESTORE_LIFECYCLE)
 async def restore_lifecycle_map_endpoint(
@@ -1119,7 +1155,7 @@ async def restore_lifecycle_map_endpoint(
     return LifecycleMapResponse.model_validate(lifecycle_map)
 
 
-@router.get("/{lifecycle_map_id}/versions")
+@router.get("/{lifecycle_map_id}/versions", dependencies=[Depends(_require_internal_lifecycle_map_read_access)])
 @handle_db_errors("lifecycle_maps.list_versions_endpoint")
 async def list_lifecycle_map_versions_endpoint(
     lifecycle_map_id: uuid.UUID,
@@ -1161,7 +1197,7 @@ async def list_lifecycle_map_versions_endpoint(
 @router.post(
     "/{lifecycle_map_id}/versions",
     status_code=status.HTTP_201_CREATED,
-    dependencies=[Depends(audited("lifecycle_map_version_saved", "lifecycle_map_version", principal_dep=get_current_tenant_user))],
+    dependencies=[Depends(_require_internal_lifecycle_map_access), Depends(audited("lifecycle_map_version_saved", "lifecycle_map_version", principal_dep=get_current_tenant_user))],
 )
 @handle_db_errors(_CODE_LIFECYCLE_MAPS_SAVE_VERSION)
 async def save_lifecycle_map_version_endpoint(
@@ -1239,7 +1275,7 @@ async def save_lifecycle_map_version_endpoint(
 
 @router.put(
     "/{lifecycle_map_id}/versions/{version_id}",
-    dependencies=[Depends(audited("lifecycle_map_version_updated", "lifecycle_map_version", principal_dep=get_current_tenant_user))],
+    dependencies=[Depends(_require_internal_lifecycle_map_access), Depends(audited("lifecycle_map_version_updated", "lifecycle_map_version", principal_dep=get_current_tenant_user))],
 )
 @handle_db_errors(_CODE_LIFECYCLE_MAPS_UPDATE_VERSION)
 async def update_lifecycle_map_version_endpoint(
@@ -1320,7 +1356,7 @@ async def update_lifecycle_map_version_endpoint(
     return _build_version_entry(lifecycle_map)
 
 
-@router.get("/{lifecycle_map_id}/versions/{version}")
+@router.get("/{lifecycle_map_id}/versions/{version}", dependencies=[Depends(_require_internal_lifecycle_map_read_access)])
 @handle_db_errors("lifecycle_maps.get_version_endpoint")
 async def get_lifecycle_map_version_endpoint(
     lifecycle_map_id: uuid.UUID,
@@ -1362,7 +1398,7 @@ async def get_lifecycle_map_version_endpoint(
 
 @router.patch(
     "/{lifecycle_map_id}/versions/{version_id}/stages/{stage_id}/graduate",
-    dependencies=[Depends(audited("lifecycle_map_stage_graduated", "lifecycle_map_stage", principal_dep=get_current_tenant_user))],
+    dependencies=[Depends(_require_internal_lifecycle_map_access), Depends(audited("lifecycle_map_stage_graduated", "lifecycle_map_stage", principal_dep=get_current_tenant_user))],
 )
 @handle_db_errors(_CODE_LIFECYCLE_MAPS_GRADUATE_STAGE)
 async def graduate_lifecycle_map_stage_endpoint(
@@ -1485,7 +1521,7 @@ def _viewer_account_scope_id(principal: TenantPrincipal) -> uuid.UUID | None:
 _JOURNEY_STATUS_FILTER_VALUES = ("complete", "failed")
 
 
-@router.get("/{lifecycle_map_id}/journeys")
+@router.get("/{lifecycle_map_id}/journeys", dependencies=[Depends(_require_internal_lifecycle_map_read_access)])
 @handle_db_errors(_CODE_LIFECYCLE_MAPS_LIST_JOURNEYS)
 async def list_journeys_endpoint(
     lifecycle_map_id: uuid.UUID,
@@ -1566,7 +1602,7 @@ async def list_journeys_endpoint(
     )
 
 
-@router.get("/{lifecycle_map_id}/journeys/{kind}/{ref}")
+@router.get("/{lifecycle_map_id}/journeys/{kind}/{ref}", dependencies=[Depends(_require_internal_lifecycle_map_read_access)])
 @handle_db_errors(_CODE_LIFECYCLE_MAPS_GET_JOURNEY)
 async def get_journey_endpoint(
     lifecycle_map_id: uuid.UUID,
@@ -1661,13 +1697,14 @@ async def get_journey_endpoint(
 @router.post(
     "/{lifecycle_map_id}/journeys/self-report",
     dependencies=[
+        Depends(_require_internal_lifecycle_map_access),
         Depends(
             audited(
                 "lifecycle_map_journeys_self_reported",
                 "lifecycle_map",
                 principal_dep=get_current_tenant_user_or_api_key,
             )
-        )
+        ),
     ],
 )
 @handle_db_errors(_CODE_LIFECYCLE_MAPS_SELF_REPORT_JOURNEYS_ENDPOINT)
@@ -1702,6 +1739,19 @@ async def self_report_journeys_endpoint(
     run-output trees). A malformed entry is rejected and counted, never a
     whole-request 422 (fail-open per ref).
 
+    Team scope (FAR-2918): this write is bounded TWICE. The credential's team
+    boundary is applied to the map itself immediately after the map is loaded —
+    a team-A-scoped key is refused for a team-B-owned map even when that map is
+    org-visible (the route's team gate only bounds team-private rows) — and
+    then, per ref, the journey match and advance are confined to journey rows
+    owned by NULL or by the credential's team, so a mixed set can never advance
+    another team's journey. An out-of-scope ref is simply unmatched (the
+    advisory contract). An unbound credential (browser JWT, org-wide key) and an
+    org-level map (no owner team) keep the previous behaviour, as does an
+    org-level journey row. Note that journey rows carry no owner today (no
+    writer stamps ``journeys.owner_team_id``), so the per-ref arm is a forward
+    guard while the map boundary is the live control.
+
     When ``stage_id`` is supplied it is resolved against this map's CURRENT
     ``lifecycle_map_stages`` projection (the table's ``(map_id, version,
     stage_id)`` unique key, org-scoped via the RLS context already set) and
@@ -1727,8 +1777,23 @@ async def self_report_journeys_endpoint(
             lifecycle_map = await get_lifecycle_map(session, lifecycle_map_id)
             if lifecycle_map is None:
                 raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=_MSG_LIFECYCLE_MAP_NOT_FOUND)
+            # FAR-2918: the credential's OWN team boundary is decided before any
+            # confirm/advance work. The route's team gate above only bounds
+            # team-private rows (``evaluate_team_gate``), so an org-visible map
+            # owned by another team would otherwise reach the journey writes.
+            enforce_principal_team_scope(principal, lifecycle_map.owner_team_id)
             reported, counters = validate_and_normalise_reported_refs(req.work_item_refs)
-            confirmed, unmatched = await confirm_reported_refs(session, principal.organisation_id, reported)
+            # FAR-2918: the same boundary is threaded into the per-ref match and
+            # advance, because a journey row is keyed only by
+            # (organisation_id, kind, ref) and may have been minted from another
+            # team's run. ``None`` (an unbound credential) keeps the org-wide
+            # behaviour.
+            confirmed, unmatched = await confirm_reported_refs(
+                session,
+                principal.organisation_id,
+                reported,
+                owner_team_scope=principal.team_id,
+            )
             explicit_stage: LifecycleMapStage | None = None
             if req.stage_id is not None:
                 explicit_stage = (
@@ -1751,6 +1816,7 @@ async def self_report_journeys_endpoint(
                 completed_at=now,
                 run_created_at=now,
                 explicit_stage=explicit_stage,
+                owner_team_scope=principal.team_id,
             )
     except ProgrammingError as exc:
         _log.exception(_CODE_LIFECYCLE_MAPS_SELF_REPORT_JOURNEYS_ENDPOINT)

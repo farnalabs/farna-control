@@ -1,6 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { mount, flushPromises } from '@vue/test-utils'
-import { createRouter, createWebHistory } from 'vue-router'
 import { createPinia, setActivePinia } from 'pinia'
 import { h, nextTick } from 'vue'
 
@@ -8,66 +7,25 @@ import { h, nextTick } from 'vue'
 // FAR-1851 desktop fold fit, and the FAR-1861 mobile-sheet dialog semantics.
 // The changed-lines coverage gate reads the unit lcov report, so the Playwright
 // specs do not count — these branches must be driven here.
+//
+// The module doubles live in ./helpers/pipelineEditorViewApi; the router and
+// mount host live in ./helpers/pipelineEditorViewHarness, so the four
+// PipelineEditorView sweeps share them instead of each carrying a copy.
+import {
+  EDGE_GEOMETRY,
+  mountPipelineEditor,
+  pipelineEditorRouter as router,
+  setPipelineEditorRoute,
+} from './helpers/pipelineEditorViewHarness'
+import { useApiFns } from './helpers/pipelineEditorViewApi'
 
-const useApiFns = vi.hoisted(() => ({
-  get: vi.fn(),
-  post: vi.fn(),
-}))
-
-vi.mock('../composables/useDataFetch', async () => {
-  const { ref } = await import('vue')
-  return {
-    useDataFetch: () => ({
-      loading: ref(false),
-      error: ref(null),
-      data: ref(undefined),
-      fetched: ref(true),
-      load: async () => {},
-    }),
-  }
-})
-
-vi.mock('../composables/useApi', () => ({
-  useApi: () => useApiFns,
-}))
-
-vi.mock('../lib/api/client', () => {
-  const get = (url: string) => {
-    if (url.includes('/pipelines/{pipeline_id}/graph')) {
-      return Promise.resolve({ data: { nodes: [], edges: [] }, error: undefined })
-    }
-    if (url.includes('/api/v1/pipelines/{pipeline_id}')) {
-      return Promise.resolve({ data: { id: 'test-pipeline-id', name: 'Test Pipeline' }, error: undefined })
-    }
-    if (url.includes('/parameter-schemas') && url.includes('/sets')) {
-      return Promise.resolve({ data: [], error: undefined })
-    }
-    return Promise.resolve({ data: { items: [] }, error: undefined })
-  }
-  return {
-    api: {
-      GET: vi.fn(get),
-      POST: vi.fn().mockResolvedValue({ data: {}, error: undefined }),
-      PATCH: vi.fn().mockResolvedValue({ data: {}, error: undefined }),
-      PUT: vi.fn().mockResolvedValue({ data: {}, error: undefined }),
-      DELETE: vi.fn().mockResolvedValue({ data: {}, error: undefined }),
-    },
-    getAccessToken: vi.fn().mockReturnValue('mock-token'),
-  }
-})
+vi.mock('../composables/useDataFetch', async () => (await import('./helpers/pipelineEditorViewApi')).useDataFetchMock())
+vi.mock('../composables/useApi', async () => (await import('./helpers/pipelineEditorViewApi')).useApiMock())
+vi.mock('../lib/api/client', async () => (await import('./helpers/pipelineEditorViewApi')).apiClientMock())
 
 import PipelineEditorView from '../views/PipelineEditorView.vue'
 import { usePlanStore } from '../stores/planStore'
 import { FOCUSABLE_SELECTOR } from '../composables/useFocusTrap'
-
-const router = createRouter({
-  history: createWebHistory(),
-  routes: [
-    { path: '/pipelines/:id/editor', name: 'pipeline-editor', component: PipelineEditorView },
-    { path: '/runs/:id', name: 'run-detail', component: { template: '<div />' } },
-    { path: '/library', name: 'library', component: { template: '<div />' } },
-  ],
-})
 
 const originalMatchMedia = window.matchMedia
 const originalInnerHeight = Object.getOwnPropertyDescriptor(window, 'innerHeight')
@@ -122,21 +80,9 @@ function rootStyle(wrapper: ReturnType<typeof mount>): string {
 }
 
 function mountEditor(attachTo?: HTMLElement) {
-  const pinia = createPinia()
-  setActivePinia(pinia)
-  const store = usePlanStore()
-  store.currentTier = 'team'
-  store.features = { pipeline_delete: true, pipeline_diff_rollback: true }
-  return mount(PipelineEditorView, {
+  return mountPipelineEditor({
     attachTo,
-    global: {
-      plugins: [pinia, router],
-      stubs: {
-        VueFlow: { template: '<div><slot /></div>' },
-        Background: true,
-        Controls: true,
-      },
-    },
+    features: { pipeline_delete: true, pipeline_diff_rollback: true },
   })
 }
 
@@ -146,9 +92,7 @@ function sheetFor(wrapper: ReturnType<typeof mount>, closeTestId: string): HTMLE
 }
 
 beforeEach(async () => {
-  const { useRoute } = await import('vue-router')
-  const route = (useRoute as unknown as () => { params: Record<string, string> })()
-  route.params = { id: 'test-pipeline-id' }
+  setPipelineEditorRoute()
   router.push('/pipelines/test-pipeline-id/editor')
   await router.isReady()
   useApiFns.get.mockReset()
@@ -618,7 +562,7 @@ describe('PipelineEditorView — mobile properties-sheet dialogs (FAR-1861)', ()
 })
 
 describe('PipelineEditorView — edge badge variants (FAR-1861 changed-lines gate)', () => {
-  // The default mount stub renders only the unnamed slot, so the edge-default
+  // The default mount stub renders only the unnamed slot, so the edge-smoothstep
   // template (its loop/llm badge conditionals included) never runs. Rendering
   // it with each variant exercises both arms of the optional-suffix ternaries,
   // which the changed-lines coverage gate scores.
@@ -637,12 +581,12 @@ describe('PipelineEditorView — edge badge variants (FAR-1861 changed-lines gat
         stubs: {
           VueFlow: {
             render(this: { $slots: Record<string, any> }) {
-              const slot = this.$slots['edge-default']
+              const slot = this.$slots['edge-smoothstep']
               return h('div', [
-                slot?.({ data: { edge_type: 'loop', max_iterations: 5 } }),
-                slot?.({ data: { edge_type: 'loop', max_iterations: null } }),
-                slot?.({ data: { edge_type: 'llm', routing_label: 'retry' } }),
-                slot?.({ data: { edge_type: 'llm', routing_label: null } }),
+                slot?.({ ...EDGE_GEOMETRY, data: { edge_type: 'loop', max_iterations: 5 } }),
+                slot?.({ ...EDGE_GEOMETRY, data: { edge_type: 'loop', max_iterations: null } }),
+                slot?.({ ...EDGE_GEOMETRY, data: { edge_type: 'llm', routing_label: 'retry' } }),
+                slot?.({ ...EDGE_GEOMETRY, data: { edge_type: 'llm', routing_label: null } }),
               ])
             },
           },
@@ -715,12 +659,14 @@ describe('PipelineEditorView — toolbar popover anchoring (FAR-1899 changed-lin
     await wrapper.get('[data-testid="pipeline-editor-retry-policy-toggle"]').trigger('click')
     await nextTick()
 
-    const style = wrapper.get('[data-testid="pipeline-editor-retry-policy-panel"]').attributes('style') ?? ''
-    expect(style).toContain('top: 104px')
-    expect(style).toContain('bottom: auto')
-    expect(style).toContain('left: auto')
-    expect(style).toContain(`right: ${window.innerWidth - 900}px`)
-    expect(style).toContain('max-height: 688px')
+    const panel = wrapper.get('[data-testid="pipeline-editor-retry-policy-panel"]').element as HTMLElement
+    // jsdom 31 serialises top/right/bottom/left as the `inset` shorthand, so
+    // read the longhand properties (which stay correct) rather than the string.
+    expect(panel.style.top).toBe('104px')
+    expect(panel.style.bottom).toBe('auto')
+    expect(panel.style.left).toBe('auto')
+    expect(panel.style.right).toBe(`${window.innerWidth - 900}px`)
+    expect(panel.style.maxHeight).toBe('688px')
     wrapper.unmount()
   })
 
@@ -734,12 +680,12 @@ describe('PipelineEditorView — toolbar popover anchoring (FAR-1899 changed-lin
     await wrapper.get('[data-testid="pipeline-editor-retry-policy-toggle"]').trigger('click')
     await nextTick()
 
-    const style = wrapper.get('[data-testid="pipeline-editor-retry-policy-panel"]').attributes('style') ?? ''
-    expect(style).toContain('left: 40px')
-    expect(style).toContain('right: auto')
+    const panel = wrapper.get('[data-testid="pipeline-editor-retry-policy-panel"]').element as HTMLElement
+    expect(panel.style.left).toBe('40px')
+    expect(panel.style.right).toBe('auto')
     // Still positioned below the trigger.
-    expect(style).toContain('top: 104px')
-    expect(style).toContain('bottom: auto')
+    expect(panel.style.top).toBe('104px')
+    expect(panel.style.bottom).toBe('auto')
     wrapper.unmount()
   })
 
@@ -751,10 +697,10 @@ describe('PipelineEditorView — toolbar popover anchoring (FAR-1899 changed-lin
     await wrapper.get('[data-testid="pipeline-editor-autonomy-panel-toggle"]').trigger('click')
     await nextTick()
 
-    const style = wrapper.get('[data-testid="pipeline-editor-autonomy-panel-dialog"]').attributes('style') ?? ''
-    expect(style).toContain('top: auto')
-    expect(style).toContain('bottom: 34px')
-    expect(style).toContain('max-height: 258px')
+    const panel = wrapper.get('[data-testid="pipeline-editor-autonomy-panel-dialog"]').element as HTMLElement
+    expect(panel.style.top).toBe('auto')
+    expect(panel.style.bottom).toBe('34px')
+    expect(panel.style.maxHeight).toBe('258px')
     wrapper.unmount()
   })
 
@@ -766,12 +712,12 @@ describe('PipelineEditorView — toolbar popover anchoring (FAR-1899 changed-lin
     await wrapper.get('[data-testid="pipeline-editor-retry-policy-toggle"]').trigger('click')
     await nextTick()
 
-    const style = wrapper.get('[data-testid="pipeline-editor-retry-policy-panel"]').attributes('style') ?? ''
+    const panel = wrapper.get('[data-testid="pipeline-editor-retry-policy-panel"]').element as HTMLElement
     // Math.max(120, …) keeps a usable minimum even with no real room.
-    expect(style).toContain('max-height: 120px')
+    expect(panel.style.maxHeight).toBe('120px')
     // Right/bottom clamp to the margin when the trigger overflows the viewport.
-    expect(style).toContain('right: 8px')
-    expect(style).toContain('bottom: 8px')
+    expect(panel.style.right).toBe('8px')
+    expect(panel.style.bottom).toBe('8px')
     wrapper.unmount()
   })
 
@@ -783,11 +729,11 @@ describe('PipelineEditorView — toolbar popover anchoring (FAR-1899 changed-lin
     await wrapper.get('[data-testid="pipeline-editor-retry-policy-toggle"]').trigger('click')
     await nextTick()
 
-    const style = wrapper.get('[data-testid="pipeline-editor-retry-policy-panel"]').attributes('style') ?? ''
+    const panel = wrapper.get('[data-testid="pipeline-editor-retry-policy-panel"]').element as HTMLElement
     // spaceBelow < 160 but above is smaller, so it stays below (clamped to 120).
-    expect(style).toContain('top: 92px')
-    expect(style).toContain('bottom: auto')
-    expect(style).toContain('max-height: 120px')
+    expect(panel.style.top).toBe('92px')
+    expect(panel.style.bottom).toBe('auto')
+    expect(panel.style.maxHeight).toBe('120px')
     wrapper.unmount()
   })
 
@@ -825,11 +771,11 @@ describe('PipelineEditorView — toolbar popover anchoring (FAR-1899 changed-lin
     await wrapper.get('[data-testid="pipeline-editor-save-as-template"]').trigger('click')
     await nextTick()
 
-    const style = wrapper.get('[data-testid="pipeline-editor-save-as-dropdown"]').attributes('style') ?? ''
-    expect(style).toContain('left: 40px')
-    expect(style).toContain('right: auto')
-    expect(style).toContain('top: 104px')
-    expect(style).toContain('bottom: auto')
+    const menu = wrapper.get('[data-testid="pipeline-editor-save-as-dropdown"]').element as HTMLElement
+    expect(menu.style.left).toBe('40px')
+    expect(menu.style.right).toBe('auto')
+    expect(menu.style.top).toBe('104px')
+    expect(menu.style.bottom).toBe('auto')
     wrapper.unmount()
   })
 
@@ -843,9 +789,9 @@ describe('PipelineEditorView — toolbar popover anchoring (FAR-1899 changed-lin
     await wrapper.get('[data-testid="pipeline-editor-save-as-template"]').trigger('click')
     await nextTick()
 
-    const style = wrapper.get('[data-testid="pipeline-editor-save-as-dropdown"]').attributes('style') ?? ''
-    expect(style).toContain(`left: ${window.innerWidth - 8 - 192}px`)
-    expect(style).toContain('right: auto')
+    const menu = wrapper.get('[data-testid="pipeline-editor-save-as-dropdown"]').element as HTMLElement
+    expect(menu.style.left).toBe(`${window.innerWidth - 8 - 192}px`)
+    expect(menu.style.right).toBe('auto')
     wrapper.unmount()
   })
 

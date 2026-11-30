@@ -86,16 +86,34 @@ describe('EnvironmentProfileForm — create mode', () => {
     expect(wrapper.find('[data-testid="envprofile-form-name"]').exists()).toBe(true)
   })
 
-  it('submit without a name shows the required error and never calls the API', async () => {
+  it('renders exactly one <h1> — its own create page title (FAR-2723)', async () => {
     const wrapper = mountForm()
     await flush()
+
+    const headings = wrapper.findAll('h1')
+    expect(headings).toHaveLength(1)
+    expect(headings[0].text()).toBe('New Environment Profile')
+    expect(wrapper.findAll('[data-page-heading]')).toHaveLength(1)
+  })
+
+  it('submit without a name runs the handler, shows the required error and never calls the API', async () => {
+    const wrapper = mountForm()
+    await flush()
+
+    const nameInput = wrapper.find('[data-testid="envprofile-form-name"]')
+    // FAR-2779: `Field required` marks the control with aria-required only.
+    // A native `required` would let the browser block submit before
+    // handleSubmit ran, so the app's own "Name is required" message below
+    // would never render (and jsdom's synthetic submit hides that regression).
+    expect(nameInput.attributes('aria-required')).toBe('true')
+    expect(nameInput.attributes('required')).toBeUndefined()
 
     await wrapper.find('form').trigger('submit')
     await flush()
 
     expect(wrapper.text()).toContain('Name is required')
     expect(postMock).not.toHaveBeenCalled()
-    expect(wrapper.find('[data-testid="envprofile-form-name"]').classes()).toContain('border-destructive')
+    expect(nameInput.classes()).toContain('border-destructive')
     // FAR-1614: the provider-required error announces itself (role="alert"),
     // mirroring the tier hint's role="status" — an error a screen reader
     // never hears is not surfaced at all.
@@ -342,6 +360,15 @@ describe('EnvironmentProfileForm — edit mode', () => {
     expect(vm.form.network_policy).toBe('none')
     expect(vm.form.initialisation_strategy).toBe('blank')
     expect(vm.form.persistence_policy).toBe('retained')
+  })
+
+  it('renders exactly one <h1> — its own edit page title (FAR-2723)', async () => {
+    const wrapper = await mountEdit()
+
+    const headings = wrapper.findAll('h1')
+    expect(headings).toHaveLength(1)
+    expect(headings[0].text()).toBe('Edit Environment Profile')
+    expect(wrapper.findAll('[data-page-heading]')).toHaveLength(1)
   })
 
   it('edit: submit PUTs the profile id with the edited fields', async () => {

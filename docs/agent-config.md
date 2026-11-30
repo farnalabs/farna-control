@@ -28,6 +28,12 @@ POST /api/v1/agents
 }
 ```
 
+The snippet shows only the field this page is about. A real
+`POST /api/v1/agents` body must also carry the other required fields:
+`input_schema_id`, `output_schema_id`, `model_backend_id`,
+`required_environment_capabilities` and `template_id` (`name` and
+`prompt_template` above are required too).
+
 The agent-level value becomes the default for all nodes that use this agent.
 A `NULL` value (or omitting the field) defaults to `verbatim`.
 
@@ -317,7 +323,7 @@ These checks cover both edge-level `hitl_review_config` and node-level `hitl_con
 
 | Code | Severity | Rule |
 |---|---|---|
-| `CATEGORY_INVALID_ID` | Error | A node's `category_id` is not a UUID |
+| `CATEGORY_INVALID_ID` | Error | A node's `node_category_id` is not a UUID |
 | `CATEGORY_NOT_FOUND` | Error | A node references a category that does not exist |
 
 **Git content references**

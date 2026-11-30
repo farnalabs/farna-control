@@ -12,7 +12,7 @@ import uuid
 import pytest
 from sqlalchemy import delete, event, select, text, update
 from sqlalchemy.exc import ProgrammingError
-from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker
+from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker, create_async_engine
 from sqlalchemy.orm import Session as SASession
 
 from farna.db.rls import (
@@ -163,28 +163,17 @@ async def test_rls_policies_exist_on_all_org_scoped_tables(
     # The LangGraph checkpoint tables are runtime-managed by
     # ``ModuloPostgresSaver.setup()`` (no migration, no RLS policy — the saver
     # app-scopes its own queries by organisation_id) — excluded here too.
-    expected = (
-        org_scoped
-        - {"organisations"}
-        - team_scoped
-        - {
-            "checkpoints",
-            "checkpoint_blobs",
-            "checkpoint_writes",
-            # FAR-461 in-app invitations (main's 0177) is deliberately OUTSIDE
-            # the ``rls_org_isolation`` regime: consumption happens on the
-            # unauthenticated accept-invite route BEFORE any principal (and
-            # thus before any caller org context) exists, so no RLS predicate
-            # could be satisfied; every access path scopes by organisation
-            # explicitly instead (see the 0177 docstring's RLS NOTE).
-            "invitations",
-            # Ops/remediation evidence table (FAR-583, migration 0192): written
-            # by migrations and read by ops SQL only — no app-role grant and
-            # deliberately NO RLS policy, so quarantined sentinel rows stay
-            # visible for remediation regardless of org context.
-            "run_node_outputs_quarantine",
-        }
-    )
+    # Migration 0368 brought the last two application-owned tenant tables into
+    # the regime, so they are asserted like every sibling now:
+    #   * ``invitations`` carries ``rls_org_isolation`` PLUS the scoped pre-auth
+    #     bootstrap grant (0367's ``app.bootstrap_context``); the accept-invite
+    #     read happens before any principal exists and pins the unique
+    #     token_hash inside ``bootstrap_read``.
+    #   * ``run_node_outputs_quarantine`` carries the plain org predicate, so the
+    #     retention purge's delete is org-bounded by the database instead of only
+    #     by its caller.
+    # Only the three runtime-managed LangGraph checkpoint tables remain outside.
+    expected = org_scoped - {"organisations"} - team_scoped - {"checkpoints", "checkpoint_blobs", "checkpoint_writes"}
     missing = expected - tables_with_policy
     assert not missing, f"Tables missing rls_org_isolation policy: {sorted(missing)}"
 
@@ -321,29 +310,43 @@ async def test_set_rls_user_context_resets_after_commit(db_engine: AsyncEngine) 
 # ---------------------------------------------------------------------------
 
 
-async def test_register_rls_reset_hook_clears_gucs_on_checkout(db_engine: AsyncEngine) -> None:
+async def test_register_rls_reset_hook_clears_gucs_on_checkout(migrated_db_url: str) -> None:
     """register_rls_reset_hook must set all three GUCs to empty string on checkout.
 
-    Sets a session-level default, registers the hook, checks out a connection,
-    and verifies the GUCs are empty.
+    Registers the hook, sets session-level values, checks the connection out
+    again, and verifies the GUCs are empty.
+
+    The engine is private to this test. A checkout listener cannot be undone for
+    the engine's lifetime, so registering it on the session-scoped ``db_engine``
+    leaves every later test in the same process with ``app.organisation_id = ''``
+    instead of an unset GUC (FAR-2905). The pool holds exactly one connection so
+    the second checkout reuses the backend carrying the stale values; a
+    ``NullPool`` engine would open a clean one and prove nothing about the hook.
     """
-    register_rls_reset_hook(db_engine)
+    engine = create_async_engine(migrated_db_url, pool_size=1, max_overflow=0)
+    try:
+        register_rls_reset_hook(engine)
 
-    # Set session-level defaults (simulates stale context from a prior request)
-    async with db_engine.connect() as conn:
-        await conn.execute(text("SELECT set_config('app.organisation_id', 'stale-org-id', false)"))
-        await conn.execute(text("SELECT set_config('app.user_id', 'stale-user-id', false)"))
-        await conn.execute(text("SELECT set_config('app.org_role', 'stale-role', false)"))
-        await conn.commit()
+        # Set session-level defaults (simulates stale context from a prior request)
+        async with engine.connect() as conn:
+            stale_pid = (await conn.execute(text("SELECT pg_backend_pid()"))).scalar()
+            await conn.execute(text("SELECT set_config('app.organisation_id', 'stale-org-id', false)"))
+            await conn.execute(text("SELECT set_config('app.user_id', 'stale-user-id', false)"))
+            await conn.execute(text("SELECT set_config('app.org_role', 'stale-role', false)"))
+            await conn.commit()
 
-    # On next checkout, the reset hook should clear these
-    async with db_engine.connect() as conn:
-        org_val = (await conn.execute(text("SELECT current_setting('app.organisation_id', true)"))).scalar()
-        uid_val = (await conn.execute(text("SELECT current_setting('app.user_id', true)"))).scalar()
-        role_val = (await conn.execute(text("SELECT current_setting('app.org_role', true)"))).scalar()
-        assert org_val in (None, ""), f"org_id not cleared: {org_val!r}"
-        assert uid_val in (None, ""), f"user_id not cleared: {uid_val!r}"
-        assert role_val in (None, ""), f"org_role not cleared: {role_val!r}"
+        # On next checkout, the reset hook should clear these
+        async with engine.connect() as conn:
+            reused_pid = (await conn.execute(text("SELECT pg_backend_pid()"))).scalar()
+            org_val = (await conn.execute(text("SELECT current_setting('app.organisation_id', true)"))).scalar()
+            uid_val = (await conn.execute(text("SELECT current_setting('app.user_id', true)"))).scalar()
+            role_val = (await conn.execute(text("SELECT current_setting('app.org_role', true)"))).scalar()
+        assert reused_pid == stale_pid, "the pool did not reuse the backend holding the stale values"
+        assert org_val == "", f"org_id not cleared: {org_val!r}"
+        assert uid_val == "", f"user_id not cleared: {uid_val!r}"
+        assert role_val == "", f"org_role not cleared: {role_val!r}"
+    finally:
+        await engine.dispose()
 
 
 # ---------------------------------------------------------------------------
@@ -1187,7 +1190,7 @@ async def test_orm_tenant_filter_select_update_delete(monkeypatch: pytest.Monkey
     """
 
     from sqlalchemy import String, Uuid
-    from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
+    from sqlalchemy.ext.asyncio import async_sessionmaker
     from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
     # Force non-Postgres path so tenant filter activates (SQLite is the

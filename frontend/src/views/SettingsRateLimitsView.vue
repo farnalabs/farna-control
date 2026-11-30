@@ -1,5 +1,5 @@
 <template>
-  <div data-theme="agent" class="page-wide">
+  <div class="page-wide">
     <PageHeader :title="$t('views.SettingsRateLimitsView.rate_limits')" data-testid="rate-limits-title" :subtitle="$t('views.SettingsRateLimitsView.view_perroute_rate_limiting_rules_and_current_usage')" />
 
     <FeatureGate feature-name="rate_limits" show-disabled>
@@ -21,12 +21,12 @@
         :title="$t('views.SettingsRateLimitsView.mode')"
       >
         <template #headerActions>
-          <span
+          <Badge
+            :variant="mode === 'redis' ? 'success' : 'warning'"
             class="rounded-full px-3 py-1 text-xs font-medium"
-            :class="mode === 'redis' ? 'badge badge-status-success' : 'badge badge-status-warning'"
           >
             {{ mode === 'redis' ? $t('views.SettingsRateLimitsView.redis') : $t('views.SettingsRateLimitsView.inmemory') }}
-          </span>
+          </Badge>
         </template>
         <p class="text-sm text-muted-foreground">
           {{ mode === 'redis' ? $t('views.SettingsRateLimitsView.rate_limiting_is_backed_by_redis') : $t('views.SettingsRateLimitsView.rate_limiting_uses_inmemory_token_buckets_redis_not_configur') }}
@@ -77,6 +77,7 @@ import { useDataFetch } from '../composables/useDataFetch'
 import { formatApiError, isFeatureRequiredProblem } from '../lib/api/formatError'
 import PageHeader from '../components/shared/PageHeader.vue'
 import EmptyState from '../components/shared/EmptyState.vue'
+import Badge from '../components/ui/Badge.vue'
 import CardSkeleton from '../components/ui/CardSkeleton.vue'
 import ErrorAlert from '../components/shared/ErrorAlert.vue'
 import DataCard from '../components/ui/DataCard.vue'

@@ -72,12 +72,14 @@ from farna.db.models.run import (
     PIPELINE_CAPACITY_STATUSES,
     RUN_GROUP_KIND_RESUME,
     RUN_GROUP_KIND_VALUES,
+    RUN_STATUS_WHITELIST,
     TERMINAL_STATUSES,
     Run,
 )
 from farna.db.rls import OutputsRlsMismatch, read_rls_org
 from farna.db.sqlstates import DUAL_WRITE_RETRYABLE_SQLSTATES, sqlstate_of
 from farna.db.unique_violation import is_unique_violation
+from farna.lifecycle import TERMINAL_STATUS_SQL, allowed_from_for_target
 
 _log = logging.getLogger(__name__)
 
@@ -158,31 +160,12 @@ def run_idempotency_key(run_ref: str) -> str:
 _is_unique_violation = is_unique_violation
 
 
-# The canonical whitelist of run statuses (subset of the ``ck_runs_status``
-# CHECK constraint). ``transition_run`` and ``update_run_status`` refuse any
-# status outside this set (a typo would otherwise silently violate the CHECK
+# The canonical whitelist of run statuses (the closed ``ck_runs_status``
+# vocabulary). FAR-2705: imported from the run-lifecycle single source of truth
+# via the model re-export — ``transition_run`` and ``update_run_status`` refuse
+# any status outside it (a typo would otherwise silently violate the CHECK
 # constraint at commit time, or worse write an unknown status on backends
 # without the constraint).
-RUN_STATUS_WHITELIST: frozenset[str] = frozenset(
-    {
-        "pending",
-        "running",
-        "awaiting_human",
-        "claimed",
-        "unknown",
-        "hitl_parked",
-        "complete",
-        "failed",
-        "cancelled",
-        "eval_failed",
-        "stalled",
-        "budget_exceeded",
-        "router_no_match",
-        "cost_ceiling_exceeded",
-        "compensation_failed",
-        "rejected",
-    }
-)
 
 # Trigger types exempt from the org-wide pause. A new trigger type defaults to
 # PAUSED (fail-closed) unless explicitly added here AND it passes trigger_id to
@@ -2099,6 +2082,7 @@ async def _persist_guardrail_eval_results(
     run_id: uuid.UUID,
     guardrail_results: list[Any],
     guardrail_observed_by_eval: dict[uuid.UUID, bool],
+    owner_team_id: uuid.UUID | None = None,
 ) -> None:
     """Persist guardrail eval results (evidence deltas vs the pre-act base).
 
@@ -2179,6 +2163,11 @@ async def _persist_guardrail_eval_results(
             value=gr.passed,
             producer_type="eval",
             producer_id=gr.eval_id,
+            # ADR 070 Phase 1A: the fact belongs to the run's team. ``create_run``
+            # has already resolved and stamped ``Run.owner_team_id`` (or left it
+            # NULL for an org-level pipeline), so this can never differ from the
+            # run it describes.
+            owner_team_id=owner_team_id,
         )
 
 
@@ -2889,6 +2878,7 @@ async def _finalise_created_run(
             run_id=run_id,
             guardrail_results=interception.results,
             guardrail_observed_by_eval=interception.observed_by_eval,
+            owner_team_id=run.owner_team_id,
         )
     await _hydrate_journeys(session, org_id, canonical_refs)
     if interception.blocked:
@@ -4349,15 +4339,14 @@ async def _update_run_status_orm(
 
 
 _UPDATE_STATUS_FENCED_SQL = text(
-    "UPDATE runs SET "
+    "UPDATE runs SET "  # nosec B608  # noqa: S608 - interpolates the lifecycle's own status literals only (never caller data)
     "status = CASE "
     "  WHEN cancellation_requested AND :status IN ('awaiting_human', 'complete') THEN 'cancelled' "
     "  ELSE :status END, "
     "started_at = CASE WHEN :status = 'running' AND started_at IS NULL THEN now() ELSE started_at END, "
     "completed_at = CASE "
     "  WHEN cancellation_requested AND :status IN ('awaiting_human', 'complete') THEN now() "
-    "  WHEN :status IN ('complete', 'failed', 'cancelled', 'eval_failed', 'stalled', "
-    "'budget_exceeded', 'router_no_match', 'cost_ceiling_exceeded', 'compensation_failed', 'rejected') THEN now() "
+    "  WHEN :status IN (" + TERMINAL_STATUS_SQL + ") THEN now() "
     "  ELSE completed_at END, "
     "claimed_by = CASE WHEN CAST(:claimed_by AS text) IS NOT NULL THEN CAST(:claimed_by AS text) ELSE claimed_by END, "
     "error_code = CASE WHEN :clear_error_code THEN NULL "
@@ -4499,6 +4488,14 @@ async def unpark_parked_run(session: AsyncSession, *, run_id: uuid.UUID, org_id:
     ``gate_coalescing.evaluate_gate_coalescing`` — closing the caller-side
     follow-up this note originally recorded under FAR-1601.
     """
+    # FAR-2705: the source status is NOT a hand-listed literal — it must be an
+    # edge the lifecycle table declares into ``awaiting_human``. The guarded
+    # UPDATE keeps this writer's narrow "parked only" contract (never a no-op
+    # wide transition); the assert makes a missing table edge a load-time-like
+    # programming error instead of a silent writer/table drift.
+    allowed_from = allowed_from_for_target(AWAITING_HUMAN_STATUS)
+    if HITL_PARKED_STATUS not in allowed_from:
+        raise ValueError(f"lifecycle table declares no {HITL_PARKED_STATUS!r} -> {AWAITING_HUMAN_STATUS!r} edge")
     await session.execute(
         update(Run)
         .where(
@@ -4511,10 +4508,8 @@ async def unpark_parked_run(session: AsyncSession, *, run_id: uuid.UUID, org_id:
 
 
 _TRANSITION_SQL = text(
-    "UPDATE runs SET status=CAST(:target AS text), "
-    "completed_at = CASE WHEN CAST(:target AS text) IN "
-    "('complete', 'failed', 'cancelled', 'eval_failed', 'stalled', 'budget_exceeded', 'router_no_match', "
-    "'cost_ceiling_exceeded', 'compensation_failed', 'rejected') "
+    "UPDATE runs SET status=CAST(:target AS text), "  # nosec B608  # noqa: S608 - interpolates the lifecycle's own status literals only (never caller data)
+    "completed_at = CASE WHEN CAST(:target AS text) IN (" + TERMINAL_STATUS_SQL + ") "
     "THEN now() ELSE completed_at END, "
     "error_code = COALESCE(CAST(:error_code AS text), error_code), "
     "error_detail = CASE WHEN CAST(:error_code AS text) IS NOT NULL "
@@ -4549,8 +4544,11 @@ async def transition_run(
     under concurrency:
 
     * ``status IN (allowed_from)`` — the transition only applies when the row
-      is currently in an admissible source state (terminal writes pass the
-      non-terminal states).
+      is currently in an admissible source state. When *allowed_from* is omitted
+      it is DERIVED from the lifecycle transition table
+      (:func:`farna.lifecycle.allowed_from_for_target`): only a source status
+      with a declared edge into *target_status* is admissible, so an edge the
+      table does not declare can never be taken.
     * ``(:tok IS NULL OR claim_token = :tok)`` — when *claim_token* is given the
       write is FENCED to the claim that owns the run; a superseded executor's
       token no longer matches and the write is a no-op (rowcount 0).
@@ -4586,7 +4584,7 @@ async def transition_run(
     if target_status not in RUN_STATUS_WHITELIST:
         raise ValueError(f"invalid run status: {target_status!r}")
     if allowed_from is None:
-        allowed_from = RUN_STATUS_WHITELIST
+        allowed_from = allowed_from_for_target(target_status)
     result = await session.execute(
         _TRANSITION_SQL,
         {

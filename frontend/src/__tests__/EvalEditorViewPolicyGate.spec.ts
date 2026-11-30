@@ -116,7 +116,8 @@ function installRouter() {
 
 const viewStubs = {
   LoadingSpinner: true,
-  ErrorAlert: true,
+  // Render ErrorAlert's slots so tests can assert its body and actions.
+  ErrorAlert: { template: '<div><slot /><slot name="actions" /></div>' },
   PageHeader: { template: '<div />' },
 }
 
@@ -1457,7 +1458,12 @@ describe('EvalEditorView — policy gate (FAR-1106 chunk 6, spec §7a)', () => {
       disabled_at: null,
     })
     const toggle = wrapper.find('[data-testid="policy-gate-toggle"]')
+    // The shared ToggleSwitch contract: a native button switch with its checked
+    // state and accessible name exposed to assistive technology.
+    expect(toggle.element.tagName).toBe('BUTTON')
+    expect(toggle.attributes('role')).toBe('switch')
     expect(toggle.attributes('aria-checked')).toBe('true')
+    expect(toggle.attributes('aria-label')).toBe('Enable or disable policy gate')
     responders.gateToggle = ok({ enabled: false, enabled_at: null, disabled_at: '2026-02-02T00:00:00Z' })
 
     await toggle.trigger('click')
@@ -1751,6 +1757,35 @@ describe('EvalEditorView — policy gate (FAR-1106 chunk 6, spec §7a)', () => {
     })
     expect(firstFocus).not.toHaveBeenCalled()
     expect(lastFocus).not.toHaveBeenCalled()
+  })
+
+  it('returns focus to the Delete control through the Button focus() it exposes (FAR-2825)', async () => {
+    // The inline delete-confirm strip replaces the trigger with the confirm
+    // pair, and cancelling must put focus back on the Delete control. That
+    // control is now the shared Button, whose template ref resolves to the
+    // component instance rather than the <button> - the wiring survives only
+    // because the primitive exposes `focus()`.
+    evalsList = [evalItem({ id: 'eval-1' })]
+    gateResponses['eval-1'] = ok({ id: 'g1', action: 'block', version: 1 })
+    const wrapper = mountView()
+    await flush()
+    await selectPipeline(wrapper)
+    await flush()
+    await openEditor(wrapper, 'eval-1')
+
+    await wrapper.find('[data-testid="policy-gate-delete"]').trigger('click')
+    await nextTick()
+
+    // The re-rendered trigger is the element focus must return to, so spy on
+    // the shared-Button instance's element for the post-cancel render.
+    const triggerFocus = vi.spyOn(HTMLElement.prototype, 'focus')
+    await wrapper.find('[data-testid="policy-gate-cancel-delete"]').trigger('click')
+    await flush()
+
+    const deleteButton = wrapper.find('[data-testid="policy-gate-delete"]')
+    expect(deleteButton.exists()).toBe(true)
+    expect(triggerFocus.mock.instances).toContain(deleteButton.element)
+    triggerFocus.mockRestore()
   })
 
   it('ignores other keys in the toggle dialog (F9)', async () => {

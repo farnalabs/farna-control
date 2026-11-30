@@ -1580,11 +1580,15 @@ export interface paths {
          *
          *     The invitation compare-and-swap consumption runs as the FINAL DB statement
          *     of the success path: if another consumer raced us, the CAS matches zero
-         *     rows and the whole transaction aborts. RLS context is set to the
-         *     *invitation's* org before any membership write (the caller is otherwise
-         *     pre-authenticated); the invitations table itself deliberately carries no
-         *     RLS policy. IP-based failures are recorded for every denial path; a
-         *     successful enrollment clears them (``record_success``).
+         *     rows and the whole transaction aborts. The pre-auth token lookup runs inside
+         *     ``bootstrap_read`` — the scoped ``app.bootstrap_context`` grant ADR 070 §2
+         *     requires — and pins the unique ``token_hash``; the grant is cleared again
+         *     before the transaction continues. RLS context is then set to the
+         *     *invitation's* org before any membership write, so the rest of the
+         *     transaction is ordinary org-scoped work against ``invitations``'
+         *     ``rls_org_isolation`` policy (migration 0368). IP-based failures are
+         *     recorded for every denial path; a successful enrollment clears them
+         *     (``record_success``).
          */
         post: operations["accept_invite_api_v1_auth_accept_invite_post"];
         delete?: never;
@@ -4793,6 +4797,10 @@ export interface paths {
          *     run carries ``trigger_type='rerun'``, ``parent_run_id=<source run id>``,
          *     the source run's ``snapshot_id`` and a server-side copy of its input
          *     payload. Only runs in a terminal status can be re-run (409 otherwise).
+         *
+         *     A rerun applies the same team check as a new run: for a team-private
+         *     pipeline (visibility='team'), only members of the owning team (or org
+         *     admins) may re-run it.
          */
         post: operations["trigger_rerun_api_v1_runs__run_id__rerun_post"];
         delete?: never;
@@ -6552,6 +6560,42 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/libraries/{primitive_id}/onboarding-pipeline": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Onboarding Pipeline Endpoint
+         * @description Materialise a library item into a real, runnable pipeline (FAR-2838).
+         *
+         *     The onboarding wizard's "create my pipeline" step. Instead of POSTing a
+         *     name and description to the pipelines API (which produced an EMPTY
+         *     pipeline), it drives the existing library materialiser over the selected
+         *     item — a ``library_collection``, a ``pipeline_template`` or a legacy
+         *     ``workflow`` — so the first pipeline an operator gets has a real graph.
+         *
+         *     Idempotent per (organisation, item, version): a repeat call with the same
+         *     version answers 200 with ``already_installed`` and creates nothing; a
+         *     different installed version answers 422 directing the caller to the
+         *     collection upgrade flow.
+         *
+         *     A ``library_collection`` install is CONSUMPTION and is therefore ungated,
+         *     like the collection install / uninstall / update-preview / upgrade routes:
+         *     any shipped collection installs on a default organisation. A
+         *     ``pipeline_template`` or a legacy ``workflow`` is likewise ungated.
+         */
+        post: operations["onboarding_pipeline_endpoint_api_v1_libraries__primitive_id__onboarding_pipeline_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/libraries/collections/{primitive_id}/uninstall": {
         parameters: {
             query?: never;
@@ -7007,6 +7051,19 @@ export interface paths {
          *     merged run outputs (``parse_self_report_refs`` is only needed for nested
          *     run-output trees). A malformed entry is rejected and counted, never a
          *     whole-request 422 (fail-open per ref).
+         *
+         *     Team scope (FAR-2918): this write is bounded TWICE. The credential's team
+         *     boundary is applied to the map itself immediately after the map is loaded —
+         *     a team-A-scoped key is refused for a team-B-owned map even when that map is
+         *     org-visible (the route's team gate only bounds team-private rows) — and
+         *     then, per ref, the journey match and advance are confined to journey rows
+         *     owned by NULL or by the credential's team, so a mixed set can never advance
+         *     another team's journey. An out-of-scope ref is simply unmatched (the
+         *     advisory contract). An unbound credential (browser JWT, org-wide key) and an
+         *     org-level map (no owner team) keep the previous behaviour, as does an
+         *     org-level journey row. Note that journey rows carry no owner today (no
+         *     writer stamps ``journeys.owner_team_id``), so the per-ref arm is a forward
+         *     guard while the map boundary is the live control.
          *
          *     When ``stage_id`` is supplied it is resolved against this map's CURRENT
          *     ``lifecycle_map_stages`` projection (the table's ``(map_id, version,
@@ -12084,9 +12141,16 @@ export interface components {
         };
         /**
          * AnalyticsStatus
+         * @description The closed run-status vocabulary as an enum for the analytics API.
+         *
+         *     FAR-2705: membership must equal ``farna.lifecycle.ALL_RUN_STATUSES`` — a
+         *     status added to the lifecycle table without a member here would be
+         *     unfilterable on the analytics surface, and one removed would be rejected by
+         *     the DB constraint. Pinned by
+         *     ``tests/unit/core/test_run_lifecycle.py::test_analytics_status_matches_the_vocabulary``.
          * @enum {string}
          */
-        AnalyticsStatus: "pending" | "running" | "awaiting_human" | "claimed" | "hitl_parked" | "complete" | "failed" | "cancelled" | "eval_failed" | "stalled" | "budget_exceeded" | "router_no_match" | "rejected";
+        AnalyticsStatus: "pending" | "running" | "awaiting_human" | "claimed" | "unknown" | "hitl_parked" | "complete" | "failed" | "cancelled" | "eval_failed" | "stalled" | "budget_exceeded" | "router_no_match" | "cost_ceiling_exceeded" | "compensation_failed" | "rejected";
         /**
          * AnalyticsTriggerType
          * @enum {string}
@@ -13347,6 +13411,7 @@ export interface components {
              * @default false
              */
             runnable: boolean;
+            readiness?: components["schemas"]["LibraryReadinessResponse"] | null;
             /**
              * Update Available
              * @default false
@@ -14248,6 +14313,8 @@ export interface components {
             org_total?: string | null;
             /** Org Run Count */
             org_run_count?: number | null;
+            /** Org Successful Run Count */
+            org_successful_run_count?: number | null;
             /**
              * Has More
              * @default false
@@ -16799,6 +16866,20 @@ export interface components {
             /** Tier */
             tier?: ("native" | "preview" | "in_dev") | null;
         };
+        /**
+         * LibraryReadinessResponse
+         * @description Structured runnability verdict for an install (FAR-2838).
+         *
+         *     ``runnable`` mirrors the flat ``CollectionInstallResponse.runnable`` field;
+         *     ``unmet`` names every requirement still missing, so a caller can show the
+         *     operator what to do next instead of only that the pipeline cannot run.
+         */
+        LibraryReadinessResponse: {
+            /** Runnable */
+            runnable: boolean;
+            /** Unmet */
+            unmet?: components["schemas"]["ReadinessRequirementResponse"][];
+        };
         /** LicenseInfo */
         LicenseInfo: {
             /**
@@ -18199,6 +18280,54 @@ export interface components {
             total_evals: number;
             /** Passed Evals */
             passed_evals: number;
+        };
+        /**
+         * OnboardingPipelineRequest
+         * @description The pipeline the onboarding wizard asks for.
+         */
+        OnboardingPipelineRequest: {
+            /** Name */
+            name: string;
+            /** Description */
+            description?: string | null;
+        };
+        /**
+         * OnboardingPipelineResponse
+         * @description The materialised pipeline an onboarding install produced.
+         *
+         *     ``already_installed`` is True when the same primitive version was already
+         *     installed (the response then describes that install and nothing new was
+         *     created). ``readiness`` names every requirement still missing before the
+         *     pipeline can run.
+         */
+        OnboardingPipelineResponse: {
+            /**
+             * Pipeline Id
+             * Format: uuid
+             */
+            pipeline_id: string;
+            /** Pipeline Name */
+            pipeline_name: string;
+            /**
+             * Primitive Id
+             * Format: uuid
+             */
+            primitive_id: string;
+            /** Bundle Version */
+            bundle_version: string | null;
+            /** Already Installed */
+            already_installed: boolean;
+            /** Installed Entities */
+            installed_entities: {
+                [key: string]: unknown;
+            }[];
+            readiness: components["schemas"]["LibraryReadinessResponse"];
+            /** Connector Checklist */
+            connector_checklist?: {
+                [key: string]: unknown;
+            }[] | null;
+            /** Warnings */
+            warnings?: string[];
         };
         /** OnboardingStatusResponse */
         OnboardingStatusResponse: {
@@ -20630,6 +20759,16 @@ export interface components {
             thumbs_up: boolean;
             /** Comment */
             comment?: string | null;
+        };
+        /**
+         * ReadinessRequirementResponse
+         * @description One unmet runnability requirement (FAR-2838).
+         */
+        ReadinessRequirementResponse: {
+            /** Code */
+            code: string;
+            /** Detail */
+            detail: string;
         };
         /** ReadinessResponse */
         ReadinessResponse: {
@@ -23848,6 +23987,10 @@ export interface components {
         TransparencyResponse: {
             /** Last Successful Dump At */
             last_successful_dump_at?: string | null;
+            /** Last Failed Dump At */
+            last_failed_dump_at?: string | null;
+            /** Last Dump Failure */
+            last_dump_failure?: string | null;
             /**
              * Dump Count Total
              * @default 0
@@ -38575,6 +38718,52 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["CollectionInstallResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProblemDetail"];
+                };
+            };
+        };
+    };
+    onboarding_pipeline_endpoint_api_v1_libraries__primitive_id__onboarding_pipeline_post: {
+        parameters: {
+            query?: {
+                _fresh?: boolean;
+            };
+            header?: never;
+            path: {
+                primitive_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["OnboardingPipelineRequest"];
+            };
+        };
+        responses: {
+            /** @description The same primitive version was already installed; nothing was created (``already_installed`` is true). */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OnboardingPipelineResponse"];
+                };
+            };
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OnboardingPipelineResponse"];
                 };
             };
             /** @description Validation Error */

@@ -29,9 +29,9 @@
     </p>
 
     <template v-else>
-      <p class="rounded-lg border border-warning/40 bg-warning/10 p-3 text-sm" data-testid="determination-proposal-not-activated">
+      <Notice variant="warning" :icon="false" padding="sm" class="text-sm" data-testid="determination-proposal-not-activated">
         {{ $t('views.DeterminationView.proposal_not_activated') }}
-      </p>
+      </Notice>
 
       <section class="space-y-2" data-testid="determination-observed-facts">
         <h3 class="text-sm font-medium">
@@ -68,15 +68,16 @@
               :sources="sources"
               @link-source="focusSource"
             />
-            <button
+            <Button
               type="button"
-              class="mt-2 rounded border px-2 py-1 text-xs"
+              class="mt-2 text-xs"
               :aria-label="$t('views.DeterminationView.evidence_open_for', { statement: fact.statement })"
               data-testid="determination-element-evidence"
               @click="selectElement(elementView(fact, 'observed'))"
+              variant="secondary" size="sm"
             >
               {{ $t('views.DeterminationView.evidence_open') }}
-            </button>
+            </Button>
           </li>
         </ul>
       </section>
@@ -116,15 +117,16 @@
               :sources="sources"
               @link-source="focusSource"
             />
-            <button
+            <Button
               type="button"
-              class="mt-2 rounded border px-2 py-1 text-xs"
+              class="mt-2 text-xs"
               :aria-label="$t('views.DeterminationView.evidence_open_for', { statement: element.statement })"
               data-testid="determination-element-evidence"
               @click="selectElement(elementView(element, 'derived'))"
+              variant="secondary" size="sm"
             >
               {{ $t('views.DeterminationView.evidence_open') }}
-            </button>
+            </Button>
           </li>
         </ul>
       </section>
@@ -171,15 +173,16 @@
               :sources="sources"
               @link-source="focusSource"
             />
-            <button
+            <Button
               type="button"
-              class="mt-2 rounded border px-2 py-1 text-xs"
+              class="mt-2 text-xs"
               :aria-label="$t('views.DeterminationView.evidence_open_for', { statement: assumption.statement })"
               data-testid="determination-element-evidence"
               @click="selectElement(elementView(assumption, 'assumption'))"
+              variant="secondary" size="sm"
             >
               {{ $t('views.DeterminationView.evidence_open') }}
-            </button>
+            </Button>
           </li>
         </ul>
       </section>
@@ -227,6 +230,8 @@
 <script setup lang="ts">
 import { computed, nextTick, ref } from 'vue'
 import ErrorAlert from '../shared/ErrorAlert.vue'
+import Button from '../ui/Button.vue'
+import Notice from '../shared/Notice.vue'
 import LoadingSpinner from '../shared/LoadingSpinner.vue'
 import DataCard from '../ui/DataCard.vue'
 import DeterminationEvidencePanel from './DeterminationEvidencePanel.vue'

@@ -47,6 +47,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from farna._types import _DICT_STR_ANY
+from farna.lifecycle import SUCCESS_STATUSES
 from farna.util.uuid import coerce_uuid
 
 _log = logging.getLogger(__name__)
@@ -55,11 +56,12 @@ _log = logging.getLogger(__name__)
 EVIDENCE_PROBE_TIMEOUT_SECONDS: float = 3.0
 
 #: Run statuses eligible for the reconciliation sweep. Only genuinely
-#: terminalized ``complete`` runs (not all terminal statuses) are no-op
-#: eligible — a failed/cancelled run is already a declared failure (§13.3).
-#: Kept as a set so the sweep filter reads through the shared status-enum
-#: convention instead of a raw ``status == "complete"`` comparison.
-RECONCILE_COMPLETE_STATUSES: tuple[str, ...] = ("complete",)
+#: terminalized SUCCESS runs (``lifecycle.SUCCESS_STATUSES`` — today just
+#: ``complete``) are no-op eligible — a failed/cancelled run is already a
+#: declared failure (§13.3). Imported rather than re-spelled so widening the
+#: success set cannot leave the sweep behind; kept as a tuple because the sweep
+#: binds it directly into ``Run.status.in_(...)``.
+RECONCILE_COMPLETE_STATUSES: tuple[str, ...] = tuple(sorted(SUCCESS_STATUSES))
 
 #: Keys inside a node's ``output_json`` that the harness itself may stamp and
 #: which therefore do NOT count as agent-produced content. The agent contract
@@ -388,14 +390,20 @@ async def write_evidence_row(
     from farna.db.models.run import Run
     from farna.db.models.run_evidence import RunEvidence
 
+    # ADR 070 Phase 1A: resolve the tenant anchor AND the owner team from the
+    # parent run in one read. The owner is the RUN's (never the live pipeline's:
+    # a reassigned pipeline must not move this run's evidence to the new team),
+    # so a run of an org-level pipeline - or a legacy-unowned run - yields NULL.
+    run_row = (await session.execute(select(Run.organisation_id, Run.owner_team_id).where(Run.id == run_id))).first()
+    owner_team_id: UUID | None = run_row.owner_team_id if run_row is not None else None
     if organisation_id is None:
-        organisation_id = await session.scalar(select(Run.organisation_id).where(Run.id == run_id))
-        if organisation_id is None:
+        if run_row is None:
             _log.warning(
                 "heuristic.evidence_write_skipped_no_tenant",
                 extra={"run_id": str(run_id), "node_id": node_id, "evidence_state": evidence_state},
             )
             return
+        organisation_id = run_row.organisation_id
 
     # ``node_id`` arrives as a ``str`` from stored ``outputs_json``/
     # ``telemetry_json`` keys, which for legacy runs can hold non-UUID values.
@@ -416,6 +424,7 @@ async def write_evidence_row(
                 RunEvidence(
                     organisation_id=organisation_id,
                     run_id=run_id,
+                    owner_team_id=owner_team_id,
                     node_id=node_uuid,
                     evidence_state=evidence_state,
                     evidence_detail=evidence_detail,

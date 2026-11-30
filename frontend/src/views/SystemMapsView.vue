@@ -8,16 +8,16 @@
         <template #right>
           <span class="rounded bg-muted px-2 py-1 text-xs font-medium text-muted-foreground" data-testid="system-maps-beta-preview">{{ $t('views.SystemMapsView.beta_preview') }}</span>
           <div v-if="store.hasAccess" class="flex items-center gap-2">
-            <button
-              type="button"
+            <Button
+              variant="secondary"
               class="rounded-md border px-3 py-2 text-sm font-medium disabled:opacity-60"
               :disabled="discovering"
               @click="discoverSystem"
               data-testid="system-maps-discover"
             >
               {{ discovering ? $t('views.SystemMapsView.discovering') : $t('views.SystemMapsView.discover_my_system') }}
-            </button>
-            <button type="button" class="rounded-md bg-primary px-3 py-2 text-sm font-medium text-primary-foreground" @click="openCreateDialog" data-testid="system-maps-create">{{ $t('views.SystemMapsView.create_map') }}</button>
+            </Button>
+            <Button variant="primary" class="rounded-md bg-primary px-3 py-2 text-sm font-medium text-primary-foreground" @click="openCreateDialog" data-testid="system-maps-create">{{ $t('views.SystemMapsView.create_map') }}</Button>
           </div>
           <span v-else-if="store.hasReadAccess" class="rounded bg-muted px-2.5 py-1.5 text-xs text-muted-foreground" data-testid="system-maps-read-only">{{ $t('views.SystemMapsView.read_only') }}</span>
         </template>
@@ -67,7 +67,7 @@
                     <th class="table-header">{{ $t('views.SystemMapsView.description') }}</th>
                     <th class="table-header">{{ $t('views.SystemMapsView.status') }}</th>
                     <th class="table-header">{{ $t('views.SystemMapsView.last_updated') }}</th>
-                    <th v-if="store.hasAccess" class="table-header table-cell-numeric">{{ $t('views.SystemMapsView.actions_header') }}</th>
+                    <th v-if="store.hasAccess || actionMenuForId !== null" class="table-header table-cell-numeric">{{ $t('views.SystemMapsView.actions_header') }}</th>
                   </tr>
                 </thead>
                 <tbody class="divide-y divide-border">
@@ -90,46 +90,81 @@
                       </span>
                     </td>
                     <td class="table-cell text-muted-foreground">{{ formatDate(map.updated_at) }}</td>
-                    <td v-if="store.hasAccess" class="table-cell-numeric">
-                      <button
-                        type="button"
+                    <td v-if="store.hasAccess || actionMenuForId === map.id" class="table-cell-numeric">
+                      <MenuButton
+                        :open="actionMenuForId === map.id"
+                        aria-haspopup="menu"
+                        stop-propagation
+                        panel-placement="anchored"
                         class="rounded p-1 text-muted-foreground hover:bg-accent hover:text-foreground"
+                        panel-class="z-50 w-44 rounded-lg border border-border bg-card py-1 shadow-lg"
+                        :panel-label="$t('views.SystemMapsView.actions', { name: map.name })"
                         :data-testid="`system-map-action-${map.id}`"
                         :aria-label="$t('views.SystemMapsView.actions', { name: map.name })"
-                        aria-haspopup="menu"
-                        @click.stop="openActionMenu($event, map)"
+                        @update:open="onActionMenuOpen(map, $event)"
                       >
-                        <MoreVertical class="h-3.5 w-3.5" aria-hidden="true" />
-                      </button>
+                        <template #trigger>
+                          <MoreVertical class="h-3.5 w-3.5" aria-hidden="true" />
+                        </template>
+                        <template #panel="{ close }">
+                          <template v-for="(item, index) in actionMenuItems" :key="index">
+                            <hr v-if="item.separator" class="my-1 border-border" />
+                            <MenuItem
+                              v-else
+                              :class="`flex w-full items-center px-3 py-2 text-left text-sm hover:bg-accent ${item.class ?? ''}`"
+                              @click="runAction(item, close)"
+                            >
+                              {{ item.label }}
+                            </MenuItem>
+                          </template>
+                        </template>
+                      </MenuButton>
                     </td>
                   </tr>
                 </tbody>
               </table>
             </div>
-
-            <div v-if="total > pageSize" class="flex items-center justify-end mt-4 px-4 pb-4" data-testid="system-maps-pagination">
-              <Pagination
-                :has-prev="page > 1"
-                :has-next="page < Math.ceil(total / pageSize)"
-                :page-label="$t('views.SystemMapsView.page_of', { page: page, total: Math.ceil(total / pageSize) })"
-                :prev-label="$t('common.previous')"
-                :next-label="$t('common.next')"
-                prev-testid="system-maps-prev"
-                next-testid="system-maps-next"
-                @prev="loadMaps(page - 1)"
-                @next="loadMaps(page + 1)"
-              />
-            </div>
           </template>
         </template>
+
+        <!-- FAR-2751: keep the footer OUTSIDE the loading swap above, so the
+             Pagination `page X of Y` polite live region survives a page load.
+             Re-mounting the region with the new text already present is not
+             announced; a text change inside a persistent node is. The controls
+             are disabled during the fetch instead of disappearing with it. -->
+        <div
+          v-if="!error && !unavailable && maps.length > 0 && total > pageSize"
+          class="flex items-center justify-end mt-4 px-4 pb-4"
+          data-testid="system-maps-pagination"
+        >
+          <Pagination
+            :has-prev="page > 1 && !loading"
+            :has-next="page < Math.ceil(total / pageSize) && !loading"
+            :page-label="$t('views.SystemMapsView.page_of', { page: page, total: Math.ceil(total / pageSize) })"
+            :prev-label="$t('common.previous')"
+            :next-label="$t('common.next')"
+            prev-testid="system-maps-prev"
+            next-testid="system-maps-next"
+            @prev="loadMaps(page - 1)"
+            @next="loadMaps(page + 1)"
+          />
+        </div>
       </main>
     </div>
 
-    <Menu ref="actionMenuRef" :key="actionMenuKey" :model="actionMenuItems" popup />
 
     <!-- Create Map Dialog -->
-    <Dialog v-model:visible="createDialogOpen" :modal="true" :dismissable-mask="true" :style="{ width: '28rem' }" :header="$t('views.SystemMapsView.create_map')" data-testid="system-map-create-dialog">
-      <form @submit.prevent="submitCreate" class="w-full space-y-4">
+    <FormDialog
+      v-model:open="createDialogOpen"
+      :title="$t('views.SystemMapsView.create_map')"
+      :confirm-text="$t('common.create')"
+      :confirm-loading-text="$t('common.creating')"
+      :loading="creating"
+      cancel-test-id="system-map-create-cancel"
+      confirm-test-id="system-map-create-submit"
+      @confirm="submitCreate"
+    >
+      <form @submit.prevent="submitCreate" class="w-full space-y-4" data-testid="system-map-create-dialog">
         <div>
           <label :for="nameId" class="block text-sm font-medium mb-1">{{ $t('views.SystemMapsView.name') }} <span class="text-destructive">*</span></label>
           <InputText :id="nameId" v-model="createForm.name" class="w-full" :placeholder="$t('views.SystemMapsView.name_placeholder')" :aria-required="true" data-testid="system-map-create-name" />
@@ -138,12 +173,8 @@
           <label :for="descId" class="block text-sm font-medium mb-1">{{ $t('views.SystemMapsView.description') }}</label>
           <Textarea :id="descId" v-model="createForm.description" class="w-full" :placeholder="$t('views.SystemMapsView.description_placeholder')" rows="3" data-testid="system-map-create-description" />
         </div>
-        <div class="flex justify-end gap-2 pt-2">
-          <button type="button" class="rounded-md border px-3 py-2 text-sm font-medium" @click="createDialogOpen = false" data-testid="system-map-create-cancel">{{ $t('common.cancel') }}</button>
-          <button type="submit" class="rounded-md bg-primary px-3 py-2 text-sm font-medium text-primary-foreground" :disabled="creating" data-testid="system-map-create-submit">{{ creating ? $t('common.creating') : $t('common.create') }}</button>
-        </div>
       </form>
-    </Dialog>
+    </FormDialog>
 
     <!-- Delete Confirmation -->
     <FormDialog
@@ -166,13 +197,14 @@ import { useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import { useSystemMapsStore } from '../stores/systemMaps'
 import PageHeader from '../components/shared/PageHeader.vue'
+import Button from '../components/ui/Button.vue'
 import ErrorAlert from '../components/shared/ErrorAlert.vue'
 import EmptyState from '../components/shared/EmptyState.vue'
 import Pagination from '../components/shared/Pagination.vue'
 import TableSkeleton from '../components/shared/TableSkeleton.vue'
 import FormDialog from '../components/shared/FormDialog.vue'
-import Dialog from 'primevue/dialog'
-import Menu from 'primevue/menu'
+import MenuButton from '../components/ui/MenuButton.vue'
+import MenuItem from '../components/ui/MenuItem.vue'
 import InputText from 'primevue/inputtext'
 import Textarea from 'primevue/textarea'
 import { MoreVertical } from '@lucide/vue'
@@ -187,9 +219,8 @@ const createForm = ref({ name: '', description: '' })
 const creating = ref(false)
 const nameId = 'system-map-create-name'
 const descId = 'system-map-create-description'
-const actionMenuRef = ref<InstanceType<typeof Menu> | null>(null)
-const actionMenuKey = ref(0)
 const actionMenuMap = ref<SystemMap | null>(null)
+const actionMenuForId = ref<string | null>(null)
 const deleteDialogOpen = ref(false)
 const deleteDialog = ref<{ map: SystemMap | null }>({ map: null })
 const deleting = ref(false)
@@ -204,7 +235,14 @@ const loading = computed(() => store.loading)
 const error = computed(() => store.error)
 const unavailable = computed(() => store.unavailable)
 
-const actionMenuItems = computed(() => {
+interface ActionMenuItem {
+  label?: string
+  command?: () => void
+  separator?: boolean
+  class?: string
+}
+
+const actionMenuItems = computed<ActionMenuItem[]>(() => {
   const map = actionMenuMap.value
   if (!map) return []
   if (!store.hasAccess) return [{ label: t('views.SystemMapsView.view'), command: () => openMap(map) }]
@@ -262,10 +300,18 @@ async function submitCreate(): Promise<void> {
   } finally { creating.value = false }
 }
 
-function openActionMenu(event: Event, map: SystemMap): void {
-  actionMenuMap.value = map
-  actionMenuKey.value += 1
-  actionMenuRef.value?.toggle(event)
+function onActionMenuOpen(map: SystemMap, open: boolean): void {
+  if (open) {
+    actionMenuMap.value = map
+    actionMenuForId.value = map.id
+    return
+  }
+  if (actionMenuForId.value === map.id) actionMenuForId.value = null
+}
+
+function runAction(item: ActionMenuItem, close: (restoreFocus?: boolean) => void): void {
+  close(true)
+  item.command?.()
 }
 
 async function runDiscovery(map: SystemMap): Promise<void> {

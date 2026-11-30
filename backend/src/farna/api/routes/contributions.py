@@ -11,6 +11,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from farna.api.constants import MSG_FEATURE_NOT_AVAILABLE
 from farna.api.db_error_handling import handle_db_errors, raise_session_contract_error
 from farna.api.dependencies import get_db_session, require_permission
+from farna.api.pagination_params import validate_page
 from farna.api.routes.library import LibraryPrimitiveResponse
 from farna.auth.dependencies import get_current_tenant_user
 from farna.auth.jwt import TenantPrincipal
@@ -328,6 +329,7 @@ async def list_contributions_endpoint(
     principal: TenantPrincipal = require_permission("contribution.list"),
 ) -> dict[str, object]:
     """List fixture contributions visible to the current org."""
+    validate_page(page)
     try:
         async with session.begin():
             await set_rls_org(session, principal.organisation_id)

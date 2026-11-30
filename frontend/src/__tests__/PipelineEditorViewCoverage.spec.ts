@@ -1,96 +1,29 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { mount, flushPromises } from '@vue/test-utils'
-import { createRouter, createWebHistory } from 'vue-router'
 import { createPinia, setActivePinia } from 'pinia'
 import { h, nextTick } from 'vue'
 
-const useApiFns = vi.hoisted(() => ({
-  get: vi.fn(),
-  post: vi.fn(),
-}))
-
-vi.mock('../composables/useDataFetch', async () => {
-  const { ref } = await import('vue')
-  const loadingRef = ref(false)
-  return {
-    useDataFetch: () => ({
-      loading: loadingRef,
-      error: ref(null),
-      data: ref(undefined),
-      fetched: ref(true),
-      load: async () => {},
-    }),
-    __loadingRef: loadingRef,
-  }
-})
-
-vi.mock('../composables/useApi', () => ({
-  useApi: () => useApiFns,
-}))
-
-vi.mock('../lib/api/client', () => {
-  const get = (url: string) => {
-    if (url.includes('/pipelines/{pipeline_id}/graph')) {
-      return Promise.resolve({
-        data: { nodes: [], edges: [] },
-        error: undefined,
-      })
-    }
-    if (url.includes('/api/v1/pipelines/{pipeline_id}')) {
-      return Promise.resolve({ data: { id: 'test-pipeline-id', name: 'Test Pipeline' }, error: undefined })
-    }
-    if (url.includes('/parameter-schemas') && url.includes('/sets')) {
-      return Promise.resolve({ data: [], error: undefined })
-    }
-    return Promise.resolve({ data: { items: [] }, error: undefined })
-  }
-  return {
-    api: {
-      GET: vi.fn(get),
-      POST: vi.fn().mockResolvedValue({ data: {}, error: undefined }),
-      PATCH: vi.fn().mockResolvedValue({ data: {}, error: undefined }),
-      PUT: vi.fn().mockResolvedValue({ data: {}, error: undefined }),
-      DELETE: vi.fn().mockResolvedValue({ data: {}, error: undefined }),
-    },
-    getAccessToken: vi.fn().mockReturnValue('mock-token'),
-  }
-})
-
+// The module doubles live in ./helpers/pipelineEditorViewApi; the router and
+// mount host live in ./helpers/pipelineEditorViewHarness, so the four
+// PipelineEditorView sweeps share them instead of each carrying a copy.
 import { api } from '../lib/api/client'
+import {
+  EDGE_GEOMETRY,
+  mountPipelineEditor as mountEditor,
+  pipelineEditorRouter as router,
+  setPipelineEditorRoute,
+} from './helpers/pipelineEditorViewHarness'
+import { useApiFns } from './helpers/pipelineEditorViewApi'
+
+vi.mock('../composables/useDataFetch', async () => (await import('./helpers/pipelineEditorViewApi')).useDataFetchMock())
+vi.mock('../composables/useApi', async () => (await import('./helpers/pipelineEditorViewApi')).useApiMock())
+vi.mock('../lib/api/client', async () => (await import('./helpers/pipelineEditorViewApi')).apiClientMock())
+
 import PipelineEditorView from '../views/PipelineEditorView.vue'
 import { usePlanStore } from '../stores/planStore'
 
-const router = createRouter({
-  history: createWebHistory(),
-  routes: [
-    { path: '/pipelines/:id/editor', name: 'pipeline-editor', component: PipelineEditorView },
-    { path: '/runs/:id', name: 'run-detail', component: { template: '<div />' } },
-    { path: '/library', name: 'library', component: { template: '<div />' } },
-  ],
-})
-
-function mountEditor() {
-  const pinia = createPinia()
-  setActivePinia(pinia)
-  const store = usePlanStore()
-  store.currentTier = 'team'
-  store.features = { pipeline_delete: true }
-  return mount(PipelineEditorView, {
-    global: {
-      plugins: [pinia, router],
-      stubs: {
-        VueFlow: { template: '<div><slot /></div>' },
-        Background: true,
-        Controls: true,
-      },
-    },
-  })
-}
-
 beforeEach(async () => {
-  const { useRoute } = await import('vue-router')
-  const route = (useRoute as unknown as () => { params: Record<string, string> })()
-  route.params = { id: 'test-pipeline-id' }
+  setPipelineEditorRoute()
 })
 
 afterEach(() => {
@@ -119,7 +52,7 @@ describe('PipelineEditorView — coverage: script logic branches', () => {
     const vm = wrapper.vm as any
 
     expect(vm.nodeTypeBadgeClass('manual')).toContain('warning')
-    expect(vm.nodeTypeBadgeClass('router')).toContain('indigo')
+    expect(vm.nodeTypeBadgeClass('router')).toContain('node-router')
     expect(vm.nodeTypeBadgeClass('hitl')).toContain('rose')
     expect(vm.nodeTypeBadgeClass('agent')).toContain('primary')
     expect(vm.nodeTypeBadgeClass('sandbox_agent')).toContain('primary')
@@ -1764,7 +1697,7 @@ describe('PipelineEditorView — coverage: edge slot + non-selected edge mapping
     useApiFns.post.mockResolvedValue({})
   })
 
-  it('renders the edge-default slot with and without a HITL gate config', async () => {
+  it('renders the edge-smoothstep slot with and without a HITL gate config', async () => {
     // The default mount stub renders only the unnamed slot, so the edge
     // template (and its v-if on edgeProps.data.hitl_review_config) never ran.
     // Invoke the scoped slot twice — once with a gate config, once without —
@@ -1782,10 +1715,10 @@ describe('PipelineEditorView — coverage: edge slot + non-selected edge mapping
         stubs: {
           VueFlow: {
             render(this: { $slots: Record<string, any> }) {
-              const slot = this.$slots['edge-default']
+              const slot = this.$slots['edge-smoothstep']
               return h('div', [
-                slot?.({ data: { hitl_review_config: { label: 'Gate' }, edge_type: 'normal' } }),
-                slot?.({ data: { hitl_review_config: null, edge_type: 'normal' } }),
+                slot?.({ ...EDGE_GEOMETRY, data: { hitl_review_config: { label: 'Gate' }, edge_type: 'normal' } }),
+                slot?.({ ...EDGE_GEOMETRY, data: { hitl_review_config: null, edge_type: 'normal' } }),
               ])
             },
           },
@@ -1823,9 +1756,10 @@ describe('PipelineEditorView — coverage: edge slot + non-selected edge mapping
         stubs: {
           VueFlow: {
             render(this: { $slots: Record<string, any> }) {
-              const slot = this.$slots['edge-default']
+              const slot = this.$slots['edge-smoothstep']
               return h('div', [
                 slot?.({
+                  ...EDGE_GEOMETRY,
                   data: {
                     hitl_review_config: {
                       label: 'Gate',

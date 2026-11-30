@@ -21,7 +21,7 @@ from typing import Any, NamedTuple, TypeGuard
 
 import yaml
 from fastapi import HTTPException
-from sqlalchemy import select
+from sqlalchemy import case, select
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -1122,9 +1122,27 @@ async def resolve_connector_type(
     session: AsyncSession,
     org_id: uuid.UUID,
     connector_type_id: str,
+    *,
+    prefer_org_visibility: bool = False,
 ) -> dict[str, Any]:
-    """Find a local connector instance matching the given type."""
+    """Find a local connector instance matching the given type.
+
+    When ``prefer_org_visibility`` is set, an org-visibility instance
+    (``owner_team_id IS NULL``) is chosen ahead of any team-private instance of
+    the same type, then the newest wins within each visibility bucket. Callers
+    that materialise an ORG-OWNED pipeline (``owner_team_id`` None) must set it:
+    a team-private instance the caller can see would otherwise win on recency
+    and then fail the connector team gate (or silently bind a different
+    visibility instance than the org-owned target intends) even when a valid
+    org-visibility instance exists.
+    """
     try:
+        order_by: list[Any] = [ConnectorInstance.created_at.desc()]
+        if prefer_org_visibility:
+            order_by.insert(
+                0,
+                case((ConnectorInstance.owner_team_id.is_(None), 0), else_=1),
+            )
         stmt = (
             select(ConnectorInstance)
             .where(
@@ -1132,7 +1150,7 @@ async def resolve_connector_type(
                 ConnectorInstance.connector_type_id == connector_type_id,
                 ConnectorInstance.status == "active",
             )
-            .order_by(ConnectorInstance.created_at.desc())
+            .order_by(*order_by)
         )
         result = await session.execute(stmt)
         instances = list(result.scalars())
@@ -2465,6 +2483,9 @@ def _materialize_edges(
             id=edge_id,
             organisation_id=ctx.org_id,
             pipeline_id=pipeline.id,
+            # ADR 070 Phase 1A: an imported edge becomes part of the new
+            # pipeline's live graph, so it takes that pipeline's owner.
+            owner_team_id=pipeline.owner_team_id,
             source_node_id=source_id,
             target_node_id=target_id,
             edge_type=edge_type,

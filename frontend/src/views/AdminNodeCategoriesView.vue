@@ -110,16 +110,16 @@
         <p class="text-sm font-medium text-destructive-text">{{ $t('views.AdminNodeCategoriesView.delete_confirm', { name: deleteConfirmName }) }}</p>
         <p class="mt-1 text-sm text-destructive-text">{{ $t('views.AdminNodeCategoriesView.this_action_cannot_be_undone') }}</p>
         <div class="mt-3 flex items-center gap-2">
-          <Button :disabled="deleting" severity="danger" data-testid="admin-node-categories-delete-confirm" @click="deleteCategory">
+          <Button :disabled="deleting" variant="danger" data-testid="admin-node-categories-delete-confirm" @click="deleteCategory">
             {{ deleting ? $t('common.deleting') : $t('common.delete') }}
           </Button>
-          <button type="button"
+          <Button variant="secondary"
             class="rounded-lg border border-input bg-background px-4 py-2 text-sm font-medium hover:bg-accent"
             data-testid="admin-node-categories-delete-cancel"
             @click="deleteConfirmCategoryId = null"
           >
             {{ $t('common.cancel') }}
-          </button>
+          </Button>
         </div>
         <div v-if="deleteError" class="mt-2 text-sm text-destructive-text">{{ deleteError }}</div>
       </div>
@@ -142,7 +142,7 @@ import TableSkeleton from '../components/shared/TableSkeleton.vue'
 import ErrorAlert from '../components/shared/ErrorAlert.vue'
 import { usePlanStore } from '../stores/planStore'
 import FeatureGate from '../components/FeatureGate.vue'
-import Button from 'primevue/button'
+import Button from '../components/ui/Button.vue'
 import TableActions from '../components/shared/TableActions.vue'
 
 const planStore = usePlanStore()

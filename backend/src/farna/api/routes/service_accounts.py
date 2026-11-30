@@ -52,6 +52,7 @@ from farna.api.dependencies import (
     get_db_session,
     require_permission_any_credential,
 )
+from farna.api.pagination_params import validate_page
 from farna.api.routes.api_keys import enforce_grants_mint_cap_for
 from farna.auth.api_key import (
     ApiKeyGrantsUnavailableError,
@@ -358,6 +359,7 @@ async def list_service_accounts_endpoint(
 ) -> ServiceAccountListResponse:
     """List the org's service principals (admins only — same floor as /admin/users)."""
     _require_admin(principal, "list service accounts")
+    validate_page(page)
     async with session.begin():
         await set_rls_org(session, principal.organisation_id)
         await set_rls_user_context(session, principal.account_id, principal.org_role)

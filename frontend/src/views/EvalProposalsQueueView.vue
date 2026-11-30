@@ -81,14 +81,14 @@
             <Button v-if="canPublish" :disabled="actioningId === p.id" data-testid="proposal-publish" @click="openPublishDialog(p)">
               {{ actioningId === p.id ? $t('views.EvalProposalsQueueView.publishing') : $t('views.EvalProposalsQueueView.publish') }}
             </Button>
-              <button v-if="canDismiss" type="button"
+              <Button variant="secondary" v-if="canDismiss"
                 :disabled="actioningId === p.id"
                 data-testid="proposal-dismiss"
                 class="rounded-lg border border-input bg-background px-4 py-2 text-sm font-medium hover:bg-accent disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2"
                 @click="dismissProposal(p.id)"
               >
                 {{ actioningId === p.id ? $t('views.EvalProposalsQueueView.dismissing') : $t('views.EvalProposalsQueueView.dismiss') }}
-              </button>
+              </Button>
             </div>
           </div>
 
@@ -105,31 +105,32 @@
       </div>
     </template>
 
-    <Dialog
-      v-model:visible="publishDialogVisible"
-      modal
-      :header="$t('views.EvalProposalsQueueView.publish_dialog_title')"
-      :style="{ width: '32rem' }"
-      :draggable="false"
-      :dismissable-mask="true"
-      data-testid="publish-proposal-dialog"
-      @hide="closePublishDialog"
+    <FormDialog
+      :open="publishDialogVisible"
+      :title="$t('views.EvalProposalsQueueView.publish_dialog_title')"
+      :confirm-text="$t('views.EvalProposalsQueueView.publish_confirm')"
+      :confirm-disabled="!canSubmitPublish"
+      :cancel-disabled="publishSubmitting"
+      :loading="publishSubmitting"
+      cancel-test-id="publish-cancel"
+      confirm-test-id="publish-confirm"
+      width="32rem"
+      @update:open="onPublishDialogOpenChange"
+      @confirm="submitPublish"
     >
-      <div v-if="publishTarget" class="space-y-4">
+      <div v-if="publishTarget" class="space-y-4" data-testid="publish-proposal-dialog">
         <div>
-          <label for="publish-proposal-name" class="mb-1 block text-sm font-medium">
-            {{ $t('views.EvalProposalsQueueView.name_label') }}
-          </label>
-          <input
-            id="publish-proposal-name"
-            v-model="publishForm.name"
-            type="text"
-            maxlength="255"
-            autocomplete="off"
-            data-testid="publish-name"
-            class="w-full rounded-lg border border-input bg-background px-3 py-2 text-sm ring-offset-background focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-            :placeholder="$t('views.EvalProposalsQueueView.name_placeholder')"
-          />
+          <Field id="publish-proposal-name" :label="$t('views.EvalProposalsQueueView.name_label')">
+            <Input
+              v-model="publishForm.name"
+              type="text"
+              maxlength="255"
+              autocomplete="off"
+              data-testid="publish-name"
+              class="w-full rounded-lg border border-input bg-background px-3 py-2 text-sm ring-offset-background focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              :placeholder="$t('views.EvalProposalsQueueView.name_placeholder')"
+            />
+          </Field>
         </div>
 
         <div>
@@ -182,28 +183,7 @@
         </div>
       </div>
 
-      <template #footer>
-        <div v-if="publishTarget" class="flex justify-end gap-2">
-          <Button
-            severity="secondary"
-            outlined
-            :disabled="publishSubmitting"
-            data-testid="publish-cancel"
-            @click="closePublishDialog"
-          >
-            {{ $t('common.cancel') }}
-          </Button>
-          <Button
-            :disabled="!canSubmitPublish"
-            :loading="publishSubmitting"
-            data-testid="publish-confirm"
-            @click="submitPublish"
-          >
-            {{ $t('views.EvalProposalsQueueView.publish_confirm') }}
-          </Button>
-        </div>
-      </template>
-    </Dialog>
+    </FormDialog>
   </div>
   </FeatureGate>
 </template>
@@ -219,12 +199,14 @@ import { shortId } from '../utils/format'
 import ErrorAlert from '../components/shared/ErrorAlert.vue'
 import FeatureGate from '../components/FeatureGate.vue'
 import PageHeader from '../components/shared/PageHeader.vue'
-import Button from 'primevue/button'
-import Dialog from 'primevue/dialog'
+import Button from '../components/ui/Button.vue'
 import AppSelect from '../components/shared/AppSelect.vue'
+import FormDialog from '../components/shared/FormDialog.vue'
 import EmptyState from '../components/shared/EmptyState.vue'
 import CardSkeleton from '../components/ui/CardSkeleton.vue'
 import DataCard from '../components/ui/DataCard.vue'
+import Field from '../components/ui/Field.vue'
+import Input from '../components/ui/Input.vue'
 import { formatDateShortWithTime } from '../lib/formatDate'
 
 
@@ -419,7 +401,7 @@ function statusBadgeClass(status: string): string {
   const classMap: Record<string, string> = {
     pending: 'bg-pending/10 text-pending',
     routing: 'bg-warning/10 text-warning-text',
-    correcting: 'bg-purple-100 text-purple-700',
+    correcting: 'bg-eval-proposal text-eval-proposal-text',
     resolved: 'bg-success/10 text-success-text',
     escalated: 'bg-destructive/10 text-destructive-text',
     dismissed: 'bg-muted text-muted-foreground',
@@ -455,6 +437,15 @@ function closePublishDialog() {
   publishDialogVisible.value = false
   publishTarget.value = null
   publishDialogError.value = null
+}
+
+/**
+ * FormDialog's close path (Cancel, the header close, mask click or Escape)
+ * emits `update:open`; run the same teardown the old `@hide` handler used so a
+ * closed dialog never leaves the previous proposal's target behind.
+ */
+function onPublishDialogOpenChange(open: boolean | undefined): void {
+  if (!open) closePublishDialog()
 }
 
 async function submitPublish() {

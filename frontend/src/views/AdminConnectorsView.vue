@@ -37,14 +37,15 @@
         <form @submit.prevent="createConnector">
           <div class="space-y-4">
             <div>
-              <label for="adminconnectorsview-field-7" class="mb-1 block text-sm font-medium">{{ $t('views.AdminConnectorsView.name') }}</label>
-              <input id="adminconnectorsview-field-7"
-                v-model="formData.name"
-                type="text"
-                class="w-full rounded-lg border border-input bg-background px-3 py-2 text-sm"
-                :placeholder="$t('views.AdminConnectorsView.name_placeholder')"
-                data-testid="admin-connectors-name-input"
-              />
+              <Field id="adminconnectorsview-field-7" :label="$t('views.AdminConnectorsView.name')">
+                <Input
+                  v-model="formData.name"
+                  type="text"
+                  class="w-full rounded-lg border border-input bg-background px-3 py-2 text-sm"
+                  :placeholder="$t('views.AdminConnectorsView.name_placeholder')"
+                  data-testid="admin-connectors-name-input"
+                />
+              </Field>
             </div>
             <ErrorAlert
               v-if="typesError"
@@ -71,14 +72,15 @@
 </Select>
             </div>
             <div>
-              <label for="adminconnectorsview-field-5" class="mb-1 block text-sm font-medium">{{ $t('views.AdminConnectorsView.description') }}</label>
-              <input id="adminconnectorsview-field-5"
-                v-model="formData.description"
-                type="text"
-                class="w-full rounded-lg border border-input bg-background px-3 py-2 text-sm"
-                :placeholder="$t('views.AdminConnectorsView.description_placeholder')"
-                data-testid="admin-connectors-description-input"
-              />
+              <Field id="adminconnectorsview-field-5" :label="$t('views.AdminConnectorsView.description')">
+                <Input
+                  v-model="formData.description"
+                  type="text"
+                  class="w-full rounded-lg border border-input bg-background px-3 py-2 text-sm"
+                  :placeholder="$t('views.AdminConnectorsView.description_placeholder')"
+                  data-testid="admin-connectors-description-input"
+                />
+              </Field>
             </div>
             <div v-if="isRestConnector">
               <RestConnectorConfigForm
@@ -119,19 +121,19 @@
                 <p class="mt-1 text-xs text-muted-foreground">{{ $t('views.AdminConnectorsView.credentials_help') }}</p>
               </div>
             </div>
-            <div v-if="formError" id="adminconnectors-add-form-error" role="alert" class="text-sm text-destructive">{{ formError }}</div>
+            <ErrorAlert v-if="formError" id="adminconnectors-add-form-error" compact :message="formError" :retryable="false" />
             <div class="flex items-center gap-2">
               <Button :disabled="saving || !formData.name.trim()" type="submit" data-testid="admin-connectors-submit">
                 {{ saving ? $t('views.AdminConnectorsView.creating') : $t('views.AdminConnectorsView.create') }}
               </Button>
-              <button
-                type="button"
+              <Button
+                variant="secondary"
                 class="rounded-lg border border-input bg-background px-4 py-2 text-sm font-medium hover:bg-accent"
                 data-testid="admin-connectors-cancel"
                 @click="closeForm"
               >
                 {{ $t('views.AdminConnectorsView.cancel') }}
-              </button>
+              </Button>
             </div>
           </div>
         </form>
@@ -244,22 +246,24 @@
         <form @submit.prevent="updateConnector">
           <div class="space-y-4">
             <div>
-              <label for="adminconnectorsview-field-3" class="mb-1 block text-sm font-medium">{{ $t('views.AdminConnectorsView.name') }}</label>
-              <input id="adminconnectorsview-field-3"
-                v-model="formData.name"
-                type="text"
-                class="w-full rounded-lg border border-input bg-background px-3 py-2 text-sm"
-                data-testid="admin-connectors-edit-name"
-              />
+              <Field id="adminconnectorsview-field-3" :label="$t('views.AdminConnectorsView.name')">
+                <Input
+                  v-model="formData.name"
+                  type="text"
+                  class="w-full rounded-lg border border-input bg-background px-3 py-2 text-sm"
+                  data-testid="admin-connectors-edit-name"
+                />
+              </Field>
             </div>
             <div>
-              <label for="adminconnectorsview-field-2" class="mb-1 block text-sm font-medium">{{ $t('views.AdminConnectorsView.description') }}</label>
-              <input id="adminconnectorsview-field-2"
-                v-model="formData.description"
-                type="text"
-                class="w-full rounded-lg border border-input bg-background px-3 py-2 text-sm"
-                data-testid="admin-connectors-edit-description"
-              />
+              <Field id="adminconnectorsview-field-2" :label="$t('views.AdminConnectorsView.description')">
+                <Input
+                  v-model="formData.description"
+                  type="text"
+                  class="w-full rounded-lg border border-input bg-background px-3 py-2 text-sm"
+                  data-testid="admin-connectors-edit-description"
+                />
+              </Field>
             </div>
             <div v-if="isRestConnector">
               <RestConnectorConfigForm
@@ -298,19 +302,19 @@
                 <p id="adminconnectors-edit-credentials-help" class="mt-1 text-xs text-muted-foreground">{{ $t('views.AdminConnectorsView.credentials_help') }}</p>
               </div>
             </div>
-            <div v-if="formError" id="adminconnectors-edit-form-error" role="alert" class="text-sm text-destructive">{{ formError }}</div>
+            <ErrorAlert v-if="formError" id="adminconnectors-edit-form-error" compact :message="formError" :retryable="false" />
             <div class="flex items-center gap-2">
               <Button :disabled="saving || !formData.name.trim()" type="submit" data-testid="admin-connectors-save">
                 {{ saving ? $t('views.AdminConnectorsView.saving') : $t('views.AdminConnectorsView.save') }}
               </Button>
-              <button
-                type="button"
+              <Button
+                variant="secondary"
                 class="rounded-lg border border-input bg-background px-4 py-2 text-sm font-medium hover:bg-accent"
                 data-testid="admin-connectors-edit-cancel"
                 @click="closeEditForm"
               >
                 {{ $t('views.AdminConnectorsView.cancel') }}
-              </button>
+              </Button>
             </div>
           </div>
         </form>
@@ -320,16 +324,16 @@
         <p class="text-sm font-medium text-destructive-text">{{ $t('views.AdminConnectorsView.delete_confirm', { name: deleteConfirmName }) }}</p>
         <p class="mt-1 text-sm text-destructive-text">{{ $t('views.AdminConnectorsView.this_action_cannot_be_undone') }}</p>
         <div class="mt-3 flex items-center gap-2">
-          <Button :disabled="deleting" severity="danger" data-testid="admin-connectors-delete-confirm" @click="deleteConnector">
+          <Button :disabled="deleting" variant="danger" data-testid="admin-connectors-delete-confirm" @click="deleteConnector">
             {{ deleting ? $t('views.AdminConnectorsView.deleting') : $t('views.AdminConnectorsView.delete') }}
           </Button>
-          <button type="button"
+          <Button variant="secondary"
             class="rounded-lg border border-input bg-background px-4 py-2 text-sm font-medium hover:bg-accent"
             data-testid="admin-connectors-delete-cancel"
             @click="deleteConfirmConnectorId = null"
           >
             {{ $t('views.AdminConnectorsView.cancel') }}
-          </button>
+          </Button>
         </div>
         <div v-if="deleteError" class="mt-2 text-sm text-destructive-text">{{ deleteError }}</div>
       </div>
@@ -352,9 +356,11 @@ import TableSkeleton from '../components/shared/TableSkeleton.vue'
 import EmptyState from '../components/shared/EmptyState.vue'
 import ErrorAlert from '../components/shared/ErrorAlert.vue'
 import DataCard from '../components/ui/DataCard.vue'
+import Field from '../components/ui/Field.vue'
+import Input from '../components/ui/Input.vue'
 import { usePlanStore } from '../stores/planStore'
 import FeatureGate from '../components/FeatureGate.vue'
-import Button from 'primevue/button'
+import Button from '../components/ui/Button.vue'
 import Select from '../components/shared/AppSelect.vue'
 import TableActions from '../components/shared/TableActions.vue'
 import RestConnectorConfigForm, {

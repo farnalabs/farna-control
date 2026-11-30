@@ -261,6 +261,33 @@ routes:
         <<: *community
         deprecated: false
 
+    /agents/new:
+        name: agent-create
+        breadcrumb: New Agent
+        parent: /pipelines
+        product_map: [feat-pipelines]
+        sidebar_group:
+        sidebar_order:
+        type: form_page
+        <<: *community
+        required_permissions: [agent.create]
+        deprecated: false
+
+    /agents/:id/edit:
+        name: agent-edit
+        breadcrumb: Edit Agent
+        parent: /pipelines
+        product_map: [feat-pipelines]
+        sidebar_group:
+        sidebar_order:
+        type: form_page
+        pattern: /agents/:id/edit
+        dynamic_params:
+          - id
+        <<: *community
+        required_permissions: [agent.update]
+        deprecated: false
+
     /runs/:id:
         name: run-detail
         breadcrumb: Run Detail
@@ -307,7 +334,7 @@ routes:
     /evals/editor:
         name: eval-editor
         breadcrumb: Eval Editor
-        parent: /
+        parent: /evals
         product_map: [feat-evals]
         # FAR-2609: the editor is a WRITE surface. `eval.list` resolves to viewer
         # and the router admits on ANY of these, so listing it here let a viewer
@@ -326,7 +353,7 @@ routes:
     /evals/proposals:
         name: eval-proposals-queue
         breadcrumb: Eval Proposals
-        parent: /
+        parent: /evals
         product_map: [feat-evals]
         # The queue LIST is `feedback.list` (viewer floor) - reading which eval
         # gaps were detected is genuinely useful to a viewer/auditor, so the
@@ -1479,15 +1506,6 @@ elements:
       - testid: governance-levels
         type: element
         dynamic_testid: false
-      - testid: feature-gate-disabled
-        type: element
-        dynamic_testid: false
-      - testid: feature-gate-lock
-        type: element
-        dynamic_testid: false
-      - testid: feature-gate-title
-        type: element
-        dynamic_testid: false
       - testid: lock-icon
         type: element
         dynamic_testid: false
@@ -1617,23 +1635,8 @@ elements:
       - testid: admin-audit-system-next
         type: button
         dynamic_testid: false
-      - testid: feature-gate-disabled
-        type: element
-        dynamic_testid: false
-      - testid: feature-gate-lock
-        type: element
-        dynamic_testid: false
-      - testid: feature-gate-title
-        type: element
-        dynamic_testid: false
       - testid: lock-icon
         type: element
-        dynamic_testid: false
-      - testid: json-viewer-string-collapse
-        type: button
-        dynamic_testid: false
-      - testid: json-viewer-string-expand
-        type: button
         dynamic_testid: false
     /admin/connectors:
       - testid: page-header-right
@@ -1700,15 +1703,6 @@ elements:
         type: element
         dynamic_testid: false
       - testid: connectors-preview-summary
-        type: element
-        dynamic_testid: false
-      - testid: feature-gate-disabled
-        type: element
-        dynamic_testid: false
-      - testid: feature-gate-lock
-        type: element
-        dynamic_testid: false
-      - testid: feature-gate-title
         type: element
         dynamic_testid: false
       - testid: lock-icon
@@ -1808,15 +1802,6 @@ elements:
       - testid: cost-anomalies-list
         type: element
         dynamic_testid: false
-      - testid: feature-gate-disabled
-        type: element
-        dynamic_testid: false
-      - testid: feature-gate-lock
-        type: element
-        dynamic_testid: false
-      - testid: feature-gate-title
-        type: element
-        dynamic_testid: false
       - testid: lock-icon
         type: element
         dynamic_testid: false
@@ -1869,15 +1854,6 @@ elements:
       - testid: cost-components-loading
         type: element
         dynamic_testid: false
-      - testid: feature-gate-disabled
-        type: element
-        dynamic_testid: false
-      - testid: feature-gate-lock
-        type: element
-        dynamic_testid: false
-      - testid: feature-gate-title
-        type: element
-        dynamic_testid: false
       - testid: lock-icon
         type: element
         dynamic_testid: false
@@ -1921,15 +1897,6 @@ elements:
       - testid: cc-budget-input
         type: input
         dynamic_testid: false
-      - testid: feature-gate-disabled
-        type: element
-        dynamic_testid: false
-      - testid: feature-gate-lock
-        type: element
-        dynamic_testid: false
-      - testid: feature-gate-title
-        type: element
-        dynamic_testid: false
       - testid: lock-icon
         type: element
         dynamic_testid: false
@@ -1964,15 +1931,6 @@ elements:
       - testid: admin-spend-limits-costs-empty
         type: element
         dynamic_testid: false
-      - testid: feature-gate-disabled
-        type: element
-        dynamic_testid: false
-      - testid: feature-gate-lock
-        type: element
-        dynamic_testid: false
-      - testid: feature-gate-title
-        type: element
-        dynamic_testid: false
       - testid: lock-icon
         type: element
         dynamic_testid: false
@@ -1996,15 +1954,6 @@ elements:
         type: element
         dynamic_testid: false
     /admin/errors:
-      - testid: feature-gate-disabled
-        type: element
-        dynamic_testid: false
-      - testid: feature-gate-lock
-        type: element
-        dynamic_testid: false
-      - testid: feature-gate-title
-        type: element
-        dynamic_testid: false
       - testid: lock-icon
         type: element
         dynamic_testid: false
@@ -2106,21 +2055,6 @@ elements:
         type: button
         dynamic_testid: false
       - testid: error-alert-retry
-        type: button
-        dynamic_testid: false
-      - testid: feature-gate-disabled
-        type: element
-        dynamic_testid: false
-      - testid: feature-gate-lock
-        type: element
-        dynamic_testid: false
-      - testid: feature-gate-title
-        type: element
-        dynamic_testid: false
-      - testid: json-viewer-string-collapse
-        type: button
-        dynamic_testid: false
-      - testid: json-viewer-string-expand
         type: button
         dynamic_testid: false
       - testid: lock-icon
@@ -2278,15 +2212,6 @@ elements:
       - testid: admin-model-backends-delete-confirm
         type: button
         dynamic_testid: false
-      - testid: feature-gate-disabled
-        type: element
-        dynamic_testid: false
-      - testid: feature-gate-lock
-        type: element
-        dynamic_testid: false
-      - testid: feature-gate-title
-        type: element
-        dynamic_testid: false
       - testid: lock-icon
         type: element
         dynamic_testid: false
@@ -2315,15 +2240,6 @@ elements:
         type: element
         dynamic_testid: false
     /admin/my-profile:
-      - testid: feature-gate-disabled
-        type: element
-        dynamic_testid: false
-      - testid: feature-gate-lock
-        type: element
-        dynamic_testid: false
-      - testid: feature-gate-title
-        type: element
-        dynamic_testid: false
       - testid: lock-icon
         type: element
         dynamic_testid: false
@@ -2393,15 +2309,6 @@ elements:
         dynamic_testid: false
       - testid: admin-node-categories-delete-cancel
         type: button
-        dynamic_testid: false
-      - testid: feature-gate-disabled
-        type: element
-        dynamic_testid: false
-      - testid: feature-gate-lock
-        type: element
-        dynamic_testid: false
-      - testid: feature-gate-title
-        type: element
         dynamic_testid: false
       - testid: lock-icon
         type: element
@@ -2491,15 +2398,6 @@ elements:
       - testid: admin-notification-log-events-retry
         type: button
         dynamic_testid: false
-      - testid: feature-gate-disabled
-        type: element
-        dynamic_testid: false
-      - testid: feature-gate-lock
-        type: element
-        dynamic_testid: false
-      - testid: feature-gate-title
-        type: element
-        dynamic_testid: false
       - testid: lock-icon
         type: element
         dynamic_testid: false
@@ -2532,15 +2430,6 @@ elements:
         type: element
         dynamic_testid: false
     /admin/org:
-      - testid: feature-gate-disabled
-        type: element
-        dynamic_testid: false
-      - testid: feature-gate-lock
-        type: element
-        dynamic_testid: false
-      - testid: feature-gate-title
-        type: element
-        dynamic_testid: false
       - testid: lock-icon
         type: element
         dynamic_testid: false
@@ -2735,20 +2624,20 @@ elements:
       - testid: admin-plugins-expand
         type: button
         dynamic_testid: false
-      - testid: feature-gate-disabled
-        type: element
-        dynamic_testid: false
-      - testid: feature-gate-lock
-        type: element
-        dynamic_testid: false
-      - testid: feature-gate-title
-        type: element
-        dynamic_testid: false
       - testid: lock-icon
         type: element
         dynamic_testid: false
     /admin/product-analytics:
       - testid: last-dump
+        type: element
+        dynamic_testid: false
+      - testid: last-dump-failure-detail
+        type: element
+        dynamic_testid: false
+      - testid: last-failed-dump
+        type: element
+        dynamic_testid: false
+      - testid: last-dump-failure
         type: element
         dynamic_testid: false
       - testid: dump-count-total
@@ -2782,15 +2671,6 @@ elements:
         type: element
         dynamic_testid: false
     /admin/assistant:
-      - testid: feature-gate-disabled
-        type: element
-        dynamic_testid: false
-      - testid: feature-gate-lock
-        type: element
-        dynamic_testid: false
-      - testid: feature-gate-title
-        type: element
-        dynamic_testid: false
       - testid: lock-icon
         type: element
         dynamic_testid: false
@@ -2953,15 +2833,6 @@ elements:
       - testid: db-capacity-housekeeping-link
         type: link
         dynamic_testid: false
-      - testid: feature-gate-disabled
-        type: element
-        dynamic_testid: false
-      - testid: feature-gate-lock
-        type: element
-        dynamic_testid: false
-      - testid: feature-gate-title
-        type: element
-        dynamic_testid: false
       - testid: lock-icon
         type: element
         dynamic_testid: false
@@ -2971,15 +2842,6 @@ elements:
         dynamic_testid: false
       - testid: admin-sandbox-concurrency-limit
         type: input
-        dynamic_testid: false
-      - testid: feature-gate-disabled
-        type: element
-        dynamic_testid: false
-      - testid: feature-gate-lock
-        type: element
-        dynamic_testid: false
-      - testid: feature-gate-title
-        type: element
         dynamic_testid: false
       - testid: lock-icon
         type: element
@@ -3003,15 +2865,6 @@ elements:
         type: element
         dynamic_testid: false
     /settings/monitoring:
-      - testid: feature-gate-disabled
-        type: element
-        dynamic_testid: false
-      - testid: feature-gate-lock
-        type: element
-        dynamic_testid: false
-      - testid: feature-gate-title
-        type: element
-        dynamic_testid: false
       - testid: lock-icon
         type: element
         dynamic_testid: false
@@ -3102,15 +2955,6 @@ elements:
         dynamic_testid: false
       - testid: admin-invitations-confirm-revoke
         type: button
-        dynamic_testid: false
-      - testid: feature-gate-disabled
-        type: element
-        dynamic_testid: false
-      - testid: feature-gate-lock
-        type: element
-        dynamic_testid: false
-      - testid: feature-gate-title
-        type: element
         dynamic_testid: false
       - testid: lock-icon
         type: element
@@ -4075,15 +3919,6 @@ elements:
       - testid: envprofile-list-tier-badge
         type: element
         dynamic_testid: false
-      - testid: feature-gate-disabled
-        type: element
-        dynamic_testid: false
-      - testid: feature-gate-lock
-        type: element
-        dynamic_testid: false
-      - testid: feature-gate-title
-        type: element
-        dynamic_testid: false
       - testid: lock-icon
         type: element
         dynamic_testid: false
@@ -4253,15 +4088,6 @@ elements:
         dynamic_testid: false
       - testid: evals-list-next-page
         type: button
-        dynamic_testid: false
-      - testid: feature-gate-disabled
-        type: element
-        dynamic_testid: false
-      - testid: feature-gate-lock
-        type: element
-        dynamic_testid: false
-      - testid: feature-gate-title
-        type: element
         dynamic_testid: false
       - testid: lock-icon
         type: element
@@ -4483,15 +4309,6 @@ elements:
       - testid: dirty-confirm-stay
         type: button
         dynamic_testid: false
-      - testid: feature-gate-disabled
-        type: element
-        dynamic_testid: false
-      - testid: feature-gate-lock
-        type: element
-        dynamic_testid: false
-      - testid: feature-gate-title
-        type: element
-        dynamic_testid: false
       - testid: lock-icon
         type: element
         dynamic_testid: false
@@ -4499,15 +4316,6 @@ elements:
         type: element
         dynamic_testid: false
     /evals/proposals:
-      - testid: feature-gate-disabled
-        type: element
-        dynamic_testid: false
-      - testid: feature-gate-lock
-        type: element
-        dynamic_testid: false
-      - testid: feature-gate-title
-        type: element
-        dynamic_testid: false
       - testid: lock-icon
         type: element
         dynamic_testid: false
@@ -4582,12 +4390,6 @@ elements:
         type: button
         dynamic_testid: false
       - testid: feedback-inbox-dismiss
-        type: button
-        dynamic_testid: false
-      - testid: json-viewer-string-collapse
-        type: button
-        dynamic_testid: false
-      - testid: json-viewer-string-expand
         type: button
         dynamic_testid: false
     /library:
@@ -5061,6 +4863,9 @@ elements:
         type: button
         dynamic_testid: false
       - testid: pipeline-editor-retry-policy-close
+        type: button
+        dynamic_testid: false
+      - testid: pipeline-editor-empty-rename
         type: button
         dynamic_testid: false
       - testid: pipeline-editor-empty-archive
@@ -5774,6 +5579,23 @@ elements:
       - testid: pipeline-editor-version-missing-open-latest
         type: button
         dynamic_testid: false
+      - testid: pipeline-editor-bind-agent-select
+        type: element
+        dynamic_testid: false
+      - testid: pipeline-editor-create-agent-link
+        type: link
+        dynamic_testid: false
+      - testid: pipeline-editor-edit-agent-link
+        type: link
+        dynamic_testid: false
+      # FAR-2891: links from the editor to the page that configures the model
+      # backend a fresh org is missing (bind-agent notice and run refusal).
+      - testid: pipeline-editor-bind-agent-model-backends-link
+        type: link
+        dynamic_testid: false
+      - testid: pipeline-editor-run-model-backends-link
+        type: link
+        dynamic_testid: false
     /pipelines/copy:
       - testid: copy-wizard-pipeline-option
         type: button
@@ -5959,6 +5781,9 @@ elements:
         type: element
         dynamic_testid: false
       - testid: run-attempt-history-row
+        type: element
+        dynamic_testid: false
+      - testid: hitl-gate-role-note
         type: element
         dynamic_testid: false
       - testid: hitl-gate-card
@@ -6243,12 +6068,6 @@ elements:
       - testid: error-alert-retry
         type: button
         dynamic_testid: false
-      - testid: json-viewer-string-collapse
-        type: button
-        dynamic_testid: false
-      - testid: json-viewer-string-expand
-        type: button
-        dynamic_testid: false
       - testid: run-detail-deadline-triage
         type: element
         dynamic_testid: false
@@ -6288,12 +6107,6 @@ elements:
         dynamic_testid: false
       - testid: diff-raw-outputs-toggle
         type: element
-        dynamic_testid: false
-      - testid: json-viewer-string-collapse
-        type: button
-        dynamic_testid: false
-      - testid: json-viewer-string-expand
-        type: button
         dynamic_testid: false
     /schemas:
       - testid: schema-list-folder-error
@@ -6352,15 +6165,6 @@ elements:
         dynamic_testid: false
     /schemas/editor/:id:
       - testid: page-header-right
-        type: element
-        dynamic_testid: false
-      - testid: feature-gate-disabled
-        type: element
-        dynamic_testid: false
-      - testid: feature-gate-lock
-        type: element
-        dynamic_testid: false
-      - testid: feature-gate-title
         type: element
         dynamic_testid: false
       - testid: lock-icon
@@ -6460,12 +6264,6 @@ elements:
       - testid: schema-inference-discard
         type: button
         dynamic_testid: false
-      - testid: json-viewer-string-collapse
-        type: button
-        dynamic_testid: false
-      - testid: json-viewer-string-expand
-        type: button
-        dynamic_testid: false
     /settings/guardrails:
       - testid: page-header-right
         type: element
@@ -6531,23 +6329,8 @@ elements:
       - testid: admin-system-config-refresh
         type: button
         dynamic_testid: false
-      - testid: feature-gate-disabled
-        type: element
-        dynamic_testid: false
-      - testid: feature-gate-lock
-        type: element
-        dynamic_testid: false
-      - testid: feature-gate-title
-        type: element
-        dynamic_testid: false
       - testid: lock-icon
         type: element
-        dynamic_testid: false
-      - testid: json-viewer-string-collapse
-        type: button
-        dynamic_testid: false
-      - testid: json-viewer-string-expand
-        type: button
         dynamic_testid: false
     /settings/notifications:
       - testid: settings-notifications-loading
@@ -6572,15 +6355,6 @@ elements:
         type: element
         dynamic_testid: false
     /settings/email:
-      - testid: feature-gate-disabled
-        type: element
-        dynamic_testid: false
-      - testid: feature-gate-lock
-        type: element
-        dynamic_testid: false
-      - testid: feature-gate-title
-        type: element
-        dynamic_testid: false
       - testid: lock-icon
         type: element
         dynamic_testid: false
@@ -6615,15 +6389,6 @@ elements:
       - testid: error-alert-retry
         type: button
         dynamic_testid: false
-      - testid: feature-gate-disabled
-        type: element
-        dynamic_testid: false
-      - testid: feature-gate-lock
-        type: element
-        dynamic_testid: false
-      - testid: feature-gate-title
-        type: element
-        dynamic_testid: false
       - testid: lock-icon
         type: element
         dynamic_testid: false
@@ -6643,6 +6408,9 @@ elements:
         type: button
         dynamic_testid: false
     /settings/hitl-review:
+      - testid: hitl-review-read-only-note
+        type: element
+        dynamic_testid: false
       - testid: hitl-review-decider-note
         type: element
         dynamic_testid: false
@@ -6705,6 +6473,9 @@ elements:
         dynamic_testid: false
       - testid: hitl-review-bulk-outcomes-dismiss
         type: button
+        dynamic_testid: false
+      - testid: hitl-gate-role-note
+        type: element
         dynamic_testid: false
       - testid: hitl-gate-card
         type: element
@@ -6876,15 +6647,6 @@ elements:
         type: button
         dynamic_testid: false
     /settings/mcp:
-      - testid: feature-gate-disabled
-        type: element
-        dynamic_testid: false
-      - testid: feature-gate-lock
-        type: element
-        dynamic_testid: false
-      - testid: feature-gate-title
-        type: element
-        dynamic_testid: false
       - testid: lock-icon
         type: element
         dynamic_testid: false
@@ -7039,15 +6801,6 @@ elements:
         type: select
         dynamic_testid: false
     /settings/observability:
-      - testid: feature-gate-disabled
-        type: element
-        dynamic_testid: false
-      - testid: feature-gate-lock
-        type: element
-        dynamic_testid: false
-      - testid: feature-gate-title
-        type: element
-        dynamic_testid: false
       - testid: lock-icon
         type: element
         dynamic_testid: false
@@ -7112,15 +6865,6 @@ elements:
       - testid: rate-limits-title
         type: element
         dynamic_testid: false
-      - testid: feature-gate-disabled
-        type: element
-        dynamic_testid: false
-      - testid: feature-gate-lock
-        type: element
-        dynamic_testid: false
-      - testid: feature-gate-title
-        type: element
-        dynamic_testid: false
       - testid: lock-icon
         type: element
         dynamic_testid: false
@@ -7168,15 +6912,6 @@ elements:
         type: input
         dynamic_testid: false
     /settings/runtime-config:
-      - testid: feature-gate-disabled
-        type: element
-        dynamic_testid: false
-      - testid: feature-gate-lock
-        type: element
-        dynamic_testid: false
-      - testid: feature-gate-title
-        type: element
-        dynamic_testid: false
       - testid: lock-icon
         type: element
         dynamic_testid: false
@@ -7197,15 +6932,6 @@ elements:
         dynamic_testid: false
     /settings/sso:
       - testid: page-header-right
-        type: element
-        dynamic_testid: false
-      - testid: feature-gate-disabled
-        type: element
-        dynamic_testid: false
-      - testid: feature-gate-lock
-        type: element
-        dynamic_testid: false
-      - testid: feature-gate-title
         type: element
         dynamic_testid: false
       - testid: lock-icon
@@ -7274,23 +7000,8 @@ elements:
       - testid: sso-domain-error
         type: element
         dynamic_testid: false
-      - testid: json-viewer-string-collapse
-        type: button
-        dynamic_testid: false
-      - testid: json-viewer-string-expand
-        type: button
-        dynamic_testid: false
     /settings/teams:
       - testid: page-header-right
-        type: element
-        dynamic_testid: false
-      - testid: feature-gate-disabled
-        type: element
-        dynamic_testid: false
-      - testid: feature-gate-lock
-        type: element
-        dynamic_testid: false
-      - testid: feature-gate-title
         type: element
         dynamic_testid: false
       - testid: lock-icon
@@ -7409,15 +7120,6 @@ elements:
         type: element
         dynamic_testid: false
       - testid: page-header-right
-        type: element
-        dynamic_testid: false
-      - testid: feature-gate-disabled
-        type: element
-        dynamic_testid: false
-      - testid: feature-gate-lock
-        type: element
-        dynamic_testid: false
-      - testid: feature-gate-title
         type: element
         dynamic_testid: false
       - testid: lock-icon
@@ -7614,12 +7316,6 @@ elements:
       - testid: variant-builder-create-snapshot
         type: button
         dynamic_testid: false
-      - testid: json-viewer-string-collapse
-        type: button
-        dynamic_testid: false
-      - testid: json-viewer-string-expand
-        type: button
-        dynamic_testid: false
     /variants/compare/:batchId:
       - testid: variant-batch-status
         type: element
@@ -7648,11 +7344,103 @@ elements:
       - testid: variant-batch-new-comparison
         type: element
         dynamic_testid: false
-      - testid: json-viewer-string-collapse
+    /agents/new:
+      - testid: agent-editor-name
+        type: input
+        dynamic_testid: false
+      - testid: agent-editor-description
+        type: input
+        dynamic_testid: false
+      - testid: agent-editor-prompt
+        type: input
+        dynamic_testid: false
+      - testid: agent-editor-model-backend
+        type: select
+        dynamic_testid: false
+      - testid: agent-editor-input-schema
+        type: select
+        dynamic_testid: false
+      - testid: agent-editor-output-schema
+        type: select
+        dynamic_testid: false
+      - testid: agent-editor-template-id
+        type: input
+        dynamic_testid: false
+      - testid: agent-editor-capabilities
+        type: input
+        dynamic_testid: false
+      - testid: agent-editor-commands
+        type: input
+        dynamic_testid: false
+      - testid: agent-editor-executable
+        type: input
+        dynamic_testid: false
+      - testid: agent-editor-cancel
         type: button
         dynamic_testid: false
-      - testid: json-viewer-string-expand
+      - testid: agent-editor-submit
         type: button
+        dynamic_testid: false
+      - testid: agent-editor-created
+        type: element
+        dynamic_testid: false
+      - testid: agent-editor-loading
+        type: element
+        dynamic_testid: false
+      - testid: agent-editor-load-error
+        type: element
+        dynamic_testid: false
+      - testid: agent-editor-submit-error
+        type: element
+        dynamic_testid: false
+    /agents/:id/edit:
+      - testid: agent-editor-name
+        type: input
+        dynamic_testid: false
+      - testid: agent-editor-description
+        type: input
+        dynamic_testid: false
+      - testid: agent-editor-prompt
+        type: input
+        dynamic_testid: false
+      - testid: agent-editor-model-backend
+        type: select
+        dynamic_testid: false
+      - testid: agent-editor-input-schema
+        type: select
+        dynamic_testid: false
+      - testid: agent-editor-output-schema
+        type: select
+        dynamic_testid: false
+      - testid: agent-editor-template-id
+        type: input
+        dynamic_testid: false
+      - testid: agent-editor-capabilities
+        type: input
+        dynamic_testid: false
+      - testid: agent-editor-commands
+        type: input
+        dynamic_testid: false
+      - testid: agent-editor-executable
+        type: input
+        dynamic_testid: false
+      - testid: agent-editor-cancel
+        type: button
+        dynamic_testid: false
+      - testid: agent-editor-submit
+        type: button
+        dynamic_testid: false
+      - testid: agent-editor-created
+        type: element
+        dynamic_testid: false
+      - testid: agent-editor-loading
+        type: element
+        dynamic_testid: false
+      - testid: agent-editor-load-error
+        type: element
+        dynamic_testid: false
+      - testid: agent-editor-submit-error
+        type: element
         dynamic_testid: false
 features:
     feat-auth:
@@ -7981,9 +7769,9 @@ features:
         status: covered
         behaviours:
             # Bundled Runner (Docker) — seeded profile (FAR-590 D4)
-            - "[x] Every organisation is seeded a 'Bundled Runner (Docker)' environment profile at org-creation (owned by the org's admin account, idempotent — an existing live runner_docker row is kept and operator-pinned older digests survive); orgs predating the hook receive it via the one-time backfill migration 0191, which also re-points the legacy 'modulo-dev' local_docker row to the Bundled Runner (rollback restores the re-point, backfill rows stay)"
-            - "[x] The seeded profile pins provider runner_docker, the release-advanced per-minor image digest constant (farna/db/bundled_runner_template.py, mirrored by migration 0191 — the release job's digest-drift guard asserts they never diverge), the hardening preset (read-only rootfs + tmpfs workdir/tmp, dropped caps + no-new-privileges, 1.0 CPU / 1 GiB, non-root uid 1001), the dedicated modulo-runner-workspace bridge network, and persistence LOCKED to 'ephemeral' — the CRUD validator rejects retained/cache for runner_docker on create AND update, and dispatch re-checks (typed SandboxDispatchUnboundError)"
-            - "[x] Template drift is computed LIVE against the shipped constants (no fingerprint lifecycle): a divergent seeded row (edited template-owned config) reports drifted with the exact drifted fields so the Runners page (D5) can surface 'shipped template updated - apply'; apply refreshes template-owned fields while preserving operator-owned ones, and the image reference is template-owned only while the row still carries the release placeholder digest (or no image) — the placeholder-scoped ownership decision made in the FAR-1779 delivery — that state reports image_ref drift and apply writes BUNDLED_RUNNER_IMAGE_REF, so an advanced release constant reaches placeholder-seeded rows, while an operator-set image reference neither reports drift nor is ever reset to the bundled placeholder by an apply"
+            - "[x] Every organisation is seeded a 'Bundled Runner (Docker)' environment profile at org-creation (owned by the org's admin account, idempotent — an existing live runner_docker row is kept and any operator-pinned image survives); an install that predates the hook gains it from the idempotent re-seed of the first tenant org at API boot, which never rewrites an existing row"
+            - "[x] The seeded profile pins provider runner_docker, the release-advanced image digest constant (farna/db/bundled_runner_template.py; the committed default on main is the all-zero placeholder and the release job bakes the release's runner-opencode digest into the constant in the CI checkout, gated by scripts/check_released_runner_image_ref.py), the hardening preset (read-only rootfs + tmpfs workdir/tmp, dropped caps + no-new-privileges, 1.0 CPU / 1 GiB, non-root uid 1001), the dedicated modulo-runner-workspace bridge network, and persistence LOCKED to 'ephemeral' — the CRUD validator rejects retained/cache for runner_docker on create AND update, and dispatch re-checks (typed SandboxDispatchUnboundError)"
+            - "[x] Template drift is computed LIVE against the shipped constants (no fingerprint lifecycle): a divergent seeded row (edited template-owned config) reports drifted with the exact drifted fields so the Runners page (D5) can surface 'shipped template updated - apply'; apply refreshes template-owned fields while preserving operator-owned ones, and the image reference is template-owned while it is empty, the release placeholder digest, or a first-party runner reference at any digest (the canonical ghcr.io/farnalabs/farna-control/runner-opencode repository or the legacy pre-rename image name) — so an advanced release constant advances the digest on EVERY release, not only the first advance off the placeholder — while an operator-set image reference in another repository neither reports drift nor is ever reset by an apply"
             - "[x] The sandbox_agent dispatch branches on the PIPELINE-LEVEL bound profile's provider (the same-org-enforced PipelineSnapshot.environment_profile_id): runner_docker routes through the hub-resolved Docker provider with both sandbox_mode values; e2b keeps its path and gains a LOUD dispatch-time timeout validation at <=3300 (GraphValidator parity, no silent clamp); local / legacy-inert local_docker bindings raise the typed SandboxDispatchUnboundError at dispatch instead of silently activating (the D4 upgrade rule); an unregistered runner_docker (no FARNA_CONTROL_DOCKER_HOST / DOCKER_HOST env) fails with remediation copy naming FARNA_CONTROL_DOCKER_HOST (FAR-996: unrelated FARNA_CONTROL_RUNNER_* variables do not register Docker)"
             - "[x] The pipeline -> profile binding is settable per-pipeline (FAR-1558 slice 1): PATCH /api/v1/pipelines/{pipeline_id} accepts environment_profile_id (omit to leave unchanged, null clears and restores the default route), validated in the route against the EFFECTIVE post-update owner team - the profile must exist in the caller's organisation and be either org-visible or a team profile owned by that team; a foreign or cross-team id is 422 (never 404, which would confirm it exists) and a team/visibility change re-validates a STORED binding so a move can never strand an ineligible profile. The binding is frozen onto every snapshot created afterwards (db/crud/pipeline_snapshot.create_snapshot_from_live_graph), which is the value dispatch reads; NULL keeps the historical default behaviour. The team rule is enforced at ALL THREE writers of the invariant (FAR-1558 F2): bind time, a pipeline scope change (stored-binding re-validation), and a PROFILE scope change - PUT /api/v1/environment-profiles/{profile_id} refuses a visibility/owner_team_id change that would strand an existing binding with 422 environment_profile_binding_team_mismatch BEFORE any write (org-visible changes are never checked, since they cannot strand anything), so a team-private profile can never be used by a mismatched pipeline. The team rule itself is ONE shared predicate + shared wire-code constants in core/team_visibility.py (FAR-1558 minor: the three writers cannot drift), and the profile-side bound-pipelines scan runs team-blind through db.crud.team_scope.team_blind_org_scope - the FAR-1515 CRITICAL-1 mechanism - because a non-admin operator caller cannot see another team's team-private pipeline in their own RLS context, so a caller-context scan would return nothing and pass vacuously (proved against real Postgres RLS in backend/tests/integration/test_environment_profile_scope_rls_guard.py). The bind-time 422 detail is deliberately generic (FAR-1558 F3): it carries the typed code only and never the profile's name, id or owner team, because a pipeline-PATCH caller need not be a member of the profile's team. Column + FK + index + same-org tenant trigger: migration 0289 (backend/src/farna/api/routes/pipelines.py _assert_environment_profile_bindable, backend/src/farna/api/routes/environment_profiles.py _assert_scope_change_keeps_bindings_eligible, backend/tests/unit/api/test_pipeline_environment_profile_binding.py, backend/tests/unit/api/test_environment_profiles_routes.py)"
             - "[x] The pipeline editor binds or clears the profile from a labelled Environment profile select in the toolbar settings group (FAR-1558 slice 2, PipelineEditorViewEnvironmentProfile.spec.ts): options are the org's environment profiles each labelled with its provider tier (components.RunnerTier), an untouched select sends nothing so the stored binding stays omitted and unchanged, the None (default route) option sends an explicit environment_profile_id null that clears the binding and restores the default route, and a chosen profile id sends the bind; the control renders only while the environment_profiles plan feature is on (the list endpoint is feature-gated), a bound profile missing from the team-scoped list still renders as an unresolvable option so the select never misrepresents the binding, a refused or failed write reverts the control to the stored value and surfaces an alert region with the API error, and a successful write announces the outcome through a status region"
@@ -8038,6 +7826,7 @@ features:
             - "[x] The org review endpoint (GET /api/v1/hitl/pending) lists claimed-but-undecided gates alongside unclaimed ones (include_claimed=True) so a claimed gate stays visible and actionable on /settings/hitl-review instead of vanishing on refresh; batched run->snapshot->label lookups resolve per-gate labels there, degrading gracefully to shortId when snapshot/graph data is unavailable"
             - "[x] Same-account re-claim: claiming a gate already held by YOUR account succeeds and re-issues a fresh claim token (claim token lives only in frontend state, so a page reload must not deadlock the reviewer); claiming a gate held by ANOTHER account still 409s"
             - "[x] A shared HitlReviewCard component (frontend/src/components/hitl/HitlReviewCard.vue) drives claim/approve/reject in BOTH the run-detail HITL section and the /settings/hitl-review expanded row, including a Re-claim button that recovers an action token after a page reload"
+            - "[x] The run list, run detail and HITL review pages offer each action only to an org role the endpoint behind it admits (FAR-2881): stop, re-run, prompt reveal and claim need runner; approve, approve-with-modification and reject (including bulk reject) need operator. A role that cannot claim gets no selection checkboxes, and an open gate says why actions are missing, while the gate briefing and run information stay visible. Team-based rules (a gate's required team, a run's team boundary) are not visible in the access token, so those controls stay and the server's refusal is shown (run-surface-role-gates.spec.ts, test_run_surface_role_floor.py)"
             # FAR-691 batch A: claimant display names + stale-token drop + silent refetch
             - "[x] Both pending-gate endpoints batch-resolve claimant display names (one accounts select per list, display_name falling back to email, None when the account row is gone) and stamp a server-side claimed_by_me from the principal; the shared card prefers the display name over the raw account UUID and shows 'You' for the caller's own claim"
             - "[x] A session claim token is dropped as stale when the server reports the gate claimed by ANOTHER account (claimed_by set + claimed_by_me=false): the card renders the claimed-by-other state with no approve/reject and no re-claim (the backend 409s foreign claims); an ABSENT claimed_by_me (older cached payloads) keeps the FAR-686 behaviour"
@@ -8078,7 +7867,7 @@ features:
         behaviours:
             - "[x] The library lists native primitives with search and type filtering"
             - "[x] Library items can be copied into the org with the CopyToAdaptWizard"
-            - "[x] Library collections authoring and publishing ship behind the library_collection feature flag: a collection is created as a draft, its manifest pins are updated while draft, and it is published — invalid/duplicate pins, an empty manifest and more than MAX_COLLECTION_PINS are rejected 422, a duplicate slug is 409, and every collection endpoint 404s when the flag is off (docs/product-map/library/library.md, backend/tests/unit/api/test_library_collection.py)"
+            - "[x] Library collections AUTHORING is gated by the default-off library_collection feature flag and CONSUMPTION is not: create, update, publish and version-create 404 when the flag is off, while install, uninstall, the install reads and the update preview/upgrade stay ungated, so a default organisation can install, update and remove a shipped collection; a collection is created as a draft, its manifest pins are updated while draft, and it is published — invalid/duplicate pins, an empty manifest and more than MAX_COLLECTION_PINS are rejected 422, a duplicate slug is 409 (docs/product-map/library/library.md, backend/tests/unit/api/test_library_collection.py)"
             - "[x] Workflow bundle export writes a .modulo.zip / signed YAML bundle with org-private fields (owner_team_id, visibility, credentials/ciphertexts, env secrets) stripped, and workflow import runs a two-phase REST contract — /import/analyse resolves connector/schema(abstract_name)/model-backend references and detects pipeline-name conflicts with a disambiguation suffix, /import/confirm materialises the pipeline (200 imported); a tampered non-JSON bundle is rejected 400 without creating entities (backend/tests/bdd/features/workflows/import.feature, workflows/export.feature, steps/test_workflows.py)"
             - "[x] Composite library-primitive content is masked on every read surface (FAR-1380): the shared LibraryPrimitiveResponse._mask_composite_graph_credentials validator masks credential-bearing node fields inside a composite primitive's content_json for the library list/get/create/patch/delete/restore/adapt responses, the fixture contributions list, and the MCP modulo://library/{type}/{slug} resource masks composite nodes before rendering; non-composite primitives pass through byte-identical. The FAR-1374 sentinel rule applies on write: POST /api/v1/libraries, PATCH /api/v1/libraries/{id} resolve a submitted mask echo against the stored sub-graph (resolve_and_reject_mask_sentinels) and refuse an unmappable sentinel with 422 COMPOSITE_SUBGRAPH_MASKED_CREDENTIAL, and a masked-read -> patch round-trip preserves the stored secret (backend/tests/unit/api/test_library_primitive_masking.py, api/routes/library.py, api/mcp_server.py; control statement docs/deployment-security.md 2.6)"
         deferrals:
@@ -8109,7 +7898,11 @@ features:
         status: partial
         behaviours:
             - "[x] Stripe webhook handling verifies signatures and processes invoice.paid events"
-            - "[x] Every commercially meaningful Stripe event also alerts the operator (additive to fulfilment): the webhook emails ALERT_EMAIL_TO through the shared operator-alert SMTP path for invoice.paid (framed as a sale and still fulfilled), checkout.session.completed / checkout.session.expired, payment_intent.requires_action / payment_intent.payment_failed, charge.dispute.created, charge.refunded and radar.early_fraud_warning.created; an alert never changes what an event fulfils or the HTTP response, is queued ahead of fulfilment as a never-raising background task (a broken SMTP server still returns 200, logging the event id and type), is skipped for test-mode events (the authoritative livemode flag, falling back to the account key's sk_live_ prefix only when the flag is absent) and deduped per Stripe event id on the shared event-dedup substrate under its own Redis namespace (a failed send stays unclaimed so Stripe's retry can alert again); a paid invoice whose chosen starts_at is refused still alerts inline under a bounded timeout, marked ACTION REQUIRED, because the 422 drops the queued task; alert bodies carry only fields Stripe already exposes, with credential-shaped metadata keys never rendered (backend/src/farna/api/routes/stripe_webhook.py, backend/src/farna/core/event_dedup.py, backend/tests/unit/api/test_stripe_webhook.py, backend/tests/unit/core/test_event_dedup.py)"
+            - "[x] A paid purchase is acknowledged (2xx) only once its licence key is delivered: a failed generation or send, or an attempt still running or leased by a concurrent delivery, answers 503 so Stripe redelivers; the event is claimed only after a successful send (delivery is at least once), and a buyer left without a key raises one ACTION REQUIRED operator alert, logged at error level if it cannot be sent (FAR-2864; backend/src/farna/api/routes/stripe_webhook.py, backend/src/farna/core/stripe_fulfilment.py, backend/tests/unit/api/test_stripe_webhook.py, backend/tests/unit/core/test_stripe_fulfilment.py)"
+            - "[x] A renewal invoice (billing_reason subscription_cycle) mints an auto-renewing key for exactly the period of its non-proration subscription line, ignoring the starts_at chosen at first purchase; with no single usable period it is refused (422 renewal_period_unusable) and alerted; proration-type invoices mint no key and are alerted for a manual check; other invoices keep the first-purchase starts_at rules, judged at the time of payment (FAR-2863; backend/src/farna/api/routes/stripe_webhook.py, backend/tests/unit/api/test_stripe_webhook.py)"
+            - "[x] A first purchase is marked auto-renewing when its invoice names a subscription (parent.subscription_details, or the pre-2025-03-31 top-level subscription), and its chosen starts_at may be up to 90 days after the payment date in Pacific/Auckland, the calendar the checkout counts from (FAR-2875, FAR-2876; backend/src/farna/api/routes/stripe_webhook.py, backend/src/farna/core/stripe_fulfilment.py, backend/tests/unit/api/test_stripe_webhook.py, backend/tests/unit/core/test_stripe_fulfilment.py)"
+            - "[x] A licence delivery or operator alert a process recorded while Redis was unavailable, and an in-flight lease it took then, still count for that process after Redis recovers, so a redelivery does not send again (FAR-2878; backend/src/farna/core/event_dedup.py, backend/tests/unit/core/test_event_dedup.py)"
+            - "[x] Every commercially meaningful Stripe event also alerts the operator (additive to fulfilment): the webhook emails ALERT_EMAIL_TO through the shared operator-alert SMTP path for invoice.paid (framed as a sale and still fulfilled), checkout.session.completed / checkout.session.expired, payment_intent.requires_action / payment_intent.payment_failed, charge.dispute.created, charge.refunded and radar.early_fraud_warning.created; an alert never changes what an event fulfils or the HTTP response and sending it never raises (a failure is logged with the event id and type); the invoice.paid alert follows the delivery outcome; an alert is skipped for test-mode events (the authoritative livemode flag, falling back to the account key's sk_live_ prefix only when the flag is absent) and deduped per Stripe event id on the shared event-dedup substrate under its own Redis namespace (a failed send stays unclaimed so Stripe's retry can alert again); a paid invoice refused with a 422 still alerts inline under a bounded timeout, marked ACTION REQUIRED, because a non-2xx response drops queued tasks; alert bodies carry only fields Stripe already exposes, with credential-shaped metadata keys never rendered (backend/src/farna/api/routes/stripe_webhook.py, backend/src/farna/core/event_dedup.py, backend/tests/unit/api/test_stripe_webhook.py, backend/tests/unit/core/test_event_dedup.py)"
             - "[x] Tier catalogue endpoints resolve plan tiers and feature entitlements"
             - "[x] Caller-scoped plan bootstrap: GET /api/v1/plan returns 200 to ANY authenticated org member with license.tier / expires_at / org_id, dev_mode, and the FULL known flag set with the org feature_overrides overlay applied (inactive flags present as currently_active: false), so a non-admin reads their org's real tier, dev mode and effective flags instead of the bootstrap defaults left by the instance-admin-only /api/v1/admin/feature-flags + /api/v1/admin/license reads; the frontend planStore bootstraps from it alongside the viewer-readable /api/v1/admin/tiers catalogue, and the admin endpoints keep their system-admin gates for the inspection/toggle UI (backend/src/farna/api/routes/viewmodel.py plan_bootstrap, backend/tests/unit/api/test_viewmodel_plan.py, frontend/src/stores/planStore.ts, docs/product-map/licensing/license.md; FAR-1806 + FAR-1809)"
             - "[x] Plan/license-based gating is wired at the composition root (require_feature / get_plan_context): the Team-tier licensed surfaces (SSO administration, /api/v1/teams, audit export, admin spend limits) return 402 naming the gated feature without a valid Team license and pass with one; SSO AUTHENTICATION entry points are exempt from that 402 when NO license resolves at all, so a lapse never locks an administrator out of the licence screen (env-var SAML availability/config are configuration-only; FAR-2059/FAR-2060); the license resolves from the org settings with a system-license fallback (team_gates.feature, test_sso_licence_admin_invariant.py, docs/product-map/licensing/license.md)"
@@ -8180,7 +7973,7 @@ features:
             - "[x] Break-glass hardening: create/update/delete are denied for break-glass-minted principals (deny_break_glass_mint), and at dispatch time endpoints owned by denied/inactive/deprecated break-glass accounts are re-checked and skipped fail-closed with per-endpoint isolation — a DB blip resolving owners is treated as denied and counted by the modulo_notifier_break_glass_owner_read_failures_total metric (test_break_glass_webhook_deny.py)"
 
             # Dispatch / retry / dead-letter (modulo.core.notifier)
-            - "[x] A dispatched event POSTs a single {event, timestamp, payload} JSON body per subscribed endpoint with Content-Type application/json, X-Farna-Control-Signature sha256=<HMAC-SHA256 over the body> (empty string when the endpoint has no secret, or when the stored secret cannot be decrypted), X-Farna-Control-Timestamp and User-Agent Modulo-Notifier/1.0"
+            - "[x] A dispatched event POSTs a single {event, timestamp, payload} JSON body per subscribed endpoint with Content-Type application/json, X-Farna-Control-Signature sha256=<HMAC-SHA256 over the body> (empty string when the endpoint has no secret, or when the stored secret cannot be decrypted), X-Farna-Control-Timestamp and User-Agent Farna-Control-Notifier/1.0"
             - "[x] Delivery retries up to MAX_ATTEMPTS=4 (1 initial + 3 retries) on non-2xx or transport errors with exponential delays [1s, 5s, 30s], and a 429 honours Retry-After capped at 60s, falling back to the default backoff for invalid/missing values"
             - "[x] A delivery that exhausts its retries is dead-lettered: the endpoint's consecutive_dead_letter_count increments and the endpoint auto-disables (auto_disabled + disabled_at) at MAX_DEAD_LETTERS=10; a successful delivery resets the counter (only when non-zero); the bookkeeping survives DB errors and re-raises CancelledError"
             - "[x] Every attempt is written to the delivery log (status delivered/dead_lettered, attempt_count, response_code, last_error, run_id), and the payload is retained ONLY when the caller opts in and is then Fernet-encrypted at rest — never stored plaintext"
@@ -8242,6 +8035,9 @@ features:
         behaviours:
             - "[x] The onboarding wizard guides new users through connector setup and schema creation"
             - "[x] Onboarding creates initial pipeline templates and library items"
+            - "[x] The wizard materialises the selected library item into a REAL pipeline graph (FAR-2838): POST /api/v1/libraries/{primitive_id}/onboarding-pipeline drives the shared collection materialiser over a library_collection, pipeline_template or legacy workflow, refuses a bundle that assembles no nodes (422 naming the item), materialises a legacy workflow's schema slug references, and is idempotent on the item's source+slug version lineage - the same version answers 200 with already_installed and a different installed version answers 422 pointing at the collection upgrade flow (backend/src/farna/core/library_service/install.py install_library_item, backend/src/farna/api/routes/library.py onboarding_pipeline_endpoint)"
+            - "[x] The onboarding install's connector checklist is derived from the ASSEMBLED bundle's agents, so pipeline_template and legacy-workflow embedded agents are covered, and the Done step renders the derived readiness (runnable plus each unmet requirement) - Run is offered only when runnable (backend/src/farna/core/library_service/runnability.py compute_readiness, frontend/src/views/OnboardingWizard.vue)"
+            - "[x] Running from the Done step shows the empty-input-payload confirmation for EVERY pipeline, materialised or not, before POSTing /runs with `input_payload: {}` (STATE-4, frontend/src/views/OnboardingWizard.vue, frontend/src/__tests__/OnboardingWizard.spec.ts)"
             - "[x] Skip logic ships: per-action complete/skip (POST /api/v1/onboarding/actions/{id}/complete|skip) and whole-wizard dismiss (POST /api/v1/onboarding/dismiss) persist and recompute progress (docs/product-map/auth/onboarding.md)"
             - "[x] Onboarding telemetry is wired into the wizard as a dedicated Telemetry Opt-In step (FAR-1131): the wizard loads GET /api/v1/admin/telemetry and records the preference via PUT /api/v1/admin/telemetry (backed by core/runtime_config/telemetry_bridge.py), a non-system-admin caller sees the softer admin-only note instead of a raw 403, and skip leaves the current preference untouched (OnboardingWizard.vue, OnboardingWizard.spec.ts)"
     feat-org:
@@ -8260,6 +8056,7 @@ features:
         status: covered
         behaviours:
             - "[x] The pipeline editor creates, edits, and saves pipeline graphs with nodes and edges"
+            - "[x] Agents are authored in the product UI (FAR-2901) instead of only through the API: /agents/new creates one behind agent.create and /agents/:id/edit updates one behind agent.update, both sending the exact AgentCreate/AgentUpdate body the REST endpoints require, including required_environment_capabilities and template_id which have no default and 422 when omitted. An edit only sends a schema id that actually changed, so an unchanged pinned binding is never silently moved to the org's latest version. The pipeline editor's bind-agent picker links here when the org has no agents, gated on the agent catalog having actually loaded so a failed fetch never claims the org has none. Both routes are reachable from the Cmd+K command palette: a permission-gated New Agent entry behind agent.create, and one edit entry per existing agent behind agent.update, so neither authoring page is stranded outside the palette."
             - "[x] Composite editor supports expand-only composite nodes"
             - "[x] Node categories are configurable for pipeline organization"
             - "[x] The pipeline editor exposes the per-pipeline capacity-queue timeout (far-1883): create/update carry `queue_timeout_seconds` (1..604800, null/empty = never) and the editor renders an editable field next to the HITL review window; on expiry a capacity-queued run ends as the `queue.expired` supersession (status `rejected`, not a failure), anchored on the run's created_at"
@@ -8279,6 +8076,8 @@ features:
             - "[x] The pipeline editor opens a SEMANTIC-LED version compare mode (FAR-1818): the route query `?snapshot=<base>&compare=<other>` selects it (the compare KEY's presence selects the mode once a base snapshot is resolved — a compare id alone, with no `?snapshot=`, is inert until a version is viewed; an empty id, or the banner's one-click 'Compare with latest' entry point, resolves to the latest version, and snapshot wins when both are present) and it stays READ-ONLY (the FAR-1812 write-affordance guard holds because the historic view is still active). It binds to the EXISTING POST /api/v1/pipelines/{pipeline_id}/snapshots/diff response, whose backend endpoint was extended for the compare contract, and presents, in this order: (1) the semantic layer first — breaking_changes (block/warning, each with the backend's reason) and the impacted downstream node list, under a one-line narrative summary ('N nodes added, M removed, port signature changed on K nodes · these J downstream nodes are impacted'); (2) structural changes grouped per node (added/removed/modified with per-field old→new and port deltas) with unchanged nodes collapsed into a details count — the compared field set covers behaviour-bearing config, not just identity: a node-level HITL gate, node timeout, template, model class, the one-PR-per-run isolation flag, and an edge's routing expression, so a version pair that only reconfigures a node is never presented as 'no changes' (labels: field_hitl_config / field_hitl_review_config / field_timeout_seconds / field_template_id / field_model_class / field_single_pr_per_run / field_condition_expression); (3) the raw JSON diff LAST, behind a 'Show raw JSON' toggle that is OFF by default (its aria-controls target is an always-present region, populated only when expanded). The pair pickers keep the route query authoritative (deep-linkable), the banner's Copy link carries the compare id while comparing, offer the WHOLE version history (the component pages the snapshot list itself, bounded, rather than only the host catalog's first page) and render a meaningful fallback label for a deep-linked id the loaded history does not carry, so a Select is never blank/mismatched. Each diff request carries a monotonic token AND an AbortController (shared with the 15s deadline helper in frontend/src/lib/requestTimeout.ts), so a superseded pair change — or leaving compare mode — aborts the in-flight request and a stale response can never overwrite a newer one; a stalled request times out into the same assertive error region with a Retry rather than spinning forever. The narrative summary is fully pluralised ('1 node added' / 'K nodes added') and counts a 'port signature changed' node only for a `node_signature` entry naming a node present in BOTH versions (FAR-1894's `kind` discriminator separates a genuine signature delta from an `edge_port` binding; an added node is reported under `nodes_added` and never produces a signature change). Both this view and the version timeline read the diff through ONE shared interpretation module (`frontend/src/lib/pipelineSnapshotDiff.ts`, FAR-1893). Comparing a version against itself reports truthfully that the two selected versions are the same rather than presenting an all-zero diff, and the banner's one-click compare entry point is hidden while the latest version is being viewed. The unchanged-nodes collapse lists the unchanged nodes rather than revealing an empty body. A backend error (including a malformed id-less node the diff indexer cannot tolerate, or a 404/422 deep-linked id) surfaces in the shared ErrorAlert (compact variant) as an assertive region with a Retry — never a crash or a blank view (frontend/src/components/pipeline/PipelineSnapshotCompare.vue, frontend/src/views/PipelineEditorView.vue, frontend/src/lib/requestTimeout.ts, frontend/src/lib/pipelineSnapshotDiff.ts; frontend/src/__tests__/components/PipelineSnapshotCompare.spec.ts, frontend/src/__tests__/PipelineEditorCompare.spec.ts, frontend/src/__tests__/lib/pipelineSnapshotDiff.spec.ts)"
             - "[x] The pipeline editor canvas is keyboard-operable (FAR-2464), scoped so no shortcut fires while typing in an input, textarea, select or contenteditable control: Cmd/Ctrl+K on the focused canvas opens an in-canvas command palette (searchable, Arrow Up/Down, Enter runs, Escape closes and returns focus) offering Add agent node / Connect selected nodes / Arrange graph / Fit view / Toggle HITL on edge / Open version timeline, with the write commands absent in the read-only historic view; Arrow keys move focus to the nearest node in that direction and Shift+Arrow nudges the focused or selected node by 20px (marking user layout ownership, the same persistence model as a drag); E starts a keyboard connection from the focused or selected node, Enter on the target node (or a node click) creates the edge through the same raw/flow model as a mouse connection and refuses a duplicate pair, Escape cancels; Escape also clears a node/edge selection and returns focus to the canvas; the properties sheet's focus entry point is its first interactive control, and closing it returns focus to the originating graph node when there is one, otherwise the canvas; every canvas mutation is announced through a polite aria-live region (PipelineEditorKeyboard.spec.ts)"
             - "[x] The pipeline editor surfaces governance state from data it ALREADY loads, with no live-usage claims (FAR-2463): the toolbar shows an autonomy-ceiling chip (the pipeline's max_autonomy_level, or the default level it inherits, labelled with the same autonomy vocabulary), a capacity chip for the configured max_concurrent_runs, and a monthly-spend circuit-breaker chip only when circuit_breaker_threshold is set - each a native <output> with an explicit aria-label and an explanatory title; canvas node cards carry HITL gate pills from the node's hitl_config (Human-only / Agent may approve from human_only, Team: <name> resolving required_team_id/claim_team_id ONLY against the teams the editor already fetched, and Expiry: <duration> from claim_expiry_minutes) plus a Guardrail shield when the node declares a policy_gate - the existing graph contract, since guardrail_pins_json is not exposed on the pipeline graph. Live run counts and current spend are NOT loaded by this view, so neither is ever rendered, and every pill is absent when its source field is missing rather than defaulted (PipelineGovernanceVisibility.vue, PipelineGovernanceVisibility.spec.ts, PipelineEditorGovernanceVisibility.spec.ts)"
+            - "[x] Pipeline editor edges leave the right side of a node card and enter its left side (FAR-2855): every card carries a left target handle and a right source handle, a backward (loop-back) edge is routed underneath its two cards, and an editor can drag from a source handle onto another card to create an edge. Dragging an existing edge onto another node is not supported"
+            - "[x] The pipeline editor offers each write control only to an org role the endpoint behind it admits (FAR-2855): every role still reads the pipeline settings (limits, autonomy levels, retry policy, owner team, environment profile, circuit-breaker state) and an agent node's runner bindings, with each control that writes disabled or absent, and a list a read-only user cannot load is not reported as an error; a viewer gets no write control (canvas dragging, connecting and the delete key are off, the command palette lists only read commands, node and edge details open read-only) and keeps pan, zoom, fit, the version timeline and historic versions; a runner additionally gets Run, which starts without saving the graph; operator and above get the editing, settings, save-as-composite, restore and delete controls. Resetting a tripped circuit breaker stays admin-only. Checks the access token cannot answer (team membership, autonomy admin-or-owner-team, raising a spend limit) stay with the backend, whose refusal the editor surfaces"
         deferrals:
             - "There is no pipeline-level batch recovery endpoint - recovery/retry is per-run (rerun) and per-node (recover), tracked under feat-runs"
             - "The editor's governance chips show the pipeline's CONFIGURED limits (concurrency cap, breaker threshold) - live concurrency usage and current calendar-month spend are not part of any payload this view loads, so no usage gauge is shown"
@@ -8304,6 +8103,8 @@ features:
             - "[x] The transparency endpoint's consent_level/egress_allowed are scoped per organisation (the caller's own org, the preferred source) with an instance-level fallback when the caller org cannot be resolved - all if any active org has opted in, else off (FAR-1635)"
             - "[x] Staged frontend events are consumed and purged end to end (FAR-1717) - the daily metrics_dump aggregates metrics_staging rows into the payload's event_counts section (_aggregate_staged_events) and every cron tick purges consumed rows (watermark past their date) plus rows older than the 30-day retention bound via _purge_staging, served by the plain index ix_metrics_staging_recorded_at (migration 0304); turning the org level off (admin PUT or prompt decline) purges its staged rows immediately"
             - "[x] The frontend event-capture composable is initialised in the app root (FAR-1718) - App.vue calls initProductAnalytics wired to productAnalyticsStore.isOptedIn as the live consent function, and curated track() call sites ship for pipeline create/run start, schema create, connector add, model-backend add, trigger create, eval create and HITL claim/approve/reject; no page_view event exists - per-route data is not captured client or server side; each event_id is a per-session prefix plus a monotonic counter, so a page reload (or a second tab) restarts the counter under a NEW prefix and its events cannot collide with the earlier session's IDs under the backend's (organisation_id, event_id) dedup (frontend/src/composables/useProductAnalytics.ts, useProductAnalytics.spec.ts)"
+            - "[x] A failed product-analytics dump is durable and alertable (FAR-2740) - the attempt writes product_analytics_last_dump_failure_at and a truncated product_analytics_last_dump_failure_summary into system_config (status code plus the vendor error text, with the instance secret redacted before it is persisted or surfaced) and raises core.health_alerts.send_operator_alert on the shared readiness channel (same SMTP config, recipients, environment allowlist and deployment-context footer); the next fully successful dump clears the record. A missing vendor endpoint or instance secret is recorded as a fixed-reason failure and alerted too, and a partial-success run still records the failure because the watermark/count already cover its delivered days"
+            - "[x] /admin/product-analytics warns when an opted-in instance is not delivering (FAR-2740) - never_reached_farnalabs when the switch is on, consent is all, no successful dump exists and the consent is older than the 3-day grace window (a freshly enabled instance is not alarmed before its first daily dump); not_reaching_farnalabs when the last success is stale; BOTH are silenced when the instance switch is off, so turning analytics off does not leave a permanent warning. The page renders the recorded failure timestamp and summary under the warning"
             - "[x] Analytics never degrades an organisation's plan or tier. The partner product_analytics_required claim is CONTRACTUAL: it only supplies the DEFAULT for the instance switch when no operator value exists (consent.resolve_instance_analytics_switch), and metrics_dump collects consenting orgs with no licence/tier inspection. A partner that disables the dump is breaching a contract, which is a conversation, not a software control"
             - "[ ] An in-product analytics export/administration surface (self-serve downloadable org metrics, configurable reporting schedule, or an in-app analytics warehouse) is not shipped — telemetry export is vendor-bound"
         deferrals:
@@ -8322,7 +8123,7 @@ features:
         status: covered
         behaviours:
             # Run rerun (FAR-788)
-            - "[x] POST /api/v1/runs/{run_id}/rerun (run.trigger permission, 202) re-executes a terminal run by reusing the source run's snapshot_id and a SERVER-SIDE deep copy of its input_payload (the request carries no body; the caller can never inject a payload), stamping the new run trigger_type='rerun' with lineage via parent_run_id and the caller's account_id, bypassing trigger rate limits (operator-initiated recovery, not a new trigger) while still passing the pause gate and guardrails kill-switch"
+            - "[x] POST /api/v1/runs/{run_id}/rerun (run.trigger permission, 202) re-executes a terminal run by reusing the source run's snapshot_id and a SERVER-SIDE deep copy of its input_payload (the request carries no body; the caller can never inject a payload), stamping the new run trigger_type='rerun' with lineage via parent_run_id and the caller's account_id, bypassing trigger rate limits (operator-initiated recovery, not a new trigger) while still passing the pause gate and guardrails kill-switch. A rerun applies the same team check as a new run, evaluated on the pipeline's current owner: for a team-private pipeline only members of the owning team and org admins may re-run it (403 with the shared team-gate message)"
             - "[x] Rerun admission guards: a non-terminal source run is 409 (only terminal runs re-run), a source run with snapshot_id NULL is 409 (legacy/pre-snapshot runs cannot re-run faithfully), a missing source run or deleted pipeline is 404, and a missing snapshot row is 409; the response carries the new run's snapshot_id + run_id so lineage is verifiable"
             - "[x] Migration 0212 widens the runs and run_daily_facts trigger-vocabulary CHECK constraints with 'rerun' (drop + re-add NOT VALID + VALIDATE) so analytics bucket the new trigger type without a table rewrite"
             - "[x] The run detail page shows a Re-run button for terminal runs; when every node in the pipeline's graph is flagged idempotent the click fires the request directly, otherwise the button requires a second confirm click with a warning that a non-idempotent re-run may repeat side effects; an unreadable or empty graph falls back to the confirm path; success navigates to the new run's detail page"
@@ -8378,7 +8179,7 @@ features:
             - "[x] Pinned-image presence aggregates over NON-placeholder refs only — a placeholder-digest org reads unknown (None), never a permanent false 'image not pulled'; a non-404 inspect failure records unknown (a transient error must not read as absent); the worst-of strip state is stale > engine_unreachable > image_not_pulled > healthy, and a stale cache can never read green — a dead probe renders 'status unknown (last checked Xs ago)'"
             - "[x] A healthy→unreachable transition emits BOTH an error-dashboard entry (signal runner_unavailable) and an in-app notification (category runner, action URL /admin/runners/concurrency) — detected against the previous cached row so a dead probe never loops alerts, the FIRST down probe also alerts (no previous row defaults to was-reachable), and re-alerting requires a recovery in between"
             - "[x] GET /api/v1/runners/status (runners.status, environment_profiles feature) returns the per-machine strip states with server-side staleness, the worst-of aggregate, per-profile health + live template drift, and the org's sandbox-concurrency contract with the engine-resource preflight; multi-machine preflight sizes against WORST-OF (min reported CPU, min reported memory) because dispatches can land on any machine; corpse rows beyond the 24h retention window are invisible to both the tick and the read; the profile read paginates instead of silently capping at 100"
-            - "[x] POST /api/v1/runners/profiles/{profile_id}/apply-template (environment_profile.update) refreshes the template-owned fields of a drifted seeded Bundled Runner row (network_policy/persistence_policy + drifted config_json keys), preserving operator-owned ones — `image_ref` ownership is PLACEHOLDER-SCOPED (the ownership decision made in the FAR-1779 delivery, not an ADR rule): an operator-set ref is operator-owned and is preserved and never reported as drift, while an empty or release-placeholder ref is template-owned and is refreshed by apply to the release-advanced BUNDLED_RUNNER_IMAGE_REF (the release-advance mechanism), so an apply never resets a BYO image back to the bundled placeholder; a non-template or cross-org row 404s (404 must not leak other orgs' rows — pinned by the two-org RLS integration tests)"
+            - "[x] POST /api/v1/runners/profiles/{profile_id}/apply-template (environment_profile.update) refreshes the template-owned fields of a drifted seeded Bundled Runner row (network_policy/persistence_policy + drifted config_json keys), preserving operator-owned ones — `image_ref` ownership is FIRST-PARTY-REPOSITORY-SCOPED: an operator-set ref in another repository is operator-owned and is preserved and never reported as drift, while an empty ref, the release-placeholder ref, or a ref under the first-party runner repository (ghcr.io/farnalabs/farna-control/runner-opencode, or the legacy pre-rename image name) at any digest is template-owned and is refreshed by apply to the release-advanced BUNDLED_RUNNER_IMAGE_REF — so the digest advances on every release, not only the first advance off the placeholder, and an apply never resets a BYO image back to the bundled reference; a non-template or cross-org row 404s (404 must not leak other orgs' rows — pinned by the two-org RLS integration tests)"
             - "[x] The Runners page (route-per-tab under /admin/runners/profiles + /admin/runners/concurrency) renders a persistent status strip (60s auto-refetch, worst-of across machines, loading/unknown/unavailable states never render confident green, probe error surfaced with remediation copy pointing at docs/security/bundled-runner-operator-guide.md), the Profiles tab (health badges, per-row template-apply, sandbox-agent style test-connection events), and the Concurrency tab (the D3b org sandbox-concurrency cap with the ge=0 le=100 clamp, effective-cap display refetched after a successful save, preflight warnings); every legacy route (/environment-profiles, /environment-profiles/new, /environment-profiles/:id, /admin/sandbox-concurrency) redirects"
             - "[x] A hung socket-proxy cannot stall the probe: the aiodocker client carries a bounded timeout (total 10s, connect 5s), so the hang becomes a recorded unreachable with a real transition alert well under the 120s job timeout, and any Docker URL userinfo in engine error strings is scrubbed to ***@ before persisting or logging (credential-bearing FARNA_CONTROL_DOCKER_HOST)"
         deferrals:
