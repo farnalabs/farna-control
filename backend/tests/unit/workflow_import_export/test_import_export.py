@@ -865,6 +865,8 @@ def _pipeline_fakes() -> dict[str, Any]:
         target_node_id=uuid.uuid4(),
         edge_type="normal",
         hitl_review_config=None,
+        retry={"max_attempts": 2, "backoff": 1.0, "on": ["error"]},
+        on_failure_target=str(uuid.uuid4()),
     )
     return {
         "pipeline": pipeline,
@@ -952,6 +954,8 @@ async def test_export_pipeline_bundle_builds_portable_zip(monkeypatch: pytest.Mo
             "target_node_id": str(fakes["edge"].target_node_id),
             "edge_type": "normal",
             "hitl_review_config": None,
+            "retry": fakes["edge"].retry,
+            "on_failure_target": fakes["edge"].on_failure_target,
         }
     ]
 
@@ -1018,6 +1022,8 @@ async def test_export_pipeline_bundle_without_graph_nodes(monkeypatch: pytest.Mo
             "target_node_id": str(fakes["edge"].target_node_id),
             "edge_type": "normal",
             "hitl_review_config": None,
+            "retry": fakes["edge"].retry,
+            "on_failure_target": fakes["edge"].on_failure_target,
         }
     ]
 
@@ -2210,6 +2216,33 @@ async def test_materialize_defaults_unknown_edge_type(monkeypatch: pytest.Monkey
     assert any("Unknown edge type" in w for w in result["warnings"])
     added_edge = session.add.call_args.args[0]
     assert added_edge.edge_type == "normal"
+
+
+async def test_materialize_carries_edge_failure_policy(monkeypatch: pytest.MonkeyPatch) -> None:
+    """FAR-2927: a bundle-imported edge keeps its retry block and compensation target."""
+    _patch_crud(monkeypatch)
+    session = _FakeSession()
+    retry = {"max_attempts": 2, "backoff": 1.0, "on": ["error"]}
+    compensation_target = str(uuid.uuid4())
+    bundle = _make_bundle(
+        pipeline={"name": "Imported", "graph_nodes_json": [], "retry_policy": {}},
+        edges=[
+            {
+                "id": str(uuid.uuid4()),
+                "source_node_id": str(uuid.uuid4()),
+                "target_node_id": str(uuid.uuid4()),
+                "edge_type": "normal",
+                "retry": retry,
+                "on_failure_target": compensation_target,
+            }
+        ],
+    )
+    result = await materialize_import(session, _ORG_ID, _ACCOUNT_ID, bundle)
+
+    assert result["edge_count"] == 1
+    added_edge = session.add.call_args.args[0]
+    assert added_edge.retry == retry
+    assert added_edge.on_failure_target == compensation_target
 
 
 async def test_materialize_warns_on_unresolved_agent_refs(monkeypatch: pytest.MonkeyPatch) -> None:

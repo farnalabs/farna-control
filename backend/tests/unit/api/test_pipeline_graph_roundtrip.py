@@ -66,6 +66,9 @@ from tests.helpers.pipeline_graph import (
     _CONNECTOR_FULL_ID,
     _CONNECTOR_INSTANCE_ID,
     _CONNECTOR_MIN_ID,
+    _E7_ID,
+    _E8_ID,
+    _MANUAL_ID,
     _ORG_ID,
     _PIPELINE_ID,
     _PIPELINE_ID_2,
@@ -375,6 +378,8 @@ def _assert_semantic_edge_eq(a: dict[str, Any], b: dict[str, Any], path: str = "
         "target_port",
         "condition_expression",
         "hitl_review_config",
+        "retry",
+        "on_failure_target",
     ):
         if key == "hitl_review_config":
             if a.get(key) is not None and b.get(key) is not None:
@@ -530,6 +535,8 @@ class TestRestGraphRoundtrip:
                         "target_port": edge.target_port or "in",
                         "condition_expression": edge.condition_expression,
                         "hitl_review_config": edge.hitl_review_config,
+                        "retry": edge.retry,
+                        "on_failure_target": edge.on_failure_target,
                     },
                     e_payload_with_defaults,
                     path=f"persisted edge {eid}",
@@ -580,6 +587,8 @@ class TestRestGraphRoundtrip:
                         "target_port": snap_edge.get("target_port", "in"),
                         "condition_expression": snap_edge.get("condition_expression"),
                         "hitl_review_config": snap_edge.get("hitl_review_config"),
+                        "retry": snap_edge.get("retry"),
+                        "on_failure_target": snap_edge.get("on_failure_target"),
                     },
                     e_payload_with_defaults,
                     path=f"snapshot edge {eid}",
@@ -645,6 +654,165 @@ class TestRestGraphRoundtrip:
             pipeline = pipeline.scalar_one()
             sb = next(n for n in pipeline.graph_nodes_json if n["id"] == str(_SANDBOX_ID))
             assert sb["env_vars"]["OPENAI_API_KEY"] == "plain-placeholder-not-a-real-secret"
+
+
+_EDGE_RETRY = {"max_attempts": 3, "backoff": 1.5, "on": ["error", "timeout"]}
+
+
+def _payload_with_failure_edges() -> dict[str, Any]:
+    """Base payload with a retry edge and a compensation edge (FAR-2927)."""
+    payload = _build_graph_payload()
+    for edge in payload["edges"]:
+        if edge["id"] == str(_E7_ID):
+            edge["retry"] = dict(_EDGE_RETRY)
+        elif edge["id"] == str(_E8_ID):
+            edge["on_failure_target"] = str(_MANUAL_ID)
+    return payload
+
+
+class TestEdgeFailurePolicyRoundtrip:
+    """FAR-2927: the public graph write model carries ``retry`` and
+    ``on_failure_target`` instead of silently dropping them on save."""
+
+    @pytest.fixture(autouse=True)
+    def _apply_patches(self):
+        lock_patch, release_patch, role_patch = _patch_snapshot_and_role()
+        with lock_patch, release_patch, role_patch:
+            yield
+
+    async def test_rest_roundtrip_preserves_edge_retry_and_compensation(
+        self,
+        asgi_client: AsyncClient,
+        engine: AsyncEngine,
+    ) -> None:
+        payload = _payload_with_failure_edges()
+
+        put_resp = await asgi_client.put(f"/api/v1/pipelines/{_PIPELINE_ID}/graph", json=payload)
+        assert put_resp.status_code == 200, put_resp.text
+
+        get_resp = await asgi_client.get(f"/api/v1/pipelines/{_PIPELINE_ID}/graph")
+        assert get_resp.status_code == 200, get_resp.text
+        get_edges = {e["id"]: e for e in get_resp.json()["edges"]}
+        assert get_edges[str(_E7_ID)]["retry"] == _EDGE_RETRY
+        assert get_edges[str(_E8_ID)]["on_failure_target"] == str(_MANUAL_ID)
+
+        # Persisted ORM rows carry both fields.
+        async with async_sessionmaker(engine, expire_on_commit=False)() as s:
+            rows = {e.id: e for e in (await s.execute(select(PipelineEdge).where(PipelineEdge.pipeline_id == _PIPELINE_ID))).scalars()}
+        assert rows[_E7_ID].retry == _EDGE_RETRY
+        assert rows[_E8_ID].on_failure_target == str(_MANUAL_ID)
+
+        # The edit snapshot carries both fields too, so a run (and a rollback
+        # replay) sees the same failure policy the live graph holds.
+        async with async_sessionmaker(engine, expire_on_commit=False)() as s:
+            snaps = list((await s.execute(select(PipelineSnapshot).where(PipelineSnapshot.pipeline_id == _PIPELINE_ID).order_by(PipelineSnapshot.snapshot_version))).scalars())
+        assert snaps, "edit snapshot not created"
+        snap_edges = {e["id"]: e for e in snaps[-1].graph_json["edges"]}
+        assert snap_edges[str(_E7_ID)]["retry"] == _EDGE_RETRY
+        assert snap_edges[str(_E8_ID)]["on_failure_target"] == str(_MANUAL_ID)
+
+    async def test_rest_rejects_edge_with_both_retry_and_compensation(
+        self,
+        asgi_client: AsyncClient,
+    ) -> None:
+        payload = _build_graph_payload()
+        for edge in payload["edges"]:
+            if edge["id"] == str(_E7_ID):
+                edge["retry"] = dict(_EDGE_RETRY)
+                edge["on_failure_target"] = str(_MANUAL_ID)
+
+        resp = await asgi_client.put(f"/api/v1/pipelines/{_PIPELINE_ID}/graph", json=payload)
+        assert resp.status_code == 422, resp.text
+        assert "mutually exclusive" in resp.text
+
+    @pytest.mark.parametrize(
+        "inert_retry",
+        [
+            {},
+            {"max_attempts": 1},
+            {"max_attempts": 3, "on": []},
+        ],
+    )
+    async def test_rest_persists_inert_retry_with_compensation_target(
+        self,
+        asgi_client: AsyncClient,
+        engine: AsyncEngine,
+        inert_retry: dict[str, Any],
+    ) -> None:
+        """An inert ``retry`` is not a conflict, so it persists with a target.
+
+        The GraphValidator/engine only treat an ACTIONABLE retry
+        (``max_attempts > 1`` AND non-empty ``on``) as conflicting with
+        ``on_failure_target``. The write model must accept every block the
+        engine accepts rather than over-rejecting on bare presence.
+        """
+        payload = _build_graph_payload()
+        for edge in payload["edges"]:
+            if edge["id"] == str(_E7_ID):
+                edge["retry"] = dict(inert_retry)
+                edge["on_failure_target"] = str(_MANUAL_ID)
+
+        resp = await asgi_client.put(f"/api/v1/pipelines/{_PIPELINE_ID}/graph", json=payload)
+        assert resp.status_code == 200, resp.text
+
+        async with async_sessionmaker(engine, expire_on_commit=False)() as s:
+            row = await s.get(PipelineEdge, _E7_ID)
+        assert row is not None
+        assert row.retry == inert_retry
+        assert row.on_failure_target == str(_MANUAL_ID)
+
+    async def test_rest_rejects_edge_with_unknown_compensation_target(
+        self,
+        asgi_client: AsyncClient,
+    ) -> None:
+        payload, edge_id = _build_graph_payload(), str(_E7_ID)
+        missing_node = str(uuid.uuid4())
+        for edge in payload["edges"]:
+            if edge["id"] == edge_id:
+                edge["on_failure_target"] = missing_node
+
+        resp = await asgi_client.put(f"/api/v1/pipelines/{_PIPELINE_ID}/graph", json=payload)
+        assert resp.status_code == 422, resp.text
+        assert missing_node in resp.text
+        assert "does not match any node id" in resp.text
+
+
+class TestEdgeFailurePolicyNoOp:
+    """A retry-only or target-only change must count as a real graph change."""
+
+    def _edge(self, **overrides: Any) -> dict[str, Any]:
+        edge = {
+            "source_node_id": "00000000-0000-0000-0000-000000000101",
+            "target_node_id": "00000000-0000-0000-0000-000000000102",
+            "edge_type": "normal",
+            "condition_expression": None,
+            "hitl_review_config": None,
+            "retry": None,
+            "on_failure_target": None,
+        }
+        edge.update(overrides)
+        return edge
+
+    def test_retry_only_change_is_detected(self) -> None:
+        from farna.db.crud.pipeline import _graph_content_unchanged
+
+        previous = self._edge()
+        new = self._edge(retry=dict(_EDGE_RETRY))
+        assert _graph_content_unchanged([], [previous], [], [new]) is False
+
+    def test_target_only_change_is_detected(self) -> None:
+        from farna.db.crud.pipeline import _graph_content_unchanged
+
+        previous = self._edge()
+        new = self._edge(on_failure_target=str(uuid.uuid4()))
+        assert _graph_content_unchanged([], [previous], [], [new]) is False
+
+    def test_identical_failure_policy_is_a_no_op(self) -> None:
+        from farna.db.crud.pipeline import _graph_content_unchanged
+
+        previous = self._edge(retry=dict(_EDGE_RETRY))
+        new = self._edge(retry=dict(_EDGE_RETRY))
+        assert _graph_content_unchanged([], [previous], [], [new]) is True
 
 
 class TestMcpRestEquivalence:
@@ -786,6 +954,50 @@ class TestMcpRestEquivalence:
                     continue  # masked differently at response layer
                 else:
                     assert rest_nodes[nid].get(key) == mcp_nodes[nid].get(key), f"field {key} on {nid}"
+
+    async def test_mcp_persists_edge_retry_and_compensation(
+        self,
+        engine: AsyncEngine,
+        seeded_db: None,
+    ) -> None:
+        """FAR-2927: an MCP graph write carries both edge failure-policy fields."""
+        import farna.api.mcp_server as ms
+
+        payload = _payload_with_failure_edges()
+        maker = async_sessionmaker(engine, expire_on_commit=False)
+
+        @asynccontextmanager
+        async def _session_factory(_org_id: uuid.UUID) -> AsyncGenerator[AsyncSession, None]:
+            async with maker() as s, s.begin():
+                await set_rls_org(s, _ORG_ID)
+                await set_rls_user_context(s, _ACCOUNT_ID, "admin")
+                yield s
+
+        lock_patch, release_patch, role_patch = _patch_snapshot_and_role()
+        with (
+            lock_patch,
+            release_patch,
+            role_patch,
+            patch("farna.api.mcp_server.resolve_role_from_membership", AsyncMock(return_value="admin")),
+            patch("farna.api.mcp_server.validate_current_auth", return_value=True),
+            patch("farna.api.mcp_server._session", _session_factory),
+            patch(
+                "farna.core.team_visibility.find_connector_team_mismatches",
+                new=AsyncMock(return_value=[]),
+            ),
+        ):
+            result = await ms.update_pipeline_graph(
+                pipeline_id=str(_PIPELINE_ID),
+                nodes=payload["nodes"],
+                edges=payload["edges"],
+            )
+
+        assert "error" not in result, result
+
+        async with maker() as s:
+            rows = {e.id: e for e in (await s.execute(select(PipelineEdge).where(PipelineEdge.pipeline_id == _PIPELINE_ID))).scalars()}
+        assert rows[_E7_ID].retry == _EDGE_RETRY
+        assert rows[_E8_ID].on_failure_target == str(_MANUAL_ID)
 
 
 # ---------------------------------------------------------------------------

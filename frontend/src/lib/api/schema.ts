@@ -18999,6 +18999,18 @@ export interface components {
              */
             condition_expression?: string | null;
             /**
+             * Retry
+             * @description Transition-edge retry block (max_attempts/backoff/on); re-executes the source node on the configured events.
+             */
+            retry?: {
+                [key: string]: unknown;
+            } | null;
+            /**
+             * On Failure Target
+             * @description Node id of the compensation node a failure of this edge's source routes to.
+             */
+            on_failure_target?: string | null;
+            /**
              * Source Port
              * @description Output port on the source node this edge originates from.
              * @default out

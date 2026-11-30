@@ -1646,6 +1646,12 @@ class GraphValidator:
 
         self._check_topology(graph_json, result)
         if not result.is_valid:
+            # FAR-2927: the failure/retry + compensation rules do not depend on
+            # topology, so they must still run when topology rejects a graph.
+            # Without this, any graph deeper than MAX_NESTING_DEPTH short-
+            # circuits here and a dangling ``on_failure_target`` (or a
+            # retry/compensation conflict) is never reported.
+            self._check_failure_and_retry(graph_json, result)
             return result
 
         self._check_edges(graph_json, result)

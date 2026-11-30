@@ -10,7 +10,7 @@ the stale-entry check until the entry is removed from the baseline.
 A behaviour whose intended test genuinely does not exist is a real coverage gap, not a
 paperwork gap. Write the test and bind it; do not delete the behaviour.
 
-Bound today: 561 of 924 ticked behaviours (175 node, 144 feature, 242 module strength).
+Bound today: 563 of 924 ticked behaviours (177 node, 144 feature, 242 module strength).
 Weak bindings (module-only): 242. This count is ratcheted shrink-only in the baseline.
 
 ## docs/product-map/admin/org.md
@@ -295,15 +295,6 @@ Derived status: `partial`
 - `guardrails-16` - Output-side interception (FAR-209 Track B): a guardrail may declare
   - why: behaviour text names no test; only code paths (or nothing) are cited
 - `guardrails-17` - Destroy redaction mode (FAR-209 Track B): `mode: destroy` replaces each
-  - why: behaviour text names no test; only code paths (or nothing) are cited
-
-## docs/product-map/configure/mcp-server-registry.md
-
-Derived status: `partial`
-
-- `mcp-server-registry-02` - The create shape is constrained: `name` 1..255, `transport` one of
-  - why: behaviour text names no test; only code paths (or nothing) are cited
-- `mcp-server-registry-13` - The read model exposes the full pin state: `tools_json`, `tools_hash`,
   - why: behaviour text names no test; only code paths (or nothing) are cited
 
 ## docs/product-map/configure/mcp.md
@@ -997,7 +988,7 @@ Every clean binding is one of three strengths:
 - `feature` - a registered BDD feature file whose scenarios execute; scenario-level proof.
 - `module` - the test module as a whole; the weak form, tolerated while backfilling.
 
-Node: 175  Feature: 144  Module (weak): 242
+Node: 177  Feature: 144  Module (weak): 242
 
 ### Weak (module-only) bindings
 
