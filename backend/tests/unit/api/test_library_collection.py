@@ -1515,7 +1515,15 @@ class TestInstallCollectionService:
         assert install.status == "installed"
         assert install.organisation_id == _ORG_ID
         assert install.registry_sourced is False
-        assert install.resolved_manifest == {
+        manifest = dict(install.resolved_manifest)
+        # FAR-2931 (landed on main after this branch's base): the install now
+        # records the ids of any triggers it created. This collection declares
+        # none, so the field is empty when present; drop it before the exact
+        # shape comparison so this provenance assertion holds on both the old
+        # and new install manifest shapes (trigger_ids is pinned by the
+        # dedicated install-trigger tests).
+        manifest.pop("trigger_ids", None)
+        assert manifest == {
             "schemas": {},
             "agents": {},
             "pipeline_id": None,
