@@ -153,6 +153,7 @@
               <Field id="paramschema-name" :label="$t('views.ParameterSchemasView.name')">
                 <Input
                   v-model="schemaForm.name"
+                  :aria-label="$t('views.ParameterSchemasView.name')"
                   type="text"
                   class="w-full rounded-lg border border-input bg-background px-3 py-2 text-sm"
                   :placeholder="$t('views.ParameterSchemasView.name_placeholder')"
@@ -199,6 +200,7 @@
                       <Field :id="'paramschema-param-name-' + idx" :label="$t('views.ParameterSchemasView.param_name')" label-class="mb-1 block text-xs text-muted-foreground">
                         <Input
                           v-model="param.name"
+                          :aria-label="$t('views.ParameterSchemasView.param_name')"
                           type="text"
                           class="w-full rounded-lg border border-input bg-background px-3 py-1.5 text-sm font-mono"
                           :placeholder="$t('views.ParameterSchemasView.param_name_placeholder')"
@@ -210,6 +212,7 @@
                       <Field :id="'paramschema-param-label-' + idx" :label="$t('views.ParameterSchemasView.param_label')" label-class="mb-1 block text-xs text-muted-foreground">
                         <Input
                           v-model="param.label"
+                          :aria-label="$t('views.ParameterSchemasView.param_label')"
                           type="text"
                           class="w-full rounded-lg border border-input bg-background px-3 py-1.5 text-sm"
                           :placeholder="$t('views.ParameterSchemasView.param_label_placeholder')"
@@ -222,6 +225,7 @@
                       <Field :id="'paramschema-param-desc-' + idx" :label="$t('views.ParameterSchemasView.param_desc')" label-class="mb-1 block text-xs text-muted-foreground">
                         <Input
                           v-model="param.description"
+                          :aria-label="$t('views.ParameterSchemasView.param_desc')"
                           type="text"
                           class="w-full rounded-lg border border-input bg-background px-3 py-1.5 text-sm"
                           :placeholder="$t('views.ParameterSchemasView.param_desc_placeholder')"
@@ -268,6 +272,7 @@
                       <Field :id="'paramschema-param-min-' + idx" :label="$t('views.ParameterSchemasView.param_min')" label-class="mb-1 block text-xs text-muted-foreground">
                         <Input
                           v-model.number="param.minimum"
+                          :aria-label="$t('views.ParameterSchemasView.param_min')"
                           type="number"
                           class="w-full rounded-lg border border-input bg-background px-3 py-1.5 text-sm"
                           :data-testid="`paramschema-param-min-${idx}`"
@@ -278,6 +283,7 @@
                       <Field :id="'paramschema-param-max-' + idx" :label="$t('views.ParameterSchemasView.param_max')" label-class="mb-1 block text-xs text-muted-foreground">
                         <Input
                           v-model.number="param.maximum"
+                          :aria-label="$t('views.ParameterSchemasView.param_max')"
                           type="number"
                           class="w-full rounded-lg border border-input bg-background px-3 py-1.5 text-sm"
                           :data-testid="`paramschema-param-max-${idx}`"
@@ -470,6 +476,7 @@
               <Field id="paramschema-set-name" :label="$t('views.ParameterSchemasView.name')">
                 <Input
                   v-model="setForm.name"
+                  :aria-label="$t('views.ParameterSchemasView.name')"
                   type="text"
                   class="w-full rounded-lg border border-input bg-background px-3 py-2 text-sm"
                   :placeholder="$t('views.ParameterSchemasView.set_name_placeholder')"
@@ -481,6 +488,7 @@
               <Field id="paramschema-set-desc" :label="$t('views.ParameterSchemasView.description')">
                 <Input
                   v-model="setForm.description"
+                  :aria-label="$t('views.ParameterSchemasView.description')"
                   type="text"
                   class="w-full rounded-lg border border-input bg-background px-3 py-2 text-sm"
                   :placeholder="$t('views.ParameterSchemasView.desc_placeholder')"
@@ -755,6 +763,7 @@ import { ref, computed, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { api } from '../lib/api/client'
 import { useDataFetch } from '../composables/useDataFetch'
+import { booleanOptions, parameterOptionValues, parameterTypeOptions } from '../composables/parameterSchemaOptions'
 import { formatApiError } from '../lib/api/formatError'
 import { shortId } from '../utils/format'
 import SkeletonBlock from '../components/shared/SkeletonBlock.vue'
@@ -833,23 +842,6 @@ interface ModelBackendItem {
 }
 
 const { t } = useI18n()
-
-const parameterTypeOptions = [
-  { value: 'string', label: 'string' },
-  { value: 'number', label: 'number' },
-  { value: 'boolean', label: 'boolean' },
-  { value: 'select', label: 'select' },
-  { value: 'model_backend_ref', label: 'model_backend_ref' },
-  { value: 'schema_ref', label: 'schema_ref' },
-]
-const booleanOptions = [
-  { value: undefined, label: '' },
-  { value: true, label: 'true' },
-  { value: false, label: 'false' },
-]
-function parameterOptionValues(values: string[]) {
-  return [{ value: undefined, label: '' }, ...values.map((value) => ({ value, label: value }))]
-}
 
 const { loading, error, data: schemasResp, load: loadSchemas } = useDataFetch<SchemaListResponse>(
   () => api.GET('/api/v1/parameter-schemas', {

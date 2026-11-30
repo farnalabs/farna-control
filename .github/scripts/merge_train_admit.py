@@ -10,7 +10,9 @@ workflow's only merge path. It applies the collection gates to a train manifest:
   - approval still covers the head (the merge step's SHA-pin guard, FAR-2871)
   - fast tier ("CI: Fast Validation") green PINNED TO THE PR's CURRENT HEAD SHA
   - not a hotfix (label `hotfix` absent)
-  - not dropped this hour (no `merge-queue-failed` label applied in the last 60m)
+  - not dropped this hour (the `merge-queue-failed` label is still present AND was
+                             applied in the last 60m - removing the label releases
+                             the PR immediately)
 
 Admission is gated on the cheap/fast tier ONLY, never a full suite: the combined
 branch is re-validated in full by the reusable `merge-validate.yml` before
@@ -43,7 +45,7 @@ import tempfile
 from collections.abc import Sequence
 from importlib.util import module_from_spec, spec_from_file_location
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 FAST_TIER_WORKFLOW = "CI: Fast Validation"
 APPROVER_LOGINS = {"farnalabs", "farna-reviewbot"}
@@ -128,28 +130,69 @@ def _parse_ts(value: str) -> dt.datetime | None:
         return None
 
 
-def dropped_within_hour(repo: str, number: int, now: dt.datetime) -> tuple[bool, str]:
-    """Return (dropped, note). Fails OPEN (returns False) on any read error, so a
-    just-dropped PR may be re-admitted at worst — a redundant validation, never a
-    stuck PR."""
+def _pr_label_names(repo: str, number: int) -> set[str]:
+    """Return the PR's label names as they are NOW.
+
+    Raises on a read error (or a malformed response) so the caller can fail open.
+    The cooldown is keyed on the label being PRESENT, which is what lets an
+    operator release a mislabelled PR by removing the label.
+    """
+    detail = _gh_json(["pr", "view", str(number), "--repo", repo, "--json", "labels"])
+    if not isinstance(detail, dict):
+        raise RuntimeError("gh pr view returned no PR object")
+    raw = detail.get("labels")
+    if raw is None:
+        return set()
+    if not isinstance(raw, list):
+        raise RuntimeError("gh pr view returned malformed labels")
+    return {str(lbl["name"]) for lbl in raw if isinstance(lbl, dict) and lbl.get("name")}
+
+
+def _failed_label_events(repo: str, number: int) -> list[str]:
+    """Return the ``created_at`` of every ``labeled: merge-queue-failed`` event.
+
+    This is the PR's history, not its current state: the caller only consults it
+    once it knows the label is still on the PR. Raises on a read error.
+    """
     jq_filter = f'.[] | select(.event == "labeled" and .label.name == "{FAILED_LABEL}") | .created_at'
+    out = _run(
+        [
+            "gh",
+            "api",
+            "--paginate",
+            f"repos/{repo}/issues/{number}/timeline?per_page=100",
+            "--jq",
+            jq_filter,
+        ],
+        check=True,
+    )
+    return [s for s in (line.strip() for line in out.splitlines()) if s]
+
+
+def dropped_within_hour(repo: str, number: int, now: dt.datetime) -> tuple[bool, str]:
+    """Return (dropped, note).
+
+    The 1-hour cooldown applies only while the ``merge-queue-failed`` label is
+    still PRESENT on the PR. A label in the PR's history is not enough: removing
+    the label releases the PR immediately, so a mislabelled PR (e.g. one labelled
+    by a failure that belonged to ``main``) can be recovered by hand instead of
+    deadlocking the queue.
+
+    Fails OPEN (returns False) on any read error, so a just-dropped PR may be
+    re-admitted at worst — a redundant validation, never a stuck PR.
+    """
     try:
-        out = _run(
-            [
-                "gh",
-                "api",
-                "--paginate",
-                f"repos/{repo}/issues/{number}/timeline?per_page=100",
-                "--jq",
-                jq_filter,
-            ],
-            check=True,
-        )
+        labels = _pr_label_names(repo, number)
+    except Exception as exc:  # fail open by design
+        return False, f"could not read the PR labels ({exc}); admitting (fail open)"
+    if FAILED_LABEL not in labels:
+        return False, f"no {FAILED_LABEL} label on the PR now; eligible immediately"
+    try:
+        stamps = _failed_label_events(repo, number)
     except Exception as exc:  # fail open by design
         return False, f"could not read the PR timeline ({exc}); admitting (fail open)"
-    stamps = [s for s in (line.strip() for line in out.splitlines()) if s]
     if not stamps:
-        return False, "no merge-queue-failed label on record"
+        return False, f"{FAILED_LABEL} label present but no labelling event on record; admitting (fail open)"
     parsed = [t for t in (_parse_ts(s) for s in stamps) if t is not None]
     if not parsed:
         return False, "merge-queue-failed label timestamps unparseable; admitting (fail open)"
@@ -217,7 +260,10 @@ def fast_tier_state(branch: str, head_sha: str) -> tuple[str, str]:
         return "waiting", f"could not read fast-tier runs ({exc})"
     if not isinstance(runs_raw, list):
         return "waiting", "no fast-tier runs returned"
-    runs: list[dict[str, object]] = [r for r in runs_raw if isinstance(r, dict)]
+    # ``_gh_json`` returns ``object``; the isinstance guard above proves list
+    # shape, and the comprehension keeps only the dict entries it iterates.
+    raw_runs = cast(list[object], runs_raw)
+    runs: list[dict[str, object]] = [r for r in raw_runs if isinstance(r, dict)]
     matching = [r for r in runs if r.get("headSha") == head_sha]
     if not matching:
         return "waiting", f"no fast-tier run for head {head_sha[:12]}"

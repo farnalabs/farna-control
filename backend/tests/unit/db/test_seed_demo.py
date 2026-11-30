@@ -1028,6 +1028,49 @@ async def test_seed_sample_data_inserts_recover_after_conflict(
 
 
 @pytest.mark.parametrize(
+    ("entity", "recovery_message"),
+    [
+        pytest.param(VariantGroup, "demo_seed.variant_group_recovered_after_conflict", id="variant-group"),
+        pytest.param(FeedbackRecord, "demo_seed.feedback_recovered_after_conflict", id="feedback-record"),
+    ],
+)
+async def test_readonly_surface_fixture_adoption_runs_for_its_side_effect(
+    session: AsyncSession,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    entity: type,
+    recovery_message: str,
+) -> None:
+    """The discarded ``_insert_fixture_or_adopt`` return value is not needed.
+
+    FAR-366 drops the unused ``variant =``/``feedback =`` bindings in
+    ``_seed_demo_readonly_surfaces`` but keeps the ``await`` because the call is
+    taken for its side effect: on a concurrent-boot race it adopts the winner
+    and logs the recovery. A regression that removes the await (or the call)
+    leaves the already-seeded row in place, so a counts-only check still passes;
+    asserting the recovery event proves the coroutine actually ran and adopted.
+    """
+    await _run_seed(session, monkeypatch, _demo_settings())
+    counts_before = await _count(session, entity)
+
+    hide = _HideCheckOnce(session, entity)
+    flaky = _FlakyFlush(session, entity)
+    hide.install()
+    flaky.install()
+    try:
+        with caplog.at_level(logging.INFO, logger="farna.db.seed_demo"):
+            caplog.clear()
+            summary = await _run_seed(session, monkeypatch, _demo_settings())
+    finally:
+        flaky.uninstall()
+        hide.uninstall()
+
+    assert summary == f"org={DEMO_ORG_SLUG} user={_DEMO_EMAIL}"
+    assert await _count(session, entity) == counts_before
+    assert any(record.getMessage() == recovery_message for record in caplog.records)
+
+
+@pytest.mark.parametrize(
     "entity",
     [
         pytest.param(Schema, id="schema"),

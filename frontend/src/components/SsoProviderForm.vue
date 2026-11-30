@@ -46,6 +46,7 @@
     <!-- Name -->
     <Field id="ssoproviderform-field-9" :label="$t('components.SsoProviderForm.name')">
       <Input
+        :aria-label="$t('components.SsoProviderForm.name')"
         :model-value="data.name"
         type="text"
         class="w-full rounded-lg border border-input bg-background px-3 py-2 text-sm ring-offset-background focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
@@ -59,6 +60,7 @@
       <!-- Client ID (always shown for OIDC) -->
       <Field id="ssoproviderform-field-8" :label="$t('components.SsoProviderForm.client_id')">
         <Input
+          :aria-label="$t('components.SsoProviderForm.client_id')"
           :model-value="data.client_id"
           type="text"
           class="w-full rounded-lg border border-input bg-background px-3 py-2 text-sm ring-offset-background focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
@@ -74,6 +76,7 @@
         :help="props.isEdit ? $t('components.SsoProviderForm.leave_blank_to_keep_existing') : undefined"
       >
         <Input
+          :aria-label="$t('components.SsoProviderForm.client_secret')"
           :model-value="data.client_secret"
           type="password"
           class="w-full rounded-lg border border-input bg-background px-3 py-2 text-sm ring-offset-background focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
@@ -89,6 +92,7 @@
         :label="activePreset.tenant_label || $t('components.SsoProviderForm.tenant_domain')"
       >
         <Input
+          :aria-label="activePreset?.tenant_label || $t('components.SsoProviderForm.tenant_domain')"
           :model-value="data.tenant_domain"
           type="text"
           class="w-full rounded-lg border border-input bg-background px-3 py-2 text-sm ring-offset-background focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
@@ -102,6 +106,7 @@
       <template v-if="data.preset === 'custom'">
         <Field id="ssoproviderform-field-6" :label="$t('components.SsoProviderForm.discovery_url')">
           <Input
+            :aria-label="$t('components.SsoProviderForm.discovery_url')"
             :model-value="data.discovery_url"
             type="url"
             class="w-full rounded-lg border border-input bg-background px-3 py-2 text-sm ring-offset-background focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
@@ -115,6 +120,7 @@
           :help="$t('components.SsoProviderForm.scopes_hint')"
         >
           <Input
+            :aria-label="$t('components.SsoProviderForm.scopes')"
             :model-value="data.scopes"
             type="text"
             class="w-full rounded-lg border border-input bg-background px-3 py-2 text-sm ring-offset-background focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
@@ -139,6 +145,7 @@
     <template v-if="data.provider_type === 'saml'">
       <Field id="ssoproviderform-field-4" :label="$t('components.SsoProviderForm.metadata_url')">
         <Input
+          :aria-label="$t('components.SsoProviderForm.metadata_url')"
           :model-value="data.metadata_url"
           type="url"
           class="w-full rounded-lg border border-input bg-background px-3 py-2 text-sm ring-offset-background focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
@@ -163,6 +170,7 @@
       </div>
       <Field id="ssoproviderform-field-2" :label="$t('components.SsoProviderForm.entity_id')">
         <Input
+          :aria-label="$t('components.SsoProviderForm.entity_id')"
           :model-value="data.entity_id"
           type="text"
           class="w-full rounded-lg border border-input bg-background px-3 py-2 text-sm ring-offset-background focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
@@ -192,9 +200,9 @@
       <output v-if="copySuccess" class="ml-2 text-xs text-primary-text" aria-live="polite" data-testid="sso-callback-url-copied">
         {{ $t('components.SsoProviderForm.copied') }}
       </output>
-      <span v-if="copyFailed" role="status" class="ml-2 text-xs text-destructive" data-testid="sso-callback-url-copy-failed">
+      <output v-if="copyFailed" class="ml-2 text-xs text-destructive" aria-live="polite" data-testid="sso-callback-url-copy-failed">
         {{ $t('components.SsoProviderForm.copy_failed') }}
-      </span>
+      </output>
     </div>
 
     <!-- Provisioning mode -->

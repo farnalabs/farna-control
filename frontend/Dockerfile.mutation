@@ -17,11 +17,9 @@ RUN npm install -g pnpm@12.23.0 --ignore-scripts && \
 COPY frontend/src/ src/
 COPY frontend/vite.config.ts ./
 COPY frontend/tsconfig.json ./
-COPY frontend/tsconfig.app.json ./
+COPY frontend/tsconfig.node.json ./
 COPY frontend/stryker.config.json ./
 COPY frontend/index.html ./
-COPY frontend/env.d.ts ./
-COPY frontend/postcss.config.js ./
 COPY frontend/tailwind.config.cjs ./
 
 # Stryker mutates source files in place, so the workdir must be writable by the runtime user

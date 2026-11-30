@@ -626,10 +626,16 @@ jobs:
       #   * intersected with each admitted PR's changed files (paths normalised,
       #     `backend/` prefix differences absorbed on both sides);
       #   * a PR is held only when at least one parsed failure path is one of the
-      #     files it changes. When nothing can be attributed (no parse, a broken
-      #     helper, or a failure path on main), every admitted PR is held - the
-      #     previous behaviour, which is the safe fallback. The Branch Fixer gets
-      #     the same set that was labelled, so it repairs what is at fault.
+      #     files it changes. When failure locations parse but none belongs to an
+      #     admitted PR, `main` itself is red: NO admitted PR is held or labelled,
+      #     no Branch Fixer is dispatched, and the step exits 1 (`main-red`).
+      #     When nothing can be parsed at all (no parse, a broken helper), every
+      #     admitted PR is held - the safe fallback. The Branch Fixer gets the
+      #     same set that was labelled, so it repairs what is at fault.
+      #   * when any admitted PR's changed-file fetch fails, the evidence is
+      #     incomplete: an unmatched failure path cannot be proven to belong to
+      #     main, so the whole-batch fallback wins and `main-red` is never
+      #     inferred from evidence we do not hold.
       #
       # The whole batch stays held (nothing merged) either way; only the set that
       # carries the label and the fixer dispatch narrows.
@@ -700,11 +706,16 @@ jobs:
             echo "::warning::Could not list this run's jobs; attribution sees only the failed-step tail."
           fi
           : > "$PR_FILES_NDJSON"
+          # A failed `pulls/<n>/files` fetch leaves an empty file list for that
+          # PR. Track it so the degraded evidence can never be read as "the
+          # failure belongs to main" (see the override after the helper call).
+          FILE_FETCH_FAILED="false"
           for NUM in $ADMITTED; do
             FILES=""
             if ! FILES=$(gh api "repos/${{ github.repository }}/pulls/$NUM/files?per_page=100" --paginate --jq '.[].filename' 2>/dev/null); then
               echo "::warning::Could not list the changed files of PR #$NUM; it cannot be attributed this pass."
               FILES=""
+              FILE_FETCH_FAILED="true"
             fi
             printf '%s\n' "$FILES" | jq -R -s --argjson n "$NUM" '{($n|tostring): (split("\n") | map(select(length > 0)))}' >> "$PR_FILES_NDJSON"
           done
@@ -715,13 +726,35 @@ jobs:
           ATTR_MODE="fallback"
           TARGETS="$ADMITTED"
           if [ -f "$ATTR_HELPER" ] && python3 "$ATTR_HELPER" --log-file "$ATTR_LOG" --pr-files "$PR_FILES_JSON" > "$ATTR_JSON" 2> "$ATTR_ERR"; then
+            HELPER_MODE=$(jq -r '.mode // empty' "$ATTR_JSON" 2>/dev/null || true)
             ATTRIBUTED=$(jq -r '(.attributed_prs // []) | map(tostring) | join(" ")' "$ATTR_JSON" 2>/dev/null || true)
-            if [ -n "$ATTRIBUTED" ]; then
+            if [ "$HELPER_MODE" = "attributed" ] && [ -n "$ATTRIBUTED" ]; then
               ATTR_MODE="attributed"
               TARGETS="$ATTRIBUTED"
+            elif [ "$HELPER_MODE" = "main-red" ]; then
+              # Failure locations parsed, but NONE belongs to an admitted PR:
+              # the composed tree failed in code the batch never touched, so
+              # `main` itself is red. Blame nobody, label nobody, dispatch no
+              # fixer - the fix belongs on main, not in this batch.
+              ATTR_MODE="main-red"
+              TARGETS=""
+            else
+              # Nothing could be parsed: a failure we cannot locate must not be
+              # assumed to be main's, so keep the safe whole-batch fallback.
+              ATTR_MODE="unattributed"
+              TARGETS="$ADMITTED"
             fi
           else
             echo "::warning::The attribution helper could not analyse the failing logs; falling back to holding every admitted PR."
+          fi
+          # Incomplete PR evidence (a failed file fetch above, or an empty map)
+          # can never prove that an unmatched failure belongs to main, so force
+          # the safe whole-batch fallback even if the helper reached `main-red`
+          # from the partial map it was given.
+          if [ "$FILE_FETCH_FAILED" = "true" ]; then
+            echo "::warning::At least one admitted PR's changed-file fetch failed; treating the attribution as incomplete and holding the whole batch (a failure we cannot locate is never assumed to be main's)."
+            ATTR_MODE="unattributed"
+            TARGETS="$ADMITTED"
           fi
           ATTR_PATHS=$(jq -r '(.failure_paths // []) | join(", ")' "$ATTR_JSON" 2>/dev/null || true)
           ATTR_SHAPES=$(jq -r '(.shapes // []) | join(", ")' "$ATTR_JSON" 2>/dev/null || true)
@@ -734,6 +767,8 @@ jobs:
           done
           if [ "$ATTR_MODE" = "attributed" ]; then
             echo "Attribution: holding PR(s) ${TARGETS}; leaving admitted PR(s)${UNATTRIBUTED:- (none)} eligible for the next train."
+          elif [ "$ATTR_MODE" = "main-red" ]; then
+            echo "::error::The composed train failed in code no admitted PR touches (parsed failure location(s): ${ATTR_PATHS:-unknown}). main itself is red - the fix belongs on main, not in this batch. Holding NO admitted PR and dispatching no Branch Fixer."
           else
             echo "Attribution found nothing attributable (parsed shapes: ${ATTR_SHAPES:-none}); holding the WHOLE admitted batch: ${ADMITTED}"
           fi
@@ -802,7 +837,7 @@ jobs:
             echo "- Mode: **${ATTR_MODE}**"
             echo "- Failing job(s): ${FAILING}"
             echo "- Admitted PR(s): ${ADMITTED}"
-            echo "- Held PR(s): ${TARGETS}"
+            echo "- Held PR(s): ${TARGETS:-none}"
             if [ -n "$ATTR_PATHS" ]; then
               echo "- Failure location(s) parsed (shapes: ${ATTR_SHAPES}): ${ATTR_PATHS}"
             else
@@ -811,10 +846,21 @@ jobs:
             echo ""
             if [ "$ATTR_MODE" = "attributed" ]; then
               echo "Attribution named the PR(s) whose changed files hold the failure location(s). The remaining admitted PR(s)${UNATTRIBUTED:- (none)} were left unlabelled so the next train can land them."
+            elif [ "$ATTR_MODE" = "main-red" ]; then
+              echo "The composed tree failed in code no admitted PR touches, so \`main\` itself is red: NO admitted PR was labelled and NO Branch Fixer was dispatched. The fix belongs on main, not in this batch."
             else
               echo "Attribution found nothing attributable, so the WHOLE admitted batch was held and labelled (the safe fallback)."
             fi
           } >> "$GITHUB_STEP_SUMMARY"
+
+          if [ "$ATTR_MODE" = "main-red" ]; then
+            # The batch is not at fault; main is. Blame nobody, dispatch no
+            # fixer, and fail the step loudly so a main-side failure is never
+            # mistaken for a resolved/benign train.
+            echo "main-red: not dispatching the Branch Fixer - the failure belongs to main, not to this batch."
+            echo "Failing the triage step: the failure belongs to main and nothing in this batch can fix it."
+            exit 1
+          fi
 
           if [ -n "$DISPATCH_URL" ]; then
             BODY_PAYLOAD=$(jq -n \
@@ -1021,6 +1067,31 @@ jobs:
               exit 1
             fi
             echo "  PR #${NUM}: posted merge-gate/verified on ${HEAD_OID}"
+
+            # GitHub recomputes a PR's mergeability asynchronously, so a status
+            # posted immediately before the merge can be invisible to the very
+            # next call: `gh pr merge` then fails with "the base branch policy
+            # prohibits the merge" for a PR that is in fact mergeable (observed
+            # on #3732, which merged unchanged on the next cycle). Poll briefly
+            # for a mergeable state to absorb that lag. The poll is bounded and
+            # advisory only - the merge remains the authority, so a timeout
+            # still attempts the merge and never skips it.
+            MERGE_STATE=""
+            for ATTEMPT in 1 2 3 4 5 6; do
+              MERGE_STATE=$(gh pr view "$NUM" --json mergeStateStatus --jq '.mergeStateStatus' 2>/dev/null || echo "")
+              case "$MERGE_STATE" in
+                CLEAN|HAS_HOOKS|UNSTABLE) break ;;
+              esac
+              if [ "$ATTEMPT" -lt 6 ]; then
+                sleep 5
+              fi
+            done
+            case "$MERGE_STATE" in
+              CLEAN|HAS_HOOKS|UNSTABLE)
+                echo "  PR #${NUM}: mergeStateStatus $MERGE_STATE - proceeding to merge" ;;
+              *)
+                echo "::warning::PR #${NUM}: mergeStateStatus is '${MERGE_STATE:-unknown}' after waiting up to ~25s for GitHub to recompute mergeability - attempting the merge anyway (the merge itself is the authority)." ;;
+            esac
 
             if GH_TOKEN="$MERGE_TOKEN" gh pr merge --squash "$NUM" 2>&1; then
               echo "    PR #$NUM merged --"

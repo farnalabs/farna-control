@@ -279,6 +279,44 @@ async def team_membership_exists(
     return result.first() is not None
 
 
+async def enforce_run_start_team_gate(
+    session: AsyncSession,
+    principal: Any,
+    pipeline_id: uuid.UUID,
+) -> None:
+    """Apply the new-run team check to a route that starts or resumes a run (FAR-2910).
+
+    For routes that name the pipeline indirectly (through a run, a variant
+    group, a feedback record or a trigger), so the request-time dependency of
+    ``POST /runs`` cannot resolve it.  The decision and error contract are the
+    ones that route applies: ``evaluate_team_gate`` on the pipeline's CURRENT
+    owner and visibility, then the credential's own team boundary
+    (:func:`enforce_principal_team_scope`).
+
+    Call it inside the route's transaction with ``set_rls_org`` and
+    ``set_rls_user_context`` already applied.  The read is caller-facing, so a
+    pipeline the caller's session cannot see answers the gate's 404.  A
+    soft-deleted pipeline is still resolved: refusing a NEW run on one belongs
+    to the ``create_run`` state gate (409), and an in-flight run on one remains
+    recoverable by those who pass this check.
+    """
+    stmt = select(Pipeline.owner_team_id, Pipeline.visibility).where(Pipeline.id == pipeline_id, Pipeline.organisation_id == principal.organisation_id).execution_options(include_deleted=True)
+    row = (await session.execute(stmt)).first()
+    owner_team_id: uuid.UUID | None = row[0] if row is not None else None
+    denial = await evaluate_team_gate(
+        session,
+        row_present=row is not None,
+        owner_team_id=owner_team_id,
+        visibility=row[1] if row is not None else None,
+        account_id=principal.account_id,
+        org_role=principal.org_role,
+        team_key_id=getattr(principal, "team_id", None),
+    )
+    if denial is not None:
+        raise HTTPException(status_code=denial.status_code, detail=denial.detail)
+    enforce_principal_team_scope(principal, owner_team_id)
+
+
 def team_scope_resolver(model: type[Any], *, path_param: str) -> TeamScopeProvider:
     """Build a resolver that loads ``owner_team_id``/``visibility`` by ID.
 

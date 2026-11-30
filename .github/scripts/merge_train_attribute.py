@@ -17,9 +17,30 @@ to it; each green alone, composed they fail mypy with
 This module turns the failing job logs into a set of repo-relative file paths,
 intersects that set with each admitted PR's changed files, and reports the PRs
 that can actually be implicated. It is deliberately small, deterministic and
-dependency-free: a pure function over (log text, PR -> files mapping). The
-caller keeps the safe fallback - when nothing can be attributed, it labels the
-whole admitted batch exactly as before.
+dependency-free: a pure function over (log text, PR -> files mapping).
+
+Three outcomes are distinguished (the ``mode`` field), because "we could not
+parse the failure" and "the failure is in code no admitted PR touches" are
+different facts with different safe responses:
+
+* ``attributed``   - failure paths were parsed AND at least one admitted PR
+  changes a failing path. Only those PRs are implicated.
+* ``main-red``     - failure paths were parsed, but NONE belongs to any admitted
+  PR: the composed tree failed in code the batch never touched, i.e. ``main``
+  itself is red. No admitted PR is at fault, so none may be labelled; the fix
+  belongs on ``main``, not in this batch (2026-11-30: main was red, batches
+  kept failing, and each failure labelled the whole batch - including the PRs
+  that fix main - until the queue deadlocked on its own cool-down labels).
+  The rule is file-path based: a composed failure whose log names only files no
+  admitted PR changes (for example a shared fixture the batch exercises but does
+  not edit) is also ``main-red``. That false negative is the accepted cost of a
+  deterministic rule; the loud ``::error::`` and non-zero exit keep it visible
+  rather than silent, and a file it does name re-attributes the batch next pass.
+* ``unattributed`` - nothing could be parsed, OR the PR evidence is incomplete
+  (no PR file map at all, or any admitted PR's file list could not be fetched
+  and so is empty). A failure we cannot locate must NOT be assumed to be main's,
+  so an incomplete evidence map forces the caller's safe whole-batch fallback
+  rather than ``main-red``.
 
 Recognised failure shapes
 =========================
@@ -50,12 +71,18 @@ The command prints one JSON object on stdout::
       "shapes": ["file-line-error"],
       "matched": {"3707": ["src/farna/api/routes/library.py"]},
       "file_prs": {"src/farna/api/routes/library.py": [3704, 3707]},
-      "attributed": true
+      "attributed": true,
+      "mode": "attributed"
     }
+
+``mode`` is exactly one of ``attributed``, ``main-red`` or ``unattributed``,
+derived from the parse result first (empty failure-path set -> ``unattributed``)
+and then the intersection (no matched PR -> ``main-red``).
 
 Exit codes: 0 = analysed (whether or not anything was attributed), 2 = bad
 usage / unreadable input. The workflow treats any non-zero exit as "nothing
-attributed" and takes the safe fallback, so a broken helper never fails a run.
+attributed" and takes the safe (``unattributed``) whole-batch fallback, so a
+broken helper never silently blames - or clears - a PR.
 """
 
 from __future__ import annotations
@@ -64,10 +91,24 @@ import argparse
 import json
 import re
 import sys
+import tempfile
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
+
+
+def _system_temp_marker() -> str:
+    """Posix form of the system temp root, used only to DROP log paths.
+
+    A failure location under the temp dir is never a repo file an admitted PR can
+    change, so it is filtered before matching. The root is derived from
+    ``tempfile.gettempdir()`` rather than a hard-coded world-writable literal:
+    nothing is ever written here, and deriving it keeps the marker honest about
+    the actual temp root.
+    """
+    return tempfile.gettempdir().replace("\\", "/").rstrip("/") + "/"
+
 
 #: File extensions a failure location may carry. Kept explicit so a URL or a
 #: free-text sentence cannot masquerade as a path.
@@ -103,13 +144,50 @@ _NON_REPO_MARKERS = (
     "node_modules/",
     "/usr/",
     "/opt/",
-    "/tmp/",  # noqa: S108 - a path MATCH marker, not a tempfile location
+    _system_temp_marker(),
     ".venv/",
     "/proc/",
 )
 
 #: Hard bound on parsed paths so a pathological log cannot blow up memory/time.
 _MAX_PATHS = 200
+
+#: The repository root, used to contain CLI-supplied input reads (S8707).
+_REPO_ROOT = Path(__file__).resolve().parents[2]
+
+
+def _allowed_input_roots() -> tuple[Path, ...]:
+    """Roots a CLI-supplied input file may live under.
+
+    Feedback loops pass repo-relative files; CI writes its log/PR-file scratch
+    to the system temp dir. Both are fixed, known roots, so containing the read
+    to them rejects a ``..`` or absolute escape without breaking legitimate use.
+    """
+    return (_REPO_ROOT, Path(tempfile.gettempdir()).resolve())
+
+
+def _is_within(root: Path, resolved: Path) -> bool:
+    try:
+        resolved.relative_to(root)
+        return True
+    except ValueError:
+        return False
+
+
+def _safe_input_path(raw: str | Path, label: str) -> Path:
+    """Resolve ``raw`` and require it stays inside a permitted input root.
+
+    Fails closed (raises ``ValueError``) on any path that resolves outside the
+    repo root and the system temp dir - an absolute escape or a ``..`` traversal.
+    The check runs on the fully resolved path, so a symlink pointing outside an
+    allowed directory cannot smuggle a read through it.
+    """
+    resolved = Path(raw).expanduser().resolve()
+    roots = _allowed_input_roots()
+    if not any(_is_within(root, resolved) for root in roots):
+        permitted = ", ".join(str(root) for root in roots)
+        raise ValueError(f"{label} {str(raw)!r} resolves outside the permitted roots ({permitted})")
+    return resolved
 
 
 @dataclass(frozen=True)
@@ -121,10 +199,35 @@ class Attribution:
     shapes: tuple[str, ...] = ()
     matched: Mapping[int, tuple[str, ...]] = field(default_factory=dict)
     file_prs: Mapping[str, tuple[int, ...]] = field(default_factory=dict)
+    #: False when the PR evidence cannot rule out a match: an empty PR-file map
+    #: (no PRs), or any PR whose changed-file list is empty because its
+    #: ``pulls/<n>/files`` fetch failed. In that case "no matched PR" must be
+    #: read as "we cannot locate it" (``unattributed``), never as ``main-red``.
+    evidence_complete: bool = True
 
     @property
     def attributed(self) -> bool:
         return bool(self.attributed_prs)
+
+    @property
+    def mode(self) -> str:
+        """One of ``attributed``, ``main-red`` or ``unattributed``.
+
+        Parse-result emptiness is checked FIRST: an empty failure-path set means
+        we could not locate the failure at all (``unattributed``), which must
+        never be read as "main is red". Incomplete PR evidence is checked next:
+        when we do not hold every admitted PR's file list, an unmatched failure
+        path cannot be proven to belong to ``main``, so it is ``unattributed``
+        too. Only a parsed, unmatched failure set with COMPLETE evidence is
+        ``main-red``.
+        """
+        if not self.failure_paths:
+            return "unattributed"
+        if not self.evidence_complete:
+            return "unattributed"
+        if not self.attributed_prs:
+            return "main-red"
+        return "attributed"
 
     def as_dict(self) -> dict[str, Any]:
         return {
@@ -134,6 +237,8 @@ class Attribution:
             "matched": {str(pr): list(paths) for pr, paths in self.matched.items()},
             "file_prs": {path: list(prs) for path, prs in self.file_prs.items()},
             "attributed": self.attributed,
+            "evidence_complete": self.evidence_complete,
+            "mode": self.mode,
         }
 
 
@@ -203,8 +308,10 @@ def attribute_failure(
 
     ``pr_files`` maps a PR number to its changed filenames (as ``gh api
     .../pulls/<n>/files`` reports them). A PR is attributed when at least one
-    parsed failure path names one of its changed files. This is a pure function:
-    no I/O, no subprocess.
+    parsed failure path names one of its changed files. An empty PR-file map, or
+    any PR with an empty file list (a failed fetch), marks the evidence
+    incomplete, so a parsed-but-unmatched failure becomes ``unattributed``
+    rather than ``main-red``. This is a pure function: no I/O, no subprocess.
     """
     failure_paths, shapes = extract_failure_paths(log_text)
     files_by_pr: dict[int, list[str]] = {}
@@ -214,6 +321,12 @@ def attribute_failure(
         except (TypeError, ValueError):
             continue
         files_by_pr[number] = _as_files(files)
+
+    # The evidence is complete only when we hold a non-empty file list for every
+    # PR we can see. An empty map means no PR evidence at all, and an empty list
+    # is what the triage step writes when `pulls/<n>/files` failed for that PR -
+    # neither can prove an unmatched failure path belongs to `main`.
+    evidence_complete = bool(files_by_pr) and all(files for files in files_by_pr.values())
 
     matched: dict[int, tuple[str, ...]] = {}
     file_prs: dict[str, set[int]] = {}
@@ -233,13 +346,15 @@ def attribute_failure(
         shapes=tuple(shapes),
         matched=matched,
         file_prs={path: tuple(sorted(prs)) for path, prs in file_prs.items() if prs},
+        evidence_complete=evidence_complete,
     )
 
 
 def _load_pr_files(path: Path) -> dict[int | str, Sequence[str]]:
-    data = json.loads(path.read_text(encoding="utf-8"))
+    safe = _safe_input_path(path, "--pr-files")
+    data = json.loads(safe.read_text(encoding="utf-8"))
     if not isinstance(data, dict):
-        raise ValueError(f"{path} must hold a JSON object mapping PR number -> changed files")
+        raise ValueError(f"{safe} must hold a JSON object mapping PR number -> changed files")
     return data
 
 
@@ -250,7 +365,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     try:
-        log_text = sys.stdin.read() if args.log_file == "-" else Path(args.log_file).read_text(encoding="utf-8", errors="replace")
+        log_text = sys.stdin.read() if args.log_file == "-" else _safe_input_path(args.log_file, "--log-file").read_text(encoding="utf-8", errors="replace")
         pr_files = _load_pr_files(Path(args.pr_files))
     except (OSError, ValueError) as exc:
         print(f"::error::merge_train_attribute: {exc}", file=sys.stderr)

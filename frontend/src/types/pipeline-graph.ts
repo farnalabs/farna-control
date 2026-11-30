@@ -62,16 +62,22 @@ function assertGraph(graph: unknown): asserts graph is CanonicalPipelineGraphUpd
   if (!Array.isArray(graph.nodes) || !Array.isArray(graph.edges)) throw new Error('Graph must contain nodes and edges arrays')
   graph.nodes.forEach((node, index) => {
     if (!isRecord(node)) throw new Error(`Node ${index} must be an object`)
+    // Identify the offending node without stringifying its raw id: a non-string
+    // id would otherwise render as "[object Object]". A valid string id is used
+    // as-is; anything else falls back to the positional index.
+    const nodeLabel = isIdentifier(node.id) ? node.id : `#${index}`
     const unknown = Object.keys(node).filter((key) => !NODE_FIELDS.has(key))
-    if (unknown.length > 0) throw new Error(`Node ${String(node.id ?? index)} contains unknown fields: ${unknown.join(', ')}`)
+    if (unknown.length > 0) throw new Error(`Node ${nodeLabel} contains unknown fields: ${unknown.join(', ')}`)
     if (!isIdentifier(node.id)) throw new Error(`Node ${index} has an invalid id`)
     if (!isRecord(node.position) || typeof node.position.x !== 'number' || typeof node.position.y !== 'number') throw new Error(`Node ${node.id} has an invalid position`)
     if (node.node_type !== undefined && (typeof node.node_type !== 'string' || !NODE_TYPES.has(node.node_type))) throw new Error(`Node ${node.id} has an invalid node_type`)
   })
   graph.edges.forEach((edge, index) => {
     if (!isRecord(edge)) throw new Error(`Edge ${index} must be an object`)
+    // Same id-labelling rule as the node loop above.
+    const edgeLabel = isIdentifier(edge.id) ? edge.id : `#${index}`
     const unknown = Object.keys(edge).filter((key) => !EDGE_FIELDS.has(key))
-    if (unknown.length > 0) throw new Error(`Edge ${String(edge.id ?? index)} contains unknown fields: ${unknown.join(', ')}`)
+    if (unknown.length > 0) throw new Error(`Edge ${edgeLabel} contains unknown fields: ${unknown.join(', ')}`)
     if (!isIdentifier(edge.id) || !isIdentifier(edge.source_node_id) || !isIdentifier(edge.target_node_id)) throw new Error(`Edge ${index} has invalid ids`)
     if (typeof edge.edge_type !== 'string' || !EDGE_TYPES.has(edge.edge_type)) throw new Error(`Edge ${edge.id} has an invalid edge_type`)
   })

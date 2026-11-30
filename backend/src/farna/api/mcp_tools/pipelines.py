@@ -10,7 +10,7 @@ split of that module (structural hardening). Nothing here is reimplemented:
 the decorators, signatures, defaults and docstrings are byte-identical.
 
 Registration: importing this module decorates the handlers with
-``@mcp.tool`` / ``@mcp.resource`` on the SAME ``FastMCP`` app instance created
+``@mcp.tool`` / ``@mcp.resource`` on the SAME ``MCPServer`` app instance created
 in ``farna.api.mcp_server``, so the advertised tool/resource schema is
 unchanged. ``mcp_server`` imports this module at the end of its own body,
 after ``mcp`` and the shared spine exist, and re-exports the names the rest
@@ -241,7 +241,7 @@ async def create_pipeline(
     business_owner_id: str | None = None,
     reliability_owner_id: str | None = None,
 ) -> dict[str, Any]:
-    # This flat signature IS the MCP tool's public JSON schema (FastMCP derives
+    # This flat signature IS the MCP tool's public JSON schema (MCPServer derives
     # the parameters from it), so it is deliberately not reshaped to satisfy
     # python:S107 — see the narrow file-scoped exclusion in
     # sonar-project.properties. A nested object here would change the wire
@@ -1612,6 +1612,22 @@ async def _replace_pipeline_graph_txn(
         # resolved against the stored graph before the write commits — the
         # same parity routes/pipelines.py applies on REST graph writes.
         nodes = merge_masked_graph_nodes(nodes, list(pipeline.graph_nodes_json or []))
+        # FAR-2888: a full-graph replacement must keep the pipeline's
+        # terminal-verdict opt-in resolvable against the graph it persists. The
+        # MCP surface is a graph-write path like REST's PUT /graph, so it runs
+        # the SAME save-time gate via the shared helper (the API route module is
+        # not importable here without a cycle). A replacement that removes or
+        # re-types the configured publisher is refused rather than stranded, so
+        # the run never silently publishes nothing.
+        from farna.core.pipeline_engine.terminal_publisher import (
+            TerminalVerdictConfigError,
+            assert_terminal_verdict_valid,
+        )
+
+        try:
+            assert_terminal_verdict_valid({"nodes": nodes}, locked_pipeline.run_context_defaults)
+        except TerminalVerdictConfigError as exc:
+            return {"error": "validation_failed", "detail": f"run_context_defaults: {exc}"}
         try:
             mismatches = await find_connector_team_mismatches(
                 s,
@@ -2297,8 +2313,18 @@ async def bind_connector_to_node(  # NOSONAR S3776 - orchestration endpoint dele
                 )
                 bind_account_id = None
 
+            # FAR-2888: apply the binding to a WORKING COPY first. The shared
+            # terminal-verdict gate below can refuse the re-bind; if the bind
+            # had already mutated ``pipeline.graph_nodes_json``, this function
+            # returning normally would COMMIT that mutation (the ``_session``
+            # context manager commits on a clean exit), persisting exactly the
+            # binding the gate refused. The working copy is discarded unless
+            # both the bind and the gate accept it.
+            from types import SimpleNamespace as _SimpleNamespace
+
+            working_pipeline = _SimpleNamespace(graph_nodes_json=copy.deepcopy(list(pipeline.graph_nodes_json or [])))
             bind_error = _apply_node_connector_binding(
-                pipeline,
+                working_pipeline,
                 nid,
                 node_id,
                 connector_type,
@@ -2318,6 +2344,32 @@ async def bind_connector_to_node(  # NOSONAR S3776 - orchestration endpoint dele
             )
             if bind_error is not None:
                 return bind_error
+            # FAR-2888: a re-bind can change the verb or resource of the node a
+            # pipeline's ``run_context_defaults.terminal_verdict`` names. This
+            # surface persists the graph like the full-graph write, so it runs
+            # the SAME shared save-time gate BEFORE the write: a re-bind to a
+            # non-``write`` verb or a non-``commit_status`` resource would
+            # otherwise be accepted and persisted, and the runtime publisher
+            # would then skip the publish with only a log. Refused here, before
+            # the working copy is assigned to the row, rather than stranded.
+            from farna.core.pipeline_engine.terminal_publisher import (
+                TerminalVerdictConfigError as _TerminalVerdictConfigError,
+            )
+            from farna.core.pipeline_engine.terminal_publisher import (
+                assert_terminal_verdict_valid as _assert_terminal_verdict_valid,
+            )
+
+            try:
+                _assert_terminal_verdict_valid(
+                    {"nodes": list(working_pipeline.graph_nodes_json or [])},
+                    # ``getattr``: a unit test double may omit the column; a
+                    # real Pipeline row always carries it (absent = no opt-in).
+                    getattr(pipeline, "run_context_defaults", None),
+                )
+            except _TerminalVerdictConfigError as exc:
+                return {"error": "validation_failed", "detail": f"run_context_defaults: {exc}"}
+            # Accepted by both: commit the working copy onto the row.
+            pipeline.graph_nodes_json = working_pipeline.graph_nodes_json
             await s.flush()
 
             # FAR-1810: a connector bind mutates node binding state in the graph,
