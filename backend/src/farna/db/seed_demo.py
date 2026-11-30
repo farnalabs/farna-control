@@ -2222,7 +2222,7 @@ async def _seed_demo_readonly_surfaces(
     )
     variant = (await session.execute(variant_recover_stmt)).scalar_one_or_none()
     if variant is None:
-        variant = await _insert_fixture_or_adopt(
+        await _insert_fixture_or_adopt(
             session,
             VariantGroup(
                 id=demo_fixture_id(org.id, "variant-group:demo-review-strategies"),
@@ -2265,7 +2265,7 @@ async def _seed_demo_readonly_surfaces(
     )
     feedback = (await session.execute(feedback_recover_stmt)).scalar_one_or_none()
     if feedback is None:
-        feedback = await _insert_fixture_or_adopt(
+        await _insert_fixture_or_adopt(
             session,
             FeedbackRecord(
                 id=demo_fixture_id(org.id, "feedback:demo-review-1"),
