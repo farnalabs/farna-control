@@ -5,7 +5,7 @@ import { getActivePinia } from 'pinia'
 import { getAccessToken } from '../lib/api/client'
 import { usePlanStore } from '../stores/planStore'
 import i18n from '../i18n'
-import { findUnhydratedGatedManifestPath, hydrateManifestMeta, resolveManifestEntry } from './manifestBinding'
+import { findUnhydratedGatedManifestPath, hydrateManifestMeta, resolveManifestEntry } from './manifestIndex'
 import LoginView from '../views/LoginView.vue'
 import OrgLoginView from '../views/OrgLoginView.vue'
 import AuthCallbackView from '../views/AuthCallbackView.vue'
@@ -28,7 +28,7 @@ declare module 'vue-router' {
   }
 }
 
-export { entryCarriesGate, findUnhydratedGatedManifestPath, hydrateManifestMeta } from './manifestBinding'
+export { entryCarriesGate, findUnhydratedGatedManifestPath, hydrateManifestMeta } from './manifestIndex'
 
 const AnalyticsView = () => import('../views/AnalyticsView.vue')
 const DashboardView = () => import('../views/DashboardView.vue')

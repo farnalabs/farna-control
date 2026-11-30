@@ -26,7 +26,7 @@ vi.mock('../lib/api/client', async () => (await import('./helpers/pipelineEditor
 import PipelineEditorView from '../views/PipelineEditorView.vue'
 import { usePlanStore } from '../stores/planStore'
 import { FOCUSABLE_SELECTOR } from '../composables/useFocusTrap'
-import { anchoredPopoverStyle } from '../lib/anchoredPopover'
+import { anchoredPopoverStyle } from '../composables/overlayPanelPosition'
 
 const originalMatchMedia = window.matchMedia
 const originalInnerHeight = Object.getOwnPropertyDescriptor(window, 'innerHeight')

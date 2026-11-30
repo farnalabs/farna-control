@@ -2518,15 +2518,12 @@ import {
   AUTONOMY_PANEL_METRICS,
   RETRY_POLICY_PANEL_METRICS,
   SAVE_AS_DROPDOWN_METRICS,
-} from '../lib/anchoredPopover'
+} from '../composables/overlayPanelPosition'
 import {
   codePointLength,
-  hitlEdgeIssues,
-  hitlNodeIds,
-  hitlNodeIssues,
+  findLegacyHitlDescriptionIssues as findLegacyHitlDescriptionIssuesImpl,
   HITL_DESCRIPTION_MIN_LENGTH,
-  type LegacyHitlIssue,
-} from '../lib/hitlGateIssues'
+} from '../composables/legacyHitlIssues'
 import { withTimeout } from '../lib/requestTimeout'
 import { CANVAS_EDGE_STROKE, PIPELINE_EDITOR_VIRTUALIZATION_THRESHOLD } from '../constants/canvas'
 import {
@@ -3635,16 +3632,16 @@ const edgeForm = reactive({ ...defaultEdgeForm })
 // template's aria-invalid hint and the save guard (previously the literal 20
 // in two places). Counted as CODE POINTS to match the backend's Python len()
 // — a description padded with astral-plane characters (emoji) must not be
-// miscounted by UTF-16 units. The constant and the counter live in
-// `lib/hitlGateIssues` beside the legacy-violation predicates.
+// miscounted by UTF-16 units. The constant, the counter and the legacy-gate
+// scan live in `composables/legacyHitlIssues`.
 const hitlDescriptionTooShort = computed(
   () => edgeForm.hitl_enabled && codePointLength(edgeForm.description.trim()) < HITL_DESCRIPTION_MIN_LENGTH,
 )
 
-/** Every legacy HITL description violation in the loaded graph. */
-function findLegacyHitlDescriptionIssues(nodes: any[], edges: any[]): LegacyHitlIssue[] {
-  return [...hitlNodeIssues(nodes), ...hitlEdgeIssues(edges, hitlNodeIds(nodes))]
-}
+// The legacy-gate scan lives in `composables/legacyHitlIssues`. This alias
+// keeps it addressable under its historical name for the reactive wrapper
+// below and for the branch tests that drive it off the component instance.
+const findLegacyHitlDescriptionIssues = findLegacyHitlDescriptionIssuesImpl
 
 // Reactive over the loaded graph — a save that fixed the last violation
 // clears the banner; a reverted graph brings it back.
