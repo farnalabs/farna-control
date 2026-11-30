@@ -202,29 +202,31 @@ async def test_finalise_envelope_persists_over_cap_stderr() -> None:
     persist_err.assert_called_once()
 
 
-async def _build_exec_runtime(state: nr._SandboxDispatchState) -> nr._SandboxExecRuntime:
-    return await nr._sandbox_build_exec_runtime(
+def _build_exec_runtime(state: nr._SandboxDispatchState) -> nr._SandboxExecRuntime:
+    return nr._sandbox_build_exec_runtime(
         state,
-        node_id="n1",
-        run_id=_RUN_ID,
-        org_id=_ORG_ID,
-        sandbox_mode="script",
-        stdout_retention_mode="tail",
-        resource_limits=None,
-        enable_heartbeat=False,
-        watch_log_path=None,
-        stdout_percentage_delta=None,
-        watch_globs=[],
-        wallclock_budget_seconds=None,
-        stall_timeout_override=None,
-        start_time=0.0,
-        stdout_cap=1024,
-        drained_chunks=[],
-        _resolved_provider="e2b",
+        nr._SandboxBuildExecRuntimeRequest(
+            node_id="n1",
+            run_id=_RUN_ID,
+            org_id=_ORG_ID,
+            sandbox_mode="script",
+            stdout_retention_mode="tail",
+            resource_limits=None,
+            enable_heartbeat=False,
+            watch_log_path=None,
+            stdout_percentage_delta=None,
+            watch_globs=[],
+            wallclock_budget_seconds=None,
+            stall_timeout_override=None,
+            start_time=0.0,
+            stdout_cap=1024,
+            drained_chunks=[],
+            _resolved_provider="e2b",
+        ),
     )
 
 
-async def test_build_exec_runtime_initialises_streaming_writer_for_attempt_key() -> None:
+def test_build_exec_runtime_initialises_streaming_writer_for_attempt_key() -> None:
     """A set attempt key builds the uncapped streaming stdout writer."""
     state = _state(attempt_key="ak-1", sandbox=MagicMock())
     with (
@@ -233,18 +235,18 @@ async def test_build_exec_runtime_initialises_streaming_writer_for_attempt_key()
         patch("farna.core.artifacts.store.get_store", return_value=MagicMock()),
         patch("farna.core.artifacts.streaming.StreamingArtifactWriter", return_value=MagicMock()),
     ):
-        runtime = await _build_exec_runtime(state)
+        runtime = _build_exec_runtime(state)
     assert state.streaming_writer_instance is not None
     assert runtime.watchdog is not None
 
 
-async def test_build_exec_runtime_skips_streaming_writer_without_attempt_key() -> None:
+def test_build_exec_runtime_skips_streaming_writer_without_attempt_key() -> None:
     """No attempt key leaves the streaming writer unbound."""
     state = _state(attempt_key=None, sandbox=MagicMock())
     with (
         patch.object(nr, "_sandbox_resolve_stall_window", return_value=(SimpleNamespace(), 10)),
         patch.object(nr, "_SandboxWatchdog", return_value=MagicMock()),
     ):
-        runtime = await _build_exec_runtime(state)
+        runtime = _build_exec_runtime(state)
     assert state.streaming_writer_instance is None
     assert runtime.watchdog is not None
