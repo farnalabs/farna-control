@@ -104,8 +104,15 @@ SHELLCHECK_DIALECTS = ("bash", "sh")
 _EXPRESSION_RE = re.compile(r"\$\{\{.*?\}\}")
 
 # shellcheck's gcc output is `<file>:<line>:<col>: <severity>: <message>`.
-# Greedy `.*` up to `.sh:` keeps a Windows drive-letter colon inside the path.
-_GCC_LINE_RE = re.compile(r"^(?P<file>.*\.sh):(?P<line>\d+):(?P<col>\d+): (?P<rest>.*)$")
+# Parsed from the right by `_parse_gcc_line` rather than with one
+# `^(?P<file>.*\.sh):...` regex: a greedy wildcard prefix immediately followed
+# by the `.sh` suffix gives the engine a super-linear backtracking path on
+# adversarial input (SonarCloud S8786). The linear scan below returns the same
+# greedy result - the last `.sh:` that parses - and still keeps a Windows
+# drive-letter colon inside the path.
+_GCC_POSITION_RE = re.compile(r"(?P<line>\d+):(?P<col>\d+): (?P<rest>.*)$")
+_GCC_FILE_SUFFIX = ".sh:"
+_GCC_FILE_MARKER = ".sh"
 
 # Files per shellcheck invocation. 500+ paths in one argv risks the platform
 # limit; shellcheck startup is cheap, so a few batches cost nothing.
@@ -360,17 +367,52 @@ def _run_shellcheck(shellcheck: str, by_dialect: dict[str, list[str]]) -> list[s
     return findings
 
 
+@dataclass(frozen=True)
+class GccLine:
+    """One parsed shellcheck gcc output line."""
+
+    file: str
+    line: str
+    col: str
+    rest: str
+
+
+def _parse_gcc_line(raw_line: str) -> GccLine | None:
+    """Parse `<file>.sh:<line>:<col>: <message>`, or None when it is not one.
+
+    Scans for ``".sh:"`` from the right and tries the numeric position after
+    each, so the result is the last ``.sh`` that parses - exactly what a greedy
+    ``^(?P<file>.*\\.sh):...`` regex matches - in linear time instead of with a
+    super-linear backtracking path (S8786).
+    """
+    search_end = len(raw_line)
+    while True:
+        marker_at = raw_line.rfind(_GCC_FILE_SUFFIX, 0, search_end)
+        if marker_at < 0:
+            return None
+        position_at = marker_at + len(_GCC_FILE_SUFFIX)
+        position = _GCC_POSITION_RE.match(raw_line, position_at)
+        if position is not None:
+            return GccLine(
+                file=raw_line[: marker_at + len(_GCC_FILE_MARKER)],
+                line=position.group("line"),
+                col=position.group("col"),
+                rest=position.group("rest"),
+            )
+        search_end = marker_at
+
+
 def _report_findings(findings: list[str], written: dict[str, RunBlock]) -> None:
     """Print each finding against its workflow file, line and step."""
     for raw_line in findings:
-        match = _GCC_LINE_RE.match(raw_line)
-        if match is None:
+        parsed = _parse_gcc_line(raw_line)
+        if parsed is None:
             print(raw_line)
             continue
-        block = written.get(Path(match.group("file")).name)
-        location = f"{block.workflow}:{match.group('line')}:{match.group('col')}" if block else match.group("file")
+        block = written.get(Path(parsed.file).name)
+        location = f"{block.workflow}:{parsed.line}:{parsed.col}" if block else parsed.file
         context = f" ({block.job} / {block.step})" if block else ""
-        print(f"{location}: {match.group('rest')}{context}")
+        print(f"{location}: {parsed.rest}{context}")
 
 
 def run_check(workflows_dir: Path, shellcheck: str) -> int:

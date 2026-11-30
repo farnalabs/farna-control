@@ -103,14 +103,15 @@ fi
 absolute_from_invocation() {
   # absolute_from_invocation <path> - an absolute path is returned unchanged;
   # a relative one is anchored at the directory the installer was invoked from.
-  case "$1" in
-    /*) printf '%s' "$1" ;;
+  local path="$1"
+  case "${path}" in
+    /*) printf '%s' "${path}" ;;
     *)
       if [[ "${INVOKED_FROM}" != /* ]]; then
-        printf 'ERROR: cannot resolve the relative path %s: the current directory is not accessible. Pass an absolute path.\n' "$1" >&2
+        printf 'ERROR: cannot resolve the relative path %s: the current directory is not accessible. Pass an absolute path.\n' "${path}" >&2
         return 1
       fi
-      printf '%s/%s' "${INVOKED_FROM%/}" "$1"
+      printf '%s/%s' "${INVOKED_FROM%/}" "${path}"
       ;;
   esac
 }
@@ -550,16 +551,14 @@ validate_legacy_install() {
   # A running pre-rebrand launcher keeps its bundle open and holds the data-dir
   # lock; renaming the root underneath it would break the live process.
   local holder_pid=""
-  if holder_pid="$(lock_holder_pid)"; then
-    if [[ -n "${holder_pid}" && -d "/proc/${holder_pid}" ]]; then
-      # Name a stop command the operator actually has: the legacy shim when it
-      # is still present, otherwise the old bundle's own launcher.
-      local stop_hint="${LEGACY_USER_SHIM}"
-      if [[ "${LEGACY_HAVE_SHIM}" -eq 0 ]]; then
-        stop_hint="${LEGACY_INSTALL_ROOT}/current/launcher"
-      fi
-      die "a pre-rebrand install at ${LEGACY_INSTALL_ROOT} is still running (holder PID ${holder_pid}).\nA RUNNING pre-rebrand install cannot be migrated in place: the root rename needs it stopped, while the installer's enforced dump needs a live stack. Take an out-of-band database backup first (see docs/operations/backup.md; a --data-dir backup cannot run while the launcher is live, so use its --db-url/pg_dump form), then:\n  1) ${stop_hint} stop\n  2) bash <this installer> --skip-backup\n--skip-backup is the explicit acknowledgement that the out-of-band backup above is the authoritative snapshot (a stopped stack cannot be dumped)."
+  if holder_pid="$(lock_holder_pid)" && [[ -n "${holder_pid}" && -d "/proc/${holder_pid}" ]]; then
+    # Name a stop command the operator actually has: the legacy shim when it
+    # is still present, otherwise the old bundle's own launcher.
+    local stop_hint="${LEGACY_USER_SHIM}"
+    if [[ "${LEGACY_HAVE_SHIM}" -eq 0 ]]; then
+      stop_hint="${LEGACY_INSTALL_ROOT}/current/launcher"
     fi
+    die "a pre-rebrand install at ${LEGACY_INSTALL_ROOT} is still running (holder PID ${holder_pid}).\nA RUNNING pre-rebrand install cannot be migrated in place: the root rename needs it stopped, while the installer's enforced dump needs a live stack. Take an out-of-band database backup first (see docs/operations/backup.md; a --data-dir backup cannot run while the launcher is live, so use its --db-url/pg_dump form), then:\n  1) ${stop_hint} stop\n  2) bash <this installer> --skip-backup\n--skip-backup is the explicit acknowledgement that the out-of-band backup above is the authoritative snapshot (a stopped stack cannot be dumped)."
   fi
 }
 
