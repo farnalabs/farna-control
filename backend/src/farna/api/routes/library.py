@@ -41,8 +41,10 @@ from farna.core.library_service import (
     BUILTIN_ORG_ID as _BUILTIN_ORG_ID,
 )
 from farna.core.library_service import (
+    AirGapIntegrationImportError,
     BuiltinPrimitiveReadOnlyError,
     _bump_version,
+    air_gap_integration_import_refusal,
     copy_to_adapt,
     get_primitive,
     get_primitive_by_slug,
@@ -1330,6 +1332,18 @@ async def copy_to_adapt_endpoint(
                     existing,
                     dev_mode=getattr(get_settings(), "dev_mode", True),
                 )
+                # FAR-1784 import guard: never import a cloud-coupled
+                # integration into the workspace while air-gap mode is on. A
+                # connector type outside the curated capable set (including one
+                # that declares no connector_type) cannot prove it runs
+                # in-perimeter, so the copy is refused rather than silently
+                # imported. ``copy_to_adapt`` below resolves the same row.
+                air_gap_refusal = air_gap_integration_import_refusal(existing)
+                if air_gap_refusal is not None:
+                    raise HTTPException(
+                        status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                        detail=air_gap_refusal,
+                    )
 
         result = await copy_to_adapt(
             session,
@@ -1340,6 +1354,14 @@ async def copy_to_adapt_endpoint(
             org_role=principal.org_role,
             via_mcp=False,
         )
+    except AirGapIntegrationImportError as exc:
+        # Raised by the service guard when a built-in integration (no DB row, so
+        # the pre-transaction check above cannot see it) is imported in air-gap
+        # mode. The REST route must still answer a clear 4xx.
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail=str(exc),
+        ) from None
     except BuiltinPrimitiveReadOnlyError:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
