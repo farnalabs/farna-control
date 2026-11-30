@@ -1,7 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
-import { mount, flushPromises } from '@vue/test-utils'
-import { createRouter, createWebHistory } from 'vue-router'
-import { createPinia, setActivePinia } from 'pinia'
+import { flushPromises } from '@vue/test-utils'
 import { nextTick, reactive } from 'vue'
 import { useRoute } from 'vue-router'
 
@@ -16,28 +14,22 @@ const apiGetMock = vi.hoisted(() => vi.fn())
 const apiPostMock = vi.hoisted(() => vi.fn())
 const apiPatchMock = vi.hoisted(() => vi.fn())
 const apiPutMock = vi.hoisted(() => vi.fn())
-const useApiFns = vi.hoisted(() => ({
-  get: vi.fn().mockResolvedValue([]),
-  post: vi.fn().mockResolvedValue({}),
-}))
 
-vi.mock('../lib/api/client', () => ({
-  api: {
+vi.mock('../lib/api/client', async () =>
+  (await import('./helpers/pipelineEditorViewApi')).apiClientMock({
     GET: apiGetMock,
     POST: apiPostMock,
     PATCH: apiPatchMock,
     PUT: apiPutMock.mockResolvedValue({ data: {}, error: undefined }),
-    DELETE: vi.fn().mockResolvedValue({ data: {}, error: undefined }),
-  },
-  getAccessToken: vi.fn().mockReturnValue(`h.${btoa(JSON.stringify({ org_role: 'operator' }))}.s`),
-}))
+  }),
+)
 
-vi.mock('../composables/useApi', () => ({
-  useApi: () => useApiFns,
-}))
+vi.mock('../composables/useApi', async () =>
+  (await import('./helpers/pipelineEditorViewApi')).useApiMock(),
+)
 
-import PipelineEditorView from '../views/PipelineEditorView.vue'
-import { usePlanStore } from '../stores/planStore'
+import { useApiFns } from './helpers/pipelineEditorViewApi'
+import { mountPipelineEditor, pipelineEditorRouter } from './helpers/pipelineEditorViewHarness'
 
 const LIVE_NODE_ID = 'node-live'
 const FROZEN_NODE_ID = 'node-frozen'
@@ -127,10 +119,7 @@ const SANDBOX_GRAPH = {
   edges: [],
 }
 
-const router = createRouter({
-  history: createWebHistory(),
-  routes: [{ path: '/pipelines/:id/editor', name: 'pipeline-editor', component: PipelineEditorView }],
-})
+const router = pipelineEditorRouter
 
 // The global setup mocks `useRoute` to return a PLAIN object, whose query
 // reads are not reactive. vue-router itself provides a `shallowReactive` route
@@ -350,21 +339,7 @@ async function mountEditor(
   seedRoute(query)
   seedApi()
   afterSeed?.()
-  const pinia = createPinia()
-  setActivePinia(pinia)
-  const store = usePlanStore()
-  store.currentTier = 'team'
-  store.features = features
-  const wrapper = mount(PipelineEditorView, {
-    global: {
-      plugins: [pinia, router],
-      stubs: {
-        VueFlow: { template: '<div><slot /></div>' },
-        Background: true,
-        Controls: true,
-      },
-    },
-  })
+  const wrapper = mountPipelineEditor({ features })
   await flushPromises()
   await nextTick()
   return wrapper
@@ -401,6 +376,8 @@ function mockRestoreEndpoints(opts: {
 describe('PipelineEditorView — historic version view (FAR-1812)', () => {
   beforeEach(() => {
     vi.clearAllMocks()
+    useApiFns.get.mockResolvedValue([])
+    useApiFns.post.mockResolvedValue({})
   })
 
   it('stays a full editor in latest mode (no version query)', async () => {
@@ -578,16 +555,7 @@ describe('PipelineEditorView — historic version view (FAR-1812)', () => {
       }
       return Promise.resolve({ data: { items: [] }, error: undefined })
     })
-    const pinia = createPinia()
-    setActivePinia(pinia)
-    const store = usePlanStore()
-    store.currentTier = 'team'
-    const wrapper = mount(PipelineEditorView, {
-      global: {
-        plugins: [pinia, router],
-        stubs: { VueFlow: { template: '<div><slot /></div>' }, Background: true, Controls: true },
-      },
-    })
+    const wrapper = mountPipelineEditor({ tier: 'team', features: null })
     await flushPromises()
     await nextTick()
 
@@ -733,16 +701,7 @@ describe('PipelineEditorView — historic version view (FAR-1812)', () => {
       }
       return Promise.resolve({ data: { items: [] }, error: undefined })
     })
-    const pinia = createPinia()
-    setActivePinia(pinia)
-    const store = usePlanStore()
-    store.currentTier = 'team'
-    const wrapper = mount(PipelineEditorView, {
-      global: {
-        plugins: [pinia, router],
-        stubs: { VueFlow: { template: '<div><slot /></div>' }, Background: true, Controls: true },
-      },
-    })
+    const wrapper = mountPipelineEditor({ tier: 'team', features: null })
     await flushPromises()
     await nextTick()
 
@@ -813,17 +772,7 @@ describe('PipelineEditorView — historic version view (FAR-1812)', () => {
       }
       return Promise.resolve({ data: { items: [] }, error: undefined })
     })
-    const pinia = createPinia()
-    setActivePinia(pinia)
-    const store = usePlanStore()
-    store.currentTier = 'team'
-    store.features = { pipeline_delete: true }
-    const wrapper = mount(PipelineEditorView, {
-      global: {
-        plugins: [pinia, router],
-        stubs: { VueFlow: { template: '<div><slot /></div>' }, Background: true, Controls: true },
-      },
-    })
+    const wrapper = mountPipelineEditor()
     await flushPromises()
     await nextTick()
     const vm = wrapper.vm as any
@@ -983,16 +932,7 @@ describe('PipelineEditorView — historic version view (FAR-1812)', () => {
       }
       return Promise.resolve({ data: { items: [] }, error: undefined })
     })
-    const pinia = createPinia()
-    setActivePinia(pinia)
-    const store = usePlanStore()
-    store.currentTier = 'team'
-    const wrapper = mount(PipelineEditorView, {
-      global: {
-        plugins: [pinia, router],
-        stubs: { VueFlow: { template: '<div><slot /></div>' }, Background: true, Controls: true },
-      },
-    })
+    const wrapper = mountPipelineEditor({ tier: 'team', features: null })
     await flushPromises()
     await nextTick()
 
@@ -1494,6 +1434,8 @@ function deferred<T>() {
 describe('PipelineEditorView — FAR-1812 defensive arms', () => {
   beforeEach(() => {
     vi.clearAllMocks()
+    useApiFns.get.mockResolvedValue([])
+    useApiFns.post.mockResolvedValue({})
   })
 
   it('keeps every write entry point a no-op while a historic version is shown', async () => {
@@ -2217,6 +2159,8 @@ describe('PipelineEditorView — FAR-1812 defensive arms', () => {
 describe('PipelineEditorView — restore helpers and change-summary edge states', () => {
   beforeEach(() => {
     vi.clearAllMocks()
+    useApiFns.get.mockResolvedValue([])
+    useApiFns.post.mockResolvedValue({})
   })
 
   it('builds every restore-success notice variant without emitting an empty version', async () => {
