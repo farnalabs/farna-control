@@ -733,13 +733,13 @@ def test_patched_principal_is_authenticated() -> None:
 # ---------------------------------------------------------------------------
 
 
-DOWNLOADS = "/api/v1/registry/primitives/modulo/example/download"
+DOWNLOADS = "/api/v1/registry/primitives/farnalabs/example/download"
 
 
 def _registry_entry(*, primitive_type: str = "integration", connector_type: str | None = "rest") -> MagicMock:
     entry = MagicMock()
-    entry.slug = "modulo/example"
-    entry.author = "modulo"
+    entry.slug = "farnalabs/example"
+    entry.author = "farnalabs"
     entry.name = "example"
     entry.version = "1.0"
     entry.primitive_type = primitive_type
