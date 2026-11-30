@@ -227,7 +227,7 @@ jobs:
     name: Validate Renovate configuration
     needs: changes
     runs-on: ubicloud-standard-2
-    # npx installs the pinned validator on a cold runner with no cache, measured
+    # Installing the pinned validator on a cold runner with no cache was measured
     # at 325 s against a fresh npm cache, so 10 minutes left too little headroom:
     # a timeout would block any PR touching renovate.json.
     timeout-minutes: 20
@@ -237,14 +237,28 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - name: Install Renovate
+        if: needs.changes.outputs.renovate == 'true'
+        env:
+          RENOVATE_VERSION: "41.169.0"
+        shell: bash
+        run: |
+          set -euo pipefail
+          # Install renovate explicitly at a pinned version instead of fetching
+          # it on demand with `npx`: an on-demand fetch executes the package's
+          # lifecycle scripts straight from the registry (Sonar githubactions:S6505),
+          # and the pin belongs in one visible place. `--ignore-scripts` disables
+          # those install-time scripts, which renovate does not need: it ships a
+          # prebuilt dist and its native optional deps (re2, better-sqlite3) are
+          # optional, so a missing build does not break the config validator.
+          echo "Installing Renovate ${RENOVATE_VERSION}"
+          npm install --global --ignore-scripts "renovate@${RENOVATE_VERSION}"
       - name: Validate renovate.json
         if: needs.changes.outputs.renovate == 'true'
         shell: bash
         run: |
           set -euo pipefail
-          RENOVATE_VERSION='41.169.0'
-          echo "Using Renovate ${RENOVATE_VERSION}"
-          npx --yes --package "renovate@${RENOVATE_VERSION}" renovate-config-validator renovate.json
+          renovate-config-validator renovate.json
       - name: Renovate configuration unchanged
         if: needs.changes.outputs.renovate != 'true'
         shell: bash
