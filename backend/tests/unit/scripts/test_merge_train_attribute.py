@@ -50,6 +50,7 @@ def test_mypy_file_line_error_attributes_only_the_owning_pr() -> None:
 
     assert result.attributed_prs == (LIBRARY_PR,)
     assert result.attributed is True
+    assert result.mode == "attributed"
     assert "file-line-error" in result.shapes
     assert result.matched[LIBRARY_PR] == ("src/farna/api/routes/library.py",)
 
@@ -60,6 +61,7 @@ def test_pytest_node_id_attributes_the_owning_pr() -> None:
 
     assert result.attributed_prs == (LIBRARY_PR,)
     assert "pytest-node-id" in result.shapes
+    assert result.mode == "attributed"
 
 
 def test_python_traceback_file_line_attributes_the_owning_pr() -> None:
@@ -68,6 +70,7 @@ def test_python_traceback_file_line_attributes_the_owning_pr() -> None:
 
     assert result.attributed_prs == (LIBRARY_PR,)
     assert "python-traceback" in result.shapes
+    assert result.mode == "attributed"
 
 
 def test_file_line_col_shape_attributes_the_owning_pr() -> None:
@@ -76,6 +79,7 @@ def test_file_line_col_shape_attributes_the_owning_pr() -> None:
 
     assert result.attributed_prs == (LIBRARY_PR,)
     assert "file-line-col" in result.shapes
+    assert result.mode == "attributed"
 
 
 def test_no_recognised_failure_shape_attributes_nothing() -> None:
@@ -86,6 +90,8 @@ def test_no_recognised_failure_shape_attributes_nothing() -> None:
     assert result.attributed is False
     assert not result.failure_paths
     assert not result.shapes
+    # Nothing was parsed: this is the "could not locate it" case, NOT main-red.
+    assert result.mode == "unattributed"
 
 
 def test_failure_path_that_belongs_to_no_admitted_pr_attributes_nothing() -> None:
@@ -96,6 +102,87 @@ def test_failure_path_that_belongs_to_no_admitted_pr_attributes_nothing() -> Non
     assert not result.attributed_prs
     assert result.attributed is False
     assert result.failure_paths == ("backend/src/farna/core/trigger_engine.py",)
+    # Paths parsed but none touched by an admitted PR -> the failure is main's.
+    assert result.mode == "main-red"
+
+
+def test_real_main_red_incident_shape_is_not_attributed_to_unrelated_prs() -> None:
+    """The 2026-11-30 incident: main was red in a file no admitted PR touches.
+
+    The log names ``src/farna/api/routes/library.py:3642``; the admitted PRs only
+    change unrelated files. Nothing may be blamed, and the mode must be
+    ``main-red`` (not ``unattributed``, which would hold the whole batch).
+    """
+    log = 'src/farna/api/routes/library.py:3642: error: Name "_require_library_collection_flag" is not defined  [name-defined]\n'
+    unrelated = {
+        3720: ["frontend/src/views/DashboardView.vue"],
+        3721: ["backend/src/farna/core/trigger_engine.py"],
+    }
+    result = attribute.attribute_failure(log, unrelated)
+
+    assert not result.attributed_prs
+    assert result.failure_paths == ("src/farna/api/routes/library.py",)
+    assert result.mode == "main-red"
+
+
+def test_empty_pr_files_map_is_unattributed_not_main_red() -> None:
+    """No PR evidence at all cannot mean main is red.
+
+    The triage step writes ``{}`` when it could not gather any admitted PR's
+    files; an unmatched failure path must then keep the whole-batch fallback
+    (``unattributed``), never blame-main (``main-red``) and fail the job.
+    """
+    log = "backend/src/farna/api/routes/library.py:3642: error: Name is not defined\n"
+    result = attribute.attribute_failure(log, {})
+
+    assert not result.attributed_prs
+    assert result.failure_paths == ("backend/src/farna/api/routes/library.py",)
+    assert result.evidence_complete is False
+    assert result.mode == "unattributed"
+
+
+def test_incomplete_pr_files_map_is_unattributed_not_main_red() -> None:
+    """A failed ``pulls/<n>/files`` fetch is written as an empty file list.
+
+    With one admitted PR's files missing, an unmatched failure cannot be proven
+    to belong to main, so the whole-batch fallback (``unattributed``) must win
+    over ``main-red``.
+    """
+    log = "backend/src/farna/api/routes/library.py:3642: error: Name is not defined\n"
+    pr_files = {LIBRARY_PR: [], README_PR: ["README.md"]}
+    result = attribute.attribute_failure(log, pr_files)
+
+    assert not result.attributed_prs
+    assert result.failure_paths == ("backend/src/farna/api/routes/library.py",)
+    assert result.evidence_complete is False
+    assert result.mode == "unattributed"
+
+
+def test_a_match_with_incomplete_evidence_still_forces_the_whole_batch_fallback() -> None:
+    """Even a matched PR cannot narrow the batch while a sibling is unfetched.
+
+    Attributing only the matched PR would silently leave out the PR whose files
+    we never saw, which might share the failing file; hold the whole batch.
+    """
+    log = "backend/src/farna/api/routes/library.py:3642: error: Name is not defined\n"
+    pr_files = {
+        LIBRARY_PR: ["backend/src/farna/api/routes/library.py"],
+        README_PR: [],
+    }
+    result = attribute.attribute_failure(log, pr_files)
+
+    assert result.attributed_prs == (LIBRARY_PR,)
+    assert result.evidence_complete is False
+    assert result.mode == "unattributed"
+
+
+def test_complete_evidence_with_no_match_is_main_red() -> None:
+    """The main-red mode survives only when every PR's files were fetched."""
+    log = "backend/src/farna/core/trigger_engine.py:88: error: Incompatible return value type\n"
+    result = attribute.attribute_failure(log, PR_FILES)
+
+    assert result.evidence_complete is True
+    assert result.mode == "main-red"
 
 
 def test_relative_backend_prefix_normalises_on_both_sides() -> None:
@@ -104,6 +191,7 @@ def test_relative_backend_prefix_normalises_on_both_sides() -> None:
     result = attribute.attribute_failure(log, {"3707": ["backend/src/farna/api/routes/library.py"]})
 
     assert result.attributed_prs == (3707,)
+    assert result.mode == "attributed"
 
 
 def test_two_prs_touching_one_failing_file_are_both_attributed() -> None:
@@ -118,6 +206,7 @@ def test_two_prs_touching_one_failing_file_are_both_attributed() -> None:
 
     assert result.attributed_prs == (3704, 3707)
     assert result.file_prs["src/farna/api/routes/library.py"] == (3704, 3707)
+    assert result.mode == "attributed"
 
 
 def test_urls_and_site_packages_are_not_treated_as_repo_paths() -> None:
@@ -150,6 +239,7 @@ def test_cli_returns_json_for_the_failing_train(tmp_path: Path) -> None:
     payload = json.loads(completed.stdout)
     assert payload["attributed_prs"] == [LIBRARY_PR]
     assert payload["attributed"] is True
+    assert payload["mode"] == "attributed"
 
 
 def test_cli_rejects_a_non_object_pr_files_document(tmp_path: Path) -> None:
