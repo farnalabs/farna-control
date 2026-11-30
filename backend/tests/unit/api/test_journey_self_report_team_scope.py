@@ -67,7 +67,11 @@ def _map(owner_team_id: uuid.UUID | None) -> SimpleNamespace:
 
 
 def _session() -> AsyncMock:
-    return configure_mock_session(AsyncMock())
+    # Build through the shared helper so the double expresses the whole
+    # AsyncSession contract (sync begin() returning an async context manager,
+    # sync add/expunge, a concrete execute result) rather than a bare AsyncMock
+    # whose children leak never-awaited coroutines.
+    return configure_mock_session(AsyncMock(), allow_empty_execute=True)
 
 
 async def _call_endpoint(
