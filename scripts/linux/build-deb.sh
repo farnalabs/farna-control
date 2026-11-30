@@ -177,6 +177,7 @@ list_elf_files() {
   # list_elf_files <dir> — NUL-separated regular files starting with the ELF
   # magic. One bundled-Python pass instead of a process per file: the bundle
   # holds tens of thousands of source/data files and a few hundred ELFs.
+  local dir="$1"
   "${VERSIONED}/runtime/bin/python3" -I -c '
 import os, sys
 ELF_MAGIC = bytes([0x7F, 0x45, 0x4C, 0x46])
@@ -192,7 +193,7 @@ for root, _dirs, files in os.walk(sys.argv[1]):
                     sys.stdout.write(chr(0))
         except OSError:
             pass
-' "$1"
+' "${dir}"
 }
 
 info "computing runtime dependencies from shipped ELF files"
