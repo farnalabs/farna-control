@@ -84,12 +84,14 @@ async def test_mr_review_request_changes_propagates_non_404_unapprove_failure(co
     # A 403 (or any non-404) unapprove failure is a real refusal to post, NOT
     # "nothing to unapprove" — it must propagate and the note must not post.
     _mock_scope()
-    respx.post(f"{_API}/projects/group%2Fproject/merge_requests/7/unapprove").mock(
+    unapprove_route = respx.post(f"{_API}/projects/group%2Fproject/merge_requests/7/unapprove").mock(
         return_value=httpx.Response(403, json={"message": "403 Forbidden"}),
     )
-    note_route = respx.post(f"{_API}/projects/group%2Fproject/merge_requests/7/notes").mock(
-        return_value=httpx.Response(201, json={"id": 557}),
-    )
+    # The note route is deliberately NOT registered: respx fails closed on an
+    # unmocked request (assert_all_mocked), so an attempted note POST would abort
+    # the test rather than pass — that pins "no note on a refused unapprove"
+    # without registering a route that this failure path never exercises (the
+    # strict transport policy flags an unused route).
     with pytest.raises(ValueError, match="403"):
         await connector.write(
             ConnectorPayload(
@@ -97,7 +99,7 @@ async def test_mr_review_request_changes_propagates_non_404_unapprove_failure(co
                 data={"project": "group/project", "iid": 7, "decision": "request_changes", "body": "reason"},
             ),
         )
-    assert not note_route.called
+    assert unapprove_route.called
 
 
 @respx.mock
