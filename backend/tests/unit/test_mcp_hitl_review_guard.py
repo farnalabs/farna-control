@@ -55,6 +55,12 @@ class _PipelineRowWithoutRunContextDefaults(_PipelineRow):
     HITL denial into ``server_error``.
     """
 
+    def __init__(self) -> None:
+        super().__init__()
+        # The base double now models the column; this one must genuinely not
+        # have it, or the test asserts the base attribute back into existence.
+        del self.run_context_defaults
+
 
 class _EdgeRow:
     def __init__(self) -> None:
