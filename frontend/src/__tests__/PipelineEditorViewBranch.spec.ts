@@ -12,7 +12,7 @@ import {
   setPipelineEditorRoute,
 } from './helpers/pipelineEditorViewHarness'
 import { useApiFns } from './helpers/pipelineEditorViewApi'
-import { findLegacyHitlDescriptionIssues } from '../utils/hitlValidation'
+import { findLegacyHitlDescriptionIssues } from '../composables/legacyHitlIssues'
 
 vi.mock('../composables/useDataFetch', async () => (await import('./helpers/pipelineEditorViewApi')).useDataFetchMock())
 vi.mock('../composables/useApi', async () => (await import('./helpers/pipelineEditorViewApi')).useApiMock())
