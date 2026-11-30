@@ -14,6 +14,7 @@ from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError, ProgrammingError, SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from farna.api.connector_team_gate import enforce_connector_team_gate as _enforce_imported_connector_team_gate
 from farna.api.constants import MSG_FEATURE_NOT_AVAILABLE, MSG_PRIMITIVE_NOT_FOUND, MSG_RESOURCE_ALREADY_EXISTS
 from farna.api.db_error_handling import handle_db_errors, raise_session_contract_error
 from farna.api.dependencies import (
@@ -99,12 +100,7 @@ from farna.core.lifecycle_map.import_export import (
 )
 from farna.core.lifecycle_map.validation import LifecycleMapContentError, LifecycleMapPipelineConflictError
 from farna.core.pipeline_engine.git_content import GitContentRefError, validate_agent_git_content_values
-from farna.core.team_visibility import (
-    ConnectorBindingMissingError,
-    connector_team_mismatch_detail,
-    extract_connector_bindings,
-    find_connector_team_mismatches,
-)
+from farna.core.team_visibility import extract_connector_bindings
 from farna.core.workflow_import_export import (
     export_pipeline_bundle,
     export_pipeline_bundle_v2,
@@ -1775,47 +1771,6 @@ async def analyse_import_bundle_endpoint(
 # ---------------------------------------------------------------------------
 # Workflow import — step 2: confirm and materialize
 # ---------------------------------------------------------------------------
-
-
-async def _enforce_imported_connector_team_gate(
-    session: AsyncSession,
-    *,
-    org_id: uuid.UUID,
-    owner_team_id: uuid.UUID | None,
-    bindings: list[dict[str, Any]],
-) -> None:
-    """FAR-1515 MAJOR 4: a confirmed import must not bypass the connector gate.
-
-    ``materialize_import`` accepts an ``owner_team_id``, rewires each node's
-    ``connector_binding`` to a real org connector, and writes the graph — with
-    no team check of its own, so an import could persist a team pipeline
-    pinning ANOTHER TEAM's team-private connector, which every graph-save path
-    refuses. (An org-visibility connector is shared across the organisation and
-    is never refused — FAR-1618.) ``bindings`` are the REWIRED bindings
-    materialize just returned (after rewiring, in hand without a second read),
-    and this runs INSIDE the import transaction, so the named 409 rolls the
-    whole import back rather than leaving half-created entities.
-
-    An empty binding list is a no-op — the gate has nothing to judge.
-    """
-    if not bindings:
-        return
-    try:
-        mismatches = await find_connector_team_mismatches(
-            session,
-            org_id=org_id,
-            pipeline_owner_team_id=owner_team_id,
-            connector_bindings=bindings,
-        )
-    except ConnectorBindingMissingError as exc:
-        # FAR-1515 CRITICAL 1: same named 409 as the graph-save paths — an
-        # unresolvable binding must not import any more than it must save.
-        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from None
-    if mismatches:
-        raise HTTPException(
-            status_code=status.HTTP_409_CONFLICT,
-            detail=connector_team_mismatch_detail(mismatches),
-        )
 
 
 @router.post(
