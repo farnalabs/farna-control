@@ -417,6 +417,17 @@ def build_eval_leaderboard_query(
     # pre-composed bound-param strings. User inputs are always named binds. The
     # template is a static literal (implicit concatenation) + ``.replace()`` — no
     # f-string/format operator reaches the SQL.
+    #
+    # JOIN ORDER IS LOAD-BEARING: ``suite_runs sr`` is joined BEFORE the axis
+    # joins because the agent axis' join (``LEFT JOIN model_backends mb ON
+    # mb.id = sr.model_backend_id``) references ``sr`` in its ON clause, and SQL
+    # only lets a join reference relations already introduced. With the axis
+    # joins first, ``group_by=agent`` raised
+    # ``ProgrammingError: missing FROM-clause entry for table "sr"`` and the
+    # endpoint answered 501 on every call (measured on v0.3.333-rc1 by the RC
+    # fuzz leg). The axis joins never reference ``sr`` in the OTHER direction
+    # (``pipeline`` joins ``pipelines`` on ``ed.pipeline_id``), so moving this
+    # join earlier is safe for every axis.
     statement = (
         (
             "SELECT "  # nosec B608 - allowlist-controlled fragments; user inputs are bound
@@ -428,8 +439,8 @@ def build_eval_leaderboard_query(
             "COUNT(DISTINCT COALESCE(er.suite_run_id, er.run_id)) AS run_count "
             "FROM eval_results er "
             "JOIN evals ed ON ed.id = er.eval_id "
-            "__AXIS_JOINS__ "
             "LEFT JOIN suite_runs sr ON sr.id = er.suite_run_id "
+            "__AXIS_JOINS__ "
             "WHERE __CONDITIONS__ "
             "GROUP BY __AXIS_KEY__, ed.eval_type "
             "ORDER BY __AXIS_KEY__, ed.eval_type"

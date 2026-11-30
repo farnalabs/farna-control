@@ -30,7 +30,7 @@ from farna.api.pagination_params import invalid_cursor_http_exception, validate_
 from farna.api.team_scope import validate_owner_team_for_create, validate_team_transition_for_update
 from farna.auth.dependencies import get_current_tenant_user
 from farna.auth.jwt import TenantPrincipal
-from farna.connectors.base import ON_UNKNOWN_MODES, ConnectorPermissionError, ConnectorType
+from farna.connectors.base import ON_UNKNOWN_MODES, ConnectorPermissionError
 from farna.connectors.github import DEFAULT_BASE_URL as GITHUB_DEFAULT_BASE_URL
 from farna.connectors.github import (
     REQUIRED_FINE_GRAINED_PERMISSIONS as GITHUB_REQUIRED_FINE_GRAINED_PERMISSIONS,
@@ -38,8 +38,9 @@ from farna.connectors.github import (
 from farna.connectors.github import REQUIRED_SCOPES as GITHUB_REQUIRED_SCOPES
 from farna.connectors.github import GitHubConnector, GitHubNetworkError, is_fine_grained_pat
 from farna.connectors.rest import RestConnector
+from farna.core import air_gap
 from farna.core.audit_coverage import audited
-from farna.core.connector_hub import ConnectorDecryptError, ConnectorHub, buildable_connector_type_ids
+from farna.core.connector_hub import ConnectorDecryptError, ConnectorHub
 from farna.core.sanitize_log import sanitise_log_value
 from farna.core.secrets_backend import (
     CredentialReferenceError,
@@ -402,15 +403,17 @@ class ConnectorTypeListResponse(BaseModel):
 #
 # Ordering: enum declaration order first (keeps the existing dropdown order
 # stable), then any hub-native/plugin id absent from the enum, alphabetically.
+# FAR-1784: the ordering AND the air-gap filter live in the shared helper
+# ``farna.core.air_gap.ordered_connector_type_ids()`` — the MCP
+# ``list_connector_types`` tool calls the same helper, so the two surfaces
+# cannot drift (the FAR-1772 parity contract).
+#
 # Rationale lives in a comment, not a docstring: a route docstring lands in
 # the OpenAPI schema (schema.ts), and this behaviour change alone must not
 # force a frontend type regen.
 @router.get("/types")
 async def list_connector_types() -> ConnectorTypeListResponse:
-    buildable = buildable_connector_type_ids()
-    ordered: list[str] = [t.value for t in ConnectorType if t.value in buildable]
-    ordered += sorted(buildable - set(ordered))
-    return ConnectorTypeListResponse(items=[ConnectorTypeItem(id=type_id, display_name=type_id.replace("_", " ").title()) for type_id in ordered])
+    return ConnectorTypeListResponse(items=[ConnectorTypeItem(id=type_id, display_name=type_id.replace("_", " ").title()) for type_id in air_gap.ordered_connector_type_ids()])
 
 
 def _to_response(ci: Any) -> ConnectorResponse:

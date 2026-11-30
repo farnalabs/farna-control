@@ -134,7 +134,12 @@ from farna.core.analytics.builder import (
 )
 from farna.core.analytics.service import AnalyticsParams
 from farna.core.eval_engine.policy_gate import PolicyGateBindingViolationError
-from farna.core.exceptions import OrgDeletedError, PipelineNotRunnableError, SnapshotLockNotAvailableError
+from farna.core.exceptions import (
+    DeploymentDrainError,
+    OrgDeletedError,
+    PipelineNotRunnableError,
+    SnapshotLockNotAvailableError,
+)
 from farna.core.mcp.scope_validator import MCPAuthorizationError
 from farna.db.capacity import StorageExhaustedError
 from farna.db.crud.pipeline import ManualNodeOutputSchemaError
@@ -2308,6 +2313,14 @@ class TestTriggerPipelinePaths(_AuthContext):
             pytest.raises(RuntimeError),
         ):
             await _trigger_pipeline_impl(str(uuid.uuid4()), None)
+
+    async def test_deployment_drain_error_mapping(self) -> None:
+        """A drain refusal is a typed, branchable refusal - never the generic
+        server_error the catch-all arm would return."""
+        with patch.object(ms, "_trigger_pipeline_impl", side_effect=DeploymentDrainError()):
+            result = await ms.trigger_pipeline(pipeline_id=str(uuid.uuid4()))
+        assert result["error"] == "deployment_drain"
+        assert "Deployment drain" in result["detail"]
 
     async def test_org_deleted_error_mapping(self) -> None:
         with patch.object(ms, "_trigger_pipeline_impl", side_effect=OrgDeletedError(org_id=_ORG_ID, deleted=True)):

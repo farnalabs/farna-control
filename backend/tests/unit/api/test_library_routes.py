@@ -775,6 +775,26 @@ def test_upload_zip_missing_bundle_json_returns_400(client: TestClient) -> None:
     assert resp.status_code == 400
 
 
+def test_upload_zip_value_error_returns_400(client: TestClient) -> None:
+    """A ``ValueError`` from extraction (bad ZIP / malformed JSON / zip bomb) maps to 400.
+
+    The extractor raises ``ValueError`` for every malformed archive and for an
+    oversized decompressed manifest; the route must surface that as a 400 rather
+    than letting it fall through to a generic 500. The sibling LookupError test
+    covers only the missing-manifest path.
+    """
+    with patch(
+        "farna.api.routes.library.extract_bundle_json_from_zip",
+        side_effect=ValueError("Invalid bundle: bundle.json decompresses to 999 bytes (max 100)"),
+    ):
+        resp = client.post(
+            "/api/v1/libraries/import/upload-zip",
+            files={"file": ("bundle.zip", b"PK", "application/zip")},
+        )
+    assert resp.status_code == 400, resp.text
+    assert "decompresses to 999 bytes" in resp.json()["detail"]
+
+
 def test_read_zip_upload_enforces_size_limit() -> None:
     from farna.api.routes.library import _MAX_UPLOAD_SIZE, _read_zip_upload
 

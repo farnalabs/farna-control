@@ -1526,6 +1526,16 @@ class TestHitlReviewConditionEvaluate:
         with pytest.raises(ValueError, match=r"Invalid HITL gate condition expression: foo\["):
             _hitl_review_condition_evaluate("g1", "foo[", {})
 
+    def test_guard_functions_are_available_to_the_gate_condition(self) -> None:
+        # FAR-2933: the gate must use the shared guard evaluator, so ``lower``
+        # works here exactly as it does in a router guard instead of raising
+        # "unknown function".
+        state = {"config": {"status": "READY"}}
+        skip, result = _hitl_review_condition_evaluate("g1", "lower(config.status) == 'ready'", state)
+        assert skip is None
+        assert result is not None
+        assert result["value"] == "true"
+
 
 class TestHitlReviewAutonomyResult:
     def test_fully_autonomous_returns_skipped_artifact(self) -> None:

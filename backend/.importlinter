@@ -27,6 +27,16 @@ ignore_imports =
     # above, so whitelist the single contaminated edge at the cron_helpers boundary
     # rather than every API entry path.
     farna.core.cron_helpers -> farna.core.pipeline_engine.executor
+    # FAR-2950: an ingestion-edge guardrail block creates the run terminal
+    # (eval_failed / eval_blocked) and never dispatches it, so it never reaches
+    # the executor's terminal tail and the pipeline's configured terminal_verdict
+    # publisher would never fire. dispatch_run publishes the hard-stop verdict
+    # itself, reusing the ONE publisher implementation on PipelineExecutor rather
+    # than duplicating it — the same sanctioned-core-seam rationale as the
+    # cron_helpers exemption above: dispatch is already an API-whitelisted seam,
+    # and the executor pulls langgraph, so whitelist the single contaminated edge
+    # at the dispatch boundary rather than each future API importer of dispatch.
+    farna.core.dispatch -> farna.core.pipeline_engine.executor
     farna.api.mcp_server -> farna.core.dispatch
     farna.api.routes.pipelines -> farna.core.reports.quality_report
     # Admin fernet-rotation is a cross-org system operation: it must run on the
