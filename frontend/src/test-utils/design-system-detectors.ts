@@ -46,7 +46,7 @@ const JS_BLOCK_COMMENT = /\/\*[\s\S]*?\*\//g
 
 const CLASS_ATTR = /(?<![-\w])(?::class|class)\s*=\s*(?:"([^"]*)"|'([^']*)')/gs
 const CLASS_TOKEN_SEPARATORS = /[\s,]+/
-const CLASS_TOKEN_NOISE = /[\[\]'"`{}()]/g
+const CLASS_TOKEN_NOISE = /[[\]'"`{}()]/g
 const PADDING_TOKEN = /^p-(?:\d+(?:\.\d+)?|px|\[[^\]]+\])$/
 const TITLE_ATTR = /(?<![-\w])title\s*=/
 const PADDING_NONE = /(?<![-\w])padding\s*=\s*(?:"none"|'none'|"'none'"|'"none'")/
@@ -69,7 +69,7 @@ const RAW_INPUT_TAG = /<input(?=[\s>/])/g
 function importStatement(module: string): RegExp {
   const quoted = `["']${module}["']`
   return new RegExp(
-    `^[ \\t]*import(?:[ \\t]+${quoted}|\\s+(?:(?!^[ \\t]*import\\b)[\\s\\S])*?\\bfrom\\s+${quoted})`,
+    String.raw`^[ \t]*import(?:[ \t]+${quoted}|\s+(?:(?!^[ \t]*import\b)[\s\S])*?\bfrom\s+${quoted})`,
     'gm',
   )
 }
@@ -117,7 +117,7 @@ export function stripNonTemplateBlocks(text: string, options: StripNonTemplateOp
 /** Return every `<name ...>` opening tag, quote-aware so `>` in a value is safe. */
 function openingTags(text: string, names: readonly string[]): string[] {
   const tags: string[] = []
-  const pattern = new RegExp(`<(?:${names.join('|')})(?=[\\s/>])`, 'gi')
+  const pattern = new RegExp(String.raw`<(?:${names.join('|')})(?=[\s/>])`, 'gi')
   for (const match of text.matchAll(pattern)) {
     let index = match.index + match[0].length
     let quote: string | null = null
@@ -141,7 +141,7 @@ function openingTags(text: string, names: readonly string[]): string[] {
 function classTokens(tag: string): Set<string> {
   const tokens = new Set<string>()
   for (const match of tag.matchAll(CLASS_ATTR)) {
-    const raw = match[1] !== undefined ? match[1] : match[2]
+    const raw = match[1] ?? match[2]
     for (const token of raw.replace(CLASS_TOKEN_NOISE, ' ').split(CLASS_TOKEN_SEPARATORS)) {
       if (token) tokens.add(token)
     }
@@ -163,19 +163,31 @@ function isCardHeader(tag: string): boolean {
   return tokens.has('font-semibold') && (tokens.has('text-base') || tokens.has('text-lg'))
 }
 
+/**
+ * Count every match of a global `pattern` in `text`. The pattern's `lastIndex`
+ * is reset first and left at zero afterwards, matching `String.prototype.match`
+ * on a global regex, so a shared pattern can be reused across calls.
+ */
+function countMatches(text: string, pattern: RegExp): number {
+  let count = 0
+  pattern.lastIndex = 0
+  while (pattern.exec(text) !== null) count += 1
+  return count
+}
+
 /** Count raw `<button>` opening tags in template markup. */
 export function countRawButtons(template: string): number {
-  return (template.match(RAW_BUTTON_TAG) ?? []).length
+  return countMatches(template, RAW_BUTTON_TAG)
 }
 
 /** Count raw `<input>` opening tags in template markup. */
 export function countRawInputs(template: string): number {
-  return (template.match(RAW_INPUT_TAG) ?? []).length
+  return countMatches(template, RAW_INPUT_TAG)
 }
 
 /** Count `import ... from 'primevue/badge'` statements in a component's script. */
 export function countPrimeVueBadgeImports(source: string): number {
-  return (source.match(PRIMEVUE_BADGE_IMPORT) ?? []).length
+  return countMatches(source, PRIMEVUE_BADGE_IMPORT)
 }
 
 /** Offending DataCard/SectionCard tags that combine a title with padding="none". */
@@ -184,7 +196,7 @@ export function titledCardsWithoutPadding(text: string): string[] {
   for (const tag of openingTags(stripHtmlComments(text), ['DataCard', 'SectionCard'])) {
     if (!TITLE_ATTR.test(tag)) continue
     if (!PADDING_NONE.test(tag)) continue
-    offenders.push(tag.split(/\s+/).join(' '))
+    offenders.push(tag.replaceAll(/\s+/g, ' '))
   }
   return offenders
 }
@@ -197,7 +209,7 @@ export function countPatterns(source: string): Record<Pattern, number> {
   return {
     card_container: openingTags(template, ['div']).filter(isCardContainer).length,
     card_header: openingTags(template, ['h2', 'h3']).filter(isCardHeader).length,
-    raw_dialog: (script.match(RAW_DIALOG_IMPORT) ?? []).length,
+    raw_dialog: countMatches(script, RAW_DIALOG_IMPORT),
     raw_button: countRawButtons(template),
     raw_input: countRawInputs(template),
     primevue_badge: countPrimeVueBadgeImports(script),
