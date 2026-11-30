@@ -361,6 +361,15 @@ CONTRACT_SAMPLED_ROUTES: tuple[dict[str, str], ...] = (
         "method": "get",
         "operation_id": "list_run_evals_api_v1_runs__run_id__evals_get",
     },
+    {
+        # FAR-2960 added the tracker event intake route. A live call needs a
+        # seeded trigger with a provider secret and a signed body, so the wire
+        # shape is pinned deterministically against ``TrackerIntakeResponse``.
+        "path": "/api/v1/triggers/{trigger_id}/tracker/{provider}",
+        "method": "post",
+        "operation_id": "receive_tracker_event_api_v1_triggers__trigger_id__tracker__provider__post",
+        "status": "202",
+    },
 )
 
 #: REFUSAL samples: routes that carry NO success JSON body - they always refuse
@@ -791,6 +800,10 @@ SAMPLE_PAYLOADS: dict[str, Any] = {
             {"category": "secrets", "available": [], "gap": "No curated in-perimeter secret manager."},
         ],
         "known_gaps": {"secrets": "No curated in-perimeter secret manager."},
+    },
+    "/api/v1/triggers/{trigger_id}/tracker/{provider}": {
+        "run_id": "00000000-0000-0000-0000-0000000000a5",
+        "status": "accepted",
     },
 }
 

@@ -1,0 +1,307 @@
+"""Unit tests for ``TriggerEngine.handle_tracker_event`` (FAR-2960).
+
+Uses a mocked ``AsyncSession`` (no database) to prove the engine wiring: each
+provider starts a run with the canonical ticket id and work-item ref, the run
+carries the ticket as its input contract and work-item anchor, the
+``tracker`` intake wiring: each provider starts a run with the canonical ticket
+id and work-item ref, the run carries the ticket as its input contract and
+work-item anchor, the ``webhook`` TriggerEvent records the outcome, a replayed
+delivery is deduplicated, and every refusal (auth / unparseable /
+non-actionable / provider mismatch) is recorded with its reason.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import hmac
+import uuid
+from collections.abc import Iterator
+from contextlib import contextmanager
+from typing import Any
+from unittest.mock import AsyncMock, MagicMock, patch
+
+import pytest
+
+from farna.core.trigger_engine import DuplicateWebhookError, TriggerEngine
+from farna.core.trigger_engine.tracker_intake import (
+    TrackerAuthError,
+    TrackerEventNotActionableError,
+    TrackerPayloadError,
+)
+from farna.db.lifecycle_refs import canonical_work_item_id
+from farna.db.models.trigger import Trigger
+from farna.db.models.trigger_event import TriggerEvent
+
+_SECRET = "provider-secret"
+_ORG_ID = uuid.UUID("00000000-0000-0000-0000-0000000000a1")
+_SNAPSHOT_ID = uuid.UUID("00000000-0000-0000-0000-0000000000a2")
+
+
+def _sign_prefixed(body: bytes) -> str:
+    return "sha256=" + hmac.new(_SECRET.encode(), body, hashlib.sha256).hexdigest()
+
+
+def _sign_bare(body: bytes) -> str:
+    return hmac.new(_SECRET.encode(), body, hashlib.sha256).hexdigest()
+
+
+def _make_trigger(provider: str | None) -> MagicMock:
+    trigger = MagicMock(spec=Trigger)
+    trigger.id = uuid.uuid4()
+    trigger.pipeline_id = uuid.uuid4()
+    trigger.organisation_id = _ORG_ID
+    trigger.active = True
+    trigger.max_concurrent_runs = 5
+    trigger.last_fired_at = None
+    config: dict[str, Any] = {"hmac_secret": _SECRET}
+    if provider is not None:
+        config["tracker_provider"] = provider
+    trigger.config_json = config
+    return trigger
+
+
+def _make_session(trigger: MagicMock, *, dedup_exists: bool = False) -> AsyncMock:
+    session = AsyncMock()
+    trigger_result = MagicMock()
+    trigger_result.scalar_one_or_none.return_value = trigger
+    dedup_result = MagicMock()
+    dedup_result.scalar_one_or_none.return_value = MagicMock() if dedup_exists else None
+    generic = MagicMock()
+
+    async def _execute(stmt: Any, *args: Any, **kwargs: Any) -> Any:
+        statement = str(stmt)
+        if "FROM triggers" in statement:
+            return trigger_result
+        if "FROM webhook_dedup_hashes" in statement and statement.lstrip().upper().startswith("SELECT"):
+            return dedup_result
+        return generic
+
+    session.execute = _execute
+    session.add = MagicMock()
+    session.flush = AsyncMock()
+    nested = AsyncMock()
+    nested.__aenter__ = AsyncMock(return_value=None)
+    nested.__aexit__ = AsyncMock(return_value=False)
+    session.begin_nested = MagicMock(return_value=nested)
+    return session
+
+
+def _added_events(session: AsyncMock) -> list[TriggerEvent]:
+    return [call.args[0] for call in session.add.call_args_list if isinstance(call.args[0], TriggerEvent)]
+
+
+class _Delivery:
+    """One signed tracker delivery for a provider."""
+
+    def __init__(self, provider: str, body: bytes, headers: dict[str, str], payload: dict[str, Any], ticket: str, kind: str) -> None:
+        self.provider = provider
+        self.body = body
+        self.headers = headers
+        self.payload = payload
+        self.ticket = ticket
+        self.kind = kind
+
+
+def _github_delivery(*, action: str = "opened", number: int = 42) -> _Delivery:
+    body = f'{{"action":"{action}","issue":{{"number":{number}}}}}'.encode()
+    return _Delivery(
+        provider="github",
+        body=body,
+        headers={
+            "x-github-event": "issues",
+            "x-github-delivery": "delivery-gh-1",
+            "x-hub-signature-256": _sign_prefixed(body),
+        },
+        payload={
+            "action": action,
+            "issue": {"number": number, "title": "Bug", "html_url": "https://github.com/acme/repo/issues/42"},
+            "repository": {"full_name": "acme/repo"},
+        },
+        ticket="acme/repo#42",
+        kind="github_issue",
+    )
+
+
+def _linear_delivery(*, action: str = "update") -> _Delivery:
+    body = f'{{"type":"Issue","action":"{action}","data":{{"identifier":"far 123"}}}}'.encode()
+    return _Delivery(
+        provider="linear",
+        body=body,
+        headers={"linear-delivery": "delivery-linear-1", "linear-signature": _sign_bare(body)},
+        payload={"type": "Issue", "action": action, "data": {"identifier": "far 123", "state": {"name": "Todo"}}},
+        ticket="FAR-123",
+        kind="linear",
+    )
+
+
+def _jira_delivery() -> _Delivery:
+    body = b'{"webhookEvent":"jira:issue_created"}'
+    return _Delivery(
+        provider="jira",
+        body=body,
+        headers={"x-atlassian-webhook-identifier": "delivery-jira-1", "x-hub-signature": _sign_prefixed(body)},
+        payload={"webhookEvent": "jira:issue_created", "issue": {"key": "proj-9"}},
+        ticket="PROJ-9",
+        kind="jira",
+    )
+
+
+_DELIVERIES = [_github_delivery(), _linear_delivery(), _jira_delivery()]
+
+
+async def _call(
+    engine: TriggerEngine,
+    session: AsyncMock,
+    trigger: MagicMock,
+    delivery: _Delivery,
+    *,
+    provider: str | None = None,
+) -> tuple[Any, TriggerEvent, dict[str, Any]]:
+    return await engine.handle_tracker_event(
+        session,
+        trigger_id=trigger.id,
+        org_id=_ORG_ID,
+        provider=provider if provider is not None else delivery.provider,
+        headers=delivery.headers,
+        raw_body=delivery.body,
+        raw_payload=delivery.payload,
+        snapshot_id=_SNAPSHOT_ID,
+    )
+
+
+@contextmanager
+def _patched_engine(create_run: AsyncMock) -> Iterator[None]:
+    """Patch the run-admission seams so the test exercises only the tracker logic."""
+    with (
+        patch.object(TriggerEngine, "_acquire_trigger_lock", new=AsyncMock()),
+        patch.object(TriggerEngine, "_release_trigger_lock", new=AsyncMock()),
+        patch.object(TriggerEngine, "_enforce_concurrency_limit", new=AsyncMock()),
+        patch.object(TriggerEngine, "_resolve_webhook_hmac_secret", new=AsyncMock(return_value=_SECRET)),
+        patch("farna.core.trigger_engine.create_run", new=create_run),
+    ):
+        yield
+
+
+@pytest.mark.parametrize("delivery", _DELIVERIES, ids=[d.provider for d in _DELIVERIES])
+async def test_each_provider_starts_a_run_with_ticket_and_ref(delivery: _Delivery) -> None:
+    trigger = _make_trigger(delivery.provider)
+    session = _make_session(trigger)
+    run = MagicMock()
+    run.id = uuid.uuid4()
+    create_run = AsyncMock(return_value=run)
+
+    with _patched_engine(create_run):
+        result_run, event, input_payload = await _call(TriggerEngine(), session, trigger, delivery)
+
+    assert result_run is run
+    kwargs = create_run.await_args.kwargs
+    assert kwargs["trigger_type"] == "webhook"
+    assert kwargs["trigger_id"] == trigger.id
+    assert kwargs["pipeline_id"] == trigger.pipeline_id
+    assert kwargs["input_payload"]["ticket_id"] == delivery.ticket
+    assert kwargs["work_item_refs"] == [{"kind": delivery.kind, "ref": delivery.ticket, "source": "derived"}]
+    assert kwargs["work_item_id"] == canonical_work_item_id(_ORG_ID, delivery.kind, delivery.ticket)
+    assert input_payload["tracker_event"]["provider"] == delivery.provider
+
+    assert event.validation_result == "accepted"
+    assert event.trigger_type == "webhook"
+    assert event.run_id == run.id
+
+    events = _added_events(session)
+    assert len(events) == 1
+    assert events[0].validation_result == "accepted"
+    assert trigger.last_fired_at is not None
+
+
+async def test_replayed_delivery_is_deduplicated_not_run() -> None:
+    delivery = _github_delivery()
+    trigger = _make_trigger("github")
+    session = _make_session(trigger, dedup_exists=True)
+    create_run = AsyncMock()
+
+    with _patched_engine(create_run), pytest.raises(DuplicateWebhookError):
+        await _call(TriggerEngine(), session, trigger, delivery)
+
+    create_run.assert_not_awaited()
+    events = _added_events(session)
+    assert len(events) == 1
+    assert events[0].validation_result == "deduplicated"
+    assert events[0].trigger_type == "webhook"
+
+
+async def test_unauthenticated_delivery_is_refused_and_recorded() -> None:
+    delivery = _github_delivery()
+    delivery.headers.pop("x-hub-signature-256")
+    trigger = _make_trigger("github")
+    session = _make_session(trigger)
+    create_run = AsyncMock()
+
+    with _patched_engine(create_run), pytest.raises(TrackerAuthError):
+        await _call(TriggerEngine(), session, trigger, delivery)
+
+    create_run.assert_not_awaited()
+    events = _added_events(session)
+    assert len(events) == 1
+    assert events[0].validation_result == "hmac_failed"
+    assert events[0].error_detail
+
+
+async def test_non_actionable_event_is_refused_and_recorded() -> None:
+    delivery = _github_delivery(action="closed")
+    trigger = _make_trigger("github")
+    session = _make_session(trigger)
+    create_run = AsyncMock()
+
+    with _patched_engine(create_run), pytest.raises(TrackerEventNotActionableError):
+        await _call(TriggerEngine(), session, trigger, delivery)
+
+    create_run.assert_not_awaited()
+    events = _added_events(session)
+    assert len(events) == 1
+    assert events[0].validation_result == "event_type_not_accepted"
+
+
+async def test_unparseable_event_is_refused_and_recorded() -> None:
+    delivery = _github_delivery()
+    delivery.payload = {"action": "opened", "issue": {}, "repository": {"full_name": "acme/repo"}}
+    trigger = _make_trigger("github")
+    session = _make_session(trigger)
+    create_run = AsyncMock()
+
+    with _patched_engine(create_run), pytest.raises(TrackerPayloadError):
+        await _call(TriggerEngine(), session, trigger, delivery)
+
+    create_run.assert_not_awaited()
+    events = _added_events(session)
+    assert len(events) == 1
+    assert events[0].validation_result == "parse_failed"
+
+
+async def test_provider_mismatch_is_refused_and_recorded() -> None:
+    delivery = _github_delivery()
+    trigger = _make_trigger("linear")
+    session = _make_session(trigger)
+    create_run = AsyncMock()
+
+    with _patched_engine(create_run), pytest.raises(TrackerEventNotActionableError):
+        await _call(TriggerEngine(), session, trigger, delivery, provider="github")
+
+    create_run.assert_not_awaited()
+    events = _added_events(session)
+    assert len(events) == 1
+    assert events[0].validation_result == "event_type_not_accepted"
+
+
+async def test_trigger_without_tracker_provider_is_refused_and_recorded() -> None:
+    delivery = _linear_delivery()
+    trigger = _make_trigger(None)
+    session = _make_session(trigger)
+    create_run = AsyncMock()
+
+    with _patched_engine(create_run), pytest.raises(TrackerEventNotActionableError):
+        await _call(TriggerEngine(), session, trigger, delivery)
+
+    create_run.assert_not_awaited()
+    events = _added_events(session)
+    assert len(events) == 1
+    assert events[0].validation_result == "event_type_not_accepted"

@@ -22,6 +22,7 @@ from dataclasses import dataclass
 from typing import Any, Literal, NoReturn
 
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request, status
+from pydantic import BaseModel
 from sqlalchemy import select
 from sqlalchemy.exc import ProgrammingError, SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker
@@ -92,6 +93,7 @@ from farna.core.trigger_engine import (  # noqa: F401
     verify_timestamp,
 )
 from farna.core.trigger_engine.pre_guardrail import GuardrailBlockedAtIntakeError
+from farna.core.trigger_engine.tracker_intake import TrackerIntakeError
 from farna.core.trigger_secrets import resolve_trigger_secret_scoped
 from farna.db.crud import pipeline_snapshot
 from farna.db.crud.trigger import load_trigger_and_org_global
@@ -107,6 +109,11 @@ _CODE_WEBHOOKS_RECEIVE_WEBHOOK = "webhooks.receive_webhook"
 _CODE_WEBHOOKS_REPLAY_WEBHOOK = "webhooks.replay_webhook"
 
 _CODE_WEBHOOKS_CLEANUP_EXPIRED = "webhooks.cleanup_expired"
+
+# FAR-2960: the tracker-event intake route. Records a distinct audit event and
+# uses a distinct log scope from the generic webhook route so the two intake
+# paths are separable in the logs and the event log.
+_CODE_TRACKER_RECEIVE = "webhooks.receive_tracker_event"
 
 # FAR-1034 handled-no-op ack. Deliberately a 2xx "handled" message, never a
 # "rejected" 4xx: the delivery was suppressed, not rejected, so a retry-on-4xx
@@ -1557,6 +1564,286 @@ async def receive_webhook(
         ci_failure_coalesced=state.ci_failure_coalesced,
         event_not_accepted=state.event_not_accepted,
     )
+
+
+# ---------------------------------------------------------------------------
+# Tracker event intake (FAR-2960)
+# ---------------------------------------------------------------------------
+
+
+class TrackerIntakeResponse(BaseModel):
+    """Outcome of a tracker event intake.
+
+    ``run_id`` is set only when a run was created (``status="accepted"``). A
+    replayed delivery answers ``status="duplicate"`` with no run, and a paused
+    org answers ``status="paused"`` with no run.
+    """
+
+    run_id: uuid.UUID | None = None
+    status: str
+
+
+@dataclass
+class _TrackerState:
+    """Per-delivery state shared between the intake helper and the route."""
+
+    trigger: Trigger | None = None
+    org_id: uuid.UUID | None = None
+    run: Any = None
+    refusal: TrackerIntakeError | None = None
+    duplicate: bool = False
+    paused_ack: dict[str, Any] | None = None
+
+
+async def _record_tracker_refusal(
+    exc: ConcurrentRunLimitError | PipelineBackpressureError | PipelineRateLimitError,
+    *,
+    trigger_id: uuid.UUID,
+    org_id: uuid.UUID | None,
+    raw_body: bytes,
+    raw_payload: dict[str, Any],
+) -> None:
+    """Re-record a tracker delivery refused at run admission (post-unwind).
+
+    Mirrors the generic webhook route's refused-delivery re-record: the engine's
+    in-transaction refusal write rolls back with the unwinding request, so the
+    refusal is re-recorded here in a fresh transaction. Never raises past the
+    recorder.
+    """
+    if org_id is None:
+        return
+    if isinstance(exc, ConcurrentRunLimitError):
+        await _record_rejected_delivery(
+            kind="concurrency",
+            trigger_id=trigger_id,
+            org_id=org_id,
+            raw_body=raw_body,
+            raw_payload=raw_payload,
+        )
+        return
+    if isinstance(exc, PipelineRateLimitError):
+        await _record_rejected_delivery(
+            kind="rate_limited",
+            trigger_id=trigger_id,
+            org_id=org_id,
+            raw_body=raw_body,
+            raw_payload=raw_payload,
+        )
+        return
+    await _record_rejected_delivery(
+        kind="backpressure",
+        trigger_id=trigger_id,
+        org_id=org_id,
+        raw_body=raw_body,
+        raw_payload=raw_payload,
+        reason=exc.reason,
+    )
+
+
+async def _receive_tracker_intake(
+    *,
+    session: AsyncSession,
+    system_session: AsyncSession,
+    principal: TenantPrincipal | None,
+    trigger_id: uuid.UUID,
+    provider: str,
+    request: Request,
+    raw_body: bytes,
+    raw_payload: dict[str, Any],
+    headers: dict[str, str],
+    state: _TrackerState,
+) -> None:
+    """The tracker route's in-transaction intake (bootstrap → engine).
+
+    The engine authenticates and maps the delivery and writes every refusal
+    event inside this transaction. The three refusal families the route must
+    commit — paused org, unauthenticated / unparseable / non-actionable event,
+    and a replayed delivery — are caught HERE (not in the route) so the
+    transaction commits the recorded event; the route then answers after the
+    block.
+    """
+    trigger, org_id = await load_trigger_and_org_global(system_session, trigger_id, principal.organisation_id if principal else None)
+    state.trigger = trigger
+    state.org_id = org_id
+    _bind_webhook_org_context(request, org_id)
+    await set_rls_org(session, org_id)
+    if principal is not None:
+        await set_rls_user_context(session, principal.account_id, principal.org_role)
+        await enforce_run_start_team_gate(session, principal, trigger.pipeline_id)
+    await set_rls_execution_context(session)
+
+    try:
+        if trigger.active:
+            await ensure_triggers_resumable(session, org_id, trigger_id=trigger_id, trigger_type="webhook")
+        snapshot = await pipeline_snapshot.create_snapshot_from_live_graph(session, pipeline_id=trigger.pipeline_id, account_id=None)
+        if snapshot is None:
+            raise HTTPException(
+                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+                detail="Failed to create pipeline snapshot for tracker trigger",
+            )
+        state.run, _event, _payload = await _trigger_engine.handle_tracker_event(
+            session,
+            trigger_id=trigger_id,
+            org_id=org_id,
+            provider=provider,
+            headers=headers,
+            raw_body=raw_body,
+            raw_payload=raw_payload,
+            snapshot_id=snapshot.id,
+        )
+    except TriggersPausedError:
+        await write_paused_trigger_event(
+            session,
+            trigger=trigger,
+            trigger_id=trigger_id,
+            org_id=org_id,
+            raw_body=raw_body,
+            trigger_type="webhook",
+            log_scope=_CODE_TRACKER_RECEIVE,
+        )
+        state.paused_ack = {"run_id": None, "status": "paused"}
+    except DuplicateWebhookError:
+        # The engine wrote the ``deduplicated`` event in this transaction;
+        # catching here commits it, then the route answers ``duplicate``.
+        state.duplicate = True
+    except TrackerIntakeError as exc:
+        # The engine wrote the refusal event (hmac_failed / parse_failed /
+        # event_type_not_accepted) with its reason in this transaction.
+        state.refusal = exc
+
+
+@router.post(
+    "/{trigger_id}/tracker/{provider}",
+    status_code=status.HTTP_202_ACCEPTED,
+    response_model=TrackerIntakeResponse,
+    dependencies=[Depends(audited_system("tracker_event_received", "trigger", actor_source="unauthenticated"))],
+    responses={
+        400: {"description": "Unparseable or non-actionable tracker event"},
+        401: {"description": "Tracker signature or secret verification failed"},
+        404: {"description": "Not Found"},
+        409: {"description": "Pipeline not runnable"},
+        422: {"description": "Unprocessable Entity"},
+        429: {"description": "Too Many Requests"},
+        500: {"description": "Internal Server Error"},
+        501: {"description": "Not Implemented"},
+        503: {"description": "Service Unavailable"},
+    },
+)
+@handle_db_errors(_CODE_TRACKER_RECEIVE)
+async def receive_tracker_event(
+    trigger_id: uuid.UUID,
+    provider: str,
+    request: Request,
+    background_tasks: BackgroundTasks,
+    session: AsyncSession = Depends(get_db_session),
+    system_session: AsyncSession = Depends(get_system_db_session),
+    principal: TenantPrincipal | None = Depends(get_current_tenant_user_optional),
+    _engine: AsyncEngine = Depends(_get_engine),
+) -> TrackerIntakeResponse:
+    """Receive a Linear, Jira or GitHub Issues tracker event and start a run.
+
+    The trigger is a ``webhook`` trigger whose ``config_json`` declares a
+    ``tracker_provider`` (``linear`` / ``jira`` / ``github``) and an
+    ``hmac_secret`` holding the provider's webhook signing secret (or a shared
+    secret for the Farna Control scheme). The provider in the path must match
+    the trigger's configured provider.
+
+    The event is mapped to a canonical ticket id and work-item ref, the
+    provider delivery id is deduplicated (a replayed delivery answers
+    ``duplicate`` and does not run twice), and a run is created carrying the
+    ticket id as its input contract plus the provider event (``tracker_event``).
+    An unauthenticated, unparseable or non-actionable event is refused with its
+    reason recorded on the trigger event log.
+
+    Optional ``config_json`` keys: ``tracker_actions`` (an actionable-action
+    allowlist), ``tracker_states`` (an issue-state allowlist, e.g. a "ready"
+    state), and ``tracker_mapping`` (per-field dotted-path overrides).
+
+    Returns 202 on accept, duplicate and paused; 400 on an unparseable or
+    non-actionable event; 401 on an authentication failure.
+    """
+    raw_body = await request.body()
+    raw_payload = await _parse_webhook_body(request)
+    _require_system_engine(_CODE_TRACKER_RECEIVE)
+    headers = dict(request.headers.items())
+    state = _TrackerState()
+
+    try:
+        async with session.begin():
+            await _receive_tracker_intake(
+                session=session,
+                system_session=system_session,
+                principal=principal,
+                trigger_id=trigger_id,
+                provider=provider,
+                request=request,
+                raw_body=raw_body,
+                raw_payload=raw_payload,
+                headers=headers,
+                state=state,
+            )
+    except (TriggerNotFoundError, TriggerInactiveError, TriggerConfigInvalidError) as exc:
+        _raise_intake_http_error(exc, trigger_id=trigger_id, code=_CODE_TRACKER_RECEIVE)
+    except (ConcurrentRunLimitError, PipelineBackpressureError, PipelineRateLimitError) as exc:
+        await _record_tracker_refusal(
+            exc,
+            trigger_id=trigger_id,
+            org_id=state.org_id,
+            raw_body=raw_body,
+            raw_payload=raw_payload,
+        )
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail="Tracker delivery refused (concurrency, backpressure or rate limit); retry later",
+            headers={"Retry-After": "5"},
+        ) from exc
+    except PipelineNotRunnableError as exc:
+        raise pipeline_not_runnable_http(exc) from None
+    except SnapshotLockNotAvailableError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Pipeline snapshot lock unavailable — retry the tracker delivery",
+        ) from exc
+    except TriggerBusyError as exc:
+        if state.org_id is not None:
+            await record_busy_delivery(
+                trigger_id=trigger_id,
+                org_id=state.org_id,
+                trigger_type="webhook",
+                payload_hash=sha256_hex(raw_body),
+                raw_body=raw_body,
+                raw_payload=raw_payload,
+            )
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail="Pipeline busy - delivery not accepted; retry",
+            headers={"Retry-After": "5"},
+        ) from exc
+    except HTTPException:
+        raise
+    except Exception as exc:
+        _log.exception(_CODE_TRACKER_RECEIVE)
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=MSG_INTERNAL_SERVER_ERROR,
+        ) from exc
+
+    if state.paused_ack is not None:
+        return TrackerIntakeResponse(run_id=None, status="paused")
+    if state.refusal is not None:
+        raise HTTPException(status_code=state.refusal.status_code, detail=state.refusal.reason)
+    if state.duplicate:
+        return TrackerIntakeResponse(run_id=None, status="duplicate")
+
+    if state.run is None:
+        # Unreachable by construction (the intake sets run or a refusal /
+        # duplicate / paused outcome). Fail loud rather than a false accept.
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="Tracker intake produced no run and no recorded outcome",
+        )
+    background_tasks.add_task(_dispatch_webhook_run, str(state.run.id), str(state.org_id))
+    return TrackerIntakeResponse(run_id=state.run.id, status="accepted")
 
 
 # FAR-1472 exemption (kept in audit_coverage_baseline.txt): same gap as

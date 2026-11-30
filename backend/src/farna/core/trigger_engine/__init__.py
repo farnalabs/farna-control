@@ -58,6 +58,7 @@ import json
 import logging
 import time
 import uuid
+from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any, NoReturn
@@ -82,11 +83,20 @@ from farna.core.run_admission import (
     evaluate_backpressure,
     has_in_flight_ci_failure_run,
 )
+from farna.core.trigger_engine.tracker_intake import (
+    TRACKER_DEDUP_TTL_SECONDS,
+    TRACKER_PROVIDERS,
+    TrackerEvent,
+    TrackerEventNotActionableError,
+    TrackerIntakeError,
+    authenticate_tracker_delivery,
+    map_tracker_event,
+)
 from farna.db.crud.pipeline_snapshot_versioning import (
     resolve_snapshot_for_channel,
 )
 from farna.db.crud.run import WorkItemRefsRequiredError, coalesce_pending_run, create_run
-from farna.db.lifecycle_refs import _RESERVED_INPUT_PAYLOAD_KEYS
+from farna.db.lifecycle_refs import _RESERVED_INPUT_PAYLOAD_KEYS, canonical_work_item_id
 from farna.db.models.connector_instance import ConnectorInstance
 from farna.db.models.run import Run
 from farna.db.models.trigger import Trigger
@@ -1096,6 +1106,181 @@ class TriggerEngine:
         finally:
             await self._release_trigger_lock(session, trigger_id)
 
+    async def handle_tracker_event(
+        self,
+        session: AsyncSession,
+        *,
+        trigger_id: uuid.UUID,
+        org_id: uuid.UUID,
+        provider: str,
+        headers: Mapping[str, str],
+        raw_body: bytes,
+        raw_payload: dict[str, Any],
+        snapshot_id: uuid.UUID,
+    ) -> tuple[Run, TriggerEvent, dict[str, Any]]:
+        """Validate a tracker delivery and start a run with its ticket id (FAR-2960).
+
+        The delivery is authenticated against the trigger's shared secret, mapped
+        to a canonical ticket id + work-item ref by the tracker intake adapter
+        (``tracker_intake``), and deduplicated on the provider delivery id before
+        a run is created. Every refusal — authentication, mapping, a
+        non-actionable event, or a replayed delivery — is recorded as a
+        ``webhook`` TriggerEvent (the trigger's own type, so the event-log
+        CHECK vocabulary is unchanged) carrying the reason, then raised as a
+        typed error so the route can answer and commit the record.
+
+        The created run carries ``trigger_type="webhook"`` and the trigger id
+        (the trigger's ``config_json.tracker_provider`` names the provider), its
+        ``work_item_refs`` is the canonical ticket, and its ``input_payload``
+        says which provider event supplied it (``tracker_event``). The
+        ``work_item_id`` anchor is the ticket's canonical journey id, so every
+        run for the same ticket chains together.
+
+        Raises ``TrackerIntakeError`` (auth / payload / non-actionable),
+        ``DuplicateWebhookError`` (replayed delivery) and the run-admission
+        errors ``create_run`` raises. The caller must have set the RLS context and
+        catch the typed errors inside its transaction so the recorded events
+        commit with the refusal.
+        """
+        await self._acquire_trigger_lock(session, trigger_id)
+        try:
+            trigger = await self._load_trigger(session, trigger_id, org_id)
+            cfg: dict[str, Any] = trigger.config_json or {}
+            raw_payload_hash = sha256_hex(raw_body)
+
+            configured_provider = str(cfg.get("tracker_provider") or "").strip().lower()
+            if configured_provider not in TRACKER_PROVIDERS:
+                reason = "trigger is not configured with a supported tracker_provider"
+                await self._log_tracker_refusal(
+                    session,
+                    trigger=trigger,
+                    org_id=org_id,
+                    payload_hash=raw_payload_hash,
+                    result="event_type_not_accepted",
+                    reason=reason,
+                )
+                raise TrackerEventNotActionableError(reason)
+            if configured_provider != provider.strip().lower():
+                reason = f"trigger is configured for tracker provider {configured_provider!r}, delivery arrived for {provider!r}"
+                await self._log_tracker_refusal(
+                    session,
+                    trigger=trigger,
+                    org_id=org_id,
+                    payload_hash=raw_payload_hash,
+                    result="event_type_not_accepted",
+                    reason=reason,
+                )
+                raise TrackerEventNotActionableError(reason)
+
+            secret = await self._resolve_webhook_hmac_secret(
+                session,
+                trigger_id=trigger_id,
+                org_id=org_id,
+                cfg=cfg,
+            )
+            try:
+                authenticate_tracker_delivery(
+                    provider=configured_provider,
+                    secret=secret,
+                    headers=headers,
+                    raw_body=raw_body,
+                )
+                tracker_event: TrackerEvent = map_tracker_event(
+                    provider=configured_provider,
+                    config=cfg,
+                    headers=headers,
+                    raw_body=raw_body,
+                    raw_payload=raw_payload,
+                )
+            except TrackerIntakeError as exc:
+                # The adapter's refusal is recorded with its own vocabulary value
+                # (hmac_failed / parse_failed / event_type_not_accepted), then
+                # re-raised for the route to answer after the transaction commits.
+                await self._log_tracker_refusal(
+                    session,
+                    trigger=trigger,
+                    org_id=org_id,
+                    payload_hash=raw_payload_hash,
+                    result=exc.validation_result,
+                    reason=exc.reason,
+                )
+                raise
+
+            is_new = await self._try_insert_dedup(
+                session,
+                trigger_id,
+                org_id,
+                tracker_event.dedup_key,
+                ttl_seconds=TRACKER_DEDUP_TTL_SECONDS,
+            )
+            if not is_new:
+                reason = f"tracker delivery {tracker_event.delivery_id!r} was already processed"
+                await self._log_tracker_refusal(
+                    session,
+                    trigger=trigger,
+                    org_id=org_id,
+                    payload_hash=tracker_event.raw_payload_hash,
+                    result="deduplicated",
+                    reason=reason,
+                )
+                raise DuplicateWebhookError(tracker_event.dedup_key)
+
+            await self._enforce_concurrency_limit(
+                session,
+                trigger=trigger,
+                org_id=org_id,
+                dedup_hash=tracker_event.raw_payload_hash,
+                trigger_id=trigger_id,
+            )
+
+            refs = [{"kind": tracker_event.ref_kind, "ref": tracker_event.work_item_ref, "source": "derived"}]
+            work_item_id = canonical_work_item_id(org_id, tracker_event.ref_kind, tracker_event.work_item_ref)
+            try:
+                run = await create_run(
+                    session,
+                    org_id=org_id,
+                    pipeline_id=trigger.pipeline_id,
+                    snapshot_id=snapshot_id,
+                    trigger_type="webhook",
+                    input_payload=tracker_event.input_payload,
+                    trigger_id=trigger.id,
+                    work_item_refs=refs,
+                    work_item_id=work_item_id,
+                )
+            except WorkItemRefsRequiredError as exc:
+                # Tracker intake always supplies the ticket ref, so this is a
+                # defensive mapping rather than an expected path.
+                await self._log_tracker_refusal(
+                    session,
+                    trigger=trigger,
+                    org_id=org_id,
+                    payload_hash=tracker_event.raw_payload_hash,
+                    result="required_refs_missing",
+                    reason=str(exc),
+                )
+                raise WorkItemRefsRequiredHTTPError(trigger.pipeline_id) from exc
+
+            trigger_event = await self._log_event(
+                session,
+                trigger=trigger,
+                org_id=org_id,
+                payload_hash=tracker_event.raw_payload_hash,
+                result="accepted",
+                run_id=run.id,
+                trigger_type="webhook",
+            )
+            trigger.last_fired_at = datetime.now(UTC)
+            _log.info(
+                "Tracker event accepted for trigger %s (%s %s) → run %s",
+                trigger.id,
+                configured_provider,
+                tracker_event.provider_event_type,
+                run.id,
+            )
+            return run, trigger_event, tracker_event.input_payload
+        finally:
+            await self._release_trigger_lock(session, trigger_id)
+
     async def replay_event(
         self,
         session: AsyncSession,
@@ -1698,6 +1883,36 @@ class TriggerEngine:
         session.add(event)
         await session.flush()
         return event
+
+    async def _log_tracker_refusal(
+        self,
+        session: AsyncSession,
+        *,
+        trigger: Trigger,
+        org_id: uuid.UUID,
+        payload_hash: str,
+        result: str,
+        reason: str,
+    ) -> TriggerEvent:
+        """Record a refused tracker delivery as a ``webhook`` TriggerEvent.
+
+        Every tracker refusal — authentication, unparseable payload,
+        non-actionable event, or a replayed delivery — is persisted with its
+        reason so it is visible in the event log rather than dropped. The
+        ``trigger_type`` is the trigger's own channel (``webhook``), which the
+        ``ck_trigger_events_trigger_type`` CHECK vocabulary admits; provider
+        provenance is recorded on the run's ``tracker_event`` input block. The
+        ``error_detail`` column is bounded to 2000 characters by the model.
+        """
+        return await self._log_event(
+            session,
+            trigger=trigger,
+            org_id=org_id,
+            payload_hash=payload_hash,
+            result=result,
+            error_detail=reason[:2000],
+            trigger_type="webhook",
+        )
 
     async def _enforce_event_acceptance(
         self,
