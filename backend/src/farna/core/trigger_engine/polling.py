@@ -19,7 +19,7 @@ from typing import Any
 
 import jmespath
 import jmespath.exceptions
-from sqlalchemy import func, select, text, update
+from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from farna.connectors.base import (
@@ -31,6 +31,7 @@ from farna.connectors.base import (
 from farna.core.run_admission import (
     count_trigger_slot_occupancy,
 )
+from farna.db.background import apply_background_grant
 from farna.db.models.run import Run
 from farna.db.models.trigger import Trigger
 
@@ -415,21 +416,20 @@ async def _update_next_fire_no_last(session: AsyncSession, trigger: Trigger) -> 
 
 
 # ---------------------------------------------------------------------------
-# RLS + helpers (standalone copies, same pattern as cron_helpers.py)
+# RLS + helpers (the grant itself delegates to db.background)
 # ---------------------------------------------------------------------------
 
 
 async def _set_rls_org(session: AsyncSession, org_id: uuid.UUID) -> None:
-    """Set org-scoped RLS context for a polling-trigger transaction."""
-    dialect = session.get_bind().dialect.name
-    if dialect == "postgresql":
-        await session.execute(
-            text("SELECT set_config('app.organisation_id', :val, true)"),
-            {"val": str(org_id)},
-        )
-        await session.execute(text("SELECT set_config('app.execution_context', 'true', true)"))
-    else:
-        session.info["org_id"] = org_id
+    """Apply the background grant to a polling lane's open transaction.
+
+    Thin alias for :func:`farna.db.background.apply_background_grant`, the one
+    definition of the grant (org, then ``app.execution_context``, plus the
+    ``session.info`` markers the non-production ``db.rls_tripwire`` reads).
+    The polling lane receives an already-open session, so it applies the grant
+    rather than acquiring one; the name is kept for callers and tests.
+    """
+    await apply_background_grant(session, org_id)
 
 
 async def _count_active_runs(session: AsyncSession, trigger_id: uuid.UUID) -> int:
