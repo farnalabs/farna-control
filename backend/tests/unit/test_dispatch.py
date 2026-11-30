@@ -1338,6 +1338,13 @@ class _F6aMockSession:
     def begin(self) -> _F6aMockBegin:
         return self.begin_cm
 
+    def in_transaction(self) -> bool:
+        # The reconcile row loop runs inside an open transaction, and
+        # ``_set_rls_org`` now delegates to ``farna.db.background.apply_background_grant``
+        # (-> ``set_rls_org`` -> ``_ensure_active_transaction``), which rejects a
+        # session that reports no active transaction. Mirror AsyncSession here.
+        return True
+
     def get_bind(self) -> Any:
         return self._get_bind()
 
