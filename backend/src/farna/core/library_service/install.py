@@ -302,6 +302,25 @@ def _validate_cron_expression(expression: str, *, name: str) -> None:
         raise CollectionInstallError(f"trigger '{name}' declares an invalid cron_expression '{expression}'")
 
 
+def _optional_str(value: Any) -> str | None:
+    """Return *value* when it is a string, else ``None``."""
+    return value if isinstance(value, str) else None
+
+
+def _validate_trigger_schedule(*, trigger_type: str, cron_expression: Any, daily_spend_limit: Any, owner: str, name: str) -> None:
+    """Refuse a cron trigger with no valid expression or an ongoing trigger with no spend limit.
+
+    Split out of :func:`_normalise_trigger_declaration` to keep that function's
+    cognitive complexity within the SonarQube limit; the rules are unchanged.
+    """
+    if trigger_type == "cron":
+        if not isinstance(cron_expression, str) or not cron_expression.strip():
+            raise CollectionInstallError(f"cron trigger '{name}' of '{owner}' must declare a cron_expression")
+        _validate_cron_expression(cron_expression, name=name)
+    if trigger_type == "ongoing" and daily_spend_limit is None:
+        raise CollectionInstallError(f"ongoing trigger '{name}' of '{owner}' must declare a daily_spend_limit")
+
+
 def _normalise_trigger_declaration(declaration: dict[str, Any], *, owner: str, seen_names: set[str]) -> dict[str, Any]:
     """Validate one portable declaration and return keyword args for ``Trigger``.
 
@@ -337,13 +356,14 @@ def _normalise_trigger_declaration(declaration: dict[str, Any], *, owner: str, s
 
     cron_expression = declaration.get("cron_expression")
     cron_timezone = declaration.get("cron_timezone")
-    if trigger_type == "cron":
-        if not isinstance(cron_expression, str) or not cron_expression.strip():
-            raise CollectionInstallError(f"cron trigger '{name}' of '{owner}' must declare a cron_expression")
-        _validate_cron_expression(cron_expression, name=name)
     daily_spend_limit = declaration.get("daily_spend_limit")
-    if trigger_type == "ongoing" and daily_spend_limit is None:
-        raise CollectionInstallError(f"ongoing trigger '{name}' of '{owner}' must declare a daily_spend_limit")
+    _validate_trigger_schedule(
+        trigger_type=trigger_type,
+        cron_expression=cron_expression,
+        daily_spend_limit=daily_spend_limit,
+        owner=owner,
+        name=name,
+    )
 
     return {
         "name": name,
@@ -351,8 +371,8 @@ def _normalise_trigger_declaration(declaration: dict[str, Any], *, owner: str, s
         "active": active,
         "max_concurrent_runs": max_concurrent_runs,
         "config_json": config_json,
-        "cron_expression": cron_expression if isinstance(cron_expression, str) else None,
-        "cron_timezone": cron_timezone if isinstance(cron_timezone, str) else None,
+        "cron_expression": _optional_str(cron_expression),
+        "cron_timezone": _optional_str(cron_timezone),
         "daily_spend_limit": daily_spend_limit,
     }
 

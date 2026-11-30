@@ -83,6 +83,10 @@ class TestNormaliseTriggerDeclaration:
         with pytest.raises(CollectionInstallError, match="must declare a cron_expression"):
             _normalise_trigger_declaration({"name": "X", "trigger_type": "cron"}, owner="Tpl", seen_names=set())
 
+    def test_blank_cron_expression_refused(self) -> None:
+        with pytest.raises(CollectionInstallError, match="must declare a cron_expression"):
+            _normalise_trigger_declaration(_cron({"cron_expression": "   "}), owner="Tpl", seen_names=set())
+
     def test_invalid_cron_expression_refused(self) -> None:
         with pytest.raises(CollectionInstallError, match="invalid cron_expression"):
             _normalise_trigger_declaration(_cron({"cron_expression": "not a cron"}), owner="Tpl", seen_names=set())
@@ -90,6 +94,12 @@ class TestNormaliseTriggerDeclaration:
     def test_ongoing_without_spend_limit_refused(self) -> None:
         with pytest.raises(CollectionInstallError, match="daily_spend_limit"):
             _normalise_trigger_declaration({"name": "Daemon", "trigger_type": "ongoing"}, owner="Tpl", seen_names=set())
+
+    def test_ongoing_with_spend_limit_is_preserved(self) -> None:
+        fields = _normalise_trigger_declaration({"name": "Daemon", "trigger_type": "ongoing", "daily_spend_limit": 5.0}, owner="Tpl", seen_names=set())
+        assert fields["trigger_type"] == "ongoing"
+        assert fields["daily_spend_limit"] == 5.0
+        assert fields["cron_expression"] is None
 
     def test_non_object_config_refused(self) -> None:
         with pytest.raises(CollectionInstallError, match="non-object 'config_json'"):
