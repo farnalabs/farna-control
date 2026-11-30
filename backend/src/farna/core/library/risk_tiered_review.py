@@ -52,6 +52,9 @@ from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
+#: Author recorded on every library primitive this module ships.
+AUTHOR = "Farna Control"
+
 # ---------------------------------------------------------------------------
 # Tier vocabulary
 # ---------------------------------------------------------------------------
@@ -764,7 +767,7 @@ RISK_CLASSIFIER_AGENT: dict[str, Any] = {
     "output_schema": SCHEMA_SLUG,
     "tags": ["classification", "review", "risk", "routing", "library"],
     "version": "1.0.0",
-    "author": "Farna Control",
+    "author": AUTHOR,
 }
 
 REVIEWER_AGENTS: dict[str, dict[str, Any]] = {
@@ -776,7 +779,7 @@ REVIEWER_AGENTS: dict[str, dict[str, Any]] = {
         "prompt_template": _reviewer_prompt(TIER_LIGHT),
         "tags": ["review", "reviewer", "light", "library"],
         "version": "1.0.0",
-        "author": "Farna Control",
+        "author": AUTHOR,
     },
     TIER_STANDARD: {
         "name": "Standard Reviewer",
@@ -786,7 +789,7 @@ REVIEWER_AGENTS: dict[str, dict[str, Any]] = {
         "prompt_template": _reviewer_prompt(TIER_STANDARD),
         "tags": ["review", "reviewer", "standard", "library"],
         "version": "1.0.0",
-        "author": "Farna Control",
+        "author": AUTHOR,
     },
     TIER_DEEP: {
         "name": "Deep Reviewer",
@@ -796,7 +799,7 @@ REVIEWER_AGENTS: dict[str, dict[str, Any]] = {
         "prompt_template": _reviewer_prompt(TIER_DEEP),
         "tags": ["review", "reviewer", "deep", "adversarial", "library"],
         "version": "1.0.0",
-        "author": "Farna Control",
+        "author": AUTHOR,
     },
 }
 
@@ -874,7 +877,7 @@ REVIEW_TIER_PIPELINE: dict[str, Any] = {
         "(light, standard, deep) run behind conditional edges. The route, its reasons and the per-review cost are recorded with the decision."
     ),
     "version": "1.0.0",
-    "author": "Farna Control",
+    "author": AUTHOR,
     "tags": ["review", "risk", "tiered", "routing", "pipeline_template"],
     "agents": _pipeline_agents(),
     "graph_nodes": _pipeline_nodes(),
@@ -931,7 +934,7 @@ REVIEW_TIER_COLLECTION: dict[str, Any] = {
         "table, and the cost per review. Requires: GitHub token with review write, and a model backend for each tier."
     ),
     "version": "1.0.0",
-    "author": "Farna Control",
+    "author": AUTHOR,
     "tags": ["library_collection", "review", "risk", "tiered", "code-review", "quick-start"],
     # Built-in collections carry a frozen provenance marker (not consumed by any
     # product reader); mirror the existing built-ins' value for consistency.
