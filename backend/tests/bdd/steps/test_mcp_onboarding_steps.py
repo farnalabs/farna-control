@@ -2,7 +2,7 @@
 
 The onboarding surface is two contracts:
 
-- a discoverable tool inventory — the FastMCP tool manager (pinned by
+- a discoverable tool inventory — the MCPServer public tool listing (pinned by
   ``test_mcp_structural_coverage.py``) exposes every registered tool with a
   description and an input schema, which is what ``build_tool_registry()``
   mirrors for OpenAI-style tool definitions;
@@ -85,7 +85,7 @@ def invalid_bearer_request(request) -> None:
 def mcp_registry_inspected(request) -> None:
     from farna.api.mcp_server import mcp
 
-    request.node._mcp_tools = dict(getattr(mcp._tool_manager, "_tools", {}))
+    request.node._mcp_tools = {tool.name: tool for tool in asyncio.run(mcp.list_tools())}
 
 
 @when("an unauthenticated request reaches the MCP auth middleware")
@@ -108,8 +108,8 @@ def tool_has_description_and_schema(tool: str, request) -> None:
     tool_obj = request.node._mcp_tools.get(tool)
     assert tool_obj is not None, f"tool {tool!r} is not advertised by the MCP server"
     assert getattr(tool_obj, "description", ""), f"tool {tool!r} has no description"
-    parameters = getattr(tool_obj, "parameters", None)
-    assert parameters is None or isinstance(parameters, dict), f"tool {tool!r} inputSchema is not a JSON schema object"
+    input_schema = getattr(tool_obj, "input_schema", None)
+    assert input_schema is None or isinstance(input_schema, dict), f"tool {tool!r} inputSchema is not a JSON schema object"
 
 
 @then(parsers.parse("the tool inventory contains at least {count:d} tools"))
@@ -122,8 +122,8 @@ def every_tool_carries_contract(request) -> None:
     for name, tool_obj in request.node._mcp_tools.items():
         assert name
         assert isinstance(getattr(tool_obj, "description", None), str)
-        parameters = getattr(tool_obj, "parameters", None)
-        assert parameters is None or isinstance(parameters, dict)
+        input_schema = getattr(tool_obj, "input_schema", None)
+        assert input_schema is None or isinstance(input_schema, dict)
 
 
 @then(parsers.parse("the MCP request is rejected with status {status:d}"))

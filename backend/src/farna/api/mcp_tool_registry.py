@@ -23,15 +23,18 @@ async def build_tool_registry() -> None:  # NOSONAR S7503 - async API seam for c
 
     from farna.api.mcp_server import mcp
 
+    # Read the public SDK listing surface (``MCPServer.list_tools()``) rather
+    # than the private ``_tool_manager._tools`` mapping. The public ``Tool``
+    # entries carry the same name/description/input schema metadata.
     tool_defs: list[dict[str, Any]] = []
-    for name, tool in mcp._tool_manager._tools.items():
-        params = tool.parameters or {"type": "object", "properties": {}}
+    for tool in await mcp.list_tools():
+        params = tool.input_schema or {"type": "object", "properties": {}}
         if not isinstance(params, dict):
             params = {"type": "object", "properties": {}}
         tool_def = {
             "type": "function",
             "function": {
-                "name": name,
+                "name": tool.name,
                 "description": tool.description or "",
                 "parameters": params,
             },

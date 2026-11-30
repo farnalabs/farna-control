@@ -1,6 +1,6 @@
 """Pin the public MCP schema of the ``create_pipeline`` tool.
 
-An MCP tool's Python signature *is* its advertised JSON schema: FastMCP derives
+An MCP tool's Python signature *is* its advertised JSON schema: MCPServer derives
 ``inputSchema`` from the function's parameters. So a signature edit made for an
 internal reason (a lint threshold, a refactor) is a client-visible contract
 change, not an implementation detail.
@@ -18,6 +18,7 @@ The Sonar exclusion that lets the 14-argument signature stand is documented in
 
 from __future__ import annotations
 
+import asyncio
 from typing import Any
 
 # The complete advertised parameter set. Update this list deliberately (with a
@@ -43,7 +44,8 @@ _EXPECTED_PARAMS = {
 def _create_pipeline_schema() -> dict[str, Any]:
     from farna.api.mcp_server import mcp
 
-    return dict(mcp._tool_manager._tools["create_pipeline"].parameters)  # type: ignore[attr-defined]
+    tools = {tool.name: tool for tool in asyncio.run(mcp.list_tools())}
+    return dict(tools["create_pipeline"].input_schema)
 
 
 def test_create_pipeline_param_names_pinned() -> None:

@@ -10,7 +10,7 @@ split of that module (structural hardening). Nothing here is reimplemented:
 the decorators, signatures, defaults and docstrings are byte-identical.
 
 Registration: importing this module decorates the handlers with
-``@mcp.tool`` / ``@mcp.resource`` on the SAME ``FastMCP`` app instance created
+``@mcp.tool`` / ``@mcp.resource`` on the SAME ``MCPServer`` app instance created
 in ``farna.api.mcp_server``, so the advertised tool/resource schema is
 unchanged. ``mcp_server`` imports this module at the end of its own body,
 after ``mcp`` and the shared spine exist, and re-exports the names the rest
@@ -241,7 +241,7 @@ async def create_pipeline(
     business_owner_id: str | None = None,
     reliability_owner_id: str | None = None,
 ) -> dict[str, Any]:
-    # This flat signature IS the MCP tool's public JSON schema (FastMCP derives
+    # This flat signature IS the MCP tool's public JSON schema (MCPServer derives
     # the parameters from it), so it is deliberately not reshaped to satisfy
     # python:S107 — see the narrow file-scoped exclusion in
     # sonar-project.properties. A nested object here would change the wire

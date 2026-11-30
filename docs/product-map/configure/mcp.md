@@ -56,7 +56,7 @@ applications. Built on the auth + model-backend core.
 
 ## Behaviors
 
-- [x] The remote MCP server mounts at `/mcp` (FastMCP over Starlette, SSE
+- [x] The remote MCP server mounts at `/mcp` (MCPServer over Starlette, SSE
       streaming) and exposes the registered tool stack – run, pipeline, schema,
       library, connector, trigger, model-backend, secret, runtime and viewmodel
       tools – as a thin adapter over the ViewModel API with per-tool definitions
@@ -178,7 +178,7 @@ applications. Built on the auth + model-backend core.
       auth gate enforced by `McpAuthMiddleware`; the five
       `mcp/trigger.feature` scenarios execute in CI against these real handler
       and middleware seams (the tool handlers are invoked directly with the
-      request ContextVars hydrated by hand, so the FastMCP invoke/dispatch layer
+      request ContextVars hydrated by hand, so the MCPServer invoke/dispatch layer
       itself is not exercised)
       <!-- behaviour: mcp-12 | tests: backend/tests/bdd/features/mcp/trigger.feature -->
 - [x] MCP HITL review (2026-09-24): the `review_hitl` unified gate tool (claim /
@@ -564,7 +564,7 @@ applications. Built on the auth + model-backend core.
   401 gate for unauthenticated requests, and the real role-hierarchy scope
   denial (a `runner` key triggers but cannot `review_hitl` `approve` →
   `insufficient_scope`) – network-free and DB-free with only the auth
-  re-validation and DB/dispatch seams patched. The FastMCP invoke/dispatch layer
+  re-validation and DB/dispatch seams patched. The MCPServer invoke/dispatch layer
   itself is not exercised by these steps. Removed the five scenarios
   from `PINNED_AWAITING_IMPLEMENTATION` (`test_test_suite_safety_nets.py`);
   `_ORPHANED_BDD_FEATURES` stays empty.
@@ -580,7 +580,7 @@ applications. Built on the auth + model-backend core.
   "no executing BDD surface for MCP onboarding" gap. `mcp/onboarding.feature`
   is now registered by `tests/bdd/steps/test_mcp_onboarding_steps.py` and
   executes against the shipped contracts: the discoverable tool inventory
-  (FastMCP tool manager, the same registry `test_mcp_structural_coverage.py`
+  (MCPServer tool manager, the same registry `test_mcp_structural_coverage.py`
   pins) and the fail-closed auth gate (`McpAuthMiddleware` rejects
   unauthenticated / invalid-credential requests with 401, ADR 047). The draft
   previously described a PUBLIC `tools/list` that does not match the shipped

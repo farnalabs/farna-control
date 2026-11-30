@@ -319,7 +319,7 @@ def mcp_audited(
             audit chain refused must not look like a success.
 
     Returns:
-        A decorator preserving the tool's name and signature, so FastMCP still
+        A decorator preserving the tool's name and signature, so MCPServer still
         derives the correct tool schema from ``@mcp.tool(...)``.
     """
     if not event_type.strip():

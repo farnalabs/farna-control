@@ -763,7 +763,7 @@ Behavior-tracker entries in this directory. Infra-only surfaces (no UI route in
 > role-hierarchy scope denial (a `runner` key triggers but cannot `review_hitl`
 > `approve` → `insufficient_scope`), network-free and DB-free with only the auth
 > re-validation and DB/dispatch seams patched (`steps/test_alpha_mcp.py`). The
-> FastMCP invoke/dispatch layer itself is not exercised by these steps.
+> MCPServer invoke/dispatch layer itself is not exercised by these steps.
 > Removed the five scenarios from `PINNED_AWAITING_IMPLEMENTATION`.
 > `_ORPHANED_BDD_FEATURES` stays empty.
 
