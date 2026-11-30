@@ -60,11 +60,12 @@ async def _call(
     selector: WorkSelectorConfig,
     records: SimpleNamespace,
     create_run: AsyncMock,
+    advance_next_fire_at: bool = False,
 ) -> dict[str, Any]:
-    trigger = SimpleNamespace(id=_TRIGGER_ID, pipeline_id=_PIPELINE_ID, config_json={})
+    trigger = SimpleNamespace(id=_TRIGGER_ID, pipeline_id=_PIPELINE_ID, config_json={}, cron_timezone="UTC")
     with (
         patch.object(cron_helpers, "_count_active_runs", new=AsyncMock(return_value=in_progress)),
-        patch.object(cron_helpers, "_build_polling_connector", new=AsyncMock(return_value=(MagicMock(), None))),
+        patch.object(cron_helpers, "_build_polling_connector", new=AsyncMock(return_value=(MagicMock(), None))) as build_connector,
         patch.object(cron_helpers, "_run_poll_query", new=AsyncMock(return_value=(records, None))) as poll,
         patch.object(cron_helpers, "_auto_create_snapshot", new=AsyncMock(return_value=uuid.uuid4())),
         patch.object(cron_helpers, "_log_event", new=AsyncMock(return_value=SimpleNamespace(id=uuid.uuid4()))) as log_event,
@@ -78,8 +79,10 @@ async def _call(
             org_id=_ORG_ID,
             pipeline_id=_PIPELINE_ID,
             snapshot_id=None,
+            cron_expression="0 * * * *",
+            advance_next_fire_at=advance_next_fire_at,
         )
-        return {"result": result, "poll": poll, "log_event": log_event}
+        return {"result": result, "poll": poll, "log_event": log_event, "build_connector": build_connector}
 
 
 class TestWipUpFrontRefusal:
@@ -142,3 +145,71 @@ class TestAdmittedWork:
         outcome = await _call(in_progress=0, selector=_selector(wip_limit=2), records=_records(1), create_run=create_run)
 
         assert outcome["result"]["status"] == "skipped"
+
+
+class TestCronEventAttribution:
+    """FAR-2931 review fix: connector failures are CRON events, not polling events."""
+
+    @pytest.mark.asyncio
+    async def test_connector_helpers_receive_the_cron_event_logger(self) -> None:
+        async def _create(*_a: Any, **_k: Any) -> SimpleNamespace:
+            return SimpleNamespace(id=uuid.uuid4())
+
+        outcome = await _call(in_progress=0, selector=_selector(wip_limit=1), records=_records(1), create_run=AsyncMock(side_effect=_create))
+
+        cron_logger = outcome["log_event"]
+        assert outcome["build_connector"].await_args.kwargs["event_log"] is cron_logger
+        assert outcome["poll"].await_args.kwargs["event_log"] is cron_logger
+
+
+class TestAdvanceNextFireAt:
+    """FAR-2931 review fix: the selector path honours ``advance_next_fire_at``."""
+
+    @pytest.mark.asyncio
+    async def test_fired_path_advances_when_asked(self) -> None:
+        async def _create(*_a: Any, **_k: Any) -> SimpleNamespace:
+            return SimpleNamespace(id=uuid.uuid4())
+
+        with patch.object(cron_helpers, "_advance_cron_next_fire_at", new=AsyncMock()) as advance:
+            await _call(
+                in_progress=0,
+                selector=_selector(wip_limit=1),
+                records=_records(1),
+                create_run=AsyncMock(side_effect=_create),
+                advance_next_fire_at=True,
+            )
+        advance.assert_awaited_once()
+        assert advance.await_args.kwargs["advance_next_fire_at"] is True
+
+    @pytest.mark.asyncio
+    async def test_no_match_path_advances_when_asked(self) -> None:
+        with patch.object(cron_helpers, "_advance_cron_next_fire_at", new=AsyncMock()) as advance:
+            await _call(
+                in_progress=0,
+                selector=_selector(wip_limit=1),
+                records=_records(0),
+                create_run=AsyncMock(),
+                advance_next_fire_at=True,
+            )
+        advance.assert_awaited_once()
+        assert advance.await_args.kwargs["advance_next_fire_at"] is True
+
+
+class TestAdvanceCronNextFireAtHelper:
+    """The shared stamp helper itself (called by the selector's terminal paths)."""
+
+    @pytest.mark.asyncio
+    async def test_advance_true_sets_next_fire_at(self) -> None:
+        session = MagicMock()
+        session.execute = AsyncMock()
+        trigger = SimpleNamespace(id=_TRIGGER_ID, cron_timezone="UTC")
+        await cron_helpers._advance_cron_next_fire_at(session, trigger, cron_expression="0 * * * *", advance_next_fire_at=True)
+        session.execute.assert_awaited_once()
+
+    @pytest.mark.asyncio
+    async def test_advance_false_only_stamps_last_fired_at(self) -> None:
+        session = MagicMock()
+        session.execute = AsyncMock()
+        trigger = SimpleNamespace(id=_TRIGGER_ID, cron_timezone="UTC")
+        await cron_helpers._advance_cron_next_fire_at(session, trigger, cron_expression="0 * * * *", advance_next_fire_at=False)
+        session.execute.assert_awaited_once()

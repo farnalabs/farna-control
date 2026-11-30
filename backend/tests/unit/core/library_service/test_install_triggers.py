@@ -8,6 +8,7 @@ end-to-end ``_materialise_install`` path proving an entry's trigger is created
 from __future__ import annotations
 
 import uuid
+from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -20,6 +21,7 @@ from farna.core.library_service.install import (
     _materialise_install,
     _normalise_trigger_declaration,
     collect_trigger_declarations,
+    install_collection,
 )
 from farna.db.models.collection_install import CollectionInstallEntity
 from farna.db.models.library_primitive import LibraryPrimitive
@@ -108,6 +110,29 @@ class TestNormaliseTriggerDeclaration:
     def test_bad_max_concurrent_refused(self) -> None:
         with pytest.raises(CollectionInstallError, match="max_concurrent_runs"):
             _normalise_trigger_declaration(_cron({"max_concurrent_runs": 0}), owner="Tpl", seen_names=set())
+
+    def test_ongoing_zero_spend_limit_refused(self) -> None:
+        """A zero spend limit would breach the DB CHECK as an opaque IntegrityError; refuse it."""
+        with pytest.raises(CollectionInstallError, match="daily_spend_limit"):
+            _normalise_trigger_declaration({"name": "Daemon", "trigger_type": "ongoing", "daily_spend_limit": 0}, owner="Tpl", seen_names=set())
+
+    def test_ongoing_negative_spend_limit_refused(self) -> None:
+        with pytest.raises(CollectionInstallError, match="daily_spend_limit"):
+            _normalise_trigger_declaration({"name": "Daemon", "trigger_type": "ongoing", "daily_spend_limit": -3}, owner="Tpl", seen_names=set())
+
+    def test_ongoing_max_concurrent_above_twenty_refused(self) -> None:
+        """An ongoing target above 20 breaches ``ck_triggers_ongoing_target_range``; refuse it."""
+        with pytest.raises(CollectionInstallError, match="between 1 and 20"):
+            _normalise_trigger_declaration({"name": "Daemon", "trigger_type": "ongoing", "daily_spend_limit": 5.0, "max_concurrent_runs": 21}, owner="Tpl", seen_names=set())
+
+    def test_plaintext_secret_config_refused(self) -> None:
+        """A library entry must never persist a secret in the clear."""
+        with pytest.raises(CollectionInstallError, match="ships secret config field"):
+            _normalise_trigger_declaration(_cron({"config_json": {"hmac_secret": "super-secret"}}), owner="Tpl", seen_names=set())
+
+    def test_recognised_non_secret_config_accepted(self) -> None:
+        fields = _normalise_trigger_declaration(_cron({"config_json": {"input_template": {"branch": "main"}}}), owner="Tpl", seen_names=set())
+        assert fields["config_json"] == {"input_template": {"branch": "main"}}
 
 
 class TestCollectTriggerDeclarations:
@@ -223,3 +248,131 @@ class TestInstallMaterialisesTriggers:
         _install, session, _pipeline_id = await self._run([])
         triggers = [call.args[0] for call in session.add.call_args_list if isinstance(call.args[0], Trigger)]
         assert not triggers
+
+
+class TestPreWriteTriggerValidation:
+    """FAR-2931 review fix: declaration validation runs BEFORE any install write."""
+
+    async def test_install_collection_refuses_invalid_trigger_before_persisting(self) -> None:
+        collection = MagicMock()
+        collection.id = uuid.uuid4()
+        collection.primitive_type = "library_collection"
+        collection.status = "published"
+        collection.name = "Coll"
+        collection.content_json = {}
+        bundle = {"triggers": [{"name": "Daemon", "trigger_type": "ongoing", "daily_spend_limit": 0}], "pipeline": {"graph_nodes_json": []}}
+        session = MagicMock()
+        with (
+            patch.object(install_mod, "_resolve_visible_primitive", new=AsyncMock(return_value=collection)),
+            patch.object(install_mod, "_resolve_manifest_pins", new=AsyncMock(return_value=[])),
+            patch.object(install_mod, "_build_bundle_from_pins", new=MagicMock(return_value=bundle)),
+            patch.object(install_mod, "_persist_collection_row", new=AsyncMock()) as persist,
+            pytest.raises(CollectionInstallError, match="daily_spend_limit"),
+        ):
+            await install_collection(session, _ORG_ID, _USER_ID, collection.id)
+        persist.assert_not_awaited()
+
+    async def test_unknown_config_key_refused_pre_write(self) -> None:
+        session = MagicMock()
+        declaration = _cron({"config_json": {"bogus_key": 1}})
+        with pytest.raises(CollectionInstallError, match="does not read"):
+            await install_mod._validate_trigger_declarations_pre_write(session, org_id=_ORG_ID, declarations=[declaration], owner="Tpl")
+
+    async def test_invalid_work_selector_refused_pre_write(self) -> None:
+        session = MagicMock()
+        declaration = _cron({"config_json": {"work_selector": {"kind": "telepathy"}}})
+        with pytest.raises(CollectionInstallError, match="invalid work_selector"):
+            await install_mod._validate_trigger_declarations_pre_write(session, org_id=_ORG_ID, declarations=[declaration], owner="Tpl")
+
+
+class TestConnectorTeamScopeGate:
+    """FAR-2931 review fix: install applies the connector team-scope gate pre-write."""
+
+    async def test_no_connector_is_a_noop(self) -> None:
+        session = MagicMock()
+        with patch("farna.core.team_visibility.find_connector_team_mismatches", new=AsyncMock()) as finder:
+            await install_mod._validate_trigger_connector_scope(session, org_id=_ORG_ID, config_json={}, selector=None, owner="Tpl", name="T")
+        finder.assert_not_awaited()
+
+    async def test_non_uuid_connector_id_is_skipped(self) -> None:
+        session = MagicMock()
+        with patch("farna.core.team_visibility.find_connector_team_mismatches", new=AsyncMock()) as finder:
+            await install_mod._validate_trigger_connector_scope(session, org_id=_ORG_ID, config_json={"connector_instance_id": "not-a-uuid"}, selector=None, owner="Tpl", name="T")
+        finder.assert_not_awaited()
+
+    async def test_resolvable_connector_passes(self) -> None:
+        session = MagicMock()
+        selector = SimpleNamespace(connector_instance_id=uuid.uuid4())
+        with patch("farna.core.team_visibility.find_connector_team_mismatches", new=AsyncMock(return_value=[])) as finder:
+            await install_mod._validate_trigger_connector_scope(session, org_id=_ORG_ID, config_json={"connector_instance_id": str(uuid.uuid4())}, selector=selector, owner="Tpl", name="T")
+        finder.assert_awaited_once()
+        bindings = finder.await_args.kwargs["connector_bindings"]
+        assert len(bindings) == 2
+
+    async def test_cross_team_connector_refused(self) -> None:
+        from farna.core.team_visibility import connector_team_mismatch_detail
+
+        mismatch = SimpleNamespace(
+            connector_name="secret-connector",
+            connector_id=uuid.uuid4(),
+            connector_owner_team_id=uuid.uuid4(),
+            pipeline_owner_team_id=None,
+        )
+        session = MagicMock()
+        with patch("farna.core.team_visibility.find_connector_team_mismatches", new=AsyncMock(return_value=[mismatch])), pytest.raises(CollectionInstallError, match="connector_team_mismatch"):
+            await install_mod._validate_trigger_connector_scope(session, org_id=_ORG_ID, config_json={"connector_instance_id": str(uuid.uuid4())}, selector=None, owner="Tpl", name="T")
+        # The refusal message is the shared gate's detail, not a bespoke one.
+        assert "team-private" in connector_team_mismatch_detail([mismatch])
+
+    async def test_unresolvable_connector_refused(self) -> None:
+        from farna.core.team_visibility import ConnectorBindingMissingError
+
+        session = MagicMock()
+        missing = ConnectorBindingMissingError([(uuid.uuid4(), None)])
+        with patch("farna.core.team_visibility.find_connector_team_mismatches", new=AsyncMock(side_effect=missing)), pytest.raises(CollectionInstallError, match="cannot be team-validated"):
+            await install_mod._validate_trigger_connector_scope(session, org_id=_ORG_ID, config_json={"connector_instance_id": str(uuid.uuid4())}, selector=None, owner="Tpl", name="T")
+
+
+class TestPreWriteValidationCoverage:
+    """Branches of the pre-write gate that the happy paths do not reach."""
+
+    async def test_empty_declarations_is_a_noop(self) -> None:
+        session = MagicMock()
+        await install_mod._validate_trigger_declarations_pre_write(session, org_id=_ORG_ID, declarations=[], owner="Tpl")
+
+    async def test_valid_work_selector_is_accepted(self) -> None:
+        session = MagicMock()
+        declaration = _cron(
+            {
+                "config_json": {
+                    "work_selector": {
+                        "kind": "linear",
+                        "connector_instance_id": str(uuid.uuid4()),
+                        "poll_query": "issues",
+                        "wip_limit": 2,
+                    }
+                }
+            }
+        )
+        with patch("farna.core.team_visibility.find_connector_team_mismatches", new=AsyncMock(return_value=[])) as finder:
+            await install_mod._validate_trigger_declarations_pre_write(session, org_id=_ORG_ID, declarations=[declaration], owner="Tpl")
+        # The nested selector connector is judged too.
+        finder.assert_awaited_once()
+
+
+class TestInstallLibraryItemPreWriteValidation:
+    """The single-item entry point refuses an invalid trigger before persisting."""
+
+    async def test_install_library_item_refuses_before_persisting(self) -> None:
+        primitive = _primitive()
+        primitive.primitive_type = "pipeline_template"
+        bundle = {"triggers": [{"name": "Daemon", "trigger_type": "ongoing", "daily_spend_limit": -1}], "pipeline": {"graph_nodes_json": [{"id": "n0"}]}}
+        session = MagicMock()
+        with (
+            patch.object(install_mod, "_resolve_visible_primitive", new=AsyncMock(return_value=primitive)),
+            patch.object(install_mod, "_build_bundle_from_pins", new=MagicMock(return_value=bundle)),
+            patch.object(install_mod, "_persist_collection_row", new=AsyncMock()) as persist,
+            pytest.raises(CollectionInstallError, match="daily_spend_limit"),
+        ):
+            await install_mod.install_library_item(session, _ORG_ID, _USER_ID, primitive.id)
+        persist.assert_not_awaited()

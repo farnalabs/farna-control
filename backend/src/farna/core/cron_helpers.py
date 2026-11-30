@@ -1592,6 +1592,8 @@ async def _build_polling_connector(
     trigger: Any,
     org_id: uuid.UUID,
     trigger_id: uuid.UUID,
+    *,
+    event_log: Any = None,
 ) -> tuple[Any, Any]:
     """Build the polling connector from stored creds; ``(None, None)`` on init failure.
 
@@ -1643,7 +1645,7 @@ async def _build_polling_connector(
         # trigger shows WHY it stopped polling — swallowing it as a generic
         # init failure would hide an ACL decision behind a build error.
         _log.warning("Polling read denied by connector ACL for trigger %s: %s", trigger_id, exc)
-        await _log_poll_event(
+        await (event_log or _log_poll_event)(
             session,
             trigger=trigger,
             org_id=org_id,
@@ -1658,7 +1660,7 @@ async def _build_polling_connector(
         raise
     except Exception as exc:
         _log.warning("Failed to initialise connector for polling trigger %s: %s", trigger_id, str(exc)[:200])
-        await _log_poll_event(
+        await (event_log or _log_poll_event)(
             session,
             trigger=trigger,
             org_id=org_id,
@@ -1675,20 +1677,26 @@ async def _run_poll_query(
     org_id: uuid.UUID,
     trigger_id: uuid.UUID,
     poll_query: str,
+    *,
+    event_log: Any = None,
 ) -> tuple[Any, dict[str, Any] | None]:
     """Run the poll query with a 60s bound.
 
     Returns ``(query_result, None)`` on success or ``(None, skip_result)`` with
-    the specific error result to return on timeout/failure.
+    the specific error result to return on timeout/failure. ``event_log``
+    overrides the TriggerEvent logger (the cron work-selector passes
+    :func:`_log_event` so a connector failure is recorded as a CRON event, never
+    a polling one).
     """
     from farna.connectors.base import ConnectorQuery
 
+    log = event_log or _log_poll_event
     try:
         query = ConnectorQuery(resource=poll_query)
         return await asyncio.wait_for(connector.query(query), timeout=60), None
     except TimeoutError:
         _log.warning("Poll query timed out for trigger %s", trigger_id)
-        await _log_poll_event(
+        await log(
             session,
             trigger=trigger,
             org_id=org_id,
@@ -1707,7 +1715,7 @@ async def _run_poll_query(
         raise
     except Exception as exc:
         _log.warning("Poll query failed for trigger %s: %s", trigger_id, str(exc)[:200])
-        await _log_poll_event(
+        await log(
             session,
             trigger=trigger,
             org_id=org_id,
@@ -1913,6 +1921,8 @@ async def _fire_cron_trigger_in_session(
             org_id=org_id,
             pipeline_id=pipeline_id,
             snapshot_id=snapshot_id,
+            cron_expression=cron_expression,
+            advance_next_fire_at=advance_next_fire_at,
         )
 
     try:
@@ -1963,6 +1973,8 @@ async def _fire_cron_work_selector(
     org_id: uuid.UUID,
     pipeline_id: uuid.UUID,
     snapshot_id: uuid.UUID | None,
+    cron_expression: str,
+    advance_next_fire_at: bool,
 ) -> dict[str, Any]:
     """Fire one cron trigger through its work-item selector (FAR-2931).
 
@@ -1973,12 +1985,15 @@ async def _fire_cron_work_selector(
     provenance). When the WIP limit is already reached the fire REFUSES
     explicitly (a ``concurrency_limit_reached`` event naming the WIP limit),
     never silently doing nothing.
-    """
-    from sqlalchemy import update
 
+    Connector lifecycle failures are recorded as CRON events (``_log_event``),
+    never polling events: this is a cron fire whose query rides the same
+    connector helpers, so attributing its failures to a nonexistent polling
+    trigger would misfile the audit record. ``advance_next_fire_at`` advances
+    ``next_fire_at`` exactly as the single-run cron path does.
+    """
     from farna.db.crud.run import create_run
     from farna.db.models.connector_instance import ConnectorInstance
-    from farna.db.models.trigger import Trigger
 
     in_progress = await _count_active_runs(session, trigger.id)
     # Refuse UP FRONT when the limit is already reached: do not even query the
@@ -2017,17 +2032,18 @@ async def _fire_cron_work_selector(
     connector = None
     redis_client = None
     try:
-        connector, redis_client = await _build_polling_connector(session, connector_instance, trigger, org_id, trigger.id)
+        connector, redis_client = await _build_polling_connector(session, connector_instance, trigger, org_id, trigger.id, event_log=_log_event)
         if connector is None:
             return {"status": "error", "reason": "connector_init_failed"}
 
-        query_result, skip = await _run_poll_query(session, connector, trigger, org_id, trigger.id, selector.poll_query)
+        query_result, skip = await _run_poll_query(session, connector, trigger, org_id, trigger.id, selector.poll_query, event_log=_log_event)
         if skip is not None:
             return skip
 
         items = map_records_to_work_items(query_result.records, selector)
         if not items:
             await _log_event(session, trigger=trigger, org_id=org_id, result="no_match")
+            await _advance_cron_next_fire_at(session, trigger, cron_expression=cron_expression, advance_next_fire_at=advance_next_fire_at)
             return {"status": "no_match"}
         # ``in_progress < wip_limit`` here (the up-front gate already returned
         # otherwise), so the admission is at least 1 and simply caps how many
@@ -2067,11 +2083,38 @@ async def _fire_cron_work_selector(
 
         first_run_id = uuid.UUID(run_ids[0]) if run_ids else None
         event = await _log_event(session, trigger=trigger, org_id=org_id, result="accepted", run_id=first_run_id)
-        await session.execute(update(Trigger).where(Trigger.id == trigger.id).values(last_fired_at=datetime.now(UTC)))
+        await _advance_cron_next_fire_at(session, trigger, cron_expression=cron_expression, advance_next_fire_at=advance_next_fire_at)
         _log.info("Cron work-selector trigger %s fired -> %d run(s)", trigger.id, len(run_ids))
         return {"status": "fired", "run_ids": run_ids, "event_id": str(event.id), "admitted": admission.admitted}
     finally:
         await _close_polling_resources(connector, redis_client)
+
+
+async def _advance_cron_next_fire_at(
+    session: AsyncSession,
+    trigger: Any,
+    *,
+    cron_expression: str,
+    advance_next_fire_at: bool,
+) -> None:
+    """Stamp ``last_fired_at`` (and, when asked, ``next_fire_at``) for a cron fire.
+
+    Shared by the work-selector success and no-match paths so a caller passing
+    ``advance_next_fire_at=True`` always advances the schedule, exactly like the
+    single-run cron path.
+    """
+    from sqlalchemy import update
+
+    from farna.db.models.trigger import Trigger
+
+    values: dict[str, Any] = {"last_fired_at": datetime.now(UTC)}
+    if advance_next_fire_at:
+        values["next_fire_at"] = compute_next_fire(
+            cron_expression,
+            after=datetime.now(UTC),
+            timezone=trigger.cron_timezone or "UTC",
+        )
+    await session.execute(update(Trigger).where(Trigger.id == trigger.id).values(**values))
 
 
 async def _polling_pre_fire_gate(
