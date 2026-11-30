@@ -2599,7 +2599,7 @@ def test_recover_node_undecided_rows_query_orders_matching_then_newest(client: T
             json={"input_data": {"a": 1}},
         )
 
-    stmt = mock_session.execute.await_args_list[0].args[0]
+    stmt = next(call.args[0] for call in mock_session.execute.await_args_list if "FROM hitl_claims" in str(call.args[0]))
     compiled = str(stmt.compile(compile_kwargs={"literal_binds": True}))
     order_by = compiled.rsplit("ORDER BY", maxsplit=1)[-1]
     assert "review_id = 'manual-node-1' DESC" in order_by

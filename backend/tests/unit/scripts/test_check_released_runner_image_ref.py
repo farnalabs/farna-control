@@ -104,3 +104,10 @@ def test_main_fails_on_a_placeholder_source(tmp_path: Path, capsys: pytest.Captu
 
 def test_main_fails_when_the_template_is_missing(tmp_path: Path) -> None:
     assert _module._main(["--template-path", str(tmp_path / "absent.py")]) == 1
+
+
+def test_main_fails_when_the_template_path_escapes_the_permitted_roots(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    """S8707: a ``--template-path`` traversal is refused (fail closed)."""
+    escaping = tmp_path.joinpath(*([".."] * 40), "etc", "passwd")
+    assert _module._main(["--template-path", str(escaping)]) == 1
+    assert "permitted roots" in capsys.readouterr().err

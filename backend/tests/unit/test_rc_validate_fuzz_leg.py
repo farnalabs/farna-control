@@ -27,10 +27,29 @@ What is pinned:
 * the deploy-identity machinery merged for the wrong premise (FAR-2800's
   selector, its deploy.yml identity job and its ``deploy_run_id`` input) is gone,
   and nothing references it.
+
+FAR-2849 adds four pins, because the first real run hit its timeout with no
+report and produced false auth findings on the SPA fallback:
+
+* the blocking pass completes within a bounded budget - failure shrinking is
+  disabled and a non-blocking evidence pass has its own cap under a job budget
+  that covers both;
+* the fuzzed schema is filtered to the paths the shipped nginx config proxies,
+  so a non-proxied path (``/scim/v2``) can never produce an auth result;
+* the blocking gate keeps ``not_a_server_error``, the real auth checks and
+  ``response_schema_conformance`` hard (the ticket's "responses match declared
+  schemas for authenticated requests");
+* the remaining MEDIUM conformance checks run as a separate, non-blocking
+  evidence pass, so they no longer decide the release.
 """
 
 from __future__ import annotations
 
+import contextlib
+import io
+import json
+import re
+import sys
 from pathlib import Path
 from typing import Any
 
@@ -51,7 +70,60 @@ _BOOT_STEP = "Start the RC's own disposable stack"
 _PACKAGE_STEP = "Package the exact RC compose bundle"
 _SCRUB_STEP = "Scrub the credential out of the evidence"
 _UPLOAD_STEP = "Upload the fuzz report and stack logs"
+_ISOLATION_STEP = "Prove the org-scoped isolation contract"
 _TEARDOWN_STEP = "Tear down the disposable stack"
+_EVIDENCE_STEP = "Conformance and stateful evidence (non-blocking)"
+
+#: The blocking gate's checks: no 5xx, authentication is enforced against the
+#: proxied surface, the authenticated response matches the declared schema, and
+#: the status policy (which replaces ``status_code_conformance`` and blocks a
+#: 401 WITH the seeded token). FAR-2849: this set is the release decision and is
+#: never weakened - ``not_a_server_error`` in particular is never excluded or
+#: downgraded. ``response_schema_conformance`` stays here because it is part of
+#: the ticket's acceptance ("responses match declared schemas for authenticated
+#: requests"); rc2 measured 1848 successes / 0 failures, so it adds no flood risk.
+#:
+#: The gate selects this set as ``--checks all`` MINUS the evidence and replaced
+#: checks (see ``_EVIDENCE_CHECKS`` / ``_REPLACED_CHECK``), NOT by naming each
+#: member in ``--checks``. ``status_policy`` is a CUSTOM check registered by the
+#: ``SCHEMATHESIS_HOOKS`` extension: a custom name is only a valid ``--checks``
+#: choice after that module has registered it, so naming it there made the whole
+#: invocation fail at click-validation time whenever the hook load order changed
+#: ("invalid choice: status_policy", before a single request). ``all`` expands to
+#: every registered check, so it selects the policy once the hook is loaded; a
+#: hook that fails to import still aborts the run, so the policy is never skipped.
+_BLOCKING_CHECKS = frozenset(
+    {
+        "not_a_server_error",
+        "ignored_auth",
+        "missing_required_header",
+        "response_schema_conformance",
+        "status_policy",
+    }
+)
+
+#: The MEDIUM conformance / stateful checks that moved to the non-blocking
+#: evidence pass. FAR-2849: these are reported, never decision-making.
+_EVIDENCE_CHECKS = frozenset(
+    {
+        "content_type_conformance",
+        "response_headers_conformance",
+        "negative_data_rejection",
+        "positive_data_acceptance",
+        "unsupported_method",
+        "allow_header_conformance",
+        "use_after_free",
+        "ensure_resource_availability",
+    }
+)
+
+#: The built-in status check is replaced by the status policy in BOTH passes:
+#: it counts a correct 401/402 refusal as a defect, which is why it must never
+#: decide the gate.
+_REPLACED_CHECK = "status_code_conformance"
+
+_CHECK_ARGUMENT = re.compile(r"(?<![\w-])--checks\s+([A-Za-z0-9_,]+)")
+_EXCLUDE_CHECK_ARGUMENT = re.compile(r"(?<![\w-])--exclude-checks\s+([A-Za-z0-9_,]+)")
 
 _REMOVED_FILES = (
     ".github/scripts/select_rc_deploy_run.py",
@@ -121,6 +193,80 @@ def _job_text() -> str:
     return text[start:]
 
 
+def _checks(step_name: str) -> frozenset[str]:
+    """The exact ``--checks`` set a step names (never inferred from ``all``)."""
+    matches = _CHECK_ARGUMENT.findall(_run(step_name))
+    assert len(matches) == 1, f"expected exactly one --checks argument in {step_name!r}, found {len(matches)}"
+    return frozenset(matches[0].split(","))
+
+
+def _excluded_checks(step_name: str) -> frozenset[str]:
+    """The exact ``--exclude-checks`` set a step names."""
+    matches = _EXCLUDE_CHECK_ARGUMENT.findall(_run(step_name))
+    assert len(matches) == 1, f"expected exactly one --exclude-checks argument in {step_name!r}, found {len(matches)}"
+    return frozenset(matches[0].split(","))
+
+
+def _schema_filter_source() -> str:
+    """The shipped schema-filter program, extracted from the fuzz step.
+
+    It is EXECUTED (see ``_run_schema_filter``) rather than only read, because a
+    comment or a text assertion cannot prove that a non-proxied path is actually
+    dropped before any check runs.
+    """
+    script = _run(_FUZZ_STEP)
+    start = script.index("<<'PY'")
+    body_start = script.index("\n", start) + 1
+    body_end = script.index("\nPY\n", body_start)
+    return script[body_start:body_end]
+
+
+def _run_schema_filter(
+    document: dict[str, Any],
+    tmp_path: Path,
+    config_paths: tuple[Path, ...] | None = None,
+) -> tuple[int, dict[str, Any] | None, str]:
+    source = tmp_path / "openapi.json"
+    target = tmp_path / "openapi-proxied.json"
+    source.write_text(json.dumps(document), encoding="utf-8")
+    if config_paths is None:
+        config_paths = (
+            REPO_ROOT / "deploy" / "nginx" / "all-in-one.conf",
+            REPO_ROOT / "deploy" / "nginx" / "default.conf",
+        )
+    previous_argv = sys.argv
+    sys.argv = ["schema-filter.py", str(source), str(target), *(str(path) for path in config_paths)]
+    namespace: dict[str, Any] = {"__name__": "__main__", "__file__": "schema-filter.py"}
+    stdout = io.StringIO()
+    stderr = io.StringIO()
+    try:
+        with contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
+            try:
+                exec(compile(_schema_filter_source(), "schema-filter.py", "exec"), namespace)  # noqa: S102
+            except SystemExit as exc:
+                if isinstance(exc.code, int):
+                    return_code = int(exc.code)
+                else:
+                    # An uncaught ``sys.exit("message")`` is printed to stderr by
+                    # the interpreter; capture it so the test can assert WHY.
+                    return_code = 1
+                    stderr.write(str(exc.code))
+            else:
+                return_code = 0
+    finally:
+        sys.argv = previous_argv
+    filtered = json.loads(target.read_text(encoding="utf-8")) if target.exists() else None
+    return return_code, filtered, stdout.getvalue() + stderr.getvalue()
+
+
+def _openapi_with(paths: dict[str, Any]) -> dict[str, Any]:
+    return {"openapi": "3.1.0", "info": {"title": "rc", "version": "0"}, "paths": paths}
+
+
+def _get_operation() -> dict[str, Any]:
+    return {"get": {"responses": {"200": {"description": "ok"}}}}
+
+
 # ---------------------------------------------------------------------------
 # The leg targets the RC's own stack, not a deployed host
 # ---------------------------------------------------------------------------
@@ -152,14 +298,34 @@ def test_the_fuzz_target_is_the_local_stack() -> None:
     # container's own loopback and written into the evidence directory.
     assert 'docker compose -f docker-compose.prod.yml exec -T "$APP_SERVICE"' in script
     assert '"http://127.0.0.1:8000/openapi.json"' in script
-    assert 'schemathesis run "$evidence_dir/schemathesis/openapi.json"' in script
+    # FAR-2849: the unfiltered document is kept as evidence, but only the
+    # proxied-path filtered document is ever fuzzed - a /scim path falls
+    # through to the SPA, so scoring it is not an auth result at all.
+    assert '> "$evidence_dir/schemathesis/openapi.json"' in script
+    assert '"$evidence_dir/schemathesis/openapi-proxied.json"' in script
+    assert 'schemathesis run "$evidence_dir/schemathesis/openapi-proxied.json"' in script
+    assert 'schemathesis run "$evidence_dir/schemathesis/openapi.json"' not in script
     assert "if not paths:" in script
-    # The other built-in checks are unchanged; the example budget is still bounded
-    # by measurement (a full GET sweep runs ~3358 cases in ~16 minutes at 5
-    # examples per operation).
+    # The example budget is still bounded by measurement (a full GET sweep runs
+    # ~3358 cases in ~16 minutes at 5 examples per operation), and shrinking is
+    # disabled so a failing sweep cannot spend the whole cap shrinking.
     assert "--include-method GET" in script
-    assert "--checks all" in script
+    # FAR-2849: the gate is `all` minus the evidence + replaced checks, never an
+    # explicit allowlist that names the custom `status_policy` check.
+    assert _checks(_FUZZ_STEP) == frozenset({"all"})
+    assert _excluded_checks(_FUZZ_STEP) == _EVIDENCE_CHECKS | {_REPLACED_CHECK}
     assert "--max-examples 5" in script
+    # Redirects are not followed by a budget: Schemathesis raises
+    # TooManyRedirects at --max-redirects 0 (a network error, not a status), so
+    # the redirecting operations are EXCLUDED instead (see the policy table).
+    assert "--max-redirects" not in script
+    # The exclusion list is derived from the policy module's EXCLUDED_OPERATIONS
+    # table, one entry per line with a reason, rather than living only here.
+    assert 'python3 "$GITHUB_WORKSPACE/rc-harness/scripts/rc_fuzz_policy.py" exclude-args > "$exclude_args_file"' in script
+    assert 'mapfile -t exclude_args < "$exclude_args_file"' in script
+    assert '"${exclude_args[@]}"' in script
+    assert '--exclude-path "/api/v1/events"' not in script
+    assert "--no-shrink" in script
     # The report is an artefact even when the checks fail. These are the report
     # formats Schemathesis 4.25.2 actually offers (junit + the NDJSON event
     # stream); 3.x spellings like --base-url/--method/--report-json-path do not
@@ -242,9 +408,10 @@ def test_the_sweep_is_bounded_so_two_passes_fit() -> None:
     job = _fuzz_job()
 
     # A per-step budget AND a job budget; two passes are separate jobs, so each
-    # gets the full step budget instead of sharing one.
+    # gets the full step budget instead of sharing one. FAR-2849: the job budget
+    # also covers the non-blocking evidence pass (capped at 30).
     assert step.get("timeout-minutes") == 45
-    assert job.get("timeout-minutes") == 75
+    assert job.get("timeout-minutes") == 100
     # A request timeout, so a slow answer cannot consume the whole budget.
     assert "--request-timeout 15" in script
     # No retry storm: a slow answer stays visible instead of spending 4x the
@@ -252,9 +419,9 @@ def test_the_sweep_is_bounded_so_two_passes_fit() -> None:
     assert "--request-retries 0" in script
     # Load pinned to the runner's vCPU count.
     assert "--workers 2" in script
-    # The SSE endpoint never completes its body, so it is excluded by name (its
-    # OpenAPI entry advertises application/json, so content type cannot be used).
-    assert '--exclude-path "/api/v1/events"' in script
+    # The SSE endpoint never completes its body, so it is excluded by the
+    # policy-derived array (the path is not duplicated in this workflow).
+    assert 'python3 "$GITHUB_WORKSPACE/rc-harness/scripts/rc_fuzz_policy.py" exclude-args' in script
 
 
 def test_the_harness_is_checked_out_separately_from_the_artefact() -> None:
@@ -297,10 +464,62 @@ def test_the_stack_is_booted_from_the_packaged_bundle() -> None:
     # own generated secrets, then compose up.
     assert "./init-env.sh" in script
     assert "docker compose -f docker-compose.prod.yml up -d" in script
-    # A throwaway admin is seeded into THIS stack only, from a per-run value.
-    assert 'printf \'FARNA_CONTROL_USERS=%s:%s\\n\' "$FUZZ_EMAIL" "$fuzz_password" >> .env' in script
+    # TWO throwaway accounts seeded into THIS stack only, from a per-run value:
+    # the promoted sweep credential and the plain org admin the isolation probe
+    # uses.
+    assert "printf 'FARNA_CONTROL_USERS=%s:%s,%s:%s\\n' \\" in script
+    assert '"$FUZZ_EMAIL" "$fuzz_password" "$FUZZ_ISOLATION_EMAIL" "$fuzz_password" >> .env' in script
     assert "openssl rand -hex" in script
     assert 'echo "::add-mask::${fuzz_password}"' in script
+
+
+def test_the_sweep_credential_is_a_verified_system_admin() -> None:
+    """The fixture, not the policy, is what removes correct role-denial 403s."""
+    env = _fuzz_job()["env"]
+    bootstrap = _run(_BOOTSTRAP_STEP)
+
+    assert env["FUZZ_EMAIL"] == "admin"
+    # A second, deliberately non-system account: a system admin reaches any org,
+    # so only a plain org admin can prove foreign-org isolation.
+    assert env["FUZZ_ISOLATION_EMAIL"] != env["FUZZ_EMAIL"]
+    assert env["FUZZ_FOREIGN_ORG_ID"] == "00000000-0000-0000-0000-000000000000"
+    # Promotion happens BEFORE the token is minted (the claim is read from the
+    # row at login) and its RETURNING value is asserted.
+    assert "UPDATE accounts SET is_system_admin = true WHERE email = '${FUZZ_EMAIL}' RETURNING is_system_admin;" in bootstrap
+    assert 'if [ "$promoted" != "t" ]; then' in bootstrap
+    login_at = bootstrap.index("/api/v1/auth/login")
+    promote_at = bootstrap.index("UPDATE accounts SET is_system_admin = true")
+    assert promote_at < login_at, "the promotion must precede the login that mints the token"
+    # End-to-end proof against a strict system-admin-only read: a 403 here fails
+    # bootstrap rather than being absorbed by the status policy.
+    assert "/api/v1/admin/feature-flags" in bootstrap
+    assert 'if [ "$system_admin_status" != "200" ]; then' in bootstrap
+
+
+def test_the_org_scoped_operations_are_sent_to_the_callers_own_org() -> None:
+    bootstrap = _run(_BOOTSTRAP_STEP)
+
+    # The own org id is read from the API and exported under the name the
+    # Schemathesis hook reads.
+    assert '${base}/api/v1/admin/org"' in bootstrap
+    assert 'echo "RC_FUZZ_ORG_ID=${own_org_id}" >> "$GITHUB_ENV"' in bootstrap
+
+
+def test_a_plain_org_admin_proves_own_org_and_foreign_org_are_different() -> None:
+    script = _run(_ISOLATION_STEP)
+    names = [candidate.get("name") for candidate in _steps()]
+
+    # Runs AFTER the sweep so a genuine defect cannot withhold the fuzz evidence,
+    # and is blocking (no `if:`, no `continue-on-error`).
+    assert names.index(_FUZZ_STEP) < names.index(_ISOLATION_STEP)
+    step = _step(_ISOLATION_STEP)
+    assert "if" not in step
+    assert "continue-on-error" not in step
+    # Own organisation must be reachable; the foreign one must be refused.
+    assert '"${base}/api/v1/admin/orgs/${RC_FUZZ_ORG_ID}/license"' in script
+    assert '"${base}/api/v1/admin/orgs/${FUZZ_FOREIGN_ORG_ID}/license"' in script
+    assert 'if [ "$own_status" -lt 200 ] || [ "$own_status" -ge 300 ]; then' in script
+    assert 'if [ "$foreign_status" != "403" ]; then' in script
 
 
 def test_readiness_waits_on_the_app_endpoint_with_a_bounded_budget() -> None:
@@ -350,6 +569,160 @@ def test_the_bootstrap_uses_the_shipped_smoke_path() -> None:
     assert '"$credential_status" != "201"' in script
     # The token is masked in the log and never echoed.
     assert 'echo "::add-mask::${token}"' in script
+
+
+# ---------------------------------------------------------------------------
+# FAR-2849: completion, proxy filtering, and blocking policy
+# ---------------------------------------------------------------------------
+
+
+def test_the_blocking_pass_has_a_bounded_completion_budget() -> None:
+    job = _fuzz_job()
+    fuzz = _step(_FUZZ_STEP)
+    evidence = _step(_EVIDENCE_STEP)
+
+    # A job budget that covers boot + the blocking pass + the evidence pass.
+    assert job.get("timeout-minutes") == 100
+    assert fuzz.get("timeout-minutes") == 45
+    assert evidence.get("timeout-minutes") == 30
+    # Shrinking is what consumed the previous run's budget; both passes disable it.
+    assert "--no-shrink" in _run(_FUZZ_STEP)
+    assert "--no-shrink" in _run(_EVIDENCE_STEP)
+    # A run that dies before writing its verdict must not pass: main's non-empty
+    # report checks are the enforcement, so they stay.
+    assert 'test -s "$evidence_dir/schemathesis/policy-report.txt"' in _run(_FUZZ_STEP)
+    assert 'test -s "$evidence_dir/schemathesis/findings.json"' in _run(_FUZZ_STEP)
+    # The report survives a killed step, so the evidence still explains it.
+    assert _step(_UPLOAD_STEP)["if"].startswith("always()")
+
+
+def test_the_schema_filter_excludes_non_proxied_paths(tmp_path: Path) -> None:
+    document = _openapi_with(
+        {
+            "/api/v1/pipelines": _get_operation(),
+            "/.well-known/oauth-authorization-server": _get_operation(),
+            "/mcp/tools": _get_operation(),
+            "/healthz/ready": _get_operation(),
+            "/scim/v2/Groups": _get_operation(),
+            "/dashboard": _get_operation(),
+        }
+    )
+
+    return_code, filtered, output = _run_schema_filter(document, tmp_path)
+
+    assert return_code == 0
+    assert filtered is not None
+    kept = set(filtered["paths"])
+    assert kept == {
+        "/api/v1/pipelines",
+        "/.well-known/oauth-authorization-server",
+        "/mcp/tools",
+        "/healthz/ready",
+    }
+    # The SPA fallback and the unproxied SCIM surface must never be fuzzed.
+    assert "/scim/v2/Groups" not in kept
+    assert "/dashboard" not in kept
+    assert "non-proxied path(s)" in output
+
+
+def test_the_schema_filter_rejects_an_openapi_without_proxied_paths(tmp_path: Path) -> None:
+    # Only SPA-fallback paths: fuzzing them would score the fallback, so the
+    # filter must refuse rather than quietly produce an empty schema.
+    document = _openapi_with({"/scim/v2/Groups": _get_operation(), "/dashboard": _get_operation()})
+
+    return_code, filtered, output = _run_schema_filter(document, tmp_path)
+
+    assert return_code != 0
+    assert filtered is None
+    assert "refusing to fuzz the SPA fallback" in output
+
+
+def test_the_blocking_checks_keep_server_errors_and_real_auth_hard() -> None:
+    checks = _checks(_FUZZ_STEP)
+    excluded = _excluded_checks(_FUZZ_STEP)
+
+    # `all` selects every registered check; the gate is defined by what it does
+    # NOT exclude, so the release-decision set can never be silently dropped.
+    assert checks == frozenset({"all"})
+    # No blocking check is excluded, so every one of them runs in the gate.
+    assert _BLOCKING_CHECKS.isdisjoint(excluded)
+    assert "not_a_server_error" not in excluded
+    assert "ignored_auth" not in excluded
+    assert "missing_required_header" not in excluded
+    # The ticket's acceptance includes "responses match declared schemas for
+    # authenticated requests", so schema conformance is part of the gate.
+    assert "response_schema_conformance" not in excluded
+    # status_policy is a CUSTOM check selected by `all` only once the
+    # SCHEMATHESIS_HOOKS extension has registered it, so pin the registration at
+    # its source: without the decorator, `all` would run the gate with no policy.
+    checks_source = CHECKS_MODULE.read_text(encoding="utf-8")
+    assert "@schemathesis.check" in checks_source
+    assert "def status_policy(" in checks_source
+    # The replaced built-in check and the MEDIUM checks never decide the gate.
+    assert _REPLACED_CHECK in excluded
+    assert _EVIDENCE_CHECKS.issubset(excluded)
+
+
+def test_non_proxied_paths_cannot_produce_an_auth_result(tmp_path: Path) -> None:
+    # The filter is the mechanism: a /scim path is dropped BEFORE any check runs,
+    # so no check - auth or otherwise - can classify it. Proven by executing the
+    # shipped filter, not by reading its text.
+    document = _openapi_with({"/api/v1/auth/login": _get_operation(), "/scim/v2/Groups": _get_operation()})
+
+    _, filtered, _ = _run_schema_filter(document, tmp_path)
+
+    assert filtered is not None
+    assert "/scim/v2/Groups" not in filtered["paths"]
+    assert "/api/v1/auth/login" in filtered["paths"]
+
+
+def test_the_schema_filter_treats_caret_tilde_as_a_prefix(tmp_path: Path) -> None:
+    # `^~` is a PREFIX modifier (it only suppresses regex evaluation), not a
+    # regex location. Treating `^~` as the location token would silently drop the
+    # prefix it names while the filter still exits 0, so the API auth surface
+    # would quietly stop being fuzzed. A bare `/api/` in `location ^~ /api/`
+    # must survive the filter.
+    config = tmp_path / "nginx.conf"
+    config.write_text(
+        "server {\n  location ^~ /api/ {\n    proxy_pass http://app;\n  }\n  location / {\n    try_files $uri /index.html;\n  }\n}\n",
+        encoding="utf-8",
+    )
+    document = _openapi_with({"/api/v1/pipelines": _get_operation(), "/dashboard": _get_operation()})
+
+    return_code, filtered, output = _run_schema_filter(document, tmp_path, (config,))
+
+    assert return_code == 0
+    assert filtered is not None
+    assert set(filtered["paths"]) == {"/api/v1/pipelines"}
+    assert "/api/" in output, "the `^~` prefix must be reported as a proxied prefix"
+
+
+def test_medium_conformance_checks_are_non_blocking_evidence() -> None:
+    script = _run(_EVIDENCE_STEP)
+
+    assert _checks(_EVIDENCE_STEP) == _EVIDENCE_CHECKS
+    assert _step(_EVIDENCE_STEP)["if"] == "always()"
+    # `continue-on-error` is banned by .semgrep/continue-on-error-in-ci.yaml, so
+    # non-blocking is achieved explicitly: the Schemathesis exit is captured, a
+    # recorded finding is reported as a warning, and the step always exits 0.
+    assert "continue-on-error" not in _step(_EVIDENCE_STEP)
+    assert "rc=${PIPESTATUS[0]}" in script
+    assert "::warning::" in script
+    assert script.rstrip().endswith("exit 0")
+    assert "--no-shrink" in script
+    assert 'schemathesis run "$evidence_dir/schemathesis/openapi-proxied.json"' in script
+    # The bounded load profile and the SSE exclusion carry into the evidence pass.
+    assert '--exclude-path "/api/v1/events"' in script
+    assert "--request-timeout 15" in script
+    assert "--request-retries 0" in script
+    assert "--workers 2" in script
+    # The evidence pass presents the credential exactly as the blocking pass does.
+    assert 'if [ "$RC_FUZZ_PASS" = "authenticated" ]; then' in script
+    assert 'auth_args+=(--header "Authorization: Bearer ${FUZZ_JWT}")' in script
+    assert '"${auth_args[@]}"' in script
+    assert _REPLACED_CHECK not in _checks(_EVIDENCE_STEP)
+    # Schema conformance is blocking, so the evidence pass must not run it twice.
+    assert "response_schema_conformance" not in _checks(_EVIDENCE_STEP)
 
 
 # ---------------------------------------------------------------------------

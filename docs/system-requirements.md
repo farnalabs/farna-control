@@ -285,7 +285,7 @@ partial dump.
 
 | Database | Version | Status | Production Ready | Notes |
 |----------|---------|--------|-----------------|-------|
-| **PostgreSQL** | 16, 17, 18 | **Supported** | **Yes — 16, 17, 18** | The only supported runtime and production database engine. 16 is the bundled default. Nightly proof covers backup/restore on 16, 17 and 18; schemathesis covers all five groups on 16 plus `pipelines` on 17 and 18; BDD remains 16-only |
+| **PostgreSQL** | 16, 17, 18 | **Supported** | **Yes – 16, 17, 18** | The only supported runtime and production database engine. 16 is the bundled default. Nightly proof covers backup/restore on 16, 17 and 18; schemathesis covers all five groups on 16 plus `pipelines` on 17 and 18; BDD remains 16-only |
 | **SQLite** | 3.x | Test-only | **No** | Used by the automated test suite (in-memory `create_all`), behind the test-only `FARNA_CONTROL_ALLOW_SQLITE=1` opt-in; not deployable |
 | **MySQL** | 8+ | Not supported | **No** | `FARNA_CONTROL_DB=mysql` is rejected at startup; there is no production path |
 | **MariaDB** | 11+ | Not supported | **No** | `FARNA_CONTROL_DB=mariadb` is rejected at startup; there is no production path |

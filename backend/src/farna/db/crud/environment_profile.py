@@ -1,6 +1,7 @@
 """Org-scoped CRUD for EnvironmentProfile."""
 
 import uuid
+from collections.abc import Collection
 from typing import Any, TypedDict, Unpack
 
 from sqlalchemy import func, select, update
@@ -129,6 +130,7 @@ async def list_environment_profiles(
     cursor: str | None = None,
     include_deleted: bool = False,
     team_id: uuid.UUID | None = None,
+    provider_types: Collection[str] | None = None,
 ) -> PageResult[EnvironmentProfile]:
     # FAR-2686: explicit organisation predicate, shared by the COUNT, the item
     # page and the cursor base so every statement is clamped. ``organisation_id``
@@ -136,6 +138,17 @@ async def list_environment_profiles(
     # org, so there is no cross-org shared profile the clamp would hide.
     # REQUIRED so a future caller cannot fall back to the RLS-only shape.
     count_where = [EnvironmentProfile.organisation_id == org_id]
+    # FAR-1784 air-gap: the caller passes the allowlist its mode resolves to
+    # (``farna.core.air_gap.air_gap_provider_type_filter``). Applying it HERE,
+    # before the COUNT / page / cursor statements are built, keeps ``total`` and
+    # the returned page coherent instead of filtering a fetched page. ``None``
+    # means no filter — byte-identical to the pre-air-gap listing.
+    if provider_types is not None:
+        if not provider_types:
+            # An empty allowlist admits nothing: answer without a query rather
+            # than relying on ``IN ()`` dialect behaviour.
+            return PageResult(items=[], total=0, page=page, page_size=page_size)
+        count_where.append(EnvironmentProfile.provider_type.in_(sorted(provider_types)))
     # ADR 070 §5: a team-scoped credential's own team boundary (the DB policy
     # filters on the KEY OWNER's memberships). Org-level rows stay visible.
     if team_id is not None:

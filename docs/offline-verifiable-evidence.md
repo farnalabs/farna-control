@@ -69,8 +69,8 @@ that no other event was omitted (that completeness is the estate's guarantee).
 The multi-run evidence **estate** — the whole-org chain (`/export`, `/scan`),
 the compliance evidence index, long-term retention, cross-run chaining and
 assembled/scheduled compliance packs — remains Team-licensed under the
-`audit_evidence` entitlement, which bundles `audit_viewer`, plus the
-`audit.manage` permission.
+`audit_evidence` entitlement, which bundles the `audit_viewer` and
+`admin_run_retention` flags, plus the `audit.manage` permission.
 
 ## Publishing the verification key
 

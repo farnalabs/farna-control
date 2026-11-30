@@ -67,6 +67,14 @@ _KEY_CONFIG: dict[str, _KeyConfig] = {
         hot_reloadable=True,
         consumers=("farna.core.runtime_config.telemetry_bridge:is_telemetry_enabled",),
     ),
+    # Air-gapped mode (FAR-1784): when on, the connector-type and model-provider
+    # catalogue surfaces offer only in-perimeter-capable entries. Read through
+    # the single helper below so every catalogue surface agrees.
+    "FARNA_CONTROL_AIR_GAP_MODE": _KeyConfig(
+        default="false",
+        hot_reloadable=True,
+        consumers=("farna.core.air_gap:is_air_gap_mode_enabled",),
+    ),
     "FARNA_CONTROL_OTEL_SERVICE_NAME": _KeyConfig(
         default="modulo",
         boot_reason=("applied when the OTel pipeline is configured at startup; restart (or re-run the telemetry toggle) to re-apply"),

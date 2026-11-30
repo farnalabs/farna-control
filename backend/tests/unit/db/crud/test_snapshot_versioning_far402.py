@@ -26,6 +26,7 @@ from farna.core.release_channels import (
 )
 from farna.db.crud.pipeline_snapshot import create_snapshot_edit
 from farna.db.crud.pipeline_snapshot_versioning import diff_snapshots, resolve_snapshot_for_channel
+from farna.db.models.pipeline_edge import PipelineEdge
 
 
 def _mock_snapshot(
@@ -260,7 +261,20 @@ class TestRollbackDiscriminator:
         account_id = uuid.uuid4()
         target = MagicMock()
         target.pipeline_id = pipeline_id
-        target.graph_json = {"nodes": [], "edges": []}
+        edge_retry = {"max_attempts": 2, "backoff": 1.0, "on": ["error"]}
+        compensation_target = str(uuid.uuid4())
+        target.graph_json = {
+            "nodes": [],
+            "edges": [
+                {
+                    "source": str(uuid.uuid4()),
+                    "target": str(uuid.uuid4()),
+                    "edge_type": "normal",
+                    "retry": edge_retry,
+                    "on_failure_target": compensation_target,
+                }
+            ],
+        }
         target.snapshot_version = 2
 
         pipeline = MagicMock()
@@ -273,6 +287,9 @@ class TestRollbackDiscriminator:
         # First two execute calls resolve the target snapshot + pipeline; the
         # rest (old-rows select, edge delete) return generic results.
         session = AsyncMock()
+        # ``session.add`` is synchronous in the real Session contract; the edge
+        # replay below calls it, so it must not be an AsyncMock.
+        session.add = MagicMock()
         call_count = 0
 
         async def execute_side_effect(*args, **kwargs):
@@ -298,6 +315,11 @@ class TestRollbackDiscriminator:
             caller_type="rest",
         )
         assert result is new_snapshot
+        # FAR-2927: rollback replays the snapshot's edge failure policy.
+        added_edges = [call.args[0] for call in session.add.call_args_list if call.args and isinstance(call.args[0], PipelineEdge)]
+        assert len(added_edges) == 1
+        assert added_edges[0].retry == edge_retry
+        assert added_edges[0].on_failure_target == compensation_target
         mock_create.assert_awaited_once()
         kwargs = mock_create.await_args.kwargs
         assert kwargs["version_kind"] == "edit"
@@ -551,6 +573,61 @@ class TestDiffSnapshotsSemantic:
         assert len(result["nodes_modified"]) == 1
         modified = result["nodes_modified"][0]
         assert "agent_id" in modified["changes"]
+
+
+class TestDiffSnapshotsEdgeFailurePolicy:
+    """FAR-2927: retry / on_failure_target deltas are a semantic edge change."""
+
+    async def test_retry_only_difference_is_reported_as_edges_modified(self):
+        sid_a = uuid.uuid4()
+        sid_b = uuid.uuid4()
+        old_retry = {"max_attempts": 2, "backoff": 1.0, "on": ["error"]}
+        new_retry = {"max_attempts": 3, "backoff": 1.0, "on": ["error"]}
+        snap_a = _mock_snapshot(
+            sid_a,
+            1,
+            edges=[{"source": "a", "target": "b", "retry": old_retry}],
+        )
+        snap_b = _mock_snapshot(
+            sid_b,
+            2,
+            edges=[{"source": "a", "target": "b", "retry": new_retry}],
+        )
+
+        session = _diff_session(snap_a, snap_b)
+        result = await diff_snapshots(session, sid_a, sid_b)
+        assert result is not None
+
+        assert len(result["edges_modified"]) == 1
+        changes = result["edges_modified"][0]["changes"]
+        assert changes["retry"] == {"old": old_retry, "new": new_retry}
+        # The frozen side must show the field the change is reported against.
+        assert result["snapshot_b"]["graph"]["edges"][0]["retry"] == new_retry
+
+    async def test_on_failure_target_only_difference_is_reported_as_edges_modified(self):
+        sid_a = uuid.uuid4()
+        sid_b = uuid.uuid4()
+        old_target = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"
+        new_target = "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb"
+        snap_a = _mock_snapshot(
+            sid_a,
+            1,
+            edges=[{"source": "a", "target": "b", "on_failure_target": old_target}],
+        )
+        snap_b = _mock_snapshot(
+            sid_b,
+            2,
+            edges=[{"source": "a", "target": "b", "on_failure_target": new_target}],
+        )
+
+        session = _diff_session(snap_a, snap_b)
+        result = await diff_snapshots(session, sid_a, sid_b)
+        assert result is not None
+
+        assert len(result["edges_modified"]) == 1
+        changes = result["edges_modified"][0]["changes"]
+        assert changes["on_failure_target"] == {"old": old_target, "new": new_target}
+        assert result["snapshot_b"]["graph"]["edges"][0]["on_failure_target"] == new_target
 
 
 def _channel_session(resolved: MagicMock | None) -> AsyncMock:

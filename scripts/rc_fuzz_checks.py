@@ -2,9 +2,14 @@
 
 Schemathesis loads this module because the fuzz step exports
 ``SCHEMATHESIS_HOOKS`` pointing at it (its documented extension hook). Importing
-it registers exactly one check, ``status_policy``, which classifies every GET
-response through :func:`rc_fuzz_policy.classify` and raises a failure only for a
-``finding``.
+it registers:
+
+* one check, ``status_policy``, which classifies every GET response through
+  :func:`rc_fuzz_policy.classify` and raises a failure only for a ``finding``;
+* one ``before_call`` hook, ``pin_org_scoped_operations``, which rewrites the
+  ``org_id`` path parameter of the org-scoped admin reads to the seeded
+  credential's OWN organisation. Without it those routes are fuzzed against a
+  random org id and answer a 403 that says nothing about the product.
 
 Why a custom check at all: the built-in ``status_code_conformance`` check treats
 every status the OpenAPI document does not enumerate as a failure, so on this API
@@ -21,6 +26,9 @@ Inputs, all from the environment so nothing travels on a command line:
   can never proceed unpoliced.
 * ``FUZZ_JWT`` - the seeded account's token. Used ONLY to decide whether the exact
   credential was presented, and never printed or persisted.
+* ``RC_FUZZ_ORG_ID`` - the seeded credential's own organisation id. Required as
+  soon as the sweep meets an org-scoped admin read; a missing value aborts (the
+  fixture is mis-wired) rather than fuzzing a foreign org.
 
 State lives in :mod:`rc_fuzz_reporting` because Schemathesis re-executes this
 module several times per run; see that module for the measurement.
@@ -28,7 +36,6 @@ module several times per run; see that module for the measurement.
 
 from __future__ import annotations
 
-import hmac
 import os
 import sys
 from pathlib import Path
@@ -39,10 +46,11 @@ if str(_SCRIPT_DIR) not in sys.path:
 
 import rc_fuzz_reporting
 import schemathesis
-from rc_fuzz_policy import Verdict, classify
+from rc_fuzz_policy import ORG_ID_ENV_VAR, Verdict, classify, credential_matches, finding_explanation, matching_rule, org_scoped_target
 
 _PASS = rc_fuzz_reporting.PASS
 _TOKEN = os.environ.get("FUZZ_JWT", "")
+_ORG_ID = os.environ.get(ORG_ID_ENV_VAR, "")
 
 
 def _presented_authorization(response: object) -> str:
@@ -65,9 +73,29 @@ def credential_sent(response: object, token: str) -> bool:
     answer to a request that carried no valid credential, not an authorisation bug.
     """
     presented = _presented_authorization(response)
-    if not presented or not token:
-        return False
-    return hmac.compare_digest(presented, f"Bearer {token}")
+    return credential_matches(presented, token)
+
+
+def operation_label(case: object) -> str:
+    """The operation label (``<METHOD> <path template>``) a case belongs to."""
+    return str(getattr(getattr(case, "operation", None), "label", "") or "<unknown operation>")
+
+
+@schemathesis.hook
+def before_call(ctx: object, case: object, kwargs: object = None) -> None:
+    """Pin the org-scoped admin reads to the seeded credential's own organisation.
+
+    ``before_call`` is Schemathesis' documented seam for modifying a case before
+    the request is sent. The rewrite is idempotent, so re-registration caused by
+    the hook loader re-executing this module cannot change the outcome.
+    """
+    operation = operation_label(case)
+    path_parameters = getattr(case, "path_parameters", None)
+    if not isinstance(path_parameters, dict):
+        return
+    own_org_id = org_scoped_target(operation, _ORG_ID)
+    if own_org_id is not None:
+        path_parameters["org_id"] = own_org_id
 
 
 @schemathesis.check
@@ -82,15 +110,19 @@ def status_policy(ctx: object, response: object, case: object) -> bool | None:
         return None
     status_code = int(response.status_code)
     presented = credential_sent(response, _TOKEN)
-    verdict = classify(_PASS, status_code, credential_sent=presented)
-    operation = str(getattr(getattr(case, "operation", None), "label", "<unknown operation>"))
+    operation = operation_label(case)
+    verdict = classify(_PASS, status_code, credential_sent=presented, operation=operation)
+    reason = None
+    if verdict is Verdict.EXPECTED and not 200 <= status_code < 300:
+        rule = matching_rule(_PASS, status_code, credential_sent=presented, operation=operation)
+        reason = rule.reason if rule is not None and rule.operations is not None else None
     rc_fuzz_reporting.record(
         operation=operation,
         status_code=status_code,
         credential_sent=presented,
         is_finding=verdict is Verdict.FINDING,
+        allowance_reason=reason,
     )
     if verdict is Verdict.FINDING:
-        credential_state = "the seeded credential was presented" if presented else "no credential was presented"
-        raise AssertionError(f"{operation} answered {status_code} in the {_PASS} pass and {credential_state}. The fuzz status policy treats that as a finding.")
+        raise AssertionError(finding_explanation(_PASS, status_code, credential_sent=presented, operation=operation))
     return None

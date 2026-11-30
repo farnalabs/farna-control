@@ -9,6 +9,7 @@ are unaffected.
 
 import uuid
 from types import SimpleNamespace
+from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -652,3 +653,159 @@ class TestUpdatePipelineGraphConnectorNode:
 
         assert result["error"] == "validation_failed", result
         assert "Connector nodes require a connector_binding" in result["detail"]
+
+
+class TestUpdatePipelineGraphCompensationTarget:
+    """FAR-2927: an MCP full-graph write must refuse a dangling ``on_failure_target``.
+
+    The MCP path deliberately skips the full GraphValidator, so the narrow
+    compensation-target rule is enforced in ``_validate_graph_update`` — an
+    edge may only route its failure to a node in the same graph.
+    """
+
+    def setup_method(self) -> None:
+        _set_ctx(role="operator")
+
+    def teardown_method(self) -> None:
+        _clear_ctx()
+
+    @patch("farna.api.mcp_server.validate_current_auth", return_value=True)
+    @patch("farna.api.mcp_server._session")
+    @patch("farna.db.crud.pipeline.get_pipeline")
+    @patch("farna.core.team_visibility.find_connector_team_mismatches", return_value=[])
+    @patch("farna.db.crud.pipeline.replace_pipeline_graph")
+    async def test_dangling_on_failure_target_is_refused_and_not_persisted(
+        self,
+        mock_replace_graph: AsyncMock,
+        mock_find_mismatches: AsyncMock,
+        mock_get_pipeline: AsyncMock,
+        mock_session: AsyncMock,
+        mock_validate_auth: AsyncMock,
+    ) -> None:
+        pipeline_id = uuid.uuid4()
+        source_id = uuid.uuid4()
+        target_id = uuid.uuid4()
+        mock_get_pipeline.return_value = MagicMock(id=pipeline_id, owner_team_id=None)
+        mock_session.return_value.__aenter__.return_value = make_session_scope()
+
+        nodes = [_graph_node(source_id), _graph_node(target_id)]
+        edges = [
+            {
+                "id": str(uuid.uuid4()),
+                "source_node_id": str(source_id),
+                "target_node_id": str(target_id),
+                "edge_type": "normal",
+                # Names no node in the graph.
+                "on_failure_target": str(uuid.uuid4()),
+            }
+        ]
+
+        result = await update_pipeline_graph(pipeline_id=str(pipeline_id), nodes=nodes, edges=edges)
+
+        assert result["error"] == "validation_failed", result
+        assert "on_failure_target" in result["detail"]
+        mock_replace_graph.assert_not_awaited()
+
+
+# ---------------------------------------------------------------------------
+# FAR-2888: a full-graph replacement must keep the terminal-verdict opt-in
+# resolvable against the graph it persists
+# ---------------------------------------------------------------------------
+
+
+def _locked_pipeline(*, run_context_defaults: dict) -> MagicMock:
+    row = MagicMock()
+    row.owner_team_id = None
+    row.graph_nodes_json = []
+    row.run_context_defaults = run_context_defaults
+    return row
+
+
+def _session_with_locked_pipeline(locked: MagicMock) -> Any:
+    session = make_session_scope()
+    result = MagicMock()
+    result.scalar_one_or_none.return_value = locked
+    session.execute = AsyncMock(return_value=result)
+    return session
+
+
+class TestUpdatePipelineGraphTerminalVerdict:
+    """The MCP graph write is a save-time gate like REST's ``PUT /graph``.
+
+    A replacement that removes (or re-types) the pipeline's configured
+    terminal-verdict publisher would strand the opt-in, so it is refused with
+    ``validation_failed`` and nothing is persisted.
+    """
+
+    def setup_method(self) -> None:
+        _set_ctx(role="operator")
+
+    def teardown_method(self) -> None:
+        _clear_ctx()
+
+    async def test_replacement_that_drops_the_publisher_is_refused(self) -> None:
+        pipeline_id = uuid.uuid4()
+        defaults = {"terminal_verdict": {"node_id": "publish-verdict"}}
+        pipeline = MagicMock(
+            id=pipeline_id,
+            owner_team_id=None,
+            graph_nodes_json=[],
+            run_context_defaults=defaults,
+        )
+        locked = _locked_pipeline(run_context_defaults=defaults)
+        # The replacement graph no longer contains ``publish-verdict``.
+        kept = {"id": str(uuid.uuid4()), "node_type": "agent", "agent_id": str(uuid.uuid4()), "position": {"x": 0, "y": 0}}
+
+        with (
+            patch("farna.api.mcp_server.validate_current_auth", return_value=True),
+            patch("farna.api.mcp_server._session") as mock_session,
+            patch("farna.db.crud.pipeline.get_pipeline", new=AsyncMock(return_value=pipeline)),
+            patch("farna.db.crud.pipeline.replace_pipeline_graph", new=AsyncMock()) as replace,
+        ):
+            mock_session.return_value.__aenter__.return_value = _session_with_locked_pipeline(locked)
+            result = await update_pipeline_graph(pipeline_id=str(pipeline_id), nodes=[kept], edges=[])
+
+        assert result["error"] == "validation_failed", result
+        assert "terminal_verdict" in result["detail"]
+        assert "not a node in the pipeline graph" in result["detail"]
+        replace.assert_not_awaited()
+
+    async def test_replacement_that_keeps_the_publisher_persists(self) -> None:
+        """Control: the gate is targeted, not a blanket refusal."""
+        pipeline_id = uuid.uuid4()
+        publisher_id = str(uuid.uuid4())
+        defaults = {"terminal_verdict": {"node_id": publisher_id}}
+        pipeline = MagicMock(
+            id=pipeline_id,
+            owner_team_id=None,
+            graph_nodes_json=[],
+            run_context_defaults=defaults,
+        )
+        locked = _locked_pipeline(run_context_defaults=defaults)
+        publisher = {
+            "id": publisher_id,
+            "node_type": "connector",
+            "position": {"x": 0, "y": 0},
+            "connector_binding": {
+                "type": "github",
+                "instance_id": str(uuid.uuid4()),
+                "operation": "write",
+                "resource": "commit_status",
+                "data": {"repo": "", "sha": ""},
+            },
+        }
+
+        with (
+            patch("farna.api.mcp_server.validate_current_auth", return_value=True),
+            patch("farna.api.mcp_server._session") as mock_session,
+            patch("farna.db.crud.pipeline.get_pipeline", new=AsyncMock(return_value=pipeline)),
+            patch("farna.core.team_visibility.find_connector_team_mismatches", new=AsyncMock(return_value=[])),
+            patch("farna.api.mcp_tools.pipelines._reject_invalid_connector_bindings", new=AsyncMock(return_value=None)),
+            patch("farna.core.agent_command_sync.sync_agent_row_commands", new=AsyncMock()),
+            patch("farna.db.crud.pipeline.replace_pipeline_graph", new=AsyncMock(return_value=([publisher], []))) as replace,
+        ):
+            mock_session.return_value.__aenter__.return_value = _session_with_locked_pipeline(locked)
+            result = await update_pipeline_graph(pipeline_id=str(pipeline_id), nodes=[publisher], edges=[])
+
+        assert "error" not in result, result
+        replace.assert_awaited_once()

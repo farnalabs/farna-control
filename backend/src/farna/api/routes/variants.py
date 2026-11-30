@@ -19,6 +19,7 @@ from farna.api.db_error_handling import handle_db_errors, raise_session_contract
 from farna.api.dependencies import get_db_session, require_permission
 from farna.api.pagination_params import validate_page
 from farna.api.routes.runs import _mask_output_value, _serialize_node_token_usage, pipeline_not_runnable_http
+from farna.api.team_scope import enforce_run_start_team_gate
 from farna.auth.dependencies import get_current_tenant_user
 from farna.auth.jwt import TenantPrincipal
 from farna.core.audit_coverage import audited
@@ -587,6 +588,7 @@ async def run_variant(
                 pipeline_id=group.pipeline_id,
                 snapshot_ids=_collect_snapshot_ids(group.variants),
             )
+            await enforce_run_start_team_gate(session, principal, group.pipeline_id)
 
             if not await check_pipeline_run_quota(session, group):
                 raise HTTPException(
@@ -691,6 +693,7 @@ async def run_batch(
                 pipeline_id=group.pipeline_id,
                 snapshot_ids=_collect_snapshot_ids(group.variants),
             )
+            await enforce_run_start_team_gate(session, principal, group.pipeline_id)
 
             results = await run_variant_batch(
                 session,

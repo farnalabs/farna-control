@@ -30,6 +30,7 @@ from farna.api.team_scope import (
 )
 from farna.auth.dependencies import get_current_tenant_user
 from farna.auth.jwt import TenantPrincipal
+from farna.core.air_gap import air_gap_provider_type_filter
 from farna.core.audit_coverage import audited
 from farna.core.runtime_provider import (
     ProviderNotConfiguredError,
@@ -215,7 +216,17 @@ async def list_profiles(
         async with session.begin():
             await set_rls_org(session, principal.organisation_id)
             await set_rls_user_context(session, principal.account_id, principal.org_role)
-            result = await list_environment_profiles(session, org_id=principal.organisation_id, page=page, page_size=page_size)
+            # FAR-1784: when air-gap mode is on, only in-perimeter substrates are
+            # listed. The allowlist rides the CRUD query (before pagination) so
+            # ``total`` and the page agree; ``None`` off-mode leaves the listing
+            # byte-identical to before.
+            result = await list_environment_profiles(
+                session,
+                org_id=principal.organisation_id,
+                page=page,
+                page_size=page_size,
+                provider_types=air_gap_provider_type_filter(),
+            )
     except ProgrammingError:
         _log.exception(_CODE_ENVIRONMENT_PROFILES_LIST_PROFILES)
         raise HTTPException(

@@ -48,6 +48,7 @@ from farna.api.routes._trigger_events import (
     write_paused_trigger_event,
 )
 from farna.api.routes.runs import pipeline_not_runnable_http
+from farna.api.team_scope import enforce_run_start_team_gate
 from farna.api.trigger_busy import (
     BUSY_ACK_DETAIL,
     _record_refused_delivery,
@@ -97,7 +98,7 @@ from farna.db.crud.trigger import load_trigger_and_org_global
 from farna.db.models.trigger import Trigger
 from farna.db.models.trigger_event import TriggerEvent
 from farna.db.models.webhook import WebhookPayload
-from farna.db.rls import set_rls_execution_context, set_rls_org
+from farna.db.rls import set_rls_execution_context, set_rls_org, set_rls_user_context
 from farna.db.settings_resolver import ensure_triggers_resumable
 from farna.settings import get_settings
 from farna.version import get_version
@@ -965,6 +966,12 @@ async def _replay_webhook_intake(
     # attributed instead of dropped.
     _bind_webhook_org_context(request, org_id)
     await set_rls_org(session, org_id)
+    if principal is not None:
+        # FAR-2910: a signed-in replay starts a run, so it answers to the
+        # new-run team check. Applied before the execution context below, so
+        # the pipeline read is the caller's own.
+        await set_rls_user_context(session, principal.account_id, principal.org_role)
+        await enforce_run_start_team_gate(session, principal, trigger.pipeline_id)
     await set_rls_execution_context(session)
 
     if principal is None:

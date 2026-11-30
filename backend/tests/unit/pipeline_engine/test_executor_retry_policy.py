@@ -13,6 +13,7 @@ import random
 import uuid
 from collections.abc import AsyncIterator
 from contextlib import ExitStack, asynccontextmanager, contextmanager
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from typing import Any
@@ -33,6 +34,7 @@ from farna.core.pipeline_engine.retry_policy import (
     _attempt_consumed_node_budget,
     _attempt_elapsed_seconds,
     _attempt_started_at,
+    _RetryPolicyRequest,
     _stall_event_matches,
     _timeout_event_matches,
     can_retry_after_policy,
@@ -1889,27 +1891,28 @@ async def _drive_mayberetry_after_policy(*, elapsed_seconds: float) -> str:
 
     with patch("farna.core.pipeline_engine.retry_policy._redispatch_after_policy", new=redispatch):
         return await maybe_retry_after_policy(
-            run_id=run_id,
-            org_id=org_id,
-            pipeline_retry_policy={"on": ["timeout"], "max_retries": 2},
-            final_status="failed",
-            error_code="node_deadline_exceeded",
-            error_detail=None,
-            is_correction_run=False,
-            graph_idempotent=True,
-            graph_json={"nodes": [{"id": "node-a"}], "edges": []},
-            model_backend_hub=None,
-            connector_hub=None,
-            broker=MagicMock(),
-            session_factory=executor._session_factory,
-            claim_token=executor._claim_token,
-            fenced_pending_reset_fn=executor._fenced_pending_reset,
-            cleanup_run_resources_fn=executor._cleanup_run_resources,
-            record_attempt_reset_fn=executor._record_attempt_reset,
-            probe_script_lease_fn=executor._probe_script_lease,
-            read_retry_attempt_state_fn=AsyncMock(return_value=(1, "tok-claim-abc", datetime.now(UTC) - timedelta(seconds=elapsed_seconds))),
-            graph_has_script_mode_fn=lambda gj: False,
-            node_timeouts=executor._node_timeouts.values(),
+            _RetryPolicyRequest(
+                run_id=run_id,
+                org_id=org_id,
+                pipeline_retry_policy={"on": ["timeout"], "max_retries": 2},
+                final_status="failed",
+                error_code="node_deadline_exceeded",
+                error_detail=None,
+                is_correction_run=False,
+                graph_idempotent=True,
+                graph_json={"nodes": [{"id": "node-a"}], "edges": []},
+                model_backend_hub=None,
+                connector_hub=None,
+                broker=MagicMock(),
+                claim_token=executor._claim_token,
+                fenced_pending_reset_fn=executor._fenced_pending_reset,
+                cleanup_run_resources_fn=executor._cleanup_run_resources,
+                record_attempt_reset_fn=executor._record_attempt_reset,
+                probe_script_lease_fn=executor._probe_script_lease,
+                read_retry_attempt_state_fn=AsyncMock(return_value=(1, "tok-claim-abc", datetime.now(UTC) - timedelta(seconds=elapsed_seconds))),
+                graph_has_script_mode_fn=lambda gj: False,
+                node_timeouts=executor._node_timeouts.values(),
+            )
         )
 
 
@@ -1955,31 +1958,30 @@ def _maybe_retry_kwargs(
     broker: Any | None = None,
     probe_script_lease_fn: Any,
     graph_has_script_mode_fn: Any,
-) -> dict[str, Any]:
-    """Required-argument set for ``maybe_retry_after_policy`` in the probe tests."""
-    return {
-        "run_id": uuid.uuid4(),
-        "org_id": uuid.uuid4(),
-        "pipeline_retry_policy": {"on": ["timeout"], "max_retries": 2},
-        "final_status": "failed",
-        "error_code": "node_deadline_exceeded",
-        "error_detail": None,
-        "is_correction_run": False,
-        "graph_idempotent": True,
-        "graph_json": {"nodes": [{"id": "node-a", "mode": "script"}], "edges": []},
-        "model_backend_hub": None,
-        "connector_hub": None,
-        "broker": broker if broker is not None else MagicMock(),
-        "session_factory": MagicMock(),
-        "claim_token": "tok-claim-abc",
-        "fenced_pending_reset_fn": AsyncMock(return_value=1),
-        "cleanup_run_resources_fn": AsyncMock(),
-        "record_attempt_reset_fn": AsyncMock(),
-        "probe_script_lease_fn": probe_script_lease_fn,
-        "read_retry_attempt_state_fn": AsyncMock(return_value=(1, "tok-claim-abc", datetime.now(UTC))),
-        "graph_has_script_mode_fn": graph_has_script_mode_fn,
-        "node_timeouts": {"node-a": 3300}.values(),
-    }
+) -> _RetryPolicyRequest:
+    """Request bundle for ``maybe_retry_after_policy`` in the probe tests."""
+    return _RetryPolicyRequest(
+        run_id=uuid.uuid4(),
+        org_id=uuid.uuid4(),
+        pipeline_retry_policy={"on": ["timeout"], "max_retries": 2},
+        final_status="failed",
+        error_code="node_deadline_exceeded",
+        error_detail=None,
+        is_correction_run=False,
+        graph_idempotent=True,
+        graph_json={"nodes": [{"id": "node-a", "mode": "script"}], "edges": []},
+        model_backend_hub=None,
+        connector_hub=None,
+        broker=broker if broker is not None else MagicMock(),
+        claim_token="tok-claim-abc",
+        fenced_pending_reset_fn=AsyncMock(return_value=1),
+        cleanup_run_resources_fn=AsyncMock(),
+        record_attempt_reset_fn=AsyncMock(),
+        probe_script_lease_fn=probe_script_lease_fn,
+        read_retry_attempt_state_fn=AsyncMock(return_value=(1, "tok-claim-abc", datetime.now(UTC))),
+        graph_has_script_mode_fn=graph_has_script_mode_fn,
+        node_timeouts={"node-a": 3300}.values(),
+    )
 
 
 async def test_mayberetry_after_policy_probes_the_script_lease_before_requeue() -> None:
@@ -1989,7 +1991,7 @@ async def test_mayberetry_after_policy_probes_the_script_lease_before_requeue() 
 
     probe = AsyncMock(return_value=True)
     redispatch = AsyncMock(side_effect=RunRetryPolicyError("failed", 2))
-    kwargs = _maybe_retry_kwargs(
+    request = _maybe_retry_kwargs(
         probe_script_lease_fn=probe,
         graph_has_script_mode_fn=lambda graph_json: True,
     )
@@ -1998,9 +2000,9 @@ async def test_mayberetry_after_policy_probes_the_script_lease_before_requeue() 
         patch("farna.core.pipeline_engine.retry_policy._redispatch_after_policy", new=redispatch),
         pytest.raises(RunRetryPolicyError),
     ):
-        await maybe_retry_after_policy(**kwargs)
+        await maybe_retry_after_policy(request)
 
-    probe.assert_awaited_once_with(run_id=kwargs["run_id"], org_id=kwargs["org_id"])
+    probe.assert_awaited_once_with(run_id=request.run_id, org_id=request.org_id)
     redispatch.assert_awaited_once()
 
 
@@ -2013,14 +2015,14 @@ async def test_mayberetry_after_policy_terminal_fails_when_the_script_probe_bloc
     broker = MagicMock()
     probe = AsyncMock(return_value=False)
     redispatch = AsyncMock(side_effect=RunRetryPolicyError("failed", 2))
-    kwargs = _maybe_retry_kwargs(
+    request = _maybe_retry_kwargs(
         broker=broker,
         probe_script_lease_fn=probe,
         graph_has_script_mode_fn=lambda graph_json: True,
     )
 
     with patch("farna.core.pipeline_engine.retry_policy._redispatch_after_policy", new=redispatch):
-        decision = await maybe_retry_after_policy(**kwargs)
+        decision = await maybe_retry_after_policy(request)
 
     assert decision == "side_effect_unknown"
     redispatch.assert_not_awaited()
@@ -2040,15 +2042,15 @@ async def test_mayberetry_after_policy_returns_none_when_the_budget_is_dropped(
     monkeypatch.setattr(rp, "retry_policy_applies", lambda *args, **kwargs: True)
 
     monkeypatch.setattr(rp, "retry_after_policy", lambda *args, **kwargs: None)
-    kwargs = _maybe_retry_kwargs(
+    request = _maybe_retry_kwargs(
         probe_script_lease_fn=AsyncMock(return_value=True),
         graph_has_script_mode_fn=lambda graph_json: False,
     )
-    assert await rp.maybe_retry_after_policy(**kwargs) == "none"
+    assert await rp.maybe_retry_after_policy(request) == "none"
 
     monkeypatch.setattr(rp, "retry_after_policy", lambda *args, **kwargs: 1)
-    kwargs["pipeline_retry_policy"] = None
-    assert await rp.maybe_retry_after_policy(**kwargs) == "none"
+    request = replace(request, pipeline_retry_policy=None)
+    assert await rp.maybe_retry_after_policy(request) == "none"
 
 
 def test_attempt_elapsed_seconds_returns_none_for_a_non_datetime_start() -> None:
