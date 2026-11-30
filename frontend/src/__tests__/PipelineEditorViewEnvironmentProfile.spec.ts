@@ -4,10 +4,8 @@
 // gate on the list fetch, the unresolvable-binding placeholder, and the
 // a11y roles on the selector's async feedback.
 import { describe, it, expect, vi, beforeEach } from 'vitest'
-import { mount, flushPromises } from '@vue/test-utils'
-import { createRouter, createWebHistory } from 'vue-router'
-import { createPinia, setActivePinia } from 'pinia'
-import { nextTick, computed } from 'vue'
+import { flushPromises } from '@vue/test-utils'
+import { nextTick } from 'vue'
 
 const state = vi.hoisted(() => ({
   pipeline: {} as Record<string, unknown>,
@@ -17,76 +15,32 @@ const state = vi.hoisted(() => ({
   pipelineLoadFails: false,
 }))
 
-vi.mock('../composables/useApi', () => ({
-  useApi: () => ({
-    get: vi.fn((url: string) => {
-      if (url.includes('/api/v1/environment-profiles')) {
-        state.profileListFetches += 1
-        if (state.profileListError) return Promise.reject(new Error('profiles unavailable'))
-        return Promise.resolve({ items: state.profiles })
-      }
-      return Promise.resolve({ items: [] })
-    }),
-    post: vi.fn().mockResolvedValue({}),
-    put: vi.fn().mockResolvedValue({}),
-    delete: vi.fn().mockResolvedValue({}),
-  }),
-}))
+vi.mock('../composables/useApi', async () =>
+  (await import('./helpers/pipelineEditorViewApi')).useApiMock(),
+)
 
-vi.mock('../composables/useCurrentUser', () => ({
-  useCurrentUser: () => ({
-    jwtPayload: computed(() => null),
-    userId: computed(() => 'user-1'),
-    orgId: computed(() => 'org-1'),
-    orgRole: computed(() => 'admin'),
-    isSystemAdmin: computed(() => false),
-    isOperator: computed(() => true),
-    permissions: computed(() => null),
-  }),
-}))
+vi.mock('../composables/useCurrentUser', async () =>
+  (await import('./helpers/pipelineEditorViewApi')).useCurrentUserMock(),
+)
 
-vi.mock('../lib/api/client', () => {
-  const get = (url: string) => {
-    if (url.includes('/pipelines/{pipeline_id}/graph')) {
-      return Promise.resolve({ data: { nodes: [], edges: [] }, error: undefined })
-    }
-    if (url.includes('/pipelines/{pipeline_id}')) {
-      if (state.pipelineLoadFails) {
-        return Promise.resolve({ data: undefined, error: { detail: 'not found' } })
-      }
-      return Promise.resolve({ data: { ...state.pipeline }, error: undefined })
-    }
-    return Promise.resolve({ data: { items: [] }, error: undefined })
-  }
-  return {
-    api: {
-      GET: vi.fn(get),
-      POST: vi.fn().mockResolvedValue({ data: {}, error: undefined }),
-      PATCH: vi.fn().mockResolvedValue({ data: {}, error: undefined }),
-      PUT: vi.fn().mockResolvedValue({ data: {}, error: undefined }),
-      DELETE: vi.fn().mockResolvedValue({ data: {}, error: undefined }),
-    },
-    getAccessToken: vi.fn().mockReturnValue(`h.${btoa(JSON.stringify({ org_role: 'operator' }))}.s`),
-  }
-})
+vi.mock('../lib/api/client', async () =>
+  (await import('./helpers/pipelineEditorViewApi')).apiClientMock({
+    pipeline: () =>
+      state.pipelineLoadFails
+        ? { data: undefined, error: { detail: 'not found' } }
+        : { data: { ...state.pipeline }, error: undefined },
+  }),
+)
 
 import { api } from '../lib/api/client'
 import enUS from '../locales/en-US.js'
-import PipelineEditorView from '../views/PipelineEditorView.vue'
-import { usePlanStore } from '../stores/planStore'
+import { useApiFns } from './helpers/pipelineEditorViewApi'
+import { mountPipelineEditor, setPipelineEditorRoute } from './helpers/pipelineEditorViewHarness'
 
 const MESSAGES = enUS as unknown as {
   views: { PipelineEditorView: Record<string, string> }
   components: { RunnerTier: Record<string, string> }
 }
-
-const router = createRouter({
-  history: createWebHistory(),
-  routes: [
-    { path: '/pipelines/:id/editor', name: 'pipeline-editor', component: PipelineEditorView },
-    { path: '/library', name: 'library', component: { template: '<div />' } },
-  ],
-})
 
 const SELECT = '[data-testid="pipeline-editor-environment-profile"]'
 const ERROR = '[data-testid="pipeline-editor-environment-profile-error"]'
@@ -107,18 +61,9 @@ function defaultPipeline(): Record<string, unknown> {
 }
 
 async function mountEditor(options: { featureEnabled?: boolean } = {}) {
-  router.push('/pipelines/test-pipeline-id/editor')
-  await router.isReady()
-  const pinia = createPinia()
-  setActivePinia(pinia)
-  const store = usePlanStore()
-  store.currentTier = options.featureEnabled ? 'team' : 'community'
-  store.features = options.featureEnabled ? { environment_profiles: true } : {}
-  const wrapper = mount(PipelineEditorView, {
-    global: {
-      plugins: [pinia, router],
-      stubs: { VueFlow: { template: '<div><slot /></div>' }, Background: true, Controls: true },
-    },
+  const wrapper = mountPipelineEditor({
+    tier: options.featureEnabled ? 'team' : 'community',
+    features: options.featureEnabled ? { environment_profiles: true } : {},
   })
   await flushPromises()
   await nextTick()
@@ -157,16 +102,25 @@ function optionsOf(wrapper: Awaited<ReturnType<typeof mountEditor>>) {
   return profileSelect(wrapper).props('options') as Array<{ value: string; label: string }>
 }
 
-beforeEach(async () => {
+beforeEach(() => {
   vi.clearAllMocks()
   state.pipeline = defaultPipeline()
   state.profiles = []
   state.profileListFetches = 0
   state.profileListError = false
   state.pipelineLoadFails = false
-  const { useRoute } = await import('vue-router')
-  const route = (useRoute as unknown as () => { params: Record<string, string> })()
-  route.params = { id: 'test-pipeline-id' }
+  useApiFns.get.mockImplementation((url: string) => {
+    if (url.includes('/api/v1/environment-profiles')) {
+      state.profileListFetches += 1
+      if (state.profileListError) return Promise.reject(new Error('profiles unavailable'))
+      return Promise.resolve({ items: state.profiles })
+    }
+    return Promise.resolve({ items: [] })
+  })
+  useApiFns.post.mockResolvedValue({})
+  useApiFns.put.mockResolvedValue({})
+  useApiFns.delete.mockResolvedValue({})
+  setPipelineEditorRoute()
 })
 
 describe('PipelineEditorView - environment profile selector', () => {

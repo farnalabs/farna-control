@@ -2300,7 +2300,12 @@ async def _evaluate_discovery_gate(
         model_judge_callable=judge,
     )
     passed = eval_result.outcome is JudgeOutcome.PASS
-    verdict = "pass" if passed else ("error" if eval_result.outcome is JudgeOutcome.ERROR else "fail")
+    if passed:
+        verdict = "pass"
+    elif eval_result.outcome is JudgeOutcome.ERROR:
+        verdict = "error"
+    else:
+        verdict = "fail"
     if not passed:
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,

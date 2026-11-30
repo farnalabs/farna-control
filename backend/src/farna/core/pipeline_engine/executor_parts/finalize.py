@@ -22,11 +22,11 @@ Host contract
 -------------
 This mixin also calls methods from the not-yet-split groups
 (``_compensate_blocked_run_best_effort``, ``_dispatch_run_failed``,
-``_dispatch_terminal_status_notification``). They are declared on
-:class:`_ExecutorHost` so the type checker sees them; the declaration is
-TYPE_CHECKING-only, so at runtime the mixin is ``FinalizeMixin(TelemetryMixin,
-object)`` and the real implementations are found on ``PipelineExecutor``
-through the MRO.
+``_dispatch_terminal_status_notification``, ``_publish_terminal_verdict``). They
+are declared on :class:`_ExecutorHost` so the type checker sees them; the
+declaration is TYPE_CHECKING-only, so at runtime the mixin is
+``FinalizeMixin(TelemetryMixin, object)`` and the real implementations are found
+on ``PipelineExecutor`` through the MRO.
 """
 
 from __future__ import annotations
@@ -79,6 +79,14 @@ if TYPE_CHECKING:
             org_id: uuid.UUID,
             run_id: uuid.UUID,
             pipeline_id: uuid.UUID,
+            final_run: Run,
+        ) -> None: ...
+
+        async def _publish_terminal_verdict(
+            self,
+            *,
+            org_id: uuid.UUID,
+            run_id: uuid.UUID,
             final_run: Run,
         ) -> None: ...
 
@@ -743,6 +751,19 @@ class FinalizeMixin(TelemetryMixin, _ExecutorHost):
             pipeline_id=pipeline_id,
             final_run=final_run,
         )
+
+        # FAR-2888 — a hard-stop eval/guardrail block ENDS the graph, so a
+        # downstream "publish the failure" connector node never runs. A pipeline
+        # that opts in via ``run_context_defaults.terminal_verdict`` has the
+        # engine publish the verdict itself. Gated on the COMMITTED row (status
+        # and error code), read from the run's frozen snapshot inside the
+        # helper, and failure-isolated there: the run is already terminal.
+        if final_run.status == "eval_failed" and final_run.error_code == "eval_blocked":
+            await self._publish_terminal_verdict(
+                org_id=org_id,
+                run_id=run_id,
+                final_run=final_run,
+            )
 
         # FAR-152 §15.3 — post-commit async evidence probe (same rule as
         # execute()). Bounded ≤3s per node, gated by the EvidenceProvider seam.

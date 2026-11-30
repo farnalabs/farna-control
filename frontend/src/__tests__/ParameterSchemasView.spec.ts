@@ -11,9 +11,11 @@ vi.mock('../lib/api/client', () => ({
   getAccessToken: vi.fn().mockReturnValue('mock-token'),
 }))
 
+import { createI18n } from 'vue-i18n'
 import AppSelect from '../components/shared/AppSelect.vue'
 import ErrorAlert from '../components/shared/ErrorAlert.vue'
 import { api } from '../lib/api/client'
+import enUS from '../locales/en-US.js'
 import {
   flush,
   listPayload,
@@ -785,5 +787,23 @@ describe('ParameterSchemasView — picker preload', () => {
     const urls = (api.GET as Mock).mock.calls.map((c: unknown[]) => c[0])
     expect(urls).toContain('/api/v1/model-backends')
     expect(urls).toContain('/api/v1/schemas')
+  })
+})
+
+describe('ParameterSchemasView — a11y accessible names (FAR-366)', () => {
+  it('gives the schema and parameter editor inputs an aria-label', async () => {
+    const wrapper = await openEditor()
+    const i18n = createI18n({ legacy: false, locale: 'en-US', messages: { 'en-US': enUS } })
+    const expected: Record<string, string> = {
+      'paramschema-name-input': i18n.global.t('views.ParameterSchemasView.name'),
+      'paramschema-param-name-0': i18n.global.t('views.ParameterSchemasView.param_name'),
+      'paramschema-param-label-0': i18n.global.t('views.ParameterSchemasView.param_label'),
+      'paramschema-param-desc-0': i18n.global.t('views.ParameterSchemasView.param_desc'),
+    }
+    for (const [testid, label] of Object.entries(expected)) {
+      const control = wrapper.find(`[data-testid="${testid}"]`)
+      expect(control.exists(), testid).toBe(true)
+      expect(control.attributes('aria-label'), testid).toBe(label)
+    }
   })
 })

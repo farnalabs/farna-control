@@ -135,6 +135,38 @@ async def _insert_run_with_token(
         )
 
 
+async def _insert_resume_claim_pipeline(
+    engine: AsyncEngine,
+    *,
+    org_id: uuid.UUID,
+    account_id: uuid.UUID,
+) -> uuid.UUID:
+    """A fresh pipeline for the resume-claim tests, with room for every run.
+
+    The resume claim is capacity-admitted (FAR-2705): its UPDATE requires the
+    pipeline's ``max_concurrent_runs`` to have room for the row (excluding the
+    row itself). The shared session-scoped ``test_pipeline`` accumulates
+    capacity-holding runs across the whole integration session, so by the time
+    these tests run it can be at its cap and the claim matches ZERO rows - a
+    false failure that has nothing to do with the claim logic under test and
+    only appears on some merge-train shard compositions. These tests exercise
+    the resume claim, not pipeline-capacity admission, so they own a pipeline
+    with a generous cap that no other test touches.
+    """
+    pipeline_id = uuid.uuid4()
+    async with engine.connect() as conn, conn.begin():
+        await conn.execute(
+            text("INSERT INTO pipelines (id, organisation_id, name, account_id, max_concurrent_runs, lock_wait_timeout_seconds, node_timeout_seconds, run_context_defaults, graph_nodes_json) VALUES (:id, :oid, :name, :uid, 100000, 30, 300, '{}'::json, '[]'::json)"),
+            {
+                "id": str(pipeline_id),
+                "oid": str(org_id),
+                "name": f"Resume Claim Isolation {pipeline_id.hex[:8]}",
+                "uid": str(account_id),
+            },
+        )
+    return pipeline_id
+
+
 async def test_transition_run_fenced_and_superseded(
     db_engine: AsyncEngine,
     migrated_db_url: str,
@@ -610,17 +642,18 @@ async def test_claim_resume_run_async_real_pg(
     db_engine: AsyncEngine,
     migrated_db_url: str,
     test_org: uuid.UUID,
-    test_pipeline: uuid.UUID,
+    test_user: uuid.UUID,
     test_snapshot: uuid.UUID,
 ) -> None:
     """The resume claim variant (awaiting_human/claimed) works under real PG +
     RLS (non-superuser): a second immediate resume claim loses (idempotent)."""
     run_id = uuid.uuid4()
+    pipeline_id = await _insert_resume_claim_pipeline(db_engine, org_id=test_org, account_id=test_user)
     await _insert_run_with_token(
         db_engine,
         run_id=run_id,
         org_id=test_org,
-        pipeline_id=test_pipeline,
+        pipeline_id=pipeline_id,
         snapshot_id=test_snapshot,
         status="awaiting_human",
         claim_token="tok-first",
@@ -650,7 +683,7 @@ async def test_claim_resume_run_async_matches_hitl_parked_with_committed_decisio
     db_engine: AsyncEngine,
     migrated_db_url: str,
     test_org: uuid.UUID,
-    test_pipeline: uuid.UUID,
+    test_user: uuid.UUID,
     test_snapshot: uuid.UUID,
 ) -> None:
     """FAR-604: the resume claim matches a ``hitl_parked`` run whose gate
@@ -665,11 +698,12 @@ async def test_claim_resume_run_async_matches_hitl_parked_with_committed_decisio
     no-op every tick forever.
     """
     run_id = uuid.uuid4()
+    pipeline_id = await _insert_resume_claim_pipeline(db_engine, org_id=test_org, account_id=test_user)
     await _insert_run(
         db_engine,
         run_id=run_id,
         org_id=test_org,
-        pipeline_id=test_pipeline,
+        pipeline_id=pipeline_id,
         snapshot_id=test_snapshot,
         status="hitl_parked",
     )
@@ -690,7 +724,7 @@ async def test_claim_resume_run_async_matches_hitl_parked_with_committed_decisio
                 "cid": str(uuid.uuid4()),
                 "oid": str(test_org),
                 "rid": str(run_id),
-                "pid": str(test_pipeline),
+                "pid": str(pipeline_id),
                 "gid": "gate-1",
                 "p": json.dumps({"action": "approved", "review_id": "gate-1"}),
             },
@@ -721,7 +755,7 @@ async def test_claim_resume_run_async_parked_real_pg(
     db_engine: AsyncEngine,
     migrated_db_url: str,
     test_org: uuid.UUID,
-    test_pipeline: uuid.UUID,
+    test_user: uuid.UUID,
     test_snapshot: uuid.UUID,
 ) -> None:
     """A ``hitl_parked`` run with a committed gate decision is claimable by the
@@ -733,11 +767,12 @@ async def test_claim_resume_run_async_parked_real_pg(
     ``('awaiting_human', 'claimed')`` and the resume claim matched ZERO rows.
     """
     run_id = uuid.uuid4()
+    pipeline_id = await _insert_resume_claim_pipeline(db_engine, org_id=test_org, account_id=test_user)
     await _insert_run_with_token(
         db_engine,
         run_id=run_id,
         org_id=test_org,
-        pipeline_id=test_pipeline,
+        pipeline_id=pipeline_id,
         snapshot_id=test_snapshot,
         status="hitl_parked",
         claim_token="tok-parked",
@@ -762,7 +797,7 @@ async def test_capacity_denied_resume_refunds_the_claim_real_pg(
     db_engine: AsyncEngine,
     migrated_db_url: str,
     test_org: uuid.UUID,
-    test_pipeline: uuid.UUID,
+    test_user: uuid.UUID,
     test_snapshot: uuid.UUID,
 ) -> None:
     """FAR-1831 M1: repeated capacity-denied resumes never exhaust the claim cap.
@@ -777,11 +812,12 @@ async def test_capacity_denied_resume_refunds_the_claim_real_pg(
     still succeeds and the run is still resumable — the decision survives.
     """
     run_id = uuid.uuid4()
+    pipeline_id = await _insert_resume_claim_pipeline(db_engine, org_id=test_org, account_id=test_user)
     await _insert_run_with_token(
         db_engine,
         run_id=run_id,
         org_id=test_org,
-        pipeline_id=test_pipeline,
+        pipeline_id=pipeline_id,
         snapshot_id=test_snapshot,
         status="awaiting_human",
         claim_token="tok-initial",
