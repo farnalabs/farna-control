@@ -10,7 +10,6 @@ from pydantic import BaseModel, Field
 from sqlalchemy.exc import IntegrityError, ProgrammingError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from farna.api.connector_team_gate import enforce_connector_team_gate
 from farna.api.constants import MSG_INTERNAL_SERVER_ERROR
 from farna.api.db_error_handling import handle_db_errors
 from farna.api.dependencies import (
@@ -19,6 +18,7 @@ from farna.api.dependencies import (
     require_permission_any_credential,
 )
 from farna.api.pagination_params import validate_page
+from farna.api.routes._connector_team_gate import enforce_connector_team_gate as _enforce_connector_team_gate
 from farna.auth.dependencies import get_current_tenant_user
 from farna.auth.jwt import TenantPrincipal
 from farna.core.audit_coverage import audited
@@ -30,7 +30,7 @@ from farna.core.library_service.install import (
     remap_template_node_references,
     template_declares_triggers,
 )
-from farna.core.team_visibility import extract_connector_bindings, find_connector_team_mismatches
+from farna.core.team_visibility import extract_connector_bindings
 from farna.db.crud.pipeline import (
     ManualNodeOutputSchemaError,
     create_pipeline,
@@ -281,33 +281,6 @@ async def _persist_template_edges(
 
 
 _TEMPLATE_CREATE_PERMISSION = require_permission("pipeline.create")
-
-
-async def _enforce_connector_team_gate(
-    session: AsyncSession,
-    *,
-    org_id: uuid.UUID,
-    owner_team_id: uuid.UUID | None,
-    bindings: list[dict[str, Any]],
-) -> None:
-    """Refuse a from-template graph that pins another team's private connector.
-
-    FAR-1515 MAJOR 4 parity with every other graph-save path: the connector
-    bindings this route persists are the same ones the REST/MCP graph writers
-    gate, so a team pipeline must not inherit another team's team-private
-    connector. The gate itself is
-    :func:`farna.api.connector_team_gate.enforce_connector_team_gate`, shared
-    with the library import route so the two copies cannot drift apart (never
-    import the library routes module — a route module is not an importable
-    service). An empty binding list has nothing to judge.
-    """
-    await enforce_connector_team_gate(
-        session,
-        org_id=org_id,
-        owner_team_id=owner_team_id,
-        bindings=bindings,
-        find_mismatches=find_connector_team_mismatches,
-    )
 
 
 @router.post(
