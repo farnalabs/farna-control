@@ -229,12 +229,17 @@ materialisation POST routes, called live against Postgres. What this adds is an
 that would need seeded state (a collection + install, or a lifecycle map +
 journey) to reach a 2xx is declared here instead of being called live. Its
 response schema, generated frontend type and a `SAMPLE_PAYLOADS` entry are still
-checked without a database or network, and the ratchet counts it as covered.
+checked without a database or network, and the ratchet counts it as a covered
+case - not as a live call.
 
 A WRITE route in the live `SAMPLED_ROUTES` (a request body, a seeded row, a
-created resource) is a sample entry too: it carries `request_json` plus an
-optional `request_path` (to fill a path parameter) and `expected_status` (a
-create answers 201), and its live case runs against a fresh org seeded with the
+created resource) is a sample entry too. What its live call needs is derived
+from the operation's contract, not from a fixed set of sample keys: an operation
+that declares a `requestBody` carries a representative `request_json`, while one
+whose contract declares none (for example the from-template POST, which uses
+`seed_template` to materialise its row) legitimately sends no body. Entries may
+also carry a `request_path` (to fill a path parameter) and `expected_status` (a
+create answers 201), and each live case runs against a fresh org seeded with the
 prerequisites the route needs, so the row it creates never perturbs the shared
 test org. A route whose path names an existing row is seeded through the same
 real API before the call.
