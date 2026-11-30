@@ -501,6 +501,11 @@ _RECOGNISED_TRIGGER_CONFIG_KEYS: frozenset[str] = frozenset(
         "event_filters",
         "rate_limit",
         "work_item_ref_paths",
+        # Tracker event intake (FAR-2960 — tracker_intake adapter)
+        "tracker_provider",
+        "tracker_actions",
+        "tracker_states",
+        "tracker_mapping",
         # Rate-limit keying (TriggerEngine._compute_rate_limit_key)
         "key_fields",
         "match_mode",
@@ -1109,6 +1114,103 @@ class TriggerEngine:
         finally:
             await self._release_trigger_lock(session, trigger_id)
 
+    async def authenticate_tracker_event(
+        self,
+        session: AsyncSession,
+        *,
+        trigger: Trigger,
+        org_id: uuid.UUID,
+        provider: str,
+        headers: Mapping[str, str],
+        raw_body: bytes,
+    ) -> None:
+        """Authenticate a tracker delivery BEFORE parsing and the pause check.
+
+        The tracker route calls this over the raw body first (mirroring
+        ``_receive_webhook_intake``, FAR-2960 review) so that an unauthenticated
+        malformed body is never recorded as a ``parse_failed`` event, and a
+        paused-org delivery is never acked without signature verification. The
+        refusal event is recorded in the caller's transaction; the typed
+        ``TrackerIntakeError`` (auth / provider mismatch) is re-raised for the
+        route to answer after the commit.
+        """
+        await self._authenticate_tracker_or_refuse(
+            session,
+            trigger=trigger,
+            org_id=org_id,
+            provider=provider,
+            headers=headers,
+            raw_body=raw_body,
+        )
+
+    async def _authenticate_tracker_or_refuse(
+        self,
+        session: AsyncSession,
+        *,
+        trigger: Trigger,
+        org_id: uuid.UUID,
+        provider: str,
+        headers: Mapping[str, str],
+        raw_body: bytes,
+    ) -> str:
+        """Provider-match + signature auth, recording a refusal and raising on failure.
+
+        Shared by :meth:`authenticate_tracker_event` (the route's pre-parse step)
+        and :meth:`handle_tracker_event` so a provider mismatch or a bad signature
+        is recorded exactly once with the same vocabulary. Returns the configured
+        (verified) provider when the delivery authenticates.
+        """
+        cfg: dict[str, Any] = trigger.config_json or {}
+        raw_payload_hash = sha256_hex(raw_body)
+        configured_provider = str(cfg.get("tracker_provider") or "").strip().lower()
+        if configured_provider not in TRACKER_PROVIDERS:
+            reason = "trigger is not configured with a supported tracker_provider"
+            await self._log_tracker_refusal(
+                session,
+                trigger=trigger,
+                org_id=org_id,
+                payload_hash=raw_payload_hash,
+                result="event_type_not_accepted",
+                reason=reason,
+            )
+            raise TrackerEventNotActionableError(reason)
+        if configured_provider != provider.strip().lower():
+            reason = f"trigger is configured for tracker provider {configured_provider!r}, delivery arrived for {provider!r}"
+            await self._log_tracker_refusal(
+                session,
+                trigger=trigger,
+                org_id=org_id,
+                payload_hash=raw_payload_hash,
+                result="event_type_not_accepted",
+                reason=reason,
+            )
+            raise TrackerEventNotActionableError(reason)
+
+        secret = await self._resolve_webhook_hmac_secret(
+            session,
+            trigger_id=trigger.id,
+            org_id=org_id,
+            cfg=cfg,
+        )
+        try:
+            authenticate_tracker_delivery(
+                provider=configured_provider,
+                secret=secret,
+                headers=headers,
+                raw_body=raw_body,
+            )
+        except TrackerIntakeError as exc:
+            await self._log_tracker_refusal(
+                session,
+                trigger=trigger,
+                org_id=org_id,
+                payload_hash=raw_payload_hash,
+                result=exc.validation_result,
+                reason=exc.reason,
+            )
+            raise
+        return configured_provider
+
     async def handle_tracker_event(
         self,
         session: AsyncSession,
@@ -1120,6 +1222,7 @@ class TriggerEngine:
         raw_body: bytes,
         raw_payload: dict[str, Any],
         create_snapshot: Callable[[], Awaitable[Any]],
+        pre_authenticated: bool = False,
     ) -> tuple[Run, TriggerEvent, dict[str, Any]]:
         """Validate a tracker delivery and start a run with its ticket id (FAR-2960).
 
@@ -1131,6 +1234,11 @@ class TriggerEngine:
         ``webhook`` TriggerEvent (the trigger's own type, so the event-log
         CHECK vocabulary is unchanged) carrying the reason, then raised as a
         typed error so the route can answer and commit the record.
+
+        When ``pre_authenticated`` is True the caller has already authenticated
+        the raw body via :meth:`authenticate_tracker_event` before parsing and the
+        pause check (FAR-2960 review); the provider/gate/secret verification is
+        then skipped here so it is not repeated.
 
         The created run carries ``trigger_type="webhook"`` and the trigger id
         (the trigger's ``config_json.tracker_provider`` names the provider), its
@@ -1151,43 +1259,21 @@ class TriggerEngine:
             cfg: dict[str, Any] = trigger.config_json or {}
             raw_payload_hash = sha256_hex(raw_body)
 
-            configured_provider = str(cfg.get("tracker_provider") or "").strip().lower()
-            if configured_provider not in TRACKER_PROVIDERS:
-                reason = "trigger is not configured with a supported tracker_provider"
-                await self._log_tracker_refusal(
+            if pre_authenticated:
+                # The route already authenticated and provider-gated the raw
+                # body before parsing and the pause check, so provider and
+                # signature are known-good here; do not repeat the work.
+                configured_provider = provider.strip().lower()
+            else:
+                configured_provider = await self._authenticate_tracker_or_refuse(
                     session,
                     trigger=trigger,
                     org_id=org_id,
-                    payload_hash=raw_payload_hash,
-                    result="event_type_not_accepted",
-                    reason=reason,
-                )
-                raise TrackerEventNotActionableError(reason)
-            if configured_provider != provider.strip().lower():
-                reason = f"trigger is configured for tracker provider {configured_provider!r}, delivery arrived for {provider!r}"
-                await self._log_tracker_refusal(
-                    session,
-                    trigger=trigger,
-                    org_id=org_id,
-                    payload_hash=raw_payload_hash,
-                    result="event_type_not_accepted",
-                    reason=reason,
-                )
-                raise TrackerEventNotActionableError(reason)
-
-            secret = await self._resolve_webhook_hmac_secret(
-                session,
-                trigger_id=trigger_id,
-                org_id=org_id,
-                cfg=cfg,
-            )
-            try:
-                authenticate_tracker_delivery(
-                    provider=configured_provider,
-                    secret=secret,
+                    provider=provider,
                     headers=headers,
                     raw_body=raw_body,
                 )
+            try:
                 # Pre-trigger guardrail pass (FAR-214) BEFORE mapping + dedup:
                 # a block-action guardrail rejects the delivery (recorded event,
                 # raw payload stored for replay, no dedup slot consumed) and a

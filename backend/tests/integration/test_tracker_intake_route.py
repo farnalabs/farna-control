@@ -33,6 +33,8 @@ from httpx import AsyncClient, Response
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncEngine
 
+from farna.db.lifecycle_refs import canonical_work_item_id
+
 pytestmark = pytest.mark.integration
 
 _PROVIDER = "github"
@@ -169,6 +171,20 @@ async def _count_events_by_result(db_engine: AsyncEngine, org_id: uuid.UUID, res
         return int(row.scalar_one())
 
 
+async def _fetch_run(db_engine: AsyncEngine, run_id: uuid.UUID) -> dict:
+    async with db_engine.connect() as conn:
+        row = await conn.execute(
+            text("SELECT work_item_refs, work_item_id, input_payload FROM runs WHERE id = :id"),
+            {"id": str(run_id)},
+        )
+        data = dict(row.mappings().one())
+    # asyncpg returns a raw JSONB column from a ``text()`` query as a string.
+    for key in ("work_item_refs", "input_payload"):
+        if isinstance(data[key], str):
+            data[key] = json.loads(data[key])
+    return data
+
+
 def _post_tracker(
     client: AsyncClient,
     trigger_id: uuid.UUID,
@@ -232,6 +248,18 @@ async def test_authenticated_delivery_creates_one_run_and_one_snapshot(
     assert await _count(db_engine, "runs", org_id) == 1
     assert await _count(db_engine, "pipeline_snapshots", org_id) == 1
     assert await _count_events_by_result(db_engine, org_id, "accepted") == 1
+
+    # The run carries the canonical ticket as its work-item ref AND as the
+    # chain anchor ``work_item_id`` (FAR-2960 review: the ticket must reach the
+    # run's work-item provenance, not just the response).
+    run = await _fetch_run(db_engine, uuid.UUID(str(payload["run_id"])))
+    refs = run["work_item_refs"]
+    assert isinstance(refs, list)
+    assert len(refs) == 1
+    assert refs[0]["kind"] == "github_issue"
+    assert refs[0]["ref"] == "acme/repo#42"
+    assert run["work_item_id"] == canonical_work_item_id(org_id, "github_issue", "acme/repo#42")
+    assert run["input_payload"]["ticket_id"] == "acme/repo#42"
 
 
 async def test_unauthenticated_delivery_is_refused_without_a_snapshot(

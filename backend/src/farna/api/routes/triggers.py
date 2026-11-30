@@ -136,6 +136,11 @@ _RECOGNISED_TRIGGER_CONFIG_KEYS: frozenset[str] = frozenset(
         "event_filters",
         "rate_limit",
         "work_item_ref_paths",
+        # Tracker event intake (FAR-2960 — tracker_intake adapter)
+        "tracker_provider",
+        "tracker_actions",
+        "tracker_states",
+        "tracker_mapping",
         # Rate-limit keying (TriggerEngine._compute_rate_limit_key)
         "key_fields",
         "match_mode",

@@ -46,6 +46,7 @@ _TRIGGER_CONFIG_SOURCES: tuple[str, ...] = (
     "core/cron_helpers.py",
     "core/trigger_engine/agent_signal.py",
     "core/trigger_engine/slack_app_mention.py",
+    "core/trigger_engine/tracker_intake.py",
     "core/trigger_streak.py",
 )
 

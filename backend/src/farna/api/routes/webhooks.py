@@ -1603,6 +1603,7 @@ class _TrackerState:
     duplicate: bool = False
     paused_ack: dict[str, Any] | None = None
     guardrail_block_detail: str | None = None
+    authenticated: bool = False
 
 
 async def _record_tracker_refusal(
@@ -1696,14 +1697,15 @@ async def _receive_tracker_intake(
     headers: dict[str, str],
     state: _TrackerState,
 ) -> None:
-    """The tracker route's in-transaction intake (bootstrap → parse → engine).
+    """The tracker route's in-transaction intake (bootstrap → auth → parse → engine).
 
-    The engine authenticates and maps the delivery and writes every refusal
-    event inside this transaction. The refusal families the route must commit —
-    paused org, unauthenticated / unparseable / non-actionable event, a
-    guardrail-blocked delivery and a replayed delivery — are caught HERE (not in
-    the route) so the transaction commits the recorded event; the route then
-    answers after the block.
+    The engine authenticates the delivery over the raw body FIRST and writes
+    every refusal event inside this transaction, then the body is parsed and the
+    pause check runs. The refusal families the route must commit — paused org,
+    unauthenticated / unparseable / non-actionable event, a guardrail-blocked
+    delivery and a replayed delivery — are caught HERE (not in the route) so the
+    transaction commits the recorded event; the route then answers after the
+    block.
     """
     trigger, org_id = await load_trigger_and_org_global(system_session, trigger_id, principal.organisation_id if principal else None)
     state.trigger = trigger
@@ -1715,8 +1717,29 @@ async def _receive_tracker_intake(
         await enforce_run_start_team_gate(session, principal, trigger.pipeline_id)
     await set_rls_execution_context(session)
 
-    # Parse inside the transaction: a non-object / malformed body must be
-    # recorded as a parse_failed event and committed, not raised pre-transaction.
+    # 1. Authenticate over the raw body FIRST (mirrors _receive_webhook_intake,
+    # FAR-2960 review): an unauthenticated delivery is never parsed, never
+    # checked for pause, and never commits a parse_failed or paused event, and a
+    # legitimately signed delivery to a paused org is attributed to a verified
+    # signature rather than unauthenticated. The engine records the hmac_failed /
+    # event_type_not_accepted refusal event in this transaction.
+    try:
+        await _trigger_engine.authenticate_tracker_event(
+            session,
+            trigger=trigger,
+            org_id=org_id,
+            provider=provider,
+            headers=headers,
+            raw_body=raw_body,
+        )
+    except TrackerIntakeError as exc:
+        state.refusal = exc
+        return
+    state.authenticated = True
+
+    # 2. Parse inside the transaction: for an AUTHENTICATED delivery a non-object
+    # / malformed body is recorded as a parse_failed event and committed, not
+    # raised pre-transaction.
     try:
         raw_payload = await _parse_tracker_payload(request)
     except TrackerPayloadError as exc:
@@ -1733,6 +1756,8 @@ async def _receive_tracker_intake(
     state.raw_payload = raw_payload
 
     try:
+        # 3. Pause pre-check AFTER authentication: a paused org's signed delivery
+        # is recorded as paused (and, being authenticated, with signed provenance).
         if trigger.active:
             await ensure_triggers_resumable(session, org_id, trigger_id=trigger_id, trigger_type="webhook")
         state.run, _event, _payload = await _trigger_engine.handle_tracker_event(
@@ -1744,6 +1769,7 @@ async def _receive_tracker_intake(
             raw_body=raw_body,
             raw_payload=raw_payload,
             create_snapshot=lambda: _create_tracker_snapshot(session, trigger.pipeline_id),
+            pre_authenticated=True,
         )
     except TriggersPausedError:
         await write_paused_trigger_event(
@@ -1992,11 +2018,12 @@ async def receive_tracker_event(
 
     # Provenance promotion (mirrors receive_webhook, FAR-1516): a delivery that
     # authenticated — a run was created, an authenticated replay was
-    # deduplicated, or a guardrail blocked an already-authenticated delivery —
-    # is recorded as signature_verified rather than the default unauthenticated
-    # actor source. A refusal / paused ack carries no authenticated delivery, so
-    # it stays at the declared default.
-    if state.run is not None or state.duplicate or state.guardrail_block_detail is not None:
+    # deduplicated, a guardrail blocked an already-authenticated delivery, or a
+    # signed delivery to a paused org — is recorded as signature_verified rather
+    # than the default unauthenticated actor source. A delivery refused at the
+    # authentication boundary carries no authenticated delivery, so it stays at
+    # the declared default.
+    if state.authenticated or state.run is not None or state.duplicate or state.guardrail_block_detail is not None:
         bind_audit_actor_source(request, "signature_verified")
 
     return _finish_tracker_intake(state, background_tasks)

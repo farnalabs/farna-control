@@ -37,6 +37,7 @@ async def _run_intake(
     trigger: MagicMock,
     org_id: uuid.UUID,
     engine: AsyncMock,
+    auth_error: Exception | None = None,
     resumable_error: Exception | None = None,
     parse_error: Exception | None = None,
 ) -> tuple[webhooks._TrackerState, AsyncMock]:
@@ -55,6 +56,11 @@ async def _run_intake(
         patch("farna.api.routes.webhooks._bind_webhook_org_context", new=MagicMock()),
         patch("farna.api.routes.webhooks.set_rls_org", new=AsyncMock()),
         patch("farna.api.routes.webhooks.set_rls_execution_context", new=AsyncMock()),
+        patch.object(
+            webhooks._trigger_engine,
+            "_authenticate_tracker_or_refuse",
+            new=AsyncMock(side_effect=auth_error),
+        ),
         patch("farna.api.routes.webhooks.ensure_triggers_resumable", new=AsyncMock(side_effect=resumable_error)),
         patch(
             "farna.api.routes.webhooks.pipeline_snapshot.create_snapshot_from_live_graph",
@@ -84,12 +90,41 @@ async def test_intake_catches_a_refusal_so_the_event_commits() -> None:
     state, _writer = await _run_intake(
         trigger=_trigger(),
         org_id=uuid.uuid4(),
-        engine=AsyncMock(side_effect=TrackerAuthError("signature mismatch")),
+        engine=AsyncMock(),
+        auth_error=TrackerAuthError("signature mismatch"),
     )
 
     assert isinstance(state.refusal, TrackerAuthError)
     assert state.refusal.status_code == 401
     assert state.run is None
+    assert state.authenticated is False
+
+
+async def test_intake_authenticates_before_parsing_and_pausing() -> None:
+    """An auth failure is answered before parse and pause work (FAR-2960 review).
+
+    A malformed, unauthenticated body must not commit a parse_failed event and an
+    unauthenticated caller to a paused org must not receive a paused ack.
+    """
+    recorder = AsyncMock()
+    resumable = AsyncMock()
+    with (
+        patch.object(webhooks._trigger_engine, "record_tracker_refusal", new=recorder),
+        patch("farna.api.routes.webhooks.ensure_triggers_resumable", new=resumable),
+    ):
+        state, writer = await _run_intake(
+            trigger=_trigger(),
+            org_id=uuid.uuid4(),
+            engine=AsyncMock(),
+            auth_error=TrackerAuthError("missing signature"),
+            parse_error=ValueError("not json"),
+        )
+
+    assert isinstance(state.refusal, TrackerAuthError)
+    assert state.authenticated is False
+    recorder.assert_not_awaited()
+    resumable.assert_not_awaited()
+    writer.assert_not_awaited()
 
 
 async def test_intake_catches_a_duplicate_delivery() -> None:
@@ -262,7 +297,7 @@ async def test_route_promotes_actor_source_on_duplicate() -> None:
     background.add_task.assert_not_called()
 
 
-async def test_route_does_not_promote_on_paused() -> None:
+async def test_route_does_not_promote_on_unauthenticated_paused() -> None:
     async def _intake(**kwargs: Any) -> None:
         kwargs["state"].paused_ack = {"run_id": None, "status": "paused"}
 
@@ -270,6 +305,25 @@ async def test_route_does_not_promote_on_paused() -> None:
 
     assert result.status == "paused"
     bind.assert_not_called()
+
+
+async def test_route_promotes_on_authenticated_paused_delivery() -> None:
+    """A signed delivery to a paused org is attributed to a verified signature.
+
+    Auth runs before the pause check (FAR-2960 review), so a paused ack that
+    passed authentication carries ``signature_verified`` provenance rather than
+    the default unauthenticated actor source.
+    """
+
+    async def _intake(**kwargs: Any) -> None:
+        kwargs["state"].authenticated = True
+        kwargs["state"].paused_ack = {"run_id": None, "status": "paused"}
+
+    result, _background, bind = await _call_route(_intake)
+
+    assert result.status == "paused"
+    bind.assert_called_once()
+    assert bind.call_args.args[1] == "signature_verified"
 
 
 async def test_route_answers_422_without_dispatch_for_guardrail_blocked_run() -> None:
