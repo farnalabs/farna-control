@@ -237,15 +237,14 @@ CONTRACT_SAMPLED_ROUTES: tuple[dict[str, str], ...] = (
         "method": "get",
         "operation_id": "get_collection_update_endpoint_api_v1_libraries_collections__primitive_id__installs__install_id__update_get",
     },
+    # ``/api/v1/runs/{run_id}/rerun`` is a LIVE sample (``_RERUN_ROUTE_PATH`` in
+    # ``SAMPLED_ROUTES``) after merging main, so it must not also appear here -
+    # the two sample sets are disjoint
+    # (``test_the_two_sample_sets_are_not_conflated``).
     {
         "path": "/api/v1/runs",
         "method": "post",
         "operation_id": "trigger_run_api_v1_runs_post",
-    },
-    {
-        "path": "/api/v1/runs/{run_id}/rerun",
-        "method": "post",
-        "operation_id": "trigger_rerun_api_v1_runs__run_id__rerun_post",
     },
     {
         "path": "/api/v1/triggers/{trigger_id}/test",
@@ -356,16 +355,6 @@ SAMPLE_PAYLOADS: dict[str, Any] = {
         "available_version_id": None,
     },
     "/api/v1/runs": {
-        "run_id": "00000000-0000-0000-0000-000000000010",
-        "status": "pending",
-        "pipeline_id": "00000000-0000-0000-0000-000000000011",
-        "langgraph_thread_id": "contract-roundtrip-thread",
-        "child_runs_cost_usd": "0.000000",
-        "child_runs_count": 0,
-        "aggregate_cost_usd": "0.000000",
-        "gate_fired": False,
-    },
-    "/api/v1/runs/{run_id}/rerun": {
         "run_id": "00000000-0000-0000-0000-000000000010",
         "status": "pending",
         "pipeline_id": "00000000-0000-0000-0000-000000000011",
