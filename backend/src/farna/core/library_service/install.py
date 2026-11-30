@@ -295,12 +295,22 @@ def collect_trigger_declarations(content: dict[str, Any] | None, *, owner: str) 
     return declarations
 
 
-def _validate_cron_expression(expression: str, *, name: str) -> None:
-    """Refuse a cron trigger whose expression is not a valid 5/6-field cron."""
-    from croniter import croniter
+def _validate_cron_expression(expression: str, *, name: str, timezone: str | None = None) -> None:
+    """Refuse a cron trigger whose expression OR timezone is invalid.
 
-    if not croniter.is_valid(expression):
-        raise CollectionInstallError(f"trigger '{name}' declares an invalid cron_expression '{expression}'")
+    Reuse ``cron_helpers.validate_cron_expression`` — the SAME validator the
+    REST/MCP write path uses — instead of re-implementing the check with
+    ``croniter.is_valid`` alone. The bare ``croniter`` check drops the timezone
+    validation, so an invalid ``cron_timezone`` used to pass this pre-write gate
+    and then raise ``ZoneInfoNotFoundError`` during ``_materialise_bundle_triggers``
+    (after ``materialize_import``), breaking the refuse-before-any-write
+    guarantee. The shared validator refuses both up front.
+    """
+    from farna.core.cron_helpers import validate_cron_expression
+
+    error = validate_cron_expression(expression, timezone or "UTC")
+    if error is not None:
+        raise CollectionInstallError(f"trigger '{name}' declares an invalid cron_expression or cron_timezone: {error}")
 
 
 def _optional_str(value: Any) -> str | None:
@@ -316,8 +326,8 @@ def _optional_str(value: Any) -> str | None:
 _INSTALLED_PIPELINE_MAX_CONCURRENT_RUNS = 5
 
 
-def _validate_trigger_schedule(*, trigger_type: str, cron_expression: Any, owner: str, name: str) -> None:
-    """Refuse a cron trigger with no valid expression.
+def _validate_trigger_schedule(*, trigger_type: str, cron_expression: Any, cron_timezone: Any, owner: str, name: str) -> None:
+    """Refuse a cron trigger with no valid expression or timezone.
 
     The ongoing schedule rules (positive spend limit, target within 1..20 and
     under the pipeline cap) are NOT re-written here — they are validated by the
@@ -330,7 +340,7 @@ def _validate_trigger_schedule(*, trigger_type: str, cron_expression: Any, owner
     if trigger_type == "cron":
         if not isinstance(cron_expression, str) or not cron_expression.strip():
             raise CollectionInstallError(f"cron trigger '{name}' of '{owner}' must declare a cron_expression")
-        _validate_cron_expression(cron_expression, name=name)
+        _validate_cron_expression(cron_expression, name=name, timezone=_optional_str(cron_timezone))
 
 
 def _normalise_trigger_declaration(declaration: dict[str, Any], *, owner: str, seen_names: set[str]) -> dict[str, Any]:
@@ -373,6 +383,7 @@ def _normalise_trigger_declaration(declaration: dict[str, Any], *, owner: str, s
     _validate_trigger_schedule(
         trigger_type=trigger_type,
         cron_expression=cron_expression,
+        cron_timezone=cron_timezone,
         owner=owner,
         name=name,
     )

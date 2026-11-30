@@ -116,6 +116,29 @@ class TestUninstallTriggerWithRunHistory:
         assert not result["deleted"]
 
 
+class TestUninstallTriggerDeleteBlocked:
+    @pytest.mark.asyncio
+    async def test_integrity_error_fallback_reports_delete_blocked_not_run_history(self) -> None:
+        """The IntegrityError fallback must not be misattributed to run history.
+
+        The trigger had no runs (the count was 0); a DB block stopped the delete.
+        The report therefore names ``delete_blocked``, not ``run_history``.
+        """
+        from sqlalchemy.exc import IntegrityError
+
+        trigger = _trigger(active=True)
+        session = _session(trigger, run_count=0)
+        session.delete = AsyncMock(side_effect=IntegrityError("DELETE FROM triggers", {}, Exception("fk block")))
+
+        result = await uninstall_collection(session, _ORG_ID, _INSTALL_ID)
+
+        # The acceptance guarantee still holds: no ACTIVE trigger survives.
+        assert trigger.active is False
+        assert len(result["blocked"]) == 1
+        assert result["blocked"][0]["blocked_by"] == "delete_blocked"
+        assert not result["deleted"]
+
+
 class TestUninstallTriggerOutOfBand:
     @pytest.mark.asyncio
     async def test_missing_trigger_is_skipped(self) -> None:

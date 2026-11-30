@@ -311,3 +311,63 @@ class TestTerminalSkipsStampLastFiredAt:
         assert result == skip
         advance.assert_awaited_once()
         assert advance.await_args.kwargs["advance_next_fire_at"] is False
+
+    @pytest.mark.asyncio
+    async def test_pipeline_not_found_stamps_last_fired_at(self) -> None:
+        """A selector fire whose pipeline vanished must consume the epoch too."""
+        session = MagicMock()
+        found = MagicMock()
+        found.scalar_one_or_none = MagicMock(return_value=MagicMock(name="connector-instance"))
+        session.execute = AsyncMock(return_value=found)
+        session.begin_nested = MagicMock(return_value=_FakeSavepoint())
+        with (
+            patch.object(cron_helpers, "_count_active_runs", new=AsyncMock(return_value=0)),
+            patch.object(cron_helpers, "_build_polling_connector", new=AsyncMock(return_value=(MagicMock(), None))),
+            patch.object(cron_helpers, "_run_poll_query", new=AsyncMock(return_value=(_records(1), None))),
+            patch.object(cron_helpers, "_auto_create_snapshot", new=AsyncMock(return_value=None)),
+            patch.object(cron_helpers, "_advance_cron_next_fire_at", new=AsyncMock()) as advance,
+            patch("farna.core.trigger_engine.polling._close_polling_resources", new=AsyncMock()),
+        ):
+            result = await self._invoke(session, _selector(wip_limit=2))
+
+        assert result["reason"] == "pipeline_not_found"
+        advance.assert_awaited_once()
+        assert advance.await_args.kwargs["advance_next_fire_at"] is False
+
+
+class TestMalformedSelectorStampsLastFiredAt:
+    """A malformed work_selector is a terminal skip in the single-run cron path.
+
+    ``fire_due_triggers`` advanced ``next_fire_at`` before the per-item job ran,
+    so a refusal that left ``last_fired_at`` stale is re-fired by the catch-up
+    scan every marker TTL. The refusal must therefore stamp the consumed epoch.
+    """
+
+    @pytest.mark.asyncio
+    async def test_work_selector_invalid_stamps_last_fired_at(self) -> None:
+        from farna.core.trigger_engine.work_selector import WorkSelectorConfigError
+
+        session = MagicMock()
+        session.execute = AsyncMock()
+        trigger = SimpleNamespace(id=_TRIGGER_ID, cron_timezone="UTC", config_json={"work_selector": {"kind": "bogus"}})
+        with (
+            patch.object(cron_helpers, "_set_rls_org", new=AsyncMock()),
+            patch.object(cron_helpers, "_validate_cron_trigger", new=AsyncMock(return_value=(trigger, None))),
+            patch.object(cron_helpers, "_log_event", new=AsyncMock()) as log_event,
+            patch.object(cron_helpers, "_advance_cron_next_fire_at", new=AsyncMock()) as advance,
+            patch("farna.core.trigger_engine.work_selector.parse_work_selector", new=MagicMock(side_effect=WorkSelectorConfigError("bad selector"))),
+        ):
+            result = await cron_helpers._fire_cron_trigger_in_session(
+                session,
+                trigger_id=_TRIGGER_ID,
+                org_id=_ORG_ID,
+                pipeline_id=_PIPELINE_ID,
+                cron_expression="0 * * * *",
+                snapshot_id=None,
+                advance_next_fire_at=False,
+            )
+
+        assert result["reason"] == "work_selector_invalid"
+        log_event.assert_awaited_once()
+        advance.assert_awaited_once()
+        assert advance.await_args.kwargs["advance_next_fire_at"] is False

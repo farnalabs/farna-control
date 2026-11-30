@@ -1921,6 +1921,11 @@ async def _fire_cron_trigger_in_session(
         selector = parse_work_selector(trigger.config_json or {})
     except WorkSelectorConfigError as exc:
         await _log_event(session, trigger=trigger, org_id=org_id, result="validation_failed", error_detail=str(exc)[:200])
+        # skip-not-defer: fire_due_triggers already advanced next_fire_at before
+        # this job ran, so a malformed-selector refusal that leaves
+        # last_fired_at stale stays catch-up-eligible and is re-fired by
+        # _fire_missed_cron_epochs after the marker TTL. Stamp the consumed epoch.
+        await _advance_cron_next_fire_at(session, trigger, cron_expression=cron_expression, advance_next_fire_at=advance_next_fire_at)
         return {"status": "skipped", "reason": "work_selector_invalid", "error": str(exc)}
     if selector is not None:
         return await _fire_cron_work_selector(
@@ -2086,6 +2091,11 @@ async def _fire_cron_work_selector(
                 if snapshot_id is None:
                     snapshot_id = await _auto_create_snapshot(session, trigger, org_id, pipeline_id)
                     if snapshot_id is None:
+                        # skip-not-defer: the consumed epoch must be stamped even
+                        # when the pipeline vanished, or the catch-up scan re-fires
+                        # it every marker TTL. Mirrors the single-run path's gap
+                        # being closed here for the selector path.
+                        await _advance_cron_next_fire_at(session, trigger, cron_expression=cron_expression, advance_next_fire_at=advance_next_fire_at)
                         return {"status": "skipped", "reason": "pipeline_not_found"}
                 for item in items[: admission.admitted]:
                     input_payload = {

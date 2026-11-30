@@ -94,6 +94,12 @@ class TestNormaliseTriggerDeclaration:
         with pytest.raises(CollectionInstallError, match="invalid cron_expression"):
             _normalise_trigger_declaration(_cron({"cron_expression": "not a cron"}), owner="Tpl", seen_names=set())
 
+    def test_invalid_cron_timezone_refused_before_any_write(self) -> None:
+        """An invalid cron_timezone is refused by the shared validator, not left
+        to raise ZoneInfoNotFoundError during materialisation (after writes)."""
+        with pytest.raises(CollectionInstallError, match="cron_timezone"):
+            _normalise_trigger_declaration(_cron({"cron_timezone": "Not/AZone"}), owner="Tpl", seen_names=set())
+
     def test_ongoing_without_spend_limit_refused(self) -> None:
         with pytest.raises(CollectionInstallError, match="daily_spend_limit"):
             _normalise_trigger_declaration({"name": "Daemon", "trigger_type": "ongoing"}, owner="Tpl", seen_names=set())

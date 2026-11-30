@@ -302,7 +302,7 @@ async def _process_uninstall_trigger(
     fired_runs = await session.scalar(select(func.count()).select_from(Run).where(Run.trigger_id == entity_row.entity_id))
     if fired_runs:
         trigger.active = False
-        blocked.append(_disabled_trigger_ref(entity_row, reason="trigger has run history; disabled rather than deleted"))
+        blocked.append(_disabled_trigger_ref(entity_row, blocked_by="run_history", reason="trigger has run history; disabled rather than deleted"))
         return
 
     try:
@@ -312,16 +312,23 @@ async def _process_uninstall_trigger(
     except IntegrityError:
         # A RESTRICT/cascade block must not leave the trigger ACTIVE — fall back
         # to disabling it (the acceptance guarantee: no active trigger survives).
+        # Attribute the cause as a delete block, not run history: the trigger had
+        # no runs (we checked), a foreign-key/DB block prevented the delete.
         trigger.active = False
-        blocked.append(_disabled_trigger_ref(entity_row, reason="trigger could not be deleted; disabled instead"))
+        blocked.append(_disabled_trigger_ref(entity_row, blocked_by="delete_blocked", reason="trigger could not be deleted; disabled instead"))
 
 
-def _disabled_trigger_ref(entity_row: Any, *, reason: str) -> dict[str, str]:
-    """Report entry for a trigger disabled (not deleted) on uninstall."""
+def _disabled_trigger_ref(entity_row: Any, *, blocked_by: str, reason: str) -> dict[str, str]:
+    """Report entry for a trigger disabled (not deleted) on uninstall.
+
+    ``blocked_by`` names the ACTUAL cause: ``run_history`` (the trigger has fired
+    runs, so it is retained) or ``delete_blocked`` (a DB integrity block stopped
+    the delete). Hardcoding one value misattributed the other path.
+    """
     return {
         "entity_type": entity_row.entity_type,
         "entity_id": str(entity_row.entity_id),
-        "blocked_by": "run_history",
+        "blocked_by": blocked_by,
         "error": reason,
     }
 
