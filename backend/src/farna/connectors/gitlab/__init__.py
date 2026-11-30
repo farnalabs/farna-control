@@ -67,6 +67,11 @@ _MAX_DELAY = MAX_DELAY
 # Actions accepted by the Commits API for multi-file (batch) operations
 _COMMIT_ACTIONS = frozenset({"create", "update", "delete", "move", "chmod"})
 
+# Formal review decisions accepted by the ``mr_review`` write resource. GitLab
+# has no native "request changes" state: an approval is withdrawn and the reason
+# recorded as a note, which is the formal equivalent (see ``_write_mr_review``).
+_MR_REVIEW_DECISIONS = frozenset({"approve", "request_changes"})
+
 # Per-operation scope requirements. GitLab PAT scopes are coarse: ``api``
 # grants full read/write API access, ``write_repository`` grants repository
 # (git + repository-files API) writes, and ``read_api`` is read-only.
@@ -83,6 +88,7 @@ _WRITE_SCOPE_REQUIREMENTS: dict[str, str] = {
     "mr_note": "api",
     "mr_merge": "api",
     "mr_approve": "api",
+    "mr_review": "api",
     "mr_approval_request": "api",
     "mr_labels": "api",
     "issue": "api",
@@ -356,6 +362,8 @@ class GitLabConnector(ConnectorBase):
       "file_delete"       — delete a file (data: project, path, ref, commit_message)
       "mr_merge"          — merge a merge request (data: project, iid, optional squash)
       "mr_approve"        — approve a merge request (data: project, iid)
+      "mr_review"         — post a formal review decision (data: project, iid,
+                            decision: "approve"|"request_changes", body)
       "mr_approval_request" — request approval from specific users via an approval rule
                              (data: project, iid, user_ids/user_emails)
       "mr_comment"        — add a comment to a merge request (data: project, iid, body)
@@ -1030,6 +1038,8 @@ class GitLabConnector(ConnectorBase):
                 return await self._write_mr_merge(payload)
             case "mr_approve":
                 return await self._write_mr_approve(payload)
+            case "mr_review":
+                return await self._write_mr_review(payload)
             case "mr_approval_request":
                 return await self._write_mr_approval_request(payload)
             case "mr_labels":
@@ -1267,6 +1277,67 @@ class GitLabConnector(ConnectorBase):
             json=approve_body,
         )
         return _safe_json_object(r)
+
+    async def _write_mr_review(self, payload: ConnectorPayload) -> dict[str, Any]:
+        """Post a formal review decision on a merge request (approve / request changes).
+
+        ``approve`` records an approval. ``request_changes`` withdraws any
+        existing approval and posts the reason as a note - GitLab has no native
+        "request changes" state, so the withdrawal plus the recorded reason is
+        the formal equivalent, and ``body`` (the reason) is required for it.
+
+        The returned record carries ``decision`` so the caller can store the
+        formal verdict with its inputs; both branches return an ``id`` for the
+        posted review artefact (the approval id, or the note id).
+        """
+        encoded = self._write_project_encoded(payload)
+        mr_iid = self._require_filter(payload.data, "iid", payload.resource)
+        decision = self._require_filter(payload.data, "decision", payload.resource)
+        if decision not in _MR_REVIEW_DECISIONS:
+            raise ValueError(
+                f"GitLab resource {payload.resource!r}: 'decision' must be one of {sorted(_MR_REVIEW_DECISIONS)}; got {decision!r}",
+            )
+        body = payload.data.get("body", "")
+        if decision == "approve":
+            approve_body: dict[str, Any] = {}
+            _copy_optional(payload.data, approve_body, ("sha",))
+            r = await self._call_api(
+                "POST",
+                f"/projects/{encoded}/merge_requests/{mr_iid}/approve",
+                json=approve_body,
+            )
+            result = _safe_json_object(r)
+            result["decision"] = "approve"
+            return result
+
+        if not str(body).strip():
+            raise ValueError(
+                f"GitLab resource {payload.resource!r}: 'request_changes' requires a non-empty 'body' (the reason)",
+            )
+        unapproved = await self._unapprove_mr(encoded, mr_iid)
+        r = await self._call_api(
+            "POST",
+            f"/projects/{encoded}/merge_requests/{mr_iid}/notes",
+            json={"body": body},
+        )
+        note = _safe_json_object(r)
+        return {"decision": "request_changes", "id": note.get("id"), "note": note, "unapproved": unapproved}
+
+    async def _unapprove_mr(self, encoded: str, mr_iid: Any) -> bool:
+        """Withdraw an existing approval on a merge request.
+
+        Best-effort: GitLab answers 404 when the request has no approval of the
+        caller's to withdraw, which is not a refusal to post a decision, so it is
+        reported as ``False`` rather than raised.
+        """
+        try:
+            await self._call_api(
+                "POST",
+                f"/projects/{encoded}/merge_requests/{mr_iid}/unapprove",
+            )
+        except ValueError:
+            return False
+        return True
 
     async def _write_mr_approval_request(self, payload: ConnectorPayload) -> dict[str, Any]:
         """Request approval from specific users via an approval rule."""

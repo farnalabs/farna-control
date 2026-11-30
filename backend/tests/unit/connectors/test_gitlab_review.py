@@ -1,0 +1,101 @@
+"""Unit tests for the GitLab ``mr_review`` write resource (FAR-2932)."""
+
+import httpx
+import pytest
+import respx
+
+from farna.connectors.base import ConnectorPayload
+from farna.connectors.gitlab import GitLabConnector
+
+TOKEN = "glpat_test_token"
+_API = "https://gitlab.com/api/v4"
+_TOKEN_INFO = "https://gitlab.com/oauth/token/info"
+_FULL_SCOPES = {"scope": ["api"]}
+
+
+@pytest.fixture
+def connector():
+    return GitLabConnector(token=TOKEN)
+
+
+def _mock_scope():
+    respx.get(_TOKEN_INFO).mock(return_value=httpx.Response(200, json=_FULL_SCOPES))
+
+
+@respx.mock
+async def test_mr_review_approve(connector):
+    _mock_scope()
+    respx.post(f"{_API}/projects/group%2Fproject/merge_requests/7/approve").mock(
+        return_value=httpx.Response(201, json={"id": 42, "state": "approved"}),
+    )
+    result = await connector.write(
+        ConnectorPayload(
+            resource="mr_review",
+            data={"project": "group/project", "iid": 7, "decision": "approve"},
+        ),
+    )
+    assert result["decision"] == "approve"
+    assert result["id"] == 42
+
+
+@respx.mock
+async def test_mr_review_request_changes_unapproves_and_records_note(connector):
+    _mock_scope()
+    respx.post(f"{_API}/projects/group%2Fproject/merge_requests/7/unapprove").mock(
+        return_value=httpx.Response(201, json={}),
+    )
+    respx.post(f"{_API}/projects/group%2Fproject/merge_requests/7/notes").mock(
+        return_value=httpx.Response(201, json={"id": 555, "body": "reason"}),
+    )
+    result = await connector.write(
+        ConnectorPayload(
+            resource="mr_review",
+            data={"project": "group/project", "iid": 7, "decision": "request_changes", "body": "reason"},
+        ),
+    )
+    assert result["decision"] == "request_changes"
+    assert result["id"] == 555
+    assert result["unapproved"] is True
+
+
+@respx.mock
+async def test_mr_review_request_changes_tolerates_missing_approval(connector):
+    _mock_scope()
+    respx.post(f"{_API}/projects/group%2Fproject/merge_requests/7/unapprove").mock(
+        return_value=httpx.Response(404, json={"message": "404 Not found"}),
+    )
+    respx.post(f"{_API}/projects/group%2Fproject/merge_requests/7/notes").mock(
+        return_value=httpx.Response(201, json={"id": 556}),
+    )
+    result = await connector.write(
+        ConnectorPayload(
+            resource="mr_review",
+            data={"project": "group/project", "iid": 7, "decision": "request_changes", "body": "reason"},
+        ),
+    )
+    assert result["unapproved"] is False
+    assert result["id"] == 556
+
+
+@respx.mock
+async def test_mr_review_rejects_unknown_decision(connector):
+    _mock_scope()
+    with pytest.raises(ValueError, match="'decision' must be one of"):
+        await connector.write(
+            ConnectorPayload(
+                resource="mr_review",
+                data={"project": "group/project", "iid": 1, "decision": "maybe"},
+            ),
+        )
+
+
+@respx.mock
+async def test_mr_review_request_changes_requires_body(connector):
+    _mock_scope()
+    with pytest.raises(ValueError, match="requires a non-empty 'body'"):
+        await connector.write(
+            ConnectorPayload(
+                resource="mr_review",
+                data={"project": "group/project", "iid": 1, "decision": "request_changes"},
+            ),
+        )
