@@ -39,6 +39,7 @@ import asyncio
 import uuid
 from collections.abc import Awaitable, Callable, Sequence
 from datetime import datetime
+from inspect import isawaitable
 from typing import TYPE_CHECKING, Any
 
 from langgraph.errors import NodeCancelledError
@@ -175,6 +176,14 @@ if TYPE_CHECKING:
         ) -> Callable[[dict[str, Any]], Awaitable[None]]: ...
 
         async def _finalize_then_publish_completed(self, *, defer_close: bool, **finalize_kwargs: Any) -> Run: ...
+
+        async def _publish_terminal_verdict(
+            self,
+            *,
+            org_id: uuid.UUID,
+            run_id: uuid.UUID,
+            final_run: Run,
+        ) -> None: ...
 
         async def _stream_graph(
             self,
@@ -740,6 +749,8 @@ class RunExecuteMixin(_ExecutorHost):
         self._claim_token = claim_token
 
         # Phase 1: Load run, validate claim, enforce capacity, validate snapshot, check pin, load eval defs
+        pin_run: Run | None = None
+        eval_defs_by_node: dict[str, list[EvalDefDTO]] = {}
         async with self._session_factory() as session, session.begin():
             result = await self._resume_load_and_validate(
                 session=session,
@@ -750,16 +761,31 @@ class RunExecuteMixin(_ExecutorHost):
                 check_sandbox_capacity=check_sandbox_capacity,
             )
             if result[1] is None:  # pin_run was returned
-                return result[0]
-            run, snapshot, graph_json, node_type_map = result
-            eval_defs_by_node = await self._resume_load_eval_defs(
-                session=session,
-                org_id=org_id,
-                run_id=run_id,
-                pipeline_id=run.pipeline_id,
-                policy_gate_pins_json=snapshot.policy_gate_pins_json,
-            )
+                pin_run = result[0]
+            else:
+                eval_defs_by_node = await self._resume_load_eval_defs(
+                    session=session,
+                    org_id=org_id,
+                    run_id=run_id,
+                    pipeline_id=result[0].pipeline_id,
+                    policy_gate_pins_json=result[1].policy_gate_pins_json,
+                )
 
+        # A policy-gate pin mismatch is a BLOCKING-gate terminal run: the Phase 1
+        # transaction above committed the ``eval_failed`` / ``eval_blocked`` write.
+        # Publish the hard-stop verdict now - AFTER the commit and NEVER inside
+        # it - then return the halted run before any graph work. Failure-isolated
+        # in the publisher, so a failed publish never alters the committed status.
+        if pin_run is not None:
+            # Defence in depth (FAR-2888): only the committed blocked pair
+            # publishes. The pin gate raises rather than returning a row whose
+            # fenced write did not land, so this can only ever be that pair —
+            # but a stand-in caller must not bypass the rule.
+            if pin_run.status == "eval_failed" and pin_run.error_code == "eval_blocked":
+                await self._publish_terminal_verdict(org_id=org_id, run_id=run_id, final_run=pin_run)
+            return pin_run
+
+        run, snapshot, graph_json, node_type_map = result
         pipeline_id = run.pipeline_id
         snapshot_id = run.snapshot_id
         thread_id = run.langgraph_thread_id
@@ -953,6 +979,24 @@ class RunExecuteMixin(_ExecutorHost):
             claim_token=claim_token,
         )
         if pin_run is not None:
+            # ``_execute_policy_gate_pin`` ran in its OWN transaction, which
+            # committed the terminal ``eval_failed`` / ``eval_blocked`` write, so
+            # ``pin_run`` is the committed row. A pin mismatch is a blocking-gate
+            # hard stop: publish the verdict now (post-commit, never pre-commit)
+            # and return. Failure-isolated in the publisher, so a failed publish
+            # never alters the committed status. The publisher is an async method;
+            # ``isawaitable`` mirrors the same guard ``streaming``/``runtime_retry``
+            # use for collaborators that may be sync (a partial test double), so a
+            # non-awaitable stand-in never crashes the early-return path.
+            #
+            # Defence in depth (FAR-2888): publish ONLY for the committed blocked
+            # pair. The pin gate already raises instead of returning a row it did
+            # not land, but a stand-in or a future caller must not be able to
+            # publish a failure verdict for some other terminal outcome.
+            if pin_run.status == "eval_failed" and pin_run.error_code == "eval_blocked":
+                publish = self._publish_terminal_verdict(org_id=org_id, run_id=run_id, final_run=pin_run)
+                if isawaitable(publish):
+                    await publish
             return pin_run
 
         variant_config_snapshot = run.variant_config_snapshot

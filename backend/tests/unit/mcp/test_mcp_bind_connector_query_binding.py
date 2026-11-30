@@ -341,3 +341,167 @@ async def test_the_tool_persists_the_query_payload_and_echoes_it() -> None:
     assert result["resource"] == "pr_files"
     assert result["filters"] == {"owner_repo": "x/y", "pull_number": 7}
     assert result["data"] == {"note": "round-trip"}
+
+
+# ---------------------------------------------------------------------------
+# FAR-2888: a re-bind must keep the terminal-verdict opt-in resolvable
+#
+# ``bind_connector_to_node`` rewrites one node's binding and persists the graph
+# while keeping the pipeline's ``run_context_defaults``. A re-bind that changes
+# the configured publisher node to a non-``write`` verb or a non-``commit_status``
+# resource would strand the opt-in, so it runs the SAME save-time gate the
+# full-graph write runs and refuses with ``validation_failed``.
+# ---------------------------------------------------------------------------
+
+
+def _publisher_node(node_id: uuid.UUID, connector_id: uuid.UUID) -> dict:
+    return {
+        "id": str(node_id),
+        "node_type": "connector",
+        "connector_binding": {
+            "type": "github",
+            "instance_id": str(connector_id),
+            "operation": "write",
+            "resource": "commit_status",
+            "data": {"repo": "", "sha": "", "state": "success", "context": "farna-control/verdict"},
+        },
+    }
+
+
+def _publisher_pipeline(pipeline_id: uuid.UUID, node_id: uuid.UUID, connector_id: uuid.UUID) -> SimpleNamespace:
+    return SimpleNamespace(
+        id=pipeline_id,
+        owner_team_id=None,
+        graph_nodes_json=[_publisher_node(node_id, connector_id)],
+        run_context_defaults={"terminal_verdict": {"node_id": str(node_id)}},
+    )
+
+
+def _bind_context() -> tuple[AsyncMock, MagicMock]:
+    session = AsyncMock()
+    session_scope = MagicMock()
+    session_scope.__aenter__ = AsyncMock(return_value=session)
+    session_scope.__aexit__ = AsyncMock(return_value=False)
+    return session, session_scope
+
+
+async def _invoke_bind(
+    *,
+    pipeline: SimpleNamespace,
+    connector: MagicMock,
+    pipeline_id: uuid.UUID,
+    node_id: uuid.UUID,
+    **binding: object,
+) -> dict:
+    from farna.api.mcp_server import _ctx_auth_token, _ctx_auth_type, _ctx_org_id, _ctx_role, _ctx_user_id
+
+    _ctx_org_id.set(_ORG_ID)
+    _ctx_role.set("operator")
+    _ctx_user_id.set(uuid.uuid4())
+    _ctx_auth_token.set("mk_testprefix_testsecretkey1234567890abc")
+    _ctx_auth_type.set("api_key")
+    session, session_scope = _bind_context()
+    session.execute = AsyncMock(return_value=MagicMock(scalar_one_or_none=lambda: pipeline))
+    try:
+        with (
+            patch("farna.api.mcp_server.validate_current_auth", return_value=True),
+            patch("farna.api.mcp_server._session", return_value=session_scope),
+            patch("farna.db.crud.connector_instance.get_connector_instance", new=AsyncMock(return_value=connector)),
+            patch("farna.db.crud.pipeline._graph_content_unchanged", return_value=True),
+        ):
+            return await bind_connector_to_node(
+                pipeline_id=str(pipeline_id),
+                node_id=str(node_id),
+                connector_type="github",
+                connector_instance_id=str(connector.id),
+                **binding,
+            )
+    finally:
+        _ctx_org_id.set(None)
+        _ctx_role.set(None)
+        _ctx_user_id.set(None)
+        _ctx_auth_token.set(None)
+        _ctx_auth_type.set(None)
+
+
+def _github_connector(connector_id: uuid.UUID, *, allowed_operations: list[str]) -> MagicMock:
+    return MagicMock(
+        id=connector_id,
+        organisation_id=_ORG_ID,
+        name="gh",
+        visibility="org",
+        owner_team_id=None,
+        connector_type_id="github",
+        allowed_operations=allowed_operations,
+    )
+
+
+@pytest.mark.asyncio
+async def test_rebinding_the_publisher_to_query_is_refused() -> None:
+    """A query re-bind on the configured publisher strands the opt-in."""
+    pipeline_id = uuid.uuid4()
+    node_id = uuid.uuid4()
+    connector_id = uuid.UUID(_CONNECTOR_ID)
+    pipeline = _publisher_pipeline(pipeline_id, node_id, connector_id)
+
+    result = await _invoke_bind(
+        pipeline=pipeline,
+        connector=_github_connector(connector_id, allowed_operations=["read"]),
+        pipeline_id=pipeline_id,
+        node_id=node_id,
+        operation="query",
+        resource="pr_files",
+    )
+
+    assert result["error"] == "validation_failed", result
+    assert "terminal_verdict" in result["detail"]
+    assert "only 'write' can publish" in result["detail"]
+    # The refused bind never reaches the row: a clean return from the tool
+    # commits the session, so the mutation must stay on the discarded working
+    # copy rather than on ``pipeline.graph_nodes_json``.
+    assert pipeline.graph_nodes_json[0]["connector_binding"]["operation"] == "write"
+
+
+@pytest.mark.asyncio
+async def test_rebinding_the_publisher_to_a_non_commit_status_resource_is_refused() -> None:
+    """A write re-bind whose resource is not ``commit_status`` strands the opt-in."""
+    pipeline_id = uuid.uuid4()
+    node_id = uuid.uuid4()
+    connector_id = uuid.UUID(_CONNECTOR_ID)
+    pipeline = _publisher_pipeline(pipeline_id, node_id, connector_id)
+
+    result = await _invoke_bind(
+        pipeline=pipeline,
+        connector=_github_connector(connector_id, allowed_operations=[]),
+        pipeline_id=pipeline_id,
+        node_id=node_id,
+        operation="write",
+        resource="pr",
+    )
+
+    assert result["error"] == "validation_failed", result
+    assert "only supported verdict resource is 'commit_status'" in result["detail"]
+
+
+@pytest.mark.asyncio
+async def test_rebinding_the_publisher_to_another_commit_status_write_persists() -> None:
+    """Control: the gate is targeted — a compatible re-bind still succeeds."""
+    pipeline_id = uuid.uuid4()
+    node_id = uuid.uuid4()
+    connector_id = uuid.UUID(_CONNECTOR_ID)
+    pipeline = _publisher_pipeline(pipeline_id, node_id, connector_id)
+
+    result = await _invoke_bind(
+        pipeline=pipeline,
+        connector=_github_connector(connector_id, allowed_operations=[]),
+        pipeline_id=pipeline_id,
+        node_id=node_id,
+        operation="write",
+        resource="commit_status",
+        data={"repo": "acme/thing", "sha": "deadbeef", "state": "success", "context": "farna-control/verdict"},
+    )
+
+    assert result.get("status") == "bound", result
+    binding = pipeline.graph_nodes_json[0]["connector_binding"]
+    assert binding["operation"] == "write"
+    assert binding["resource"] == "commit_status"
