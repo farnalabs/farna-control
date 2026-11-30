@@ -48,15 +48,18 @@ from farna.db.models.collection_install import CollectionInstall, CollectionInst
 from farna.db.models.library_primitive import LibraryPrimitive
 from farna.db.models.organisation import Organisation
 from farna.db.models.schema import Schema, SchemaVersion
+from farna.db.models.trigger import Trigger
 from farna.db.rls import set_rls_org
 
 __all__ = [
     "LibraryItemInstallResult",
     "agent_entity_fingerprint",
+    "collect_trigger_declarations",
     "compute_entity_fingerprint",
     "install_collection",
     "install_library_item",
     "snapshot_entity_fingerprints",
+    "template_declares_triggers",
 ]
 
 logger = logging.getLogger(__name__)
@@ -162,10 +165,18 @@ TEMPLATE_GRAPH_NODE_FIELDS: frozenset[str] = frozenset(
 # Live graph-edge fields copied verbatim onto the installed pipeline edge.
 TEMPLATE_GRAPH_EDGE_FIELDS: frozenset[str] = frozenset({"edge_type", "condition_expression", "hitl_review_config", "source_port", "target_port"})
 
-# A library template cannot materialise triggers: the install engine creates a
-# pipeline/agents/schemas/edges, never Trigger rows, so a declared trigger would
-# be ignored and never fire. A template that declares one is refused loudly.
-TRIGGERS_UNSUPPORTED_MESSAGE = "pipeline templates cannot materialise trigger configuration; install the pipeline first, then create its trigger (or use `farna-control apply`)"
+# Trigger types a library entry may ship. This is the SAME closed vocabulary the
+# ``ck_triggers_type`` DB CHECK enforces; a declaration naming anything else is
+# refused before any write so an install can never smuggle an unpersistable row.
+_KNOWN_TRIGGER_TYPES: frozenset[str] = frozenset(
+    {"manual", "webhook", "cron", "polling", "agent_signal", "ongoing", "slack_app_mention"},
+)
+
+# Guidance for routes that build a pipeline DIRECTLY from a template, bypassing
+# the library INSTALL path (which now materialises declared triggers). Those
+# routes create no Trigger rows, so a declared trigger would be silently lost;
+# they refuse instead, pointing the operator at the install path.
+TRIGGERS_UNSUPPORTED_MESSAGE = "this path does not create triggers; install the template from the library (which materialises its triggers) instead"
 
 
 def copy_template_node_fields(node: dict[str, Any]) -> dict[str, Any]:
@@ -221,16 +232,16 @@ def remap_template_node_references(node: dict[str, Any], node_id_map: dict[str, 
 def template_declares_triggers(content: dict[str, Any]) -> bool:
     """True when a template/workflow declares any non-empty trigger configuration.
 
-    The template materialisers cannot create ``Trigger`` rows, so a declaration
-    must be refused (with :data:`TRIGGERS_UNSUPPORTED_MESSAGE`) instead of
-    installed silently without a trigger that would never fire. Any truthy value
-    counts — a malformed declaration (for example a dict) is refused too, never
-    dropped quietly.
+    A library entry MAY ship triggers (FAR-2931): the install path materialises
+    them against the installed pipeline. This predicate is the detector used to
+    find and collect those declarations (see :func:`collect_trigger_declarations`).
+    Any truthy value counts — a malformed declaration is still detected here and
+    then refused by the collector, never dropped quietly.
 
     Checked on the content itself AND on the containers a ``workflow`` nests a
     graph under: a workflow whose content is an export bundle carries its
     triggers under ``content["bundle"]`` (and an inner ``pipeline`` section), so
-    a top-level-only check would let one ride straight through.
+    a top-level-only check would miss those.
     """
     if not isinstance(content, dict):
         return False
@@ -245,26 +256,140 @@ def template_declares_triggers(content: dict[str, Any]) -> bool:
 
 # The content keys a ``workflow`` nests its exported graph under (a v1 export
 # bundle is ``{"bundle": {"pipeline": {...}, ...}}``). A trigger declaration
-# inside either is the same refusal as a top-level one.
+# inside either is the same declaration as a top-level one.
 _TRIGGER_CONTAINER_KEYS: tuple[str, ...] = ("bundle", "pipeline")
 
 
-def _refuse_declared_triggers(item_name: str, content: dict[str, Any]) -> None:
-    """Refuse an installable item whose content declares triggers (pre-write)."""
-    if template_declares_triggers(content):
-        raise CollectionInstallError(f"'{item_name}' declares triggers; {TRIGGERS_UNSUPPORTED_MESSAGE}")
+def _trigger_declarations_in_value(value: Any, *, owner: str) -> list[dict[str, Any]]:
+    """Return a trigger declaration list, refusing a malformed shape loudly.
 
-
-def _refuse_pin_declared_triggers(collection_name: str, pins: list[LibraryPrimitive]) -> None:
-    """Refuse a collection whose any pin declares triggers (pre-write).
-
-    A collection can smuggle a trigger through a nested ``pipeline_template``
-    pin (or a ``workflow`` pin's embedded bundle), so the guard must run over
-    the resolved pins BEFORE the install writes anything.
+    A present-but-non-list ``triggers`` value (for example a bare dict) is a
+    malformed declaration: it must refuse the install rather than being silently
+    ignored, so an entry cannot ship a trigger that never materialises.
     """
-    for pin in pins:
-        if template_declares_triggers(pin.content_json or {}):
-            raise CollectionInstallError(f"'{pin.name}', pinned by collection '{collection_name}', declares triggers; {TRIGGERS_UNSUPPORTED_MESSAGE}")
+    if not value:
+        return []
+    if not isinstance(value, list) or not all(isinstance(decl, dict) for decl in value):
+        raise CollectionInstallError(f"'{owner}' declares triggers in a malformed shape; 'triggers' must be a list of trigger declaration objects")
+    return list(value)
+
+
+def collect_trigger_declarations(content: dict[str, Any] | None, *, owner: str) -> list[dict[str, Any]]:
+    """Collect the portable trigger declarations a primitive's content carries.
+
+    A declaration may sit at the top level, or inside a workflow export bundle
+    (``content["bundle"]["triggers"]`` / ``content["bundle"]["pipeline"]["triggers"]``).
+    Declarations are returned in document order; a malformed container refuses
+    the install (see :func:`_trigger_declarations_in_value`).
+    """
+    if not isinstance(content, dict):
+        return []
+    declarations: list[dict[str, Any]] = _trigger_declarations_in_value(content.get("triggers"), owner=owner)
+    bundle = content.get("bundle")
+    if isinstance(bundle, dict):
+        declarations.extend(_trigger_declarations_in_value(bundle.get("triggers"), owner=owner))
+        pipeline = bundle.get("pipeline")
+        if isinstance(pipeline, dict):
+            declarations.extend(_trigger_declarations_in_value(pipeline.get("triggers"), owner=owner))
+    return declarations
+
+
+def _validate_cron_expression(expression: str, *, name: str) -> None:
+    """Refuse a cron trigger whose expression is not a valid 5/6-field cron."""
+    from croniter import croniter
+
+    if not croniter.is_valid(expression):
+        raise CollectionInstallError(f"trigger '{name}' declares an invalid cron_expression '{expression}'")
+
+
+def _normalise_trigger_declaration(declaration: dict[str, Any], *, owner: str, seen_names: set[str]) -> dict[str, Any]:
+    """Validate one portable declaration and return keyword args for ``Trigger``.
+
+    Refuses — never silently drops — a declaration that cannot be materialised:
+    a missing/duplicate name, an unknown trigger type, a non-boolean ``active``,
+    an invalid cron expression, or an ongoing trigger without a positive daily
+    spend limit. ``seen_names`` is mutated so a bundle cannot ship two triggers
+    that would collide on the ``(pipeline, name)`` unique index.
+    """
+    name = str(declaration.get("name") or "").strip()
+    if not name:
+        raise CollectionInstallError(f"'{owner}' declares a trigger with no name")
+    if name in seen_names:
+        raise CollectionInstallError(f"'{owner}' declares more than one trigger named '{name}'")
+    seen_names.add(name)
+
+    trigger_type = str(declaration.get("trigger_type") or "").strip()
+    if trigger_type not in _KNOWN_TRIGGER_TYPES:
+        allowed = ", ".join(sorted(_KNOWN_TRIGGER_TYPES))
+        raise CollectionInstallError(f"trigger '{name}' of '{owner}' has unknown trigger_type '{trigger_type}'; accepted types: {allowed}")
+
+    active = declaration.get("active", True)
+    if not isinstance(active, bool):
+        raise CollectionInstallError(f"trigger '{name}' of '{owner}' declares a non-boolean 'active' value")
+
+    max_concurrent_runs = declaration.get("max_concurrent_runs", 1)
+    if isinstance(max_concurrent_runs, bool) or not isinstance(max_concurrent_runs, int) or max_concurrent_runs <= 0:
+        raise CollectionInstallError(f"trigger '{name}' of '{owner}' declares a non-positive-integer 'max_concurrent_runs'")
+
+    config_json = declaration.get("config_json") or {}
+    if not isinstance(config_json, dict):
+        raise CollectionInstallError(f"trigger '{name}' of '{owner}' declares a non-object 'config_json'")
+
+    cron_expression = declaration.get("cron_expression")
+    cron_timezone = declaration.get("cron_timezone")
+    if trigger_type == "cron":
+        if not isinstance(cron_expression, str) or not cron_expression.strip():
+            raise CollectionInstallError(f"cron trigger '{name}' of '{owner}' must declare a cron_expression")
+        _validate_cron_expression(cron_expression, name=name)
+    daily_spend_limit = declaration.get("daily_spend_limit")
+    if trigger_type == "ongoing" and daily_spend_limit is None:
+        raise CollectionInstallError(f"ongoing trigger '{name}' of '{owner}' must declare a daily_spend_limit")
+
+    return {
+        "name": name,
+        "trigger_type": trigger_type,
+        "active": active,
+        "max_concurrent_runs": max_concurrent_runs,
+        "config_json": config_json,
+        "cron_expression": cron_expression if isinstance(cron_expression, str) else None,
+        "cron_timezone": cron_timezone if isinstance(cron_timezone, str) else None,
+        "daily_spend_limit": daily_spend_limit,
+    }
+
+
+async def _materialise_bundle_triggers(
+    session: AsyncSession,
+    *,
+    org_id: uuid.UUID,
+    created_by: uuid.UUID,
+    pipeline_id: uuid.UUID,
+    declarations: list[dict[str, Any]],
+    owner: str,
+) -> list[dict[str, str]]:
+    """Create the ``Trigger`` rows a bundle declares, bound to the installed pipeline.
+
+    Returns the per-trigger tracking entries (``entity_type="trigger"``) so the
+    caller records them against the install exactly like schemas/agents/pipelines
+    — that record is what makes uninstall symmetric (it disables/deletes the
+    triggers this install wrote). A trigger ships inactive when its declaration
+    says ``active: false``.
+    """
+    entities: list[dict[str, str]] = []
+    seen_names: set[str] = set()
+    for declaration in declarations:
+        fields = _normalise_trigger_declaration(declaration, owner=owner, seen_names=seen_names)
+        trigger = Trigger(
+            id=uuid.uuid4(),
+            organisation_id=org_id,
+            pipeline_id=pipeline_id,
+            account_id=created_by,
+            **fields,
+        )
+        session.add(trigger)
+        entities.append({"entity_type": "trigger", "entity_id": str(trigger.id)})
+    if entities:
+        await session.flush()
+    return entities
 
 
 def connector_binding_type_id(binding: dict[str, Any]) -> str | None:
@@ -774,12 +899,14 @@ def _build_bundle_from_pins(
     graph_nodes: list[dict[str, Any]] = []
     edges: list[dict[str, Any]] = []
     redacted_credentials: list[dict[str, Any]] = []
+    triggers: list[dict[str, Any]] = []
 
     schema_ids_by_slug = {p.slug: str(p.id) for p in resolved_pins if p.primitive_type == "schema"}
 
     for pin in resolved_pins:
         ptype = pin.primitive_type
         content = pin.content_json or {}
+        triggers.extend(collect_trigger_declarations(content, owner=pin.name))
         if ptype == "schema":
             schemas.append(_schema_bundle_entry(pin))
         elif ptype == "workflow":
@@ -812,6 +939,7 @@ def _build_bundle_from_pins(
         schemas=schemas,
         edges=edges,
         redacted_credentials=redacted_credentials,
+        triggers=triggers,
     )
 
 
@@ -822,6 +950,7 @@ def _assemble_bundle(
     schemas: list[dict[str, Any]],
     edges: list[dict[str, Any]],
     redacted_credentials: list[dict[str, Any]],
+    triggers: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     """Assemble the top-level bundle ``materialize_import`` consumes.
 
@@ -829,6 +958,11 @@ def _assemble_bundle(
     legacy workflow shape): the pipeline defaults here are what an installed
     pipeline inherits, so a second builder emitting its own skeleton would let
     the two install paths drift apart.
+
+    ``triggers`` are carried on the bundle for :func:`_materialise_install`,
+    which pops them BEFORE calling ``materialize_import`` (the import engine
+    materialises pipelines/agents/schemas, never triggers) and creates the
+    ``Trigger`` rows against the freshly created pipeline.
     """
     return {
         "format_version": BUNDLE_FORMAT_VERSION,
@@ -849,6 +983,7 @@ def _assemble_bundle(
         # Same top-level key the v1 importer reads off an export bundle — the
         # collection-install path runs through the identical warning mechanism.
         "redacted_credentials": redacted_credentials,
+        "triggers": list(triggers or []),
     }
 
 
@@ -938,6 +1073,7 @@ async def _build_bundle_from_legacy_workflow(
         schemas=schemas,
         edges=edges,
         redacted_credentials=[],
+        triggers=collect_trigger_declarations(content, owner=workflow.name),
     )
 
 
@@ -1059,11 +1195,9 @@ def _append_pipeline_template_pin(
     and the template's edges are emitted as real pipeline edges with their
     live graph fields (HITL gate config, condition expression, ports) preserved.
 
-    A template that declares triggers is refused here: the install engine
-    creates no ``Trigger`` rows, so the trigger would be silently lost.
+    Any triggers the template declares are collected separately at the pin
+    level (:func:`collect_trigger_declarations`) and materialised after import.
     """
-    if template_declares_triggers(content):
-        raise CollectionInstallError(f"Pipeline template '{pin.name}' declares triggers; {TRIGGERS_UNSUPPORTED_MESSAGE}")
     template_agents = content.get("agents", [])
     template_nodes = content.get("graph_nodes", [])
     template_edges = content.get("edges", [])
@@ -1569,6 +1703,11 @@ async def _materialise_install(
     entity stamping, the entity child rows, the FAR-759 fingerprint snapshot
     and the connector checklist.
     """
+    # Triggers are materialised HERE (after ``materialize_import`` gives us the
+    # pipeline id), not by the import engine — pop them so the engine's bundle
+    # contract is unchanged.
+    trigger_declarations = bundle.pop("triggers", []) if isinstance(bundle, dict) else []
+
     install_id = uuid.uuid4()
 
     # Create the provenance row up front and flush it so the
@@ -1608,6 +1747,23 @@ async def _materialise_install(
     # Stamp collection_install_id on created entities
     entities = await _stamp_install_id(session, org_id, install_id, result)
 
+    # FAR-2931: create the triggers the entry declared, bound to the installed
+    # pipeline, and record them against this install (the record makes uninstall
+    # symmetric — it disables/deletes exactly these triggers).
+    trigger_ids: list[str] = []
+    pipeline_id_str = result.get("pipeline_id")
+    if trigger_declarations and pipeline_id_str:
+        trigger_entities = await _materialise_bundle_triggers(
+            session,
+            org_id=org_id,
+            created_by=created_by,
+            pipeline_id=uuid.UUID(str(pipeline_id_str)),
+            declarations=trigger_declarations,
+            owner=primitive.name,
+        )
+        entities = [*entities, *trigger_entities]
+        trigger_ids = [ent["entity_id"] for ent in trigger_entities]
+
     # Record entities in collection_install_entity
     _record_entities(session, install_id, entities)
 
@@ -1630,6 +1786,7 @@ async def _materialise_install(
         "schemas": result.get("schemas", {}),
         "agents": result.get("agents", {}),
         "pipeline_id": result.get("pipeline_id"),
+        "trigger_ids": trigger_ids,
         "warnings": warnings,
         # FAR-759 upgrade snapshot.
         "pins": [{"slug": p.slug, "version": p.version, "primitive_type": p.primitive_type} for p in resolved_pins],
@@ -1681,12 +1838,6 @@ async def install_collection(
     # 2. Resolve manifest pins
     resolved_pins = await _resolve_manifest_pins(session, org_id, collection)
 
-    # 2a. Refuse a pin that declares trigger configuration BEFORE any write. The
-    # materialiser creates no Trigger rows, so installing would silently produce
-    # a pipeline whose trigger never fires — and a nested template pin would
-    # otherwise only be caught after ``_persist_collection_row`` had written.
-    _refuse_pin_declared_triggers(collection.name, resolved_pins)
-
     # 2b. Persist ONLY the collection row when it comes from the in-code
     # registry (built-in items). ``collection_install.collection_id``
     # references ``library_primitives``, so that one row must exist on disk;
@@ -1697,8 +1848,10 @@ async def install_collection(
     # row already existed under a different id).
     collection_row_id = await _persist_collection_row(session, org_id, collection)
 
-    # 3. Build the materialize_import bundle
+    # 3. Build the materialize_import bundle. A collection may declare triggers
+    # on its own content in addition to those on its pins; both are installed.
     bundle = _build_bundle_from_pins(resolved_pins)
+    bundle["triggers"] = [*collect_trigger_declarations(collection.content_json or {}, owner=collection.name), *bundle["triggers"]]
 
     # 4. Refuse if the collection is already installed in this organisation.
     if await _find_live_install(session, org_id, collection_row_id) is not None:
@@ -1770,17 +1923,12 @@ async def install_library_item(
     if primitive.primitive_type == "library_collection" and primitive.status != "published":
         raise CollectionNotPublishedError(f"Collection '{primitive.name}' must be published before installing (current status: {primitive.status})")
 
-    # Refuse ANY accepted primitive whose content declares triggers BEFORE any
-    # write: the materialiser creates no Trigger rows, so installing would
-    # silently produce a pipeline whose trigger never fires. A collection is
-    # judged on its resolved pins (a nested ``pipeline_template``/``workflow``
-    # pin is where a trigger actually hides), so they are resolved here and
-    # reused below rather than resolved twice.
+    # A collection is judged on its resolved pins (a nested
+    # ``pipeline_template``/``workflow`` pin is where its triggers/agents/schemas
+    # live), so they are resolved here and reused below rather than twice.
     if primitive.primitive_type == "library_collection":
         resolved_pins = await _resolve_manifest_pins(session, org_id, primitive)
-        _refuse_pin_declared_triggers(primitive.name, resolved_pins)
     else:
-        _refuse_declared_triggers(primitive.name, primitive.content_json or {})
         resolved_pins = [primitive]
 
     # Persist the backing row (idempotent on the unique tuple) so the install
@@ -1799,6 +1947,8 @@ async def install_library_item(
 
     if primitive.primitive_type == "library_collection":
         bundle = _build_bundle_from_pins(resolved_pins)
+        # The collection's own content may declare triggers in addition to its pins.
+        bundle["triggers"] = [*collect_trigger_declarations(primitive.content_json or {}, owner=primitive.name), *bundle["triggers"]]
     elif primitive.primitive_type == "pipeline_template":
         bundle = _build_bundle_from_pins([primitive])
     else:

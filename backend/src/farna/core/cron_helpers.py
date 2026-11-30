@@ -1894,6 +1894,27 @@ async def _fire_cron_trigger_in_session(
     if trigger is None:
         return {"status": "skipped", "reason": "trigger_inactive_or_missing"}
 
+    # FAR-2931: a cron trigger may carry a ``work_selector`` — select work from a
+    # tracker through the user's own query and create a run per item, up to a WIP
+    # limit, instead of one blind run per tick. A malformed selector refuses the
+    # fire loudly rather than silently running once with no work item.
+    from farna.core.trigger_engine.work_selector import WorkSelectorConfigError, parse_work_selector
+
+    try:
+        selector = parse_work_selector(trigger.config_json or {})
+    except WorkSelectorConfigError as exc:
+        await _log_event(session, trigger=trigger, org_id=org_id, result="validation_failed", error_detail=str(exc)[:200])
+        return {"status": "skipped", "reason": "work_selector_invalid", "error": str(exc)}
+    if selector is not None:
+        return await _fire_cron_work_selector(
+            session,
+            trigger=trigger,
+            selector=selector,
+            org_id=org_id,
+            pipeline_id=pipeline_id,
+            snapshot_id=snapshot_id,
+        )
+
     try:
         async with session.begin_nested():
             if snapshot_id is None:
@@ -1932,6 +1953,125 @@ async def _fire_cron_trigger_in_session(
     await session.execute(update(Trigger).where(Trigger.id == trigger_id).values(**values))
     _log.info("Cron trigger %s fired -> run %s", trigger_id, run.id)
     return {"status": "fired", "run_id": str(run.id), "event_id": str(event.id), "input_payload": input_payload}
+
+
+async def _fire_cron_work_selector(
+    session: AsyncSession,
+    *,
+    trigger: Any,
+    selector: Any,
+    org_id: uuid.UUID,
+    pipeline_id: uuid.UUID,
+    snapshot_id: uuid.UUID | None,
+) -> dict[str, Any]:
+    """Fire one cron trigger through its work-item selector (FAR-2931).
+
+    Selects work items from the trigger's tracker connector through the USER's
+    query (``selector.poll_query``), then starts one run per selected item — up
+    to the configured work-in-progress limit. Each run carries ``trigger_id``
+    (which trigger supplied the work) and ``work_item_refs`` (the item's
+    provenance). When the WIP limit is already reached the fire REFUSES
+    explicitly (a ``concurrency_limit_reached`` event naming the WIP limit),
+    never silently doing nothing.
+    """
+    from sqlalchemy import update
+
+    from farna.db.crud.run import create_run
+    from farna.db.models.connector_instance import ConnectorInstance
+    from farna.db.models.trigger import Trigger
+
+    in_progress = await _count_active_runs(session, trigger.id)
+    # Refuse UP FRONT when the limit is already reached: do not even query the
+    # tracker (no point spending the call when nothing could start).
+    if in_progress >= selector.wip_limit:
+        await _log_event(
+            session,
+            trigger=trigger,
+            org_id=org_id,
+            result="concurrency_limit_reached",
+            error_detail=(f"work-in-progress limit {selector.wip_limit} reached ({in_progress} in progress); refusing to start new work"),
+        )
+        return {"status": "skipped", "reason": "wip_limit", "in_progress": in_progress, "wip_limit": selector.wip_limit}
+
+    connector_instance = (
+        await session.execute(
+            select(ConnectorInstance).where(
+                ConnectorInstance.id == selector.connector_instance_id,
+                ConnectorInstance.organisation_id == org_id,
+            )
+        )
+    ).scalar_one_or_none()
+    if connector_instance is None:
+        await _log_event(
+            session,
+            trigger=trigger,
+            org_id=org_id,
+            result="poll_error",
+            error_detail=f"Connector instance {selector.connector_instance_id} not found",
+        )
+        return {"status": "error", "reason": "connector_not_found"}
+
+    from farna.core.trigger_engine.polling import _close_polling_resources
+    from farna.core.trigger_engine.work_selector import evaluate_wip_admission, map_records_to_work_items
+
+    connector = None
+    redis_client = None
+    try:
+        connector, redis_client = await _build_polling_connector(session, connector_instance, trigger, org_id, trigger.id)
+        if connector is None:
+            return {"status": "error", "reason": "connector_init_failed"}
+
+        query_result, skip = await _run_poll_query(session, connector, trigger, org_id, trigger.id, selector.poll_query)
+        if skip is not None:
+            return skip
+
+        items = map_records_to_work_items(query_result.records, selector)
+        if not items:
+            await _log_event(session, trigger=trigger, org_id=org_id, result="no_match")
+            return {"status": "no_match"}
+        # ``in_progress < wip_limit`` here (the up-front gate already returned
+        # otherwise), so the admission is at least 1 and simply caps how many
+        # selected items may start this tick.
+        admission = evaluate_wip_admission(in_progress, selector.wip_limit, len(items))
+
+        run_ids: list[str] = []
+        try:
+            async with session.begin_nested():
+                if snapshot_id is None:
+                    snapshot_id = await _auto_create_snapshot(session, trigger, org_id, pipeline_id)
+                    if snapshot_id is None:
+                        return {"status": "skipped", "reason": "pipeline_not_found"}
+                for item in items[: admission.admitted]:
+                    input_payload = {
+                        **selector.input_template,
+                        "work_item": item.record,
+                        "work_item_ref": {"kind": item.kind, "ref": item.ref},
+                    }
+                    run = await create_run(
+                        session,
+                        org_id=org_id,
+                        pipeline_id=pipeline_id,
+                        snapshot_id=snapshot_id,
+                        trigger_type="cron",
+                        trigger_id=trigger.id,
+                        input_payload=input_payload,
+                        work_item_refs=[{"kind": item.kind, "ref": item.ref}],
+                    )
+                    run_ids.append(str(run.id))
+        except TriggersPausedError:
+            _log.info(_LOG_TRIGGERS_PAUSED_SKIP, trigger.id, org_id)
+            return {"status": "skipped", "reason": PAUSE_SKIP_REASON}
+        except PipelineNotRunnableError as exc:
+            _log.info(_LOG_PIPELINE_NOT_RUNNABLE_SKIP, trigger.id, org_id, exc.state)
+            return {"status": "skipped", "reason": PIPELINE_NOT_RUNNABLE_SKIP_REASON}
+
+        first_run_id = uuid.UUID(run_ids[0]) if run_ids else None
+        event = await _log_event(session, trigger=trigger, org_id=org_id, result="accepted", run_id=first_run_id)
+        await session.execute(update(Trigger).where(Trigger.id == trigger.id).values(last_fired_at=datetime.now(UTC)))
+        _log.info("Cron work-selector trigger %s fired -> %d run(s)", trigger.id, len(run_ids))
+        return {"status": "fired", "run_ids": run_ids, "event_id": str(event.id), "admitted": admission.admitted}
+    finally:
+        await _close_polling_resources(connector, redis_client)
 
 
 async def _polling_pre_fire_gate(
