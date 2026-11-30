@@ -127,6 +127,15 @@ async def search_library(
         visible_primitive_types = None
         if not lifecycle_maps_allowed:
             visible_primitive_types = [primitive_name for primitive_name in PRIMITIVE_TYPES if primitive_name != "lifecycle_map"]
+        # FAR-2884: ``list_primitives`` gives ``primitive_types`` precedence
+        # over the single-value ``primitive_type`` filter. Passing the full
+        # visibility list alongside a caller-supplied single type silently
+        # ignored that type and returned every visible primitive, so drop the
+        # list when a single type is requested. Visibility is still enforced:
+        # a lifecycle_map request by a caller without the in-dev grant has
+        # already returned empty above, and every other type is visible.
+        if primitive_type:
+            visible_primitive_types = None
         async with _session(org_id) as s:
             result = await list_primitives(
                 s,
