@@ -381,26 +381,6 @@
       "entry": "docs/product-map/core/evidence-store.md",
       "reason": "behaviour text names no test; only code paths (or nothing) are cited"
     },
-    "feedback-02": {
-      "entry": "docs/product-map/improve/feedback.md",
-      "reason": "behaviour text names no test; only code paths (or nothing) are cited"
-    },
-    "feedback-03": {
-      "entry": "docs/product-map/improve/feedback.md",
-      "reason": "behaviour text names no test; only code paths (or nothing) are cited"
-    },
-    "feedback-04": {
-      "entry": "docs/product-map/improve/feedback.md",
-      "reason": "behaviour text names no test; only code paths (or nothing) are cited"
-    },
-    "feedback-05": {
-      "entry": "docs/product-map/improve/feedback.md",
-      "reason": "behaviour text names no test; only code paths (or nothing) are cited"
-    },
-    "feedback-06": {
-      "entry": "docs/product-map/improve/feedback.md",
-      "reason": "behaviour text names no test; only code paths (or nothing) are cited"
-    },
     "governance-stack-01": {
       "entry": "docs/product-map/governance/governance-stack.md",
       "reason": "behaviour text names no test; only code paths (or nothing) are cited"
