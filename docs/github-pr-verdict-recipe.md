@@ -211,11 +211,11 @@ The contract, in full:
   rather than being ignored. A newly created pipeline has no graph, so a create
   that carries `terminal_verdict` is refused: save the graph first (apply below
   does), then set the defaults, or send the graph and the defaults in one
-  `PATCH /api/v1/pipelines/{id}`. The same gate runs on EVERY graph write — the
+  `PATCH /api/v1/pipelines/{id}`. The same gate runs on EVERY graph write - the
   REST full-replace (`PUT /{id}/graph`), the `graph_json` form of `PATCH
   /{id}`, the node-conversion save (`convert-to-agent` / `revert-to-manual`), the
   MCP full-graph replacement, the MCP connector-bind path and the snapshot
-  rollback — so an edit that removes, re-types or re-binds the publisher node is
+  rollback - so an edit that removes, re-types or re-binds the publisher node is
   refused while the opt-in is still set. The MCP bind and the rollback keep the
   pipeline's `run_context_defaults`, so a write that would strand the opt-in is
   refused rather than silently clearing the config.

@@ -2609,7 +2609,7 @@ def test_macos_gatekeeper_rejection_prints_signature_diagnostics_before_failing(
 
     assert 'run_pre_smoke mounted_app_spctl spctl --assess --type execute "$MOUNTED_APP"' in block
     assert 'bash scripts/macos/signature-diagnostics.sh mounted_app "$MOUNTED_APP" "$APP"' in block
-    assert re.search(r"signature-diagnostics\.sh mounted_app[^\n]*\n[^\n]*endgroup[^\n]*\n\s+exit 1\n", block)
+    assert re.search(r"signature-diagnostics\.sh mounted_app[^\n]*\n[^\n]*(?:endgroup|\$\{LOG_ENDGROUP\})[^\n]*\n\s+exit 1\n", block)
     # The retry block is the only Gatekeeper assessment of the mounted app.
     assert build_run.count("run_pre_smoke mounted_app_spctl spctl --assess --type execute") == 1
 
