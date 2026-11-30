@@ -65,11 +65,6 @@ _SIGNAL_PATH_RE = re.compile(r"/v1/(?:traces|metrics|logs)/?$")
 #: Terminal run statuses that count as a SUCCESSFUL run for the SLO.
 _SUCCESSFUL_RUN_STATUSES = frozenset({"complete"})
 
-#: Run statuses that are NOT terminal: a run in one of these has not finished,
-#: so it must not produce a ``modulo_runs_total`` sample (a HITL pause would
-#: otherwise be counted as an error every time a gate fires).
-_NON_TERMINAL_RUN_STATUSES = frozenset({"pending", "queued", "claimed", "running", "awaiting_human"})
-
 #: The installed MeterProvider, so shutdown can flush and close it.
 _meter_provider: MeterProvider | None = None
 
@@ -157,12 +152,6 @@ def normalize_run_outcome(status: str | None) -> str:
     ``error``, because the SLO is "runs that terminated successfully".
     """
     return "ok" if (status or "").strip().lower() in _SUCCESSFUL_RUN_STATUSES else "error"
-
-
-def is_terminal_run_status(status: str | None) -> bool:
-    """Return True when *status* is a terminal run status (not a pause/queued state)."""
-    normalized = (status or "").strip().lower()
-    return bool(normalized) and normalized not in _NON_TERMINAL_RUN_STATUSES
 
 
 def setup_otel(
@@ -305,10 +294,11 @@ class InstrumentSpec:
     description: str
     labels: tuple[str, ...] = ()
     #: Dotted module paths (under ``backend/src``) whose production code calls
-    #: this instrument's emit helper. The architecture oracle requires at least
+    #: this instrument's emit helper. The architecture oracle requires EVERY
     #: one of them to actually name the helper, so an instrument cannot be
     #: "declared" with no caller (the four that were declared-but-never-emitted
-    #: is exactly the defect this field exists to catch).
+    #: is exactly the defect this field exists to catch) and deleting one of
+    #: several call sites fails the oracle rather than passing on the others.
     emitted_at: tuple[str, ...] = ()
 
 

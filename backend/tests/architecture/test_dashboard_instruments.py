@@ -298,9 +298,12 @@ def test_every_queried_instrument_has_a_production_call_site() -> None:
     """A metric a panel or SLO queries must be emitted by real production code.
 
     ``emitted_at`` names the modules that call the instrument's emit helper;
-    this resolves them and fails when the helper is absent. That is the guard
-    the first cut lacked: every instrument was declared, four were never called,
-    and the dashboards/SLO were green while showing nothing.
+    this resolves EVERY one of them and fails when the helper is absent from any
+    one. That is the guard the first cut lacked: every instrument was declared,
+    four were never called, and the dashboards/SLO were green while showing
+    nothing. An ANY-semantics check was still too weak: an instrument listed
+    with two call sites stayed green while one of them was deleted, so half the
+    emission surface could rot silently.
     """
     queried = _queried_instrument_names()
     assert queried, "no registry instrument backs a dashboard or SLO query - the oracle is not exercising anything"
@@ -315,17 +318,19 @@ def test_every_queried_instrument_has_a_production_call_site() -> None:
         if not spec.emitted_at:
             missing.append(f"  {spec.name}: registry spec has no emitted_at call site")
             continue
-        resolved = False
+        resolved = True
         for module in spec.emitted_at:
             path = _resolve_module_file(module)
             if not path.is_file():
+                resolved = False
                 missing.append(f"  {spec.name}: emitted_at module does not exist: {module} ({path})")
                 continue
             source = path.read_text(encoding="utf-8")
-            if _calls_helper(source, helpers):
-                resolved = True
+            if not _calls_helper(source, helpers):
+                resolved = False
+                missing.append(f"  {spec.name}: none of {helpers} is called in {module}")
         if not resolved:
-            missing.append(f"  {spec.name}: none of {helpers} is called in {spec.emitted_at}")
+            missing.append(f"  {spec.name}: no production call site ({spec.emitted_at})")
     assert not missing, "a dashboard/SLO-queried instrument has no production call site:\n" + "\n".join(missing)
 
 
@@ -371,6 +376,56 @@ def test_the_oracle_fails_when_the_call_is_deleted_but_the_import_remains(tmp_pa
 
     module.write_text(
         "from farna.otel_bridge.export import record_pipeline_run\n\nrecord_pipeline_run(pipeline_name='p', status='ok', duration_seconds=1.0)\n",
+        encoding="utf-8",
+    )
+    test_every_queried_instrument_has_a_production_call_site()  # must NOT raise
+
+
+def test_the_oracle_requires_every_listed_module_to_call_the_helper(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Deleting ONE of several call sites must fail the oracle (FAR-2704 gate).
+
+    ``modulo_hitl_reviews_active`` is emitted from BOTH ``hitl_manager`` (gate
+    creation / decision / claim expiry) and ``cost_controller.finalize`` (the
+    terminal write). The first cut resolved the modules with ANY semantics, so
+    deleting the ``hitl_manager`` call left the oracle green on ``finalize.py``'s
+    call alone - a gauge that never moves on the paths it exists for. The
+    oracle now requires every listed module to contain a real call.
+    """
+    calling = tmp_path / "finalize_site.py"
+    calling.write_text(
+        "from farna.otel_bridge.export import set_hitl_reviews_active\n\nset_hitl_reviews_active(pipeline_name='p', active=1)\n",
+        encoding="utf-8",
+    )
+    import_only = tmp_path / "hitl_site.py"
+    import_only.write_text(
+        "from farna.otel_bridge.export import set_hitl_reviews_active\n",
+        encoding="utf-8",
+    )
+    files = {
+        "farna.core.cost_controller.finalize": calling,
+        "farna.core.hitl_manager": import_only,
+    }
+    spec = INSTRUMENT_REGISTRY[0].__class__(
+        name="modulo_hitl_reviews_active",
+        kind="gauge",
+        unit="1",
+        description="temporary fake spec",
+        labels=("pipeline_name",),
+        emitted_at=("farna.core.hitl_manager", "farna.core.cost_controller.finalize"),
+    )
+    this_module = sys.modules[__name__]
+    monkeypatch.setattr(this_module, "INSTRUMENT_REGISTRY", (spec,))
+    monkeypatch.setattr(this_module, "_resolve_module_file", lambda dotted: files[dotted])
+    monkeypatch.setattr(this_module, "_queried_instrument_names", lambda: {"modulo_hitl_reviews_active"})
+
+    with pytest.raises(AssertionError, match="hitl_manager"):
+        test_every_queried_instrument_has_a_production_call_site()
+
+    # Restoring the deleted call is the ONLY change - the other module was
+    # already calling the helper, so an ANY-semantics oracle would have passed
+    # throughout and this assertion would be vacuous.
+    import_only.write_text(
+        "from farna.otel_bridge.export import set_hitl_reviews_active\n\nset_hitl_reviews_active(pipeline_name='p', active=0)\n",
         encoding="utf-8",
     )
     test_every_queried_instrument_has_a_production_call_site()  # must NOT raise
@@ -464,3 +519,50 @@ def test_prometheus_scrapes_the_otel_collector() -> None:
     compose = yaml.safe_load(COMPOSE_LOCAL.read_text(encoding="utf-8"))
     prometheus_volumes = [str(v) for v in ((compose.get("services") or {}).get("prometheus") or {}).get("volumes") or []]
     assert any("configs/prometheus.yml" in volume for volume in prometheus_volumes), f"docker-compose.local.yml does not mount configs/prometheus.yml into the prometheus service: {prometheus_volumes}"
+
+
+def _service_published_ports(service: Any) -> set[str]:
+    """Every host-published port a compose service declares, as strings.
+
+    Handles both compose spellings: the short ``"127.0.0.1:4318:4318"`` string
+    and the long ``{target: 4318, published: 4318}`` mapping.
+    """
+    published: set[str] = set()
+    for entry in (service.get("ports") if isinstance(service, dict) else None) or []:
+        if isinstance(entry, dict):
+            if entry.get("published") is not None:
+                published.add(str(entry["published"]))
+            if entry.get("target") is not None:
+                published.add(str(entry["target"]))
+            continue
+        text = str(entry).split("/", 1)[0]
+        parts = text.split(":")
+        if len(parts) >= 2:
+            published.add(parts[-2])  # host port in "[ip:]host:container"
+        published.add(parts[-1])
+    return published
+
+
+def test_the_collector_receives_otlp_over_http_on_4318() -> None:
+    """The OTLP/HTTP receiver AND its published port must both be on 4318.
+
+    The SDK exporters shipped here are the HTTP/protobuf ones
+    (``OTLPSpanExporter`` / ``OTLPMetricExporter``), so they POST to ``:4318``
+    with ``/v1/traces`` / ``/v1/metrics``. An earlier cut enabled only the gRPC
+    receiver and published only 4317: every export was refused and no span or
+    metric ever arrived, while the dashboards and SLO rules provisioned cleanly
+    against an empty database. Both halves are pinned here because either one
+    alone reproduces that silent outage.
+    """
+    document = yaml.safe_load(COLLECTOR_CONFIG.read_text(encoding="utf-8"))
+    protocols = ((document.get("receivers") or {}).get("otlp") or {}).get("protocols") or {}
+    http_receiver = protocols.get("http")
+    assert isinstance(http_receiver, dict), "configs/otel-collector.yml must enable the OTLP/HTTP receiver (receivers.otlp.protocols.http): the SDK exporters POST to port 4318, so a gRPC-only receiver refuses every export."
+    endpoint = str(http_receiver.get("endpoint") or "")
+    assert endpoint.endswith(":4318"), f"receivers.otlp.protocols.http.endpoint must bind :4318, got {endpoint!r}"
+
+    compose = yaml.safe_load(COMPOSE_LOCAL.read_text(encoding="utf-8"))
+    collector = (compose.get("services") or {}).get("otel-collector")
+    assert isinstance(collector, dict), "docker-compose.local.yml must define the otel-collector service"
+    published = _service_published_ports(collector)
+    assert "4318" in published, f"the otel-collector service in docker-compose.local.yml must publish port 4318 (the OTLP/HTTP receiver); published ports: {sorted(published)}"

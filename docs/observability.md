@@ -81,15 +81,15 @@ drift apart again.
 
 | Instrument | Kind | Unit | Labels | Emitted at |
 |---|---|---|---|---|
-| `modulo_pipeline_duration_seconds` | histogram | s | `span_name`, `pipeline_name` | `core/cost_controller/finalize.py` on every terminal write (not a span callback) |
+| `modulo_pipeline_duration_seconds` | histogram | s | `span_name`, `pipeline_name` | `emit_terminal_run_telemetry` on every terminal write (not a span callback) |
 | `modulo_node_duration_seconds` | histogram | s | `span_name`, `pipeline_name`, `node_name` | `LangGraphOtelBridge._end_span()` (graph nodes only; the root chain span is excluded) |
-| `modulo_runs_total` | counter | 1 | `pipeline_name`, `status` | `core/cost_controller/finalize.py` on every terminal write - independent of the root span |
+| `modulo_runs_total` | counter | 1 | `pipeline_name`, `status` | `emit_terminal_run_telemetry` on every terminal write - independent of the root span |
 | `modulo_runs_active` | gauge | 1 | `pipeline_name` | `start_run_root()` / `end_run_root()` |
 | `modulo_llm_tokens_total` | counter | {token} | `cost_org_id`, `cost_pipeline_id`, `cost_model_id`, `llm_type` | `LangGraphOtelBridge._finalize_llm_span()` |
 | `modulo_cost_usd_total` | counter | USD | `cost_org_id`, `cost_pipeline_id`, `cost_model_id` | `core/cost_controller/finalize.py` after the ledger row commits |
 | `modulo_hitl_reviews_total` | counter | 1 | `pipeline_name`, `hitl_status` | `core/hitl_manager` - gate fire (`reached`) / decision (`approved`\|`rejected`) |
 | `modulo_hitl_review_time_seconds` | histogram | s | `pipeline_name` | `core/hitl_manager::_decide` (decision time - gate fire time) |
-| `modulo_hitl_reviews_active` | gauge | 1 | `pipeline_name` | `core/hitl_manager::sync_active_gauge` (absolute DB count) and the terminal finaliser |
+| `modulo_hitl_reviews_active` | gauge | 1 | `pipeline_name` | `core/hitl_manager::sync_active_gauge` (absolute DB count) and `emit_terminal_run_telemetry` |
 | `modulo_hitl_claim_tokens_total` | counter | 1 | `pipeline_name`, `status` | `core/hitl_manager` - `claim()`, `expire_stale()` |
 | `modulo_run_queue_wait_seconds` | histogram | s | `pipeline_name` | `executor_parts/admission.py` at the `pending -> running` claim |
 
@@ -105,16 +105,24 @@ here - it is not terminal; it is counted when its resumed execution terminates.
 Spans without a deterministic `thread_id` are counted too, because the outcome
 comes from the run status, not from a span callback.
 
-The run sample is emitted from the SINGLE path that commits the terminal status
-(`cost_controller.finalize`), so it exists for every terminal run - including
-one with no OTel root span and the terminal classes that reach finalize through
-a re-raised `CancelledError` / `NodeCancelledError` / `SandboxNodeFailedError`.
+The run sample comes from `emit_terminal_run_telemetry`, called by EVERY
+terminal writer, not only `cost_controller.finalize`: the dispatcher-reconcile
+terminalizers (`hitl_review_expired`, `executor_stalled`, the age gate,
+`dispatch_failed`, ...), the derived-deadline/cancel cost writer and
+`fail_run_terminal` (the raw failure write shared by the watchdog,
+heartbeat-loss and worker-shutdown paths) all emit it too. A run that reaches a
+terminal state on any of those paths is therefore counted, including one with
+no OTel root span and the terminal classes that reach finalize through a
+re-raised `CancelledError` / `NodeCancelledError` / `SandboxNodeFailedError`.
+The emission is idempotent per run id, so a path that also re-finalises a run
+still counts it exactly once.
 
 `modulo_hitl_reviews_active` is a level derived from the DATABASE at each
-transition (`HITLManager.sync_active_gauge`) and at terminal finalisation: an
-undecided gate counts while its run is not terminal. That makes it an absolute
-count in every process, and a decided / superseded / expired / cancelled gate
-brings it back down instead of leaking a process-local `+1` that never returns.
+transition (`HITLManager.sync_active_gauge`) and at every terminal write
+(`emit_terminal_run_telemetry`): an undecided gate counts while its run is not
+terminal. That makes it an absolute count in every process, and a decided /
+superseded / expired / cancelled gate brings it back down instead of leaking a
+process-local `+1` that never returns.
 
 `cost_org_id` / `cost_pipeline_id` are truncated SHA-256 values - the SAME ones
 the span attributes carry. Raw tenant UUIDs are never label values: that would

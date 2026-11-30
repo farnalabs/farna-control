@@ -8374,6 +8374,30 @@ async def _record_fact_for_terminalized_run(run_id: uuid.UUID, org_id: uuid.UUID
         _log.warning("cron_helpers.terminalized_facts_failed run=%s", run_id, exc_info=True)
 
 
+async def _emit_terminal_run_telemetry(run_id: uuid.UUID, org_id: uuid.UUID) -> None:
+    """Post-commit SLO telemetry for a run a terminalizer wrote raw (FAR-2704).
+
+    Every terminalizer in this module writes a raw ``UPDATE runs`` and never
+    runs ``finalize_cost``, so without this call a run it terminalises
+    (``executor_stalled``, ``no_progress``, ``claim_cap_exhausted``,
+    ``dispatch_failed``, ``hitl_review_expired``, ``hitl_review_missing``,
+    ``stranded_pending``, ...) emits no ``modulo_runs_total`` sample and never
+    re-derives the pending-HITL gauge. The per-org terminalizer transactions
+    have committed by the time ``_terminalize_run_facts`` runs, so this opens
+    its own RLS-scoped session (the ``_record_fact_for_terminalized_run``
+    shape) and re-selects the row. FAIL-OPEN per run: telemetry must never fail
+    the reconcile tick or roll back an already-committed terminal write.
+    """
+    try:
+        from farna.core.cost_controller.finalize import emit_terminal_run_telemetry_for_id
+
+        await emit_terminal_run_telemetry_for_id(_open_factory(), run_id, org_id)
+    except asyncio.CancelledError:
+        raise
+    except Exception:
+        _log.warning("cron_helpers.terminalized_telemetry_failed run=%s", run_id, exc_info=True)
+
+
 def _heartbeat_liveness_seconds(
     started_at: datetime | None,
     heartbeat_at: datetime | None,
@@ -9592,14 +9616,17 @@ async def _terminalize_run_facts(
     """Post-org fact, derived-cost and audit writes of ``_dispatcher_reconcile_body``.
 
     FAR-162 (P6') + FAR-746: record a capped daily fact for every run
-    terminalised this tick; FAR-1993: attribute the DERIVED sandbox cost of
-    every mid-graph age-gate run from its heartbeat liveness window; FAR-1549:
-    record every such run on its org's uncapped audit chain; FAR-1854: record
-    the gate-level outcome for HITL reviews the expiry sweep cancelled without
-    a decision. All per-org terminalizer transactions have committed by the
-    time this runs — each facts write opens its own RLS-scoped session.
-    Extracted for S3776; ordering (facts, derived cost, then run audits, then
-    gate-level expiry outcomes) is unchanged.
+    terminalised this tick; FAR-2704: emit the run-success SLI sample and
+    re-derive the pending-HITL level for every such run (the raw terminalizers
+    never run ``finalize_cost``, so nothing else would); FAR-1993: attribute
+    the DERIVED sandbox cost of every mid-graph age-gate run from its heartbeat
+    liveness window; FAR-1549: record every such run on its org's uncapped
+    audit chain; FAR-1854: record the gate-level outcome for HITL reviews the
+    expiry sweep cancelled without a decision. All per-org terminalizer
+    transactions have committed by the time this runs — each write opens its
+    own RLS-scoped session. Extracted for S3776; ordering (facts, telemetry,
+    derived cost, then run audits, then gate-level expiry outcomes) is
+    unchanged.
     """
     # FAR-162 (P6') — record a daily fact for every run terminalised this
     # tick (executor_stalled / no_progress / claim_cap_exhausted /
@@ -9620,6 +9647,18 @@ async def _terminalize_run_facts(
             summary["facts_deferred"] += len(terminalized_run_ids) - facts_written
             break
         await _record_fact_for_terminalized_run(run_id, run_org_id)
+    # FAR-2704 — the run-success SLI sample + pending-HITL level for every run
+    # this tick terminalised with a raw UPDATE. Every terminalizer here bypasses
+    # ``finalize_cost``, so without this a failing run on any of those paths is
+    # invisible to the error-ratio SLO and a review expiry never releases the
+    # gauge. Deliberately UNCAPPED, exactly like the derived-cost attribution
+    # below: the run is terminal now and is never re-selected, so a deferred
+    # sample would be lost forever. Each emission opens its own session and is
+    # fail-open, so one failure neither aborts the tick nor blocks the rest.
+    if stage is not None:
+        stage["op"] = "emit_terminal_telemetry"
+    for run_id, run_org_id in terminalized_run_ids:
+        await _emit_terminal_run_telemetry(run_id, run_org_id)
     # FAR-1993 — attribute the DERIVED sandbox cost of every run the mid-graph
     # age gate terminalised this tick, from its heartbeat liveness window.
     # Deliberately UNCAPPED (unlike the facts loop): a run is terminal now and

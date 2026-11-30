@@ -25,7 +25,6 @@ from opentelemetry.trace import NonRecordingSpan, Span, SpanContext, Status, Sta
 
 from farna.otel_bridge.export import (
     anonymise_id,
-    is_terminal_run_status,
     normalize_run_outcome,
     record_llm_tokens,
     record_node_duration,
@@ -42,7 +41,7 @@ _log = logging.getLogger(__name__)
 # call sites and tests read the same function.
 _anonymise_id = anonymise_id
 
-__all__ = ["LangGraphOtelBridge", "is_terminal_run_status", "normalize_run_outcome"]
+__all__ = ["LangGraphOtelBridge", "normalize_run_outcome"]
 
 
 def _error_category_for_export(error: BaseException) -> str:

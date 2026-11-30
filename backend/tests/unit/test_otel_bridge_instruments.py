@@ -15,8 +15,9 @@ import asyncio
 import uuid
 from collections.abc import Callable, Iterator
 from datetime import UTC, datetime
+from decimal import Decimal
 from types import SimpleNamespace
-from typing import Any, cast
+from typing import Any, Self, cast
 from unittest.mock import AsyncMock, MagicMock, patch
 from uuid import UUID
 
@@ -96,8 +97,14 @@ class FakeMeter:
 @pytest.fixture(autouse=True)
 def clean_handles() -> Iterator[None]:
     reset_instrument_handles()
+    # FAR-2704: the terminal-sample memo is process-local; clear it so one
+    # test's emission cannot suppress another's.
+    from farna.core.cost_controller.finalize import reset_terminal_sample_memo
+
+    reset_terminal_sample_memo()
     yield
     reset_instrument_handles()
+    reset_terminal_sample_memo()
 
 
 @pytest.fixture
@@ -375,16 +382,6 @@ async def test_an_already_terminal_run_does_not_emit_a_second_sample(
 # ---------------------------------------------------------------------------
 
 
-class _CountSession:
-    """A session whose only query answers a COUNT with a fixed value."""
-
-    def __init__(self, count: int) -> None:
-        self._count = count
-
-    async def execute(self, *_args: Any, **_kwargs: Any) -> Any:
-        return MagicMock(scalar_one=MagicMock(return_value=self._count))
-
-
 def test_hitl_active_gauge_is_an_absolute_level_that_returns_to_zero(fake_meter: FakeMeter) -> None:
     """The gauge SETS the DB count, so expiry / supersede / cancel drop it to 0.
 
@@ -402,22 +399,142 @@ def test_hitl_active_gauge_is_an_absolute_level_that_returns_to_zero(fake_meter:
     ]
 
 
-async def test_hitl_manager_publishes_the_database_count_after_expiry_and_cancel(fake_meter: FakeMeter) -> None:
-    """``sync_active_gauge`` reads the DB count: 1 pending, then 0 after cancel.
+class _HitlTransitionSession:
+    """Session double for the REAL ``HITLManager`` transition methods.
 
-    The same method runs on gate creation, decision, claim expiry and terminal
-    finalisation, so all of them publish one authoritative level.
+    Dispatches on the compiled statement text, the way sibling unit doubles do:
+    the expiry UPDATE answers rows (``.all()``), the decision UPDATE answers the
+    claim id (``.scalar_one_or_none()``), the pipeline-name SELECT answers the
+    name, and the pending-gates COUNT answers a scripted sequence so the gauge
+    can be observed dropping after the decision.
+    """
+
+    def __init__(self, *, expired_rows: list[Any] | None, gate: Any, counts: list[int], pipeline_name: str = "checkout") -> None:
+        self.expired_rows = expired_rows or []
+        self.gate = gate
+        self.counts = list(counts)
+        self.pipeline_name = pipeline_name
+        self.claim_id = uuid.uuid4()
+        self.statements: list[str] = []
+        self.count_statements: list[Any] = []
+
+    async def execute(self, stmt: Any, *_args: Any, **_kwargs: Any) -> MagicMock:
+        text = str(stmt)
+        self.statements.append(text)
+        result = MagicMock()
+        lowered = text.lower()
+        if "count(" in lowered:
+            self.count_statements.append(stmt)
+            result.scalar_one = MagicMock(return_value=self.counts.pop(0))
+        elif lowered.startswith("select pipelines.name"):
+            result.scalar_one_or_none = MagicMock(return_value=self.pipeline_name)
+        elif lowered.startswith("update hitl_claims") and "decision_at" in lowered:
+            # The decision UPDATE stamps decision_at and returns the claim id.
+            result.scalar_one_or_none = MagicMock(return_value=self.claim_id)
+        elif lowered.startswith("update hitl_claims"):
+            # The claim-TTL expiry UPDATE (decision is still NULL) returns rows.
+            result.all = MagicMock(return_value=list(self.expired_rows))
+        else:  # pragma: no cover - an unexpected statement is a test bug
+            raise AssertionError(f"unexpected statement: {text}")
+        return result
+
+    async def get(self, *_args: Any, **_kwargs: Any) -> Any:
+        return self.gate
+
+    def get_bind(self) -> MagicMock:  # pragma: no cover - not used on these paths
+        bind = MagicMock()
+        bind.dialect.name = "sqlite"
+        return bind
+
+
+def _expired_row(pipeline_id: uuid.UUID) -> SimpleNamespace:
+    return SimpleNamespace(run_id=uuid.uuid4(), review_id="gate-1", pipeline_id=pipeline_id)
+
+
+def _decided_gate(pipeline_id: uuid.UUID) -> MagicMock:
+    gate = MagicMock()
+    gate.pipeline_id = pipeline_id
+    gate.created_at = datetime.now(UTC)
+    gate.claimed_at = datetime.now(UTC)
+    return gate
+
+
+async def test_hitl_manager_publishes_the_database_count_after_expiry_and_decision(fake_meter: FakeMeter) -> None:
+    """Drive the REAL ``expire_stale`` and ``_decide``; the gauge follows the DB.
+
+    The prior version of this test called ``sync_active_gauge`` with a fake
+    count, so it never exercised expiry or a decision - it only proved that a
+    setter sets. Here the transition methods themselves run: ``expire_stale``
+    (claim TTL passed) and ``_decide`` (a human approved), each re-deriving the
+    level from the count query, which drops 1 -> 0 as the gate leaves the
+    pending set.
     """
     from farna.core.hitl_manager import HITLManager
 
+    pipeline_id = uuid.uuid4()
+    org_id = uuid.uuid4()
+    session = _HitlTransitionSession(
+        expired_rows=[_expired_row(pipeline_id)],
+        gate=_decided_gate(pipeline_id),
+        counts=[1, 0],
+    )
     manager = HITLManager()
-    await manager.sync_active_gauge(_CountSession(1), org_id=uuid.uuid4(), pipeline_id=uuid.uuid4(), pipeline_name="checkout")
-    await manager.sync_active_gauge(_CountSession(0), org_id=uuid.uuid4(), pipeline_id=uuid.uuid4(), pipeline_name="checkout")
+
+    with patch("farna.core.hitl_manager.unpark_parked_run", new=AsyncMock()):
+        assert await manager.expire_stale(session, org_id) == [{"run_id": session.expired_rows[0].run_id, "review_id": "gate-1"}]
+        await manager._decide(
+            session,
+            run_id=session.expired_rows[0].run_id,
+            review_id="gate-1",
+            org_id=org_id,
+            claim_token="opaque-token",
+            decision="approved",
+        )
+
+    # Expiry re-derives a level of 1; the decision takes it back to 0.
+    assert _calls(fake_meter, "modulo_hitl_reviews_active") == [
+        ("set", 1, {"pipeline_name": "checkout"}),
+        ("set", 0, {"pipeline_name": "checkout"}),
+    ]
+    # The decision is the reviewed transition, not merely a level change.
+    assert ("add", 1, {"pipeline_name": "checkout", "hitl_status": "approved"}) in _calls(fake_meter, "modulo_hitl_reviews_total")
+    # ... and the expiry emitted the claim-token signal for the expired claim.
+    assert ("add", 1, {"pipeline_name": "checkout", "status": "expired"}) in _calls(fake_meter, "modulo_hitl_claim_tokens_total")
+    assert len(session.count_statements) == 2
+
+
+async def test_the_pending_gauge_excludes_terminal_runs_so_a_cancellation_releases_it(fake_meter: FakeMeter) -> None:
+    """A cancelled run leaves the pending count, so the gauge returns to zero.
+
+    ``sync_active_gauge`` is the ONLY source of the level, and its count query
+    excludes every terminal run status. A cancellation therefore removes the
+    gate from the count without any decrement bookkeeping - the mechanism the
+    old process-local counter lacked. This drives the count to 0 the way a
+    cancellation does and asserts BOTH the emitted level and the SQL predicate
+    that produces it.
+    """
+    from sqlalchemy.dialects import postgresql
+
+    from farna.core.hitl_manager import HITLManager
+    from farna.lifecycle import TERMINAL_STATUSES
+
+    pipeline_id = uuid.uuid4()
+    session = _HitlTransitionSession(expired_rows=[], gate=_decided_gate(pipeline_id), counts=[1, 0])
+    manager = HITLManager()
+
+    await manager.sync_active_gauge(session, org_id=uuid.uuid4(), pipeline_id=pipeline_id, pipeline_name="checkout")
+    await manager.sync_active_gauge(session, org_id=uuid.uuid4(), pipeline_id=pipeline_id, pipeline_name="checkout")
 
     assert _calls(fake_meter, "modulo_hitl_reviews_active") == [
         ("set", 1, {"pipeline_name": "checkout"}),
         ("set", 0, {"pipeline_name": "checkout"}),
     ]
+    assert len(session.count_statements) == 2
+    for count_stmt in session.count_statements:
+        count_sql = str(count_stmt.compile(dialect=postgresql.dialect(), compile_kwargs={"literal_binds": True}))
+        assert "runs.status NOT IN" in count_sql, "the pending-gate count must exclude terminal runs"
+        for terminal in sorted(TERMINAL_STATUSES):
+            assert terminal in count_sql, f"the pending-gate count must exclude the terminal status {terminal!r}"
 
 
 def test_llm_end_records_prompt_and_completion_tokens(fake_meter: FakeMeter) -> None:
@@ -613,3 +730,242 @@ def test_run_outcome_normalisation_is_explicit() -> None:
     assert normalize_run_outcome("complete") == "ok"
     for status in ("failed", "cancelled", "rejected", "eval_failed", "cost_ceiling_exceeded", None):
         assert normalize_run_outcome(status) == "error"
+
+
+# ---------------------------------------------------------------------------
+# FAR-2704: EVERY terminal writer emits the run sample - no bypass path
+#
+# `finalize_cost` is not the only terminal write. Three others never reach it:
+# the derived-deadline (compensating cost) writer, the dispatcher reconcile
+# terminalizers (raw UPDATEs) and `fail_run_terminal` (the 11-call-site raw
+# failure write). Before `emit_terminal_run_telemetry` existed none of them
+# emitted a `modulo_runs_total` sample, so a failing run on those paths never
+# reached the error-ratio SLO and a review expiry never released the gauge.
+# ---------------------------------------------------------------------------
+
+
+class _NoopTxn:
+    """An async no-op transaction context manager."""
+
+    async def __aenter__(self) -> Self:
+        return self
+
+    async def __aexit__(self, *_args: object) -> bool:
+        return False
+
+
+class _TelemetrySession:
+    """Session double for the terminal-telemetry reads (RLS + name + count).
+
+    ``emit_terminal_run_telemetry_for_id`` opens its own session, sets the RLS
+    org (a no-op on this SQLite-reporting bind) and re-selects the run; the
+    emitter then reads the pipeline name and the pending-gate count. Each read
+    is answered by statement shape.
+    """
+
+    def __init__(self, *, run: Any = None, pipeline_name: str = "checkout", pending: int = 0) -> None:
+        self.run = run
+        self.pipeline_name = pipeline_name
+        self.pending = pending
+        self.info: dict[str, Any] = {}
+        self.statements: list[str] = []
+        self.count_statements: list[Any] = []
+
+    def in_transaction(self) -> bool:
+        return True
+
+    def get_bind(self) -> MagicMock:
+        bind = MagicMock()
+        bind.dialect.name = "sqlite"
+        return bind
+
+    async def __aenter__(self) -> Self:
+        return self
+
+    async def __aexit__(self, *_args: object) -> bool:
+        return False
+
+    def begin(self) -> _NoopTxn:
+        return _NoopTxn()
+
+    async def flush(self) -> None:
+        return None
+
+    async def execute(self, stmt: Any, *_args: Any, **_kwargs: Any) -> MagicMock:
+        text = str(stmt)
+        self.statements.append(text)
+        lowered = text.lower()
+        result = MagicMock()
+        if "count(" in lowered:
+            self.count_statements.append(stmt)
+            result.scalar_one = MagicMock(return_value=self.pending)
+        elif "from runs" in lowered and self.run is not None:
+            result.scalar_one_or_none = MagicMock(return_value=self.run)
+        else:
+            result.scalar_one_or_none = MagicMock(return_value=self.pipeline_name)
+        return result
+
+
+class _FailConn:
+    """The terminal-fail UPDATE connection: the fenced write returns a row."""
+
+    async def __aenter__(self) -> Self:
+        return self
+
+    async def __aexit__(self, *_args: object) -> bool:
+        return False
+
+    def begin(self) -> _NoopTxn:
+        return _NoopTxn()
+
+    async def execute(self, *_args: Any, **_kwargs: Any) -> MagicMock:
+        result = MagicMock()
+        result.fetchone = MagicMock(return_value=(uuid.uuid4(),))
+        return result
+
+
+class _FailEngine:
+    """Engine double whose ``connect()`` yields :class:`_FailConn`."""
+
+    def connect(self) -> _FailConn:
+        return _FailConn()
+
+
+def _sample_calls(fake_meter: FakeMeter) -> list[tuple[str, float, dict[str, Any]]]:
+    return _calls(fake_meter, "modulo_runs_total")
+
+
+async def test_the_derived_deadline_writer_emits_exactly_one_run_sample(fake_meter: FakeMeter) -> None:
+    """The derived-cost terminal writer (deadline / age gate / cancel salvage).
+
+    It never calls ``finalize_cost``, so it is one of the bypass paths.
+    """
+    from farna.core.cost_controller import finalize as finalize_module
+
+    run = _terminal_run("failed")
+    session = _TelemetrySession(run=run, pending=0)
+    assembled = (Decimal("1.00"), [{"component": "sandbox_infra", "amount_usd": "1.00", "billable": True}])
+    with (
+        patch.object(finalize_module, "_assemble_derived_breakdown", new=MagicMock(return_value=assembled)),
+        patch.object(finalize_module, "update_run_status", new=AsyncMock(return_value=run)),
+        patch.object(finalize_module, "_write_derived_ledger_block", new=AsyncMock()),
+        patch.object(finalize_module, "_record_terminal_analytics", new=AsyncMock()),
+    ):
+        await finalize_module._write_derived_deadline_terminal(
+            session,
+            run=run,
+            run_id=run.id,
+            org_id=run.organisation_id,
+            status="failed",
+            error_code="node_deadline_exceeded",
+            error_detail="deadline",
+            wall_hours=1.0,
+            derived_from="node_deadline_watchdog",
+            sandbox_evidence=True,
+        )
+
+    assert _sample_calls(fake_meter) == [("add", 1, {"pipeline_name": "checkout", "status": "error"})]
+    assert _calls(fake_meter, "modulo_hitl_reviews_active") == [("set", 0, {"pipeline_name": "checkout"})]
+
+
+async def test_the_cron_terminalizer_emits_exactly_one_run_sample(fake_meter: FakeMeter) -> None:
+    """A dispatcher-reconcile terminalizer (here ``hitl_review_expired``).
+
+    ``_terminalize_run_facts`` is the single post-commit point every raw
+    terminalizer's ids flow through, so asserting it here covers the class
+    (``executor_stalled`` / ``no_progress`` / ``dispatch_failed`` / ...).
+    """
+    from farna.core import cron_helpers as cron_module
+
+    run = _terminal_run("cancelled")
+    session = _TelemetrySession(run=run, pending=0)
+    with (
+        patch.object(cron_module, "_open_factory", lambda: lambda: session),
+        patch.object(cron_module, "_record_fact_for_terminalized_run", new=AsyncMock()),
+        patch.object(cron_module, "_attribute_age_gate_derived_cost", new=AsyncMock()),
+        patch.object(cron_module, "_record_terminalisation_audits", new=AsyncMock()),
+        patch.object(cron_module, "record_review_expiry_outcomes", new=AsyncMock()),
+    ):
+        await cron_module._terminalize_run_facts(
+            terminalized_run_ids=[(run.id, run.organisation_id)],
+            age_gate_run_ids=[],
+            facts_max=25,
+            summary=cron_module._dispatcher_summary(),
+            stage=None,
+        )
+
+    assert _sample_calls(fake_meter) == [("add", 1, {"pipeline_name": "checkout", "status": "error"})]
+    assert _calls(fake_meter, "modulo_hitl_reviews_active") == [("set", 0, {"pipeline_name": "checkout"})]
+
+
+async def test_fail_run_terminal_emits_exactly_one_run_sample(fake_meter: FakeMeter) -> None:
+    """The raw terminal-fail writer covers all 11 of its call sites with one call."""
+    from farna.core import pipeline_execution as pe_module
+
+    run = _terminal_run("running")
+    session = _TelemetrySession(run=run, pending=0)
+    with (
+        patch.object(pe_module, "_bound_hot_runs_row_lock", new=AsyncMock()),
+        patch.object(pe_module, "_advance_journeys_from_stored_refs", new=AsyncMock()),
+        patch.object(pe_module, "_record_fact_for_terminal_failed_run", new=AsyncMock()),
+        patch.object(pe_module, "_close_attempt_for_terminal_row", new=AsyncMock()),
+        patch.object(pe_module, "engine_session_factory", lambda _aeng: lambda: session),
+    ):
+        landed = await pe_module.fail_run_terminal(
+            _FailEngine(),
+            str(run.id),
+            str(run.organisation_id),
+            error_code="executor_stalled",
+            error_detail="claimed but never dispatched a node",
+        )
+
+    assert landed is True
+    assert _sample_calls(fake_meter) == [("add", 1, {"pipeline_name": "checkout", "status": "error"})]
+    assert _calls(fake_meter, "modulo_hitl_reviews_active") == [("set", 0, {"pipeline_name": "checkout"})]
+
+
+async def test_two_terminal_paths_on_one_run_emit_one_sample(fake_meter: FakeMeter) -> None:
+    """``fail_run_terminal`` then a re-finalise must not double count.
+
+    The watchdog path writes the raw terminal row and is then re-finalised for
+    cost; both now emit, so the process-local memo is what keeps the SLO at
+    exactly one sample per run.
+    """
+    from farna.core import pipeline_execution as pe_module
+    from farna.core.cost_controller import finalize as finalize_module
+
+    run = _terminal_run("failed")
+    session = _TelemetrySession(run=run, pending=0)
+    assembled = (Decimal("1.00"), [{"component": "sandbox_infra", "amount_usd": "1.00", "billable": True}])
+    with (
+        patch.object(pe_module, "_bound_hot_runs_row_lock", new=AsyncMock()),
+        patch.object(pe_module, "_advance_journeys_from_stored_refs", new=AsyncMock()),
+        patch.object(pe_module, "_record_fact_for_terminal_failed_run", new=AsyncMock()),
+        patch.object(pe_module, "_close_attempt_for_terminal_row", new=AsyncMock()),
+        patch.object(pe_module, "engine_session_factory", lambda _aeng: lambda: session),
+        patch.object(finalize_module, "_assemble_derived_breakdown", new=MagicMock(return_value=assembled)),
+        patch.object(finalize_module, "update_run_status", new=AsyncMock(return_value=run)),
+        patch.object(finalize_module, "_write_derived_ledger_block", new=AsyncMock()),
+        patch.object(finalize_module, "_record_terminal_analytics", new=AsyncMock()),
+    ):
+        await pe_module.fail_run_terminal(
+            _FailEngine(),
+            str(run.id),
+            str(run.organisation_id),
+            error_code="executor_stalled",
+            error_detail="stalled",
+        )
+        await finalize_module._write_derived_deadline_terminal(
+            session,
+            run=run,
+            run_id=run.id,
+            org_id=run.organisation_id,
+            status="failed",
+            error_code="executor_stalled",
+            error_detail="stalled",
+            wall_hours=1.0,
+            derived_from="node_deadline_watchdog",
+            sandbox_evidence=True,
+        )
+
+    assert _sample_calls(fake_meter) == [("add", 1, {"pipeline_name": "checkout", "status": "error"})]

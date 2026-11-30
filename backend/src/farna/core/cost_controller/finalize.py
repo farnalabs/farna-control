@@ -32,8 +32,9 @@ import asyncio
 import json
 import logging
 import math
+import threading
 import uuid
-from collections import Counter
+from collections import Counter, OrderedDict
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
@@ -280,12 +281,18 @@ class FinalizeMetricSink:
         """Queue the finalised-spend metric for the committing attempt (FAR-2704)."""
         self._pending.append(lambda: _emit_cost_usd_metric(org_id=org_id, pipeline_id=pipeline_id, breakdown=breakdown, total=total))
 
-    def run_sample(self, *, pipeline_name: str, status: str, duration_seconds: float) -> None:
-        """Queue the run-success SLI sample for the committing attempt (FAR-2704)."""
+    def run_sample(self, *, run_id: uuid.UUID, pipeline_name: str, status: str, duration_seconds: float) -> None:
+        """Queue the run-success SLI sample for the committing attempt (FAR-2704).
+
+        The memo claim happens at FLUSH time (after the commit), not here: a
+        rolled-back attempt must not consume the run's single emission, and a
+        retried attempt must still emit exactly once.
+        """
         self._pending.append(
-            lambda: record_pipeline_run(
+            lambda: _record_pipeline_sample_once(
+                run_id=run_id,
                 pipeline_name=pipeline_name,
-                status=normalize_run_outcome(status),
+                status=status,
                 duration_seconds=duration_seconds,
             )
         )
@@ -419,6 +426,53 @@ def _run_was_terminal(run: Run) -> bool:
     return str(getattr(run, "status", "") or "").strip().lower() in TERMINAL_STATUSES
 
 
+#: Bound on the process-local terminal-sample memo below. A worker is
+#: long-lived, so an unbounded set of run ids would be a slow leak; the memo
+#: only has to span the window in which ONE run's terminal write can be
+#: reached by a second path (raw writer then re-finalise, same process).
+_TERMINAL_SAMPLE_MEMO_MAX = 4096
+
+#: Runs whose ``modulo_runs_total`` sample this process has already emitted.
+#: Insertion-ordered so the oldest id is evicted first (bounded memo).
+_terminal_sample_emitted: OrderedDict[uuid.UUID, None] = OrderedDict()
+_terminal_sample_lock = threading.Lock()
+
+
+def _claim_terminal_sample(run_id: uuid.UUID) -> bool:
+    """Return True exactly ONCE per process for *run_id* (thread-safe).
+
+    A terminal run can be reached by more than one writer in the same process -
+    ``fail_run_terminal`` writes the raw row and the same watchdog path then
+    re-finalises it - so every emission point claims the run here first. The
+    claim therefore belongs at the point the sample is actually recorded (after
+    the commit / at sink flush), never where it is merely queued.
+    """
+    with _terminal_sample_lock:
+        if run_id in _terminal_sample_emitted:
+            return False
+        _terminal_sample_emitted[run_id] = None
+        while len(_terminal_sample_emitted) > _TERMINAL_SAMPLE_MEMO_MAX:
+            _terminal_sample_emitted.popitem(last=False)
+        return True
+
+
+def reset_terminal_sample_memo() -> None:
+    """Drop the process-local terminal-sample memo (tests / provider swap)."""
+    with _terminal_sample_lock:
+        _terminal_sample_emitted.clear()
+
+
+def _record_pipeline_sample_once(*, run_id: uuid.UUID, pipeline_name: str, status: str, duration_seconds: float) -> None:
+    """Record the run-success SLI sample for *run_id* at most once (never raises)."""
+    if not _claim_terminal_sample(run_id):
+        return
+    record_pipeline_run(
+        pipeline_name=pipeline_name,
+        status=normalize_run_outcome(status),
+        duration_seconds=duration_seconds,
+    )
+
+
 async def _refresh_hitl_active_level(session: AsyncSession, *, org_id: uuid.UUID, pipeline_id: uuid.UUID, pipeline_name: str) -> None:
     """Set the pending-HITL gauge from a database count (never raises).
 
@@ -468,7 +522,12 @@ async def _emit_terminal_run_metrics(
     The run sample rides ``metric_sink`` when the caller owns a retry loop, so
     a rolled-back attempt emits nothing and a retried finalisation emits once.
     A run that was ALREADY terminal before this call (a duplicate/backfill
-    finalisation) does not emit a second sample.
+    finalisation) does not emit a second sample, and the process-local memo
+    keeps a run that two terminal paths both reach from counting twice.
+
+    The pending-HITL level is re-derived from the database on EVERY terminal
+    write (it is an absolute level, not a counter), so expiry, supersede and
+    cancellation bring it back down.
     """
     if not is_terminal:
         return
@@ -476,10 +535,95 @@ async def _emit_terminal_run_metrics(
     if not was_terminal:
         duration = _run_duration_seconds(run)
         if metric_sink is None:
-            record_pipeline_run(pipeline_name=pipeline_name, status=normalize_run_outcome(status), duration_seconds=duration)
+            _record_pipeline_sample_once(
+                run_id=run.id,
+                pipeline_name=pipeline_name,
+                status=status,
+                duration_seconds=duration,
+            )
         else:
-            metric_sink.run_sample(pipeline_name=pipeline_name, status=status, duration_seconds=duration)
+            metric_sink.run_sample(
+                run_id=run.id,
+                pipeline_name=pipeline_name,
+                status=status,
+                duration_seconds=duration,
+            )
     await _refresh_hitl_active_level(session, org_id=org_id, pipeline_id=run.pipeline_id, pipeline_name=pipeline_name)
+
+
+async def emit_terminal_run_telemetry(
+    session: AsyncSession,
+    *,
+    run: Run,
+    org_id: uuid.UUID,
+    status: str | None = None,
+) -> None:
+    """Emit the terminal-run SLO telemetry for a run ALREADY written terminal.
+
+    The BYPASS terminal writers - ``pipeline_execution.fail_run_terminal``, the
+    dispatcher reconcile terminalizers (``hitl_review_expired`` /
+    ``executor_stalled`` / the age gate / ``dispatch_failed`` / ...) and
+    ``_write_derived_deadline_terminal`` - never run ``finalize_cost``, so
+    without this call a run they terminalise produces no ``modulo_runs_total``
+    sample (the error-ratio SLO under-fires) and a review expiry never releases
+    the pending-HITL gauge.
+
+    *status* overrides the row's status for the ``ok`` / ``error`` bucket; it
+    defaults to the status the caller just wrote. The emission is idempotent
+    per run id, so a path that ALSO reaches ``finalize_cost`` (or
+    ``fail_run_terminal`` followed by a re-finalise) still counts exactly once.
+    Failure-isolated: telemetry can never undo a committed terminal write.
+    """
+    try:
+        row_status = str(getattr(run, "status", "") or "").strip().lower()
+        effective_status = str(status or row_status).strip().lower()
+        if effective_status not in TERMINAL_STATUSES:
+            return
+        await _emit_terminal_run_metrics(
+            session,
+            run=run,
+            org_id=org_id,
+            status=effective_status,
+            is_terminal=True,
+            # The caller already wrote the terminal status; that write is the
+            # emission being accounted for, so this is a FIRST sample, not a
+            # duplicate finalisation. The memo still guards a second path.
+            was_terminal=False,
+            metric_sink=None,
+        )
+    except asyncio.CancelledError:
+        raise
+    except Exception:
+        _log.debug("cost_metrics.terminal_run_telemetry_failed", extra={"run_id": str(getattr(run, "id", None))}, exc_info=True)
+
+
+async def emit_terminal_run_telemetry_for_id(
+    session_factory: Callable[[], Any],
+    run_id: uuid.UUID,
+    org_id: uuid.UUID,
+    *,
+    status: str | None = None,
+) -> None:
+    """Post-commit wrapper: re-select a terminal run in its OWN session, emit once.
+
+    The raw terminal writers own their connection/transaction and commit before
+    returning, so they cannot hand their session to the emitter. This opens a
+    fresh RLS-scoped session (the established ``_record_fact_for_terminalized_run``
+    shape), re-selects the row - a pre-write entity would still say
+    ``running`` - and emits only when the row really is terminal. Fail-open.
+    """
+    try:
+        async with session_factory() as session, session.begin():
+            await set_rls_org(session, org_id)
+            run = (await session.execute(select(Run).where(Run.id == run_id))).scalar_one_or_none()
+            if run is None:
+                _log.debug("cost_metrics.terminal_run_telemetry_run_missing", extra={"run_id": str(run_id)})
+                return
+            await emit_terminal_run_telemetry(session, run=run, org_id=org_id, status=status)
+    except asyncio.CancelledError:
+        raise
+    except Exception:
+        _log.debug("cost_metrics.terminal_run_telemetry_lookup_failed", extra={"run_id": str(run_id)}, exc_info=True)
 
 
 # Union JSON size guardrail — log-only, not a cap (§4.2).
@@ -3822,6 +3966,13 @@ async def _write_derived_deadline_terminal(
         error_detail=error_detail,
     )
     await _record_terminal_analytics(session, run, status, {}, writer=_WRITER_EARLY_RETURN)
+    # FAR-2704: this writer never runs ``finalize_cost``, so it is one of the
+    # bypass terminal paths. Emit the run-success sample + pending-HITL level
+    # here. The run is ALREADY terminal (this is a compensating cost write on a
+    # terminal row), so the sample is truthful even if this transaction later
+    # rolls back; the process-local memo makes a preceding ``fail_run_terminal``
+    # emission win instead of double counting.
+    await emit_terminal_run_telemetry(session, run=run, org_id=org_id, status=status)
 
 
 async def _write_derived_ledger_block(
