@@ -102,6 +102,10 @@ API_SOURCE_PREFIX = "backend/src/farna/api/"
 #: The OpenAPI path-item keys that name an operation.
 _OPENAPI_METHODS = frozenset({"get", "put", "post", "delete", "options", "head", "patch", "trace"})
 
+#: The single ``manual`` node of the pipeline the run-start samples execute. A
+#: manual node needs no agent, so the pipeline snapshots and starts as it is.
+_RUN_START_NODE_ID = "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb"
+
 #: The sample. Every entry must keep a response model AND a generated
 #: frontend type; ``test_sampled_routes_have_a_generated_frontend_type``
 #: enforces that, so a route that loses either drops out loudly.
@@ -193,6 +197,50 @@ SAMPLED_ROUTES: tuple[dict[str, Any], ...] = (
         "method": "put",
         "operation_id": "update_profile_api_v1_environment_profiles__profile_id__put",
         "request_json": {"description": "Updated by the contract round-trip"},
+    },
+    # FAR-2910 changed these five run-starting handlers (the new-run team check).
+    # Each path names existing rows; ``seed`` says what ``_seed_run_start`` must
+    # create in the fresh org before the call.
+    {
+        "path": "/api/v1/runs/{run_id}/nodes/{node_id}/recover",
+        "method": "post",
+        "operation_id": "recover_run_node_api_v1_runs__run_id__nodes__node_id__recover_post",
+        "seed": "failed_run",
+        "request_json": {"input_data": {"result": "recovered by the contract round-trip"}},
+    },
+    {
+        "path": "/api/v1/runs/{run_id}/feedback",
+        "method": "post",
+        "operation_id": "create_feedback_api_v1_runs__run_id__feedback_post",
+        "expected_status": 201,
+        "seed": "run",
+        "request_json": {
+            "review_id": "contract-roundtrip",
+            "rejection_reason": "Recorded by the contract round-trip",
+            "producing_node_id": _RUN_START_NODE_ID,
+            "feedback_handler_type": "human",
+        },
+    },
+    {
+        "path": "/api/v1/variant-groups/{group_id}/run",
+        "method": "post",
+        "operation_id": "run_variant_api_v1_variant_groups__group_id__run_post",
+        "seed": "variant_group",
+        "request_json": {"input_payload": {"topic": "contract round-trip"}},
+    },
+    {
+        "path": "/api/v1/variant-groups/{group_id}/batch-run",
+        "method": "post",
+        "operation_id": "run_batch_api_v1_variant_groups__group_id__batch_run_post",
+        "seed": "variant_group",
+        "request_json": {"input_payload": {"topic": "contract round-trip"}},
+    },
+    {
+        "path": "/api/v1/variant-batches/{batch_id}/re-fire",
+        "method": "post",
+        "operation_id": "re_fire_batch_api_v1_variant_batches__batch_id__re_fire_post",
+        "seed": "variant_batch",
+        "no_request_body": True,
     },
 )
 
@@ -465,6 +513,74 @@ SAMPLE_PAYLOADS: dict[str, Any] = {
         "visibility": "org",
         "created_at": "2026-01-02T03:04:05Z",
         "updated_at": "2026-01-02T03:04:05Z",
+    },
+    "/api/v1/runs/{run_id}/nodes/{node_id}/recover": {
+        "run_id": "00000000-0000-0000-0000-000000000030",
+        "node_id": _RUN_START_NODE_ID,
+        "action": "replay",
+        "status": "running",
+    },
+    "/api/v1/runs/{run_id}/feedback": {
+        "id": "00000000-0000-0000-0000-000000000031",
+        "run_id": "00000000-0000-0000-0000-000000000030",
+        "review_id": "contract-roundtrip",
+        "rejected_by": "00000000-0000-0000-0000-000000000003",
+        "rejection_reason": "Recorded by the contract round-trip",
+        "feedback_status": "pending",
+        "feedback_handler_type": "human",
+        "eval_gap": None,
+        "correction_run_id": None,
+    },
+    "/api/v1/variant-groups/{group_id}/run": {
+        "run_id": "00000000-0000-0000-0000-000000000030",
+        "variant_name": "baseline",
+        "merged_payload": {"topic": "contract round-trip"},
+    },
+    "/api/v1/variant-groups/{group_id}/batch-run": {
+        "runs": [
+            {
+                "run_id": "00000000-0000-0000-0000-000000000030",
+                "variant_name": "baseline",
+                "merged_payload": {"topic": "contract round-trip"},
+            }
+        ],
+        "count": 1,
+        "batch_id": "00000000-0000-0000-0000-000000000032",
+        "has_evals": False,
+    },
+    # Populated nested rows, so both checkers reach the run and eval shapes (a
+    # freshly re-fired live batch has no eval results yet).
+    "/api/v1/variant-batches/{batch_id}/re-fire": {
+        "batch_id": "00000000-0000-0000-0000-000000000032",
+        "name": "baseline comparison",
+        "pipeline_id": "00000000-0000-0000-0000-000000000033",
+        "pipeline_name": None,
+        "status": "pending",
+        "created_at": "2026-01-02T03:04:05+00:00",
+        "updated_at": "2026-01-02T03:04:05+00:00",
+        "runs": [
+            {
+                "run_id": "00000000-0000-0000-0000-000000000030",
+                "variant_name": "baseline",
+                "snapshot_label": "00000000-0000-0000-0000-000000000034",
+                "input_label": None,
+                "run_status": "complete",
+                "pass_rate": 0.5,
+                "total_cost_usd": 0.25,
+                "total_tokens": 42,
+                "node_token_usage": {_RUN_START_NODE_ID: {"total_tokens": 42}},
+                "eval_results": [
+                    {
+                        "eval_id": "00000000-0000-0000-0000-000000000035",
+                        "node_id": None,
+                        "passed": True,
+                        "score": 1.0,
+                        "detail": None,
+                    }
+                ],
+                "node_outputs": None,
+            }
+        ],
     },
     # The evidence list is an array of ``EvidenceRowResponse``; the single read
     # carries one. A run/node-subject row is the case ADR 070 §4 bounds by its
@@ -1778,9 +1894,89 @@ async def _seed_template_primitive(engine: Any, org_id: uuid.UUID, account_id: u
         return primitive.id
 
 
+@pytest.fixture
+def accepting_run_dispatch() -> Generator[None, None, None]:
+    """Stub run dispatch (no Redis/SAQ here) with the accepted-job result.
+
+    Node recovery unpacks the dispatch result, so a bare mock is not enough.
+    """
+    with patch("farna.api.routes.runs.dispatch_run", new=AsyncMock(return_value=("enqueued", "contract-job"))):
+        yield
+
+
+async def _seed_run_start(
+    seed: str,
+    url: str,
+    client: AsyncClient,
+    db_engine: Any,
+    org_id: uuid.UUID,
+    account_id: uuid.UUID,
+    headers: dict[str, str],
+) -> str:
+    """Create the rows a run-start sample's path names, and fill the path in.
+
+    Only the pipeline (and the failed status a recovery needs) is written
+    directly. The run, its snapshot, the variant group and the source batch all
+    come from the real API, so each row has the shape production gives it.
+    """
+    pipeline_id = uuid.uuid4()
+    name = f"contract-run-start-{pipeline_id.hex[:8]}"
+    async with db_engine.connect() as conn, conn.begin():
+        await conn.execute(
+            text(
+                "INSERT INTO pipelines (id, organisation_id, name, account_id, "
+                "max_concurrent_runs, lock_wait_timeout_seconds, node_timeout_seconds, "
+                "run_context_defaults, graph_nodes_json, default_autonomy_level, visibility) "
+                "VALUES (:id, :oid, :name, :uid, 50, 120, 300, "
+                "'{}'::json, (:graph)::json, 'manual_approval', 'org')",
+            ),
+            {
+                "id": str(pipeline_id),
+                "oid": str(org_id),
+                "name": name,
+                "uid": str(account_id),
+                "graph": json.dumps([{"id": _RUN_START_NODE_ID, "node_type": "manual", "position": {"x": 0, "y": 0}}]),
+            },
+        )
+
+    triggered = await client.post("/api/v1/runs", json={"pipeline_id": str(pipeline_id)}, headers=headers)
+    assert triggered.status_code == 202, f"seed POST /api/v1/runs -> {triggered.status_code}: {triggered.text}"
+    run_id = triggered.json()["run_id"]
+    if seed == "run":
+        return url.replace("{run_id}", run_id)
+    if seed == "failed_run":
+        async with db_engine.connect() as conn, conn.begin():
+            await conn.execute(text("UPDATE runs SET status = 'failed', completed_at = now() WHERE id = :id"), {"id": run_id})
+        return url.replace("{run_id}", run_id).replace("{node_id}", _RUN_START_NODE_ID)
+
+    async with db_engine.connect() as conn:
+        snapshot_id = (await conn.execute(text("SELECT snapshot_id FROM runs WHERE id = :id"), {"id": run_id})).scalar_one()
+    group = await client.post(
+        "/api/v1/variant-groups",
+        json={
+            "pipeline_id": str(pipeline_id),
+            "name": name,
+            "variants": [{"snapshot_id": str(snapshot_id), "name": "baseline"}],
+            # The quota counts the pipeline's pending runs, the seed run included.
+            "max_concurrent_runs": 50,
+        },
+        headers=headers,
+    )
+    assert group.status_code == 201, f"seed POST /api/v1/variant-groups -> {group.status_code}: {group.text}"
+    group_id = group.json()["id"]
+    if seed == "variant_group":
+        return url.replace("{group_id}", group_id)
+
+    assert seed == "variant_batch", f"unknown seed {seed!r}"
+    fired = await client.post(f"/api/v1/variant-groups/{group_id}/batch-run", json={"input_payload": {}}, headers=headers)
+    assert fired.status_code == 200, f"seed batch-run -> {fired.status_code}: {fired.text}"
+    return url.replace("{batch_id}", fired.json()["batch_id"])
+
+
 @pytest.mark.parametrize("sample", SAMPLED_ROUTES, ids=[route["operation_id"] for route in SAMPLED_ROUTES])
 async def test_live_response_matches_openapi_and_generated_type(
     sample: dict[str, Any],
+    accepting_run_dispatch: None,
     integration_client: AsyncClient,
     test_org: uuid.UUID,
     test_user: uuid.UUID,
@@ -1818,6 +2014,8 @@ async def test_live_response_matches_openapi_and_generated_type(
         )
         assert seeded.status_code == 201, f"seed POST /api/v1/environment-profiles -> {seeded.status_code}: {seeded.text}"
         url = url.replace("{profile_id}", seeded.json()["id"])
+    if "seed" in sample:
+        url = await _seed_run_start(sample["seed"], url, integration_client, db_engine, org_id, account_id, headers)
     if sample["method"] == "get":
         response = await integration_client.get(url, headers=headers, params=sample.get("params"))
     else:
