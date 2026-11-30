@@ -182,8 +182,14 @@ describe('PipelineEditorView toolbar & fit-on-load', () => {
     for (const group of ['identity', 'file', 'run', 'settings', 'canvas']) {
       const groupElement = wrapper.find(`[data-testid="pipeline-editor-toolbar-group-${group}"]`)
       expect(groupElement.exists(), `toolbar group ${group}`).toBe(true)
-      expect(groupElement.attributes('role')).toBe('group')
-      expect(groupElement.attributes('aria-label')).toBeTruthy()
+      // Web:S6819: each group is a native <fieldset> named by its <legend>
+      // rather than a `role="group"` div with an aria-label.
+      expect(groupElement.element.tagName).toBe('FIELDSET')
+      expect(groupElement.attributes('role')).toBeUndefined()
+      const legend = groupElement.find('legend')
+      expect(legend.exists(), `toolbar group ${group} legend`).toBe(true)
+      expect(legend.text()).toBeTruthy()
+      expect(legend.classes()).toContain('sr-only')
     }
     expect(wrapper.find('[data-testid="pipeline-editor-settings-toggle"]').exists()).toBe(true)
 

@@ -77,8 +77,12 @@
              toolbar, the toolbar must keep its min-content height (scroll the
              column to reach it) rather than being squeezed. -->
           <div class="flex shrink-0 flex-wrap items-start gap-x-2 gap-y-2 border-b bg-card px-3 py-2 md:items-center" :aria-label="$t('views.PipelineEditorView.pipeline_editor_toolbar')" data-testid="pipeline-editor-toolbar">
-          <!-- Group: identity -->
-          <div class="flex min-w-0 items-center gap-1.5" role="group" :aria-label="$t('views.PipelineEditorView.toolbar_identity')" data-testid="pipeline-editor-toolbar-group-identity">
+          <!-- Group: identity. A native <fieldset> + <legend> names the group, so
+               no ARIA `role="group"` is needed (Web:S6819). `m-0 border-0 p-0`
+               neutralise the user-agent fieldset box; `min-w-0` restores the
+               flex-shrink the UA's `min-inline-size: min-content` would remove. -->
+          <fieldset class="m-0 flex min-w-0 items-center gap-1.5 border-0 p-0" data-testid="pipeline-editor-toolbar-group-identity">
+            <legend class="sr-only">{{ $t('views.PipelineEditorView.toolbar_identity') }}</legend>
             <h2 class="truncate text-sm font-semibold">{{ pipeline?.name || $t('views.PipelineEditorView.pipeline_editor') }}</h2>
             <Button
               v-if="!isViewing && canUpdatePipeline"
@@ -126,7 +130,7 @@
             >
               {{ $t('views.PipelineEditorView.version_chip_unavailable') }}
             </button>
-          </div>
+          </fieldset>
           <!-- FAR-2463: read-only governance state derived from the pipeline
                record this view already loads: the autonomy ceiling, the
                configured concurrency cap and the spend circuit-breaker
@@ -135,7 +139,8 @@
           <PipelineGovernanceVisibility :pipeline="pipeline" mode="toolbar" />
           <span :class="groupDividerClass" />
           <!-- Group: graph file actions -->
-          <div class="flex items-center gap-1.5" role="group" :aria-label="$t('views.PipelineEditorView.toolbar_primary_actions')" data-testid="pipeline-editor-toolbar-group-file">
+          <fieldset class="m-0 flex min-w-0 items-center gap-1.5 border-0 p-0" data-testid="pipeline-editor-toolbar-group-file">
+            <legend class="sr-only">{{ $t('views.PipelineEditorView.toolbar_primary_actions') }}</legend>
             <Button
               v-if="!graphReadOnly"
               type="button"
@@ -194,7 +199,7 @@
                 </button>
               </div>
             </div>
-          </div>
+          </fieldset>
           <!-- FAR-1812: in the historic (read-only) view every write affordance
                is UNMOUNTED, not disabled — Run, Save, Save-as-template, the
                whole pipeline-settings group and the node palette are absent,
@@ -205,7 +210,8 @@
           <template v-if="!isViewing && canRunPipeline">
             <span :class="groupDividerClass" />
             <!-- Group: run -->
-            <div class="flex items-center gap-1.5" role="group" :aria-label="$t('views.PipelineEditorView.toolbar_run_actions')" data-testid="pipeline-editor-toolbar-group-run">
+            <fieldset class="m-0 flex min-w-0 items-center gap-1.5 border-0 p-0" data-testid="pipeline-editor-toolbar-group-run">
+              <legend class="sr-only">{{ $t('views.PipelineEditorView.toolbar_run_actions') }}</legend>
               <Button
                 type="button"
                 variant="action"
@@ -220,7 +226,7 @@
                 {{ running ? $t('views.PipelineEditorView.running') : $t('views.PipelineEditorView.run_pipeline') }}
               </Button>
               <span v-if="saveGraphError" class="max-w-40 truncate text-xs text-destructive" :title="saveGraphError" data-testid="pipeline-editor-save-error">{{ saveGraphError }}</span>
-            </div>
+            </fieldset>
           </template>
           <!-- FAR-2855: the settings are governance information, so every role
                sees them; a role without `pipeline.update` gets them with every
@@ -228,8 +234,8 @@
           <template v-if="!isViewing">
           <span :class="groupDividerClass" />
           <!-- Group: pipeline settings -->
-          <div class="flex w-full flex-wrap items-center gap-1.5 rounded-md border border-border/70 bg-muted/20 p-1.5 md:w-auto" role="group" :aria-label="$t('views.PipelineEditorView.toolbar_settings')" data-testid="pipeline-editor-toolbar-group-settings">
-            <span class="sr-only">{{ $t('views.PipelineEditorView.toolbar_settings') }}</span>
+          <fieldset class="m-0 flex w-full min-w-0 flex-wrap items-center gap-1.5 rounded-md border border-border/70 bg-muted/20 p-1.5 md:w-auto" data-testid="pipeline-editor-toolbar-group-settings">
+            <legend class="sr-only">{{ $t('views.PipelineEditorView.toolbar_settings') }}</legend>
             <Button
               ref="settingsToggleRef"
               type="button"
@@ -777,13 +783,14 @@
               </dialog>
             </div>
             </div>
-          </div>
+          </fieldset>
           </template>
           <span :class="groupDividerClass" />
           <!-- Group: canvas tools -->
-          <div class="flex items-center gap-1.5" role="group" :aria-label="$t('views.PipelineEditorView.toolbar_canvas_actions')" data-testid="pipeline-editor-toolbar-group-canvas">
+          <fieldset class="m-0 flex min-w-0 items-center gap-1.5 border-0 p-0" data-testid="pipeline-editor-toolbar-group-canvas">
+            <legend class="sr-only">{{ $t('views.PipelineEditorView.toolbar_canvas_actions') }}</legend>
             <template v-if="!graphReadOnly">
-              <Select
+              <AppSelect
                 v-model="newNodeType"
                 :options="nodeTypeOptions"
                 option-label="label"
@@ -840,7 +847,7 @@
               <Maximize2Icon class="h-3 w-3" aria-hidden="true" />
               {{ $t('views.PipelineEditorView.fit_to_view') }}
             </Button>
-          </div>
+          </fieldset>
         </div>
         <!-- Folder-list load failure. In-flow directly beneath the toolbar —
              never absolutely positioned and never inside the fixed-height
@@ -1004,16 +1011,8 @@
              sheet whose trigger (a VueFlow node/edge wrapper) is not focusable
              (FAR-1861). -->
         <!-- eslint-disable-next-line vuejs-accessibility/no-static-element-interactions --><!-- canvas keyboard region: focus owner for arrow navigation, nudge and the command palette -->
-        <div
-          v-show="!compareMode"
-          ref="canvasRef"
-          class="relative min-h-[8rem] flex-1"
-          tabindex="0"
-          role="group"
-          :aria-label="$t('views.PipelineEditorView.canvas_keyboard_label')"
-          data-testid="pipeline-editor-canvas"
-          @keydown="onCanvasKeydown"
-        >
+        <fieldset v-show="!compareMode" ref="canvasRef" class="relative m-0 min-h-[8rem] min-w-0 flex-1 border-0 p-0" tabindex="0" data-testid="pipeline-editor-canvas" @keydown="onCanvasKeydown"> <!-- NOSONAR: this is the canvas's keyboard focus owner, not a form group. `tabindex="0"` is what makes a VueFlow node/edge wrapper reachable with the arrow keys, Shift+Arrow nudge and the command palette (FAR-2464), and the return target for a properties sheet whose trigger is not focusable (FAR-1861); the native <legend> below supplies its accessible name. -->
+          <legend class="sr-only">{{ $t('views.PipelineEditorView.canvas_keyboard_label') }}</legend>
         <!-- Empty-state overlay on top of the canvas (latest mode only — its
              rename/archive/delete/add-node row is all write affordances, so a
              historical view of an empty graph shows the canvas alone). -->
@@ -1035,7 +1034,7 @@
             </template>
             <Button v-if="canDeletePipeline" type="button" variant="danger-text" size="sm" data-testid="pipeline-editor-empty-delete" @click="showDeleteConfirm = true">{{ $t('common.delete') }}</Button>
             <template v-if="canEditGraph">
-            <Select
+            <AppSelect
               v-model="newNodeType"
               :options="nodeTypeOptions"
               option-label="label"
@@ -1051,12 +1050,14 @@
             </template>
           </div>
         </div>
-        <!-- eslint-disable-next-line vuejs-accessibility/no-static-element-interactions --><!-- palette keyboard region: Escape works from any palette control, including the option buttons -->
-        <div
+        <!-- Palette keyboard region: Escape works from any palette control,
+             including the command buttons. A native non-modal `<dialog open>` is
+             used instead of `role="dialog"` (Web:S6819); `m-0` neutralises the
+             user-agent dialog box so `absolute left-4 top-4` keeps the anchor. -->
+        <dialog
           v-if="canvasPaletteOpen"
-          class="absolute left-4 top-4 z-30 w-80 rounded-lg border border-border bg-card p-3 shadow-xl"
-          role="dialog"
-          aria-modal="false"
+          open
+          class="absolute left-4 top-4 z-30 m-0 w-80 rounded-lg border border-border bg-card p-3 shadow-xl"
           :aria-label="$t('views.PipelineEditorView.canvas_command_palette')"
           data-testid="pipeline-editor-command-palette"
           @keydown="onCanvasPaletteKeydown"
@@ -1074,14 +1075,16 @@
             :placeholder="$t('views.PipelineEditorView.canvas_command_search')"
             data-testid="pipeline-editor-command-palette-input"
           />
-          <ul role="listbox" class="max-h-56 overflow-y-auto" data-testid="pipeline-editor-command-palette-list">
+          <!-- A native list of real buttons rather than an ARIA listbox/option
+               pair (Web:S6819): each command keeps its button semantics, and
+               `aria-current` marks the keyboard-highlighted entry. -->
+          <ul class="max-h-56 overflow-y-auto" data-testid="pipeline-editor-command-palette-list">
             <li v-for="(command, index) in filteredCanvasCommands" :key="command.id">
               <button
                 type="button"
                 class="flex w-full items-center justify-between rounded px-2 py-1.5 text-left text-sm hover:bg-accent"
                 :class="{ 'bg-accent': index === canvasPaletteIndex }"
-                :aria-selected="index === canvasPaletteIndex"
-                role="option"
+                :aria-current="index === canvasPaletteIndex ? 'true' : undefined"
                 :data-testid="'pipeline-editor-command-option-' + command.id"
                 @click="runCanvasCommand(command.id)"
               >
@@ -1091,7 +1094,7 @@
             </li>
             <li v-if="filteredCanvasCommands.length === 0" class="px-2 py-4 text-center text-xs text-muted-foreground">{{ $t('views.PipelineEditorView.canvas_command_no_results') }}</li>
           </ul>
-        </div>
+        </dialog>
         <!-- Run dialog modal -->
         <!-- eslint-disable-next-line vuejs-accessibility/no-static-element-interactions --><!-- modal backdrop: needs keyboard Escape handler for accessible dismissal -->
         <div
@@ -1222,7 +1225,7 @@
             <PipelineEdge v-bind="edgeProps" />
           </template>
         </VueFlow>
-        </div>
+        </fieldset>
         <!-- FAR-1818: semantic-led old-vs-latest compare mode. Rendered in the
              canvas slot (the canvas above is hidden) so the presentation has
              room; the pair pickers keep the route query authoritative, which is
@@ -1413,7 +1416,7 @@
             <div id="pipeline-editor-bind-agent">
               <dt class="text-muted-foreground text-xs uppercase tracking-wider">{{ $t('views.PipelineEditorView.bind_agent_label') }}</dt>
               <dd class="mt-1">
-                <Select
+                <AppSelect
                   data-testid="pipeline-editor-bind-agent-select"
                   :aria-label="$t('views.PipelineEditorView.bind_agent_label')"
                   :placeholder="$t('views.PipelineEditorView.bind_agent_placeholder')"
@@ -1428,7 +1431,7 @@
                   <template #option="{ option }">
                     <span :data-value="option.value">{{ option.label }}</span>
                   </template>
-                </Select>
+                </AppSelect>
                 <p class="mt-1 text-[11px] text-muted-foreground">{{ $t('views.PipelineEditorView.bind_agent_help') }}</p>
                 <!-- FAR-2891: an agent cannot be created (or run) without a
                      model backend, so a fresh org needs that setup step before
@@ -1915,7 +1918,7 @@
           <div>
             <dt class="text-muted-foreground">{{ $t('views.PipelineEditorView.type_label') }}</dt>
             <dd>
-              <Select
+              <AppSelect
   :aria-label="$t('views.PipelineEditorView.edge_type')"
   v-model="edgeForm.edge_type"
   :disabled="graphReadOnly"
@@ -1929,7 +1932,7 @@
   <template #option="{ option }">
     <span :data-value="option.value">{{ option.label }}</span>
   </template>
-</Select>
+</AppSelect>
             </dd>
           </div>
           <div>
@@ -2054,7 +2057,7 @@
           <hr class="border-t" />
           <div>
             <label for="pipelineeditorview-field-11" class="mb-1 block text-xs font-medium text-muted-foreground">{{ $t('views.PipelineEditorView.condition_type') }}</label>
-            <Select
+            <AppSelect
   id="pipelineeditorview-field-11"
   :aria-label="$t('views.PipelineEditorView.condition_type')"
   v-model="edgeForm.condition_type"
@@ -2069,7 +2072,7 @@
   <template #option="{ option }">
     <span :data-value="option.value">{{ option.label }}</span>
   </template>
-</Select>
+</AppSelect>
           </div>
           <div v-if="edgeForm.condition_type === 'jmespath'">
             <label for="pipelineeditorview-field-10" class="mb-1 block text-xs font-medium text-muted-foreground">{{ $t('views.PipelineEditorView.jmespath_condition') }}</label>
@@ -2108,7 +2111,7 @@
               </div>
               <div class="flex-1">
                 <label for="pipelineeditorview-field-7" class="mb-1 block text-xs font-medium text-muted-foreground">{{ $t('views.PipelineEditorView.operator') }}</label>
-                <Select
+                <AppSelect
   id="pipelineeditorview-field-7"
   :aria-label="$t('views.PipelineEditorView.operator')"
   v-model="edgeForm.eval_operator"
@@ -2123,7 +2126,7 @@
   <template #option="{ option }">
     <span :data-value="option.value">{{ option.label }}</span>
   </template>
-</Select>
+</AppSelect>
               </div>
             </div>
             <p class="mt-1 text-[10px] text-muted-foreground">
@@ -2151,7 +2154,7 @@
       <div class="space-y-4">
           <div>
             <label for="pipelineeditorview-field-6" class="mb-1 block text-sm font-medium">{{ $t('views.PipelineEditorView.agent_select_label') }}</label>
-            <Select
+            <AppSelect
   id="pipelineeditorview-field-6"
   :aria-label="$t('views.PipelineEditorView.agent_select_label')"
   :title="$t('views.PipelineEditorView.agent_select_hint')"
@@ -2167,11 +2170,11 @@
   <template #option="{ option }">
     <span :data-value="option.value">{{ option.label }}</span>
   </template>
-</Select>
+</AppSelect>
           </div>
           <div v-if="selectedAgent">
             <label for="pipelineeditorview-field-5" class="mb-1 block text-sm font-medium">{{ $t('views.PipelineEditorView.connector') }}</label>
-            <Select
+            <AppSelect
   id="pipelineeditorview-field-5"
   :aria-label="$t('views.PipelineEditorView.connector')"
   v-model="pickerConnectorId"
@@ -2185,7 +2188,7 @@
   <template #option="{ option }">
     <span :data-value="option.value">{{ option.label }}</span>
   </template>
-</Select>
+</AppSelect>
           </div>
           <div v-if="selectedAgent">
             <span class="mb-1 block text-sm font-medium">{{ $t('views.PipelineEditorView.model_backend_label') }}</span>
@@ -2219,7 +2222,7 @@
         </p>
         <div>
           <label for="pipelineeditorview-field-4" class="mb-1 block text-sm font-medium">{{ $t('views.PipelineEditorView.snapshot_label') }}</label>
-          <Select
+          <AppSelect
   id="pipelineeditorview-field-4"
   :aria-label="$t('views.PipelineEditorView.snapshot_label')"
   v-model="revertSnapshotId"
@@ -2233,7 +2236,7 @@
   <template #option="{ option }">
     <span :data-value="option.value">{{ option.label }}</span>
   </template>
-</Select>
+</AppSelect>
         </div>
         <!-- retry = click Revert again; no separate loader -->
         <ErrorAlert v-if="revertError" :message="revertError" :retryable="false" :compact="true" />
@@ -2510,6 +2513,20 @@ import { doesNodeHaveCapabilityScope } from '../utils/pipeline-graph'
 import { isBlockingSeverity, type SnapshotDiffPayload } from '../lib/pipelineSnapshotDiff'
 import { formatDateShort } from '../lib/formatDate'
 import { formatCompactDuration, worstCaseForEvent, type WorstCase } from '../lib/worstCase'
+import {
+  anchoredPopoverStyle,
+  AUTONOMY_PANEL_METRICS,
+  RETRY_POLICY_PANEL_METRICS,
+  SAVE_AS_DROPDOWN_METRICS,
+} from '../lib/anchoredPopover'
+import {
+  codePointLength,
+  hitlEdgeIssues,
+  hitlNodeIds,
+  hitlNodeIssues,
+  HITL_DESCRIPTION_MIN_LENGTH,
+  type LegacyHitlIssue,
+} from '../lib/hitlGateIssues'
 import { withTimeout } from '../lib/requestTimeout'
 import { CANVAS_EDGE_STROKE, PIPELINE_EDITOR_VIRTUALIZATION_THRESHOLD } from '../constants/canvas'
 import {
@@ -2537,7 +2554,6 @@ import Button from '../components/ui/Button.vue'
 import Checkbox from '../components/ui/Checkbox.vue'
 import CheckboxGroup from '../components/ui/CheckboxGroup.vue'
 import Input from '../components/ui/Input.vue'
-import Select from '../components/shared/AppSelect.vue'
 import { Pencil as PencilIcon, LoaderCircle as LoaderCircleIcon, Download as DownloadIcon, Play as PlayIcon, Plus as PlusIcon, Maximize2 as Maximize2Icon, X as XIcon } from '@lucide/vue'
 import PipelineGovernanceVisibility from '../components/pipeline/PipelineGovernanceVisibility.vue'
 
@@ -2721,12 +2737,9 @@ function persistLayoutOwnership(pipelineId: string, ownership: LayoutOwnership):
     // Layout persistence is an enhancement; the in-memory map remains authoritative.
   }
 }
-// These maps are component-local caches only. Never read ownership once at
-// module initialisation: two mounted editors (or two tabs) can otherwise keep
-// disagreeing about the persisted provenance.
-const layoutOwnershipPipelines = new Map<string, LayoutOwnership>()
-// Kept as a compatibility/readability map for existing editor logic and tests.
-const userOwnedLayoutPipelines = new Map<string, boolean>()
+// Ownership is read from storage on demand and never cached in a module-level
+// map: two mounted editors (or two tabs) can otherwise keep disagreeing about
+// the persisted provenance (S4030 — the old write-only caches were never read).
 const layoutUserOwned = ref(false)
 const draftLayoutOwnership = ref<LayoutOwnership | undefined>(undefined)
 interface PositionSnapshot { x: number; y: number }
@@ -3083,110 +3096,6 @@ const ownerlessGateAdvisory = computed(() => {
   if (pipelineHasOwner.value) return false
   return !selectedEdgeData.value.hitl_review_config?.required_team_id
 })
-
-// Viewport margin kept clear on every clamped edge, in px — the class cap
-// `max-w-[calc(100vw-1rem)]` reserves the same 1rem (16px) across both edges.
-const OVERLAY_VIEWPORT_MARGIN_PX = 8
-// Offset between the trigger's near edge and the panel, in px.
-const OVERLAY_TRIGGER_GAP_PX = 4
-// The panel's minimum comfortable height, in px: below this much room under
-// the trigger — and only when the space above is genuinely roomier — the panel
-// flips to sit above it.
-const OVERLAY_MIN_COMFORTABLE_HEIGHT_PX = 160
-// Hard floor for the clamped panel height, in px — a panel is never collapsed
-// below this even when there is no real room.
-const OVERLAY_MIN_HEIGHT_PX = 120
-
-/**
- * A panel's Tailwind width class paired with the same width in px — the single
- * source of truth for both. The class sets the panel's real width; the px value
- * feeds the horizontal clamp in `anchoredPopoverStyle`. They MUST agree: if
- * they drift, only the left-edge fallback clamp degrades (the default
- * right-anchored case is unaffected). Reference `.className` on the panel and
- * `.widthPx` at its positioner — never repeat either literal.
- */
-interface OverlayPanelMetrics {
-  readonly className: string
-  readonly widthPx: number
-}
-
-const SAVE_AS_DROPDOWN_METRICS: OverlayPanelMetrics = { widthPx: 192, className: 'w-48' }
-const RETRY_POLICY_PANEL_METRICS: OverlayPanelMetrics = { widthPx: 288, className: 'w-72' }
-const AUTONOMY_PANEL_METRICS: OverlayPanelMetrics = { widthPx: 320, className: 'w-80' }
-
-/**
- * Viewport-anchored positioning for the toolbar popovers (FAR-1899).
- *
- * FAR-1861 made the editor content column the internal scroll container
- * (`overflow-y-auto`) and clipped the editor root (`overflow-hidden`). A
- * popover that stays in-tree is therefore clipped to the column's box, which
- * in the sub-fit band (a viewport shorter than the wrapped toolbar's
- * min-content height) is only a few pixels tall — the panel is reachable by
- * scrolling the column but can never be seen whole. A `position: fixed`
- * popover escapes that clipping (no ancestor establishes a containing block
- * for it — the editor root only sets height), so it is anchored to the
- * trigger's viewport rect and its height clamped to the room actually
- * available: the panel scrolls its own content rather than being cut off.
- * Returns {} when the trigger ref is not bound yet (jsdom mounts), leaving the
- * CSS class fallback in charge.
- *
- * `preferredWidth` is the panel's CSS width in px, taken from that panel's
- * `OverlayPanelMetrics.widthPx` so it can never drift from its class, clamped
- * here by the same `max-w-[calc(100vw-1rem)]` the class applies. With the
- * default `align: 'right'` the panel is RIGHT-aligned to the
- * trigger's right edge; when that would push its LEFT edge off-screen (a
- * trigger near the left edge — the w-80/w-72 panels are wider than the room
- * left of a left-edge trigger), it falls back to LEFT-anchoring with the left
- * edge clamped inside the margin, so both edges stay on screen. `align: 'left'`
- * (the save-as-template menu, which hangs off the left edge of its trigger)
- * always left-anchors, clamping the left edge inside the margin so a trigger
- * near the right edge does not push the panel off-screen.
- */
-function anchoredPopoverStyle(
-  trigger: HTMLElement | null,
-  preferredWidth: number,
-  align: 'left' | 'right' = 'right',
-): Record<string, string> {
-  if (!trigger) return {}
-  const rect = trigger.getBoundingClientRect()
-  const margin = OVERLAY_VIEWPORT_MARGIN_PX
-  const gap = OVERLAY_TRIGGER_GAP_PX
-  const spaceBelow = window.innerHeight - rect.bottom - gap - margin
-  const spaceAbove = rect.top - gap - margin
-  // Stay below unless that leaves less than a usable panel AND there is
-  // genuinely more room above (so a tall viewport keeps the familiar
-  // below-the-trigger placement).
-  const openUp = spaceBelow < OVERLAY_MIN_COMFORTABLE_HEIGHT_PX && spaceAbove > spaceBelow
-  const available = openUp ? spaceAbove : spaceBelow
-  const maxHeight = Math.max(
-    OVERLAY_MIN_HEIGHT_PX,
-    Math.min(available, window.innerHeight - margin * 2),
-  )
-  // Effective panel width: the class width, capped by the viewport cap.
-  const width = Math.min(preferredWidth, window.innerWidth - margin * 2)
-  let left: string
-  let right: string
-  if (align === 'left') {
-    // Left-anchored to the trigger's left edge, clamped inside the margin.
-    left = `${Math.max(margin, Math.min(rect.left, window.innerWidth - margin - width))}px`
-    right = 'auto'
-  } else {
-    // Right-aligned by default; left-anchor when the panel would overflow the
-    // left edge (a trigger within one panel-width of the viewport's left edge).
-    const overflowsLeft = rect.right - width < margin
-    left = overflowsLeft
-      ? `${Math.max(margin, Math.min(rect.left, window.innerWidth - margin - width))}px`
-      : 'auto'
-    right = overflowsLeft ? 'auto' : `${Math.max(margin, window.innerWidth - rect.right)}px`
-  }
-  return {
-    left,
-    right,
-    top: openUp ? 'auto' : `${rect.bottom + gap}px`,
-    bottom: openUp ? `${Math.max(margin, window.innerHeight - rect.top + gap)}px` : 'auto',
-    maxHeight: `${maxHeight}px`,
-  }
-}
 
 const retryPolicyOpen = ref(false)
 const retryPolicySaving = ref(false)
@@ -3722,108 +3631,17 @@ const defaultEdgeForm = {
 const edgeForm = reactive({ ...defaultEdgeForm })
 
 // FAR-613/FAR-688: a HITL gate must carry a human description of at least
-// this many trimmed characters — ONE constant for the template's
-// aria-invalid hint and the save guard (previously the literal 20 in two
-// places). Counted as CODE POINTS ([...str].length) to match the backend's
-// Python len() — a description padded with astral-plane characters (emoji)
-// must not be miscounted by UTF-16 units.
-const HITL_DESCRIPTION_MIN_LENGTH = 20
-
-function codePointLength(value: string): number {
-  return [...value].length
-}
-
+// HITL_DESCRIPTION_MIN_LENGTH trimmed characters — ONE constant for the
+// template's aria-invalid hint and the save guard (previously the literal 20
+// in two places). Counted as CODE POINTS to match the backend's Python len()
+// — a description padded with astral-plane characters (emoji) must not be
+// miscounted by UTF-16 units. The constant and the counter live in
+// `lib/hitlGateIssues` beside the legacy-violation predicates.
 const hitlDescriptionTooShort = computed(
   () => edgeForm.hitl_enabled && codePointLength(edgeForm.description.trim()) < HITL_DESCRIPTION_MIN_LENGTH,
 )
 
-// ---------------------------------------------------------------------------
-// FAR-688: legacy HITL description violations.
-//
-// Graph READS never hard-fail on gate descriptions below the minimum (the
-// forcing function applies to the next SAVE — legacy pipelines stay
-// readable/editable), and the read response's ``validation_issues`` is
-// always empty for reads. So the editor scans the loaded graph CLIENT-SIDE
-// for gates whose description would fail the save-time check and surfaces
-// them in a dismissible banner, listing the offending edges/nodes so the
-// user can find legacy gates without hunting the graph.
-// ---------------------------------------------------------------------------
-
-interface LegacyHitlIssue {
-  /** Stable list key (kind + id). */
-  key: string
-  /** 'edge' gates report the edge; 'node' gates the FAR-402 HITL node. */
-  kind: 'edge' | 'node'
-  /** Human label for the list (node label or shortId pair). */
-  label: string
-}
-
-function hitlConfigDescriptionTooShort(config: unknown): boolean {
-  // Mirrors GraphValidator._hitl_description_issue: a config without a
-  // usable description string of >= HITL_DESCRIPTION_MIN_LENGTH trimmed
-  // code points violates the rule.
-  if (!config || typeof config !== 'object' || Array.isArray(config)) return true
-  const description = (config as Record<string, unknown>).description
-  if (typeof description !== 'string') return true
-  return codePointLength(description.trim()) < HITL_DESCRIPTION_MIN_LENGTH
-}
-
-function isHitlNode(node: any): boolean {
-  if (!node || typeof node !== 'object' || !node.id) return false
-  return node.node_type === 'hitl'
-}
-
-function hitlNodeIds(nodes: any[]): Set<string> {
-  const ids = new Set<string>()
-  for (const node of nodes) {
-    if (isHitlNode(node)) ids.add(String(node.id))
-  }
-  return ids
-}
-
-function hitlNodeIssue(node: any): LegacyHitlIssue {
-  const label = (typeof node.label === 'string' && node.label.trim()) || shortId(String(node.id))
-  return { key: `node:${node.id}`, kind: 'node', label }
-}
-
-function hitlNodeIssues(nodes: any[]): LegacyHitlIssue[] {
-  const issues: LegacyHitlIssue[] = []
-  for (const node of nodes) {
-    if (!isHitlNode(node)) continue
-    if (!hitlConfigDescriptionTooShort(node.hitl_config)) continue
-    issues.push(hitlNodeIssue(node))
-  }
-  return issues
-}
-
-function edgeGateOwnedByHitlNode(edge: any, nodeIds: Set<string>): boolean {
-  return edge.source_node_id != null && nodeIds.has(String(edge.source_node_id))
-}
-
-function hitlEdgeIssue(edge: any, nodeIds: Set<string>): LegacyHitlIssue | null {
-  if (!edge || typeof edge !== 'object') return null
-  const config = edge.hitl_review_config
-  if (!config || typeof config !== 'object') return null
-  // A node-level gate's config is injected onto its outgoing edges at
-  // compile time; the persisted definition carries it on the NODE, and
-  // the node pass already reported it — never double-list one gate.
-  if (edgeGateOwnedByHitlNode(edge, nodeIds)) return null
-  if (!hitlConfigDescriptionTooShort(config)) return null
-  const source = shortId(String(edge.source_node_id ?? edge.source ?? '?'))
-  const target = shortId(String(edge.target_node_id ?? edge.target ?? '?'))
-  const fallbackKey = `${source}->${target}`
-  return { key: `edge:${edge.id ?? fallbackKey}`, kind: 'edge', label: `${source} ? ${target}` }
-}
-
-function hitlEdgeIssues(edges: any[], nodeIds: Set<string>): LegacyHitlIssue[] {
-  const issues: LegacyHitlIssue[] = []
-  for (const edge of edges) {
-    const issue = hitlEdgeIssue(edge, nodeIds)
-    if (issue) issues.push(issue)
-  }
-  return issues
-}
-
+/** Every legacy HITL description violation in the loaded graph. */
 function findLegacyHitlDescriptionIssues(nodes: any[], edges: any[]): LegacyHitlIssue[] {
   return [...hitlNodeIssues(nodes), ...hitlEdgeIssues(edges, hitlNodeIds(nodes))]
 }
@@ -3916,14 +3734,17 @@ const connectorNodeFiltersText = ref('')
 const connectorNodeDataText = ref('')
 const connectorNodeJsonError = ref<string | null>(null)
 
-function loadConnectorNodeFields(node: any | null): void {
+// `any` here (rather than `any | null`) keeps the union meaningful: the editor
+// node is a loosely-typed record, and an `any | null` union collapses to `any`
+// and hides the nullable contract (S6571).
+function loadConnectorNodeFields(node: Record<string, any> | null): void {
   connectorNodeJsonError.value = null
   const binding = node?.connector_binding
   connectorNodeFiltersText.value = JSON.stringify(binding?.filters ?? {}, null, 2)
   connectorNodeDataText.value = JSON.stringify(binding?.data ?? {}, null, 2)
 }
 
-function ensureConnectorNodeBinding(): any | null {
+function ensureConnectorNodeBinding(): Record<string, any> | null {
   const node = selectedNodeData.value
   if (!node) return null
   if (!node.connector_binding || typeof node.connector_binding !== 'object') {
@@ -4193,7 +4014,7 @@ function onParamSetChange(value?: unknown) {
   // omitted argument keeps the current selection, which is how callers that
   // only need the side effect (and the pre-AppSelect contract) invoke it.
   if (value !== undefined) {
-    selectedNodeParamSetId.value = (value === null ? undefined : value) as string | undefined
+    selectedNodeParamSetId.value = (value ?? undefined) as string | undefined
   }
   if (!selectedNodeParamSetId.value) {
     selectedNodeOverrides.value = {}
@@ -4275,41 +4096,24 @@ function convertBackendEdge(e: any, i: number): any {
   return projectCanvasEdge(e, i)
 }
 
-function cacheLayoutOwnership(ownership: LayoutOwnership | undefined): void {
-  if (ownership) {
-    layoutOwnershipPipelines.set(pipelineId, ownership)
-    userOwnedLayoutPipelines.set(pipelineId, ownership === 'user')
-  } else {
-    layoutOwnershipPipelines.delete(pipelineId)
-    userOwnedLayoutPipelines.delete(pipelineId)
-  }
-}
-
 function refreshPersistedLayoutOwnership(): LayoutOwnership | undefined {
-  const persisted = readLayoutOwnership()[pipelineId]
-  cacheLayoutOwnership(persisted)
-  return persisted
+  return readLayoutOwnership()[pipelineId]
 }
 
 function setDraftLayoutOwnership(ownership: LayoutOwnership | undefined): void {
   draftLayoutOwnership.value = ownership
-  cacheLayoutOwnership(ownership)
 }
 
 function commitLayoutOwnership(ownershipOverride?: LayoutOwnership): void {
   const ownership = ownershipOverride ?? draftLayoutOwnership.value
   if (!ownership) return
   persistLayoutOwnership(pipelineId, ownership)
-  cacheLayoutOwnership(ownership)
 }
 
 function getLayoutOwnership(): LayoutOwnership | undefined {
-  if (draftLayoutOwnership.value) return draftLayoutOwnership.value
-  // A fresh storage read is authoritative: refreshPersistedLayoutOwnership
-  // syncs both compatibility caches and returns the persisted value. The old
-  // fallbacks here were unreachable because the refresh clears the caches when
-  // storage has no entry, so they could never return anything but undefined.
-  return refreshPersistedLayoutOwnership()
+  // This session's own draft wins; otherwise a fresh storage read is
+  // authoritative (a second tab's write must be honoured on the next read).
+  return draftLayoutOwnership.value ?? refreshPersistedLayoutOwnership()
 }
 
 function handleLayoutOwnershipStorage(event: StorageEvent): void {
@@ -4431,8 +4235,9 @@ function applyGraphPositions(positions: Record<string, PositionSnapshot>): void 
 /**
  * Generated layout is the default for a new/unplaced graph. Saved positions
  * are authoritative: an already-placed graph is never silently re-laid out.
- * `layoutOwnershipPipelines` carries explicit provenance across reloads. Legacy
- * graphs without an entry retain the non-zero-position fallback for compatibility.
+ * The persisted layout-ownership record carries explicit provenance across
+ * reloads. Legacy graphs without a record retain the non-zero-position
+ * fallback for compatibility.
  */
 function applyGeneratedLayoutIfUnplaced(): void {
   if (rawNodes.value.length === 0) return
@@ -4458,8 +4263,12 @@ function applyGeneratedLayoutIfUnplaced(): void {
   setDraftLayoutOwnership('generated')
 }
 
-/** Explicit Arrange graph: replace the arrangement and restore generated ownership. */
-async function arrangeGraph(): Promise<void> {
+/**
+ * Explicit Arrange graph: replace the arrangement and restore generated
+ * ownership. Fully synchronous — the post-arrange `fitView` is fire-and-forget
+ * on the next tick, so nothing awaits this function (S7503).
+ */
+function arrangeGraph(): void {
   if (graphReadOnly.value || rawNodes.value.length === 0) return
   // Capture the pre-Arrange generated layout and provenance for incremental undo
   const preArrangeGeneratedLayout = { ...lastGeneratedLayout.value }
@@ -4917,6 +4726,18 @@ function onPaneClick() {
 // focus only, and nudge/connect/add are early-returned.
 const NODE_NUDGE_STEP = 20
 
+/**
+ * The unit step a pressed arrow key represents on one axis: +1 towards the
+ * positive key, -1 towards the negative key, 0 for any other key. Shared by
+ * geometric focus navigation and the Shift+Arrow nudge so neither repeats a
+ * nested ternary (S3358).
+ */
+function arrowAxisDelta(key: string, positiveKey: string, negativeKey: string): number {
+  if (key === positiveKey) return 1
+  if (key === negativeKey) return -1
+  return 0
+}
+
 function isTypingTarget(target: EventTarget | null): boolean {
   if (!(target instanceof HTMLElement)) return false
   if (target.isContentEditable) return true
@@ -4928,13 +4749,13 @@ function canvasNodeElement(id: string): HTMLElement | null {
   const root = canvasRef.value
   if (!root) return null
   return Array.from(root.querySelectorAll<HTMLElement>('.vue-flow__node')).find(
-    (el) => el.getAttribute('data-id') === id,
+    (el) => el.dataset.id === id,
   ) ?? null
 }
 
 function focusedGraphNodeId(): string | null {
   const active = document.activeElement as HTMLElement | null
-  return active?.closest<HTMLElement>('.vue-flow__node')?.getAttribute('data-id') ?? null
+  return active?.closest<HTMLElement>('.vue-flow__node')?.dataset.id ?? null
 }
 
 function focusGraphNode(id: string): void {
@@ -4946,8 +4767,8 @@ function nodeIdInDirection(fromId: string, key: string): string | null {
   const nodes = displayNodes.value
   const from = nodes.find((node: any) => node.id === fromId)
   if (!from?.position) return null
-  const dx = key === 'ArrowRight' ? 1 : key === 'ArrowLeft' ? -1 : 0
-  const dy = key === 'ArrowDown' ? 1 : key === 'ArrowUp' ? -1 : 0
+  const dx = arrowAxisDelta(key, 'ArrowRight', 'ArrowLeft')
+  const dy = arrowAxisDelta(key, 'ArrowDown', 'ArrowUp')
   let best: { id: string; distance: number } | null = null
   for (const node of nodes as any[]) {
     if (node.id === fromId || !node.position) continue
@@ -5022,8 +4843,8 @@ function nudgeFocusedNode(key: string): void {
   if (graphReadOnly.value) return
   const id = focusedGraphNodeId() ?? selectedNodeData.value?.id ?? null
   if (!id) return
-  const dx = key === 'ArrowRight' ? 1 : key === 'ArrowLeft' ? -1 : 0
-  const dy = key === 'ArrowDown' ? 1 : key === 'ArrowUp' ? -1 : 0
+  const dx = arrowAxisDelta(key, 'ArrowRight', 'ArrowLeft')
+  const dy = arrowAxisDelta(key, 'ArrowDown', 'ArrowUp')
   let movedAny = false
   const nudge = (nodes: any[]): any[] =>
     nodes.map((node) => {
@@ -5179,7 +5000,7 @@ function handleCanvasArrow(event: KeyboardEvent): void {
 function activateFocusedCanvasEdge(event: KeyboardEvent): boolean {
   if (event.key !== 'Enter' && event.key !== ' ' && event.key !== 'Spacebar') return false
   const target = event.target instanceof Element ? event.target : null
-  const edgeId = target?.closest('.vue-flow__edge')?.getAttribute('data-id')
+  const edgeId = target?.closest<HTMLElement>('.vue-flow__edge')?.dataset.id
   if (!edgeId) return false
   if (!inspectSourceEdges.value.some((edge: any) => edge.id === edgeId)) return false
   event.preventDefault()
@@ -5792,7 +5613,10 @@ async function resetCircuitBreaker() {
 
 async function updateMaxAutonomyLevel(selected: unknown) {
   if (!canUpdatePipeline.value) return
-  const raw = String(selected ?? '')
+  // AppSelect emits `unknown`; only a string id can be a selection, so an
+  // absent/odd value narrows to the explicit empty (none/inherit) choice rather
+  // than stringifying an object to "[object Object]".
+  const raw = typeof selected === 'string' ? selected : ''
   const val = raw === '' ? null : raw
   maxAutonomyInput.value = val
   try {
@@ -5901,7 +5725,10 @@ function ownerTeamLabelForId(id: string): string {
 
 async function updateOwnerTeam(selected: unknown) {
   if (!canUpdatePipeline.value) return
-  const raw = String(selected ?? '')
+  // AppSelect emits `unknown`; only a string id can be a selection, so an
+  // absent/odd value narrows to the explicit empty (none/inherit) choice rather
+  // than stringifying an object to "[object Object]".
+  const raw = typeof selected === 'string' ? selected : ''
   const val = raw === '' ? null : raw
   ownerTeamInput.value = raw
   ownerTeamUpdateError.value = null
@@ -6019,7 +5846,10 @@ watch(
 
 async function updateEnvironmentProfile(selected: unknown) {
   if (!canUpdatePipeline.value) return
-  const raw = String(selected ?? '')
+  // AppSelect emits `unknown`; only a string id can be a selection, so an
+  // absent/odd value narrows to the explicit empty (none/inherit) choice rather
+  // than stringifying an object to "[object Object]".
+  const raw = typeof selected === 'string' ? selected : ''
   // '' clears (explicit null on the wire); anything else binds that profile.
   const val = raw === '' ? null : raw
   environmentProfileInput.value = raw
@@ -6097,7 +5927,7 @@ onBeforeUnmount(() => {
   document.removeEventListener('keydown', onRunDialogKeydown)
 })
 
-// Sandbox command authoring ? graph-save payload. The graph save REPLACES
+// Sandbox command authoring -> graph-save payload. The graph save REPLACES
 // graph_nodes_json wholesale, so every command field must be serialised here
 // or it is wiped. Mirrors the backend contract (routes/pipelines.py +
 // sandbox_mode): sandbox_agent nodes carry ONLY the agent_commands list
@@ -6110,6 +5940,17 @@ onBeforeUnmount(() => {
 // sandbox-gated and the spread round-trips whatever the graph already
 // carried (FAR-488a syncs a bound Agent's row from a node-level command —
 // the editor must not fabricate one).
+/**
+ * One persisted command row as text: a string is used verbatim, an absent row
+ * contributes the empty string, and a structured row is JSON-serialised so a
+ * command authored as JSON round-trips instead of becoming `[object Object]`.
+ */
+function commandEntryText(entry: unknown): string {
+  if (typeof entry === 'string') return entry
+  if (entry == null) return ''
+  return JSON.stringify(entry)
+}
+
 function nodeCommandFields(n: any): {
   agent_commands?: string[] | null
   commands_concatenation_string?: string | null
@@ -6118,7 +5959,7 @@ function nodeCommandFields(n: any): {
     return {}
   }
   const rows = (Array.isArray(n.agent_commands) ? n.agent_commands : [])
-    .map((c: unknown) => (typeof c === 'string' ? c : c == null ? '' : JSON.stringify(c)))
+    .map(commandEntryText)
     .filter((c: string) => c.trim() !== '')
   if (rows.length === 0) {
     return { agent_commands: null, commands_concatenation_string: null }
