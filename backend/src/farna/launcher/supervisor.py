@@ -483,6 +483,131 @@ def _read_lock_holder(path: Path) -> LockHolder | None:
     )
 
 
+#: ``(requested mode, recorded holder mode)`` pairs that may COEXIST on one
+#: data dir without the requester holding the flock.
+#:
+#: The data-dir lock is the LAUNCHER single-instance guard (ADR 031 Decision 5:
+#: "two launchers cannot run against one data dir"), not a blanket mutex on
+#: every operation that merely names the dir. ``farna-control backup`` is a
+#: READER: it takes a logical ``pg_dump`` (never a copy of live ``pgdata``) and
+#: copies only launcher config files that are written atomically (``state.json``:
+#: temp file + fsync + rename), so accompanying a serving launcher is safe - and
+#: on a native install it is the ONLY way to back up at all, because the bundled
+#: PostgreSQL is a launcher child that ``farna-control stop`` tears down.
+#:
+#: Every MUTATING mode (``restore`` today, plus any future writer) stays
+#: mutually exclusive with everything, backup included: a restore rewrites the
+#: database and wipes the directory a dump is reading. The matrix is one-way on
+#: purpose - a ``backup`` HOLDER never licenses another acquirer, because a
+#: backup takes the flock exclusively whenever it can get it.
+_COEXISTING_LOCK_MODES: frozenset[tuple[str, str]] = frozenset({("backup", "serve")})
+
+#: Modes that WRITE the database / data dir and must never proceed while a
+#: coexisting reader is still dumping it. ``restore`` is the only one today; a
+#: new writer must be added here. This is checked as the mutating acquirer takes
+#: the flock, against the reader-presence registry below, so the shared reader's
+#: presence is what makes backup/restore exclusion real rather than implied.
+_MUTATING_LOCK_MODES: frozenset[str] = frozenset({"restore"})
+
+#: Sibling directory of the lock file holding one presence record per
+#: COEXISTING reader (a backup accompanying a serving launcher). A reader holds
+#: no flock, so the lock file's single holder record cannot describe it; a
+#: mutating acquire therefore consults this registry. One file per reader (never
+#: a shared append) means concurrent readers cannot race each other, and a stale
+#: record (dead or recycled PID) is pruned when the registry is inspected.
+READERS_SUFFIX = ".readers"
+
+
+def _readers_dir(lock_path: Path) -> Path:
+    return lock_path.parent / (lock_path.name + READERS_SUFFIX)
+
+
+def _write_reader_record(lock_path: Path, holder: LockHolder) -> Path:
+    """Atomically record this process's presence as a coexisting reader.
+
+    Written before the reader proceeds and removed in ``release()``; the
+    write-then-rename leaves no partial JSON for a mutating acquire to trip on.
+    """
+    directory = _readers_dir(lock_path)
+    directory.mkdir(parents=True, exist_ok=True)
+    token = f"{holder.pid}-{holder.starttime or 0}-{time.time_ns()}"
+    final = directory / f"{token}.json"
+    tmp = directory / f"{token}.tmp"
+    tmp.write_text(
+        json.dumps(
+            {
+                "pid": holder.pid,
+                "mode": holder.mode,
+                "acquired_at": holder.acquired_at,
+                "starttime": holder.starttime,
+            }
+        ),
+        encoding="utf-8",
+    )
+    tmp.replace(final)
+    return final
+
+
+def _deregister_reader(path: Path | None) -> None:
+    if path is not None:
+        with contextlib.suppress(OSError):
+            path.unlink()
+
+
+def _reader_is_live(holder: LockHolder) -> bool:
+    """A reader record is live unless its identity proves the process gone."""
+    identity = _holder_identity_matches(holder)
+    if identity is not None:
+        return identity
+    return _pid_alive(holder.pid)
+
+
+def _live_readers(lock_path: Path) -> list[LockHolder]:
+    """LIVE coexisting-reader records, pruning stale ones as a side effect.
+
+    A crashed reader leaves a record behind; without pruning it would block
+    every future restore forever. The identity token distinguishes a live
+    reader from a recycled PID, and an unparseable record is discarded.
+    """
+    directory = _readers_dir(lock_path)
+    try:
+        entries = list(directory.iterdir())
+    except OSError:
+        return []
+    live: list[LockHolder] = []
+    for entry in entries:
+        if entry.suffix == ".tmp":
+            continue
+        holder = _read_lock_holder(entry)
+        if holder is not None and _reader_is_live(holder):
+            live.append(holder)
+        else:
+            _deregister_reader(entry)
+    return live
+
+
+def _same_holder(left: LockHolder | None, right: LockHolder | None) -> bool:
+    if left is None or right is None:
+        return left is right
+    return (left.pid, left.mode, left.starttime) == (right.pid, right.mode, right.starttime)
+
+
+def _coexisting_lock_is_safe(requested_mode: str, holder: LockHolder) -> bool:
+    """May *requested_mode* proceed WITHOUT the flock while *holder* holds it?
+
+    Two conditions, both required: the ``(requested, holder)`` pair is in
+    :data:`_COEXISTING_LOCK_MODES`, and the recorded holder carries a VERIFIED
+    start-time identity that proves the live launcher it claims to be. A record
+    with no verifiable identity (legacy, or a platform with no identity
+    backend) is refused: PID liveness alone cannot tell a recycled PID apart,
+    so it never licenses a lock-free reader and the guard cannot be switched off
+    by a leftover or hand-edited record.
+    """
+    if (requested_mode, holder.mode) not in _COEXISTING_LOCK_MODES:
+        return False
+    return _holder_identity_matches(holder) is True
+
+
 class DataDirLock:
     """Exclusive OS-advisory lock over one data dir (kernel-released).
 
@@ -495,6 +620,15 @@ class DataDirLock:
     ``farna-control stop`` can verify the identity before signalling. A clean
     release truncates the holder record — a stale identity must never
     outlive the lock.
+
+    A request whose ``(mode, holder mode)`` pair is in
+    :data:`_COEXISTING_LOCK_MODES` and whose holder is PROVEN live does not
+    hold the flock at all: it proceeds alongside the serving launcher
+    (:attr:`shared_with` names it) and records its presence in the reader
+    registry (:func:`_live_readers`) so a MUTATING acquire refuses while it is
+    still reading. Its ``release()`` holds no flock, drops that in-memory
+    reference and removes its presence record, so it can never truncate or
+    disturb the serving launcher's record.
     """
 
     def __init__(self, data_dir: Path, *, mode: str = "serve") -> None:
@@ -502,6 +636,8 @@ class DataDirLock:
         self.mode = mode
         self._path = data_dir.parent / (data_dir.name + LOCK_SUFFIX)
         self._fd: int | None = None
+        self._shared_with: LockHolder | None = None
+        self._reader_path: Path | None = None
 
     @property
     def path(self) -> Path:
@@ -511,6 +647,11 @@ class DataDirLock:
     def holder(self) -> LockHolder | None:
         return _read_lock_holder(self._path)
 
+    @property
+    def shared_with(self) -> LockHolder | None:
+        """The live holder this acquirer is sharing the dir with (None = owns the flock)."""
+        return self._shared_with
+
     def acquire(self) -> None:
         """Take the exclusive lock or refuse naming the current holder."""
         if not supports_posix_file_locking():
@@ -519,6 +660,10 @@ class DataDirLock:
             raise DataDirLockError("The data-dir lock is not implemented on Windows yet (TODO(P3)); the native launcher is Linux-first (ADR 031 P1a).")
         import fcntl
 
+        # A reused object must not carry sharing/presence state from a previous
+        # acquisition into this one.
+        self._shared_with = None
+        self._reader_path = None
         self._path.parent.mkdir(parents=True, exist_ok=True)
         fd = os.open(str(self._path), os.O_RDWR | os.O_CREAT, 0o644)
         try:
@@ -527,6 +672,29 @@ class DataDirLock:
             os.close(fd)
             holder = _read_lock_holder(self._path)
             if holder is not None:
+                if _coexisting_lock_is_safe(self.mode, holder):
+                    # A reader that may accompany this holder proceeds WITHOUT
+                    # the flock: the serving launcher keeps it, so this acquirer
+                    # leaves _fd None, release() never touches the holder
+                    # record, and _shared_with names who it accompanied. Record
+                    # our presence FIRST, then re-confirm the serving holder is
+                    # still the one on disk: a mutating acquire checks the
+                    # registry under the flock, so if the launcher stopped
+                    # between the safety check and our record, the restore may
+                    # already be taking over - refuse and drop the record.
+                    reader_holder = LockHolder(
+                        pid=os.getpid(),
+                        mode=self.mode,
+                        acquired_at=time.time(),
+                        starttime=read_proc_starttime(os.getpid()),
+                    )
+                    reader_path = _write_reader_record(self._path, reader_holder)
+                    if not _same_holder(_read_lock_holder(self._path), holder):
+                        _deregister_reader(reader_path)
+                        raise DataDirLockError(f"Refusing to start: the serving launcher for data dir {self.data_dir} stopped while the (mode {self.mode!r}) acquire was starting; retry once it is running again.") from exc
+                    self._shared_with = holder
+                    self._reader_path = reader_path
+                    return
                 # A recorded holder means a launcher already owns this data
                 # dir — even when that holder is *this* process (a same-process
                 # second acquire must be refused and named, not treated as a
@@ -540,6 +708,15 @@ class DataDirLock:
                 ) from exc
             raise DataDirLockError(f"Refusing to start: data dir {self.data_dir} is locked by another process ({exc}). Another launcher may be mid-boot.") from exc
         self._fd = fd
+        if self.mode in _MUTATING_LOCK_MODES:
+            live_readers = _live_readers(self._path)
+            if live_readers:
+                # A coexisting reader holds no flock, so taking the flock does
+                # not exclude it. Refuse rather than rewrite the database and
+                # the data dir underneath a dump that is still reading them.
+                self._release_flock_after_refusal(fd)
+                names = ", ".join(f"PID {reader.pid} (mode {reader.mode!r})" for reader in live_readers)
+                raise DataDirLockError(f"Refusing to start: data dir {self.data_dir} is being read by a coexisting backup ({names}); the requested acquire (mode {self.mode!r}) is refused until it finishes.")
         holder = LockHolder(
             pid=os.getpid(),
             mode=self.mode,
@@ -565,6 +742,22 @@ class DataDirLock:
             self.release()
             raise
 
+    def _release_flock_after_refusal(self, fd: int) -> None:
+        """Drop a flock taken only to discover a mutating acquire must refuse.
+
+        No holder record was written, so this must NOT truncate the file (the
+        on-disk record may still describe a holder that released between our
+        probe and now).
+        """
+        if supports_posix_file_locking():
+            import fcntl
+
+            with contextlib.suppress(OSError):
+                fcntl.flock(fd, fcntl.LOCK_UN)
+        with contextlib.suppress(OSError):
+            os.close(fd)
+        self._fd = None
+
     def release(self) -> None:
         """Release the flock AND clear the holder record (idempotent).
 
@@ -572,8 +765,16 @@ class DataDirLock:
         holder JSON: a stale identity (PID + starttime) must never outlive
         the lock it described, otherwise ``farna-control stop`` would compare
         against a recycled PID's history forever.
+
+        A coexisting reader holds no flock (``_fd`` is None): releasing it
+        removes its reader-presence record and drops the in-memory
+        :attr:`shared_with` reference, leaving the serving launcher's on-disk
+        holder record untouched.
         """
         if self._fd is None:
+            _deregister_reader(self._reader_path)
+            self._reader_path = None
+            self._shared_with = None
             return
         if supports_posix_file_locking():
             import fcntl
