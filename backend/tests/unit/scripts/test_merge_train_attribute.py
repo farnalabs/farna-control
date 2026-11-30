@@ -125,6 +125,66 @@ def test_real_main_red_incident_shape_is_not_attributed_to_unrelated_prs() -> No
     assert result.mode == "main-red"
 
 
+def test_empty_pr_files_map_is_unattributed_not_main_red() -> None:
+    """No PR evidence at all cannot mean main is red.
+
+    The triage step writes ``{}`` when it could not gather any admitted PR's
+    files; an unmatched failure path must then keep the whole-batch fallback
+    (``unattributed``), never blame-main (``main-red``) and fail the job.
+    """
+    log = "backend/src/farna/api/routes/library.py:3642: error: Name is not defined\n"
+    result = attribute.attribute_failure(log, {})
+
+    assert not result.attributed_prs
+    assert result.failure_paths == ("backend/src/farna/api/routes/library.py",)
+    assert result.evidence_complete is False
+    assert result.mode == "unattributed"
+
+
+def test_incomplete_pr_files_map_is_unattributed_not_main_red() -> None:
+    """A failed ``pulls/<n>/files`` fetch is written as an empty file list.
+
+    With one admitted PR's files missing, an unmatched failure cannot be proven
+    to belong to main, so the whole-batch fallback (``unattributed``) must win
+    over ``main-red``.
+    """
+    log = "backend/src/farna/api/routes/library.py:3642: error: Name is not defined\n"
+    pr_files = {LIBRARY_PR: [], README_PR: ["README.md"]}
+    result = attribute.attribute_failure(log, pr_files)
+
+    assert not result.attributed_prs
+    assert result.failure_paths == ("backend/src/farna/api/routes/library.py",)
+    assert result.evidence_complete is False
+    assert result.mode == "unattributed"
+
+
+def test_a_match_with_incomplete_evidence_still_forces_the_whole_batch_fallback() -> None:
+    """Even a matched PR cannot narrow the batch while a sibling is unfetched.
+
+    Attributing only the matched PR would silently leave out the PR whose files
+    we never saw, which might share the failing file; hold the whole batch.
+    """
+    log = "backend/src/farna/api/routes/library.py:3642: error: Name is not defined\n"
+    pr_files = {
+        LIBRARY_PR: ["backend/src/farna/api/routes/library.py"],
+        README_PR: [],
+    }
+    result = attribute.attribute_failure(log, pr_files)
+
+    assert result.attributed_prs == (LIBRARY_PR,)
+    assert result.evidence_complete is False
+    assert result.mode == "unattributed"
+
+
+def test_complete_evidence_with_no_match_is_main_red() -> None:
+    """The main-red mode survives only when every PR's files were fetched."""
+    log = "backend/src/farna/core/trigger_engine.py:88: error: Incompatible return value type\n"
+    result = attribute.attribute_failure(log, PR_FILES)
+
+    assert result.evidence_complete is True
+    assert result.mode == "main-red"
+
+
 def test_relative_backend_prefix_normalises_on_both_sides() -> None:
     """The log says ``src/...``; the PR file list says ``backend/src/...``."""
     log = "src/farna/api/routes/library.py:3642: error: Name is not defined\n"

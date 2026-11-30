@@ -630,6 +630,10 @@ jobs:
       #     helper, or a failure path on main), every admitted PR is held - the
       #     previous behaviour, which is the safe fallback. The Branch Fixer gets
       #     the same set that was labelled, so it repairs what is at fault.
+      #   * when any admitted PR's changed-file fetch fails, the evidence is
+      #     incomplete: an unmatched failure path cannot be proven to belong to
+      #     main, so the whole-batch fallback wins and `main-red` is never
+      #     inferred from evidence we do not hold.
       #
       # The whole batch stays held (nothing merged) either way; only the set that
       # carries the label and the fixer dispatch narrows.
@@ -700,11 +704,16 @@ jobs:
             echo "::warning::Could not list this run's jobs; attribution sees only the failed-step tail."
           fi
           : > "$PR_FILES_NDJSON"
+          # A failed `pulls/<n>/files` fetch leaves an empty file list for that
+          # PR. Track it so the degraded evidence can never be read as "the
+          # failure belongs to main" (see the override after the helper call).
+          FILE_FETCH_FAILED="false"
           for NUM in $ADMITTED; do
             FILES=""
             if ! FILES=$(gh api "repos/${{ github.repository }}/pulls/$NUM/files?per_page=100" --paginate --jq '.[].filename' 2>/dev/null); then
               echo "::warning::Could not list the changed files of PR #$NUM; it cannot be attributed this pass."
               FILES=""
+              FILE_FETCH_FAILED="true"
             fi
             printf '%s\n' "$FILES" | jq -R -s --argjson n "$NUM" '{($n|tostring): (split("\n") | map(select(length > 0)))}' >> "$PR_FILES_NDJSON"
           done
@@ -735,6 +744,15 @@ jobs:
             fi
           else
             echo "::warning::The attribution helper could not analyse the failing logs; falling back to holding every admitted PR."
+          fi
+          # Incomplete PR evidence (a failed file fetch above, or an empty map)
+          # can never prove that an unmatched failure belongs to main, so force
+          # the safe whole-batch fallback even if the helper reached `main-red`
+          # from the partial map it was given.
+          if [ "$FILE_FETCH_FAILED" = "true" ]; then
+            echo "::warning::At least one admitted PR's changed-file fetch failed; treating the attribution as incomplete and holding the whole batch (a failure we cannot locate is never assumed to be main's)."
+            ATTR_MODE="unattributed"
+            TARGETS="$ADMITTED"
           fi
           ATTR_PATHS=$(jq -r '(.failure_paths // []) | join(", ")' "$ATTR_JSON" 2>/dev/null || true)
           ATTR_SHAPES=$(jq -r '(.shapes // []) | join(", ")' "$ATTR_JSON" 2>/dev/null || true)
@@ -1070,7 +1088,7 @@ jobs:
               CLEAN|HAS_HOOKS|UNSTABLE)
                 echo "  PR #${NUM}: mergeStateStatus $MERGE_STATE - proceeding to merge" ;;
               *)
-                echo "::warning::PR #${NUM}: mergeStateStatus is '${MERGE_STATE:-unknown}' after waiting up to 30s for GitHub to recompute mergeability - attempting the merge anyway (the merge itself is the authority)." ;;
+                echo "::warning::PR #${NUM}: mergeStateStatus is '${MERGE_STATE:-unknown}' after waiting up to ~25s for GitHub to recompute mergeability - attempting the merge anyway (the merge itself is the authority)." ;;
             esac
 
             if GH_TOKEN="$MERGE_TOKEN" gh pr merge --squash "$NUM" 2>&1; then

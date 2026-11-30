@@ -1034,6 +1034,42 @@ def test_failed_train_triage_never_penalises_a_batch_for_a_main_failure() -> Non
     assert not violations, "merge-queue.yml penalises a batch for a failure that belongs to main (FAR-2943):\n" + "\n".join(violations)
 
 
+def test_failed_train_triage_never_infers_main_red_from_incomplete_evidence() -> None:
+    """A missing PR file list must not be read as "the failure belongs to main".
+
+    The triage writes an empty file list for a PR whose ``pulls/<n>/files``
+    fetch failed. Treating that as ``main-red`` would blame nobody, dispatch no
+    fixer and fail the job - the opposite of the safe whole-batch fallback.
+    The step must track the failed fetch and force ``unattributed`` regardless
+    of what the helper inferred from the partial map.
+    """
+    steps = _merge_job_steps()
+    triage = _merge_step_named(steps, TRIAGE_FAILURE_STEP_NAME)
+    run = triage.get("run") or ""
+    violations: list[str] = []
+    if 'FILE_FETCH_FAILED="true"' not in run:
+        violations.append(f"  {TRIAGE_FAILURE_STEP_NAME!r}: does not record a failed changed-file fetch")
+    if 'if [ "$FILE_FETCH_FAILED" = "true" ]; then' not in run:
+        violations.append(f"  {TRIAGE_FAILURE_STEP_NAME!r}: never checks the failed-fetch flag, so incomplete evidence can still reach main-red")
+    if "treating the attribution as incomplete" not in run:
+        violations.append(f"  {TRIAGE_FAILURE_STEP_NAME!r}: does not say why it fell back to the whole batch on incomplete evidence")
+    if "::warning::At least one admitted PR's changed-file fetch failed" not in run:
+        violations.append(f"  {TRIAGE_FAILURE_STEP_NAME!r}: incomplete evidence is not surfaced as a warning")
+
+    if not violations:
+        override_index = run.index('if [ "$FILE_FETCH_FAILED" = "true" ]; then')
+        helper_index = run.index('if [ -f "$ATTR_HELPER" ]')
+        override_body = run[override_index:]
+        if helper_index > override_index:
+            violations.append(f"  {TRIAGE_FAILURE_STEP_NAME!r}: the incomplete-evidence override runs before the helper, so the helper can still set main-red afterwards")
+        if 'ATTR_MODE="unattributed"' not in override_body:
+            violations.append(f"  {TRIAGE_FAILURE_STEP_NAME!r}: the incomplete-evidence override does not force unattributed")
+        if 'TARGETS="$ADMITTED"' not in override_body:
+            violations.append(f"  {TRIAGE_FAILURE_STEP_NAME!r}: the incomplete-evidence override does not restore the whole-batch target set")
+
+    assert not violations, "merge-queue.yml can infer main-red from incomplete PR evidence (FAR-2943):\n" + "\n".join(violations)
+
+
 def test_landing_integrity_tree_proof_certifies_the_landed_tree() -> None:
     """The landed main tree must be proven equal to the validated train tree.
 

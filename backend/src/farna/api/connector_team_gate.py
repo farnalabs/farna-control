@@ -6,9 +6,15 @@ logic — it never raises an HTTP error. Every graph-write route that persists
 connector bindings must convert that outcome into the SAME named 409
 ``connector_team_mismatch`` inside its own transaction (FAR-1515 MAJOR 4), so
 the refusal rolls the whole write back instead of leaving half-created
-entities. This module is the one HTTP-level wrapper those routes delegate to,
-so the conversion cannot drift between them; a widening applied here reaches
-every caller at once.
+entities. This module is the single HTTP-level wrapper every one of those
+routes delegates to — pipeline graph saves
+(``routes.pipelines._enforce_connector_team_bindings``), trigger connector
+scope (``routes.triggers._validate_connector_instance_team_scope``), and the
+library/template import gates (``routes.library``, ``routes.templates``) — so
+the conversion cannot drift between them; a widening applied here reaches every
+caller at once. (The MCP graph-write tool maps the same outcome to its own dict
+result and the connector-visibility downgrade recomputes its own mismatches, so
+neither inlines this HTTP conversion.)
 
 Only the team-PRIVATE direction is refused: a ``visibility: team`` connector
 may only bind to a pipeline owned by the same team. An org-visibility connector

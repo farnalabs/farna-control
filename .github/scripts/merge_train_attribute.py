@@ -31,9 +31,11 @@ different facts with different safe responses:
   belongs on ``main``, not in this batch (2026-11-30: main was red, batches
   kept failing, and each failure labelled the whole batch - including the PRs
   that fix main - until the queue deadlocked on its own cool-down labels).
-* ``unattributed`` - nothing could be parsed. A failure we cannot locate must
-  NOT be assumed to be main's, so the caller keeps the safe whole-batch
-  fallback.
+* ``unattributed`` - nothing could be parsed, OR the PR evidence is incomplete
+  (no PR file map at all, or any admitted PR's file list could not be fetched
+  and so is empty). A failure we cannot locate must NOT be assumed to be main's,
+  so an incomplete evidence map forces the caller's safe whole-batch fallback
+  rather than ``main-red``.
 
 Recognised failure shapes
 =========================
@@ -141,6 +143,11 @@ class Attribution:
     shapes: tuple[str, ...] = ()
     matched: Mapping[int, tuple[str, ...]] = field(default_factory=dict)
     file_prs: Mapping[str, tuple[int, ...]] = field(default_factory=dict)
+    #: False when the PR evidence cannot rule out a match: an empty PR-file map
+    #: (no PRs), or any PR whose changed-file list is empty because its
+    #: ``pulls/<n>/files`` fetch failed. In that case "no matched PR" must be
+    #: read as "we cannot locate it" (``unattributed``), never as ``main-red``.
+    evidence_complete: bool = True
 
     @property
     def attributed(self) -> bool:
@@ -152,10 +159,15 @@ class Attribution:
 
         Parse-result emptiness is checked FIRST: an empty failure-path set means
         we could not locate the failure at all (``unattributed``), which must
-        never be read as "main is red". Only a parsed-but-unmatched failure set
-        is ``main-red``.
+        never be read as "main is red". Incomplete PR evidence is checked next:
+        when we do not hold every admitted PR's file list, an unmatched failure
+        path cannot be proven to belong to ``main``, so it is ``unattributed``
+        too. Only a parsed, unmatched failure set with COMPLETE evidence is
+        ``main-red``.
         """
         if not self.failure_paths:
+            return "unattributed"
+        if not self.evidence_complete:
             return "unattributed"
         if not self.attributed_prs:
             return "main-red"
@@ -169,6 +181,7 @@ class Attribution:
             "matched": {str(pr): list(paths) for pr, paths in self.matched.items()},
             "file_prs": {path: list(prs) for path, prs in self.file_prs.items()},
             "attributed": self.attributed,
+            "evidence_complete": self.evidence_complete,
             "mode": self.mode,
         }
 
@@ -239,8 +252,10 @@ def attribute_failure(
 
     ``pr_files`` maps a PR number to its changed filenames (as ``gh api
     .../pulls/<n>/files`` reports them). A PR is attributed when at least one
-    parsed failure path names one of its changed files. This is a pure function:
-    no I/O, no subprocess.
+    parsed failure path names one of its changed files. An empty PR-file map, or
+    any PR with an empty file list (a failed fetch), marks the evidence
+    incomplete, so a parsed-but-unmatched failure becomes ``unattributed``
+    rather than ``main-red``. This is a pure function: no I/O, no subprocess.
     """
     failure_paths, shapes = extract_failure_paths(log_text)
     files_by_pr: dict[int, list[str]] = {}
@@ -250,6 +265,12 @@ def attribute_failure(
         except (TypeError, ValueError):
             continue
         files_by_pr[number] = _as_files(files)
+
+    # The evidence is complete only when we hold a non-empty file list for every
+    # PR we can see. An empty map means no PR evidence at all, and an empty list
+    # is what the triage step writes when `pulls/<n>/files` failed for that PR -
+    # neither can prove an unmatched failure path belongs to `main`.
+    evidence_complete = bool(files_by_pr) and all(files for files in files_by_pr.values())
 
     matched: dict[int, tuple[str, ...]] = {}
     file_prs: dict[str, set[int]] = {}
@@ -269,6 +290,7 @@ def attribute_failure(
         shapes=tuple(shapes),
         matched=matched,
         file_prs={path: tuple(sorted(prs)) for path, prs in file_prs.items() if prs},
+        evidence_complete=evidence_complete,
     )
 
 
