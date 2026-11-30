@@ -530,6 +530,44 @@ class TestExpandCompositesInGraph:
         edge = next(e for e in out_edges if e["id"] == "e1")
         assert edge["on_failure_target"] == str(ghost)
 
+    async def test_on_failure_target_to_composite_with_no_entry_nodes_unchanged(self) -> None:
+        """A compensation target whose composite has no entry nodes is left unchanged."""
+        template_id = uuid.uuid4()
+        template = _orm_template(
+            template_id,
+            [
+                {"id": "n1", "node_type": "agent"},
+                {"id": "n2", "node_type": "agent"},
+            ],
+            edges=[
+                {"id": "c1", "source": "n1", "target": "n2", "type": "normal"},
+                {"id": "c2", "source": "n2", "target": "n1", "type": "normal"},
+            ],
+        )
+        session = _session_returns(template)
+        composite_id = uuid.uuid4()
+        leaf = uuid.uuid4()
+        nodes = [
+            {"id": str(leaf), "node_type": "agent"},
+            _composite_node(composite_id, template_id),
+        ]
+        edges = [
+            {
+                "id": "e1",
+                "source": str(leaf),
+                "target": str(leaf),
+                "type": "normal",
+                "on_failure_target": str(composite_id),
+            },
+        ]
+        out_nodes, out_edges, _ = await expand_composites_in_graph(session, None, nodes, edges)
+
+        assert any(n.get("_composite_parent_id") == str(composite_id) for n in out_nodes)
+        edge = next(e for e in out_edges if e["id"] == "e1")
+        assert edge["source"] == str(leaf)
+        assert edge["target"] == str(leaf)
+        assert edge["on_failure_target"] == str(composite_id)
+
 
 class TestCompositeExpanderErrorPaths:
     async def test_composite_node_missing_composite_ref_raises(self) -> None:
