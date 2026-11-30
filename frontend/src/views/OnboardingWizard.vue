@@ -572,7 +572,11 @@
 
         <!-- Complete: the real run record, the gate result, and what happens next. -->
         <div v-else-if="firstRunPhase === 'done'" class="space-y-4" data-testid="onboarding-wizard-first-run-result">
-          <div class="rounded-lg bg-success/10 p-4 text-sm text-success-text" aria-live="polite">
+          <div
+            class="rounded-lg p-4 text-sm"
+            :class="firstRunSucceeded ? 'bg-success/10 text-success-text' : 'border border-warning/30 bg-warning/10 text-warning-text'"
+            aria-live="polite"
+          >
             <p class="font-medium">{{ $t('views.OnboardingWizard.first_run_done_title') }}</p>
             <p class="mt-1">{{ $t('views.OnboardingWizard.first_run_done_body') }}</p>
           </div>
@@ -1171,6 +1175,10 @@ const firstRunTokenCount = computed<number | null>(() => {
 
 const firstRunHasUsage = computed(
   () => firstRunCostUsd.value !== null || firstRunTokenCount.value !== null,
+)
+
+const firstRunSucceeded = computed(
+  () => firstRunRunRecord.value?.status === 'complete',
 )
 
 function firstRunTextFromValue(value: unknown): string {
