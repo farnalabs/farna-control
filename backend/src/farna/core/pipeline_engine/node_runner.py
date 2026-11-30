@@ -141,6 +141,7 @@ from farna.core.pipeline_engine.input_truncation import truncate_input
 from farna.core.pipeline_engine.jmespath_eval import (
     compile_jmespath,
     evaluate_jmespath_condition,
+    evaluate_jmespath_result,
 )
 from farna.core.pipeline_engine.llm_judge import (
     invoke_backend,
@@ -6229,11 +6230,10 @@ def _hitl_review_condition_evaluate(review_id: str, condition_expr: str | None, 
     if not condition_expr:
         return None, None
     try:
-        compiled = compile_jmespath(condition_expr)
+        result = evaluate_jmespath_result(state, condition_expr)
     except ValueError:
         _log.exception("hitl_review.invalid_condition", extra={"condition": condition_expr})
         raise ValueError(f"Invalid HITL gate condition expression: {condition_expr}") from None
-    result = compiled.search(state)
     if not bool(result):
         # Condition falsy — skip the gate entirely. Preserve the raw result
         # in the artifact (mirrors the pre-refactor behaviour).
