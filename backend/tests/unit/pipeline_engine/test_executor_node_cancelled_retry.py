@@ -868,6 +868,104 @@ async def test_execute_caps_deterministic_no_output_at_two_attempts():
     assert run_failed[0][1]["error"] == "sandbox.no_output_json"
 
 
+def _transient_no_output_failure(*, partial_step: bool, budget_fraction: float) -> Any:
+    """A no-output failure carrying the FAR-2929 raw transient signal."""
+    from farna.core.pipeline_engine.node_runner import SandboxNodeFailedError
+    from farna.core.pipeline_engine.retry_policy import NO_OUTPUT_TRANSIENT_SIGNAL_ATTR
+
+    exc = SandboxNodeFailedError("agent produced no output", node_id="node-a")
+    setattr(exc, NO_OUTPUT_TRANSIENT_SIGNAL_ATTR, {"partial_step": partial_step, "budget_fraction": budget_fraction})
+    return exc
+
+
+async def test_execute_grants_a_third_attempt_for_a_transient_no_output():
+    """FAR-2929: a no-output death that ended EARLY with a completed step is
+    transient, so attempt 2 must requeue for a third execution (the registry's
+    deterministic cap of two does not bind)."""
+    from farna.core.pipeline_engine.node_runner import SandboxNodeFailedError
+
+    run = _make_run(claim_count=2, node_attempt_count=2, claim_token="tok-claim-abc")
+    snapshot = _make_snapshot()
+    statements: list[str] = []
+    session = _make_session(snapshot, statements=statements)
+    factory = _make_session_factory(session)
+    compiled = _mock_compiled_raising(_transient_no_output_failure(partial_step=True, budget_fraction=0.04))
+    registry = _mock_registry()
+    settings = MagicMock(saq_run_retries=5)
+
+    with (
+        patch("farna.core.pipeline_engine.executor.async_sessionmaker", return_value=factory),
+        patch("farna.core.pipeline_engine.executor.get_run", return_value=run),
+        patch("farna.core.pipeline_engine.executor.update_run_status", new=AsyncMock()),
+        patch("farna.core.pipeline_engine.executor.finalize_cost", new=AsyncMock()) as mock_finalize,
+        patch("farna.core.pipeline_engine.executor.set_rls_org"),
+        patch("farna.core.pipeline_engine.executor.set_rls_execution_context"),
+        patch("farna.core.pipeline_engine.executor.get_or_compile", return_value=compiled),
+        patch("farna.core.pipeline_engine.executor.get_registry", return_value=registry),
+        patch("farna.core.pipeline_engine.executor.GraphValidator", new=_mock_graph_validator()),
+        patch.object(PipelineExecutor, "_check_capacity", _bypass_capacity),
+        patch("farna.settings.get_settings", return_value=settings),
+    ):
+        executor = PipelineExecutor(MagicMock())
+        with pytest.raises(SandboxNodeFailedError):
+            await executor.execute(run_id=run.id, org_id=uuid.uuid4(), input_payload={}, claim_token="tok-claim-abc")
+
+    # Attempt 3 was granted: fenced pending-reset, no terminal finalize.
+    reset_stmt = next(s for s in statements if "status='pending'" in s)
+    assert "claim_token=:tok" in reset_stmt
+    mock_finalize.assert_not_awaited()
+
+
+async def test_execute_caps_a_full_budget_no_output_at_two_attempts():
+    """FAR-2929: a no-output death that consumed the node budget (even with a
+    step) is deterministic — attempt 2 terminalises and the detail says WHY."""
+    run = _make_run(claim_count=2, node_attempt_count=2, claim_token="tok-claim-abc")
+    final_run = _make_run(
+        run_id=run.id,
+        status="failed",
+        claim_count=2,
+        node_attempt_count=2,
+        claim_token="tok-claim-abc",
+    )
+    snapshot = _make_snapshot()
+    statements: list[str] = []
+    session = _make_session(snapshot, statements=statements)
+    factory = _make_session_factory(session)
+    compiled = _mock_compiled_raising(_transient_no_output_failure(partial_step=True, budget_fraction=0.97))
+    registry = _mock_registry()
+    broker = registry.get_or_create.return_value
+    settings = MagicMock(saq_run_retries=5)
+
+    with (
+        patch("farna.core.pipeline_engine.executor.async_sessionmaker", return_value=factory),
+        patch("farna.core.pipeline_engine.executor.get_run", return_value=final_run),
+        patch("farna.core.pipeline_engine.executor.update_run_status", new=AsyncMock()),
+        patch("farna.core.pipeline_engine.executor.finalize_cost", new=AsyncMock()) as mock_finalize,
+        patch("farna.core.pipeline_engine.executor.set_rls_org"),
+        patch("farna.core.pipeline_engine.executor.set_rls_execution_context"),
+        patch("farna.core.pipeline_engine.executor.get_or_compile", return_value=compiled),
+        patch("farna.core.pipeline_engine.executor.get_registry", return_value=registry),
+        patch("farna.core.pipeline_engine.executor.GraphValidator", new=_mock_graph_validator()),
+        patch.object(PipelineExecutor, "_check_capacity", _bypass_capacity),
+        patch("farna.settings.get_settings", return_value=settings),
+    ):
+        executor = PipelineExecutor(MagicMock())
+        result = await executor.execute(run_id=run.id, org_id=uuid.uuid4(), input_payload={}, claim_token="tok-claim-abc")
+
+    assert result is final_run
+    assert not any("status='pending'" in s for s in statements)
+    call = mock_finalize.await_args
+    assert call is not None
+    assert call.kwargs.get("error_code") == "sandbox.no_output_json"
+    detail = call.kwargs["error_detail"]
+    assert "capped at 2 attempt(s)" in detail
+    assert "consumed 97% of its node budget" in detail
+    assert "deterministic" in detail
+    run_failed = [c.args for c in broker.publish.call_args_list if c.args and c.args[0] == "run_failed"]
+    assert run_failed
+    assert run_failed[0][1]["error"] == "sandbox.no_output_json"
+
+
 async def test_execute_uncapped_sandbox_class_keeps_its_full_budget():
     """CONTROL (FAR-2562 constraint): a transient sandbox class with no registry
     cap still retries to its existing budget — here attempt 5 of 5 is granted,
