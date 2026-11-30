@@ -1,97 +1,45 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
-import { mount, flushPromises } from '@vue/test-utils'
-import { createRouter, createWebHistory } from 'vue-router'
-import { createPinia, setActivePinia } from 'pinia'
+import { flushPromises } from '@vue/test-utils'
 
-const useApiFns = vi.hoisted(() => ({
-  get: vi.fn(),
-  post: vi.fn(),
-}))
+vi.mock('../composables/useDataFetch', async () =>
+  (await import('./helpers/pipelineEditorViewApi')).useDataFetchMock(),
+)
 
-vi.mock('../composables/useDataFetch', async () => {
-  const { ref } = await import('vue')
-  return {
-    useDataFetch: () => ({
-      loading: ref(false),
-      error: ref(null),
-      data: ref(undefined),
-      fetched: ref(true),
-      load: async () => {},
-    }),
-  }
-})
+vi.mock('../composables/useApi', async () =>
+  (await import('./helpers/pipelineEditorViewApi')).useApiMock(),
+)
 
-vi.mock('../composables/useApi', () => ({
-  useApi: () => useApiFns,
-}))
+vi.mock('../lib/api/client', async () =>
+  (await import('./helpers/pipelineEditorViewApi')).apiClientMock({
+    routes: [
+      {
+        match: '/snapshots/',
+        respond: () =>
+          Promise.resolve({
+            data: { id: 'snap-1', graph_json: { nodes: [], edges: [] } },
+            error: undefined,
+          }),
+      },
+      {
+        match: '/api/v1/connectors',
+        respond: () =>
+          Promise.resolve({
+            data: { items: [{ id: 'conn-1', name: 'GitHub Org', connector_type_id: 'github' }] },
+            error: undefined,
+          }),
+      },
+    ],
+  }),
+)
 
-vi.mock('../lib/api/client', () => {
-  const get = (url: string) => {
-    if (url.includes('/pipelines/{pipeline_id}/graph')) {
-      return Promise.resolve({ data: { nodes: [], edges: [] }, error: undefined })
-    }
-    if (url.includes('/snapshots/')) {
-      return Promise.resolve({
-        data: { id: 'snap-1', graph_json: { nodes: [], edges: [] } },
-        error: undefined,
-      })
-    }
-    if (url.includes('/api/v1/pipelines/{pipeline_id}')) {
-      return Promise.resolve({ data: { id: 'test-pipeline-id', name: 'Test Pipeline' }, error: undefined })
-    }
-    if (url.includes('/api/v1/connectors')) {
-      return Promise.resolve({
-        data: { items: [{ id: 'conn-1', name: 'GitHub Org', connector_type_id: 'github' }] },
-        error: undefined,
-      })
-    }
-    return Promise.resolve({ data: { items: [] }, error: undefined })
-  }
-  return {
-    api: {
-      GET: vi.fn(get),
-      POST: vi.fn().mockResolvedValue({ data: {}, error: undefined }),
-      PATCH: vi.fn().mockResolvedValue({ data: {}, error: undefined }),
-      PUT: vi.fn().mockResolvedValue({ data: {}, error: undefined }),
-      DELETE: vi.fn().mockResolvedValue({ data: {}, error: undefined }),
-    },
-    getAccessToken: vi.fn().mockReturnValue(`h.${btoa(JSON.stringify({ org_role: 'operator' }))}.s`),
-  }
-})
-
-import PipelineEditorView from '../views/PipelineEditorView.vue'
-import { usePlanStore } from '../stores/planStore'
-
-const router = createRouter({
-  history: createWebHistory(),
-  routes: [
-    { path: '/pipelines/:id/editor', name: 'pipeline-editor', component: PipelineEditorView },
-    { path: '/runs/:id', name: 'run-detail', component: { template: '<div />' } },
-    { path: '/library', name: 'library', component: { template: '<div />' } },
-  ],
-})
+import { useApiFns } from './helpers/pipelineEditorViewApi'
+import { mountPipelineEditor, setPipelineEditorRoute } from './helpers/pipelineEditorViewHarness'
 
 function mountEditor() {
-  const pinia = createPinia()
-  setActivePinia(pinia)
-  const store = usePlanStore()
-  store.currentTier = 'team'
-  store.features = { pipeline_delete: true }
-  return mount(PipelineEditorView, {
-    global: {
-      plugins: [pinia, router],
-      stubs: {
-        VueFlow: { template: '<div><slot /></div>' },
-        Background: true,
-        Controls: true,
-      },
-    },
-  })
+  return mountPipelineEditor()
 }
 
 async function mountReady() {
-  router.push('/pipelines/test-pipeline-id/editor')
-  await router.isReady()
   const wrapper = mountEditor()
   await flushPromises()
   const vm = wrapper.vm as any
@@ -99,14 +47,8 @@ async function mountReady() {
   return { wrapper, vm }
 }
 
-beforeEach(async () => {
-  const { useRoute } = await import('vue-router')
-  const route = (useRoute as unknown as () => {
-    params: Record<string, string>
-    query: Record<string, string>
-  })()
-  route.params = { id: 'test-pipeline-id' }
-  route.query = {}
+beforeEach(() => {
+  setPipelineEditorRoute()
   vi.clearAllMocks()
   useApiFns.get.mockReset()
   useApiFns.post.mockReset()

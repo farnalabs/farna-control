@@ -167,6 +167,7 @@
             <Input
               v-model="editForm.url"
               type="url"
+              :aria-label="$t('components.TeamNotificationEndpoints.url')"
               data-testid="team-notif-edit-url"
               class="w-full rounded-lg border border-input bg-background px-3 py-2 text-sm"
               placeholder="https://example.com/webhook"
@@ -223,6 +224,7 @@
             <Input
               v-model="editForm.description"
               type="text"
+              :aria-label="$t('components.TeamNotificationEndpoints.description')"
               data-testid="team-notif-edit-description"
               class="w-full rounded-lg border border-input bg-background px-3 py-2 text-sm"
             />
@@ -258,6 +260,7 @@
           <Input
             v-model="addForm.url"
             type="url"
+            :aria-label="$t('components.TeamNotificationEndpoints.url')"
             data-testid="team-notif-add-url"
             class="w-full rounded-lg border border-input bg-background px-3 py-2 text-sm"
             placeholder="https://example.com/webhook"
@@ -311,6 +314,7 @@
           <Input
             v-model="addForm.description"
             type="text"
+            :aria-label="$t('components.TeamNotificationEndpoints.description')"
             data-testid="team-notif-add-description"
             class="w-full rounded-lg border border-input bg-background px-3 py-2 text-sm"
           />

@@ -91,10 +91,24 @@ import argparse
 import json
 import re
 import sys
+import tempfile
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
+
+
+def _system_temp_marker() -> str:
+    """Posix form of the system temp root, used only to DROP log paths.
+
+    A failure location under the temp dir is never a repo file an admitted PR can
+    change, so it is filtered before matching. The root is derived from
+    ``tempfile.gettempdir()`` rather than a hard-coded world-writable literal:
+    nothing is ever written here, and deriving it keeps the marker honest about
+    the actual temp root.
+    """
+    return tempfile.gettempdir().replace("\\", "/").rstrip("/") + "/"
+
 
 #: File extensions a failure location may carry. Kept explicit so a URL or a
 #: free-text sentence cannot masquerade as a path.
@@ -130,13 +144,50 @@ _NON_REPO_MARKERS = (
     "node_modules/",
     "/usr/",
     "/opt/",
-    "/tmp/",  # noqa: S108 - a path MATCH marker, not a tempfile location
+    _system_temp_marker(),
     ".venv/",
     "/proc/",
 )
 
 #: Hard bound on parsed paths so a pathological log cannot blow up memory/time.
 _MAX_PATHS = 200
+
+#: The repository root, used to contain CLI-supplied input reads (S8707).
+_REPO_ROOT = Path(__file__).resolve().parents[2]
+
+
+def _allowed_input_roots() -> tuple[Path, ...]:
+    """Roots a CLI-supplied input file may live under.
+
+    Feedback loops pass repo-relative files; CI writes its log/PR-file scratch
+    to the system temp dir. Both are fixed, known roots, so containing the read
+    to them rejects a ``..`` or absolute escape without breaking legitimate use.
+    """
+    return (_REPO_ROOT, Path(tempfile.gettempdir()).resolve())
+
+
+def _is_within(root: Path, resolved: Path) -> bool:
+    try:
+        resolved.relative_to(root)
+        return True
+    except ValueError:
+        return False
+
+
+def _safe_input_path(raw: str | Path, label: str) -> Path:
+    """Resolve ``raw`` and require it stays inside a permitted input root.
+
+    Fails closed (raises ``ValueError``) on any path that resolves outside the
+    repo root and the system temp dir - an absolute escape or a ``..`` traversal.
+    The check runs on the fully resolved path, so a symlink pointing outside an
+    allowed directory cannot smuggle a read through it.
+    """
+    resolved = Path(raw).expanduser().resolve()
+    roots = _allowed_input_roots()
+    if not any(_is_within(root, resolved) for root in roots):
+        permitted = ", ".join(str(root) for root in roots)
+        raise ValueError(f"{label} {str(raw)!r} resolves outside the permitted roots ({permitted})")
+    return resolved
 
 
 @dataclass(frozen=True)
@@ -300,9 +351,10 @@ def attribute_failure(
 
 
 def _load_pr_files(path: Path) -> dict[int | str, Sequence[str]]:
-    data = json.loads(path.read_text(encoding="utf-8"))
+    safe = _safe_input_path(path, "--pr-files")
+    data = json.loads(safe.read_text(encoding="utf-8"))
     if not isinstance(data, dict):
-        raise ValueError(f"{path} must hold a JSON object mapping PR number -> changed files")
+        raise ValueError(f"{safe} must hold a JSON object mapping PR number -> changed files")
     return data
 
 
@@ -313,7 +365,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     try:
-        log_text = sys.stdin.read() if args.log_file == "-" else Path(args.log_file).read_text(encoding="utf-8", errors="replace")
+        log_text = sys.stdin.read() if args.log_file == "-" else _safe_input_path(args.log_file, "--log-file").read_text(encoding="utf-8", errors="replace")
         pr_files = _load_pr_files(Path(args.pr_files))
     except (OSError, ValueError) as exc:
         print(f"::error::merge_train_attribute: {exc}", file=sys.stderr)

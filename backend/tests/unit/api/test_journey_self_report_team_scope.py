@@ -67,10 +67,10 @@ def _map(owner_team_id: uuid.UUID | None) -> SimpleNamespace:
 
 
 def _session() -> AsyncMock:
-    # Build through the shared helper so the double expresses the whole
-    # AsyncSession contract (sync begin() returning an async context manager,
-    # sync add/expunge, a concrete execute result) rather than a bare AsyncMock
-    # whose children leak never-awaited coroutines.
+    # A shared helper double is driven by arbitrary production code the test
+    # cannot see, so it must express the whole synchronous AsyncSession contract
+    # (``begin()`` as an async context manager included). Build it through the
+    # sanctioned helper rather than hand-rolling the transaction stub.
     return configure_mock_session(AsyncMock(), allow_empty_execute=True)
 
 

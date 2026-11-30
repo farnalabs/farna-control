@@ -1073,6 +1073,8 @@ import { api } from '../lib/api/client'
 import type { components } from '../lib/api/client'
 import { useCurrentUser } from '../composables/useCurrentUser'
 import { useRunSurfacePermissions } from '../composables/useRunSurfacePermissions'
+import { useGithubWorkItems, type RunPrContext, type WorkItemRef } from '../composables/useGithubWorkItems'
+import { useRunNodeEntries, type NodeEntry, type NodeTokenUsage } from '../composables/useRunNodeEntries'
 import { useApi } from '../composables/useApi'
 import BaseCard from '../components/ui/BaseCard.vue'
 import CardHeader from '../components/ui/CardHeader.vue'
@@ -1134,28 +1136,6 @@ type RunResponse = components['schemas']['RunResponse'] & {
 }
 type RunIOResponse = components['schemas']['RunIOResponse']
 
-interface NodeTokenUsage {
-  input_tokens?: number
-  output_tokens?: number
-  total_tokens?: number
-  cost_usd?: number
-  model_cost_display_usd?: number
-  // FAR-1780: the declared model cost the agent itself reported is stamped
-  // "reported" at build time and persisted through node_token_usage. The
-  // union's provenance serializes as a PER-DATUM map over the folded union
-  // keys ({"model_cost_usd": "reported", "reported_input_tokens":
-  // "reported", ...}); runs before that change carry no field — the badge is
-  // simply absent for them.
-  provenance?: string | Record<string, string>
-}
-
-interface WorkItemRef {
-  kind?: string
-  ref?: string
-  source?: string
-  status?: string | null
-}
-
 interface ChildRunRef {
   run_id: string
   run_number?: number | null
@@ -1200,30 +1180,6 @@ interface CostBreakdownEntry {
   // field are pre-provenance runs and render no badge.
   provenance?: string
   billable?: boolean
-}
-
-interface NodeEntry {
-  name: string
-  status: string
-  duration: string
-  inputTokens: number | null
-  outputTokens: number | null
-  cost: number | null
-  // FAR-1780 (QA round 2): true only when the node_token_usage entry's
-  // per-datum provenance map stamps "reported" on a COST datum
-  // (model_cost_usd / model_cost_raw_usd) — false/absent for pre-provenance
-  // runs and token-only maps, which render no badge. The union surface
-  // carries NO envelope-summary badge: the backend deliberately propagates
-  // no summary stamp on the union (finalize.py's datum map excludes
-  // summary/output_json — the union summary can be engine-substituted on
-  // failure), so no truthful summary signal exists here.
-  costProvenance: boolean
-  traceId: string | null
-  isNodeSpanId: boolean
-  io: { input: unknown; output: unknown } | null
-  telemetry: Record<string, unknown> | null
-  hasLogs: boolean
-  stallReason: string | null
 }
 
 interface RunChunkEvent {
@@ -1526,204 +1482,39 @@ function nodeLabel(nodeId: string): string {
   return labels?.[nodeId] || shortId(nodeId)
 }
 
-const GITHUB_KINDS = ['github', 'github_pr', 'github_issue'] as const
-
-// The PR Reviewer pipeline derives work items with bare kinds ('pr',
-// 'pull_request', 'issue') rather than the 'github_*' kinds the badge
-// originally expected (FAR-726). Normalize every alias onto the canonical
-// kind so kind-based branching (badge label, URL, title) treats them
-// identically; unknown kinds pass through unchanged so the generic
-// fallback chip still renders them.
-function normalizeGithubKind(kind: string | null | undefined): string {
-  const normalized = (kind || '').toLowerCase()
-  if (normalized === 'pr' || normalized === 'pull_request') return 'github_pr'
-  if (normalized === 'issue') return 'github_issue'
-  return normalized
-}
-
-function isGithubWorkItem(item: WorkItemRef): boolean {
-  return GITHUB_KINDS.includes(normalizeGithubKind(item.kind) as (typeof GITHUB_KINDS)[number])
-}
-
-function githubKindLabel(item: WorkItemRef): string {
-  const kind = normalizeGithubKind(item.kind)
-  const key =
-    kind === 'github' || kind === 'github_pr' || kind === 'github_issue'
-      ? `views.RunDetailView.work_item_kind_${kind}`
-      : 'views.RunDetailView.work_item_kind_github_default'
-  return t(key)
-}
-
-function githubRefId(item: WorkItemRef): string {
-  return (item.ref || '').trim().replace(/^[^/\s]+\/[^/\s]+#/, '')
-}
-
-// Resolve an explicit `owner/repo#id` ref to its URL, or null when the ref is
-// not in that shape (or any of its three segments is malformed).
-function explicitGithubRefUrl(ref: string, kind: string): string | null {
-  const hashIndex = ref.indexOf('#')
-  if (hashIndex <= 0) return null
-  const slashIndex = ref.indexOf('/')
-  if (slashIndex <= 0 || slashIndex >= hashIndex) return null
-  const owner = ref.slice(0, slashIndex)
-  const repo = ref.slice(slashIndex + 1, hashIndex)
-  const id = ref.slice(hashIndex + 1)
-  if (!owner || !repo || !id || /\s/.test(owner) || /\s/.test(repo) || repo.includes('/')) return null
-  if (kind === 'github_pr') return `https://github.com/${owner}/${repo}/pull/${id}`
-  if (kind === 'github_issue') return `https://github.com/${owner}/${repo}/issues/${id}`
-  return `https://github.com/${owner}/${repo}`
-}
-
-// Resolve a PR URL from the run payload's pull_request context when the ref
-// itself carries only a bare number (or a non-numeric ref matching the
-// context's PR number). Mirrors getPrUrl's context branch.
-function contextGithubPrUrl(item: WorkItemRef): string | null {
-  const ctx = prContext.value
-  if (!ctx?.fullName) return null
-  const refId = githubRefId(item)
-  const refIsNumber = /^\d+$/.test(refId)
-  const ctxNumber = /^\d+$/.test(ctx.number) ? ctx.number : ''
-  if (refIsNumber && (!ctxNumber || ctxNumber === refId)) {
-    return `https://github.com/${ctx.fullName}/pull/${refId}`
-  }
-  if (!refIsNumber && ctxNumber) {
-    return `https://github.com/${ctx.fullName}/pull/${ctxNumber}`
-  }
-  return null
-}
-
-function getPrUrl(item: WorkItemRef): string | null {
-  const kind = normalizeGithubKind(item.kind)
-  const ref = (item.ref || '').trim()
-  const explicitUrl = explicitGithubRefUrl(ref, kind)
-  if (explicitUrl) return explicitUrl
-  if (kind !== 'github_pr') return null
-  return contextGithubPrUrl(item)
-}
-
-const prContext = computed<{ fullName: string; number: string; title: string | null } | null>(() => {
+// The run payload's repository / pull_request context, which a bare (or
+// non-numeric) PR work-item ref is resolved against. It stays on the view
+// because the branch tests pin its number normalisation through the mounted
+// component.
+const prContext = computed<RunPrContext | null>(() => {
   const payload = runIO.value?.input_payload as Record<string, unknown> | null | undefined
   if (!payload || typeof payload !== 'object') return null
   const repo = payload.repository as Record<string, unknown> | null | undefined
   const pr = payload.pull_request as Record<string, unknown> | null | undefined
   const fullName = typeof repo?.full_name === 'string' ? repo.full_name.trim() : ''
   if (!fullName) return null
-  const rawNumber = pr?.number
-  const number = rawNumber == null ? '' : typeof rawNumber === 'string' || typeof rawNumber === 'number' ? String(rawNumber).trim() : ''
+  const number = typeof pr?.number === 'string' || typeof pr?.number === 'number' ? String(pr?.number).trim() : ''
   const title = typeof pr?.title === 'string' && pr.title.trim() ? pr.title.trim() : null
   return { fullName, number, title }
 })
 
-function githubWorkItemBadgeLabel(item: WorkItemRef): string {
-  const refId = githubRefId(item)
-  return refId ? `${githubKindLabel(item)} #${refId}` : githubKindLabel(item)
-}
-
-function prTitle(item: WorkItemRef): string | null {
-  if (normalizeGithubKind(item.kind) !== 'github_pr') return null
-  const ctx = prContext.value
-  if (ctx?.title && ctx.number) {
-    const refId = githubRefId(item)
-    const mismatch = Boolean(refId) && /^\d+$/.test(refId) && refId !== ctx.number
-    if (!mismatch) return ctx.title
-    // Payload title belongs to a different PR — fall through: the live
-    // lookup may still know this one (FAR-737).
-  }
-  // FAR-737: payload has no PR title — fall back to the live GitHub title.
-  return prEnrichmentFor(item)?.title ?? null
-}
-
-// ── FAR-737: live GitHub enrichment for the PR work-item badge ──────────────
-// Display-time lookup via GET /runs/{id}/work-items/enrichment (connector-
-// mediated, TTL-cached server-side). Strictly best-effort: the badge renders
-// immediately from payload data and this only ever ADDS a state chip, a
-// tooltip, and a title fallback. Any failure (endpoint error, empty items,
-// connector unconfigured) leaves the plain linked badge untouched.
-type PrEnrichmentItem = components['schemas']['WorkItemEnrichmentItem']
-type PrEnrichmentStatus = 'idle' | 'loading' | 'enriched' | 'absent'
-
-const prEnrichment = ref<Record<string, PrEnrichmentItem>>({})
-const prEnrichmentStatus = ref<PrEnrichmentStatus>('idle')
-let prEnrichmentRequested = false
-
-function prEnrichmentKey(item: WorkItemRef): string | null {
-  if (normalizeGithubKind(item.kind) !== 'github_pr') return null
-  const ref = (item.ref || '').trim()
-  const match = /^([^/\s#]+\/[^/\s#]+)#(\d+)$/.exec(ref)
-  if (match) return `${match[1]}#${match[2]}`
-  const refId = githubRefId(item)
-  const ctx = prContext.value
-  if (ctx?.fullName) {
-    if (/^\d+$/.test(refId)) {
-      // Mirrors getPrUrl: a mismatched bare number links/enriches nothing.
-      if (!ctx.number || ctx.number === refId) return `${ctx.fullName}#${refId}`
-      return null
-    }
-    if (ctx.number) return `${ctx.fullName}#${ctx.number}`
-  }
-  return null
-}
-
-function prEnrichmentFor(item: WorkItemRef): PrEnrichmentItem | null {
-  const key = prEnrichmentKey(item)
-  return key ? (prEnrichment.value[key] ?? null) : null
-}
-
-function prEnrichedState(item: WorkItemRef): 'open' | 'merged' | 'closed' | null {
-  const enrichment = prEnrichmentFor(item)
-  if (!enrichment) return null
-  if (enrichment.merged) return 'merged'
-  if (enrichment.state === 'open') return 'open'
-  if (enrichment.state === 'closed') return 'closed'
-  return null
-}
-
-function prStateLabel(state: 'open' | 'merged' | 'closed'): string {
-  return t(`views.RunDetailView.pr_state_${state}`)
-}
-
-function prBadgeTooltip(item: WorkItemRef): string | null {
-  return prEnrichmentFor(item)?.title || null
-}
-
-async function fetchPrEnrichment(runId: string): Promise<void> {
-  if (prEnrichmentRequested) return
-  prEnrichmentRequested = true
-  prEnrichmentStatus.value = 'loading'
-  try {
-    const { data, error } = await api.GET('/api/v1/runs/{run_id}/work-items/enrichment', {
-      params: { path: { run_id: runId } },
-    })
-    if (error || !data) {
-      prEnrichmentStatus.value = 'absent'
-      return
-    }
-    const map: Record<string, PrEnrichmentItem> = {}
-    for (const entry of data.items ?? []) {
-      map[entry.ref] = entry
-    }
-    prEnrichment.value = map
-    prEnrichmentStatus.value = Object.keys(map).length > 0 ? 'enriched' : 'absent'
-  } catch (e: unknown) {
-    // Best-effort: the plain badge must never wait on or break for this.
-    console.warn('Failed to load PR work-item enrichment', e)
-    prEnrichmentStatus.value = 'absent'
-  }
-}
-
-watch(
+// FAR-726/FAR-737: the GitHub work-item badge surface (kind normalisation, PR
+// link resolution and the best-effort live enrichment lookup) lives in
+// `composables/useGithubWorkItems`. The composable registers the one-shot
+// enrichment watch, so this call must stay where the block it replaced was in
+// the setup sequence.
+const {
+  prEnrichmentStatus,
+  isGithubWorkItem,
+  getPrUrl,
+  githubWorkItemBadgeLabel,
+  prTitle,
+  prEnrichedState,
+  prStateLabel,
+  prBadgeTooltip,
+} = useGithubWorkItems(
   () => run.value?.work_item_refs,
-  (refs) => {
-    // The schema types work_item_refs as unknown[]; the local RunResponse
-    // override narrows it to WorkItemRef[] — cast to the local shape.
-    const items = (refs ?? []) as WorkItemRef[]
-    if (items.length === 0) return
-    if (!items.some((it) => normalizeGithubKind(it.kind) === 'github_pr')) return
-    const runId = route.params.id as string
-    if (!runId) return
-    void fetchPrEnrichment(runId)
-  },
-  { immediate: true },
+  prContext,
 )
 
 async function revealPrompt(nodeName: string) {
@@ -1747,8 +1538,8 @@ async function revealPrompt(nodeName: string) {
     if (err || !data) {
       if (typeof err === 'object' && err !== null && 'name' in err && (err as Record<string, unknown>).name === 'AbortError') throw err
       revealedPrompts.value = { ...revealedPrompts.value, [nodeName]: null }
-      const detail = (err as Record<string, unknown>)?.detail
-      const detailText = typeof detail === 'string' ? detail : detail == null ? '' : JSON.stringify(detail)
+      const detail = (err as Record<string, unknown>)?.detail ?? ''
+      const detailText = typeof detail === 'string' ? detail : JSON.stringify(detail)
       error.value = `${t('views.RunDetailView.prompt_reveal_error')} ${detailText}`
       return
     }
@@ -2051,21 +1842,6 @@ function provenanceIsReported(provenance: unknown): boolean {
   return false
 }
 
-// FAR-1780 (QA round 2): the union's per-datum provenance map names the
-// datums whose produced value SURVIVED the envelope folds — tokens land in
-// the `reported_*` family, model cost under `model_cost_usd` /
-// `model_cost_raw_usd` (`_UNION_PROVENANCE_DATUM_KEYS`, finalize.py).
-// The union cost badge must attest the COST datums only — a token-only
-// stamp is not a cost attestation, so this check keys strictly to the two
-// cost datums, never an any-value some() over the whole map.
-const UNION_COST_DATUM_KEYS: readonly string[] = ['model_cost_usd', 'model_cost_raw_usd']
-
-function costDatumReported(provenance: unknown): boolean {
-  if (typeof provenance !== 'object' || provenance === null || Array.isArray(provenance)) return false
-  const map = provenance as Record<string, unknown>
-  return UNION_COST_DATUM_KEYS.some(k => map[k] === 'reported')
-}
-
 function figureIsAgentReported(provenance: unknown, billable: unknown = null): boolean {
   if (provenanceIsReported(provenance)) return true
   if (billable === false) return true
@@ -2265,89 +2041,10 @@ function onHitlDecided(payload: { type: string; text: string }) {
   }
 }
 
-function resolveNodeIO(nodeOutput: Record<string, unknown> | undefined): { input: unknown; output: unknown } | null {
-  if (nodeOutput == null) return null
-  if (!Array.isArray(nodeOutput) && typeof nodeOutput === 'object') {
-    if ('artifacts' in nodeOutput) {
-      // Legacy mixed envelope — the meaningful output is under `output`.
-      return {
-        input: nodeOutput.input ?? runIO.value?.input_payload ?? null,
-        output: nodeOutput.output ?? null,
-      }
-    }
-    // P1+ pure return — honour an explicit `input` key, otherwise fall back to
-    // the run-level input payload; the value itself is the output when there is
-    // no `output` wrapper. An empty object carries no data — treat as absent.
-    if (Object.keys(nodeOutput).length === 0) {
-      return {
-        input: runIO.value?.input_payload ?? null,
-        output: null,
-      }
-    }
-    return {
-      input: nodeOutput.input ?? runIO.value?.input_payload ?? null,
-      output: nodeOutput.output !== undefined ? nodeOutput.output : nodeOutput,
-    }
-  }
-  // Pure scalar/array return — the value itself is the output.
-  return {
-    input: runIO.value?.input_payload ?? null,
-    output: nodeOutput,
-  }
-}
-
-const nodeEntries = computed<NodeEntry[]>(() => {
-  const r = run.value
-  if (!r) return []
-
-  const ntu = r.node_token_usage as Record<string, NodeTokenUsage> | null ?? {}
-  const outputs = runIO.value?.outputs_json as Record<string, unknown> | null ?? {}
-  const telemetry = runIO.value?.node_telemetry as Record<string, unknown> | null ?? {}
-
-  const names = new Set([...Object.keys(ntu), ...Object.keys(outputs), ...Object.keys(telemetry)])
-  if (names.size === 0) return []
-
-  return Array.from(names).map(name => {
-    const usage = ntu[name] as NodeTokenUsage | undefined
-    const nodeOutput = outputs[name] as Record<string, unknown> | undefined
-    const nodeTelemetry = (telemetry[name] as Record<string, unknown> | undefined) ?? null
-    const stallReason = nodeTelemetry && typeof nodeTelemetry.stall_reason === 'string' && nodeTelemetry.stall_reason.length > 0
-      ? nodeTelemetry.stall_reason
-      : null
-    const hasLogs = !!(
-      nodeTelemetry &&
-      ((typeof nodeTelemetry.agent_stdout === 'string' && nodeTelemetry.agent_stdout.length > 0)
-        || (typeof nodeTelemetry.agent_stderr === 'string' && nodeTelemetry.agent_stderr.length > 0))
-    )
-    // FAR-198: prefer the node's REAL span id (stamped into node telemetry at
-    // execution time); fall back to the run trace id so the column never
-    // shows a duplicate run value when no per-node span is available.
-    const nodeSpanId = nodeTelemetry && typeof nodeTelemetry.otel_span_id === 'string' && nodeTelemetry.otel_span_id.length > 0
-      ? nodeTelemetry.otel_span_id
-      : null
-    const nodeTraceId = nodeTelemetry && typeof nodeTelemetry.otel_trace_id === 'string' && nodeTelemetry.otel_trace_id.length > 0
-      ? nodeTelemetry.otel_trace_id
-      : null
-
-    return {
-      name,
-      status: run.value?.status ?? 'unknown',
-      duration: '—',
-      inputTokens: usage?.input_tokens ?? null,
-      outputTokens: usage?.output_tokens ?? null,
-      cost: usage?.model_cost_display_usd ?? usage?.cost_usd ?? null,
-      // FAR-1780 (QA round 2): keyed strictly to the union map's COST datums —
-      // a token-only report never attests cost.
-      costProvenance: costDatumReported(usage?.provenance),
-      traceId: nodeSpanId ?? nodeTraceId ?? run.value?.trace_id ?? null,
-      isNodeSpanId: nodeSpanId !== null,
-      io: resolveNodeIO(nodeOutput),
-      telemetry: nodeTelemetry,
-      hasLogs,
-      stallReason,
-    }
-  })
-})
+// The per-node projection (the union of node_token_usage / outputs_json /
+// node_telemetry, its input-output normalisation and its cost provenance) lives
+// in `composables/useRunNodeEntries`.
+const { nodeEntries } = useRunNodeEntries(() => ({ run: run.value, io: runIO.value }))
 
 type NodeProgressState = 'completed' | 'running' | 'failed' | 'pending'
 

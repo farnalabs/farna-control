@@ -15,6 +15,8 @@ from importlib.machinery import SourceFileLoader
 from importlib.util import module_from_spec, spec_from_loader
 from pathlib import Path
 
+import pytest
+
 
 def _load(script_name: str):
     for parent in Path(__file__).resolve().parents:
@@ -258,3 +260,17 @@ def test_cli_rejects_a_non_object_pr_files_document(tmp_path: Path) -> None:
 
     assert completed.returncode == 2
     assert "JSON object" in completed.stderr
+
+
+def test_safe_input_path_accepts_a_permitted_path_and_rejects_an_escape(tmp_path: Path) -> None:
+    """S8707: a CLI path is contained to the repo root or the system temp dir.
+
+    A legitimately-placed input resolves and is returned; a ``..`` traversal that
+    escapes every permitted root is refused (fail closed) rather than read.
+    """
+    permitted = tmp_path / "pr_files.json"
+    assert attribute._safe_input_path(permitted, "--pr-files") == permitted.resolve()
+
+    escaping = tmp_path.joinpath(*([".."] * 40), "etc", "passwd")
+    with pytest.raises(ValueError, match="permitted roots"):
+        attribute._safe_input_path(escaping, "--pr-files")

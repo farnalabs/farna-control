@@ -1386,6 +1386,26 @@ def test_seed_state_run_context_defaults_cannot_smuggle_run_overrides():
     assert state["run_context"]["env"] == "prod"
 
 
+def test_seed_state_run_context_defaults_cannot_leak_terminal_verdict():
+    """FAR-2888: ``terminal_verdict`` is engine CONFIG, not node/agent context.
+
+    A pipeline opts into the hard-stop publish by declaring
+    ``run_context_defaults.terminal_verdict``; the finalize path reads it
+    straight from the snapshot. It sits in ``run_context_defaults`` alongside
+    ordinary context, so without the seed filter it is spread into every run's
+    run_context and exposed to every node/agent. It must be filtered out, while
+    non-engine defaults still seed normally.
+    """
+    snap = _make_snapshot()
+    snap.run_context_defaults = {
+        "terminal_verdict": {"node_id": "publish-verdict"},
+        "env": "prod",
+    }
+    state = _seed_state(snap, {})
+    assert "terminal_verdict" not in state["run_context"]
+    assert state["run_context"]["env"] == "prod"
+
+
 def test_seed_state_variant_config_run_overrides_wins_over_smuggled_default():
     """A legitimate variant-config ``_run_overrides`` still seeds, and beats
     any planted run_context_defaults entry (the variant snapshot is the ONLY
