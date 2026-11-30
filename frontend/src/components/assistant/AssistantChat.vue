@@ -487,11 +487,22 @@ function toggleToolExpand(id: string) {
   expandedTools.value = new Set(expandedTools.value)
 }
 
+/**
+ * Render a tool-call result for the details panel. Strings stay verbatim so
+ * plain-text results are not quoted; anything JSON can represent (objects,
+ * arrays, numbers, booleans, null) is pretty-printed; functions and symbols
+ * have no JSON form, so their string form is used rather than showing nothing.
+ */
+function stringifyToolResult(result: unknown): string {
+  if (typeof result === 'string') return result
+  if (typeof result === 'function' || typeof result === 'symbol') return String(result)
+  return JSON.stringify(result, null, 2) ?? String(result)
+}
+
 function formatToolDetails(tc: { tool_call_id: string; tool_name: string; success: boolean; result?: unknown; error?: string }): string {
   const lines: string[] = [`Tool: ${tc.tool_name}`, `ID: ${tc.tool_call_id}`, `Status: ${tc.success ? 'Completed' : 'Failed'}`, '']
   if (tc.result !== undefined) {
-    const resultStr = typeof tc.result === 'object' ? JSON.stringify(tc.result, null, 2) : `${tc.result}`
-    lines.push('Result:', resultStr)
+    lines.push('Result:', stringifyToolResult(tc.result))
   }
   if (tc.error) {
     lines.push('Error:', tc.error)

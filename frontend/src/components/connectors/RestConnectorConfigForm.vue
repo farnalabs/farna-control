@@ -410,7 +410,7 @@ function validateChoice(value: string, options: string[], key: string, params: R
 }
 
 function validateAdvancedJson(advancedJson: string, t: TranslateFn): string {
-  if (advancedJson && advancedJson.trim()) {
+  if (advancedJson?.trim()) {
     try {
       JSON.parse(advancedJson)
     } catch {
