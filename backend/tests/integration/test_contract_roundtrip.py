@@ -970,8 +970,14 @@ def diff_line_ranges(diff_text: str) -> dict[str, list[tuple[int, int]]]:
 
     With ``--unified=0`` each hunk is exactly the added/changed region, so the
     ranges are precise. A pure deletion (``+c,0``) removes lines *after* new
-    line ``c``; recording both ``c`` and ``c+1`` keeps the enclosing handler in
-    scope without flagging an unrelated one.
+    line ``c``, so the deleted content belongs to whichever handler encloses
+    ``c``; recording ``c`` alone keeps that enclosing handler in scope. Do NOT
+    also record ``c+1``: when a top-level block (for example an extracted
+    helper) is deleted immediately above a route's decorator, ``c+1`` is that
+    decorator and the following handler is falsely flagged as "changed" even
+    though its body never moved (FAR-2925-adjacent false positive observed on
+    the ``_connector_team_gate`` extraction, which flagged
+    ``confirm_import_endpoint``).
     """
     ranges: dict[str, list[tuple[int, int]]] = {}
     current: str | None = None
@@ -991,7 +997,6 @@ def diff_line_ranges(diff_text: str) -> dict[str, list[tuple[int, int]]]:
         count = int(hunk.group(2) or 1)
         if count == 0:
             ranges[current].append((start, start))
-            ranges[current].append((start + 1, start + 1))
         else:
             ranges[current].append((start, start + count - 1))
     return {path: spans for path, spans in ranges.items() if spans}
@@ -1537,6 +1542,51 @@ def test_a_change_outside_every_handler_names_none() -> None:
     diff = "diff --git a/backend/src/farna/api/routes/demo.py b/backend/src/farna/api/routes/demo.py\n--- a/backend/src/farna/api/routes/demo.py\n+++ b/backend/src/farna/api/routes/demo.py\n@@ -1,0 +2 @@\n+import json\n"
 
     assert not handlers_touched_by(diff, {"backend/src/farna/api/routes/demo.py": source})
+
+
+def test_a_pure_deletion_above_a_route_does_not_flag_the_next_route() -> None:
+    """Deleting a top-level block just above a route must not mark it changed.
+
+    A ``--unified=0`` pure deletion (``+c,0``) records the new-file line the
+    removed content was attached *after*. When the removed block is a
+    module-level helper that sat immediately above a ``@router`` decorator, the
+    line after the deletion point (``c+1``) is that decorator - recording
+    ``c+1`` would flag the following handler even though its body never
+    changed. This is the false positive that the ``_connector_team_gate``
+    extraction produced on ``confirm_import_endpoint``: the new-file layout is
+
+        @router.post('/first')
+        async def first_route():
+            return 1
+        <blank>            # new line c: the deletion is attached after this
+        @router.post('/second')  # new line c+1: must NOT be flagged
+        async def second_route():
+            return 2
+
+    where the removed block (a top-level helper) used to sit between ``c`` and
+    the second decorator. Only the line the deletion is attached after is in
+    scope; the following route must not be flagged.
+    """
+    source = "from fastapi import APIRouter\n\nrouter = APIRouter()\n\n\n@router.post('/first')\nasync def first_route():\n    return 1\n\n@router.post('/second')\nasync def second_route():\n    return 2\n"
+    # Delete old lines 10-11 (a top-level helper) attached after new line 9
+    # (the blank line above the second decorator at new line 10).
+    diff = "diff --git a/backend/src/farna/api/routes/demo.py b/backend/src/farna/api/routes/demo.py\n--- a/backend/src/farna/api/routes/demo.py\n+++ b/backend/src/farna/api/routes/demo.py\n@@ -10,2 +9,0 @@\n-def helper():\n-    return 'x'\n"
+
+    assert handlers_touched_by(diff, {"backend/src/farna/api/routes/demo.py": source}) == set()
+
+
+def test_a_pure_deletion_inside_a_handler_names_that_handler() -> None:
+    """A deletion inside a handler body must still flag that handler.
+
+    Guards against over-correcting the boundary fix: recording the line the
+    deletion is attached after (``c``) still resolves to the enclosing handler
+    when the deleted content was part of that handler's body.
+    """
+    source = "from fastapi import APIRouter\n\nrouter = APIRouter()\n\n\n@router.get('/a')\nasync def route_a():\n    x = 1\n    y = 2\n    return x + y\n"
+    # Delete old line 9 (``    y = 2``); attached after new line 8 (``    x = 1``).
+    diff = "diff --git a/backend/src/farna/api/routes/demo.py b/backend/src/farna/api/routes/demo.py\n--- a/backend/src/farna/api/routes/demo.py\n+++ b/backend/src/farna/api/routes/demo.py\n@@ -9 +8,0 @@\n-    y = 2\n"
+
+    assert handlers_touched_by(diff, {"backend/src/farna/api/routes/demo.py": source}) == {("farna.api.routes.demo", "route_a")}
 
 
 def test_a_converter_path_route_is_flagged_when_its_handler_changes() -> None:
