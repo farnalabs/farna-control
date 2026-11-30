@@ -998,9 +998,13 @@ async def test_bounded_final_drain_logs_an_awaited_failure() -> None:
     with patch("farna.core.pipeline_engine.node_runner._log") as mock_log:
         await sequencer.run_once()
 
-    mock_log.error.assert_called_once()
-    assert mock_log.error.call_args.args[0] == "sandbox_agent.cancel_retention_drain_failed"
-    assert mock_log.error.call_args.kwargs["exc_info"] is True
+    mock_log.exception.assert_called_once()
+    assert mock_log.exception.call_args.args[0] == "sandbox_agent.cancel_retention_drain_failed"
+    assert mock_log.exception.call_args.kwargs["extra"] == sequencer._log_context
+    # ``_log.exception`` IS ``error(..., exc_info=True)`` inside an ``except``
+    # arm (same ERROR level, same traceback) — so assert no separate error call
+    # and that the failure never degrades to the bare-timeout warning.
+    mock_log.error.assert_not_called()
     mock_log.warning.assert_not_called()
 
 

@@ -2395,7 +2395,9 @@ class _BoundedFinalDrain:
         except Exception:
             # The drain itself failed. Logged HERE (the callback stays silent
             # while awaited) so the failure is never swallowed.
-            _log.error(_CANCEL_DRAIN_FAILED_EVENT, extra=self._log_context, exc_info=True)
+            # ``_log.exception`` is exactly ``error(..., exc_info=True)`` inside
+            # an ``except`` arm (same ERROR level, same traceback) — Sonar S8572.
+            _log.exception(_CANCEL_DRAIN_FAILED_EVENT, extra=self._log_context)
         finally:
             self._awaiting = False
 
@@ -12254,25 +12256,38 @@ def _sandbox_init_exec_artifact_writer(
     return _artifact_writer, _stream_broker
 
 
-async def _sandbox_build_exec_runtime(
+@dataclass(frozen=True)
+class _SandboxBuildExecRuntimeRequest:
+    """The phase K-M prelude inputs ``_sandbox_build_exec_runtime`` consumes.
+
+    Grouped into one immutable request so the function takes the shared
+    ``_state`` plus this bundle instead of a long keyword-only parameter list
+    (Sonar S107). Field names and order mirror the former parameters exactly
+    and the call site builds it from the same locals, so every value passed is
+    unchanged.
+    """
+
+    node_id: str
+    run_id: str
+    org_id: str
+    sandbox_mode: str
+    stdout_retention_mode: str
+    resource_limits: dict[str, Any] | None
+    enable_heartbeat: bool
+    watch_log_path: str | None
+    stdout_percentage_delta: float | None
+    watch_globs: list[str]
+    wallclock_budget_seconds: int | None
+    stall_timeout_override: Any
+    start_time: float
+    stdout_cap: int
+    drained_chunks: list[str]
+    _resolved_provider: str
+
+
+def _sandbox_build_exec_runtime(
     _state: _SandboxDispatchState,
-    *,
-    node_id: str,
-    run_id: str,
-    org_id: str,
-    sandbox_mode: str,
-    stdout_retention_mode: str,
-    resource_limits: dict[str, Any] | None,
-    enable_heartbeat: bool,
-    watch_log_path: str | None,
-    stdout_percentage_delta: float | None,
-    watch_globs: list[str],
-    wallclock_budget_seconds: int | None,
-    stall_timeout_override: Any,
-    start_time: float,
-    stdout_cap: int,
-    drained_chunks: list[str],
-    _resolved_provider: str,
+    request: _SandboxBuildExecRuntimeRequest,
 ) -> _SandboxExecRuntime:
     """Phases K-M prelude: stall detector, artifact writers and the watchdog.
 
@@ -12280,15 +12295,34 @@ async def _sandbox_build_exec_runtime(
     wave 3). Owns ``artifact_writer``, ``streaming_writer_instance`` and
     ``drain_fn`` (published back in ``finally``) and returns the watchdog, the
     stall detector and the resolved idle window the command phase needs.
+
+    The former keyword-only parameters arrive as ``request`` (Sonar S107); each
+    is unpacked into the same-named local below, so the body is unchanged. The
+    body never awaits, so this is a plain ``def`` rather than a coroutine
+    (Sonar S7503).
     """
+    node_id = request.node_id
+    run_id = request.run_id
+    org_id = request.org_id
+    sandbox_mode = request.sandbox_mode
+    stdout_retention_mode = request.stdout_retention_mode
+    resource_limits = request.resource_limits
+    enable_heartbeat = request.enable_heartbeat
+    watch_log_path = request.watch_log_path
+    stdout_percentage_delta = request.stdout_percentage_delta
+    watch_globs = request.watch_globs
+    wallclock_budget_seconds = request.wallclock_budget_seconds
+    stall_timeout_override = request.stall_timeout_override
+    start_time = request.start_time
+    _resolved_provider = request._resolved_provider
     sandbox = _state.sandbox
     attempt_key: str | None = _state.attempt_key
     _dispatch_provider = _state.dispatch_provider
     _artifact_writer = _state.artifact_writer
     _streaming_writer_instance = _state.streaming_writer_instance
     _drain_fn = _state.drain_fn
-    _drained_chunks = drained_chunks
-    _stdout_cap = stdout_cap
+    _drained_chunks = request.drained_chunks
+    _stdout_cap = request.stdout_cap
     try:
         _stall, stall_timeout = _sandbox_resolve_stall_window(
             node_id=node_id,
@@ -12859,37 +12893,50 @@ async def _sandbox_exec_command(
     )
 
 
+@dataclass(frozen=True)
+class _SandboxApplyPolicyExecRequest:
+    """The phase K-M inputs ``_sandbox_apply_policy_and_exec`` consumes.
+
+    Grouped into one immutable request so the function takes the shared
+    ``_state`` and the materialisation plus this bundle instead of a
+    25-parameter keyword-only list (Sonar S107). Field names and order mirror
+    the former parameters exactly and the call site builds it from the same
+    locals, so every value passed is unchanged.
+    """
+
+    node_id: str
+    run_id: str
+    org_id: str
+    pipeline_id: str
+    session_factory: Callable[..., Any] | None
+    state: dict[str, Any]
+    node_def: dict[str, Any]
+    sandbox_mode: str
+    rendered_agent_command: str
+    sandbox_timeout: int
+    start_time: float
+    stdout_cap: int
+    stdout_retention_mode: str
+    resource_limits: dict[str, Any] | None
+    read_only: bool
+    git_credentials: str | None
+    single_pr_per_run: bool
+    delivery_sentinel: str | None
+    enable_heartbeat: bool
+    watch_log_path: str | None
+    stdout_percentage_delta: float | None
+    watch_globs: list[str]
+    wallclock_budget_seconds: int | None
+    stall_timeout_override: Any
+    loop_intercept_config: LoopInterceptConfig | None
+    drained_chunks: list[str]
+    _resolved_provider: str
+
+
 async def _sandbox_apply_policy_and_exec(
     _state: _SandboxDispatchState,
     _materialised: _SandboxMaterialisation,
-    *,
-    node_id: str,
-    run_id: str,
-    org_id: str,
-    pipeline_id: str,
-    session_factory: Callable[..., Any] | None,
-    state: dict[str, Any],
-    node_def: dict[str, Any],
-    sandbox_mode: str,
-    rendered_agent_command: str,
-    sandbox_timeout: int,
-    start_time: float,
-    stdout_cap: int,
-    stdout_retention_mode: str,
-    resource_limits: dict[str, Any] | None,
-    read_only: bool,
-    git_credentials: str | None,
-    single_pr_per_run: bool,
-    delivery_sentinel: str | None,
-    enable_heartbeat: bool,
-    watch_log_path: str | None,
-    stdout_percentage_delta: float | None,
-    watch_globs: list[str],
-    wallclock_budget_seconds: int | None,
-    stall_timeout_override: Any,
-    loop_intercept_config: LoopInterceptConfig | None,
-    drained_chunks: list[str],
-    _resolved_provider: str,
+    request: _SandboxApplyPolicyExecRequest,
 ) -> _SandboxExecOutcome:
     """Phases K-M: apply the enforced sandbox policy, run the agent/script
     command under the watchdog, then do the final drain and workspace-input
@@ -12908,7 +12955,37 @@ async def _sandbox_apply_policy_and_exec(
     ``bridge_server``; ``drift_results``), so none can clobber another's
     partial progress. ``stall_reason`` stays owned here because the command
     outcome overwrites it.
+
+    The former keyword-only parameters arrive as ``request`` (Sonar S107); each
+    is unpacked into the same-named local below, so the body is unchanged.
     """
+    node_id = request.node_id
+    run_id = request.run_id
+    org_id = request.org_id
+    pipeline_id = request.pipeline_id
+    session_factory = request.session_factory
+    state = request.state
+    node_def = request.node_def
+    sandbox_mode = request.sandbox_mode
+    rendered_agent_command = request.rendered_agent_command
+    sandbox_timeout = request.sandbox_timeout
+    start_time = request.start_time
+    stdout_cap = request.stdout_cap
+    stdout_retention_mode = request.stdout_retention_mode
+    resource_limits = request.resource_limits
+    read_only = request.read_only
+    git_credentials = request.git_credentials
+    single_pr_per_run = request.single_pr_per_run
+    delivery_sentinel = request.delivery_sentinel
+    enable_heartbeat = request.enable_heartbeat
+    watch_log_path = request.watch_log_path
+    stdout_percentage_delta = request.stdout_percentage_delta
+    watch_globs = request.watch_globs
+    wallclock_budget_seconds = request.wallclock_budget_seconds
+    stall_timeout_override = request.stall_timeout_override
+    loop_intercept_config = request.loop_intercept_config
+    drained_chunks = request.drained_chunks
+    _resolved_provider = request._resolved_provider
     stall_reason: str | None = _state.stall_reason
     # The watchdog is constructed by ``_sandbox_build_exec_runtime`` — i.e.
     # INSIDE the command ``try`` below — while the guard after that try's
@@ -12939,24 +13016,26 @@ async def _sandbox_apply_policy_and_exec(
         )
 
         try:
-            _runtime = await _sandbox_build_exec_runtime(
+            _runtime = _sandbox_build_exec_runtime(
                 _state,
-                node_id=node_id,
-                run_id=run_id,
-                org_id=org_id,
-                sandbox_mode=sandbox_mode,
-                stdout_retention_mode=stdout_retention_mode,
-                resource_limits=resource_limits,
-                enable_heartbeat=enable_heartbeat,
-                watch_log_path=watch_log_path,
-                stdout_percentage_delta=stdout_percentage_delta,
-                watch_globs=watch_globs,
-                wallclock_budget_seconds=wallclock_budget_seconds,
-                stall_timeout_override=stall_timeout_override,
-                start_time=start_time,
-                stdout_cap=stdout_cap,
-                drained_chunks=drained_chunks,
-                _resolved_provider=_resolved_provider,
+                _SandboxBuildExecRuntimeRequest(
+                    node_id=node_id,
+                    run_id=run_id,
+                    org_id=org_id,
+                    sandbox_mode=sandbox_mode,
+                    stdout_retention_mode=stdout_retention_mode,
+                    resource_limits=resource_limits,
+                    enable_heartbeat=enable_heartbeat,
+                    watch_log_path=watch_log_path,
+                    stdout_percentage_delta=stdout_percentage_delta,
+                    watch_globs=watch_globs,
+                    wallclock_budget_seconds=wallclock_budget_seconds,
+                    stall_timeout_override=stall_timeout_override,
+                    start_time=start_time,
+                    stdout_cap=stdout_cap,
+                    drained_chunks=drained_chunks,
+                    _resolved_provider=_resolved_provider,
+                ),
             )
             watchdog = _runtime.watchdog
             # Track the last time the agent emitted output so the idle
@@ -14986,33 +15065,35 @@ async def _sandbox_agent_impl(  # NOSONAR S3776 - sandbox root dispatch; delegat
         _exec_outcome = await _sandbox_apply_policy_and_exec(
             _state,
             _materialised,
-            node_id=node_id,
-            run_id=run_id,
-            org_id=org_id,
-            pipeline_id=pipeline_id,
-            session_factory=session_factory,
-            state=state,
-            node_def=node_def,
-            sandbox_mode=sandbox_mode,
-            rendered_agent_command=rendered_agent_command,
-            sandbox_timeout=sandbox_timeout,
-            start_time=start_time,
-            stdout_cap=_stdout_cap,
-            stdout_retention_mode=stdout_retention_mode,
-            resource_limits=resource_limits,
-            read_only=read_only,
-            git_credentials=git_credentials,
-            single_pr_per_run=single_pr_per_run,
-            delivery_sentinel=delivery_sentinel,
-            enable_heartbeat=enable_heartbeat,
-            watch_log_path=watch_log_path,
-            stdout_percentage_delta=stdout_percentage_delta,
-            watch_globs=watch_globs,
-            wallclock_budget_seconds=wallclock_budget_seconds,
-            stall_timeout_override=stall_timeout_override,
-            loop_intercept_config=loop_intercept_config,
-            drained_chunks=_drained_chunks,
-            _resolved_provider=_resolved_provider,
+            _SandboxApplyPolicyExecRequest(
+                node_id=node_id,
+                run_id=run_id,
+                org_id=org_id,
+                pipeline_id=pipeline_id,
+                session_factory=session_factory,
+                state=state,
+                node_def=node_def,
+                sandbox_mode=sandbox_mode,
+                rendered_agent_command=rendered_agent_command,
+                sandbox_timeout=sandbox_timeout,
+                start_time=start_time,
+                stdout_cap=_stdout_cap,
+                stdout_retention_mode=stdout_retention_mode,
+                resource_limits=resource_limits,
+                read_only=read_only,
+                git_credentials=git_credentials,
+                single_pr_per_run=single_pr_per_run,
+                delivery_sentinel=delivery_sentinel,
+                enable_heartbeat=enable_heartbeat,
+                watch_log_path=watch_log_path,
+                stdout_percentage_delta=stdout_percentage_delta,
+                watch_globs=watch_globs,
+                wallclock_budget_seconds=wallclock_budget_seconds,
+                stall_timeout_override=stall_timeout_override,
+                loop_intercept_config=loop_intercept_config,
+                drained_chunks=_drained_chunks,
+                _resolved_provider=_resolved_provider,
+            ),
         )
         _interpreted = await _sandbox_interpret_result(
             _state,
