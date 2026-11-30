@@ -22,6 +22,7 @@ from __future__ import annotations
 import copy
 import json
 from typing import Any, ClassVar
+from unittest.mock import MagicMock
 
 import jmespath
 import pytest
@@ -29,6 +30,7 @@ import pytest
 from farna.core.library import risk_tiered_review as r
 from farna.core.library_service import _seed_data
 from farna.core.library_service.install import _build_bundle_from_pins, template_declares_triggers
+from farna.core.pipeline_engine.executor import _seed_state
 from farna.core.pipeline_engine.node_runner import make_router_node_fn
 
 # ---------------------------------------------------------------------------
@@ -112,6 +114,11 @@ class TestEscalationFloor:
     def test_matching_is_case_insensitive(self) -> None:
         assert r.classify_escalation_floor(["backend/src/app/AUTH/Login.py"])
 
+    def test_rls_matches_rls_paths_but_not_unrelated_substrings(self) -> None:
+        assert r.classify_escalation_floor(["backend/src/farna/db/rls.py"])
+        assert r.classify_escalation_floor(["backend/src/farna/db/policies/rls"])
+        assert not r.classify_escalation_floor(["frontend/src/utils/urls.ts"])
+
     def test_empty_paths_are_ignored(self) -> None:
         assert not r.classify_escalation_floor([])
         assert not r.classify_escalation_floor([""])
@@ -139,6 +146,9 @@ _ROUTING_CASES: list[tuple[str, list[str], str]] = [
     (r.TIER_STANDARD, ["backend/src/farna/db/migrations/0300_x.py"], r.TIER_DEEP),
     (r.TIER_DEEP, ["backend/src/billing/payments.py"], r.TIER_DEEP),
     (r.TIER_LIGHT, [], r.TIER_LIGHT),
+    # A mixed-case protected path must floor exactly like the lower-case one.
+    (r.TIER_LIGHT, ["backend/src/app/Auth/Login.py"], r.TIER_DEEP),
+    (r.TIER_STANDARD, ["backend/src/farna/db/Migrations/0300_X.PY"], r.TIER_DEEP),
 ]
 
 
@@ -197,6 +207,13 @@ class TestReviewRouter:
         assert _route_tier(r.TIER_LIGHT, [_PROTECTED_PATHS["auth"]]) == r.ROUTER_TARGET_NODES[r.TIER_DEEP]
         assert _route_tier(r.TIER_LIGHT, [_PROTECTED_PATHS["infra"]]) == r.ROUTER_TARGET_NODES[r.TIER_DEEP]
 
+    def test_router_floor_is_case_insensitive(self) -> None:
+        # The Python floor lowers each path; the generated guard must agree for a
+        # mixed-case protected path, or the router silently downgrades it.
+        mixed = "backend/src/app/Auth/Login.py"
+        assert _route_tier(r.TIER_LIGHT, [mixed]) == r.ROUTER_TARGET_NODES[r.TIER_DEEP]
+        assert r.ROUTER_TARGET_NODES[r.escalate_tier(r.TIER_LIGHT, [mixed]).tier] == _route_tier(r.TIER_LIGHT, [mixed])
+
     def test_missing_changed_paths_falls_through_to_the_classifier_tier(self) -> None:
         router = make_router_node_fn({"rules": r.build_review_router_rules()}, node_id=r.ROUTE_NODE_ID)
         assert router({"output": {"tier": r.TIER_STANDARD}}) == r.ROUTER_TARGET_NODES[r.TIER_STANDARD]
@@ -205,6 +222,39 @@ class TestReviewRouter:
     def test_router_has_a_default_rule(self) -> None:
         rules = r.build_review_router_rules()
         assert any(rule.get("default") for rule in rules)
+
+
+class TestChangedPathsProducer:
+    """The real run seed carries ``changed_paths`` from the input contract to the router.
+
+    ``run_context.input.changed_paths`` is not invented by the router: the engine
+    seeds ``run_context.input`` from the run's input payload, and the classifier's
+    ``input_schema`` names ``changed_paths`` as required. These tests run the REAL
+    ``_seed_state`` and then the REAL router, so the producer chain is executed
+    end to end rather than mocked.
+    """
+
+    @staticmethod
+    def _seeded_router_state(input_payload: dict[str, Any]) -> dict[str, Any]:
+        snapshot = MagicMock()
+        snapshot.run_context_defaults = {}
+        snapshot.default_autonomy_level = None
+        snapshot.max_autonomy_level = None
+        state = _seed_state(snapshot, dict(input_payload))
+        state["output"] = {"tier": r.TIER_LIGHT}
+        return state
+
+    def test_real_run_seed_supplies_changed_paths_to_the_router(self) -> None:
+        changed = ["backend/src/app/Auth/Login.py"]
+        state = self._seeded_router_state({"changed_paths": changed})
+        assert state["run_context"]["input"]["changed_paths"] == changed
+        router = make_router_node_fn({"rules": r.build_review_router_rules()}, node_id=r.ROUTE_NODE_ID)
+        assert router(state) == r.ROUTER_TARGET_NODES[r.TIER_DEEP]
+
+    def test_absent_changed_paths_leaves_the_floor_inert(self) -> None:
+        state = self._seeded_router_state({"description": "no file list supplied"})
+        router = make_router_node_fn({"rules": r.build_review_router_rules()}, node_id=r.ROUTE_NODE_ID)
+        assert router(state) == r.ROUTER_TARGET_NODES[r.TIER_LIGHT]
 
 
 # ---------------------------------------------------------------------------
@@ -351,6 +401,10 @@ class TestContentIntegrity:
     def test_classifier_node_carries_the_output_schema(self) -> None:
         classifier = next(n for n in r.REVIEW_TIER_PIPELINE["graph_nodes"] if n["id"] == r.CLASSIFY_NODE_ID)
         assert classifier["output_schema_json"]["required"]
+
+    def test_classifier_template_carries_the_required_input_contract(self) -> None:
+        classifier_agent = r.REVIEW_TIER_PIPELINE["agents"][0]
+        assert "changed_paths" in classifier_agent["input_schema"]["required"]
 
     @pytest.mark.parametrize(
         ("tier", "needle"),

@@ -23,6 +23,25 @@ from typing import Any
 import jmespath
 from jmespath.exceptions import JMESPathError
 
+
+class _GuardFunctions(jmespath.functions.Functions):
+    """Additive JMESPath functions available to pipeline guards.
+
+    ``lower`` lets a guard compare a caller-supplied value case-insensitively
+    without mutating the state. The escalation floor needs it: its Python
+    matcher lowercases each changed path, and JMESPath's ``contains`` is
+    case-sensitive, so a guard built only from ``contains`` would miss an
+    upper-case protected path that the Python floor caught.
+    """
+
+    @jmespath.functions.signature({"types": ["string"]})
+    def _func_lower(self, value: str) -> str:
+        return value.lower()
+
+
+#: Guard evaluation options: stock JMESPath plus the additive guard functions.
+_GUARD_OPTIONS = jmespath.Options(custom_functions=_GuardFunctions())
+
 #: Process-wide cache of compiled JMESPath expressions keyed by source string.
 _COMPILED_CACHE: dict[str, Any] = {}
 
@@ -57,5 +76,5 @@ def evaluate_jmespath_condition(state: Any, expr: str | None) -> bool:
     compiled = compile_jmespath(expr)
     if compiled is None:
         return False
-    result = compiled.search(state)
+    result = compiled.search(state, options=_GUARD_OPTIONS)
     return bool(result)

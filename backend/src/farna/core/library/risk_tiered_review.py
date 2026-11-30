@@ -38,6 +38,12 @@ Design contracts
   :data:`COST_PER_REVIEW` estimates per tier and each route record carries the
   matching estimate; the run's own observed cost is recorded by the engine on
   the run row (``total_cost_usd`` / ``cost_breakdown``).
+* **Changed paths are a run input, not something the router invents.** The
+  deterministic floor reads the run's ``input_payload["changed_paths"]`` (the
+  engine seeds it at :data:`DEFAULT_CHANGED_PATHS_KEY`), and the classifier's
+  ``input_schema`` declares that key as required. The run's trigger/input
+  contract must supply the PR's changed paths; when the key is absent the guard
+  is inert and routing falls back to the classifier alone.
 """
 
 from __future__ import annotations
@@ -111,7 +117,7 @@ ESCALATION_FLOOR: tuple[EscalationFloorRule, ...] = (
     EscalationFloorRule(
         category="auth",
         label="Authentication and authorisation",
-        tokens=("auth/", "authentication", "authorization", "oauth", "jwt", "sso", "credential", "permission", "rbac", "rls"),
+        tokens=("auth/", "authentication", "authorization", "oauth", "jwt", "sso", "credential", "permission", "rbac", "/rls", "_rls"),
         reason="Change touches authentication, authorisation or tenant isolation",
     ),
     EscalationFloorRule(
@@ -481,10 +487,13 @@ def _floor_guard(changed_paths_key: str) -> str:
 
     Suffix ``&&`` short-circuits when ``changed_paths`` is missing or empty, so
     the filter is never evaluated against ``null`` (which would raise inside
-    ``length``). The token set is derived from :data:`ESCALATION_FLOOR`, so the
-    guard cannot drift from the Python matcher.
+    ``length``). Each path is lowercased in the guard via the engine's ``lower``
+    function, matching :func:`classify_escalation_floor`'s case-insensitive
+    semantics, so an upper- or mixed-case protected path cannot slip past the
+    floor. The token set is derived from :data:`ESCALATION_FLOOR`, so the guard
+    cannot drift from the Python matcher.
     """
-    contains = " || ".join(f"contains(@, {_jm_literal(token)})" for rule in ESCALATION_FLOOR for token in rule.tokens)
+    contains = " || ".join(f"contains(lower(@), {_jm_literal(token)})" for rule in ESCALATION_FLOOR for token in rule.tokens)
     return f"({changed_paths_key} && length({changed_paths_key}[? {contains}]) > `0`)"
 
 
@@ -567,11 +576,6 @@ class TierBackendMapping:
             INSTALL_CONFIG_KEY: dict(self.mapping),
             "model_roles": dict(self.model_roles),
         }
-
-
-def default_tier_backend_mapping() -> dict[str, str]:
-    """Return the canonical tier → model-role defaults (no backend ids yet)."""
-    return {tier: TIER_MODEL_ROLES[tier].role for tier in TIER_ORDER}
 
 
 def build_tier_backend_mapping(tier_to_backend_id: Mapping[str, str]) -> TierBackendMapping:
@@ -694,13 +698,22 @@ def _reviewer_prompt(tier: str) -> str:
 
 
 def _embed_agent(agent: Mapping[str, Any]) -> dict[str, Any]:
-    """Convert a standalone agent primitive content dict into a template agent."""
+    """Convert a standalone agent primitive content dict into a template agent.
+
+    The agent's declared ``input_schema`` is carried across too: the classifier's
+    contract names ``changed_paths`` as required, and dropping it here is what
+    let the template ship without the input contract that the escalation floor
+    reads.
+    """
     embedded: dict[str, Any] = {
         "name": agent["name"],
         "description": agent.get("description", ""),
         "prompt_template": agent["prompt_template"],
         "connector_type_refs": agent.get("connector_type_refs", []),
     }
+    input_schema = agent.get("input_schema")
+    if isinstance(input_schema, dict):
+        embedded["input_schema"] = input_schema
     output_schema = agent.get("output_schema")
     if isinstance(output_schema, str):
         embedded["output_schema"] = output_schema
@@ -992,7 +1005,6 @@ __all__ = [
     "build_route_record",
     "build_tier_backend_mapping",
     "classify_escalation_floor",
-    "default_tier_backend_mapping",
     "escalate_tier",
     "escalation_floor_prompt_text",
     "escalation_floor_tier",

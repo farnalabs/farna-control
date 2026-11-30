@@ -488,4 +488,9 @@ __all__ = [
     #     tests/unit/core/library/test_risk_tiered_review.py. ---
     "backend_for",
     "to_install_config",
+    # --- Pipeline JMESPath guard functions. jmespath resolves ``_func_*``
+    #     methods BY NAME through its function registry, so there is no Python
+    #     call site for vulture to follow; ``lower`` is used by the generated
+    #     escalation-floor guard in risk_tiered_review.build_review_router_rules.
+    "_func_lower",
 ]
