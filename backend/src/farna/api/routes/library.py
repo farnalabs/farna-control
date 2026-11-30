@@ -14,6 +14,7 @@ from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError, ProgrammingError, SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from farna.api.connector_team_gate import enforce_connector_team_gate
 from farna.api.constants import MSG_FEATURE_NOT_AVAILABLE, MSG_PRIMITIVE_NOT_FOUND, MSG_RESOURCE_ALREADY_EXISTS
 from farna.api.db_error_handling import handle_db_errors, raise_session_contract_error
 from farna.api.dependencies import (
@@ -99,12 +100,7 @@ from farna.core.lifecycle_map.import_export import (
 )
 from farna.core.lifecycle_map.validation import LifecycleMapContentError, LifecycleMapPipelineConflictError
 from farna.core.pipeline_engine.git_content import GitContentRefError, validate_agent_git_content_values
-from farna.core.team_visibility import (
-    ConnectorBindingMissingError,
-    connector_team_mismatch_detail,
-    extract_connector_bindings,
-    find_connector_team_mismatches,
-)
+from farna.core.team_visibility import extract_connector_bindings, find_connector_team_mismatches
 from farna.core.workflow_import_export import (
     export_pipeline_bundle,
     export_pipeline_bundle_v2,
@@ -1796,26 +1792,18 @@ async def _enforce_imported_connector_team_gate(
     and this runs INSIDE the import transaction, so the named 409 rolls the
     whole import back rather than leaving half-created entities.
 
-    An empty binding list is a no-op — the gate has nothing to judge.
+    An empty binding list is a no-op — the gate has nothing to judge. The
+    conversion to the named 409 lives in
+    :func:`farna.api.connector_team_gate.enforce_connector_team_gate`, shared
+    with the from-template route so the two cannot drift apart.
     """
-    if not bindings:
-        return
-    try:
-        mismatches = await find_connector_team_mismatches(
-            session,
-            org_id=org_id,
-            pipeline_owner_team_id=owner_team_id,
-            connector_bindings=bindings,
-        )
-    except ConnectorBindingMissingError as exc:
-        # FAR-1515 CRITICAL 1: same named 409 as the graph-save paths — an
-        # unresolvable binding must not import any more than it must save.
-        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from None
-    if mismatches:
-        raise HTTPException(
-            status_code=status.HTTP_409_CONFLICT,
-            detail=connector_team_mismatch_detail(mismatches),
-        )
+    await enforce_connector_team_gate(
+        session,
+        org_id=org_id,
+        owner_team_id=owner_team_id,
+        bindings=bindings,
+        find_mismatches=find_connector_team_mismatches,
+    )
 
 
 @router.post(
