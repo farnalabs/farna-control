@@ -164,6 +164,14 @@ async def test_malformed_output_returns_original_draft(response: str) -> None:
     assert result == draft
 
 
+def test_json_parse_constant_hook_rejects_non_finite_numbers() -> None:
+    from farna.core.system_maps_ai_discovery import _reject_json_constant
+
+    for constant in ("NaN", "Infinity", "-Infinity"):
+        with pytest.raises(ValueError, match=constant):
+            json.loads(f'{{"confidence": {constant}}}', parse_constant=_reject_json_constant)
+
+
 @pytest.mark.asyncio
 @pytest.mark.asyncio
 async def test_valid_safe_node_materializes_and_edge_can_target_it() -> None:

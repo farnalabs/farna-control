@@ -314,7 +314,7 @@ def node_declared_success(node_output: Any) -> bool:
     return _inner_declared_success(node_output.get("output"))
 
 
-def _declared_success_nodes(outputs_json: Any, telemetry_json: Any) -> list[str]:
+def _declared_success_nodes(telemetry_json: Any) -> list[str]:
     """Return node ids whose stored telemetry explicitly declares success."""
     node_ids = {str(k) for k in telemetry_json} if isinstance(telemetry_json, dict) else set()
     return [nid for nid in node_ids if _inner_declared_success(telemetry_json[nid])]
@@ -767,7 +767,7 @@ async def _sweep_run_targets(
 
     Returns ``True`` when the deadline elapsed mid-run (the caller stops).
     """
-    for node_id in _declared_success_nodes(blobs.outputs, blobs.telemetry):
+    for node_id in _declared_success_nodes(blobs.telemetry):
         if (run.id, node_id) in existing:
             continue
         summary["probed"] += 1

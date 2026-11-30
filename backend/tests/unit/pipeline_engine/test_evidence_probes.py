@@ -1125,7 +1125,7 @@ class TestSweepDeadlineAndCancellation:
         run = SimpleNamespace(id=uuid.uuid4(), organisation_id=uuid.uuid4())
         blobs = SimpleNamespace(outputs={}, telemetry={})
 
-        monkeypatch.setattr(evidence, "_declared_success_nodes", lambda _o, _t: ["n1"])
+        monkeypatch.setattr(evidence, "_declared_success_nodes", lambda _t: ["n1"])
 
         async def _noop_probe(**_kwargs) -> None:
             return None

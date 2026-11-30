@@ -1,3 +1,19 @@
+# mutation-testing - the WEEKLY mutation trend on the curated surface (FAR-2706).
+#
+# This is the slow, scheduled companion to `.github/workflows/mutation-diff.yml`:
+# the diff gate answers "did THIS pull request leave new logic unverified?" in a
+# 10-15 minute budget, and this job answers "is each high-value module's kill
+# rate holding?" without a time box.
+#
+# It fails when a module's kill rate REGRESSES against the committed floor in
+# backend/tests/architecture/mutation_survivor_baseline.json (`kill_rate`). The
+# floor is raised deliberately when the suite improves and may never be lowered
+# to get green: `scripts/run_check_ratchet_baseline.py` treats an added module
+# or a lowered floor as a loosening and fails the pull request that tries it.
+#
+# Deliberate non-goal: a repo-wide mutation score. Equivalent mutants are 5-15%
+# of the population and the full surface is tens of thousands of core-hours, so
+# the trend is per-module and the gate is a floor, not an absolute score.
 name: "Mutation Testing (weekly baseline)"
 
 on:
@@ -18,9 +34,9 @@ env:
 
 jobs:
   mutation-baseline:
-    name: "Mutation testing (graph_validator + rls)"
-    runs-on: ubicloud-standard-2
-    timeout-minutes: 60
+    name: "Mutation kill-rate trend (graph_validator + rls)"
+    runs-on: ubicloud-standard-4
+    timeout-minutes: 90
     defaults:
       run:
         working-directory: backend
@@ -38,43 +54,44 @@ jobs:
       # locks the exact revisions, so builds are deterministic and trusted (no
       # untrusted setup scripts execute).
       - run: uv sync --frozen  # NOSONAR
-      - name: Run mutmut on high-value modules
+      - name: Per-module kill-rate trend (fails on regression against the floor)
         run: |
-          # Scope to a SMALL high-value set only — mutation runs are long.
-          # mutmut 3.x has no --paths-to-mutate/--runner flags: the runner comes from
-          # [tool.mutmut] in pyproject.toml and scoping is done with mutant-name
-          # wildcards (the module prefix of each generated mutant key).
-          uv run --no-build --no-sync mutmut run "farna.core.graph_validator*" "farna.db.rls*"
-      - name: Generate mutation report
+          set -o pipefail
+          {
+            echo "## Mutation kill-rate trend (weekly)"
+            echo ""
+            echo "| module | killed | measured | rate | floor | verdict |"
+            echo "| --- | --- | --- | --- | --- | --- |"
+            # --no-build: never let uv execute an sdist setup script mid-run.
+            uv run --no-build --no-sync python ../scripts/run_diff_mutation.py \
+              --kill-rate \
+              --modules "farna.core.graph_validator,farna.db.rls" \
+              --budget-minutes 60 \
+              --github-annotations \
+              --json-out /tmp/mutation-kill-rate.json \
+              | tee -a "$GITHUB_STEP_SUMMARY"
+          }
+      - name: Surviving mutants (report only)
         if: always()
         run: |
-          echo "## Mutation Testing Report" > /tmp/mutation-report.md
-          {
-            echo ""
-            echo "**Run:** ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
-            echo "**Commit:** ${{ github.sha }}"
-            echo "**Modules:** \`src/farna/core/graph_validator/\`, \`src/farna/db/rls.py\`"
-            echo ""
-            echo "### Results"
-            echo ""
-          } >> /tmp/mutation-report.md
           # mutmut 3.x keeps per-file state under mutants/ and writes an aggregate
           # CI/CD stats JSON on request; parse that instead of the removed
           # .mutmut-cache SQLite database.
-          if uv run --no-build --no-sync mutmut export-cicd-stats > /dev/null 2>&1 && [ -f mutants/mutmut-cicd-stats.json ]; then
-            uv run --no-build --no-sync python -c "import json; s = json.load(open('mutants/mutmut-cicd-stats.json')); total = s.get('total', 0); killed = s.get('killed', 0); print('| Status | Count |'); print('| --- | --- |'); [print(f'| {k} | {s.get(k, 0)} |') for k in ('killed', 'survived', 'timeout', 'no_tests', 'suspicious', 'segfault', 'skipped')]; print(f'| **Total** | **{total}** |'); print(f'| **Kill rate** | **{(killed / total * 100 if total else 0):.1f}%** |')" >> /tmp/mutation-report.md 2>&1 || echo "Could not parse stats." >> /tmp/mutation-report.md
-            {
-              echo ""
-              echo "### Survived mutants (unconstrained logic)"
-              echo ""
-            } >> /tmp/mutation-report.md
-            # The backticks inside the sed program are literal markdown
-            # backticks, not command substitution - single quotes are the point.
-            # shellcheck disable=SC2016
-            uv run --no-build --no-sync mutmut results 2>/dev/null | grep ': survived$' | sed -E 's/^[[:space:]]*//; s/^/- \`/; s/$/\`/' >> /tmp/mutation-report.md 2>&1 || true
+          {
+            echo ""
+            echo "### Survived mutants (unconstrained logic)"
+            echo ""
+          } >> "$GITHUB_STEP_SUMMARY"
+          uv run --no-build --no-sync mutmut export-cicd-stats > /dev/null 2>&1 || true
+          if [ -f mutants/mutmut-cicd-stats.json ]; then
+            uv run --no-build --no-sync python -c "import json; s = json.load(open('mutants/mutmut-cicd-stats.json')); total = s.get('total', 0); killed = s.get('killed', 0); [print(f'- {k}: {s.get(k, 0)}') for k in ('killed', 'survived', 'timeout', 'no_tests', 'suspicious', 'segfault', 'skipped')]; print(f'- total: {total}'); print(f'- kill rate: {(killed / total * 100 if total else 0):.1f}%')" >> "$GITHUB_STEP_SUMMARY" 2>&1 || echo "Could not parse stats." >> "$GITHUB_STEP_SUMMARY"
           else
-            echo "No mutation stats found — mutmut may not have run." >> /tmp/mutation-report.md
+            echo "No mutation stats found - mutmut may not have run." >> "$GITHUB_STEP_SUMMARY"
           fi
+          # The backticks inside the sed program are literal markdown backticks,
+          # not command substitution - single quotes are the point.
+          # shellcheck disable=SC2016
+          uv run --no-build --no-sync mutmut results 2>/dev/null | grep ': survived$' | sed -E 's/^[[:space:]]*//; s/^/- `/; s/$/`/' >> "$GITHUB_STEP_SUMMARY" 2>&1 || true
       - name: Upload mutation results
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -82,5 +99,5 @@ jobs:
           name: mutation-results
           path: |
             backend/mutants/
-            /tmp/mutation-report.md
+            /tmp/mutation-kill-rate.json
           retention-days: 30

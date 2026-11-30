@@ -25,7 +25,7 @@ import os
 import sys
 from importlib.util import module_from_spec, spec_from_file_location
 from pathlib import Path
-from types import ModuleType
+from types import ModuleType, SimpleNamespace
 
 import pytest
 
@@ -327,3 +327,40 @@ def test_write_baseline_preserves_entries_for_a_scanned_module_with_no_rows(tmp_
     violations = _written_violations(baseline)
     assert violations[quiet_node] == [{"kind": "missing_write_headers", "fingerprint": mod._fingerprint(quiet_detail)}]
     assert violations[scanned_node] == [{"kind": "unused_route", "fingerprint": mod._fingerprint(new_scanned_detail)}]
+
+
+# ---------------------------------------------------------------------------
+# Path containment (S8707) and command-argument injection (S8705)
+# ---------------------------------------------------------------------------
+def test_baseline_path_that_escapes_the_permitted_roots_exits_two(tmp_path: Path) -> None:
+    """A ``--baseline`` traversal is refused (fail closed), never read."""
+    escaping = tmp_path.joinpath(*([".."] * 40), "etc", "passwd")
+    assert mod.main(["--baseline", str(escaping)]) == 2
+
+
+def test_run_pytest_separates_module_paths_with_a_double_dash(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """CLI-supplied module paths are emitted after ``--`` as plain paths."""
+    report = tmp_path / "report.jsonl"
+    captured: dict[str, list[str]] = {}
+
+    def fake_run(command, **kwargs):
+        captured["command"] = command
+        report.write_text("", encoding="utf-8")
+        return SimpleNamespace(returncode=0)
+
+    monkeypatch.setattr(mod, "subprocess", SimpleNamespace(run=fake_run))
+
+    mod._run_pytest([_MODULE], report, 30, 1, tmp_path / "baseline.json")
+
+    command = captured["command"]
+    separator = command.index("--")
+    assert separator < command.index("tests/architecture/test_transport_policy.py")
+    assert all(not argument.startswith("-") for argument in command[separator + 1 :])
+
+
+def test_git_diff_rejects_an_option_like_or_unsafe_base_ref() -> None:
+    """A tainted base ref is whitelisted to a plain revision name."""
+    with pytest.raises(mod.BaseRefError, match="not a safe revision name"):
+        mod._git_diff_changed_modules("-c=http.sslVerify=false")
+    with pytest.raises(mod.BaseRefError, match="not a safe revision name"):
+        mod._git_diff_changed_modules("HEAD; rm -rf /")
