@@ -469,6 +469,25 @@ def _persist_contract_result(
     return files_written, all_warnings
 
 
+def _is_safe_node_id(node_id: str) -> bool:
+    """True when *node_id* is safe to use as ONE filesystem path segment.
+
+    The id becomes ``<output_dir>/schemas/<node_id>/``. The REST/MCP graph
+    models type it as a UUID, but a bundle import persists raw node dicts
+    (``workflow_import_export._normalize_graph_nodes`` does not re-type them), so
+    a hostile id such as ``../../x`` or ``/etc/x`` can reach this writer at run
+    time. Reject anything that could traverse or re-root the path — the same
+    discipline the artifact store applies to its path components.
+    """
+    if not node_id or node_id in (".", ".."):
+        return False
+    if ".." in node_id or "/" in node_id or "\\" in node_id or "\x00" in node_id:
+        return False
+    # Reject an absolute Windows drive path (``C:...``); colons elsewhere are
+    # harmless as a single segment on POSIX and Windows cannot name such a file.
+    return not (len(node_id) >= 2 and node_id[1] == ":" and node_id[0].isalpha())
+
+
 def write_schema_contract(
     output_dir: Path,
     *,
@@ -510,6 +529,11 @@ def write_schema_contract(
     """
     if not node_id:
         return ContractWriteResult(schema_files_written=False, warnings=["empty_node_id"])
+    if not _is_safe_node_id(node_id):
+        # A node id is a single path component under ``schemas/``. Refuse a
+        # traversal / absolute id rather than let it escape ``output_dir`` (the
+        # contract is advisory: this degrades to a warning, never an exception).
+        return ContractWriteResult(schema_files_written=False, warnings=["invalid_node_id"])
 
     schema_dir = output_dir / _SCHEMA_DIR / node_id
 
@@ -556,6 +580,8 @@ def read_schema_contract_version(schema_dir: Path, node_id: str) -> int | None:
     Returns the version integer, or ``None`` when the file is absent,
     unreadable, or does not carry a version key.  Never raises.
     """
+    if not _is_safe_node_id(node_id):
+        return None
     canonical_path = schema_dir / _SCHEMA_DIR / node_id / "output.canonical.json"
     try:
         data = json.loads(canonical_path.read_text(encoding="utf-8"))
@@ -591,6 +617,11 @@ def cleanup_schema_contract(schema_dir: Path, node_id: str | None = None) -> boo
     """
     import shutil
 
+    if node_id is not None and not _is_safe_node_id(node_id):
+        # ``node_id`` becomes a path component, and this function DELETES it
+        # recursively. Refuse a traversal / absolute id so a hostile graph id
+        # can never rmtree a directory outside ``<schema_dir>/schemas/``.
+        return False
     try:
         target = schema_dir / _SCHEMA_DIR / node_id if node_id is not None else schema_dir / _SCHEMA_DIR
         if target.is_dir():

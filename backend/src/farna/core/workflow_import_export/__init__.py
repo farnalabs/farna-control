@@ -64,6 +64,15 @@ BUNDLE_FORMAT_VERSION = "1"
 MANIFEST_FILENAME = "bundle.json"
 DEFAULT_SCHEMA_VERSION = "1.0"
 
+#: Cap on the DECOMPRESSED size of the bundle manifest. The COMPRESSED archive
+#: is capped separately (below, and again in the upload route), but a deflated
+#: ``bundle.json`` compresses at ~1000:1, so a small archive can expand to many
+#: gigabytes. ``zipfile.read`` materialises the whole member in memory before
+#: the JSON parse, so without this second bound a tiny upload is an
+#: unbounded-allocation DoS on the authenticated import endpoint. ``file_size``
+#: comes from the central directory, so the check never decompresses the bomb.
+MAX_BUNDLE_JSON_BYTES = 100 * 1024 * 1024
+
 # Suffix appended to imported names that collide with existing entities.
 _IMPORTED_SUFFIX = "(imported)"
 DEFAULT_NODE_TIMEOUT = 300
@@ -1362,6 +1371,13 @@ def extract_bundle_json_from_zip(zip_bytes: bytes) -> dict[str, Any]:
             names = zf.namelist()
             if MANIFEST_FILENAME not in names:
                 raise LookupError(f"{MANIFEST_FILENAME} not found in archive (found: {names})")
+            # Bound the EXPANDED size before reading: the compressed archive
+            # cap above cannot stop a zip bomb, and ``zf.read`` allocates the
+            # whole decompressed member. ``file_size`` is read from the
+            # central directory, so this check itself never decompresses.
+            declared_size = zf.getinfo(MANIFEST_FILENAME).file_size
+            if declared_size > MAX_BUNDLE_JSON_BYTES:
+                raise ValueError(f"Invalid bundle: {MANIFEST_FILENAME} decompresses to {declared_size} bytes (max {MAX_BUNDLE_JSON_BYTES})")
             result: dict[str, Any] = json.loads(zf.read(MANIFEST_FILENAME))
             return result
     except zipfile.BadZipFile as exc:

@@ -232,6 +232,22 @@ def test_extract_bundle_rejects_missing_manifest() -> None:
         extract_bundle_json_from_zip(data)
 
 
+def test_extract_bundle_rejects_oversized_decompressed_manifest(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A highly compressible manifest must not expand unbounded in memory.
+
+    The archive is capped by COMPRESSED size, but deflate reaches ~1000:1, so a
+    few-KB zip can declare (and ``zipfile.read`` would allocate) gigabytes. The
+    DECOMPRESSED size is bounded independently before the read.
+    """
+    monkeypatch.setattr(mod, "MAX_BUNDLE_JSON_BYTES", 1024)
+    payload = json.dumps({"format_version": "1", "pad": "A" * 4096})
+    data = _zip_bytes({"bundle.json": payload})
+    # The archive itself is tiny — only the EXPANDED size is the risk.
+    assert len(data) < 1024
+    with pytest.raises(ValueError, match="decompresses to"):
+        extract_bundle_json_from_zip(data)
+
+
 # ---------------------------------------------------------------------------
 # _sanitize_retry_policy — malformed policies must not break imported runs
 # ---------------------------------------------------------------------------
