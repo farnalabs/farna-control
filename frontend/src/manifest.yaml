@@ -681,6 +681,24 @@ routes:
         required_roles: [admin]
         deprecated: false
 
+    /admin/air-gap:
+        name: admin-air-gap
+        breadcrumb: Air-gap readiness
+        parent: /
+        product_map: [feat-air-gap]
+        sidebar_group: administration
+        sidebar_order: 80
+        type: page
+        # FAR-1784: read-only readiness report over the static curated registry
+        # (GET /api/v1/admin/air-gap/readiness, org.config viewer read). The
+        # air-gap toggle itself is set through Runtime Config; this page never
+        # writes and never lists configured instances. Community-tier with an
+        # explicit ["admin"] role list — the FAR-462 pattern used by
+        # /admin/users and /admin/org.
+        <<: *community
+        required_roles: [admin]
+        deprecated: false
+
     /admin/audit:
         name: admin-audit
         breadcrumb: Audit Log
@@ -1557,6 +1575,52 @@ elements:
         type: button
         dynamic_testid: false
       - testid: accept-invite-success
+        type: element
+        dynamic_testid: false
+    /admin/air-gap:
+      - testid: air-gap-mode-live
+        type: element
+        dynamic_testid: false
+      - testid: air-gap-loading
+        type: element
+        dynamic_testid: false
+      - testid: air-gap-load-error-region
+        type: element
+        dynamic_testid: false
+      - testid: air-gap-load-error
+        type: element
+        dynamic_testid: false
+      - testid: air-gap-retry
+        type: button
+        dynamic_testid: false
+      - testid: air-gap-state
+        type: element
+        dynamic_testid: false
+      - testid: air-gap-state-description
+        type: element
+        dynamic_testid: false
+      - testid: air-gap-empty
+        type: element
+        dynamic_testid: false
+      - testid: air-gap-table
+        type: element
+        dynamic_testid: false
+      - testid: air-gap-row
+        type: element
+        dynamic_testid: false
+      - testid: air-gap-category
+        type: element
+        dynamic_testid: false
+      - testid: air-gap-available
+        type: element
+        dynamic_testid: false
+      - testid: air-gap-status
+        type: element
+        dynamic_testid: false
+      - testid: air-gap-runtime-config-note
+        type: element
+        dynamic_testid: false
+      - testid: air-gap-read-only-note
         type: element
         dynamic_testid: false
     /admin/audit:
@@ -8109,6 +8173,13 @@ features:
             - "[x] The org-settings UI ships at /admin/org: product-analytics (product-analytics-toggle) toggles render, the product-analytics error strip dismisses via shared ErrorAlert, and the page intentionally exposes no self-service organisation-delete affordance (FAR-2225: active-org deletion is refused 403 by every self-service route) — surface documented in the manifest elements inventory; backend admin-org endpoints drive it (docs/product-map/admin/org.md)"
             - "[x] The /admin/org page is reachable on every plan (FAR-1269): the route carries an explicit [admin] role list and no required_entitlement (roles and the entitlement grant are enforced as separate guards), the Team-only sections (org info, data export, product analytics) stay behind the team_rbac FeatureGate disabled overlay, and three org-scoped cards render outside the gate so an unentitled admin can use them on any plan: the HITL review window, the human-linked MCP HITL authority, and the organisation feature flags"
             - "[x] The org-management flows ship on the real REST surfaces: self-service org profile read/rename + API-key regeneration are admin-gated unit coverage (api/routes/admin.py, tests/unit/api/test_admin.py — slug immutability and operator/viewer 403 pinned); member invites are BDD-executed (system_admin_users.feature); API-key create/revoke + non-admin 403 are BDD-executed (auth/api_keys.feature); viewer denial is BDD-executed at the org-context boundary (viewmodel_current.feature)"
+    feat-air-gap:
+        description: Read-only air-gap readiness report for the curated in-perimeter registry
+        status: covered
+        behaviours:
+            - "[x] The read-only /admin/air-gap page reports the air-gap mode state and all eight registration categories (forge, ci, issues, quality, secrets, observability, models, notifications), each with the curated in-perimeter ids this instance can offer or an explicit gap reason, for an admin on any plan (GET /api/v1/admin/air-gap/readiness, org.config viewer read, community tier with an explicit [admin] role); the page names the FARNA_CONTROL_AIR_GAP_MODE setting and states a system administrator sets it on the Runtime Config page (/settings/runtime-config), with no link to a route an ordinary org admin cannot open; its read-only note is exact — while the mode is on the connector-type and model-provider catalogues and environment-profile listings are filtered to in-perimeter entries, while stored connector instances and model backends are never listed or changed here (frontend/src/views/AdminAirGapView.vue, backend/src/farna/api/routes/air_gap.py, docs/product-map/admin/air-gap.md)"
+            - "[x] The readiness payload is the STATIC curated registry, not configured instances: each category carries `available` curated ids (empty for a known-gap category) and every category with no capable entry carries a `gap` reason that is also present in `known_gaps`; the response reads the same hot-reloadable air-gap toggle that filters the catalogue and environment-profile listings (backend/src/farna/api/routes/air_gap.py, backend/src/farna/core/air_gap.py)"
+            - "[x] The page renders loading (announced with accessible text), error-with-retry and empty states; announces the mode state through a persistent polite live region that exists before the read resolves; presents the categories in a table with a caption and scoped column and row headers so a gap is never conveyed by colour alone; and falls back to the payload's known_gaps map when a per-category gap is absent and to the raw category id when no label key exists (frontend/src/views/AdminAirGapView.vue, frontend/src/__tests__/AdminAirGapView.spec.ts)"
     feat-pipelines:
         description: Visual pipeline editor, composite editor, and node categories
         status: covered
