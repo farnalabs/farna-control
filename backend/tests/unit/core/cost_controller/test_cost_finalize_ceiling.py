@@ -171,7 +171,7 @@ async def test_org_ceiling_exceeded_refuses_ledger_and_halts_run() -> None:
     org = _make_org()
     session = _session_for(run, org)
 
-    with _cost_state(spend_ceiling_cents=100, org_cumulative_spend_cents=100):
+    with _cost_state(spend_ceiling_cents=100, org_cumulative_spend_cents=100), _accrual() as accrual:
         await _ledger_block(
             session,
             run_id=run.id,
@@ -188,6 +188,77 @@ async def test_org_ceiling_exceeded_refuses_ledger_and_halts_run() -> None:
     assert run.ledger_refused_at is not None
     assert run.status == "cost_ceiling_exceeded"
     assert run.error_code == ORG_CEILING_EXCEEDED
+    # Already AT the ceiling: the pre-dispatch gate already halts every new run,
+    # so nothing extra is written — this preserves the documented "the org
+    # cumulative spend is not incremented" contract (BDD cost_controls.feature)
+    # for this case.
+    accrual.assert_not_awaited()
+
+
+async def test_org_ceiling_refusal_advances_consumed_total_so_next_run_is_halted() -> None:
+    """A run refused at the ORG ceiling already burned real money, so its cost
+    must be accrued to the org's consumed total (``organisation_cost_state``).
+
+    Otherwise the persisted cumulative never reaches the ceiling: the run that
+    crosses it is refused and its spend is dropped, leaving ``cumulative`` just
+    under the ceiling for ever. The executor's pre-dispatch gate halts a new run
+    only when ``cumulative + 1 > ceiling`` (``evaluate_org_spend_ceiling``), so
+    every subsequent run is admitted, executes billable work, and is refused at
+    the ledger again — an unbounded overshoot of the "hard" lifetime budget.
+
+    Expected: after the crossing refusal the consumed total is advanced so the
+    real pre-dispatch predicate refuses the NEXT run. Actual (pre-fix): the
+    cumulative stays at 9500, so ``evaluate_org_spend_ceiling`` still allows a
+    new run.
+    """
+    from farna.core.cost_controller.finalize import _apply_spend_ceiling_gate
+    from farna.core.spend_ceiling import evaluate_org_spend_ceiling
+
+    org = _make_org()
+    run = _make_run()
+    session = _session_for(run, org)
+
+    ceiling_cents = 10_000  # $100.00 lifetime budget
+    state = _make_state(spend_ceiling_cents=ceiling_cents, org_cumulative_spend_cents=9_500)
+
+    async def _accrue(_session: object, _org_id: object, *, delta_cents: int) -> int:
+        state.org_cumulative_spend_cents += delta_cents
+        return state.org_cumulative_spend_cents
+
+    with (
+        patch(
+            "farna.core.cost_controller.finalize.get_org_cost_state",
+            new=AsyncMock(return_value=state),
+        ),
+        patch("farna.core.cost_controller.finalize.lock_org_cost_state", new=AsyncMock()),
+        patch(
+            "farna.core.cost_controller.finalize.increment_org_cumulative_spend",
+            new=AsyncMock(side_effect=_accrue),
+        ) as accrual,
+        patch("farna.core.cost_controller.finalize.record_limit_refused"),
+    ):
+        # $60.00 run vs $5.00 remaining budget -> refused at the ORG ceiling.
+        skip_ledger, accrual_cents = await _apply_spend_ceiling_gate(
+            session,
+            run,
+            org_id=org.id,
+            total=Decimal("60.00"),
+            run_id=run.id,
+        )
+
+    assert skip_ledger is True
+    assert accrual_cents == 0
+    # The consumed total must now reflect the money already spent.
+    accrual.assert_awaited_once()
+    # THE OUTCOME THAT MATTERS: the real pre-dispatch predicate (a 1-cent
+    # next-step charge, exactly as ``_check_spend_ceiling_gate`` calls it) must
+    # now REFUSE a brand-new run instead of admitting one into another overshoot.
+    next_run = evaluate_org_spend_ceiling(
+        org_cumulative_spend_cents=state.org_cumulative_spend_cents,
+        additional_cents=1,
+        spend_ceiling_cents=ceiling_cents,
+    )
+    assert next_run.allowed is False, f"consumed total stayed at {state.org_cumulative_spend_cents} cents (< ceiling {ceiling_cents}); the next run would be admitted and overshoot again"
 
 
 async def test_run_ceiling_exceeded_refuses_ledger() -> None:
@@ -195,7 +266,7 @@ async def test_run_ceiling_exceeded_refuses_ledger() -> None:
     org = _make_org()
     session = _session_for(run, org)
 
-    with _cost_state(max_run_cost_cents=100, org_cumulative_spend_cents=0):
+    with _cost_state(max_run_cost_cents=100, spend_ceiling_cents=10_000, org_cumulative_spend_cents=0), _accrual() as accrual:
         await _ledger_block(
             session,
             run_id=run.id,
@@ -212,6 +283,9 @@ async def test_run_ceiling_exceeded_refuses_ledger() -> None:
     assert run.ledger_refused_at is not None
     assert run.status == "cost_ceiling_exceeded"
     assert run.error_code == RUN_CEILING_EXCEEDED
+    # The per-run refusal happened while the org lifetime ceiling still had
+    # budget; accrue the already-spent amount so the next-run org gate closes.
+    accrual.assert_awaited_once_with(session, org.id, delta_cents=200)
 
 
 async def test_ceiling_refusal_preserves_explicit_cancelled_status() -> None:
