@@ -1,8 +1,11 @@
 """SCIM 2.0 auth — Bearer token from FARNA_CONTROL_SCIM_TOKEN env var.
 
 Separate from the JWT-based auth used by the main API. The SCIM token is a
-shared secret configured via environment variable. SCIM operates on the default
-organisation (first org in the DB, or the org specified by FARNA_CONTROL_SCIM_DEFAULT_ORG_ID).
+shared secret configured via environment variable. SCIM operates on the
+organisation named explicitly by FARNA_CONTROL_SCIM_DEFAULT_ORG_ID and on no
+other: when SCIM is enabled without that setting the request fails closed
+rather than guessing (FAR-2956). The whole surface is off unless
+FARNA_CONTROL_SCIM_ENABLED is set, in which case its router is mounted.
 """
 
 import hmac
@@ -10,7 +13,6 @@ import uuid
 
 from fastapi import Depends, HTTPException, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
-from sqlalchemy import select
 from sqlalchemy.exc import ProgrammingError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -19,10 +21,13 @@ from farna.api.models.problem import ProblemException, ProblemType
 from farna.core.feature_flags import CommunityTier, PlanContext, resolve_plan_context
 from farna.core.runtime_config.key_bridge import override_or
 from farna.db.crud.organisation import get_organisation
-from farna.db.models.organisation import Organisation
 from farna.settings import Settings, get_settings
 
 _scim_bearer = HTTPBearer(auto_error=False)
+
+#: The one configuration error an operator sees when SCIM is switched on but no
+#: target organisation is named. Read this exact string in tests and the docs.
+SCIM_TARGET_ORG_NOT_CONFIGURED = "SCIM is enabled but no target organisation is configured — set FARNA_CONTROL_SCIM_DEFAULT_ORG_ID to the organisation SCIM should provision into"
 
 
 class ScimPrincipal:
@@ -35,7 +40,6 @@ class ScimPrincipal:
 async def get_scim_principal(
     credentials: HTTPAuthorizationCredentials | None = Depends(_scim_bearer),
     settings: Settings = Depends(get_settings),
-    session: AsyncSession = Depends(get_db_session),
 ) -> ScimPrincipal:
     """Validate Bearer token against FARNA_CONTROL_SCIM_TOKEN and resolve the target org."""
     if credentials is None:
@@ -66,25 +70,24 @@ async def get_scim_principal(
             headers={"WWW-Authenticate": "Bearer"},
         )
 
+    # FAR-2956: the target organisation is explicit or the request fails closed.
+    # There is deliberately no "first org in the database" fallback — whichever
+    # organisation happened to be created first was never a choice the operator
+    # made, so silently provisioning into it is the foot-gun this replaces.
     default_org_id = override_or("FARNA_CONTROL_SCIM_DEFAULT_ORG_ID", settings.scim_default_org_id)
-    if default_org_id:
-        try:
-            org_id = uuid.UUID(default_org_id)
-        except ValueError:
-            raise HTTPException(
-                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-                detail="FARNA_CONTROL_SCIM_DEFAULT_ORG_ID is not a valid UUID",
-            ) from None
-        return ScimPrincipal(organisation_id=org_id)
-
-    result = await session.execute(select(Organisation).order_by(Organisation.created_at).limit(1))
-    org = result.scalar_one_or_none()
-    if org is None:
+    if not default_org_id:
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail="No organisation exists — cannot resolve SCIM target org",
+            detail=SCIM_TARGET_ORG_NOT_CONFIGURED,
         )
-    return ScimPrincipal(organisation_id=org.id)
+    try:
+        org_id = uuid.UUID(default_org_id)
+    except ValueError:
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="FARNA_CONTROL_SCIM_DEFAULT_ORG_ID is not a valid UUID",
+        ) from None
+    return ScimPrincipal(organisation_id=org_id)
 
 
 async def get_scim_plan_context(

@@ -822,6 +822,7 @@ The posture for injected values (distinguish from the FAR-296 per-run minted key
 | Basic Auth | Alpha | Multi-user alpha (`FARNA_CONTROL_USERS` env var) |
 | OAuth 2.0 (authlib) | V1 | MCP clients (PKCE, exact redirect_uri) |
 | OIDC / SAML 2.0 | V1 (team) | SSO with JIT provisioning |
+| SCIM 2.0 provisioning | Disabled (planned for Beta) | IdP-pushed users and groups. Built and tested behind `/scim/v2/*`, but the router is mounted only when `FARNA_CONTROL_SCIM_ENABLED=true` (default off), so the routes and OpenAPI paths do not exist in a shipped deployment. Enabling it requires an explicit `FARNA_CONTROL_SCIM_DEFAULT_ORG_ID`; there is no first-org fallback. |
 
 ### JWT Security
 
