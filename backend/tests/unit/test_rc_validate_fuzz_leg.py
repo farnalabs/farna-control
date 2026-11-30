@@ -36,9 +36,11 @@ report and produced false auth findings on the SPA fallback:
   that covers both;
 * the fuzzed schema is filtered to the paths the shipped nginx config proxies,
   so a non-proxied path (``/scim/v2``) can never produce an auth result;
-* the blocking gate keeps ``not_a_server_error`` and the real auth checks hard;
-* the MEDIUM conformance checks run as a separate, non-blocking evidence pass,
-  so they no longer decide the release.
+* the blocking gate keeps ``not_a_server_error``, the real auth checks and
+  ``response_schema_conformance`` hard (the ticket's "responses match declared
+  schemas for authenticated requests");
+* the remaining MEDIUM conformance checks run as a separate, non-blocking
+  evidence pass, so they no longer decide the release.
 """
 
 from __future__ import annotations
@@ -72,15 +74,19 @@ _TEARDOWN_STEP = "Tear down the disposable stack"
 _EVIDENCE_STEP = "Conformance and stateful evidence (non-blocking)"
 
 #: The blocking gate's checks: no 5xx, authentication is enforced against the
-#: proxied surface, and the status policy (which replaces
-#: ``status_code_conformance`` and blocks a 401 WITH the seeded token).
-#: FAR-2849: this set is the release decision and is never weakened -
-#: ``not_a_server_error`` in particular is never excluded or downgraded.
+#: proxied surface, the authenticated response matches the declared schema, and
+#: the status policy (which replaces ``status_code_conformance`` and blocks a
+#: 401 WITH the seeded token). FAR-2849: this set is the release decision and is
+#: never weakened - ``not_a_server_error`` in particular is never excluded or
+#: downgraded. ``response_schema_conformance`` stays here because it is part of
+#: the ticket's acceptance ("responses match declared schemas for authenticated
+#: requests"); rc2 measured 1848 successes / 0 failures, so it adds no flood risk.
 _BLOCKING_CHECKS = frozenset(
     {
         "not_a_server_error",
         "ignored_auth",
         "missing_required_header",
+        "response_schema_conformance",
         "status_policy",
     }
 )
@@ -91,7 +97,6 @@ _EVIDENCE_CHECKS = frozenset(
     {
         "content_type_conformance",
         "response_headers_conformance",
-        "response_schema_conformance",
         "negative_data_rejection",
         "positive_data_acceptance",
         "unsupported_method",
@@ -555,6 +560,9 @@ def test_the_blocking_checks_keep_server_errors_and_real_auth_hard() -> None:
     assert "not_a_server_error" in checks
     assert "ignored_auth" in checks
     assert "missing_required_header" in checks
+    # The ticket's acceptance includes "responses match declared schemas for
+    # authenticated requests", so schema conformance is part of the gate.
+    assert "response_schema_conformance" in checks
     assert "status_policy" in checks
     # The replaced built-in check and the MEDIUM checks never decide the gate.
     assert _REPLACED_CHECK not in checks
@@ -592,6 +600,8 @@ def test_medium_conformance_checks_are_non_blocking_evidence() -> None:
     assert 'auth_args+=(--header "Authorization: Bearer ${FUZZ_JWT}")' in script
     assert '"${auth_args[@]}"' in script
     assert _REPLACED_CHECK not in _checks(_EVIDENCE_STEP)
+    # Schema conformance is blocking, so the evidence pass must not run it twice.
+    assert "response_schema_conformance" not in _checks(_EVIDENCE_STEP)
 
 
 # ---------------------------------------------------------------------------

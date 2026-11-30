@@ -920,11 +920,12 @@ jobs:
             auth_args+=(--header "Authorization: Bearer ${FUZZ_JWT}")
           fi
           # FAR-2849 blocking gate: GET operations only, and only the checks that
-          # decide the release - no 5xx, authentication enforced, and the status
-          # policy (which blocks a 401 WITH the seeded token). The MEDIUM
-          # conformance checks run in the non-blocking evidence step below, so
-          # they no longer fail the gate. `not_a_server_error` is never excluded
-          # or downgraded.
+          # decide the release - no 5xx, authentication enforced, the
+          # authenticated response matching the declared schema, and the status
+          # policy (which blocks a 401 WITH the seeded token). The remaining
+          # MEDIUM conformance checks run in the non-blocking evidence step below,
+          # so they no longer fail the gate. `not_a_server_error` and
+          # `response_schema_conformance` are never excluded or downgraded.
           #
           # The budget is bounded by MEASUREMENT and by DISABLING SHRINKING: a
           # full GET sweep of this API runs ~3358 cases in ~16 minutes on
@@ -946,7 +947,7 @@ jobs:
             "${auth_args[@]}" \
             --include-method GET \
             --exclude-path "/api/v1/events" \
-            --checks not_a_server_error,ignored_auth,missing_required_header,status_policy \
+            --checks not_a_server_error,ignored_auth,missing_required_header,response_schema_conformance,status_policy \
             --exclude-checks status_code_conformance \
             --max-examples 5 \
             --no-shrink \
@@ -964,7 +965,7 @@ jobs:
           cat "$evidence_dir/schemathesis/policy-report.txt"
 
       - name: Conformance and stateful evidence (non-blocking)
-        # FAR-2849: status/content-type/schema/header conformance, negative- and
+        # FAR-2849: status/content-type/header conformance, negative- and
         # positive-data handling, unsupported methods and the stateful checks are
         # MEDIUM findings that flood a GET sweep. They still execute and report,
         # so conformance work is not lost, but `continue-on-error` keeps them out
@@ -992,7 +993,7 @@ jobs:
             "${auth_args[@]}" \
             --include-method GET \
             --exclude-path "/api/v1/events" \
-            --checks content_type_conformance,response_headers_conformance,response_schema_conformance,negative_data_rejection,positive_data_acceptance,unsupported_method,allow_header_conformance,use_after_free,ensure_resource_availability \
+            --checks content_type_conformance,response_headers_conformance,negative_data_rejection,positive_data_acceptance,unsupported_method,allow_header_conformance,use_after_free,ensure_resource_availability \
             --max-examples 5 \
             --no-shrink \
             --workers 2 \
