@@ -28,7 +28,7 @@ setup is in [quickstart.md](./quickstart.md).
 ### Prerequisites
 
 - Python 3.12-3.14 (the Docker images build on 3.14)
-- PostgreSQL 16+
+- PostgreSQL 16, 17 or 18 (the tested supported range; see [system-requirements.md](./system-requirements.md#postgresql-requirements))
 - Redis 8+ (required for the SAQ task queue, scheduling, and coordination)
 
 ### Installation
@@ -416,7 +416,7 @@ For the production launch checklist, see [`docs/public-launch-checklist.md`](./p
 
 The deployment modes are Docker Compose (server and production), Kubernetes
 (multi-replica), and the native install on a Linux workstation. All of them run
-on PostgreSQL 16, the only supported runtime database.
+on PostgreSQL 16, 17 or 18, the only supported runtime database engine.
 
 ### SQLite is not a supported deployment
 
@@ -516,6 +516,44 @@ curl -s -o /dev/null -w '%{http_code}\n' \
 # 401 = no such user (create one - step 1), or a wrong password
 ```
 
+**3c. Enable the Bundled Runner executor (optional).** The stack above runs
+pipelines without a local executor. To run `sandbox_agent` nodes on this host's
+Docker engine, apply the executor overlay shipped in the release bundle
+(`runner-all-in-one.yml`, also at
+[`deploy/compose/runner-all-in-one.yml`](../deploy/compose/runner-all-in-one.yml)
+in this repository):
+
+```bash
+docker compose -f docker-compose.prod.yml -f runner-all-in-one.yml up -d
+```
+
+(In a repository checkout, prepend `deploy/compose/` to both file names.)
+
+The overlay adds a filtered, digest-pinned Docker socket proxy (no published
+host ports; the engine socket is mounted read-only) and points the all-in-one
+`farna-control` container - the API and both SAQ workers - at it through
+`FARNA_CONTROL_DOCKER_HOST`. It also declares a dedicated workspace bridge under
+a fixed engine-side name, so provisioned workspaces attach to it and never join
+the stack's default network.
+
+The overlay is opt-in: without the second `-f` file the stack is exactly as
+before. Once enabled, repeat BOTH `-f` flags on every compose invocation against
+this stack (logs, ps, pull, up, down) and on an upgrade. The bundled
+`compose-rollback.sh` starts the previous application image from the base file
+only; if you enabled the executor and need to keep it across a rollback, start
+the rollback through both files with the same one-off image override the helper
+writes (the helper's own comment documents the override shape).
+
+**Pull requests on this tier.** The shipped runner image does not include the
+`gh` CLI, so the one-PR-per-run `gh` guard is inert here and `gh pr create`
+fails. A pipeline on this tier opens a pull request with the GitHub REST API
+from the agent (`curl` with the run-scoped `GITHUB_TOKEN`, which is scoped to
+github.com), or - preferably - by pushing its branch and opening the PR through
+a separate connector or API step. The post-run check that flags a run reporting
+more than one pull request still applies. See
+[`docs/security/bundled-runner-trust-boundary.md`](./security/bundled-runner-trust-boundary.md)
+for the endpoint allowlist and the container hardening defaults.
+
 **What runs.** The `farna-control` service runs the **all-in-one image**: one
 container whose `supervisord` starts the API (`uvicorn`), `nginx`, and **both
 SAQ queue workers** - `saq-runs` executes pipeline runs and `saq-system` owns
@@ -539,12 +577,38 @@ self-contained bundle (own Python runtime, PostgreSQL, Redis) for a workstation
 or single machine without Docker; it does not bootstrap this Compose stack.
 Download it to a file and run it rather than streaming it into a shell:
 `install.sh` verifies every download's sha256 before executing anything, and a
-`curl ... | bash` pipe skips that verification entirely.
+`curl ... | bash` pipe skips that verification entirely. A deployment whose
+reverse proxy publishes the installer entry point serves it at a stable URL; the
+GitHub raw URL always works as a fallback. The stable URL ships in the bundled
+Caddy config (`deploy/caddy/Caddyfile`), the Fly nginx ingress
+(`deploy/fly/nginx.conf`, which fronts `control.farna.dev`) and the all-in-one
+nginx image (`deploy/nginx/all-in-one.conf`).
 
 ```bash
+# Stable: the stable installer entry point (Caddy, Fly nginx or all-in-one nginx)
+curl -fsSL https://<your-domain>/install.sh -o farna-control-install.sh
+
+# Pinned: install a release selected from the release assets
+curl -fsSL 'https://<your-domain>/install.sh?version=<X.Y.Z>' -o farna-control-install.sh
+VERSION='bundle-v<X.Y.Z>' bash farna-control-install.sh
+
+# Always-available fallback: the script on the default branch
 curl -fsSL https://raw.githubusercontent.com/farnalabs/farna-control/main/scripts/install.sh -o farna-control-install.sh
+
 bash farna-control-install.sh
 ```
+
+For any given release, the release assets are the authority on which versions
+exist; substitute the `X.Y.Z` you want for the `<X.Y.Z>` placeholder rather than
+copying a version out of this page. A pinned install needs both the
+`?version=X.Y.Z` URL *and* `VERSION=bundle-v<X.Y.Z>`:
+the URL fetches the installer script as it shipped in that release, but the
+installer downloads the latest bundle unless `VERSION` is set (its usage text:
+`VERSION=<tag>  Install a specific bundle tag (default: latest release)`). The
+`version=X.Y.Z` maps to the release tag `bundle-v<X.Y.Z>`; any other version
+shape is refused with `400` rather than silently falling back to the default
+branch. The Helm frontend configmap and `deploy/nginx/default.conf` do not yet
+carry the entry point.
 
 | Component | How it runs |
 |---|---|

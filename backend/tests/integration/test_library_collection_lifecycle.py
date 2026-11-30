@@ -12,23 +12,33 @@ from __future__ import annotations
 
 import uuid
 from typing import Any
+from unittest.mock import AsyncMock, patch
 
 import pytest
 import pytest_asyncio
 from sqlalchemy import inspect, select, text
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker
+from starlette.requests import Request
+from starlette.responses import Response
 
 from farna.api.routes.library import (
+    OnboardingPipelineRequest,
     _install_response,
     _load_install_facts,
     _load_installed_entities,
     get_collection_install_endpoint,
+    onboarding_pipeline_endpoint,
 )
 from farna.auth.jwt import TenantPrincipal
+from farna.core.library_service import install as install_mod
 from farna.core.library_service._seed_data import BUILTIN_ORG_ID
 from farna.core.library_service.grant import grant_collection_agents
-from farna.core.library_service.install import CollectionInstallError, install_collection
-from farna.core.library_service.runnability import _org_has_model_backend, compute_runnable
+from farna.core.library_service.install import (
+    CollectionInstallError,
+    install_collection,
+    install_library_item,
+)
+from farna.core.library_service.runnability import _org_has_model_backend, compute_readiness, compute_runnable
 from farna.core.library_service.uninstall import uninstall_collection
 from farna.core.library_service.upgrade import (
     NoUpdateAvailableError,
@@ -1180,3 +1190,256 @@ async def test_collection_upgrade_surfaces_delta_reconciles_and_preserves_modifi
     with pytest.raises(UpgradeInstallNotFoundError):
         await detect_collection_update(db_session, org, install_id, collection_v1)
     await db_session.rollback()
+
+
+# ---------------------------------------------------------------------------
+# Test: FAR-2838 onboarding install materialises a REAL pipeline graph
+# ---------------------------------------------------------------------------
+
+# The in-code "Simplest Workflow" built-in (core/library_service/_seed_data.py):
+# a legacy ``workflow`` primitive whose content is
+# ``{nodes: [{id: "spec-implementer", agent: "spec-implementer"}], edges: [], entry}``.
+_SIMPLEST_WORKFLOW_ID = uuid.UUID("00000000-0000-0000-0000-000000000071")
+
+
+async def test_onboarding_install_materialises_the_builtin_workflow_graph(
+    db_engine: AsyncEngine,
+    db_session: AsyncSession,
+    org: uuid.UUID,
+    user: uuid.UUID,
+    model_backend: uuid.UUID,
+) -> None:
+    """FAR-2838: the onboarding entry point installs a real, non-empty graph.
+
+    Before FAR-2838 the wizard POSTed name+description to the pipelines API and
+    got an empty graph. ``install_library_item`` drives the SAME materialiser
+    the collection install uses over the built-in legacy ``workflow`` primitive,
+    so the first pipeline an operator gets has a real agent node — and a repeat
+    call reports ``already_installed`` without creating a second install.
+    """
+    result = await install_library_item(
+        db_session,
+        org,
+        user,
+        _SIMPLEST_WORKFLOW_ID,
+        pipeline_name="My First Pipeline",
+        pipeline_description="Materialised by the onboarding wizard",
+    )
+    await db_session.commit()
+
+    install = result.install
+    assert result.already_installed is False
+    assert result.primitive_type == "workflow"
+    assert install.status == "installed"
+    assert install.organisation_id == org
+    assert install.collection_version == "1.0"
+
+    manifest = install.resolved_manifest or {}
+    pipeline_id = uuid.UUID(str(manifest["pipeline_id"]))
+    assert manifest["agents"], "the legacy workflow's agent was not materialised"
+
+    async with db_engine.connect() as conn:
+        graph_row = await conn.execute(
+            text("SELECT name, description, graph_nodes_json FROM pipelines WHERE id = :id"),
+            {"id": str(pipeline_id)},
+        )
+        name, description, graph = graph_row.first()
+        assert name == "My First Pipeline"
+        assert description == "Materialised by the onboarding wizard"
+        nodes = graph["nodes"]
+        assert nodes, "the onboarding install produced an EMPTY pipeline graph"
+        node = nodes[0]
+        assert node["node_type"] == "agent"
+        assert node["agent_id"]
+
+        agent_row = await conn.execute(
+            text("SELECT prompt_template FROM agents WHERE id = :id"),
+            {"id": node["agent_id"]},
+        )
+        assert agent_row.scalar_one()
+
+        entity_row = await conn.execute(
+            text("SELECT entity_type FROM collection_install_entity WHERE install_id = :iid"),
+            {"iid": str(install.install_id)},
+        )
+        entity_types = {row[0] for row in entity_row.all()}
+    assert "pipeline" in entity_types
+    assert "agent" in entity_types
+
+    # Readiness is derived from the install facts: one active model backend and
+    # no connector requirements → runnable with no unmet requirement.
+    readiness = await compute_readiness(db_session, install.install_id)
+    assert readiness.runnable is True
+    assert not readiness.unmet
+
+    # A repeat call with the same version is idempotent: it reports the EXISTING
+    # install and creates nothing (no duplicate pipeline).
+    again = await install_library_item(
+        db_session,
+        org,
+        user,
+        _SIMPLEST_WORKFLOW_ID,
+        pipeline_name="My First Pipeline",
+    )
+    await db_session.commit()
+
+    assert again.already_installed is True
+    assert again.install.install_id == install.install_id
+
+    async with db_engine.connect() as conn:
+        count_row = await conn.execute(
+            text("SELECT count(*) FROM pipelines WHERE organisation_id = :oid"),
+            {"oid": str(org)},
+        )
+        assert count_row.scalar_one() == 1
+
+
+async def test_onboarding_install_idempotency_under_enforced_rls(
+    farna_control_app_engine: AsyncEngine,
+    org: uuid.UUID,
+    user: uuid.UUID,
+    model_backend: uuid.UUID,
+) -> None:
+    """FAR-2838 finding 1: built-in idempotency holds on the real app role.
+
+    ``db_engine``/``db_session`` are the testcontainer SUPERUSER (BYPASSRLS), so
+    the idempotency round-trip above cannot catch the install-lineage lookup
+    reading the sentinel ``library_primitives`` rows under the installing org's
+    RLS context — where the production ``farna_control_app`` (NOBYPASSRLS) role
+    sees none and the lookup silently returns ``None``. On that role a repeat
+    install of a built-in must still answer ``already_installed`` and a
+    different version must take the 422 path instead of installing a second
+    pipeline.
+    """
+    app_factory = async_sessionmaker(farna_control_app_engine, expire_on_commit=False)
+
+    # First install under the RLS-enforced role.
+    async with app_factory() as app_session, app_session.begin():
+        await set_rls_org(app_session, org)
+        first = await install_library_item(
+            app_session,
+            org,
+            user,
+            _SIMPLEST_WORKFLOW_ID,
+            pipeline_name="RLS Pipeline",
+        )
+    assert first.already_installed is False
+    install_id = first.install.install_id
+
+    # Repeat the SAME version → idempotent 200 (no second pipeline).
+    async with app_factory() as app_session, app_session.begin():
+        await set_rls_org(app_session, org)
+        again = await install_library_item(
+            app_session,
+            org,
+            user,
+            _SIMPLEST_WORKFLOW_ID,
+            pipeline_name="RLS Pipeline",
+        )
+    assert again.already_installed is True
+    assert again.install.install_id == install_id
+
+    # A DIFFERENT version of the same slug → the documented 422 path. The
+    # resolver never surfaces a second version of a built-in, so pin the
+    # different-version primitive at the module boundary; the lineage lookup is
+    # the code under test. The exception rolls the transaction back (no second
+    # sentinel row, no second pipeline).
+    newer = LibraryPrimitive(
+        id=uuid.uuid4(),
+        organisation_id=BUILTIN_ORG_ID,
+        source="farna_control",
+        primitive_type="workflow",
+        name="Simplest Workflow",
+        slug="simplest-workflow",
+        description="Simplest Workflow description",
+        author="Farna Control",
+        version="2.0",
+        content_json={
+            "nodes": [{"id": "spec-implementer", "agent": "spec-implementer"}],
+            "edges": [],
+            "entry": "spec-implementer",
+        },
+    )
+
+    async def _install_newer_version() -> None:
+        async with app_factory() as app_session, app_session.begin():
+            await set_rls_org(app_session, org)
+            await install_library_item(app_session, org, user, newer.id, pipeline_name="RLS Pipeline v2")
+
+    with (
+        patch.object(install_mod, "_resolve_visible_primitive", new=AsyncMock(return_value=newer)),
+        pytest.raises(CollectionInstallError, match="already installed"),
+    ):
+        await _install_newer_version()
+
+    # Exactly one install exists for the org — no duplicate pipeline.
+    async with app_factory() as app_session, app_session.begin():
+        await set_rls_org(app_session, org)
+        installs = (await app_session.execute(select(CollectionInstall).where(CollectionInstall.organisation_id == org))).scalars().all()
+    assert len(installs) == 1
+
+
+# ---------------------------------------------------------------------------
+# Test: the onboarding endpoint round-trips the real payload against the DB
+# ---------------------------------------------------------------------------
+
+
+async def test_onboarding_pipeline_endpoint_round_trips_a_real_materialisation(
+    db_engine: AsyncEngine,
+    db_session: AsyncSession,
+    org: uuid.UUID,
+    user: uuid.UUID,
+    model_backend: uuid.UUID,
+) -> None:
+    """Finding 6: the REAL onboarding route materialises a pipeline end to end.
+
+    The unit route tests mock the install service and the service integration
+    test never exercises the route, so this drives ``onboarding_pipeline_endpoint``
+    itself against a migrated Postgres: the request body flows through the
+    transaction helper, the install service and ``materialize_import``, and the
+    response carrying the real pipeline id + readiness is asserted against the
+    persisted graph.
+    """
+    principal = TenantPrincipal(
+        username="testuser",
+        organisation_id=org,
+        account_id=user,
+        org_role="admin",
+    )
+    request = Request(
+        {
+            "type": "http",
+            "method": "POST",
+            "path": f"/api/v1/libraries/{_SIMPLEST_WORKFLOW_ID}/onboarding-pipeline",
+            "headers": [],
+            "query_string": b"",
+        }
+    )
+    response = Response()
+
+    result = await onboarding_pipeline_endpoint(
+        primitive_id=_SIMPLEST_WORKFLOW_ID,
+        req=OnboardingPipelineRequest(name="Endpoint Pipeline", description="via the real route"),
+        request=request,
+        response=response,
+        session=db_session,
+        principal=principal,
+    )
+
+    assert result.already_installed is False
+    assert result.pipeline_name == "Endpoint Pipeline"
+    assert result.readiness.runnable is True
+    assert not result.readiness.unmet
+    assert any(entity["entity_type"] == "pipeline" for entity in result.installed_entities)
+
+    async with db_engine.connect() as conn:
+        graph_row = await conn.execute(
+            text("SELECT graph_nodes_json FROM pipelines WHERE id = :id"),
+            {"id": str(result.pipeline_id)},
+        )
+        stored_graph = graph_row.scalar_one()
+    # ``graph_nodes_json`` is a list of node dicts (the shipped ORM shape); be
+    # tolerant of a dict wrapper so this asserts the graph is non-empty, not a
+    # particular container shape.
+    nodes = stored_graph.get("nodes") if isinstance(stored_graph, dict) else stored_graph
+    assert nodes, "the endpoint round-trip produced an EMPTY pipeline graph"

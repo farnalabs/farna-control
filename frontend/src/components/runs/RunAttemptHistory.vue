@@ -25,14 +25,15 @@
       class="mt-3 rounded-md border border-border bg-muted/30 p-3 text-sm text-muted-foreground"
     >
       <p>{{ $t('components.RunAttemptHistory.unavailable') }}</p>
-      <button
+      <Button
         type="button"
         data-testid="run-attempt-history-retry"
-        class="mt-2 rounded-md border border-input bg-background px-3 py-1 text-xs font-medium text-foreground transition-colors hover:bg-accent"
+        class="mt-2 text-xs"
         @click="load"
+        variant="secondary" size="sm"
       >
         {{ $t('components.RunAttemptHistory.retry') }}
-      </button>
+      </Button>
     </div>
 
     <p v-else-if="attempts.length === 0" data-testid="run-attempt-history-empty" class="mt-3 text-sm text-muted-foreground">
@@ -79,6 +80,7 @@
 
 <script setup lang="ts">
 import DataCard from '@/components/ui/DataCard.vue'
+import Button from '@/components/ui/Button.vue'
 import { computed, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { api } from '@/lib/api/client'

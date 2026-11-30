@@ -482,3 +482,75 @@ async def test_pipeline_check_constraints_reject_non_positive_values(rls_session
         {"id": str(nullable_pid), "oid": str(test_org), "name": "nullable-ok", "aid": str(test_user)},
     )
     await rls_session.flush()
+
+
+async def test_owner_move_restamps_the_pipeline_children(
+    rls_session: AsyncSession,
+    test_org: uuid.UUID,
+    test_user: uuid.UUID,
+) -> None:
+    """ADR 070 Phase 1A: a pipeline move re-stamps its triggers and edges.
+
+    Migration 0369 stamps the children at INSERT, and the move paths re-stamp
+    them in the same transaction. This runs on REAL Postgres because the
+    bounding predicate is dialect-specific: ``IS DISTINCT FROM`` here, ``IS
+    NOT`` on the SQLite test backend. It also proves the insert guard and the
+    propagation agree on the production dialect (the child written before the
+    move and the owner it is given afterwards are the same team).
+    """
+    from farna.db.models.pipeline_edge import PipelineEdge
+    from farna.db.models.trigger import Trigger
+
+    team_a = uuid.uuid4()
+    team_b = uuid.uuid4()
+    for team_id, team_name in ((team_a, "move-team-a"), (team_b, "move-team-b")):
+        await rls_session.execute(
+            text("INSERT INTO teams (id, name, account_id, organisation_id, notification_endpoints, settings) VALUES (:id, :name, :acct, :org, '[]'::jsonb, '{}'::jsonb)"),
+            {"id": str(team_id), "name": f"{team_name}-{uuid.uuid4().hex[:8]}", "acct": str(test_user), "org": str(test_org)},
+        )
+
+    pipeline = await create_pipeline(
+        rls_session,
+        org_id=test_org,
+        name=f"move-{uuid.uuid4().hex[:8]}",
+        account_id=test_user,
+        visibility="team",
+        owner_team_id=team_a,
+    )
+    trigger = Trigger(
+        organisation_id=test_org,
+        pipeline_id=pipeline.id,
+        name=f"move-trigger-{uuid.uuid4().hex[:8]}",
+        trigger_type="manual",
+        account_id=test_user,
+    )
+    edge = PipelineEdge(
+        organisation_id=test_org,
+        pipeline_id=pipeline.id,
+        source_node_id=uuid.uuid4(),
+        target_node_id=uuid.uuid4(),
+    )
+    rls_session.add_all([trigger, edge])
+    await rls_session.flush()
+
+    # The pre-move child carries the pipeline's team (the 0369 insert guard).
+    assert trigger.owner_team_id == team_a
+    assert edge.owner_team_id == team_a
+
+    await update_pipeline(rls_session, pipeline.id, {"owner_team_id": team_b})
+    await rls_session.flush()
+
+    trigger_owner = (
+        await rls_session.execute(
+            text("SELECT owner_team_id FROM triggers WHERE id = :id"),
+            {"id": str(trigger.id)},
+        )
+    ).scalar_one()
+    edge_owner = (
+        await rls_session.execute(
+            text("SELECT owner_team_id FROM pipeline_edges WHERE id = :id"),
+            {"id": str(edge.id)},
+        )
+    ).scalar_one()
+    assert trigger_owner == team_b
+    assert edge_owner == team_b

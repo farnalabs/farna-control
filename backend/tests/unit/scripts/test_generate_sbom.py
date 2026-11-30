@@ -116,6 +116,133 @@ def test_parse_pnpm_lock_returns_components(tmp_path):
         assert c["purl"].startswith("pkg:npm/")
 
 
+def test_parse_pnpm_lock_handles_multi_document_lockfile(tmp_path):
+    # pnpm 12 writes two YAML documents: a package-manager metadata document
+    # (the pnpm binary's own packages) followed by the project lockfile. Only
+    # the project document's packages belong in the SBOM.
+    lock = tmp_path / "pnpm-lock.yaml"
+    lock.write_text(
+        "\n".join(
+            [
+                "---",
+                "lockfileVersion: '9.0'",
+                "importers:",
+                "  .:",
+                "    packageManagerDependencies:",
+                "      pnpm:",
+                "        specifier: 12.23.0",
+                "        version: 12.23.0",
+                "packages:",
+                "  '@pnpm/exe.linux-x64@12.23.0':",
+                "    version: 12.23.0",
+                "---",
+                "lockfileVersion: '9.0'",
+                "importers:",
+                "  .:",
+                "    dependencies:",
+                "      left-pad:",
+                "        specifier: ^1.0.0",
+                "        version: 1.0.0",
+                "packages:",
+                "  left-pad@1.0.0:",
+                "    version: 1.0.0",
+                "  '@scope/pkg@2.0.0':",
+                "    version: 2.0.0",
+            ]
+        )
+    )
+    components = mod.parse_pnpm_lock(lock)
+    names = {c["name"] for c in components}
+    assert names == {"left-pad", "@scope/pkg"}
+    # The pnpm binary metadata document must not leak into the app SBOM.
+    assert not any(name.startswith("@pnpm/exe") for name in names)
+
+
+def test_parse_pnpm_lock_selects_document_with_dev_dependencies(tmp_path):
+    # A project document may carry only devDependencies; it is still the
+    # project lockfile and must be selected over the metadata document.
+    lock = tmp_path / "pnpm-lock.yaml"
+    lock.write_text(
+        "\n".join(
+            [
+                "---",
+                "importers:",
+                "  .:",
+                "    packageManagerDependencies:",
+                "      pnpm:",
+                "        version: 12.23.0",
+                "packages:",
+                "  '@pnpm/exe.darwin-arm64@12.23.0':",
+                "    version: 12.23.0",
+                "---",
+                "importers:",
+                "  .:",
+                "    devDependencies:",
+                "      vitest:",
+                "        version: 4.0.0",
+                "packages:",
+                "  vitest@4.0.0:",
+                "    version: 4.0.0",
+            ]
+        )
+    )
+    components = mod.parse_pnpm_lock(lock)
+    assert {c["name"] for c in components} == {"vitest"}
+
+
+def test_parse_pnpm_lock_multi_document_falls_back_to_last_packages(tmp_path):
+    # When no document advertises an importers table, the last document that
+    # carries a packages table is used (and non-mapping documents are ignored).
+    lock = tmp_path / "pnpm-lock.yaml"
+    lock.write_text(
+        "\n".join(
+            [
+                "---",
+                "just-a-scalar",
+                "---",
+                "packages:",
+                "  old-pkg@1.0.0:",
+                "    version: 1.0.0",
+                "---",
+                "packages:",
+                "  new-pkg@2.0.0:",
+                "    version: 2.0.0",
+            ]
+        )
+    )
+    components = mod.parse_pnpm_lock(lock)
+    assert {c["name"] for c in components} == {"new-pkg"}
+
+
+def test_parse_pnpm_lock_without_packages_returns_no_components(tmp_path):
+    lock = tmp_path / "pnpm-lock.yaml"
+    lock.write_text("\n".join(["importers:", "  .:", "    configDependencies: {}"]))
+    assert not mod.parse_pnpm_lock(lock)
+
+
+def test_parse_pnpm_lock_without_any_mapping_returns_no_components(tmp_path):
+    # A stream with no mapping documents at all selects nothing (empty result),
+    # rather than raising or returning a stray scalar.
+    lock = tmp_path / "pnpm-lock.yaml"
+    lock.write_text("---\njust-a-scalar\n")
+    assert not mod.parse_pnpm_lock(lock)
+
+
+def test_parse_committed_pnpm_lock_does_not_crash():
+    # Guard the real multi-document lockfile shipped in the repo, not just a
+    # hand-built fixture: an unhandled multi-document lockfile breaks the
+    # release SBOM job.
+    repo_root = script_path.parent.parent.parent
+    committed = repo_root / "frontend" / "pnpm-lock.yaml"
+    if not committed.exists():
+        return
+    components = mod.parse_pnpm_lock(committed)
+    assert components
+    for c in components:
+        assert c["purl"].startswith("pkg:npm/")
+    assert not any(c["name"].startswith("@pnpm/exe") for c in components)
+
+
 def test_generate_sbom_builds_cyclonedx_document():
     components = [{"name": "x", "version": "1.0"}]
     doc = mod.generate_sbom(components, "1.2.3", "2026-01-01T00:00:00Z", "Farnalabs", "modulo")

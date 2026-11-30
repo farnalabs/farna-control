@@ -153,15 +153,15 @@
             >
               {{ saving ? $t('views.AdminEvidenceRedaction.saving') : $t('views.AdminEvidenceRedaction.save') }}
             </Button>
-            <button
-              type="button"
+            <Button
+              variant="secondary"
               class="rounded-lg border border-input bg-background px-4 py-2 text-sm font-medium hover:bg-accent disabled:opacity-60"
               :disabled="saving"
               data-testid="admin-evidence-redaction-cancel"
               @click="closeForm"
             >
               {{ $t('views.AdminEvidenceRedaction.cancel') }}
-            </button>
+            </Button>
           </div>
         </form>
       </BaseCard>
@@ -240,15 +240,16 @@
               </td>
               <td class="table-cell text-muted-foreground">{{ formatDateShort(rule.updated_at) }}</td>
               <td class="table-cell-numeric">
-                <button
-                  type="button"
+                <Button
+                  variant="secondary"
+                  size="sm"
                   class="rounded-lg border border-input bg-background px-3 py-1.5 text-xs font-medium hover:bg-accent disabled:opacity-60"
                   :disabled="saving"
                   data-testid="admin-evidence-redaction-edit"
                   @click="openEdit(rule)"
                 >
                   {{ $t('views.AdminEvidenceRedaction.edit') }}
-                </button>
+                </Button>
               </td>
             </tr>
           </tbody>

@@ -1,0 +1,1390 @@
+"""Contract round-trip: live response vs OpenAPI schema vs generated frontend type (FAR-2702).
+
+A test that fakes the transport can only prove our own assumption. This module
+closes one narrow, high-value loop: for a small, explicitly listed sample of
+routes (GET reads plus the POST materialisers a changed handler must cover) it
+calls the REAL endpoint through the ASGI app against Postgres and checks the
+LIVE response against two independent statements of the contract:
+
+1. the app's own OpenAPI schema (the same document ``/openapi.json`` serves and
+   ``frontend/src/lib/api/schema.ts`` is generated from), and
+2. the generated frontend type in ``frontend/src/lib/api/schema.ts`` — the file
+   the SPA compiles against.
+
+The sample is deliberately tiny and deterministic. It is not an attempt to
+cover every route: a broad sweep belongs to the schema-freshness gate; this is
+the executable proof that a wire key and its declared type agree end-to-end.
+A sample entry may be a WRITE route (``request_json`` + optional
+``request_path``/``expected_status``); its live case runs against a fresh org
+so the row it creates never perturbs the shared test org.
+
+Because a fixed sample would never touch the route a PR actually changed, the
+sample is paired with a RATCHET. The inventory is every operation in the app's
+OpenAPI document, each mapped to the module AND function that defines its
+handler. The ratchet is derived from the DIFF: the changed line ranges of each
+``backend/src/farna/api/`` file this PR touched are resolved to the handler
+functions they fall inside (or added), and a route whose handler changed or is
+new must have a round-trip case. ``tests/architecture/contract_roundtrip_baseline.json``
+lists the routes that predate the mechanism and are unchanged; it can never
+excuse a changed handler.
+
+Module-level granularity was the original design and it was inert: the baseline
+listed 682 of the 685 routes, so "a route in a changed module needs a case"
+either demanded a case for every route in a large module or was vacuous. Handler
+granularity makes the control precise - a one-line edit to the handler behind a
+baselined route is a failure, while an untouched sibling route in the same file
+is not.
+
+A negative case proves the checker actually catches the defect class it exists
+for: a camelCase key where the contract declares snake_case (and vice versa) is
+reported, never silently accepted. Further pure tests prove the diff parser, the
+handler resolver and the ratchet predicate itself fail on a changed handler with
+no case.
+
+The limitation is real and documented in ``docs/testing/transport-policy.md``:
+this catches OUR drift. It cannot see a provider changing its payload — that is
+FAR-2703.
+"""
+
+from __future__ import annotations
+
+import ast
+import json
+import os
+import re
+import subprocess
+import uuid
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+import pytest
+import pytest_asyncio
+from httpx import AsyncClient
+from sqlalchemy import text
+
+from farna.auth.jwt import create_access_token
+
+# The live case calls the REAL app through ``integration_client`` (an httpx
+# ``AsyncClient`` on ``ASGITransport``) rather than respx, so the strict
+# transport sentinel's ``assert_all_mocked`` router would reject the ASGI
+# request before it reaches the app. Opt this module out of that sentinel, as
+# ``tests/connectors/test_rest_contract.py`` does for its real transport.
+pytestmark = [pytest.mark.integration, pytest.mark.transport_allow_live_http]
+
+_VALID_32 = "a" * 32
+_REPO_ROOT = Path(__file__).resolve().parents[3]
+_SCHEMA_TS = _REPO_ROOT / "frontend" / "src" / "lib" / "api" / "schema.ts"
+_ROUNDTRIP_BASELINE = Path(__file__).resolve().parents[1] / "architecture" / "contract_roundtrip_baseline.json"
+
+#: CI sets this to the newline-separated repo paths of the API files this PR
+#: changed (``backend/src/farna/api/...``). When it is unset no module is
+#: considered changed, so the ratchet is a no-op locally - the pure predicate
+#: tests below still prove the rule.
+CHANGED_API_FILES_ENV = "FARNA_CONTRACT_CHANGED_API_FILES"
+
+#: CI sets this to the same base revision it diffed for the file list above.
+#: The changed line ranges (and therefore the changed HANDLERS) are derived from
+#: ``git diff --unified=0 <base> HEAD``. Without it the ratchet cannot know which
+#: handler changed and fails closed rather than falling back to module
+#: granularity (which the baseline made inert).
+BASE_REF_ENV = "FARNA_CONTRACT_BASE_REF"
+
+#: Only the API package owns route handlers; a change anywhere else cannot
+#: introduce an uncovered route, and CI diffs exactly this prefix.
+API_SOURCE_PREFIX = "backend/src/farna/api/"
+
+#: The OpenAPI path-item keys that name an operation.
+_OPENAPI_METHODS = frozenset({"get", "put", "post", "delete", "options", "head", "patch", "trace"})
+
+#: The sample. Every entry must keep a response model AND a generated
+#: frontend type; ``test_sampled_routes_have_a_generated_frontend_type``
+#: enforces that, so a route that loses either drops out loudly.
+#:
+#: The GET entries are also called live against Postgres (see
+#: ``test_live_response_matches_openapi_and_generated_type``). A write entry
+#: carries a ``request_path`` (path parameters materialised), a
+#: ``request_json`` body and an ``expected_status`` so it can be called live
+#: against its own freshly seeded org (``write_org``), while its response
+#: schema and generated frontend type are also checked deterministically
+#: against ``SAMPLE_PAYLOADS``.
+_SIMPLEST_WORKFLOW_ID = "00000000-0000-0000-0000-000000000071"
+
+SAMPLED_ROUTES: tuple[dict[str, Any], ...] = (
+    {"path": "/api/v1/me", "method": "get", "operation_id": "me_api_v1_me_get"},
+    {"path": "/api/v1/auth/me", "method": "get", "operation_id": "me_api_v1_auth_me_get"},
+    {"path": "/api/v1/me/settings", "method": "get", "operation_id": "get_user_settings_api_v1_me_settings_get"},
+    {
+        "path": "/api/v1/libraries/{primitive_id}/create-pipeline",
+        "request_path": f"/api/v1/libraries/{_SIMPLEST_WORKFLOW_ID}/create-pipeline",
+        "method": "post",
+        "operation_id": "create_pipeline_from_template_endpoint_api_v1_libraries__primitive_id__create_pipeline_post",
+        "request_json": {"name": "Contract Roundtrip Pipeline", "description": "Created from the library template"},
+        "expected_status": 201,
+    },
+    {
+        "path": "/api/v1/libraries/{primitive_id}/onboarding-pipeline",
+        "request_path": f"/api/v1/libraries/{_SIMPLEST_WORKFLOW_ID}/onboarding-pipeline",
+        "method": "post",
+        "operation_id": "onboarding_pipeline_endpoint_api_v1_libraries__primitive_id__onboarding_pipeline_post",
+        "request_json": {"name": "Contract Roundtrip Pipeline", "description": "Created from the library template"},
+        "expected_status": 201,
+    },
+    {
+        "path": "/api/v1/pipelines/from-template/{template_id}",
+        "method": "post",
+        "operation_id": "create_pipeline_from_template_endpoint_api_v1_pipelines_from_template__template_id__post",
+        "expected_status": 201,
+        "seed_template": True,
+    },
+    {
+        # FAR-2919 changed ``create_profile`` (the owner-team gate).
+        "path": "/api/v1/environment-profiles",
+        "method": "post",
+        "operation_id": "create_profile_api_v1_environment_profiles_post",
+        "expected_status": 201,
+        "request_json": {"name": "Contract Roundtrip Profile", "provider_type": "local_docker"},
+    },
+    {
+        # FAR-2919 changed ``update_profile``. The path names an existing row, so
+        # the live case seeds one through the same real API before the PUT.
+        "path": "/api/v1/environment-profiles/{profile_id}",
+        "method": "put",
+        "operation_id": "update_profile_api_v1_environment_profiles__profile_id__put",
+        "request_json": {"description": "Updated by the contract round-trip"},
+    },
+)
+
+#: CONTRACT-ONLY samples: mutation routes covered by the deterministic
+#: OpenAPI + generated-frontend-type checks but NOT called live. A live call
+#: would need seeded state (a collection + install, or a lifecycle map + journey)
+#: just to reach a 2xx, which a fixed-sample harness cannot do without
+#: per-route fixtures. The ratchet still demands a case for a changed handler,
+#: so these declare the route + a representative response payload; a wire-shape
+#: drift still fails the deterministic checks below, which is the defect class
+#: the ratchet exists for.
+CONTRACT_SAMPLED_ROUTES: tuple[dict[str, str], ...] = (
+    {
+        "path": "/api/v1/lifecycle-maps/{lifecycle_map_id}/journeys/self-report",
+        "method": "post",
+        "operation_id": "self_report_journeys_endpoint_api_v1_lifecycle_maps__lifecycle_map_id__journeys_self_report_post",
+    },
+    {
+        "path": "/api/v1/libraries/collections/{primitive_id}/install",
+        "method": "post",
+        "operation_id": "install_collection_endpoint_api_v1_libraries_collections__primitive_id__install_post",
+    },
+    {
+        "path": "/api/v1/libraries/collections/{primitive_id}/uninstall",
+        "method": "post",
+        "operation_id": "uninstall_collection_endpoint_api_v1_libraries_collections__primitive_id__uninstall_post",
+    },
+    {
+        "path": "/api/v1/libraries/collections/{primitive_id}/installs/{install_id}/upgrade",
+        "method": "post",
+        "operation_id": "upgrade_collection_endpoint_api_v1_libraries_collections__primitive_id__installs__install_id__upgrade_post",
+    },
+    {
+        "path": "/api/v1/libraries/collections/{primitive_id}/installs/{install_id}/update",
+        "method": "get",
+        "operation_id": "get_collection_update_endpoint_api_v1_libraries_collections__primitive_id__installs__install_id__update_get",
+    },
+)
+
+#: Every route id the ratchet considers covered, live or contract-only.
+ALL_SAMPLED_ROUTES: tuple[dict[str, str], ...] = SAMPLED_ROUTES + CONTRACT_SAMPLED_ROUTES
+
+#: A representative, well-formed payload per sampled route. Shared by the
+#: OpenAPI check and the generated-frontend-type check so both contracts are
+#: exercised with the same deterministic shape (no database needed).
+SAMPLE_PAYLOADS: dict[str, dict[str, Any]] = {
+    "/api/v1/me": {
+        "user": {"username": "someone"},
+        "org": {"org_id": "00000000-0000-0000-0000-000000000001", "org_name": "Org", "settings": {}},
+        "team_memberships": [{"team_id": "00000000-0000-0000-0000-000000000002", "team_role": "admin"}],
+        "team_memberships_truncated": False,
+        "org_role": "admin",
+        "preferences": {},
+        "is_system_admin": False,
+        "must_change_password": False,
+    },
+    "/api/v1/auth/me": {
+        "id": "00000000-0000-0000-0000-000000000003",
+        "email": "someone@example.com",
+        "display_name": "Someone",
+        "org_role": "admin",
+        "active": True,
+        "created_at": "2026-01-02T03:04:05Z",
+        "is_system_admin": False,
+        "must_change_password": False,
+    },
+    "/api/v1/me/settings": {},
+    "/api/v1/pipelines/from-template/{template_id}": {
+        "pipeline_id": "00000000-0000-0000-0000-000000000004",
+        "pipeline_name": "Template pipeline",
+        "agent_count": 0,
+        "edge_count": 0,
+    },
+    # CONTRACT-ONLY samples below. Payloads carry the required wire keys only;
+    # optional fields are omitted so the check proves the declared response
+    # shape, not a particular populated row.
+    "/api/v1/libraries/collections/{primitive_id}/install": {
+        "install_id": "00000000-0000-0000-0000-000000000010",
+        "collection_id": "00000000-0000-0000-0000-000000000011",
+        "collection_version": "1.0",
+        "organisation_id": "00000000-0000-0000-0000-000000000001",
+        "status": "installed",
+        # The generated frontend type marks these defaulted booleans as
+        # required (openapi-typescript does not emit ``?`` for a field that has
+        # an OpenAPI ``default``), so a representative response must carry them.
+        "registry_sourced": False,
+        "agents_granted": False,
+        "runnable": False,
+        "update_available": False,
+        "created_at": "2026-01-02T03:04:05Z",
+    },
+    "/api/v1/libraries/collections/{primitive_id}/uninstall": {
+        "install_id": "00000000-0000-0000-0000-000000000010",
+        "deleted": [],
+        "detached": [],
+    },
+    "/api/v1/libraries/collections/{primitive_id}/installs/{install_id}/upgrade": {
+        "install_id": "00000000-0000-0000-0000-000000000010",
+        "from_version": "1.0",
+        "to_version": "1.1",
+    },
+    "/api/v1/libraries/collections/{primitive_id}/installs/{install_id}/update": {
+        "update_available": False,
+        "current_version": "1.0",
+        "available_version": None,
+        "available_version_id": None,
+    },
+    "/api/v1/libraries/{primitive_id}/create-pipeline": {
+        "id": "00000000-0000-0000-0000-000000000010",
+        "organisation_id": "00000000-0000-0000-0000-000000000001",
+        "name": "My First Pipeline",
+        "description": "Created from the library template",
+        "visibility": "private",
+        "template_source_id": _SIMPLEST_WORKFLOW_ID,
+        "agent_count": 1,
+        "edge_count": 0,
+        "ready_to_run": True,
+        "created_at": "2026-01-02T03:04:05Z",
+        "updated_at": "2026-01-02T03:04:05Z",
+    },
+    "/api/v1/libraries/{primitive_id}/onboarding-pipeline": {
+        "pipeline_id": "00000000-0000-0000-0000-000000000010",
+        "pipeline_name": "My First Pipeline",
+        "primitive_id": _SIMPLEST_WORKFLOW_ID,
+        "bundle_version": "1.0",
+        "already_installed": False,
+        "installed_entities": [{"entity_type": "pipeline", "entity_id": "00000000-0000-0000-0000-000000000010"}],
+        "readiness": {"runnable": True, "unmet": []},
+        "connector_checklist": None,
+        "warnings": [],
+    },
+    "/api/v1/lifecycle-maps/{lifecycle_map_id}/journeys/self-report": {
+        "accepted": 0,
+        "rejected": 0,
+        "unmatched": 0,
+    },
+    "/api/v1/environment-profiles": {
+        "id": "00000000-0000-0000-0000-000000000020",
+        "organisation_id": "00000000-0000-0000-0000-000000000001",
+        "name": "Contract Roundtrip Profile",
+        "description": None,
+        "provider_type": "local_docker",
+        "image_ref": None,
+        "capabilities": [],
+        "max_node_seconds": 3300,
+        "config_json": {},
+        "network_policy": "outbound",
+        "initialisation_strategy": "git_clone",
+        "secret_refs": [],
+        "persistence_policy": "ephemeral",
+        "status": "active",
+        "owner_team_id": None,
+        "visibility": "org",
+        "created_at": "2026-01-02T03:04:05Z",
+        "updated_at": "2026-01-02T03:04:05Z",
+    },
+    "/api/v1/environment-profiles/{profile_id}": {
+        "id": "00000000-0000-0000-0000-000000000020",
+        "organisation_id": "00000000-0000-0000-0000-000000000001",
+        "name": "Contract Roundtrip Profile",
+        "description": "Updated by the contract round-trip",
+        "provider_type": "local_docker",
+        "image_ref": None,
+        "capabilities": [],
+        "max_node_seconds": 3300,
+        "config_json": {},
+        "network_policy": "outbound",
+        "initialisation_strategy": "git_clone",
+        "secret_refs": [],
+        "persistence_policy": "ephemeral",
+        "status": "active",
+        "owner_team_id": None,
+        "visibility": "org",
+        "created_at": "2026-01-02T03:04:05Z",
+        "updated_at": "2026-01-02T03:04:05Z",
+    },
+}
+
+
+@pytest_asyncio.fixture
+async def write_org(db_engine: Any) -> tuple[uuid.UUID, uuid.UUID]:
+    """A fresh org + admin user + exactly one model backend.
+
+    The sampled write routes materialise a companion agent, and the handler
+    refuses with 422 unless the org has exactly one model backend. A fresh org
+    keeps that prerequisite deterministic and never perturbs the shared
+    session ``test_org`` (whose backend count other tests rely on).
+    """
+    org_id = uuid.uuid4()
+    account_id = uuid.uuid4()
+    async with db_engine.connect() as conn, conn.begin():
+        await conn.execute(
+            text("INSERT INTO organisations (id, name, slug, settings_json) VALUES (:id, :name, :slug, '{}'::json)"),
+            {"id": str(org_id), "name": "Contract Roundtrip Org", "slug": f"contract-{org_id.hex[:8]}"},
+        )
+        await conn.execute(
+            text("INSERT INTO accounts (id, email, display_name, password_hash, auth_provider, active) VALUES (:id, :email, :name, 'hash', 'local', true)"),
+            {"id": str(account_id), "email": f"contract-roundtrip-{org_id.hex[:8]}@example.com", "name": "Contract Roundtrip User"},
+        )
+        await conn.execute(
+            text("INSERT INTO org_memberships (id, account_id, organisation_id, role) VALUES (:mid, :aid, :oid, 'admin')"),
+            {"mid": str(uuid.uuid4()), "aid": str(account_id), "oid": str(org_id)},
+        )
+        await conn.execute(
+            text(
+                "INSERT INTO model_backends (id, organisation_id, name, display_name, provider, model_id, "
+                "credentials_ciphertext, account_id, default_params, cost_tracking, visibility, tier) "
+                "VALUES (:id, :oid, 'stub', 'Stub', 'openai', 'gpt-4', decode('636970686572','hex'), :uid, "
+                "'{}'::json, 'enabled', 'org', 'native')",
+            ),
+            {"id": str(uuid.uuid4()), "oid": str(org_id), "uid": str(account_id)},
+        )
+    return org_id, account_id
+
+
+_TS_PROP_RE = re.compile(r"([A-Za-z_$][\w$]*)(\?)?:")
+
+
+# ---------------------------------------------------------------------------
+# OpenAPI side
+# ---------------------------------------------------------------------------
+def _resolve_ref(schema: dict[str, Any], node: dict[str, Any]) -> dict[str, Any]:
+    """Follow ``$ref`` (one hop is enough for a response model)."""
+    ref = node.get("$ref")
+    if not ref:
+        return node
+    target: Any = schema
+    for part in ref.lstrip("#/").split("/"):
+        target = target[part]
+    return target
+
+
+def _json_type_matches(expected: str, value: Any) -> bool:
+    if expected == "string":
+        return isinstance(value, str)
+    if expected == "integer":
+        return isinstance(value, int) and not isinstance(value, bool)
+    if expected == "number":
+        return isinstance(value, int | float) and not isinstance(value, bool)
+    if expected == "boolean":
+        return isinstance(value, bool)
+    if expected == "array":
+        return isinstance(value, list)
+    if expected == "object":
+        return isinstance(value, dict)
+    if expected == "null":
+        return value is None
+    return True
+
+
+def wire_mismatches(schema: dict[str, Any], node: dict[str, Any], value: Any, pointer: str = "") -> list[str]:
+    """Every way *value* disagrees with *node*, as ``pointer: message`` lines.
+
+    Checks: declared type, required keys present, no undeclared keys, and the
+    same rules recursively for object properties and array items. ``anyOf`` /
+    ``oneOf`` pass when any branch accepts the value.
+    """
+    node = _resolve_ref(schema, node)
+    pointer = pointer or "response"
+
+    for combinator in ("anyOf", "oneOf"):
+        branches = node.get(combinator)
+        if branches:
+            if any(not wire_mismatches(schema, branch, value, pointer) for branch in branches):
+                return []
+            return [f"{pointer}: matches none of the declared {combinator} branches"]
+
+    problems: list[str] = []
+    expected = node.get("type")
+    if isinstance(expected, list):
+        if not any(_json_type_matches(kind, value) for kind in expected):
+            problems.append(f"{pointer}: {type(value).__name__} is none of {expected}")
+            return problems
+        expected = next(kind for kind in expected if _json_type_matches(kind, value))
+
+    if expected is not None and not _json_type_matches(expected, value):
+        problems.append(f"{pointer}: expected {expected}, got {type(value).__name__}")
+        return problems
+
+    if expected == "object" and isinstance(value, dict):
+        properties: dict[str, Any] = node.get("properties", {})
+        required = node.get("required", [])
+        for key in required:
+            if key not in value:
+                problems.append(f"{pointer}.{key}: required by the contract, missing from the response")
+        if node.get("additionalProperties") in (None, False):
+            for key in sorted(set(value) - set(properties)):
+                problems.append(f"{pointer}.{key}: present in the response, undeclared by the contract")
+        for key in sorted(set(value) & set(properties)):
+            problems.extend(wire_mismatches(schema, properties[key], value[key], f"{pointer}.{key}"))
+
+    if expected == "array" and isinstance(value, list):
+        items = node.get("items", {})
+        for index, item in enumerate(value):
+            problems.extend(wire_mismatches(schema, items, item, f"{pointer}[{index}]"))
+
+    return problems
+
+
+# ---------------------------------------------------------------------------
+# Generated frontend type side
+# ---------------------------------------------------------------------------
+def _ts_operation_response_type(text: str, operation_id: str) -> str | None:
+    """The named ``components["schemas"][...]`` type used by *operation_id*'s success response.
+
+    The search starts at the operation's ``responses:`` block, not at the
+    operation itself: a write operation declares its request body first, and
+    that body's ``application/json`` ref would otherwise be mistaken for the
+    response type. Statuses iterate in ascending order, so the first content
+    under ``responses:`` is the 2xx success model.
+    """
+    start = text.find(f"    {operation_id}: {{")
+    if start < 0:
+        return None
+    # Bound the search to this operation's own block. Every operation is a key
+    # at exactly one level of indentation (4 spaces); the next line at that
+    # indentation (a new operation key or the closing brace) ends this block, so
+    # a short ``responses`` section can never bleed into a following operation.
+    block_end = re.search(r"\n    (?=\S)", text[start + 1 :])
+    end = start + 1 + block_end.start() if block_end else len(text)
+    window = text[start:end]
+    # Anchor on the ``responses`` section: a POST operation declares its
+    # ``requestBody`` content type BEFORE ``responses``, so an unanchored search
+    # would return the request schema (e.g. ``JourneySelfReportRequest``) rather
+    # than the 200 response schema. The first JSON content type after
+    # ``responses:`` is the 200 body.
+    responses_start = window.find("responses: {")
+    if responses_start < 0:
+        return None
+    match = re.search(r'"application/json": components\["schemas"\]\["([^"]+)"\]', window[responses_start:])
+    return match.group(1) if match else None
+
+
+def _ts_type_body(text: str, type_name: str) -> str | None:
+    """Return one generated schema type body, using balanced braces."""
+    marker = f"        {type_name}: {{"
+    start = text.find(marker)
+    if start < 0:
+        return None
+    opening = text.find("{", start)
+    depth = 0
+    for index in range(opening, len(text)):
+        if text[index] == "{":
+            depth += 1
+        elif text[index] == "}":
+            depth -= 1
+            if depth == 0:
+                return text[opening + 1 : index]
+    return None
+
+
+def _ts_interface_props(text: str, type_name: str) -> dict[str, tuple[bool, str]]:
+    """Return top-level generated properties and their recursive TS types.
+
+    ``openapi-typescript`` emits nested response models as named schema refs.
+    The parser deliberately accepts only the deterministic property-line shape
+    emitted by that generator; unsupported syntax is omitted and therefore
+    cannot create a false positive in the contract gate.
+    """
+    body = _ts_type_body(text, type_name)
+    if body is None:
+        return {}
+    props: dict[str, tuple[bool, str]] = {}
+    for line in body.splitlines():
+        if not line.startswith(" " * 12) or line.startswith(" " * 13):
+            continue
+        match = re.match(r"\s{12}([A-Za-z_$][\w$]*)(\?)?:\s*(.*)$", line)
+        if not match:
+            continue
+        name, optional, raw_type = match.group(1), match.group(2) == "?", match.group(3).strip()
+        # An inline object (`settings?: {`) is emitted across several lines; its
+        # nested properties are 16-space indented and are not part of this type.
+        # Treat the whole inline object as opaque rather than parsing it.
+        if raw_type.startswith("{") and not raw_type.rstrip().endswith("}"):
+            props[name] = (optional, "{...}")
+            continue
+        props[name] = (optional, raw_type.rstrip().rstrip(";").strip())
+    return props
+
+
+def _ts_property_types(text: str, type_name: str) -> dict[str, bool]:
+    """Compatibility view used by the focused negative test."""
+    return {name: optional for name, (optional, _type) in _ts_interface_props(text, type_name).items()}
+
+
+def _ts_ref_name(type_expr: str) -> str | None:
+    match = re.fullmatch(r'components\["schemas"\]\["([^"]+)"\]', type_expr.strip())
+    return match.group(1) if match else None
+
+
+def _split_ts_union(type_expr: str) -> list[str]:
+    parts: list[str] = []
+    depth = 0
+    current: list[str] = []
+    for char in type_expr:
+        if char in "<{[":
+            depth += 1
+        elif char in ">}]":
+            depth -= 1
+        if char == "|" and depth == 0:
+            parts.append("".join(current).strip())
+            current = []
+        else:
+            current.append(char)
+    if current:
+        parts.append("".join(current).strip())
+    return parts
+
+
+def _ts_value_matches_primitive(type_expr: str, value: Any) -> bool:
+    type_expr = type_expr.strip().replace(" | undefined", "")
+    if type_expr in {"unknown", "any", "never"}:
+        return type_expr != "never"
+    if type_expr in {"string", "number", "boolean"}:
+        return {"string": isinstance(value, str), "number": isinstance(value, (int, float)) and not isinstance(value, bool), "boolean": isinstance(value, bool)}[type_expr]
+    if type_expr in {"null", "undefined"}:
+        return value is None
+    return True
+
+
+def frontend_wire_mismatches(text: str, type_name: str, value: Any, pointer: str = "response") -> list[str]:
+    """Check a live JSON value against generated frontend types recursively."""
+    expressions = _split_ts_union(type_name)
+    if len(expressions) > 1:
+        if any(not frontend_wire_mismatches(text, expression, value, pointer) for expression in expressions):
+            return []
+        return [f"{pointer}: matches none of generated frontend type branches ({type_name})"]
+
+    expression = expressions[0].strip()
+    if expression.endswith("[]"):
+        if not isinstance(value, list):
+            return [f"{pointer}: expected array, got {type(value).__name__}"]
+        return [problem for index, item in enumerate(value) for problem in frontend_wire_mismatches(text, expression[:-2], item, f"{pointer}[{index}]")]
+    array_match = re.fullmatch(r"Array<(.+)>", expression)
+    if array_match:
+        if not isinstance(value, list):
+            return [f"{pointer}: expected array, got {type(value).__name__}"]
+        return [problem for index, item in enumerate(value) for problem in frontend_wire_mismatches(text, array_match.group(1), item, f"{pointer}[{index}]")]
+
+    ref = _ts_ref_name(expression)
+    if ref:
+        props = _ts_interface_props(text, ref)
+        if not props:
+            return [f"{pointer}: generated frontend type {ref} is missing or has no properties"]
+        if not isinstance(value, dict):
+            return [f"{pointer}: expected object for {ref}, got {type(value).__name__}"]
+        problems: list[str] = []
+        for key, (optional, child_type) in props.items():
+            if not optional and key not in value:
+                problems.append(f"{pointer}.{key}: required by generated frontend type, missing from response")
+        for key in sorted(set(value) - set(props)):
+            problems.append(f"{pointer}.{key}: present in response, undeclared by generated frontend type {ref}")
+        for key in sorted(set(value) & set(props)):
+            problems.extend(frontend_wire_mismatches(text, props[key][1], value[key], f"{pointer}.{key}"))
+        return problems
+
+    if expression.startswith("{") and expression.endswith("}"):
+        return []
+    return [] if _ts_value_matches_primitive(expression, value) else [f"{pointer}: expected generated frontend type {expression}, got {type(value).__name__}"]
+
+
+def _frontend_schema_text() -> str:
+    return _SCHEMA_TS.read_text(encoding="utf-8")
+
+
+def _openapi_response_schema(app_schema: dict[str, Any], path: str, method: str, status: str = "200") -> dict[str, Any]:
+    operation = app_schema["paths"][path][method]
+    responses = operation["responses"]
+    # A mutation route may declare 201 (create/install) rather than 200. Honour
+    # an explicit caller-supplied status when the route declares it, otherwise
+    # take the first 2xx JSON response, preferring 200 when present.
+    if status != "200" and status in responses:
+        content = responses[status].get("content", {}).get("application/json")
+        if content:
+            return content["schema"]
+    codes = ["200", *sorted(code for code in responses if code.startswith("2") and code != "200")]
+    for code in codes:
+        content = responses.get(code, {}).get("content", {}).get("application/json")
+        if content:
+            return content["schema"]
+    raise KeyError(f"{method.upper()} {path}: no 2xx application/json response")
+
+
+# ---------------------------------------------------------------------------
+# Inventory and ratchet
+# ---------------------------------------------------------------------------
+@dataclass(frozen=True, order=True)
+class ApiRoute:
+    """One OpenAPI operation and the module/function that defines its handler."""
+
+    method: str  # lowercase, as it appears in the OpenAPI document
+    path: str
+    module: str  # ``farna.api.routes.foo``, or "" when it cannot be resolved
+    handler: str = ""  # the handler function name, or "" when unresolvable
+
+    @property
+    def route_id(self) -> str:
+        return f"{self.method} {self.path}"
+
+    @property
+    def handler_ref(self) -> str:
+        return f"{self.module or '<unknown>'}.{self.handler or '<unknown>'}"
+
+
+def _endpoint_map(routes: Any) -> dict[tuple[str, str], tuple[str, str]]:
+    """``{(method, path): (module, handler_name)}`` from the live route table.
+
+    FastAPI 0.12x wraps included routers in a lazy ``_IncludedRouter`` whose
+    real routes live on ``original_router``; recursing covers that and any
+    future nesting.
+    """
+    from fastapi.routing import APIRoute
+
+    found: dict[tuple[str, str], tuple[str, str]] = {}
+
+    def walk(items: Any) -> None:
+        for route in items:
+            if isinstance(route, APIRoute):
+                endpoint = route.endpoint
+                module = getattr(endpoint, "__module__", "") or ""
+                handler = getattr(endpoint, "__name__", "") or ""
+                # ``route.path`` keeps the Starlette converter (``{slug:path}``)
+                # while the OpenAPI document names the same route as ``{slug}``;
+                # keying on ``path`` therefore missed every ``{param:path}``
+                # route (the four registry operations resolved to an empty
+                # handler and could never be flagged when changed).
+                # ``path_format`` is Starlette's converter-free spelling, the one
+                # that matches the published schema.
+                path = getattr(route, "path_format", route.path)
+                for method in route.methods:
+                    found[(method.lower(), path)] = (module, handler)
+            elif hasattr(route, "original_router"):
+                walk(route.original_router.routes)
+            elif hasattr(route, "routes"):
+                walk(route.routes)
+
+    walk(routes)
+    return found
+
+
+def api_inventory() -> list[ApiRoute]:
+    """Every operation the app publishes, each mapped to its handler."""
+    from farna.api.main import app
+
+    app_schema = app.openapi()
+    endpoints = _endpoint_map(app.routes)
+    routes: list[ApiRoute] = []
+    for path, operations in app_schema["paths"].items():
+        for method in operations:
+            if method.lower() not in _OPENAPI_METHODS:
+                continue
+            module, handler = endpoints.get((method.lower(), path), ("", ""))
+            routes.append(ApiRoute(method=method.lower(), path=path, module=module, handler=handler))
+    return sorted(routes)
+
+
+def _covered_route_ids() -> set[str]:
+    return {f"{sample['method'].lower()} {sample['path']}" for sample in ALL_SAMPLED_ROUTES}
+
+
+def _load_roundtrip_baseline() -> set[str]:
+    payload = json.loads(_ROUNDTRIP_BASELINE.read_text(encoding="utf-8"))
+    return set(payload["uncovered_routes"])
+
+
+def ratchet_findings(
+    inventory: list[ApiRoute],
+    covered: set[str],
+    baseline: set[str],
+    changed_handlers: set[tuple[str, str]],
+) -> list[str]:
+    """Routes the round-trip gate must reject.
+
+    Two distinct failures, both named precisely:
+
+    * a route whose HANDLER changed or was added this PR has no case - the
+      baseline cannot excuse it, because the baseline exists only for routes
+      that predate the mechanism and are untouched (this is the finding that
+      module-level granularity could not express);
+    * a route with no case that is neither baselined nor changed - an inventory
+      entry nobody declared (e.g. someone deleted a baseline entry).
+
+    Pure by design: the negative tests drive it with synthetic data, so the rule
+    is proven even when a local run changes no API file.
+    """
+    findings: list[str] = []
+    for route in inventory:
+        if route.route_id in covered:
+            continue
+        if (route.module, route.handler) in changed_handlers:
+            findings.append(f"{route.route_id} (handler {route.handler_ref} changed or added): no round-trip case")
+        elif route.route_id in baseline:
+            continue
+        else:
+            findings.append(f"{route.route_id} (handler {route.handler_ref} unchanged): no round-trip case and not in {_ROUNDTRIP_BASELINE.name}")
+    return findings
+
+
+def changed_api_files() -> list[str]:
+    """The repo-relative API source paths this PR touched (CI-provided)."""
+    raw = os.environ.get(CHANGED_API_FILES_ENV, "")
+    files: list[str] = []
+    for line in raw.replace(",", "\n").splitlines():
+        path = line.strip()
+        if not path.startswith(API_SOURCE_PREFIX) or not path.endswith(".py"):
+            continue
+        if path not in files:
+            files.append(path)
+    return files
+
+
+def _module_for_file(path: str) -> str:
+    """``backend/src/farna/api/routes/foo.py`` -> ``farna.api.routes.foo``."""
+    relative = path[len("backend/src/") : -len(".py")]
+    parts = relative.split("/")
+    if parts[-1] == "__init__":
+        parts = parts[:-1]
+    return ".".join(parts)
+
+
+def changed_api_modules() -> set[str]:
+    """The handler modules this PR touched, from the CI-provided file list."""
+    return {_module_for_file(path) for path in changed_api_files()}
+
+
+# ---------------------------------------------------------------------------
+# Diff -> changed handlers
+# ---------------------------------------------------------------------------
+_HUNK_RE = re.compile(r"^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@")
+_DIFF_FILE_RE = re.compile(r"^\+\+\+ b/(.+)$")
+
+
+def diff_line_ranges(diff_text: str) -> dict[str, list[tuple[int, int]]]:
+    """New-file changed line ranges per repo-relative path, from a ``-U0`` diff.
+
+    With ``--unified=0`` each hunk is exactly the added/changed region, so the
+    ranges are precise. A pure deletion (``+c,0``) removes lines *after* new
+    line ``c``; recording both ``c`` and ``c+1`` keeps the enclosing handler in
+    scope without flagging an unrelated one.
+    """
+    ranges: dict[str, list[tuple[int, int]]] = {}
+    current: str | None = None
+    for line in diff_text.splitlines():
+        file_match = _DIFF_FILE_RE.match(line)
+        if file_match:
+            current = file_match.group(1)
+            ranges.setdefault(current, [])
+            continue
+        if line.startswith("+++ /dev/null"):
+            current = None
+            continue
+        hunk = _HUNK_RE.match(line)
+        if hunk is None or current is None:
+            continue
+        start = int(hunk.group(1))
+        count = int(hunk.group(2) or 1)
+        if count == 0:
+            ranges[current].append((start, start))
+            ranges[current].append((start + 1, start + 1))
+        else:
+            ranges[current].append((start, start + count - 1))
+    return {path: spans for path, spans in ranges.items() if spans}
+
+
+def _function_spans(source: str) -> list[tuple[str, int, int]]:
+    """``(name, first_line, last_line)`` for every function in *source*.
+
+    Decorators are part of the definition: a change to ``@router.post(...)``
+    changes the route even though the ``def`` line is untouched. Nested
+    definitions are included so a handler that is a closure is still resolvable;
+    a duplicate name only over-approximates, which is the safe direction.
+    """
+    tree = ast.parse(source)
+    spans: list[tuple[str, int, int]] = []
+    for node in ast.walk(tree):
+        if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef):
+            start = min([decorator.lineno for decorator in node.decorator_list] + [node.lineno])
+            spans.append((node.name, start, node.end_lineno or node.lineno))
+    return spans
+
+
+def handlers_touched_by(diff_text: str, sources: dict[str, str]) -> set[tuple[str, str]]:
+    """``(module, handler)`` for every handler the diff changed or added.
+
+    *sources* maps a repo-relative API path to its NEW file content. A path that
+    appears in the diff with no parsed hunk (a mode-only change, or a diff shape
+    this parser does not understand) fails closed: every handler in that file is
+    treated as changed, so the gate demands a case rather than silently passing.
+    """
+    ranges = diff_line_ranges(diff_text)
+    touched: set[tuple[str, str]] = set()
+    for path, source in sources.items():
+        spans = _function_spans(source)
+        path_ranges = ranges.get(path)
+        if not path_ranges:
+            touched.update((_module_for_file(path), name) for name, _start, _end in spans)
+            continue
+        module = _module_for_file(path)
+        for name, start, end in spans:
+            if any(span_start <= end and span_end >= start for span_start, span_end in path_ranges):
+                touched.add((module, name))
+    return touched
+
+
+def _git_diff(base_ref: str, paths: list[str]) -> str:
+    completed = subprocess.run(  # noqa: S603 - fixed argv, no shell; base ref is CI-provided and paths are repo-relative
+        ["git", "diff", "--unified=0", "--no-color", base_ref, "HEAD", "--", *paths],  # noqa: S607 - git on PATH, as every other repo check does
+        cwd=_REPO_ROOT,
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=60,
+    )
+    assert completed.returncode == 0, f"git diff {base_ref} HEAD failed, so the contract ratchet cannot tell which handler changed: {completed.stderr.strip() or completed.stdout.strip()}"
+    return completed.stdout
+
+
+def changed_handlers() -> set[tuple[str, str]]:
+    """The ``(module, handler)`` pairs this PR changed or added.
+
+    Derived from the diff, not from the changed-file list: a file-level signal
+    would demand a case for every route in a large module and is what made the
+    original ratchet inert against a 682-route baseline.
+    """
+    files = changed_api_files()
+    if not files:
+        return set()
+    base_ref = os.environ.get(BASE_REF_ENV, "").strip()
+    assert base_ref, f"{CHANGED_API_FILES_ENV} names changed API files but {BASE_REF_ENV} is unset: without the base revision the ratchet cannot derive which HANDLER changed, and falling back to module granularity is the inert gate this control replaced. CI must pass the same base ref it diffed."
+    sources = {path: (_REPO_ROOT / path).read_text(encoding="utf-8") for path in files if (_REPO_ROOT / path).exists()}
+    return handlers_touched_by(_git_diff(base_ref, files), sources)
+
+
+# ---------------------------------------------------------------------------
+# Non-network tests: the sample is real and the checker catches the defect class
+# ---------------------------------------------------------------------------
+def test_sampled_routes_have_a_generated_frontend_type() -> None:
+    """Each sampled route must still resolve to a named generated frontend type."""
+    from farna.api.main import app
+
+    app_schema = app.openapi()
+    text = _frontend_schema_text()
+
+    problems: list[str] = []
+    for sample in ALL_SAMPLED_ROUTES:
+        operation = app_schema["paths"].get(sample["path"], {}).get(sample["method"])
+        if operation is None:
+            problems.append(f"{sample['method'].upper()} {sample['path']}: route missing from the OpenAPI schema")
+            continue
+        if operation.get("operationId") != sample["operation_id"]:
+            problems.append(
+                f"{sample['method'].upper()} {sample['path']}: operationId is {operation.get('operationId')!r}, the sample expects {sample['operation_id']!r}",
+            )
+            continue
+        if _ts_operation_response_type(text, sample["operation_id"]) is None:
+            problems.append(
+                f"{sample['operation_id']}: no named frontend type in {_SCHEMA_TS.name} (regenerate it with the pinned generator)",
+            )
+
+    assert not problems, "\n".join(problems)
+
+
+def test_checker_catches_camelcase_snake_case_mismatch() -> None:
+    """The negative case: a renamed wire key must be reported, not accepted.
+
+    ``farna__api__routes__auth__MeResponse`` declares ``display_name``. A
+    response that carries ``displayName`` instead is exactly the drift a
+    mocked test cannot see, and it must fail both the OpenAPI check (missing
+    required key + undeclared key) and the generated-type check.
+    """
+    from farna.api.main import app
+
+    app_schema = app.openapi()
+    node = _openapi_response_schema(app_schema, "/api/v1/auth/me", "get")
+
+    good = {
+        "id": str(uuid.uuid4()),
+        "email": "someone@example.com",
+        "display_name": "Someone",
+        "org_role": "admin",
+        "active": True,
+        "created_at": "2026-01-02T03:04:05Z",
+        "is_system_admin": False,
+        "must_change_password": False,
+    }
+    assert not wire_mismatches(app_schema, node, good)
+
+    camel_cased = dict(good)
+    camel_cased["displayName"] = camel_cased.pop("display_name")
+    problems = wire_mismatches(app_schema, node, camel_cased)
+    assert any("required by the contract, missing from the response" in problem for problem in problems), problems
+    assert any("displayName" in problem and "undeclared by the contract" in problem for problem in problems), problems
+
+    type_name = _ts_operation_response_type(_frontend_schema_text(), "me_api_v1_auth_me_get")
+    assert type_name is not None
+    props = _ts_property_types(_frontend_schema_text(), type_name)
+    assert "display_name" in props
+    assert "displayName" not in props
+
+
+def test_sampled_routes_validate_a_representative_payload() -> None:
+    """The checker accepts a well-formed payload for every sampled schema.
+
+    This keeps the live test honest: if the checker were too strict it would
+    fail here first, without a database.
+    """
+    from farna.api.main import app
+
+    app_schema = app.openapi()
+    problems = []
+    for sample in ALL_SAMPLED_ROUTES:
+        path = sample["path"]
+        payload = SAMPLE_PAYLOADS[path]
+        node = _openapi_response_schema(app_schema, path, sample["method"], sample.get("expected_status", sample.get("status", "200")))
+        problems.extend(f"{sample['method'].upper()} {path}: {problem}" for problem in wire_mismatches(app_schema, node, payload))
+    for sample in SAMPLED_ROUTES:
+        # Every live write sample must carry a representative request payload;
+        # a deterministic-only entry lives in CONTRACT_SAMPLED_ROUTES and is not
+        # required to carry one because it is never called live. A route that
+        # seeds its own row through the real API (``seed_template``) also needs
+        # no request body.
+        if sample["method"] != "get" and not sample.get("request_json") and not sample.get("seed_template"):
+            problems.append(f"{sample['path']}: a sampled write route needs a representative request payload")
+    assert not problems, "\n".join(problems)
+
+
+def test_openapi_checker_reaches_nested_array_items() -> None:
+    """A nested mismatch inside an array item is reported with its pointer.
+
+    The OpenAPI checker was recursive from the start; this pins that a nested
+    element (not just a top-level key) is validated, so the sampled route's
+    nested models cannot drift unnoticed.
+    """
+    from farna.api.main import app
+
+    app_schema = app.openapi()
+    node = _openapi_response_schema(app_schema, "/api/v1/me", "get")
+    broken = json.loads(json.dumps(SAMPLE_PAYLOADS["/api/v1/me"]))
+    broken["team_memberships"][0]["team_role"] = 7
+
+    problems = wire_mismatches(app_schema, node, broken)
+    assert any("team_memberships[0].team_role" in problem for problem in problems), problems
+
+
+def test_generated_frontend_types_accept_the_sample_payloads() -> None:
+    """The generated frontend types accept the same payloads, recursively.
+
+    This is the deterministic half of the live check: every sampled route is
+    resolved from its operationId to a named schema type and the payload is
+    validated against that type, including nested named refs and arrays. No
+    database and no network are involved.
+    """
+    text = _frontend_schema_text()
+    problems: list[str] = []
+    for sample in ALL_SAMPLED_ROUTES:
+        type_name = _ts_operation_response_type(text, sample["operation_id"])
+        if type_name is None:
+            problems.append(f"{sample['operation_id']}: no named generated frontend type")
+            continue
+        problems.extend(f"{sample['operation_id']}: {problem}" for problem in frontend_wire_mismatches(text, f'components["schemas"]["{type_name}"]', SAMPLE_PAYLOADS[sample["path"]]))
+    assert not problems, "\n".join(problems)
+
+
+def test_generated_frontend_type_check_reaches_nested_properties() -> None:
+    """A nested wire mismatch is reported, not just a top-level key mismatch.
+
+    Top-level-only checking was the original hole: a nested model could rename
+    or retype a field and the sampled route still passed. The synthetic schema
+    mirrors the generator's exact indentation so the test is deterministic.
+    """
+    text = (
+        "        Parent: {\n"
+        '            child: components["schemas"]["Child"];\n'
+        '            optional_child?: components["schemas"]["Child"] | null;\n'
+        "        };\n"
+        "        Child: {\n"
+        "            id: string;\n"
+        '            nested: components["schemas"]["Grandchild"];\n'
+        "        };\n"
+        "        Grandchild: {\n"
+        "            value: number;\n"
+        "        };\n"
+    )
+    parent = 'components["schemas"]["Parent"]'
+    good = {"child": {"id": "x", "nested": {"value": 3}}}
+    assert not frontend_wire_mismatches(text, parent, good)
+
+    bad_nested_type = {"child": {"id": "x", "nested": {"value": "three"}}}
+    problems = frontend_wire_mismatches(text, parent, bad_nested_type)
+    assert any("child.nested.value" in problem and "number" in problem for problem in problems), problems
+
+    missing_nested_key = {"child": {"nested": {"value": 3}}}
+    problems = frontend_wire_mismatches(text, parent, missing_nested_key)
+    assert any("child.id" in problem and "required" in problem for problem in problems), problems
+
+    undeclared_nested_key = {"child": {"id": "x", "nested": {"value": 3}, "extra": True}}
+    problems = frontend_wire_mismatches(text, parent, undeclared_nested_key)
+    assert any("child.extra" in problem and "undeclared" in problem for problem in problems), problems
+
+    # The optional branch accepts null.
+    assert not frontend_wire_mismatches(text, parent, {"child": {"id": "x", "nested": {"value": 3}}, "optional_child": None})
+
+
+# ---------------------------------------------------------------------------
+# Ratchet: a changed route cannot dodge the round-trip by not being sampled
+# ---------------------------------------------------------------------------
+def test_roundtrip_baseline_only_lists_real_uncovered_routes() -> None:
+    """The baseline names real routes, none of which is already covered."""
+    inventory = api_inventory()
+    by_id = {route.route_id for route in inventory}
+    covered = _covered_route_ids()
+    baseline = _load_roundtrip_baseline()
+
+    unknown = sorted(baseline - by_id)
+    assert not unknown, f"{_ROUNDTRIP_BASELINE.name} names routes that no longer exist in the OpenAPI document - remove them (shrink-only):\n  " + "\n  ".join(unknown)
+
+    now_covered = sorted(baseline & covered)
+    assert not now_covered, f"{_ROUNDTRIP_BASELINE.name} still lists routes that now have a round-trip case - remove them:\n  " + "\n  ".join(now_covered)
+
+    uncovered = sorted(by_id - covered)
+    assert baseline <= set(uncovered), "baseline entries must be routes without a case"
+
+
+def test_ratchet_flags_an_uncovered_changed_handler() -> None:
+    """The predicate: changed handler + no case == failure (baseline or not).
+
+    Synthetic data on purpose - this proves the rule on every run, including a
+    local one where no API file changed.
+    """
+    inventory = [
+        ApiRoute("get", "/api/v1/touched", "farna.api.routes.touched", "touched_route"),
+        ApiRoute("get", "/api/v1/touched/baselined", "farna.api.routes.touched", "baselined_route"),
+        ApiRoute("get", "/api/v1/untouched", "farna.api.routes.untouched", "untouched_route"),
+    ]
+    covered = {"get /api/v1/untouched"}
+    baseline = {"get /api/v1/touched", "get /api/v1/touched/baselined"}
+
+    changed = {("farna.api.routes.touched", "touched_route")}
+    findings = ratchet_findings(inventory, covered, baseline, changed)
+    assert findings == ["get /api/v1/touched (handler farna.api.routes.touched.touched_route changed or added): no round-trip case"]
+
+    # Nothing changed: the same inventory is fully accounted for by cases and
+    # baseline entries, so an unchanged PR is not blocked by the inventory.
+    assert not ratchet_findings(inventory, covered, baseline, set())
+
+
+def test_an_undeclared_uncovered_route_is_flagged() -> None:
+    """A route with no case that is neither changed nor baselined is still named.
+
+    Otherwise deleting a baseline entry for an unchanged route would silently
+    drop it from the control.
+    """
+    inventory = [ApiRoute("get", "/api/v1/undeclared", "farna.api.routes.x", "x_route")]
+
+    findings = ratchet_findings(inventory, set(), set(), set())
+
+    assert findings == ["get /api/v1/undeclared (handler farna.api.routes.x.x_route unchanged): no round-trip case and not in contract_roundtrip_baseline.json"]
+
+
+def test_a_changed_handler_is_not_excused_by_the_baseline() -> None:
+    """Finding: 682 of 685 routes were baselined, so module-level gating was inert.
+
+    Once the ratchet resolves the diff to a HANDLER, a one-line change to the
+    function behind a baselined route must fail. This is the test that would
+    have caught the inert gate.
+    """
+    inventory = [ApiRoute("get", "/api/v1/old", "farna.api.routes.old", "old_route")]
+    baseline = {"get /api/v1/old"}
+
+    findings = ratchet_findings(inventory, set(), baseline, {("farna.api.routes.old", "old_route")})
+
+    assert findings == ["get /api/v1/old (handler farna.api.routes.old.old_route changed or added): no round-trip case"]
+
+
+def test_an_unrelated_sampled_route_does_not_cover_a_changed_route() -> None:
+    """A green sample must not vouch for a different route in the same module."""
+    inventory = [
+        ApiRoute("get", "/api/v1/touched", "farna.api.routes.touched", "touched_route"),
+        ApiRoute("get", "/api/v1/touched/sampled", "farna.api.routes.touched", "sampled_route"),
+    ]
+    covered = {"get /api/v1/touched/sampled"}
+    findings = ratchet_findings(inventory, covered, set(), {("farna.api.routes.touched", "touched_route")})
+
+    assert findings == ["get /api/v1/touched (handler farna.api.routes.touched.touched_route changed or added): no round-trip case"]
+
+
+def test_an_unchanged_baselined_route_is_tolerated() -> None:
+    """The baseline covers only routes that predate the mechanism, handler by handler."""
+    inventory = [
+        ApiRoute("get", "/api/v1/touched", "farna.api.routes.touched", "touched_route"),
+        ApiRoute("get", "/api/v1/touched/other", "farna.api.routes.touched", "other_route"),
+    ]
+    baseline = {"get /api/v1/touched", "get /api/v1/touched/other"}
+    changed = {("farna.api.routes.touched", "other_route")}
+
+    findings = ratchet_findings(inventory, set(), baseline, changed)
+
+    assert findings == ["get /api/v1/touched/other (handler farna.api.routes.touched.other_route changed or added): no round-trip case"]
+
+
+def test_changed_api_modules_reads_the_ci_file_list(monkeypatch: pytest.MonkeyPatch) -> None:
+    """CI passes repo-relative source paths; only API handler modules count."""
+    monkeypatch.setenv(
+        CHANGED_API_FILES_ENV,
+        "backend/src/farna/api/routes/agents.py\nbackend/src/farna/api/routes/__init__.py\nfrontend/src/lib/api/schema.ts\nbackend/src/farna/core/engine.py\n",
+    )
+
+    modules = changed_api_modules()
+
+    assert modules == {"farna.api.routes.agents", "farna.api.routes"}
+
+
+def test_changed_handlers_are_derived_from_the_diff() -> None:
+    """A hunk is resolved to the handler that encloses it, from the NEW file.
+
+    This is the mechanism that makes the gate precise: a change to
+    ``route_b``'s body (a one-line ``return``) must name ``route_b`` only, so a
+    sibling route in the same file is not dragged in and a baselined route is
+    not silently excused.
+    """
+    source = "from fastapi import APIRouter\n\nrouter = APIRouter()\n\n\n@router.get('/a')\nasync def route_a():\n    return 1\n\n\n@router.get('/b')\nasync def route_b():\n    return 2\n"
+    diff = "diff --git a/backend/src/farna/api/routes/demo.py b/backend/src/farna/api/routes/demo.py\nindex 1111111..2222222 100644\n--- a/backend/src/farna/api/routes/demo.py\n+++ b/backend/src/farna/api/routes/demo.py\n@@ -13 +13 @@\n-    return 2\n+    return 3\n"
+
+    touched = handlers_touched_by(diff, {"backend/src/farna/api/routes/demo.py": source})
+
+    assert touched == {("farna.api.routes.demo", "route_b")}
+
+
+def test_a_whole_new_handler_is_derived_from_an_added_file() -> None:
+    """An added route's handler is ``+`` lines only, and must still be caught."""
+    source = "from fastapi import APIRouter\n\nrouter = APIRouter()\n\n\n@router.post('/a')\nasync def create_a():\n    return 1\n"
+    diff = (
+        "diff --git a/backend/src/farna/api/routes/demo.py b/backend/src/farna/api/routes/demo.py\n"
+        "new file mode 100644\n"
+        "--- /dev/null\n"
+        "+++ b/backend/src/farna/api/routes/demo.py\n"
+        "@@ -0,0 +1,8 @@\n"
+        "+from fastapi import APIRouter\n"
+        "+\n"
+        "+router = APIRouter()\n"
+        "+\n"
+        "+\n"
+        "+@router.post('/a')\n"
+        "+async def create_a():\n"
+        "+    return 1\n"
+    )
+
+    touched = handlers_touched_by(diff, {"backend/src/farna/api/routes/demo.py": source})
+
+    assert touched == {("farna.api.routes.demo", "create_a")}
+
+
+def test_a_decorator_only_change_names_the_handler() -> None:
+    """Rotating the verb in ``@router.post`` is a route change, not a no-op.
+
+    ``--unified=0`` reports the decorator line; the function's span starts at
+    its first decorator, so a decorator-only hunk must resolve to the handler.
+    """
+    source = "from fastapi import APIRouter\n\nrouter = APIRouter()\n\n\n@router.put('/a')\nasync def replace_a():\n    return 1\n"
+    diff = "diff --git a/backend/src/farna/api/routes/demo.py b/backend/src/farna/api/routes/demo.py\n--- a/backend/src/farna/api/routes/demo.py\n+++ b/backend/src/farna/api/routes/demo.py\n@@ -6 +6 @@\n-@router.post('/a')\n+@router.put('/a')\n"
+
+    touched = handlers_touched_by(diff, {"backend/src/farna/api/routes/demo.py": source})
+
+    assert touched == {("farna.api.routes.demo", "replace_a")}
+
+
+def test_a_change_outside_every_handler_names_none() -> None:
+    """A module-level import edit must not demand a case for its routes."""
+    source = "import json\n\nfrom fastapi import APIRouter\n\nrouter = APIRouter()\n\n\n@router.get('/a')\nasync def route_a():\n    return 1\n"
+    diff = "diff --git a/backend/src/farna/api/routes/demo.py b/backend/src/farna/api/routes/demo.py\n--- a/backend/src/farna/api/routes/demo.py\n+++ b/backend/src/farna/api/routes/demo.py\n@@ -1,0 +2 @@\n+import json\n"
+
+    assert not handlers_touched_by(diff, {"backend/src/farna/api/routes/demo.py": source})
+
+
+def test_a_converter_path_route_is_flagged_when_its_handler_changes() -> None:
+    """A ``{param:path}`` route must resolve to its handler, not to an empty one.
+
+    Starlette keeps the converter in ``route.path`` (``{slug:path}``) while the
+    OpenAPI document - which ``api_inventory`` iterates - spells the same route
+    ``{slug}``. Keying the endpoint map on ``route.path`` therefore left every
+    converter route with an EMPTY handler, so a change to the registry handler
+    could never be flagged. ``path_format`` is the converter-free spelling.
+    """
+    path = "backend/src/farna/api/routes/registry.py"
+    source = (_REPO_ROOT / path).read_text(encoding="utf-8")
+    def_line = next(lineno for lineno, line in enumerate(source.splitlines(), start=1) if line.lstrip().startswith("async def get_registry_primitive_endpoint("))
+
+    # A one-line touch inside the handler, the shape ``--unified=0`` reports.
+    diff = f"diff --git a/{path} b/{path}\n--- a/{path}\n+++ b/{path}\n@@ -{def_line} +{def_line} @@\n-async def get_registry_primitive_endpoint(\n+async def get_registry_primitive_endpoint(  # touched\n"
+
+    changed = handlers_touched_by(diff, {path: source})
+    assert ("farna.api.routes.registry", "get_registry_primitive_endpoint") in changed
+
+    findings = ratchet_findings(
+        api_inventory(),
+        _covered_route_ids(),
+        _load_roundtrip_baseline(),
+        changed,
+    )
+
+    assert ("get /api/v1/registry/primitives/{slug} (handler farna.api.routes.registry.get_registry_primitive_endpoint changed or added): no round-trip case") in findings
+
+
+def test_an_unparsable_diff_fails_closed_for_that_file() -> None:
+    """No hunk (mode-only change, unknown diff shape) must not mean "nothing changed"."""
+    source = "from fastapi import APIRouter\n\nrouter = APIRouter()\n\n\n@router.get('/a')\nasync def route_a():\n    return 1\n"
+    diff = "diff --git a/backend/src/farna/api/routes/demo.py b/backend/src/farna/api/routes/demo.py\nold mode 100644\nnew mode 100755\n"
+
+    touched = handlers_touched_by(diff, {"backend/src/farna/api/routes/demo.py": source})
+
+    assert touched == {("farna.api.routes.demo", "route_a")}
+
+
+def test_changed_handlers_requires_a_base_ref_when_files_are_named(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Without a base ref the ratchet cannot know which handler changed: fail closed."""
+    monkeypatch.setenv(CHANGED_API_FILES_ENV, "backend/src/farna/api/routes/agents.py")
+    monkeypatch.delenv(BASE_REF_ENV, raising=False)
+
+    with pytest.raises(AssertionError, match=BASE_REF_ENV):
+        changed_handlers()
+
+
+def test_changed_api_routes_are_covered_or_baselined() -> None:
+    """Gate: every route whose handler changed or was added has a round-trip case."""
+    if not changed_api_files():
+        pytest.skip(f"no {CHANGED_API_FILES_ENV} supplied - no API file changed, so there is nothing to ratchet")
+
+    findings = ratchet_findings(api_inventory(), _covered_route_ids(), _load_roundtrip_baseline(), changed_handlers())
+    message = "A route whose handler changed or was added has no contract round-trip case:\n  " + "\n  ".join(findings)
+    message += "\nAdd it to SAMPLED_ROUTES (a live case with a real payload) or CONTRACT_SAMPLED_ROUTES (deterministic-only). The baseline only covers routes that predate the mechanism and were not changed in this PR."
+    assert not findings, message
+
+
+# ---------------------------------------------------------------------------
+# Live round-trip
+# ---------------------------------------------------------------------------
+def _token(org_id: uuid.UUID, user_id: uuid.UUID) -> str:
+    return create_access_token(
+        subject=f"user-{user_id.hex[:8]}",
+        secret_key=_VALID_32,
+        organisation_id=str(org_id),
+        account_id=str(user_id),
+        org_role="admin",
+        is_system_admin=False,
+        client_kind="browser",
+    )
+
+
+async def _seed_template_primitive(engine: Any, org_id: uuid.UUID, account_id: uuid.UUID) -> uuid.UUID:
+    """Commit a ``pipeline_template`` primitive the instantiate routes can materialise.
+
+    The two changed POST routes both load a template by id, so the live case
+    needs a real row. An empty content graph is a valid template (zero agents,
+    zero edges) and keeps the response deterministic.
+    """
+    from sqlalchemy.ext.asyncio import async_sessionmaker
+
+    from farna.db.models.library_primitive import LibraryPrimitive
+
+    factory = async_sessionmaker(engine, expire_on_commit=False)
+    async with factory() as session:
+        primitive = LibraryPrimitive(
+            organisation_id=org_id,
+            source="local",
+            primitive_type="pipeline_template",
+            name="Round-trip Template",
+            slug=f"roundtrip-{uuid.uuid4().hex}",
+            author="tester",
+            version="1.0.0",
+            content_json={},
+            account_id=account_id,
+        )
+        session.add(primitive)
+        await session.commit()
+        return primitive.id
+
+
+@pytest.mark.parametrize("sample", SAMPLED_ROUTES, ids=[route["operation_id"] for route in SAMPLED_ROUTES])
+async def test_live_response_matches_openapi_and_generated_type(
+    sample: dict[str, Any],
+    integration_client: AsyncClient,
+    test_org: uuid.UUID,
+    test_user: uuid.UUID,
+    db_engine: Any,
+    write_org: tuple[uuid.UUID, uuid.UUID],
+) -> None:
+    """Call the real endpoint and check the live body against both contracts."""
+    from farna.api.main import app
+
+    # A write sample needs a real, freshly materialised row and therefore its
+    # own seeded org with the one model backend the companion agent requires;
+    # the read samples run against the shared ``test_org``.
+    if sample["method"] == "get":
+        org_id, account_id = test_org, test_user
+    else:
+        org_id, account_id = write_org
+
+    if sample.get("seed_template"):
+        template_id = await _seed_template_primitive(db_engine, org_id, account_id)
+        url = sample["path"].replace("{primitive_id}", str(template_id)).replace("{template_id}", str(template_id))
+    else:
+        url = sample.get("request_path", sample["path"])
+
+    headers = {"Authorization": f"Bearer {_token(org_id, account_id)}"}
+    if "{profile_id}" in url:
+        # A write route whose path names an existing row needs one. Create it
+        # through the same real API in the same fresh org, so the seeding path
+        # is exercised too and nothing leaks into the shared test org.
+        seeded = await integration_client.post(
+            "/api/v1/environment-profiles",
+            json={"name": f"contract-roundtrip-{uuid.uuid4().hex[:8]}", "provider_type": "local_docker"},
+            headers=headers,
+        )
+        assert seeded.status_code == 201, f"seed POST /api/v1/environment-profiles -> {seeded.status_code}: {seeded.text}"
+        url = url.replace("{profile_id}", seeded.json()["id"])
+    if sample["method"] == "get":
+        response = await integration_client.get(url, headers=headers)
+    else:
+        request_kwargs = {"json": sample["request_json"]} if sample.get("request_json") is not None else {}
+        response = await integration_client.request(sample["method"].upper(), url, headers=headers, **request_kwargs)
+    expected_status = sample.get("expected_status", 200)
+    assert response.status_code == expected_status, f"{sample['method'].upper()} {url} -> {response.status_code}: {response.text}"
+
+    body = response.json()
+    app_schema = app.openapi()
+
+    problems = wire_mismatches(app_schema, _openapi_response_schema(app_schema, sample["path"], sample["method"], str(expected_status)), body)
+    assert not problems, f"{sample['method'].upper()} {sample['path']} disagrees with the OpenAPI schema:\n  " + "\n  ".join(problems) + "\n\nLive body: " + json.dumps(body, indent=2, sort_keys=True)
+
+    text = _frontend_schema_text()
+    type_name = _ts_operation_response_type(text, sample["operation_id"])
+    assert type_name is not None, f"{sample['operation_id']} has no generated frontend type"
+    props = _ts_interface_props(text, type_name)
+    assert props, f"{type_name} has no top-level properties in the generated frontend type"
+    frontend_problems = frontend_wire_mismatches(text, f'components["schemas"]["{type_name}"]', body)
+    assert not frontend_problems, f"live body disagrees with generated frontend type {type_name}:\n  " + "\n  ".join(frontend_problems)

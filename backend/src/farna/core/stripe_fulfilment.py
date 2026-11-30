@@ -1,9 +1,10 @@
 """Stripe purchase fulfilment — idempotent license generation + email delivery.
 
 Flow (FAR-178/180): Stripe webhook -> verify signature (in the route) ->
-generate an Ed25519-signed team license -> email it to the customer ->
-claim the Stripe event id. Runs as a FastAPI BackgroundTask so the webhook
-responds 200 immediately.
+take the event's in-flight lease -> generate an Ed25519-signed team license ->
+email it to the customer -> claim the Stripe event id as delivered. The route
+waits for the outcome and answers 2xx ONLY for a delivered key (FAR-2864): a
+2xx ends Stripe's retries, so it is never sent ahead of the delivery.
 
 Only ``invoice.paid`` triggers fulfilment — the authoritative "money received"
 signal. ``checkout.session.completed`` is deliberately a no-op in the route:
@@ -12,19 +13,39 @@ would generate two licence keys for one purchase.
 
 Idempotency: event ids are claimed in Redis (SETNX, 90-day TTL) so Stripe's
 automatic retries and any manual replay never double-fulfil. The claim happens
-ONLY AFTER a successful email send: a transient SMTP failure leaves the event
-unclaimed, so Stripe's automatic retries re-attempt and the customer
-eventually gets a key instead of permanently losing it. When Redis is
-unavailable a process-local set is used — single-instance only. Production
-runs Redis, so the limitation does not apply there.
+ONLY AFTER a successful email send: a failed generation or send raises
+:class:`LicenceNotDeliveredError` and leaves the event unclaimed, the route
+answers non-2xx, and Stripe's automatic retries (up to three days in live
+mode) re-attempt it. Retries are finite, so the route also alerts the operator
+that the buyer has no key.
+
+Concurrent deliveries of one event are serialised by a short-lived lease
+(:data:`_LEASE_TTL_SECONDS`); the loser raises
+:class:`FulfilmentInProgressError` and is retried later. The lease is released
+when the attempt ends and expires by itself if the process dies mid-way.
+Delivery is therefore AT LEAST ONCE: a process that dies after the SMTP server
+accepted the message but before the claim re-sends on the next retry. The
+``licence_id`` is derived from the event id, so such a repeat is recognisably
+the same licence.
+
+When Redis is unavailable process-local state is used — single-instance only.
+This process keeps honouring what it recorded locally after Redis recovers
+(FAR-2878); another process, or a restart, has no record of it.
+
+Renewals (FAR-2863)
+-------------------
+A renewal is minted for the billed period the route reads from the invoice
+(:class:`BillingPeriod`). The subscription metadata still carries the
+``starts_at`` chosen at the first purchase; it is not applied to a renewal.
 
 Chosen licence start (FAR-2146)
 -------------------------------
-A purchase may state when the licence should begin, in the
+A first purchase may state when the licence should begin, in the
 checkout/subscription metadata as ``starts_at`` (ISO date, e.g.
 ``2027-03-12``). The date is validated at this boundary — a past start and one
-more than ``STARTS_AT_MAX_AHEAD_DAYS`` ahead are rejected with distinct
-reasons, never clamped — and the minted key carries the signed claim. A key
+more than ``STARTS_AT_MAX_AHEAD_DAYS`` ahead (counted on the seller's calendar,
+see :func:`resolve_starts_at`) are rejected with distinct reasons, never
+clamped — and the minted key carries the signed claim. A key
 whose start is still in the future is VALID but not yet ACTIVE; the instance
 parks it and activates it when the date arrives (``core.license``).
 
@@ -37,10 +58,13 @@ from __future__ import annotations
 import asyncio
 import html
 import logging
-from datetime import UTC, datetime, timedelta
+import uuid
+from dataclasses import dataclass
+from datetime import UTC, date, datetime, timedelta, timezone, tzinfo
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from farna.core.email_service import EmailSendingError, send_email
-from farna.core.event_dedup import claim_event_id, is_event_claimed
+from farna.core.event_dedup import LocalClaimRecord, acquire_lease, claim_event_id, is_event_claimed, release_lease
 from farna.core.license import DEFAULT_RENEWAL_MODE, parse_and_verify
 from farna.core.license_signing import generate_team_license
 from farna.settings import Settings
@@ -50,6 +74,18 @@ _log = logging.getLogger(__name__)
 # Idempotency key TTL — far beyond Stripe's retry window (hours-to-days) so
 # duplicate deliveries and manual replays never double-fulfil.
 _IDEMPOTENCY_TTL_SECONDS = 90 * 24 * 3600
+
+#: How long an in-flight lease survives a holder that never releases it. It must
+#: outlast a slow live attempt (SMTP retries, each bounded by ``smtp_timeout``)
+#: and be far shorter than Stripe's three-day retry window.
+_LEASE_TTL_SECONDS = 15 * 60
+
+#: Mean calendar month, used only to express a billed period as a ``term``.
+_DAYS_PER_MONTH = 30.44
+
+#: Machine-readable reasons a paid purchase has no delivered key.
+REASON_LICENCE_GENERATION_FAILED = "licence_generation_failed"
+REASON_LICENCE_EMAIL_FAILED = "licence_email_failed"
 
 _RENEWAL_NOTE = "Your Farna Control Team License renews annually at list price."
 
@@ -67,6 +103,13 @@ _RENEWAL_NOTE = "Your Farna Control Team License renews annually at list price."
 #: The furthest ahead a chosen start may be, in days. A start more than this
 #: is rejected — a licence bought today cannot reasonably begin that far out.
 STARTS_AT_MAX_AHEAD_DAYS = 90
+
+#: The seller's calendar. The checkout counts the days ahead from "today" here,
+#: so a chosen date's limit must too (FAR-2876); keep the two in step.
+_SELLER_TIME_ZONE = "Pacific/Auckland"
+#: The seller zone's largest UTC offset (daylight time), used only when no time
+#: zone database is available: it can never refuse a date the checkout offered.
+_SELLER_MAX_UTC_OFFSET = timedelta(hours=13)
 
 #: The chosen start is earlier than today.
 REASON_STARTS_AT_IN_PAST = "starts_at_in_past"
@@ -91,9 +134,37 @@ class StartsAtRejectedError(ValueError):
         self.value = value
 
 
+class LicenceNotDeliveredError(RuntimeError):
+    """A paid purchase whose key was not generated or not emailed.
+
+    The event is left unclaimed, so a redelivery attempts it again.
+    """
+
+    def __init__(self, reason: str) -> None:
+        super().__init__(reason)
+        self.reason = reason
+
+
+class FulfilmentInProgressError(RuntimeError):
+    """Another delivery of this event holds the lease; the outcome is unknown."""
+
+
+@dataclass(frozen=True)
+class BillingPeriod:
+    """The service period a renewal invoice charged for (both timezone-aware)."""
+
+    start: datetime
+    end: datetime
+
+    @property
+    def months(self) -> int:
+        return max(1, round((self.end - self.start).days / _DAYS_PER_MONTH))
+
+
 # Process-local fallback for event-id idempotency when Redis is unavailable
 # (single process only; production uses Redis).
-_processed_event_ids: set[str] = set()
+_processed_event_ids = LocalClaimRecord()
+_leases: dict[str, tuple[str, float]] = {}
 
 
 def _as_aware(instant: datetime) -> datetime:
@@ -140,6 +211,17 @@ def _check_past_start(
         )
 
 
+def _seller_date(instant: datetime) -> date:
+    """The calendar date of *instant* in the seller's time zone."""
+    zone: tzinfo
+    try:
+        zone = ZoneInfo(_SELLER_TIME_ZONE)
+    except ZoneInfoNotFoundError:
+        _log.exception("stripe.fulfilment.time_zone_data_missing zone=%s — using its largest UTC offset", _SELLER_TIME_ZONE)
+        zone = timezone(_SELLER_MAX_UTC_OFFSET)
+    return instant.astimezone(zone).date()
+
+
 def _check_future_horizon(
     start: datetime,
     reference: datetime,
@@ -149,10 +231,11 @@ def _check_future_horizon(
     """Raise StartsAtRejectedError if start exceeds the allowed horizon."""
     horizon = reference + timedelta(days=STARTS_AT_MAX_AHEAD_DAYS)
     if date_only:
-        if start.date() > horizon.date():
+        latest = _seller_date(reference) + timedelta(days=STARTS_AT_MAX_AHEAD_DAYS)
+        if start.date() > latest:
             raise StartsAtRejectedError(
                 REASON_STARTS_AT_TOO_FAR_AHEAD,
-                f"The chosen licence start {value} is more than {STARTS_AT_MAX_AHEAD_DAYS} days ahead; the latest allowed start is {horizon.date().isoformat()}, so no licence was issued.",
+                f"The chosen licence start {value} is more than {STARTS_AT_MAX_AHEAD_DAYS} days ahead; the latest allowed start is {latest.isoformat()}, so no licence was issued.",
                 value=value,
             )
     elif start > horizon:
@@ -176,11 +259,15 @@ def resolve_starts_at(raw: str | None, *, now: datetime | None = None) -> dateti
     ``reason`` rather than clamping:
 
     - :data:`REASON_STARTS_AT_IN_PAST` — the chosen start has already passed.
-      A *date-only* value is compared by calendar date, so choosing "today"
-      is accepted for the whole day rather than being rejected once UTC
-      midnight has passed.
+      A *date-only* value is compared by UTC calendar date, so choosing
+      "today" is accepted for the whole day rather than being rejected once
+      UTC midnight has passed.
     - :data:`REASON_STARTS_AT_TOO_FAR_AHEAD` — more than
-      ``STARTS_AT_MAX_AHEAD_DAYS`` ahead (exactly 90 days is allowed).
+      ``STARTS_AT_MAX_AHEAD_DAYS`` ahead (exactly 90 days is allowed). For a
+      date-only value the days are counted from the date in the seller's time
+      zone (:data:`_SELLER_TIME_ZONE`), as the checkout counts them. That date
+      is never behind the UTC one and only moves forward between checkout and
+      payment.
     - :data:`REASON_STARTS_AT_MALFORMED` — not a parseable ISO 8601 value.
 
     ``now`` is injectable so the boundary can be pinned in tests; it must be
@@ -251,6 +338,7 @@ def _licence_email_text(license_key: str, expires_at: str, starts_at: str | None
 #: Redis key namespace for fulfilment idempotency, and the log namespace the
 #: shared dedup helper reports failures under.
 _FULFILMENT_KEY_PREFIX = "stripe:fulfilled:"
+_LEASE_KEY_PREFIX = "stripe:fulfilling:"
 _DEDUP_LOG_NAMESPACE = "stripe.fulfilment"
 
 
@@ -336,6 +424,7 @@ def _generate_and_verify_license(
     event_id: str,
     renewal_mode: str = DEFAULT_RENEWAL_MODE,
     starts_at: datetime | None = None,
+    period_end: datetime | None = None,
 ) -> tuple[str, str] | None:
     """Generate license key and verify it. Returns (license_key, expires_at) or None on failure."""
     try:
@@ -345,6 +434,8 @@ def _generate_and_verify_license(
             private_key_hex=settings.license_private_key or None,
             renewal_mode=renewal_mode,
             starts_at=starts_at,
+            period_end=period_end,
+            licence_id=str(uuid.uuid5(uuid.NAMESPACE_URL, f"stripe:{event_id}")),
         )
     except ValueError:
         _log.exception("stripe.fulfilment.license_generation_failed event_id=%s", event_id)
@@ -402,6 +493,8 @@ async def fulfil_team_purchase(
     send_key_email: bool = True,
     renewal_mode: str = DEFAULT_RENEWAL_MODE,
     starts_at: str | None = None,
+    purchased_at: datetime | None = None,
+    billing_period: BillingPeriod | None = None,
 ) -> str | None:
     """Idempotently fulfil a Stripe purchase: generate + email a team license.
 
@@ -419,54 +512,97 @@ async def fulfil_team_purchase(
     ``reason`` — nothing is minted and the event is left unclaimed. An absent
     value mints exactly as before (the term starts now).
 
-    Ordering (FAR-180): duplicate-check -> validate start -> generate -> email
-    -> claim. The event id is claimed ONLY AFTER a successful email send, so a
-    transient SMTP failure (``email_team_license`` returns False) leaves the
-    event unclaimed and Stripe's automatic retries re-attempt the fulfilment —
-    the customer never permanently loses their key to an SMTP outage. A
-    duplicate delivery (already claimed) is detected BEFORE generation/emailing
-    and returns ``None`` without re-sending. Returns the generated license key,
-    or ``None`` when the event was already fulfilled or generation/email failed.
+    ``purchased_at`` is the instant those date rules are judged against: when
+    the purchase was paid (default: now). A redelivery days later must reach
+    the same verdict as the first attempt, or a start of "today" could never
+    be retried.
+
+    ``billing_period`` is set for a renewal (FAR-2863). The key then covers
+    exactly that period, and ``term_months`` and ``starts_at`` are not used.
+
+    Ordering (FAR-180/FAR-2864): duplicate-check -> lease -> duplicate-check ->
+    validate start -> generate -> email -> claim -> release. The event id is
+    claimed ONLY AFTER a successful email send.
+
+    Returns the delivered license key, or ``None`` when the event was already
+    fulfilled. Raises :class:`LicenceNotDeliveredError` when generation or the
+    email failed, and :class:`FulfilmentInProgressError` when another delivery
+    holds the lease.
     """
     if await _check_duplicate_event(settings, event_id):
         return None
 
-    try:
-        chosen_start = resolve_starts_at(starts_at)
-    except StartsAtRejectedError as exc:
-        _log.exception(
-            "stripe.fulfilment.starts_at_rejected event_id=%s reason=%s value=%r detail=%s",
-            event_id,
-            exc.reason,
-            exc.value,
-            exc.detail,
-        )
-        raise
-
-    license_data = _generate_and_verify_license(
+    token = await acquire_lease(
         settings,
-        org_name,
-        term_months,
         event_id,
-        renewal_mode,
-        chosen_start,
+        key_prefix=_LEASE_KEY_PREFIX,
+        ttl_seconds=_LEASE_TTL_SECONDS,
+        fallback=_leases,
+        log_namespace=_DEDUP_LOG_NAMESPACE,
     )
-    if license_data is None:
-        return None
-    license_key, expires_at = license_data
+    if token is None:
+        _log.info("stripe.fulfilment.in_progress event_id=%s", event_id)
+        raise FulfilmentInProgressError(event_id)
+    try:
+        # Checked again under the lease: the previous holder may have delivered
+        # and released between the check above and the acquire.
+        if await _check_duplicate_event(settings, event_id):
+            return None
 
-    if send_key_email and not await _send_license_email(
-        settings,
-        customer_email,
-        license_key,
-        expires_at,
-        event_id,
-        chosen_start.isoformat() if chosen_start is not None else None,
-    ):
-        return None
+        if billing_period is not None:
+            chosen_start: datetime | None = billing_period.start
+            period_end: datetime | None = billing_period.end
+            term_months = billing_period.months
+        else:
+            period_end = None
+            try:
+                chosen_start = resolve_starts_at(starts_at, now=purchased_at)
+            except StartsAtRejectedError as exc:
+                _log.exception(
+                    "stripe.fulfilment.starts_at_rejected event_id=%s reason=%s value=%r detail=%s",
+                    event_id,
+                    exc.reason,
+                    exc.value,
+                    exc.detail,
+                )
+                raise
 
-    if not await _claim_event(settings, event_id):
-        return None
+        license_data = _generate_and_verify_license(
+            settings,
+            org_name,
+            term_months,
+            event_id,
+            renewal_mode,
+            chosen_start,
+            period_end,
+        )
+        if license_data is None:
+            raise LicenceNotDeliveredError(REASON_LICENCE_GENERATION_FAILED)
+        license_key, expires_at = license_data
+
+        # A renewal's period has already begun, so its email states no later start.
+        email_start = chosen_start.isoformat() if chosen_start is not None and billing_period is None else None
+        if send_key_email and not await _send_license_email(
+            settings,
+            customer_email,
+            license_key,
+            expires_at,
+            event_id,
+            email_start,
+        ):
+            raise LicenceNotDeliveredError(REASON_LICENCE_EMAIL_FAILED)
+
+        if not await _claim_event(settings, event_id):
+            return None
+    finally:
+        await release_lease(
+            settings,
+            event_id,
+            token,
+            key_prefix=_LEASE_KEY_PREFIX,
+            fallback=_leases,
+            log_namespace=_DEDUP_LOG_NAMESPACE,
+        )
 
     _log.info("stripe.fulfilment.license_generated event_id=%s org_name=%s", event_id, org_name)
     return license_key

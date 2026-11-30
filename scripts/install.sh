@@ -1470,3 +1470,16 @@ elif [[ "${bin_on_path}" -eq 0 ]]; then
 fi
 info ""
 info "The bundle includes the native launcher; 'farna-control --help' is ready to run."
+# The install creates no account and writes no FARNA_CONTROL_USERS, so a fresh
+# install ends here with nothing to sign in as. Name the command rather than
+# creating a user: the database does not exist until `start` has run once, and
+# `users add` resolves it from the launcher state that `start` writes.
+# `start --detach` returns only after the readiness handshake, so the account
+# command can follow it in the same shell.
+info ""
+info "The install creates no login account. Create the first admin after the"
+info "first start, which bootstraps the database, then sign in with that email:"
+info "  farna-control start --detach"
+info "  farna-control users add you@example.com --admin"
+info "If this install has already been started, 'farna-control users list' shows"
+info "its accounts."

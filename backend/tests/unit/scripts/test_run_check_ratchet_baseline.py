@@ -38,7 +38,7 @@ else:
     raise RuntimeError("Could not find repo root (scripts/run_check_ratchet_baseline.py)")
 
 REPO_ROOT = script_path.parent.parent
-CI_WORKFLOW = REPO_ROOT / ".github" / "workflows" / "ci.yml"
+VALIDATE_WORKFLOW = REPO_ROOT / ".github" / "workflows" / "merge-validate.yml"
 
 _loader = SourceFileLoader("run_check_ratchet_baseline", str(script_path))
 mod = module_from_spec(spec_from_loader("run_check_ratchet_baseline", _loader))
@@ -183,6 +183,14 @@ _PYPROJECT_MYPY_BASE = '[tool.mypy]\nstrict = true\n\n[[tool.mypy.overrides]]\nm
 _PYPROJECT_MYPY_LOOSENED = '[tool.mypy]\nstrict = true\n\n[[tool.mypy.overrides]]\nmodule = ["a", "b"]\nignore_missing_imports = true\n'
 _PYPROJECT_MYPY_TIGHTENED = '[tool.mypy]\nstrict = true\n\n[[tool.mypy.overrides]]\nmodule = "a"\n'
 
+_TRANSPORT_BASE = '{"version": 2, "modules": ["tests/x.py"], "violations": {"tests/x.py::test_a": [{"kind": "unused_route", "fingerprint": "aaaaaaaaaaaaaaaa"}]}}\n'
+_TRANSPORT_LOOSENED = '{"version": 2, "modules": ["tests/x.py"], "violations": {"tests/x.py::test_a": [{"kind": "unused_route", "fingerprint": "aaaaaaaaaaaaaaaa"}, {"kind": "unused_route", "fingerprint": "bbbbbbbbbbbbbbbb"}]}}\n'
+_TRANSPORT_TIGHTENED = '{"version": 2, "modules": ["tests/x.py"], "violations": {}}\n'
+
+_CONTRACT_ROUNDTRIP_BASE = '{"version": 1, "uncovered_routes": ["get /api/v1/agents", "post /api/v1/agents"]}\n'
+_CONTRACT_ROUNDTRIP_LOOSENED = '{"version": 1, "uncovered_routes": ["get /api/v1/agents", "post /api/v1/agents", "delete /api/v1/agents/{agent_id}"]}\n'
+_CONTRACT_ROUNDTRIP_TIGHTENED = '{"version": 1, "uncovered_routes": ["get /api/v1/agents"]}\n'
+
 #: ``(key, base text, loosened text, tightened text)`` for every registry entry.
 _CASES: dict[str, tuple[str, str, str]] = {
     "brand-consistency": ("a.md\t2\n", "a.md\t3\n", "a.md\t1\n"),
@@ -226,11 +234,18 @@ _CASES: dict[str, tuple[str, str, str]] = {
         "sonar.coverage.exclusions=tests/**,docs/**,scripts/**\n",
         "sonar.coverage.exclusions=tests/**\n",
     ),
+    "complexity-budget": (
+        '{"frontend/src/a.vue": {"lines": 1400}}\n',
+        '{"frontend/src/a.vue": {"lines": 1500}}\n',
+        '{"frontend/src/a.vue": {"lines": 1300}}\n',
+    ),
     "read-credential-allowlist": (
         _READ_CREDENTIAL_BASE,
         _READ_CREDENTIAL_LOOSENED,
         _READ_CREDENTIAL_TIGHTENED,
     ),
+    "transport-policy": (_TRANSPORT_BASE, _TRANSPORT_LOOSENED, _TRANSPORT_TIGHTENED),
+    "contract-roundtrip": (_CONTRACT_ROUNDTRIP_BASE, _CONTRACT_ROUNDTRIP_LOOSENED, _CONTRACT_ROUNDTRIP_TIGHTENED),
 }
 
 
@@ -465,7 +480,10 @@ _RATCHET_FIXTURES: dict[str, str] = {
     ".trivyignore": "# header\n",
     ".semgrepignore": "node_modules/\n",
     "sonar-project.properties": "sonar.coverage.exclusions=tests/**\n",
+    "frontend/complexity-budget.json": '{"frontend/src/a.vue": {"lines": 1400}}\n',
     READ_CREDENTIAL_ALLOWLIST: _READ_CREDENTIAL_BASE,
+    f"{ARCH}/transport_policy_baseline.json": _TRANSPORT_BASE,
+    f"{ARCH}/contract_roundtrip_baseline.json": _CONTRACT_ROUNDTRIP_BASE,
 }
 
 
@@ -799,7 +817,7 @@ def test_resolve_base_ignores_the_push_hint_when_github_base_ref_is_set(tmp_path
 
     On a pull_request event both env vars can be present, and the hint names the
     branch's own previous head - not a base. The guard must ignore it whenever
-    ``GITHUB_BASE_REF`` is set, so correctness does not depend on ``ci.yml``
+    ``GITHUB_BASE_REF`` is set, so correctness does not depend on the workflow
     blanking the hint.
     """
     repo = _make_repo(tmp_path)
@@ -1039,32 +1057,33 @@ def test_end_to_end_malformed_working_tree_fails_closed_even_when_the_base_is_al
 
 
 # ---------------------------------------------------------------------------
-# ci.yml workflow contract: the wiring that feeds the resolver
+# merge-validate.yml workflow contract: the wiring that feeds the resolver
 # ---------------------------------------------------------------------------
-def _ratchet_guard_step_env() -> dict[str, str]:
-    """The ``env:`` mapping of the ci.yml step that runs the ratchet guard."""
-    workflow = yaml.safe_load(CI_WORKFLOW.read_text(encoding="utf-8"))
+def _ratchet_guard_step() -> dict:
+    """The merge train step that runs the FAR-2699 ratchet guard."""
+    workflow = yaml.safe_load(VALIDATE_WORKFLOW.read_text(encoding="utf-8"))
     for job in workflow["jobs"].values():
         for step in job.get("steps") or []:
             if "run_check_ratchet_baseline.py" in (step.get("run") or ""):
-                env = step.get("env")
-                assert isinstance(env, dict), "the ratchet guard step has no env mapping"
-                return env
-    raise AssertionError("ci.yml has no step that runs scripts/run_check_ratchet_baseline.py")
+                return step
+    raise AssertionError("merge-validate.yml has no step that runs scripts/run_check_ratchet_baseline.py")
 
 
-def test_ci_workflow_wires_the_pr_base_and_keeps_the_push_hint():
-    """The workflow must keep feeding the guard BOTH base signals, correctly gated.
+def test_merge_train_feeds_the_ratchet_guard_the_train_base():
+    """The guard must compare against the train's base, never the branch's HEAD^.
 
-    ``GITHUB_BASE_REF`` is load-bearing: drop it and a pull request is left with
-    only the push hint (the branch's own previous head), reintroducing the
-    FAR-2699 bug. The ``RATCHET_BASE_REV`` blanking is belt-and-braces - the
-    resolver ignores that hint whenever ``GITHUB_BASE_REF`` is set (see
-    ``_resolve_base``) - so do not "simplify" it away: keep it push-gated so the
-    workflow and the resolver agree.
+    The merge train validates a branch composed of squash commits of admitted
+    PRs, so ``HEAD^`` is another PR's tree rather than the comparison base -
+    exactly the FAR-2699 failure in which a loosened shrink-only baseline still
+    passes. The step therefore names the base explicitly with
+    ``--base "origin/${TRAIN_BASE_REF}"`` (the ``base_ref`` input) and fetches
+    it first, because a fresh checkout of the train branch need not have an
+    ``origin/main`` remote-tracking ref.
     """
-    env = _ratchet_guard_step_env()
-
-    assert env.get("GITHUB_BASE_REF") == "${{ github.base_ref }}"
-    assert "github.event.before" in env.get("RATCHET_BASE_REV", "")
-    assert "push" in env.get("RATCHET_BASE_REV", "")
+    step = _ratchet_guard_step()
+    env = step.get("env")
+    assert isinstance(env, dict), "the ratchet guard step has no env mapping"
+    assert env.get("TRAIN_BASE_REF") == "${{ inputs.base_ref }}"
+    run = step.get("run") or ""
+    assert '--base "origin/${TRAIN_BASE_REF}"' in run
+    assert "git fetch" in run

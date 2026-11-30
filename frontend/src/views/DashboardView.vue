@@ -3,21 +3,16 @@
     <DashboardNotificationsPanel class="-mt-3 mb-4" />
     <PageHeader :title="$t('views.DashboardView.dashboard')" :subtitle="$t('views.DashboardView.overview_of_your_organisations_pipelines_and_runs')" data-testid="dashboard-title">
       <template #right>
-        <div v-if="trendToggleVisible" class="flex flex-wrap justify-start sm:justify-end gap-1">
-          <button type="button"
-            v-for="w in trendWindows"
-            :key="w.value ?? 'all'"
-            :data-testid="'trend-toggle-' + (w.value ?? 'all')"
-            :aria-pressed="selectedWindow === w.value"
-            :class="[
-              'px-3 py-1 text-xs font-medium rounded transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring',
-              selectedWindow === w.value ? 'bg-primary text-primary-foreground' : 'bg-muted text-muted-foreground hover:bg-muted/80',
-            ]"
-            @click="selectWindow(w.value)"
-          >
-            {{ $t(w.labelKey) }}
-          </button>
-        </div>
+        <SegmentedControl
+          v-if="trendToggleVisible"
+          :model-value="selectedWindow === null ? 'all' : String(selectedWindow)"
+          :options="trendControlOptions"
+          class="flex flex-wrap justify-start sm:justify-end gap-1"
+          option-class="px-3 py-1 text-xs font-medium rounded transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+          selected-class="bg-primary text-primary-foreground"
+          unselected-class="bg-muted text-muted-foreground hover:bg-muted/80"
+          @update:model-value="selectWindow($event === 'all' ? null : Number($event))"
+        />
       </template>
     </PageHeader>
     <!-- Loading skeleton grid -->
@@ -278,6 +273,7 @@ import ErrorAlert from '../components/shared/ErrorAlert.vue'
 import Sparkline from '../components/shared/Sparkline.vue'
 import StatCard from '../components/ui/StatCard.vue'
 import DataCard from '../components/ui/DataCard.vue'
+import SegmentedControl from '../components/ui/SegmentedControl.vue'
 import CardSkeleton from '../components/ui/CardSkeleton.vue'
 import { DataTable, type Column } from '../components/ui/data-table'
 import { ChevronUp, ChevronDown, GitBranch, BarChart2, Activity, Clock, XCircle, PauseCircle } from '@lucide/vue'
@@ -446,6 +442,14 @@ const summaryTrendLabels = computed(() => {
 // keeps the legacy all-time shape and the backend ignores `days` (scoping its
 // summary cache by the flag state).
 const trendToggleVisible = computed(() => planStore.featureEnabled('analytics_page'))
+
+const trendControlOptions = computed(() =>
+  trendWindows.map((w) => ({
+    value: w.value === null ? 'all' : String(w.value),
+    label: t(w.labelKey),
+    testid: `trend-toggle-${w.value ?? 'all'}`,
+  })),
+)
 
 const trendWindows: Array<{ labelKey: string; value: number | null }> = [
   { labelKey: 'views.DashboardView.trend_24h', value: 1 },

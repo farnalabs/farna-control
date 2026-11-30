@@ -11,7 +11,7 @@ Farna Control is a self-hosted Delivery Governance Platform. Govern the software
 | **Docker Desktop** | 24+ | PostgreSQL 16 + Redis 8 (local dev) |
 | **Python** | 3.12-3.14 | Backend runtime (the Docker images build on 3.14) |
 | **`uv`** | 0.11.13 | Python package manager ([install](https://docs.astral.sh/uv/getting-started/installation/)); this is the exact version the Docker images pin |
-| **Node.js** | 20+ | Frontend development (optional). CI pins Node 22; install `pnpm` (the repo pins `pnpm@11.29.0`) rather than npm |
+| **Node.js** | 20+ | Frontend development (optional). CI pins Node 26; install `pnpm` (the repo pins `pnpm@12.23.0`) rather than npm |
 
 ## 1. Start infrastructure
 
@@ -247,7 +247,7 @@ curl -X POST http://localhost:8000/api/v1/model-backends \
 
 1. Go to **Pipelines** (`/pipelines`) and click **New Pipeline**. This takes you to the **Library** (`/library`). Pick a template and click **Create Pipeline**; the wizard creates the pipeline in your workspace.
 2. Open it in the editor (`/pipelines/:id/editor`). Click **Add Node** to drop a node onto the canvas, then select it to open the **Node Properties** panel. A node runs as an **Agent** bound to a model backend with input/output schemas; bind it to an agent via the agent picker (agents and connectors are defined through the API: `POST /api/v1/agents`, `POST /api/v1/connectors`).
-3. Add a second node the same way, then connect the two by dragging between the nodes' ports. To add a human-in-the-loop gate, select the edge between them and enable the **HITL Gate** section with a label (e.g. "Review before deploy").
+3. Add a second node the same way, then connect the two by dragging between the nodes' ports. To add a human-in-the-loop gate, select the edge between them and enable the **HITL Gate** section with a label (e.g. "Review before deploy"). The edge is the form the editor authors today. The graph model also carries an equivalent `hitl` node type, which compiles to the same gate, so a pipeline imported with one runs the same way; both forms pause the run at the same point.
 4. Click **Save** to persist the graph (`PUT /api/v1/pipelines/{pipeline_id}/graph`).
 
 **4. Trigger a run**
@@ -271,7 +271,7 @@ The request returns immediately; the run executes in the background via the SAQ 
 
 1. Go to **Runs** (`/runs`) to see run history: filter by status or trigger type, or use the **Stop** button to cancel an in-flight run.
 2. Open the run (`/runs/:id`): you'll see the live status, per-node progress chips, and the **Execution Trace** table with per-node input/output (expand the **IO** cell), token counts, cost, logs, and prompt.
-3. If your edge has a HITL gate, the run pauses at `awaiting_human` and the page shows a **HITL Gate** section: **Claim Gate** to take it, then **Approve** or **Reject**.
+3. If the pipeline has a HITL gate (on an edge, or as a `hitl` node), the run pauses at `awaiting_human` and the page shows a **HITL Gate** section: **Claim Gate** to take it, then **Approve** or **Reject**.
 4. Every lifecycle event is written to the immutable audit log. Open **Audit Log** (`/admin/audit`) and filter by the `run.started`, `run.completed`, and `run.failed` event types. The events are recorded on every tier; opening the Audit Log itself needs the Team-tier `audit_viewer` feature plus the `audit.manage` permission.
 
 ## Next steps

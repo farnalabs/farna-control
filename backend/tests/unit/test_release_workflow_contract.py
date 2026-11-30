@@ -26,7 +26,9 @@ MACOS_INSTALLER_WORKFLOW = REPO_ROOT / ".github" / "workflows" / "macos-installe
 STAPLE_HELPER = REPO_ROOT / "scripts" / "macos" / "staple-and-verify.sh"
 
 _MATRIX_START = "docker-upgrade-rollback:"
-_PEN_TEST_START = "pen-test:"
+# The fuzz leg is the job after the matrix (renamed from `pen-test` when it became
+# a two-pass matrix job in FAR-2800); it is also the boundary of the matrix text.
+_FUZZ_JOB_START = "rc-fuzz:"
 _PREDECESSOR_START = "Resolve the previous published immutable bundle tag"
 _MATRIX_RUN_START = "Run the Docker upgrade / failure / rollback matrix"
 
@@ -58,7 +60,7 @@ def _rc_validate_text() -> str:
 
 def _rc_validate_matrix_text() -> str:
     workflow = _rc_validate_text()
-    return workflow[workflow.index(_MATRIX_START) : workflow.index(_PEN_TEST_START)]
+    return workflow[workflow.index(_MATRIX_START) : workflow.index(_FUZZ_JOB_START)]
 
 
 def _rc_validate_step(step_name: str) -> dict[str, Any]:
@@ -167,21 +169,21 @@ def test_ga_release_uses_product_title_while_tag_stays_machine_facing() -> None:
     assert '--title "$GA_TAG"' not in promotion
 
 
-def test_rc_validation_runs_the_docker_acceptance_matrix_before_pen_test() -> None:
+def test_rc_validation_runs_the_docker_acceptance_matrix_before_the_fuzz_leg() -> None:
     workflow = _rc_validate_text()
     matrix_start = workflow.index(_MATRIX_START)
-    pen_test_start = workflow.index(_PEN_TEST_START)
-    matrix = workflow[matrix_start:pen_test_start]
+    fuzz_start = workflow.index(_FUZZ_JOB_START)
+    matrix = workflow[matrix_start:fuzz_start]
 
     assert "needs: [clean-host-compose]" in matrix
-    assert "needs: [clean-host-compose, docker-upgrade-rollback]" in workflow[pen_test_start:]
+    assert "needs: [clean-host-compose, docker-upgrade-rollback]" in workflow[fuzz_start:]
     assert "scripts/verify_compose_upgrade_rollback.py" in matrix
     assert '--old-tag "$OLD_TAG"' in matrix
     assert '--new-tag "$RC_TAG"' in matrix
     assert "alpha-docker-upgrade-rollback-${{ github.run_id }}" in matrix
     assert "scripts/render_validation_compose.py" in matrix
     assert "packaged compose asset is intentionally hard-pinned to RC_TAG" in matrix
-    assert matrix_start < pen_test_start
+    assert matrix_start < fuzz_start
 
 
 def test_rc_validation_renders_matrix_compose_without_a_concrete_tag() -> None:
@@ -881,7 +883,7 @@ def test_macos_staple_retry_records_and_honours_a_completion_marker() -> None:
     resolve_script = resolve["run"]
 
     # The marker is honoured in the LINUX resolve job, so a completed release
-    # never spawns a paid macOS runner on the 30-minute schedule.
+    # never spawns a paid macOS runner on the 3-hourly schedule.
     assert workflow["jobs"]["resolve-target"]["runs-on"] == "ubuntu-latest"
     assert "MACOS_STAPLED.json" in resolve_script
     assert 'completed="true"' in resolve_script
@@ -892,7 +894,7 @@ def test_macos_staple_retry_records_and_honours_a_completion_marker() -> None:
     # Regression pin for the short-circuit. `architectures="` alone is vacuous:
     # it also matches the initialiser at the top of the script, so it kept
     # passing after the completion-path reset was deleted - which silently
-    # restored the paid-macos-job-every-30-minutes behaviour. Pin the reset
+    # restored the paid-macos-job-every-3-hours behaviour. Pin the reset
     # INSIDE the completion branch, and pin the job guard that consumes it.
     completion_branch = _completion_branch(resolve_script)
     for reset in ('version=""', 'release_tag=""', 'architectures=""', 'run_id=""'):
@@ -1326,7 +1328,10 @@ def test_release_builds_the_deb_from_the_release_bundle() -> None:
     workflow = _release_workflow()
     job = workflow["jobs"]["linux-deb"]
     assert job["uses"] == "./.github/workflows/linux-deb.yml"
-    assert set(job["needs"]) == {"release", "bundle"}
+    # FAR-2745: `resume-artefacts` is an additional need so the job can be
+    # skipped on a PROVEN resume cache hit (pinned separately); the deb is still
+    # built from `bundle`, never from anywhere else.
+    assert set(job["needs"]) == {"release", "bundle", "resume-artefacts"}
     condition = " ".join(str(job["if"]).split())
     assert "inputs.mode == 'cut' || inputs.mode == 'recut'" in condition
     assert "needs.bundle.result == 'success'" in condition
@@ -1358,9 +1363,17 @@ def test_final_manifest_requires_and_covers_the_deb() -> None:
     assert "linux-deb" in job["needs"]
     assert "needs.linux-deb.result == 'success'" in " ".join(str(job["if"]).split())
     downloads = [step for step in job["steps"] if str(step.get("uses", "")).startswith("actions/download-artifact@")]
-    deb_downloads = [step for step in downloads if step["with"]["name"] == "${{ needs.linux-deb.outputs.deb_artifact }}"]
+    # FAR-2745 (C1): the .deb must be downloaded by its LITERAL artefact name,
+    # never via `needs.linux-deb.outputs.deb_artifact`. On a resume linux-deb is
+    # skipped, so that output is EMPTY, and an empty `name:` makes
+    # actions/download-artifact fetch every artefact into per-artefact
+    # subdirectories - the flat `sha256sum --check sha256` below then never finds
+    # the .deb and no manifest can be produced on a resume.
+    deb_artifact_name = "farna-control-deb-${{ inputs.version }}-amd64"
+    deb_downloads = [step for step in downloads if step["with"]["name"] == deb_artifact_name]
     assert len(deb_downloads) == 1
     assert deb_downloads[0]["with"]["path"] == "deb-artefacts"
+    assert "${{ needs.linux-deb.outputs.deb_artifact }}" not in {step["with"]["name"] for step in downloads}
     script = _step(workflow, "final-release-manifest", "Build final signed manifest after every platform artifact")["run"]
     sums_lines = [line for line in script.splitlines() if "> SHA256SUMS" in line]
     assert len(sums_lines) == 2
@@ -1831,13 +1844,23 @@ def _fake_gh(
     jobs_after_dispatch: dict[str, list[dict[str, Any]]] | None = None,
     list_sequence: list[list[dict[str, Any]]] | None = None,
     list_returncode: int = 0,
+    list_exception: Exception | None = None,
     create_returncode: int = 0,
+    delete_returncode: int = 0,
+    delete_returncodes: list[int] | None = None,
+    delete_stderr: str = "",
     existing_tags: list[str] | None = None,
 ) -> Any:
     """Stand-in for the ``gh`` CLI the proof shells out to.
 
     ``list_sequence`` (when supplied) is consumed one entry per ``gh run list``
     call, which is how a test models a run that changes state between polls.
+    ``delete_returncode`` / ``delete_returncodes`` / ``delete_stderr`` model the
+    DELETE of the temporary tag: the default succeeds, while a non-zero code
+    models GitHub answering a missing ref with 404/422 or a genuine failure. A
+    ``delete_returncodes`` list supplies one code per successive attempt.
+    ``list_exception`` makes a ``gh run list`` call raise, modelling an
+    unexpected (non-``SystemExit``) failure inside the proof loop.
     """
     dispatched = [False]
     sequence = list(list_sequence) if list_sequence is not None else None
@@ -1848,6 +1871,12 @@ def _fake_gh(
             if create_returncode != 0:
                 return SimpleNamespace(returncode=create_returncode, stdout="", stderr="gh: HTTP 502")
             return SimpleNamespace(returncode=0, stdout="{}", stderr="")
+        if args[:3] == ("api", "-X", "DELETE"):
+            returncode = delete_returncode
+            if delete_returncodes is not None:
+                returncode = delete_returncodes.pop(0) if delete_returncodes else 0
+            stderr = delete_stderr if returncode != 0 else ""
+            return SimpleNamespace(returncode=returncode, stdout="", stderr=stderr)
         if args[:2] == ("api", "-X"):
             return SimpleNamespace(returncode=0, stdout="{}", stderr="")
         if args[0] == "api" and any("matching-refs" in arg for arg in args):
@@ -1857,6 +1886,8 @@ def _fake_gh(
             dispatched[0] = True
             return SimpleNamespace(returncode=0, stdout="", stderr="")
         if args[:3] == ("run", "list", "--workflow"):
+            if list_exception is not None:
+                raise list_exception
             if list_returncode != 0:
                 return SimpleNamespace(returncode=list_returncode, stdout="", stderr="gh: API unavailable")
             if sequence is not None:
@@ -1879,19 +1910,31 @@ def _fake_gh(
     return gh
 
 
+def _configure_proof_env(
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    max_wait_seconds: int = 2,
+    backoff_seconds: str = "0",
+) -> None:
+    monkeypatch.setenv("GITHUB_REPOSITORY", "farnalabs/modulo")
+    monkeypatch.setenv("GITHUB_RUN_ID", "4242")
+    monkeypatch.setenv("SCHEMA_GATE_POLL_INTERVAL_SECONDS", "1")
+    monkeypatch.setenv("SCHEMA_GATE_MAX_WAIT_SECONDS", str(max_wait_seconds))
+    # FAR-2720: no real backoff between DELETE retries unless a test asks for it.
+    monkeypatch.setenv("SCHEMA_GATE_DELETE_RETRY_BACKOFF_SECONDS", backoff_seconds)
+
+
 def _run_schema_proof(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     gh: Any,
     *,
     max_wait_seconds: int = 2,
+    backoff_seconds: str = "0",
 ) -> tuple[int, str]:
     module = _schema_proof_module(tmp_path)
     monkeypatch.setattr(module, "gh", gh)
-    monkeypatch.setenv("GITHUB_REPOSITORY", "farnalabs/modulo")
-    monkeypatch.setenv("GITHUB_RUN_ID", "4242")
-    monkeypatch.setenv("SCHEMA_GATE_POLL_INTERVAL_SECONDS", "1")
-    monkeypatch.setenv("SCHEMA_GATE_MAX_WAIT_SECONDS", str(max_wait_seconds))
+    _configure_proof_env(monkeypatch, max_wait_seconds=max_wait_seconds, backoff_seconds=backoff_seconds)
     stdout = io.StringIO()
     with redirect_stdout(stdout):
         try:
@@ -2128,6 +2171,231 @@ def test_release_schema_freshness_proof_fails_when_the_tag_was_not_created(tmp_p
     assert code == 1
     assert "::error::Could not create the temporary CI-verification tag" in stdout
     assert not _dispatches(calls)
+
+
+def test_release_schema_freshness_proof_treats_an_absent_ref_delete_as_clean(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    # FAR-2720: GitHub answers a DELETE of a ref that never existed (or was
+    # already reclaimed by the always-run cleanup job) with 422 "Reference does
+    # not exist". That is absence, not a leak: the proof must finish cleanly
+    # with no ::warning:: and no ::error::, rather than falsely warning an
+    # operator about a tag that was already gone.
+    calls: list[list[str]] = []
+    gh = _fake_gh(
+        calls,
+        runs=[],
+        jobs={},
+        runs_after_dispatch=[_SCHEMA_GREEN_RUN],
+        jobs_after_dispatch=_SCHEMA_GREEN_JOBS,
+        delete_returncode=1,
+        delete_stderr="gh: Reference does not exist (HTTP 422)",
+    )
+
+    code, stdout = _run_schema_proof(tmp_path, monkeypatch, gh)
+
+    assert code == 0, stdout
+    assert "::warning::" not in stdout
+    assert "::error::" not in stdout
+    deletes = [call for call in calls if call[:3] == ["api", "-X", "DELETE"]]
+    assert deletes, "the proof must still attempt to delete the temporary tag"
+
+
+def test_release_schema_freshness_proof_fails_loudly_when_the_tag_survives(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    # FAR-2720: a non-zero DELETE that does NOT mean "absent", with the tag
+    # still listed on origin after both attempts, is a real leak. A leaked
+    # ci-verify-* tag is not inert - an unfiltered describe could pick it as
+    # the changelog base - so the proof must fail loudly, not warn.
+    tag = "ci-verify-" + _SCHEMA_PROOF_TARGET[:12] + "-4242"
+    calls: list[list[str]] = []
+    gh = _fake_gh(
+        calls,
+        runs=[],
+        jobs={},
+        runs_after_dispatch=[_SCHEMA_GREEN_RUN],
+        jobs_after_dispatch=_SCHEMA_GREEN_JOBS,
+        delete_returncode=1,
+        delete_stderr="gh: HTTP 502",
+        existing_tags=[tag],
+    )
+
+    code, stdout = _run_schema_proof(tmp_path, monkeypatch, gh)
+
+    assert code == 1, stdout
+    assert "::error::Could not delete the temporary CI-verification tag " + tag in stdout
+    deletes = [call for call in calls if call[:3] == ["api", "-X", "DELETE"]]
+    assert len(deletes) >= 2, "the proof must retry the delete before failing loudly"
+
+
+def test_release_schema_freshness_proof_treats_a_missing_tag_delete_as_absent(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    # FAR-2720: when an existing completed run already proves the gate, no tag
+    # is created, so the finally still attempts a DELETE. GitHub reports a
+    # missing ref as 422 "Reference does not exist"; that is a benign no-op,
+    # not a leak, and must not surface as a warning or an error.
+    calls: list[list[str]] = []
+    gh = _fake_gh(
+        calls,
+        runs=[_SCHEMA_GREEN_RUN],
+        jobs=_SCHEMA_GREEN_JOBS,
+        existing_tags=[],
+        delete_returncodes=[1],
+        delete_stderr="gh: Reference does not exist (HTTP 422)",
+    )
+
+    code, stdout = _run_schema_proof(tmp_path, monkeypatch, gh)
+
+    assert code == 0, stdout
+    assert "Schema freshness passed on exact target " + _SCHEMA_PROOF_TARGET in stdout
+    assert "::warning::" not in stdout
+    assert "::error::" not in stdout
+    deletes = [call for call in calls if call[:3] == ["api", "-X", "DELETE"]]
+    assert len(deletes) == 1, "an absent ref is not retried"
+
+
+def test_release_schema_freshness_proof_fails_loudly_when_a_created_tag_survives_deletion(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    # FAR-2720: when the tag exists and both DELETE attempts fail with the tag
+    # still on origin, the proof must retry once and then fail the job loudly
+    # with ::error:: instead of warning and continuing with a leaked tag.
+    tag = "ci-verify-" + _SCHEMA_PROOF_TARGET[:12] + "-4242"
+    calls: list[list[str]] = []
+    gh = _fake_gh(
+        calls,
+        runs=[],
+        jobs={},
+        runs_after_dispatch=[_SCHEMA_GREEN_RUN],
+        jobs_after_dispatch=_SCHEMA_GREEN_JOBS,
+        existing_tags=[tag],
+        delete_returncodes=[1, 1],
+        delete_stderr="gh: Forbidden (HTTP 403)",
+    )
+
+    code, stdout = _run_schema_proof(tmp_path, monkeypatch, gh)
+
+    assert code == 1, stdout
+    assert "Schema freshness passed on exact target " + _SCHEMA_PROOF_TARGET in stdout
+    assert "::error::Could not delete the temporary CI-verification tag " + tag in stdout
+    deletes = [call for call in calls if call[:3] == ["api", "-X", "DELETE"]]
+    assert len(deletes) == 2, "a still-present tag is retried exactly once"
+
+
+def test_release_schema_freshness_proof_keeps_the_original_diagnostic_when_cleanup_also_fails(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    # FAR-2720: a cleanup failure stays loud WITHOUT replacing the proof's own
+    # error. Here the proof times out (its diagnostic) and the tag survives
+    # deletion, so both ::error:: lines must appear and the timeout must win.
+    tag = "ci-verify-" + _SCHEMA_PROOF_TARGET[:12] + "-4242"
+    calls: list[list[str]] = []
+    gh = _fake_gh(
+        calls,
+        runs=[],
+        jobs={},
+        runs_after_dispatch=[],
+        jobs_after_dispatch={},
+        existing_tags=[tag],
+        delete_returncodes=[1, 1],
+        delete_stderr="gh: Forbidden (HTTP 403)",
+    )
+
+    code, stdout = _run_schema_proof(tmp_path, monkeypatch, gh)
+
+    assert code == 1, stdout
+    assert "::error::Timed out after 2s waiting for a green Schema freshness job" in stdout
+    assert "::error::Could not delete the temporary CI-verification tag " + tag in stdout
+    deletes = [call for call in calls if call[:3] == ["api", "-X", "DELETE"]]
+    assert len(deletes) == 2
+
+
+def test_release_schema_freshness_proof_does_not_mask_an_unexpected_error_with_cleanup(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    # FAR-2720 (prove-the-fix): a non-SystemExit failure from the proof must
+    # propagate as itself and must NOT be replaced by the cleanup's SystemExit.
+    # The old code called fail() (SystemExit) inside the finally, which masked
+    # the RuntimeError; the new code prints the cleanup ::error:: and re-raises
+    # the original exception. The tag also survives deletion, so cleanup fails.
+    tag = "ci-verify-" + _SCHEMA_PROOF_TARGET[:12] + "-4242"
+    calls: list[list[str]] = []
+    gh = _fake_gh(
+        calls,
+        runs=[],
+        jobs={},
+        existing_tags=[tag],
+        delete_returncodes=[1, 1],
+        delete_stderr="gh: Forbidden (HTTP 403)",
+        list_exception=RuntimeError("gh run list exploded"),
+    )
+    module = _schema_proof_module(tmp_path)
+    monkeypatch.setattr(module, "gh", gh)
+    _configure_proof_env(monkeypatch)
+    stdout = io.StringIO()
+
+    with redirect_stdout(stdout), pytest.raises(RuntimeError, match="gh run list exploded"):
+        module.main([_SCHEMA_PROOF_TARGET])
+
+    out = stdout.getvalue()
+    assert "::error::Could not delete the temporary CI-verification tag " + tag in out
+    deletes = [call for call in calls if call[:3] == ["api", "-X", "DELETE"]]
+    assert len(deletes) == 2, "cleanup still retries the DELETE before letting the error through"
+
+
+def test_release_schema_freshness_proof_backs_off_between_delete_retries(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    # FAR-2720: when SCHEMA_GATE_DELETE_RETRY_BACKOFF_SECONDS is positive, the
+    # proof must sleep for exactly that many seconds between the two DELETE
+    # attempts. The proof succeeds immediately, so the only sleep is the backoff.
+    tag = "ci-verify-" + _SCHEMA_PROOF_TARGET[:12] + "-4242"
+    calls: list[list[str]] = []
+    sleeps: list[float] = []
+    gh = _fake_gh(
+        calls,
+        runs=[_SCHEMA_GREEN_RUN],
+        jobs=_SCHEMA_GREEN_JOBS,
+        existing_tags=[tag],
+        delete_returncodes=[1, 1],
+        delete_stderr="gh: Forbidden (HTTP 403)",
+    )
+    module = _schema_proof_module(tmp_path)
+    monkeypatch.setattr(module, "gh", gh)
+    monkeypatch.setattr(module.time, "sleep", lambda seconds: sleeps.append(seconds))
+    _configure_proof_env(monkeypatch, backoff_seconds="3")
+    stdout = io.StringIO()
+
+    with redirect_stdout(stdout), pytest.raises(SystemExit) as excinfo:
+        module.main([_SCHEMA_PROOF_TARGET])
+
+    assert int(excinfo.value.code or 0) == 1
+    assert sleeps == [3], "the configured backoff must be slept once between DELETE attempts"
+    deletes = [call for call in calls if call[:3] == ["api", "-X", "DELETE"]]
+    assert len(deletes) == 2
+
+
+def test_release_schema_freshness_proof_rejects_a_negative_delete_backoff(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    # FAR-2720: a negative backoff is a loud, clean failure, not a silent clamp.
+    calls: list[list[str]] = []
+    gh = _fake_gh(calls, runs=[], jobs={})
+    module = _schema_proof_module(tmp_path)
+    monkeypatch.setattr(module, "gh", gh)
+    _configure_proof_env(monkeypatch, backoff_seconds="-1")
+    stdout = io.StringIO()
+
+    with redirect_stdout(stdout), pytest.raises(SystemExit) as excinfo:
+        module.main([_SCHEMA_PROOF_TARGET])
+
+    assert int(excinfo.value.code or 0) == 1
+    assert "::error::SCHEMA_GATE_DELETE_RETRY_BACKOFF_SECONDS must not be negative." in stdout.getvalue()
+    assert calls == []
+
+
+def test_release_schema_freshness_proof_rejects_a_non_integer_delete_backoff(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    # FAR-2720: a non-integer backoff must use the clean ::error:: + SystemExit
+    # style of the adjacent negative check, not an uncaught ValueError traceback.
+    calls: list[list[str]] = []
+    gh = _fake_gh(calls, runs=[], jobs={})
+    module = _schema_proof_module(tmp_path)
+    monkeypatch.setattr(module, "gh", gh)
+    _configure_proof_env(monkeypatch, backoff_seconds="abc")
+    stdout = io.StringIO()
+
+    with redirect_stdout(stdout), pytest.raises(SystemExit) as excinfo:
+        module.main([_SCHEMA_PROOF_TARGET])
+
+    assert int(excinfo.value.code or 0) == 1
+    assert "::error::SCHEMA_GATE_DELETE_RETRY_BACKOFF_SECONDS must be an integer, got: 'abc'." in stdout.getvalue()
+    assert calls == []
 
 
 def test_release_schema_gate_cleanup_reclaims_this_runs_tags(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -2402,3 +2670,867 @@ def test_release_holds_a_pending_notarization_instead_of_publishing_it() -> None
     verify_script = next(step["run"] for step in verify["steps"] if step.get("id") == "verify")
     assert 'xcrun stapler validate "$dmg"' in verify_script
     assert 'tickets_verified="false"' in verify_script
+
+
+# ---------------------------------------------------------------------------
+# FAR-2745: a failed cut/recut publication is RESUMED from the existing RC tag
+# and its already-built immutable artefacts, never by minting a new RC and
+# never by rebuilding the notarized bytes. These are structural pins: the real
+# guards are executed in tests/unit/test_promote_resume.py and the release-job
+# guards in tests/unit/test_deploy_workflow_rehearsal.py.
+# ---------------------------------------------------------------------------
+
+_RESUME_INPUT_DOC = "docs/release-process.md"
+_RESUME_PROOF_STEP = "Prove the existing RC tag for a resumed cut or recut"
+_RESUME_IMAGES_STEP = "Reuse the existing RC images after proving them (resume only)"
+
+
+def _dispatch_inputs() -> dict[str, Any]:
+    workflow = _release_workflow()
+    dispatch = workflow.get("on") or workflow.get(True)
+    assert isinstance(dispatch, dict), "release-unified.yml has no workflow_dispatch trigger"
+    return dict(dispatch["workflow_dispatch"]["inputs"])
+
+
+def test_resume_input_is_documented_for_cut_and_recut() -> None:
+    resume = _dispatch_inputs()["resume"]
+    assert resume["type"] == "boolean"
+    assert resume["default"] is False
+    description = str(resume["description"])
+    # The promote resume keeps its wording; the cut/recut resume is named too.
+    assert "mode=promote" in description
+    assert "mode=cut/recut" in description
+    assert "target_sha" in description
+
+    header = _release_workflow_text().split("jobs:", 1)[0]
+    assert "resume=true" in header
+    assert "FAR-2745" in header
+
+
+def test_resume_guard_refuses_every_non_genuine_cut_or_recut_resume() -> None:
+    workflow = _release_workflow()
+    script = _step(workflow, "resolve-target", "Resolve the target commit (pin or origin/main)")["run"]
+
+    assert 'elif [ "$MODE" = "cut" ] || [ "$MODE" = "recut" ]; then' in script
+    for failure_code in (
+        "resume_target_sha_required",
+        "resume_version_promoted",
+        "resume_rc_tag_missing",
+        "resume_rc_tag_ambiguous",
+        "resume_rc_tag_not_annotated",
+        "resume_rc_tag_mismatch",
+        "resume_rc_tag_query_failed",
+    ):
+        assert failure_code in script, f"resolve-target never refuses with '{failure_code}'"
+    # An unsupported mode (dry-run) is still refused loudly, with its own reason.
+    assert "resume_unsupported_mode" in script
+    assert "A dry-run publishes nothing and must never resume." in script
+
+    # FAR-2745 (B1): the RC-tag predicate keys on the COMMIT, never on how many
+    # RC tags the version has. An earlier recut leaves rc1, rc2, ... at OTHER
+    # commits, and those must not refuse a resume of this one - only two tags at
+    # the SAME commit is ambiguous.
+    assert "RC_AT_TARGET_COUNT" in script
+    assert "awk -v sha=\"$RESUME_TARGET\" 'NF == 2 && $2 == sha { print $1 }'" in script
+    # The old count-based refusal is gone: "exactly one RC tag exists for the
+    # version" silently breaks every resume after a recut.
+    assert "a resume requires exactly one" not in script
+
+    # The release job re-proves the same predicate against its own checkout, so
+    # the two guards cannot drift.
+    proof = _step(workflow, "release", _RESUME_PROOF_STEP)["run"]
+    assert "RC_AT_TARGET_COUNT" in proof
+    assert "awk -v sha=\"$TARGET_SHA\" 'NF == 2 && $2 == sha { print $1 }'" in proof
+    assert "a resume requires exactly one" not in proof
+
+
+_RESUME_TARGET_COMMIT = "c" * 40
+
+
+def _resume_rc_listing(entries: tuple[tuple[str, str], ...]) -> str:
+    """Render `git ls-remote --tags` output for annotated RC tags.
+
+    Each entry is (tag name, commit the tag dereferences to); every annotated
+    tag produces the object line plus its `^{}` peeled-commit line, which is
+    exactly what the resume predicate reads.
+    """
+    lines: list[str] = []
+    for index, (name, commit) in enumerate(entries):
+        object_sha = f"{index + 1:040x}"
+        lines.append(f"{object_sha}\trefs/tags/{name}")
+        lines.append(f"{commit}\trefs/tags/{name}^{{}}")
+    return "\n".join(lines) + "\n"
+
+
+def _run_resolve_target_resume_guard(tmp_path: Path, listing: str) -> tuple[subprocess.CompletedProcess[str], str]:
+    """Execute the real resolve-target guard against a stubbed tag state.
+
+    This is the executable half of the pin: the predicate is bash + awk, so a
+    text assertion cannot prove that rc1/rc2 at older commits still resolves a
+    resume for rc3's commit, nor that two tags at one commit is refused.
+    """
+    script = _step(_release_workflow(), "resolve-target", "Resolve the target commit (pin or origin/main)")["run"]
+    script_path = tmp_path / "resolve-target.sh"
+    script_path.write_text(script, encoding="utf-8", newline="\n")
+    listing_path = tmp_path / "rc-listing.txt"
+    listing_path.write_text(listing, encoding="utf-8", newline="\n")
+    output_path = tmp_path / "github-output.txt"
+    output_path.write_text("", encoding="utf-8")
+    bin_dir = tmp_path / "stub-bin"
+    bin_dir.mkdir()
+    _write_stub(
+        bin_dir / "git",
+        "#!/usr/bin/env bash\n"
+        'case "$1" in\n'
+        "  ls-remote)\n"
+        '    case "$*" in\n'
+        "      *--exit-code*) exit 2 ;;\n"
+        '      *) cat "$FAKE_RC_LISTING" ;;\n'
+        "    esac\n"
+        "    ;;\n"
+        "  fetch) exit 0 ;;\n"
+        "  cat-file) exit 0 ;;\n"
+        '  rev-parse) printf "%s\\n" "$FAKE_TARGET_SHA" ;;\n'
+        "  merge-base) exit 0 ;;\n"
+        '  *) printf "unexpected git call: %s\\n" "$*" >&2; exit 1 ;;\n'
+        "esac\n",
+    )
+    env = {
+        **os.environ,
+        "GITHUB_OUTPUT": str(output_path),
+        "MODE": "cut",
+        "VERSION": "1.2.3",
+        "RESUME": "true",
+        "REQUESTED_SHA": _RESUME_TARGET_COMMIT,
+        "FAKE_TARGET_SHA": _RESUME_TARGET_COMMIT,
+        "FAKE_RC_LISTING": str(listing_path),
+    }
+    completed = _run_step_with_stubs(script_path, bin_dir, cwd=tmp_path, env=env)
+    return completed, output_path.read_text(encoding="utf-8")
+
+
+def test_resume_accepts_multiple_rc_tags_when_exactly_one_is_at_the_target_commit(tmp_path: Path) -> None:
+    listing = _resume_rc_listing(
+        (
+            ("v1.2.3-rc1", "1" * 40),
+            ("v1.2.3-rc2", "2" * 40),
+            ("v1.2.3-rc3", _RESUME_TARGET_COMMIT),
+        )
+    )
+    completed, output = _run_resolve_target_resume_guard(tmp_path, listing)
+
+    assert completed.returncode == 0, completed.stdout + completed.stderr
+    assert f"target_sha={_RESUME_TARGET_COMMIT}" in output
+    assert "target_pinned=true" in output
+    # The newest tag at the target commit is the identity reused, not rc1/rc2.
+    assert "v1.2.3-rc3" in completed.stdout
+
+
+def test_resume_refuses_two_rc_tags_at_the_same_commit(tmp_path: Path) -> None:
+    listing = _resume_rc_listing(
+        (
+            ("v1.2.3-rc1", "1" * 40),
+            ("v1.2.3-rc2", _RESUME_TARGET_COMMIT),
+            ("v1.2.3-rc3", _RESUME_TARGET_COMMIT),
+        )
+    )
+    completed, _output = _run_resolve_target_resume_guard(tmp_path, listing)
+
+    assert completed.returncode != 0
+    assert "[resume_rc_tag_ambiguous]" in completed.stdout
+
+
+def test_resume_refuses_rc_tags_that_only_point_at_other_commits(tmp_path: Path) -> None:
+    listing = _resume_rc_listing((("v1.2.3-rc1", "1" * 40), ("v1.2.3-rc2", "2" * 40)))
+    completed, _output = _run_resolve_target_resume_guard(tmp_path, listing)
+
+    assert completed.returncode != 0
+    assert "[resume_rc_tag_mismatch]" in completed.stdout
+    assert "resume_rc_tag_ambiguous" not in completed.stdout
+
+
+@pytest.mark.parametrize(
+    "step_name",
+    [
+        "Validate prior release cut state (cut only)",
+        "Establish release publication hold (cut only)",
+        "Prepare exact cut commit through protected main (cut only)",
+        "Cut release candidate and freeze main",
+        "Recut from current main",
+    ],
+)
+def test_release_job_skips_bump_and_tag_steps_on_resume(step_name: str) -> None:
+    condition = str(_step(_release_workflow(), "release", step_name).get("if", ""))
+    assert "inputs.resume != true" in condition
+    assert "inputs.mode == 'cut'" in condition or "inputs.mode == 'recut'" in condition
+
+
+def test_release_job_proves_the_existing_rc_tag_on_resume() -> None:
+    step = _step(_release_workflow(), "release", _RESUME_PROOF_STEP)
+    condition = str(step.get("if", ""))
+    assert "inputs.resume == true" in condition
+    assert "inputs.mode == 'cut'" in condition
+    assert "inputs.mode == 'recut'" in condition
+    assert step.get("shell") == "bash"
+
+    script = step["run"]
+    for failure_code in (
+        "resume_rc_tag_missing",
+        "resume_rc_tag_ambiguous",
+        "resume_rc_tag_not_annotated",
+        "resume_rc_tag_mismatch",
+        "resume_checkout_mismatch",
+    ):
+        assert failure_code in script, f"the resume proof never refuses with '{failure_code}'"
+    assert 'git ls-remote --tags origin "refs/tags/v${VERSION}-rc*"' in script
+    assert 'git checkout --detach "$TARGET_SHA"' in script
+    assert 'echo "rc_tag=${RC_TAG}" >> "$GITHUB_OUTPUT"' in script
+    assert 'echo "cut_sha=${TARGET_SHA}" >> "$GITHUB_OUTPUT"' in script
+    # A resume proves an existing tag; it must never create or move one.
+    assert "git tag" not in script
+    assert "git push" not in script
+
+
+def test_release_job_reuses_proven_rc_images_on_resume() -> None:
+    workflow = _release_workflow()
+    publish = _step(workflow, "release", "Publish container images to GHCR")
+    assert "inputs.resume != true" in str(publish.get("if", ""))
+    # FAR-2853 publishes the runner image in its own earlier step. A resume must
+    # skip that too: the cut/recut steps that mint RC_TAG are themselves skipped
+    # on a resume, so an unguarded rebuild would push new bytes under an empty
+    # tag and replace the very image the reuse step below has to prove.
+    publish_runner = _step(workflow, "release", "Publish runner image and bake its digest")
+    assert "inputs.resume != true" in str(publish_runner.get("if", ""))
+
+    reuse = _step(workflow, "release", _RESUME_IMAGES_STEP)
+    condition = str(reuse.get("if", ""))
+    assert "inputs.resume == true" in condition
+    assert "inputs.mode == 'cut'" in condition
+    assert "inputs.mode == 'recut'" in condition
+
+    script = reuse["run"]
+    assert "docker buildx imagetools inspect" in script
+    assert "gh attestation verify" in script
+    assert "oci://" in script
+    assert "^sha256:[0-9a-f]{64}$" in script
+    for output_name in ("all_in_one_digest", "backend_digest", "frontend_digest", "runner_opencode_digest"):
+        assert f"output_name={output_name}" in script, f"the image-reuse step does not emit {output_name}"
+    assert 'echo "${output_name}=${digest}" >> "$GITHUB_OUTPUT"' in script
+    # FAR-2745 (C1): the reused bytes are pinned by the immutable RC tag and the
+    # signer, NOT by a source digest. The digest is read from the immutable
+    # v<version>-rcN tag (whose identity resume-proof re-proved), and
+    # --signer-workflow proves release-unified.yml produced the attestation.
+    # --source-digest is deliberately ABSENT: an attestation's recorded source
+    # digest is the ATTESTING RUN's github.sha (the main commit at dispatch),
+    # never the version-bump merge commit that becomes the cut commit, so the
+    # flag can never match on a cut resume and aborted every one of them.
+    assert "--signer-workflow farnalabs/farna-control/.github/workflows/release-unified.yml" in script
+    # Assert on executed lines, not the explanatory comments that name the flag.
+    executed = "\n".join(line for line in script.splitlines() if not line.lstrip().startswith("#"))
+    assert "--source-digest" not in executed
+    # The digest comes from the tag, and the tag is the proven existing RC tag.
+    assert 'reference="ghcr.io/$image_name:$TAG"' in script
+    assert 'case "$TAG" in' in script
+    assert 'v"${VERSION}"-rc[0-9]*' in script
+    assert reuse["env"]["RC_TAG"] == "${{ steps.resume-proof.outputs.rc_tag }}"
+    # Nothing in this step may bind to the cut commit any more.
+    assert "CUT_SHA" not in reuse.get("env", {})
+    assert "CUT_SHA" not in script
+    # A skipped rebuild must fail closed, not degrade into a silent pass.
+    assert "|| true" not in script
+    assert "continue-on-error" not in str(reuse)
+
+
+def test_release_job_image_digest_outputs_survive_resume() -> None:
+    outputs = _release_workflow()["jobs"]["release"]["outputs"]
+    assert outputs["rc_tag"] == "${{ steps.rc-output.outputs.rc_tag }}"
+    assert outputs["target_sha"] == "${{ steps.rc-output.outputs.target_sha }}"
+    assert outputs["target_pinned"] == "${{ steps.rc-output.outputs.target_pinned }}"
+    # FAR-2853 publishes the runner image in its own step so its digest can be
+    # baked into the Bundled Runner template before the remaining images are
+    # built, so that one digest comes from publish_runner_image; every other
+    # digest still comes from publish_images. A resume supplies all four from
+    # the proven existing RC tag.
+    producing_step = {
+        "all_in_one_digest": "steps.publish_images.outputs",
+        "backend_digest": "steps.publish_images.outputs",
+        "frontend_digest": "steps.publish_images.outputs",
+        "runner_opencode_digest": "steps.publish_runner_image.outputs",
+    }
+    for digest_output, producer in producing_step.items():
+        expression = outputs[digest_output]
+        assert producer in expression
+        assert "steps.resume_images.outputs" in expression
+
+
+def test_release_process_documents_cut_recut_resume_and_cache_key() -> None:
+    docs = (REPO_ROOT / _RESUME_INPUT_DOC).read_text(encoding="utf-8")
+
+    assert "### Resuming a failed cut or recut publication" in docs
+    assert "-f mode=cut -f version=0.4.0 -f target_sha=<cut-commit> -f resume=true" in docs
+    assert "never mints a new tag" in docs
+    # The durable store and its single key are the part-B contract.
+    assert "release-final-artefacts-<version>-<cut-sha>" in docs
+    assert "10 GB" in docs
+    assert "generated_at" in docs
+    assert "gh attestation verify <file> --repo farnalabs/farna-control --signer-workflow farnalabs/farna-control/.github/workflows/release-unified.yml" in docs
+    assert "A HELD release is still owned by `macos-staple-retry.yml`" in docs
+    assert "never crosses a version bump" in docs
+    # B1: the predicate is the commit, not the tag count.
+    assert "RC tags at *other* commits are ignored" in docs
+    # B2/B3: the durable store's size, exact-key restore and re-upload names.
+    assert "on the order of 1 GB" in docs
+    assert "exact key only - never with `restore-keys`" in docs
+    for artefact_name in (
+        "bundle-artefacts-amd64",
+        "farna-control-deb-<version>-amd64",
+        "macos-installer-<version>-arm64",
+        "macos-installer-<version>-x86_64",
+    ):
+        assert artefact_name in docs, f"the resume path's re-upload name {artefact_name!r} is undocumented"
+    assert "include_windows=true" in docs
+
+
+# ---------------------------------------------------------------------------
+# FAR-2745 part B: the durable artefact store is ONE exact cache key per
+# (version, cut commit). One resume-only job restores and PROVES it, the three
+# expensive build jobs are skipped only on a proven hit, and the attestation job
+# saves the key once (cache keys are immutable).
+# ---------------------------------------------------------------------------
+
+_ARTEFACT_CACHE_KEY = "release-final-artefacts-${{ inputs.version }}-${{ needs.release.outputs.target_sha }}"
+_RESUME_ARTEFACTS_JOB = "resume-artefacts"
+_RESTORE_STEP = "Restore the immutable release artefact set (exact key only)"
+_CACHE_MISS_STEP = "Fail closed when the immutable artefact set is not cached"
+_MANIFEST_PROOF_STEP = "Verify the restored manifest signature, cut commit and checksums"
+_ATTESTATION_PROOF_STEP = "Verify a build provenance attestation for every restored artefact"
+_PROVE_STEP = "Prove the restored artefact set is complete"
+_RESUME_ARTEFACT_UPLOADS = (
+    ("Re-upload the proven Linux bundle as bundle-artefacts-amd64", "bundle-artefacts-amd64"),
+    ("Re-upload the proven .deb under its release artefact name", "farna-control-deb-${{ inputs.version }}-amd64"),
+    ("Re-upload the proven macOS arm64 installer", "macos-installer-${{ inputs.version }}-arm64"),
+    ("Re-upload the proven macOS x86_64 installer", "macos-installer-${{ inputs.version }}-x86_64"),
+)
+
+
+def test_resume_artefacts_job_is_resume_only_and_restores_one_exact_key() -> None:
+    job = _release_workflow()["jobs"][_RESUME_ARTEFACTS_JOB]
+    condition = str(job["if"])
+    assert "inputs.resume == true" in condition
+    assert "inputs.mode == 'cut'" in condition
+    assert "inputs.mode == 'recut'" in condition
+
+    restore = _step(_release_workflow(), _RESUME_ARTEFACTS_JOB, _RESTORE_STEP)
+    assert str(restore["uses"]).startswith("actions/cache/restore@")
+    assert restore["with"]["key"] == _ARTEFACT_CACHE_KEY
+    # Exact key only: a restore-key could hand this run another release's bytes.
+    assert "restore-keys" not in restore["with"]
+    assert "continue-on-error" not in restore
+
+    # proven_hit is a job output so the build jobs can gate on it; it is emitted
+    # by the LAST step of the job (see the completeness pin below).
+    assert job["outputs"]["proven_hit"] == "${{ steps.prove.outputs.proven_hit }}"
+
+
+def test_resume_artefacts_fails_closed_on_a_cache_miss() -> None:
+    step = _step(_release_workflow(), _RESUME_ARTEFACTS_JOB, _CACHE_MISS_STEP)
+    condition = str(step["if"])
+    # Resume mode AND a miss: the fail-closed step must cover a miss, and a hit
+    # must not trip it.
+    assert "inputs.resume == true" in condition
+    assert "steps.restore.outputs.cache-hit != 'true'" in condition
+
+    script = step["run"]
+    for required in (
+        "[resume_artefact_cache_miss]",
+        "release-final-artefacts-${VERSION}-${CUT_SHA}",
+        "10 GB",
+        "evicted",
+        "exit 1",
+    ):
+        assert required in script, f"the cache-miss failure never mentions {required!r}"
+    # A miss is a hard failure, never a warning or a silent rebuild.
+    assert "continue-on-error" not in step
+    assert "|| true" not in script
+
+    # FAR-2745 (M9): the message alone is not the guarantee. A miss fails THIS
+    # job, and only if every builder is gated on `inputs.resume != true` does
+    # that failure leave no builder running - i.e. a failed resume can never fall
+    # back to a silent rebuild of the notarized DMGs. This assertion fails
+    # against the buggy builders (which had no `inputs.resume != true` and keyed
+    # their skip on proven_hit).
+    workflow = _release_workflow()
+    for job_id in _BUILDER_JOBS:
+        builder_condition = str(workflow["jobs"][job_id]["if"])
+        assert "inputs.resume != true" in builder_condition, f"{job_id} could rebuild after a failed resume"
+        assert "proven_hit" not in builder_condition
+
+
+def test_resume_artefacts_proves_every_restored_byte_before_anything_consumes_it() -> None:
+    workflow = _release_workflow()
+    names = [str(step.get("name")) for step in workflow["jobs"][_RESUME_ARTEFACTS_JOB]["steps"]]
+
+    manifest_proof = _step(workflow, _RESUME_ARTEFACTS_JOB, _MANIFEST_PROOF_STEP)
+    attestation_proof = _step(workflow, _RESUME_ARTEFACTS_JOB, _ATTESTATION_PROOF_STEP)
+    for proof in (manifest_proof, attestation_proof):
+        assert "continue-on-error" not in proof
+        assert "|| true" not in str(proof.get("run", ""))
+
+    # The proofs run before any artefact is re-uploaded for a downstream job.
+    first_upload = names.index(_RESUME_ARTEFACT_UPLOADS[0][0])
+    assert names.index(_MANIFEST_PROOF_STEP) < first_upload
+    assert names.index(_ATTESTATION_PROOF_STEP) < first_upload
+
+    manifest_script = manifest_proof["run"]
+    # Signed manifest against the checked-in trust store, and the release
+    # identity bound to this resume's cut commit.
+    assert "verify_release_from_files" in manifest_script
+    # FAR-2745 (M2): the expectation is the trust store's own current key id -
+    # a duplicated literal would drift from the store AND inflate the brand
+    # gate's product-name count. No EXPECTED_KEY_ID env binding may return.
+    assert "EXPECTED_KEY_ID" not in manifest_proof.get("env", {})
+    assert "EXPECTED_KEY_ID" not in manifest_script
+    assert "expected_key_id = m._KEY_ID_CURRENT" in manifest_script
+    assert 'body.get("generated_at") != cut_sha' in manifest_script
+    assert "sha256sum --check --strict SHA256SUMS" in manifest_script
+
+    attestation_script = attestation_proof["run"]
+    assert "gh attestation verify" in attestation_script
+    assert "--repo farnalabs/farna-control" in attestation_script
+    assert "--signer-workflow farnalabs/farna-control/.github/workflows/release-unified.yml" in attestation_script
+
+
+@pytest.mark.parametrize(("step_name", "artefact_name"), _RESUME_ARTEFACT_UPLOADS)
+def test_resume_artefacts_reuploads_the_exact_downstream_artefact_names(step_name: str, artefact_name: str) -> None:
+    step = _step(_release_workflow(), _RESUME_ARTEFACTS_JOB, step_name)
+    assert step["with"]["name"] == artefact_name
+    assert step["with"]["if-no-files-found"] == "error"
+
+
+def test_resume_deb_artefact_name_matches_linux_deb() -> None:
+    # linux-deb.yml names its own artefact `${...}`; the resume upload must use
+    # the identical template or final-release-manifest downloads nothing.
+    linux_deb = (REPO_ROOT / ".github" / "workflows" / "linux-deb.yml").read_text(encoding="utf-8")
+    assert "farna-control-deb-${VERSION}-amd64" in linux_deb
+    assert _RESUME_ARTEFACT_UPLOADS[1][1] == "farna-control-deb-${{ inputs.version }}-amd64"
+
+    # FAR-2745 (M8): proving the producer name is not enough - the CONSUMER was
+    # the actual defect. final-release-manifest must download the .deb by the
+    # same literal name the producer (and the resume re-upload) use, so a
+    # resumed run where linux-deb is skipped still finds the .deb. This fails
+    # against the buggy consumer, which used the (empty-on-resume) job output.
+    workflow = _release_workflow()
+    consumer_names = {step["with"]["name"] for step in workflow["jobs"]["final-release-manifest"]["steps"] if str(step.get("uses", "")).startswith("actions/download-artifact@")}
+    assert "farna-control-deb-${{ inputs.version }}-amd64" in consumer_names
+    assert "${{ needs.linux-deb.outputs.deb_artifact }}" not in consumer_names
+
+
+def test_resume_artefacts_emits_proven_hit_only_after_the_set_is_complete() -> None:
+    workflow = _release_workflow()
+    steps = workflow["jobs"][_RESUME_ARTEFACTS_JOB]["steps"]
+    names = [str(step.get("name")) for step in steps]
+    # Last step: nothing can partially prove the set then fail after emitting
+    # the output a consumer skips its rebuild on.
+    assert names[-1] == _PROVE_STEP
+    script = _step(workflow, _RESUME_ARTEFACTS_JOB, _PROVE_STEP)["run"]
+    assert 'echo "proven_hit=true" >> "$GITHUB_OUTPUT"' in script
+    for artefact in (
+        "farna-control-${VERSION}-linux-amd64.tar.gz",
+        "FarnaControl-${VERSION}-macos-arm64.dmg",
+        "FarnaControl-${VERSION}-macos-x86_64.dmg",
+        "farna-control-${VERSION}-compose.tar.gz",
+        "farna-control_${VERSION}_amd64.deb",
+        "SHA256SUMS",
+        "RELEASE_MANIFEST.json",
+        "RELEASE_MANIFEST.json.sig",
+    ):
+        assert artefact in script, f"the completeness proof does not cover {artefact!r}"
+
+
+_BUILDER_JOBS = ["bundle", "linux-deb", "macos-installer", "windows-native-artifacts", "windows-installer"]
+
+
+@pytest.mark.parametrize("job_id", _BUILDER_JOBS)
+def test_a_resume_never_runs_a_builder(job_id: str) -> None:
+    """FAR-2745 (M3): a resume skips work, never rebuilds the notarized DMGs.
+
+    The previous gate was `!(inputs.resume == true && ... proven_hit == 'true')`.
+    A resume whose prove step FAILED leaves `proven_hit` empty, so that gate was
+    TRUE and the builders ran - silently rebuilding the notarized DMGs, the exact
+    thing the ticket forbids. The gate is now a flat `inputs.resume != true`, so
+    NO resume - proved or not - can reach a builder. This test fails against the
+    old condition (it has no `inputs.resume != true` and keys on proven_hit).
+    """
+    job = _release_workflow()["jobs"][job_id]
+    condition = str(job["if"])
+    # A resume never runs a builder, whether or not it proved the cache.
+    assert "inputs.resume != true" in condition, f"{job_id} can run on a resume"
+    # The proven-hit rebuild path is gone: an empty proven_hit can no longer
+    # fall through to a build.
+    assert "proven_hit" not in condition, f"{job_id} still rebuilds on an unproven resume"
+    # A normal cut/recut still builds (the builder is not skipped unconditionally).
+    assert "inputs.mode == 'cut'" in condition or "inputs.mode == 'recut'" in condition
+    assert "continue-on-error" not in job
+
+
+def test_final_manifest_accepts_skipped_builds_only_under_a_proven_resume() -> None:
+    job = _release_workflow()["jobs"]["final-release-manifest"]
+    needs = job["needs"] if isinstance(job["needs"], list) else [job["needs"]]
+    assert _RESUME_ARTEFACTS_JOB in needs
+
+    condition = " ".join(str(job["if"]).split())
+    # The resumed branch: every skipped build is bound to a SUCCESSFUL resume
+    # job that emitted proven_hit=true.
+    assert ("(inputs.resume == true && needs.resume-artefacts.result == 'success' && needs.resume-artefacts.outputs.proven_hit == 'true' && needs.bundle.result == 'skipped' && needs.linux-deb.result == 'skipped' && needs.macos-installer.result == 'skipped')") in condition
+    # The normal branch: every build must have succeeded, and the resume job is
+    # skipped (it never runs on a plain cut/recut).
+    assert ("(needs.resume-artefacts.result == 'skipped' && needs.bundle.result == 'success' && needs.linux-deb.result == 'success' && needs.macos-installer.result == 'success')") in condition
+    # Both branches are alternatives of one disjunction, so a skipped build can
+    # never satisfy the plain-cut branch.
+    assert condition.count("needs.bundle.result == 'skipped'") == 1
+    assert condition.count("needs.bundle.result == 'success'") == 1
+
+
+def test_attest_artefacts_saves_the_immutable_set_once_per_version_and_commit() -> None:
+    workflow = _release_workflow()
+    job = workflow["jobs"]["attest-artefacts"]
+    names = [str(step.get("name")) for step in job["steps"]]
+
+    probe = _step(workflow, "attest-artefacts", "Probe for an existing immutable artefact cache entry")
+    assert str(probe["uses"]).startswith("actions/cache/restore@")
+    assert probe["with"]["key"] == _ARTEFACT_CACHE_KEY
+    assert probe["with"]["lookup-only"] is True
+
+    save = _step(workflow, "attest-artefacts", "Save the immutable artefact set under its single (version, commit) key")
+    assert str(save["uses"]).startswith("actions/cache/save@")
+    assert save["with"]["key"] == _ARTEFACT_CACHE_KEY
+    # Cache keys are immutable: never attempt to re-save an existing key.
+    assert "steps.cache-probe.outputs.cache-hit != 'true'" in str(save["if"])
+
+    keep = _step(workflow, "attest-artefacts", "Keep the original cached bytes when the key already exists")
+    assert "steps.cache-probe.outputs.cache-hit == 'true'" in str(keep["if"])
+    assert "already cached" in keep["run"]
+
+    # The cache is written from the attested set, never before attestation.
+    assert names.index("Attest the file artefacts") < names.index("Probe for an existing immutable artefact cache entry")
+    assert names.index("Attest the file artefacts") < names.index("Save the immutable artefact set under its single (version, commit) key")
+
+    # The existing attest steps and permissions are untouched.
+    assert job["permissions"] == {
+        "contents": "read",
+        "id-token": "write",
+        "attestations": "write",
+    }
+    attest_files = _step(workflow, "attest-artefacts", "Attest the file artefacts")
+    assert attest_files["with"]["subject-path"] == "release-artefacts/*"
+    assert "continue-on-error" not in attest_files
+
+
+def test_attest_artefacts_cache_key_is_one_version_and_one_commit() -> None:
+    # The key format itself: exactly two interpolations, the version and the
+    # resolved cut commit - never a run id, a timestamp or a tag name.
+    assert _ARTEFACT_CACHE_KEY.startswith("release-final-artefacts-")
+    assert _ARTEFACT_CACHE_KEY.count("${{") == 2
+    assert "${{ inputs.version }}" in _ARTEFACT_CACHE_KEY
+    assert "${{ needs.release.outputs.target_sha }}" in _ARTEFACT_CACHE_KEY
+
+
+@pytest.mark.parametrize(
+    ("job_id", "step_name"),
+    [
+        pytest.param("final-release-manifest", "Stage the validated .deb into the release set", id="deb-checksum"),
+        pytest.param(
+            "final-release-manifest",
+            "Build final signed manifest after every platform artifact",
+            id="signed-manifest-and-sums",
+        ),
+        pytest.param(
+            "verify-notarization-tickets",
+            "Verify a notarization ticket is stapled to every DMG being published",
+            id="ticket-stapled",
+        ),
+        pytest.param("publish-release", "Verify portable release artefacts", id="published-asset-inventory"),
+        pytest.param(
+            "publish-release",
+            "Verify notarization tickets cover the exact bytes being published",
+            id="ticket-covers-published-bytes",
+        ),
+        pytest.param(
+            "publish-release",
+            "Verify final manifest signature against the checked-in trust store",
+            id="manifest-trust-store",
+        ),
+        pytest.param(
+            "publish-release",
+            "Verify the published release assets and manifest signature",
+            id="published-assets",
+        ),
+        pytest.param("publish-release", "Assert the release and bundle tag exist", id="release-tag-post-condition"),
+        pytest.param("attest-artefacts", "Assert the exact macOS DMG is present", id="attestation-dmg-inventory"),
+        pytest.param("attest-artefacts", "Verify image attestations", id="image-attestations"),
+    ],
+)
+def test_resume_never_gates_a_verification_step(job_id: str, step_name: str) -> None:
+    """A resume skips work, never proof: no verification step may become conditional on it."""
+    step = _step(_release_workflow(), job_id, step_name)
+    condition = str(step.get("if", ""))
+    assert "resume" not in condition
+    assert "proven_hit" not in condition
+    assert "cache" not in condition
+    assert "continue-on-error" not in step
+
+
+# ---------------------------------------------------------------------------
+# FAR-2745 QA fixes: C2 (publish accept a proven-resume skip), M5 (a resume
+# never mutates freeze state) and M6 (refuse a resume when the release is not
+# resumable, and still dispatch the staple retry over a proven-resume skip).
+# ---------------------------------------------------------------------------
+
+
+def _run_publish_dependency_guard(tmp_path: Path, env_overrides: dict[str, str]) -> subprocess.CompletedProcess[str]:
+    guard = _step(_release_workflow(), "publish-release", "Validate publication dependencies")["run"]
+    script_path = tmp_path / "guard.sh"
+    script_path.write_text(guard, encoding="utf-8", newline="\n")
+    base = {
+        "RELEASE_RESULT": "success",
+        "MANIFEST_RESULT": "success",
+        "ATTEST_RESULT": "success",
+        "LINUX_DEB_RESULT": "success",
+        "MACOS_RESULT": "success",
+        "NOTARIZATION_RESULT": "success",
+    }
+    base.update(env_overrides)
+    return subprocess.run(  # noqa: S603 - fixed interpreter running repository-owned workflow text
+        [_bash_executable(), str(script_path)],
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=60,
+        env={**os.environ, **base},
+    )
+
+
+def test_publish_release_accepts_a_proven_resume_skip_of_the_build_jobs(tmp_path: Path) -> None:
+    """FAR-2745 (C2): a proven resume skips linux-deb and macos-installer.
+
+    Their `skipped` result must be accepted ONLY on a proven resume; skipped in
+    any other state (a plain cut/recut, or a resume job that failed / did not
+    prove the cache) still refuses publication. This fails against the old guard,
+    which hard-required `success` for every dependency on every run.
+    """
+    accepted = _run_publish_dependency_guard(
+        tmp_path,
+        {
+            "LINUX_DEB_RESULT": "skipped",
+            "MACOS_RESULT": "skipped",
+            "RESUME": "true",
+            "RESUME_RESULT": "success",
+            "PROVEN_HIT": "true",
+        },
+    )
+    assert accepted.returncode == 0, accepted.stdout + accepted.stderr
+    assert "All publication dependencies succeeded." in accepted.stdout
+
+    refused_cases = {
+        "non-resume-linux-deb-skip": {"LINUX_DEB_RESULT": "skipped"},
+        "non-resume-macos-skip": {"MACOS_RESULT": "skipped"},
+        "failed-resume": {
+            "LINUX_DEB_RESULT": "skipped",
+            "MACOS_RESULT": "skipped",
+            "RESUME": "true",
+            "RESUME_RESULT": "failure",
+            "PROVEN_HIT": "true",
+        },
+        "unproven-resume": {
+            "LINUX_DEB_RESULT": "skipped",
+            "MACOS_RESULT": "skipped",
+            "RESUME": "true",
+            "RESUME_RESULT": "success",
+            "PROVEN_HIT": "",
+        },
+    }
+    for case, overrides in refused_cases.items():
+        refused = _run_publish_dependency_guard(tmp_path, overrides)
+        assert refused.returncode == 1, f"{case} did not refuse"
+        assert "refusing to publish" in refused.stdout, case
+
+
+def test_freeze_cleanup_never_runs_on_a_resume() -> None:
+    """FAR-2745 (M5): a resume creates, moves and deletes nothing.
+
+    In particular it never clears release-freeze, so a FAILED resume can never
+    lift the freeze a normal cut owns. The normal cut/recut behaviour is
+    unchanged: still gated on failure(). This fails against the old condition,
+    which ran freeze-cleanup for a failed resume too.
+    """
+    condition = " ".join(str(_release_workflow()["jobs"]["freeze-cleanup"]["if"]).split())
+    assert "inputs.resume != true" in condition
+    assert "failure()" in condition
+
+
+_REFUSE_RESUME_STEP = "Refuse a resume of a release that is not resumable"
+
+
+def test_refuse_resume_step_is_wired_and_fails_closed() -> None:
+    """FAR-2745 (M6): the resume-resumable gate checks both hazards, fail-closed."""
+    step = _step(_release_workflow(), "release", _REFUSE_RESUME_STEP)
+    condition = str(step.get("if", ""))
+    assert "inputs.resume == true" in condition
+    assert "inputs.mode == 'cut'" in condition
+    assert "inputs.mode == 'recut'" in condition
+    script = step["run"]
+    # An existing release (draft or published) refuses the resume.
+    assert "gh release view" in script
+    assert "bundle-v${VERSION}" in script
+    assert "[resume_release_exists]" in script
+    # A queued/in-progress staple retry for this version refuses the resume,
+    # filtered by the version-bearing run title.
+    assert "gh run list" in script
+    assert "macos-staple-retry.yml" in script
+    assert "displayTitle" in script
+    assert "[resume_staple_in_progress]" in script
+    # FAR-2745 (M1): gh's --status is single-valued (last flag wins), so a
+    # status filter can hide a queued run. The query must return every status
+    # and filter in Python.
+    executed = "\n".join(line for line in script.splitlines() if not line.lstrip().startswith("#"))
+    assert "--status" not in executed
+    # Fail closed: an unknown release/staple state refuses rather than proceeding.
+    assert "[resume_release_query_failed]" in script
+    assert "[resume_staple_query_failed]" in script
+    assert "continue-on-error" not in step
+    assert "|| true" not in script
+
+
+def _resume_resumable_stub_bin(tmp_path: Path, *, release_exists: bool, runs_path: Path) -> Path:
+    bin_dir = tmp_path / "stub-bin"
+    bin_dir.mkdir()
+    release_exit = 0 if release_exists else 1
+    release_body = "release exists" if release_exists else "release not found"
+    # FAR-2745 (M1): the `run list` stub reproduces gh's REAL single-valued
+    # `--status` semantics (the last occurrence wins) and records its argv, so a
+    # regression back to `--status queued --status in_progress` makes a queued
+    # run invisible exactly as it does in production - and the test says so.
+    stub = (
+        "#!/usr/bin/env bash\n"
+        'printf "%s\\n" "$*" >>"$FAKE_GH_CALLS"\n'
+        'if [ "$1 $2" = "release view" ]; then\n'
+        f'  printf "%s\\n" "{release_body}" >&2\n'
+        f"  exit {release_exit}\n"
+        "fi\n"
+        'if [ "$1 $2" = "run list" ]; then\n'
+        '  status=""\n'
+        '  prev=""\n'
+        '  for arg in "$@"; do\n'
+        '    if [ "$prev" = "--status" ]; then status="$arg"; fi\n'
+        '    prev="$arg"\n'
+        "  done\n"
+        '  FAKE_STATUS="$status" python3 - "$FAKE_RUNS_JSON" <<\'PY\'\n'
+        "import json, os, sys\n"
+        "runs = json.load(open(sys.argv[1], encoding='utf-8'))\n"
+        "status = os.environ.get('FAKE_STATUS') or ''\n"
+        "if status:\n"
+        "    runs = [r for r in runs if r.get('status') == status]\n"
+        "print(json.dumps(runs))\n"
+        "PY\n"
+        "  exit 0\n"
+        "fi\n"
+        'printf "unexpected gh call: %s\\n" "$*" >&2; exit 99\n'
+    )
+    _write_stub(bin_dir / "gh", stub)
+    _write_stub(bin_dir / "python3", "#!/usr/bin/env bash\nexec " + shlex.quote(Path(sys.executable).as_posix()) + ' "$@"\n')
+    return bin_dir
+
+
+def _run_refuse_resume_step(tmp_path: Path, *, release_exists: bool, runs_json: str) -> subprocess.CompletedProcess[str]:
+    step = _step(_release_workflow(), "release", _REFUSE_RESUME_STEP)
+    script_path = tmp_path / "refuse.sh"
+    script_path.write_text(step["run"], encoding="utf-8", newline="\n")
+    runs_path = tmp_path / "runs.json"
+    runs_path.write_text(runs_json, encoding="utf-8", newline="\n")
+    bin_dir = _resume_resumable_stub_bin(tmp_path, release_exists=release_exists, runs_path=runs_path)
+    env = {
+        **os.environ,
+        "GH_TOKEN": "stub-token",
+        "REPO": "farnalabs/farna-control",
+        "VERSION": "1.2.3",
+        "FAKE_RUNS_JSON": _posix_path(runs_path),
+        "FAKE_GH_CALLS": _posix_path(tmp_path / "gh-calls.log"),
+    }
+    return _run_step_with_stubs(script_path, bin_dir, cwd=tmp_path, env=env)
+
+
+def test_refuse_resume_step_proceeds_when_unpublished_and_no_staple_running(tmp_path: Path) -> None:
+    # Only a COMPLETED staple run for this version exists -> no active race.
+    runs = json.dumps([{"databaseId": 111, "status": "completed", "displayTitle": "Retry staple v1.2.3"}])
+    completed = _run_refuse_resume_step(tmp_path, release_exists=False, runs_json=runs)
+    assert completed.returncode == 0, completed.stdout + completed.stderr
+    assert "may proceed" in completed.stdout
+
+
+def test_refuse_resume_step_refuses_when_the_release_already_exists(tmp_path: Path) -> None:
+    completed = _run_refuse_resume_step(tmp_path, release_exists=True, runs_json="[]")
+    assert completed.returncode == 1
+    assert "[resume_release_exists]" in completed.stdout
+
+
+@pytest.mark.parametrize("status", ["queued", "in_progress", "requested", "waiting", "pending"])
+def test_refuse_resume_step_refuses_when_a_staple_for_this_version_is_active(tmp_path: Path, status: str) -> None:
+    """FAR-2745 (M1): a QUEUED run must be visible, not just an in-progress one.
+
+    The stub reproduces gh's single-valued ``--status`` semantics, so a
+    regression that filters on ``--status in_progress`` returns nothing for a
+    queued run and this test fails.
+    """
+    runs = json.dumps([{"databaseId": 222, "status": status, "displayTitle": "Retry staple v1.2.3"}])
+    completed = _run_refuse_resume_step(tmp_path, release_exists=False, runs_json=runs)
+    assert completed.returncode == 1, completed.stdout + completed.stderr
+    assert "[resume_staple_in_progress]" in completed.stdout
+    assert "222" in completed.stdout
+
+
+def test_refuse_resume_step_never_filters_the_staple_query_by_one_status(tmp_path: Path) -> None:
+    """FAR-2745 (M1): gh's ``--status`` is single-valued, so any filter hides a
+    run in a different state. The step must list every status and let its own
+    Python filter select the active ones."""
+    runs = json.dumps([{"databaseId": 444, "status": "queued", "displayTitle": "Retry staple v1.2.3"}])
+    completed = _run_refuse_resume_step(tmp_path, release_exists=False, runs_json=runs)
+    assert completed.returncode == 1, completed.stdout + completed.stderr
+    assert "[resume_staple_in_progress]" in completed.stdout
+
+    calls = (tmp_path / "gh-calls.log").read_text(encoding="utf-8")
+    run_list_calls = [line for line in calls.splitlines() if line.startswith("run list")]
+    assert run_list_calls, f"the step never queried the staple runs: {calls!r}"
+    for call in run_list_calls:
+        argv = call.split()
+        status_flags = argv.count("--status")
+        # Either no status filter (every status returned) or exactly one query
+        # per status: more than one --status flag on a single invocation would
+        # silently drop all but the last.
+        assert status_flags <= 1, f"gh rejected/misread a multi-valued --status: {call}"
+
+
+def test_refuse_resume_step_ignores_a_staple_for_another_version(tmp_path: Path) -> None:
+    runs = json.dumps([{"databaseId": 333, "status": "in_progress", "displayTitle": "Retry staple v9.9.9"}])
+    completed = _run_refuse_resume_step(tmp_path, release_exists=False, runs_json=runs)
+    assert completed.returncode == 0, completed.stdout + completed.stderr
+
+
+def test_dispatch_staple_retry_accepts_a_proven_resume_skip_of_macos_installer() -> None:
+    """FAR-2745 (M6): on a proven resume macos-installer is skipped, but the
+    staple retry must still be dispatched over the restored DMGs."""
+    job = _release_workflow()["jobs"]["dispatch-staple-retry"]
+    needs = job["needs"] if isinstance(job["needs"], list) else [job["needs"]]
+    assert _RESUME_ARTEFACTS_JOB in needs
+    condition = " ".join(str(job["if"]).split())
+    assert "needs.macos-installer.result == 'success'" in condition
+    assert "inputs.resume == true" in condition
+    assert "needs.resume-artefacts.result == 'success'" in condition
+    assert "needs.resume-artefacts.outputs.proven_hit == 'true'" in condition
+
+
+def test_staple_retry_has_a_version_bearing_run_name() -> None:
+    """FAR-2745 (M6): the resume gate filters active staple retries by version,
+    which requires the run name to carry the version."""
+    text = (REPO_ROOT / ".github" / "workflows" / "macos-staple-retry.yml").read_text(encoding="utf-8")
+    assert "run-name:" in text
+    assert "${{ inputs.version }}" in text

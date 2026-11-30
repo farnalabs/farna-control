@@ -96,17 +96,18 @@
               class="flex-1 rounded-lg border border-input bg-background px-3 py-2 text-sm ring-offset-background focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
               :placeholder="$t('views.SettingsObservabilityView.header_value')"
             />
-            <button
+            <Button
               v-if="canManage"
               type="button"
-              class="rounded p-1 text-destructive hover:bg-destructive/10"
+              variant="danger-text"
+              class="rounded p-1"
               data-testid="settings-observability-remove-header"
               :aria-label="$t('views.SettingsObservabilityView.remove_header')"
               :title="$t('views.SettingsObservabilityView.remove_header')"
               @click="removeHeader(index)"
             >
               <X class="h-4 w-4" aria-hidden="true" />
-            </button>
+            </Button>
           </div>
         </DataCard>
 
@@ -210,24 +211,24 @@
         </Notice>
 
         <div v-if="canManage" class="flex items-center gap-3 pt-2">
-          <button
-            type="button"
+          <Button
+            variant="secondary"
             :disabled="testing"
             class="rounded-lg border border-input bg-background px-4 py-2 text-sm font-medium hover:bg-accent disabled:opacity-50"
             data-testid="settings-observability-test-connection"
             @click="testConnection"
           >
             {{ testing ? $t('views.SettingsObservabilityView.testing') : $t('views.SettingsObservabilityView.test_connection') }}
-          </button>
+          </Button>
           <div class="flex-1" />
-          <button
-            type="button"
+          <Button
+            variant="secondary"
             class="rounded-lg border border-input bg-background px-4 py-2 text-sm font-medium hover:bg-accent"
             data-testid="settings-observability-reset"
             @click="resetForm"
           >
             {{ $t('views.SettingsObservabilityView.reset') }}
-          </button>
+          </Button>
           <Button type="submit" :disabled="saving" data-testid="settings-observability-save">
             {{ saving ? $t('views.SettingsObservabilityView.saving') : $t('views.SettingsObservabilityView.save') }}
           </Button>

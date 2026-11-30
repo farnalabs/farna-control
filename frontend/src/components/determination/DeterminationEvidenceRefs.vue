@@ -31,16 +31,17 @@
           >
             {{ $t('views.DeterminationView.provenance_' + reference.provenance) }}
           </span>
-          <button
+          <Button
             type="button"
-            class="ml-auto rounded border px-1.5 py-0.5"
+            class="ml-auto text-xs"
             :aria-expanded="isExpanded(reference.reference_id) ? 'true' : 'false'"
             :aria-controls="detailId(reference.reference_id)"
             data-testid="determination-evidence-toggle"
             @click="toggle(reference.reference_id)"
+            variant="secondary" size="sm"
           >
             {{ isExpanded(reference.reference_id) ? $t('views.DeterminationView.evidence_hide_source') : $t('views.DeterminationView.evidence_show_source') }}
-          </button>
+          </Button>
         </div>
 
         <div
@@ -78,14 +79,15 @@
                 </dd>
               </div>
             </dl>
-            <button
+            <Button
               type="button"
-              class="mt-2 rounded border px-1.5 py-0.5"
+              class="text-xs"
               data-testid="determination-evidence-link-source"
               @click="emit('link-source', reference.source_id)"
+              variant="secondary" size="sm"
             >
               {{ $t('views.DeterminationView.evidence_link_source') }}
-            </button>
+            </Button>
           </template>
           <p v-else class="text-muted-foreground" data-testid="determination-evidence-source-missing">
             {{ $t('views.DeterminationView.evidence_source_missing') }}
@@ -98,6 +100,7 @@
 
 <script setup lang="ts">
 import { ref } from 'vue'
+import Button from '../ui/Button.vue'
 import {
   displayEvidenceText,
   provenanceBadgeClass,

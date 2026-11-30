@@ -33,7 +33,9 @@ EXPECTED_SCRIPT_CALLS = {
     "branch-fixer.yml": 1,
     "ci.yml": 2,
     "deploy.yml": 5,
-    "merge-queue.yml": 3,
+    # The legacy `queue` job is gone, so merge-queue.yml now carries only the
+    # merge train's two dispatch sites (both in the `merge` job's triage steps).
+    "merge-queue.yml": 2,
     "pr-review.yml": 1,
     "fast-lane-suspension.yml": 1,
     "fast-lane-post-merge.yml": 1,

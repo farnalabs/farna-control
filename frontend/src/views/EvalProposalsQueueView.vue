@@ -81,14 +81,14 @@
             <Button v-if="canPublish" :disabled="actioningId === p.id" data-testid="proposal-publish" @click="openPublishDialog(p)">
               {{ actioningId === p.id ? $t('views.EvalProposalsQueueView.publishing') : $t('views.EvalProposalsQueueView.publish') }}
             </Button>
-              <button v-if="canDismiss" type="button"
+              <Button variant="secondary" v-if="canDismiss"
                 :disabled="actioningId === p.id"
                 data-testid="proposal-dismiss"
                 class="rounded-lg border border-input bg-background px-4 py-2 text-sm font-medium hover:bg-accent disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2"
                 @click="dismissProposal(p.id)"
               >
                 {{ actioningId === p.id ? $t('views.EvalProposalsQueueView.dismissing') : $t('views.EvalProposalsQueueView.dismiss') }}
-              </button>
+              </Button>
             </div>
           </div>
 
@@ -120,19 +120,17 @@
     >
       <div v-if="publishTarget" class="space-y-4" data-testid="publish-proposal-dialog">
         <div>
-          <label for="publish-proposal-name" class="mb-1 block text-sm font-medium">
-            {{ $t('views.EvalProposalsQueueView.name_label') }}
-          </label>
-          <input
-            id="publish-proposal-name"
-            v-model="publishForm.name"
-            type="text"
-            maxlength="255"
-            autocomplete="off"
-            data-testid="publish-name"
-            class="w-full rounded-lg border border-input bg-background px-3 py-2 text-sm ring-offset-background focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-            :placeholder="$t('views.EvalProposalsQueueView.name_placeholder')"
-          />
+          <Field id="publish-proposal-name" :label="$t('views.EvalProposalsQueueView.name_label')">
+            <Input
+              v-model="publishForm.name"
+              type="text"
+              maxlength="255"
+              autocomplete="off"
+              data-testid="publish-name"
+              class="w-full rounded-lg border border-input bg-background px-3 py-2 text-sm ring-offset-background focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              :placeholder="$t('views.EvalProposalsQueueView.name_placeholder')"
+            />
+          </Field>
         </div>
 
         <div>
@@ -201,12 +199,14 @@ import { shortId } from '../utils/format'
 import ErrorAlert from '../components/shared/ErrorAlert.vue'
 import FeatureGate from '../components/FeatureGate.vue'
 import PageHeader from '../components/shared/PageHeader.vue'
-import Button from 'primevue/button'
+import Button from '../components/ui/Button.vue'
 import AppSelect from '../components/shared/AppSelect.vue'
 import FormDialog from '../components/shared/FormDialog.vue'
 import EmptyState from '../components/shared/EmptyState.vue'
 import CardSkeleton from '../components/ui/CardSkeleton.vue'
 import DataCard from '../components/ui/DataCard.vue'
+import Field from '../components/ui/Field.vue'
+import Input from '../components/ui/Input.vue'
 import { formatDateShortWithTime } from '../lib/formatDate'
 
 

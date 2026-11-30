@@ -22,6 +22,7 @@ from farna.api.dependencies import (
     require_permission_any_credential,
 )
 from farna.api.middleware.sensitive_mask import mask_pipeline_graph_node, resolve_and_reject_mask_sentinels
+from farna.api.pagination_params import validate_page
 from farna.auth.dependencies import get_current_tenant_user
 from farna.auth.jwt import TenantPrincipal
 from farna.core.audit_coverage import audited
@@ -192,6 +193,7 @@ async def list_composite_templates_endpoint(
     session: AsyncSession = Depends(get_db_session),
     principal: TenantPrincipal = require_permission_any_credential(_PERM_COMPOSITE_READ),
 ) -> CompositeTemplateListResponse:
+    validate_page(page)
     try:
         async with session.begin():
             await set_rls_org(session, principal.organisation_id)

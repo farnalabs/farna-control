@@ -143,16 +143,16 @@
 </Select>
           </div>
           <!-- Breadcrumb navigation -->
-          <div class="mb-4 flex items-center gap-2 text-sm">
-            <template v-if="selectedFolderId && selectedFolderName">
-              <button type="button" class="text-muted-foreground hover:text-foreground transition-colors" data-testid="pipeline-list-breadcrumb-root" @click="onSelectFolder(null)">
-                {{ $t('views.PipelineListView.all_pipelines') }}
-              </button>
-              <ChevronRight :size="12" class="text-muted-foreground" aria-hidden="true" />
-              <span class="font-medium text-foreground">{{ selectedFolderName }}</span>
-            </template>
-            <h2 v-else class="text-base font-semibold text-foreground">{{ $t('views.PipelineListView.all_pipelines') }}</h2>
-          </div>
+          <FolderBreadcrumbs
+            v-if="selectedFolderId && selectedFolderName"
+            class="mb-4"
+            :root-label="$t('views.PipelineListView.all_pipelines')"
+            root-testid="pipeline-list-breadcrumb-root"
+            :current-label="selectedFolderName"
+            :aria-label="$t('views.PipelineListView.folders')"
+            @root-click="onSelectFolder(null)"
+          />
+          <h2 v-else class="mb-4 text-base font-semibold text-foreground">{{ $t('views.PipelineListView.all_pipelines') }}</h2>
           <!-- Table / Tree view -->
           <DataCard padding="none" class="rounded-lg border border-border overflow-hidden">
             <p id="pipeline-list-table-scroll-instructions" class="sr-only">
@@ -336,16 +336,15 @@
         @confirm="handleRename"
       >
           <div class="space-y-4">
-            <div>
-              <label for="pipelinelistview-field-1" class="mb-1 block text-sm font-medium">{{ $t('views.PipelineListView.name') }}</label>
-              <input id="pipelinelistview-field-1"
+            <Field id="pipelinelistview-field-1" :label="$t('views.PipelineListView.name')">
+              <Input
                 v-model="renameName"
                 class="w-full rounded-lg border border-input bg-background px-3 py-2 text-sm"
                 :placeholder="$t('views.PipelineListView.pipeline_name_placeholder')"
                 data-testid="pipeline-list-rename-name"
                 @keyup.enter="handleRename"
               />
-            </div>
+            </Field>
             <!-- retry = click Save again; no separate loader -->
             <ErrorAlert v-if="renameError" :message="renameError" :retryable="false" :compact="true" />
           </div>
@@ -409,6 +408,9 @@ import { useI18n } from 'vue-i18n'
 import PageHeader from '../components/shared/PageHeader.vue'
 import CardTable from '../components/ui/CardTable.vue'
 import DataCard from '../components/ui/DataCard.vue'
+import Field from '../components/ui/Field.vue'
+import FolderBreadcrumbs from '../components/ui/FolderBreadcrumbs.vue'
+import Input from '../components/ui/Input.vue'
 import TableSkeleton from '../components/shared/TableSkeleton.vue'
 import FilterBar from '../components/shared/FilterBar.vue'
 import FolderTree from '../components/pipelines/FolderTree.vue'

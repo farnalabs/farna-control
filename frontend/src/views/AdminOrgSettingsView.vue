@@ -316,14 +316,15 @@
           <span class="text-sm text-muted-foreground" data-testid="org-export-exported-at">
             {{ $t('views.AdminOrgSettingsView.exported_at', { date: formatDate(exportData.exportedAt) }) }}
           </span>
-          <button
-            type="button"
+          <Button
+            variant="secondary"
+            size="sm"
             class="inline-flex h-8 items-center justify-center gap-1.5 rounded-lg border border-input bg-background px-2.5 text-sm font-medium hover:bg-muted transition-all"
             data-testid="org-export-download"
             @click="downloadExport"
           >
             {{ $t('views.AdminOrgSettingsView.download') }}
-          </button>
+          </Button>
           <button
             type="button"
             class="text-sm font-medium text-primary-text underline underline-offset-2 hover:no-underline"

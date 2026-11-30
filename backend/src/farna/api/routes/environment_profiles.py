@@ -23,6 +23,11 @@ from farna.api.constants import (
 )
 from farna.api.db_error_handling import handle_db_errors, raise_session_contract_error
 from farna.api.dependencies import get_db_session, require_feature, require_permission
+from farna.api.pagination_params import validate_page
+from farna.api.team_scope import (
+    validate_owner_team_for_create,
+    validate_team_transition_for_update,
+)
 from farna.auth.dependencies import get_current_tenant_user
 from farna.auth.jwt import TenantPrincipal
 from farna.core.audit_coverage import audited
@@ -205,6 +210,7 @@ async def list_profiles(
     session: AsyncSession = Depends(get_db_session),
     principal: TenantPrincipal = require_permission("environment_profile.list"),
 ) -> ProfileListResponse:
+    validate_page(page)
     try:
         async with session.begin():
             await set_rls_org(session, principal.organisation_id)
@@ -254,6 +260,12 @@ async def create_profile(
         async with session.begin():
             await set_rls_org(session, principal.organisation_id)
             await set_rls_user_context(session, principal.account_id, principal.org_role)
+            # FAR-2919: a client-supplied ``owner_team_id`` is an ASSIGNMENT and
+            # must pass the shared owner-team gate before it is persisted —
+            # same validator every other owner-team resource uses (issue #1793,
+            # FAR-2781, FAR-2880). Without it a logged-in non-admin can mint a
+            # profile for a team they do not belong to.
+            await validate_owner_team_for_create(session, principal, req.owner_team_id)
             profile = await create_environment_profile(
                 session,
                 org_id=principal.organisation_id,
@@ -456,6 +468,33 @@ async def update_profile(
         async with session.begin():
             await set_rls_org(session, principal.organisation_id)
             await set_rls_user_context(session, principal.account_id, principal.org_role)
+            # FAR-2919: resolve the CURRENT row in-transaction BEFORE any guard
+            # or write — the shared transition validator needs the stored
+            # owner team/visibility as the "from" side, and the route previously
+            # only discovered a missing profile when the CRUD call returned
+            # None. A missing row 404s HERE, with the same detail the tail-of-
+            # route 404 uses, so "profile does not exist" never surfaces as a
+            # 403 from the ownership check on a row that is not there. Loaded
+            # only when this request actually re-scopes the profile, so a plain
+            # field update keeps its single CRUD read.
+            if "visibility" in updates or "owner_team_id" in updates:
+                current = await get_environment_profile(session, profile_id)
+                if current is None:
+                    raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=MSG_ENVIRONMENT_PROFILE_NOT_FOUND)
+                # FAR-2919: ownership/authorisation FIRST — the shared
+                # transition validator (owner-membership + the credential's own
+                # team boundary, FAR-2781) over CURRENT vs NEW scope. A caller
+                # who may not hand the profile to a team must not learn whether
+                # any pipeline is bound to it, so this precedes the binding
+                # guard.
+                await validate_team_transition_for_update(
+                    session,
+                    principal,
+                    current_owner_team_id=current.owner_team_id,
+                    current_visibility=current.visibility,
+                    new_owner_team_id=updates.get("owner_team_id", current.owner_team_id),
+                    new_visibility=updates.get("visibility", current.visibility),
+                )
             # FAR-1558 F2: fail closed BEFORE any write when the scope change
             # would strand an existing pipeline binding (see the helper).
             await _assert_scope_change_keeps_bindings_eligible(

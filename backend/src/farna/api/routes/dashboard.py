@@ -33,6 +33,7 @@ from farna.api.dependencies import get_db_session, get_plan_context, require_per
 from farna.auth.jwt import TenantPrincipal
 from farna.connectors._safe_int import safe_int as _safe_int
 from farna.core.analytics import compute_delta
+from farna.core.analytics.facts_window import facts_window as _facts_window
 from farna.core.assistant.config_service import AssistantConfigService
 from farna.core.feature_flags import PlanContext
 from farna.core.run_provenance import run_provenance_fields
@@ -44,10 +45,18 @@ from farna.db.models.feedback_record import FeedbackRecord
 from farna.db.models.hitl_claim import HitlClaim
 from farna.db.models.model_backend import ModelBackend
 from farna.db.models.pipeline import Pipeline
-from farna.db.models.run import ACTIVE_RUN_STATUSES, SUCCESS_STATUSES, TERMINAL_STATUSES, Run
+from farna.db.models.run import Run
 from farna.db.models.run_daily_facts import RunDailyFact
 from farna.db.models.team import Team
 from farna.db.rls import set_rls_org, set_rls_user_context
+from farna.lifecycle import (
+    ACTIVE_RUN_STATUSES,
+    PARKED_STATUSES,
+    QUEUED_STATUSES,
+    STATUS_AWAITING_HUMAN,
+    SUCCESS_STATUSES,
+    TERMINAL_STATUSES,
+)
 from farna.settings import get_settings
 
 _MSG_DATABASE_TEMPORARILY_UNAVAILABLE = "The database is temporarily unavailable."
@@ -74,15 +83,28 @@ def _safe_float(value: object, default: float = 0.0) -> float:
 
 _TRACKED_STATUSES = ("running", "awaiting_human", "failed", "idle")
 
-# Statuses that hold a slot without actively executing — surfaced as ``idle``.
-# ``hitl_parked`` (qa F11) belongs here: a parked run holds no PIPELINE slot
-# (FAR-604 D1) and is the awaiting_human state after expiry, so the dashboard
-# folds it into the same "idle" bucket — otherwise parked runs vanish from
-# every per-status view (they are neither ``running`` nor ``awaiting_human``
-# nor ``failed``) and drop out of the team totals.
+# ``idle`` is the dashboard's "waiting, not executing" bucket: the lifecycle's
+# non-executing statuses (``queued`` + ``parked``), minus the ones this view
+# already surfaces as their own card (``awaiting_human``). Derived from
+# ``farna.lifecycle`` — never hand-listed — so a status added to the table (or
+# moved between classes) cannot silently drop out of, or leak into, this
+# projection.
+#
+# Why each member:
+# * ``pending`` — admitted, not yet claimed: no PIPELINE slot, no card.
+# * ``hitl_parked`` (qa F11) — the awaiting_human state after gate expiry; it
+#   holds no PIPELINE slot (FAR-604 D1) and has no card of its own, so it folds
+#   here instead of vanishing from every per-status view and the team totals.
+#
+# Why ``claimed`` is NOT a member: it is ``in_flight`` (``PIPELINE_CAPACITY_
+# STATUSES``) — a reviewer holds the gate and the committed decision resumes
+# straight into execution, so it holds its slot. It is counted as its own status
+# (and therefore in ``total_runs``) rather than as idle work.
+# Why ``unknown`` is NOT a member: it is ``recovering`` — it still holds its
+# slot and is an incident to reconcile, not idle capacity.
 # ``waiting_for_lock`` was excised in migration 0074/0075 (rows backfilled to
-# ``pending``), so it must not appear here.
-_IDLE_STATUSES = ("pending", "claimed", "hitl_parked")
+# ``pending``), so it cannot appear here.
+_IDLE_STATUSES: tuple[str, ...] = tuple(sorted((QUEUED_STATUSES | PARKED_STATUSES) - {STATUS_AWAITING_HUMAN}))
 
 # Allowed rolling-window sizes for the period-scoped summary (FAR-92) — any
 # 1..90 (matching /trends ge=1, le=90); enforced by the Query params and the
@@ -147,51 +169,6 @@ def _period_metric(current: float | None, previous: float | None) -> dict[str, A
         "current": current,
         "previous": previous,
         "delta_pct": compute_delta(previous, current),
-    }
-
-
-async def _facts_window(
-    session: AsyncSession,
-    org_id: uuid.UUID,
-    start_date: date,
-    end_date: date,
-) -> dict[str, Any]:
-    """Aggregate ``run_daily_facts`` for one window (count/tokens/duration/success).
-
-    Window bounds are ``run_date`` day boundaries (``[start_date, end_date)``)
-    — the same day-level bucket key the analytics foundation and the spend
-    ledger use. Filtering on ``created_at`` (the write/source-run instant)
-    would mis-scope backfilled rows, whose ``created_at`` is recent but whose
-    ``run_date`` falls in the target window.
-
-    Isolation invariant: the explicit ``organisation_id = :org`` predicate is
-    the primary control (farna_control_app is NOBYPASSRLS so RLS also enforces org
-    scoping; the predicate is defence-in-depth-reinforced) — same invariant the
-    analytics foundation uses.
-    """
-    row = (
-        await session.execute(
-            select(
-                func.count().label("total"),
-                func.count(func.distinct(RunDailyFact.pipeline_id)).label("active_pipelines"),
-                func.sum(RunDailyFact.total_tokens).label("tokens"),
-                func.avg(RunDailyFact.duration_ms).label("avg_duration_ms"),
-                func.count().filter(RunDailyFact.status == "complete").label("complete"),
-            ).where(
-                RunDailyFact.organisation_id == org_id,
-                RunDailyFact.run_date >= start_date,
-                RunDailyFact.run_date < end_date,
-            )
-        )
-    ).one()
-    total = _safe_int(row.total)
-    complete = _safe_int(row.complete)
-    return {
-        "total_runs": total,
-        "active_pipelines": _safe_int(row.active_pipelines),
-        "tokens": _safe_int(row.tokens),
-        "avg_duration_ms": round(float(row.avg_duration_ms), 1) if row.avg_duration_ms is not None else None,
-        "success_rate": round(complete / total * 100, 1) if total > 0 else None,
     }
 
 
@@ -682,6 +659,26 @@ async def dashboard_summary(
     Optional ``days`` (1..90) adds a period-scoped ``{current, previous, delta_pct}``
     block per metric (FAR-92); ignored — the legacy all-time shape is preserved —
     when the ``analytics_page`` feature flag is off.
+    """
+    return await build_dashboard_summary(session=session, principal=principal, plan=plan, days=days)
+
+
+async def build_dashboard_summary(
+    *,
+    session: AsyncSession,
+    principal: TenantPrincipal,
+    plan: PlanContext,
+    days: int | None,
+) -> dict[str, Any]:
+    """Build the org dashboard summary payload.
+
+    Shared by ``GET /api/v1/dashboard/summary`` and the admin alias
+    ``GET /api/v1/admin/dashboard/summary`` (FAR-2860). The alias must call THIS
+    function, never the route handler: a route handler called as a plain Python
+    function keeps its FastAPI defaults unresolved (``days`` was the ``Query``
+    marker, so the range check raised ``TypeError`` and the alias answered 500),
+    and its ``Depends`` are only resolved for the route it is registered on. Both
+    routes therefore inject their dependencies explicitly and share this body.
     """
     try:
         if days is not None and not (1 <= days <= 90):

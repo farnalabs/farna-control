@@ -57,14 +57,15 @@
           </div>
 
           <div>
-            <label for="schemainferenceview-field-2" class="mb-1 block text-sm font-medium">{{ $t('views.SchemaInferenceView.resource_type') }}</label>
-            <input id="schemainferenceview-field-2"
-              v-model="resourceType"
-              type="text"
-              data-testid="schema-inference-resource-type"
-              class="w-full rounded-lg border border-input bg-background px-3 py-2 text-sm ring-offset-background focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-              :placeholder="$t('views.SchemaInferenceView.eg_issues_repositories_pullrequests')"
-            />
+            <Field id="schemainferenceview-field-2" :label="$t('views.SchemaInferenceView.resource_type')">
+              <Input
+                v-model="resourceType"
+                type="text"
+                data-testid="schema-inference-resource-type"
+                class="w-full rounded-lg border border-input bg-background px-3 py-2 text-sm ring-offset-background focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                :placeholder="$t('views.SchemaInferenceView.eg_issues_repositories_pullrequests')"
+              />
+            </Field>
           </div>
 
           <div>
@@ -140,20 +141,22 @@
         </div>
 
         <div class="mb-4">
-          <button type="button"
+          <Disclosure
+            :open="showRawJson"
+            controls="schema-inference-raw-json"
             data-testid="schema-inference-toggle-raw-json"
             class="flex items-center gap-1 rounded-sm text-sm text-primary-text hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-            :aria-expanded="showRawJson"
-            aria-controls="schema-inference-raw-json"
-            @click="showRawJson = !showRawJson"
+            @update:open="showRawJson = !showRawJson"
           >
-            <ChevronRight
-              class="h-4 w-4 transition-transform"
-              :class="{ 'rotate-90': showRawJson }"
-              aria-hidden="true"
-            />
-            {{ showRawJson ? $t('common.hide') : $t('common.show') }} {{ $t('views.SchemaInferenceView.raw_json') }}
-          </button>
+            <template #trigger="{ open, rotationClass }">
+              <ChevronRight
+                class="h-4 w-4 transition-transform"
+                :class="open ? rotationClass : ''"
+                aria-hidden="true"
+              />
+              {{ open ? $t('common.hide') : $t('common.show') }} {{ $t('views.SchemaInferenceView.raw_json') }}
+            </template>
+          </Disclosure>
           <div id="schema-inference-raw-json">
             <JsonViewer v-if="showRawJson" :data="rawDefinitionJson" :show-toolbar="true" :max-height="'24rem'" />
           </div>
@@ -163,13 +166,13 @@
           <Button :disabled="publishing" data-testid="schema-inference-publish" @click="publishSchema">
             {{ publishing ? $t('views.SchemaInferenceView.publishing') : $t('views.SchemaInferenceView.publish') }}
           </Button>
-          <button type="button"
+          <Button variant="secondary"
             data-testid="schema-inference-discard"
             class="rounded-lg border border-input bg-background px-4 py-2 text-sm font-medium hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
             @click="resetForm"
           >
             {{ $t('views.SchemaInferenceView.discard') }}
-          </button>
+          </Button>
         </div>
         <ErrorAlert v-if="publishError" compact class="mt-3" :message="publishError" />
         <div v-if="publishSuccess" class="mt-3 text-sm text-success-text">{{ publishSuccess }}</div>
@@ -191,7 +194,10 @@ import ErrorAlert from '../components/shared/ErrorAlert.vue'
 import JsonViewer from '../components/shared/JsonViewer.vue'
 import PageHeader from '../components/shared/PageHeader.vue'
 import DataCard from '../components/ui/DataCard.vue'
-import Button from 'primevue/button'
+import Button from '../components/ui/Button.vue'
+import Disclosure from '../components/ui/Disclosure.vue'
+import Field from '../components/ui/Field.vue'
+import Input from '../components/ui/Input.vue'
 import Select from '../components/shared/AppSelect.vue'
 
 type ConnectorItem = components['schemas']['ConnectorResponse']

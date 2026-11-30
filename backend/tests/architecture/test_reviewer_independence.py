@@ -27,6 +27,19 @@ def _read(relative_path: str) -> str:
     return path.read_text(encoding="utf-8")
 
 
+def _read_mcp_surface() -> str:
+    """The whole MCP surface as one text: ``api/mcp_server.py`` + its domains.
+
+    The MCP handlers were split out of ``api/mcp_server.py`` into
+    ``api/mcp_tools/<domain>.py`` (behaviour-preserving extraction). A source
+    assertion about where a handler applies a gate must scan the union, or a
+    relocated call site would silently fall out of the scan.
+    """
+    api_dir = REPO_ROOT / "backend" / "src" / "farna" / "api"
+    paths = [api_dir / "mcp_server.py", *sorted((api_dir / "mcp_tools").glob("*.py"))]
+    return "\n".join(path.read_text(encoding="utf-8") for path in paths if path.is_file())
+
+
 class TestReviewerIdentitySeparation:
     """The reviewer identity is a distinct, privileged actor in CI."""
 
@@ -40,14 +53,18 @@ class TestReviewerIdentitySeparation:
         assert 'if [ "$ACTOR" != "farna-reviewbot" ]' in workflow
 
     def test_merge_queue_accepts_only_author_and_reviewer_identities(self) -> None:
-        """The merge queue recognises farnalabs and farna-reviewbot as approvers.
+        """The merge train recognises farnalabs and farna-reviewbot as approvers.
 
         ``farna-reviewbot`` is the reviewer identity; the pre-rebrand
         ``modulo-reviewbot`` is not accepted (hard cutover).
+
+        The approver set moved out of ``merge-queue.yml`` into the merge train's
+        admission script (the legacy ``queue`` job that carried the workflow-side
+        regex was deleted).
         """
-        workflow = _read(".github/workflows/merge-queue.yml")
-        assert "^(farnalabs|farna-reviewbot)$" in workflow
-        assert "^(farnalabs|farna-reviewbot|modulo-reviewbot)$" not in workflow
+        source = _read(".github/scripts/merge_train_admit.py")
+        assert 'APPROVER_LOGINS = {"farnalabs", "farna-reviewbot"}' in source
+        assert "modulo-reviewbot" not in source
 
 
 class TestHitlHumanOnlyEnforcement:
@@ -78,7 +95,7 @@ class TestHitlHumanOnlyEnforcement:
 
     def test_hitl_mcp_claim_path_enforces_human_only_gate(self) -> None:
         """The MCP claim path applies the same human-only gate as REST."""
-        source = _read("backend/src/farna/api/mcp_server.py")
+        source = _read_mcp_surface()
         assert "_check_human_only_gate(" in source
 
 

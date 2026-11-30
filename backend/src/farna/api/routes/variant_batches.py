@@ -14,6 +14,7 @@ from sqlalchemy import case, func, select
 
 from farna.api.db_error_handling import handle_db_errors
 from farna.api.dependencies import get_db_session, require_permission
+from farna.api.pagination_params import validate_page
 from farna.api.routes.runs import _serialize_node_token_usage
 from farna.auth.dependencies import get_current_tenant_user
 from farna.auth.jwt import TenantPrincipal
@@ -431,6 +432,7 @@ async def list_batches(
     legacy batches are synthesised from the runs table. The response shape
     matches the frontend VariantBatchListResponse.
     """
+    validate_page(page)
     async with _session.begin():
         await set_rls_org(_session, _principal.organisation_id)
         await set_rls_user_context(_session, _principal.account_id, _principal.org_role)

@@ -144,6 +144,29 @@ def test_hitl_review_terminalizer_codes_map_to_their_own_hitl_entries():
     assert "hitl.review_missing" in expand_code_variants("hitl_review_missing")
 
 
+def test_hitl_approval_stale_code_is_registered_not_unknown():
+    """FAR-2837: the revision-bound-approval terminal code is registered.
+
+    The executor raises ``ApprovalRevisionStaleError`` and terminalises with
+    ``error_code="hitl.approval_stale"``. It must resolve to its own ``hitl``
+    registry entry - never the ``harness.unknown`` fallback, which presented as
+    "Unknown error" / "Unclassified harness failure" and bucketed the run into
+    the unknown analytics bucket instead of the intended re-trigger guidance.
+    """
+    spec = ERROR_CODE_REGISTRY["hitl.approval_stale"]
+    assert spec.error_class == "hitl"
+    assert spec.retryable is False
+    assert spec.alert_severity is None
+    assert spec.guidance
+    assert map_legacy_code("hitl.approval_stale") == "hitl.approval_stale"
+    assert map_legacy_code("hitl.approval_stale") != "harness.unknown"
+    assert class_for("hitl.approval_stale") == "hitl"
+    assert "hitl.approval_stale" in known_error_codes()
+    assert "hitl.approval_stale" in expand_code_variants("hitl.approval_stale")
+    code, _detail = present_error("hitl.approval_stale", "revision moved", 5000)
+    assert code == "hitl.approval_stale"
+
+
 def test_age_gate_no_progress_code_is_registered_not_supersede():
     """FAR-1329: the age-bound terminalizer writes its OWN truthful code.
 
@@ -1012,3 +1035,63 @@ def test_every_judge_error_code_is_registered():
 
     missing = [code.value for code in JudgeErrorCode if code.value not in ERROR_CODE_REGISTRY]
     assert not missing, missing
+
+
+# ---------------------------------------------------------------------------
+# FAR-2895: a routing no-match is a specific code, not harness.unknown
+# ---------------------------------------------------------------------------
+
+
+def test_router_no_match_written_code_is_not_unknown():
+    """The literal the executor writes resolves to a specific code, not unknown.
+
+    ``run_execute``/``streaming`` catch ``RouterNoMatchError`` and write the
+    literal ``"router.no_match"`` into ``runs.error_code`` (status
+    ``router_no_match``). FAR-2865's ``NoMatchingConditionError`` subclasses
+    ``RouterNoMatchError``, so a conditional edge that matches no condition
+    lands the SAME literal. The REAL read path (``present_error`` ->
+    ``map_legacy_code``) must resolve it to a registered code instead of the
+    ``harness.unknown`` fallback that renders as "Unknown error".
+
+    Uses the REAL ``RouterNoMatchError`` rather than a locally-defined stand-in,
+    so the test is wired to the exception the executor actually handles.
+    """
+
+    from farna.core.pipeline_engine.errors import RouterNoMatchError
+
+    exc = RouterNoMatchError(node_id="risk")
+    assert isinstance(exc, RouterNoMatchError)
+
+    # The code the executor writes for this exception is the dotted literal,
+    # not the class name (see run_execute._execute_stream_phase).
+    written_code = "router.no_match"
+    code, detail = present_error(written_code, "no matching route", limit=200)
+    assert code == "router.no_match"
+    assert code != "harness.unknown"
+    assert detail == "no matching route"
+    assert map_legacy_code(written_code) == "router.no_match"
+
+
+def test_router_no_match_registry_entry_and_aliases():
+    """The registered code classifies as config and every spelling agrees.
+
+    ``router.no_match`` is the registry key; the raw ``router_no_match``
+    spelling and the ``NoMatchingConditionError`` class name (the generic-catch
+    backstop) are aliases to that SAME code, so no spelling can diverge.
+    """
+    spec = ERROR_CODE_REGISTRY["router.no_match"]
+    assert spec.error_class == "config"
+    assert spec.retryable is False
+    assert spec.alert_severity == "warning"
+    assert spec.guidance
+    assert "conditional" in spec.guidance.lower()
+    assert "default" in spec.guidance.lower()
+
+    assert map_legacy_code("router.no_match") == "router.no_match"
+    assert map_legacy_code("router_no_match") == "router.no_match"
+    assert map_legacy_code("NoMatchingConditionError") == "router.no_match"
+    assert class_for("router.no_match") == "config"
+    # Containment, not exact equality: a later alias mapping to the same
+    # canonical code must not break this assertion (review feedback).
+    assert {"router.no_match", "router_no_match", "NoMatchingConditionError"} <= expand_code_variants("router.no_match")
+    assert {"router.no_match", "router_no_match", "NoMatchingConditionError"} <= known_error_codes()

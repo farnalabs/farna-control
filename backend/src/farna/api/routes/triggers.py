@@ -45,8 +45,10 @@ from farna.api.middleware.sensitive_mask import (
     mask_config_json,
     merge_masked_config_json,
 )
+from farna.api.pagination_params import validate_page
 from farna.api.routes.runs import pipeline_not_runnable_http
 from farna.api.team_scope import (
+    enforce_principal_team_scope,
     evaluate_team_gate,
     resolve_pipeline_team_scope,
     resolve_trigger_team_scope,
@@ -388,6 +390,13 @@ async def _require_team_gate_in_txn(
         # A gone-or-hidden pipeline denies the mutation; the caller's own
         # downstream pipeline reads would 404 the same way.
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=MSG_PIPELINE_NOT_FOUND)
+    # FAR-2880: the credential's OWN team boundary applies to ANY owned row —
+    # org-visible included — and is decided on the locked row BEFORE the
+    # evaluator's admin arm. ``evaluate_team_gate`` only bounds a team-scoped
+    # key on TEAM-PRIVATE rows, so without this a team-A key could create,
+    # update, delete or restore triggers on a team-B-owned ORG-VISIBLE
+    # pipeline (and a created trigger persists that pipeline's owner team).
+    enforce_principal_team_scope(principal, current.owner_team_id)
     denial = await evaluate_team_gate(
         session,
         row_present=True,
@@ -658,6 +667,7 @@ async def list_triggers(
     principal: TenantPrincipal = require_permission_any_credential(_CODE_TRIGGER_LIST),
 ) -> dict[str, Any]:
     """List all triggers, optionally filtered by pipeline or type."""
+    validate_page(page)
     items: list[dict[str, Any]] = []
     try:
         async with session.begin():
@@ -1345,6 +1355,12 @@ async def create_trigger(
             trigger = Trigger(
                 organisation_id=principal.organisation_id,
                 pipeline_id=pipeline_id,
+                # ADR 070 Phase 1A: the trigger is part of the pipeline's live
+                # definition, so it inherits the pipeline's owner as read under
+                # the team gate above. A team owner needs no second read; when
+                # this is NULL (org-level) the listener re-reads once, because it
+                # cannot tell an explicit NULL from unset.
+                owner_team_id=pipeline_row.owner_team_id,
                 name=req.name,
                 trigger_type=req.trigger_type,
                 active=req.active,

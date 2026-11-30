@@ -53,10 +53,14 @@ status: partial
 # Feature Licensing and Plan Tiers
 
 Licensing manages Ed25519-signed license keys and the Community / Team tier gates on
-`/settings/license`. An uploaded key is verified (validity period + signature), expands to
-the feature set for its tier, gates Team-scoped surfaces (SSO, team RBAC, audit viewer,
-admin spend limits) with a 402 when absent or expired, and backs the admin license-status,
-tier-catalog and feature-flag inspection endpoints. (The public, unauthenticated
+`/settings/license`. An uploaded key is verified (validity period + signature) and grants
+its tier's ENTITLEMENTS. Team capability is not a flat flag set: it is three named groups
+declared in `backend/src/farna/core/entitlements.py` - Identity (`sso`, `scim`,
+`team_rbac`), Audit and evidence (`audit_viewer`, `admin_run_retention`) and Cost
+governance (`admin_spend_limits`, `admin_cost_controls`, `admin_cost_breakdown`). A
+surface gated on any of those groups answers 402 when the licence does not grant that
+group. The same key backs the admin license-status, tier-catalog and feature-flag
+inspection endpoints. (The public, unauthenticated
 `/api/v1/license` surface resolves the deployment-level license ladder - the persisted
 system license, then a verified env-var key - and reports community / `is_valid: false`
 when neither is valid; see Behaviors.)
@@ -186,8 +190,20 @@ trust-anchor caveat) are documented in
       against its `Stripe-Signature` header (HMAC-SHA256 over `<timestamp>.<raw_body>`
       with a ±300s replay window) and FAILS CLOSED (400) on a missing / invalid /
       tampered / stale-timestamp signature or a non-JSON payload - never reaching
-      fulfilment; a valid `invoice.paid` dispatches `fulfil_team_purchase` exactly once
-      as a background task with the `customer_email` and `org_name` extracted,
+      fulfilment; a valid `invoice.paid` runs `fulfil_team_purchase` exactly once,
+      with the `customer_email` and `org_name` extracted, and answers 2xx for a
+      purchase only once its key is delivered: a failed generation or send is 503
+      `licence_not_delivered` and a still-running or concurrently leased attempt is
+      503 `fulfilment_in_progress`, so Stripe redelivers (FAR-2864). A
+      `subscription_cycle` renewal mints a key for the invoice's subscription line
+      period, ignoring the original `starts_at` (422 `renewal_period_unusable` when
+      there is no single usable period); proration-type invoices mint nothing
+      (FAR-2863). A first purchase is marked auto-renewing when the invoice names a
+      subscription, under `parent.subscription_details` or the older top-level
+      `subscription` (FAR-2875); its chosen `starts_at` may be up to 90 days after
+      the payment date in Pacific/Auckland, as the checkout counts it (FAR-2876).
+      A delivery this process recorded while Redis was unavailable stays delivered
+      for it after Redis recovers (FAR-2878),
       `checkout.session.completed` is acknowledged but NEVER fulfils (the FAR-180
       single-fulfilment guard against a double-issued license), an event without a
       customer email or of an unrelated type is acknowledged without dispatch, and the
@@ -197,7 +213,7 @@ trust-anchor caveat) are documented in
 - [x] Stripe fulfilment fails CLOSED on an unverifiable generated key: if the key
       signed during `fulfil_team_purchase` does not verify against the
       deployment's own configured public key (a misconfigured keypair), the key
-      is NOT emailed and the Stripe event is left UNCLAIMED so a corrected
+      is NOT emailed, the webhook answers 503 and the Stripe event is left UNCLAIMED so a corrected
       deployment plus Stripe's retry can still fulfil the purchase - mirroring
       `admin_license.issue_license`, which answers 500 for the same condition
       instead of returning a bad key (`test_stripe_fulfilment.py`,
@@ -211,17 +227,20 @@ trust-anchor caveat) are documented in
       `payment_intent.requires_action`, `payment_intent.payment_failed`,
       `charge.dispute.created`, `charge.refunded` and
       `radar.early_fraud_warning.created`. An alert never changes what an event
-      fulfils or the HTTP response: it is queued AHEAD of fulfilment as a
-      never-raising background task, so a broken SMTP server still returns 200
-      and the failure is logged with the event id and type. Test-mode events
+      fulfils or the HTTP response, and sending one never raises: a broken alert
+      send is logged with the event id and type. The `invoice.paid` alert follows
+      the outcome: a sale alert only once delivered, otherwise an `ACTION
+      REQUIRED` alert deduped separately (so redeliveries do not repeat it and it
+      never suppresses the later sale alert, which marks it resolved), logged at
+      error level if it cannot be sent. Test-mode events
       never alert (the authoritative `livemode` flag, falling back to the
       account key's `sk_live_` prefix only when the flag is absent); alerts are
       deduped per Stripe event id on the shared `core.event_dedup` substrate
       under their own Redis namespace, and a failed send stays unclaimed so
-      Stripe's retry can alert again. A paid `invoice.paid` whose chosen
-      `starts_at` is refused (422) still alerts INLINE under a bounded
-      `asyncio.wait_for`, marked ACTION REQUIRED, because the 422 drops the
-      queued background task. Alert bodies render only fields Stripe already
+      Stripe's retry can alert again. A paid `invoice.paid` refused with a 422
+      (bad `starts_at` or unusable renewal period) alerts INLINE under a bounded
+      `asyncio.wait_for`, marked ACTION REQUIRED, because a non-2xx response drops
+      queued background tasks. Alert bodies render only fields Stripe already
       exposes (HTML-escaped), never a card or credential-shaped metadata value
       (`stripe_webhook.py`, `core/event_dedup.py`, `test_stripe_webhook.py`,
       `test_event_dedup.py`)

@@ -170,17 +170,18 @@
               <td class="table-cell-numeric">
                 <div class="flex items-center justify-end gap-2">
                   <TableActions :actions="triggerActions(t)" />
-                  <button
-                    type="button"
+                  <Disclosure
                     v-if="hasOutcomes(t)"
+                    :open="expandedOutcomes.has(t.id)"
+                    :controls="`outcomes-${t.id}`"
                     data-testid="settings-triggers-outcomes-toggle"
                     class="text-xs text-muted-foreground hover:text-foreground"
-                    :aria-expanded="expandedOutcomes.has(t.id)"
-                    :aria-controls="`outcomes-${t.id}`"
-                    @click="toggleOutcomes(t.id)"
+                    @update:open="toggleOutcomes(t.id)"
                   >
-                    {{ expandedOutcomes.has(t.id) ? $t('views.SettingsTriggersView.hide_outcomes') : $t('views.SettingsTriggersView.show_outcomes') }}
-                  </button>
+                    <template #trigger>
+                      {{ expandedOutcomes.has(t.id) ? $t('views.SettingsTriggersView.hide_outcomes') : $t('views.SettingsTriggersView.show_outcomes') }}
+                    </template>
+                  </Disclosure>
                 </div>
               </td>
               </tr>
@@ -521,15 +522,14 @@
         </template>
 
         <div class="flex items-center gap-2">
-          <label for="settingstriggersview-field-1" class="flex items-center gap-2 text-sm">
-            <input id="settingstriggersview-field-1"
-              v-model="form.active"
-              type="checkbox"
-              class="rounded border-input"
-              data-testid="settings-triggers-form-active"
-            />
-            {{ $t('views.SettingsTriggersView.active') }}
-          </label>
+          <Checkbox
+            id="settingstriggersview-field-1"
+            v-model="form.active"
+            class="flex items-center gap-2 text-sm"
+            control-class="rounded border-input"
+            :label="$t('views.SettingsTriggersView.active')"
+            data-testid="settings-triggers-form-active"
+          />
         </div>
 
         <div v-if="formError" class="text-sm text-destructive">{{ formError }}</div>
@@ -564,6 +564,7 @@ import { useI18n } from 'vue-i18n'
 import { useDataFetch } from '../composables/useDataFetch'
 import { useApi } from '../composables/useApi'
 import Button from '../components/ui/Button.vue'
+import Disclosure from '../components/ui/Disclosure.vue'
 import Dialog from 'primevue/dialog'
 import { api } from '../lib/api/client'
 import { useCurrentUser } from '../composables/useCurrentUser'
@@ -577,6 +578,7 @@ import Notice from '../components/shared/Notice.vue'
 import EmptyState from '../components/shared/EmptyState.vue'
 import FormDialog from '../components/shared/FormDialog.vue'
 import DataCard from '../components/ui/DataCard.vue'
+import Checkbox from '../components/ui/Checkbox.vue'
 import Field from '../components/ui/Field.vue'
 import Input from '../components/ui/Input.vue'
 import Textarea from '../components/ui/Textarea.vue'

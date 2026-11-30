@@ -8,15 +8,15 @@
       <Notice v-if="hasDrift" variant="warning" padding="none" class="flex items-center gap-2 px-4 py-2 text-sm">
         <span>{{ $t('views.SettingsRuntimeConfigView.some_values_differ_from_environment_restart_to_sync') }}</span>
       </Notice>
-      <button
-        type="button"
+      <Button
+        variant="secondary"
         class="rounded-lg border border-input bg-background px-4 py-2 text-sm font-medium hover:bg-accent disabled:opacity-50"
         data-testid="settings-runtime-config-reload"
         :disabled="loading"
         @click="reloadConfig"
       >
         {{ $t('views.SettingsRuntimeConfigView.reload_from_env') }}
-      </button>
+      </Button>
     </div>
 
     <!-- STATE-3 + VIS-3 (ux-conformance): the column layout is known before the
@@ -84,14 +84,14 @@
               <template v-if="isKeySensitive(entry.key) && !revealedKeys.has(entry.key)">
                 <div class="flex items-center gap-2">
                   <code class="text-sm font-mono">********</code>
-                  <button
-                    type="button"
+                  <Button
+                    variant="link"
                     class="text-xs text-primary-text hover:underline"
                     :data-testid="'settings-runtime-config-reveal-current-' + entry.key"
                     @click="revealKey(entry.key)"
                   >
                     {{ $t('views.SettingsRuntimeConfigView.reveal') }}
-                  </button>
+                  </Button>
                 </div>
               </template>
               <template v-else>
@@ -113,14 +113,14 @@
               <template v-if="isKeySensitive(entry.key) && !revealedKeys.has(entry.key)">
                 <div class="flex items-center gap-2">
                   <code class="text-sm font-mono text-muted-foreground">********</code>
-                  <button
-                    type="button"
+                  <Button
+                    variant="link"
                     class="text-xs text-primary-text hover:underline"
                     :data-testid="'settings-runtime-config-reveal-env-' + entry.key"
                     @click="revealKey(entry.key)"
                   >
                     {{ $t('views.SettingsRuntimeConfigView.reveal') }}
-                  </button>
+                  </Button>
                 </div>
               </template>
               <code v-else class="text-sm font-mono text-muted-foreground break-all max-w-xs inline-block">
@@ -132,14 +132,14 @@
               <template v-if="isKeySensitive(entry.key) && !revealedKeys.has(entry.key)">
                 <div class="flex items-center gap-2">
                   <code class="text-sm text-muted-foreground">********</code>
-                  <button
-                    type="button"
+                  <Button
+                    variant="link"
                     class="text-xs text-primary-text hover:underline"
                     :data-testid="'settings-runtime-config-reveal-default-' + entry.key"
                     @click="revealKey(entry.key)"
                   >
                     {{ $t('views.SettingsRuntimeConfigView.reveal') }}
-                  </button>
+                  </Button>
                 </div>
               </template>
               <code v-else class="text-sm text-muted-foreground break-all max-w-xs inline-block">
@@ -154,8 +154,8 @@
             </td>
 
             <td class="table-cell">
-              <button
-                type="button"
+              <Button
+                variant="link"
                 v-if="isEdited(entry.key)"
                 class="text-sm text-primary-text hover:underline"
                 data-testid="settings-runtime-config-apply"
@@ -163,17 +163,18 @@
                 @click="applyOverride(entry.key)"
               >
                 {{ $t('views.SettingsRuntimeConfigView.apply') }}
-              </button>
-              <button
+              </Button>
+              <Button
                 type="button"
                 v-if="entry.override_value"
+                variant="link"
                 class="ml-2 text-sm text-destructive hover:underline"
                 data-testid="settings-runtime-config-reset"
                 :disabled="saving"
                 @click="clearOverride(entry.key)"
               >
                 {{ $t('views.SettingsRuntimeConfigView.reset') }}
-              </button>
+              </Button>
             </td>
           </tr>
         </tbody>
@@ -202,6 +203,7 @@ import Notice from '../components/shared/Notice.vue'
 import EmptyState from '../components/shared/EmptyState.vue'
 import TableSkeleton from '../components/shared/TableSkeleton.vue'
 import Badge from '../components/ui/Badge.vue'
+import Button from '../components/ui/Button.vue'
 import FeatureGate from '../components/FeatureGate.vue'
 import { AlertTriangle } from '@lucide/vue'
 

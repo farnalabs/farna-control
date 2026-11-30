@@ -8,7 +8,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Any, Literal, Self, TypeGuard, cast
 
-from fastapi import APIRouter, Depends, File, HTTPException, Query, Response, UploadFile, status
+from fastapi import APIRouter, Depends, File, HTTPException, Query, Request, Response, UploadFile, status
 from pydantic import BaseModel, Field, ValidationError, model_validator
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError, ProgrammingError, SQLAlchemyError
@@ -24,6 +24,7 @@ from farna.api.dependencies import (
 )
 from farna.api.middleware.sensitive_mask import mask_pipeline_graph_node, resolve_and_reject_mask_sentinels
 from farna.api.models.team_visibility import TeamVisibilityMixin
+from farna.api.pagination_params import invalid_cursor_http_exception, validate_page
 from farna.api.routes.lifecycle_maps import LifecycleMapResponse
 from farna.api.run_scope import team_boundary_blocked
 from farna.api.team_scope import validate_owner_team_for_create
@@ -32,6 +33,7 @@ from farna.auth.jwt import TenantPrincipal
 from farna.auth.permissions import grants_permit
 from farna.auth.team_rbac import ORG_ROLE_HIERARCHY
 from farna.core.audit_coverage import audited
+from farna.core.audit_logger import append_audit_event
 from farna.core.connector_refs import connector_ref_type_id
 from farna.core.feature_flags import get_registry
 from farna.core.library_service import (
@@ -55,17 +57,26 @@ from farna.core.library_service.grant import (
     InstallNotFoundError as GrantInstallNotFoundError,
 )
 from farna.core.library_service.install import (
+    TRIGGERS_UNSUPPORTED_MESSAGE,
     CollectionInstallError,
     CollectionNotPublishedError,
+    ConnectorBindingUnresolvedError,
     PinResolutionError,
+    _agent_bundle_entry,
+    copy_template_edge_fields,
+    copy_template_node_fields,
     install_collection,
+    install_library_item,
+    materialise_connector_bindings,
+    remap_template_node_references,
+    template_declares_triggers,
 )
 from farna.core.library_service.primitive_types import (
     COLLECTION_PIN_TYPES,
     MAX_COLLECTION_PINS,
     PRIMITIVE_TYPES,
 )
-from farna.core.library_service.runnability import compute_runnable
+from farna.core.library_service.runnability import Readiness, compute_readiness
 from farna.core.library_service.uninstall import (
     InstallNotFoundError,
     UninstallError,
@@ -87,7 +98,7 @@ from farna.core.lifecycle_map.import_export import (
     materialize_map_from_primitive,
 )
 from farna.core.lifecycle_map.validation import LifecycleMapContentError, LifecycleMapPipelineConflictError
-from farna.core.pipeline_engine.git_content import GitContentRefError
+from farna.core.pipeline_engine.git_content import GitContentRefError, validate_agent_git_content_values
 from farna.core.team_visibility import (
     ConnectorBindingMissingError,
     connector_team_mismatch_detail,
@@ -106,6 +117,7 @@ from farna.core.workflow_import_export import (
     resolve_schema,
     suggest_import_name,
 )
+from farna.db.crud.agent import create_agent, list_agents_by_name
 from farna.db.crud.base import PageResult
 from farna.db.crud.library_primitive import (
     create_library_primitive,
@@ -114,6 +126,7 @@ from farna.db.crud.library_primitive import (
     soft_delete_library_primitive,
     update_library_primitive,
 )
+from farna.db.crud.model_backend import get_model_backend, list_model_backends
 from farna.db.crud.pipeline import (
     create_pipeline,
     enforce_manual_node_output_schemas,
@@ -671,12 +684,39 @@ class PipelineFromTemplateResponse(BaseModel):
 # ---------------------------------------------------------------------------
 # Library Collection authoring (FAR-760)
 # ---------------------------------------------------------------------------
+#
+# FAR-2839: the ``library_collection`` flag (default-OFF) is an AUTHORING-ONLY
+# gate. Composing a bespoke collection is an opt-in experiment, but the flag
+# must never hide what the product already ships, so the whole CONSUMPTION side
+# is deliberately UNGATED: install, uninstall, the install reads, the update
+# preview / upgrade and the onboarding-pipeline install all work on a default
+# organisation, which can therefore install, update and remove any bundled
+# one-click collection (including from the onboarding wizard).
+#
+# Exactly these collection routes call the helper below:
+#   POST  /libraries/collections                          (create a draft)
+#   PATCH /libraries/collections/{primitive_id}           (update a draft)
+#   POST  /libraries/collections/{primitive_id}/publish   (publish a draft)
+#   POST  /libraries/collections/{primitive_id}/versions  (create next version)
+# A bespoke collection is also reachable through the generic
+# ``POST /api/v1/libraries`` with ``primitive_type=library_collection``; that
+# shared CRUD route is intentionally NOT gated here (out of scope for FAR-2839).
 
 _COLLECTION_PIN_TYPES_ALLOWED = COLLECTION_PIN_TYPES
 
 
 async def _require_library_collection_flag(org_id: uuid.UUID) -> None:
-    """Reject the request when the ``library_collection`` feature flag is off."""
+    """Reject the request when the ``library_collection`` feature flag is off.
+
+    AUTHORING-ONLY (FAR-2839). Call this from exactly four collection routes:
+    create (``POST /libraries/collections``), update
+    (``PATCH /libraries/collections/{primitive_id}``), publish
+    (``POST /libraries/collections/{primitive_id}/publish``) and version-create
+    (``POST /libraries/collections/{primitive_id}/versions``). Never wire it
+    into install, uninstall, the install reads, or the update preview/upgrade:
+    those are consumption, and a shipped, already-published collection must be
+    installable, upgradable and removable on a default organisation.
+    """
     registry = get_registry()
     if not await registry.resolve_flag("library_collection", org_id=org_id):
         raise HTTPException(
@@ -866,6 +906,7 @@ async def list_library_primitives_endpoint(
 ) -> LibraryPrimitiveListResponse:
     if include_in_dev:
         require_in_dev_operator(principal, _GRANT_LIBRARY_SEARCH_IN_DEV)
+    validate_page(page)
     dev_mode = getattr(get_settings(), "dev_mode", True)
     requested_types = _split_primitive_types(primitive_types)
     if primitive_types and requested_types is None:
@@ -955,6 +996,15 @@ async def _fetch_primitives(
                 source=query.source,
                 cursor=query.cursor,
                 excluded_tiers=[] if query.include_in_dev else None,
+                # ADR 070 §5: the DB policy on ``library_primitives`` keys its
+                # team arm on the KEY OWNER's memberships, not on the
+                # credential's own team. This route is gated on
+                # ``require_permission`` (JWT-only), so ``principal.team_id`` is
+                # None today and the clamp is a no-op — but it is the same
+                # boundary the by-id read applies via ``_primitive_visible_to``
+                # (FAR-2682), and it keeps the listing correct if the route ever
+                # admits a team-scoped credential.
+                team_id=getattr(principal, "team_id", None),
             )
     except ProgrammingError:
         _log.exception("library.list_library_primitives_endpoint")
@@ -966,6 +1016,13 @@ async def _fetch_primitives(
     except SQLAlchemyError:
         _log.exception("list_library_primitives_endpoint: SQLAlchemyError — transient DB failure")
         raise _unavailable_error() from None
+    except ValueError as exc:
+        # Only a supplied cursor the keyset paginator refuses is a client
+        # error; any other ValueError keeps its existing handling.
+        mapped_cursor_error = invalid_cursor_http_exception(exc, cursor_supplied=query.cursor is not None)
+        if mapped_cursor_error is None:
+            raise
+        raise mapped_cursor_error from None
     except HTTPException:
         raise
     except Exception:
@@ -1881,6 +1938,7 @@ async def list_ratings_endpoint(
     session: AsyncSession = Depends(get_db_session),
     principal: TenantPrincipal = require_permission_any_credential(_CODE_LIBRARY_SEARCH),
 ) -> RatingListResponse:
+    validate_page(page)
     try:
         async with session.begin():
             await _set_rls_context(session, principal)
@@ -2046,6 +2104,7 @@ async def list_abuse_reports_endpoint(
     ``organisation_id``; reporting a decision on a row is done via the resolve
     endpoint, not here.
     """
+    validate_page(page)
     try:
         async with session.begin():
             await _set_rls_context(session, principal)
@@ -2131,6 +2190,51 @@ async def review_abuse_report_endpoint(
 # ---------------------------------------------------------------------------
 
 
+def _template_graph_section(
+    content: dict[str, Any],
+    key: str,
+) -> list[dict[str, Any]] | None:
+    """Read one graph section as a list, or ``None`` when the key is absent.
+
+    A present-but-non-list section is malformed: raise a 400 rather than
+    silently coercing it to an empty list. The coercion installed an EMPTY
+    pipeline (``graph_nodes``) or dropped declared edges (``edges``) instead of
+    rejecting the bad input, which is a client error, not a usable graph.
+    """
+    if key not in content:
+        return None
+    value = content[key]
+    if not isinstance(value, list):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"Primitive graph section '{key}' must be a list",
+        )
+    return value
+
+
+def _template_graph_parts(
+    content: dict[str, Any],
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]], list[dict[str, Any]]]:
+    """Return (graph_nodes, agents, edges) from an instantiable content blob.
+
+    A ``pipeline_template`` stores its graph under ``graph_nodes`` with
+    ``agent_index`` references into ``agents``. A ``workflow`` stores the same
+    graph under ``nodes`` instead (its ``agent`` slots name sibling primitive
+    slugs), so reading the workflow shape here is what lets both primitive
+    types install through the ONE shared build path rather than a second
+    builder. A section that is absent reads as empty; a present-but-non-list
+    section raises 400 (see :func:`_template_graph_section`).
+    """
+    graph_nodes = _template_graph_section(content, "graph_nodes")
+    if graph_nodes is None:
+        graph_nodes = _template_graph_section(content, "nodes") or []
+    return (
+        graph_nodes,
+        _template_graph_section(content, "agents") or [],
+        _template_graph_section(content, "edges") or [],
+    )
+
+
 def _build_pipeline_from_template(
     primitive: Any,
     name_override: str | None,
@@ -2138,21 +2242,23 @@ def _build_pipeline_from_template(
 ) -> tuple[Any, str | None, list[dict[str, Any]], list[dict[str, Any]], int, int]:
     """Extract pipeline structure from a library primitive's content_json.
 
+    Reads both the ``pipeline_template`` (``graph_nodes``) and the ``workflow``
+    (``nodes``) graph shapes through :func:`_template_graph_parts`.
+
     Returns (name, description, graph_nodes, edges, agent_count, edge_count).
     """
     content = primitive.content_json
-    agents = content.get("agents", [])
+    raw_graph_nodes, agents, edges = _template_graph_parts(content)
     # FAR-1666: a template install cannot carry the template's declared policy
     # gates (evals/gates are not cloned), so strip the blocks before they can be
     # persisted as INERT declarations — with a loud, recorded warning.
-    graph_nodes, dropped_policy_gates = strip_declared_policy_gates(content.get("graph_nodes", []))
+    graph_nodes, dropped_policy_gates = strip_declared_policy_gates(raw_graph_nodes)
     if dropped_policy_gates:
         _log.warning(
             "policy_gate declaration(s) stripped when installing pipeline template %s: %s",
             _sanitise_log_value(getattr(primitive, "id", "?")),
             "; ".join(dropped_policy_gates),
         )
-    edges = content.get("edges", [])
 
     name = name_override or getattr(primitive, "name", "Pipeline from Template")
     description = description_override or getattr(primitive, "description", None)
@@ -2164,7 +2270,379 @@ def _build_pipeline_from_template(
     pipeline_nodes = _convert_template_nodes(graph_nodes, agents, node_id_map)
     pipeline_edges = _convert_template_edges(edges, node_id_map)
 
-    return name, description, pipeline_nodes, pipeline_edges, len(agents), len(edges)
+    # A pipeline_template declares its agents in ``agents``; a workflow names
+    # them inline on each node (``agent`` slug -> ``template_agent``). Counting
+    # only ``len(agents)`` reported 0 for a workflow that carries an agent, so
+    # fall back to the agent slots actually installed.
+    agent_count = len(agents) if agents else sum(1 for node in pipeline_nodes if node.get("template_agent"))
+    return name, description, pipeline_nodes, pipeline_edges, agent_count, len(edges)
+
+
+async def _resolve_agent_id_for_slug(
+    session: AsyncSession,
+    org_id: uuid.UUID,
+    slug: str,
+) -> uuid.UUID | None:
+    """Resolve a library agent slug to a single real agent in ``org_id``.
+
+    The slug names an ``agent`` library primitive (for example
+    ``spec-implementer``). A copy of that primitive materialised into the org
+    keeps the primitive's ``name`` but carries no slug of its own, so the only
+    stable link from the slug to a real agent is primitive-name -> agent-name.
+
+    Resolution is deliberately strict: an agent is returned ONLY when exactly
+    one org agent carries that name. Zero matches (a fresh org that has not
+    installed the agent yet) and ambiguous matches both return ``None`` — the
+    editor's picker and run pre-check are the fallback for those cases. Never
+    guess by picking the first name match.
+
+    The slug lookup is clamped to the caller's organisation with
+    ``explicit_org_filter``: the positional ``org_id`` only sets the RLS
+    context, so on an RLS-bypassing session it would constrain nothing and a
+    same-slug primitive from another org could resolve. The sibling install and
+    upgrade paths clamp the same way (``install.py`` / ``upgrade.py``).
+    """
+    primitive = await get_primitive_by_slug(session, org_id, "agent", slug, explicit_org_filter=org_id)
+    if primitive is None:
+        return None
+    primitive_name = getattr(primitive, "name", None)
+    if not isinstance(primitive_name, str) or not primitive_name:
+        return None
+    matches = await list_agents_by_name(session, org_id=org_id, name=primitive_name)
+    if len(matches) != 1:
+        return None
+    return matches[0].id
+
+
+async def _bind_template_agent_slugs(
+    session: AsyncSession,
+    org_id: uuid.UUID,
+    pipeline_nodes: list[dict[str, Any]],
+    *,
+    account_id: uuid.UUID,
+) -> int:
+    """Set ``agent_id`` on nodes whose sibling-agent slug resolves unambiguously.
+
+    FAR-2872: a workflow created from the Simplest Workflow names its agent by
+    the sibling primitive's slug (``template_agent = {"slug": ...}``) and the
+    install path left the node without an ``agent_id`` — so the pipeline could
+    not be saved or run. When the slug resolves to exactly one real agent in
+    the org, bind that agent (and therefore its model backend) onto the node so
+    the pipeline is immediately runnable.
+
+    FAR-2891: a FRESH org has no such agent, so when resolution finds none the
+    companion agent is materialised from the library agent primitive the slug
+    names (see :func:`_materialise_template_agent`) and bound. Materialisation
+    needs a model backend: exactly one is used automatically, and zero or
+    several are a structured 422 rather than a silent guess. An ambiguous
+    same-name agent is never duplicated and never guessed — the node is left
+    unbound for the editor's picker.
+
+    Returns the number of nodes bound.
+    """
+    resolved_by_slug: dict[str, uuid.UUID | None] = {}
+    bound = 0
+    for node in pipeline_nodes:
+        if node.get("agent_id"):
+            continue
+        template_agent = node.get("template_agent")
+        if not isinstance(template_agent, dict):
+            continue
+        slug = template_agent.get("slug")
+        if not isinstance(slug, str) or not slug:
+            continue
+        if slug not in resolved_by_slug:
+            agent_id = await _resolve_agent_id_for_slug(session, org_id, slug)
+            if agent_id is None:
+                # No unambiguous same-name agent: materialise the primitive's
+                # companion agent for this org (FAR-2891). The resolver above
+                # deliberately stays strict; this re-reads the primitive only
+                # on the path that needs its content.
+                agent_id = await _materialise_template_agent(
+                    session,
+                    org_id=org_id,
+                    account_id=account_id,
+                    slug=slug,
+                )
+            resolved_by_slug[slug] = agent_id
+        agent_id = resolved_by_slug[slug]
+        if agent_id is not None:
+            node["agent_id"] = str(agent_id)
+            bound += 1
+    return bound
+
+
+# FAR-2891: RFC 9457 ``code`` values for the model-backend prerequisite of a
+# workflow's companion agent. Clients branch on the code, never on the prose.
+_CODE_MODEL_BACKEND_REQUIRED = "model_backend_required"
+_CODE_MODEL_BACKEND_CHOICE_REQUIRED = "model_backend_choice_required"
+_CODE_TEMPLATE_AGENT_INVALID = "template_agent_invalid"
+# The page an operator uses to configure a model backend. Named in the refusal
+# so the message is actionable without reading the API docs.
+_TEMPLATE_MODEL_BACKENDS_PATH = "/admin/model-backends"
+
+
+def _template_agent_declared_backend(value: Any) -> uuid.UUID | None:
+    """Read a primitive-declared ``model_backend_id``, or ``None`` if unusable.
+
+    A primitive may already name an org-local backend. It is honoured when it
+    is a UUID (or a UUID string); anything else is ignored so the caller falls
+    back to the zero/one/several resolution rather than failing on malformed
+    library content.
+    """
+    if isinstance(value, uuid.UUID):
+        return value
+    if isinstance(value, str) and value:
+        try:
+            return uuid.UUID(value)
+        except ValueError:
+            return None
+    return None
+
+
+async def _select_template_agent_model_backend(
+    session: AsyncSession,
+    *,
+    org_id: uuid.UUID,
+    primitive_name: str,
+    declared_model_backend_id: uuid.UUID | None = None,
+) -> uuid.UUID:
+    """Choose the model backend a materialised companion agent will use.
+
+    A backend the primitive itself declares is honoured when it is one of this
+    org's usable (non-``in_dev``) backends. Otherwise it never guesses: exactly
+    one configured backend is used; zero is a 422 naming the Model Backends
+    page as the setup step, and several is a 422 asking the operator to choose
+    (the workflow's agent declares no usable backend, and
+    :mod:`farna.db.models.model_backend` has no "default" marker to fall back
+    on).
+
+    The listing excludes ``in_dev``-tier rows exactly as the UI's model-backend
+    list does, so the backend count the operator sees is the count used here.
+    """
+    if declared_model_backend_id is not None:
+        declared = await get_model_backend(session, declared_model_backend_id)
+        if declared is not None and declared.organisation_id == org_id and declared.tier != "in_dev":
+            return declared.id
+    backends = await list_model_backends(session, org_id=org_id, page=1, page_size=2)
+    if backends.total == 0:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail={
+                "error": _CODE_MODEL_BACKEND_REQUIRED,
+                "detail": (f"This workflow needs an agent, and a new agent needs a model backend. Add a model backend at {_TEMPLATE_MODEL_BACKENDS_PATH}, then create the pipeline again."),
+            },
+        )
+    if backends.total > 1:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail={
+                "error": _CODE_MODEL_BACKEND_CHOICE_REQUIRED,
+                "detail": (
+                    f"This organisation has {backends.total} model backends, so the new agent's backend cannot be chosen "
+                    f"automatically. Choose the one the agent should use at {_TEMPLATE_MODEL_BACKENDS_PATH}, then either keep "
+                    f"only that backend configured or create the '{primitive_name}' agent yourself with it and create the "
+                    "pipeline again (an existing same-name agent is bound automatically)."
+                ),
+            },
+        )
+    return backends.items[0].id
+
+
+def _template_agent_schema_uuid(
+    value: Any,
+    *,
+    slug: str,
+    field: str,
+) -> uuid.UUID | None:
+    """Read an optional schema id from a shared agent-bundle entry.
+
+    Only an explicit ``*_schema_id`` is copied. The entry is built by
+    :func:`_agent_bundle_entry`, which resolves a sibling-slug schema reference
+    only when the caller supplied a slug → id map. This create path installs no
+    sibling schema primitives, so it passes an empty map and the entry carries
+    no id for a slug-shaped ``input_schema`` / ``output_schema`` — the agent is
+    created without that schema rather than inventing a binding. That is the
+    one documented divergence from the install path (which installs the sibling
+    schemas first); ``test_materialise_template_agent_pins_schema_slug_divergence``
+    pins it. A malformed explicit id is logged and dropped; a well-formed id is
+    left for the composite ``(id, version, organisation_id)`` foreign key to
+    accept or reject, which is what keeps a cross-org schema from ever binding.
+    """
+    if value is None:
+        return None
+    if isinstance(value, uuid.UUID):
+        return value
+    if isinstance(value, str) and value:
+        try:
+            return uuid.UUID(value)
+        except ValueError:
+            _log.warning(
+                "template agent %s declares %s=%s, which is not a schema id; the agent is created without that schema",
+                _sanitise_log_value(slug),
+                field,
+                _sanitise_log_value(value),
+            )
+    return None
+
+
+def _template_agent_connector_refs(value: Any) -> list[dict[str, Any]]:
+    """Normalise a primitive's connector refs to the Agent column's shape.
+
+    A bare-string ref (written by older library content) becomes a ref with no
+    declared capabilities — the same normalisation ``AgentResponse`` applies on
+    read, applied at write time so the stored row is already canonical.
+    """
+    if not isinstance(value, list):
+        return []
+    refs: list[dict[str, Any]] = []
+    for item in value:
+        if isinstance(item, dict):
+            refs.append(item)
+        elif isinstance(item, str):
+            refs.append({"connector_type": item, "capabilities": []})
+    return refs
+
+
+def _template_agent_capabilities(value: Any) -> list[str]:
+    """Keep only the string entries of a primitive's environment capabilities."""
+    if not isinstance(value, list):
+        return []
+    return [item for item in value if isinstance(item, str)]
+
+
+def _template_agent_token_budget(value: Any) -> int | None:
+    """Read a token budget; the column's check constraint requires ``> 0``."""
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, int) and value > 0:
+        return value
+    return None
+
+
+async def _materialise_template_agent(
+    session: AsyncSession,
+    *,
+    org_id: uuid.UUID,
+    account_id: uuid.UUID,
+    slug: str,
+) -> uuid.UUID | None:
+    """Create the org's companion agent for a workflow's sibling-agent slug.
+
+    FAR-2891: the day-1 starter must run in a FRESH self-hosted org, where the
+    agent the workflow names has never been installed. The workflow's node
+    carries only the sibling primitive's slug, so the agent is created from
+    that primitive's content: name, prompt, schema ids, connector refs,
+    environment capabilities, retry policy and token budget. It reuses the
+    shared :func:`farna.db.crud.agent.create_agent` write and the shared
+    git-content save gate rather than duplicating either.
+
+    Returns ``None`` (leaving the node unbound for the editor's picker) when
+    the slug names no agent primitive, or when more than one same-name agent
+    already exists — an ambiguous name is never resolved by creating a
+    duplicate. A primitive that names an agent with no usable prompt template
+    (or whose prompt carries an unpinned ``git+`` ref) is not silently dropped:
+    it raises a structured ``422 template_agent_invalid`` so the operator learns
+    why the workflow cannot be made runnable.
+    """
+    primitive = await get_primitive_by_slug(session, org_id, "agent", slug, explicit_org_filter=org_id)
+    if primitive is None:
+        return None
+    primitive_name = getattr(primitive, "name", None)
+    if not isinstance(primitive_name, str) or not primitive_name:
+        return None
+    # Re-check the name here, not only in the resolver: this function runs only
+    # after the resolver failed to find a UNIQUE match, which includes the
+    # ambiguous case. Creating a second same-name agent there would be wrong.
+    #
+    # Known, accepted race: this is check-then-create and the agent name has no
+    # DB uniqueness constraint, so two concurrent create-pipeline requests in a
+    # fresh org can both observe no agent and each create one. The duplicate is
+    # benign — both carry the same primitive content and a later resolve treats
+    # the name as ambiguous rather than silently picking one — so this is
+    # documented acceptance, not a correctness guarantee of exactly-one.
+    if await list_agents_by_name(session, org_id=org_id, name=primitive_name):
+        return None
+
+    content = getattr(primitive, "content_json", None)
+    if not isinstance(content, dict):
+        content = {}
+    # Map the primitive to Agent fields through the SAME shared mapper the
+    # collection install / upgrade path uses (``_agent_bundle_entry``) instead
+    # of re-implementing it, so the fields it covers — name, prompt,
+    # description, evals, connector refs, retry policy, token budget and any
+    # explicit ``*_schema_id`` — materialise identically whichever entry point
+    # created the agent. The entry is built with an empty slug → id map: this
+    # create path installs no sibling schema primitives, so a slug-shaped
+    # ``input_schema`` / ``output_schema`` stays unresolved (the agent is
+    # created without it) rather than binding an invented id. That one
+    # divergence from install is documented on ``_agent_bundle_entry`` and
+    # pinned by a test.
+    entry = _agent_bundle_entry(primitive, {})
+    prompt_template = entry.get("prompt_template")
+    if not isinstance(prompt_template, str) or not prompt_template.strip():
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail={
+                "error": _CODE_TEMPLATE_AGENT_INVALID,
+                "detail": (f"The library agent '{primitive_name}' has no prompt template, so it cannot be created as an agent. Install a usable agent from the Library, then create the pipeline again."),
+            },
+        )
+    try:
+        validate_agent_git_content_values(prompt_template=prompt_template)
+    except GitContentRefError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail={"error": _CODE_TEMPLATE_AGENT_INVALID, "detail": f"The library agent '{primitive_name}' cannot be created: {exc}"},
+        ) from exc
+
+    model_backend_id = await _select_template_agent_model_backend(
+        session,
+        org_id=org_id,
+        primitive_name=primitive_name,
+        declared_model_backend_id=_template_agent_declared_backend(content.get("model_backend_id")),
+    )
+    description = entry.get("description")
+    if not isinstance(description, str) or not description:
+        description = f"Created from the '{primitive_name}' library agent while installing a workflow."
+
+    # ``required_environment_capabilities`` is not part of the shared bundle
+    # entry (the install materialiser does not carry it either), so it is read
+    # straight from the primitive to preserve this path's existing behaviour.
+    # ``library_id`` points at the primitive's DB row when it has one; a
+    # built-in primitive lives in the in-code registry with no
+    # ``library_primitives`` row, so the FK is left NULL for it.
+    persisted_primitive = await get_library_primitive(session, primitive.id)
+    agent = await create_agent(
+        session,
+        org_id=org_id,
+        account_id=account_id,
+        name=primitive_name,
+        prompt_template=prompt_template,
+        description=description,
+        model_backend_id=model_backend_id,
+        input_schema_id=_template_agent_schema_uuid(entry.get("input_schema_id"), slug=slug, field="input_schema_id"),
+        output_schema_id=_template_agent_schema_uuid(entry.get("output_schema_id"), slug=slug, field="output_schema_id"),
+        connector_type_refs=_template_agent_connector_refs(entry.get("connector_type_refs")),
+        required_environment_capabilities=_template_agent_capabilities(content.get("required_environment_capabilities")),
+        retry_policy=entry["retry_policy"] if isinstance(entry.get("retry_policy"), dict) else {},
+        token_budget=_template_agent_token_budget(entry.get("token_budget")),
+        evals=entry.get("evals"),
+        library_id=primitive.id if persisted_primitive is not None else None,
+    )
+    # Provenance: the agent was created as a side effect of installing a
+    # workflow, so the audit trail must name the library slug, not only the
+    # pipeline request that triggered it.
+    await append_audit_event(
+        session,
+        org_id=org_id,
+        event_type="agent_created",
+        actor_user_id=account_id,
+        resource_type="agent",
+        resource_id=agent.id,
+        payload_json={"source": "library_workflow", "library_slug": slug},
+    )
+    return agent.id
 
 
 def _build_template_node_id_map(graph_nodes: list[dict[str, Any]]) -> dict[str, str]:
@@ -2185,13 +2663,15 @@ def _node_label(
     """Compute the display label for a template node.
 
     Manual-gate nodes always prefer their own label; otherwise an in-range
-    ``agent_index`` falls back to the referenced agent's name.
+    ``agent_index`` falls back to the referenced agent's name, and a workflow
+    node falls back to its ``agent`` slug so the installed node is identifiable
+    in the editor.
     """
     if node.get("node_type") == "manual":
         return cast(str, node.get("label", "Manual Gate"))
     if agent_index is not None and agent_index < len(agents):
         return cast(str, node.get("label") or agents[agent_index].get("name", "Agent"))
-    return cast(str, node.get("label", "Node"))
+    return cast(str, node.get("label") or node.get("agent") or "Node")
 
 
 def _convert_template_nodes(
@@ -2204,25 +2684,38 @@ def _convert_template_nodes(
     Template nodes use ``agent_index`` to reference template agents. The
     agent definition is embedded in the node metadata so the frontend can
     resolve it later when the user configures real agents.
+
+    Every live graph-node field the template declares is carried verbatim
+    (connector bindings, router/HITL config, sandbox fields, ...) through the
+    shared ``copy_template_node_fields`` helper, so this path cannot silently
+    drop a field the live graph model supports.
     """
     pipeline_nodes: list[dict[str, Any]] = []
     for node in graph_nodes:
         tid = node.get("id", "")
         agent_index = node.get("agent_index")
-        pipeline_node: dict[str, Any] = {
-            "id": node_id_map.get(tid, tid or str(uuid.uuid4())),
-            "node_type": node.get("node_type", "agent"),
-            "position": node.get("position", {"x": 0, "y": 0}),
-            "label": _node_label(node, agents, agent_index),
-        }
-        if agent_index is not None and agent_index < len(agents):
+        pipeline_node = copy_template_node_fields(node)
+        pipeline_node["id"] = node_id_map.get(tid, tid or str(uuid.uuid4()))
+        # Router/HITL configs point at other nodes by id; those ids are
+        # regenerated above, so remap the references onto the new node ids.
+        remap_template_node_references(pipeline_node, node_id_map)
+        pipeline_node.setdefault("node_type", "agent")
+        pipeline_node.setdefault("position", {"x": 0, "y": 0})
+        pipeline_node.setdefault("label", _node_label(node, agents, agent_index))
+        if isinstance(agent_index, int) and not isinstance(agent_index, bool) and 0 <= agent_index < len(agents):
             pipeline_node["template_agent"] = agents[agent_index]
+        elif node.get("agent"):
+            # A workflow node names its sibling agent primitive by slug instead
+            # of an ``agent_index``. Preserve the reference so a later agent
+            # configuration step can resolve it — dropping it left only the
+            # display label and lost the identity of the agent slot.
+            pipeline_node["template_agent"] = {"slug": node["agent"]}
         if node.get("node_type") == "manual":
-            # FAR-889: carry every output-schema form through to the pipeline
-            # node so the write-path guard accepts template manual gates.
+            # FAR-889: carry the output-schema id through to the pipeline node
+            # so the write-path guard accepts template manual gates.
+            # ``output_schema_pin`` / ``output_schema_json`` are carried by
+            # ``copy_template_node_fields`` above.
             pipeline_node["output_schema_id"] = node.get("output_schema_id")
-            pipeline_node["output_schema_pin"] = node.get("output_schema_pin")
-            pipeline_node["output_schema_json"] = node.get("output_schema_json")
 
         pipeline_nodes.append(pipeline_node)
     return pipeline_nodes
@@ -2235,21 +2728,18 @@ def _convert_template_edges(
     """Convert template edges to pipeline edge format.
 
     Source/target are mapped through ``node_id_map`` so human-readable
-    template IDs become UUIDs.
+    template IDs become UUIDs. Every live graph-edge field the template
+    declares (conditional expression, HITL gate config, ports) is preserved.
     """
     pipeline_edges: list[dict[str, Any]] = []
     for edge in edges:
         old_source = edge.get("source", edge.get("source_node_id", ""))
         old_target = edge.get("target", edge.get("target_node_id", ""))
-        pipeline_edge = {
-            "id": str(uuid.uuid4()),
-            "source_node_id": node_id_map.get(old_source, old_source),
-            "target_node_id": node_id_map.get(old_target, old_target),
-            "edge_type": edge.get("edge_type", "normal"),
-        }
-        hitl_config = edge.get("hitl_review_config")
-        if hitl_config:
-            pipeline_edge["hitl_review_config"] = hitl_config
+        pipeline_edge = copy_template_edge_fields(edge)
+        pipeline_edge["id"] = str(uuid.uuid4())
+        pipeline_edge["source_node_id"] = node_id_map.get(old_source, old_source)
+        pipeline_edge["target_node_id"] = node_id_map.get(old_target, old_target)
+        pipeline_edge.setdefault("edge_type", "normal")
         pipeline_edges.append(pipeline_edge)
     return pipeline_edges
 
@@ -2267,6 +2757,9 @@ def _add_pipeline_edges(
                 id=uuid.uuid4(),
                 organisation_id=org_id,
                 pipeline_id=pipeline.id,
+                # ADR 070 Phase 1A: the installed edges become the new pipeline's
+                # live graph, so they take its owner (migration 0369).
+                owner_team_id=pipeline.owner_team_id,
                 source_node_id=uuid.UUID(edge_data["source_node_id"]),
                 target_node_id=uuid.UUID(edge_data["target_node_id"]),
                 edge_type=edge_data["edge_type"],
@@ -2283,6 +2776,7 @@ def _pipeline_from_template_response(
     primitive_id: uuid.UUID,
     agent_count: int,
     edge_count: int,
+    ready_to_run: bool,
 ) -> PipelineFromTemplateResponse:
     """Build the pipeline-from-template response from a freshly created pipeline."""
     return PipelineFromTemplateResponse(
@@ -2294,10 +2788,55 @@ def _pipeline_from_template_response(
         template_source_id=primitive_id,
         agent_count=agent_count,
         edge_count=edge_count,
-        ready_to_run=True,
+        ready_to_run=ready_to_run,
         created_at=pipeline.created_at,
         updated_at=pipeline.updated_at,
     )
+
+
+def _template_graph_node_ids(graph_nodes: list[dict[str, Any]]) -> set[str]:
+    """Return the node ids a graph declares, empty when any node is unusable."""
+    node_ids: set[str] = set()
+    for node in graph_nodes:
+        node_id = node.get("id") if isinstance(node, dict) else None
+        if not isinstance(node_id, str) or not node_id:
+            return set()
+        node_ids.add(node_id)
+    return node_ids
+
+
+def _assert_instantiable_pipeline_source(primitive: Any) -> None:
+    """Reject a primitive that cannot be installed as a pipeline.
+
+    A ``pipeline_template`` always installs. A ``workflow`` installs only when
+    it carries the graph the shared builder consumes — a non-empty node list
+    with a unique id per node, and edges (when present) that connect declared
+    nodes. A malformed workflow graph is a client error: without this check the
+    edge writer would raise ``ValueError`` on a non-UUID node reference and
+    surface a 500. Any other primitive type keeps its original rejection.
+    """
+    if primitive.primitive_type == "pipeline_template":
+        return
+    if primitive.primitive_type != "workflow":
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"Primitive type '{primitive.primitive_type}' is not a pipeline_template",
+        )
+    graph_nodes, _agents, edges = _template_graph_parts(primitive.content_json or {})
+    node_ids = _template_graph_node_ids(graph_nodes)
+    if not graph_nodes or len(node_ids) != len(graph_nodes):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Primitive type 'workflow' does not carry a usable graph (a non-empty graph_nodes/nodes list with one id per node)",
+        )
+    for edge in edges:
+        source = edge.get("source", edge.get("source_node_id")) if isinstance(edge, dict) else None
+        target = edge.get("target", edge.get("target_node_id")) if isinstance(edge, dict) else None
+        if source not in node_ids or target not in node_ids:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Primitive type 'workflow' has an edge that does not connect two declared nodes",
+            )
 
 
 @router.post(
@@ -2311,6 +2850,15 @@ async def create_pipeline_from_template_endpoint(
     req: CreatePipelineFromTemplateRequest,
     session: AsyncSession = Depends(get_db_session),
     principal: TenantPrincipal = require_permission("pipeline.create"),
+    # FAR-2891: this path can materialise the workflow's companion Agent from a
+    # library primitive, so it must enforce the agent authorization boundary
+    # too. Without this a scoped key holding ``pipeline.create`` but not
+    # ``agent.create`` could create an agent here, bypassing the boundary
+    # ``POST /api/v1/agents`` and ``onboarding.seed_examples`` enforce. The
+    # dependency is unconditional (matching seed_examples): the permission is
+    # part of what this route can do, whether or not a given request happens to
+    # create an agent.
+    _agent_perm: TenantPrincipal = require_permission("agent.create"),
 ) -> PipelineFromTemplateResponse:
     try:
         # TOCTOU fix (#328): the primitive read MUST happen inside the same
@@ -2327,10 +2875,14 @@ async def create_pipeline_from_template_endpoint(
                     detail=f"Primitive {primitive_id} not found",
                 )
 
-            if primitive.primitive_type != "pipeline_template":
+            _assert_instantiable_pipeline_source(primitive)
+            # A template cannot materialise triggers (this route creates no
+            # Trigger rows), so a template that declares one is refused loudly
+            # rather than installed with a trigger that would never fire.
+            if template_declares_triggers(primitive.content_json or {}):
                 raise HTTPException(
-                    status_code=status.HTTP_400_BAD_REQUEST,
-                    detail=f"Primitive type '{primitive.primitive_type}' is not a pipeline_template",
+                    status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                    detail=f"Pipeline template '{primitive.name}' declares triggers; {TRIGGERS_UNSUPPORTED_MESSAGE}.",
                 )
 
             name, description, graph_nodes, edges, agent_count, edge_count = _build_pipeline_from_template(
@@ -2338,6 +2890,26 @@ async def create_pipeline_from_template_endpoint(
                 req.name,
                 req.description,
             )
+
+            # FAR-2872: a workflow node names its agent by the sibling
+            # primitive's slug; resolve that to a real agent in this org when
+            # the match is unambiguous so the new pipeline is saveable and
+            # runnable without a manual binding step. FAR-2891: a fresh org has
+            # no such agent yet, so the companion agent is materialised from
+            # the library primitive instead (requires a model backend).
+            await _bind_template_agent_slugs(
+                session,
+                principal.organisation_id,
+                graph_nodes,
+                account_id=principal.account_id,
+            )
+
+            # FAR-2887: a template's connector binding names a TYPE, never a
+            # live instance in this org. Resolve it to an ACTIVE instance here
+            # and rewrite the persisted binding to the live ``ConnectorBinding``
+            # shape; an unresolvable type is a loud 422 (see the arm below), so
+            # a foreign/unresolvable binding is never persisted.
+            await materialise_connector_bindings(session, principal.organisation_id, graph_nodes, item_name=primitive.name)
 
             pipeline = await create_pipeline(
                 session,
@@ -2351,9 +2923,37 @@ async def create_pipeline_from_template_endpoint(
             enforce_manual_node_output_schemas(graph_nodes)
             pipeline.graph_nodes_json = graph_nodes
             _add_pipeline_edges(session, principal.organisation_id, pipeline, edges)
+            # FAR-1515 MAJOR 4 parity: the materialised graph must not pin a
+            # connector that is team-private to another team. Same named 409 as
+            # every other graph-save path, raised inside the mutation
+            # transaction so the whole create rolls back.
+            await _enforce_imported_connector_team_gate(
+                session,
+                org_id=principal.organisation_id,
+                owner_team_id=pipeline.owner_team_id,
+                bindings=extract_connector_bindings(graph_nodes),
+            )
             await session.flush()
+            # FAR-2819: assigning ``graph_nodes_json`` above dirties the row, so
+            # the flush issues an UPDATE whose server-side ``onupdate`` expires
+            # ``updated_at``. Reading it after this ``session.begin()`` block
+            # closes would lazy-load outside a transaction on an
+            # ``autobegin=False`` session (the DI default) and raise
+            # ``InvalidRequestError`` — surfaced as the session-contract 500.
+            # Reload the row inside the transaction (the same pattern the
+            # lifecycle-map create endpoint uses) so the response builder reads
+            # fully-loaded timestamps after commit.
+            await session.refresh(pipeline)
     except HTTPException:
         raise
+    except ConnectorBindingUnresolvedError as exc:
+        # FAR-2887: a template bound a connector type this organisation has no
+        # active instance for. Refuse clearly (422) instead of persisting a
+        # binding the live write model rejects and the node could never resolve.
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail=str(exc),
+        ) from None
     except IntegrityError:
         _log.exception(_CODE_LIBRARY_CREATE_PIPELINE_TEMPLATE)
         raise _conflict_error() from None
@@ -2361,7 +2961,13 @@ async def create_pipeline_from_template_endpoint(
         _log.exception(_CODE_LIBRARY_CREATE_PIPELINE_TEMPLATE)
         raise _not_implemented_error() from None
 
-    return _pipeline_from_template_response(pipeline, primitive_id, agent_count, edge_count)
+    return _pipeline_from_template_response(
+        pipeline,
+        primitive_id,
+        agent_count,
+        edge_count,
+        ready_to_run=bool(graph_nodes),
+    )
 
 
 @router.post(
@@ -2589,6 +3195,31 @@ class CollectionUninstallRequest(BaseModel):
     install_id: uuid.UUID
 
 
+class ReadinessRequirementResponse(BaseModel):
+    """One unmet runnability requirement (FAR-2838)."""
+
+    code: str
+    detail: str
+
+
+class LibraryReadinessResponse(BaseModel):
+    """Structured runnability verdict for an install (FAR-2838).
+
+    ``runnable`` mirrors the flat ``CollectionInstallResponse.runnable`` field;
+    ``unmet`` names every requirement still missing, so a caller can show the
+    operator what to do next instead of only that the pipeline cannot run.
+    """
+
+    runnable: bool
+    unmet: list[ReadinessRequirementResponse] = Field(default_factory=list)
+
+
+# Public route-module name requested by the library contract. The distinct
+# class name keeps the generated OpenAPI component namespace stable: the health
+# routes already publish a component named ``ReadinessResponse``.
+ReadinessResponse = LibraryReadinessResponse
+
+
 class CollectionInstallResponse(BaseModel):
     install_id: uuid.UUID
     collection_id: uuid.UUID
@@ -2601,6 +3232,7 @@ class CollectionInstallResponse(BaseModel):
     connector_checklist: list[dict[str, Any]] | None = None
     installed_entities: list[dict[str, Any]] | None = None
     runnable: bool = False
+    readiness: ReadinessResponse | None = None
     # FAR-759: cheap update-available surfacing (full delta on the
     # ``.../update`` endpoint).
     update_available: bool = False
@@ -2730,28 +3362,45 @@ class _InstallFacts:
     """The DB-derived facts every install response carries (FAR-1782)."""
 
     runnable: bool
+    readiness: Readiness
     update_available: bool
     available_version: str | None
+
+
+def _readiness_response(readiness: Readiness) -> ReadinessResponse:
+    """Render a runnability verdict for the wire (FAR-2838)."""
+    return ReadinessResponse(
+        runnable=readiness.runnable,
+        unmet=[ReadinessRequirementResponse(code=requirement.code, detail=requirement.detail) for requirement in readiness.unmet],
+    )
 
 
 async def _load_install_facts(session: AsyncSession, install: CollectionInstall) -> _InstallFacts:
     """Compute an install's runnability + update-availability facts.
 
-    FAR-1782: EVERY read behind these facts is org-RLS'd — ``compute_runnable``
-    touches ``model_backends`` and ``_update_info`` reads ``library_primitives``
-    — and the org GUC is set with ``set_config(..., is_local=true)``, i.e. it
-    expires with the transaction that set it. This helper therefore MUST be
-    called INSIDE the endpoint's ``async with session.begin():`` block, while
-    :func:`_set_rls_context` is live: a post-transaction call silently sees
-    zero rows on Postgres (``runnable`` always ``False``, ``update_available``
-    always ``None``) and never errors or logs. The response builder
-    (:func:`_install_response`) is pure precisely so it cannot re-introduce
-    that read.
+    FAR-1782: EVERY read behind these facts is org-RLS'd — ``compute_readiness``
+    touches ``model_backends`` and ``_update_info`` reads
+    ``library_primitives`` — and the org GUC is set with
+    ``set_config(..., is_local=true)``, i.e. it expires with the transaction
+    that set it. This helper therefore MUST be called INSIDE the endpoint's
+    ``async with session.begin():`` block, while :func:`_set_rls_context` is
+    live: a post-transaction call silently sees zero rows on Postgres
+    (``runnable`` always ``False``, ``update_available`` always ``None``) and
+    never errors or logs. The response builder (:func:`_install_response`) is
+    pure precisely so it cannot re-introduce that read.
+
+    FAR-2838: the structured ``readiness`` verdict is derived alongside the
+    flat ``runnable`` boolean. ``compute_readiness`` is read ONCE and
+    ``runnable`` is its own ``runnable`` field, so the not-runnable path does
+    not repeat the connector/model-backend reads (a runnable install has, by
+    definition, nothing unmet).
     """
-    runnable = await compute_runnable(session, install.install_id)
+    readiness = await compute_readiness(session, install.install_id)
+    runnable = readiness.runnable
     update_available, available_version = await _update_info(session, install)
     return _InstallFacts(
         runnable=runnable,
+        readiness=readiness,
         update_available=update_available,
         available_version=available_version,
     )
@@ -2784,6 +3433,7 @@ def _install_response(
         connector_checklist=install.connector_checklist,
         installed_entities=installed_entities,
         runnable=facts.runnable,
+        readiness=_readiness_response(facts.readiness),
         update_available=facts.update_available,
         available_version=facts.available_version,
         created_at=install.created_at,
@@ -2874,7 +3524,9 @@ async def install_collection_endpoint(
     pipeline.create (all resolve to 'operator' role).
     """
     org_id = _require_organisation_id(principal)
-    await _require_library_collection_flag(org_id)
+    # FAR-2839: deliberately NOT gated by ``library_collection``. That flag is
+    # AUTHORING-ONLY: a shipped, already-published collection must be
+    # installable on a default organisation, so install stays ungated.
     try:
         install, installed_entities, facts = await _install_collection_in_transaction(
             session,
@@ -2934,6 +3586,237 @@ async def install_collection_endpoint(
     return _install_response(install, installed_entities, facts)
 
 
+# ---------------------------------------------------------------------------
+# Onboarding: materialise the selected library item into a real pipeline
+# (FAR-2838)
+# ---------------------------------------------------------------------------
+
+
+class OnboardingPipelineRequest(BaseModel):
+    """The pipeline the onboarding wizard asks for."""
+
+    name: str = Field(..., min_length=1, max_length=255)
+    description: str | None = Field(default=None, max_length=2000)
+
+
+class OnboardingPipelineResponse(BaseModel):
+    """The materialised pipeline an onboarding install produced.
+
+    ``already_installed`` is True when the same primitive version was already
+    installed (the response then describes that install and nothing new was
+    created). ``readiness`` names every requirement still missing before the
+    pipeline can run.
+    """
+
+    pipeline_id: uuid.UUID
+    pipeline_name: str
+    primitive_id: uuid.UUID
+    bundle_version: str | None
+    already_installed: bool
+    installed_entities: list[dict[str, Any]]
+    readiness: ReadinessResponse
+    connector_checklist: list[dict[str, Any]] | None = None
+    warnings: list[str] = Field(default_factory=list)
+
+
+@dataclass(frozen=True)
+class _OnboardingInstall:
+    """Everything an onboarding response needs, derived inside the transaction."""
+
+    install: CollectionInstall
+    already_installed: bool
+    pipeline_id: uuid.UUID
+    pipeline_name: str
+    installed_entities: list[dict[str, Any]]
+    readiness: Readiness
+
+
+def _onboarding_pipeline_id(installed_entities: list[dict[str, Any]]) -> uuid.UUID:
+    """Return the pipeline entity id from an install's entity list, or raise 500.
+
+    The ``collection_install_entity`` child rows are written by the install
+    itself, so a missing pipeline row is a server-side defect (never caller
+    input) and answers 500 rather than blaming the request.
+    """
+    pipeline_entity = next((entity for entity in installed_entities if entity.get("entity_type") == "pipeline"), None)
+    if pipeline_entity is None:
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="Onboarding install recorded no pipeline entity; the materialised bundle produced no pipeline.",
+        )
+    # ``entity_id`` is a UUID column rendered as a string by
+    # ``_load_installed_entities``, so this parse cannot fail for a real row.
+    return uuid.UUID(str(pipeline_entity["entity_id"]))
+
+
+async def _install_onboarding_pipeline_in_transaction(
+    session: AsyncSession,
+    principal: TenantPrincipal,
+    org_id: uuid.UUID,
+    primitive_id: uuid.UUID,
+    req: OnboardingPipelineRequest,
+) -> _OnboardingInstall:
+    """Install the selected library item and derive its response facts in one transaction.
+
+    Same RLS rule as the collection install: every read (entity child rows,
+    readiness, the freshly created pipeline) happens INSIDE the org-scoped
+    transaction, because the org GUC is transaction-scoped and the fail-closed
+    RLS policies hide every row from a post-transaction read.
+    """
+    async with session.begin():
+        await _set_rls_context(session, principal)
+        # FAR-2839: a ``library_collection`` install is CONSUMPTION, so it is
+        # deliberately UNGATED for exactly the same reason the collection
+        # install / uninstall / update-preview / upgrade routes are: the
+        # onboarding wizard lists shipped collections as installable, and a
+        # default organisation must be able to materialise one into a real
+        # pipeline. ``pipeline_template`` and the legacy ``workflow`` are
+        # likewise ungated.
+        result = await install_library_item(
+            session,
+            org_id=org_id,
+            created_by=principal.account_id,
+            primitive_id=primitive_id,
+            pipeline_name=req.name,
+            pipeline_description=req.description,
+        )
+        install = result.install
+        installed_entities = await _load_installed_entities(session, install.install_id)
+        readiness = await compute_readiness(session, install.install_id)
+        pipeline_id = _onboarding_pipeline_id(installed_entities)
+        pipeline = await get_pipeline(session, pipeline_id, organisation_id=org_id)
+        if pipeline is None:
+            # MINOR 6: the pipeline entity behind this install can no longer be
+            # loaded as a live pipeline (it was soft-deleted). Reusing the
+            # install would hand back a dead pipeline id under a harmless-looking
+            # name fallback, so refuse it clearly instead.
+            raise CollectionInstallError("The installed pipeline for this bundle has been deleted; uninstall the collection and reinstall it")
+        # FAR-1515 MAJOR 4 parity with the collection install: the just
+        # materialised graph runs the same connector-team gate. A rolled-back
+        # install is the correct outcome for a team-private connector binding.
+        await _enforce_imported_connector_team_gate(
+            session,
+            org_id=org_id,
+            owner_team_id=None,
+            bindings=extract_connector_bindings(list(pipeline.graph_nodes_json or [])),
+        )
+    return _OnboardingInstall(
+        install=install,
+        already_installed=result.already_installed,
+        pipeline_id=pipeline_id,
+        pipeline_name=pipeline.name,
+        installed_entities=installed_entities,
+        readiness=readiness,
+    )
+
+
+@router.post(
+    "/{primitive_id}/onboarding-pipeline",
+    status_code=status.HTTP_201_CREATED,
+    responses={
+        status.HTTP_200_OK: {
+            "model": OnboardingPipelineResponse,
+            "description": "The same primitive version was already installed; nothing was created (``already_installed`` is true).",
+        }
+    },
+    dependencies=[Depends(audited("library_onboarding_pipeline_created", "library_primitive", principal_dep=get_current_tenant_user))],
+)
+@handle_db_errors("library.onboarding_pipeline_endpoint")
+async def onboarding_pipeline_endpoint(
+    primitive_id: uuid.UUID,
+    req: OnboardingPipelineRequest,
+    request: Request,
+    response: Response,
+    session: AsyncSession = Depends(get_db_session),
+    principal: TenantPrincipal = require_permission("pipeline.create"),
+) -> OnboardingPipelineResponse:
+    """Materialise a library item into a real, runnable pipeline (FAR-2838).
+
+    The onboarding wizard's "create my pipeline" step. Instead of POSTing a
+    name and description to the pipelines API (which produced an EMPTY
+    pipeline), it drives the existing library materialiser over the selected
+    item — a ``library_collection``, a ``pipeline_template`` or a legacy
+    ``workflow`` — so the first pipeline an operator gets has a real graph.
+
+    Idempotent per (organisation, item, version): a repeat call with the same
+    version answers 200 with ``already_installed`` and creates nothing; a
+    different installed version answers 422 directing the caller to the
+    collection upgrade flow.
+
+    A ``library_collection`` install is CONSUMPTION and is therefore ungated,
+    like the collection install / uninstall / update-preview / upgrade routes:
+    any shipped collection installs on a default organisation. A
+    ``pipeline_template`` or a legacy ``workflow`` is likewise ungated.
+    """
+    org_id = _require_organisation_id(principal)
+    try:
+        result = await _install_onboarding_pipeline_in_transaction(
+            session,
+            principal,
+            org_id,
+            primitive_id,
+            req,
+        )
+    except GitContentRefError as exc:
+        _log.warning("onboarding_pipeline_endpoint: unpinned git-content agent prompt rejected: %s", exc)
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail=str(exc),
+        ) from None
+    except CollectionNotPublishedError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=str(exc),
+        ) from None
+    except (PinResolutionError, CollectionInstallError) as exc:
+        # Includes the already-installed-version mismatch: the fix is the
+        # collection upgrade flow, not a silent second install.
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail=str(exc),
+        ) from None
+    except ValueError as exc:
+        # An invalid bundle rejected by ``materialize_import`` (unsupported
+        # format version, sandbox-only field on a non-sandbox node). The typed
+        # install errors have their own arms above; a pydantic ValidationError
+        # keeps the shared backstop's mapping.
+        if isinstance(exc, ValidationError):
+            raise
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail=str(exc),
+        ) from None
+    except IntegrityError:
+        _log.exception("library.onboarding_pipeline_endpoint")
+        raise _conflict_error() from None
+    except ProgrammingError:
+        _log.exception("library.onboarding_pipeline_endpoint")
+        raise _not_implemented_error() from None
+    except SQLAlchemyError as exc:
+        raise_session_contract_error(exc, "library.onboarding_pipeline_endpoint")
+        _log.exception("library.onboarding_pipeline_endpoint: SQLAlchemyError")
+        raise _unavailable_error() from None
+
+    if result.already_installed:
+        # MINOR 3: this request wrote nothing (the same version is already
+        # installed), so do not record a "created" success event. The audited
+        # dependency still records the attempt on a failure path.
+        request.state.audit_no_change = True
+        response.status_code = status.HTTP_200_OK
+
+    return OnboardingPipelineResponse(
+        pipeline_id=result.pipeline_id,
+        pipeline_name=result.pipeline_name,
+        primitive_id=primitive_id,
+        bundle_version=result.install.collection_version,
+        already_installed=result.already_installed,
+        installed_entities=result.installed_entities,
+        readiness=_readiness_response(result.readiness),
+        connector_checklist=result.install.connector_checklist,
+        warnings=list((result.install.resolved_manifest or {}).get("warnings") or []),
+    )
+
+
 @router.post(
     "/collections/{primitive_id}/uninstall",
     status_code=status.HTTP_200_OK,
@@ -2952,7 +3835,9 @@ async def uninstall_collection_endpoint(
     detached rather than deleted.
     """
     org_id = _require_organisation_id(principal)
-    await _require_library_collection_flag(org_id)
+    # FAR-2839: deliberately NOT gated by ``library_collection`` — removing an
+    # installed collection must work on a default organisation for the same
+    # reason install does (the flag gates AUTHORING a bespoke collection).
     try:
         async with session.begin():
             await _set_rls_context(session, principal)
@@ -3280,7 +4165,8 @@ async def get_collection_update_endpoint(
     operator-modified (preserved on upgrade).
     """
     org_id = _require_organisation_id(principal)
-    await _require_library_collection_flag(org_id)
+    # FAR-2839: the flag gates authoring, never consumption — a default org
+    # must be able to see that a newer published version of its install exists.
     try:
         async with session.begin():
             await _set_rls_context(session, principal)
@@ -3336,7 +4222,8 @@ async def upgrade_collection_endpoint(
     version row.
     """
     org_id = _require_organisation_id(principal)
-    await _require_library_collection_flag(org_id)
+    # FAR-2839: applying a newer published version is consumption, not
+    # authoring, so a default org can upgrade a collection it installed.
     try:
         async with session.begin():
             await _set_rls_context(session, principal)

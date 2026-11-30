@@ -40,7 +40,7 @@ const snapshotLockState = vi.hoisted(() => ({
 // snapshot-lock describe re-installs these in its own beforeEach because
 // earlier tests in this file replace `api.GET`/`api.POST` with one-off
 // implementations — its results must never depend on test order.
-const routeGet = vi.hoisted(() => (url: string): Promise<{ data?: unknown; error?: unknown }> => {
+const routeGet = vi.hoisted(() => (url: string): Promise<{ data?: unknown; error?: unknown; response?: { ok?: boolean; status?: number } }> => {
   // The snapshot-lock URL also contains `/pipelines/{pipeline_id}`, so this
   // branch must come first or it would be answered as pipeline detail.
   if (url.includes('/snapshot-lock')) {
@@ -76,6 +76,9 @@ const routeGet = vi.hoisted(() => (url: string): Promise<{ data?: unknown; error
   }
   if (url.includes('/api/v1/connectors')) {
     return Promise.resolve({ data: { items: [{ id: 'conn-1', name: 'Slack Dev', connector_type_id: 'slack' }] }, error: undefined })
+  }
+  if (url.includes('/api/v1/model-backends')) {
+    return Promise.resolve({ data: { items: [] }, error: undefined, response: { ok: true, status: 200 } })
   }
   if (url.includes('/pipelines/{pipeline_id}')) {
     return Promise.resolve({ data: { id: 'test-pipeline-id', name: 'Test Pipeline' }, error: undefined })
@@ -142,7 +145,7 @@ vi.mock('../lib/api/client', () => ({
     PUT: vi.fn().mockResolvedValue({ data: {}, error: undefined }),
     DELETE: vi.fn().mockResolvedValue({ data: {}, error: undefined }),
   },
-  getAccessToken: vi.fn().mockReturnValue('mock-token'),
+  getAccessToken: vi.fn().mockReturnValue(`h.${btoa(JSON.stringify({ org_role: 'operator' }))}.s`),
 }))
 
 import { api, getAccessToken } from '../lib/api/client'
@@ -161,6 +164,9 @@ const router = createRouter({
     { path: '/pipelines/:id/editor', name: 'pipeline-editor', component: PipelineEditorView },
     { path: '/runs/:id', name: 'run-detail', component: { template: '<div />' } },
     { path: '/library', name: 'library', component: { template: '<div />' } },
+    // FAR-2891: the editor links an operator to the model-backend page when a
+    // fresh org has none; the route must resolve for the rendered link.
+    { path: '/admin/model-backends', name: 'admin-model-backends', component: { template: '<div />' } },
   ],
 })
 
@@ -320,6 +326,333 @@ describe('PipelineEditorView', () => {
     await wrapper.find('[data-testid="pipeline-editor-scope-reset"]').trigger('click')
     await nextTick()
     expect(vm.selectedNodeData.capability_scope).toBeNull()
+  })
+
+  it('offers an agent picker for an unbound agent node and binds via the rendered Select (FAR-2872)', async () => {
+    router.push('/pipelines/test-pipeline-id/editor')
+    await router.isReady()
+    const wrapper = mountEditor()
+    await flushPromises()
+
+    const vm = wrapper.vm as any
+    // A node created from a library workflow whose sibling-agent slug did not
+    // resolve arrives with no agent bound.
+    vm.rawNodes = [
+      { id: 'node-1', node_type: 'agent', label: 'spec-implementer', description: '', position: { x: 0, y: 0 } },
+    ]
+    vm.flowNodes = [{ id: 'node-1', type: 'agent', data: { label: 'spec-implementer', description: '' } }]
+    vm.agents = [{ id: 'agent-9', name: 'Spec Implementer' }]
+    vm.onNodeClick({ node: { id: 'node-1' } })
+    await nextTick()
+
+    // The visible binding control replaces the silent "no agent" dead end.
+    const bindContainer = wrapper.find('#pipeline-editor-bind-agent')
+    expect(bindContainer.exists()).toBe(true)
+
+    // Drive the RENDERED control exactly as a user does: locate the shipped
+    // Select by its registered product-map test id, then emit its update event
+    // rather than calling the handler directly, so the template wiring is
+    // exercised too.
+    const bindSelect = wrapper
+      .findAllComponents({ name: 'Select' })
+      .find(component => component.attributes('data-testid') === 'pipeline-editor-bind-agent-select')
+    expect(bindSelect, 'expected the agent picker Select').toBeDefined()
+    expect(bindSelect!.props('disabled')).toBe(false)
+    bindSelect!.vm.$emit('update:modelValue', 'agent-9')
+    await nextTick()
+
+    expect(vm.rawNodes[0].agent_id).toBe('agent-9')
+    // Once bound, the picker is replaced by the agent detail block.
+    expect(wrapper.find('#pipeline-editor-bind-agent').exists()).toBe(false)
+
+    // The binding flows into the graph SAVE payload, not only local state.
+    await vm.saveGraph()
+    const savedNode = (vi.mocked(api.PUT).mock.calls[0][1] as any).body.nodes[0]
+    expect(savedNode.agent_id).toBe('agent-9')
+  })
+
+  it('does not let a run-only role fake a local agent binding (FAR-2872)', async () => {
+    // `runner` holds run.trigger but not pipeline.graph.update, so the editor's
+    // graph-write switch is read-only: the picker is disabled and a bind is a
+    // no-op that could never persist.
+    const operatorToken = getAccessToken()
+    vi.mocked(getAccessToken).mockReturnValue(`h.${btoa(JSON.stringify({ org_role: 'runner' }))}.s`)
+    try {
+      router.push('/pipelines/test-pipeline-id/editor')
+      await router.isReady()
+      const wrapper = mountEditor()
+      await flushPromises()
+
+      const vm = wrapper.vm as any
+      vm.rawNodes = [
+        { id: 'node-1', node_type: 'agent', label: 'spec-implementer', description: '', position: { x: 0, y: 0 } },
+      ]
+      vm.flowNodes = [{ id: 'node-1', type: 'agent', data: { label: 'spec-implementer', description: '' } }]
+      vm.agents = [{ id: 'agent-9', name: 'Spec Implementer' }]
+      vm.onNodeClick({ node: { id: 'node-1' } })
+      await nextTick()
+
+      const bindSelect = wrapper
+        .findAllComponents({ name: 'Select' })
+        .find(component => component.attributes('data-testid') === 'pipeline-editor-bind-agent-select')
+      expect(bindSelect, 'expected the agent picker Select').toBeDefined()
+      expect(bindSelect!.props('disabled')).toBe(true)
+
+      vm.bindAgentToSelectedNode('agent-9')
+      await nextTick()
+      expect(vm.rawNodes[0].agent_id).toBeUndefined()
+    } finally {
+      // Hand the operator token back to `getAccessToken` for the tests that
+      // follow in this file (clearAllMocks keeps the implementation).
+      vi.mocked(getAccessToken).mockReturnValue(operatorToken)
+    }
+  })
+
+  it('does not require an agent for a sandbox_agent node (FAR-2872)', async () => {
+    router.push('/pipelines/test-pipeline-id/editor')
+    await router.isReady()
+    const wrapper = mountEditor()
+    await flushPromises()
+
+    const vm = wrapper.vm as any
+    // A sandbox node is valid without an agent: it requires a template_id.
+    vm.rawNodes = [
+      {
+        id: 'node-1',
+        node_type: 'sandbox_agent',
+        template_id: 'opencode',
+        label: 'Sandbox',
+        description: '',
+        position: { x: 0, y: 0 },
+      },
+    ]
+    vm.flowNodes = [{ id: 'node-1', type: 'agent', data: { label: 'Sandbox', description: '' } }]
+    vm.onNodeClick({ node: { id: 'node-1' } })
+    await nextTick()
+
+    // The agent picker is for `agent` nodes only.
+    expect(wrapper.find('#pipeline-editor-bind-agent').exists()).toBe(false)
+    // And the run refusal never names a valid sandbox node as missing an agent.
+    expect(vm.unboundAgentNodeLabels()).toEqual([])
+  })
+
+  it('translates the missing-agent save failure into plain language, never a raw schema string (FAR-2872)', async () => {
+    router.push('/pipelines/test-pipeline-id/editor')
+    await router.isReady()
+    const wrapper = mountEditor()
+    await flushPromises()
+
+    const vm = wrapper.vm as any
+    vm.rawNodes = [
+      { id: 'node-1', node_type: 'agent', label: 'spec-implementer', description: '', position: { x: 0, y: 0 } },
+    ]
+    vm.flowNodes = [{ id: 'node-1', type: 'agent', data: { label: 'spec-implementer', description: '' } }]
+    vm.pipeline = { id: 'test-pipeline-id', name: 'Simplest Workflow' }
+    vm.runPrompt = 'implement the spec'
+    // A normal org HAS a model backend; the prerequisite guidance is the
+    // no-backend branch, covered by its own spec.
+    vm.modelBackends = [{ id: 'mb-1', display_name: 'Test Backend', provider: 'openai' }]
+    // The graph write is refused exactly as the backend refuses an unbound
+    // agent node.
+    ;(api.PUT as ReturnType<typeof vi.fn>).mockResolvedValueOnce({
+      data: undefined,
+      error: { detail: 'body.nodes.0: Value error, Agent nodes require an agent' },
+    })
+
+    await vm.triggerRun()
+    await nextTick()
+
+    expect(vm.runError).toBeTruthy()
+    // Names the offending node and explains the fix.
+    expect(vm.runError).toContain('spec-implementer')
+    // One node selects the singular branch: singular verb AND singular noun.
+    expect(vm.runError).toContain('has no agent')
+    expect(vm.runError).toContain('on the node, then run again')
+    // Never the raw backend schema message.
+    expect(vm.runError).not.toContain('body.nodes.0')
+    expect(vm.runError).not.toContain('require an agent')
+    // The model-backend link is not offered: one is configured.
+    expect(vm.runErrorNeedsModelBackend).toBe(false)
+    expect(wrapper.find('#pipeline-editor-run-model-backends-link').exists()).toBe(false)
+  })
+
+  it('pluralises the missing-agent refusal when several nodes are unbound (FAR-2872)', async () => {
+    router.push('/pipelines/test-pipeline-id/editor')
+    await router.isReady()
+    const wrapper = mountEditor()
+    await flushPromises()
+
+    const vm = wrapper.vm as any
+    // Two unbound `agent` nodes: the count argument must select the plural
+    // branch, so both the verb ("have") and the noun ("nodes") change.
+    vm.rawNodes = [
+      { id: 'node-1', node_type: 'agent', label: 'spec-implementer', description: '', position: { x: 0, y: 0 } },
+      { id: 'node-2', node_type: 'agent', label: 'spec-reviewer', description: '', position: { x: 0, y: 0 } },
+    ]
+    vm.flowNodes = [
+      { id: 'node-1', type: 'agent', data: { label: 'spec-implementer', description: '' } },
+      { id: 'node-2', type: 'agent', data: { label: 'spec-reviewer', description: '' } },
+    ]
+    vm.pipeline = { id: 'test-pipeline-id', name: 'Simplest Workflow' }
+    vm.runPrompt = 'implement the spec'
+    vm.modelBackends = [{ id: 'mb-1', display_name: 'Test Backend', provider: 'openai' }]
+    ;(api.PUT as ReturnType<typeof vi.fn>).mockResolvedValueOnce({
+      data: undefined,
+      error: { detail: 'body.nodes.0: Value error, Agent nodes require an agent' },
+    })
+
+    await vm.triggerRun()
+    await nextTick()
+
+    expect(vm.runError).toBeTruthy()
+    // Both offending nodes are named.
+    expect(vm.runError).toContain('spec-implementer')
+    expect(vm.runError).toContain('spec-reviewer')
+    // Multiple nodes select the plural branch: plural verb AND plural noun.
+    expect(vm.runError).toContain('have no agent')
+    expect(vm.runError).toContain('on the nodes, then run again')
+    // The singular phrasing must NOT be used. Which assertion catches which
+    // regression matters: vue-i18n 11 falls back to the SINGULAR branch when
+    // `count` is omitted (no pipe is left in the output), so it is the plural
+    // `toContain('have no agent')` above that fails if `count` regresses. The
+    // pipe guard below only catches a raw, unformatted message (both branches
+    // still joined); it cannot catch a missing `count`.
+    expect(vm.runError).not.toContain('has no agent')
+    expect(vm.runError).not.toContain(' | ')
+    // Never the raw backend schema message.
+    expect(vm.runError).not.toContain('body.nodes.0')
+    expect(vm.runError).not.toContain('require an agent')
+  })
+
+  it('claims the model-backend prerequisite on an empty picker only when a backend was observed absent (FAR-2891)', async () => {
+    router.push('/pipelines/test-pipeline-id/editor')
+    await router.isReady()
+    const wrapper = mountEditor()
+    await flushPromises()
+
+    const vm = wrapper.vm as any
+    vm.rawNodes = [
+      { id: 'node-1', node_type: 'agent', label: 'spec-implementer', description: '', position: { x: 0, y: 0 } },
+    ]
+    vm.flowNodes = [{ id: 'node-1', type: 'agent', data: { label: 'spec-implementer', description: '' } }]
+    vm.agents = []
+    const apiGet = api.GET as ReturnType<typeof vi.fn>
+    const defaultGet = apiGet.getMockImplementation() as (url: string) => Promise<unknown>
+
+    // 1. A FAILED model-backend read leaves the list empty but must not claim
+    // the prerequisite. openapi-fetch resolves 4xx/5xx with `{ error }` (it does
+    // NOT throw), so this drives the real loader with an error response rather
+    // than flipping the flag by hand: an empty list from a failed request is
+    // not an observation that the org has none.
+    apiGet.mockImplementation((url: string) => {
+      if (String(url).includes('/api/v1/model-backends')) {
+        return Promise.resolve({ data: undefined, error: { detail: 'boom' }, response: { ok: false, status: 500 } })
+      }
+      return defaultGet(String(url))
+    })
+    await vm.loadCatalog()
+    await nextTick()
+    expect(vm.modelBackendsLoaded).toBe(false)
+    expect(vm.modelBackends).toEqual([])
+    vm.onNodeClick({ node: { id: 'node-1' } })
+    await nextTick()
+    expect(wrapper.find('#pipeline-editor-bind-agent-no-model-backend').exists()).toBe(false)
+
+    // 1b. A 401 teardown resolves with neither `error` nor `response`; that is
+    // still not an observation, so the flag must stay false.
+    apiGet.mockImplementation((url: string) => {
+      if (String(url).includes('/api/v1/model-backends')) {
+        return Promise.resolve({ data: undefined, error: undefined, response: undefined })
+      }
+      return defaultGet(String(url))
+    })
+    await vm.loadCatalog()
+    await nextTick()
+    expect(vm.modelBackendsLoaded).toBe(false)
+    expect(vm.modelBackends).toEqual([])
+
+    // 2. The model-backend read SUCCEEDS and returns nothing: a fresh org.
+    apiGet.mockImplementation(defaultGet)
+    await vm.loadCatalog()
+    await nextTick()
+    expect(vm.modelBackendsLoaded).toBe(true)
+    expect(vm.modelBackends).toEqual([])
+    vm.onNodeClick({ node: { id: 'node-1' } })
+    await nextTick()
+
+    const notice = wrapper.find('#pipeline-editor-bind-agent-no-model-backend')
+    expect(notice.exists()).toBe(true)
+    expect(notice.text()).toContain('No model backend is configured')
+    // The notice points at the page that fixes it.
+    const link = wrapper.find('#pipeline-editor-bind-agent-model-backends-link')
+    expect(link.exists()).toBe(true)
+    expect(link.attributes('href')).toBe('/admin/model-backends')
+    // The link carries a data-testid registered in the product map.
+    expect(link.attributes('data-testid')).toBe('pipeline-editor-bind-agent-model-backends-link')
+    // The picker stays available: an org may have agents without a backend.
+    expect(
+      wrapper
+        .findAllComponents({ name: 'Select' })
+        .find(component => component.attributes('data-testid') === 'pipeline-editor-bind-agent-select'),
+    ).toBeDefined()
+
+    // 3. A backend present means a normal org: no prerequisite claim.
+    vm.modelBackends = [{ id: 'mb-1', display_name: 'Test Backend', provider: 'openai' }]
+    await nextTick()
+    expect(wrapper.find('#pipeline-editor-bind-agent-no-model-backend').exists()).toBe(false)
+    wrapper.unmount()
+  })
+
+  it('names the model-backend prerequisite and links to the page when a run is refused with none configured (FAR-2891)', async () => {
+    router.push('/pipelines/test-pipeline-id/editor')
+    await router.isReady()
+    const wrapper = mountEditor()
+    await flushPromises()
+
+    const vm = wrapper.vm as any
+    vm.rawNodes = [
+      { id: 'node-1', node_type: 'agent', label: 'spec-implementer', description: '', position: { x: 0, y: 0 } },
+    ]
+    vm.flowNodes = [{ id: 'node-1', type: 'agent', data: { label: 'spec-implementer', description: '' } }]
+    vm.pipeline = { id: 'test-pipeline-id', name: 'Simplest Workflow' }
+    vm.modelBackendsLoaded = true
+    vm.modelBackends = []
+    ;(api.PUT as ReturnType<typeof vi.fn>).mockResolvedValueOnce({
+      data: undefined,
+      error: { detail: 'body.nodes.0: Value error, Agent nodes require an agent' },
+    })
+
+    // The refusal renders inside the run dialog, so open it first (a direct
+    // triggerRun call does not mount the dialog by itself). Open BEFORE seeding
+    // the prompt: opening resets the prompt field.
+    vm.openRunDialog()
+    await nextTick()
+    vm.runPrompt = 'implement the spec'
+    await vm.triggerRun()
+    await nextTick()
+
+    expect(vm.runError).toBeTruthy()
+    // The refusal names both the missing agent and the missing prerequisite.
+    expect(vm.runError).toContain('spec-implementer')
+    expect(vm.runError).toContain('no model backend is configured')
+    expect(vm.runErrorNeedsModelBackend).toBe(true)
+    // And the rendered alert offers the page that fixes it.
+    const link = wrapper.find('#pipeline-editor-run-model-backends-link')
+    expect(link.exists()).toBe(true)
+    expect(link.attributes('href')).toBe('/admin/model-backends')
+    expect(link.attributes('data-testid')).toBe('pipeline-editor-run-model-backends-link')
+    // Never the raw backend schema message.
+    expect(vm.runError).not.toContain('body.nodes.0')
+    expect(vm.runError).not.toContain('require an agent')
+
+    // Binding a different agent clears the refusal AND its prerequisite link.
+    vm.agents = [{ id: 'agent-9', name: 'Spec Implementer' }]
+    vm.onNodeClick({ node: { id: 'node-1' } })
+    await nextTick()
+    vm.bindAgentToSelectedNode('agent-9')
+    await nextTick()
+    expect(vm.runError).toBeNull()
+    expect(vm.runErrorNeedsModelBackend).toBe(false)
   })
 
   it('offers only the backend-supported retry policy events and filters unknown values', async () => {
@@ -3949,12 +4282,12 @@ describe('PipelineEditorView - system-admin snapshot lock (FAR-1287)', () => {
     // depend on test order.
     ;(api.GET as ReturnType<typeof vi.fn>).mockImplementation(routeGet)
     ;(api.POST as ReturnType<typeof vi.fn>).mockImplementation(routePost)
-    vi.mocked(getAccessToken).mockReturnValue('mock-token')
+    vi.mocked(getAccessToken).mockReturnValue(`h.${btoa(JSON.stringify({ org_role: 'operator' }))}.s`)
     snapshotLockState.reset()
   })
 
   afterEach(() => {
-    vi.mocked(getAccessToken).mockReturnValue('mock-token')
+    vi.mocked(getAccessToken).mockReturnValue(`h.${btoa(JSON.stringify({ org_role: 'operator' }))}.s`)
   })
 
   it('renders nothing for the snapshot lock when the caller is not a system admin', async () => {

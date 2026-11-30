@@ -455,3 +455,16 @@ class TestStackingBaseDate:
     def test_a_naive_base_date_is_rejected_rather_than_assumed_utc(self) -> None:
         with pytest.raises(LicenseSigningError, match="timezone-aware"):
             build_team_payload("Acme", expires_from=datetime(2026, 6, 15, 12, 0, 0))
+
+
+@pytest.mark.parametrize(
+    ("starts_at", "period_end"),
+    [
+        (None, datetime(2028, 1, 1, tzinfo=UTC)),
+        (datetime(2027, 1, 1, tzinfo=UTC), datetime(2028, 1, 1)),
+        (datetime(2027, 1, 1, tzinfo=UTC), datetime(2027, 1, 1, tzinfo=UTC)),
+    ],
+)
+def test_an_unusable_period_end_is_refused(starts_at: datetime | None, period_end: datetime) -> None:
+    with pytest.raises(LicenseSigningError, match="period_end"):
+        build_team_payload("Acme", starts_at=starts_at, period_end=period_end)

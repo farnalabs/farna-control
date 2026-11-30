@@ -34,6 +34,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from farna.api.constants import MSG_INTERNAL_SERVER_ERROR
 from farna.api.db_error_handling import handle_db_errors, raise_session_contract_error
 from farna.api.dependencies import get_db_session, require_system_permission
+from farna.api.pagination_params import validate_page
 from farna.auth.jwt import AuthenticatedPrincipal
 from farna.db.crud.system_audit_event import (
     LIST_DEFAULT_PAGE_SIZE,
@@ -124,6 +125,7 @@ async def admin_list_system_audit_events(
     System-admin only: these records span every organisation, including ones
     that no longer exist, so an org-role gate would leak cross-org history.
     """
+    validate_page(page)
     try:
         async with session.begin():
             events, total = await list_system_audit_events(

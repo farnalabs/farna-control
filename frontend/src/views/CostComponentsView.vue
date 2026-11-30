@@ -79,13 +79,14 @@
             <code class="rounded bg-muted px-1.5 py-0.5 font-mono text-xs">{{ (row as any).report_key || '—' }}</code>
           </template>
           <template #cell-enabled="{ row }">
-            <label class="relative inline-flex cursor-pointer items-center" :data-testid="'cost-components-toggle-' + (row as any).id">
-              <input
-                type="checkbox"
+            <label :for="'cost-components-toggle-input-' + (row as any).id" class="relative inline-flex cursor-pointer items-center" :data-testid="'cost-components-toggle-' + (row as any).id">
+              <Checkbox
+                bare
+                :id="'cost-components-toggle-input-' + (row as any).id"
                 class="peer sr-only"
                 :aria-label="$t('views.CostComponentsView.enabled') + ': ' + (row as any).display_name"
-                :checked="(row as any).enabled"
-                @change="toggleEnabled(row as any)"
+                :model-value="(row as any).enabled"
+                @update:model-value="toggleEnabled(row as any)"
               />
               <div class="peer h-6 w-11 rounded-full bg-muted-foreground/30 after:absolute after:start-[2px] after:top-[2px] after:h-5 after:w-5 after:rounded-full after:border after:border-muted after:bg-background after:transition-all peer-checked:bg-primary peer-checked:after:translate-x-full peer-focus-visible:outline-none peer-focus-visible:ring-2 peer-focus-visible:ring-ring peer-focus-visible:ring-offset-2 peer-focus-visible:ring-offset-background" />
             </label>
@@ -122,16 +123,17 @@
 
             <div>
               <span class="mb-1.5 block text-xs font-medium text-muted-foreground">{{ $t('views.CostComponentsView.kind') }}</span>
-              <div class="flex gap-4">
-                <label class="flex items-center gap-2 text-sm" data-testid="cost-components-kind-calculated">
-                  <input type="radio" value="calculated" v-model="form.kind" class="h-4 w-4 rounded-full border-muted-foreground" />
-                  {{ $t('views.CostComponentsView.calculated') }}
-                </label>
-                <label class="flex items-center gap-2 text-sm" data-testid="cost-components-kind-self-reported">
-                  <input type="radio" value="self_reported" v-model="form.kind" class="h-4 w-4 rounded-full border-muted-foreground" />
-                  {{ $t('views.CostComponentsView.self_reported') }}
-                </label>
-              </div>
+              <RadioGroup
+                v-model="form.kind"
+                class="flex gap-4"
+                option-class="flex items-center gap-2 text-sm"
+                control-class="h-4 w-4 rounded-full border-muted-foreground"
+                :aria-label="$t('views.CostComponentsView.kind')"
+                :options="[
+                  { value: 'calculated', label: $t('views.CostComponentsView.calculated'), testid: 'cost-components-kind-calculated' },
+                  { value: 'self_reported', label: $t('views.CostComponentsView.self_reported'), testid: 'cost-components-kind-self-reported' },
+                ]"
+              />
               <p class="mt-1 text-xs text-muted-foreground">{{ kindHint }}</p>
             </div>
 
@@ -202,8 +204,8 @@
               <p class="mt-1 text-xs text-muted-foreground">{{ $t('views.CostComponentsView.a_dead_report_key_wastes_a_cap_slot') }}</p>
             </div>
 
-            <label class="flex items-center gap-2 text-sm" data-testid="cost-components-enabled">
-              <input type="checkbox" v-model="form.enabled" class="h-4 w-4 rounded border-muted-foreground" />
+            <label for="cost-components-enabled-input" class="flex items-center gap-2 text-sm" data-testid="cost-components-enabled">
+              <Checkbox bare id="cost-components-enabled-input" v-model="form.enabled" class="h-4 w-4 rounded border-muted-foreground" />
               {{ $t('views.CostComponentsView.enabled') }}
             </label>
           </form>
@@ -247,6 +249,8 @@ import TableActions from '../components/shared/TableActions.vue'
 import Button from 'primevue/button'
 import InputText from 'primevue/inputtext'
 import { DataTable } from '../components/ui/data-table'
+import Checkbox from '../components/ui/Checkbox.vue'
+import RadioGroup from '../components/ui/RadioGroup.vue'
 import Select from '../components/shared/AppSelect.vue'
 import { formatMoney } from '../lib/money'
 import { useOrgCurrency } from '../composables/useOrgCurrency'

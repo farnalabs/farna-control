@@ -27,6 +27,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from farna.api.constants import MSG_DATABASE_ERROR_OCCURRED_PLEASE, MSG_RUN_NOT_FOUND
 from farna.api.db_error_handling import handle_db_errors, raise_session_contract_error
 from farna.api.dependencies import get_db_session, require_permission
+from farna.api.pagination_params import validate_page
 from farna.api.routes.evals import _PERMISSION_GATE_CREATE, _require_gate_action_permission
 from farna.api.routes.runs import pipeline_not_runnable_http
 from farna.api.run_scope import load_run_in_scope
@@ -258,6 +259,7 @@ async def list_feedback(
     page_size: Annotated[int, Query(ge=1, le=100)] = 20,
     principal: TenantPrincipal = require_permission(_CODE_FEEDBACK_LIST),
 ) -> dict[str, Any]:
+    validate_page(page)
     try:
         async with session.begin():
             await set_rls_org(session, principal.organisation_id)
@@ -318,6 +320,7 @@ async def list_feedback_inbox(
     page_size: Annotated[int, Query(ge=1, le=100)] = 20,
     principal: TenantPrincipal = require_permission(_CODE_FEEDBACK_LIST),
 ) -> dict[str, Any]:
+    validate_page(page)
     date_from_dt = _parse_optional_iso(date_from, "date_from")
     date_to_dt = _parse_optional_iso(date_to, "date_to")
 
@@ -425,6 +428,7 @@ async def list_eval_proposals(
     page_size: Annotated[int, Query(ge=1, le=100)] = 20,
     principal: TenantPrincipal = require_permission(_CODE_FEEDBACK_LIST),
 ) -> dict[str, Any]:
+    validate_page(page)
     try:
         async with session.begin():
             await set_rls_org(session, principal.organisation_id)

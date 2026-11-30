@@ -2,6 +2,7 @@
 import { computed, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { asRejectDisposition, type RejectDisposition } from '../utils/rejectDisposition'
+import Disclosure from './ui/Disclosure.vue'
 
 const props = defineProps<{
   /** The gate config's human description (null for legacy gates → muted fallback). */
@@ -196,69 +197,70 @@ const hasDetails = computed(
       {{ consequenceSummary }}
     </p>
     <template v-if="hasDetails">
-      <button
-        type="button"
-        data-testid="hitl-briefing-toggle"
+      <Disclosure
+        :open="showDetails"
         class="mt-2 inline-flex items-center gap-1 rounded-md px-1 py-0.5 text-xs font-medium text-primary-text hover:bg-primary/10"
-        :aria-expanded="showDetails ? 'true' : 'false'"
-        @click="showDetails = !showDetails"
+        data-testid="hitl-briefing-toggle"
+        @update:open="showDetails = $event"
       >
-        {{ showDetails ? $t('components.HitlBriefing.hide_details') : $t('components.HitlBriefing.show_details') }}
-      </button>
-      <dl v-if="showDetails" data-testid="hitl-briefing-details" class="mt-2 space-y-2 text-sm">
-        <div v-if="trigger" class="flex justify-between gap-3">
-          <dt class="flex-shrink-0 text-muted-foreground">{{ $t('components.HitlBriefing.trigger') }}</dt>
-          <dd class="text-right">{{ trigger }}</dd>
-        </div>
-        <div v-if="pipelineName" class="flex justify-between gap-3">
-          <dt class="flex-shrink-0 text-muted-foreground">{{ $t('components.HitlBriefing.pipeline') }}</dt>
-          <dd class="text-right">{{ pipelineName }}</dd>
-        </div>
-        <div v-if="sourceNode" class="flex justify-between gap-3">
-          <dt class="flex-shrink-0 text-muted-foreground">{{ $t('components.HitlBriefing.source_node') }}</dt>
-          <dd class="text-right font-mono text-xs">{{ sourceNode }}</dd>
-        </div>
-        <div v-if="condition" class="flex justify-between gap-3">
-          <dt class="flex-shrink-0 text-muted-foreground">{{ $t('components.HitlBriefing.condition') }}</dt>
-          <dd class="break-all text-right font-mono text-xs">{{ condition }}</dd>
-        </div>
-        <!-- FAR-688: PRIMARY evidence — the value the condition matched at fire
-             time, above the supplementary artifact excerpts. When the snapshot
-             condition row is absent (unresolvable config), the payload's own
-             expression is still shown — the builder guarantees it carries the
-             best-known expression. -->
-        <div v-if="conditionResult" class="rounded bg-background p-2" data-testid="hitl-briefing-condition-result">
-          <dt class="text-muted-foreground">{{ $t('components.HitlBriefing.condition_evaluated') }}</dt>
-          <dd
-            v-if="!condition"
-            data-testid="hitl-briefing-condition-result-expression"
-            class="break-all font-mono text-xs text-muted-foreground"
-          >
-            {{ conditionResult.expression }}
-          </dd>
-          <dd class="mt-1 break-all font-mono text-xs text-foreground">
-            {{ conditionResult.value }}
-          </dd>
-        </div>
-        <div v-if="reason" class="flex justify-between gap-3">
-          <dt class="flex-shrink-0 text-muted-foreground">{{ $t('components.HitlBriefing.reason') }}</dt>
-          <dd class="text-right">{{ reason }}</dd>
-        </div>
-        <div v-if="artifacts.length > 0" class="space-y-1">
-          <dt class="text-muted-foreground">{{ $t('components.HitlBriefing.artifacts') }}</dt>
-          <dd
-            v-for="(artifact, index) in artifacts"
-            :key="`${artifact.node_id}-${index}`"
-            class="rounded bg-background p-2"
-          >
-            <span class="font-mono text-xs text-muted-foreground">{{ artifact.node_id }}</span>
-            <pre class="mt-1 overflow-x-auto whitespace-pre-wrap break-all font-mono text-xs text-foreground">{{ artifact.summary }}</pre>
-          </dd>
-        </div>
-        <div v-else-if="ctx" class="text-xs italic text-muted-foreground">
-          {{ $t('components.HitlBriefing.artifacts_empty') }}
-        </div>
-      </dl>
+        <template #trigger>
+          {{ showDetails ? $t('components.HitlBriefing.hide_details') : $t('components.HitlBriefing.show_details') }}
+        </template>
+        <dl data-testid="hitl-briefing-details" class="mt-2 space-y-2 text-sm">
+          <div v-if="trigger" class="flex justify-between gap-3">
+            <dt class="flex-shrink-0 text-muted-foreground">{{ $t('components.HitlBriefing.trigger') }}</dt>
+            <dd class="text-right">{{ trigger }}</dd>
+          </div>
+          <div v-if="pipelineName" class="flex justify-between gap-3">
+            <dt class="flex-shrink-0 text-muted-foreground">{{ $t('components.HitlBriefing.pipeline') }}</dt>
+            <dd class="text-right">{{ pipelineName }}</dd>
+          </div>
+          <div v-if="sourceNode" class="flex justify-between gap-3">
+            <dt class="flex-shrink-0 text-muted-foreground">{{ $t('components.HitlBriefing.source_node') }}</dt>
+            <dd class="text-right font-mono text-xs">{{ sourceNode }}</dd>
+          </div>
+          <div v-if="condition" class="flex justify-between gap-3">
+            <dt class="flex-shrink-0 text-muted-foreground">{{ $t('components.HitlBriefing.condition') }}</dt>
+            <dd class="break-all text-right font-mono text-xs">{{ condition }}</dd>
+          </div>
+          <!-- FAR-688: PRIMARY evidence — the value the condition matched at fire
+               time, above the supplementary artifact excerpts. When the snapshot
+               condition row is absent (unresolvable config), the payload's own
+               expression is still shown — the builder guarantees it carries the
+               best-known expression. -->
+          <div v-if="conditionResult" class="rounded bg-background p-2" data-testid="hitl-briefing-condition-result">
+            <dt class="text-muted-foreground">{{ $t('components.HitlBriefing.condition_evaluated') }}</dt>
+            <dd
+              v-if="!condition"
+              data-testid="hitl-briefing-condition-result-expression"
+              class="break-all font-mono text-xs text-muted-foreground"
+            >
+              {{ conditionResult.expression }}
+            </dd>
+            <dd class="mt-1 break-all font-mono text-xs text-foreground">
+              {{ conditionResult.value }}
+            </dd>
+          </div>
+          <div v-if="reason" class="flex justify-between gap-3">
+            <dt class="flex-shrink-0 text-muted-foreground">{{ $t('components.HitlBriefing.reason') }}</dt>
+            <dd class="text-right">{{ reason }}</dd>
+          </div>
+          <div v-if="artifacts.length > 0" class="space-y-1">
+            <dt class="text-muted-foreground">{{ $t('components.HitlBriefing.artifacts') }}</dt>
+            <dd
+              v-for="(artifact, index) in artifacts"
+              :key="`${artifact.node_id}-${index}`"
+              class="rounded bg-background p-2"
+            >
+              <span class="font-mono text-xs text-muted-foreground">{{ artifact.node_id }}</span>
+              <pre class="mt-1 overflow-x-auto whitespace-pre-wrap break-all font-mono text-xs text-foreground">{{ artifact.summary }}</pre>
+            </dd>
+          </div>
+          <div v-else-if="ctx" class="text-xs italic text-muted-foreground">
+            {{ $t('components.HitlBriefing.artifacts_empty') }}
+          </div>
+        </dl>
+      </Disclosure>
     </template>
   </section>
 </template>

@@ -2,15 +2,14 @@
   <div class="page-narrow space-y-6" data-testid="evidence-index-page">
     <PageHeader :title="$t('views.EvidenceIndexView.title')" :subtitle="$t('views.EvidenceIndexView.subtitle')">
       <template #right>
-        <button
-          type="button"
+        <Button variant="secondary"
           class="rounded-lg border border-input bg-background px-4 py-2 text-sm font-medium hover:bg-muted disabled:opacity-50"
           data-testid="evidence-index-refresh"
           :disabled="store.isLoading"
           @click="store.fetchIndex"
         >
           {{ store.isLoading ? $t('views.EvidenceIndexView.refreshing') : $t('views.EvidenceIndexView.refresh') }}
-        </button>
+        </Button>
       </template>
     </PageHeader>
 
@@ -57,6 +56,7 @@ import EmptyState from '../components/shared/EmptyState.vue'
 import ErrorAlert from '../components/shared/ErrorAlert.vue'
 import Notice from '../components/shared/Notice.vue'
 import StatCard from '../components/ui/StatCard.vue'
+import Button from '../components/ui/Button.vue'
 import DataCard from '../components/ui/DataCard.vue'
 import { useEvidenceStore } from '../stores/evidence'
 
