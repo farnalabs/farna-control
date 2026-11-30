@@ -161,24 +161,34 @@ def _assert_gate_write_scope(permission: str) -> None:
         raise MCPAuthorizationError(f"Permission '{permission}' is not granted to this credential")
 
 
-def _assert_gate_transition_scope(current_action: str | None, new_action: str, reason: str | None) -> str | None:
-    """Enforce the transition-specific gate permission and normalize its reason."""
-    if new_action not in {"warn", "block"}:
-        raise MCPAuthorizationError("PolicyGate action must be 'warn' or 'block'")
-    if current_action == new_action or current_action is None:
-        if current_action is None and new_action == "block":
-            _assert_gate_write_scope("gate.enforcement.raise")
-        return (reason or "").strip() or None
+def _normalize_gate_reason(reason: str | None) -> str | None:
+    """Strip a gate-change reason; a blank reason becomes ``None``."""
+    return (reason or "").strip() or None
+
+
+def _apply_gate_transition(current_action: str, new_action: str, reason: str | None) -> str | None:
+    """Apply a change between two distinct, non-null PolicyGate actions."""
     if current_action == "warn" and new_action == "block":
         _assert_gate_write_scope("gate.enforcement.raise")
-        return (reason or "").strip() or None
+        return _normalize_gate_reason(reason)
     if current_action == "block" and new_action == "warn":
         _assert_gate_write_scope("gate.enforcement.weaken")
-        normalized = (reason or "").strip()
+        normalized = _normalize_gate_reason(reason)
         if not normalized:
             raise MCPAuthorizationError("A non-blank reason is required when weakening a policy gate")
         return normalized
     raise MCPAuthorizationError("Unsupported PolicyGate action transition")
+
+
+def _assert_gate_transition_scope(current_action: str | None, new_action: str, reason: str | None) -> str | None:
+    """Enforce the transition-specific gate permission and normalize its reason."""
+    if new_action not in {"warn", "block"}:
+        raise MCPAuthorizationError("PolicyGate action must be 'warn' or 'block'")
+    if current_action is None or current_action == new_action:
+        if current_action is None and new_action == "block":
+            _assert_gate_write_scope("gate.enforcement.raise")
+        return _normalize_gate_reason(reason)
+    return _apply_gate_transition(current_action, new_action, reason)
 
 
 def _assert_eval_definition_write_scope(action: str, minimum_role: str) -> None:
@@ -430,6 +440,175 @@ def _collect_eval_definition_updates(
     return updates
 
 
+async def _load_current_gate(s: AsyncSession, org_id: uuid.UUID, eval_id: uuid.UUID) -> Any:
+    """Load the live ``PolicyGate`` bound to an eval; ``None`` when absent."""
+    from farna.db.models.policy_gate import PolicyGate as PolicyGateModel
+
+    gate_result = await s.execute(
+        select(PolicyGateModel).where(
+            PolicyGateModel.eval_id == eval_id,
+            PolicyGateModel.organisation_id == org_id,
+            PolicyGateModel.deleted_at.is_(None),
+        )
+    )
+    return gate_result.scalar_one_or_none()
+
+
+def _stamp_gate_transition(
+    current_gate: Any,
+    previous_action: str,
+    new_action: str,
+    reason: str | None,
+) -> None:
+    """Record a gate action change on the live gate's pre-version payload."""
+    if current_gate is None or reason is None:
+        return
+    current_gate.pre_version_raw = {
+        **(current_gate.pre_version_raw or {}),
+        "previous_action": previous_action,
+        "new_action": new_action,
+        "reason": reason,
+    }
+
+
+def _resolve_gate_update(
+    current_gate: Any,
+    effective_node_id: uuid.UUID | None,
+    failure_behaviour: str | None,
+    reason: str | None,
+) -> tuple[str, str]:
+    """Authorise an eval edit's PolicyGate change and pick the values to persist.
+
+    Returns ``(requested_failure_behaviour, current_evaluation_mode)``; a
+    requested gate change is recorded on the live gate before it is written.
+    """
+    if current_gate is not None:
+        _assert_gate_write_scope("gate.edit")
+    elif effective_node_id is not None and failure_behaviour is not None:
+        _assert_gate_write_scope("gate.create")
+    current_failure_behaviour = current_gate.action if current_gate is not None else "warn"
+    requested_failure_behaviour = failure_behaviour if failure_behaviour is not None else current_failure_behaviour
+    if failure_behaviour is not None and effective_node_id is not None:
+        transition_reason = _assert_gate_transition_scope(
+            current_failure_behaviour if current_gate is not None else None,
+            requested_failure_behaviour,
+            reason,
+        )
+        _stamp_gate_transition(current_gate, current_failure_behaviour, requested_failure_behaviour, transition_reason)
+    # FAR-939 chunk 12 §3.1: preserve the live gate's evaluation mode
+    # across an MCP eval edit — mirrors the failure_behaviour
+    # preservation above (an eval edit must not silently reset a
+    # human-mode gate to automatic). The REST update route does the
+    # same; the shared helper preserves on None, and passes the live
+    # value through here.
+    current_evaluation_mode = current_gate.evaluation_mode if current_gate is not None else "automatic"
+    return requested_failure_behaviour, current_evaluation_mode
+
+
+def _validate_eval_update_guardrail(eval_row: Any, updates: dict[str, Any]) -> dict[str, Any] | None:
+    """Validate an eval edit's resulting guardrail config; error dict or None."""
+    from starlette.exceptions import HTTPException as StarletteHTTPException
+
+    from farna.core.eval_engine.eval_definition_write import validate_guardrail_request
+
+    # Run guardrail validator; catch HTTPException and convert to MCP error dict
+    try:
+        validate_guardrail_request(
+            eval_type=updates.get("eval_type", eval_row.eval_type),
+            config_json=updates.get("config_json", eval_row.config_json),
+        )
+    except StarletteHTTPException as exc:
+        return {"error": "validation_failed", "detail": str(exc.detail)}
+    return None
+
+
+async def _apply_eval_definition_update(
+    s: AsyncSession,
+    *,
+    org_id: uuid.UUID,
+    eval_row: Any,
+    eid: uuid.UUID,
+    updates: dict[str, Any],
+    failure_behaviour: str,
+    current_evaluation_mode: str,
+) -> tuple[Any, dict[str, Any] | None]:
+    """Persist an eval edit through the shared Eval+PolicyGate writer.
+
+    Returns ``(row, None)`` on success or ``(None, error_dict)`` when the
+    PolicyGate binding refuses the write.
+    """
+    from farna.core.eval_engine.eval_definition_write import EvalWriteOptions, create_or_update_eval
+    from farna.core.eval_engine.policy_gate import PolicyGateBindingViolationError
+
+    # Redirect to Eval+PolicyGate via the shared helper — version
+    # stamping and PolicyGate management are handled internally.
+    try:
+        row = await create_or_update_eval(
+            s,
+            org_id=org_id,
+            account_id=eval_row.account_id,
+            pipeline_id=eval_row.pipeline_id,
+            node_id=updates.get("node_id", eval_row.node_id),
+            name=updates.get("name") or eval_row.name or "",
+            eval_type=updates.get("eval_type", eval_row.eval_type),
+            config_json=updates.get("config_json", eval_row.config_json),
+            failure_behaviour=failure_behaviour,
+            pass_threshold=updates.get("pass_threshold", eval_row.pass_threshold),
+            suite_id=updates.get("suite_id", eval_row.suite_id),
+            write_options=EvalWriteOptions(
+                eval_suite_id=updates.get("eval_suite_id", getattr(eval_row, "eval_suite_id", None)),
+                existing_eval_id=eid,
+                evaluation_mode=current_evaluation_mode,
+            ),
+        )
+    except PolicyGateBindingViolationError as exc:
+        return None, {"error": "validation_failed", "detail": f"PolicyGate binding violation: {exc}"}
+    return row, None
+
+
+async def _persist_eval_definition_update(
+    s: AsyncSession,
+    *,
+    org_id: uuid.UUID,
+    eid: uuid.UUID,
+    updates: dict[str, Any],
+    failure_behaviour: str | None,
+    reason: str | None,
+) -> tuple[Any, dict[str, Any] | None]:
+    """Load, authorise, validate and persist one eval-definition edit."""
+    from farna.api.routes.evals import _MSG_EVAL_DEFINITION_NOT_FOUND
+
+    if failure_behaviour is not None:
+        from farna.db.crud._gate_advisory_lock import acquire_gate_advisory_lock
+
+        await acquire_gate_advisory_lock(eid, s)
+    eval_row = await _load_eval_def(s, org_id, eid)
+    if eval_row is None:
+        return None, {"error": "eval_definition_not_found", "detail": _MSG_EVAL_DEFINITION_NOT_FOUND}
+
+    # Resolve current failure_behaviour from the PolicyGate (if any),
+    # falling back to "warn" for guardrail-typed / suite-scoped evals.
+    current_gate = await _load_current_gate(s, org_id, eval_row.id)
+    requested_failure_behaviour, current_evaluation_mode = _resolve_gate_update(
+        current_gate,
+        updates.get("node_id", eval_row.node_id),
+        failure_behaviour,
+        reason,
+    )
+    guardrail_err = _validate_eval_update_guardrail(eval_row, updates)
+    if guardrail_err is not None:
+        return None, guardrail_err
+    return await _apply_eval_definition_update(
+        s,
+        org_id=org_id,
+        eval_row=eval_row,
+        eid=eid,
+        updates=updates,
+        failure_behaviour=requested_failure_behaviour,
+        current_evaluation_mode=current_evaluation_mode,
+    )
+
+
 async def _update_eval_definition_impl(
     eval_id: str,
     node_id: str | None,
@@ -449,10 +628,7 @@ async def _update_eval_definition_impl(
         return _tool_auth_error(_MSG_TOKEN_REVOKED)
     _check_agent_tool_scope("update_eval_definition")
 
-    from farna.api.routes.evals import (
-        _MSG_EVAL_DEFINITION_NOT_FOUND,
-        _eval_def_to_dict,
-    )
+    from farna.api.routes.evals import _eval_def_to_dict
 
     val_err: dict[str, Any] | None = _assert_update_eval_definition_params(eval_type, pass_threshold, name)
     if val_err is not None:
@@ -477,92 +653,17 @@ async def _update_eval_definition_impl(
         suite_id=suite_id,
     )
 
-    from starlette.exceptions import HTTPException as StarletteHTTPException
-
-    from farna.core.eval_engine.eval_definition_write import (
-        EvalWriteOptions,
-        create_or_update_eval,
-        validate_guardrail_request,
-    )
-    from farna.core.eval_engine.policy_gate import PolicyGateBindingViolationError
-
     async with _session(org_id) as s:
-        if failure_behaviour is not None:
-            from farna.db.crud._gate_advisory_lock import acquire_gate_advisory_lock
-
-            await acquire_gate_advisory_lock(eid, s)
-        eval_row = await _load_eval_def(s, org_id, eid)
-        if eval_row is None:
-            return {"error": "eval_definition_not_found", "detail": _MSG_EVAL_DEFINITION_NOT_FOUND}
-
-        # Resolve current failure_behaviour from the PolicyGate (if any),
-        # falling back to "warn" for guardrail-typed / suite-scoped evals.
-        from farna.db.models.policy_gate import PolicyGate as PolicyGateModel
-
-        gate_result = await s.execute(
-            select(PolicyGateModel).where(
-                PolicyGateModel.eval_id == eval_row.id,
-                PolicyGateModel.organisation_id == org_id,
-                PolicyGateModel.deleted_at.is_(None),
-            )
+        eval_row, write_err = await _persist_eval_definition_update(
+            s,
+            org_id=org_id,
+            eid=eid,
+            updates=updates,
+            failure_behaviour=failure_behaviour,
+            reason=reason,
         )
-        current_gate = gate_result.scalar_one_or_none()
-        effective_node_id = updates.get("node_id", eval_row.node_id)
-        if current_gate is not None:
-            _assert_gate_write_scope("gate.edit")
-        elif effective_node_id is not None and failure_behaviour is not None:
-            _assert_gate_write_scope("gate.create")
-        current_failure_behaviour = current_gate.action if current_gate is not None else "warn"
-        requested_failure_behaviour = failure_behaviour if failure_behaviour is not None else current_failure_behaviour
-        transition_reason = _assert_gate_transition_scope(current_failure_behaviour if current_gate is not None else None, requested_failure_behaviour, reason) if failure_behaviour is not None and effective_node_id is not None else None
-        if current_gate is not None and transition_reason is not None:
-            current_gate.pre_version_raw = {
-                **(current_gate.pre_version_raw or {}),
-                "previous_action": current_failure_behaviour,
-                "new_action": requested_failure_behaviour,
-                "reason": transition_reason,
-            }
-        # FAR-939 chunk 12 §3.1: preserve the live gate's evaluation mode
-        # across an MCP eval edit — mirrors the failure_behaviour
-        # preservation above (an eval edit must not silently reset a
-        # human-mode gate to automatic). The REST update route does the
-        # same; the shared helper preserves on None, and passes the live
-        # value through here.
-        current_evaluation_mode = current_gate.evaluation_mode if current_gate is not None else "automatic"
-
-        # Run guardrail validator; catch HTTPException and convert to MCP error dict
-        try:
-            validate_guardrail_request(
-                eval_type=updates.get("eval_type", eval_row.eval_type),
-                config_json=updates.get("config_json", eval_row.config_json),
-            )
-        except StarletteHTTPException as exc:
-            return {"error": "validation_failed", "detail": str(exc.detail)}
-
-        # Redirect to Eval+PolicyGate via the shared helper — version
-        # stamping and PolicyGate management are handled internally.
-        try:
-            eval_row = await create_or_update_eval(
-                s,
-                org_id=org_id,
-                account_id=eval_row.account_id,
-                pipeline_id=eval_row.pipeline_id,
-                node_id=updates.get("node_id", eval_row.node_id),
-                name=updates.get("name") or eval_row.name or "",
-                eval_type=updates.get("eval_type", eval_row.eval_type),
-                config_json=updates.get("config_json", eval_row.config_json),
-                failure_behaviour=current_failure_behaviour if failure_behaviour is None else requested_failure_behaviour,
-                pass_threshold=updates.get("pass_threshold", eval_row.pass_threshold),
-                suite_id=updates.get("suite_id", eval_row.suite_id),
-                write_options=EvalWriteOptions(
-                    eval_suite_id=updates.get("eval_suite_id", getattr(eval_row, "eval_suite_id", None)),
-                    existing_eval_id=eid,
-                    evaluation_mode=current_evaluation_mode,
-                ),
-            )
-        except PolicyGateBindingViolationError as exc:
-            return {"error": "validation_failed", "detail": f"PolicyGate binding violation: {exc}"}
-
+        if write_err is not None:
+            return write_err
         return _eval_def_to_dict(eval_row)
 
 
