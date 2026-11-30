@@ -316,6 +316,8 @@ async def _fetch_and_project_edges(session: AsyncSession, pipeline_id: uuid.UUID
             "target_node_id": str(e.target_node_id),
             "edge_type": e.edge_type,
             "hitl_review_config": e.hitl_review_config,
+            "retry": e.retry,
+            "on_failure_target": e.on_failure_target,
         }
         for e in edges
     ]
@@ -925,6 +927,8 @@ async def _fetch_and_project_edges_v2(session: AsyncSession, pipeline_id: uuid.U
             "target": str(e.target_node_id),
             "edge_type": e.edge_type,
             "hitl_review_config": e.hitl_review_config,
+            "retry": e.retry,
+            "on_failure_target": e.on_failure_target,
         }
         for e in edges
     ]
@@ -2491,6 +2495,8 @@ def _materialize_edges(
             edge_type=edge_type,
             condition_expression=ed.get("condition_expression"),
             hitl_review_config=ed.get("hitl_review_config"),
+            retry=ed.get("retry"),
+            on_failure_target=ed.get("on_failure_target"),
             source_port=ed.get("source_port", "out"),
             target_port=ed.get("target_port", "in"),
         )

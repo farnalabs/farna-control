@@ -975,6 +975,9 @@ def _live_field_template() -> LibraryPrimitive:
                 "target_node_id": "sandbox",
                 "edge_type": "normal",
                 "hitl_review_config": {"label": "Approve", "human_only": True},
+                # A compensation target names another TEMPLATE node ("router");
+                # materialisation must remap it like the edge endpoints.
+                "on_failure_target": "router",
             },
         ],
     }
@@ -1044,6 +1047,7 @@ class TestTemplateGraphFieldCoverage:
         handled = TEMPLATE_GRAPH_EDGE_FIELDS | {"id", "source_node_id", "target_node_id"}
         missing = live - handled
         assert not missing, f"live graph edge field(s) not carried by template materialisation: {sorted(missing)}"
+        assert {"retry", "on_failure_target"} <= TEMPLATE_GRAPH_EDGE_FIELDS
 
     def test_synthesised_fields_are_not_also_copied(self) -> None:
         assert not (TEMPLATE_GRAPH_NODE_FIELDS & _TEMPLATE_SYNTHESISED_NODE_FIELDS)
@@ -1147,6 +1151,10 @@ class TestTemplateGraphFieldPreservation:
         assert conditional.condition_expression == "status == 'ok'"
         gated = next(edge for edge in edges if edge.hitl_review_config)
         assert gated.hitl_review_config == {"label": "Approve", "human_only": True}
+        # The compensation target is a NODE reference: it must point at the
+        # materialised router node, never the template's pre-remap "router" id.
+        assert gated.on_failure_target == router["id"]
+        assert gated.on_failure_target != "router"
 
     async def test_declared_policy_gate_is_stripped_with_a_warning(self) -> None:
         pin = _live_field_template()

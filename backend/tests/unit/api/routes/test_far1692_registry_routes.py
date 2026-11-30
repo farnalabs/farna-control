@@ -422,10 +422,84 @@ def test_create_mcp_server_error_arms(client: TestClient, exc: Exception, status
     assert resp.status_code == status
 
 
+@pytest.mark.parametrize(
+    "payload",
+    [
+        pytest.param({"transport": "http"}, id="name-missing"),
+        pytest.param({"name": "", "transport": "http"}, id="name-empty"),
+        pytest.param({"name": "x" * 256, "transport": "http"}, id="name-too-long"),
+        pytest.param({"name": "x"}, id="transport-missing"),
+        pytest.param({"name": "x", "transport": "carrier-pigeon"}, id="transport-unknown"),
+        pytest.param({"name": "x", "transport": "http", "endpoint": "e" * 2001}, id="endpoint-too-long"),
+        pytest.param({"name": "x", "transport": "http", "command": "c" * 2001}, id="command-too-long"),
+        pytest.param({"name": "x", "transport": "http", "declared_scopes": "not-a-list"}, id="scopes-not-list"),
+        pytest.param({"name": "x", "transport": "http", "credentials": ""}, id="credentials-empty"),
+        pytest.param({"name": "x", "transport": "http", "visibility": "public"}, id="visibility-unknown"),
+    ],
+)
+def test_create_mcp_server_rejects_out_of_shape_requests(client: TestClient, payload: dict[str, Any]) -> None:
+    # The request model is the first gate: an out-of-shape body is 422 before any
+    # CRUD seam is reached, so the invalid row is never persisted.
+    with patch.object(mcp_mod, "create_mcp_server", AsyncMock()) as create:
+        resp = client.post(SERVERS, json=payload)
+    assert resp.status_code == 422
+    create.assert_not_awaited()
+
+
+def test_create_mcp_server_applies_defaults_and_stamps_owner(client: TestClient) -> None:
+    create = AsyncMock(return_value=_server(name="plain"))
+    with (
+        patch.object(mcp_mod, "validate_owner_team_for_create", AsyncMock()),
+        patch.object(mcp_mod, "create_mcp_server", create),
+    ):
+        resp = client.post(SERVERS, json={"name": "plain", "transport": "http"})
+    assert resp.status_code == 201
+    kwargs = create.call_args.kwargs
+    assert kwargs["declared_scopes"] == []
+    assert kwargs["visibility"] == "org"
+    assert kwargs["owner_account_id"] == _USER_ID
+    assert kwargs["endpoint"] is None
+    assert kwargs["command"] is None
+
+
 def test_get_mcp_server_success(client: TestClient) -> None:
     with patch.object(mcp_mod, "get_mcp_server", AsyncMock(return_value=_server())):
         resp = client.get(f"{SERVERS}/{_SERVER_ID}")
     assert resp.status_code == 200
+
+
+def test_mcp_server_response_exposes_pin_state(client: TestClient) -> None:
+    # The read model carries the full tool-definition pin, so a client can audit
+    # what was observed and approved without a second request. The credential is
+    # never in the response, only ``has_credentials``.
+    observed_at = datetime(2025, 2, 1, tzinfo=UTC)
+    approved_at = datetime(2025, 2, 2, tzinfo=UTC)
+    server = _server(
+        tools_json=[{"name": "read"}],
+        tools_hash="a" * 64,
+        approval_status=APPROVAL_STATUS_APPROVED,
+        approved_by=_USER_ID,
+        approved_at=approved_at,
+        approved_hash="a" * 64,
+        last_observed_at=observed_at,
+        owner_account_id=_USER_ID,
+        credentials_ciphertext=b"cipher",
+    )
+    with patch.object(mcp_mod, "get_mcp_server", AsyncMock(return_value=server)):
+        resp = client.get(f"{SERVERS}/{_SERVER_ID}")
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["tools_json"] == [{"name": "read"}]
+    assert body["tools_hash"] == "a" * 64
+    assert body["approval_status"] == APPROVAL_STATUS_APPROVED
+    assert body["approved_by"] == str(_USER_ID)
+    assert body["approved_at"] == approved_at.isoformat().replace("+00:00", "Z")
+    assert body["approved_hash"] == "a" * 64
+    assert body["last_observed_at"] == observed_at.isoformat().replace("+00:00", "Z")
+    assert body["owner_account_id"] == str(_USER_ID)
+    assert body["has_credentials"] is True
+    assert "credentials" not in body
+    assert "cipher" not in resp.text
 
 
 def test_get_mcp_server_not_found(client: TestClient) -> None:
