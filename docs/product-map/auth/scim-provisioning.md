@@ -23,23 +23,34 @@ status: partial
 
 # SCIM 2.0 Provisioning
 
-API-only SCIM 2.0 provisioning surface (`/scim/v2/*`) that lets an Enterprise
-identity provider (Okta, Entra ID, ...) push users and groups into Farna Control so
-team membership syncs automatically from the IdP. There is deliberately **no
-UI**: SCIM is a machine-to-machine protocol driven by the IdP, so it is a
-backend-only plan feature (`scim`, `tier: team`) and the frontend
+**Status: disabled by default, planned for Beta.** The built surface is kept and
+tested, but it is not offered: `FARNA_CONTROL_SCIM_ENABLED` defaults off, so the
+`/scim/v2/*` router is not mounted, the routes do not exist and the paths are
+absent from `/openapi.json`. The shipped front door does not proxy `/scim`
+either. The `status: partial` frontmatter below is DERIVED from the behaviour
+bindings (proof of the built code), not a claim that the feature is available.
+
+API-only SCIM 2.0 provisioning surface (`/scim/v2/*`) that, when enabled, lets an
+Enterprise identity provider (Okta, Entra ID, ...) push users and groups into
+Farna Control so team membership syncs automatically from the IdP. There is
+deliberately **no UI**: SCIM is a machine-to-machine protocol driven by the IdP,
+so it is a backend-only plan feature (`scim`, `tier: team`) and the frontend
 `teamFeatureGateParity` suite lists it as a backend-only exception. Auth is a
-shared-secret bearer token (`FARNA_CONTROL_SCIM_TOKEN`) rather than a user JWT; the
-target org is `FARNA_CONTROL_SCIM_DEFAULT_ORG_ID` when set, else the first-created
-org. Every mutation runs under org RLS and is audited fail-closed (ADR 047).
+shared-secret bearer token (`FARNA_CONTROL_SCIM_TOKEN`) rather than a user JWT;
+the target org must be named explicitly by
+`FARNA_CONTROL_SCIM_DEFAULT_ORG_ID`, and an enabled request without it fails
+closed (there is no first-created-org fallback). Every mutation runs under org
+RLS and is audited fail-closed (ADR 047).
 
 ## Behaviors
 
 - [x] Auth + gating: a missing bearer token is 401 `Missing SCIM token`, an
       invalid token is 401 `Invalid SCIM token`, an unconfigured instance
       (`FARNA_CONTROL_SCIM_TOKEN` unset) is 501 `SCIM is not configured`, a malformed
-      `FARNA_CONTROL_SCIM_DEFAULT_ORG_ID` is 500, and the whole surface is gated behind
-      the `scim` plan feature - a plan without it gets 402
+      `FARNA_CONTROL_SCIM_DEFAULT_ORG_ID` is 500, an enabled instance with no
+      `FARNA_CONTROL_SCIM_DEFAULT_ORG_ID` at all is 500 with the explicit
+      configuration message (there is no first-org fallback), and the whole surface
+      is gated behind the `scim` plan feature - a plan without it gets 402
       `scim is not available on your plan`
       (`backend/src/farna/auth/scim_auth.py`; `test_scim_auth.py`,
       `scim_provisioning.feature`)
@@ -108,6 +119,16 @@ org. Every mutation runs under org RLS and is audited fail-closed (ADR 047).
 
 ## Known Gaps
 
+- **Disabled by default and not offered (FAR-2956).** The surface exists only
+  in code: the router is mounted solely when `FARNA_CONTROL_SCIM_ENABLED=true`,
+  and no shipped front door (nginx, Caddy, the compose bundle, Helm) proxies
+  `/scim`. Re-enabling it is planned for Beta, scoped to a self-hosted,
+  single-organisation install, and needs real IdP conformance against Okta and
+  Microsoft Entra before it is advertised again.
+- **A per-tenant token model is a prerequisite for any shared deployment.** Auth
+  is one shared secret, so anyone holding it can provision into the configured
+  organisation; per-tenant tokens (hashed at rest, with create/rotate/revoke and
+  last-used) are not built.
 - **No `PATCH` role-update path** - ADR 047 phase 1 leaves the SCIM user
   role-update intentionally unwired: a SCIM user defaults to the `runner`
   grant and an IdP-driven role change is not propagated. Wiring it needs an
@@ -117,6 +138,14 @@ org. Every mutation runs under org RLS and is audited fail-closed (ADR 047).
 
 ## QA History
 
+- 2026-11-30: **FAR-2956 disabled-by-default switch.** Duncan's decision: SCIM
+  is not ready and was being advertised. The router is now mounted only when
+  `FARNA_CONTROL_SCIM_ENABLED=true`, so the `/scim/v2/...` paths are absent from
+  `/openapi.json` by default (and the frontend contract no longer publishes
+  them). The "first org in the DB" target fallback is retired: an enabled
+  instance must name `FARNA_CONTROL_SCIM_DEFAULT_ORG_ID` or the request fails
+  closed. The routes, CRUD and tests are unchanged, which is how the feature is
+  re-enabled for Beta.
 - 2026-10-08: **Improve Architecture product-map walk** – tracked the untracked
   SCIM 2.0 provisioning surface as its own `feat-scim` behavior tracker. The
   full API-only surface (`/scim/v2/ServiceProviderConfig`, Users and Groups

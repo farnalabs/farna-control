@@ -18,6 +18,7 @@ from httpx import ASGITransport, AsyncClient
 
 from farna.api.middleware.correlation_id import CorrelationIdMiddleware
 from farna.api.middleware.query_guard import RejectNullByteQueryMiddleware, _carries_null_byte
+from farna.api.models.problem import ProblemDetail, ProblemType
 
 # ---------------------------------------------------------------------------
 # The predicate
@@ -79,7 +80,7 @@ async def test_a_nul_query_answers_422_with_the_problem_shape() -> None:
 
     assert response.status_code == 422
     payload = response.json()
-    assert payload["type"] == "urn:problem:modulo:validation_error"
+    assert payload["type"] == ProblemDetail.from_type(ProblemType.VALIDATION_ERROR, detail="").type
     assert payload["status"] == 422
     assert "NUL byte" in payload["detail"]
     # The correlation id middleware is outside the guard, so the problem response

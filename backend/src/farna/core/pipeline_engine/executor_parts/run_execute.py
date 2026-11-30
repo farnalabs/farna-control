@@ -51,7 +51,11 @@ from farna.core.pipeline_engine.errors import RouterNoMatchError
 from farna.core.pipeline_engine.eval_persist_order import EvalDefDTO
 from farna.core.pipeline_engine.event_broker import RunEventBroker
 from farna.core.pipeline_engine.node_runner import SandboxNodeFailedError, SandboxTierRefusedError
-from farna.core.pipeline_engine.retry_policy import _can_fenced_requeue, _RetryPolicyRequest
+from farna.core.pipeline_engine.retry_policy import (
+    _can_fenced_requeue,
+    _RetryPolicyRequest,
+    sandbox_failure_transient_retry,
+)
 from farna.db.models.eval import Eval
 from farna.db.models.hitl_claim import HitlClaim
 from farna.db.models.pipeline import Pipeline
@@ -1389,6 +1393,13 @@ class RunExecuteMixin(_ExecutorHost):
         #     the generic ``node_cancelled`` — capping it under the no-output
         #     class would silently change that code.
         failure_class_code = _ref("_sandbox_failure_class_code")(exc)
+        # FAR-2929: the transient no-output verdict is an EXPLICIT argument, not
+        # a bit smuggled through the code string. Resolve it once here from the
+        # raw signal the runner recorded on the failure and thread it to BOTH
+        # the requeue gate and the terminal cap so they cannot disagree. Only a
+        # resolved sandbox class can carry it (a plain NodeCancelledError / the
+        # hang death has no class code, so it is never transient).
+        transient_retry = failure_class_code is not None and sandbox_failure_transient_retry(exc)
         if await self._try_transient_requeue(
             exc=exc,
             run_id=run_id,
@@ -1403,6 +1414,7 @@ class RunExecuteMixin(_ExecutorHost):
             graph_idempotent=graph_idempotent,
             failure_code=failure_code,
             failure_class_code=failure_class_code,
+            transient_retry=transient_retry,
         ):
             return {"decision": "requeue"}
         if superseded or stalled:
@@ -1421,6 +1433,7 @@ class RunExecuteMixin(_ExecutorHost):
             retries=retries,
             failure_code=failure_code,
             failure_class_code=failure_class_code,
+            transient_retry=transient_retry,
             broker=broker,
         )
 
@@ -1568,6 +1581,7 @@ class RunExecuteMixin(_ExecutorHost):
         graph_idempotent: bool,
         failure_code: str | None,
         failure_class_code: str | None,
+        transient_retry: bool,
     ) -> bool:
         """Fence the run back to ``pending`` when a retry is still allowed.
 
@@ -1584,6 +1598,7 @@ class RunExecuteMixin(_ExecutorHost):
             graph_idempotent,
             error_code=failure_code,
             failure_class_code=failure_class_code,
+            transient_retry=transient_retry,
         ):
             # Fenced pending-reset: a conditional UPDATE guarded by OUR
             # captured claim token + status='running' so a superseded
@@ -1631,6 +1646,7 @@ class RunExecuteMixin(_ExecutorHost):
         retries: int,
         failure_code: str | None,
         failure_class_code: str | None,
+        transient_retry: bool,
         broker: RunEventBroker,
     ) -> dict[str, Any]:
         """Terminal failure with a MEANINGFUL code and a published run_failed.
@@ -1659,7 +1675,7 @@ class RunExecuteMixin(_ExecutorHost):
             retries=retries,
             non_retryable_code=failure_code if _ref("_is_non_retryable_error_code")(failure_code) else None,
             failure_class_code=failure_class_code,
-            attempt_cap=_ref("_failure_class_attempt_cap")(failure_class_code),
+            attempt_cap=_ref("_failure_class_attempt_cap")(failure_class_code, transient_retry=transient_retry),
         )
         broker.publish("run_failed", {"error": error_code, "detail": error_detail})
         return {
