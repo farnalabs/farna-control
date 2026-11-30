@@ -5,18 +5,23 @@ Reuses the established Ed25519 primitives — ``farna.core.crypto.sign`` /
 registry and the hosted-library manifest already use. No new crypto: the pack
 adds a canonical payload and a published key, not a signing algorithm.
 
-Key policy (mirrors :mod:`farna.core.license_signing`): the signing key is
-resolved from ``FARNA_CONTROL_EVIDENCE_SIGNING_KEY`` (a PEM-encoded Ed25519 private
-key). It is never hardcoded, and signing FAILS CLOSED when no key is
-configured — an instance that has not opted in cannot emit signed evidence.
-The public verification key is derived from the private key and published both
-as an artefact in the bundle and via the admin verification-key endpoint.
+Key policy (FAR-1697, extended by FAR-2903): the signing key resolves from an
+explicit argument, then ``FARNA_CONTROL_EVIDENCE_SIGNING_KEY`` (a PEM-encoded
+Ed25519 private key), then ``FARNA_CONTROL_EVIDENCE_SIGNING_KEY_FILE`` (a path to
+such a PEM). A default install needs no manual key handling: the native launcher
+mints the key on first boot and sets the file path. It is never hardcoded, and
+signing FAILS CLOSED when no key is configured or the file cannot be read — an
+instance that has not opted in (or whose filesystem is read-only) cannot emit
+signed evidence. The public verification key is derived from the private key and
+published both as an artefact in the bundle and via the admin verification-key
+endpoint. The private key is never logged.
 """
 
 from __future__ import annotations
 
 import hashlib
 import logging
+from pathlib import Path
 
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
@@ -41,18 +46,34 @@ class EvidenceSigningError(ValueError):
     """Raised when the evidence manifest cannot be signed (e.g. no key)."""
 
 
-def resolve_signing_key_pem(private_key_pem: str | None = None) -> str:
-    """Resolve the PEM signing key from the argument or ``Settings``.
+def _read_key_file(path: str) -> str:
+    """Read a PEM private key from ``path``; fail closed on any read problem."""
+    try:
+        pem = Path(path).read_text(encoding="utf-8")
+    except OSError as exc:
+        raise EvidenceSigningError(f"could not read the evidence signing key file {path!r}: {exc}") from exc
+    if not pem.strip():
+        raise EvidenceSigningError(f"the evidence signing key file {path!r} is empty")
+    return pem
 
-    Fails closed (raises :class:`EvidenceSigningError`) when neither is set.
+
+def resolve_signing_key_pem(private_key_pem: str | None = None) -> str:
+    """Resolve the PEM signing key from the argument, ``Settings`` and its file.
+
+    Fails closed (raises :class:`EvidenceSigningError`) when no source yields a
+    key, or when the configured key file cannot be read. Never logs key material.
     """
     if private_key_pem:
         return private_key_pem
-    configured = get_settings().evidence_signing_key
+    settings = get_settings()
+    configured = settings.evidence_signing_key
     if configured:
         return configured
+    key_file = getattr(settings, "evidence_signing_key_file", "")
+    if key_file:
+        return _read_key_file(key_file)
     raise EvidenceSigningError(
-        "No evidence signing key configured — set FARNA_CONTROL_EVIDENCE_SIGNING_KEY (a PEM-encoded Ed25519 private key) to emit signed evidence packs.",
+        "No evidence signing key configured — set FARNA_CONTROL_EVIDENCE_SIGNING_KEY (a PEM-encoded Ed25519 private key) or FARNA_CONTROL_EVIDENCE_SIGNING_KEY_FILE (a path to one) to emit signed evidence packs.",
     )
 
 

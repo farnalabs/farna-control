@@ -91,6 +91,7 @@ def _apply_filters(
     event_type: str | None = None,
     actor_user_id: uuid.UUID | None = None,
     resource_type: str | None = None,
+    resource_id: uuid.UUID | None = None,
     from_date: datetime | None = None,
     to_date: datetime | None = None,
     principal_kind: str | None = None,
@@ -102,6 +103,8 @@ def _apply_filters(
         query = query.where(AuditEvent.account_id == actor_user_id)
     if resource_type:
         query = query.where(AuditEvent.resource_type == resource_type)
+    if resource_id:
+        query = query.where(AuditEvent.resource_id == resource_id)
     if from_date:
         query = query.where(AuditEvent.created_at >= from_date)
     if to_date:
@@ -559,12 +562,13 @@ async def stream_export_chain(
     event_type: str | None = None,
     actor_user_id: uuid.UUID | None = None,
     resource_type: str | None = None,
+    resource_id: uuid.UUID | None = None,
     from_date: datetime | None = None,
     to_date: datetime | None = None,
     principal_kind: str | None = None,
     page_size: int = SCAN_KEYSET_PAGE_SIZE,
 ) -> AsyncIterator[dict[str, Any]]:
-    """Yield the WHOLE org audit chain as event dicts in one scan.
+    """Yield the org audit chain (optionally scoped) as event dicts in one scan.
 
     The deferral companion to ``export_chain``: the same typed filters and org
     scoping, but no ``page``/``page_size`` pagination — the server keyset-
@@ -585,6 +589,7 @@ async def stream_export_chain(
         event_type=event_type,
         actor_user_id=actor_user_id,
         resource_type=resource_type,
+        resource_id=resource_id,
         from_date=from_date,
         to_date=to_date,
         principal_kind=principal_kind,

@@ -52,6 +52,15 @@ os.environ.setdefault("FARNA_CONTROL_ADMIN_PASSWORD", "test")
 os.environ.setdefault("FARNA_CONTROL_AUTH_RATE_LIMIT_ENABLED", "false")
 os.environ.setdefault("FARNA_CONTROL_CSRF_ENABLED", "false")
 os.environ.setdefault("FARNA_CONTROL_DEV_MODE", "true")
+# A default install mints an Ed25519 evidence signing key on first boot, so the
+# evidence-pack and verification-key routes are reachable without manual key
+# handling. The integration suite exercises those routes live (they are sampled
+# by the contract round-trip), so provide an ephemeral test key here — generated
+# per run, never a checked-in credential. A caller can still override it.
+if not os.environ.get("FARNA_CONTROL_EVIDENCE_SIGNING_KEY"):
+    from farna.core.crypto import generate_keypair
+
+    os.environ.setdefault("FARNA_CONTROL_EVIDENCE_SIGNING_KEY", generate_keypair()[0])
 
 BACKEND_ROOT = Path(__file__).parents[2]
 
