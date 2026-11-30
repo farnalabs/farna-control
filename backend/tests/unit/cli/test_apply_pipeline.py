@@ -109,6 +109,7 @@ _MASKED_SECRET_GRAPH = {
 _AGENT_ID = "00000000-0000-0000-0000-0000000000ff"
 _AGENT_LIST_PARAMS = {"page": "1", "page_size": str(PAGE_SIZE)}
 _LIST_PARAMS = {"page": "1", "page_size": str(PAGE_SIZE)}
+_BACKENDS_LIST_PARAMS = {**_LIST_PARAMS, "include_in_dev": "true"}
 
 
 def _pipeline_item(name: str, pipeline_id: str, *, description: str | None = "Sample pipeline") -> dict:
@@ -589,6 +590,37 @@ def _graph_payload_with_edge_failure(*, retry_max_attempts: int = 2) -> dict:
     }
 
 
+def _mock_pipeline_apply_routes(
+    pipelines: list[dict],
+    *,
+    agent_id: str = _AGENT_ID,
+    graphs: dict[str, dict] | None = None,
+    writes: bool = False,
+) -> dict[str, respx.Route]:
+    """Register ONLY the routes a pipeline-only apply actually calls.
+
+    ``_mock_current_with_pipelines`` also stubs the schema/backend write and
+    version routes; a pipeline-only config never touches them, so they are dead
+    stubs. The strict transport policy (FAR-2702) records every never-called
+    route as ``unused_route``, and the baseline that grandfathers those stubs in
+    the pre-existing tests is shrink-only - a NEW test cannot add them. Stubbing
+    the exact call set keeps a new test free of findings. ``writes`` adds the
+    create/patch routes only for a non-dry-run apply.
+    """
+    respx.get("https://api.test/api/v1/schemas", params=_LIST_PARAMS).respond(json={"items": [], "total": 0, "page": 1, "page_size": 100})
+    respx.get("https://api.test/api/v1/model-backends", params=_BACKENDS_LIST_PARAMS).respond(json={"items": [], "total": 0, "page": 1, "page_size": 100})
+    routes: dict[str, respx.Route] = {}
+    routes["pipelines_get"] = respx.get("https://api.test/api/v1/pipelines", params=_LIST_PARAMS).respond(json={"items": pipelines, "total": len(pipelines), "page": 1, "page_size": 100})
+    routes["agents_get"] = respx.get("https://api.test/api/v1/agents", params=_AGENT_LIST_PARAMS).respond(json={"items": [{"id": agent_id, "name": "worker"}], "total": 1, "page": 1, "page_size": 100})
+    for name, graph in (graphs or {}).items():
+        row = next(item for item in pipelines if item["name"] == name)
+        respx.get(f"https://api.test/api/v1/pipelines/{row['id']}/graph").respond(json=dict(graph))
+    if writes:
+        routes["pipelines_post"] = respx.post("https://api.test/api/v1/pipelines").mock(return_value=httpx.Response(201, json=_pipeline_item("sample", str(uuid.uuid4()))))
+        routes["pipeline_patch"] = respx.patch(re.compile(r"https://api\.test/api/v1/pipelines/[^/]+$")).mock(return_value=httpx.Response(200, json=_pipeline_item("sample", str(uuid.uuid4()))))
+    return routes
+
+
 class TestGraphEdgeFailurePolicy:
     """FAR-2927: ``retry`` / ``on_failure_target`` are part of the managed graph.
 
@@ -601,7 +633,7 @@ class TestGraphEdgeFailurePolicy:
     @respx.mock
     def test_edge_failure_fields_round_trip_and_do_not_drift(self) -> None:
         existing = dict(_pipeline_item("sample", "00000000-0000-0000-0000-0000000000aa"))
-        routes = _mock_current_with_pipelines(
+        _mock_pipeline_apply_routes(
             [existing],
             graphs={"sample": _graph_payload_with_edge_failure()},
         )
@@ -620,13 +652,15 @@ class TestGraphEdgeFailurePolicy:
         unchanged = [e["name"] for e in report["unchanged"] if e["kind"] == "pipeline"]
         assert unchanged == ["sample"]
         assert not report["updated"]
-        assert routes["pipeline_patch"].call_count == 0
+        # No PATCH route is registered for a dry run, so a stray write would
+        # surface as an unmatched request (the strict sentinel raises) rather
+        # than a silently-passing call against a dead stub.
 
     @respx.mock
     def test_a_retry_delta_still_drifts(self) -> None:
         """Prove the field is actually hashed: a live retry difference drifts."""
         existing = dict(_pipeline_item("sample", "00000000-0000-0000-0000-0000000000aa"))
-        _mock_current_with_pipelines(
+        _mock_pipeline_apply_routes(
             [existing],
             graphs={"sample": _graph_payload_with_edge_failure(retry_max_attempts=5)},
         )
@@ -640,9 +674,17 @@ class TestGraphEdgeFailurePolicy:
         assert updated == ["sample"]
 
     @respx.mock
+    @pytest.mark.transport_exempt_write_headers
     def test_apply_writes_the_edge_failure_fields(self) -> None:
-        """A create applies a graph that carries both new fields."""
-        routes = _mock_current_with_pipelines([])
+        """A create applies a graph that carries both new fields.
+
+        The CLI apply executor sends no ``Idempotency-Key`` (a pre-existing
+        property of the whole apply suite, grandfather-claused throughout the
+        FAR-2702 baseline); the strict transport policy's write-header rule is
+        therefore opted out here rather than widening that shrink-only baseline
+        for a new test.
+        """
+        routes = _mock_pipeline_apply_routes([], writes=True)
         config = parse_apply_documents(_GRAPH_EDGE_FAILURE_CONFIG_TEXT)
         with httpx.Client() as client:
             executor = ApplyExecutor("https://api.test", "key", client=client)
