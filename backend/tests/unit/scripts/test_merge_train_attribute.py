@@ -144,7 +144,6 @@ def test_cli_returns_json_for_the_failing_train(tmp_path: Path) -> None:
         text=True,
         timeout=60,
         check=False,
-        timeout=60,
     )
 
     assert completed.returncode == 0
@@ -165,7 +164,6 @@ def test_cli_rejects_a_non_object_pr_files_document(tmp_path: Path) -> None:
         text=True,
         timeout=60,
         check=False,
-        timeout=60,
     )
 
     assert completed.returncode == 2
