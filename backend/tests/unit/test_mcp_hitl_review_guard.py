@@ -44,6 +44,7 @@ class _PipelineRow:
         self.deleted_at = None
         self.graph_nodes_json = []
         self.owner_team_id = None
+        self.run_context_defaults = None
 
 
 class _EdgeRow:
