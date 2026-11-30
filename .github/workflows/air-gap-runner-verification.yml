@@ -1,0 +1,155 @@
+# Post-release verification of the published Bundled Runner air-gap image (FAR-1770).
+#
+# The release pipeline publishes ghcr.io/farnalabs/farna-control/runner-opencode
+# at the RC tag, but publishing the bytes does not prove they work. v0.3.332-rc1
+# shipped an image whose ENTRYPOINT embedded the keep-alive `sleep` while the
+# runtime provider also set it as Cmd, so every workspace container exited 1 -
+# and the release smoke check (`opencode --version` with an overridden
+# entrypoint) passed. This workflow closes that gap against the PUBLISHED digest:
+#
+#   1. image contract: ENTRYPOINT exactly ["/usr/bin/tini", "--"] (no `sleep`)
+#      and CMD exactly ["sleep", "infinity"];
+#   2. the merged deny-all-egress acceptance rig
+#      (backend/tests/docker/test_air_gap_acceptance.py, five docker-marked
+#      tests) run against the digest-pinned image.
+#
+# It is dispatchable by hand and callable from the release pipeline
+# (`workflow_call`) without modifying release-unified.yml: a caller passes the
+# RC tag it just published. A failure fails the workflow - there is no
+# continue-on-error and no `|| true`. The evidence JSON is uploaded even on
+# failure, because a failing record is what documents a blocked air-gap claim.
+name: "Air-gap runner verification"
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Published runner image tag to verify (e.g. v0.3.332-rc2). Provide this or digest."
+        required: false
+        default: ""
+        type: string
+      digest:
+        description: "Optional image digest (sha256:<64 hex>); must match the tag's digest when both are given."
+        required: false
+        default: ""
+        type: string
+  workflow_call:
+    inputs:
+      tag:
+        description: "Published runner image tag to verify (e.g. v0.3.332-rc2). Provide this or digest."
+        required: false
+        default: ""
+        type: string
+      digest:
+        description: "Optional image digest (sha256:<64 hex>); must match the tag's digest when both are given."
+        required: false
+        default: ""
+        type: string
+
+permissions:
+  contents: read
+  packages: read
+
+env:
+  # Authenticate GitHub git fetches so `uv sync --frozen` can resolve git-pinned
+  # dependencies without an anonymous fetch-by-SHA, which GitHub rejects from
+  # CI runners (same convention as ci.yml and the other reusable workflows).
+  GIT_CONFIG_COUNT: "1"
+  GIT_CONFIG_KEY_0: 'url.https://x-access-token:${{ secrets.GITHUB_TOKEN }}@github.com/.insteadOf'
+  GIT_CONFIG_VALUE_0: "https://github.com/"
+
+jobs:
+  verify:
+    name: Published runner image contract + air-gap acceptance
+    runs-on: ubicloud-standard-2
+    # Budget: the ceiling must sit ABOVE the script's inner bounds, or a hang is
+    # cancelled before write_evidence runs and the always() upload finds nothing.
+    # Inner bounds: one image pull (1800s = 30m) plus the five acceptance tests
+    # bounded by the script's 3600s (60m) acceptance timeout, plus image
+    # inspect/setup margin - so 90m is the hard floor. 120m leaves headroom; it
+    # is a failsafe ceiling, not an expectation.
+    timeout-minutes: 120
+    steps:
+      - name: Validate inputs
+        env:
+          TAG: ${{ inputs.tag }}
+          DIGEST: ${{ inputs.digest }}
+        run: |
+          set -euo pipefail
+          if [[ -z "${TAG}" && -z "${DIGEST}" ]]; then
+            echo "::error::provide at least one of the 'tag' or 'digest' inputs"
+            exit 1
+          fi
+
+      # The acceptance rig must match the release under test, so check out the
+      # requested tag when one is given; a digest-only dispatch verifies against
+      # main's rig. The script and the rig only exist from the tag that first
+      # shipped them, so older tags (including the motivating v0.3.332-rc1) are
+      # not verifiable from their own tree - see the guard step below and
+      # docs/release-process.md.
+      - name: Check out the requested release (or main)
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.tag || 'main' }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      # A bare "file not found" is useless to whoever dispatched an old tag:
+      # name the actual constraint (the tooling landed at a later tag) and the
+      # contract-only escape hatch for a published image that predates it.
+      - name: Confirm the release tree carries the verification tooling
+        run: |
+          set -euo pipefail
+          missing=0
+          for path in scripts/verify_air_gap_runner_release.py backend/tests/docker/test_air_gap_acceptance.py; do
+            if [[ ! -e "${path}" ]]; then
+              echo "::error::${path} is missing at the checked-out ref. This workflow verifies only tags cut after the air-gap verification tooling landed (see docs/release-process.md). For an older tag, run 'python scripts/verify_air_gap_runner_release.py --tag <tag> --contract-only' from a newer checkout."
+              missing=1
+            fi
+          done
+          exit "${missing}"
+
+      - name: Log in to GHCR
+        env:
+          GHCR_USER: ${{ github.actor }}
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          echo "${GHCR_TOKEN}" | docker login ghcr.io --username "${GHCR_USER}" --password-stdin
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78
+        with:
+          python-version: "3.12"
+          enable-cache: true
+
+      - name: Install backend dependencies
+        working-directory: backend
+        run: bash ../scripts/uv_sync_with_retry.sh --frozen
+
+      # No `continue-on-error`: a failed verification fails the workflow. The
+      # inputs are passed through the environment so an expression can never be
+      # injected into the shell command line.
+      - name: Verify the published runner image
+        env:
+          TAG: ${{ inputs.tag }}
+          DIGEST: ${{ inputs.digest }}
+        run: |
+          set -euo pipefail
+          args=(--output air-gap-runner-verification.json)
+          if [[ -n "${TAG}" ]]; then
+            args+=(--tag "${TAG}")
+          fi
+          if [[ -n "${DIGEST}" ]]; then
+            args+=(--digest "${DIGEST}")
+          fi
+          python scripts/verify_air_gap_runner_release.py "${args[@]}"
+
+      - name: Upload the verification evidence
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: air-gap-runner-verification
+          path: air-gap-runner-verification.json
+          if-no-files-found: warn
+          retention-days: 90
