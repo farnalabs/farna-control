@@ -10,7 +10,7 @@ the stale-entry check until the entry is removed from the baseline.
 A behaviour whose intended test genuinely does not exist is a real coverage gap, not a
 paperwork gap. Write the test and bind it; do not delete the behaviour.
 
-Bound today: 563 of 924 ticked behaviours (177 node, 144 feature, 242 module strength).
+Bound today: 564 of 924 ticked behaviours (178 node, 144 feature, 242 module strength).
 Weak bindings (module-only): 242. This count is ratcheted shrink-only in the baseline.
 
 ## docs/product-map/admin/org.md
@@ -609,8 +609,6 @@ Derived status: `partial`
 
 Derived status: `partial`
 
-- `deployment-drain-10` - The refusal is mapped to a typed outcome by the origins that catch it:
-  - why: behaviour text names no test; only code paths (or nothing) are cited
 - `deployment-drain-11` - The production deploy composes the control: it enters the drain before
   - why: behaviour text names no test; only code paths (or nothing) are cited
 
@@ -988,7 +986,7 @@ Every clean binding is one of three strengths:
 - `feature` - a registered BDD feature file whose scenarios execute; scenario-level proof.
 - `module` - the test module as a whole; the weak form, tolerated while backfilling.
 
-Node: 177  Feature: 144  Module (weak): 242
+Node: 178  Feature: 144  Module (weak): 242
 
 ### Weak (module-only) bindings
 
