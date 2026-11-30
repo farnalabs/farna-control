@@ -51,6 +51,7 @@ _BOOT_STEP = "Start the RC's own disposable stack"
 _PACKAGE_STEP = "Package the exact RC compose bundle"
 _SCRUB_STEP = "Scrub the credential out of the evidence"
 _UPLOAD_STEP = "Upload the fuzz report and stack logs"
+_ISOLATION_STEP = "Prove the org-scoped isolation contract"
 _TEARDOWN_STEP = "Tear down the disposable stack"
 
 _REMOVED_FILES = (
@@ -160,6 +161,16 @@ def test_the_fuzz_target_is_the_local_stack() -> None:
     assert "--include-method GET" in script
     assert "--checks all" in script
     assert "--max-examples 5" in script
+    # Redirects are not followed by a budget: Schemathesis raises
+    # TooManyRedirects at --max-redirects 0 (a network error, not a status), so
+    # the redirecting operations are EXCLUDED instead (see the policy table).
+    assert "--max-redirects" not in script
+    # The exclusion list is derived from the policy module's EXCLUDED_OPERATIONS
+    # table, one entry per line with a reason, rather than living only here.
+    assert 'python3 "$GITHUB_WORKSPACE/rc-harness/scripts/rc_fuzz_policy.py" exclude-args > "$exclude_args_file"' in script
+    assert 'mapfile -t exclude_args < "$exclude_args_file"' in script
+    assert '"${exclude_args[@]}"' in script
+    assert '--exclude-path "/api/v1/events"' not in script
     # The report is an artefact even when the checks fail. These are the report
     # formats Schemathesis 4.25.2 actually offers (junit + the NDJSON event
     # stream); 3.x spellings like --base-url/--method/--report-json-path do not
@@ -252,9 +263,9 @@ def test_the_sweep_is_bounded_so_two_passes_fit() -> None:
     assert "--request-retries 0" in script
     # Load pinned to the runner's vCPU count.
     assert "--workers 2" in script
-    # The SSE endpoint never completes its body, so it is excluded by name (its
-    # OpenAPI entry advertises application/json, so content type cannot be used).
-    assert '--exclude-path "/api/v1/events"' in script
+    # The SSE endpoint never completes its body, so it is excluded by the
+    # policy-derived array (the path is not duplicated in this workflow).
+    assert 'python3 "$GITHUB_WORKSPACE/rc-harness/scripts/rc_fuzz_policy.py" exclude-args' in script
 
 
 def test_the_harness_is_checked_out_separately_from_the_artefact() -> None:
@@ -297,10 +308,62 @@ def test_the_stack_is_booted_from_the_packaged_bundle() -> None:
     # own generated secrets, then compose up.
     assert "./init-env.sh" in script
     assert "docker compose -f docker-compose.prod.yml up -d" in script
-    # A throwaway admin is seeded into THIS stack only, from a per-run value.
-    assert 'printf \'FARNA_CONTROL_USERS=%s:%s\\n\' "$FUZZ_EMAIL" "$fuzz_password" >> .env' in script
+    # TWO throwaway accounts seeded into THIS stack only, from a per-run value:
+    # the promoted sweep credential and the plain org admin the isolation probe
+    # uses.
+    assert "printf 'FARNA_CONTROL_USERS=%s:%s,%s:%s\\n' \\" in script
+    assert '"$FUZZ_EMAIL" "$fuzz_password" "$FUZZ_ISOLATION_EMAIL" "$fuzz_password" >> .env' in script
     assert "openssl rand -hex" in script
     assert 'echo "::add-mask::${fuzz_password}"' in script
+
+
+def test_the_sweep_credential_is_a_verified_system_admin() -> None:
+    """The fixture, not the policy, is what removes correct role-denial 403s."""
+    env = _fuzz_job()["env"]
+    bootstrap = _run(_BOOTSTRAP_STEP)
+
+    assert env["FUZZ_EMAIL"] == "admin"
+    # A second, deliberately non-system account: a system admin reaches any org,
+    # so only a plain org admin can prove foreign-org isolation.
+    assert env["FUZZ_ISOLATION_EMAIL"] != env["FUZZ_EMAIL"]
+    assert env["FUZZ_FOREIGN_ORG_ID"] == "00000000-0000-0000-0000-000000000000"
+    # Promotion happens BEFORE the token is minted (the claim is read from the
+    # row at login) and its RETURNING value is asserted.
+    assert "UPDATE accounts SET is_system_admin = true WHERE email = '${FUZZ_EMAIL}' RETURNING is_system_admin;" in bootstrap
+    assert 'if [ "$promoted" != "t" ]; then' in bootstrap
+    login_at = bootstrap.index("/api/v1/auth/login")
+    promote_at = bootstrap.index("UPDATE accounts SET is_system_admin = true")
+    assert promote_at < login_at, "the promotion must precede the login that mints the token"
+    # End-to-end proof against a strict system-admin-only read: a 403 here fails
+    # bootstrap rather than being absorbed by the status policy.
+    assert "/api/v1/admin/feature-flags" in bootstrap
+    assert 'if [ "$system_admin_status" != "200" ]; then' in bootstrap
+
+
+def test_the_org_scoped_operations_are_sent_to_the_callers_own_org() -> None:
+    bootstrap = _run(_BOOTSTRAP_STEP)
+
+    # The own org id is read from the API and exported under the name the
+    # Schemathesis hook reads.
+    assert '${base}/api/v1/admin/org"' in bootstrap
+    assert 'echo "RC_FUZZ_ORG_ID=${own_org_id}" >> "$GITHUB_ENV"' in bootstrap
+
+
+def test_a_plain_org_admin_proves_own_org_and_foreign_org_are_different() -> None:
+    script = _run(_ISOLATION_STEP)
+    names = [candidate.get("name") for candidate in _steps()]
+
+    # Runs AFTER the sweep so a genuine defect cannot withhold the fuzz evidence,
+    # and is blocking (no `if:`, no `continue-on-error`).
+    assert names.index(_FUZZ_STEP) < names.index(_ISOLATION_STEP)
+    step = _step(_ISOLATION_STEP)
+    assert "if" not in step
+    assert "continue-on-error" not in step
+    # Own organisation must be reachable; the foreign one must be refused.
+    assert '"${base}/api/v1/admin/orgs/${RC_FUZZ_ORG_ID}/license"' in script
+    assert '"${base}/api/v1/admin/orgs/${FUZZ_FOREIGN_ORG_ID}/license"' in script
+    assert 'if [ "$own_status" -lt 200 ] || [ "$own_status" -ge 300 ]; then' in script
+    assert 'if [ "$foreign_status" != "403" ]; then' in script
 
 
 def test_readiness_waits_on_the_app_endpoint_with_a_bounded_budget() -> None:
