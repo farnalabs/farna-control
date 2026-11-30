@@ -2,10 +2,8 @@
 // the None (org-wide) option, the PATCH wire shapes (id / explicit null) and
 // loud failure on a refused write.
 import { describe, it, expect, vi, beforeEach } from 'vitest'
-import { mount, flushPromises } from '@vue/test-utils'
-import { createRouter, createWebHistory } from 'vue-router'
-import { createPinia, setActivePinia } from 'pinia'
-import { nextTick, computed } from 'vue'
+import { flushPromises } from '@vue/test-utils'
+import { nextTick } from 'vue'
 
 const state = vi.hoisted(() => ({
   pipeline: {} as Record<string, unknown> | null,
@@ -15,74 +13,44 @@ const state = vi.hoisted(() => ({
   teamsEmptyBody: false,
 }))
 
-vi.mock('../composables/useApi', () => ({
-  useApi: () => ({
-    get: vi.fn().mockResolvedValue({ items: [] }),
-    post: vi.fn().mockResolvedValue({}),
-    put: vi.fn().mockResolvedValue({}),
-    delete: vi.fn().mockResolvedValue({}),
-  }),
-}))
+vi.mock('../composables/useApi', async () =>
+  (await import('./helpers/pipelineEditorViewApi')).useApiMock(),
+)
 
-vi.mock('../composables/useCurrentUser', () => ({
-  useCurrentUser: () => ({
-    jwtPayload: computed(() => null),
-    userId: computed(() => 'user-1'),
-    orgId: computed(() => 'org-1'),
-    orgRole: computed(() => 'admin'),
-    isSystemAdmin: computed(() => false),
-    isOperator: computed(() => true),
-    permissions: computed(() => null),
-  }),
-}))
+vi.mock('../composables/useCurrentUser', async () =>
+  (await import('./helpers/pipelineEditorViewApi')).useCurrentUserMock(),
+)
 
-vi.mock('../lib/api/client', () => {
-  const get = (url: string) => {
-    if (url === '/api/v1/teams') {
-      if (state.teamsRejects) {
-        return Promise.reject(new Error('teams endpoint down'))
-      }
-      if (state.teamsError) {
-        return Promise.resolve({ data: undefined, error: state.teamsError })
-      }
-      if (state.teamsEmptyBody) {
-        return Promise.resolve({ data: undefined, error: undefined })
-      }
-      return Promise.resolve({ data: { items: state.teams, total: state.teams.length }, error: undefined })
-    }
-    if (url.includes('/pipelines/{pipeline_id}/graph')) {
-      return Promise.resolve({ data: { nodes: [], edges: [] }, error: undefined })
-    }
-    if (url.includes('/pipelines/{pipeline_id}')) {
-      return Promise.resolve({ data: state.pipeline ? { ...state.pipeline } : null, error: undefined })
-    }
-    return Promise.resolve({ data: { items: [] }, error: undefined })
-  }
-  return {
-    api: {
-      GET: vi.fn(get),
-      POST: vi.fn().mockResolvedValue({ data: {}, error: undefined }),
-      PATCH: vi.fn().mockResolvedValue({ data: {}, error: undefined }),
-      PUT: vi.fn().mockResolvedValue({ data: {}, error: undefined }),
-      DELETE: vi.fn().mockResolvedValue({ data: {}, error: undefined }),
-    },
-    getAccessToken: vi.fn().mockReturnValue(`h.${btoa(JSON.stringify({ org_role: 'operator' }))}.s`),
-  }
-})
+vi.mock('../lib/api/client', async () =>
+  (await import('./helpers/pipelineEditorViewApi')).apiClientMock({
+    // The team list, ahead of the default routing: the selector's own source.
+    routes: [
+      {
+        match: '/api/v1/teams',
+        respond: () => {
+          if (state.teamsRejects) {
+            return Promise.reject(new Error('teams endpoint down'))
+          }
+          if (state.teamsError) {
+            return Promise.resolve({ data: undefined, error: state.teamsError })
+          }
+          if (state.teamsEmptyBody) {
+            return Promise.resolve({ data: undefined, error: undefined })
+          }
+          return Promise.resolve({ data: { items: state.teams, total: state.teams.length }, error: undefined })
+        },
+      },
+    ],
+    pipeline: () => ({ data: state.pipeline ? { ...state.pipeline } : null, error: undefined }),
+  }),
+)
 
 import { api } from '../lib/api/client'
 import enUS from '../locales/en-US.js'
-import PipelineEditorView from '../views/PipelineEditorView.vue'
+import { useApiFns } from './helpers/pipelineEditorViewApi'
+import { mountPipelineEditor, setPipelineEditorRoute } from './helpers/pipelineEditorViewHarness'
 
 const MESSAGES = enUS as unknown as { views: { PipelineEditorView: Record<string, string> } }
-
-const router = createRouter({
-  history: createWebHistory(),
-  routes: [
-    { path: '/pipelines/:id/editor', name: 'pipeline-editor', component: PipelineEditorView },
-    { path: '/library', name: 'library', component: { template: '<div />' } },
-  ],
-})
 
 const ERROR = '[data-testid="pipeline-editor-owner-team-error"]'
 const STATUS = '[data-testid="pipeline-editor-owner-team-status"]'
@@ -93,16 +61,7 @@ const TEAMS = [
 ]
 
 async function mountEditor() {
-  router.push('/pipelines/test-pipeline-id/editor')
-  await router.isReady()
-  const pinia = createPinia()
-  setActivePinia(pinia)
-  const wrapper = mount(PipelineEditorView, {
-    global: {
-      plugins: [pinia, router],
-      stubs: { VueFlow: { template: '<div><slot /></div>' }, Background: true, Controls: true },
-    },
-  })
+  const wrapper = mountPipelineEditor({ tier: null, features: null })
   await flushPromises()
   await nextTick()
   return wrapper
@@ -139,16 +98,16 @@ function ownerTeamPatchBodies(): unknown[] {
     .filter((body) => body !== undefined && 'owner_team_id' in body)
 }
 
-beforeEach(async () => {
+beforeEach(() => {
   vi.clearAllMocks()
+  useApiFns.get.mockResolvedValue({ items: [] })
+  useApiFns.post.mockResolvedValue({})
   state.pipeline = { id: 'test-pipeline-id', name: 'Test Pipeline', owner_team_id: null }
   state.teams = TEAMS
   state.teamsError = null
   state.teamsRejects = false
   state.teamsEmptyBody = false
-  const { useRoute } = await import('vue-router')
-  const route = (useRoute as unknown as () => { params: Record<string, string> })()
-  route.params = { id: 'test-pipeline-id' }
+  setPipelineEditorRoute()
 })
 
 describe('PipelineEditorView - owner team selector', () => {

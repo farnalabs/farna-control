@@ -1,90 +1,43 @@
 // FAR-1530: per-pipeline Paused execution state (editor half) — Pause/Resume
 // toolbar buttons and the persistent "no runs will start" banner.
 import { describe, it, expect, vi, beforeEach } from 'vitest'
-import { mount, flushPromises } from '@vue/test-utils'
-import { createRouter, createWebHistory } from 'vue-router'
-import { createPinia, setActivePinia } from 'pinia'
-import { nextTick, computed } from 'vue'
+import { flushPromises } from '@vue/test-utils'
+import { nextTick } from 'vue'
 
 const state = vi.hoisted(() => ({
   pipeline: {} as Record<string, unknown>,
   orgRole: 'admin' as string | null,
 }))
 
-vi.mock('../composables/useApi', () => ({
-  useApi: () => ({
-    get: vi.fn().mockResolvedValue({ items: [] }),
-  }),
-}))
+vi.mock('../composables/useApi', async () =>
+  (await import('./helpers/pipelineEditorViewApi')).useApiMock(),
+)
 
-vi.mock('../composables/useCurrentUser', () => ({
-  useCurrentUser: () => ({
-    jwtPayload: computed(() => null),
-    userId: computed(() => 'user-1'),
-    orgId: computed(() => 'org-1'),
-    orgRole: computed(() => state.orgRole),
-    isSystemAdmin: computed(() => false),
-    isOperator: computed(() => state.orgRole === 'admin' || state.orgRole === 'operator'),
-    permissions: computed(() => null),
-  }),
-}))
+vi.mock('../composables/useCurrentUser', async () =>
+  (await import('./helpers/pipelineEditorViewApi')).useCurrentUserMock({ orgRole: () => state.orgRole }),
+)
 
-vi.mock('../lib/api/client', () => {
-  const get = (url: string) => {
-    if (url.includes('/pipelines/{pipeline_id}/graph')) {
-      return Promise.resolve({ data: { nodes: [], edges: [] }, error: undefined })
-    }
-    if (url.includes('/pipelines/{pipeline_id}')) {
-      return Promise.resolve({ data: { ...state.pipeline }, error: undefined })
-    }
-    return Promise.resolve({ data: { items: [] }, error: undefined })
-  }
-  return {
-    api: {
-      GET: vi.fn(get),
-      // FAR-1588: pause/resume/archive now go through the typed client, so
-      // POST answers with the pipeline fixture the same way GET does.
-      POST: vi.fn(() => Promise.resolve({ data: { ...state.pipeline }, error: undefined })),
-      PATCH: vi.fn().mockResolvedValue({ data: {}, error: undefined }),
-      PUT: vi.fn().mockResolvedValue({ data: {}, error: undefined }),
-      DELETE: vi.fn().mockResolvedValue({ data: {}, error: undefined }),
-    },
-    getAccessToken: vi.fn().mockReturnValue(`h.${btoa(JSON.stringify({ org_role: 'operator' }))}.s`),
-  }
-})
+vi.mock('../lib/api/client', async () =>
+  (await import('./helpers/pipelineEditorViewApi')).apiClientMock({
+    pipeline: () => ({ data: { ...state.pipeline }, error: undefined }),
+    // FAR-1588: pause/resume/archive now go through the typed client, so
+    // POST answers with the pipeline fixture the same way GET does.
+    POST: vi.fn(() => Promise.resolve({ data: { ...state.pipeline }, error: undefined })),
+  }),
+)
 
 import { api } from '../lib/api/client'
-import PipelineEditorView from '../views/PipelineEditorView.vue'
-import { usePlanStore } from '../stores/planStore'
+import { useApiFns } from './helpers/pipelineEditorViewApi'
+import { mountPipelineEditor, setPipelineEditorRoute } from './helpers/pipelineEditorViewHarness'
 
 const postMock = api.POST as unknown as ReturnType<typeof vi.fn>
-
-const router = createRouter({
-  history: createWebHistory(),
-  routes: [
-    { path: '/pipelines/:id/editor', name: 'pipeline-editor', component: PipelineEditorView },
-    { path: '/library', name: 'library', component: { template: '<div />' } },
-  ],
-})
 
 const PAUSE = '[data-testid="pipeline-editor-pause"]'
 const RESUME = '[data-testid="pipeline-editor-resume"]'
 const BANNER = '[data-testid="pipeline-editor-paused-banner"]'
 
 async function mountEditor() {
-  router.push('/pipelines/test-pipeline-id/editor')
-  await router.isReady()
-  const pinia = createPinia()
-  setActivePinia(pinia)
-  const store = usePlanStore()
-  store.currentTier = 'community'
-  store.features = {}
-  const wrapper = mount(PipelineEditorView, {
-    global: {
-      plugins: [pinia, router],
-      stubs: { VueFlow: { template: '<div><slot /></div>' }, Background: true, Controls: true },
-    },
-  })
+  const wrapper = mountPipelineEditor({ tier: 'community', features: {} })
   await flushPromises()
   await nextTick()
   return wrapper
@@ -92,13 +45,12 @@ async function mountEditor() {
 
 // The view captures `route.params.id` at setup, so seed it before every mount
 // so pipeline-scoped calls (POST .../pause, .../resume) carry the real id.
-beforeEach(async () => {
+beforeEach(() => {
   vi.clearAllMocks()
+  useApiFns.get.mockResolvedValue({ items: [] })
   state.pipeline = { id: 'test-pipeline-id', name: 'Test Pipeline', archived_at: null, run_enabled: true, run_disabled_reason: null }
   state.orgRole = 'admin'
-  const { useRoute } = await import('vue-router')
-  const route = (useRoute as unknown as () => { params: Record<string, string> })()
-  route.params = { id: 'test-pipeline-id' }
+  setPipelineEditorRoute()
 })
 
 describe('PipelineEditorView - per-pipeline Paused state', () => {

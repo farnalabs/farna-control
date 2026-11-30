@@ -1,7 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
-import { mount, flushPromises } from '@vue/test-utils'
-import { createRouter, createWebHistory } from 'vue-router'
-import { createPinia, setActivePinia } from 'pinia'
+import { flushPromises } from '@vue/test-utils'
 import { nextTick, reactive } from 'vue'
 import { useRoute } from 'vue-router'
 
@@ -17,28 +15,21 @@ import { useRoute } from 'vue-router'
 const apiGetMock = vi.hoisted(() => vi.fn())
 const apiPostMock = vi.hoisted(() => vi.fn())
 const apiPatchMock = vi.hoisted(() => vi.fn())
-const useApiFns = vi.hoisted(() => ({
-  get: vi.fn().mockResolvedValue([]),
-  post: vi.fn().mockResolvedValue({}),
-}))
 
-vi.mock('../lib/api/client', () => ({
-  api: {
+vi.mock('../lib/api/client', async () =>
+  (await import('./helpers/pipelineEditorViewApi')).apiClientMock({
     GET: apiGetMock,
     POST: apiPostMock,
     PATCH: apiPatchMock,
-    PUT: vi.fn().mockResolvedValue({ data: {}, error: undefined }),
-    DELETE: vi.fn().mockResolvedValue({ data: {}, error: undefined }),
-  },
-  getAccessToken: vi.fn().mockReturnValue(`h.${btoa(JSON.stringify({ org_role: 'operator' }))}.s`),
-}))
+  }),
+)
 
-vi.mock('../composables/useApi', () => ({
-  useApi: () => useApiFns,
-}))
+vi.mock('../composables/useApi', async () =>
+  (await import('./helpers/pipelineEditorViewApi')).useApiMock(),
+)
 
-import PipelineEditorView from '../views/PipelineEditorView.vue'
-import { usePlanStore } from '../stores/planStore'
+import { useApiFns } from './helpers/pipelineEditorViewApi'
+import { mountPipelineEditor, pipelineEditorRouter as router } from './helpers/pipelineEditorViewHarness'
 
 const LIVE_GRAPH = {
   nodes: [{ id: 'node-live', node_type: 'agent', label: 'Live Node', position: { x: 0, y: 0 } }],
@@ -54,11 +45,6 @@ const SNAPSHOT_LIST = [
   { id: 'snap-4', pipeline_id: 'test-pipeline-id', snapshot_version: 4, tag: 'release-b', notes: 'fourth version', created_at: '2026-08-01T12:00:00Z', created_by: 'acct-fedcba9876543210', version_kind: 'edit', created_kind: 'rollback', draft: false, channel: 'none' },
 ]
 const SNAPSHOT_DETAIL = { ...SNAPSHOT_LIST[1], graph_json: FROZEN_GRAPH }
-
-const router = createRouter({
-  history: createWebHistory(),
-  routes: [{ path: '/pipelines/:id/editor', name: 'pipeline-editor', component: PipelineEditorView }],
-})
 
 const sharedRoute = reactive<Record<string, any>>({
   params: {} as Record<string, string>,
@@ -106,21 +92,8 @@ async function mountEditor(query: Record<string, string> = {}, overrideGet?: (ur
   seedRoute(query)
   seedApi()
   if (overrideGet) apiGetMock.mockImplementation(overrideGet)
-  const pinia = createPinia()
-  setActivePinia(pinia)
-  const store = usePlanStore()
-  store.currentTier = 'team'
-  store.features = { pipeline_delete: true }
-  const wrapper = mount(PipelineEditorView, {
-    global: {
-      plugins: [pinia, router],
-      stubs: {
-        PipelineSnapshotCompare: CompareStub,
-        VueFlow: { template: '<div><slot /></div>' },
-        Background: true,
-        Controls: true,
-      },
-    },
+  const wrapper = mountPipelineEditor({
+    stubs: { PipelineSnapshotCompare: CompareStub },
   })
   await flushPromises()
   await nextTick()
@@ -130,6 +103,8 @@ async function mountEditor(query: Record<string, string> = {}, overrideGet?: (ur
 describe('PipelineEditorView — version compare mode (FAR-1818)', () => {
   beforeEach(() => {
     vi.clearAllMocks()
+    useApiFns.get.mockResolvedValue([])
+    useApiFns.post.mockResolvedValue({})
   })
 
   it('stays in the plain historic view without a compare key', async () => {

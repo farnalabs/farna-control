@@ -14,19 +14,12 @@
 // element offset sizes), never Vue Flow itself: specs that stub VueFlow cannot
 // see either defect.
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
-import { mount, type VueWrapper } from '@vue/test-utils'
-import { createRouter, createWebHistory } from 'vue-router'
-import { createPinia, setActivePinia } from 'pinia'
+import { type VueWrapper } from '@vue/test-utils'
 
 /** The measured card box the canvas reports for every node. Wider than the
  *  layout's 200px default, which is what made the unmeasured layout overlap. */
 const CARD_WIDTH = 320
 const CARD_HEIGHT = 140
-
-const useApiFns = vi.hoisted(() => ({
-  get: vi.fn(async () => ({ items: [] })),
-  post: vi.fn(async () => ({})),
-}))
 
 const graph = vi.hoisted(() => {
   // Spread-out starting positions: an all-zero graph is auto-laid-out at load,
@@ -62,34 +55,18 @@ const graph = vi.hoisted(() => {
   }
 })
 
-vi.mock('../composables/useApi', () => ({
-  useApi: () => useApiFns,
-}))
+vi.mock('../composables/useApi', async () =>
+  (await import('./helpers/pipelineEditorViewApi')).useApiMock(),
+)
 
-vi.mock('../lib/api/client', () => {
-  const get = (url: string) => {
-    if (url.includes('/pipelines/{pipeline_id}/graph')) {
-      return Promise.resolve({ data: structuredClone(graph), error: undefined })
-    }
-    if (url.includes('/api/v1/pipelines/{pipeline_id}')) {
-      return Promise.resolve({ data: { id: 'test-pipeline-id', name: 'Test Pipeline' }, error: undefined })
-    }
-    return Promise.resolve({ data: { items: [] }, error: undefined })
-  }
-  const ok = () => Promise.resolve({ data: {}, error: undefined })
-  return {
-    api: { GET: vi.fn(get), POST: vi.fn(ok), PATCH: vi.fn(ok), PUT: vi.fn(ok), DELETE: vi.fn(ok) },
-    getAccessToken: vi.fn().mockReturnValue(`h.${btoa(JSON.stringify({ org_role: 'operator' }))}.s`),
-  }
-})
+vi.mock('../lib/api/client', async () =>
+  (await import('./helpers/pipelineEditorViewApi')).apiClientMock({
+    graph: () => ({ data: structuredClone(graph), error: undefined }),
+  }),
+)
 
-import PipelineEditorView from '../views/PipelineEditorView.vue'
-import { usePlanStore } from '../stores/planStore'
-
-const router = createRouter({
-  history: createWebHistory(),
-  routes: [{ path: '/pipelines/:id/editor', name: 'pipeline-editor', component: PipelineEditorView }],
-})
+import { useApiFns } from './helpers/pipelineEditorViewApi'
+import { mountPipelineEditor, setPipelineEditorRoute } from './helpers/pipelineEditorViewHarness'
 
 /** jsdom has no layout: report the real card box for everything and fire the
  *  resize callbacks Vue Flow uses to treat the nodes as measured. */
@@ -117,17 +94,8 @@ function fakeLayout() {
 let wrapper: VueWrapper | undefined
 
 async function mountCanvas() {
-  const pinia = createPinia()
-  setActivePinia(pinia)
-  const store = usePlanStore()
-  store.currentTier = 'team'
-  store.features = { pipeline_delete: true }
-  router.push('/pipelines/test-pipeline-id/editor')
-  await router.isReady()
-  wrapper = mount(PipelineEditorView, {
-    attachTo: document.body,
-    global: { plugins: [pinia, router], stubs: { Background: true, Controls: true } },
-  })
+  // Real @vue-flow/core: `VueFlow: false` opts out of the default stub.
+  wrapper = mountPipelineEditor({ attachTo: document.body, stubs: { VueFlow: false } })
   const root = wrapper.element as HTMLElement
   await vi.waitFor(() => expect(root.querySelectorAll('.vue-flow__edge')).toHaveLength(graph.edges.length), {
     timeout: 5000,
@@ -167,14 +135,10 @@ function overlaps(a: Rect, b: Rect): boolean {
   )
 }
 
-beforeEach(async () => {
-  const { useRoute } = await import('vue-router')
-  const route = (useRoute as unknown as () => {
-    params: Record<string, string>
-    query: Record<string, string>
-  })()
-  route.params = { id: 'test-pipeline-id' }
-  route.query = {}
+beforeEach(() => {
+  useApiFns.get.mockResolvedValue({ items: [] })
+  useApiFns.post.mockResolvedValue({})
+  setPipelineEditorRoute({ query: {} })
   fakeLayout()
 })
 
