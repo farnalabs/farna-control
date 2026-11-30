@@ -10,7 +10,7 @@ the stale-entry check until the entry is removed from the baseline.
 A behaviour whose intended test genuinely does not exist is a real coverage gap, not a
 paperwork gap. Write the test and bind it; do not delete the behaviour.
 
-Bound today: 573 of 930 ticked behaviours (185 node, 146 feature, 242 module strength).
+Bound today: 590 of 930 ticked behaviours (202 node, 146 feature, 242 module strength).
 Weak bindings (module-only): 242. This count is ratcheted shrink-only in the baseline.
 
 ## docs/product-map/admin/org.md
@@ -377,35 +377,6 @@ Derived status: `partial`
 - `runtime-provider-core-13` - `apply_isolation` + the frozen `IsolationPolicy` carrier (FAR-1050 R3): the
   - why: behaviour text names no test; only code paths (or nothing) are cited
 
-## docs/product-map/core/secrets-backend.md
-
-Derived status: `partial`
-
-- `secrets-backend-01` - ``SecretsBackend`` ABC with async ``get_secret`` / ``set_secret`` /
-  - why: behaviour text names no test; only code paths (or nothing) are cited
-- `secrets-backend-02` - Secret keys are validated / normalized (non-empty string, stripped) -
-  - why: behaviour text names no test; only code paths (or nothing) are cited
-- `secrets-backend-03` - Factory ``create_secrets_backend`` selects the backend from
-  - why: behaviour text names no test; only code paths (or nothing) are cited
-- `secrets-backend-04` - External backends (``vault`` / ``aws``) are available on ALL tiers with
-  - why: behaviour text names no test; only code paths (or nothing) are cited
-- `secrets-backend-05` - ``fernet`` backend encrypts values with ``cryptography.fernet.Fernet``
-  - why: behaviour text names no test; only code paths (or nothing) are cited
-- `secrets-backend-06` - ``fernet`` backend is RLS-aware - reads the organization id from the
-  - why: behaviour text names no test; only code paths (or nothing) are cited
-- `secrets-backend-07` - ``set_secret`` upserts under ``(organisation_id, key)`` with a
-  - why: behaviour text names no test; only code paths (or nothing) are cited
-- `secrets-backend-08` - ``get_secret`` retrieves and decrypts; a stored value the current key
-  - why: behaviour text names no test; only code paths (or nothing) are cited
-- `secrets-backend-09` - Invalid Fernet keys surface a friendly config ``ValueError`` at
-  - why: behaviour text names no test; only code paths (or nothing) are cited
-- `secrets-backend-10` - ``vault`` / ``aws`` backends call out synchronously via ``run_sync``
-  - why: behaviour text names no test; only code paths (or nothing) are cited
-- `secrets-backend-11` - Implementations never log or leak secret values in exceptions,
-  - why: behaviour text names no test; only code paths (or nothing) are cited
-- `secrets-backend-12` - ``fernet_rotation`` - no-downtime key rotation: ``decrypt_with_fallback``
-  - why: behaviour text names no test; only code paths (or nothing) are cited
-
 ## docs/product-map/core/ssrf.md
 
 Derived status: `partial`
@@ -549,21 +520,6 @@ Derived status: `partial`
 - `evals-17` - The proposal queue's audience is permissions, not a role check (FAR-2621):
   - why: behaviour text names no test; only code paths (or nothing) are cited
 - `evals-18` - The `/evals/editor` view authors evals against a pipeline + node with a
-  - why: behaviour text names no test; only code paths (or nothing) are cited
-
-## docs/product-map/improve/feedback.md
-
-Derived status: `partial`
-
-- `feedback-02` - `GET /feedback` returns a paginated (page/page_size) list filterable by status;
-  - why: behaviour text names no test; only code paths (or nothing) are cited
-- `feedback-03` - Status updates enforce the transition machine (`VALID_STATUS_TRANSITIONS`:
-  - why: behaviour text names no test; only code paths (or nothing) are cited
-- `feedback-04` - `GET /feedback/inbox` returns the paginated review queue filterable by type and
-  - why: behaviour text names no test; only code paths (or nothing) are cited
-- `feedback-05` - `POST /feedback/{record_id}/detect-gap` runs eval-gap detection over the feedback
-  - why: behaviour text names no test; only code paths (or nothing) are cited
-- `feedback-06` - Proposals: `GET /feedback/proposals` lists the eval proposals queue and
   - why: behaviour text names no test; only code paths (or nothing) are cited
 
 ## docs/product-map/improve/variants.md
@@ -975,7 +931,7 @@ Every clean binding is one of three strengths:
 - `feature` - a registered BDD feature file whose scenarios execute; scenario-level proof.
 - `module` - the test module as a whole; the weak form, tolerated while backfilling.
 
-Node: 185  Feature: 146  Module (weak): 242
+Node: 202  Feature: 146  Module (weak): 242
 
 ### Weak (module-only) bindings
 

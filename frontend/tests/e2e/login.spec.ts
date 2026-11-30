@@ -16,7 +16,11 @@ test.describe('Login Flow', () => {
     await expect(page.locator('button[type="submit"]')).toContainText('Sign in')
   })
 
-  test('shows error on failed login', { tag: '@smoke' }, async ({ page, env }) => {
+  // FAR-2704: NOT @smoke. This test deliberately submits a wrong password, so
+  // it performs a real (failed) authentication attempt against the target and
+  // may trip lockout/rate-limit counters. The 15-minute probe must not write to
+  // the app on that cadence.
+  test('shows error on failed login', { tag: '@regression' }, async ({ page, env }) => {
     if (env.name === 'local') {
       await page.route('**/api/v1/auth/login', async (route) => {
         await route.fulfill({ status: 401, contentType: 'application/json', body: JSON.stringify({ detail: 'Invalid credentials' }) })
@@ -108,7 +112,11 @@ test.describe('Login Flow', () => {
     await expect(page.getByTestId('login-submit')).toBeVisible()
   })
 
-  test('redirects away from login on successful login', { tag: '@smoke' }, async ({ page, env }) => {
+  // FAR-2704: NOT @smoke. A real successful login is an authentication WRITE
+  // (session/last-login/audit). The smoke probe authenticates ONCE per run in
+  // global setup and reuses that storageState; a second login here would write
+  // on every 15-minute tick.
+  test('redirects away from login on successful login', { tag: '@regression' }, async ({ page, env }) => {
     if (env.name === 'local') {
       await page.route('**/api/v1/auth/login', async (route) => {
         await route.fulfill({

@@ -24,6 +24,14 @@ if (target === 'staging') {
   workers = 2
 }
 
+// FAR-2704: global setup performs the run's ONE real login for a non-local
+// target and writes this file. The `smoke` project restores it, so no @smoke
+// test performs a second authentication write on the 15-minute probe (a second
+// login per test used to be 3 real logins per probe run). A local run writes no
+// file - global setup returns before login - so its smoke tests keep the mock
+// session helper (`authenticateSmoke`).
+const smokeStorageState = target === 'local' ? undefined : 'storageState-staging.json'
+
 export default defineConfig({
   testDir: './tests/e2e',
   retries: target !== 'local' ? 2 : 0,
@@ -69,6 +77,24 @@ export default defineConfig({
     trace: 'on-first-retry',  // capture trace on first retry for debugging
     screenshot: 'only-on-failure',
   },
+  // FAR-2704: two mutually exclusive tag partitions so a tag can select the
+  // smoke subset without running the full suite twice. `smoke` owns the @smoke
+  // tests and `full` owns everything else, so a plain `playwright test` still
+  // executes every test exactly once (each tagged test matches exactly one
+  // project). The 15-minute cron probe runs `--project=smoke` (equivalently
+  // `--grep "@smoke"`, which the partitions preserve), and the deploy pipeline's
+  // `--grep "@regression"` / `--grep "@visual"` legs are unchanged in effect:
+  // a test tagged both @smoke and @regression runs in the smoke project only,
+  // never twice.
+  projects: [
+    // FAR-2704: the smoke probe retries ZERO times. A cron every 15 minutes
+    // that retries a failure twice silently triples the wall-clock (and the
+    // request volume) against a degraded target, and a probe's job is to
+    // REPORT a failure fast, not to hide a flake. `full` keeps the suite-wide
+    // retry policy above; `--retries` still overrides on the CLI.
+    { name: 'smoke', grep: /@smoke/, retries: 0, use: { storageState: smokeStorageState } },
+    { name: 'full', grepInvert: /@smoke/ },
+  ],
   webServer: !noServer && target === 'local' ? {
     // FAR-1900: `--strictPort` makes Vite exit if the derived port is taken
     // (instead of quietly moving to port+1, which would leave Playwright

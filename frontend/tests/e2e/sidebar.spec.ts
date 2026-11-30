@@ -1,8 +1,8 @@
-﻿import { test, expect, loginAsAdmin } from './setup/fixtures'
+﻿import { test, expect, authenticateSmoke, loginAsAdmin } from './setup/fixtures'
 
 test.describe('Sidebar Navigation', () => {
   test('displays Core, Settings, and Assistant groups in simple mode', { tag: '@smoke' }, async ({ page, env }) => {
-    await loginAsAdmin(page, env)
+    await authenticateSmoke(page, env)
 
     await page.goto('/')
 
