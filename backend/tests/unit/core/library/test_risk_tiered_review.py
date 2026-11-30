@@ -122,11 +122,16 @@ class TestEscalationFloor:
     def test_empty_paths_are_ignored(self) -> None:
         assert not r.classify_escalation_floor([])
         assert not r.classify_escalation_floor([""])
-        assert not r.classify_escalation_floor("")
 
-    def test_a_single_string_path_is_accepted(self) -> None:
-        matches = r.classify_escalation_floor("backend/src/app/auth/login.py")
-        assert matches
+    def test_a_bare_string_path_is_refused_loudly(self) -> None:
+        # The run contract is an ARRAY of paths; a bare string would crash the
+        # JMESPath guard, so it is refused at the boundary rather than coerced.
+        with pytest.raises(TypeError, match="not a bare string"):
+            r.classify_escalation_floor("backend/src/app/auth/login.py")
+
+    def test_a_non_string_path_element_is_refused_loudly(self) -> None:
+        with pytest.raises(TypeError, match="entries must be strings"):
+            r.classify_escalation_floor(["backend/src/app/auth/login.py", 123])
 
     def test_floor_tier_is_deep_only_when_something_matched(self) -> None:
         assert r.escalation_floor_tier(r.classify_escalation_floor(["db/migrations/0001.py"])) == r.TIER_DEEP
@@ -219,6 +224,17 @@ class TestReviewRouter:
         assert router({"output": {"tier": r.TIER_STANDARD}}) == r.ROUTER_TARGET_NODES[r.TIER_STANDARD]
         assert router({"output": {"tier": r.TIER_LIGHT}}) == r.ROUTER_TARGET_NODES[r.TIER_LIGHT]
 
+    def test_malformed_changed_paths_never_crash_the_router(self) -> None:
+        # The guard type-checks the value and each element, so a bare string or
+        # a non-string element leaves the floor inert instead of raising.
+        router = make_router_node_fn({"rules": r.build_review_router_rules()}, node_id=r.ROUTE_NODE_ID)
+        bare_string = {"output": {"tier": r.TIER_STANDARD}, "run_context": {"input": {"changed_paths": "backend/src/app/auth/x.py"}}}
+        assert router(bare_string) == r.ROUTER_TARGET_NODES[r.TIER_STANDARD]
+        mixed = {"output": {"tier": r.TIER_LIGHT}, "run_context": {"input": {"changed_paths": [123, {"x": 1}, "backend/src/app/Auth/x.py"]}}}
+        assert router(mixed) == r.ROUTER_TARGET_NODES[r.TIER_DEEP]
+        non_string_only = {"output": {"tier": r.TIER_LIGHT}, "run_context": {"input": {"changed_paths": [123, {"x": 1}]}}}
+        assert router(non_string_only) == r.ROUTER_TARGET_NODES[r.TIER_LIGHT]
+
     def test_router_has_a_default_rule(self) -> None:
         rules = r.build_review_router_rules()
         assert any(rule.get("default") for rule in rules)
@@ -255,6 +271,21 @@ class TestChangedPathsProducer:
         state = self._seeded_router_state({"description": "no file list supplied"})
         router = make_router_node_fn({"rules": r.build_review_router_rules()}, node_id=r.ROUTE_NODE_ID)
         assert router(state) == r.ROUTER_TARGET_NODES[r.TIER_LIGHT]
+
+    def test_installed_contract_drives_the_floor_from_a_run_payload(self) -> None:
+        # Prove the contract that REACHES an installed run: materialise the
+        # collection, read the classifier NODE's persisted input contract, build
+        # a run payload that satisfies it, then run the REAL seed + REAL router.
+        collection = _primitive_by_slug(r.COLLECTION_SLUG)
+        pins = [_primitive_by_slug(pin["slug"]) for pin in collection.content_json["manifest_pins"]]
+        bundle = _build_bundle_from_pins(pins)
+        classify_node = next(n for n in bundle["pipeline"]["graph_nodes_json"] if n.get("label") == "Risk Classifier")
+        contract = classify_node["input_schema_json"]
+        payload = {"changed_paths": ["backend/src/app/Auth/Login.py"]}
+        assert set(contract["required"]) <= set(payload)
+        state = self._seeded_router_state(payload)
+        router = make_router_node_fn({"rules": r.build_review_router_rules()}, node_id=r.ROUTE_NODE_ID)
+        assert router(state) == r.ROUTER_TARGET_NODES[r.TIER_DEEP]
 
 
 # ---------------------------------------------------------------------------
@@ -353,6 +384,13 @@ class TestTierBackendMapping:
         with pytest.raises(r.TierBackendMappingError, match="empty backend id"):
             r.build_tier_backend_mapping({"light": "b", "standard": "  ", "deep": "d"})
 
+    def test_non_string_backend_value_is_refused_not_coerced_to_none(self) -> None:
+        # A persisted ``null`` backend value must fail loudly, not become the
+        # literal backend id "None" via str() coercion.
+        config = {"tier_backend_mapping": {"light": "b", "standard": None, "deep": "d"}, "model_roles": {}}
+        with pytest.raises(r.TierBackendMappingError, match="non-string backend id"):
+            r.tier_backend_mapping_from_install_config(config)
+
     def test_mapping_survives_edits_to_the_entry(self) -> None:
         mapping = r.build_tier_backend_mapping(self._BACKENDS)
         entry = copy.deepcopy(r.REVIEW_TIER_COLLECTION)
@@ -402,9 +440,18 @@ class TestContentIntegrity:
         classifier = next(n for n in r.REVIEW_TIER_PIPELINE["graph_nodes"] if n["id"] == r.CLASSIFY_NODE_ID)
         assert classifier["output_schema_json"]["required"]
 
-    def test_classifier_template_carries_the_required_input_contract(self) -> None:
-        classifier_agent = r.REVIEW_TIER_PIPELINE["agents"][0]
-        assert "changed_paths" in classifier_agent["input_schema"]["required"]
+    def test_classifier_input_contract_survives_materialisation(self) -> None:
+        # The reviewer's gap: the embedded-agent dict ``input_schema`` is dropped
+        # at install, so the template-dict assertion was vacuous. The contract is
+        # carried on the graph NODE and must survive ``_build_bundle_from_pins``.
+        collection = _primitive_by_slug(r.COLLECTION_SLUG)
+        pins = [_primitive_by_slug(pin["slug"]) for pin in collection.content_json["manifest_pins"]]
+        bundle = _build_bundle_from_pins(pins)
+        classify_node = next(n for n in bundle["pipeline"]["graph_nodes_json"] if n.get("label") == "Risk Classifier")
+        schema = classify_node["input_schema_json"]
+        assert "changed_paths" in schema["required"]
+        assert schema["properties"]["changed_paths"]["type"] == "array"
+        assert schema["properties"]["changed_paths"]["items"] == {"type": "string"}
 
     @pytest.mark.parametrize(
         ("tier", "needle"),

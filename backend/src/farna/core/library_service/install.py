@@ -103,6 +103,12 @@ TEMPLATE_GRAPH_NODE_FIELDS: frozenset[str] = frozenset(
         "input_schema_pin",
         "output_schema_pin",
         "output_schema_json",
+        # A template may declare a node-level INPUT contract. The import engine
+        # reads a node's ``input_schema_json`` from the installed
+        # ``graph_nodes_json`` (the classifier's ``changed_paths`` requirement is
+        # carried here, because an embedded agent's dict ``input_schema`` is not
+        # persisted), so it must be copied verbatim like ``output_schema_json``.
+        "input_schema_json",
         "capability_scope",
         "label",
         "role",

@@ -1202,11 +1202,27 @@ jobs:
           # the count gate below (not the quality gate) is the PR signal. The
           # `sonar.pullrequest.*` parameters are set by the scanner from the
           # GitHub PR event, never here.
+          #
+          # `sonar.coverage.exclusions=**` is load-bearing, not cosmetic. A PR
+          # tier imports NO coverage, so the project's Quality Gate condition
+          # "Coverage on New Code >= 80%" would score every changed source line
+          # as uncovered. The scanner does not report that failure itself
+          # (`qualitygate.wait=false`), but SonarCloud still evaluates the gate
+          # server-side and posts a FAILING "SonarCloud Code Analysis" check on
+          # the PR for any change that adds source — which blocks the PR on a
+          # gate this tier is explicitly NOT meant to enforce (FAR-2949: the
+          # COUNT gate is the PR signal; the merge train enforces the coverage
+          # gate with real coverage on the composed tree). Excluding every file
+          # from coverage in THIS scan leaves the new-code coverage condition
+          # with no coverable lines to measure, so it is inapplicable and the
+          # app check passes. Issues and duplication are unaffected, so the count
+          # gate below still sees every new issue.
           set +e
           "$SCANNER" \
             -Dsonar.projectBaseDir=. \
             -Dsonar.python.coverage.reportPaths= \
             -Dsonar.javascript.lcov.reportPaths= \
+            -Dsonar.coverage.exclusions='**' \
             -Dsonar.qualitygate.wait=false 2>&1 | tee "$LOG"
           RC=${PIPESTATUS[0]}
           set -e

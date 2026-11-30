@@ -42,8 +42,21 @@ Design contracts
   deterministic floor reads the run's ``input_payload["changed_paths"]`` (the
   engine seeds it at :data:`DEFAULT_CHANGED_PATHS_KEY`), and the classifier's
   ``input_schema`` declares that key as required. The run's trigger/input
-  contract must supply the PR's changed paths; when the key is absent the guard
-  is inert and routing falls back to the classifier alone.
+  contract must supply the PR's changed paths: the operator configures a run
+  input of ``{"changed_paths": ["<repo-relative path>", ...]}`` (plus the
+  optional ``diff`` / ``description`` the classifier prompt reads) on the
+  installed pipeline's trigger, and the engine copies that payload into
+  ``run_context.input`` before the classifier and router run.
+  :data:`RISK_CLASSIFIER_INPUT_SCHEMA` is the contract.
+* **The input contract survives install.** A library template's embedded-agent
+  ``input_schema`` is not persisted by the import engine (only a string schema
+  *slug* is), so the classifier's required-input dict is ALSO declared on the
+  classifier graph node as ``input_schema_json``. The engine reads a node's
+  ``input_schema_json`` from the installed ``graph_nodes_json``, so the
+  ``changed_paths`` contract reaches the real run even though the installed
+  Agent row carries no ``input_schema_id``. When the key is absent the guard is
+  inert and routing falls back to the classifier alone (the operator must
+  supply it for the floor to fire).
 """
 
 from __future__ import annotations
@@ -163,10 +176,23 @@ class FloorMatch:
 
 
 def _as_paths(changed_paths: Iterable[str]) -> tuple[str, ...]:
-    """Normalise a changed-path iterable to a tuple (accepts str path or list)."""
-    if isinstance(changed_paths, str):  # a single path passed by mistake still works
-        return (changed_paths,)
-    return tuple(p for p in changed_paths if isinstance(p, str) and p)
+    """Normalise a changed-path iterable to a tuple of non-empty strings.
+
+    The run input contract is an ARRAY of path strings
+    (:data:`RISK_CLASSIFIER_INPUT_SCHEMA`). A bare string or a non-string element
+    is refused loudly here rather than silently coerced: the generated JMESPath
+    guard applies a filter projection to the value, so a bare string would crash
+    the router, and accepting one in Python would let the two matchers disagree.
+    """
+    if isinstance(changed_paths, str):
+        raise TypeError("changed_paths must be a sequence of path strings, not a bare string")
+    paths: list[str] = []
+    for path in changed_paths:
+        if not isinstance(path, str):
+            raise TypeError(f"changed_paths entries must be strings, got {type(path).__name__}")
+        if path:
+            paths.append(path)
+    return tuple(paths)
 
 
 def classify_escalation_floor(changed_paths: Iterable[str]) -> tuple[FloorMatch, ...]:
@@ -488,16 +514,22 @@ DEFAULT_CHANGED_PATHS_KEY = "run_context.input.changed_paths"
 def _floor_guard(changed_paths_key: str) -> str:
     """Build the JMESPath guard: any changed path matches a protected category.
 
-    Suffix ``&&`` short-circuits when ``changed_paths`` is missing or empty, so
-    the filter is never evaluated against ``null`` (which would raise inside
-    ``length``). Each path is lowercased in the guard via the engine's ``lower``
-    function, matching :func:`classify_escalation_floor`'s case-insensitive
-    semantics, so an upper- or mixed-case protected path cannot slip past the
-    floor. The token set is derived from :data:`ESCALATION_FLOOR`, so the guard
-    cannot drift from the Python matcher.
+    The guard mirrors :func:`classify_escalation_floor` exactly:
+
+    * it only evaluates when the value is a non-empty ARRAY (``type(...) ==
+      'array'`` short-circuits on a missing key or a malformed, non-array value,
+      so a bad input can never crash the pipeline — it leaves the floor inert);
+    * each element is lowercased via the engine's ``lower`` function and
+      type-checked (``type(@) == 'string'``) before ``lower`` runs, so a
+      non-string element is ignored exactly as :func:`_as_paths` refuses it
+      rather than raising inside ``lower``.
+
+    The token set is derived from :data:`ESCALATION_FLOOR`, so the guard cannot
+    drift from the Python matcher.
     """
-    contains = " || ".join(f"contains(lower(@), {_jm_literal(token)})" for rule in ESCALATION_FLOOR for token in rule.tokens)
-    return f"({changed_paths_key} && length({changed_paths_key}[? {contains}]) > `0`)"
+    tokens = " || ".join(f"contains(lower(@), {_jm_literal(token)})" for rule in ESCALATION_FLOOR for token in rule.tokens)
+    is_string_element = "type(@) == 'string' &&"
+    return f"({changed_paths_key} && type({changed_paths_key}) == 'array' && length({changed_paths_key}[? {is_string_element} ({tokens})]) > `0`)"
 
 
 def _jm_literal(value: str) -> str:
@@ -607,11 +639,20 @@ def build_tier_backend_mapping(tier_to_backend_id: Mapping[str, str]) -> TierBac
 
 
 def tier_backend_mapping_from_install_config(config: Mapping[str, Any]) -> TierBackendMapping:
-    """Rebuild a :class:`TierBackendMapping` from a persisted install config."""
+    """Rebuild a :class:`TierBackendMapping` from a persisted install config.
+
+    Values are NOT coerced with ``str()``: a ``null``/non-string backend id is
+    refused loudly here (via :func:`build_tier_backend_mapping`) instead of
+    becoming the literal ``"None"`` backend id, which the builder would
+    otherwise accept as a non-empty string.
+    """
     raw = config.get(INSTALL_CONFIG_KEY)
     if not isinstance(raw, Mapping):
         raise TierBackendMappingError(f"install config has no '{INSTALL_CONFIG_KEY}' mapping")
-    return build_tier_backend_mapping({str(k): str(v) for k, v in raw.items()})
+    for tier, backend_id in raw.items():
+        if not isinstance(backend_id, str):
+            raise TierBackendMappingError(f"tier {tier!r} is bound to a non-string backend id ({type(backend_id).__name__}); expected a backend id string")
+    return build_tier_backend_mapping({str(k): v for k, v in raw.items()})
 
 
 # ---------------------------------------------------------------------------
@@ -723,6 +764,27 @@ def _embed_agent(agent: Mapping[str, Any]) -> dict[str, Any]:
     return embedded
 
 
+#: The classifier's required input contract. ``changed_paths`` is REQUIRED: the
+#: deterministic escalation floor is inert without it. The operator supplies it
+#: as the run input (``{"changed_paths": [...]}``) on the installed pipeline's
+#: trigger, and the engine copies it into ``run_context.input``. This SAME dict
+#: is declared on the classifier graph node as ``input_schema_json`` so the
+#: contract survives install into the run (see the module docstring).
+RISK_CLASSIFIER_INPUT_SCHEMA: dict[str, Any] = {
+    "type": "object",
+    "required": ["changed_paths"],
+    "properties": {
+        "changed_paths": {
+            "type": "array",
+            "items": {"type": "string"},
+            "description": "Files changed by the pull request (repo-relative paths supplied by the run's trigger/input contract).",
+        },
+        "diff": {"type": "string", "description": "Unified diff of the change"},
+        "description": {"type": "string", "description": "Pull request title and body"},
+    },
+}
+
+
 RISK_CLASSIFIER_AGENT: dict[str, Any] = {
     "name": "Risk Classifier",
     "description": (
@@ -751,19 +813,7 @@ RISK_CLASSIFIER_AGENT: dict[str, Any] = {
         "- signals: optional array of risk signals you noticed.\n"
         "- estimated_cost_usd: optional estimate of the review cost."
     ),
-    "input_schema": {
-        "type": "object",
-        "required": ["changed_paths"],
-        "properties": {
-            "changed_paths": {
-                "type": "array",
-                "items": {"type": "string"},
-                "description": "Files changed by the pull request",
-            },
-            "diff": {"type": "string", "description": "Unified diff of the change"},
-            "description": {"type": "string", "description": "Pull request title and body"},
-        },
-    },
+    "input_schema": RISK_CLASSIFIER_INPUT_SCHEMA,
     "output_schema": SCHEMA_SLUG,
     "tags": ["classification", "review", "risk", "routing", "library"],
     "version": "1.0.0",
@@ -827,6 +877,13 @@ def _pipeline_nodes() -> list[dict[str, Any]]:
             "agent_index": 0,
             "label": "Risk Classifier",
             "position": {"x": 50, "y": 100},
+            # The input contract is declared on the NODE, not only on the agent:
+            # template install persists a node's ``input_schema_json`` into the
+            # installed ``graph_nodes_json`` (the import engine reads it from the
+            # run's node definition), whereas an embedded agent's dict
+            # ``input_schema`` is not persisted. This is what makes the required
+            # ``changed_paths`` contract survive install into a real run.
+            "input_schema_json": RISK_CLASSIFIER_INPUT_SCHEMA,
             "output_schema_json": RISK_VERDICT_SCHEMA,
         },
         {
@@ -985,6 +1042,7 @@ __all__ = [
     "REVIEW_TIER_COLLECTION",
     "REVIEW_TIER_PIPELINE",
     "RISK_CLASSIFIER_AGENT",
+    "RISK_CLASSIFIER_INPUT_SCHEMA",
     "RISK_VERDICT_SCHEMA",
     "ROUTER_TARGET_NODES",
     "ROUTE_NODE_ID",
