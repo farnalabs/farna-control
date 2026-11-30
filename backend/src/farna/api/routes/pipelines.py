@@ -18,6 +18,7 @@ declarative and in-product surfaces serialise against each other.
 
 from __future__ import annotations
 
+import copy
 import json
 import logging
 import re
@@ -106,6 +107,10 @@ from farna.core.pipeline_engine.scatter_join import (
     FanOutConfig,
     JoinAggregateSpec,
     JoinCollectSpec,
+)
+from farna.core.pipeline_engine.terminal_publisher import (
+    TerminalVerdictConfigError,
+    assert_terminal_verdict_valid,
 )
 from farna.core.release_channels import VALID_RELEASE_CHANNELS
 from farna.core.reports.quality_report import (
@@ -379,6 +384,8 @@ class GraphEdgeData:
     condition_expression: str | None
     hitl_review_config: dict[str, Any] | None
     hitl_review_config_present: bool
+    retry: dict[str, Any] | None
+    on_failure_target: str | None
     source_port: str = "out"
     target_port: str = "in"
 
@@ -393,6 +400,8 @@ def _edge_to_data(edge: PipelineGraphEdge) -> GraphEdgeData:
         condition_expression=edge.condition_expression,
         hitl_review_config=(edge.hitl_review_config.model_dump(mode="json") if edge.hitl_review_config is not None else None),
         hitl_review_config_present="hitl_review_config" in edge.model_fields_set,
+        retry=copy.deepcopy(edge.retry),
+        on_failure_target=edge.on_failure_target,
         source_port=edge.source_port,
         target_port=edge.target_port,
     )
@@ -407,6 +416,8 @@ def _edge_data_to_dict(edge: GraphEdgeData) -> dict[str, Any]:
         "condition_expression": edge.condition_expression,
         "hitl_review_config": edge.hitl_review_config,
         "hitl_review_config_present": edge.hitl_review_config_present,
+        "retry": edge.retry,
+        "on_failure_target": edge.on_failure_target,
         "source_port": edge.source_port,
         "target_port": edge.target_port,
     }
@@ -420,6 +431,8 @@ def _edge_data_to_validator(edge: GraphEdgeData) -> dict[str, Any]:
         "type": edge.edge_type,
         "condition_expression": edge.condition_expression,
         "hitl_review_config": edge.hitl_review_config,
+        "retry": edge.retry,
+        "on_failure_target": edge.on_failure_target,
         "source_port": edge.source_port,
         "target_port": edge.target_port,
     }
@@ -445,6 +458,13 @@ def _reject_graph_validation_issues(issues: list[Any]) -> None:
     derived requirement (``connector_binding_required_acl_operations``) means it
     fires on real customer input rather than on a key no producer ever wrote.
 
+    ``EDGE_RETRY_COMPENSATION_EXCLUSIVE`` and ``COMPENSATION_TARGET_NOT_FOUND``
+    (FAR-2927) are hard-blocking because the engine cannot execute either
+    shape: a failure is edge-retried OR routed to a compensation node (never
+    both), and an ``on_failure_target`` naming no node is a dangling edge. The
+    write model rejects both, so the validator issue is the save-time gate that
+    keeps a REST/MCP write from persisting an un-runnable graph.
+
     Everything else stays advisory on purpose: a pre-existing inactive connector
     or a legacy topology issue must not block an unrelated edit of a live
     pipeline (the editor surfaces those separately).
@@ -455,6 +475,8 @@ def _reject_graph_validation_issues(issues: list[Any]) -> None:
             "REDACT_CORRECT_BLOCKED",
             "HITL_REVIEW_DESCRIPTION_REQUIRED",
             "CONNECTOR_MISSING_OPERATIONS",
+            "EDGE_RETRY_COMPENSATION_EXCLUSIVE",
+            "COMPENSATION_TARGET_NOT_FOUND",
         ):
             raise HTTPException(
                 status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
@@ -2428,6 +2450,20 @@ class PipelineGraphEdge(BaseModel):
         max_length=500,
         description="JMESPath expression for conditional edge routing. Evaluated against pipeline state; if truthy, routes to target.",
     )
+    # FAR-2927: transition-edge retry (re-executes the source node) and
+    # ``on_failure_target`` (a compensation node) are persisted on the ORM and
+    # consumed by the retry/compensation wrapper, so the public write model must
+    # carry them rather than silently dropping them on every save. Mutually
+    # exclusive per failure - enforced below and again by the GraphValidator.
+    retry: dict[str, Any] | None = Field(
+        default=None,
+        description="Transition-edge retry block (max_attempts/backoff/on); re-executes the source node on the configured events.",
+    )
+    on_failure_target: str | None = Field(
+        default=None,
+        max_length=64,
+        description="Node id of the compensation node a failure of this edge's source routes to.",
+    )
     # FAR-416 (FAR-402 F1): port addressing. Defaults mirror the flat-state keys
     # used before ports existed, so legacy edges route identically.
     source_port: str = Field(
@@ -2438,6 +2474,21 @@ class PipelineGraphEdge(BaseModel):
         default="in",
         description="Input port on the target node this edge delivers into.",
     )
+
+    @field_validator("retry")
+    @classmethod
+    def _validate_retry(cls, value: dict[str, Any] | None) -> dict[str, Any] | None:
+        """Reject a malformed edge ``retry`` block using the engine's parser."""
+        from farna.core.pipeline_engine.retry_compensation import validate_edge_retry_field
+
+        return validate_edge_retry_field(value)
+
+    @model_validator(mode="after")
+    def _reject_retry_with_compensation(self) -> PipelineGraphEdge:
+        """An edge may not declare BOTH an actionable ``retry`` and a compensation target."""
+        from farna.core.pipeline_engine.retry_compensation import reject_edge_retry_with_compensation
+
+        return reject_edge_retry_with_compensation(self)
 
     model_config = {"from_attributes": True}
 
@@ -3284,6 +3335,10 @@ async def create_pipeline_endpoint(
         validate_autonomy_ceiling(req.default_autonomy_level, req.max_autonomy_level)
     except ValueError as exc:
         raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(exc)) from None
+    # FAR-2888: a created pipeline has no graph yet, so a terminal_verdict here
+    # can never resolve. Refuse it with the same gate the update path uses; the
+    # caller saves the graph (and the defaults) on the follow-up PATCH.
+    _reject_invalid_terminal_verdict(req.run_context_defaults, nodes=[])
     try:
         # FAR-1184: every surface that can set the threshold runs the ONE
         # shared check. Create always starts from previous=None ("set where
@@ -3471,6 +3526,28 @@ async def _validate_graph_save(
         )
         for issue in validation.issues
     ]
+
+
+def _reject_invalid_terminal_verdict(
+    run_context_defaults: dict[str, Any] | None,
+    *,
+    nodes: Sequence[dict[str, Any]],
+) -> None:
+    """422 a malformed ``run_context_defaults.terminal_verdict`` (FAR-2888).
+
+    The engine publishes a hard-stop verdict through the connector node this key
+    names, so a config that names nothing usable would otherwise be silently
+    ignored at terminalization. Validated with the SAME resolver the runtime
+    publisher uses, against the graph the write is about to persist, so the
+    save-time answer and the run-time answer can never disagree.
+    """
+    try:
+        assert_terminal_verdict_valid({"nodes": list(nodes)}, run_context_defaults)
+    except TerminalVerdictConfigError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail=f"run_context_defaults: {exc}",
+        ) from None
 
 
 # ---------------------------------------------------------------------------
@@ -3796,6 +3873,10 @@ async def _replace_graph_under_lock(
         "edges": [_edge_data_to_validator(edge) for edge in edge_data],
     }
     connector_bindings = extract_connector_bindings(node_data)
+    # FAR-2888: the full-replace graph write must keep the pipeline's
+    # terminal-verdict opt-in resolvable against the graph it persists (parity
+    # with the ``graph_json``-inside-``PATCH`` path).
+    _reject_invalid_terminal_verdict(pipeline.run_context_defaults, nodes=node_data)
     await _enforce_connector_team_bindings(
         session,
         principal.organisation_id,
@@ -4343,6 +4424,15 @@ async def _apply_graph_update(
         "edges": [_edge_data_to_validator(edge) for edge in edge_data],
     }
     graph_bindings = extract_connector_bindings(node_data)
+    # FAR-2888: the persisted graph must still satisfy the pipeline's
+    # terminal-verdict opt-in, whether the defaults arrive in this same payload
+    # or were already stored. A graph edit that removes (or re-types) the
+    # publisher node would otherwise leave a config the runtime publisher can
+    # only reject at terminalization.
+    _reject_invalid_terminal_verdict(
+        updates.get("run_context_defaults", existing.run_context_defaults),
+        nodes=node_data,
+    )
     await _enforce_connector_team_bindings(
         session,
         org_id,
@@ -4579,6 +4669,15 @@ async def _apply_pipeline_update_payload(
         _assert_autonomy_ceiling_valid(locked, updates)
         ownership_changed = "owner_team_id" in updates and updates["owner_team_id"] != current.owner_team_id
         graph_replaced = has_graph and req.graph_json is not None
+        if not graph_replaced and "run_context_defaults" in updates:
+            # FAR-2888: the defaults are written without a graph, so validate
+            # them against the STORED graph this PATCH leaves in place. (When the
+            # graph is replaced, ``_apply_graph_update`` runs the same gate
+            # against the new graph.)
+            _reject_invalid_terminal_verdict(
+                updates["run_context_defaults"],
+                nodes=list(locked.graph_nodes_json or []),
+            )
         await _enforce_stored_bindings_on_team_change(
             session,
             principal,
@@ -5561,6 +5660,8 @@ def _sub_graph_edges(edge_rows: Sequence[Any], node_ids: set[str]) -> list[dict[
             "edge_type": edge.edge_type,
             "condition_expression": edge.condition_expression,
             "hitl_review_config": edge.hitl_review_config,
+            "retry": copy.deepcopy(edge.retry),
+            "on_failure_target": edge.on_failure_target,
         }
         for edge in edge_rows
         if str(edge.source_node_id) in node_ids and str(edge.target_node_id) in node_ids
@@ -6188,6 +6289,13 @@ def _make_rollback_post_lock_gate(
     the sync because ``rollback_to_snapshot`` (db layer) cannot import
     api (import-linter db-does-not-import-api), exactly as
     the REST graph-write endpoints own theirs.
+
+    FAR-2888: the gate ALSO validates the pipeline's persisted
+    ``run_context_defaults.terminal_verdict`` against the graph the rollback is
+    about to restore (the rollback does not change the defaults). Rolling back
+    to a pre-publisher graph would otherwise strand the opt-in on a node that no
+    longer exists, so the rollback is refused with the same 422 every graph
+    write raises rather than silently clearing the config.
     """
 
     async def _gate(target: PipelineSnapshot, pipeline: Pipeline) -> None:
@@ -6223,6 +6331,16 @@ def _make_rollback_post_lock_gate(
                     "agent_ids": [str(agent_id) for agent_id in synced],
                 },
             )
+        # FAR-2888: a rollback rewrites ``pipeline.graph_nodes_json`` from the
+        # target snapshot but leaves ``run_context_defaults`` unchanged. Rolling
+        # back to a graph that predates the terminal-verdict publisher would
+        # leave the opt-in naming a node the restored graph no longer has, and
+        # the runtime publisher could only reject it at terminalization. Refuse
+        # with the SAME 422 every other graph write raises — never silently
+        # clear the operator's config. Deliberately BEFORE the connector-only
+        # early return below: a restored graph with no connector bindings is
+        # exactly the shape that strands the opt-in.
+        _reject_invalid_terminal_verdict(pipeline.run_context_defaults, nodes=snapshot_nodes)
         stored_bindings = extract_connector_bindings(snapshot_nodes)
         if not stored_bindings:
             return
@@ -6540,6 +6658,8 @@ def _edge_row_to_validator(edge: Any) -> dict[str, Any]:
         "type": row["edge_type"],
         "condition_expression": row.get("condition_expression"),
         "hitl_review_config": row.get("hitl_review_config"),
+        "retry": row.get("retry"),
+        "on_failure_target": row.get("on_failure_target"),
         "source_port": row.get("source_port") or "out",
         "target_port": row.get("target_port") or "in",
     }
@@ -6555,6 +6675,7 @@ async def _save_locked_graph(
     environment_profile_id: uuid.UUID | None = None,
     nodes: list[dict[str, Any]],
     edges: list[Any],
+    run_context_defaults: dict[str, Any] | None = None,
 ) -> tuple[list[dict[str, Any]], list[Any], list[GraphValidationIssue]] | None:
     """Persist a locked node-conversion graph via the shared save path.
 
@@ -6568,6 +6689,13 @@ async def _save_locked_graph(
     graph-write endpoints run (``replace_pipeline_graph_endpoint``,
     ``_apply_graph_update``), in the same order, around the same write:
 
+    0. ``_reject_invalid_terminal_verdict`` - 422 when a persisted
+       ``run_context_defaults.terminal_verdict`` no longer resolves against
+       the graph this conversion is about to save (a conversion that removes
+       or re-types the configured publisher would otherwise leave a config the
+       runtime publisher can only reject at terminalization). ``run_context_defaults``
+       is the pipeline's STORED defaults, supplied by the caller from the locked
+       row (``None`` = not supplied, no opt-in to validate),
     1. ``_enforce_connector_team_bindings`` - 409 ``connector_team_mismatch``
        for a team-private connector bound from outside its owner team (an
        org-visibility connector is shared across the organisation and is never
@@ -6581,10 +6709,11 @@ async def _save_locked_graph(
        codes raise 422 and roll the write back, and whatever non-blocking
        (advisory) issues survive that gate are returned to the caller.
 
-    Steps 1-2 run BEFORE the write and 4 after it, exactly as the siblings
+    Steps 0-2 run BEFORE the write and 4 after it, exactly as the siblings
     order them. Without them a convert-to-agent request could persist a
     cross-team connector binding or a scope-widening node that PUT /graph
-    rejects.
+    rejects, or strand the terminal-verdict opt-in on a graph that no longer
+    satisfies it.
 
     Advisory issues are both LOGGED and RETURNED: the log keeps the existing
     server-side trace, and the return lets the conversion endpoints surface
@@ -6593,6 +6722,11 @@ async def _save_locked_graph(
     changes no rejection path.
     """
     connector_bindings = extract_connector_bindings(nodes)
+    # FAR-2888: the conversion save must keep the pipeline's terminal-verdict
+    # opt-in resolvable against the graph it persists (parity with the sibling
+    # graph-write endpoints). ``run_context_defaults`` is the STORED defaults
+    # from the locked row; ``None`` means the caller did not supply them.
+    _reject_invalid_terminal_verdict(run_context_defaults, nodes=nodes)
     await _enforce_connector_team_bindings(session, org_id, pipeline_owner_team_id, connector_bindings)
     _schema_pins, model_backend_pins = await _resolve_graph_references(
         session,
@@ -6841,6 +6975,7 @@ async def convert_node_to_agent_endpoint(
                 environment_profile_id=getattr(locked, "environment_profile_id", None),
                 nodes=nodes,
                 edges=edges,
+                run_context_defaults=locked.run_context_defaults,
             )
     except SnapshotLockNotAvailableError as exc:
         # FAR-1810: the conversion's edit snapshot lost its bounded lock race —
@@ -6954,6 +7089,7 @@ async def revert_node_to_manual_endpoint(
                 environment_profile_id=getattr(locked, "environment_profile_id", None),
                 nodes=nodes,
                 edges=edges,
+                run_context_defaults=locked.run_context_defaults,
             )
     except SnapshotLockNotAvailableError as exc:
         # FAR-1810: the revert's edit snapshot lost its bounded lock race —
@@ -6985,6 +7121,8 @@ def _edge_to_dict(e: Any) -> dict[str, Any]:
         "edge_type": e.edge_type,
         "condition_expression": getattr(e, "condition_expression", None),
         "hitl_review_config": (dict(e.hitl_review_config) if isinstance(e.hitl_review_config, dict) else e.hitl_review_config),
+        "retry": copy.deepcopy(getattr(e, "retry", None)),
+        "on_failure_target": getattr(e, "on_failure_target", None),
         "hitl_review_config_present": True,
         "source_port": getattr(e, "source_port", "out"),
         "target_port": getattr(e, "target_port", "in"),
