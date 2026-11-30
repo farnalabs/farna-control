@@ -8,6 +8,7 @@ output), plus the `fast_tier_state` head-narrowing behaviour. No network, no git
 
 from __future__ import annotations
 
+import datetime as dt
 import json
 import sys
 from importlib.machinery import SourceFileLoader
@@ -164,3 +165,106 @@ def test_evaluate_fails_closed_when_the_approval_cannot_be_verified(monkeypatch)
     state, detail = _evaluate_approved_pr(monkeypatch, commit_date="2026-11-28T07:00:00Z", api_error=True)
     assert state == "skip"
     assert "could not verify" in detail
+
+
+# --- the 1h cooldown is keyed on the label being PRESENT, not its history -----
+
+#: Fixed clock: every event below is expressed relative to this instant.
+_NOW = dt.datetime(2026, 11, 30, 12, 0, 0, tzinfo=dt.UTC)
+
+
+def test_cooldown_releases_a_pr_whose_label_was_removed(monkeypatch) -> None:
+    """FAR-2943: a removed label releases the PR now, even if it was labelled a minute ago.
+
+    The old rule keyed on history alone, so an operator removing a mislabelled
+    PR's label could not admit it for the rest of the hour.
+    """
+    monkeypatch.setattr(admit, "_pr_label_names", lambda _repo, _number: set())
+    monkeypatch.setattr(admit, "_failed_label_events", lambda _repo, _number: ["2026-11-30T11:59:00Z"])
+    dropped, note = admit.dropped_within_hour("owner/name", 7, _NOW)
+    assert dropped is False
+    assert "eligible immediately" in note
+
+
+def test_cooldown_drops_a_pr_that_still_carries_a_recent_label(monkeypatch) -> None:
+    monkeypatch.setattr(admit, "_pr_label_names", lambda _repo, _number: {admit.FAILED_LABEL})
+    monkeypatch.setattr(admit, "_failed_label_events", lambda _repo, _number: ["2026-11-30T11:30:00Z"])
+    dropped, note = admit.dropped_within_hour("owner/name", 7, _NOW)
+    assert dropped is True
+    assert "within the 1h cooldown" in note
+
+
+def test_cooldown_readmits_a_pr_whose_present_label_outlived_the_window(monkeypatch) -> None:
+    monkeypatch.setattr(admit, "_pr_label_names", lambda _repo, _number: {admit.FAILED_LABEL})
+    monkeypatch.setattr(admit, "_failed_label_events", lambda _repo, _number: ["2026-11-30T10:00:00Z"])
+    dropped, note = admit.dropped_within_hour("owner/name", 7, _NOW)
+    assert dropped is False
+    assert "outside the 1h cooldown" in note
+
+
+def _raise_read_error(_repo: str, _number: int) -> set[str]:
+    raise RuntimeError("HTTP 502")
+
+
+def _raise_timeline_error(_repo: str, _number: int) -> list[str]:
+    raise RuntimeError("HTTP 502")
+
+
+def test_cooldown_fails_open_when_the_label_read_errors(monkeypatch) -> None:
+    monkeypatch.setattr(admit, "_pr_label_names", _raise_read_error)
+    dropped, note = admit.dropped_within_hour("owner/name", 7, _NOW)
+    assert dropped is False
+    assert "fail open" in note
+
+
+def test_cooldown_fails_open_when_the_timeline_read_errors(monkeypatch) -> None:
+    monkeypatch.setattr(admit, "_pr_label_names", lambda _repo, _number: {admit.FAILED_LABEL})
+    monkeypatch.setattr(admit, "_failed_label_events", _raise_timeline_error)
+    dropped, note = admit.dropped_within_hour("owner/name", 7, _NOW)
+    assert dropped is False
+    assert "fail open" in note
+
+
+def test_cooldown_fails_open_when_a_present_label_has_no_event_timestamp(monkeypatch) -> None:
+    """No datable event means the window cannot be computed, so never claim a drop."""
+    monkeypatch.setattr(admit, "_pr_label_names", lambda _repo, _number: {admit.FAILED_LABEL})
+    monkeypatch.setattr(admit, "_failed_label_events", lambda _repo, _number: [])
+    dropped, note = admit.dropped_within_hour("owner/name", 7, _NOW)
+    assert dropped is False
+    assert "fail open" in note
+
+
+def test_pr_label_names_reads_the_current_labels(monkeypatch) -> None:
+    monkeypatch.setattr(
+        admit,
+        "_gh_json",
+        lambda _args: {"labels": [{"name": "hotfix"}, {"name": admit.FAILED_LABEL}]},
+    )
+    assert admit._pr_label_names("owner/name", 7) == {"hotfix", admit.FAILED_LABEL}
+
+
+def test_pr_label_names_raises_on_an_unreadable_response(monkeypatch) -> None:
+    monkeypatch.setattr(admit, "_gh_json", lambda _args: None)
+    with pytest.raises(RuntimeError):
+        admit._pr_label_names("owner/name", 7)
+
+
+def test_cooldown_does_not_read_the_timeline_when_the_label_is_absent(monkeypatch) -> None:
+    """The presence check answers the common case, so the timeline read is skipped."""
+    monkeypatch.setattr(admit, "_gh_json", lambda _args: {"labels": []})
+
+    def _unexpected(_argv, **_kwargs):
+        raise AssertionError("timeline must not be read when the label is absent")
+
+    monkeypatch.setattr(admit, "_run", _unexpected)
+    dropped, _note = admit.dropped_within_hour("owner/name", 7, _NOW)
+    assert dropped is False
+
+
+def test_cooldown_reads_the_timeline_when_the_label_is_present(monkeypatch) -> None:
+    """End-to-end through the real probes: label present + recent event -> dropped."""
+    monkeypatch.setattr(admit, "_gh_json", lambda _args: {"labels": [{"name": admit.FAILED_LABEL}]})
+    monkeypatch.setattr(admit, "_run", lambda _argv, **_kwargs: "2026-11-30T11:45:00Z\n")
+    dropped, note = admit.dropped_within_hour("owner/name", 7, _NOW)
+    assert dropped is True
+    assert "within the 1h cooldown" in note
