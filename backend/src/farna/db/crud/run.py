@@ -25,10 +25,10 @@ from sqlalchemy.orm import defer, selectinload
 
 from farna.connectors.base import connector_binding_operation
 from farna.core.exceptions import (
+    DeploymentDrainError,
     OrgDeletedError,
     PipelineNotRunnableError,
     RateLimitConflictError,
-    TriggersPausedError,
 )
 from farna.db.crud._gate_advisory_lock import acquire_deployment_drain_lock
 from farna.db.crud.base import PageResult
@@ -1078,7 +1078,7 @@ async def _enforce_deployment_drain_gate(session: AsyncSession, snapshot_id: uui
         return
     snapshot = (await session.execute(select(PipelineSnapshot.graph_json).where(PipelineSnapshot.id == snapshot_id))).scalar_one_or_none()
     if _graph_contains_sandbox_agent(snapshot):
-        raise TriggersPausedError
+        raise DeploymentDrainError
 
 
 async def _enforce_pause_gate(

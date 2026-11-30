@@ -76,7 +76,12 @@ from farna.api.mcp_tools._patch_surface import (
     read_run_blobs,
     validate_current_auth,
 )
-from farna.core.exceptions import OrgDeletedError, PipelineNotRunnableError, SnapshotLockNotAvailableError
+from farna.core.exceptions import (
+    DeploymentDrainError,
+    OrgDeletedError,
+    PipelineNotRunnableError,
+    SnapshotLockNotAvailableError,
+)
 from farna.core.mcp.scope_validator import MCPAuthorizationError
 from farna.core.run_provenance import run_provenance_fields
 from farna.db.capacity import StorageExhaustedError
@@ -321,6 +326,12 @@ async def trigger_pipeline(
             "error": "snapshot_lock_busy",
             "detail": (f"Pipeline snapshot lock unavailable after {SNAPSHOT_LOCK_ATTEMPTS} attempts — retry the trigger"),
         }
+    except DeploymentDrainError as exc:
+        # A deployment drain is an operator control, not an internal failure:
+        # answer a typed, branchable refusal (the drain subclasses
+        # TriggersPausedError, so it must be caught before the generic arm).
+        _log.warning("trigger_pipeline refused — deployment drain active for pipeline=%s", pipeline_id)
+        return {"error": "deployment_drain", "detail": str(exc)}
     except OrgDeletedError as exc:
         _log.exception("trigger_pipeline failed — organisation deleted or missing")
         if exc.deleted:
