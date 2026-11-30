@@ -89,7 +89,14 @@ const hasNodeDetails = computed(() => humanOnly.value !== null || teamName.value
 </script>
 
 <template>
-  <div v-if="mode === 'toolbar'" class="flex min-w-0 flex-wrap items-center gap-1.5" role="group" :aria-label="$t('views.PipelineEditorView.governance_visibility_label')" data-testid="pipeline-editor-governance-visibility">
+  <!-- A native <fieldset> + <legend> is the real element for a named group of
+       related readouts (ARIA in HTML maps it to role="group"), so the strip
+       needs no ARIA role. The legend is visually hidden because the chips are
+       self-describing; Tailwind preflight zeroes the fieldset's margin, padding
+       and border, and `min-w-0` counters its UA `min-inline-size`, so the row
+       lays out exactly as the previous <div role="group"> did. -->
+  <fieldset v-if="mode === 'toolbar'" class="flex min-w-0 flex-wrap items-center gap-1.5" data-testid="pipeline-editor-governance-visibility">
+    <legend class="sr-only">{{ $t('views.PipelineEditorView.governance_visibility_label') }}</legend>
     <output
       v-if="autonomyLevel"
       class="badge badge-status-primary whitespace-nowrap"
@@ -117,7 +124,7 @@ const hasNodeDetails = computed(() => humanOnly.value !== null || teamName.value
     >
       {{ $t('views.PipelineEditorView.governance_breaker_chip', { amount: threshold.toFixed(2) }) }}
     </output>
-  </div>
+  </fieldset>
 
   <div v-else-if="mode === 'node' && hasNodeDetails" class="mt-1 flex flex-wrap gap-1" data-testid="pipeline-node-governance">
     <span
