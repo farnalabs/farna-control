@@ -1246,6 +1246,11 @@ async def test_onboarding_install_materialises_the_builtin_workflow_graph(
         name, description, graph = graph_row.first()
         assert name == "My First Pipeline"
         assert description == "Materialised by the onboarding wizard"
+        # `pipelines.graph_nodes_json` is the JSON node LIST (the model column is
+        # `Mapped[list[dict]]` and every materialiser writes `list(graph_nodes)`).
+        # The legacy workflow *primitive's* content is keyed `{nodes: [...]}`, but
+        # that is unpacked into the pipeline's bare node list on install, so the
+        # persisted column is read as the list itself.
         nodes = graph
         assert nodes, "the onboarding install produced an EMPTY pipeline graph"
         node = nodes[0]
