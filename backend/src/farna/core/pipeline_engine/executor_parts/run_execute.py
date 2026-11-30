@@ -51,7 +51,7 @@ from farna.core.pipeline_engine.errors import RouterNoMatchError
 from farna.core.pipeline_engine.eval_persist_order import EvalDefDTO
 from farna.core.pipeline_engine.event_broker import RunEventBroker
 from farna.core.pipeline_engine.node_runner import SandboxNodeFailedError, SandboxTierRefusedError
-from farna.core.pipeline_engine.retry_policy import _can_fenced_requeue
+from farna.core.pipeline_engine.retry_policy import _can_fenced_requeue, _RetryPolicyRequest
 from farna.db.models.eval import Eval
 from farna.db.models.hitl_claim import HitlClaim
 from farna.db.models.pipeline import Pipeline
@@ -60,7 +60,7 @@ from farna.db.models.policy_gate import PolicyGate
 from farna.db.models.run import Run
 from farna.otel_bridge import LangGraphOtelBridge
 
-from .support import GraphValidationError, RunNotFoundError, _log, _ref, _RunScope, _StreamConfig
+from .support import GraphValidationError, RunNotFoundError, _ExecuteStreamInputs, _log, _ref, _ResumeStreamRequest, _RunScope, _StreamConfig
 
 if TYPE_CHECKING:
     from farna.core.pipeline_engine.runaway_protection import RunawayGuard
@@ -698,27 +698,28 @@ class RunExecuteMixin(_ExecutorHost):
             )
         elif pipeline_retry_policy is not None:
             retry_decision = await _ref("maybe_retry_after_policy")(
-                run_id=run_id,
-                org_id=org_id,
-                pipeline_retry_policy=pipeline_retry_policy,
-                final_status=final_status,
-                error_code=error_code,
-                error_detail=error_detail,
-                is_correction_run=is_correction_run,
-                graph_idempotent=graph_idempotent,
-                graph_json=graph_json,
-                model_backend_hub=model_backend_hub,
-                connector_hub=connector_hub,
-                broker=broker,
-                session_factory=self._session_factory,
-                claim_token=self._claim_token,
-                fenced_pending_reset_fn=self._fenced_pending_reset,
-                cleanup_run_resources_fn=self._cleanup_run_resources,
-                record_attempt_reset_fn=self._record_attempt_reset,
-                probe_script_lease_fn=self._probe_script_lease,
-                read_retry_attempt_state_fn=self._read_retry_attempt_state,
-                graph_has_script_mode_fn=_ref("_graph_has_script_mode"),
-                node_timeouts=self._node_timeouts.values(),
+                _RetryPolicyRequest(
+                    run_id=run_id,
+                    org_id=org_id,
+                    pipeline_retry_policy=pipeline_retry_policy,
+                    final_status=final_status,
+                    error_code=error_code,
+                    error_detail=error_detail,
+                    is_correction_run=is_correction_run,
+                    graph_idempotent=graph_idempotent,
+                    graph_json=graph_json,
+                    model_backend_hub=model_backend_hub,
+                    connector_hub=connector_hub,
+                    broker=broker,
+                    claim_token=self._claim_token,
+                    fenced_pending_reset_fn=self._fenced_pending_reset,
+                    cleanup_run_resources_fn=self._cleanup_run_resources,
+                    record_attempt_reset_fn=self._record_attempt_reset,
+                    probe_script_lease_fn=self._probe_script_lease,
+                    read_retry_attempt_state_fn=self._read_retry_attempt_state,
+                    graph_has_script_mode_fn=_ref("_graph_has_script_mode"),
+                    node_timeouts=self._node_timeouts.values(),
+                )
             )
         if retry_decision == "side_effect_unknown":
             final_status = "failed"
@@ -830,20 +831,22 @@ class RunExecuteMixin(_ExecutorHost):
         # would lose the resumed segment's outputs (FAR-505 regression).
         completed_node_outputs: dict[str, Any] = {}
         final_status, error_code, error_detail, node_token_usage = await self._resume_stream_phase(
-            compiled=compiled,
-            config=config,
-            node_ids=node_ids,
-            broker=broker,
-            run_id=run_id,
-            pipeline_id=pipeline_id,
-            org_id=org_id,
-            resume_data=resume_data,
-            completed_node_outputs=completed_node_outputs,
-            guard=guard,
-            node_token_budgets=node_token_budgets,
-            eval_defs_by_node=eval_defs_by_node,
-            node_type_map=node_type_map,
-            model_backend_hub=model_backend_hub,
+            _ResumeStreamRequest(
+                compiled=compiled,
+                config=config,
+                node_ids=node_ids,
+                broker=broker,
+                run_id=run_id,
+                pipeline_id=pipeline_id,
+                org_id=org_id,
+                resume_data=resume_data,
+                completed_node_outputs=completed_node_outputs,
+                guard=guard,
+                node_token_budgets=node_token_budgets,
+                eval_defs_by_node=eval_defs_by_node,
+                node_type_map=node_type_map,
+                model_backend_hub=model_backend_hub,
+            )
         )
 
         # Phase 6: Finalize
@@ -862,21 +865,7 @@ class RunExecuteMixin(_ExecutorHost):
 
     async def _resume_stream_phase(
         self,
-        *,
-        compiled: Any,
-        config: dict[str, Any],
-        node_ids: set[str],
-        broker: RunEventBroker,
-        run_id: uuid.UUID,
-        pipeline_id: uuid.UUID,
-        org_id: uuid.UUID,
-        resume_data: dict[str, Any],
-        completed_node_outputs: dict[str, Any],
-        guard: Any,
-        node_token_budgets: dict[str, int],
-        eval_defs_by_node: dict[str, list[EvalDefDTO]],
-        node_type_map: dict[str, str],
-        model_backend_hub: ModelBackendHub | None,
+        request: _ResumeStreamRequest,
     ) -> tuple[str, str | None, str | None, dict[str, Any] | None]:
         """Stream the resumed graph, then tear the runtime down exactly once.
 
@@ -888,19 +877,19 @@ class RunExecuteMixin(_ExecutorHost):
         node_token_usage: dict[str, Any] | None = None
         try:
             final_status, error_code, error_detail, node_token_usage = await self._resume_stream_and_handle_errors(
-                compiled=compiled,
-                config=config,
-                node_ids=node_ids,
-                broker=broker,
-                run_id=run_id,
-                pipeline_id=pipeline_id,
-                org_id=org_id,
-                resume_data=resume_data,
-                completed_node_outputs=completed_node_outputs,
-                guard=guard,
-                node_token_budgets=node_token_budgets,
-                eval_definitions_by_node=eval_defs_by_node,
-                node_type_map=node_type_map,
+                compiled=request.compiled,
+                config=request.config,
+                node_ids=request.node_ids,
+                broker=request.broker,
+                run_id=request.run_id,
+                pipeline_id=request.pipeline_id,
+                org_id=request.org_id,
+                resume_data=request.resume_data,
+                completed_node_outputs=request.completed_node_outputs,
+                guard=request.guard,
+                node_token_budgets=request.node_token_budgets,
+                eval_definitions_by_node=request.eval_defs_by_node,
+                node_type_map=request.node_type_map,
             )
         finally:
             # Teardown MUST stay exception-safe: a CancelledError or a
@@ -908,9 +897,9 @@ class RunExecuteMixin(_ExecutorHost):
             # would otherwise leak process-global contextvars and the model
             # hub (FAR-1534).
             await self._teardown_resume_runtime(
-                model_backend_hub=model_backend_hub,
+                model_backend_hub=request.model_backend_hub,
                 final_status=final_status,
-                run_id=run_id,
+                run_id=request.run_id,
             )
         return final_status, error_code, error_detail, node_token_usage
 
@@ -1036,22 +1025,24 @@ class RunExecuteMixin(_ExecutorHost):
 
         # Phase 6: Prepare stream config
         scope, stream_config = self._build_execute_stream_config(
-            run_id=run_id,
-            org_id=org_id,
-            pipeline_id=pipeline_id,
-            snapshot_id=snapshot_id,
-            thread_id=thread_id,
-            snapshot=snapshot,
-            input_payload=input_payload,
-            variant_config_snapshot=variant_config_snapshot,
-            graph_json=graph_json,
-            eval_defs_by_node=eval_defs_by_node,
-            guard=guard,
-            node_type_map=node_type_map,
-            pipeline_node_timeout_seconds=pipeline.node_timeout_seconds,
-            broker=broker,
-            pipeline_retry_policy=pipeline_retry_policy,
-            run_number=run_number,
+            _ExecuteStreamInputs(
+                run_id=run_id,
+                org_id=org_id,
+                pipeline_id=pipeline_id,
+                snapshot_id=snapshot_id,
+                thread_id=thread_id,
+                snapshot=snapshot,
+                input_payload=input_payload,
+                variant_config_snapshot=variant_config_snapshot,
+                graph_json=graph_json,
+                eval_defs_by_node=eval_defs_by_node,
+                guard=guard,
+                node_type_map=node_type_map,
+                pipeline_node_timeout_seconds=pipeline.node_timeout_seconds,
+                broker=broker,
+                pipeline_retry_policy=pipeline_retry_policy,
+                run_number=run_number,
+            )
         )
 
         # Phase 7: Stream and handle exceptions
@@ -1116,23 +1107,7 @@ class RunExecuteMixin(_ExecutorHost):
 
     def _build_execute_stream_config(
         self,
-        *,
-        run_id: uuid.UUID,
-        org_id: uuid.UUID,
-        pipeline_id: uuid.UUID,
-        snapshot_id: uuid.UUID,
-        thread_id: str,
-        snapshot: PipelineSnapshot,
-        input_payload: dict[str, Any],
-        variant_config_snapshot: dict[str, Any] | None,
-        graph_json: dict[str, Any],
-        eval_defs_by_node: dict[str, list[EvalDefDTO]],
-        guard: Any,
-        node_type_map: dict[str, str],
-        pipeline_node_timeout_seconds: int,
-        broker: RunEventBroker,
-        pipeline_retry_policy: dict[str, Any] | None,
-        run_number: int,
+        inputs: _ExecuteStreamInputs,
     ) -> tuple[_RunScope, _StreamConfig]:
         """Build the run scope and stream config for the streaming phases.
 
@@ -1141,34 +1116,34 @@ class RunExecuteMixin(_ExecutorHost):
         IN PLACE, so the stream config and the finalize call MUST receive the
         same dict or the accumulated outputs never reach finalize_cost.
         """
-        run_ref = _ref("rc").build_run_ref(str(pipeline_id), run_number)
+        run_ref = _ref("rc").build_run_ref(str(inputs.pipeline_id), inputs.run_number)
 
         def _node_idempotency_key(node_id: str, _state: dict[str, Any]) -> str | None:
             key: str | None = _ref("rc").node_idempotency_key(run_ref=run_ref, node_ref=node_id)
             return key
 
-        node_ids = {str(n["id"]) for n in graph_json.get("nodes", [])}
+        node_ids = {str(n["id"]) for n in inputs.graph_json.get("nodes", [])}
         completed_node_outputs: dict[str, Any] = {}
         scope = _RunScope(
-            run_id=run_id,
-            org_id=org_id,
-            pipeline_id=pipeline_id,
-            snapshot_id=snapshot_id,
-            thread_id=thread_id,
+            run_id=inputs.run_id,
+            org_id=inputs.org_id,
+            pipeline_id=inputs.pipeline_id,
+            snapshot_id=inputs.snapshot_id,
+            thread_id=inputs.thread_id,
         )
         stream_config = _StreamConfig(
-            snapshot=snapshot,
-            input_payload=input_payload,
-            variant_config_snapshot=variant_config_snapshot,
-            graph_json=graph_json,
-            eval_defs_by_node=eval_defs_by_node,
+            snapshot=inputs.snapshot,
+            input_payload=inputs.input_payload,
+            variant_config_snapshot=inputs.variant_config_snapshot,
+            graph_json=inputs.graph_json,
+            eval_defs_by_node=inputs.eval_defs_by_node,
             node_ids=node_ids,
             completed_node_outputs=completed_node_outputs,
-            guard=guard,
-            node_type_map=node_type_map,
-            pipeline_node_timeout_seconds=pipeline_node_timeout_seconds,
-            broker=broker,
-            pipeline_retry_policy=pipeline_retry_policy,
+            guard=inputs.guard,
+            node_type_map=inputs.node_type_map,
+            pipeline_node_timeout_seconds=inputs.pipeline_node_timeout_seconds,
+            broker=inputs.broker,
+            pipeline_retry_policy=inputs.pipeline_retry_policy,
             idempotency_key=_node_idempotency_key,
         )
         return scope, stream_config
