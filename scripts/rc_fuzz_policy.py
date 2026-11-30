@@ -27,10 +27,10 @@ Pass-wide expectations:
   an authorisation answer: FastAPI answers a path or query the schema rejects
   before the route's auth dependency runs. It is expected-for-now, with the
   reason spelled out in the table. A ``404`` without a credential is expected
-  ONLY on the pre-auth SAML provider-metadata lookup, which resolves a provider
-  before any credential is consulted; on any other operation a pre-auth ``404``
-  is a finding (a protected route that regressed to a pre-auth not-found would
-  otherwise go unflagged).
+  ONLY on the enumerated pre-auth lookups (:data:`_PREAUTH_404_OPERATIONS`),
+  which resolve a resource before any credential is consulted; on any other
+  operation a pre-auth ``404`` is a finding (a protected route that regressed to
+  a pre-auth not-found would otherwise go unflagged).
 * A request that carried **the seeded token** is expected to get ``402`` (a paid
   feature refusing an unentitled org is not an auth bug), ``404`` (the sweep
   generates identifiers that do not exist) and ``422`` (the sweep generates
@@ -226,22 +226,29 @@ _SSO_METADATA_REASON = (
     "configured (deliberately the case on the disposable stack), and it answers that "
     "with or without a credential because it is a pre-auth route. The request is "
     "well-formed; the operator's feature is off. The provider-scoped sibling route "
-    "answers 404 for the same state; that route is the ONLY operation a credential-less "
-    "404 is expected on (see _PREAUTH_404_OPERATIONS)."
+    "answers 404 for the same state; that route's 404 is covered by the pre-auth 404 "
+    "allowance (see _PREAUTH_404_OPERATIONS)."
 )
 
-#: The ONLY operation(s) allowed to answer 404 with no credential. The
-#: provider-scoped SAML metadata route resolves its ``provider_id`` before any
-#: credential is consulted, so a fuzzed (non-existent) slug is a genuine
-#: not-found rather than an authorisation answer. This is deliberately an EXACT
-#: tuple, not a pass-wide row: a protected route that regressed to a pre-auth
-#: 404 must still be a finding.
-_PREAUTH_404_OPERATIONS: tuple[str, ...] = ("GET /api/v1/auth/saml/{provider_id}/metadata",)
+#: The EXACT operations allowed to answer 404 with no credential. Each is a
+#: documented ANONYMOUS / pre-auth route that resolves a resource (a slug, a
+#: state, a primitive) before any credential is consulted, so a fuzzed
+#: (non-existent) value is a genuine not-found rather than an authorisation
+#: answer. This is deliberately an EXACT tuple, not a pass-wide row: a protected
+#: route that regressed to a pre-auth 404 must still be a finding.
+_PREAUTH_404_OPERATIONS: tuple[str, ...] = (
+    "GET /api/v1/auth/org-login/{slug}",
+    "GET /api/v1/auth/saml/{provider_id}/metadata",
+    "GET /api/v1/mcp/oauth/consent/context",
+    "GET /api/v1/registry/primitives/{slug}",
+    "GET /api/v1/registry/pull/{slug}",
+)
 _PREAUTH_404_REASON = (
-    "Pre-auth not-found lookup: the provider-scoped SAML metadata route resolves its "
-    "provider_id before any credential is consulted, so a fuzzed (non-existent) slug "
-    "answers 404 rather than 401. This says 'no such resource', not 'authorised'; a "
-    "404 on ANY other operation without a credential stays a finding."
+    "Pre-auth not-found lookup: this is a documented ANONYMOUS route that resolves a "
+    "resource (an org slug, a SAML provider slug, an MCP OAuth consent state, or a "
+    "registry primitive slug) before any credential is consulted, so a fuzzed "
+    "(non-existent) value answers 404 rather than 401. This says 'no such resource', "
+    "not 'authorised'; a 404 on ANY other operation without a credential stays a finding."
 )
 
 #: Operations behind the package's internal-preview gate. ``require_dev_mode``

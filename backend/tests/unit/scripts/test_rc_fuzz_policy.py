@@ -138,15 +138,22 @@ def test_unauthenticated_402_is_expected() -> None:
     assert classify(UNAUTHENTICATED, 402, credential_sent=False) is Verdict.EXPECTED
 
 
-def test_unauthenticated_404_is_expected_only_on_the_pre_auth_saml_metadata_lookup() -> None:
+def test_unauthenticated_404_is_expected_only_on_the_enumerated_pre_auth_lookups() -> None:
     # A pre-auth lookup answers 404 for a resource that does not exist before
     # any credential is consulted; it is not an authorisation answer. It is an
-    # EXACT operation, not a pass-wide allowance: on any other operation a
-    # credential-less 404 stays a finding.
-    pre_auth_lookup = "GET /api/v1/auth/saml/{provider_id}/metadata"
-    assert classify(UNAUTHENTICATED, 404, credential_sent=False, operation=pre_auth_lookup) is Verdict.EXPECTED
+    # EXACT set of operations, not a pass-wide allowance: on any other operation
+    # a credential-less 404 stays a finding.
+    pre_auth_lookups = (
+        "GET /api/v1/auth/org-login/{slug}",
+        "GET /api/v1/auth/saml/{provider_id}/metadata",
+        "GET /api/v1/mcp/oauth/consent/context",
+        "GET /api/v1/registry/primitives/{slug}",
+        "GET /api/v1/registry/pull/{slug}",
+    )
+    for operation in pre_auth_lookups:
+        assert classify(UNAUTHENTICATED, 404, credential_sent=False, operation=operation) is Verdict.EXPECTED
+        assert classify(AUTHENTICATED, 404, credential_sent=False, operation=operation) is Verdict.EXPECTED
     assert classify(UNAUTHENTICATED, 404, credential_sent=False, operation="GET /api/v1/pipelines") is Verdict.FINDING
-    assert classify(AUTHENTICATED, 404, credential_sent=False, operation=pre_auth_lookup) is Verdict.EXPECTED
     assert classify(AUTHENTICATED, 404, credential_sent=False, operation="GET /api/v1/pipelines") is Verdict.FINDING
 
 
@@ -269,8 +276,28 @@ def test_the_route_allowance_set_is_pinned() -> None:
     assert {(rule.pass_name, rule.describe_codes(), rule.operations) for rule in route_allowances()} == {
         (UNAUTHENTICATED, "400", ("GET /api/v1/auth/saml/metadata",)),
         (AUTHENTICATED, "400", ("GET /api/v1/auth/saml/metadata",)),
-        (UNAUTHENTICATED, "404", ("GET /api/v1/auth/saml/{provider_id}/metadata",)),
-        (AUTHENTICATED, "404", ("GET /api/v1/auth/saml/{provider_id}/metadata",)),
+        (
+            UNAUTHENTICATED,
+            "404",
+            (
+                "GET /api/v1/auth/org-login/{slug}",
+                "GET /api/v1/auth/saml/{provider_id}/metadata",
+                "GET /api/v1/mcp/oauth/consent/context",
+                "GET /api/v1/registry/primitives/{slug}",
+                "GET /api/v1/registry/pull/{slug}",
+            ),
+        ),
+        (
+            AUTHENTICATED,
+            "404",
+            (
+                "GET /api/v1/auth/org-login/{slug}",
+                "GET /api/v1/auth/saml/{provider_id}/metadata",
+                "GET /api/v1/mcp/oauth/consent/context",
+                "GET /api/v1/registry/primitives/{slug}",
+                "GET /api/v1/registry/pull/{slug}",
+            ),
+        ),
         (
             AUTHENTICATED,
             "403",
