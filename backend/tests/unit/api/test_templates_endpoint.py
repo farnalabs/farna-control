@@ -323,6 +323,10 @@ def test_create_from_template_returns_201(client: TestClient) -> None:
     assert data["agent_count"] == 1
     assert data["edge_count"] == 0
     mock_get.assert_awaited_once()
+    # FAR-2928: the lookup is clamped to the caller's organisation so a
+    # template is never materialised from another org by RLS alone.
+    assert mock_get.await_args is not None
+    assert mock_get.await_args.kwargs["org_id"] == _ORG_ID
     mock_create.assert_awaited_once()
 
 
