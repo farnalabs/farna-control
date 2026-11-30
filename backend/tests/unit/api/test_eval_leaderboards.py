@@ -276,6 +276,24 @@ class TestBuildLeaderboardQuery:
         assert "sr.model_backend_id IS NOT NULL" in statement
         assert "mb.name" in statement
 
+    @pytest.mark.parametrize("group_by", ["pipeline", "node", "agent"])
+    def test_a_joins_on_clause_only_references_relations_joined_before_it(self, group_by: str) -> None:
+        """A join's ON clause may only reference relations already joined.
+
+        The agent axis joins ``model_backends`` on ``sr.model_backend_id``, so
+        ``suite_runs sr`` must be introduced FIRST. With the order reversed,
+        Postgres answered ``missing FROM-clause entry for table "sr"`` and the
+        endpoint returned 501 on every ``group_by=agent`` call (FAR-2800,
+        measured on v0.3.333-rc1 by the RC fuzz leg).
+        """
+        statement, _ = build_eval_leaderboard_query(org_id=_ORG_ID, group_by=group_by)
+
+        suite_runs_join = "LEFT JOIN suite_runs sr ON sr.id = er.suite_run_id"
+        agent_join = "LEFT JOIN model_backends mb ON mb.id = sr.model_backend_id"
+        assert suite_runs_join in statement
+        if agent_join in statement:
+            assert statement.index(suite_runs_join) < statement.index(agent_join), "sr must be joined before the agent join references it"
+
     def test_query_node_axis_filters_null_node(self) -> None:
         statement, _ = build_eval_leaderboard_query(org_id=_ORG_ID, group_by="node")
         assert "ed.node_id IS NOT NULL" in statement
