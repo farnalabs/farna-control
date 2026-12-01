@@ -45,9 +45,9 @@ from sqlalchemy import or_, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from farna.core.audit_logger.background import append_background_audit_event
+from farna.db.background import background_session
 from farna.db.models.hitl_claim import HitlClaim
 from farna.db.models.run import CANCEL_REASON_HITL_REVIEW_EXPIRED, Run
-from farna.db.rls import set_rls_org
 
 _log = logging.getLogger(__name__)
 
@@ -103,9 +103,15 @@ async def _select_expiry_gates(
     org_id: uuid.UUID,
     run_ids: Sequence[uuid.UUID],
 ) -> list[Any]:
-    """Read the undecided gates for one org in its own RLS-scoped session."""
-    async with factory() as session, session.begin():
-        await set_rls_org(session, org_id)
+    """Read the undecided gates for one org in its own RLS-scoped session.
+
+    ADR 070 §3: the selection joins ``runs`` (the runs family gains a team
+    predicate in Phase 1B) with no end-user identity, so the session is a
+    ``background_session`` — org scope plus the execution-context grant. An
+    org-only session would return zero rows under the team predicate and record
+    no expiry evidence while reporting success.
+    """
+    async with background_session(org_id, session_factory=factory) as session:
         result = await session.execute(_expiry_gate_select(org_id, run_ids))
         return list(result.all())
 

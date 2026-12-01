@@ -34,10 +34,10 @@ from farna import lifecycle
 from farna.core.audit_logger import append_audit_event
 from farna.core.audit_logger.labels import SYSTEM_ACTOR, short_id
 from farna.core.cron_helpers import _bound_org
+from farna.db.background import background_session
 from farna.db.models.hitl_claim import HitlClaim
 from farna.db.models.organisation import Organisation
 from farna.db.models.run import Run
-from farna.db.rls import set_rls_org
 
 _log = logging.getLogger(__name__)
 
@@ -233,10 +233,15 @@ async def _expire_org_claims(
     now: datetime,
     all_expired: list[dict[str, Any]],
 ) -> None:
-    """One organisation's claim-expiry pass (runs with that org bound)."""
-    async with factory() as session, session.begin():
-        await set_rls_org(session, org_id)
+    """One organisation's claim-expiry pass (runs with that org bound).
 
+    ADR 070 §3: this lane reads and writes the ``runs`` family (the affected
+    runs are reset ``claimed -> awaiting_human``) with no end-user identity, so
+    it obtains its session through ``background_session`` — org scope PLUS the
+    execution-context grant. Once Phase 1B gives ``runs`` its team predicate an
+    org-only session would update zero rows here and silently report success.
+    """
+    async with background_session(org_id, session_factory=factory) as session:
         # Advisory lock — only one expiry writer per org at a time.
         if not await _acquire_expiry_lock(session, org_id):
             return

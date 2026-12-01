@@ -942,7 +942,7 @@ async def test_connector_backed_input_connector_not_found_raises() -> None:
                     "ref": {"kind": "branch", "value": "main"},
                 }
             ],
-            org_id="org-1",
+            org_id=str(uuid.uuid4()),
             session_factory=factory,
         )
 
@@ -966,7 +966,7 @@ async def test_connector_backed_input_unsupported_type_raises(
                     "ref": {"kind": "branch", "value": "main"},
                 }
             ],
-            org_id="org-1",
+            org_id=str(uuid.uuid4()),
             session_factory=factory,
         )
 
@@ -1018,7 +1018,7 @@ async def test_connector_backed_input_missing_repo_raises(
                     "ref": {"kind": "branch", "value": "main"},
                 }
             ],
-            org_id="org-1",
+            org_id=str(uuid.uuid4()),
             session_factory=factory,
         )
 

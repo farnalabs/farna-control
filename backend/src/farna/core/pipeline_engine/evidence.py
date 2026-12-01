@@ -495,27 +495,31 @@ def build_default_evidence_provider(
     """
 
     async def _resolve_sandbox_id(run_id: UUID, _node_id: str) -> str | None:
+        from farna.db.background import background_session
         from farna.db.crud.run import get_run
-        from farna.db.rls import set_rls_org
 
-        async with session_factory() as session, session.begin():
-            await set_rls_org(session, org_id)
+        # ADR 070 §3: the run read is a ``runs``-family read with no end-user
+        # identity, so it runs under the background grant (org + execution
+        # context). An org-only session under-reads once Phase 1B gives the
+        # family a team predicate.
+        async with background_session(org_id, session_factory=cast(Any, session_factory)) as session:
             run = await get_run(session, run_id)
             return run.sandbox_id if run is not None else None
 
     async def _load_output_json(run_id: UUID, node_id: str) -> dict[str, Any] | None:
+        from farna.db.background import background_session
         from farna.db.crud.run import get_run
         from farna.db.crud.run_node_outputs import read_run_blobs
-        from farna.db.rls import set_rls_org
 
-        async with session_factory() as session, session.begin():
-            await set_rls_org(session, org_id)
+        # Same background grant: ``get_run`` + ``run_node_outputs`` are the runs
+        # family (ADR 070 Phase 1B team predicate).
+        async with background_session(org_id, session_factory=cast(Any, session_factory)) as session:
             run = await get_run(session, run_id)
             if run is None:
                 return None
             # FAR-583 read-switch: the blobs reassemble from run_node_outputs
-            # (new-table-only reader) in this SAME
-            # transaction — one batched repo query.
+            # (new-table-only reader) in this SAME transaction — one batched
+            # repo query.
             blobs = await read_run_blobs(session, run_id=run_id, organisation_id=org_id)
             return extract_stored_output_json(blobs.outputs, blobs.telemetry, node_id)
 
@@ -670,7 +674,7 @@ async def run_evidence_probe(
     """
     if not evidence_enabled():
         return EvidenceResult.unverifiable
-    from farna.db.rls import set_rls_org
+    from farna.db.background import background_session
 
     started = time.monotonic()
     state: EvidenceResult = EvidenceResult.unverifiable
@@ -701,8 +705,12 @@ async def run_evidence_probe(
     if state == EvidenceResult.unverifiable:
         record_heuristic_unverifiable(detail)
     try:
-        async with session_factory() as session, session.begin():
-            await set_rls_org(session, organisation_id)
+        # ADR 070 §3: the evidence write resolves its anchor and owner team by
+        # reading the parent ``runs`` row, so the session is a background grant
+        # (org + execution context). Under Phase 1B's team predicate an org-only
+        # session would see no row, skip the write, and still report the probe
+        # result as success.
+        async with background_session(organisation_id, session_factory=cast(Any, session_factory)) as session:
             await write_evidence_row(
                 session,
                 run_id=run_id,

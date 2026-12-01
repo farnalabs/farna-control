@@ -17,11 +17,12 @@ import logging
 import time
 import uuid
 from collections.abc import Callable, Iterable
-from typing import Any
+from typing import Any, cast
 
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from farna.db.background import background_session
 from farna.db.models.organisation import Organisation
 from farna.db.models.pipeline_snapshot import PipelineSnapshot
 from farna.db.models.run import TERMINAL_STATUSES, Run
@@ -207,12 +208,14 @@ async def _evaluate_org(
     Returns ``(orgs_checked, anomalies_found, flagged_orgs)``. ``orgs_checked``
     is 1 only when the org had at least ``min_runs`` script-mode runs (otherwise
     0); ``flagged_orgs`` contains ``str(org_id)`` at most once.
+
+    ADR 070 §3: every read below is against the ``runs`` family (the ``runs``
+    table and its ``pipeline_snapshots`` join) with no end-user identity, so the
+    session is a ``background_session`` — org scope plus the execution-context
+    grant. An org-only session would see zero ``runs`` once Phase 1B gives the
+    family a team predicate, silently evaluating an empty org.
     """
-    async with session_factory() as session, session.begin():
-        from farna.db.rls import set_rls_org
-
-        await set_rls_org(session, org_id)
-
+    async with background_session(org_id, session_factory=cast(Any, session_factory)) as session:
         total = await _count_script_runs_by_graph(session, org_id, window_start)
         if total < min_runs:
             return 0, 0, []

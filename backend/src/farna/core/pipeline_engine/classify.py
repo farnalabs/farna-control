@@ -104,11 +104,12 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
-from collections.abc import Callable, Iterable
+from collections.abc import AsyncIterator, Callable, Iterable
+from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from enum import StrEnum
-from typing import Any
+from typing import Any, cast
 from urllib.parse import urlsplit
 from uuid import UUID
 
@@ -1351,6 +1352,35 @@ async def classify_and_persist_run(
 # --- reconciliation sweep ---------------------------------------------------
 
 
+@asynccontextmanager
+async def _reconcile_session(
+    session_factory: Callable[[], Any],
+    org_id: UUID | None,
+) -> AsyncIterator[Any]:
+    """One reconciliation transaction for an org scope (or the caller's scope).
+
+    ADR 070 §3: when the sweep is scoped to an organisation it re-reads the
+    ``runs`` family with no end-user identity, so it must carry the background
+    grant (org + execution context). An org-only transaction returns zero runs
+    once Phase 1B gives the family a team predicate, and the sweep would report
+    a clean, empty success.
+
+    With ``org_id=None`` the caller is a system-scoped (BYPASSRLS) factory or a
+    single-org caller and its own context is authoritative. ``background_session``
+    refuses an org-less grant by design (it may never widen past an org), so the
+    plain transaction the sweep has always used is preserved for that case.
+    """
+    if org_id is None:
+        async with session_factory() as session, session.begin():
+            yield session
+        return
+
+    from farna.db.background import background_session
+
+    async with background_session(org_id, session_factory=cast(Any, session_factory)) as session:
+        yield session
+
+
 async def _reconcile_classify_run(
     session_factory: Callable[[], Any],
     run: Any,
@@ -1370,12 +1400,9 @@ async def _reconcile_classify_run(
     from sqlalchemy import select
 
     from farna.db.models.run import Run
-    from farna.db.rls import set_rls_org
 
     try:
-        async with session_factory() as session, session.begin():
-            if org_id is not None:
-                await set_rls_org(session, org_id)
+        async with _reconcile_session(session_factory, org_id) as session:
             fresh = (
                 await asyncio.wait_for(
                     session.execute(select(Run).where(Run.id == run.id).with_for_update().execution_options(populate_existing=True)),
@@ -1455,7 +1482,6 @@ async def reconcile_missing_classifications(
     from sqlalchemy import select
 
     from farna.db.models.run import TERMINAL_STATUSES, Run
-    from farna.db.rls import set_rls_org
 
     summary: dict[str, int] = {"scanned": 0, "classified": 0, "unclassified": 0, "errors": 0}
     deadline = time.monotonic() + budget_seconds
@@ -1464,9 +1490,7 @@ async def reconcile_missing_classifications(
     for org_id in scopes:
         if time.monotonic() > deadline:
             break
-        async with session_factory() as session, session.begin():
-            if org_id is not None:
-                await set_rls_org(session, org_id)
+        async with _reconcile_session(session_factory, org_id) as session:
             result = await session.execute(select(Run).where(Run.status.in_(sorted(TERMINAL_STATUSES)), Run.run_classification.is_(None)).order_by(Run.completed_at.desc()).limit(max_runs))
             runs = list(result.scalars().all())
 
