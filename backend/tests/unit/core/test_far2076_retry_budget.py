@@ -966,7 +966,15 @@ async def _execute_with_capacity(*, active_runs: int, max_concurrent: int = 1) -
         patch.object(
             executor,
             "_load_execution_context",
-            AsyncMock(return_value=(run, SimpleNamespace(), snapshot, {"nodes": [], "edges": []}, {})),
+            AsyncMock(
+                return_value=(
+                    run,
+                    SimpleNamespace(name="test-pipeline", node_timeout_seconds=300),
+                    snapshot,
+                    {"nodes": [], "edges": []},
+                    {},
+                )
+            ),
         ),
         patch.object(
             executor,
