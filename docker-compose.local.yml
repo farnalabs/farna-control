@@ -1,6 +1,6 @@
 services:
   db-local:
-    image: postgres:18-alpine
+    image: postgres:16-alpine
     # FAR-2808: same policy and rationale as the root compose's `db` - a
     # container that exited never comes back on its own, and `unless-stopped`
     # keeps an explicit `docker compose stop`/`down` stopped.
