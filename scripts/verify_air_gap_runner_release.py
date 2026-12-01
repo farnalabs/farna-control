@@ -202,7 +202,7 @@ def build_acceptance_command(junit_xml: Path | None = None) -> list[str]:
         "--disable-warnings",
     ]
     if junit_xml is not None:
-        command.append(f"--junitxml={junit_xml}")
+        command.append(f"--junitxml={junit_xml.as_posix()}")
     return command
 
 
@@ -217,7 +217,8 @@ def parse_junit_summary(path: Path) -> dict[str, int] | None:
     if not path.is_file():
         return None
     try:
-        root = ET.parse(str(path)).getroot()  # noqa: S314 - pytest-generated local JUnit report, not untrusted input
+        # S314: pytest-generated local JUnit report, never untrusted input.
+        root = ET.parse(str(path)).getroot()  # noqa: S314
     except (OSError, ET.ParseError):
         return None
     testcases = root.findall(".//testcase")
@@ -527,6 +528,69 @@ def _run_acceptance(
         )
 
 
+def _empty_acceptance_record() -> dict[str, Any]:
+    """The acceptance section before any acceptance decision is made."""
+    return {
+        "ran": False,
+        "command": build_acceptance_command(),
+        "environment": {},
+        "working_directory": "backend",
+        "exit_code": None,
+        "expected_tests": ACCEPTANCE_EXPECTED_TESTS,
+        "summary": None,
+    }
+
+
+def _verify_image(
+    *,
+    resolved_digest: str | None,
+    digest_conflict: bool,
+    image_repo: str,
+    contract_only: bool,
+    root: Path,
+    runner: CommandRunner,
+    failures: list[str],
+    notes: list[str],
+    acceptance: dict[str, Any],
+) -> tuple[dict[str, list[str] | None] | None, list[str]]:
+    """Resolve the image, check its contract, and run acceptance when asked.
+
+    Returns the observed contract and the contract failures; both are empty when
+    a digest could not be resolved or a tag/digest conflict short-circuited it.
+    """
+    observed: dict[str, list[str] | None] | None = None
+    image_contract_failures: list[str] = []
+    if resolved_digest is None:
+        failures.append("no image digest could be resolved: supply --tag and/or --digest")
+        return observed, image_contract_failures
+    if digest_conflict:
+        acceptance["skipped_reason"] = "tag/digest mismatch; image not pulled and acceptance not run"
+        return observed, image_contract_failures
+    image_ref = f"{image_repo}@{resolved_digest}"
+    _ensure_image_present(image_ref, runner, failures, notes)
+    if failures:
+        return observed, image_contract_failures
+    observed, image_contract_failures = _inspect_contract(image_ref, runner, failures)
+    failures.extend(image_contract_failures)
+    contract_ok = observed is not None and not image_contract_failures
+    if not contract_ok:
+        acceptance["skipped_reason"] = "image contract check failed; acceptance not run"
+    elif contract_only:
+        acceptance["skipped_reason"] = "--contract-only was requested"
+    else:
+        _run_acceptance(image_ref=image_ref, repo_root=root, runner=runner, acceptance=acceptance, failures=failures)
+    return observed, image_contract_failures
+
+
+def _resolve_git_commit(root: Path, runner: CommandRunner, notes: list[str]) -> str | None:
+    """The repository commit for the evidence, or ``None`` (recorded as a note)."""
+    committed = runner(git_commit_command(), cwd=root, timeout=60)
+    if committed.returncode == 0 and committed.stdout.strip():
+        return committed.stdout.strip()
+    notes.append("git commit could not be resolved; the record carries no commit")
+    return None
+
+
 def perform_verification(
     *,
     tag: str | None,
@@ -555,50 +619,20 @@ def perform_verification(
         failures=failures,
     )
 
-    observed: dict[str, list[str] | None] | None = None
-    image_contract_failures: list[str] = []
-    acceptance: dict[str, Any] = {
-        "ran": False,
-        "command": build_acceptance_command(),
-        "environment": {},
-        "working_directory": "backend",
-        "exit_code": None,
-        "expected_tests": ACCEPTANCE_EXPECTED_TESTS,
-        "summary": None,
-    }
+    acceptance = _empty_acceptance_record()
+    observed, image_contract_failures = _verify_image(
+        resolved_digest=resolved_digest,
+        digest_conflict=digest_conflict,
+        image_repo=image_repo,
+        contract_only=contract_only,
+        root=root,
+        runner=runner,
+        failures=failures,
+        notes=notes,
+        acceptance=acceptance,
+    )
 
-    if resolved_digest is None:
-        failures.append("no image digest could be resolved: supply --tag and/or --digest")
-    elif digest_conflict:
-        acceptance["skipped_reason"] = "tag/digest mismatch; image not pulled and acceptance not run"
-    else:
-        image_ref = f"{image_repo}@{resolved_digest}"
-        _ensure_image_present(image_ref, runner, failures, notes)
-        if not failures:
-            observed, image_contract_failures = _inspect_contract(image_ref, runner, failures)
-            failures.extend(image_contract_failures)
-            contract_ok = observed is not None
-            contract_ok = contract_ok and not image_contract_failures
-            if not contract_ok:
-                acceptance["skipped_reason"] = "image contract check failed; acceptance not run"
-            elif contract_only:
-                acceptance["skipped_reason"] = "--contract-only was requested"
-            else:
-                _run_acceptance(
-                    image_ref=image_ref,
-                    repo_root=root,
-                    runner=runner,
-                    acceptance=acceptance,
-                    failures=failures,
-                )
-
-    git_commit: str | None = None
-    committed = runner(git_commit_command(), cwd=root, timeout=60)
-    if committed.returncode == 0 and committed.stdout.strip():
-        git_commit = committed.stdout.strip()
-    else:
-        notes.append("git commit could not be resolved; the record carries no commit")
-
+    git_commit = _resolve_git_commit(root, runner, notes)
     image_ref_value = f"{image_repo}@{resolved_digest}" if resolved_digest else None
     evidence: dict[str, Any] = {
         "schema": EVIDENCE_SCHEMA,
@@ -626,6 +660,41 @@ def perform_verification(
 # --------------------------------------------------------------------------- #
 # Reporting
 # --------------------------------------------------------------------------- #
+def _acceptance_status(acceptance: Mapping[str, Any]) -> str:
+    """The one-line acceptance status for the summary."""
+    if acceptance.get("ran"):
+        return f"exit {acceptance.get('exit_code')}"
+    return f"not run ({acceptance.get('skipped_reason', 'unknown reason')})"
+
+
+def _passed_tests_line(acceptance: Mapping[str, Any], summary: Mapping[str, Any]) -> str:
+    """The passed-tests line, or the not-recorded fallback when there is no JUnit report."""
+    if acceptance.get("ran") and summary:
+        return f"- Passed tests: {summary.get('passed')} of {summary.get('total')} collected (failed {summary.get('failed')}, errors {summary.get('errors')}, skipped {summary.get('skipped')})"
+    return "- Passed tests: not recorded (no JUnit report)"
+
+
+def _failures_section(reported: Sequence[str]) -> list[str]:
+    """The Markdown failures block, or an empty list when there are none."""
+    if not reported:
+        return []
+    lines = ["## Failures", ""]
+    for index, failure in enumerate(reported, start=1):
+        lines.append(f"{index}. {failure}")
+    lines.append("")
+    return lines
+
+
+def _notes_section(notes: Sequence[str]) -> list[str]:
+    """The Markdown notes block, or an empty list when there are none."""
+    if not notes:
+        return []
+    lines = ["## Notes", ""]
+    lines.extend(f"- {note}" for note in notes)
+    lines.append("")
+    return lines
+
+
 def render_markdown(evidence: Mapping[str, Any]) -> str:
     """A concise Markdown summary of the evidence record."""
     contract = evidence.get("contract") or {}
@@ -633,10 +702,8 @@ def render_markdown(evidence: Mapping[str, Any]) -> str:
     acceptance = evidence.get("acceptance") or {}
     summary = acceptance.get("summary") or {}
     result = "PASS" if evidence.get("ok") else "FAIL"
-    acceptance_status = f"exit {acceptance.get('exit_code')}" if acceptance.get("ran") else f"not run ({acceptance.get('skipped_reason', 'unknown reason')})"
-    passed_line = "- Passed tests: not recorded (no JUnit report)"
-    if acceptance.get("ran") and summary:
-        passed_line = f"- Passed tests: {summary.get('passed')} of {summary.get('total')} collected (failed {summary.get('failed')}, errors {summary.get('errors')}, skipped {summary.get('skipped')})"
+    acceptance_status = _acceptance_status(acceptance)
+    passed_line = _passed_tests_line(acceptance, summary)
     lines = [
         "# Air-gap runner verification",
         "",
@@ -663,19 +730,8 @@ def render_markdown(evidence: Mapping[str, Any]) -> str:
         f"- Command: `{' '.join(acceptance.get('command') or [])}`",
         "",
     ]
-    reported = evidence.get("failures") or []
-    if reported:
-        lines.append("## Failures")
-        lines.append("")
-        for index, failure in enumerate(reported, start=1):
-            lines.append(f"{index}. {failure}")
-        lines.append("")
-    notes = evidence.get("notes") or []
-    if notes:
-        lines.append("## Notes")
-        lines.append("")
-        lines.extend(f"- {note}" for note in notes)
-        lines.append("")
+    lines.extend(_failures_section(evidence.get("failures") or []))
+    lines.extend(_notes_section(evidence.get("notes") or []))
     return "\n".join(lines).rstrip() + "\n"
 
 

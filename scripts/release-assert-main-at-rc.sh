@@ -15,7 +15,7 @@
 set -euo pipefail
 
 RC_SHA="${1:-}"
-if [ -z "$RC_SHA" ]; then
+if [[ -z "$RC_SHA" ]]; then
   echo "::error::release-assert-main-at-rc.sh: no release candidate commit supplied; refusing to treat an unknown commit as the RC."
   exit 1
 fi
@@ -24,7 +24,7 @@ fi
 # `promote` safety 4 performs.
 git fetch --quiet origin main
 MAIN_SHA="$(git rev-parse origin/main)"
-if [ "$MAIN_SHA" != "$RC_SHA" ]; then
+if [[ "$MAIN_SHA" != "$RC_SHA" ]]; then
   echo "::error::origin/main has moved past the release candidate: RC commit is ${RC_SHA}, current origin/main is ${MAIN_SHA}. Refusing to freeze or tag an RC that main has already advanced past, because promote safety 4 requires origin/main to equal the validated RC commit. Re-cut from the current main instead."
   exit 1
 fi
