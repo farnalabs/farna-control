@@ -119,7 +119,7 @@ response:
 
 | Artifact type | Source in the instance | Provenance |
 |---|---|---|
-| `audit_chain` | `audit_events` + `audit_chain_heads`; events are recorded on every tier, while the browse, verify, export, scan and evidence-pack routes need the Team-tier `audit_viewer` feature plus `audit.manage` | observed |
+| `audit_chain` | `audit_events` + `audit_chain_heads`; events are recorded on every tier. Org-wide browse, export and scan need the Team-tier `audit_viewer` feature plus `audit.manage`, while chain verification and a single run's signed evidence pack need only `audit.manage` | observed |
 | `run_snapshot` | `pipeline_snapshots` joined to `runs` | observed |
 | `hitl_decision` | decided `hitl_claims`, counting `human_only` gates separately | observed |
 | `eval_result` | `eval_results`, with pass/fail counts and definition count | observed |
@@ -170,10 +170,12 @@ human oversight rather than skipped.
 
 A `present` `audit_chain` entry means the trail exists **in this instance** -
 recording is not license-gated, so a Community install produces one too. It does
-not assert that the trail can be browsed, verified or exported here: those admin
-routes need the Team-tier `audit_viewer` feature plus `audit.manage`, and the
-signed evidence pack additionally needs a configured
-`FARNA_CONTROL_EVIDENCE_SIGNING_KEY`. The index does not probe either condition.
+not assert that the org-wide trail can be browsed, exported or scanned here:
+those need the Team-tier `audit_viewer` feature plus `audit.manage`. Chain
+verification and a single run's signed evidence pack need only `audit.manage`
+and are available on Community, and the pack is signed by the key the install
+mints on first boot, so no manual key is required. The index does not probe the
+entitlement condition.
 
 ### Missing artifacts are loud, never dropped
 
@@ -210,8 +212,8 @@ deployed at the time.
 
 1. Deploy the release under audit and record `GET /api/v1/deployment`.
 2. Prove the audit chain in place with `GET /api/v1/admin/audit/verify`. This
-   route, like every audit read route, needs the Team-tier `audit_viewer`
-   feature plus `audit.manage` (HTTP 402 on an unlicensed Community install).
+   route needs only the `audit.manage` permission (an org admin), with no plan
+   entitlement, so it is available on Community.
    The endpoint accepts no query parameters and is not period-scoped: it checks
    the first **10,000** events in created-at order and returns `truncated: true`
    with `valid: false` when the organization's trail is larger. That is an
@@ -219,14 +221,13 @@ deployed at the time.
    cap, verify through the chain export instead (step 3), which carries the
    events under a signature the auditor checks offline - do not read
    `valid: false` alone as an integrity failure.
-3. If the export is required, license the Team tier (`audit_viewer`) and
-   configure `FARNA_CONTROL_EVIDENCE_SIGNING_KEY`, then take the evidence pack
-   (`GET /api/v1/admin/audit/evidence-pack`) and the verification key
-   (`GET /api/v1/admin/audit/verification-key`). Without the feature the audit
-   routes answer 402; without the signing key the pack and key routes answer
-   503. On a Community install the events are still recorded and hash-chained in
-   the customer's database, but the product offers no admin route to browse or
-   verify them.
+3. A single run's signed pack needs no Team licence and no manual key:
+   `GET /api/v1/admin/audit/evidence-pack` (with its required `run_id`) and the
+   verification key (`GET /api/v1/admin/audit/verification-key`) need only
+   `audit.manage` and are signed by the key the install mints on first boot.
+   Exporting the whole multi-run trail (the `/export` and `/scan` routes) still
+   requires the Team tier (`audit_viewer`). Signing answers 503 only when no key
+   is configured and no persistent key directory was available.
 4. Generate the evidence index (`GET /api/v1/compliance/evidence-index`) and
    retain it with the pack. Treat any entry with `status: absent` as a finding
    to explain, not a blank to fill in.
@@ -246,15 +247,15 @@ deployed at the time.
   10,000 in created-at order, and reports `valid: false` when it truncates. It
   takes no date range, so there is no date-bounded verification to fall back on.
   A `false` therefore means "not proven complete", not "tampered".
-- Reading the audit trail is Team-tier. Recording is not license-gated, so a
-  Community install still writes a hash-chained trail; the browse, verify,
-  export and scan routes carry the `audit_viewer` feature plus `audit.manage`
-  and answer 402 without a Team license. The offline-verifiable export is also
-  not on by default: `GET /api/v1/admin/audit/evidence-pack` and
-  `/verification-key` additionally need a configured `FARNA_CONTROL_EVIDENCE_SIGNING_KEY`
-  (503 without it). On a Community install the events exist in the customer's
-  database, but the product gives the operator no admin route through which to
-  browse or verify them, and no signed export.
+- Reading the ORG-WIDE audit trail is Team-tier. Recording is not
+  license-gated, so a Community install still writes a hash-chained trail; the
+  org-wide browse, export and scan routes carry the `audit_viewer` feature plus
+  `audit.manage` and answer 402 without a Team license. Chain verification and a
+  single run's signed evidence pack (`GET /api/v1/admin/audit/evidence-pack`)
+  plus its `/verification-key` need only `audit.manage` and are available on
+  Community; the pack is signed by the key the install mints on first boot, so
+  no manual key is required and signing answers 503 only when no key is
+  configured and no persistent key directory was available.
 - Run-retention configuration is the Team-tier `admin_run_retention` feature.
   Evidence retention is admin-only and not plan-gated. Do not describe the two
   as one setting.
