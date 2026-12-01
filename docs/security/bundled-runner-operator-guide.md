@@ -332,12 +332,21 @@ Air-gap mode refuses the E2B substrate at dispatch, so a new E2B sandbox cannot
 be created while the mode is on. A sandbox that already exists — created before
 the mode was enabled, or by a run in flight when the toggle flipped — is
 **retained**, and the post-run probes that read it are the last runner path that
-would contact the E2B vendor. Air-gap mode closes that path: with the mode ON,
-every E2B log-tail and file read/write/stat/list probe — including the
-evidence-retention reads the runner performs with them — is **refused** with the
-typed `AirGapProbeRefusedError` (stable code `sandbox.probe_refused`) before any
-provider is contacted. The refusal names the operation, the retained sandbox
-reference and the remediation.
+would contact the E2B vendor. Air-gap mode closes every one of them. With the
+mode ON, two probe families are **refused** with the typed
+`AirGapProbeRefusedError` (stable code `sandbox.probe_refused`) before any
+provider or SDK call is made:
+
+- the runner's post-run probes — E2B log-tail and file read/write/stat/list,
+  including the evidence-retention reads it composes with them; and
+- the no-op evidence probe (`run_evidence_probe` over `SandboxEvidenceProvider`,
+  which reaches the sandbox through `_e2b_run_command` / `_e2b_list_files` and
+  `AsyncSandbox.connect`). This probe decides whether a declared-success node
+  actually did work, so it is refused before it connects; it then degrades to
+  `unverifiable` (never a false "no-op" flag) without touching the vendor.
+
+The refusal names the operation, the retained sandbox reference and the
+remediation.
 
 Consequence: **retained E2B sandboxes are not observable while air-gap mode is
 on.** Their log tail, files and post-run evidence cannot be read. Destroy any

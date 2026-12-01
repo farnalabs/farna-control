@@ -302,3 +302,63 @@ def test_probe_refused_error_maps_to_stable_registered_code() -> None:
     assert spec.error_class == "config"
     assert spec.retryable is False
     assert not error_code_map_conflicts()
+
+
+# ---------------------------------------------------------------------------
+# FAR-2977: the shared refusal helper + typed error (one home for node_runner
+# and evidence, with no import cycle).
+# ---------------------------------------------------------------------------
+
+
+def test_shared_error_is_one_class_across_seams() -> None:
+    """node_runner and evidence raise the SAME typed error defined in air_gap."""
+    import farna.core.air_gap as air_gap
+    import farna.core.pipeline_engine.evidence as evidence
+
+    assert nr.AirGapProbeRefusedError is air_gap.AirGapProbeRefusedError
+    assert issubclass(air_gap.AirGapProbeRefusedError, RuntimeProviderError)
+    # The evidence seam imports the shared helper, not a private copy.
+    assert evidence.refuse_e2b_probe_when_air_gapped is air_gap.refuse_e2b_probe_when_air_gapped
+
+
+def test_shared_helper_refuses_e2b_under_air_gap(enable_air_gap: None) -> None:
+    """The shared helper raises for the E2B route, naming operation and sandbox."""
+    import farna.core.air_gap as air_gap
+
+    with pytest.raises(air_gap.AirGapProbeRefusedError) as excinfo:
+        air_gap.refuse_e2b_probe_when_air_gapped("evidence run-command", _SANDBOX_REF, "e2b")
+
+    error = excinfo.value
+    assert error.operation == "evidence run-command"
+    assert error.sandbox_ref == _SANDBOX_REF
+    assert _SANDBOX_REF in str(error)
+    assert "Destroy the retained sandbox" in str(error)
+
+
+def test_shared_helper_noops_when_air_gap_off(disable_air_gap: None) -> None:
+    """OFF mode: the shared helper returns without raising."""
+    import farna.core.air_gap as air_gap
+
+    assert air_gap.refuse_e2b_probe_when_air_gapped("evidence run-command", _SANDBOX_REF, "e2b") is None
+
+
+def test_shared_helper_noops_for_non_e2b_route_even_when_air_gap_on(enable_air_gap: None) -> None:
+    """A kubernetes/docker route never contacts the vendor, so it is not refused."""
+    import farna.core.air_gap as air_gap
+
+    assert air_gap.refuse_e2b_probe_when_air_gapped("read file", _SANDBOX_REF, "kubernetes") is None
+    assert air_gap.refuse_e2b_probe_when_air_gapped("read file", _SANDBOX_REF, "runner_docker") is None
+
+
+def test_node_runner_helper_delegates_to_shared_helper(monkeypatch: pytest.MonkeyPatch) -> None:
+    """node_runner's private helper is a thin delegate to the shared one."""
+    calls: list[tuple[str, str | None, str | None]] = []
+
+    def _record(operation: str, sandbox_ref: str | None, provider_type: str | None) -> None:
+        calls.append((operation, sandbox_ref, provider_type))
+
+    monkeypatch.setattr(nr.air_gap, "refuse_e2b_probe_when_air_gapped", _record)
+
+    nr._refuse_e2b_probe_when_air_gapped("log tail", _SANDBOX_REF, None)
+
+    assert calls == [("log tail", _SANDBOX_REF, None)]

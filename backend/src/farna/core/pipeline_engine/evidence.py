@@ -47,6 +47,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from farna._types import _DICT_STR_ANY
+from farna.core.air_gap import refuse_e2b_probe_when_air_gapped
 from farna.lifecycle import SUCCESS_STATUSES
 from farna.util.uuid import coerce_uuid
 
@@ -73,6 +74,13 @@ _METADATA_OUTPUT_JSON_KEYS: frozenset[str] = frozenset()
 #: Default per-SDK-call bound for the E2B probes (defense-in-depth under the
 #: overall ≤3s probe bound).
 _SANDBOX_IO_TIMEOUT_SECONDS: float = 5.0
+
+#: FAR-2977: probe-operation labels for the air-gap refusal. The evidence probe
+#: is E2B-only in production (``build_default_evidence_provider`` wires
+#: ``_e2b_run_command`` / ``_e2b_list_files``), so its two SDK seams are guarded
+#: unconditionally under air-gap mode; the label names what was attempted.
+_PROBE_OP_EVIDENCE_RUN_COMMAND = "evidence run-command"
+_PROBE_OP_EVIDENCE_LIST_FILES = "evidence file-listing"
 
 #: E2B sandbox hourly rate used to estimate probe cost (mirrors
 #: ``node_runner._E2B_SANDBOX_USD_PER_HOUR``). The probe only runs shell
@@ -444,7 +452,12 @@ async def _e2b_run_command(sandbox_id: str, command: str) -> CommandResult:
     individually bounded (repo rule: every E2B SDK call under asyncio.wait_for);
     connect/run are fresh coroutines safe to cancel. Raises on failure — the
     caller maps any raised error to unverifiable.
+
+    FAR-2977: air-gap mode ON refuses this E2B probe (``AirGapProbeRefusedError``)
+    before ``AsyncSandbox.connect`` — the SDK is never imported or contacted.
+    The seam is E2B-only, so the guard is unconditional under the mode.
     """
+    refuse_e2b_probe_when_air_gapped(_PROBE_OP_EVIDENCE_RUN_COMMAND, sandbox_id, "e2b")
     from e2b import AsyncSandbox
 
     # ``connect()`` returns a cheap wrapper over a shared, loop-independent
@@ -463,7 +476,12 @@ async def _e2b_run_command(sandbox_id: str, command: str) -> CommandResult:
 async def _e2b_list_files(sandbox_id: str) -> list[FileInfo]:
     """List the live E2B sandbox's user home. Raises on failure — the caller
     maps any raised error to unverifiable.
+
+    FAR-2977: air-gap mode ON refuses this E2B probe (``AirGapProbeRefusedError``)
+    before ``AsyncSandbox.connect`` — the SDK is never imported or contacted.
+    The seam is E2B-only, so the guard is unconditional under the mode.
     """
+    refuse_e2b_probe_when_air_gapped(_PROBE_OP_EVIDENCE_LIST_FILES, sandbox_id, "e2b")
     from e2b import AsyncSandbox
 
     # See ``_e2b_run_command``: the connected handle needs no explicit close.

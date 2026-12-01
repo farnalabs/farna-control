@@ -15,11 +15,13 @@ import uuid
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
+from unittest.mock import AsyncMock
 
 import pytest
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
+from farna.core.air_gap import AIR_GAP_MODE_KEY, AirGapProbeRefusedError
 from farna.core.pipeline_engine import evidence
 from farna.core.pipeline_engine.evidence import (
     EVIDENCE_PROBE_TIMEOUT_SECONDS,
@@ -38,6 +40,7 @@ from farna.core.pipeline_engine.evidence import (
     run_evidence_probe,
     write_evidence_row,
 )
+from farna.core.runtime_config.store import RuntimeConfigStore, get_runtime_config_store
 from farna.db.models.base import Base
 from farna.db.models.run import Run
 from farna.db.models.run_evidence import RunEvidence
@@ -1162,3 +1165,121 @@ class TestSweepDeadlineAndCancellation:
                 node_id="n1",
                 summary={},
             )
+
+
+# ---------------------------------------------------------------------------
+# FAR-2977: air-gap mode refuses the E2B evidence probe before any SDK contact.
+#
+# ``build_default_evidence_provider`` wires the two E2B SDK seams
+# (``_e2b_run_command`` / ``_e2b_list_files``), and those are the ONLY places
+# ``AsyncSandbox.connect`` is called on the evidence path. Air-gap mode must
+# refuse them before the SDK is imported or contacted; OFF mode is unchanged.
+# ---------------------------------------------------------------------------
+
+
+@pytest.fixture
+def air_gap_on() -> Any:
+    """Turn the FAR-1784 air-gap toggle ON for one test, then restore."""
+    RuntimeConfigStore.reset()
+    get_runtime_config_store().set_override(AIR_GAP_MODE_KEY, "true")
+    yield
+    RuntimeConfigStore.reset()
+
+
+@pytest.fixture
+def air_gap_off() -> Any:
+    """Guarantee the air-gap toggle is OFF for one test (the default)."""
+    RuntimeConfigStore.reset()
+    yield
+    RuntimeConfigStore.reset()
+
+
+def _patch_e2b_connect(monkeypatch: pytest.MonkeyPatch, connect_result: Any) -> AsyncMock:
+    """Replace ``e2b.AsyncSandbox.connect`` so SDK contact is observable."""
+    import e2b
+
+    connect = AsyncMock(return_value=connect_result)
+    monkeypatch.setattr(e2b.AsyncSandbox, "connect", connect)
+    return connect
+
+
+class TestEvidenceProbeAirGap:
+    async def test_run_command_refused_before_connect(self, air_gap_on: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+        """Air-gap ON refuses the command probe before ``AsyncSandbox.connect``."""
+        connect = _patch_e2b_connect(monkeypatch, connect_result=None)
+
+        with pytest.raises(AirGapProbeRefusedError) as excinfo:
+            await evidence._e2b_run_command("sbx-far-2977", "git status")
+
+        error = excinfo.value
+        assert error.operation == "evidence run-command"
+        assert error.sandbox_ref == "sbx-far-2977"
+        assert "sbx-far-2977" in str(error)
+        assert "Destroy the retained sandbox" in str(error)
+        # No SDK contact on refusal.
+        connect.assert_not_called()
+
+    async def test_list_files_refused_before_connect(self, air_gap_on: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+        """Air-gap ON refuses the file-listing probe before any SDK contact."""
+        connect = _patch_e2b_connect(monkeypatch, connect_result=None)
+
+        with pytest.raises(AirGapProbeRefusedError) as excinfo:
+            await evidence._e2b_list_files("sbx-far-2977")
+
+        error = excinfo.value
+        assert error.operation == "evidence file-listing"
+        assert error.sandbox_ref == "sbx-far-2977"
+        assert "sbx-far-2977" in str(error)
+        connect.assert_not_called()
+
+    async def test_run_command_allowed_when_air_gap_off(self, air_gap_off: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+        """OFF mode: the command probe still connects and returns its result."""
+        commands = SimpleNamespace(run=AsyncMock(return_value=SimpleNamespace(exit_code=2, stdout="ok", stderr="")))
+        connect = _patch_e2b_connect(monkeypatch, connect_result=SimpleNamespace(commands=commands))
+
+        result = await evidence._e2b_run_command("sbx-1", "git status")
+
+        assert result == CommandResult(exit_code=2, stdout="ok")
+        connect.assert_awaited_once_with("sbx-1")
+        commands.run.assert_awaited_once_with("git status")
+
+    async def test_list_files_allowed_when_air_gap_off(self, air_gap_off: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+        """OFF mode: the file-listing probe still connects and returns entries."""
+        files = SimpleNamespace(list=AsyncMock(return_value=[SimpleNamespace(name="a.txt", size=3, isdir=False)]))
+        connect = _patch_e2b_connect(monkeypatch, connect_result=SimpleNamespace(files=files))
+
+        result = await evidence._e2b_list_files("sbx-1")
+
+        assert result == [FileInfo(name="a.txt", size=3, is_dir=False)]
+        connect.assert_awaited_once_with("sbx-1")
+        files.list.assert_awaited_once_with("/home/user")
+
+    async def test_run_evidence_probe_degrades_to_unverifiable_without_contact(
+        self,
+        air_gap_on: Any,
+        sqlite_factory: Any,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """The full probe refuses the E2B SDK, fails open to unverifiable, and
+        never contacts the vendor."""
+        connect = _patch_e2b_connect(monkeypatch, connect_result=None)
+        # Deterministic regardless of any ambient rollout env.
+        monkeypatch.setattr(evidence, "evidence_enabled", lambda: True)
+        provider = SandboxEvidenceProvider(
+            sandbox_id_resolver=lambda _rid, _nid: "sbx-far-2977",
+            run_command=evidence._e2b_run_command,
+            list_files=evidence._e2b_list_files,
+            output_json_loader=lambda _rid, _nid: None,
+        )
+
+        result = await run_evidence_probe(
+            provider=provider,
+            session_factory=sqlite_factory,
+            run_id=uuid.uuid4(),
+            node_id=str(_NODE_A),
+            organisation_id=_TEST_ORG,
+        )
+
+        # The probe refuses BEFORE contact and fails open (§15.14 contract).
+        assert result == EvidenceResult.unverifiable
+        connect.assert_not_called()
