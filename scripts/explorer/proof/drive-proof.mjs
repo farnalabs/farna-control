@@ -12,6 +12,20 @@
  *   C. a configured route that redirects to /login fails the run;
  *   D. a configured route that lands on a denied marker fails the run;
  *   E. a configured admin route fails at STARTUP, before the browser opens.
+ *   K. a page's `new WebSocket()` is closed before any frame (and a context
+ *      without `routeWebSocket` refuses to crawl at all);
+ *   L. `navigator.serviceWorker.register()` is refused by the blocked-worker
+ *      context;
+ *   M. a page-issued `GET /api/v1/admin/users` is aborted as
+ *      `blocked_get_request` and fails the run;
+ *   N. a configured route's dynamic descendant (/runs/123) is allowed and
+ *      crawled, while a click that redirects into /admin is still denied;
+ *   O. a login page that throws yields an error record and a non-zero exit;
+ *   P. a captured error whose screenshot cannot be written fails the run
+ *      instead of being emitted as a schema-invalid all-clear;
+ *   Q. the driver process exits 2 when Playwright cannot deny WebSockets;
+ *   R. a login-page error is flushed and fails the run, and the matching
+ *      `login.ignore` pattern is the only thing that drops it.
  *
  * Usage: node scripts/explorer/proof/drive-proof.mjs
  * Exit code 0 = every proof held; 1 = a proof failed.
@@ -22,7 +36,7 @@ import { createServer } from 'node:http'
 import { mkdtempSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
-import { fileURLToPath } from 'node:url'
+import { fileURLToPath, pathToFileURL } from 'node:url'
 
 const HERE = dirname(fileURLToPath(import.meta.url))
 const REPO_ROOT = resolve(HERE, '..', '..', '..')
@@ -55,11 +69,35 @@ const LOGIN_FORM = `
 
 const pages = {
   '/login': `<!doctype html><html><body>${LOGIN_FORM.replace('NEXT', '/dashboard')}</body></html>`,
+  // A login page with one expected-but-noisy read (a 401) that completes
+  // BEFORE the submit, so the timing is deterministic. With no login.ignore it
+  // fails the run; with the matching pattern it does not.
+  '/login-noise': `<!doctype html><html><body>
+    <form id="f"><input data-testid="login-email"><input data-testid="login-password" type="password">
+    <button data-testid="login-submit">Sign in</button></form>
+    <script>
+      const noise = fetch('/api/v1/login-noise').catch(() => {})
+      document.getElementById('f').addEventListener('submit', async (event) => {
+        event.preventDefault()
+        await noise
+        await fetch('/api/v1/auth/login', {method: 'POST', headers: {'content-type': 'application/json'}, body: '{}'})
+        window.location.href = '/dashboard'
+      })
+      document.querySelector('[data-testid="login-submit"]').addEventListener('click', (event) => {
+        event.preventDefault()
+        document.getElementById('f').dispatchEvent(new Event('submit'))
+      })
+    </script></body></html>`,
   // A login page that also POSTs a write the moment it loads: with the guard
   // installed AFTER login this POST would reach the server before the guard is
   // live. The run must fail.
   '/login-pre': `<!doctype html><html><body>${LOGIN_FORM.replace('NEXT', '/')}
     <script>fetch('/api/v1/proof-write', {method: 'POST', body: '{}'}).catch(() => {})</script>
+    </body></html>`,
+  // A login page that throws while it loads. The error must be flushed for the
+  // login route (not spliced away) and must fail the run.
+  '/login-throw': `<!doctype html><html><body>${LOGIN_FORM.replace('NEXT', '/dashboard')}
+    <script>throw new Error('proof login page explosion')</script>
     </body></html>`,
   '/dashboard': `<!doctype html><html><body>
     <main><h1>Dashboard page with enough body text to pass the blank-page check.</h1>
@@ -71,7 +109,50 @@ const pages = {
     <button>Untitled action</button>
     </main></body></html>`,
   '/': '<!doctype html><html><body><h1>Home page with enough body text to pass the blank-page check.</h1></body></html>',
-  '/runs': '<!doctype html><html><body><h1>Runs list page with enough body text to pass the blank-page check.</h1></body></html>',
+  '/runs': `<!doctype html><html><body>
+    <h1>Runs list page with enough body text to pass the blank-page check.</h1>
+    <a href="/runs/123"><span>Open details</span></a>
+    <a href="/admin"><span>Open admin</span></a>
+    </body></html>`,
+  '/runs/123': '<!doctype html><html><body><h1>Run detail page with enough body text to pass the blank-page check.</h1></body></html>',
+  // A page whose only clickable link looks safe but redirects into /admin: the
+  // descendant rule must not open a path around the denied-marker check.
+  '/runs-escape': `<!doctype html><html><body>
+    <h1>Runs escape page with enough body text to pass the blank-page check.</h1>
+    <a href="/runs/legacy"><span>Open details</span></a>
+    </body></html>`,
+  // A WebSocket the page opens on load. It must be closed before any frame.
+  '/proof-ws': `<!doctype html><html><body>
+    <h1>WebSocket proof page with enough body text to pass the blank-page check.</h1>
+    <script>
+      try {
+        const socket = new WebSocket('ws://' + location.host + '/proof-ws-endpoint')
+        socket.onopen = () => { fetch('/proof-ws-open').catch(() => {}) }
+        socket.onclose = () => { fetch('/proof-ws-closed').catch(() => {}) }
+        socket.onerror = () => { fetch('/proof-ws-closed').catch(() => {}) }
+      } catch {
+        fetch('/proof-ws-blocked').catch(() => {})
+      }
+    </script></body></html>`,
+  // A page that registers a service worker. The blocked-worker context must
+  // refuse it.
+  '/proof-sw': `<!doctype html><html><body>
+    <h1>Service worker proof page with enough body text to pass the blank-page check.</h1>
+    <script>
+      const blocked = () => { fetch('/proof-sw-blocked').catch(() => {}) }
+      if (!navigator.serviceWorker) {
+        blocked()
+      } else {
+        navigator.serviceWorker.register('/proof-sw.js').then(
+          () => { fetch('/proof-sw-registered').catch(() => {}) },
+          blocked,
+        )
+      }
+    </script></body></html>`,
+  // A page that issues a mutation-shaped GET: the admin API.
+  '/proof-get': `<!doctype html><html><body>
+    <h1>Mutation GET proof page with enough body text to pass the blank-page check.</h1>
+    <script>fetch('/api/v1/admin/users').catch(() => {})</script></body></html>`,
   '/proof-post': `<!doctype html><html><body>
     <h1>Post proof page with enough body text to pass the blank-page check.</h1>
     <script>fetch('/api/v1/runs', {method: 'POST', body: '{}'})</script></body></html>`,
@@ -98,9 +179,14 @@ const pages = {
 }
 
 
+//: Every path the browser asked the stub for. Lets a proof assert on a request
+//: the DRIVER has no record of (a page fetch fired by a WebSocket close).
+const requestLog = []
+
 function startServer() {
   const server = createServer((request, response) => {
     const url = new URL(request.url, 'http://127.0.0.1')
+    requestLog.push(url.pathname)
     if (url.pathname === '/api/v1/auth/login' && request.method === 'POST') {
       response.writeHead(200, { 'content-type': 'application/json', 'set-cookie': 'modulo_session=stub; Path=/' })
       response.end('{"access_token":"stub"}')
@@ -117,6 +203,11 @@ function startServer() {
       response.end('{"id":"stub","email":"stub@example.test","org_role":"viewer","is_system_admin":true}')
       return
     }
+    if (url.pathname === '/api/v1/login-noise') {
+      response.writeHead(401, { 'content-type': 'application/json' })
+      response.end('{"detail":"unauthenticated"}')
+      return
+    }
     if (url.pathname === '/api/v1/notifications/in-app/preferences') {
       response.writeHead(403, { 'content-type': 'application/json' })
       response.end('{"detail":"forbidden for viewers"}')
@@ -130,6 +221,25 @@ function startServer() {
     if (url.pathname === '/proof-redirect') {
       response.writeHead(302, { location: '/login' })
       response.end()
+      return
+    }
+    if (url.pathname === '/runs/legacy') {
+      // A link the policy allows whose target redirects into the denied area.
+      response.writeHead(302, { location: '/admin' })
+      response.end()
+      return
+    }
+    // Page-report channels for the WebSocket / service-worker proofs. A 204 is
+    // not an error, so the driver records nothing: the assertion reads the
+    // request log instead.
+    if (['/proof-ws-open', '/proof-ws-closed', '/proof-ws-blocked', '/proof-sw-blocked', '/proof-sw-registered'].includes(url.pathname)) {
+      response.writeHead(204)
+      response.end()
+      return
+    }
+    if (url.pathname === '/proof-sw.js') {
+      response.writeHead(200, { 'content-type': 'text/javascript' })
+      response.end("self.addEventListener('install', () => {})")
       return
     }
     if (url.pathname === '/proof-denied') {
@@ -188,14 +298,29 @@ function writeConfig(root, name, routes, overrides = {}) {
  * Run the driver ASYNCHRONOUSLY. A synchronous spawn would block the parent's
  * event loop and the stub server could never answer the child's requests.
  */
-function runDriver(root, name, configPath, baseUrl) {
+function runDriver(root, name, configPath, baseUrl, options = {}) {
   const out = join(root, `${name}.jsonl`)
+  const screenshots = options.screenshots || join(root, `${name}-shots`)
+  const logStart = requestLog.length
   return new Promise((resolveRun) => {
     const child = spawn(
       process.execPath,
-      [DRIVER, '--config', configPath, '--out', out, '--screenshots', join(root, `${name}-shots`), '--base-url', baseUrl, '--run-id', name],
+      [
+        ...(options.nodeArgs || []),
+        DRIVER,
+        '--config',
+        configPath,
+        '--out',
+        out,
+        '--screenshots',
+        screenshots,
+        '--base-url',
+        baseUrl,
+        '--run-id',
+        name,
+      ],
       {
-        env: { ...process.env, EXPLORER_EMAIL: 'stub@example.test', EXPLORER_PASSWORD: 'stub' },
+        env: { ...process.env, ...(options.env || {}), EXPLORER_EMAIL: 'stub@example.test', EXPLORER_PASSWORD: 'stub' },
       },
     )
     let stderr = ''
@@ -221,7 +346,7 @@ function runDriver(root, name, configPath, baseUrl) {
       } catch {
         records = []
       }
-      resolveRun({ status, stderr, stdout, records })
+      resolveRun({ status, stderr, stdout, records, requests: requestLog.slice(logStart) })
     })
   })
 }
@@ -373,6 +498,210 @@ async function main() {
         'J. no denied route was reached',
         signatures(runJ.records).every((signature) => !signature.startsWith('denied_route_reached')),
         JSON.stringify(signatures(runJ.records)),
+      )
+
+      // K. WebSocket denial. A page's new WebSocket() must be closed before any
+      // frame: the page reports the close and never reports an open, and a
+      // context that cannot deny WebSockets refuses to crawl.
+      const driver = await import(pathToFileURL(DRIVER).href)
+      const ws = writeConfig(root, 'ws', [
+        { name: 'ws', path: '/proof-ws', minimum_role: 'viewer' },
+        { name: 'home', path: '/', minimum_role: 'viewer' },
+      ], { crawl: { max_actions_per_route: 0, settle_ms: 400 } })
+      const runK = await runDriver(root, 'ws', ws, baseUrl)
+      check('K. the WebSocket page still crawls', runK.status === 0, `status=${runK.status} ${runK.stderr}`)
+      check('K. the page WebSocket was closed', runK.requests.includes('/proof-ws-closed'), JSON.stringify(runK.requests))
+      check('K. the page WebSocket never opened', !runK.requests.includes('/proof-ws-open'), JSON.stringify(runK.requests))
+
+      let missingApiError = ''
+      try {
+        driver.denyWebSockets({ routeWebSocket: undefined })
+      } catch (error) {
+        missingApiError = error.message
+      }
+      check('K. a context without routeWebSocket refuses to crawl', missingApiError.includes('routeWebSocket'), missingApiError)
+      const denialCalls = []
+      await driver.denyWebSockets({
+        routeWebSocket: async (pattern, handler) => {
+          denialCalls.push({ pattern, handler })
+        },
+      })
+      let closedSockets = 0
+      denialCalls[0]?.handler({ close: () => { closedSockets += 1 } })
+      check('K. every WebSocket URL is denied', denialCalls[0]?.pattern === '**', JSON.stringify(denialCalls.map((call) => call.pattern)))
+      check('K. the denial closes the socket', closedSockets === 1, String(closedSockets))
+
+      // L. Service worker registration is refused by the blocked-worker context.
+      const sw = writeConfig(root, 'sw', [
+        { name: 'sw', path: '/proof-sw', minimum_role: 'viewer' },
+        { name: 'home', path: '/', minimum_role: 'viewer' },
+      ], { crawl: { max_actions_per_route: 0, settle_ms: 400 } })
+      const runL = await runDriver(root, 'sw', sw, baseUrl)
+      check('L. the service-worker page still crawls', runL.status === 0, `status=${runL.status} ${runL.stderr}`)
+      check('L. serviceWorker.register() is refused', runL.requests.includes('/proof-sw-blocked'), JSON.stringify(runL.requests))
+      check('L. no service worker registered', !runL.requests.includes('/proof-sw-registered'), JSON.stringify(runL.requests))
+
+      let missingInitScript = ''
+      try {
+        driver.blockServiceWorkers({ addInitScript: undefined })
+      } catch (error) {
+        missingInitScript = error.message
+      }
+      check('L. a context without addInitScript refuses to crawl', missingInitScript.includes('addInitScript'), missingInitScript)
+      const initScripts = []
+      await driver.blockServiceWorkers({
+        addInitScript: async (script) => {
+          initScripts.push(script)
+        },
+      })
+      check('L. an init script denies service workers', initScripts.length === 1, String(initScripts.length))
+
+      // M. A page-issued mutation-shaped GET is aborted and fails the run.
+      const mutationGet = writeConfig(root, 'mutation-get', [{ name: 'get', path: '/proof-get', minimum_role: 'viewer' }])
+      const runM = await runDriver(root, 'mutation-get', mutationGet, baseUrl)
+      check('M. a page GET on the admin API fails the run', runM.status === 2, `status=${runM.status}`)
+      check(
+        'M. the mutation-shaped GET is a blocked_get_request record',
+        signatures(runM.records).some((signature) => signature.includes('blocked_get_request GET /api/v1/admin/users')),
+        JSON.stringify(signatures(runM.records)),
+      )
+      check('M. the admin API request never reached the server', !runM.requests.includes('/api/v1/admin/users'), JSON.stringify(runM.requests))
+
+      // N. A configured route's dynamic descendant is allowed and crawled, an
+      // href straight to /admin is still denied by the policy, and a click that
+      // redirects into /admin is still denied by the navigation check.
+      const subroute = writeConfig(root, 'subroute', [{ name: 'runs', path: '/runs', minimum_role: 'viewer' }], {
+        crawl: { max_actions_per_route: 2, settle_ms: 150 },
+      })
+      const runN = await runDriver(root, 'subroute', subroute, baseUrl)
+      check('N. a link to a dynamic sub-route does not abort the run', runN.status === 0, `status=${runN.status} ${runN.stderr}`)
+      check('N. the sub-route link is crawled', runN.requests.includes('/runs/123'), JSON.stringify(runN.requests))
+      check(
+        'N. the sub-route link is recorded as a click',
+        runN.records.some((record) => record.action === 'click' && !String(record.error_signature).startsWith('denied')),
+        JSON.stringify(signatures(runN.records)),
+      )
+      check(
+        'N. a link straight to /admin is still denied by the policy',
+        runN.records.some((record) => record.kind === 'skipped' && String(record.error_signature).includes('denied_route:admin')),
+        JSON.stringify(signatures(runN.records)),
+      )
+      check(
+        'N. no unexpected_redirect on the sub-route',
+        signatures(runN.records).every((signature) => !signature.startsWith('unexpected_redirect')),
+        JSON.stringify(signatures(runN.records)),
+      )
+      check('N. a descendant is on-route', driver.isOnAllowedRoute('/runs/123', ['/runs']))
+      check('N. root is exact-only', !driver.isOnAllowedRoute('/settings/mcp', ['/']))
+      check('N. a dot-segment escape is off-route', !driver.isOnAllowedRoute('/variants/compare/../../admin', ['/variants/compare']))
+
+      const escape = writeConfig(
+        root,
+        'escape',
+        [
+          { name: 'escape', path: '/runs-escape', minimum_role: 'viewer' },
+          { name: 'home', path: '/', minimum_role: 'viewer' },
+        ],
+        { crawl: { max_actions_per_route: 1, settle_ms: 150 } },
+      )
+      const runN2 = await runDriver(root, 'escape', escape, baseUrl)
+      check('N. a click that redirects into /admin fails the run', runN2.status === 2, `status=${runN2.status}`)
+      check(
+        'N. the denied marker is still checked first',
+        signatures(runN2.records).some((signature) => signature.startsWith('denied_route_reached /admin')),
+        JSON.stringify(signatures(runN2.records)),
+      )
+
+      // O. A login page that throws is flushed for the login route (not
+      // discarded) and fails the run.
+      const loginThrow = writeConfig(root, 'login-throw', [{ name: 'home', path: '/', minimum_role: 'viewer' }], {
+        login: { path: '/login-throw' },
+      })
+      const runO = await runDriver(root, 'login-throw', loginThrow, baseUrl)
+      const loginErrors = runO.records.filter((record) => record.kind === 'error')
+      check('O. a throwing login page fails the run', runO.status === 2, `status=${runO.status}`)
+      check(
+        'O. the login page error is an error record',
+        loginErrors.some((record) => record.route === '/login-throw' && String(record.error_signature).startsWith('pageerror:')),
+        JSON.stringify(loginErrors.map((record) => `${record.route}:${record.error_signature}`)),
+      )
+      check(
+        'O. the flushed login error carries its screenshot',
+        loginErrors.every((record) => Boolean(record.screenshot)),
+        JSON.stringify(loginErrors.map((record) => record.screenshot)),
+      )
+
+      // P. A captured error whose screenshot cannot be written fails the run:
+      // the record would be schema-rejected, the store would see nothing and
+      // the workflow would be green.
+      const brokenShots = join(root, 'not-a-directory')
+      writeFileSync(brokenShots, 'this path is a file, so mkdir fails under it')
+      const noShots = writeConfig(root, 'no-shots', [{ name: 'post', path: '/proof-post', minimum_role: 'viewer' }])
+      const runP = await runDriver(root, 'no-shots', noShots, baseUrl, { screenshots: join(brokenShots, 'shots') })
+      const unwritten = runP.records.filter((record) => record.kind === 'error')
+      check('P. a captured error with no screenshot fails the run', runP.status === 2, `status=${runP.status}`)
+      check(
+        'P. the failure names the screenshot',
+        runP.stderr.includes('screenshot_capture_failed'),
+        runP.stderr.trim(),
+      )
+      check(
+        'P. the error was still written with an empty screenshot',
+        unwritten.length > 0 && unwritten.every((record) => record.screenshot === ''),
+        JSON.stringify(unwritten.map((record) => ({ signature: record.error_signature, screenshot: record.screenshot }))),
+      )
+
+      // Q. A Playwright without routeWebSocket exits 2 end to end: the loader
+      // shim hands the driver a context that cannot deny WebSockets.
+      const shim = join(root, 'no-websocket-api.cjs')
+      writeFileSync(
+        shim,
+        [
+          "const Module = require('module')",
+          'const original = Module._load',
+          'Module._load = function (request, ...rest) {',
+          "  if (request === '@playwright/test' || request === 'playwright') {",
+          '    return {',
+          '      chromium: {',
+          '        launch: async () => ({',
+          '          newContext: async () => ({ addInitScript: async () => {}, newPage: async () => ({}) }),',
+          '          close: async () => {},',
+          '        }),',
+          '      },',
+          '    }',
+          '  }',
+          '  return original.call(this, request, ...rest)',
+          '}',
+          '',
+        ].join('\n'),
+      )
+      const noApi = writeConfig(root, 'no-ws-api', [{ name: 'home', path: '/', minimum_role: 'viewer' }])
+      const runQ = await runDriver(root, 'no-ws-api', noApi, baseUrl, { nodeArgs: ['--require', shim] })
+      check('Q. a Playwright without routeWebSocket exits 2', runQ.status === 2, `status=${runQ.status} ${runQ.stderr}`)
+      check('Q. the failure names routeWebSocket', runQ.stderr.includes('routeWebSocket'), runQ.stderr.trim())
+
+      // R. A login-page error is flushed (never discarded) and fails the run;
+      // the matching login.ignore pattern is the only thing that drops it.
+      const loginNoise = writeConfig(root, 'login-noise', [{ name: 'home', path: '/', minimum_role: 'viewer' }], {
+        login: { path: '/login-noise' },
+      })
+      const runR = await runDriver(root, 'login-noise', loginNoise, baseUrl)
+      const noiseRecords = runR.records.filter((record) => String(record.error_signature).startsWith('http_401') && String(record.error_signature).includes('/api/v1/login-noise'))
+      check('R. a login-page 401 fails the run', runR.status === 2, `status=${runR.status}`)
+      check('R. the login-page 401 is an error record', noiseRecords.length > 0, JSON.stringify(signatures(runR.records)))
+      check('R. the failure names the login step', runR.stderr.includes('the login step captured'), runR.stderr.trim())
+
+      const loginIgnored = writeConfig(root, 'login-noise-ignored', [{ name: 'home', path: '/', minimum_role: 'viewer' }], {
+        login: { path: '/login-noise', ignore: ['401 GET /api/v1/login-noise'] },
+      })
+      const runR2 = await runDriver(root, 'login-noise-ignored', loginIgnored, baseUrl)
+      check('R. the same 401 with a login.ignore pattern does not fail', runR2.status === 0, `status=${runR2.status} ${runR2.stderr}`)
+      check(
+        'R. the ignored login 401 writes no error record',
+        runR2.records.every(
+          (record) => !(String(record.error_signature).startsWith('http_401') && String(record.error_signature).includes('/api/v1/login-noise')),
+        ),
+        JSON.stringify(signatures(runR2.records)),
       )
     } finally {
       server.closeAllConnections?.()

@@ -422,6 +422,34 @@ def test_a_rejected_record_carries_its_source_line(tmp_path: Path) -> None:
     assert "route must be a non-empty string" in partition.rejected[0]["reason"]
 
 
+def test_a_rejected_record_carries_its_kind_and_route() -> None:
+    """A rejection must say WHAT was dropped, or a lost error looks like noise."""
+
+    partition = evidence.partition_records(
+        [
+            make_record(),
+            error_record(screenshot=""),
+            make_record(kind="skipped", action="skipped", skipped_by="nobody"),
+        ]
+    )
+
+    error_entry, skipped_entry = partition.rejected
+    assert error_entry["kind"] == "error"
+    assert error_entry["route"] == "/runs"
+    assert skipped_entry["kind"] == "skipped"
+    assert skipped_entry["route"] == "/runs"
+
+
+def test_rejected_errors_selects_only_error_records() -> None:
+    partition = evidence.partition_records([error_record(screenshot=""), make_record(timestamp="not-a-time")])
+
+    lost = evidence.rejected_errors(partition.rejected)
+
+    assert len(lost) == 1
+    assert lost[0]["kind"] == "error"
+    assert evidence.rejected_errors([{"reason": "invalid_json: x"}]) == []
+
+
 def test_write_jsonl_round_trips(tmp_path: Path) -> None:
     path = tmp_path / "evidence.jsonl"
 

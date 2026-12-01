@@ -434,7 +434,12 @@ def strip_source_line(record: Mapping[str, Any]) -> dict[str, Any]:
 
 
 def partition_records(records: Sequence[Mapping[str, Any]]) -> Partition:
-    """Split ``records`` into schema-valid evidence and rejected-with-reason."""
+    """Split ``records`` into schema-valid evidence and rejected-with-reason.
+
+    Each rejected entry carries the record's ``kind`` and ``route`` when it has
+    them, so the intake can tell a dropped ``error`` (which must fail the run)
+    from a dropped ``ok``/``skipped`` record. See :func:`rejected_errors`.
+    """
 
     valid: list[dict[str, Any]] = []
     rejected: list[dict[str, Any]] = []
@@ -445,10 +450,32 @@ def partition_records(records: Sequence[Mapping[str, Any]]) -> Partition:
             line = record.get("_source_line")
             if isinstance(line, int):
                 entry["line"] = line
+            kind = record.get("kind")
+            if isinstance(kind, str) and kind:
+                entry["kind"] = kind
+            route = record.get("route")
+            if isinstance(route, str) and route:
+                entry["route"] = route
             rejected.append(entry)
         else:
             valid.append(dict(record))
     return Partition(valid=valid, rejected=rejected)
+
+
+#: The record kind whose rejection must never pass unnoticed.
+LOSS_CRITICAL_KIND = "error"
+
+
+def rejected_errors(rejected: Iterable[Mapping[str, Any]]) -> list[dict[str, Any]]:
+    """Return the rejected entries that came from a captured ``error`` record.
+
+    A schema rejection is how an error record disappears: the driver emits it,
+    the store never sees it, ``has_new`` is false and the workflow is green. A
+    caller must fail the run when this is non-empty - a schema-dropped error is
+    a hole in the evidence, not an all-clear.
+    """
+
+    return [dict(entry) for entry in rejected if entry.get("kind") == LOSS_CRITICAL_KIND]
 
 
 # --------------------------------------------------------------------------- #

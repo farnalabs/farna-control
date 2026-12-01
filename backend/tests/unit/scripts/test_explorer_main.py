@@ -105,11 +105,83 @@ def test_has_new_is_not_written_when_no_record_is_valid(tmp_path: Path) -> None:
     assert not output.exists() or "has_new" not in output.read_text(encoding="utf-8")
 
 
-def test_the_shipped_fixture_dry_runs(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+def test_the_shipped_fixture_fails_loudly_when_an_error_record_is_rejected(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    """The fixture's last line is an error record the schema rejects.
+
+    Dropping it used to be silent: the store saw no error, ``has_new`` was true
+    only because of the valid findings and the run exited 0. A captured error
+    that the schema drops must fail the run.
+    """
+
     exit_code = explorer_main.main(
         [
             "--raw-jsonl",
             str(FIXTURE),
+            "--evidence-dir",
+            str(tmp_path / "evidence"),
+            "--store",
+            str(tmp_path / "store.json"),
+            "--report-only",
+        ]
+    )
+
+    assert exit_code == explorer_main.EXIT_FAILURE
+    assert "captured error record(s) were rejected" in capsys.readouterr().err
+    rejected = [json.loads(line) for line in (tmp_path / "evidence" / "rejected.jsonl").read_text(encoding="utf-8").splitlines()]
+    assert len(rejected) == 1
+    assert rejected[0]["index"] == 3
+    assert rejected[0]["line"] == 4
+    assert rejected[0]["kind"] == "error"
+    assert rejected[0]["route"] == "/runs"
+    assert "missing field: screenshot" in rejected[0]["reason"]
+    # The valid records were still written, so a human can triage what survived.
+    assert len((tmp_path / "evidence" / "evidence.jsonl").read_text(encoding="utf-8").splitlines()) == 3
+
+
+def test_a_clean_raw_stream_replays_and_reports(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    def record(**overrides: object) -> dict[str, object]:
+        value: dict[str, object] = {
+            "run_id": "run-1",
+            "build_sha": "abc1234",
+            "environment": "control.farna.dev",
+            "route": "/runs",
+            "action": "navigate",
+            "selector": "/runs",
+            "step": 1,
+            "timestamp": "2026-12-01T03:30:00+00:00",
+            "error_signature": "",
+            "screenshot": "",
+            "console": "",
+            "network": "",
+            "kind": "ok",
+        }
+        value.update(overrides)
+        return value
+
+    raw = tmp_path / "raw.jsonl"
+    raw.write_text(
+        "\n".join(
+            [
+                json.dumps(record()),
+                json.dumps(
+                    record(
+                        kind="error",
+                        error_signature="http_500 GET /api/v1/runs",
+                        network="500 GET /api/v1/runs",
+                        screenshot="screenshots/runs.png",
+                        step=2,
+                    )
+                ),
+            ]
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+
+    exit_code = explorer_main.main(
+        [
+            "--raw-jsonl",
+            str(raw),
             "--evidence-dir",
             str(tmp_path / "evidence"),
             "--store",
@@ -120,11 +192,8 @@ def test_the_shipped_fixture_dry_runs(tmp_path: Path, capsys: pytest.CaptureFixt
     )
 
     assert exit_code == explorer_main.EXIT_OK, capsys.readouterr().err
-    body = capsys.readouterr().out
-    assert "1 new finding(s)" in body
-    rejected = (tmp_path / "evidence" / "rejected.jsonl").read_text(encoding="utf-8").strip().splitlines()
-    assert rejected
-    assert '"line": 4' in rejected[0]
+    assert "1 new finding(s)" in capsys.readouterr().out
+    assert (tmp_path / "evidence" / "rejected.jsonl").read_text(encoding="utf-8") == ""
 
 
 def test_the_report_stage_reports_a_recurring_finding(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

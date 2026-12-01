@@ -23,11 +23,20 @@
  *    auth endpoints the session needs. A mutation-shaped GET (admin API, SSO
  *    initiation, a destructive path segment) is aborted too. Each abort is an
  *    error record and fails the run. Service workers are blocked and
- *    WebSockets are denied.
+ *    WebSockets are denied; both fail closed, so a Playwright that cannot
+ *    enforce either refuses to crawl instead of crawling without the guarantee.
  * 5. EVERY NAVIGATION: after each goto/click the URL is re-read. A denied
  *    marker (decoded by the policy, so percent-encoding cannot hide it), a
  *    bounce to /login, or a path outside the current route or the configured
- *    route allowlist is an error record and fails the run.
+ *    route allowlist is an error record and fails the run. A configured route
+ *    also covers its dynamic descendants (`/runs` allows `/runs/<id>`); the
+ *    denied-marker check runs first, so `/variants/compare/../../admin` stays
+ *    denied.
+ *
+ * Nothing captured is ever discarded. Whatever is pending is flushed for the
+ * step it belongs to - the login step included - and a captured error whose
+ * screenshot could not be written fails the run instead of being emitted as a
+ * schema-invalid record that the intake would reject into an all-clear.
  *
  * It captures console errors, page errors, failed requests (>= 400), visible
  * error toasts/banners and blank/error pages, masks password/api-key inputs,
@@ -67,6 +76,19 @@ export const AUTH_POST_PREFIXES = Object.freeze(['/api/v1/auth/org-login/'])
 
 /** Methods the request guard lets through untouched. */
 export const SAFE_METHODS = Object.freeze(['GET', 'HEAD', 'OPTIONS'])
+
+/**
+ * Browser-cancelled request failures. A navigation that wins the race cancels
+ * whatever was still in flight (the login POST is the common case), and the
+ * server never answered: that is not a defect. Every other request failure
+ * (a refusal, a reset, a DNS failure) is still captured.
+ */
+export const CANCELED_REQUEST_ERRORS = Object.freeze(['net::ERR_ABORTED'])
+
+/** True when ``errorText`` names a browser cancellation rather than a failure. */
+export function isCanceledRequestFailure(errorText) {
+  return CANCELED_REQUEST_ERRORS.includes(String(errorText || ''))
+}
 
 /** The keys `controlKey` reads. `safety.py --plan` must emit every one. */
 export const CONTROL_KEY_FIELDS = Object.freeze(['tag', 'role', 'label', 'href'])
@@ -281,6 +303,34 @@ function normalisePath(value) {
   return trimmed === '' ? '/' : trimmed
 }
 
+/**
+ * True when ``path`` is a configured route or a dynamic descendant of one.
+ *
+ * A route allowlist of exact paths would abort the whole run on a legitimate
+ * link to a sub-route - ``/runs`` links to ``/runs/<id>``, ``/variants/compare``
+ * to ``/variants/compare/<id>`` - so a descendant counts as on-route. ``/`` is
+ * exact-only: every path descends from it, so treating it as a prefix would
+ * allow the whole app. The denied-marker check in ``assertLocation`` runs
+ * BEFORE this one, so an escape such as ``/variants/compare/../../admin``
+ * resolves to ``/admin`` and is rejected there.
+ */
+export function isOnAllowedRoute(path, allowedPaths) {
+  const target = stripTrailingSlash(canonicalPath(path))
+  for (const candidate of allowedPaths || []) {
+    if (candidate === undefined || candidate === null || candidate === '') continue
+    const base = stripTrailingSlash(canonicalPath(candidate))
+    if (!base) continue
+    if (target === base) return true
+    if (base !== '/' && target.startsWith(`${base}/`)) return true
+  }
+  return false
+}
+
+function stripTrailingSlash(value) {
+  const trimmed = String(value || '/').replace(/\/+$/, '')
+  return trimmed === '' ? '/' : trimmed
+}
+
 function makeContext(args, outPath, screenshotDir) {
   let step = 0
   let token = 0
@@ -293,6 +343,7 @@ function makeContext(args, outPath, screenshotDir) {
     planAllowed: 0,
     clicksPerformed: 0,
     currentIgnore: [],
+    lastRoute: null,
     nextStep() {
       step += 1
       return step
@@ -435,11 +486,15 @@ function attachCapture(page, ctx) {
   })
   page.on('pageerror', (error) => push({ signature: `pageerror: ${error.message}`, console: error.stack || error.message }))
   page.on('requestfailed', (request) => {
+    const errorText = request.failure()?.errorText || ''
+    // A navigation cancelled this request before the server answered; it is
+    // known noise, not evidence. Everything else is captured.
+    if (isCanceledRequestFailure(errorText)) return
     if (isIgnoredUrl(request.url(), ctx.args.config)) return
     const url = redactUrl(request.url())
     push({
       signature: `requestfailed ${request.method()} ${url}`,
-      network: `failed: ${request.method()} ${url} ${request.failure()?.errorText || ''}`,
+      network: `failed: ${request.method()} ${url} ${errorText}`,
     })
   })
   page.on('response', (response) => {
@@ -563,6 +618,11 @@ function controlKey(control) {
   return `${control.tag}|${control.role}|${label}|${control.href}`
 }
 
+/**
+ * Emit everything captured since the last flush and return how many error
+ * records were written. The buffer is always drained here - either into
+ * records or into a failure - and never discarded.
+ */
 async function flushStep(page, ctx, { route, action, selector, kind, screenshotLabel, skippedBy }) {
   const toasts = await collectToasts(page, ctx.args.config?.crawl?.error_selectors)
   for (const toast of toasts) {
@@ -572,12 +632,13 @@ async function flushStep(page, ctx, { route, action, selector, kind, screenshotL
     ctx.pending = filterIgnoredEvents(ctx.pending, ctx.currentIgnore)
   }
   const pending = ctx.pending.splice(0)
+  ctx.lastRoute = route
   // An error record must carry an artifact: take a screenshot whenever there
   // is anything to report, not only when login fails.
   const screenshot = pending.length > 0 ? await takeScreenshot(page, ctx, screenshotLabel || slug(route)) : ''
   if (pending.length === 0) {
     ctx.emit(buildRecord(ctx, { kind: kind || 'ok', route, action, selector, signature: '', screenshot }))
-    return
+    return 0
   }
   for (const event of pending) {
     ctx.emit(
@@ -593,6 +654,25 @@ async function flushStep(page, ctx, { route, action, selector, kind, screenshotL
       }),
     )
   }
+  if (!screenshot) {
+    // Emitted above so the events survive in raw.jsonl (the intake marks them
+    // rejected, which must fail the run too), but a captured error with no
+    // artifact is not evidence: fail rather than look clean.
+    const failure = `screenshot_capture_failed route=${route} events=${pending.length} first=${pending[0].signature}`
+    ctx.violations.push(failure)
+    throw new RunFailed(failure)
+  }
+  return pending.length
+}
+
+/**
+ * Flush whatever the previous step left pending before navigating away, so a
+ * late event is attributed to the step it belongs to instead of being spliced
+ * away. Emits nothing when the buffer is empty.
+ */
+async function flushPending(page, ctx, { route, action, selector }) {
+  if (ctx.pending.length === 0) return 0
+  return flushStep(page, ctx, { route, action, selector, kind: 'ok' })
 }
 
 /**
@@ -633,9 +713,12 @@ async function assertLocation(page, ctx, { expectedPath, allowedPaths, route, ac
     })
   }
   if (expectedPath !== undefined && expectedPath !== null && expectedPath !== '') {
-    const allowed = new Set((allowedPaths || []).map(normalisePath))
-    allowed.add(normalisePath(expectedPath))
-    if (!allowed.has(normalisePath(path))) {
+    // The allowed set is the expected route plus every configured route, and a
+    // configured route also covers its dynamic descendants (/runs/<id>). The
+    // denied-marker check above already ran, so an escape out of a route into
+    // a denied area never reaches this comparison.
+    const allowed = [...(allowedPaths || []), expectedPath]
+    if (!isOnAllowedRoute(path, allowed)) {
       await abortRun(page, ctx, {
         route,
         action,
@@ -848,9 +931,11 @@ async function crawlRoute(page, ctx, config, route) {
   const maxActions = ctx.args.maxActions ?? Number(config.crawl?.max_actions_per_route ?? 8)
   const settle = Number(config.crawl?.settle_ms ?? 750)
   const configuredPaths = config.routes.map((entry) => entry.path)
+  // Residue from the previous step is flushed with the ignore list it was
+  // captured under, never spliced away by the next navigation.
+  await flushPending(page, ctx, { route: ctx.lastRoute || route.path, action: 'navigate', selector: 'route-start' })
   ctx.currentIgnore = Array.isArray(route.ignore) ? route.ignore : []
 
-  ctx.pending.splice(0)
   await page.goto(routeUrl, { waitUntil: 'domcontentloaded' })
   await page.waitForTimeout(settle)
   await assertLocation(page, ctx, { expectedPath: route.path, route: route.path, action: 'navigate', selector: route.path })
@@ -940,6 +1025,59 @@ async function crawlRoute(page, ctx, config, route) {
   }
 }
 
+/**
+ * Deny every WebSocket on the context, closing each one before any frame is
+ * exchanged. A live channel is a side effect the static guard cannot vet.
+ *
+ * Fail closed: an absent ``routeWebSocket`` is NOT "nothing to deny". A
+ * Playwright that cannot enforce the denial refuses to crawl (the caller exits
+ * 2) rather than crawling with the guarantee silently missing.
+ */
+export function denyWebSockets(context) {
+  if (!context || typeof context.routeWebSocket !== 'function') {
+    throw new Error(
+      'Playwright context.routeWebSocket is unavailable; refusing to crawl without WebSocket denial ' +
+        '(the read-only guarantee cannot be enforced)',
+    )
+  }
+  return context.routeWebSocket('**', (webSocket) => {
+    webSocket.close()
+  })
+}
+
+/**
+ * Deny service workers in every frame.
+ *
+ * ``newContext({ serviceWorkers: 'block' })`` is the primary guard (the worker
+ * never runs and never intercepts traffic), but on current Chromium a page's
+ * ``navigator.serviceWorker.register()`` still RESOLVES, so a page could believe
+ * it had installed one. The init script rejects the registration outright, so
+ * the denial is observable and deterministic.
+ *
+ * Fail closed: a Playwright that cannot install the init script refuses to
+ * crawl rather than crawling with the guarantee missing.
+ */
+export function blockServiceWorkers(context) {
+  if (!context || typeof context.addInitScript !== 'function') {
+    throw new Error(
+      'Playwright context.addInitScript is unavailable; refusing to crawl without service-worker denial ' +
+        '(the read-only guarantee cannot be enforced)',
+    )
+  }
+  return context.addInitScript(() => {
+    const deny = () => Promise.reject(new Error('service workers are blocked by the read-only explorer'))
+    try {
+      const container = navigator.serviceWorker
+      if (container) {
+        Object.defineProperty(container, 'register', { configurable: true, value: deny })
+        Object.defineProperty(container, 'getRegistrations', { configurable: true, value: () => Promise.resolve([]) })
+      }
+    } catch {
+      // Nothing to neutralise on this page; the context-level block still holds.
+    }
+  })
+}
+
 /** Crawl one config and return the process exit code. */
 export async function main(argv = process.argv.slice(2)) {
   const args = parseArgs(argv)
@@ -974,16 +1112,19 @@ export async function main(argv = process.argv.slice(2)) {
   const browser = await chromium.launch({ headless: true })
   try {
     const context = await browser.newContext({ baseURL: base, viewport: { width: 1280, height: 900 }, serviceWorkers: 'block' })
-    // WebSockets are denied: a live channel is a side effect the static guard
-    // cannot vet, so it is closed rather than allowed to exchange messages.
-    if (typeof context.routeWebSocket === 'function') {
-      await context.routeWebSocket('**', (webSocket) => webSocket.close())
-    }
+    // WebSockets are denied, and the denial is mandatory: an older Playwright
+    // without routeWebSocket would otherwise crawl with the guarantee missing.
+    await denyWebSockets(context)
+    // Service workers: context-level block plus an explicit rejection of
+    // navigator.serviceWorker.register(), both fail-closed.
+    await blockServiceWorkers(context)
     const page = await context.newPage()
     attachCapture(page, ctx)
     // Install the guard BEFORE login: otherwise the landing/login page can POST
     // in the window before the post-login install.
     await installRequestGuard(context, ctx)
+    const loginRoute = config.login?.path || '/login'
+    const loginIgnore = Array.isArray(config.login?.ignore) ? config.login.ignore : []
     try {
       await login(page, config, args)
     } catch (error) {
@@ -991,7 +1132,7 @@ export async function main(argv = process.argv.slice(2)) {
       ctx.emit(
         buildRecord(ctx, {
           kind: 'error',
-          route: config.login?.path || '/login',
+          route: loginRoute,
           action: 'navigate',
           selector: config.login?.submit_selector || 'login-submit',
           signature: `login_failed: ${error.message.split('\n')[0]}`,
@@ -999,13 +1140,29 @@ export async function main(argv = process.argv.slice(2)) {
           network: `login: ${error.message.split('\n')[0]}`,
         }),
       )
+      // The run is failing either way, but what the page captured before the
+      // failure is still evidence: flush it rather than leave it in the buffer.
+      ctx.currentIgnore = loginIgnore
+      try {
+        await flushPending(page, ctx, { route: loginRoute, action: 'navigate', selector: 'login' })
+      } catch (flushError) {
+        if (!(flushError instanceof RunFailed)) throw flushError
+      }
       return 2
     }
-    // A pre-login blocked write must become evidence, never be cleared away.
-    if (ctx.pending.some((event) => String(event.signature || '').startsWith('blocked_'))) {
-      await flushStep(page, ctx, { route: config.login?.path || '/login', action: 'navigate', selector: 'login', kind: 'ok' })
+    // The login step is evidence like any other: whatever it captured (a
+    // pageerror, a console error, a 5xx or a blocked write) is flushed for the
+    // login route. Only a configured login.ignore pattern drops it, and a
+    // captured error fails the run: an entry point that throws is not a clean
+    // session, and discarding the buffer would report exit 0 over it.
+    ctx.currentIgnore = loginIgnore
+    const loginErrors = await flushStep(page, ctx, { route: loginRoute, action: 'navigate', selector: 'login', kind: 'ok' })
+    if (loginErrors > 0) {
+      process.stderr.write(
+        `the login step captured ${loginErrors} error(s); refusing to report the run as clean\n`,
+      )
+      return 2
     }
-    ctx.pending.splice(0)
     await verifyReadOnly(page, ctx, config)
     try {
       for (const route of config.routes) {
@@ -1016,13 +1173,22 @@ export async function main(argv = process.argv.slice(2)) {
       await verifyReadOnly(page, ctx, config)
     } catch (error) {
       if (!(error instanceof RunFailed)) throw error
+      if (ctx.violations.length > 0) {
+        process.stderr.write(`read-only violations: ${ctx.violations.join('; ')}\n`)
+      }
       return 2
     }
     if (ctx.pending.length > 0) {
       // Anything captured after the last route (a late blocked request) still
       // becomes an error record with its screenshot.
       ctx.currentIgnore = []
-      await flushStep(page, ctx, { route: config.routes[0].path, action: 'navigate', selector: 'crawl-end', kind: 'ok' })
+      try {
+        await flushStep(page, ctx, { route: config.routes[0].path, action: 'navigate', selector: 'crawl-end', kind: 'ok' })
+      } catch (error) {
+        if (!(error instanceof RunFailed)) throw error
+        process.stderr.write(`read-only violations: ${ctx.violations.join('; ')}\n`)
+        return 2
+      }
     }
     if (ctx.violations.length > 0) {
       process.stderr.write(`read-only violations: ${ctx.violations.join('; ')}\n`)

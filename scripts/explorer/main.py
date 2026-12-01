@@ -317,6 +317,13 @@ def run_stage(args: argparse.Namespace) -> int:
     evidence.write_jsonl(evidence_dir / "evidence.jsonl", valid)
     evidence.write_jsonl(evidence_dir / "rejected.jsonl", rejected)
 
+    # A rejected error record is a lost finding: the store would see no errors,
+    # has_new would be false and the workflow would be green. Fail instead.
+    lost_errors = evidence.rejected_errors(rejected)
+    if lost_errors:
+        detail = ", ".join(f"line {entry.get('line', '?')} route {entry.get('route', '?')}" for entry in lost_errors[:5])
+        raise ExplorerError(f"{len(lost_errors)} captured error record(s) were rejected by the evidence schema ({detail}); an error the schema drops must fail the run, never pass as an all-clear")
+
     if not valid:
         raise ExplorerError(f"no record met the evidence schema ({len(rejected)} rejected); a run with no valid evidence is not clean")
 

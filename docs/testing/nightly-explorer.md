@@ -93,17 +93,31 @@ turn the explorer into a writer:
    the session needs (`/api/v1/auth/login`, `/api/v1/auth/refresh`, and the
    org-slug `/api/v1/auth/org-login/` endpoint) passes; **every other method is
    aborted with `blockedbyclient`**, recorded as an `error` record with its
-   screenshot, and fails the run. Service workers are blocked
-   (`serviceWorkers: 'block'`) and WebSockets are denied (closed): neither is
-   something the static guard can vet.
+   screenshot, and fails the run. Service workers and WebSockets are denied,
+   and both denials **fail closed**: the context blocks service workers
+   (`serviceWorkers: 'block'`) *and* an init script rejects
+   `navigator.serviceWorker.register()`, every WebSocket is closed before a
+   frame is exchanged, and a Playwright missing `addInitScript` or
+   `routeWebSocket` refuses to crawl (exit `2`) rather than crawling without
+   the guarantee.
 
 5. **Every navigation is re-checked.** After every `goto` and every click the
    driver reads `page.url()`. A denied marker (decoded by the policy, so
    percent-encoding cannot hide it), a bounce to `/login`, or a path that is
-   neither the current route nor another configured route is recorded as
-   `denied_route_reached` / `unexpected_redirect <expected> -> <actual>` and
-   fails the run. A click may navigate to another configured route; it may not
-   leave the configured set.
+   neither the current route nor a configured route (nor a dynamic descendant
+   of one: `/runs` allows `/runs/<id>`, `/variants/compare` allows
+   `/variants/compare/<id>`) is recorded as `denied_route_reached` /
+   `unexpected_redirect <expected> -> <actual>` and fails the run. The
+   denied-marker check runs first, so a descendant escape such as
+   `/variants/compare/../../admin` is still denied. `/` is exact-only: every
+   path descends from it.
+
+Nothing captured is ever discarded. Whatever is pending when a step ends - the
+login step included - is flushed into records for the route it belongs to
+(only a `login.ignore` pattern drops a known noise event), and a login page
+that throws fails the run. A navigation-cancelled request
+(`net::ERR_ABORTED`) is the one built-in noise case: the server never
+answered, so it is not a defect.
 
 `drive.mjs` does not re-implement the policy. It sends the page's candidate
 controls to `python scripts/explorer/safety.py --plan`, clicks only the entries
@@ -138,6 +152,13 @@ request is dropped too. Matched events are dropped before a record is written,
 so a legitimate 403 is not a nightly false positive. Ignore patterns are scoped
 to 403s on those endpoints by a test.
 
+The login page has the same escape hatch under `login.ignore` (an array of the
+same host-less `<status> <method> <path>` patterns), for a genuinely expected
+error before authentication. It ships empty: the login page's only pre-auth
+reads (`/api/v1/auth/login-context`, `/api/v1/auth/sso/providers`) are
+documented anonymous endpoints that must answer without credentials, so any
+error there is a real finding and fails the run.
+
 ## The evidence schema
 
 Every record must carry all of these fields, or it is rejected:
@@ -165,8 +186,12 @@ is a claim, not evidence. A `skipped` record needs `skipped_by` (`policy` or
 report, not only when login fails.
 
 Records that fail the schema are written to `rejected.jsonl` with their
-reasons **and their source line**; they never reach the findings store. A run
-where no record is valid fails loudly rather than reporting a clean crawl.
+reasons, their source line, and the record's `kind` and `route`; they never
+reach the findings store. A **rejected `error` record fails the run**: the
+store would otherwise see no error, `has_new` would be false and a broken run
+would look like an all-clear. The driver fails too when it captures an error it
+cannot screenshot, so an error record is never emitted without its artifact. A
+run where no record is valid fails loudly rather than reporting a clean crawl.
 
 Cookies, `Authorization` / `Set-Cookie` headers, Bearer and JWT tokens, URL
 userinfo, tokenised query parameters, credential-shaped JSON/assignment keys
@@ -245,12 +270,18 @@ python scripts/explorer/main.py --stage run --report-only --print-issue-body
 python scripts/explorer/main.py --raw-jsonl scripts/explorer/fixtures/raw-evidence.jsonl --report-only --print-issue-body
 ```
 
+The shipped fixture deliberately ends with a malformed **error** record, so the
+replay above exits `2` and writes that record to `rejected.jsonl` with its kind
+and route: that is the guard working, not a broken demo. Point `--raw-jsonl` at
+a workflow artifact to replay a real run.
+
 `EVIDENCE_DIR` (default `.nightly-explorer`) is the artifact directory, and the
 store defaults to `<EVIDENCE_DIR>/findings-store.json`. `main.py` exits `0` on
 a completed run, `2` when it cannot run (missing credentials, Playwright,
-driver failure, a safety violation, or no valid evidence), and `3` with
-`--fail-on-new` when new findings exist. The driver exits `2` on any safety
-violation.
+driver failure, a safety violation, a rejected error record, or no valid
+evidence), and `3` with `--fail-on-new` when new findings exist. The driver
+exits `2` on any safety violation, on a login step that captured an error, and
+when it captures an error it cannot screenshot.
 
 ## Proofs
 
@@ -264,6 +295,16 @@ matched by an `ignore` pattern does not fail (and the same 403 un-ignored does),
 an unlabelled control and a "Sign out" link are skipped, an aria-label cannot
 hide "Delete", and a vetted control is clicked by key after a re-render that
 moves denied decoys into its old index.
+
+It also pins the guarantees that used to be best-effort: a page's
+`new WebSocket()` is closed before it opens, a context without
+`routeWebSocket` refuses to crawl, `navigator.serviceWorker.register()` is
+refused (and a context without `addInitScript` refuses to crawl), a
+page-issued `GET /api/v1/admin/users` is aborted as `blocked_get_request` and
+fails the run, a link to `/runs/123` from the configured `/runs` route is
+allowed and crawled while `/admin` stays denied, a throwing login page yields
+an error record and a non-zero exit, and a captured error whose screenshot
+cannot be written fails the run.
 
 ```bash
 node scripts/explorer/proof/drive-proof.mjs
