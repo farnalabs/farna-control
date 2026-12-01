@@ -21,8 +21,10 @@ load-bearing properties of ``nightly-explorer.yml`` and of the config it drives:
 
 from __future__ import annotations
 
+import importlib
 import json
 import re
+import sys
 from pathlib import Path
 from typing import Any
 
@@ -34,6 +36,21 @@ WORKFLOW_PATH = REPO / ".github" / "workflows" / "nightly-explorer.yml"
 CONFIG_PATH = REPO / "configs" / "nightly-explorer.json"
 ROUTER_PATH = REPO / "frontend" / "src" / "router" / "index.ts"
 DRIVE_PATH = REPO / "scripts" / "explorer" / "drive.mjs"
+
+
+def safety_module() -> Any:
+    """Import ``scripts/explorer/safety.py`` - the single source of truth.
+
+    The architecture test must not re-implement the deny list (a substring
+    check missed percent-encoded routes); it calls the same predicate the
+    driver and startup check call.
+    """
+
+    scripts = str(REPO / "scripts")
+    if scripts not in sys.path:
+        sys.path.insert(0, scripts)
+    return importlib.import_module("explorer.safety")
+
 
 EXPECTED_CRON = "30 3 * * *"
 ALLOWED_PERMISSIONS = {"contents": "read", "issues": "write"}
@@ -192,13 +209,23 @@ def test_single_target_is_control_farna_dev() -> None:
 
 
 def test_configured_routes_never_touch_denied_areas() -> None:
-    routes = [route["path"] for route in load_config()["routes"]]
+    """Call the policy predicate, never a re-implemented substring check.
+
+    The old substring check here would have missed ``/%61dmin``.
+    """
+
+    routes = load_config()["routes"]
 
     assert routes, "config declares no routes"
-    for route in routes:
-        lowered = route.lower()
-        for marker in ("billing", "integrations", "admin"):
-            assert marker not in lowered, f"configured route {route} hits the denied marker {marker}"
+    violations = safety_module().check_routes(routes)
+    assert not violations, f"a configured route hits the safety deny list: {violations}"
+
+
+def test_the_policy_rejects_percent_encoded_denied_routes() -> None:
+    safety = safety_module()
+
+    for encoded, marker in (("/%61dmin", "admin"), ("/b%69lling", "billing"), ("/integrat%69ons", "integrations")):
+        assert safety.denied_route_marker(encoded) == marker, encoded
 
 
 def test_no_configured_route_is_admin_only_for_the_read_only_role() -> None:
@@ -255,19 +282,29 @@ def test_the_config_declares_the_read_only_verification() -> None:
     assert auth["verify_endpoint"] == "/api/v1/auth/me"
     assert auth["role_field"] == "org_role"
     assert auth["read_only_role"] == "viewer"
+    # A system admin writes independently of org_role, so a viewer role alone is
+    # not read-only. The driver must see is_system_admin === false.
+    assert auth["require_not_system_admin"] is True
 
 
 def test_the_guard_whitelist_matches_the_driver() -> None:
     """The config's allowlist and the driver constant must not drift."""
 
-    config_paths = set(load_config()["guard"]["allowed_post_paths"])
+    config = load_config()["guard"]
+    config_paths = set(config["allowed_post_paths"])
+    config_prefixes = set(config.get("allowed_post_prefixes") or [])
     source = DRIVE_PATH.read_text(encoding="utf-8")
     declared = re.search(r"AUTH_POST_PATHS = Object\.freeze\(\[([^\]]*)\]\)", source)
     assert declared is not None, "drive.mjs no longer declares AUTH_POST_PATHS"
     driver_paths = set(re.findall(r"'([^']+)'", declared.group(1)))
+    declared_prefixes = re.search(r"AUTH_POST_PREFIXES = Object\.freeze\(\[([^\]]*)\]\)", source)
+    assert declared_prefixes is not None, "drive.mjs no longer declares AUTH_POST_PREFIXES"
+    driver_prefixes = set(re.findall(r"'([^']+)'", declared_prefixes.group(1)))
 
     assert config_paths == driver_paths == {"/api/v1/auth/login", "/api/v1/auth/refresh"}
+    assert config_prefixes == driver_prefixes == {"/api/v1/auth/org-login/"}
     assert "/api/v1/auth/logout" not in config_paths, "a read-only crawl must never be able to log itself out"
+    assert not any("logout" in prefix for prefix in config_prefixes)
 
 
 def test_the_dead_config_keys_are_wired_or_deleted() -> None:

@@ -192,6 +192,86 @@ def test_denied_route_is_never_visited(route: str) -> None:
     assert decision.reason.startswith("denied_route:")
 
 
+@pytest.mark.parametrize(
+    ("encoded", "marker"),
+    [("/%61dmin", "admin"), ("/b%69lling", "billing"), ("/integrat%69ons", "integrations")],
+)
+def test_percent_encoded_route_is_decoded_before_the_deny_list(encoded: str, marker: str) -> None:
+    """uvicorn decodes the path, so the policy must decode it first.
+
+    Without ``unquote`` these three routes passed the startup check and the
+    server resolved them to a denied area.
+    """
+
+    assert safety.denied_route_marker(encoded) == marker
+    assert safety.check_routes([{"path": encoded}]) == [{"path": encoded, "marker": marker}]
+
+    decision = safety.decide(control("Open", role="a", href=encoded), encoded)
+    assert decision.allowed is False
+    assert decision.reason == f"denied_route:{marker}"
+
+
+def test_dot_segments_are_normalised_before_the_deny_list() -> None:
+    assert safety.denied_route_marker("/x/../admin/users") == "admin"
+    assert safety.denied_route_marker("/./integrations") == "integrations"
+
+
+def test_a_double_encoded_route_is_decoded_repeatedly() -> None:
+    assert safety.denied_route_marker("/%2561dmin") == "admin"
+
+
+@pytest.mark.parametrize(
+    "href",
+    ["/logout", "/sign-in", "/signin", "/api/v1/auth/oidc/google/login", "/api/v1/auth/saml/login"],
+)
+def test_session_and_sso_hrefs_are_denied(href: str) -> None:
+    """A harmless label must not make a session/SSO GET safe to click."""
+
+    decision = safety.decide(control("Open", role="a", href=href), "/runs")
+
+    assert decision.allowed is False
+    assert decision.reason.startswith("denied_href:")
+
+
+@pytest.mark.parametrize("href", ["/api/v1/runs/42/delete", "/api/v1/runs/42/archive", "/api/v1/projects/merge"])
+def test_mutation_shaped_href_segments_are_denied(href: str) -> None:
+    decision = safety.decide(control("Open", role="a", href=href), "/runs")
+
+    assert decision.allowed is False
+    assert decision.reason.startswith("destructive_verb:")
+
+
+def test_a_plain_navigation_href_to_runs_is_not_over_denied() -> None:
+    """``/runs`` is a navigation route, not the ``run`` action."""
+
+    decision = safety.decide(control("Open", role="a", href="/runs"), "/governance")
+
+    assert decision.allowed is True
+
+
+@pytest.mark.parametrize("href", ["/api/v1/runs", "/api/v1/runs/42", "/api/v1/objects/merge"])
+def test_api_hrefs_run_the_full_inflected_verb_check(href: str) -> None:
+    """The API surface is where a GET can carry a side effect."""
+
+    decision = safety.decide(control("Open", role="a", href=href), "/governance")
+
+    assert decision.allowed is False
+    assert decision.reason.startswith("destructive_verb:")
+
+
+@pytest.mark.parametrize(
+    "path",
+    ["/api/v1/admin/users", "/api/v1/auth/oidc/google/login", "/api/v1/auth/saml/login", "/api/v1/runs/42/delete", "/logout"],
+)
+def test_mutation_shaped_get_is_denied(path: str) -> None:
+    assert safety.mutation_get_reason(path) is not None
+
+
+@pytest.mark.parametrize("path", ["/api/v1/runs", "/api/v1/runs?limit=10", "/api/v1/auth/me", "/api/v1/auth/login-context"])
+def test_a_normal_get_is_allowed(path: str) -> None:
+    assert safety.mutation_get_reason(path) is None
+
+
 @pytest.mark.parametrize("href", ["https://evil.example/x", "//evil.example/x", "mailto:someone@example.test"])
 def test_external_or_non_http_href_is_denied(href: str) -> None:
     decision = safety.decide(control("Open", role="a", href=href), "/")
@@ -311,7 +391,21 @@ def test_cli_describe_matches_the_constants() -> None:
     assert described["required_denied_verbs"] == list(TICKET_REQUIRED_VERBS)
     assert described["denied_phrases"] == list(safety.DENIED_PHRASES)
     assert described["denied_route_markers"] == list(safety.DENIED_ROUTE_MARKERS)
+    assert described["denied_href_markers"] == list(safety.DENIED_HREF_MARKERS)
+    assert described["denied_get_prefixes"] == list(safety.DENIED_GET_PREFIXES)
     assert described["allowed_actions"] == sorted(safety.ALLOWED_ACTIONS)
+
+
+def test_cli_check_path_decodes_and_classifies(capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(sys, "stdin", __import__("io").StringIO(json.dumps({"path": "/api/v1/%61dmin/users"})))
+
+    assert safety.main(["--check-path"]) == 0
+
+    assert json.loads(capsys.readouterr().out) == {
+        "href_reason": None,
+        "marker": "admin",
+        "mutation_get_reason": "denied_get_prefix:/api/v1/admin/",
+    }
 
 
 def test_agent_driver_refuses_to_fake_an_agent(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:

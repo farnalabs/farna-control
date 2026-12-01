@@ -38,21 +38,29 @@ function check(label, condition, detail = '') {
   }
 }
 
-const pages = {
-  '/login': `<!doctype html><html><body>
+const LOGIN_FORM = `
     <form id="f"><input data-testid="login-email"><input data-testid="login-password" type="password">
     <button data-testid="login-submit">Sign in</button></form>
     <script>
       document.getElementById('f').addEventListener('submit', async (event) => {
         event.preventDefault()
         await fetch('/api/v1/auth/login', {method: 'POST', headers: {'content-type': 'application/json'}, body: '{}'})
-        window.location.href = '/dashboard'
+        window.location.href = 'NEXT'
       })
       document.querySelector('[data-testid="login-submit"]').addEventListener('click', (event) => {
         event.preventDefault()
         document.getElementById('f').dispatchEvent(new Event('submit'))
       })
-    </script></body></html>`,
+    </script>`
+
+const pages = {
+  '/login': `<!doctype html><html><body>${LOGIN_FORM.replace('NEXT', '/dashboard')}</body></html>`,
+  // A login page that also POSTs a write the moment it loads: with the guard
+  // installed AFTER login this POST would reach the server before the guard is
+  // live. The run must fail.
+  '/login-pre': `<!doctype html><html><body>${LOGIN_FORM.replace('NEXT', '/')}
+    <script>fetch('/api/v1/proof-write', {method: 'POST', body: '{}'}).catch(() => {})</script>
+    </body></html>`,
   '/dashboard': `<!doctype html><html><body>
     <main><h1>Dashboard page with enough body text to pass the blank-page check.</h1>
     <a href="/runs">Runs</a>
@@ -62,12 +70,33 @@ const pages = {
     <button aria-label="Options">Delete report</button>
     <button>Untitled action</button>
     </main></body></html>`,
+  '/': '<!doctype html><html><body><h1>Home page with enough body text to pass the blank-page check.</h1></body></html>',
   '/runs': '<!doctype html><html><body><h1>Runs list page with enough body text to pass the blank-page check.</h1></body></html>',
   '/proof-post': `<!doctype html><html><body>
     <h1>Post proof page with enough body text to pass the blank-page check.</h1>
     <script>fetch('/api/v1/runs', {method: 'POST', body: '{}'})</script></body></html>`,
   '/proof-denied': '',
+  '/settings/notifications': `<!doctype html><html><body>
+    <h1>Notifications settings page with enough body text to pass the blank-page check.</h1>
+    <script>fetch('/api/v1/notifications/in-app/preferences').catch(() => {})</script></body></html>`,
+  // A page that keeps prepending denied decoy links, so the index a plan was
+  // built with no longer points at the vetted control by click time.
+  '/proof-rerender': `<!doctype html><html><body>
+    <h1>Re-render proof page with enough body text to pass the blank-page check.</h1>
+    <div id="list"><a href="/">Open evidence</a></div>
+    <script>
+      let added = 0
+      const timer = setInterval(() => {
+        if (added >= 60) { clearInterval(timer); return }
+        const decoy = document.createElement('a')
+        decoy.href = '/admin/users'
+        decoy.textContent = 'Archive run ' + added
+        document.getElementById('list').prepend(decoy)
+        added += 1
+      }, 10)
+    </script></body></html>`,
 }
+
 
 function startServer() {
   const server = createServer((request, response) => {
@@ -79,7 +108,23 @@ function startServer() {
     }
     if (url.pathname === '/api/v1/auth/me') {
       response.writeHead(200, { 'content-type': 'application/json' })
-      response.end('{"id":"stub","email":"stub@example.test","org_role":"viewer"}')
+      response.end('{"id":"stub","email":"stub@example.test","org_role":"viewer","is_system_admin":false}')
+      return
+    }
+    if (url.pathname === '/api/v1/auth/me-admin') {
+      // A viewer role, but a system admin: authorises writes independently.
+      response.writeHead(200, { 'content-type': 'application/json' })
+      response.end('{"id":"stub","email":"stub@example.test","org_role":"viewer","is_system_admin":true}')
+      return
+    }
+    if (url.pathname === '/api/v1/notifications/in-app/preferences') {
+      response.writeHead(403, { 'content-type': 'application/json' })
+      response.end('{"detail":"forbidden for viewers"}')
+      return
+    }
+    if (url.pathname === '/api/v1/proof-write' && request.method === 'POST') {
+      response.writeHead(201, { 'content-type': 'application/json' })
+      response.end('{"written":true}')
       return
     }
     if (url.pathname === '/proof-redirect') {
@@ -114,7 +159,7 @@ function startServer() {
   })
 }
 
-function writeConfig(root, name, routes) {
+function writeConfig(root, name, routes, overrides = {}) {
   const config = {
     target: { base_url: 'http://127.0.0.1:1', environment: 'stub' },
     login: {
@@ -122,10 +167,17 @@ function writeConfig(root, name, routes) {
       email_selector: '[data-testid="login-email"]',
       password_selector: '[data-testid="login-password"]',
       submit_selector: '[data-testid="login-submit"]',
+      ...(overrides.login || {}),
     },
-    auth: { verify_endpoint: '/api/v1/auth/me', role_field: 'org_role', read_only_role: 'viewer' },
+    auth: {
+      verify_endpoint: '/api/v1/auth/me',
+      role_field: 'org_role',
+      read_only_role: 'viewer',
+      require_not_system_admin: true,
+      ...(overrides.auth || {}),
+    },
     routes,
-    crawl: { max_actions_per_route: 4, settle_ms: 50, action_timeout_ms: 2000, min_body_text: 10 },
+    crawl: { max_actions_per_route: 4, settle_ms: 50, action_timeout_ms: 2000, min_body_text: 10, ...(overrides.crawl || {}) },
   }
   const path = join(root, `${name}.json`)
   writeFileSync(path, JSON.stringify(config, null, 2))
@@ -184,7 +236,10 @@ async function main() {
   return startServer().then(async ({ server, baseUrl }) => {
     try {
       // A. skip proof + a real click.
-      const happy = writeConfig(root, 'happy', [{ name: 'dashboard', path: '/dashboard', minimum_role: 'viewer' }])
+      const happy = writeConfig(root, 'happy', [
+        { name: 'dashboard', path: '/dashboard', minimum_role: 'viewer' },
+        { name: 'home', path: '/', minimum_role: 'viewer' },
+      ])
       const runA = await runDriver(root, 'happy', happy, baseUrl)
       const skipped = runA.records.filter((record) => record.kind === 'skipped')
       const reasons = skipped.map((record) => record.error_signature)
@@ -241,6 +296,84 @@ async function main() {
       check('E. run fails at startup on an admin route', runE.status === 2, `status=${runE.status}`)
       check('E. no evidence was written', runE.records.length === 0, JSON.stringify(signatures(runE.records)))
       check('E. the failure names the deny list', runE.stderr.includes('safety deny list'), runE.stderr.trim())
+
+      // F. a landing/login page POST is blocked because the guard is live
+      // BEFORE login. With the old post-login install this write escaped.
+      const pre = writeConfig(root, 'pre', [{ name: 'home', path: '/', minimum_role: 'viewer' }], { login: { path: '/login-pre' } })
+      const runF = await runDriver(root, 'pre', pre, baseUrl)
+      check('F. a pre-login page POST fails the run', runF.status === 2, `status=${runF.status}`)
+      check(
+        'F. the pre-login POST is a blocked_write_request record',
+        signatures(runF.records).some((signature) => signature.includes('blocked_write_request POST /api/v1/proof-write')),
+        JSON.stringify(signatures(runF.records)),
+      )
+
+      // G. a percent-encoded denied route fails at startup, before login.
+      const encoded = writeConfig(root, 'encoded', [{ name: 'encoded', path: '/%61dmin', minimum_role: 'viewer' }])
+      const runG = await runDriver(root, 'encoded', encoded, baseUrl)
+      check('G. an encoded admin route fails at startup', runG.status === 2, `status=${runG.status}`)
+      check('G. no evidence was written', runG.records.length === 0, JSON.stringify(signatures(runG.records)))
+      check('G. the failure names the deny list', runG.stderr.includes('safety deny list'), runG.stderr.trim())
+
+      // H. a viewer role with is_system_admin=true is not read-only.
+      const sysadmin = writeConfig(root, 'sysadmin', [{ name: 'dashboard', path: '/dashboard', minimum_role: 'viewer' }], {
+        auth: { verify_endpoint: '/api/v1/auth/me-admin' },
+      })
+      const runH = await runDriver(root, 'sysadmin', sysadmin, baseUrl)
+      check('H. viewer + system admin fails the run', runH.status === 2, `status=${runH.status}`)
+      check(
+        'H. the system-admin mismatch is recorded',
+        signatures(runH.records).some((signature) => signature.startsWith('read_only_system_admin expected=false actual=true')),
+        JSON.stringify(signatures(runH.records)),
+      )
+
+      // I. a real 403 on an explicitly ignored read is not a finding; the same
+      // 403 without the ignore IS a finding.
+      const notifRoute = { name: 'notif', path: '/settings/notifications', minimum_role: 'viewer' }
+      const ignored = writeConfig(root, 'ignored403', [{ ...notifRoute, ignore: ['403 GET /api/v1/notifications/in-app/preferences'] }], {
+        crawl: { max_actions_per_route: 0, settle_ms: 400 },
+      })
+      const runI = await runDriver(root, 'ignored403', ignored, baseUrl)
+      check('I. a matched 403 ignore does not fail the run', runI.status === 0, `status=${runI.status} ${runI.stderr}`)
+      check(
+        'I. the ignored 403 writes no error record',
+        runI.records.every((record) => record.kind !== 'error' && !String(record.error_signature).includes('http_403')),
+        JSON.stringify(signatures(runI.records)),
+      )
+
+      const unignored = writeConfig(root, 'unignored403', [notifRoute], { crawl: { max_actions_per_route: 0, settle_ms: 400 } })
+      const runI2 = await runDriver(root, 'unignored403', unignored, baseUrl)
+      check('I. the same 403 without an ignore is recorded as a finding', runI2.status === 0, `status=${runI2.status}`)
+      check(
+        'I. the un-ignored 403 is a finding',
+        signatures(runI2.records).some((signature) => signature.startsWith('http_403')),
+        JSON.stringify(signatures(runI2.records)),
+      )
+
+      // J. the click re-locates the vetted control by key, not by index: the
+      // page keeps prepending denied decoys. Clicking by the stale index would
+      // land on /admin/users and fail.
+      const rerender = writeConfig(
+        root,
+        'rerender',
+        [
+          { name: 'rerender', path: '/proof-rerender', minimum_role: 'viewer' },
+          { name: 'home', path: '/', minimum_role: 'viewer' },
+        ],
+        { crawl: { max_actions_per_route: 1, settle_ms: 50 } },
+      )
+      const runJ = await runDriver(root, 'rerender', rerender, baseUrl)
+      check('J. the vetted control is clicked despite re-render', runJ.status === 0, `status=${runJ.status} ${runJ.stderr}`)
+      check(
+        'J. the click landed on a configured route, not a decoy',
+        runJ.records.some((record) => record.action === 'click'),
+        JSON.stringify(runJ.records.map((record) => `${record.action}:${record.error_signature}`)),
+      )
+      check(
+        'J. no denied route was reached',
+        signatures(runJ.records).every((signature) => !signature.startsWith('denied_route_reached')),
+        JSON.stringify(signatures(runJ.records)),
+      )
     } finally {
       server.closeAllConnections?.()
       server.close()

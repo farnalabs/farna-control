@@ -145,6 +145,14 @@ _SECRET_SUFFIXES: tuple[str, ...] = (
 
 _UUID_RE = re.compile(r"\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b", re.IGNORECASE)
 _LONG_HEX_RE = re.compile(r"\b[0-9a-f]{12,}\b", re.IGNORECASE)
+#: An ISO-8601 date-time (``2026-12-01T03:30:00.000Z``) or an epoch-ms stamp.
+#: Two signatures that differ only by the moment they were observed must
+#: fingerprint identically, or every nightly run reports a "new" defect.
+_ISO_TIMESTAMP_RE = re.compile(
+    r"\b\d{4}-\d{2}-\d{2}[t ]\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:z|[+-]\d{2}:?\d{2})?\b",
+    re.IGNORECASE,
+)
+_EPOCH_MS_RE = re.compile(r"\b\d{13}\b")
 #: Any alphanumeric run of 6+ characters that contains a digit (cache busters,
 #: ULIDs, short ids, content hashes).
 _ALNUM_ID_RE = re.compile(r"\b(?=[a-z0-9]{6,}\b)(?=[a-z0-9]*[0-9])[a-z0-9]+")
@@ -347,6 +355,8 @@ def normalise_signature(signature: str) -> str:
 
     text = (signature or "").strip().lower()
     text = _QUERY_OR_FRAGMENT_RE.sub("", text)
+    text = _ISO_TIMESTAMP_RE.sub("<ts>", text)
+    text = _EPOCH_MS_RE.sub("<ts>", text)
     text = _UUID_RE.sub("<id>", text)
     text = _LONG_HEX_RE.sub("<id>", text)
     text = _ALNUM_ID_RE.sub("<id>", text)

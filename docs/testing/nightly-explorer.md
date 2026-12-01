@@ -44,14 +44,18 @@ turn the explorer into a writer:
    deny list (`billing`, `integrations`, `admin`) before the browser opens. A
    denied route fails the run loudly.
 2. **Read-only verification after login.** `GET /api/v1/auth/me` must report
-   `org_role: viewer` (the configured `auth.read_only_role`). An unreadable
-   body, a non-2xx response or a different role **fails closed**. The same
-   probe runs again after the crawl, so a session that dies mid-run cannot
+   `org_role: viewer` (the configured `auth.read_only_role`) **and**
+   `is_system_admin: false` (`auth.require_not_system_admin`). A system admin
+   can write independently of `org_role`, so a viewer role alone is not
+   read-only. An unreadable body, a non-2xx response, a different role, or an
+   `is_system_admin` that is missing/true/non-boolean **fails closed**. The
+   same probe runs again after the crawl, so a session that dies mid-run cannot
    leave every route recorded as a clean `ok`.
 3. **Default-deny control policy.** `safety.py` is the single source of truth.
    A control is clicked only when ALL of these hold:
    - the current route's path contains none of `billing`, `integrations`,
-     `admin`;
+     `admin`, checked after percent-decoding and dot-segment normalisation, so
+     `/%61dmin` and `/x/../admin` are denied exactly like `/admin`;
    - the action is `click` (page visits are performed directly, not decided here);
    - the accessible name - built from **every** source concatenated
      (`aria-label`, inner text, `title`, image `alt`, SVG `<title>`, form
@@ -67,7 +71,11 @@ turn the explorer into a writer:
      multi-word phrase ("sign out", "log out", "sign off", "turn off", "generate
      api key", "generate token", "reveal secret", "show token", "roll back");
    - the href, if present, is in-app, is not on a denied route, contains no
-     backslash, and is not an absolute/`mailto:`/`tel:` URL;
+     backslash, is not an absolute/`mailto:`/`tel:` URL, and its **path** is not
+     a write/session/SSO side effect: `/logout`, `/sign-in`, `/signin`,
+     `/api/v1/auth/oidc/...`, `/api/v1/auth/saml/...`, or a path segment that
+     is a destructive action (`/api/v1/runs/42/delete`). A safe navigation route
+     such as `/runs` is not denied;
    - **the control has an href**. A button, tab, menu item, summary or an `a`
      with no href is `unsafe_no_href` and is skipped: a click on it may submit
      a form, toggle state or fire a request that is invisible from the DOM.
@@ -76,26 +84,38 @@ turn the explorer into a writer:
    deliberate: a link labelled "Runs" is skipped because "runs" is a required
    destructive-verb inflection.
 
-4. **The HTTP request guard.** Immediately after login the browser context
-   routes every request. `GET`, `HEAD` and `OPTIONS` pass; a `POST` to the
-   exact auth endpoints the session needs (`/api/v1/auth/login`,
-   `/api/v1/auth/refresh`) passes; **every other method is aborted with
-   `blockedbyclient`**, recorded as an `error` record with its screenshot, and
-   fails the run. A page that needs a write-shaped read is a finding, not
-   something to tolerate silently.
+4. **The HTTP request guard.** The browser context routes every request **before
+   login**, so a landing/login page cannot POST in the window before the guard
+   is live. `GET`, `HEAD` and `OPTIONS` pass, except a mutation-shaped GET
+   (the admin API `/api/v1/admin/`, the SSO initiation endpoints
+   `/api/v1/auth/oidc/` and `/api/v1/auth/saml/`, or a path segment that names a
+   destructive action), which is aborted. A `POST` to the exact auth endpoints
+   the session needs (`/api/v1/auth/login`, `/api/v1/auth/refresh`, and the
+   org-slug `/api/v1/auth/org-login/` endpoint) passes; **every other method is
+   aborted with `blockedbyclient`**, recorded as an `error` record with its
+   screenshot, and fails the run. Service workers are blocked
+   (`serviceWorkers: 'block'`) and WebSockets are denied (closed): neither is
+   something the static guard can vet.
 
 5. **Every navigation is re-checked.** After every `goto` and every click the
-   driver reads `page.url()`. A denied marker, a bounce to `/login`, or a path
-   that is not the configured route is recorded as `denied_route_reached` /
-   `unexpected_redirect <expected> -> <actual>` and fails the run.
+   driver reads `page.url()`. A denied marker (decoded by the policy, so
+   percent-encoding cannot hide it), a bounce to `/login`, or a path that is
+   neither the current route nor another configured route is recorded as
+   `denied_route_reached` / `unexpected_redirect <expected> -> <actual>` and
+   fails the run. A click may navigate to another configured route; it may not
+   leave the configured set.
 
 `drive.mjs` does not re-implement the policy. It sends the page's candidate
 controls to `python scripts/explorer/safety.py --plan`, clicks only the entries
 in the plan's `click` array (asserting `allowed === true` first), and re-asks
 the policy (`--decide`) about the fresh node after the reload that resets the
-page. The vetted node is stamped with a unique `data-explorer-target`
-attribute and clicked through that attribute, never by position. Everything
-else is recorded as `skipped` with its reason and `skipped_by: policy`.
+page. The denied-route check and the encoded-path decoding are the Python
+predicate too (`--check-path`), not a local substring. At click time the vetted
+control is re-located by its key (`tag|role|label|href`), stamped with
+`data-explorer-target`, and the stamped key is asserted to equal the vetted one
+before the click - a re-render that moves a different node into the old index
+can no longer be clicked. Everything else is recorded as `skipped` with its
+reason and `skipped_by: policy`.
 
 If the plan allowed controls across the run but the driver clicked none, the
 driver exits non-zero: silence is never reported as a clean crawl.
@@ -110,9 +130,13 @@ not configured, because a redirect now fails the run.
 A handful of reads inside an otherwise viewer-reachable page legitimately
 answer `403` for a viewer (for example `GET /api/v1/api-keys` on
 `/settings/mcp`, which the page renders as a restricted state). Those exact
-`<status> <method> <path>` patterns are listed per route under `ignore` and are
-dropped before a record is written, so a legitimate 403 is not a nightly false
-positive. Ignore patterns are scoped to 403s on those endpoints by a test.
+`<status> <method> <path>` patterns are listed per route under `ignore`. Events
+are matched after the scheme and host are stripped and `http_403` is collapsed
+to `403`, because an event carries the full URL while a pattern is a host-less
+path; the paired console entry (`... status of 403`) for the same matched
+request is dropped too. Matched events are dropped before a record is written,
+so a legitimate 403 is not a nightly false positive. Ignore patterns are scoped
+to 403s on those endpoints by a test.
 
 ## The evidence schema
 
@@ -156,11 +180,12 @@ screenshot is taken.
 ## Fingerprints and the findings store
 
 The fingerprint is `sha256(route + action + normalised error signature)`. The
-query string is dropped, the signature is lower-cased, UUIDs, long hex ids and
-any alphanumeric run of 6+ containing a digit become `<id>`, bare numbers
-become `<n>`, whitespace is collapsed and the result is capped at 200
-characters before hashing - so the same defect seen twice, including two
-cache-buster values, collapses to one fingerprint.
+query string is dropped, the signature is lower-cased, ISO-8601 date-times and
+13-digit epoch-millisecond stamps become `<ts>`, UUIDs, long hex ids and any
+alphanumeric run of 6+ containing a digit become `<id>`, bare numbers become
+`<n>`, whitespace is collapsed and the result is capped at 200 characters
+before hashing - so the same defect seen twice, including two cache-buster
+values or two observation timestamps, collapses to one fingerprint.
 
 The store (`.nightly-explorer/findings-store.json`) keeps, per fingerprint:
 
@@ -231,9 +256,14 @@ violation.
 
 `scripts/explorer/proof/drive-proof.mjs` drives the real driver against a local
 stub app and asserts the runtime behaviours unit tests cannot see: a POST is
-aborted and fails the run, a redirect to `/login` fails the run, a denied route
-fails the run, an admin route fails at startup, an unlabelled control and a
-"Sign out" link are skipped, and an aria-label cannot hide "Delete".
+aborted and fails the run, a **landing-page POST before login** is blocked, a
+**percent-encoded admin route** fails at startup, a redirect to `/login` fails
+the run, a denied route fails the run, an admin route fails at startup, a
+viewer with `is_system_admin: true` fails read-only verification, a real `403`
+matched by an `ignore` pattern does not fail (and the same 403 un-ignored does),
+an unlabelled control and a "Sign out" link are skipped, an aria-label cannot
+hide "Delete", and a vetted control is clicked by key after a re-render that
+moves denied decoys into its old index.
 
 ```bash
 node scripts/explorer/proof/drive-proof.mjs

@@ -256,6 +256,22 @@ def test_a_long_signature_is_capped_before_hashing() -> None:
     assert len(normalised) <= evidence.SIGNATURE_MAX_CHARS
 
 
+def test_two_iso_timestamps_yield_one_fingerprint() -> None:
+    first = error_record(error_signature="request timed out at 2026-12-01T03:30:00.000Z after retry")
+    second = error_record(error_signature="request timed out at 2026-12-02T11:22:33.444+01:00 after retry")
+
+    assert evidence.fingerprint(first) == evidence.fingerprint(second)
+    assert "<ts>" in evidence.normalise_signature(first["error_signature"])
+
+
+def test_two_epoch_ms_timestamps_yield_one_fingerprint() -> None:
+    first = error_record(error_signature="stalled since 1733020200000")
+    second = error_record(error_signature="stalled since 1733098680123")
+
+    assert evidence.fingerprint(first) == evidence.fingerprint(second)
+    assert "<ts>" in evidence.normalise_signature(first["error_signature"])
+
+
 def test_fingerprint_requires_a_signature() -> None:
     with pytest.raises(evidence.EvidenceError):
         evidence.fingerprint(make_record(kind="error"))

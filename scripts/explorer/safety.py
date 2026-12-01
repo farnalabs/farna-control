@@ -33,7 +33,7 @@ The examples below are the contract:
     Decision(allowed=False, reason='destructive_verb:run')
     >>> decide({"action": "click", "label": "Open evidence", "role": "a", "href": "/evidence"}, "/runs")
     Decision(allowed=True, reason='navigation_read')
-    >>> decide({"action": "click", "label": "Runs", "role": "a", "href": "/runs"}, "/runs")
+    >>> decide({"action": "click", "label": "Analytics", "role": "a", "href": "/analytics"}, "/runs")
     Decision(allowed=True, reason='navigation_only')
     >>> decide({"action": "click", "label": "Sign out", "role": "a", "href": "/logout"}, "/runs")
     Decision(allowed=False, reason='denied_phrase:sign out')
@@ -50,7 +50,7 @@ import sys
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
-from urllib.parse import urlsplit
+from urllib.parse import unquote, urlsplit
 
 #: The ticket's required deny list, verbatim. Pinned independently by
 #: ``test_explorer_safety.py`` so deleting one here fails the suite.
@@ -147,6 +147,28 @@ READ_ONLY_VERBS: frozenset[str] = frozenset({"open", "view", "details", "next", 
 #: Route-path fragments that are never visited. Matched against the path only
 #: (never the query string) and case-insensitively.
 DENIED_ROUTE_MARKERS: tuple[str, ...] = ("billing", "integrations", "admin")
+
+#: Path fragments that denote a session or SSO side effect. A plain GET to one
+#: of these is still a state change (it ends the read-only session, or starts an
+#: OIDC/SAML flow with side effects), so an href carrying one is never clicked.
+#: Matched against the path with every separator removed, so ``/sign-in`` and
+#: ``/signin`` both match ``signin``.
+DENIED_HREF_MARKERS: tuple[str, ...] = ("logout", "signout", "signin", "oidc", "saml")
+
+#: Path SEGMENTS that name a destructive action. Matched as an exact base-form
+#: segment (``/delete``, ``/archive``, ``/logout``), never as an inflection:
+#: ``/runs`` is a navigation route, not the ``run`` action. The inflected
+#: :func:`denied_verb` check still runs over the accessible NAME.
+DENIED_PATH_SEGMENTS: frozenset[str] = frozenset(DENIED_VERBS)
+
+#: API path prefixes a GET must never issue. These reads are mutation-shaped or
+#: identity-shaped: the admin API, and the SSO initiation endpoints, which start
+#: a provider round-trip. Aborted by the driver's request guard.
+DENIED_GET_PREFIXES: tuple[str, ...] = (
+    "/api/v1/admin/",
+    "/api/v1/auth/oidc/",
+    "/api/v1/auth/saml/",
+)
 
 #: The only action a crawler control may take. Page visits are not decided
 #: here: ``drive.mjs`` visits the configured routes directly, and only a click
@@ -275,11 +297,62 @@ def has_read_only_verb(label: str) -> bool:
     return bool(_label_words(label) & READ_ONLY_VERBS)
 
 
+def _fully_unquote(value: str) -> str:
+    """Percent-decode ``value`` until it stops changing (bounded).
+
+    The server (uvicorn) decodes the request path once, so ``/%61dmin`` arrives
+    as ``/admin``. A policy that inspected the raw path would miss it. Decoding
+    here - repeatedly, to survive a double-encoded input - makes the deny list
+    look at the path the server will actually resolve.
+    """
+
+    decoded = value
+    for _ in range(3):
+        try:
+            next_value = unquote(decoded)
+        except (UnicodeDecodeError, ValueError):  # pragma: no cover - defensive
+            break
+        if next_value == decoded:
+            break
+        decoded = next_value
+    return decoded
+
+
+def _remove_dot_segments(path: str) -> str:
+    """Resolve ``.``/``..`` segments without touching the file system.
+
+    ``/a/../admin`` must not slip past an ``admin`` marker, and ``/./admin``
+    must not either. The result is rooted (a relative ``runs`` becomes
+    ``/runs``), which is safe for a deny check: it only ever adds a leading
+    slash.
+    """
+
+    if not path:
+        return ""
+    output: list[str] = []
+    for segment in path.split("/"):
+        if segment in ("", "."):
+            continue
+        if segment == "..":
+            if output:
+                output.pop()
+            continue
+        output.append(segment)
+    normalised = "/" + "/".join(output)
+    if path.endswith("/") and normalised != "/":
+        normalised += "/"
+    return normalised
+
+
 def route_path(value: str) -> str:
-    """Return the lower-cased path of ``value`` (a path or an absolute URL).
+    """Return the decoded, normalised, lower-cased path of ``value``.
 
     Only the path is inspected: a query string must never be able to smuggle a
     denied word in, and a path must never be able to hide one in a query.
+
+    Percent-encoding and dot-segments are resolved HERE, before any marker is
+    matched, because the server resolves them too: ``/%61dmin`` and
+    ``/x/../admin`` both reach the deny list as ``/admin``.
     """
 
     raw = (value or "").strip()
@@ -287,11 +360,93 @@ def route_path(value: str) -> str:
         return ""
     if "://" in raw or raw.startswith("//"):
         try:
-            return (urlsplit(raw).path or "").lower()
+            path = urlsplit(raw).path or ""
         except ValueError:
-            return raw.lower()
-    # A bare path may still carry a query/fragment.
-    return re.split(r"[?#]", raw, maxsplit=1)[0].lower()
+            path = raw
+    else:
+        # A bare path may still carry a query/fragment.
+        path = re.split(r"[?#]", raw, maxsplit=1)[0]
+    return _remove_dot_segments(_fully_unquote(path)).lower()
+
+
+def _compact_path(path: str) -> str:
+    """Lower-case alphanumerics only, so ``/sign-in`` and ``/signin`` agree."""
+
+    return _PUNCT_RE.sub("", path.lower())
+
+
+def denied_href_marker(href: str) -> str | None:
+    """Return the session/SSO marker present in an href's path, else ``None``."""
+
+    compact = _compact_path(route_path(href))
+    for marker in DENIED_HREF_MARKERS:
+        if marker in compact:
+            return marker
+    return None
+
+
+def denied_path_segment(href: str) -> str | None:
+    """Return an exact destructive-action path segment in ``href``, else ``None``.
+
+    Exact base forms only: ``/runs/42/delete`` is denied for ``delete`` while
+    ``/runs`` is a navigation route and passes.
+    """
+
+    for segment in route_path(href).split("/"):
+        compact = _compact_path(segment)
+        if compact in DENIED_PATH_SEGMENTS:
+            return compact
+    return None
+
+
+def denied_href_reason(href: str) -> str | None:
+    """Classify an href's PATH as a write/session/SSO side effect, else ``None``.
+
+    This is the href half of the default-deny policy: an ``a`` whose label looks
+    harmless can still have ``href="/logout"`` or ``href="/api/v1/runs/42/delete"``.
+    """
+
+    path = route_path(href)
+    if not path:
+        return None
+    marker = denied_href_marker(href)
+    if marker is not None:
+        return f"denied_href:{marker}"
+    phrase = denied_phrase(path)
+    if phrase is not None:
+        return f"denied_phrase:{phrase}"
+    # The API surface is where a GET can carry a side effect, so the full
+    # inflected verb check runs over it. A page navigation route such as
+    # ``/runs`` is not denied by the ``run`` inflection; an API path
+    # ``/api/v1/runs`` is (over-denying the API is safe).
+    if path.startswith("/api/"):
+        verb = denied_verb(path)
+        if verb is not None:
+            return f"destructive_verb:{verb}"
+    segment = denied_path_segment(href)
+    if segment is not None:
+        return f"destructive_verb:{segment}"
+    return None
+
+
+def mutation_get_reason(value: str) -> str | None:
+    """Return why a GET to ``value`` is mutation-shaped, else ``None``.
+
+    Used by the driver's request guard: even a GET is refused when it targets
+    the admin API, the SSO initiation endpoints, or a path segment that names a
+    destructive action.
+    """
+
+    path = route_path(value)
+    if not path:
+        return None
+    for prefix in DENIED_GET_PREFIXES:
+        if path.startswith(prefix):
+            return f"denied_get_prefix:{prefix}"
+    segment = denied_path_segment(value)
+    if segment is not None:
+        return f"denied_get_segment:{segment}"
+    return None
 
 
 def denied_route_marker(value: str) -> str | None:
@@ -368,6 +523,9 @@ def classify(control: Mapping[str, Any], route: str) -> Decision:
             return _decision(False, "unsafe_href:backslash")
         if is_external_href(href):
             return _decision(False, "external_navigation")
+        href_reason = denied_href_reason(href)
+        if href_reason is not None:
+            return _decision(False, href_reason)
 
     if not href.strip():
         # A control with no href is not navigation-safe: a click may submit a
@@ -446,6 +604,9 @@ def describe() -> dict[str, Any]:
         "read_only_verbs": sorted(READ_ONLY_VERBS),
         "name_sources": list(NAME_SOURCES),
         "denied_route_markers": list(DENIED_ROUTE_MARKERS),
+        "denied_href_markers": list(DENIED_HREF_MARKERS),
+        "denied_path_segments": sorted(DENIED_PATH_SEGMENTS),
+        "denied_get_prefixes": list(DENIED_GET_PREFIXES),
         "allowed_actions": sorted(ALLOWED_ACTIONS),
         "safe_roles": sorted(SAFE_ROLES),
     }
@@ -468,6 +629,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     group.add_argument("--decide", action="store_true", help="decide one control read from stdin")
     group.add_argument("--plan", action="store_true", help="plan all controls read from stdin")
     group.add_argument("--check-routes", action="store_true", help="validate configured routes from stdin")
+    group.add_argument("--check-path", action="store_true", help="classify one URL/path from stdin")
     args = parser.parse_args(argv)
 
     if args.describe:
@@ -476,6 +638,20 @@ def main(argv: Sequence[str] | None = None) -> int:
         return 0
 
     payload = _read_payload()
+
+    if args.check_path:
+        value = str(payload.get("path") or "")
+        json.dump(
+            {
+                "marker": denied_route_marker(value),
+                "href_reason": denied_href_reason(value),
+                "mutation_get_reason": mutation_get_reason(value),
+            },
+            sys.stdout,
+            sort_keys=True,
+        )
+        sys.stdout.write("\n")
+        return 0
 
     if args.check_routes:
         routes = payload.get("routes")

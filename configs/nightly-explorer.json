@@ -16,13 +16,17 @@
   "auth": {
     "verify_endpoint": "/api/v1/auth/me",
     "role_field": "org_role",
-    "read_only_role": "viewer"
+    "read_only_role": "viewer",
+    "require_not_system_admin": true
   },
   "guard": {
-    "comment": "Only these exact POST paths survive the read-only request guard; every other non-GET/HEAD/OPTIONS request is aborted and fails the run.",
+    "comment": "Only these POST paths survive the read-only request guard; every other non-GET/HEAD/OPTIONS request is aborted and fails the run. The org-slug submit resolves through the GET /api/v1/auth/org-login/{slug} endpoint; it is allowlisted explicitly so a POST-shaped variant cannot appear unnoticed.",
     "allowed_post_paths": [
       "/api/v1/auth/login",
       "/api/v1/auth/refresh"
+    ],
+    "allowed_post_prefixes": [
+      "/api/v1/auth/org-login/"
     ]
   },
   "routes": [

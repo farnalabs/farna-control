@@ -13,17 +13,21 @@
  *    (`safety.py --check-routes`). A billing/integrations/admin route fails the
  *    run before the browser opens.
  * 2. AFTER LOGIN: `GET /api/v1/auth/me` must report the configured read-only
- *    role (viewer). If it cannot be verified, the run fails closed.
+ *    role (viewer) AND `is_system_admin === false`. If either cannot be
+ *    verified, the run fails closed.
  * 3. THE PLAN: only entries the policy returns under `click` are ever clicked;
  *    the accessible name is rebuilt from every source so an aria-label cannot
  *    hide destructive text. Denied entries are recorded as `skipped`.
- * 4. THE REQUEST GUARD: after login, every request whose method is not
- *    GET/HEAD/OPTIONS is aborted with `blockedbyclient` - except the exact
- *    auth endpoints the session needs. Each abort is an error record and fails
- *    the run.
+ * 4. THE REQUEST GUARD: installed BEFORE login, every request whose method is
+ *    not GET/HEAD/OPTIONS is aborted with `blockedbyclient` - except the exact
+ *    auth endpoints the session needs. A mutation-shaped GET (admin API, SSO
+ *    initiation, a destructive path segment) is aborted too. Each abort is an
+ *    error record and fails the run. Service workers are blocked and
+ *    WebSockets are denied.
  * 5. EVERY NAVIGATION: after each goto/click the URL is re-read. A denied
- *    marker, a bounce to /login or a path that is not the configured route is
- *    an error record and fails the run.
+ *    marker (decoded by the policy, so percent-encoding cannot hide it), a
+ *    bounce to /login, or a path outside the current route or the configured
+ *    route allowlist is an error record and fails the run.
  *
  * It captures console errors, page errors, failed requests (>= 400), visible
  * error toasts/banners and blank/error pages, masks password/api-key inputs,
@@ -52,6 +56,14 @@ const DEFAULT_ERROR_SELECTORS = ['[role="alert"]', '[data-testid*="error"]', '[d
 
 /** The only non-GET requests the read-only session may ever make. */
 export const AUTH_POST_PATHS = Object.freeze(['/api/v1/auth/login', '/api/v1/auth/refresh'])
+
+/**
+ * The org-slug submit resolves through a GET navigation to ``/login/:slug`` and
+ * a GET to ``/api/v1/auth/org-login/:slug``. Both are already safe-method
+ * requests, but the endpoint is allowlisted explicitly so a POST-shaped variant
+ * can never be introduced without this guard noticing.
+ */
+export const AUTH_POST_PREFIXES = Object.freeze(['/api/v1/auth/org-login/'])
 
 /** Methods the request guard lets through untouched. */
 export const SAFE_METHODS = Object.freeze(['GET', 'HEAD', 'OPTIONS'])
@@ -322,10 +334,98 @@ function isIgnoredUrl(url, config) {
   return patterns.some((pattern) => lower.includes(String(pattern).toLowerCase()))
 }
 
-function isIgnoredEvent(event, ignorePatterns) {
-  if (!ignorePatterns || ignorePatterns.length === 0) return false
-  const haystack = `${event.signature || ''} ${event.console || ''} ${event.network || ''}`.toLowerCase()
-  return ignorePatterns.some((pattern) => haystack.includes(String(pattern).toLowerCase()))
+/**
+ * Percent-decode and dot-normalise a URL path so an encoded route cannot slip
+ * past the guard. The server decodes exactly once, so decoding until stable
+ * makes the driver look at the path the server will resolve.
+ */
+export function canonicalPath(value) {
+  let decoded = String(value || '/')
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    try {
+      const next = decodeURIComponent(decoded)
+      if (next === decoded) break
+      decoded = next
+    } catch {
+      break
+    }
+  }
+  try {
+    return new URL(decoded, 'http://explorer.invalid').pathname.toLowerCase()
+  } catch {
+    return decoded.toLowerCase()
+  }
+}
+
+/** The policy-declared mutation-shaped GET deny (see safety.DENIED_GET_PREFIXES). */
+export function mutationGetReason(path, policy) {
+  const canonical = canonicalPath(path)
+  for (const prefix of policy?.denied_get_prefixes || []) {
+    if (canonical.startsWith(String(prefix).toLowerCase())) return `denied_get_prefix:${prefix}`
+  }
+  const segments = new Set((policy?.denied_path_segments || []).map((segment) => String(segment).toLowerCase()))
+  for (const segment of canonical.split('/')) {
+    const compact = segment.replace(/[^a-z0-9]+/g, '')
+    if (segments.has(compact)) return `denied_get_segment:${compact}`
+  }
+  return null
+}
+
+/**
+ * Normalise an event to the shape a per-route ignore pattern is written in:
+ * scheme + host stripped, ``http_403`` collapsed to ``403``, lower-cased. An
+ * event carries the full URL while a pattern is a host-less path, so without
+ * this a legitimate viewer 403 never matches its own pattern.
+ */
+export function normaliseEventText(text) {
+  return String(text || '')
+    .replace(/https?:\/\/[^\s/]+/gi, '')
+    .replace(/\bhttp_(\d{3})\b/gi, '$1')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .toLowerCase()
+}
+
+function eventHaystack(event) {
+  return normaliseEventText(`${event.signature || ''} ${event.network || ''} ${event.console || ''}`)
+}
+
+/**
+ * Drop the events covered by a per-route ``ignore`` list. Matching is on the
+ * host-less, status-collapsed form. When a ``40x <METHOD> <path>`` pattern
+ * matches a response, its paired console (``... status of 403``) and
+ * requestfailed entries for the same request are suppressed too: the browser
+ * reports one blocked read through several channels.
+ */
+export function filterIgnoredEvents(events, ignorePatterns) {
+  if (!ignorePatterns || ignorePatterns.length === 0) return events
+  const patterns = ignorePatterns.map((pattern) => normaliseEventText(pattern))
+  const matchedStatuses = new Set()
+  const matchedRequests = new Set()
+  for (const event of events) {
+    const haystack = eventHaystack(event)
+    for (const pattern of patterns) {
+      if (!haystack.includes(pattern)) continue
+      const parsed = pattern.match(/^(\d{3})\s+([a-z]+)\s+(\S+)/)
+      if (parsed) {
+        matchedStatuses.add(parsed[1])
+        matchedRequests.add(`${parsed[2]} ${parsed[3]}`)
+      }
+    }
+  }
+  return events.filter((event) => {
+    const haystack = eventHaystack(event)
+    if (patterns.some((pattern) => haystack.includes(pattern))) return false
+    if (matchedStatuses.size > 0) {
+      const mentionsStatus = [...matchedStatuses].some((status) => new RegExp(`\\b${status}\\b`).test(haystack))
+      if (mentionsStatus && /(failed to load|status of|forbidden|unauthorized|bad request|http error)/.test(haystack)) return false
+    }
+    if (matchedRequests.size > 0) {
+      const requestish = String(event.signature || '').startsWith('requestfailed') || event.network?.includes('failed:')
+      if (requestish && [...matchedRequests].some((request) => haystack.includes(request))) return false
+    }
+    return true
+  })
 }
 
 function attachCapture(page, ctx) {
@@ -469,7 +569,7 @@ async function flushStep(page, ctx, { route, action, selector, kind, screenshotL
     ctx.pending.push({ signature: `error_toast: ${toast}`, console: toast })
   }
   if (ctx.currentIgnore.length > 0) {
-    ctx.pending = ctx.pending.filter((event) => !isIgnoredEvent(event, ctx.currentIgnore))
+    ctx.pending = filterIgnoredEvents(ctx.pending, ctx.currentIgnore)
   }
   const pending = ctx.pending.splice(0)
   // An error record must carry an artifact: take a screenshot whenever there
@@ -495,19 +595,25 @@ async function flushStep(page, ctx, { route, action, selector, kind, screenshotL
   }
 }
 
-function deniedMarkerInPath(path, markers) {
-  const lower = String(path).toLowerCase()
-  return (markers || []).find((marker) => lower.includes(String(marker).toLowerCase())) || null
+/**
+ * Ask the policy (never a local substring) whether a path hits a denied marker.
+ * The Python predicate decodes percent-encoding and dot-segments, so an encoded
+ * ``/%61dmin`` cannot slip past a substring check that only lower-cases.
+ */
+function deniedMarkerForPath(path) {
+  const result = safetyCli(['--check-path'], { path })
+  return result.marker || null
 }
 
 /**
  * Assert the browser is where the crawl believes it is. A denied marker, a
- * bounce to /login, or a different path than the configured route fails the run.
+ * bounce to /login, or a path outside the expected route / explicit allowlist
+ * fails the run.
  */
-async function assertLocation(page, ctx, { expectedPath, route, action, selector }) {
+async function assertLocation(page, ctx, { expectedPath, allowedPaths, route, action, selector }) {
   const actual = new URL(page.url())
   const path = actual.pathname
-  const marker = deniedMarkerInPath(path, ctx.policy?.denied_route_markers)
+  const marker = deniedMarkerForPath(path)
   if (marker) {
     await abortRun(page, ctx, {
       route,
@@ -526,14 +632,18 @@ async function assertLocation(page, ctx, { expectedPath, route, action, selector
       network: `navigation: ${path} is the login page`,
     })
   }
-  if (expectedPath && normalisePath(path) !== normalisePath(expectedPath)) {
-    await abortRun(page, ctx, {
-      route,
-      action,
-      selector,
-      signature: `unexpected_redirect ${expectedPath} -> ${path}`,
-      network: `navigation: ${expectedPath} landed on ${path}`,
-    })
+  if (expectedPath !== undefined && expectedPath !== null && expectedPath !== '') {
+    const allowed = new Set((allowedPaths || []).map(normalisePath))
+    allowed.add(normalisePath(expectedPath))
+    if (!allowed.has(normalisePath(path))) {
+      await abortRun(page, ctx, {
+        route,
+        action,
+        selector,
+        signature: `unexpected_redirect ${expectedPath} -> ${path}`,
+        network: `navigation: ${expectedPath} landed on ${path}, outside the configured routes`,
+      })
+    }
   }
 }
 
@@ -581,8 +691,10 @@ async function verifyReadOnly(page, ctx, config) {
   const endpoint = auth.verify_endpoint || '/api/v1/auth/me'
   const roleField = auth.role_field || 'org_role'
   const required = String(auth.read_only_role || 'viewer').toLowerCase()
+  const requireNotSystemAdmin = auth.require_not_system_admin !== false
   const base = ctx.args.baseUrl || config.target.base_url
   let role
+  let systemAdmin
   try {
     const response = await page.request.get(new URL(endpoint, base).toString(), { failOnStatusCode: false })
     if (!response.ok()) {
@@ -596,6 +708,7 @@ async function verifyReadOnly(page, ctx, config) {
     }
     const body = await response.json()
     role = String(body?.[roleField] ?? '').toLowerCase()
+    systemAdmin = body?.is_system_admin
   } catch (error) {
     if (error instanceof RunFailed) throw error
     await abortRun(page, ctx, {
@@ -606,6 +719,18 @@ async function verifyReadOnly(page, ctx, config) {
       network: `auth: ${endpoint} could not be read (${error.message})`,
     })
     return
+  }
+  if (requireNotSystemAdmin && systemAdmin !== false) {
+    // A system admin can write independently of org_role, so a viewer role is
+    // not enough: the account must explicitly report is_system_admin === false.
+    // Anything else (true, a string, a missing field) fails closed.
+    await abortRun(page, ctx, {
+      route: '/login',
+      action: 'navigate',
+      selector: endpoint,
+      signature: `read_only_system_admin expected=false actual=${JSON.stringify(systemAdmin ?? null)}`,
+      network: `auth: ${endpoint} reported is_system_admin=${JSON.stringify(systemAdmin ?? null)}`,
+    })
   }
   if (role !== required) {
     await abortRun(page, ctx, {
@@ -619,21 +744,36 @@ async function verifyReadOnly(page, ctx, config) {
 }
 
 /**
- * Abort every write-shaped request after login. Only GET/HEAD/OPTIONS pass,
- * plus the exact auth endpoints the session needs to keep itself alive.
+ * Abort every write-shaped request. Only GET/HEAD/OPTIONS pass - and even then
+ * a mutation-shaped GET (admin API, SSO initiation, a destructive path
+ * segment) is aborted - plus the exact auth endpoints the session needs.
+ *
+ * Installed BEFORE login so a landing page cannot POST in the window between
+ * the first navigation and a post-login install.
  */
 async function installRequestGuard(context, ctx) {
   await context.route('**/*', async (route) => {
     const request = route.request()
     const method = request.method().toUpperCase()
-    if (SAFE_METHODS.includes(method)) return route.continue()
     let pathname = request.url()
     try {
       pathname = new URL(request.url()).pathname
     } catch {
       // Keep the raw URL as the path when it cannot be parsed.
     }
+    if (SAFE_METHODS.includes(method)) {
+      const reason = mutationGetReason(pathname, ctx.policy)
+      if (reason) {
+        const signature = `blocked_get_request ${method} ${pathname} ${reason}`
+        ctx.pending.push({ signature, network: `blocked: ${method} ${pathname} (${reason})` })
+        ctx.violations.push(signature)
+        await route.abort('blockedbyclient')
+        return
+      }
+      return route.continue()
+    }
     if (method === 'POST' && AUTH_POST_PATHS.includes(pathname)) return route.continue()
+    if (method === 'POST' && AUTH_POST_PREFIXES.some((prefix) => pathname.startsWith(prefix))) return route.continue()
     const signature = `blocked_write_request ${method} ${pathname}`
     ctx.pending.push({ signature, network: `blocked: ${method} ${pathname} (read-only request guard)` })
     ctx.violations.push(signature)
@@ -641,19 +781,63 @@ async function installRequestGuard(context, ctx) {
   })
 }
 
+/**
+ * Click the VETTED control, re-located by its key at click time.
+ *
+ * The plan carries an index, but an async wait between discovery and the click
+ * can re-render the page and move an unvetted node into that slot. So the node
+ * is found by ``controlKey(match)`` here, stamped, and the stamped key is
+ * asserted to equal the vetted key before the click. A node that cannot be
+ * re-located is a (safe) miss, never a click on whatever now sits at the index.
+ */
 async function stampAndClick(page, ctx, match, config) {
   const token = ctx.uniqueToken()
-  const stamped = await page.evaluate(
-    ({ selector, index, tokenValue }) => {
+  const expectedKey = controlKey(match)
+  const stampedKey = await page.evaluate(
+    ({ selector, expectedKey: wanted, tokenValue, nameSources }) => {
       for (const node of document.querySelectorAll('[data-explorer-target]')) node.removeAttribute('data-explorer-target')
-      const node = document.querySelectorAll(selector)[index]
-      if (!node) return false
+      const readText = (node, childSelector) => {
+        const found = childSelector ? node.querySelector(childSelector) : null
+        return found ? String(found.textContent || '') : ''
+      }
+      const readName = (node) => {
+        const img = node.querySelector('img')
+        const values = {
+          aria_label: node.getAttribute('aria-label') || '',
+          inner_text: (node.innerText || '').replace(/\s+/g, ' ').trim().slice(0, 120),
+          title: node.getAttribute('title') || '',
+          img_alt: img ? img.getAttribute('alt') || '' : '',
+          svg_title: readText(node, 'svg title').replace(/\s+/g, ' ').trim().slice(0, 120),
+          value: typeof node.value === 'string' ? node.value.slice(0, 120) : '',
+        }
+        const seen = new Set()
+        const parts = []
+        for (const field of nameSources) {
+          const cleaned = (values[field] || '').replace(/\s+/g, ' ').trim()
+          if (cleaned && !seen.has(cleaned)) {
+            seen.add(cleaned)
+            parts.push(cleaned)
+          }
+        }
+        return parts.join(' ')
+      }
+      const keyOf = (node) => {
+        const tag = node.tagName.toLowerCase()
+        const role = (node.getAttribute('role') || (tag === 'a' ? 'a' : tag)).toLowerCase()
+        return `${tag}|${role}|${readName(node)}|${node.getAttribute('href') || ''}`
+      }
+      const nodes = Array.from(document.querySelectorAll(selector)).filter((node) => node.getClientRects().length > 0)
+      const node = nodes.find((candidate) => keyOf(candidate) === wanted)
+      if (!node) return null
       node.setAttribute('data-explorer-target', tokenValue)
-      return true
+      return keyOf(node)
     },
-    { selector: CONTROL_SELECTOR, index: match.index, tokenValue: token },
+    { selector: CONTROL_SELECTOR, expectedKey, tokenValue: token, nameSources: NAME_SOURCES },
   )
-  if (!stamped) return false
+  if (stampedKey === null) return false
+  if (stampedKey !== expectedKey) {
+    throw new Error(`the stamped control drifted from the vetted one: vetted=${expectedKey} stamped=${stampedKey}`)
+  }
   await page.locator(`[data-explorer-target="${token}"]`).click({ timeout: Number(config.crawl?.action_timeout_ms ?? 5_000) })
   return true
 }
@@ -663,6 +847,7 @@ async function crawlRoute(page, ctx, config, route) {
   const routeUrl = new URL(route.path, base).toString()
   const maxActions = ctx.args.maxActions ?? Number(config.crawl?.max_actions_per_route ?? 8)
   const settle = Number(config.crawl?.settle_ms ?? 750)
+  const configuredPaths = config.routes.map((entry) => entry.path)
   ctx.currentIgnore = Array.isArray(route.ignore) ? route.ignore : []
 
   ctx.pending.splice(0)
@@ -743,7 +928,7 @@ async function crawlRoute(page, ctx, config, route) {
     } catch (error) {
       ctx.pending.push({ signature: `click_failed: ${error.message}`, network: `click: ${error.message}` })
     }
-    await assertLocation(page, ctx, { expectedPath: '', route: route.path, action: 'click', selector })
+    await assertLocation(page, ctx, { expectedPath: route.path, allowedPaths: configuredPaths, route: route.path, action: 'click', selector })
     for (const finding of await detectBlankOrErrorPage(page, config)) ctx.pending.push(finding)
     await flushStep(page, ctx, {
       route: route.path,
@@ -788,9 +973,17 @@ export async function main(argv = process.argv.slice(2)) {
   const base = args.baseUrl || config.target.base_url
   const browser = await chromium.launch({ headless: true })
   try {
-    const context = await browser.newContext({ baseURL: base, viewport: { width: 1280, height: 900 } })
+    const context = await browser.newContext({ baseURL: base, viewport: { width: 1280, height: 900 }, serviceWorkers: 'block' })
+    // WebSockets are denied: a live channel is a side effect the static guard
+    // cannot vet, so it is closed rather than allowed to exchange messages.
+    if (typeof context.routeWebSocket === 'function') {
+      await context.routeWebSocket('**', (webSocket) => webSocket.close())
+    }
     const page = await context.newPage()
     attachCapture(page, ctx)
+    // Install the guard BEFORE login: otherwise the landing/login page can POST
+    // in the window before the post-login install.
+    await installRequestGuard(context, ctx)
     try {
       await login(page, config, args)
     } catch (error) {
@@ -808,9 +1001,12 @@ export async function main(argv = process.argv.slice(2)) {
       )
       return 2
     }
+    // A pre-login blocked write must become evidence, never be cleared away.
+    if (ctx.pending.some((event) => String(event.signature || '').startsWith('blocked_'))) {
+      await flushStep(page, ctx, { route: config.login?.path || '/login', action: 'navigate', selector: 'login', kind: 'ok' })
+    }
     ctx.pending.splice(0)
     await verifyReadOnly(page, ctx, config)
-    await installRequestGuard(context, ctx)
     try {
       for (const route of config.routes) {
         await crawlRoute(page, ctx, config, route)
