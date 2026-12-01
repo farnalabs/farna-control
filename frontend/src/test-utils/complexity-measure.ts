@@ -104,7 +104,7 @@ export function countLines(source: string): number {
   if (source.length === 0) return 0
   let newlines = 0
   for (let index = 0; index < source.length; index += 1) {
-    if (source.charCodeAt(index) === 10) newlines += 1
+    if (source.codePointAt(index) === 10) newlines += 1
   }
   return source.endsWith('\n') ? newlines : newlines + 1
 }

@@ -41,8 +41,10 @@ export function nextCheckboxGroupId(): string {
  * leaving every other selection untouched. A duplicate value in `modelValue` is
  * collapsed on the next toggle, so the array stays a set.
  *
- * Accessibility: give the group a name with `ariaLabel` or `ariaLabelledBy`
- * (`role="group"` has no name of its own). Inside a `Field`, `aria-describedby`
+ * Accessibility: give the group a name with `ariaLabel` or `ariaLabelledBy`.
+ * The root is a native `<fieldset>` (an implicit `group`), named by its
+ * `<legend>` when a text label is supplied or by `aria-labelledby` when the
+ * name comes from an external element. Inside a `Field`, `aria-describedby`
  * and `aria-invalid` come from the Field's context, exactly as `RadioGroup`.
  *
  * Layout: `stack` is a vertical list that adds no spacing of its own, so an
@@ -151,15 +153,19 @@ function toggle(option: CheckboxOption<V>, checked: boolean): void {
 </script>
 
 <template>
-  <div
-    role="group"
+  <fieldset
     v-bind="rootAttrs"
-    :class="[layoutClass, props.class]"
-    :aria-label="ariaLabel"
+    :class="[layoutClass, 'min-w-0', props.class]"
     :aria-labelledby="resolvedLabelledBy"
     :aria-describedby="resolvedDescribedBy"
     :aria-invalid="resolvedAriaInvalid"
   >
+    <!-- Native grouping (Web:S6819): a <fieldset> IS the group, and the
+         visually-hidden legend supplies its accessible name without becoming
+         a visible caption. Tailwind preflight already zeroes the fieldset's
+         default margin and padding, and `min-w-0` restores the div's shrink
+         behaviour (a fieldset defaults to `min-inline-size: min-content`). -->
+    <legend v-if="ariaLabel" class="sr-only">{{ ariaLabel }}</legend>
     <Checkbox
       v-for="(option, index) in options"
       :id="optionId(index)"
@@ -174,5 +180,5 @@ function toggle(option: CheckboxOption<V>, checked: boolean): void {
       <span :class="labelClass">{{ option.label }}</span>
       <span v-if="option.description" :class="descriptionClass">{{ option.description }}</span>
     </Checkbox>
-  </div>
+  </fieldset>
 </template>

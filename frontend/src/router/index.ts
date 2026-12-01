@@ -128,8 +128,9 @@ const SystemMapDetailView = () => import('../views/SystemMapDetailView.vue')
 const DeterminationView = () => import('../views/DeterminationView.vue')
 const LockedRouteView = () => import('../views/LockedRouteView.vue')
 
-import { documentTitleFor, focusRouteContent } from './pageMeta'
-export { documentTitleFor, focusRouteContent }
+import { documentTitleFor } from './pageMeta'
+export { focusRouteContent } from './pageMeta'
+export { documentTitleFor }
 
 const router = createRouter({
   history: createWebHistory(),
@@ -1065,14 +1066,17 @@ export async function enforceRoleTierVisibility(
 
   // At most two deferrals, in gate order: the resolved permissions, then the
   // plan snapshot. Each input is resolved only once (the evaluator defers only
-  // on a `null` input), so this loop cannot spin.
+  // on a `null` input), so this loop cannot spin. The awaits are genuinely
+  // sequential — each iteration's decision determines which input is resolved
+  // next, so they cannot be collected into a `Promise.all` — hence the scoped
+  // SonarCloud await-in-loop disable on the two lines.
   while (decision.outcome === 'defer') {
     if (decision.needs === 'permissions') {
-      facts = { ...facts, hasRequiredPermission: await hasRequiredPermissions(to) }
+      facts = { ...facts, hasRequiredPermission: await hasRequiredPermissions(to) } // NOSONAR: sequential by design; the plan is only read once permissions resolve
     } else {
       const planStore = usePlanStore()
       if (!planStore.loaded) {
-        await planStore.fetchPlan()
+        await planStore.fetchPlan() // NOSONAR: sequential by design; the next input depends on the permissions decision
       }
       facts = { ...facts, plan: planFactsFor(planStore) }
     }
@@ -1214,7 +1218,7 @@ export async function routeTierGuard(to: RouteLocationTarget) {
     // Entitlement-gated routes still fetch in `enforceRoleTierVisibility` when
     // the grant is needed, so this is additive, never a replacement.
     const planStore = activePlanStore()
-    if (planStore && planStore.flagsSource === 'none') {
+    if (planStore?.flagsSource === 'none') {
       await planStore.fetchPlan()
     }
 
