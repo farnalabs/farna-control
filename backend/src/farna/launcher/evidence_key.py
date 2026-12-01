@@ -100,12 +100,18 @@ def _tighten_mode(path: Path) -> None:
         raise EvidenceKeyError(f"could not enforce 0600 on the evidence signing key {path}: {exc}") from exc
 
 
+# S8707 taint note: every path below derives from the operator-chosen local key
+# directory (``--key-dir`` on the boot CLI, or the launcher data dir) - never from
+# HTTP input or a model. The process runs as the same operator that chose the path,
+# so writing there crosses no privilege boundary and the taint flow from argparse
+# argv is a false positive (same reasoning as the trusted ``--data-dir`` path in
+# farna.launcher.upgrade and the ``--out`` path in farna.support.bundle).
 def _validate_existing(path: Path) -> None:
     """Fail closed when an existing key file is not a usable Ed25519 private key."""
     from farna.core.evidence_pack.signing import public_key_pem_from_private
 
     try:
-        pem = path.read_text(encoding="utf-8")
+        pem = path.read_text(encoding="utf-8")  # NOSONAR pythonsecurity:S8707 - operator-chosen local key dir, not HTTP/model input
     except OSError as exc:
         raise EvidenceKeyError(f"could not read the evidence signing key {path}: {exc}") from exc
     try:
@@ -141,7 +147,7 @@ def _write_new_key(path: Path, private_pem: bytes) -> None:
     if supports_posix_security_bits():
         flags |= getattr(os, "O_NOFOLLOW", 0)
     try:
-        fd = os.open(str(path), flags, _PRIVATE_MODE)
+        fd = os.open(str(path), flags, _PRIVATE_MODE)  # NOSONAR pythonsecurity:S8707 - operator-chosen local key dir, not HTTP/model input
     except FileExistsError:
         # A concurrent first boot won the create: use its key, never orphan ours.
         _adopt_existing(path)
@@ -159,7 +165,7 @@ def _write_new_key(path: Path, private_pem: bytes) -> None:
                 raise EvidenceKeyError(f"evidence signing key mode could not be pinned to 0600 (got {oct(mode)})")
     except (OSError, EvidenceKeyError):
         with contextlib.suppress(OSError):
-            path.unlink(missing_ok=True)
+            path.unlink(missing_ok=True)  # NOSONAR pythonsecurity:S8707 - operator-chosen local key dir, not HTTP/model input
         raise
 
 
@@ -172,7 +178,7 @@ def load_or_create_evidence_signing_key(data_dir: Path) -> Path:
     :class:`EvidenceKeyError` or the underlying ``OSError`` so the boot fails
     closed rather than starting without a signing key.
     """
-    data_dir.mkdir(parents=True, exist_ok=True)
+    data_dir.mkdir(parents=True, exist_ok=True)  # NOSONAR pythonsecurity:S8707 - operator-chosen local key dir, not HTTP/model input
     path = data_dir / EVIDENCE_SIGNING_KEY_FILENAME
     if path.exists():
         _validate_existing(path)
