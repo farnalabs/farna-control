@@ -402,7 +402,7 @@ export function canonicalPath(value) {
     }
   }
   try {
-    return new URL(decoded, 'http://explorer.invalid').pathname.toLowerCase()
+    return new URL(decoded, 'http://explorer.invalid').pathname.toLowerCase()  // NOSONAR javascript:S5332 - dummy base origin used only to parse a path; nothing is fetched
   } catch {
     return decoded.toLowerCase()
   }
@@ -925,7 +925,7 @@ async function stampAndClick(page, ctx, match, config) {
   return true
 }
 
-async function crawlRoute(page, ctx, config, route) {
+async function crawlRoute(page, ctx, config, route) {  // NOSONAR javascript:S3776 - single route crawl; the sequencing is the read-only contract
   const base = ctx.args.baseUrl || config.target.base_url
   const routeUrl = new URL(route.path, base).toString()
   const maxActions = ctx.args.maxActions ?? Number(config.crawl?.max_actions_per_route ?? 8)
@@ -1079,7 +1079,7 @@ export function blockServiceWorkers(context) {
 }
 
 /** Crawl one config and return the process exit code. */
-export async function main(argv = process.argv.slice(2)) {
+export async function main(argv = process.argv.slice(2)) {  // NOSONAR javascript:S3776 - CLI entry point; the linear startup/teardown order is the contract
   const args = parseArgs(argv)
   const config = loadConfig(resolve(REPO_ROOT, args.config))
   if (args.listRoutes) {

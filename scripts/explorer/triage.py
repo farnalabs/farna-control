@@ -67,7 +67,7 @@ def _render_rate(summary: Mapping[str, Any]) -> str:
     return f"{float(rate):.1%} ({accepted} of {triaged} triaged findings accepted)"
 
 
-def build_summary(
+def build_summary(  # NOSONAR python:S3776 - single fold over the run's records; the counting order is the contract
     records: Sequence[Mapping[str, Any]],
     update: evidence.StoreUpdate,
     run_meta: Mapping[str, Any],

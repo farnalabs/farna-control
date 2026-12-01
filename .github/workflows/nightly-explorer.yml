@@ -120,7 +120,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          uv run --no-project --python 3.12 python scripts/explorer/main.py \
+          uv run --no-project --no-sync --no-build --python 3.12 python scripts/explorer/main.py \
             --stage run \
             --report-only \
             --evidence-dir "$EVIDENCE_DIR" \
@@ -136,7 +136,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          uv run --no-project --python 3.12 python scripts/explorer/main.py --stage report --evidence-dir "$EVIDENCE_DIR"
+          uv run --no-project --no-sync --no-build --python 3.12 python scripts/explorer/main.py --stage report --evidence-dir "$EVIDENCE_DIR"
 
       - name: Upload evidence
         if: always()

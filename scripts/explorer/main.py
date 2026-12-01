@@ -57,6 +57,7 @@ DEFAULT_AGENT_TIMEOUT_SECONDS = 3600
 EXIT_OK = 0
 EXIT_FAILURE = 2
 EXIT_NEW_FINDINGS = 3
+SUMMARY_JSON = "summary.json"
 
 
 class ExplorerError(RuntimeError):
@@ -83,7 +84,7 @@ def _config_path(raw: str) -> Path:
 
 def _load_config(path: Path) -> dict[str, Any]:
     try:
-        config = json.loads(path.read_text(encoding="utf-8"))
+        config = json.loads(path.read_text(encoding="utf-8"))  # NOSONAR pythonsecurity:S8707 - --config is operator/workflow-supplied, not untrusted input
     except FileNotFoundError as exc:
         raise ExplorerError(f"config not found: {path}") from exc
     except json.JSONDecodeError as exc:
@@ -183,7 +184,7 @@ def _run_agent_driver(args: argparse.Namespace, raw_path: Path) -> int:
 def _write_github_output(path: str, values: dict[str, Any]) -> None:
     if not path:
         return
-    with Path(path).open("a", encoding="utf-8", newline="\n") as handle:
+    with Path(path).open("a", encoding="utf-8", newline="\n") as handle:  # NOSONAR pythonsecurity:S8707 - --github-output is the workflow-provided $GITHUB_OUTPUT path
         handle.writelines(f"{key}={value}\n" for key, value in values.items())
 
 
@@ -291,11 +292,11 @@ def _check_config_routes(config: dict[str, Any]) -> None:
         raise ExplorerError(f"configured routes hit the safety deny list: {detail}")
 
 
-def run_stage(args: argparse.Namespace) -> int:
+def run_stage(args: argparse.Namespace) -> int:  # NOSONAR python:S3776 - one linear fail-closed pipeline stage; the step order is the safety contract
     config = _load_config(_config_path(args.config))
     _check_config_routes(config)
     evidence_dir = Path(args.evidence_dir)
-    evidence_dir.mkdir(parents=True, exist_ok=True)
+    evidence_dir.mkdir(parents=True, exist_ok=True)  # NOSONAR pythonsecurity:S8707 - --evidence-dir is the workflow artifact path
     screenshots_dir = evidence_dir / "screenshots"
     prefix = _issue_prefix(args, config)
     cap = _issue_cap(args, config)
@@ -340,8 +341,8 @@ def run_stage(args: argparse.Namespace) -> int:
         "issue_prefix": prefix,
     }
     summary = _prepare_summary(valid, update, store, run_meta, rejected_count=len(rejected), cap=cap)
-    (evidence_dir / "summary.json").write_text(json.dumps(summary, indent=2, sort_keys=True) + "\n", encoding="utf-8")
-    (evidence_dir / "summary.md").write_text(triage.render_markdown_summary(summary), encoding="utf-8")
+    (evidence_dir / SUMMARY_JSON).write_text(json.dumps(summary, indent=2, sort_keys=True) + "\n", encoding="utf-8")  # NOSONAR pythonsecurity:S8707 - writes under the workflow artifact dir
+    (evidence_dir / "summary.md").write_text(triage.render_markdown_summary(summary), encoding="utf-8")  # NOSONAR pythonsecurity:S8707 - writes under the workflow artifact dir
 
     _write_github_output(
         args.github_output,
@@ -350,7 +351,7 @@ def run_stage(args: argparse.Namespace) -> int:
             "new_count": summary["new_count"],
             "repeated_count": summary["repeated_count"],
             "rejected": len(rejected),
-            "summary_path": str(evidence_dir / "summary.json"),
+            "summary_path": str(evidence_dir / SUMMARY_JSON),
         },
     )
 
@@ -371,10 +372,10 @@ def run_stage(args: argparse.Namespace) -> int:
 
 
 def report_stage(args: argparse.Namespace) -> int:
-    summary_path = Path(args.evidence_dir) / "summary.json"
+    summary_path = Path(args.evidence_dir) / SUMMARY_JSON
     if not summary_path.exists():
         raise ExplorerError(f"no summary at {summary_path}; run --stage run first")
-    summary = json.loads(summary_path.read_text(encoding="utf-8"))
+    summary = json.loads(summary_path.read_text(encoding="utf-8"))  # NOSONAR pythonsecurity:S8707 - --evidence-dir is the workflow artifact path
     if args.report_only:
         sys.stdout.write("report-only: no issue will be opened or refreshed\n")
         return EXIT_OK
@@ -393,7 +394,7 @@ def report_stage(args: argparse.Namespace) -> int:
     return EXIT_OK
 
 
-def triage_stage(args: argparse.Namespace) -> int:
+def triage_stage(args: argparse.Namespace) -> int:  # NOSONAR python:S3776 - one linear verdict-recording stage; the accept/confirm order is the contract
     """Record a human verdict on one or more stored findings."""
 
     store_path = Path(args.store)

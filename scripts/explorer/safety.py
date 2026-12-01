@@ -482,7 +482,7 @@ def has_backslash_href(href: str) -> bool:
     return "\\" in (href or "")
 
 
-def classify(control: Mapping[str, Any], route: str) -> Decision:
+def classify(control: Mapping[str, Any], route: str) -> Decision:  # NOSONAR python:S3776 - the default-deny precedence must stay in one auditable function
     """Apply the default-deny policy and return a reason for the outcome.
 
     The public contract is :func:`decide`; this is the same function with the

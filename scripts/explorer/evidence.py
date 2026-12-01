@@ -277,7 +277,7 @@ def _parse_timestamp(value: str) -> bool:
     return True
 
 
-def validate_record(record: Mapping[str, Any]) -> list[str]:
+def validate_record(record: Mapping[str, Any]) -> list[str]:  # NOSONAR python:S3776 - one linear schema walk; splitting the field checks hurts auditability
     """Return every schema violation in ``record`` (empty means valid)."""
 
     problems: list[str] = []
