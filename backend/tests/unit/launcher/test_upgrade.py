@@ -57,6 +57,20 @@ _HMAC_KEY = bytes(range(32))
 #: (``POSIX_ONLY_MARKER``) and Linux CI executes this suite for real.
 pytestmark = pytest.mark.posix_only
 
+#: The dump-orchestration tests execute the REAL ``pg_dump`` resolution before
+#: their injected fake runner can take over: ``plain_dump.dump_plain_sql``
+#: re-resolves the bare ``pg_dump`` name on PATH, so the dump aborts with
+#: ``DumpError: Required system tool 'pg_dump' not found`` on a host without the
+#: PostgreSQL client tools. CI installs them and must keep running these for
+#: real, so the skip is conditional on the binary actually being absent; every
+#: assertion below is unchanged. Tests that refuse before reaching the dump (or
+#: that reach it only through an injected fake) are deliberately NOT marked.
+_PG_DUMP_MISSING = shutil.which("pg_dump") is None
+requires_pg_dump = pytest.mark.skipif(
+    _PG_DUMP_MISSING,
+    reason=("PostgreSQL client tools are not installed (pg_dump not found on PATH); these tests execute the real pg_dump resolution and are CI-only assertions"),
+)
+
 
 def _seed_data_dir(tmp_path: Path) -> Path:
     """A bootstrapped-looking data dir (state.json + secrets + pgdata)."""
@@ -130,6 +144,7 @@ def _settings_env_ready() -> bool:
     return all(os.environ.get(name) for name in ("DATABASE_URL", "SECRET_KEY", "FERNET_KEY"))
 
 
+@requires_pg_dump
 def test_pre_upgrade_dump_reports_snapshot(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     _allow_windows_secrets(monkeypatch)
     data_dir = _seed_data_dir(tmp_path)
@@ -156,6 +171,7 @@ def test_dump_failure_aborts_and_sweeps_the_snapshot(tmp_path: Path, monkeypatch
     assert not leftovers
 
 
+@requires_pg_dump
 def test_empty_dump_is_refused(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     _allow_windows_secrets(monkeypatch)
     data_dir = _seed_data_dir(tmp_path)
@@ -188,6 +204,7 @@ def test_missing_cluster_refused(tmp_path: Path, monkeypatch: pytest.MonkeyPatch
             pre_upgrade_dump(data_dir)
 
 
+@requires_pg_dump
 def test_dump_carries_the_bundled_state(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     _allow_windows_secrets(monkeypatch)
     data_dir = _seed_data_dir(tmp_path)
@@ -234,6 +251,7 @@ def test_assert_not_held_clean_slate(tmp_path: Path) -> None:
     assert_not_held(data_dir)  # no lock file: nothing to refuse
 
 
+@requires_pg_dump
 def test_main_prints_the_snapshot_path(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: Any) -> None:
     _allow_windows_secrets(monkeypatch)
     data_dir = _seed_data_dir(tmp_path)
@@ -249,6 +267,7 @@ def test_main_prints_the_snapshot_path(tmp_path: Path, monkeypatch: pytest.Monke
     assert state.postgres_port == 15432
 
 
+@requires_pg_dump
 def test_snapshot_carries_the_restore_compatible_manifest(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """`farna-control restore` hard-requires backup-info.json: the snapshot carries
     BOTH manifests so the installer's printed command works verbatim."""
@@ -279,6 +298,7 @@ def test_missing_secrets_file_refuses_and_generates_nothing(tmp_path: Path, monk
 
 
 @pytest.mark.skipif(os.name != "posix", reason="directory modes are POSIX-only")
+@requires_pg_dump
 def test_snapshot_directory_gets_the_search_bit(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """The snapshot DIR is 0700 (0600 strips the directory search bit and
     makes the dump inside unresolvable)."""
@@ -292,6 +312,7 @@ def test_snapshot_directory_gets_the_search_bit(tmp_path: Path, monkeypatch: pyt
 
 
 @pytest.mark.skipif(os.name != "posix", reason="creation-mode guarantee is POSIX-only")
+@requires_pg_dump
 def test_dump_file_is_born_private(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """The dump file is CREATED 0600 — a mid-dump SIGKILL never leaves it at
     umask mode."""
@@ -303,6 +324,7 @@ def test_dump_file_is_born_private(tmp_path: Path, monkeypatch: pytest.MonkeyPat
     assert (snapshot.dump_path.stat().st_mode & 0o777) == 0o600
 
 
+@requires_pg_dump
 def test_dump_password_is_never_in_argv(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """The postgres password travels ONLY as child-env PGPASSWORD — never in
     the world-readable /proc/<pid>/cmdline argv."""
@@ -327,6 +349,7 @@ def test_dump_password_is_never_in_argv(tmp_path: Path, monkeypatch: pytest.Monk
     assert seen["env"]["PGPASSWORD"] == "pw"
 
 
+@requires_pg_dump
 def test_pre_upgrade_dump_adopts_a_legacy_owner_role_before_dumping(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """Upgrade path: a pre-FAR-2570 cluster still owns itself via ``modulo``.
 
@@ -418,6 +441,7 @@ def test_state_with_last_backup_stamps_v2(tmp_path: Path) -> None:
     not _settings_env_ready(),
     reason="farna.cli import chain builds Settings (DATABASE_URL/SECRET_KEY/FERNET_KEY) at import — exported by CI",
 )
+@requires_pg_dump
 def test_dumped_snapshot_restores_end_to_end(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """E2E: pre_upgrade_dump -> `farna-control restore <snapshot> --yes` succeeds,
     exactly as the installer's printed hint advertises."""
