@@ -614,7 +614,7 @@ def _canonicalise_idn_host(host: str) -> str:
     if host.isascii():
         return host
     try:
-        return httpx.URL(f"http://{host}").raw_host.decode("ascii")
+        return httpx.URL(scheme="http", host=host).raw_host.decode("ascii")
     except (httpx.InvalidURL, UnicodeError):
         raise ValueError("URL host cannot be normalised to an IDNA/punycode hostname") from None
 
