@@ -37,6 +37,7 @@ from farna.core.guardrails.conformance import (
     type_qualified_claims,
     worst_state,
 )
+from tests.unit.api.mock_session import configure_rls_preamble
 
 _ORG_ID = uuid.uuid4()
 
@@ -240,6 +241,11 @@ def _manifest_session(
         raise AssertionError(f"unexpected statement entity {entity!r}")
 
     session.execute = AsyncMock(side_effect=_execute)
+    # The loaders acquire their session from ``background_session`` (ADR 070
+    # §3), which runs the REAL grant helpers: they need the AsyncSession
+    # preamble and a dict ``info`` for the transaction-scoped markers.
+    configure_rls_preamble(session)
+    session.info = {}
     return session
 
 
@@ -693,11 +699,7 @@ def _patch_orchestration(monkeypatch: pytest.MonkeyPatch, guardrails: list[Any])
     async def _fake_load(*args: Any, **kwargs: Any) -> list[Any]:
         return guardrails
 
-    async def _noop_rls(session: Any, org_id: uuid.UUID) -> None:
-        return None
-
     monkeypatch.setattr(mod, "load_node_guardrails", _fake_load)
-    monkeypatch.setattr(mod, "_set_rls", _noop_rls)
 
 
 async def test_check_node_start_zero_claim_fast_path(monkeypatch: pytest.MonkeyPatch):
@@ -777,11 +779,7 @@ async def test_check_node_start_load_failure_fails_closed(monkeypatch: pytest.Mo
     async def _boom_load(*args: Any, **kwargs: Any) -> list[Any]:
         raise RuntimeError("db down")
 
-    async def _noop_rls(session: Any, org_id: uuid.UUID) -> None:
-        return None
-
     monkeypatch.setattr(mod, "load_node_guardrails", _boom_load)
-    monkeypatch.setattr(mod, "_set_rls", _noop_rls)
     session = _manifest_session()
     _patch_select(monkeypatch, session)
     session.begin = MagicMock(return_value=session)
@@ -814,14 +812,10 @@ async def test_check_node_start_zero_claim_no_manifest_roundtrip(monkeypatch: py
     async def _fake_load(*args: Any, **kwargs: Any) -> list[Any]:
         return [_gr("g1", "block", []), _gr("g2", "warn", None)]
 
-    async def _noop_rls(session: Any, org_id: uuid.UUID) -> None:
-        return None
-
     async def _boom_manifest(*args: Any, **kwargs: Any) -> dict[str, bool | None]:
         raise AssertionError("build_live_manifest must not be called on zero-claim fast path")
 
     monkeypatch.setattr(mod, "load_node_guardrails", _fake_load)
-    monkeypatch.setattr(mod, "_set_rls", _noop_rls)
     monkeypatch.setattr(mod, "build_live_manifest", _boom_manifest)
     session = _manifest_session()
     session.begin = MagicMock(return_value=session)
@@ -870,6 +864,8 @@ def _guardrail_row(name: str, action: str, required: list[str] | None, node_id: 
 
 
 def _hoist_factory(session: AsyncMock) -> MagicMock:
+    configure_rls_preamble(session)
+    session.info = {}
     session.begin = MagicMock(return_value=session)
     factory = MagicMock()
     factory.return_value = session
@@ -878,13 +874,10 @@ def _hoist_factory(session: AsyncMock) -> MagicMock:
     return factory
 
 
-async def test_load_claimed_guardrails_hoists_claimed_only(monkeypatch: pytest.MonkeyPatch):
+async def test_load_claimed_guardrails_hoists_claimed_only():
     """The run-start hoist loads ALL guardrail rows once and returns only those
     carrying a conformance claim (non-empty ``required_capabilities``)."""
     import farna.core.guardrails.conformance as mod
-
-    async def _noop_rls(session: Any, org_id: uuid.UUID) -> None:
-        return None
 
     rows = [
         _guardrail_row("g_claim", "block", ["sandbox.e2b"]),
@@ -894,7 +887,6 @@ async def test_load_claimed_guardrails_hoists_claimed_only(monkeypatch: pytest.M
     session = AsyncMock()
     session.execute = AsyncMock(return_value=_ScalarsResult(rows))
     factory = _hoist_factory(session)
-    monkeypatch.setattr(mod, "_set_rls", _noop_rls)
 
     claimed, load_failed = await mod.load_claimed_guardrails(
         factory,
@@ -906,13 +898,10 @@ async def test_load_claimed_guardrails_hoists_claimed_only(monkeypatch: pytest.M
     assert [g.name for g in claimed] == ["g_claim"]
 
 
-async def test_load_claimed_guardrails_failure_marks_fail_closed(monkeypatch: pytest.MonkeyPatch):
+async def test_load_claimed_guardrails_failure_marks_fail_closed():
     """A run-start load failure must NOT silently skip claims — it returns the
     fail-closed marker so the node gate treats capabilities as unknown."""
     import farna.core.guardrails.conformance as mod
-
-    async def _noop_rls(session: Any, org_id: uuid.UUID) -> None:
-        return None
 
     async def _boom(stmt: Any) -> Any:
         raise RuntimeError("db down")
@@ -920,7 +909,6 @@ async def test_load_claimed_guardrails_failure_marks_fail_closed(monkeypatch: py
     session = AsyncMock()
     session.execute = AsyncMock(side_effect=_boom)
     factory = _hoist_factory(session)
-    monkeypatch.setattr(mod, "_set_rls", _noop_rls)
 
     claimed, load_failed = await mod.load_claimed_guardrails(
         factory,
@@ -941,15 +929,11 @@ async def test_check_node_start_hoisted_claims_skips_guardrail_load(monkeypatch:
     async def _boom_load(*args: Any, **kwargs: Any) -> list[Any]:
         raise AssertionError("load_node_guardrails must not be called on the hoisted path")
 
-    async def _noop_rls(session: Any, org_id: uuid.UUID) -> None:
-        return None
-
     async def _manifest(*args: Any, **kwargs: Any) -> dict[str, bool | None]:
         return {"sandbox.e2b": False}
 
     monkeypatch.setattr(mod, "load_node_guardrails", _boom_load)
     monkeypatch.setattr(mod, "build_live_manifest", _manifest)
-    monkeypatch.setattr(mod, "_set_rls", _noop_rls)
     session = _manifest_session()
     factory = _hoist_factory(session)
 
@@ -975,15 +959,11 @@ async def test_check_node_start_hoisted_zero_claims_fast_path(monkeypatch: pytes
     async def _boom_load(*args: Any, **kwargs: Any) -> list[Any]:
         raise AssertionError("load_node_guardrails must not be called on the hoisted path")
 
-    async def _noop_rls(session: Any, org_id: uuid.UUID) -> None:
-        return None
-
     async def _boom_manifest(*args: Any, **kwargs: Any) -> dict[str, bool | None]:
         raise AssertionError("build_live_manifest must not be called on zero-claim fast path")
 
     monkeypatch.setattr(mod, "load_node_guardrails", _boom_load)
     monkeypatch.setattr(mod, "build_live_manifest", _boom_manifest)
-    monkeypatch.setattr(mod, "_set_rls", _noop_rls)
     session = _manifest_session()
     factory = _hoist_factory(session)
 
@@ -1040,14 +1020,10 @@ async def test_check_node_start_hoisted_claims_node_scoped(monkeypatch: pytest.M
     not block this node."""
     import farna.core.guardrails.conformance as mod
 
-    async def _noop_rls(session: Any, org_id: uuid.UUID) -> None:
-        return None
-
     async def _manifest(*args: Any, **kwargs: Any) -> dict[str, bool | None]:
         return {"sandbox.e2b": True, "git.write": False}
 
     monkeypatch.setattr(mod, "build_live_manifest", _manifest)
-    monkeypatch.setattr(mod, "_set_rls", _noop_rls)
     session = _manifest_session()
     factory = _hoist_factory(session)
 
@@ -1317,17 +1293,11 @@ async def test_build_live_manifest_sandbox_profile_read_failure_falls_back():
 
 
 async def _run_hoisted_check(
-    monkeypatch: pytest.MonkeyPatch,
     *,
     guardrails: list[Any],
     node_def: dict[str, Any] | None,
 ) -> ConformanceRecheckResult:
-    import farna.core.guardrails.conformance as mod
 
-    async def _noop_rls(session: Any, org_id: uuid.UUID) -> None:
-        return None
-
-    monkeypatch.setattr(mod, "_set_rls", _noop_rls)
     session = _manifest_session()
     session.begin = MagicMock(return_value=session)
     factory = MagicMock()
@@ -1347,12 +1317,11 @@ async def _run_hoisted_check(
     )
 
 
-async def test_check_node_start_sandbox_write_claim_readonly_certified(monkeypatch: pytest.MonkeyPatch):
+async def test_check_node_start_sandbox_write_claim_readonly_certified():
     """PR B: a block guardrail requiring sandbox.write_files on a READ-ONLY
     sandbox is CERTIFIED (present) — the read-only workspace makes writes
     impossible, so the deny-guarantee holds."""
     result = await _run_hoisted_check(
-        monkeypatch,
         guardrails=[_gr("g_nowrite", "block", ["sandbox.write_files"])],
         node_def=_sandbox_node(read_only=True),
     )
@@ -1361,11 +1330,10 @@ async def test_check_node_start_sandbox_write_claim_readonly_certified(monkeypat
     assert result.claimed is True
 
 
-async def test_check_node_start_sandbox_deny_all_certifies_egress_guardrail(monkeypatch: pytest.MonkeyPatch):
+async def test_check_node_start_sandbox_deny_all_certifies_egress_guardrail():
     """A block guardrail requiring sandbox.egress on a deny_all sandbox is
     CERTIFIED (present) — confirmed no egress."""
     result = await _run_hoisted_check(
-        monkeypatch,
         guardrails=[_gr("g_noegress", "block", ["sandbox.egress"])],
         node_def=_sandbox_node(egress_policy="deny_all"),
     )
@@ -1374,11 +1342,10 @@ async def test_check_node_start_sandbox_deny_all_certifies_egress_guardrail(monk
     assert result.claimed is True
 
 
-async def test_check_node_start_sandbox_unknown_fails_closed(monkeypatch: pytest.MonkeyPatch):
+async def test_check_node_start_sandbox_unknown_fails_closed():
     """No sandbox surface (no node_def) -> the capability is unknown -> the
     block guardrail fails CLOSED (never fail-open on an unreadable surface)."""
     result = await _run_hoisted_check(
-        monkeypatch,
         guardrails=[_gr("g_nowrite", "block", ["sandbox.write_files"])],
         node_def=None,
     )
@@ -1386,12 +1353,11 @@ async def test_check_node_start_sandbox_unknown_fails_closed(monkeypatch: pytest
     assert result.state == "unknown"
 
 
-async def test_check_node_start_sandbox_git_credentials_claim_scoped_certified(monkeypatch: pytest.MonkeyPatch):
+async def test_check_node_start_sandbox_git_credentials_claim_scoped_certified():
     """PR B: a block guardrail requiring sandbox.git_credentials on a SCOPED
     git-credential sandbox is CERTIFIED (present) — the scoped helper limits
     the credential to the allowlisted host, so the positive guarantee holds."""
     result = await _run_hoisted_check(
-        monkeypatch,
         guardrails=[_gr("g_scopedgit", "block", ["sandbox.git_credentials"])],
         node_def=_sandbox_node(git_credentials="scoped"),
     )
@@ -1477,14 +1443,13 @@ async def test_round_trip_api_validated_node_write_and_git_certified():
     assert registered.get("sandbox.git_credentials") is True
 
 
-async def test_check_node_start_round_trip_api_validated_node_certifies(monkeypatch: pytest.MonkeyPatch):
+async def test_check_node_start_round_trip_api_validated_node_certifies():
     """A fully API-validated node with read_only + scoped git now CERTIFIES the
     write/git block claims (PR B enforcement surface), and the egress claim is
     certified (deny_all)."""
     node_def = _api_validated_sandbox_node()
 
     write_ok = await _run_hoisted_check(
-        monkeypatch,
         guardrails=[_gr("g_nowrite", "block", ["sandbox.write_files"])],
         node_def=node_def,
     )
@@ -1492,7 +1457,6 @@ async def test_check_node_start_round_trip_api_validated_node_certifies(monkeypa
     assert write_ok.state == "present"
 
     git_ok = await _run_hoisted_check(
-        monkeypatch,
         guardrails=[_gr("g_scopedgit", "block", ["sandbox.git_credentials"])],
         node_def=node_def,
     )
@@ -1500,7 +1464,6 @@ async def test_check_node_start_round_trip_api_validated_node_certifies(monkeypa
     assert git_ok.state == "present"
 
     egress_ok = await _run_hoisted_check(
-        monkeypatch,
         guardrails=[_gr("g_noegress", "block", ["sandbox.egress"])],
         node_def=node_def,
     )

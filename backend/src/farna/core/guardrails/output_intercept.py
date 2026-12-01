@@ -33,7 +33,7 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Callable, Sequence
-from typing import Any, Protocol
+from typing import Any, Protocol, cast
 
 from farna.core.eval_engine import EvalDefinition
 from farna.core.guardrails import run_interception_pass_async
@@ -103,12 +103,21 @@ async def read_output_interception_flags(
     ``(False, False)`` — normal enforcement stays active — matching the
     ingestion seam's kill-switch read direction (fail-closed for a
     data-safety control). Never logs a raw payload.
+
+    The read targets ``runs`` (team-scoped) with NO explicit org context
+    before this conversion, so an app-role session would read it team-blind
+    and the fail-open default would silently hide a replay run's detection-only
+    downgrade. It now acquires its session from ``background_session``
+    (ADR 070 §3) — org scope plus ``app.execution_context`` — which also gives
+    the statement the transaction the grant requires.
     """
     from sqlalchemy import text
     from sqlalchemy.exc import SQLAlchemyError
 
+    from farna.db.background import background_session
+
     try:
-        async with session_factory() as session:
+        async with background_session(org_id, session_factory=cast("Any", session_factory)) as session:
             row = (
                 await session.execute(
                     text("SELECT r.is_replay, o.guardrails_kill_switch FROM runs r JOIN organisations o ON o.id = r.organisation_id WHERE r.id = :rid"),

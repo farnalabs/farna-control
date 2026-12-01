@@ -64,6 +64,7 @@ from farna.core.guardrails.redaction_mode import (
     resolve_guardrail_destroy_pepper,
 )
 from farna.core.pipeline_engine.eval_persist_order import run_evals_persist_before_decide
+from tests.unit.api.mock_session import configure_rls_preamble, configure_transaction_begin
 
 _ORG_ID = uuid.uuid4()
 
@@ -641,6 +642,13 @@ def _flags_session_factory(row: tuple[bool, bool] | None = (False, False)) -> An
     tests attributable to DETECTION.
     """
     session = unittest.mock.AsyncMock()
+    # ``read_output_interception_flags`` acquires its session through
+    # ``background_session`` (ADR 070 §3), so the REAL grant helpers run and
+    # need the AsyncSession preamble plus a dict ``info`` for the markers, and
+    # the explicit ``session.begin()`` transaction must be a real async CM.
+    configure_rls_preamble(session)
+    configure_transaction_begin(session)
+    session.info = {}
     result = unittest.mock.MagicMock()
     result.first = unittest.mock.MagicMock(return_value=row)
     session.execute = unittest.mock.AsyncMock(return_value=result)

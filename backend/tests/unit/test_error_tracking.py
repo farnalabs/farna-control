@@ -86,6 +86,12 @@ class _FakeConn:
 class _FakeSession:
     def __init__(self, rows: list[Any]) -> None:
         self._rows = rows
+        # ``_missed_fire_trigger_rows`` acquires its session from
+        # ``background_session`` (ADR 070 §3), which runs the REAL grant
+        # helpers: they need an active transaction, a readable dialect and a
+        # dict ``info`` for the transaction-scoped markers.
+        self.info: dict[str, Any] = {}
+        self._bind = SimpleNamespace(dialect=SimpleNamespace(name="sqlite"))
 
     async def __aenter__(self) -> Self:
         return self
@@ -95,6 +101,12 @@ class _FakeSession:
 
     def begin(self) -> Self:
         return self
+
+    def in_transaction(self) -> bool:
+        return True
+
+    def get_bind(self) -> SimpleNamespace:
+        return self._bind
 
     async def execute(self, stmt: Any, params: dict[str, Any] | None = None) -> MagicMock:
         result = MagicMock()
@@ -138,7 +150,6 @@ async def _run_probe(*, cooldown_ok: bool) -> tuple[int, Any]:
         patch.object(et, "AsyncRedis", redis_cls),
         patch.object(et, "_missed_fire_cooldown_ok", new_callable=AsyncMock, return_value=cooldown_ok),
         patch("sqlalchemy.ext.asyncio.async_sessionmaker", return_value=_FakeFactory(rows)),
-        patch("farna.db.rls.set_rls_org", new_callable=AsyncMock),
         patch.object(et, "create_error_event", new_callable=AsyncMock) as create,
     ):
         emitted = await et.check_missed_fire_alerts(aengine, org_id=ORG)
@@ -180,7 +191,6 @@ class TestMissedFireProbeCooldown:
             patch.object(et, "AsyncRedis", redis_cls),
             patch.object(et._log, "warning") as log_warn,
             patch("sqlalchemy.ext.asyncio.async_sessionmaker", return_value=_FakeFactory(rows)),
-            patch("farna.db.rls.set_rls_org", new_callable=AsyncMock),
             patch.object(et, "create_error_event", new_callable=AsyncMock) as create,
         ):
             emitted = await et.check_missed_fire_alerts(aengine, org_id=ORG)

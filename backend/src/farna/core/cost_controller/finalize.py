@@ -39,7 +39,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
-from typing import Any, NamedTuple
+from typing import Any, NamedTuple, cast
 
 from sqlalchemy import func, select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
@@ -114,6 +114,7 @@ from farna.core.spend_ceiling import (
     cents_from_usd,
     evaluate_spend_ceilings,
 )
+from farna.db.background import background_session
 from farna.db.crud.daily_run_count import org_level_predicate
 from farna.db.crud.organisation_cost_state import get_org_cost_state, increment_org_cumulative_spend
 from farna.db.crud.row_lock import set_mutation_row_lock_timeout
@@ -136,7 +137,6 @@ from farna.db.models.pipeline import Pipeline
 from farna.db.models.pipeline_snapshot import PipelineSnapshot
 from farna.db.models.run import Run
 from farna.db.models.run_daily_facts import JourneyFact
-from farna.db.rls import set_rls_org
 from farna.db.sqlstates import is_lock_abort
 from farna.lifecycle import TERMINAL_STATUSES
 from farna.otel_bridge.export import (
@@ -625,12 +625,13 @@ async def emit_terminal_run_telemetry_for_id(
     The raw terminal writers own their connection/transaction and commit before
     returning, so they cannot hand their session to the emitter. This opens a
     fresh RLS-scoped session (the established ``_record_fact_for_terminalized_run``
-    shape), re-selects the row - a pre-write entity would still say
-    ``running`` - and emits only when the row really is terminal. Fail-open.
+    shape) via ``background_session`` — org scope PLUS the execution-context
+    grant, because the re-selected ``Run`` is a team-scoped row (ADR 070 §3:
+    org-only context reads the runs family team-blind once Phase 1B lands) — and
+    emits only when the row really is terminal. Fail-open.
     """
     try:
-        async with session_factory() as session, session.begin():
-            await set_rls_org(session, org_id)
+        async with background_session(org_id, session_factory=cast("Any", session_factory)) as session:
             run = (await session.execute(select(Run).where(Run.id == run_id))).scalar_one_or_none()
             if run is None:
                 _log.debug("cost_metrics.terminal_run_telemetry_run_missing", extra={"run_id": str(run_id)})
@@ -1853,13 +1854,20 @@ async def _reduced_escape(
     NOTHING ELSE, leaves ``ledger_written = false``. Engages ONLY for genuine
     write failures, never a ``daily_limit_exceeded`` refusal. The status write
     is fenced by *claim_token* (a superseded executor's escape is a no-op).
+
+    Session acquisition is ``background_session`` (ADR 070 §3): org scope plus
+    the execution-context grant, so the fresh ``runs`` write/read is not
+    team-blind. The transaction boundary is unchanged — ONE fresh transaction,
+    committed on a clean exit and rolled back on failure — and this escape
+    takes no advisory lock and writes no ledger row (the ledger block runs in
+    the CALLER's transaction), so the conversion cannot enlarge the lock's
+    scope or split the ledger's atomic unit.
     """
     if ctx.session_factory is None:
         _log.error("cost_ledger.reduced_escape_unavailable", extra={"run_id": str(ctx.run_id)})
         return
     try:
-        async with ctx.session_factory() as fresh, fresh.begin():
-            await set_rls_org(fresh, ctx.org_id)
+        async with background_session(ctx.org_id, session_factory=cast("Any", ctx.session_factory)) as fresh:
             # FAR-1313 / FAR-1592: bound this FRESH transaction's row-lock waits
             # too. The reduced escape runs while the (aborted/rolled-back) outer
             # transaction may still hold the ``runs`` FOR UPDATE, so the
@@ -2929,8 +2937,11 @@ async def finalize_cost(
     Runs INSIDE the caller's existing ``session.begin()`` (the ACTIVE
     TRANSACTION CONTRACT): ``finalize_cost`` never opens its own nested
     ``begin()`` on an ``autobegin=False`` session; the ONLY nesting is the
-    ledger block's ``begin_nested()`` savepoints. ``set_rls_org`` must have
-    been called by the caller.
+    ledger block's ``begin_nested()`` savepoints. The CALLER must have applied
+    the background grant (``set_rls_org`` then ``set_rls_execution_context``)
+    before calling: the reads and writes here all target the runs family, so
+    org scope alone is team-blind once ADR 070 Phase 1B lands. The executor
+    does exactly that in ``_run_finalize_cost_transaction``.
 
     ``session_factory`` is used ONLY by the reduced escape (a FRESH
     transaction); the executor passes its ``async_sessionmaker``.

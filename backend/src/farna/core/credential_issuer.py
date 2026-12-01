@@ -43,7 +43,7 @@ import uuid
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
-from typing import Any, Protocol, runtime_checkable
+from typing import Any, Protocol, cast, runtime_checkable
 
 from farna.util.uuid import coerce_uuid
 
@@ -187,13 +187,16 @@ class ModuloCredentialIssuer:
             return None
         try:
             from farna.auth.api_key import mint_run_api_key
+            from farna.db.background import background_session
             from farna.db.crud.run import get_run_api_key_ttl_seconds
-            from farna.db.rls import set_rls_execution_context, set_rls_org
 
             ttl_seconds = await get_run_api_key_ttl_seconds(session_factory, org_uuid, sandbox_timeout)
-            async with session_factory() as session, session.begin():
-                await set_rls_org(session, org_uuid)
-                await set_rls_execution_context(session)
+            # ADR 070 §3: run-scoped credential issuance is background machinery.
+            # The run read (``_resolve_account_id``) targets the team-scoped
+            # ``runs`` table, so the session carries org scope PLUS the
+            # execution-context grant — an org-only read would see no row for a
+            # team-owned run and issue nothing.
+            async with background_session(org_uuid, session_factory=cast("Any", session_factory)) as session:
                 account_id = await self._resolve_account_id(session, run_uuid, org_uuid)
                 if account_id is None:
                     return None

@@ -65,6 +65,7 @@ from farna.connectors.base import ConnectorPermissionError
 from farna.core.connector_hub import ConnectorHub
 from farna.core.secrets_backend import create_secrets_backend
 from farna.core.validation_level import connector_baseline_level, resolve_validation_level
+from farna.db.background import background_session
 from farna.db.models.connector_instance import ConnectorInstance
 from farna.db.rls import set_rls_org
 
@@ -104,18 +105,22 @@ async def _check_instance(
 ) -> str:
     """Health-check one instance. Returns "" for ok, else a redacted failure detail.
 
-    FAR-1526: the sweep runs on the cross-org ``farna_control_system`` session factory,
-    which deliberately carries NO ``app.organisation_id`` (system crons are
-    BYPASSRLS and never call ``set_rls_org``). ``FernetSecretsBackend.get_secret``
-    requires an org context before it will read the ``secrets`` table — without
-    one it raises ``RuntimeError: FernetSecretsBackend: RLS organisation context
-    not set``, the hub skips every instance, and the sweep records
-    ``ConnectorNotFoundError`` for all of them (observed in prod: all five
-    active connectors failed their 2026-10-06 16:00 tick). Binding the
-    INSTANCE's org for this transaction scopes the secret read per-org — on
-    Postgres via ``set_config(..., is_local=true)`` (cleared at commit, and
-    irrelevant to the BYPASSRLS role's own row visibility), on generic
-    backends via ``session.info`` — so tenancy is tightened, never weakened.
+    FAR-1526: the sweep's per-instance WRITE session comes from
+    ``background_session`` (ADR 070 §3), which applies the instance's org scope
+    (and the execution-context grant) inside the transaction. The binding is
+    still re-asserted here so the helper keeps its standalone contract: the
+    ``farna_control_system`` factory itself deliberately carries NO
+    ``app.organisation_id`` (system crons are BYPASSRLS), and
+    ``FernetSecretsBackend.get_secret`` requires an org context before it will
+    read the ``secrets`` table — without one it raises ``RuntimeError:
+    FernetSecretsBackend: RLS organisation context not set``, the hub skips
+    every instance, and the sweep records ``ConnectorNotFoundError`` for all of
+    them (observed in prod: all five active connectors failed their 2026-10-06
+    16:00 tick). Binding the INSTANCE's org for this transaction scopes the
+    secret read per-org — on Postgres via ``set_config(..., is_local=true)``
+    (cleared at commit, and irrelevant to the BYPASSRLS role's own row
+    visibility), on generic backends via ``session.info`` — so tenancy is
+    tightened, never weakened.
 
     When the hub skips an instance (bad credentials, unknown type, exploding
     connector) the recorded detail is the hub's own skip reason (already
@@ -220,6 +225,13 @@ async def run_connector_health_checks(
     skipped = 0
     checked_at = datetime.now(UTC)
 
+    # The org-less enumeration runs in SYSTEM CONTEXT (cross-org, BYPASSRLS —
+    # it must see every organisation's connectors), so it deliberately stays on
+    # the caller's system factory and never calls set_rls_org. Each per-instance
+    # WRITE below binds exactly one org, and therefore obtains its session from
+    # ``background_session`` (ADR 070 §3) rather than hand-setting org scope:
+    # ``connector_instances`` is team-scoped, so org-only context would read the
+    # row team-blind once the team predicate widens.
     async with session_factory() as session, session.begin():
         result = await session.execute(select(ConnectorInstance).where(ConnectorInstance.status == "active"))
         instances = list(result.scalars().all())
@@ -229,7 +241,7 @@ async def run_connector_health_checks(
         for ci in instances:
             checked += 1
             detail = ""
-            async with session_factory() as write_session, write_session.begin():
+            async with background_session(ci.organisation_id, session_factory=session_factory) as write_session:
                 try:
                     detail = await _check_instance(
                         ci,

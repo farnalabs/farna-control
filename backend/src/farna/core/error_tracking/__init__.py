@@ -969,14 +969,20 @@ async def _missed_fire_cooldown_ok(redis_client: Any, org_id: str, trigger_id: A
 
 
 async def _missed_fire_trigger_rows(factory: Any, oid_uuid: uuid.UUID) -> list[Any]:
-    """The active cron/polling triggers for one org (RLS-scoped session)."""
+    """The active cron/polling triggers for one org (RLS-scoped session).
+
+    ``triggers`` is a team-scoped table, so the read acquires its session from
+    ``background_session`` (ADR 070 §3) — org scope PLUS the execution-context
+    grant. An org-only session would read a team-owned trigger TEAM-BLIND once
+    the team predicate lands, and this probe would then report "no silent
+    triggers" for exactly the triggers it exists to watch.
+    """
     from sqlalchemy import select
 
+    from farna.db.background import background_session
     from farna.db.models.trigger import Trigger
-    from farna.db.rls import set_rls_org
 
-    async with factory() as session, session.begin():
-        await set_rls_org(session, oid_uuid)
+    async with background_session(oid_uuid, session_factory=factory) as session:
         result = await session.execute(
             select(
                 Trigger.id,

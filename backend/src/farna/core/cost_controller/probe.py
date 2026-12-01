@@ -28,7 +28,7 @@ import uuid
 from collections.abc import Callable
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
-from typing import Any
+from typing import Any, cast
 
 from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -45,11 +45,11 @@ from farna.core.cost_controller.system_config import (
     read_system_config,
     write_system_config,
 )
+from farna.db.background import background_session
 from farna.db.crud.daily_run_count import org_level_predicate
 from farna.db.models.daily_run_count import OrgDailyRunCount
 from farna.db.models.organisation import Organisation
 from farna.db.models.run import Run
-from farna.db.rls import set_rls_org
 from farna.lifecycle import TERMINAL_STATUS_SQL, TERMINAL_STATUSES
 
 _log = logging.getLogger(__name__)
@@ -341,9 +341,18 @@ async def _duplicate_flood_trigger(session: AsyncSession) -> bool:
 
 
 async def _probe_org(session_factory: Callable[[], Any], org_id: uuid.UUID) -> None:
-    """Sample ONE org (per-org exception isolation; per-org query timeout)."""
-    async with session_factory() as session, session.begin():
-        await set_rls_org(session, org_id)
+    """Sample ONE org (per-org exception isolation; per-org query timeout).
+
+    The sample reads the RUNS family (``runs``), so it acquires its session
+    from ``background_session`` (ADR 070 §3): org scope plus the
+    execution-context grant. Org-only context would read a team-owned run
+    TEAM-BLIND once the runs family carries the team predicate (Phase 1B), and
+    the probe would then compare ``total == sum`` over zero rows and report a
+    clean sample — the exact silent under-read the probe exists to detect.
+    Transaction boundary unchanged: ONE transaction per org, committed on a
+    clean exit.
+    """
+    async with background_session(org_id, session_factory=cast("Any", session_factory)) as session:
         await session.execute(
             text("SELECT set_config('statement_timeout', :ms, true)"),
             {"ms": str(int(_ORG_STATEMENT_TIMEOUT_MS))},

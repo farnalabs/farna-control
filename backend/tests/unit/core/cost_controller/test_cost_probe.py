@@ -32,6 +32,7 @@ from farna.core.cost_controller.probe import (
     run_probe,
     set_duplicate_terminal_cooldown,
 )
+from tests.unit.api.mock_session import configure_rls_preamble
 
 _ORG_ID = uuid.UUID("00000000-0000-0000-0000-000000000001")
 _NOW = datetime.now(UTC)
@@ -63,6 +64,12 @@ def _make_session() -> AsyncMock:
     # (async-with uses the class methods), tripping pytest's RuntimeWarning->error.
     begin_cm = AsyncMock()
     session.begin = MagicMock(return_value=begin_cm)
+    # ``_probe_org`` now acquires its session from ``background_session`` (ADR 070
+    # §3), which runs the REAL grant helpers. They need the AsyncSession preamble
+    # (``in_transaction`` / ``get_bind``) and a dict ``info`` to write the
+    # transaction-scoped markers into.
+    configure_rls_preamble(session)
+    session.info = {}
     return session
 
 
@@ -522,9 +529,10 @@ async def test_flood_ignores_malformed_events_and_missing_run_ids() -> None:
 async def _probe_org_session_factory(session: AsyncMock) -> Any:
     """A factory yielding a session whose ``begin()`` is a valid async CM.
 
-    ``_probe_org`` opens ``async with session_factory() as session,
-    session.begin():`` — the factory must yield a REAL session mock whose
-    ``begin()`` returns an async context manager (AsyncMock does this natively).
+    ``_probe_org`` opens its session through ``background_session`` — the
+    factory must yield a REAL session mock whose ``begin()`` returns an async
+    context manager and whose ``info`` is a dict (the grant writes its markers
+    there).
     """
 
     @asynccontextmanager
@@ -544,7 +552,6 @@ async def test_probe_org_happy_path_records_signals() -> None:
         breakdown=[{"component": "x", "amount_usd": "9.000000"}],
     )
     with (
-        patch("farna.core.cost_controller.probe.set_rls_org", new=AsyncMock()) as mock_rls,
         patch("farna.core.cost_controller.probe._assert_sample_query_index", new=AsyncMock()),
         patch("farna.core.cost_controller.probe._sample_runs", new=AsyncMock(return_value=[ok_run, bad_run])) as mock_sample,
         patch("farna.core.cost_controller.probe._org_row_watch", new=AsyncMock(return_value=0)),
@@ -557,7 +564,10 @@ async def test_probe_org_happy_path_records_signals() -> None:
         patch("farna.core.cost_controller.probe._log") as mock_log,
     ):
         await _probe_org(await _probe_org_session_factory(session), _ORG_ID)
-    mock_rls.assert_awaited_once()
+    # The grant is applied to the SAME session the probe samples on: org scope
+    # plus the execution-context arm (ADR 070 §3).
+    assert session.info["org_id"] == _ORG_ID
+    assert session.info["execution_context"] is True
     mock_sample.assert_awaited_once_with(session, _ORG_ID)
     mock_mismatch.assert_called_once_with(1)
     mock_eq.assert_called_once()
@@ -572,7 +582,6 @@ async def test_probe_org_records_clamped_skip_and_missing_rows() -> None:
     session = _make_session()
     clamped_run = _make_sampled_run(total="99999999.999999", breakdown=[{"total_clamped": True, "amount_usd": "5.000000"}])
     with (
-        patch("farna.core.cost_controller.probe.set_rls_org", new=AsyncMock()),
         patch("farna.core.cost_controller.probe._assert_sample_query_index", new=AsyncMock()),
         patch("farna.core.cost_controller.probe._sample_runs", new=AsyncMock(return_value=[clamped_run, clamped_run])),
         patch("farna.core.cost_controller.probe._org_row_watch", new=AsyncMock(return_value=2)),
@@ -601,7 +610,6 @@ async def test_probe_org_logs_rollback_trigger_on_rule_or_flood() -> None:
         breakdown=[{"component": "x", "amount_usd": "1.000000"}],
     )
     with (
-        patch("farna.core.cost_controller.probe.set_rls_org", new=AsyncMock()),
         patch("farna.core.cost_controller.probe._assert_sample_query_index", new=AsyncMock()),
         patch("farna.core.cost_controller.probe._sample_runs", new=AsyncMock(return_value=[bad_run])),
         patch("farna.core.cost_controller.probe._org_row_watch", new=AsyncMock(return_value=0)),
@@ -626,7 +634,6 @@ async def test_probe_org_eval_failure_logged_and_skipped() -> None:
     """A run whose evaluation raises is logged and skipped, never fatal."""
     session = _make_session()
     with (
-        patch("farna.core.cost_controller.probe.set_rls_org", new=AsyncMock()),
         patch("farna.core.cost_controller.probe._assert_sample_query_index", new=AsyncMock()),
         patch("farna.core.cost_controller.probe._sample_runs", new=AsyncMock(return_value=[_make_sampled_run()])),
         patch("farna.core.cost_controller.probe._evaluate_run", side_effect=RuntimeError("boom")),
