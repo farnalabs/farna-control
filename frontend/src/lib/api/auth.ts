@@ -141,6 +141,13 @@ function markDemoSessionEnded(): void {
 }
 
 function notifyListeners(): void {
+  // The BroadcastChannel listener below can fire asynchronously after the
+  // compiling environment has gone away (a jsdom test environment is torn down
+  // between files while a sibling tab's message is still in flight), at which
+  // point the `localStorage` global no longer exists. Re-firing auth listeners
+  // there has nothing to re-arm, so skip rather than throw an unhandled error
+  // that fails the whole suite. In a browser the global is always present.
+  if (typeof localStorage === 'undefined') return
   const token = localStorage.getItem(TOKEN_KEY)
   const listeners = _authListeners.slice()
   for (const fn of listeners) {
