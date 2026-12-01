@@ -468,6 +468,11 @@ class TestTierBackendMapping:
         config = {r.INSTALL_CONFIG_KEY: {"light": "b", "standard": None, "deep": "d"}}
         assert r.unmapped_review_tiers(config) == (r.TIER_STANDARD,)
 
+    def test_a_non_mapping_persisted_config_counts_as_unbound(self) -> None:
+        """A corrupt record whose mapping value is not an object names every tier."""
+        config = {r.INSTALL_CONFIG_KEY: "not-a-mapping"}
+        assert r.unmapped_review_tiers(config) == r.TIER_ORDER
+
     def test_backend_for_refuses_an_unbound_tier(self) -> None:
         mapping = r.build_install_tier_backend_mapping({"light": "b"})
         with pytest.raises(r.TierBackendMappingError, match="no backend bound"):
