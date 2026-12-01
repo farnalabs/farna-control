@@ -41,8 +41,10 @@ from farna.core.library_service import (
     BUILTIN_ORG_ID as _BUILTIN_ORG_ID,
 )
 from farna.core.library_service import (
+    AirGapIntegrationImportError,
     BuiltinPrimitiveReadOnlyError,
     _bump_version,
+    air_gap_integration_import_refusal,
     copy_to_adapt,
     get_primitive,
     get_primitive_by_slug,
@@ -1330,6 +1332,18 @@ async def copy_to_adapt_endpoint(
                     existing,
                     dev_mode=getattr(get_settings(), "dev_mode", True),
                 )
+                # FAR-1784 import guard: never import a cloud-coupled
+                # integration into the workspace while air-gap mode is on. A
+                # connector type outside the curated capable set (including one
+                # that declares no connector_type) cannot prove it runs
+                # in-perimeter, so the copy is refused rather than silently
+                # imported. ``copy_to_adapt`` below resolves the same row.
+                air_gap_refusal = air_gap_integration_import_refusal(existing)
+                if air_gap_refusal is not None:
+                    raise HTTPException(
+                        status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                        detail=air_gap_refusal,
+                    )
 
         result = await copy_to_adapt(
             session,
@@ -1340,6 +1354,14 @@ async def copy_to_adapt_endpoint(
             org_role=principal.org_role,
             via_mcp=False,
         )
+    except AirGapIntegrationImportError as exc:
+        # Raised by the service guard when a built-in integration (no DB row, so
+        # the pre-transaction check above cannot see it) is imported in air-gap
+        # mode. The REST route must still answer a clear 4xx.
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail=str(exc),
+        ) from None
     except BuiltinPrimitiveReadOnlyError:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
@@ -1741,7 +1763,12 @@ async def upload_zip_and_analyse_endpoint(
     zip_bytes = await _read_zip_upload(file)
     try:
         bundle = extract_bundle_json_from_zip(zip_bytes)
-    except (LookupError, json.JSONDecodeError) as e:
+    except (LookupError, ValueError) as e:
+        # ``extract_bundle_json_from_zip`` raises ``ValueError`` for every bad
+        # archive (bad ZIP, malformed JSON, oversized decompressed manifest);
+        # ``json.JSONDecodeError`` is a ``ValueError`` subclass and is already
+        # converted to ``ValueError`` inside, so catching ``ValueError`` here
+        # maps each bad-bundle input to a 400 instead of a generic 500.
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail=str(e),
@@ -2716,7 +2743,8 @@ def _convert_template_edges(
 
     Source/target are mapped through ``node_id_map`` so human-readable
     template IDs become UUIDs. Every live graph-edge field the template
-    declares (conditional expression, HITL gate config, ports) is preserved.
+    declares (conditional expression, HITL gate config, retry block, ports,
+    compensation target) is preserved.
     """
     pipeline_edges: list[dict[str, Any]] = []
     for edge in edges:
@@ -2727,6 +2755,12 @@ def _convert_template_edges(
         pipeline_edge["source_node_id"] = node_id_map.get(old_source, old_source)
         pipeline_edge["target_node_id"] = node_id_map.get(old_target, old_target)
         pipeline_edge.setdefault("edge_type", "normal")
+        # FAR-2927: ``on_failure_target`` is a node reference too, so remap it
+        # onto the materialised ids like the endpoints. An unmapped value
+        # references a node outside the template and is left as-is.
+        failure_target = pipeline_edge.get("on_failure_target")
+        if isinstance(failure_target, str) and failure_target in node_id_map:
+            pipeline_edge["on_failure_target"] = node_id_map[failure_target]
         pipeline_edges.append(pipeline_edge)
     return pipeline_edges
 
@@ -2752,6 +2786,8 @@ def _add_pipeline_edges(
                 edge_type=edge_data["edge_type"],
                 condition_expression=edge_data.get("condition_expression"),
                 hitl_review_config=edge_data.get("hitl_review_config"),
+                retry=copy.deepcopy(edge_data.get("retry")),
+                on_failure_target=edge_data.get("on_failure_target"),
                 source_port=edge_data.get("source_port", "out"),
                 target_port=edge_data.get("target_port", "in"),
             )

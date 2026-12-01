@@ -188,6 +188,36 @@ def test_finish_writes_state_and_returns_failure(tmp_path: Path) -> None:
     assert data["base_sha"] == "def456"
 
 
+def test_admit_prs_records_a_no_diff_squash_as_no_changes(monkeypatch) -> None:
+    """A squash that produces no diff is a NO-CHANGE PR, not an exclusion.
+
+    The PR's content is already on main, so the merge job must close it as
+    landed (PR #3851 livelocked because the build silently skipped it and left
+    it open with no label). It must land in ``no_changes_prs`` - a list of ints
+    - and never in ``excluded_prs`` (nothing is wrong with it).
+    """
+
+    def _fake_git(*args: str, **_kwargs):
+        # Default: success with empty output. `git diff --cached --quiet`
+        # returning 0 is the "no diff" signal; `git diff --name-status` (the
+        # migration pre-merge check) returns nothing, so there is no collision.
+        return subprocess.CompletedProcess(args=list(args), returncode=0, stdout="")
+
+    monkeypatch.setattr(build, "git", _fake_git)
+    state: dict = {
+        "merged_prs": [],
+        "excluded_prs": [],
+        "no_changes_prs": [],
+        "migration_collision_details": "",
+    }
+
+    accepted = build._admit_prs("/repo", [{"number": 42}], None, {}, state, [])
+
+    assert not accepted
+    assert state["no_changes_prs"] == [42]
+    assert not state["excluded_prs"]
+
+
 def test_record_base_sha_records_the_fetched_origin_main(monkeypatch) -> None:
     """``base_sha`` is origin/main's SHA at the moment the branch is cut."""
     calls: list[tuple[str, ...]] = []

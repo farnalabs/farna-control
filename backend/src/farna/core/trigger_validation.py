@@ -85,3 +85,39 @@ def validate_ongoing_config(
             status_code=422,
             detail="ongoing trigger scan_interval_seconds must be at least 60",
         )
+
+
+def validate_trigger_config_keys(
+    config: dict[str, Any] | None,
+    *,
+    context: str = "config_json",
+) -> None:
+    """Reject ``config_json`` keys the trigger engine does not read.
+
+    The ONE write-time gate shared by the REST/MCP trigger routes and the
+    library install path (which would otherwise carry a hand-written duplicate).
+    A ``None`` or empty config passes through — there are no keys to mis-declare.
+
+    *context* labels the source in the error message (e.g. ``"config_json"`` for
+    create, ``"merged config_json"`` for update-after-merge).
+    """
+    if not config:
+        return
+    # Lazy: ``trigger_engine`` is a heavy module; importing it at this leaf's
+    # module load would drag the engine into every trigger_validation importer.
+    from farna.core.trigger_engine import _RECOGNISED_TRIGGER_CONFIG_KEYS
+
+    unrecognised = sorted(set(config) - _RECOGNISED_TRIGGER_CONFIG_KEYS)
+    if unrecognised:
+        raise HTTPException(
+            status_code=400,
+            detail=(
+                f"{context} contains key(s) the trigger engine does not read: "
+                f"{unrecognised}. "
+                f"Recognised keys: {sorted(_RECOGNISED_TRIGGER_CONFIG_KEYS)}. "
+                "If you intended to filter events, use 'accepted_events' "
+                "(event-type gate) or 'event_filters' (value gate). "
+                "To remove a stale key, send it as null "
+                '(e.g. {"events": null}).'
+            ),
+        )

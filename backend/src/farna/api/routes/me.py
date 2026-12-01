@@ -5,7 +5,7 @@ import logging
 import uuid
 from typing import Any
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import Depends, HTTPException, status
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field, StrictBool
 from sqlalchemy.exc import ProgrammingError, SQLAlchemyError
@@ -13,7 +13,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from farna.api.constants import MSG_THIS_FEATURE_NOT_AVAILABLE
 from farna.api.db_error_handling import handle_db_errors
-from farna.api.dependencies import get_db_session
+from farna.api.dependencies import get_db_session, require_permission
+from farna.api.permission_router import permission_gated_router
 from farna.api.routes.admin_assistant import (
     SkillCreate,
     SkillResponse,
@@ -26,6 +27,7 @@ from farna.api.routes.auth import PasswordChangeResponse, mint_password_change_r
 from farna.auth.dependencies import get_current_tenant_user
 from farna.auth.jwt import TenantPrincipal
 from farna.auth.passwords import hash_password, validate_password_strength, verify_password
+from farna.auth.permissions import ASSISTANT_USE_PERMISSION
 from farna.core.assistant.context_source_service import (
     AssistantContextSourceService,
     ContextSourceResponseItem,
@@ -63,7 +65,7 @@ def _require_human_account(account: Account | None) -> Account:
 
 
 logger = logging.getLogger(__name__)
-router = APIRouter(prefix="/api/v1", tags=["user"])
+router = permission_gated_router(require_permission(ASSISTANT_USE_PERMISSION), path_prefix="/me/assistant/", prefix="/api/v1", tags=["user"])
 
 
 class SettingsResponse(BaseModel):

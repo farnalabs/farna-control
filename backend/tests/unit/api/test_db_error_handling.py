@@ -33,7 +33,12 @@ from sqlalchemy.exc import (
 )
 
 from farna.api.db_error_handling import handle_db_errors, prime_stream, reemit_primed_stream
-from farna.core.exceptions import OrgDeletedError, PipelineNotRunnableError, TriggersPausedError
+from farna.core.exceptions import (
+    DeploymentDrainError,
+    OrgDeletedError,
+    PipelineNotRunnableError,
+    TriggersPausedError,
+)
 
 
 def _integrity_error() -> IntegrityError:
@@ -648,6 +653,40 @@ class TestTriggersPausedMapping:
         assert excinfo.value.status_code == status.HTTP_500_INTERNAL_SERVER_ERROR
 
 
+class TestDeploymentDrainMapping:
+    """``DeploymentDrainError`` -> its own 409, not the org-pause detail.
+
+    The drain subclasses ``TriggersPausedError`` so existing background origins
+    keep treating it as a typed refusal, but a REST caller must be told a drain
+    is active rather than that organisation ``None`` is paused.
+    """
+
+    async def test_drain_refusal_maps_to_its_own_409_detail(self) -> None:
+        @handle_db_errors("test.deployment_drain")
+        async def fail() -> None:
+            raise DeploymentDrainError
+
+        with pytest.raises(HTTPException) as excinfo:
+            await _run(fail())
+        assert excinfo.value.status_code == status.HTTP_409_CONFLICT
+        assert excinfo.value.detail == "Deployment drain is active; new sandbox runs are refused"
+        assert "organisation None" not in excinfo.value.detail
+
+    async def test_drain_logs_under_its_own_key(self, caplog: pytest.LogCaptureFixture) -> None:
+        @handle_db_errors("prefix.deployment_drain")
+        async def fail() -> None:
+            raise DeploymentDrainError
+
+        with (
+            caplog.at_level(logging.WARNING, logger="farna.api.db_error_handling"),
+            pytest.raises(HTTPException),
+        ):
+            await _run(fail())
+
+        messages = [r.getMessage() for r in caplog.records]
+        assert any("prefix.deployment_drain.deployment_drain" in m for m in messages)
+
+
 class TestOrgDeletedMapping:
     """``OrgDeletedError`` -> 409 (deleted) / 404 (missing), never 500 (FAR-1589).
 
@@ -684,13 +723,14 @@ class TestOrgDeletedMapping:
         assert excinfo.value.detail == f"Cannot create run: organisation {self._ORG} not found"
 
     def test_details_match_the_sibling_route_arms(self) -> None:
-        """Byte-parity with the route-local ``except OrgDeletedError`` arms.
+        """Byte-parity with the sibling routes' ``except OrgDeletedError`` arms.
 
-        There is no importable helper for this mapping (unlike
-        ``pipeline_not_runnable_http``), so parity is asserted against the
-        detail templates the sibling routes actually contain: if a route
-        rewords its detail, this fails and the shared arm must be updated with
-        it — the two must never drift apart.
+        The detail templates now live in one importable helper,
+        ``routes/runs.py::_org_deleted_http`` (reused by
+        ``routes/triggers.py`` instead of a route-local copy), so parity is
+        asserted against that helper plus each route's delegation to it: if a
+        route rewords its detail, this fails and the shared arm must be
+        updated with it — the two must never drift apart.
         """
         import farna.api.routes.runs as runs_route
         import farna.api.routes.triggers as triggers_route
@@ -702,8 +742,7 @@ class TestOrgDeletedMapping:
         triggers_src = Path(triggers_route.__file__).read_text(encoding="utf-8")
         assert deleted_template in runs_src, "routes/runs.py no longer answers this detail — update the shared arm"
         assert missing_template in runs_src, "routes/runs.py no longer answers this detail — update the shared arm"
-        assert deleted_template in triggers_src, "routes/triggers.py no longer answers this detail"
-        assert missing_template in triggers_src, "routes/triggers.py no longer answers this detail"
+        assert "raise _org_deleted_http(exc)" in triggers_src, "routes/triggers.py no longer delegates to the shared _org_deleted_http mapping"
 
     async def test_route_that_translates_itself_is_not_double_handled(self) -> None:
         """A route-local ``except`` arm already raises HTTPException; the

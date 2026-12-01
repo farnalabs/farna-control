@@ -1,11 +1,12 @@
 Feature: Assistant access control
   As an org admin
-  I want to control who can access the Assistant AI assistant
-  So that access is restricted to authorised users
+  I want the access list evaluated consistently
+  So that its matching rules are well defined
 
-  The request-time allow-list gate is ``AssistantConfigService.check_access``:
-  a user is granted access when their user_id, org_role, or team_id appears on
-  the access list, and denied otherwise. A streaming request also only reaches
+  ``AssistantConfigService.check_access`` grants access when a user_id,
+  org_role, or team_id appears on the access list, and denies otherwise. No
+  route calls it yet, so the list does not restrict requests; using the
+  assistant is gated by the runner role. A streaming request also only reaches
   the LLM when the organisation has an API key configured.
 
   Background:

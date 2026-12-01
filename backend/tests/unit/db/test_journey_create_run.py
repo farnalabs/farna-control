@@ -31,7 +31,7 @@ from sqlalchemy import Table, select
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker, create_async_engine
 
-from farna.core.exceptions import TriggersPausedError
+from farna.core.exceptions import DeploymentDrainError
 from farna.core.trigger_engine import TriggerEngine, _apply_payload_mapping
 from farna.db.crud.run import _floor_work_item_id, create_run
 from farna.db.crud.variant_group import run_variant_weighted
@@ -168,7 +168,7 @@ class TestDeploymentDrainAdmission:
         await _seed_snapshot_graph(session, {"nodes": [{"id": "sandbox", "node_type": "sandbox_agent"}], "edges": []})
         session.add(SystemConfig(key="deployment_drain", value={"active": True}))
         await session.flush()
-        with pytest.raises(TriggersPausedError):
+        with pytest.raises(DeploymentDrainError, match="Deployment drain is active"):
             await _create(session)
 
     async def test_active_drain_admits_non_sandbox_graph(self, session: AsyncSession) -> None:

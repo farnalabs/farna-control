@@ -13,16 +13,29 @@ import subprocess
 import time
 import urllib.request
 import uuid
+from collections.abc import Generator
 from pathlib import Path
+from types import SimpleNamespace
+from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
+from farna.core.air_gap import AIR_GAP_MODE_KEY
 from farna.core.artifacts.store import LocalArtifactStore
+from farna.core.bundled_runner.runner_dispatch import (
+    AirGapSubstrateRefusedError,
+    SandboxDispatchUnboundError,
+)
 from farna.core.pipeline_engine.event_broker import get_registry
 from farna.core.pipeline_engine.node_runner import (
     _E2B_SANDBOX_USD_PER_HOUR,
     _MAX_ARTIFACT_LOG,
+    _NO_OUTPUT_LOG_TAIL,
+    _NO_OUTPUT_RAW_SNIPPET,
+    _NO_OUTPUT_SANDBOX_ID_MAX,
+    _NO_OUTPUT_STDERR_TAIL,
+    _NO_OUTPUT_STDOUT_TAIL,
     SandboxNodeFailedError,
     _compute_sandbox_cost,
     _configure_stall_detector,
@@ -37,10 +50,28 @@ from farna.core.pipeline_engine.node_runner import (
     make_sandbox_agent_fn,
     resolve_env_var_refs,
 )
+from farna.core.runtime_config.store import RuntimeConfigStore, get_runtime_config_store
 from tests.unit.pipeline_engine.conftest import FakeDispatchProvider, FakeFileIOProvider, install_fake_dispatch
 
 _ORG_ID = str(uuid.UUID("11111111-2222-3333-4444-555555555555"))
 _AGENT_COMMAND = "opencode run --auto --format json < /home/user/prompt.md"
+
+
+@pytest.fixture
+def enable_air_gap() -> Generator[None, None, None]:
+    """Turn the FAR-1784 air-gap toggle ON for one test, then restore OFF."""
+    RuntimeConfigStore.reset()
+    get_runtime_config_store().set_override(AIR_GAP_MODE_KEY, "true")
+    yield
+    RuntimeConfigStore.reset()
+
+
+@pytest.fixture
+def disable_air_gap() -> Generator[None, None, None]:
+    """Guarantee the FAR-1784 air-gap toggle is OFF for one test (the default)."""
+    RuntimeConfigStore.reset()
+    yield
+    RuntimeConfigStore.reset()
 
 
 def _read_router(output_json: str, log_content: str = ""):
@@ -1821,7 +1852,7 @@ async def test_no_output_json_message_is_bounded_for_huge_stdout():
         await fn(_run_state())
 
     message = str(excinfo.value)
-    # log tail (1024) + stderr (1536) + stdout (1024) caps + headers/markers.
+    # log tail (832) + stderr (768) + stdout (2048) + raw (256) caps + headers.
     # The WHOLE message must stay under 5000 so it survives BOTH the
     # sanitizer's hard cap and the executor's terminal-fail write surface
     # (`_sanitize_detail("...: " + msg, limit=5000)`) + the String(5000)
@@ -1969,6 +2000,258 @@ def test_no_output_json_message_survives_executor_terminal_fail_surface():
     assert "--- sandbox log tail ---" in stored
     assert "--- stderr tail ---" in stored
     assert "--- stdout tail ---" in stored
+
+
+async def test_no_output_json_records_the_transient_signal_at_raise():
+    """FAR-2929: an early no-output WITH a completed agent step records the raw
+    transient evidence on the raised failure so the retry policy can allow one
+    extra attempt — and the model-fallback tail (on stderr) is retained."""
+    from farna.core.pipeline_engine.retry_policy import (
+        NO_OUTPUT_TRANSIENT_MAX_BUDGET_FRACTION,
+        NO_OUTPUT_TRANSIENT_SIGNAL_ATTR,
+        _no_output_signal_is_transient,
+    )
+
+    node_def = _base_node_def(timeout_seconds=30)
+    fn = make_sandbox_agent_fn(node_def)
+    step = '{"type":"step_finish","part":{"tokens":{"input":10,"output":5,"total":15},"cost":0.0}}'
+    fallback = "MODEL_FALLBACK: opencode-go/deepseek-v4.1-flash -> free rung exhausted"
+    sandbox = await _completed_sandbox(0, stdout=f"reading AGENTS.md\n{step}\n", stderr=fallback)
+    sandbox.sandbox_id = "sbx-signal"
+
+    with (
+        patch("e2b.AsyncSandbox.create", new=AsyncMock(return_value=sandbox)),
+        patch("farna.core.pipeline_engine.node_runner._read_log_tail_via_provider", new=AsyncMock(return_value="")),
+        pytest.raises(SandboxNodeFailedError) as excinfo,
+    ):
+        await fn(_run_state())
+
+    signal = getattr(excinfo.value, NO_OUTPUT_TRANSIENT_SIGNAL_ATTR)
+    assert signal["partial_step"] is True
+    assert signal["budget_fraction"] is not None
+    assert signal["budget_fraction"] <= NO_OUTPUT_TRANSIENT_MAX_BUDGET_FRACTION
+    assert _no_output_signal_is_transient(excinfo.value) is True
+    # The stderr fallback tail survives in the failure message.
+    assert fallback in str(excinfo.value)
+
+
+async def test_no_output_json_without_a_step_is_not_transient():
+    """A no-output death whose stream has no completed step records
+    ``partial_step=False`` — the policy keeps the deterministic cap."""
+    from farna.core.pipeline_engine.retry_policy import NO_OUTPUT_TRANSIENT_SIGNAL_ATTR, _no_output_signal_is_transient
+
+    node_def = _base_node_def(timeout_seconds=30)
+    fn = make_sandbox_agent_fn(node_def)
+    sandbox = await _completed_sandbox(0, stdout="hanging before the first model step\n")
+    sandbox.sandbox_id = "sbx-nostep"
+
+    with (
+        patch("e2b.AsyncSandbox.create", new=AsyncMock(return_value=sandbox)),
+        patch("farna.core.pipeline_engine.node_runner._read_log_tail_via_provider", new=AsyncMock(return_value="")),
+        pytest.raises(SandboxNodeFailedError) as excinfo,
+    ):
+        await fn(_run_state())
+
+    signal = getattr(excinfo.value, NO_OUTPUT_TRANSIENT_SIGNAL_ATTR)
+    assert signal["partial_step"] is False
+    assert _no_output_signal_is_transient(excinfo.value) is False
+
+
+def test_no_output_message_retains_the_fallback_and_stdout_tail_in_the_capped_detail():
+    """FAR-2929: the fallback log tail and the agent stdout tail survive the
+    terminal cap detail (not truncated to uselessness, message under 5000)."""
+    from farna.core.pipeline_engine.node_runner import _build_no_output_message
+    from farna.core.pipeline_engine.retry_policy import _attempt_capped_failure_detail
+
+    fallback_marker = "MODEL_FALLBACK_FATAL_AT_END"
+    stdout_marker = "AGENT_STDOUT_TAIL_MARKER"
+    message = _build_no_output_message(
+        exit_code=0,
+        stdout_raw=("o" * 20_000) + stdout_marker,
+        stderr_raw=("f" * 20_000) + fallback_marker,
+        sandbox_id="sbx-fallback",
+        read_raw="",
+        log_tail="l" * 20_000,
+    )
+    assert len(message) < 5_000
+    assert fallback_marker in message
+    assert stdout_marker in message
+
+    detail = _attempt_capped_failure_detail(
+        "sandbox.no_output_json",
+        SandboxNodeFailedError(message),
+        3,
+        3,
+    )
+    assert fallback_marker in detail
+    assert stdout_marker in detail
+
+
+def test_agent_produced_a_step_handles_non_str_malformed_non_dict_and_hostile_lines():
+    """FAR-2929: the step probe is total — non-str input, malformed JSONL, a
+    non-dict payload and a pathologically nested line all degrade to False
+    (never raising; a raise here would replace the typed failure)."""
+    from farna.core.pipeline_engine.node_runner import _agent_produced_a_step
+
+    deep = "[" * 20_000 + '"step_finish"' + "]" * 20_000
+    assert _agent_produced_a_step(None) is False
+    assert _agent_produced_a_step(123) is False
+    assert _agent_produced_a_step("") is False
+    assert _agent_produced_a_step('{"type":"step_finish",') is False
+    assert _agent_produced_a_step('["step_finish"]') is False
+    assert _agent_produced_a_step('"step_finish"') is False
+    assert _agent_produced_a_step(deep) is False
+    # A genuine (part-bearing) step_finish is detected after the hostile noise.
+    step = '{"type":"step_finish","part":{"tokens":{"input":1,"output":1,"total":2}}}'
+    assert _agent_produced_a_step(f"{deep}\n{step}\n") is True
+
+
+def test_attach_no_output_transient_signal_handles_unknown_and_non_positive_budget():
+    """FAR-2929: an unknown elapsed, a non-positive/unknown/bool timeout all
+    record ``budget_fraction=None`` (read as NOT transient); a valid pair
+    records elapsed/budget."""
+    from farna.core.pipeline_engine.node_runner import _attach_no_output_transient_signal
+    from farna.core.pipeline_engine.retry_policy import NO_OUTPUT_TRANSIENT_SIGNAL_ATTR
+
+    def _fraction(*, elapsed: Any, timeout: Any) -> Any:
+        exc = SandboxNodeFailedError("no output")
+        _attach_no_output_transient_signal(exc, stdout_raw="", elapsed_seconds=elapsed, sandbox_timeout=timeout)
+        return getattr(exc, NO_OUTPUT_TRANSIENT_SIGNAL_ATTR)["budget_fraction"]
+
+    assert _fraction(elapsed=10.0, timeout=100) == pytest.approx(0.1)
+    assert _fraction(elapsed=10.0, timeout=0) is None
+    assert _fraction(elapsed=10.0, timeout=-5) is None
+    assert _fraction(elapsed=10.0, timeout=None) is None
+    assert _fraction(elapsed=10.0, timeout=True) is None
+    assert _fraction(elapsed=None, timeout=100) is None
+    assert _fraction(elapsed=True, timeout=100) is None
+
+
+def test_no_output_message_worst_case_fits_the_write_cap_in_full():
+    """FAR-2929: the longest classified cause, a 200-char sandbox id and every
+    section full still fit under 5000 — so the read-back section is not clipped
+    by the terminal write, and the clearance survives the longer capped prefix.
+
+    It also pins each section's EXACT retained width to a hard-coded literal, so
+    the worst-case arithmetic holds against the shipped caps and not against
+    whatever constants the code happens to carry: a widened cap would push the
+    message over 5000 (or overflow a 2049-char section run) and fail here."""
+    from farna.core.pipeline_engine.executor import _sanitize_detail
+    from farna.core.pipeline_engine.node_runner import _build_no_output_message
+    from farna.core.pipeline_engine.retry_policy import NO_OUTPUT_TRANSIENT_ATTEMPT_CAP, _attempt_capped_failure_detail
+
+    sandbox_id = "ID_" + "q" * 250
+    message = _build_no_output_message(
+        exit_code=-2147483648,
+        stdout_raw="z" * 200_000,
+        stderr_raw="s" * 200_000,
+        sandbox_id=sandbox_id,
+        read_raw="y" * 200_000,
+        read_error="E" * 200,
+        log_tail="l" * 200_000,
+    )
+    assert len(message) < 5_000
+    assert message.count("--- output.json read") == 1
+    # The over-long sandbox id is bounded to the documented cap.
+    assert f"sandbox id: {sandbox_id[:_NO_OUTPUT_SANDBOX_ID_MAX]}" in message
+    assert sandbox_id not in message
+    # Each section retains EXACTLY its literal cap: the run of the section's own
+    # filler is at the cap and one character longer is absent. This pins the caps
+    # to numbers independent of the module constants (which an edit would move).
+    assert "l" * 832 in message
+    assert "l" * 833 not in message
+    assert "s" * 768 in message
+    assert "s" * 769 not in message
+    assert "z" * 2048 in message
+    assert "z" * 2049 not in message
+    assert "y" * 256 in message
+    assert "y" * 257 not in message
+    # The WHOLE diagnostic, read-back included, survives the shorter stock prefix.
+    prefix = "Sandbox node failed (transient) after retries exhausted: "
+    assert _sanitize_detail(prefix + message, limit=5000) == prefix + message
+    # ... and the ~301-char capped-detail prefix does not clip the read-back tail.
+    capped = _attempt_capped_failure_detail(
+        "sandbox.no_output_json",
+        SandboxNodeFailedError(message),
+        NO_OUTPUT_TRANSIENT_ATTEMPT_CAP,
+        NO_OUTPUT_TRANSIENT_ATTEMPT_CAP,
+    )
+    assert "--- output.json read" in capped
+    assert capped.endswith("y" * 256)
+    assert not capped.endswith("y" * 257)
+
+
+@pytest.mark.parametrize(
+    ("kwarg", "cap", "constant"),
+    [
+        ("log_tail", 832, _NO_OUTPUT_LOG_TAIL),
+        ("stderr_raw", 768, _NO_OUTPUT_STDERR_TAIL),
+        ("stdout_raw", 2048, _NO_OUTPUT_STDOUT_TAIL),
+        ("read_raw", 256, _NO_OUTPUT_RAW_SNIPPET),
+    ],
+)
+def test_no_output_cap_boundaries_keep_a_marker_just_inside_and_drop_it_just_outside(kwarg, cap, constant):
+    """FAR-2929: pin each section's EXACT retained window against a hard-coded
+    literal, never the module constant the test is meant to guard. Reading the
+    expectation from the same constant would make an edit to a cap silently edit
+    the expectation too, so the test could not fail on an old/wrong cap.
+
+    A marker that starts exactly at the retained window's first char survives;
+    one char later the window starts past it and the marker is dropped. The
+    section is built from the *literal* cap, so editing the constant changes only
+    the production code and this assertion fails: a wider window keeps the
+    "just outside" marker, a narrower one drops the "just inside" marker."""
+    from farna.core.pipeline_engine.node_runner import _build_no_output_message
+
+    # The literal is the pinned expectation; the real constant must match it.
+    assert constant == cap
+    marker = f"<<{kwarg}-cap-boundary>>"
+
+    def _section(*, inside: bool) -> str:
+        tail = cap - len(marker) + (0 if inside else 1)
+        return "p" * 40 + marker + "B" * tail
+
+    def _render(*, inside: bool) -> str:
+        kwargs: dict[str, Any] = {
+            "exit_code": 0,
+            "stdout_raw": "",
+            "stderr_raw": "",
+            "sandbox_id": "sbx-cap",
+            "read_raw": "",
+            "log_tail": "",
+        }
+        kwargs[kwarg] = _section(inside=inside)
+        return _build_no_output_message(**kwargs)
+
+    assert marker in _render(inside=True)
+    assert marker not in _render(inside=False)
+
+
+async def test_no_output_json_deep_jsonl_line_does_not_replace_the_typed_failure():
+    """FAR-2929: a hostile deeply-nested JSONL line (json.loads raises
+    RecursionError) must not escape while the transient signal is attached
+    before the raise — the typed SandboxNodeFailedError still surfaces, and a
+    valid step AFTER the hostile line is still seen."""
+    from farna.core.pipeline_engine.retry_policy import NO_OUTPUT_TRANSIENT_SIGNAL_ATTR
+
+    node_def = _base_node_def(timeout_seconds=30)
+    fn = make_sandbox_agent_fn(node_def)
+    depth = 20_000
+    deep = "[" * depth + '"step_finish"' + "]" * depth
+    step = '{"type":"step_finish","part":{"tokens":{"input":1,"output":1,"total":2}}}'
+    sandbox = await _completed_sandbox(0, stdout=f"{deep}\n{step}\n")
+    sandbox.sandbox_id = "sbx-deep"
+
+    with (
+        patch("e2b.AsyncSandbox.create", new=AsyncMock(return_value=sandbox)),
+        patch("farna.core.pipeline_engine.node_runner._read_log_tail_via_provider", new=AsyncMock(return_value="")),
+        pytest.raises(SandboxNodeFailedError) as excinfo,
+    ):
+        await fn(_run_state())
+
+    assert "no parseable output.json" in str(excinfo.value)
+    signal = getattr(excinfo.value, NO_OUTPUT_TRANSIENT_SIGNAL_ATTR)
+    assert signal["partial_step"] is True
 
 
 async def test_read_log_tail_via_provider_returns_empty_without_api_key(monkeypatch):
@@ -3397,3 +3680,151 @@ async def test_provider_commands_helper_dispatched_under_bash():
 
     assert provider.last_command == ["bash", "-c", "set -euo pipefail; echo ok"]
     assert result.exit_code == 0
+
+
+# ---------------------------------------------------------------------------
+# FAR-1784: air-gap substrate enforcement on the legacy E2B sandbox route.
+#
+# A sandbox node with no bound profile takes the legacy E2B route (the
+# provider_type-None default). When air-gap mode is on, the dispatch must be
+# refused before any sandbox is created, with the air-gap error (a
+# SandboxDispatchUnboundError subclass). Off mode is unchanged.
+# ---------------------------------------------------------------------------
+
+
+async def test_air_gap_on_refuses_legacy_e2b_sandbox_route(enable_air_gap: None) -> None:
+    """Air-gap ON refuses the legacy E2B route (no bound profile) before creation."""
+    fn = make_sandbox_agent_fn(_base_node_def())
+    create = AsyncMock(side_effect=AssertionError("no sandbox may be created under air-gap"))
+    with (
+        patch("e2b.AsyncSandbox.create", new=create),
+        pytest.raises(AirGapSubstrateRefusedError) as exc_info,
+    ):
+        await fn(_run_state())
+
+    error = exc_info.value
+    assert isinstance(error, SandboxDispatchUnboundError)
+    message = str(error)
+    assert "e2b" in message
+    assert "runner_docker" in message
+    assert "kubernetes" in message
+    create.assert_not_awaited()
+
+
+async def test_air_gap_off_keeps_legacy_e2b_sandbox_route_dispatchable(disable_air_gap: None) -> None:
+    """Air-gap OFF leaves the legacy E2B route dispatchable (guard must not fire)."""
+    fn = make_sandbox_agent_fn(_base_node_def())
+    create = AsyncMock(return_value=_make_sandbox_mock())
+    with patch("e2b.AsyncSandbox.create", new=create):
+        result = await fn(_run_state())
+
+    assert result["telemetry"]["status"] == "completed"
+    assert create.await_count >= 1
+
+
+# ---------------------------------------------------------------------------
+# FAR-1784: the air-gap guard must NOT block the in-perimeter runner_docker
+# path. The guard is scoped to the LEGACY E2B route; a bound runner_docker
+# profile resolves through the REAL ``resolve_sandbox_dispatch_route`` (which
+# admits the capable substrate) and returns into the Bundled Runner path,
+# never the refusal.
+# ---------------------------------------------------------------------------
+
+
+class _NullTx:
+    """``session.begin()`` stand-in for the route-resolution session double."""
+
+    async def __aenter__(self) -> None:
+        return None
+
+    async def __aexit__(self, *args: object) -> None:
+        return None
+
+
+class _ProfileSessionCM:
+    """``session_factory()`` async CM whose SELECT resolves a runner profile.
+
+    Satisfies the ``set_rls_*`` preamble (active transaction + generic dialect)
+    and returns the supplied profile from ``execute(...).scalar_one_or_none()``
+    — the same double shape the dispatch-route tests use.
+    """
+
+    def __init__(self, profile: object) -> None:
+        self._session = SimpleNamespace(
+            execute=AsyncMock(return_value=SimpleNamespace(scalar_one_or_none=lambda: profile)),
+            begin=lambda: _NullTx(),
+            in_transaction=lambda: True,
+            get_bind=lambda: SimpleNamespace(dialect=SimpleNamespace(name="sqlite")),
+            info={},
+        )
+
+    async def __aenter__(self) -> SimpleNamespace:
+        return self._session
+
+    async def __aexit__(self, *args: object) -> None:
+        return None
+
+
+def _runner_docker_profile(profile_id: uuid.UUID) -> SimpleNamespace:
+    """A realistic org-visible runner_docker profile (non-placeholder digest)."""
+    return SimpleNamespace(
+        id=profile_id,
+        organisation_id=uuid.UUID(_ORG_ID),
+        name="Bundled Runner (Docker)",
+        provider_type="runner_docker",
+        image_ref="farna-runner:opencode@sha256:" + "a" * 64,
+        persistence_policy="ephemeral",
+        network_policy="outbound",
+        capabilities_json=[],
+        config_json={"timeout_seconds": 1800},
+        max_node_seconds=3300,
+        visibility="org",
+        owner_team_id=None,
+    )
+
+
+async def test_air_gap_on_allows_runner_docker_substrate(enable_air_gap: None, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Air-gap ON must not refuse an in-perimeter runner_docker dispatch.
+
+    The node guard is gated on the legacy E2B route, so a bound runner_docker
+    profile must route through the REAL route resolution (air-gap capability
+    check included) and reach the Bundled Runner path — never
+    ``AirGapSubstrateRefusedError``. ``run_bundled_runner_node`` is stubbed
+    because this test is about the refusal boundary, not the bundled runner
+    internals.
+    """
+    import farna.core.pipeline_engine.node_runner as nr
+
+    # The real runner_docker route builds a hub-resolved Docker provider.
+    monkeypatch.setenv("FARNA_CONTROL_RUNNER_MACHINE_ID", "unit-test-machine")
+    monkeypatch.setenv("FARNA_CONTROL_DOCKER_HOST", "tcp://localhost:2375")
+    profile_id = uuid.uuid4()
+    profile = _runner_docker_profile(profile_id)
+
+    def _session_factory() -> _ProfileSessionCM:
+        return _ProfileSessionCM(profile)
+
+    monkeypatch.setattr(nr, "_run_conformance_gate", AsyncMock(return_value=False))
+    monkeypatch.setattr(nr, "_resolve_schema_validator_mode", AsyncMock(return_value="lenient"))
+    monkeypatch.setattr(nr, "_read_org_stdout_retention_ceiling", AsyncMock(return_value=None))
+
+    sentinel: dict[str, Any] = {"telemetry": {"status": "completed"}, "output": {"ok": True}}
+    bundled = AsyncMock(return_value=sentinel)
+    monkeypatch.setattr("farna.core.bundled_runner.runner_dispatch.run_bundled_runner_node", bundled)
+
+    # The executor freezes the bound profile id into the conformance ctx; the
+    # route seam reads it from there, not from state.
+    nr._conformance_ctx_cv.set((_session_factory, _ORG_ID, profile_id, None, None, False))
+    try:
+        fn = make_sandbox_agent_fn(_base_node_def(), session_factory=_session_factory)
+        result = await fn(_run_state())
+    finally:
+        nr._conformance_ctx_cv.set(None)
+
+    assert result is sentinel
+    bundled.assert_awaited_once()
+    # The real route carried a hub-resolved provider; dispose it as the
+    # production dispatch does (the stub took over the bundled-runner body).
+    route = bundled.await_args.args[2]
+    if route.hub is not None:
+        await route.hub.aclose()

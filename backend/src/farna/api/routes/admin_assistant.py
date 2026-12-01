@@ -7,7 +7,7 @@ import uuid
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, status
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 from sqlalchemy import or_, select
 from sqlalchemy.exc import ProgrammingError, SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -85,6 +85,14 @@ class AccessList(BaseModel):
     user_ids: list[str] = Field(default_factory=list)
     team_ids: list[str] = Field(default_factory=list)
     org_roles: list[str] = Field(default_factory=list)
+
+    # Using the assistant needs the runner role, so ``viewer`` is not a
+    # grantable entry. It is dropped rather than rejected, so a config stored
+    # with it still loads and saves.
+    @field_validator("org_roles")
+    @classmethod
+    def _drop_ungrantable_roles(cls, roles: list[str]) -> list[str]:
+        return [role for role in roles if role.strip().lower() != "viewer"]
 
 
 class AssistantConfigResponse(BaseModel):

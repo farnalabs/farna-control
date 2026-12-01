@@ -12,7 +12,7 @@ from collections.abc import AsyncGenerator, Generator
 from contextlib import ExitStack
 from datetime import UTC, datetime
 from types import SimpleNamespace
-from typing import Any
+from typing import Any, cast
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pydantic
@@ -773,6 +773,26 @@ def test_upload_zip_missing_bundle_json_returns_400(client: TestClient) -> None:
             files={"file": ("bundle.zip", b"PK", "application/zip")},
         )
     assert resp.status_code == 400
+
+
+def test_upload_zip_value_error_returns_400(client: TestClient) -> None:
+    """A ``ValueError`` from extraction (bad ZIP / malformed JSON / zip bomb) maps to 400.
+
+    The extractor raises ``ValueError`` for every malformed archive and for an
+    oversized decompressed manifest; the route must surface that as a 400 rather
+    than letting it fall through to a generic 500. The sibling LookupError test
+    covers only the missing-manifest path.
+    """
+    with patch(
+        "farna.api.routes.library.extract_bundle_json_from_zip",
+        side_effect=ValueError("Invalid bundle: bundle.json decompresses to 999 bytes (max 100)"),
+    ):
+        resp = client.post(
+            "/api/v1/libraries/import/upload-zip",
+            files={"file": ("bundle.zip", b"PK", "application/zip")},
+        )
+    assert resp.status_code == 400, resp.text
+    assert "decompresses to 999 bytes" in resp.json()["detail"]
 
 
 def test_read_zip_upload_enforces_size_limit() -> None:
@@ -1789,10 +1809,15 @@ def test_node_label_and_edge_helpers() -> None:
     assert _node_label({"label": "Custom"}, agents, 0) == "Custom"
     assert _node_label({}, agents, None) == "Node"
     node_map = {"a": str(uuid.uuid4()), "b": str(uuid.uuid4())}
+    retry = {"max_attempts": 2, "backoff": 1.0, "on": ["error"]}
     edges = _convert_template_edges(
         [
             {"source": "a", "target": "b", "edge_type": "normal", "hitl_review_config": {"timeout": 1}},
             {"source_node_id": "missing", "target_node_id": "b"},
+            # FAR-2927: failure policy survives conversion, and the compensation
+            # target is remapped onto the materialised node id.
+            {"source": "b", "target": "a", "edge_type": "normal", "retry": retry},
+            {"source": "a", "target": "b", "edge_type": "normal", "on_failure_target": "b"},
         ],
         node_map,
     )
@@ -1800,6 +1825,35 @@ def test_node_label_and_edge_helpers() -> None:
     assert edges[0]["hitl_review_config"] == {"timeout": 1}
     assert edges[1]["edge_type"] == "normal"
     assert edges[1]["source_node_id"] == "missing"
+    assert edges[2]["retry"] == retry
+    assert edges[3]["on_failure_target"] == node_map["b"]
+
+
+def test_add_pipeline_edges_persists_failure_policy() -> None:
+    """FAR-2927: the template-install edge writer persists retry and compensation."""
+    from farna.api.routes.library import _add_pipeline_edges
+
+    retry = {"max_attempts": 2, "backoff": 1.0, "on": ["stall"]}
+    added: list[Any] = []
+
+    class _Session:
+        def add(self, obj: Any) -> None:
+            added.append(obj)
+
+    source, target = str(uuid.uuid4()), str(uuid.uuid4())
+    _add_pipeline_edges(
+        cast(Any, _Session()),
+        _ORG_ID,
+        SimpleNamespace(id=uuid.uuid4(), owner_team_id=None),
+        [
+            {"source_node_id": source, "target_node_id": target, "edge_type": "normal", "retry": retry},
+            {"source_node_id": target, "target_node_id": source, "edge_type": "normal", "on_failure_target": source},
+        ],
+    )
+
+    assert len(added) == 2
+    assert added[0].retry == retry
+    assert added[1].on_failure_target == source
 
 
 def test_bind_helpers_stamp_resolved_ids() -> None:

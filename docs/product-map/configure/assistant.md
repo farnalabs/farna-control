@@ -13,6 +13,7 @@ unit-tests:
   - backend/tests/unit/api/test_me_assistant_skills.py
   - backend/tests/unit/api/test_assistant_routes.py
   - backend/tests/unit/api/test_admin_assistant_routes.py
+  - backend/tests/unit/api/test_assistant_role_gate.py
 bdd:
   - backend/tests/bdd/features/assistant
 depends-on:
@@ -32,8 +33,9 @@ tool remains, resolved server-side against the app manifest and echoed with its 
 tool name. The admin surface (`/api/v1/admin/assistant`,
 `/admin/assistant`, `/settings/assistant`) manages org-level assistant config (provider,
 model, system prompt, access list), reusable org/user skills, and context sources.
-Access control restricts who may use Assistant (explicit user/role allow-list; admins and
-listed org roles always granted).
+Using the assistant needs the `runner` org role or higher. The admin page also records an
+access list (users, teams, org roles). That list is saved but is not consulted by any
+assistant route, so it does not grant or restrict access.
 
 ## Behaviors
 
@@ -66,9 +68,11 @@ listed org roles always granted).
 - [x] Context sources: `GET/PUT /context-sources/{key}` and `DELETE /context-sources`
       manage the extra context injected into the assistant window
       <!-- behaviour: assistant-07 | tests: none -->
-- [x] Access control: the access list grants explicit user ids and org roles, admins
-      always have access, and blocked users are refused (`assistant_access_control.feature`)
-      <!-- behaviour: assistant-08 | tests: backend/tests/bdd/features/assistant/assistant_access_control.feature -->
+- [x] Access list: the admin config stores user ids, team ids and org roles. `viewer`
+      is not a grantable role and is dropped on load and save. The list is not enforced:
+      no route calls `AssistantConfigService.check_access`, whose matching rules alone
+      are covered by `assistant_access_control.feature`
+      <!-- behaviour: assistant-08 | tests: backend/tests/bdd/features/assistant/assistant_access_control.feature, backend/tests/unit/api/test_assistant_role_gate.py::test_viewer_cannot_be_granted_on_the_assistant_access_list, backend/tests/unit/api/test_assistant_role_gate.py::test_stored_viewer_access_entry_loads_without_being_presented -->
 - [x] The UI-driving configuration surface was removed with FAR-2232: the org
       assistant config (`AssistantConfig` in `core/assistant/config_service.py`)
       carries no `tool_permissions` / `permission_mode` / `allowed_page_patterns` /
@@ -87,6 +91,15 @@ listed org roles always granted).
 - [x] BDD coverage across sessions, messages, context window, context sources, skills,
       admin config, UI commands and access control (`backend/tests/bdd/features/assistant/`)
       <!-- behaviour: assistant-11 | tests: none -->
+- [x] Using the assistant needs the `runner` role or higher (`assistant.use`): creating,
+      renaming and deleting chat sessions, appending messages, streaming a reply, and
+      changing personal skills or personal context sources are refused with 403 for a
+      `viewer`, including the read-only demo user. Reads stay open to viewers. The routes
+      accept a signed-in user token only, and the organization authorization-enforcement
+      switch applies to this gate as to other role gates. The UI offers a viewer no
+      assistant panel, launcher or Analyze button, shows `/assistant` as needing the
+      runner role, and shows `/settings/assistant` read-only
+      <!-- behaviour: assistant-12 | tests: backend/tests/unit/api/test_assistant_role_gate.py::test_viewer_cannot_use_the_assistant, backend/tests/unit/api/test_assistant_role_gate.py::test_runner_and_above_can_use_the_assistant, backend/tests/unit/api/test_assistant_role_gate.py::test_viewer_can_still_read, frontend/src/__tests__/assistant-role-gates.spec.ts::tells a viewer the runner role is needed and makes no assistant requests -->
 
 ## Known Gaps
 

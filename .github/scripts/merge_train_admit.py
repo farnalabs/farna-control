@@ -8,27 +8,40 @@ workflow's only merge path. It applies the collection gates to a train manifest:
   - base branch is main
   - APPROVED by farnalabs / farna-reviewbot, and reviewDecision == APPROVED
   - approval still covers the head (the merge step's SHA-pin guard, FAR-2871)
-  - fast tier ("CI: Fast Validation") green PINNED TO THE PR's CURRENT HEAD SHA
-  - not a hotfix (label `hotfix` absent)
-  - not dropped this hour (the `merge-queue-failed` label is still present AND was
-                             applied in the last 60m - removing the label releases
-                             the PR immediately)
+   - fast tier ("CI: Fast Validation") green PINNED TO THE PR's CURRENT HEAD SHA
+   - not a hotfix (label `hotfix` absent)
+   - not dropped this hour (the `merge-queue-failed` label is still present AND was
+                              applied in the last 60m - removing the label releases
+                              the PR immediately)
+   - not deferred by a batch halve (a `<!-- merge-train-halve -->` comment posted
+                              within the last 60m; see below)
 
-Admission is gated on the cheap/fast tier ONLY, never a full suite: the combined
-branch is re-validated in full by the reusable `merge-validate.yml` before
-anything merges.
+Admission is gated on the cheap/fast tier ONLY, never a full suite: the admitted
+PRs are re-validated in full by the reusable `merge-validate.yml` before anything
+merges.
 
-Sizing caps, read from repo variables by the calling job:
-  TRAIN_TARGET (default 6)  desired train size (admit at most this many)
-  TRAIN_MAX    (default 8)  hard ceiling on a train
-  TRAIN_WINDOW_MINUTES (default 30)  the batching window, recorded in the
-                            manifest. Phase 1 is a single admit pass (the build
-                            proceeds immediately); the value is carried so the
-                            phase-2 multi-tick batching can time-box a train.
+A batch of four per run
+=======================
+
+A run admits the oldest eligible approved PRs, up to `TRAIN_BATCH_SIZE`
+(default 4; one named knob, not a set of target/ceiling/window knobs). The train
+builds the batch onto a branch cut from `main`, validates the combined tree, and
+lands the PRs only if `origin/main^{tree}` equals the validated tree.
+
+A failed batch is REPAIRED, not re-selected: the workflow dispatches the Branch
+Fixer at the same batch and the implicated PRs so the fix is pushed onto the PR
+branches, and the SAME batch is composed and validated again on the next run. A
+PR is only deferred when the same batch fails a SECOND time: the triage then
+marks the newer half with `<!-- merge-train-halve -->` and admission treats that
+marker as a one-hour deferral (the same window as the hold label), so a
+permanently incompatible pair cannot stall the queue forever.
+
+Any eligible PRs beyond the batch are reported as `waiting` (and counted in
+`deferred_count`) so the caller can chain the next run immediately.
 
 This script never fails the run for one PR: any per-PR error skips that PR with
 a warning. It exits 0 even when nothing is admitted, so the build job can gate on
-the manifest's size.
+whether the manifest admitted a PR.
 """
 
 from __future__ import annotations
@@ -51,6 +64,17 @@ FAST_TIER_WORKFLOW = "CI: Fast Validation"
 APPROVER_LOGINS = {"farnalabs", "farna-reviewbot"}
 HOTFIX_LABEL = "hotfix"
 FAILED_LABEL = "merge-queue-failed"
+
+#: How many eligible PRs one run admits. The single sizing knob: the repository
+#: variable ``TRAIN_BATCH_SIZE`` overrides it (see ``resolve_batch_size``).
+DEFAULT_BATCH_SIZE = 4
+
+#: Posted by the failure triage on the newer half of a batch that failed twice.
+#: Admission treats a PR carrying it as deferred for the same one-hour window as
+#: the hold label, so a permanently incompatible pair cannot stall the queue.
+HALVE_MARKER = "<!-- merge-train-halve -->"
+
+#: The one-hour cool-down / halve-deferral window, in seconds.
 DROP_WINDOW_SECONDS = 3600
 
 #: A GitHub repository slug is ``owner/name``; both halves are word-ish tokens.
@@ -82,6 +106,26 @@ def validate_repo(repo: str) -> str:
     if not _REPO_PATTERN.fullmatch(repo):
         raise SystemExit(f"::error::invalid repo {repo!r}: expected 'owner/name' (letters, digits, '.', '_' or '-')")
     return repo
+
+
+def resolve_batch_size(raw: str | None) -> int:
+    """Return the batch size, defaulting to ``DEFAULT_BATCH_SIZE``.
+
+    ``TRAIN_BATCH_SIZE`` is the ONE sizing knob. Anything that is not a positive
+    integer (unset, blank, non-numeric, zero, negative) is reported and falls
+    back to the default rather than failing admission.
+    """
+    if raw is None or not raw.strip():
+        return DEFAULT_BATCH_SIZE
+    try:
+        value = int(raw.strip())
+    except ValueError:
+        print(f"::warning::TRAIN_BATCH_SIZE={raw!r} is not an integer; using the default {DEFAULT_BATCH_SIZE}.")
+        return DEFAULT_BATCH_SIZE
+    if value < 1:
+        print(f"::warning::TRAIN_BATCH_SIZE={value} is not positive; using the default {DEFAULT_BATCH_SIZE}.")
+        return DEFAULT_BATCH_SIZE
+    return value
 
 
 def resolve_within(raw_path: str, bases: Sequence[Path]) -> Path:
@@ -203,6 +247,51 @@ def dropped_within_hour(repo: str, number: int, now: dt.datetime) -> tuple[bool,
     return False, f"last drop was {int(age // 60)}m ago (outside the 1h cooldown)"
 
 
+def _halve_marker_events(repo: str, number: int) -> list[str]:
+    """Return the ``created_at`` of every ``merge-train-halve`` PR comment.
+
+    Raises on a read error so the caller can fail open.
+    """
+    jq_filter = f'.[] | select(.body | contains("{HALVE_MARKER}")) | .created_at'
+    out = _run(
+        [
+            "gh",
+            "api",
+            "--paginate",
+            f"repos/{repo}/issues/{number}/comments?per_page=100",
+            "--jq",
+            jq_filter,
+        ],
+        check=True,
+    )
+    return [s for s in (line.strip() for line in out.splitlines()) if s]
+
+
+def deferred_by_halve(repo: str, number: int, now: dt.datetime) -> tuple[bool, str]:
+    """Return (deferred, note) for the batch-halve one-hour deferral.
+
+    The failure triage posts ``HALVE_MARKER`` on the newer half of a batch that
+    failed twice. While that comment is less than an hour old the PR is deferred,
+    exactly like the hold label, so the older half validates on its own. After the
+    window it is eligible again.
+
+    Fails OPEN (returns False) on any read error: the worst case is a redundant
+    validation, never a stuck PR.
+    """
+    try:
+        stamps = _halve_marker_events(repo, number)
+    except Exception as exc:  # fail open by design
+        return False, f"could not read the PR comments ({exc}); admitting (fail open)"
+    parsed = [t for t in (_parse_ts(s) for s in stamps) if t is not None]
+    if not parsed:
+        return False, "no batch-halve marker on the PR"
+    latest = max(parsed)
+    age = (now - latest).total_seconds()
+    if age < DROP_WINDOW_SECONDS:
+        return True, f"deferred by the previous batch halve {int(age // 60)}m ago (within the 1h window)"
+    return False, f"batch-halve marker is {int(age // 60)}m old (outside the 1h window)"
+
+
 def same_repo_ok(repo: str, number: int) -> tuple[bool, str]:
     with tempfile.NamedTemporaryFile("w", suffix=".json", delete=False) as fh:
         tmp = fh.name
@@ -316,6 +405,10 @@ def evaluate(repo: str, pr: dict, now: dt.datetime) -> tuple[str, str]:
     if dropped:
         return "skip", drop_note
 
+    halved, halve_note = deferred_by_halve(repo, number, now)
+    if halved:
+        return "skip", halve_note
+
     head_sha = detail.get("headRefOid") or ""
     state, ft_detail = fast_tier_state(pr.get("headRefName", ""), head_sha)
     if state == "waiting":
@@ -326,17 +419,39 @@ def evaluate(repo: str, pr: dict, now: dt.datetime) -> tuple[str, str]:
     return "admit", "approved and fast-tier green at head"
 
 
+def compose_manifest(
+    repo: str,
+    eligible: list[dict],
+    waiting: list[dict],
+    skipped: list[dict],
+    batch_size: int = DEFAULT_BATCH_SIZE,
+) -> dict:
+    """Build the train manifest, admitting the oldest ``batch_size`` eligible PRs.
+
+    ``eligible`` is in creation order (the caller sorts open PRs by
+    ``createdAt``), so ``eligible[:batch_size]`` is the oldest eligible approved
+    batch. Any further eligible PR becomes ``waiting`` with a note that it was
+    deferred to the next run, and is counted in ``deferred_count`` so the caller
+    can chain the next run immediately. A deferred PR's original detail is
+    preserved.
+    """
+    admitted = eligible[:batch_size]
+    deferred = [{**record, "detail": f"eligible; waiting for the next run (batch of {batch_size}); was: {record.get('detail', '')}"} for record in eligible[batch_size:]]
+    return {
+        "repo": repo,
+        "admitted": admitted,
+        "waiting": [*waiting, *deferred],
+        "skipped": skipped,
+        "eligible_count": len(eligible),
+        "deferred_count": len(deferred),
+        "batch_size": batch_size,
+    }
+
+
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--out", required=True, help="manifest JSON output path")
     parser.add_argument("--repo", default=os.environ.get("GITHUB_REPOSITORY", ""))
-    parser.add_argument("--target", type=int, default=int(os.environ.get("TRAIN_TARGET", "6")))
-    parser.add_argument("--max", type=int, default=int(os.environ.get("TRAIN_MAX", "8")))
-    parser.add_argument(
-        "--window-minutes",
-        type=int,
-        default=int(os.environ.get("TRAIN_WINDOW_MINUTES", "30")),
-    )
     args = parser.parse_args()
 
     if not args.repo:
@@ -345,10 +460,7 @@ def main() -> int:
     repo = validate_repo(args.repo)
     out_path = resolve_within(args.out, (Path.cwd(), Path(tempfile.gettempdir())))
 
-    cap = max(1, min(args.target, args.max))
     now = _utc_now()
-    opened_at = now
-    closes_at = now + dt.timedelta(minutes=args.window_minutes)
 
     try:
         prs = _gh_json(
@@ -396,24 +508,17 @@ def main() -> int:
             skipped.append(record)
             print(f"  skip   #{number} -- {detail}")
 
-    admitted = eligible[:cap]
-    manifest = {
-        "repo": repo,
-        "cap": cap,
-        "train_target": args.target,
-        "train_max": args.max,
-        "window_minutes": args.window_minutes,
-        "opened_at": opened_at.isoformat(),
-        "closes_at": closes_at.isoformat(),
-        "admitted": admitted,
-        "waiting": waiting,
-        "skipped": skipped,
-        "eligible_count": len(eligible),
-    }
+    batch_size = resolve_batch_size(os.environ.get("TRAIN_BATCH_SIZE"))
+    manifest = compose_manifest(repo, eligible, waiting, skipped, batch_size)
     with out_path.open("w", encoding="utf-8") as fh:
         json.dump(manifest, fh, indent=2)
 
-    print(f"Admitted {len(admitted)} PR(s) of {len(eligible)} eligible (cap {cap}, target {args.target}, max {args.max}, window {args.window_minutes}m); {len(waiting)} waiting, {len(skipped)} skipped.")
+    admitted_numbers = [record["number"] for record in manifest["admitted"]]
+    if admitted_numbers:
+        listed = ", ".join(f"#{number}" for number in admitted_numbers)
+        print(f"Admitted {len(admitted_numbers)} PR(s) ({listed}) of {len(eligible)} eligible (batch size {batch_size}); {manifest['deferred_count']} deferred to the next run, {len(waiting)} waiting, {len(skipped)} skipped.")
+    else:
+        print(f"Admitted no PR of {len(eligible)} eligible (batch size {batch_size}); {len(waiting)} waiting, {len(skipped)} skipped.")
     return 0
 
 

@@ -43,13 +43,20 @@ async function mockUnpublishedSystemMaps(page: Page): Promise<void> {
   })
 }
 
-test.describe('Dashboard', () => {
+test.describe('Dashboard unauthenticated', () => {
+  // FAR-2704: the `smoke` project restores the run's authenticated
+  // storageState, but this test asserts the logged-OUT redirect, so it starts
+  // from an empty session instead. No extra login is performed either way.
+  test.use({ storageState: { cookies: [], origins: [] } })
+
   test('redirects to login when unauthenticated', { tag: '@smoke' }, async ({ page }) => {
     await page.goto('/')
 
     await expect(page).toHaveURL(/\/login/)
   })
+})
 
+test.describe('Dashboard', () => {
   test('displays dashboard heading when authenticated', { tag: "@regression" }, async ({ page, env }) => {
     await loginAsAdmin(page, env)
     await page.reload()

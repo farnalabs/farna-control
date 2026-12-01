@@ -26,6 +26,16 @@ import pytest
 # value (the workflow exports FERNET_KEY, which therefore always wins).
 os.environ.setdefault("FERNET_KEY", "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=")
 
+# FAR-2956: the SCIM 2.0 surface is off by default in production. The feature's
+# own suites (and the routes they drive through the shared FastAPI app) are the
+# proof that the built feature still works, so the pytest process mounts it.
+# Assigned rather than setdefault: the suites CANNOT run with it off, and an
+# operator's ambient ``FARNA_CONTROL_SCIM_ENABLED=false`` must not silently turn
+# the feature tests into 404s. The production default (off) is proven separately
+# in ``tests/architecture/test_scim_feature_switch.py``, which runs a clean
+# interpreter where this conftest is not loaded.
+os.environ["FARNA_CONTROL_SCIM_ENABLED"] = "true"  # nosemgrep: environ-mutation-without-monkeypatch — module-level conftest bootstrap: monkeypatch is unavailable before test collection, and an ambient false must not silently turn the feature suites into 404s
+
 # pydantic.root_model residency guard — WHY this import exists:
 #
 # pytest-cov starts coverage during ``pytest_load_initial_conftests``, BEFORE

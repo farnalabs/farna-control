@@ -54,6 +54,7 @@ from farna.api.mcp_tools._patch_surface import (
     validate_current_auth,
 )
 from farna.api.middleware.sensitive_mask import mask_config_json
+from farna.core import air_gap
 from farna.core.mcp.scope_validator import MCPAuthorizationError
 from farna.core.secrets_backend import (
     CredentialReferenceError,
@@ -740,23 +741,18 @@ async def list_connector_types() -> dict[str, Any]:
         _check_agent_tool_scope("list_connector_types")
 
         # FAR-1772: advertise the hub-BUILDABLE catalogue — the same set
-        # ``GET /api/v1/connectors/types`` offers (FAR-1764, the shared
-        # ``buildable_connector_type_ids()`` helper). The raw ``ConnectorType``
-        # enum also contains the abstract labels ``ci-runner`` / ``custom``
-        # that ``_build_connector`` cannot instantiate, and omits the hub-native
-        # CI-runner ids ``github_actions_ci`` / ``gitlab_ci``.
+        # ``GET /api/v1/connectors/types`` offers. FAR-1784 moved the ordering
+        # AND the air-gap filter into ``farna.core.air_gap`` so both surfaces
+        # call the SAME helper and cannot drift; the raw ``ConnectorType`` enum
+        # still contains the abstract labels ``ci-runner`` / ``custom`` that
+        # ``_build_connector`` cannot instantiate, which the helper omits.
         from farna.connectors.base import (
             CI_RUNNER_CAPABILITIES,
             ConnectorType,
             connector_type_supports_dispatch,
         )
-        from farna.core.connector_hub import buildable_connector_type_ids
 
-        buildable = buildable_connector_type_ids()
-        # Ordering mirrors the REST route: enum declaration order first, then
-        # hub-native/plugin ids alphabetically.
-        ordered: list[str] = [t.value for t in ConnectorType if t.value in buildable]
-        ordered += sorted(buildable - set(ordered))
+        ordered = air_gap.ordered_connector_type_ids()
 
         items: list[dict[str, Any]] = []
         for type_id in ordered:

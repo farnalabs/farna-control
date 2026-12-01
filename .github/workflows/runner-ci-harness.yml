@@ -184,7 +184,7 @@ jobs:
             echo "::warning::unrecognised caller event '${EVENT_NAME}' - running Bundled Runner harness unconditionally (fail open)"
             exit 0
           fi
-          PATHS="backend/src/farna/core/runtime_provider/ backend/src/farna/core/bundled_runner/ backend/src/farna/core/pipeline_engine/executor.py backend/src/farna/core/pipeline_engine/node_runner.py backend/src/farna/core/cron_helpers.py backend/src/farna/core/runner_capacity.py deploy/compose/ backend/tests/docker/test_air_gap_acceptance.py backend/tests/docker/test_bundled_runner_harness.py backend/tests/docker/test_runners_strip_e2e.py backend/tests/docker/test_runner_bundled.py backend/tests/docker/test_watchdog_container.py .github/workflows/runner-ci-harness.yml"
+          PATHS="backend/src/farna/core/runtime_provider/ backend/src/farna/core/bundled_runner/ backend/src/farna/core/pipeline_engine/executor.py backend/src/farna/core/pipeline_engine/node_runner.py backend/src/farna/core/cron_helpers.py backend/src/farna/core/runner_capacity.py deploy/compose/ backend/tests/docker/test_air_gap_acceptance.py backend/tests/docker/test_air_gap_llm_mode.py backend/tests/docker/test_bundled_runner_harness.py backend/tests/docker/test_runners_strip_e2e.py backend/tests/docker/test_runner_bundled.py backend/tests/docker/test_watchdog_container.py .github/workflows/runner-ci-harness.yml"
           # `rc=0; out=$(...)` survives Actions' `bash -e -o pipefail`: a bare
           # `out=$(...)` aborts the step before the failure can be inspected,
           # and swallowing the error into empty output silently SKIPS the
@@ -300,7 +300,7 @@ jobs:
           FARNA_CONTROL_RUNNER_HARNESS_DIND_HOST: "tcp://127.0.0.1:${{ env.DIND_PORT }}"
           FARNA_CONTROL_RUNNER_HARNESS_NETWORK: "runner-ci-workspace"
         run: |
-          uv run --no-build --no-sync pytest tests/docker/test_bundled_runner_harness.py tests/docker/test_runners_strip_e2e.py tests/docker/test_runner_bundled.py tests/docker/test_watchdog_container.py tests/docker/test_air_gap_acceptance.py -m docker --tb=short -q --timeout=600 -W "error::pytest.PytestUnraisableExceptionWarning" --disable-warnings
+          uv run --no-build --no-sync pytest tests/docker/test_bundled_runner_harness.py tests/docker/test_runners_strip_e2e.py tests/docker/test_runner_bundled.py tests/docker/test_watchdog_container.py tests/docker/test_air_gap_acceptance.py tests/docker/test_air_gap_llm_mode.py -m docker --tb=short -q --timeout=600 -W "error::pytest.PytestUnraisableExceptionWarning" --disable-warnings
       - name: Proxy log completeness dump (always)
         if: always() && steps.changed.outputs.changed == 'true'
         shell: bash

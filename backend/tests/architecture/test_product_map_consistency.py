@@ -561,6 +561,7 @@ OWNED_PAGES = {
         "frontend/src/components/shared/PageHeader.vue",
         "frontend/src/components/shared/ErrorAlert.vue",
     ),
+    "/admin/air-gap": "frontend/src/views/AdminAirGapView.vue",
     "/admin/audit": (
         "frontend/src/views/AdminAuditView.vue",
         "frontend/src/components/shared/PageHeader.vue",

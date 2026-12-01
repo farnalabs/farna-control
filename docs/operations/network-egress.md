@@ -35,8 +35,12 @@ This satisfies the "no external DNS calls in default config" requirement.
 | Setting | Default | Egress When Enabled |
 |---|---|---|
 | `FARNA_CONTROL_TELEMETRY_ENABLED` | `false` | When `true`: writes JSON lines to stdout (no network) |
-| `OTEL_EXPORTER_OTLP_ENDPOINT` | not set | When set + telemetry enabled: HTTPS POST to configured endpoint |
+| `FARNA_CONTROL_OTLP_TRACES_ENDPOINT` | not set | When set (with telemetry enabled): OTLP/**HTTP** POST of spans and metrics to that endpoint (default port `4318`, paths `/v1/traces` and `/v1/metrics`). Installs the provider in BOTH the API and the SAQ worker. |
+| `OTEL_EXPORTER_OTLP_ENDPOINT` | not set | Standard OTel spelling of the same HTTP endpoint, used as a fallback |
+| `OTEL_EXPORTER_OTLP_METRICS_ENDPOINT` | not set | Metrics-only endpoint override; defaults to the traces endpoint |
 | OTel test connection (`POST /api/v1/settings/observability/test`) | – | Manual test: HTTPS POST to user-specified endpoint |
+
+> **Protocol:** the shipped exporters are HTTP/protobuf (`opentelemetry-exporter-otlp-proto-http`). An endpoint on port **4317** is OTLP/gRPC and is not a valid value for any of the settings above. Metric label values use the same truncated-hash tenant/pipeline ids as the span attributes.
 
 ✅ **Data residency OK**: Telemetry is off by default. When opted in via `FARNA_CONTROL_TELEMETRY_ENABLED=true` (Settings > Runtime Configuration), only aggregate counters and sanitized error categories are exported, no personal data, pipeline content, API keys, or raw error messages. Organization ids are truncated hashes, not raw identifiers.
 
@@ -124,7 +128,7 @@ No third-party CDNs, analytics scripts, or tracking pixels are loaded.
 
 | Category | Default Egress | User-Configurable Egress |
 |---|---|---|
-| Telemetry (OTel) | None | Yes – when `FARNA_CONTROL_TELEMETRY_ENABLED=true` |
+| Telemetry (OTel) | None | Yes - when `FARNA_CONTROL_TELEMETRY_ENABLED=true` AND an OTLP/HTTP endpoint is set (`FARNA_CONTROL_OTLP_TRACES_ENDPOINT` or `OTEL_EXPORTER_OTLP[_METRICS]_ENDPOINT`) |
 | Connectors | None | Yes – per-connector API config |
 | Webhooks | None | Yes – per-webhook URL config |
 | SSO/OIDC | None | Yes – IdP discovery URL |

@@ -47,7 +47,6 @@ from farna.core.library_service.install import (
     apply_resolved_connector_bindings,
     connector_binding_type_id,
     install_collection,
-    install_library_item,
     remap_template_node_references,
     resolve_connector_types_for_nodes,
     template_declares_triggers,
@@ -975,6 +974,9 @@ def _live_field_template() -> LibraryPrimitive:
                 "target_node_id": "sandbox",
                 "edge_type": "normal",
                 "hitl_review_config": {"label": "Approve", "human_only": True},
+                # A compensation target names another TEMPLATE node ("router");
+                # materialisation must remap it like the edge endpoints.
+                "on_failure_target": "router",
             },
         ],
     }
@@ -1044,6 +1046,7 @@ class TestTemplateGraphFieldCoverage:
         handled = TEMPLATE_GRAPH_EDGE_FIELDS | {"id", "source_node_id", "target_node_id"}
         missing = live - handled
         assert not missing, f"live graph edge field(s) not carried by template materialisation: {sorted(missing)}"
+        assert {"retry", "on_failure_target"} <= TEMPLATE_GRAPH_EDGE_FIELDS
 
     def test_synthesised_fields_are_not_also_copied(self) -> None:
         assert not (TEMPLATE_GRAPH_NODE_FIELDS & _TEMPLATE_SYNTHESISED_NODE_FIELDS)
@@ -1147,6 +1150,10 @@ class TestTemplateGraphFieldPreservation:
         assert conditional.condition_expression == "status == 'ok'"
         gated = next(edge for edge in edges if edge.hitl_review_config)
         assert gated.hitl_review_config == {"label": "Approve", "human_only": True}
+        # The compensation target is a NODE reference: it must point at the
+        # materialised router node, never the template's pre-remap "router" id.
+        assert gated.on_failure_target == router["id"]
+        assert gated.on_failure_target != "router"
 
     async def test_declared_policy_gate_is_stripped_with_a_warning(self) -> None:
         pin = _live_field_template()
@@ -1186,17 +1193,20 @@ def _trigger_template_pin() -> LibraryPrimitive:
     return pin
 
 
-class TestTemplateTriggerLimitation:
-    def test_template_declaring_triggers_is_refused(self) -> None:
-        pin = _live_field_template()
-        pin.content_json["triggers"] = [{"trigger_type": "cron", "cron_expression": "0 * * * *"}]
-        with pytest.raises(CollectionInstallError, match="declares triggers"):
-            _build_bundle_from_pins([pin])
+class TestBundleTriggerCollection:
+    """FAR-2931: a bundle's triggers are COLLECTED for installation, not refused."""
 
-    def test_empty_trigger_list_installs(self) -> None:
+    def test_template_declaring_triggers_is_collected(self) -> None:
+        pin = _live_field_template()
+        pin.content_json["triggers"] = [{"name": "Hourly", "trigger_type": "cron", "cron_expression": "0 * * * *"}]
+        bundle = _build_bundle_from_pins([pin])
+        assert bundle["triggers"] == [{"name": "Hourly", "trigger_type": "cron", "cron_expression": "0 * * * *"}]
+
+    def test_empty_trigger_list_yields_no_declarations(self) -> None:
         pin = _live_field_template()
         pin.content_json["triggers"] = []
         bundle = _build_bundle_from_pins([pin])
+        assert not bundle["triggers"]
         assert bundle["pipeline"]["graph_nodes_json"]
 
     def test_template_declares_triggers_helper(self) -> None:
@@ -1205,67 +1215,34 @@ class TestTemplateTriggerLimitation:
         assert not template_declares_triggers({"triggers": []})
         assert not template_declares_triggers({})
 
-    async def test_install_library_item_refuses_triggers_before_writing(self) -> None:
-        pin = _live_field_template()
-        pin.content_json["triggers"] = [{"trigger_type": "cron", "cron_expression": "0 * * * *"}]
-        session = MagicMock()
-        with (
-            patch.object(install_mod, "_resolve_visible_primitive", new=AsyncMock(return_value=pin)),
-            pytest.raises(CollectionInstallError, match="declares triggers"),
-        ):
-            await install_library_item(session, _ORG_ID, _USER_ID, pin.id)
-        session.add.assert_not_called()
-
     def test_template_declares_triggers_sees_a_nested_bundle(self) -> None:
-        """A workflow export bundle nests its triggers; the guard must see them."""
+        """A workflow export bundle nests its triggers; the collector must see them."""
         assert template_declares_triggers({"bundle": {"triggers": [{"trigger_type": "cron"}]}})
         assert template_declares_triggers({"bundle": {"pipeline": {"triggers": [{"trigger_type": "cron"}]}}})
         assert not template_declares_triggers({"bundle": {"pipeline": {"triggers": []}}})
         assert not template_declares_triggers({"bundle": {"agents": []}})
 
-    async def test_workflow_bundle_declaring_triggers_is_refused_before_writing(self) -> None:
-        """A ``workflow`` whose content is a bundle with triggers never installs."""
+    def test_malformed_trigger_declaration_is_refused(self) -> None:
+        """A truthy non-list ``triggers`` value refuses rather than being ignored."""
+        with pytest.raises(CollectionInstallError, match="malformed shape"):
+            install_mod.collect_trigger_declarations({"triggers": {"trigger_type": "cron"}}, owner="X")
+
+    def test_workflow_bundle_triggers_are_collected(self) -> None:
+        """A ``workflow`` whose content is a bundle carries its triggers into the bundle."""
         workflow = _prim(
             uuid.uuid4(),
             primitive_type="workflow",
             name="Bundled WF",
             slug="bundled-wf",
-            content_json={"bundle": {"pipeline": {"graph_nodes_json": [{"id": "n0", "node_type": "agent"}]}, "triggers": [{"trigger_type": "cron"}]}},
+            content_json={
+                "bundle": {
+                    "pipeline": {"graph_nodes_json": [{"id": "n0", "node_type": "agent"}]},
+                    "triggers": [{"name": "Nightly", "trigger_type": "cron", "cron_expression": "0 2 * * *", "active": False}],
+                }
+            },
         )
-        session = MagicMock()
-        with (
-            patch.object(install_mod, "_resolve_visible_primitive", new=AsyncMock(return_value=workflow)),
-            patch.object(install_mod, "_persist_collection_row", new=AsyncMock()) as persist,
-            pytest.raises(CollectionInstallError, match="declares triggers"),
-        ):
-            await install_library_item(session, _ORG_ID, _USER_ID, workflow.id)
-        persist.assert_not_awaited()
-
-    async def test_install_library_item_refuses_a_nested_trigger_template_pre_write(self) -> None:
-        """A trigger nested in a collection's template pin is refused pre-write."""
-        collection = _collection(manifest_pins=[{"slug": "live-fields", "version": "1.0"}])
-        session = _mock_session(collection=collection, existing_install=None)
-        with (
-            patch.object(install_mod, "_resolve_visible_primitive", new=AsyncMock(return_value=collection)),
-            patch.object(install_mod, "_resolve_manifest_pins", new=AsyncMock(return_value=[_trigger_template_pin()])),
-            patch.object(install_mod, "_persist_collection_row", new=AsyncMock()) as persist,
-            pytest.raises(CollectionInstallError, match="declares triggers"),
-        ):
-            await install_library_item(session, _ORG_ID, _USER_ID, collection.id)
-        persist.assert_not_awaited()
-
-    async def test_install_collection_refuses_a_nested_trigger_template_pre_write(self) -> None:
-        """The collection entry point refuses before ``_persist_collection_row``."""
-        collection = _collection(manifest_pins=[{"slug": "live-fields", "version": "1.0"}])
-        session = _mock_session(collection=collection, existing_install=None)
-        with (
-            patch.object(install_mod, "_resolve_visible_primitive", new=AsyncMock(return_value=collection)),
-            patch.object(install_mod, "_resolve_manifest_pins", new=AsyncMock(return_value=[_trigger_template_pin()])),
-            patch.object(install_mod, "_persist_collection_row", new=AsyncMock()) as persist,
-            pytest.raises(CollectionInstallError, match="declares triggers"),
-        ):
-            await install_collection(session, _ORG_ID, _USER_ID, collection.id)
-        persist.assert_not_awaited()
+        bundle = _build_bundle_from_pins([workflow])
+        assert bundle["triggers"] == [{"name": "Nightly", "trigger_type": "cron", "cron_expression": "0 2 * * *", "active": False}]
 
 
 # ---------------------------------------------------------------------------

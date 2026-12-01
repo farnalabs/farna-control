@@ -165,10 +165,6 @@
       "entry": "docs/product-map/build/dashboard.md",
       "reason": "behaviour text names no test; only code paths (or nothing) are cited"
     },
-    "deployment-drain-10": {
-      "entry": "docs/product-map/infra/deployment-drain.md",
-      "reason": "behaviour text names no test; only code paths (or nothing) are cited"
-    },
     "deployment-drain-11": {
       "entry": "docs/product-map/infra/deployment-drain.md",
       "reason": "behaviour text names no test; only code paths (or nothing) are cited"
@@ -383,26 +379,6 @@
     },
     "evidence-store-11": {
       "entry": "docs/product-map/core/evidence-store.md",
-      "reason": "behaviour text names no test; only code paths (or nothing) are cited"
-    },
-    "feedback-02": {
-      "entry": "docs/product-map/improve/feedback.md",
-      "reason": "behaviour text names no test; only code paths (or nothing) are cited"
-    },
-    "feedback-03": {
-      "entry": "docs/product-map/improve/feedback.md",
-      "reason": "behaviour text names no test; only code paths (or nothing) are cited"
-    },
-    "feedback-04": {
-      "entry": "docs/product-map/improve/feedback.md",
-      "reason": "behaviour text names no test; only code paths (or nothing) are cited"
-    },
-    "feedback-05": {
-      "entry": "docs/product-map/improve/feedback.md",
-      "reason": "behaviour text names no test; only code paths (or nothing) are cited"
-    },
-    "feedback-06": {
-      "entry": "docs/product-map/improve/feedback.md",
       "reason": "behaviour text names no test; only code paths (or nothing) are cited"
     },
     "governance-stack-01": {
@@ -663,14 +639,6 @@
     },
     "mcp-17": {
       "entry": "docs/product-map/configure/mcp.md",
-      "reason": "behaviour text names no test; only code paths (or nothing) are cited"
-    },
-    "mcp-server-registry-02": {
-      "entry": "docs/product-map/configure/mcp-server-registry.md",
-      "reason": "behaviour text names no test; only code paths (or nothing) are cited"
-    },
-    "mcp-server-registry-13": {
-      "entry": "docs/product-map/configure/mcp-server-registry.md",
       "reason": "behaviour text names no test; only code paths (or nothing) are cited"
     },
     "model-backends-08": {
@@ -1053,18 +1021,6 @@
       "entry": "docs/product-map/auth/saml-integration.md",
       "reason": "behaviour text cites a test artefact that does not resolve to a proving test"
     },
-    "schemas-01": {
-      "entry": "docs/product-map/schemas/schemas.md",
-      "reason": "behaviour text cites a test artefact that does not resolve to a proving test"
-    },
-    "schemas-02": {
-      "entry": "docs/product-map/schemas/schemas.md",
-      "reason": "behaviour text cites a test artefact that does not resolve to a proving test"
-    },
-    "schemas-06": {
-      "entry": "docs/product-map/schemas/schemas.md",
-      "reason": "behaviour text cites a test artefact that does not resolve to a proving test"
-    },
     "scim-provisioning-02": {
       "entry": "docs/product-map/auth/scim-provisioning.md",
       "reason": "behaviour text names no test; only code paths (or nothing) are cited"
@@ -1079,54 +1035,6 @@
     },
     "scim-provisioning-08": {
       "entry": "docs/product-map/auth/scim-provisioning.md",
-      "reason": "behaviour text names no test; only code paths (or nothing) are cited"
-    },
-    "secrets-backend-01": {
-      "entry": "docs/product-map/core/secrets-backend.md",
-      "reason": "behaviour text names no test; only code paths (or nothing) are cited"
-    },
-    "secrets-backend-02": {
-      "entry": "docs/product-map/core/secrets-backend.md",
-      "reason": "behaviour text names no test; only code paths (or nothing) are cited"
-    },
-    "secrets-backend-03": {
-      "entry": "docs/product-map/core/secrets-backend.md",
-      "reason": "behaviour text names no test; only code paths (or nothing) are cited"
-    },
-    "secrets-backend-04": {
-      "entry": "docs/product-map/core/secrets-backend.md",
-      "reason": "behaviour text names no test; only code paths (or nothing) are cited"
-    },
-    "secrets-backend-05": {
-      "entry": "docs/product-map/core/secrets-backend.md",
-      "reason": "behaviour text names no test; only code paths (or nothing) are cited"
-    },
-    "secrets-backend-06": {
-      "entry": "docs/product-map/core/secrets-backend.md",
-      "reason": "behaviour text names no test; only code paths (or nothing) are cited"
-    },
-    "secrets-backend-07": {
-      "entry": "docs/product-map/core/secrets-backend.md",
-      "reason": "behaviour text names no test; only code paths (or nothing) are cited"
-    },
-    "secrets-backend-08": {
-      "entry": "docs/product-map/core/secrets-backend.md",
-      "reason": "behaviour text names no test; only code paths (or nothing) are cited"
-    },
-    "secrets-backend-09": {
-      "entry": "docs/product-map/core/secrets-backend.md",
-      "reason": "behaviour text names no test; only code paths (or nothing) are cited"
-    },
-    "secrets-backend-10": {
-      "entry": "docs/product-map/core/secrets-backend.md",
-      "reason": "behaviour text names no test; only code paths (or nothing) are cited"
-    },
-    "secrets-backend-11": {
-      "entry": "docs/product-map/core/secrets-backend.md",
-      "reason": "behaviour text names no test; only code paths (or nothing) are cited"
-    },
-    "secrets-backend-12": {
-      "entry": "docs/product-map/core/secrets-backend.md",
       "reason": "behaviour text names no test; only code paths (or nothing) are cited"
     },
     "snapshot-versioning-01": {
@@ -1703,6 +1611,12 @@
     "variants-10"
   ],
   "id_fingerprints": {
+    "air-gap-ui-01": "0a05b103e3e44c96",
+    "air-gap-ui-02": "8fae7f3c11047384",
+    "air-gap-ui-03": "1f169c4e0eb8f70a",
+    "air-gap-ui-04": "c6bdd00bef173a8b",
+    "air-gap-ui-05": "4e05733e2a353058",
+    "air-gap-ui-06": "f979684c0a77120b",
     "analytics-01": "1da435d8c2ed5102",
     "analytics-02": "ad2a55e49f0c0395",
     "analytics-03": "ebcf7a5cc5fc8efe",
@@ -1755,10 +1669,11 @@
     "assistant-05": "5d0ae3d5855f46ec",
     "assistant-06": "36887c4fa7cd5b94",
     "assistant-07": "3024087f35c19fbb",
-    "assistant-08": "7a5b983854740c86",
+    "assistant-08": "ff03a25ad6b0fda6",
     "assistant-09": "7eb1db6464418fc8",
     "assistant-10": "84c78bf6ea16c1ad",
     "assistant-11": "1baae6c3d757b51f",
+    "assistant-12": "ef3de165ea983622",
     "audit-trail-01": "609a4cda77395054",
     "audit-trail-02": "d58d3f9f1f4fbbcf",
     "audit-trail-03": "a2c512237208dfc2",
@@ -1792,7 +1707,7 @@
     "backup-restore-01": "504b13275e9cad64",
     "backup-restore-02": "f52503affbca3545",
     "backup-restore-03": "fdaaa68e3334f44a",
-    "backup-restore-04": "03714be681eba6ea",
+    "backup-restore-04": "819c63dd2fb4fc60",
     "backup-restore-05": "87faa646c6ddb2cb",
     "backup-restore-06": "ac28a5ac33b851ae",
     "backup-restore-07": "47aeab2fc01dcc3f",
@@ -1900,7 +1815,7 @@
     "deployment-drain-07": "431976757673be85",
     "deployment-drain-08": "1991295d5c2ef620",
     "deployment-drain-09": "5fe98a26c5eab7d1",
-    "deployment-drain-10": "7cc8c117139077f5",
+    "deployment-drain-10": "d1745b6b36b2277f",
     "deployment-drain-11": "633e21cc8dabd583",
     "determination-01": "9a0bef87f79bfa01",
     "determination-02": "6489a8a6414ee0d5",
@@ -2452,7 +2367,7 @@
     "schemas-08": "8f225eaf16a3eac5",
     "schemas-09": "b2df93aefdba7cd7",
     "schemas-10": "b06f1cdcac966169",
-    "scim-provisioning-01": "daa638553f2c1fd0",
+    "scim-provisioning-01": "59ad2fff5befc255",
     "scim-provisioning-02": "2a2ef1b77fe68c8d",
     "scim-provisioning-03": "077a1d3866c23585",
     "scim-provisioning-04": "91ca13bc051feab7",

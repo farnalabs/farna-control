@@ -70,6 +70,7 @@ const routeConfigMap: Record<string, { icon: string; labelKey: string }> = {
   'settings-guardrails': { icon: 'ShieldAlert', labelKey: 'components.SidebarNav.item_settings_guardrails' },
   'admin-users': { icon: 'UserCircle', labelKey: 'components.SidebarNav.item_users' },
   'admin-org': { icon: 'Building', labelKey: 'components.SidebarNav.item_org_settings' },
+  'admin-air-gap': { icon: 'Shield', labelKey: 'components.SidebarNav.item_air_gap' },
   'admin-audit': { icon: 'FileText', labelKey: 'components.SidebarNav.item_audit_log' },
   'admin-trigger-events': { icon: 'History', labelKey: 'components.SidebarNav.item_trigger_event_log' },
   'admin-costs': { icon: 'DollarSign', labelKey: 'components.SidebarNav.item_costs' },

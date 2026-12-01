@@ -164,7 +164,7 @@
                   :key="role"
                   :for="`adminassistantview-role-${role}`"
                   class="flex items-center gap-2 text-sm cursor-pointer"
-                  v-tooltip.top="role === 'admin' ? $t('views.AdminAssistantView.full_access_to_all_settings_and_assistant_configuration') : role === 'operator' ? $t('views.AdminAssistantView.can_create_and_manage_pipelines_use_assistant') : role === 'runner' ? $t('views.AdminAssistantView.can_execute_pipeline_runs_use_assistant') : $t('views.AdminAssistantView.readonly_access_can_view_but_not_edit_use_assistant')"
+                  v-tooltip.top="role === 'admin' ? $t('views.AdminAssistantView.full_access_to_all_settings_and_assistant_configuration') : role === 'operator' ? $t('views.AdminAssistantView.can_create_and_manage_pipelines_use_assistant') : $t('views.AdminAssistantView.can_execute_pipeline_runs_use_assistant')"
                 >
                     <Checkbox
                       bare
@@ -640,7 +640,8 @@ const providerStatus = ref<ProviderStatus[]>([])
 const customProviderStatus = ref<ProviderStatus[]>([])
 const providersLoading = ref(true)
 
-const orgRoles = ['admin', 'operator', 'runner', 'viewer']
+// Using the assistant needs the runner role, so viewer is not offered.
+const orgRoles = ['admin', 'operator', 'runner']
 
 // Access list
 const accessList = reactive({

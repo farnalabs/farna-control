@@ -1,0 +1,36 @@
+# Prometheus scrape configuration for the bundled local observability stack.
+#
+# FAR-2704: the dashboards and SLO rules query the metric names the OTel
+# collector's Prometheus exporter serves, so Prometheus must actually scrape
+# `otel-collector:8889`. Without this job the stack provisions dashboards over
+# an empty database and every panel reads "No data" - indistinguishable from a
+# healthy system with nothing to report.
+#
+# Wired in docker-compose.local.yml:
+#   prometheus.volumes: ./configs/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+#
+# Namespace transform (see configs/otel-collector.yml): the collector sets NO
+# `namespace`, so the exported series names are the instrument names verbatim
+# (`modulo_runs_total`, `modulo_pipeline_duration_seconds_bucket`, ...).
+
+global:
+  scrape_interval: 15s
+  evaluation_interval: 15s
+
+scrape_configs:
+  - job_name: otel-collector
+    # The collector's prometheus exporter serves all registered metrics here.
+    # On the compose network this is the `otel-collector` service; the port is
+    # internal to the network (only 4317 is published to the host).
+    static_configs:
+      - targets: ["otel-collector:8889"]
+        labels:
+          # Keep the signal source explicit so a future job cannot shadow it.
+          scrape_source: otel-collector
+    metrics_path: /metrics
+
+  # Prometheus scraping itself keeps `up` and its own process metrics available
+  # for a "is the scraper alive" check.
+  - job_name: prometheus
+    static_configs:
+      - targets: ["localhost:9090"]

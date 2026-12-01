@@ -1495,6 +1495,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/admin/air-gap/readiness": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Air Gap Readiness
+         * @description Report per-category in-perimeter availability for this instance.
+         */
+        get: operations["get_air_gap_readiness_api_v1_admin_air_gap_readiness_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/auth/login": {
         parameters: {
             query?: never;
@@ -5717,6 +5737,46 @@ export interface paths {
          *     failure, 429 on flood rejection.
          */
         post: operations["receive_webhook_api_v1_triggers__trigger_id__webhook_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/triggers/{trigger_id}/tracker/{provider}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Receive Tracker Event
+         * @description Receive a Linear, Jira or GitHub Issues tracker event and start a run.
+         *
+         *     The trigger is a ``webhook`` trigger whose ``config_json`` declares a
+         *     ``tracker_provider`` (``linear`` / ``jira`` / ``github``) and an
+         *     ``hmac_secret`` holding the provider's webhook signing secret (or a shared
+         *     secret for the Farna Control scheme). The provider in the path must match
+         *     the trigger's configured provider.
+         *
+         *     The event is mapped to a canonical ticket id and work-item ref, the
+         *     provider delivery id is deduplicated (a replayed delivery answers
+         *     ``duplicate`` and does not run twice), and a run is created carrying the
+         *     ticket id as its input contract plus the provider event (``tracker_event``).
+         *     An unauthenticated, unparseable or non-actionable event is refused with its
+         *     reason recorded on the trigger event log.
+         *
+         *     Optional ``config_json`` keys: ``tracker_actions`` (an actionable-action
+         *     allowlist), ``tracker_states`` (an issue-state allowlist, e.g. a "ready"
+         *     state), and ``tracker_mapping`` (per-field dotted-path overrides).
+         *
+         *     Returns 202 on accept, duplicate and paused; 400 on an unparseable or
+         *     non-actionable event; 401 on an authentication failure.
+         */
+        post: operations["receive_tracker_event_api_v1_triggers__trigger_id__tracker__provider__post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -10426,99 +10486,6 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/scim/v2/ServiceProviderConfig": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /** Get Service Provider Config */
-        get: operations["get_service_provider_config_scim_v2_ServiceProviderConfig_get"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/scim/v2/Users": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /** List Users */
-        get: operations["list_users_scim_v2_Users_get"];
-        put?: never;
-        /** Create User */
-        post: operations["create_user_scim_v2_Users_post"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/scim/v2/Users/{user_id}": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /** Get User */
-        get: operations["get_user_scim_v2_Users__user_id__get"];
-        /** Replace User */
-        put: operations["replace_user_scim_v2_Users__user_id__put"];
-        post?: never;
-        /** Delete User */
-        delete: operations["delete_user_scim_v2_Users__user_id__delete"];
-        options?: never;
-        head?: never;
-        /** Patch User */
-        patch: operations["patch_user_scim_v2_Users__user_id__patch"];
-        trace?: never;
-    };
-    "/scim/v2/Groups": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /** List Groups */
-        get: operations["list_groups_scim_v2_Groups_get"];
-        put?: never;
-        /** Create Group */
-        post: operations["create_group_scim_v2_Groups_post"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/scim/v2/Groups/{group_id}": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /** Get Group */
-        get: operations["get_group_scim_v2_Groups__group_id__get"];
-        /** Replace Group */
-        put: operations["replace_group_scim_v2_Groups__group_id__put"];
-        post?: never;
-        /** Delete Group */
-        delete: operations["delete_group_scim_v2_Groups__group_id__delete"];
-        options?: never;
-        head?: never;
-        /** Patch Group */
-        patch: operations["patch_group_scim_v2_Groups__group_id__patch"];
-        trace?: never;
-    };
     "/api/v1/templates": {
         parameters: {
             query?: never;
@@ -11955,6 +11922,29 @@ export interface components {
             output_schema_id?: string | null;
             /** Output Schema Version */
             output_schema_version?: string | null;
+        };
+        /**
+         * AirGapCategoryReadiness
+         * @description One registration category's curated in-perimeter availability.
+         */
+        AirGapCategoryReadiness: {
+            /** Category */
+            category: string;
+            /** Available */
+            available?: string[];
+            /** Gap */
+            gap?: string | null;
+        };
+        /** AirGapReadinessResponse */
+        AirGapReadinessResponse: {
+            /** Enabled */
+            enabled: boolean;
+            /** Categories */
+            categories?: components["schemas"]["AirGapCategoryReadiness"][];
+            /** Known Gaps */
+            known_gaps?: {
+                [key: string]: string;
+            };
         };
         /** AnalyseBundleRequest */
         AnalyseBundleRequest: {
@@ -18956,6 +18946,18 @@ export interface components {
              */
             condition_expression?: string | null;
             /**
+             * Retry
+             * @description Transition-edge retry block (max_attempts/backoff/on); re-executes the source node on the configured events.
+             */
+            retry?: {
+                [key: string]: unknown;
+            } | null;
+            /**
+             * On Failure Target
+             * @description Node id of the compensation node a failure of this edge's source routes to.
+             */
+            on_failure_target?: string | null;
+            /**
              * Source Port
              * @description Output port on the source node this edge originates from.
              * @default out
@@ -22114,101 +22116,6 @@ export interface components {
              */
             updated_at: string;
         };
-        /** ScimEmail */
-        ScimEmail: {
-            /** Value */
-            value: string;
-            /**
-             * Type
-             * @default work
-             */
-            type: string;
-            /**
-             * Primary
-             * @default false
-             */
-            primary: boolean;
-        };
-        /** ScimGroupRequest */
-        ScimGroupRequest: {
-            /** Schemas */
-            schemas: string[];
-            /** Displayname */
-            displayName: string;
-            /** Members */
-            members?: components["schemas"]["ScimMemberRef"][];
-            /** Externalid */
-            externalId?: string | null;
-        };
-        /** ScimListResponse */
-        ScimListResponse: {
-            /** Schemas */
-            schemas: string[];
-            /** Totalresults */
-            totalResults: number;
-            /** Itemsperpage */
-            itemsPerPage: number;
-            /** Startindex */
-            startIndex: number;
-            /** Resources */
-            Resources: {
-                [key: string]: unknown;
-            }[];
-        };
-        /** ScimMemberRef */
-        ScimMemberRef: {
-            /** Value */
-            value: string;
-            /**
-             * Type
-             * @default User
-             */
-            type: string;
-            /** $Ref */
-            $ref?: string | null;
-        };
-        /** ScimName */
-        ScimName: {
-            /** Formatted */
-            formatted?: string | null;
-            /** Givenname */
-            givenName?: string | null;
-            /** Familyname */
-            familyName?: string | null;
-        };
-        /** ScimPatchOperation */
-        ScimPatchOperation: {
-            /** Op */
-            op: string;
-            /** Path */
-            path?: string | null;
-            /** Value */
-            value?: unknown;
-        };
-        /** ScimPatchRequest */
-        ScimPatchRequest: {
-            /** Schemas */
-            schemas: string[];
-            /** Operations */
-            Operations?: components["schemas"]["ScimPatchOperation"][];
-        };
-        /** ScimUserRequest */
-        ScimUserRequest: {
-            /** Schemas */
-            schemas: string[];
-            /** Username */
-            userName: string;
-            name?: components["schemas"]["ScimName"] | null;
-            /** Emails */
-            emails?: components["schemas"]["ScimEmail"][];
-            /**
-             * Active
-             * @default true
-             */
-            active: boolean;
-            /** Externalid */
-            externalId?: string | null;
-        };
         /**
          * SeamCoverageProvenance
          * @description The ADR-042 provenance classes, bound to the canonical constants.
@@ -24096,6 +24003,20 @@ export interface components {
         ToggleFlagRequest: {
             /** Enabled */
             enabled: boolean;
+        };
+        /**
+         * TrackerIntakeResponse
+         * @description Outcome of a tracker event intake.
+         *
+         *     ``run_id`` is set only when a run was created (``status="accepted"``). A
+         *     replayed delivery answers ``status="duplicate"`` with no run, and a paused
+         *     org answers ``status="paused"`` with no run.
+         */
+        TrackerIntakeResponse: {
+            /** Run Id */
+            run_id?: string | null;
+            /** Status */
+            status: string;
         };
         /** TransparencyResponse */
         TransparencyResponse: {
@@ -28662,6 +28583,37 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["OrgFeatureFlagItem"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProblemDetail"];
+                };
+            };
+        };
+    };
+    get_air_gap_readiness_api_v1_admin_air_gap_readiness_get: {
+        parameters: {
+            query?: {
+                _fresh?: boolean;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AirGapReadinessResponse"];
                 };
             };
             /** @description Validation Error */
@@ -37193,6 +37145,94 @@ export interface operations {
             };
             /** @description Not Found */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Too Many Requests */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Not Implemented */
+            501: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    receive_tracker_event_api_v1_triggers__trigger_id__tracker__provider__post: {
+        parameters: {
+            query?: {
+                _fresh?: boolean;
+            };
+            header?: never;
+            path: {
+                trigger_id: string;
+                provider: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TrackerIntakeResponse"];
+                };
+            };
+            /** @description Unparseable or non-actionable tracker event */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Tracker signature or secret verification failed */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Pipeline not runnable */
+            409: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -47578,469 +47618,6 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["PluginHealth"];
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ProblemDetail"];
-                };
-            };
-        };
-    };
-    get_service_provider_config_scim_v2_ServiceProviderConfig_get: {
-        parameters: {
-            query?: {
-                _fresh?: boolean;
-            };
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    };
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ProblemDetail"];
-                };
-            };
-        };
-    };
-    list_users_scim_v2_Users_get: {
-        parameters: {
-            query?: {
-                filter?: string | null;
-                startIndex?: number;
-                count?: number;
-                _fresh?: boolean;
-            };
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ScimListResponse"];
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ProblemDetail"];
-                };
-            };
-        };
-    };
-    create_user_scim_v2_Users_post: {
-        parameters: {
-            query?: {
-                _fresh?: boolean;
-            };
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["ScimUserRequest"];
-            };
-        };
-        responses: {
-            /** @description Successful Response */
-            201: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    };
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ProblemDetail"];
-                };
-            };
-        };
-    };
-    get_user_scim_v2_Users__user_id__get: {
-        parameters: {
-            query?: {
-                _fresh?: boolean;
-            };
-            header?: never;
-            path: {
-                user_id: string;
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    };
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ProblemDetail"];
-                };
-            };
-        };
-    };
-    replace_user_scim_v2_Users__user_id__put: {
-        parameters: {
-            query?: {
-                _fresh?: boolean;
-            };
-            header?: never;
-            path: {
-                user_id: string;
-            };
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["ScimUserRequest"];
-            };
-        };
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    };
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ProblemDetail"];
-                };
-            };
-        };
-    };
-    delete_user_scim_v2_Users__user_id__delete: {
-        parameters: {
-            query?: {
-                _fresh?: boolean;
-            };
-            header?: never;
-            path: {
-                user_id: string;
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            204: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content?: never;
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ProblemDetail"];
-                };
-            };
-        };
-    };
-    patch_user_scim_v2_Users__user_id__patch: {
-        parameters: {
-            query?: {
-                _fresh?: boolean;
-            };
-            header?: never;
-            path: {
-                user_id: string;
-            };
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["ScimPatchRequest"];
-            };
-        };
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    };
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ProblemDetail"];
-                };
-            };
-        };
-    };
-    list_groups_scim_v2_Groups_get: {
-        parameters: {
-            query?: {
-                filter?: string | null;
-                startIndex?: number;
-                count?: number;
-                _fresh?: boolean;
-            };
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ScimListResponse"];
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ProblemDetail"];
-                };
-            };
-        };
-    };
-    create_group_scim_v2_Groups_post: {
-        parameters: {
-            query?: {
-                _fresh?: boolean;
-            };
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["ScimGroupRequest"];
-            };
-        };
-        responses: {
-            /** @description Successful Response */
-            201: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    };
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ProblemDetail"];
-                };
-            };
-        };
-    };
-    get_group_scim_v2_Groups__group_id__get: {
-        parameters: {
-            query?: {
-                _fresh?: boolean;
-            };
-            header?: never;
-            path: {
-                group_id: string;
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    };
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ProblemDetail"];
-                };
-            };
-        };
-    };
-    replace_group_scim_v2_Groups__group_id__put: {
-        parameters: {
-            query?: {
-                _fresh?: boolean;
-            };
-            header?: never;
-            path: {
-                group_id: string;
-            };
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["ScimGroupRequest"];
-            };
-        };
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    };
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ProblemDetail"];
-                };
-            };
-        };
-    };
-    delete_group_scim_v2_Groups__group_id__delete: {
-        parameters: {
-            query?: {
-                _fresh?: boolean;
-            };
-            header?: never;
-            path: {
-                group_id: string;
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            204: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content?: never;
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ProblemDetail"];
-                };
-            };
-        };
-    };
-    patch_group_scim_v2_Groups__group_id__patch: {
-        parameters: {
-            query?: {
-                _fresh?: boolean;
-            };
-            header?: never;
-            path: {
-                group_id: string;
-            };
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["ScimPatchRequest"];
-            };
-        };
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    };
                 };
             };
             /** @description Validation Error */

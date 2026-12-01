@@ -1,7 +1,13 @@
 <template>
   <div class="page-narrow">
-    <PageHeader :title="$t('views.OnboardingWizard.sdlc_onboarding')" :subtitle="$t('views.OnboardingWizard.guided_setup_wizard_mdash_connect_tools_infer_schemas_browse')" />
+    <PageHeader
+      :title="$t('views.OnboardingWizard.sdlc_onboarding')"
+      :subtitle="firstRunActive
+        ? $t('views.OnboardingWizard.first_run_page_subtitle')
+        : $t('views.OnboardingWizard.guided_setup_wizard_mdash_connect_tools_infer_schemas_browse')"
+    />
 
+    <template v-if="!firstRunActive">
     <div class="flex items-center justify-center gap-0">
       <template v-for="(_, i) in steps" :key="i">
         <div class="flex items-center">
@@ -38,6 +44,12 @@
             <span><strong>{{ s.title }}:</strong> {{ s.subtitle }}</span>
           </li>
         </ul>
+        <div class="mx-auto max-w-md space-y-2 pt-2">
+          <Button class="w-full" data-testid="onboarding-wizard-start-first-run" @click="enterFirstRun">
+            {{ $t('views.OnboardingWizard.first_run_cta') }}
+          </Button>
+          <p class="text-xs text-muted-foreground">{{ $t('views.OnboardingWizard.first_run_cta_hint') }}</p>
+        </div>
       </div>
 
       <!-- Step 1: Connect Tools -->
@@ -109,7 +121,7 @@
         </div>
         <ErrorAlert v-if="inferError" :message="inferError" :on-retry="inferSchema" />
 
-        <div v-if="wizardState.draftSchema" class="rounded-lg border bg-card p-4">
+        <DataCard v-if="wizardState.draftSchema">
           <h3 class="mb-3 text-sm font-semibold">{{ $t('views.OnboardingWizard.draft_label') }}: {{ wizardState.draftSchema.name }}</h3>
           <p v-if="wizardState.draftSchema.description" class="mb-3 text-xs text-muted-foreground">{{ wizardState.draftSchema.description }}</p>
           <div v-if="wizardState.draftSchema.fields.length > 0" class="table-wrapper">
@@ -137,7 +149,7 @@
             </table>
           </div>
           <p v-else class="text-sm text-muted-foreground">{{ $t('views.SchemaInferenceView.no_fields_inferred') }}</p>
-        </div>
+        </DataCard>
       </div>
 
       <!-- Step 3: Review Schemas -->
@@ -500,17 +512,41 @@
         </Button>
       </div>
     </div>
+    </template>
+
+    <!-- FAR-2842: first-run fast path. Pre-selected outcome, model backend only. -->
+    <FirstRunFastPath
+      v-else
+      :model-backend-check="modelBackendCheck"
+      :model-backend-error="modelBackendError"
+      :phase="firstRunPhase"
+      v-model:spec="firstRunSpec"
+      :readiness="firstRunReadiness"
+      :readiness-runnable="firstRunReadinessRunnable"
+      :run-id="firstRunRunId"
+      :run-record="firstRunRunRecord"
+      :run-io="firstRunIo"
+      :starting="firstRunStarting"
+      :missing-workflow="firstRunMissingWorkflow"
+      :error="firstRunError"
+      @run="runFirstRun"
+      @check-backend="checkModelBackend"
+      @exit-full-setup="exitFirstRunToFullSetup"
+      @exit-library="exitFirstRunToLibrary"
+    />
   </div>
 </template>
 
 <script setup lang="ts">
-import { ref, reactive, computed, onMounted, watch } from 'vue'
+import { ref, reactive, computed, onMounted, onBeforeUnmount, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { Check, ChartLine, Layers } from '@lucide/vue'
 import { api } from '../lib/api/client'
 import type { components } from '../lib/api/client'
 import PageHeader from '../components/shared/PageHeader.vue'
 import BaseCard from '../components/ui/BaseCard.vue'
+import DataCard from '../components/ui/DataCard.vue'
+import FirstRunFastPath from '../components/onboarding/FirstRunFastPath.vue'
 import EmptyState from '../components/shared/EmptyState.vue'
 import SkeletonBlock from '../components/shared/SkeletonBlock.vue'
 import ErrorAlert from '../components/shared/ErrorAlert.vue'
@@ -518,6 +554,7 @@ import Notice from '../components/shared/Notice.vue'
 import { formatApiError } from '../lib/api/formatError'
 import { useProductAnalytics } from '../composables/useProductAnalytics'
 import { ANALYTICS_EVENTS } from '../composables/productAnalyticsEvents'
+import { useFirstRun } from '../composables/useFirstRun'
 import Button from '../components/ui/Button.vue'
 import Field from '../components/ui/Field.vue'
 import Input from '../components/ui/Input.vue'
@@ -549,6 +586,32 @@ const steps = computed(() => [
 const currentStep = ref(0)
 
 const { track } = useProductAnalytics()
+
+// FAR-2842: the first-run fast path. A pre-selected outcome (run an agent on a
+// spec with the no-connector Simplest Workflow) that needs only a model
+// backend. It is a distinct surface rendered in place of the step wizard, so a
+// new user can reach a real completed run without a connector or a schema while
+// the full wizard stays one click away.
+const {
+  modelBackendCheck,
+  modelBackendError,
+  phase: firstRunPhase,
+  error: firstRunError,
+  missingWorkflow: firstRunMissingWorkflow,
+  spec: firstRunSpec,
+  readiness: firstRunReadiness,
+  readinessRunnable: firstRunReadinessRunnable,
+  runId: firstRunRunId,
+  runRecord: firstRunRunRecord,
+  runResult: firstRunIo,
+  starting: firstRunStarting,
+  checkModelBackend,
+  startFirstRun,
+  reset: resetFirstRun,
+  dispose: disposeFirstRun,
+} = useFirstRun()
+
+const firstRunActive = ref(false)
 
 const wizardState = reactive({
   connectorId: '',
@@ -897,6 +960,27 @@ async function runPipeline() {
   }
 }
 
+function enterFirstRun() {
+  firstRunActive.value = true
+  void checkModelBackend()
+}
+
+function runFirstRun() {
+  void startFirstRun(firstRunSpec.value)
+}
+
+function exitFirstRunToFullSetup() {
+  firstRunActive.value = false
+  resetFirstRun()
+  currentStep.value = 1
+}
+
+function exitFirstRunToLibrary() {
+  firstRunActive.value = false
+  resetFirstRun()
+  currentStep.value = 4
+}
+
 function nextStep() {
   if (currentStep.value < steps.value.length - 1) {
     currentStep.value++
@@ -988,5 +1072,9 @@ watch(currentStep, (step) => {
 
 onMounted(() => {
   void loadConnectors()
+})
+
+onBeforeUnmount(() => {
+  disposeFirstRun()
 })
 </script>

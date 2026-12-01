@@ -207,6 +207,10 @@ kill_timeout = 180
 
 [env]
   FARNA_CONTROL_DB = "postgres"
+  # FAR-2704: OTLP traces collector endpoint. Deliberately EMPTY (unset) in the
+  # shipped config. Trace export is opt-in per instance: set this to a collector
+  # URL to enable it, or leave it empty and no OTLP exporter is ever created.
+  FARNA_CONTROL_OTLP_TRACES_ENDPOINT = ""
   # Deployment environment name stamped on every operator alert email (FAR-1495).
   FARNA_CONTROL_ENV = "production"
   # Operator-alert environment allowlist: only these FARNA_CONTROL_ENVs may send
