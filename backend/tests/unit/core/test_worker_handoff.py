@@ -446,9 +446,31 @@ def test_base_worker_settings_installs_shutdown_handoff_hook(
     )
     monkeypatch.setattr(sw, "_build_queue", lambda _name: MagicMock())
     settings = sw._base_worker_settings("runs", [])
-    assert settings["shutdown"] is sw._shutdown_handoff_hook
+    # FAR-2704 wraps the handoff in ``_shutdown_hooks`` so the worker shutdown
+    # also flushes the OTel providers; the settings must carry that wrapper.
+    assert settings["shutdown"] is sw._shutdown_hooks
     # The hook is an async function — SAQ awaits lifecycle callbacks.
+    assert asyncio.iscoroutinefunction(sw._shutdown_hooks)
     assert asyncio.iscoroutinefunction(sw._shutdown_handoff_hook)
+
+
+async def test_shutdown_hooks_wrapper_runs_handoff_and_flushes_otel(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The shutdown wrapper must still run the handback AND flush OTel (FAR-2704)."""
+    import farna.otel_bridge
+
+    calls: list[str] = []
+
+    async def _handoff(_ctx: object) -> None:
+        calls.append("handoff")
+
+    monkeypatch.setattr(sw, "_shutdown_handoff_hook", _handoff)
+    monkeypatch.setattr(farna.otel_bridge, "shutdown_otel", lambda: calls.append("otel"))
+
+    await sw._shutdown_hooks({})
+
+    assert calls == ["handoff", "otel"]
 
 
 async def test_shutdown_handoff_hook_swallows_errors(monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture) -> None:
