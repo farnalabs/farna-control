@@ -484,6 +484,72 @@ function pathVerdict(path) {
 }
 
 /**
+ * The synthetic same-origin base used only to resolve relative hrefs and to
+ * compare origins when a caller supplies no real base URL. `.invalid` is a
+ * reserved TLD that never resolves, so this placeholder is never fetched.
+ */
+const PLACEHOLDER_ORIGIN = 'https://explorer.invalid'
+
+/**
+ * Resolve a caller's base URL to an origin, or null when it is empty/invalid.
+ * The placeholder base keeps a relative `baseUrl` parseable without a real host.
+ */
+function resolveOrigin(baseUrl) {
+  try {
+    return new URL(String(baseUrl || ''), PLACEHOLDER_ORIGIN).origin
+  } catch {
+    return null
+  }
+}
+
+/**
+ * Resolve one raw nav href to a same-origin path, or null when it is not a
+ * crawlable same-origin path. Protocol-relative `//host/x` and backslash
+ * escapes are dropped even though they begin with `/`.
+ */
+function crawlPathForHref(raw, origin) {
+  if (typeof raw !== 'string') return null
+  const href = raw.trim()
+  if (!href.startsWith('/') || href.includes('\\')) return null
+  let url
+  try {
+    url = new URL(href, origin ? `${origin}/` : `${PLACEHOLDER_ORIGIN}/`)
+  } catch {
+    return null
+  }
+  if (origin !== null && url.origin !== origin) return null
+  const path = stripTrailingSlash(url.pathname)
+  if (!path.startsWith('/')) return null
+  return path
+}
+
+/**
+ * Resolve a raw href to its canonical crawl candidate, rejecting the API
+ * namespace up front. Returns null when the href is not crawlable.
+ */
+function crawlCandidateForHref(raw, origin) {
+  const path = crawlPathForHref(raw, origin)
+  if (path === null) return null
+  const canonical = canonicalPath(path)
+  if (canonical.startsWith('/api/')) return null
+  return { path, key: stripTrailingSlash(canonical) }
+}
+
+function isExcludedPath(key, excluded) {
+  return excluded.some((base) => (base === '/' ? key === '/' : key === base || key.startsWith(`${base}/`)))
+}
+
+function verdictBlocksDiscovery(verdict = {}) {
+  return Boolean(verdict.marker || verdict.hrefReason || verdict.mutationGetReason)
+}
+
+function excludedPathPrefixes(excludePaths) {
+  return (excludePaths || [])
+    .filter((entry) => typeof entry === 'string' && entry)
+    .map((entry) => stripTrailingSlash(canonicalPath(entry)))
+}
+
+/**
  * Turn the shell's raw nav hrefs into crawlable routes.
  *
  * Kept pure (the policy is injected) so the proof pins every rejection without
@@ -497,40 +563,18 @@ export function normaliseDiscoveredRoutes(
   hrefs,
   { baseUrl = '', excludePaths = [], limit = MAX_DISCOVERED_ROUTES, checkPath = pathVerdict } = {},
 ) {
-  let origin = null
-  try {
-    origin = new URL(String(baseUrl || ''), 'http://explorer.invalid').origin
-  } catch {
-    origin = null
-  }
-  const excluded = (excludePaths || [])
-    .filter((entry) => typeof entry === 'string' && entry)
-    .map((entry) => stripTrailingSlash(canonicalPath(entry)))
-  const isExcluded = (key) => excluded.some((base) => (base === '/' ? key === '/' : key === base || key.startsWith(`${base}/`)))
+  const origin = resolveOrigin(baseUrl)
+  const excluded = excludedPathPrefixes(excludePaths)
   const seen = new Set()
   const routes = []
   for (const raw of hrefs || []) {
-    if (typeof raw !== 'string') continue
-    const href = raw.trim()
-    if (!href.startsWith('/')) continue
-    if (href.includes('\\')) continue
-    let url
-    try {
-      url = new URL(href, origin ? `${origin}/` : 'http://explorer.invalid/')
-    } catch {
-      continue
-    }
-    if (origin !== null && url.origin !== origin) continue
-    const path = stripTrailingSlash(url.pathname)
-    if (!path.startsWith('/')) continue
-    if (canonicalPath(path).startsWith('/api/')) continue
-    const key = stripTrailingSlash(canonicalPath(path))
-    if (isExcluded(key)) continue
-    const verdict = checkPath(path) || {}
-    if (verdict.marker || verdict.hrefReason || verdict.mutationGetReason) continue
-    if (seen.has(key)) continue
-    seen.add(key)
-    routes.push(path)
+    const candidate = crawlCandidateForHref(raw, origin)
+    if (candidate === null) continue
+    if (isExcludedPath(candidate.key, excluded)) continue
+    if (verdictBlocksDiscovery(checkPath(candidate.path))) continue
+    if (seen.has(candidate.key)) continue
+    seen.add(candidate.key)
+    routes.push(candidate.path)
     if (routes.length >= limit) break
   }
   return routes
