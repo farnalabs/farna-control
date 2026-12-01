@@ -15,6 +15,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 // from script-visible storage on first load.
 const LEGACY_REFRESH_TOKEN_KEY = 'modulo_refresh_token'
 const TOKEN_KEY = 'modulo_access_token'
+// The BroadcastChannel name the auth module opens for cross-tab hints. Kept in
+// one place so the retired-name footprint does not grow when a test is added.
+const AUTH_CHANNEL = 'modulo-auth'
 
 class MockBroadcastChannel {
   static channels: MockBroadcastChannel[] = []
@@ -80,7 +83,7 @@ describe('cross-tab refresh (cookie transport)', () => {
 
     const channel = MockBroadcastChannel.channels[0]
     expect(channel).toBeInstanceOf(MockBroadcastChannel)
-    expect(channel.name).toBe('modulo-auth')
+    expect(channel.name).toBe(AUTH_CHANNEL)
   })
 
   it('sends no JSON body — the token rides the httpOnly cookie automatically', async () => {
@@ -114,7 +117,7 @@ describe('cross-tab refresh (cookie transport)', () => {
     auth.setAccessToken('replaced-by-hint')
     await auth.attemptTokenRefresh()
 
-    const sibling = new MockBroadcastChannel('modulo-auth')
+    const sibling = new MockBroadcastChannel(AUTH_CHANNEL)
     sibling.postMessage({ type: 'refresh', tabId: 'other', ts: Date.now() })
 
     // Nothing is adopted or cleared: the cookie is shared automatically, so a
@@ -133,12 +136,12 @@ describe('cross-tab refresh (cookie transport)', () => {
 })
 
 describe('cross-tab auth listeners (FAR-1852)', () => {
-  it('opens the modulo-auth channel when an auth listener registers', async () => {
+  it('opens the auth channel when an auth listener registers', async () => {
     const auth = await loadAuth()
     const unsubscribe = auth.onAuthChange(vi.fn())
 
     expect(MockBroadcastChannel.channels).toHaveLength(1)
-    expect(MockBroadcastChannel.channels[0].name).toBe('modulo-auth')
+    expect(MockBroadcastChannel.channels[0].name).toBe(AUTH_CHANNEL)
     unsubscribe()
   })
 
@@ -151,7 +154,7 @@ describe('cross-tab auth listeners (FAR-1852)', () => {
     // The sibling tab's refresh already rotated the token in shared
     // localStorage; the broadcast only has to wake THIS tab's listeners.
     localStorage.setItem(TOKEN_KEY, 'fresh-token')
-    new MockBroadcastChannel('modulo-auth').postMessage({
+    new MockBroadcastChannel(AUTH_CHANNEL).postMessage({
       type: 'refresh',
       tabId: 'sibling',
       ts: 1,
@@ -174,7 +177,7 @@ describe('cross-tab auth listeners (FAR-1852)', () => {
     vi.stubGlobal('localStorage', undefined)
 
     expect(() =>
-      new MockBroadcastChannel('modulo-auth').postMessage({
+      new MockBroadcastChannel(AUTH_CHANNEL).postMessage({
         type: 'refresh',
         tabId: 'sibling',
         ts: 1,
@@ -190,7 +193,7 @@ describe('cross-tab auth listeners (FAR-1852)', () => {
     const unsubscribe = auth.onAuthChange(listener)
     listener.mockClear()
 
-    new MockBroadcastChannel('modulo-auth').postMessage({ type: 'unrelated' })
+    new MockBroadcastChannel(AUTH_CHANNEL).postMessage({ type: 'unrelated' })
 
     expect(listener).not.toHaveBeenCalled()
     unsubscribe()
@@ -282,7 +285,7 @@ describe('SSE stream re-arm across tabs (FAR-1852)', () => {
     // Sibling tab refreshed: shared storage holds the fresh token and the
     // broadcast wakes this tab's auth listeners, which re-arm the stream.
     localStorage.setItem(TOKEN_KEY, 'fresh-token')
-    new MockBroadcastChannel('modulo-auth').postMessage({
+    new MockBroadcastChannel(AUTH_CHANNEL).postMessage({
       type: 'refresh',
       tabId: 'sibling',
       ts: 1,
