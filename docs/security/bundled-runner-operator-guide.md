@@ -326,6 +326,25 @@ not been exercised against a full host-level firewall that denies every
 outbound connection for the backend, workers, and engine; treat that as a
 separate validation before you claim an air-gapped deployment is proven.
 
+### Air-gap mode and retained E2B sandboxes
+
+Air-gap mode refuses the E2B substrate at dispatch, so a new E2B sandbox cannot
+be created while the mode is on. A sandbox that already exists — created before
+the mode was enabled, or by a run in flight when the toggle flipped — is
+**retained**, and the post-run probes that read it are the last runner path that
+would contact the E2B vendor. Air-gap mode closes that path: with the mode ON,
+every E2B log-tail and file read/write/stat/list probe — including the
+evidence-retention reads the runner performs with them — is **refused** with the
+typed `AirGapProbeRefusedError` (stable code `sandbox.probe_refused`) before any
+provider is contacted. The refusal names the operation, the retained sandbox
+reference and the remediation.
+
+Consequence: **retained E2B sandboxes are not observable while air-gap mode is
+on.** Their log tail, files and post-run evidence cannot be read. Destroy any
+retained E2B sandbox before you enable air-gap mode if you need that evidence;
+turning the mode OFF restores the probes. A non-E2B provider (Bundled Runner on
+Docker, or Kubernetes) runs inside your perimeter and is unaffected either way.
+
 ## 8. Remote engine
 
 Point `FARNA_CONTROL_DOCKER_HOST` at a remote engine's TCP endpoint and deploy the

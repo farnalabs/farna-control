@@ -76,6 +76,7 @@ from langgraph.types import interrupt
 from farna.connectors.base import DEFAULT_ON_UNKNOWN, ON_UNKNOWN_MODES, connector_binding_operation
 from farna.core.runtime_provider import (
     ProviderCapabilityUnsupportedError,
+    RuntimeProviderError,
     WorkspaceMetrics,
 )
 from farna.core.secret_patterns import AWS_ACCESS_KEY_PATTERN, GITHUB_PAT_PATTERN
@@ -535,6 +536,63 @@ class SandboxBindingResolutionError(SandboxNodeFailedError):
     binding. The sandbox was NEVER created and the script PROCESS was NEVER
     started, so re-dispatch is safe.
     """
+
+
+class AirGapProbeRefusedError(RuntimeProviderError):
+    """Air-gap mode refused an E2B sandbox probe for a retained sandbox (FAR-2977).
+
+    Subclasses :class:`RuntimeProviderError` — the runtime-provider failure
+    base that the probe seams already raise for a missing/failed provider — so
+    every existing ``RuntimeProviderError`` handler catches it unchanged and it
+    is still a typed runtime failure, never a generic one. Raised by
+    :func:`_refuse_e2b_probe_when_air_gapped` at each probe entrypoint (log
+    tail, file read / write / stat / list) BEFORE a provider is built or
+    contacted, because an E2B probe reaches the vendor-hosted sandbox API —
+    external contact the air-gap promise forbids.
+
+    The message names the operation, the retained sandbox reference and the
+    remediation (destroy the retained sandbox, or turn air-gap mode off).
+    Publishes its own class name via ``type(exc).__name__``; ``LEGACY_ALIASES``
+    maps it to the stable ``sandbox.probe_refused`` code so a surfaced refusal
+    never collapses to ``harness.unknown``.
+    """
+
+    def __init__(self, *, operation: str, sandbox_ref: str | None, provider_type: str | None) -> None:
+        self.operation = operation
+        self.sandbox_ref = sandbox_ref
+        self.provider_type = provider_type
+        route = provider_type or "e2b"
+        super().__init__(
+            f"Air-gap mode is enabled; refusing the {operation} probe for retained E2B sandbox '{sandbox_ref or '<unknown>'}'. The E2B route '{route}' contacts the vendor-hosted sandbox API, which is outside the network perimeter. Destroy the retained sandbox, or turn air-gap mode off, to probe it."
+        )
+
+
+def _refuse_e2b_probe_when_air_gapped(operation: str, sandbox_ref: str | None, provider_type: str | None) -> None:
+    """Refuse an E2B-route sandbox probe while air-gap mode is on (FAR-2977).
+
+    The ONE guard every probe entrypoint calls, so no external contact can
+    escape the air-gap promise for a retained sandbox. Semantics:
+
+    * Air-gap OFF -> returns immediately; the pre-FAR-2977 behaviour is
+      byte-for-byte unchanged.
+    * A non-E2B route (a ``kubernetes`` / ``runner_docker`` profile) -> returns
+      immediately; only the E2B route contacts the vendor-hosted API.
+    * Air-gap ON + the E2B route (legacy ``None`` / ``"e2b"`` or an ``e2b``
+      profile) -> raises :class:`AirGapProbeRefusedError` BEFORE the caller
+      builds a provider or issues a request.
+
+    The toggle is read at CALL time (never import time), so an admin override
+    takes effect on the next probe without a restart.
+    """
+    if not _is_legacy_e2b_route(provider_type):
+        # A profile-declared, in-perimeter provider (kubernetes / docker) never
+        # reaches the vendor-hosted E2B API, so its probes are unaffected.
+        return
+    from farna.core.air_gap import is_air_gap_mode_enabled
+
+    if not is_air_gap_mode_enabled():
+        return
+    raise AirGapProbeRefusedError(operation=operation, sandbox_ref=sandbox_ref, provider_type=provider_type)
 
 
 class DispatchWaitTimeoutError(Exception):
@@ -1408,6 +1466,15 @@ def _compute_sandbox_cost(elapsed_seconds: float, output_json: Any) -> float:
     return round(total, 6)
 
 
+#: Probe-operation labels for the FAR-2977 air-gap refusal. One per probe
+#: entrypoint so ``AirGapProbeRefusedError`` names exactly what was attempted.
+_PROBE_OP_LOG_TAIL = "log tail"
+_PROBE_OP_READ_FILE = "read file"
+_PROBE_OP_WRITE_FILE = "write file"
+_PROBE_OP_FILE_STAT = "file stat"
+_PROBE_OP_FILE_LIST = "file listing"
+
+
 def _build_log_tail_provider(api_key: str) -> "RuntimeProvider | None":
     """Build the E2B RuntimeProvider for the sandbox log probe (FAR-1050 R1).
 
@@ -1454,9 +1521,16 @@ async def _read_log_tail_via_provider(
     NEVER closed here; when the seam builds one, it closes it in the
     ``finally`` below so a probe can never leak a client. The legacy E2B
     arm ignores it entirely (unchanged).
+
+    FAR-2977: when air-gap mode is ON this raises ``AirGapProbeRefusedError``
+    for the E2B route BEFORE a provider is built or contacted — the one
+    exception to the never-raises contract, and deliberate: an E2B log probe
+    is external vendor contact the air-gap promise forbids. OFF mode and every
+    non-E2B route keep the never-raises contract unchanged.
     """
     if not isinstance(sandbox_id, str) or not sandbox_id:
         return ""
+    _refuse_e2b_probe_when_air_gapped(_PROBE_OP_LOG_TAIL, sandbox_id, provider_type)
     if not _is_legacy_e2b_route(provider_type):
         profile_provider: RuntimeProvider | None = None
         try:
@@ -1739,7 +1813,12 @@ async def _write_file_via_provider(
     its ``asyncio.wait_for`` bound, so the I/O timeout threading is
     identical on both arms. ``provider_type`` (FAR-1051) selects the
     profile's provider exactly as :func:`_file_io_provider_for` documents.
+
+    FAR-2977: air-gap mode ON refuses this E2B-route write BEFORE a provider
+    is built or contacted (``AirGapProbeRefusedError``); OFF mode and every
+    non-E2B route are unchanged.
     """
+    _refuse_e2b_probe_when_air_gapped(_PROBE_OP_WRITE_FILE, sandbox_id, provider_type)
     async with _file_io_provider_session(
         sandbox_id,
         provider_type=provider_type,
@@ -1761,7 +1840,12 @@ async def _read_file_via_provider(
     replacement on undecodable input) so both arms hand downstream code the
     same ``str`` type and the same length semantics. ``provider_type``
     (FAR-1051) selects the profile's provider.
+
+    FAR-2977: air-gap mode ON refuses this E2B-route read BEFORE a provider
+    is built or contacted (``AirGapProbeRefusedError``); OFF mode and every
+    non-E2B route are unchanged.
     """
+    _refuse_e2b_probe_when_air_gapped(_PROBE_OP_READ_FILE, sandbox_id, provider_type)
     async with _file_io_provider_session(
         sandbox_id,
         provider_type=provider_type,
@@ -1787,9 +1871,13 @@ async def _get_info_via_provider(
     way the legacy SDK call would (the probe's ``except Exception`` turns
     it into a quiet probe failure). ``provider_type`` (FAR-1051) selects
     the profile's provider exactly as :func:`_file_io_provider_for` documents.
+
+    FAR-2977: air-gap mode ON refuses this E2B-route stat BEFORE a provider is
+    built or contacted (``AirGapProbeRefusedError``).
     """
     from farna.core.runtime_provider import RuntimeProviderError
 
+    _refuse_e2b_probe_when_air_gapped(_PROBE_OP_FILE_STAT, sandbox_id, provider_type)
     async with _file_io_provider_session(
         sandbox_id,
         provider_type=provider_type,
@@ -1827,7 +1915,11 @@ async def _list_fs_entries_via_provider(
     profile's provider; ``borrowed_provider`` threads the dispatch's own
     provider through the per-call session (see
     :func:`_file_io_provider_session`).
+
+    FAR-2977: air-gap mode ON refuses this E2B-route listing BEFORE a provider
+    is built or contacted (``AirGapProbeRefusedError``).
     """
+    _refuse_e2b_probe_when_air_gapped(_PROBE_OP_FILE_LIST, sandbox_id, provider_type)
     async with _file_io_provider_session(
         sandbox_id,
         provider_type=provider_type,

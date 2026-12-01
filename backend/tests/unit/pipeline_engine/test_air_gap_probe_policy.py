@@ -1,0 +1,304 @@
+"""Air-gap probe policy (FAR-2977).
+
+FAR-1784 enforces the air-gap substrate boundary at dispatch: an E2B sandbox
+cannot be CREATED while the mode is on. This module pins the follow-up policy
+for a RETAINED E2B sandbox that already exists (created before the mode was
+enabled, or by a run in flight when the toggle flipped): every probe that would
+contact the vendor — log tail, file read, file write, file stat/list, and the
+evidence-retention reads that compose them — is REFUSED with the typed
+``AirGapProbeRefusedError`` BEFORE a provider is built or contacted.
+
+The policy chosen is option A: refuse, and document that retained E2B sandboxes
+are not observable while the mode is on. OFF mode keeps the pre-FAR-2977
+behaviour byte-for-byte, and a non-E2B (in-perimeter) provider is unaffected.
+
+All tests are mocked — no E2B, no network.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Awaitable, Callable, Generator
+from typing import Any
+from unittest.mock import AsyncMock, MagicMock, patch
+
+import pytest
+
+import farna.core.pipeline_engine.node_runner as nr
+from farna.core.air_gap import AIR_GAP_MODE_KEY
+from farna.core.pipeline_engine.error_codes import (
+    ERROR_CODE_REGISTRY,
+    LEGACY_ALIASES,
+    error_code_map_conflicts,
+    map_legacy_code,
+)
+from farna.core.runtime_config.store import RuntimeConfigStore, get_runtime_config_store
+from farna.core.runtime_provider import RuntimeProviderError
+
+_ORG_ID = "11111111-2222-3333-4444-555555555555"
+_RUN_ID = "run-far-2977"
+_SANDBOX_REF = "sbx-retained"
+_E2B_KEY = "test-e2b-key"
+
+
+@pytest.fixture
+def enable_air_gap() -> Generator[None, None, None]:
+    """Turn the FAR-1784 air-gap toggle ON for one test, then restore OFF."""
+    RuntimeConfigStore.reset()
+    get_runtime_config_store().set_override(AIR_GAP_MODE_KEY, "true")
+    yield
+    RuntimeConfigStore.reset()
+
+
+@pytest.fixture
+def disable_air_gap() -> Generator[None, None, None]:
+    """Guarantee the air-gap toggle is OFF for one test (the default)."""
+    RuntimeConfigStore.reset()
+    yield
+    RuntimeConfigStore.reset()
+
+
+class _RecordingProvider:
+    """In-memory probe provider that records every call the guard must prevent."""
+
+    provider_id = "e2b"
+
+    def __init__(self) -> None:
+        self.log_calls: list[tuple[str, int]] = []
+        self.read_calls: list[tuple[str, str]] = []
+        self.write_calls: list[tuple[str, str, bytes]] = []
+
+    async def read_log_tail(self, provider_ref: str, *, max_bytes: int) -> bytes:
+        self.log_calls.append((provider_ref, max_bytes))
+        return b"log tail"
+
+    async def read_file(self, provider_ref: str, path: str) -> bytes:
+        self.read_calls.append((provider_ref, path))
+        return b"file contents"
+
+    async def write_file(self, provider_ref: str, path: str, data: bytes) -> None:
+        self.write_calls.append((provider_ref, path, bytes(data)))
+
+    def assert_untouched(self) -> None:
+        assert not self.log_calls
+        assert not self.read_calls
+        assert not self.write_calls
+
+
+def _e2b_key_env(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Provide an E2B key so an UNGUARDED probe would really build a provider."""
+    monkeypatch.setenv("FARNA_CONTROL_E2B_API_KEY", _E2B_KEY)
+    monkeypatch.setenv("E2B_API_KEY", _E2B_KEY)
+
+
+# ---------------------------------------------------------------------------
+# The four probe entrypoints, invoked the same way their production callers do.
+# ---------------------------------------------------------------------------
+
+
+async def _probe_log_tail() -> str:
+    return await nr._read_log_tail_via_provider(_SANDBOX_REF, provider_type=None)
+
+
+async def _probe_read_file() -> str:
+    return await nr._read_file_via_provider(_SANDBOX_REF, "/home/user/output.json", provider_type=None)
+
+
+async def _probe_write_file() -> None:
+    await nr._write_file_via_provider(_SANDBOX_REF, "/home/user/prompt.md", "hello", provider_type=None)
+
+
+def _evidence_state(*, dispatch_provider: Any = None) -> nr._SandboxDispatchState:
+    ctx = nr._SandboxExecContext(
+        session_factory=None,
+        org_id=_ORG_ID,
+        run_id=_RUN_ID,
+        node_id="n1",
+        claim_lease=None,
+        sandbox_timeout=60,
+        provider="e2b",
+    )
+    state = nr._SandboxDispatchState(exec_ctx=ctx)
+    state.sandbox = MagicMock(kill=AsyncMock())
+    state.sandbox_id = _SANDBOX_REF
+    state.dispatch_provider = dispatch_provider
+    return state
+
+
+async def _probe_evidence_grounding(*, provider_type: str = "e2b", provider: Any = None) -> tuple[str, str]:
+    """Drive the evidence-retention probe (a RETAINED sandbox's evidence read)."""
+    state = _evidence_state(dispatch_provider=provider)
+    return await nr._sandbox_retain_stall_evidence(
+        state,
+        cmd_result=None,
+        node_id="n1",
+        run_id=_RUN_ID,
+        org_id=_ORG_ID,
+        session_factory=None,
+        sandbox_timeout=60,
+        delivery_sentinel=None,
+        stdout_cap=100_000,
+        _resolved_provider=provider_type,
+    )
+
+
+_PROBES: dict[str, Callable[[], Awaitable[Any]]] = {
+    "log-tail": _probe_log_tail,
+    "read-file": _probe_read_file,
+    "write-file": _probe_write_file,
+    "evidence-grounding": _probe_evidence_grounding,
+}
+
+
+# ---------------------------------------------------------------------------
+# Air-gap ON: every E2B probe is refused BEFORE any provider call.
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("probe", list(_PROBES), ids=list(_PROBES))
+async def test_air_gap_on_refuses_e2b_probe_before_any_provider_call(
+    probe: str,
+    enable_air_gap: None,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Air-gap ON refuses each probe with the typed error, contacting nothing."""
+    _e2b_key_env(monkeypatch)
+    provider = _RecordingProvider()
+    build_log = MagicMock(return_value=provider)
+    build_file = MagicMock(return_value=provider)
+    monkeypatch.setattr(nr, "_build_log_tail_provider", build_log)
+    monkeypatch.setattr(nr, "_build_file_io_provider", build_file)
+
+    with pytest.raises(nr.AirGapProbeRefusedError) as excinfo:
+        await _PROBES[probe]()
+
+    error = excinfo.value
+    assert isinstance(error, RuntimeProviderError)
+    # The error names the retained sandbox ref and the operation.
+    assert _SANDBOX_REF in str(error)
+    assert error.sandbox_ref == _SANDBOX_REF
+    # No provider was built or contacted on refusal.
+    build_log.assert_not_called()
+    build_file.assert_not_called()
+    provider.assert_untouched()
+
+
+@pytest.mark.parametrize(
+    ("provider_type", "expected_operation"),
+    [("e2b", "read file"), (None, "log tail")],
+    ids=["e2b-profile-read-file", "legacy-log-tail"],
+)
+async def test_refusal_message_names_the_operation(
+    provider_type: str | None,
+    expected_operation: str,
+    enable_air_gap: None,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The typed error names the specific operation attempted."""
+    monkeypatch.setattr(nr, "_build_log_tail_provider", MagicMock())
+    monkeypatch.setattr(nr, "_build_file_io_provider", MagicMock())
+    probe = nr._read_file_via_provider(_SANDBOX_REF, "/home/user/output.json", provider_type=provider_type) if expected_operation == "read file" else nr._read_log_tail_via_provider(_SANDBOX_REF, provider_type=provider_type)
+    with pytest.raises(nr.AirGapProbeRefusedError) as excinfo:
+        await probe
+    assert excinfo.value.operation == expected_operation
+    assert expected_operation in str(excinfo.value)
+    assert "air-gap mode" in str(excinfo.value)
+    assert "Destroy the retained sandbox" in str(excinfo.value)
+
+
+# ---------------------------------------------------------------------------
+# Air-gap OFF: the pre-FAR-2977 behaviour is unchanged.
+# ---------------------------------------------------------------------------
+
+
+async def test_air_gap_off_log_tail_still_probes(disable_air_gap: None, monkeypatch: pytest.MonkeyPatch) -> None:
+    """OFF mode: the log-tail probe reaches the provider and returns its tail."""
+    _e2b_key_env(monkeypatch)
+    provider = _RecordingProvider()
+    monkeypatch.setattr(nr, "_build_log_tail_provider", MagicMock(return_value=provider))
+
+    assert await nr._read_log_tail_via_provider(_SANDBOX_REF, provider_type=None) == "log tail"
+    assert provider.log_calls == [(_SANDBOX_REF, 6000)]
+
+
+async def test_air_gap_off_read_file_still_probes(disable_air_gap: None, monkeypatch: pytest.MonkeyPatch) -> None:
+    """OFF mode: the file read reaches the provider and returns its content."""
+    _e2b_key_env(monkeypatch)
+    provider = _RecordingProvider()
+    monkeypatch.setattr(nr, "_build_file_io_provider", MagicMock(return_value=provider))
+
+    content = await nr._read_file_via_provider(_SANDBOX_REF, "/home/user/output.json", provider_type=None)
+    assert content == "file contents"
+    assert provider.read_calls == [(_SANDBOX_REF, "/home/user/output.json")]
+
+
+async def test_air_gap_off_write_file_still_probes(disable_air_gap: None, monkeypatch: pytest.MonkeyPatch) -> None:
+    """OFF mode: the file write reaches the provider with the UTF-8 payload."""
+    _e2b_key_env(monkeypatch)
+    provider = _RecordingProvider()
+    monkeypatch.setattr(nr, "_build_file_io_provider", MagicMock(return_value=provider))
+
+    await nr._write_file_via_provider(_SANDBOX_REF, "/home/user/prompt.md", "hello", provider_type=None)
+    assert provider.write_calls == [(_SANDBOX_REF, "/home/user/prompt.md", b"hello")]
+
+
+async def test_air_gap_off_evidence_grounding_still_probes(disable_air_gap: None, monkeypatch: pytest.MonkeyPatch) -> None:
+    """OFF mode: the evidence-retention probe still reads the sandbox log/files."""
+    _e2b_key_env(monkeypatch)
+    provider = _RecordingProvider()
+    monkeypatch.setattr(nr, "_build_log_tail_provider", MagicMock(return_value=provider))
+    monkeypatch.setattr(nr, "_build_file_io_provider", MagicMock(return_value=provider))
+    marker = AsyncMock(return_value=None)
+    with patch.object(nr, "_retain_raw_output_marker", new=marker):
+        await _probe_evidence_grounding()
+
+    # Both the pre-kill log tail and the fresh log-file read reached the provider.
+    assert provider.log_calls == [(_SANDBOX_REF, 6000)]
+    assert provider.read_calls == [(_SANDBOX_REF, nr._SANDBOX_LOG_PATH)]
+
+
+# ---------------------------------------------------------------------------
+# A non-E2B (in-perimeter) provider still probes even with air-gap ON.
+# ---------------------------------------------------------------------------
+
+
+async def test_air_gap_on_non_e2b_provider_still_probes(enable_air_gap: None) -> None:
+    """Air-gap ON must not block a kubernetes/docker-borrowed provider probe."""
+    provider = _RecordingProvider()
+    content = await nr._read_file_via_provider(
+        _SANDBOX_REF,
+        "/home/user/output.json",
+        provider_type="kubernetes",
+        borrowed_provider=provider,
+    )
+    assert content == "file contents"
+    assert provider.read_calls == [(_SANDBOX_REF, "/home/user/output.json")]
+
+
+async def test_air_gap_on_non_e2b_evidence_grounding_still_probes(enable_air_gap: None) -> None:
+    """Air-gap ON: an evidence probe on a kubernetes-borrowed provider still reads."""
+    provider = _RecordingProvider()
+    marker = AsyncMock(return_value=None)
+    with patch.object(nr, "_retain_raw_output_marker", new=marker):
+        await _probe_evidence_grounding(provider_type="kubernetes", provider=provider)
+
+    assert provider.log_calls == [(_SANDBOX_REF, 6000)]
+    assert provider.read_calls == [(_SANDBOX_REF, nr._SANDBOX_LOG_PATH)]
+
+
+# ---------------------------------------------------------------------------
+# Error-code taxonomy reconciliation.
+# ---------------------------------------------------------------------------
+
+
+def test_probe_refused_error_maps_to_stable_registered_code() -> None:
+    """The typed error publishes a class name that resolves to its own code."""
+    raw_name = "AirGapProbeRefusedError"
+    assert nr.AirGapProbeRefusedError.__name__ == raw_name
+    assert raw_name in LEGACY_ALIASES
+    assert LEGACY_ALIASES[raw_name] == "sandbox.probe_refused"
+    assert map_legacy_code(raw_name) == "sandbox.probe_refused"
+    assert map_legacy_code(raw_name) != "harness.unknown"
+    spec = ERROR_CODE_REGISTRY["sandbox.probe_refused"]
+    assert spec.error_class == "config"
+    assert spec.retryable is False
+    assert not error_code_map_conflicts()

@@ -133,6 +133,13 @@ _CODE_SANDBOX_WORKSPACE_INPUTS_DISABLED = "sandbox.workspace_inputs_disabled"
 # raw class name, so without this code the run resolved through
 # ``harness.unknown`` ("Unknown error") with the cause only in the detail.
 _CODE_SANDBOX_DISPATCH_UNBOUND = "sandbox.dispatch_unbound"
+# FAR-2977: air-gap mode refused an E2B sandbox probe (log tail, file
+# read/write/stat/list) for a retained sandbox. A deterministic config/mode
+# refusal raised by node_runner's probe entrypoints as the typed
+# ``AirGapProbeRefusedError``; its raw class name publishes through
+# ``type(exc).__name__``, so this registered code (plus the LEGACY_ALIASES
+# entry below) keeps it out of the ``harness.unknown`` slice.
+_CODE_SANDBOX_PROBE_REFUSED = "sandbox.probe_refused"
 _CODE_CAPACITY_ORG = "capacity.org"
 # FAR-410: a connector write was cancelled mid-send (per-attempt timeout), so
 # the upstream side-effect state is unknowable. This is a DISTINCT terminal
@@ -590,6 +597,17 @@ ERROR_CODE_REGISTRY: dict[str, ErrorCodeSpec] = {
         retryable=False,
         alert_severity="warning",
         guidance=("Environment profile is not dispatch-relevant (inert provider or missing dispatch binding); re-bind the pipeline to a dispatch-capable profile."),
+    ),
+    # FAR-2977: air-gap mode refused an E2B sandbox probe for a retained
+    # sandbox. A deterministic config/mode refusal — the operator either
+    # destroys the retained sandbox or disables air-gap mode — so terminal and
+    # never retried. Config class so analytics sorts it with the other air-gap
+    # boundary refusals rather than as a sandbox-infra failure.
+    _CODE_SANDBOX_PROBE_REFUSED: ErrorCodeSpec(
+        error_class="config",
+        retryable=False,
+        alert_severity="warning",
+        guidance=("Air-gap mode refused an E2B sandbox probe (log tail / file read, write, stat or list) for a retained sandbox: the probe would contact the vendor-hosted E2B API, outside the perimeter. Destroy the retained sandbox, or turn air-gap mode off, to probe it."),
     ),
     # --- node guard codes ------------------------------------------------
     _CODE_NODE_TIMEOUT: ErrorCodeSpec(
@@ -1087,6 +1105,12 @@ LEGACY_ALIASES: dict[str, str] = {
     # "Unknown error" just as its parent did before FAR-1558. Shares the parent's
     # canonical code so analytics sorts it with the dispatch-time refusal.
     "AirGapSubstrateRefusedError": _CODE_SANDBOX_DISPATCH_UNBOUND,
+    # FAR-2977: the air-gap probe refusal is a ``RuntimeProviderError`` subclass
+    # raised by node_runner's probe entrypoints (log tail, file read/write/stat/
+    # list) when a retained sandbox's E2B route would contact the vendor. Same
+    # class-name publication path; map it to its own registered code so a
+    # surfaced probe refusal is bucketed apart from dispatch refusals.
+    "AirGapProbeRefusedError": _CODE_SANDBOX_PROBE_REFUSED,
     "executor_setup_failed": _CODE_HARNESS_EXECUTOR_FAILED,
     "executor_failed": _CODE_HARNESS_EXECUTOR_FAILED,
     "executor_heartbeat_lost": "harness.executor_heartbeat_lost",
