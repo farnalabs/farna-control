@@ -1996,6 +1996,11 @@ class _MockSession:
     def get_bind(self) -> Any:
         return self._get_bind()
 
+    def in_transaction(self) -> bool:
+        # The background grant (apply_background_grant -> set_rls_org) requires
+        # an active transaction; mirror a real session so the cron lane runs.
+        return True
+
     async def flush(self) -> None:
         # Mirror of AsyncSession.flush — called by the FAR-1329 aged-nodeless
         # router after it delegates to _fail_nodeless_run.

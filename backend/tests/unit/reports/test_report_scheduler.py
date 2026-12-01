@@ -130,14 +130,16 @@ class TestComputeNextSend:
 
 
 class TestSetRlsOrg:
-    async def test_delegates_to_db_rls_helper(self) -> None:
+    async def test_delegates_to_apply_background_grant(self) -> None:
         from farna.core.reports.scheduler import _set_rls_org
 
         session = MagicMock()
         org_id = uuid.uuid4()
+        # ``apply_background_grant`` is the ONE implementation, so the grant's
+        # own two statements are patched where that function binds them.
         with (
-            patch("farna.db.rls.set_rls_org", new_callable=AsyncMock) as mock_set,
-            patch("farna.db.rls.set_rls_execution_context", new_callable=AsyncMock) as mock_ctx,
+            patch("farna.db.background.set_rls_org", new_callable=AsyncMock) as mock_set,
+            patch("farna.db.background.set_rls_execution_context", new_callable=AsyncMock) as mock_ctx,
         ):
             await _set_rls_org(session, org_id)
         mock_set.assert_awaited_once_with(session, org_id)

@@ -135,6 +135,10 @@ class _MockSession:
     def get_bind(self) -> Any:
         return self._get_bind()
 
+    def in_transaction(self) -> bool:
+        """``set_rls_*`` (the background grant) runs inside ``session.begin()``."""
+        return True
+
     async def flush(self) -> None:
         """Real AsyncSession.flush — the FAR-1329 aged-nodeless router calls it
         after delegating to _fail_nodeless_run (ORM writes must land before the
