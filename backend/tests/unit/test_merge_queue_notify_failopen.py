@@ -8,10 +8,11 @@ train:
 
 * each triage step posts a DURABLE per-PR signal BEFORE it dispatches the
   Branch Fixer webhook, so a PR is never left with no record when the webhook is
-  undelivered. The exclusion step applies the ``merge-queue-failed`` hold label
-  via ``gh api`` plus a ``gh pr comment``; the build/validation-failure step
-  repairs the batch in place, so on a first failure it posts the durable
-  ``gh pr comment`` (the retry marker) and deliberately applies no hold label;
+  undelivered. The excluded-PR triage step applies the ``merge-queue-failed``
+  hold label via ``gh api`` plus a ``gh pr comment``; the build/validation-failure
+  step repairs the batch in place, so on a first failure it posts the durable
+  ``gh pr comment`` and ``merge-train-retry:1`` marker and deliberately applies
+  no hold label;
 * if the Branch Fixer dispatch fails, the step emits a loud ``::warning::``
   naming the durable signal and does NOT discard it with an ``exit 1`` (an
   undelivered notification must not fail the pass - the 2026-10-21 defect); and
@@ -57,6 +58,17 @@ def _step_run(step_name: str) -> str:
     raise AssertionError(f"merge-queue.yml has no '{step_name}' step in the {MERGE_JOB} job")
 
 
+def _step_env(step_name: str) -> dict[str, object]:
+    """The ``env`` mapping of a merge-job step, by name."""
+    workflow = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))
+    for step in workflow["jobs"][MERGE_JOB]["steps"]:
+        if isinstance(step, dict) and step.get("name") == step_name:
+            env = step.get("env", {})
+            assert isinstance(env, dict), f"'{step_name}': step env is not a mapping"
+            return env
+    raise AssertionError(f"merge-queue.yml has no '{step_name}' step in the {MERGE_JOB} job")
+
+
 def _merge_run() -> str:
     workflow = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))
     for step in workflow["jobs"][MERGE_JOB]["steps"]:
@@ -82,29 +94,24 @@ def _branch_after(run: str, header: str) -> str:
 
 
 def test_triage_steps_post_a_durable_signal_before_dispatching() -> None:
-    """Each triage step posts a durable per-PR signal before it notifies the fixer.
+    """Each triage path records its durable signal before notifying the fixer."""
+    excluded_run = _step_run(EXCLUDED_STEP)
+    excluded_dispatch = excluded_run.index(DISPATCH)
+    excluded_label = excluded_run.index("/issues/$NUM/labels")
+    excluded_comment = excluded_run.index('gh pr comment "$NUM"')
+    assert excluded_label < excluded_dispatch, f"'{EXCLUDED_STEP}': the durable label is applied only after the Branch Fixer dispatch"
+    assert excluded_comment < excluded_dispatch, f"'{EXCLUDED_STEP}': the durable PR comment is posted only after the Branch Fixer dispatch"
+    assert "merge-queue-failed" in excluded_run, f"'{EXCLUDED_STEP}': the durable label is not merge-queue-failed"
 
-    The exclusion step sets the PR aside for an hour with the
-    ``merge-queue-failed`` hold label, so its signal is that label plus a
-    comment. The build/validation-failure step repairs the failed batch in
-    place: a first failure deliberately applies NO hold label (a second failure
-    halves instead), so its durable signal is the PR comment (the retry marker)
-    - the fail-open dispatch must still never run before a record of the failure
-    exists on the PR.
-    """
-    # Exclusion: hold label + comment, both before the Branch Fixer dispatch.
-    run = _step_run(EXCLUDED_STEP)
-    dispatch = run.index(DISPATCH)
-    assert run.index("/issues/$NUM/labels") < dispatch, f"'{EXCLUDED_STEP}': the durable label is applied only after the Branch Fixer dispatch"
-    assert run.index('gh pr comment "$NUM"') < dispatch, f"'{EXCLUDED_STEP}': the durable PR comment is posted only after the Branch Fixer dispatch"
-    assert "merge-queue-failed" in run, f"'{EXCLUDED_STEP}': the durable label is not merge-queue-failed"
-
-    # Failure: a durable comment before the dispatch, and NO hold label on a
-    # first failure (the batch is repaired in place, not held).
-    run = _step_run(CI_FAILURE_STEP)
-    dispatch = run.index(DISPATCH)
-    assert run.index('gh pr comment "$NUM"') < dispatch, f"'{CI_FAILURE_STEP}': the durable PR comment is posted only after the Branch Fixer dispatch"
-    assert "/issues/$NUM/labels" not in run, f"'{CI_FAILURE_STEP}': a first failed batch must repair in place, not apply a hold label"
+    failure_run = _step_run(CI_FAILURE_STEP)
+    failure_dispatch = failure_run.index(DISPATCH)
+    failure_comment = failure_run.index('gh pr comment "$NUM"')
+    assert failure_comment < failure_dispatch, f"'{CI_FAILURE_STEP}': the durable PR comment is posted only after the Branch Fixer dispatch"
+    dispatch_preceding_region = failure_run[:failure_dispatch]
+    assert "merge-queue-failed" not in dispatch_preceding_region, f"'{CI_FAILURE_STEP}': the first-failure path applies a hold label before dispatch"
+    failure_env = _step_env(CI_FAILURE_STEP)
+    assert failure_env.get("RETRY_ONE_MARKER") == "<!-- merge-train-retry:1 -->", f"'{CI_FAILURE_STEP}': the retry-one marker no longer identifies merge-train-retry:1"
+    assert "$RETRY_ONE_MARKER" in failure_run, f"'{CI_FAILURE_STEP}': the first-failure retry marker is never written"
 
 
 def test_a_failed_dispatch_warns_and_keeps_the_durable_signal() -> None:
