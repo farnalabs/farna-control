@@ -16,6 +16,7 @@ from datetime import UTC, datetime
 from typing import Any
 
 from farna.core.library import risk_tiered_review as risk_review
+from farna.core.library_service.primitive_types import ENTRY_PRIMITIVE_TYPES
 from farna.db.models.library_primitive import LibraryPrimitive
 
 # Fixed sentinel used as organisation_id for built-in primitives.
@@ -73,30 +74,11 @@ CONTRIBUTION_PUBLISHED = "published"
 #
 # Every job-shaped entry therefore states visibly — via the library tag below,
 # which the list/get API returns and the library card renders among its first
-# tags — that its enforcement is an output-shape check and never a quality
-# gate. See ``tests/unit/library_service/test_eval_posture.py`` for the pins.
-CHECK_NOT_GATE_TAG = "check-not-gate"
-
-# Primitive types offered to a customer as a unit of work ("entries"): each one
-# runs something and could, in principle, be held to a quality gate.
-ENTRY_PRIMITIVE_TYPES: frozenset[str] = frozenset(
-    {
-        "library_collection",
-        "pipeline_template",
-        "workflow",
-        "composite",
-        "agent",
-    }
-)
-
-# Every other primitive type is not an entry, so a quality gate is not a
-# meaningful concept and it does not carry the entry label:
-# * ``schema`` / ``test_fixture`` define data shape / test data and are only
-#   consumed inside an entry;
-# * ``integration`` is connector configuration, not a unit of output;
-# * ``lifecycle_map`` is a view over the product's own data (ADR 008), not an
-#   entry that produces an output to grade.
-NON_ENTRY_PRIMITIVE_TYPES: frozenset[str] = frozenset({"schema", "test_fixture", "integration", "lifecycle_map"})
+# tags — that it carries no quality eval. The label is deliberately about the
+# eval, not about gating: a manual/``human_only`` HITL gate is a real,
+# engine-enforced gate, and this label never denies one. See
+# ``tests/unit/library_service/test_eval_posture.py`` for the pins.
+NO_QUALITY_EVAL_TAG = "no-quality-eval"
 
 
 def _build_builtin(
@@ -120,12 +102,12 @@ def _build_builtin(
     org so they are visible to every organisation, and are ``tier="native"``.
 
     Every job-shaped entry (``ENTRY_PRIMITIVE_TYPES``) is stamped with the
-    ``check-not-gate`` label here, once, so a new entry cannot ship without it.
+    ``no-quality-eval`` label here, once, so a new entry cannot ship without it.
     It is placed FIRST because the library card renders only the first three
     tags (``LibraryPrimitiveCard.vue``).
     """
-    if primitive_type in ENTRY_PRIMITIVE_TYPES and CHECK_NOT_GATE_TAG not in tags:
-        tags = [CHECK_NOT_GATE_TAG, *tags]
+    if primitive_type in ENTRY_PRIMITIVE_TYPES and NO_QUALITY_EVAL_TAG not in tags:
+        tags = [NO_QUALITY_EVAL_TAG, *tags]
     p = LibraryPrimitive(
         id=uuid.UUID(pid),
         organisation_id=BUILTIN_ORG_ID,
@@ -374,7 +356,7 @@ _BUILTIN_PRIMITIVES: list[LibraryPrimitive] = [
         primitive_type="composite",
         name="Approver",
         slug="approver",
-        description="Binary approval gate. Output starts with APPROVED or REJECTED. Self-corrects on failure.",
+        description="Output starts with APPROVED or REJECTED. Shape-checked by regex, not a quality gate; self-corrects on failure.",
         content_json={
             "parameter_ports": [
                 {
