@@ -331,28 +331,32 @@ separate validation before you claim an air-gapped deployment is proven.
 Air-gap mode refuses the E2B substrate at dispatch, so a new E2B sandbox cannot
 be created while the mode is on. A sandbox that already exists — created before
 the mode was enabled, or by a run in flight when the toggle flipped — is
-**retained**, and the post-run probes that read it are the last runner path that
-would contact the E2B vendor. Air-gap mode closes every one of them. With the
-mode ON, two probe families are **refused** with the typed
+**retained**. With the mode ON, the runner's **direct post-run probe seams** —
+E2B log-tail and file read/write/stat/list, including the evidence-retention
+reads they compose with — are **refused** with the typed
 `AirGapProbeRefusedError` (stable code `sandbox.probe_refused`) before any
-provider or SDK call is made:
-
-- the runner's post-run probes — E2B log-tail and file read/write/stat/list,
-  including the evidence-retention reads it composes with them; and
-- the no-op evidence probe (`run_evidence_probe` over `SandboxEvidenceProvider`,
-  which reaches the sandbox through `_e2b_run_command` / `_e2b_list_files` and
-  `AsyncSandbox.connect`). This probe decides whether a declared-success node
-  actually did work, so it is refused before it connects; it then degrades to
-  `unverifiable` (never a false "no-op" flag) without touching the vendor.
+provider or SDK call is made. The same refusal guards the no-op evidence probe
+(`run_evidence_probe` over `SandboxEvidenceProvider`, which reaches the sandbox
+through `_e2b_run_command` / `_e2b_list_files` and `AsyncSandbox.connect`): it is
+refused before it connects, then degrades to `unverifiable` (never a false
+"no-op" flag) without touching the vendor.
 
 The refusal names the operation, the retained sandbox reference and the
 remediation.
 
+Scope: this closes the E2B **read/probe** seams. It is not a claim that every
+runner path to the vendor is closed. The watchdog's periodic drain/stat/list
+probes call the same seams but catch and log the refusal at info level (they are
+liveness probes, not enforcement), and dispatch teardown still contacts the
+vendor to destroy the workspace and harvest the one-PR claim receipt. Those are
+teardown/cleanup paths, not observation, and are unchanged here.
+
 Consequence: **retained E2B sandboxes are not observable while air-gap mode is
-on.** Their log tail, files and post-run evidence cannot be read. Destroy any
-retained E2B sandbox before you enable air-gap mode if you need that evidence;
-turning the mode OFF restores the probes. A non-E2B provider (Bundled Runner on
-Docker, or Kubernetes) runs inside your perimeter and is unaffected either way.
+on** — their log tail, files and post-run evidence cannot be read through the
+probe seams. Destroy any retained E2B sandbox before you enable air-gap mode if
+you need that evidence; turning the mode OFF restores the probes. A non-E2B
+provider (Bundled Runner on Docker, or Kubernetes) runs inside your perimeter and
+is unaffected either way.
 
 ## 8. Remote engine
 

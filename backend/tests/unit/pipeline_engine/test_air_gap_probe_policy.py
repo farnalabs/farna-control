@@ -3,10 +3,14 @@
 FAR-1784 enforces the air-gap substrate boundary at dispatch: an E2B sandbox
 cannot be CREATED while the mode is on. This module pins the follow-up policy
 for a RETAINED E2B sandbox that already exists (created before the mode was
-enabled, or by a run in flight when the toggle flipped): every probe that would
-contact the vendor — log tail, file read, file write, file stat/list, and the
-evidence-retention reads that compose them — is REFUSED with the typed
-``AirGapProbeRefusedError`` BEFORE a provider is built or contacted.
+enabled, or by a run in flight when the toggle flipped). The five DIRECT probe
+seams that would contact the vendor — log tail, file read, file write, file
+stat, file listing — are REFUSED with the typed ``AirGapProbeRefusedError``
+BEFORE a provider is built or contacted. The DIAGNOSTIC/terminal paths that
+compose those probes (the stall-evidence path, the invalid-output and
+schema-failure arms, and the generic-exception trace) call a wrapper that
+catches the refusal and degrades to ``""`` — so no vendor contact escapes, but
+they keep their own terminal error class instead of surfacing the refusal.
 
 The policy chosen is option A: refuse, and document that retained E2B sandboxes
 are not observable while the mode is on. OFF mode keeps the pre-FAR-2977
@@ -18,6 +22,7 @@ All tests are mocked — no E2B, no network.
 from __future__ import annotations
 
 from collections.abc import Awaitable, Callable, Generator
+from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -66,6 +71,8 @@ class _RecordingProvider:
         self.log_calls: list[tuple[str, int]] = []
         self.read_calls: list[tuple[str, str]] = []
         self.write_calls: list[tuple[str, str, bytes]] = []
+        self.info_calls: list[tuple[str, str]] = []
+        self.list_calls: list[tuple[str, str]] = []
 
     async def read_log_tail(self, provider_ref: str, *, max_bytes: int) -> bytes:
         self.log_calls.append((provider_ref, max_bytes))
@@ -78,10 +85,20 @@ class _RecordingProvider:
     async def write_file(self, provider_ref: str, path: str, data: bytes) -> None:
         self.write_calls.append((provider_ref, path, bytes(data)))
 
+    async def get_info(self, provider_ref: str, path: str) -> Any:
+        self.info_calls.append((provider_ref, path))
+        return SimpleNamespace(size=1)
+
+    async def list_files(self, provider_ref: str, path: str) -> list[str]:
+        self.list_calls.append((provider_ref, path))
+        return ["/home/user/artifact.txt"]
+
     def assert_untouched(self) -> None:
         assert not self.log_calls
         assert not self.read_calls
         assert not self.write_calls
+        assert not self.info_calls
+        assert not self.list_calls
 
 
 def _e2b_key_env(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -105,6 +122,20 @@ async def _probe_read_file() -> str:
 
 async def _probe_write_file() -> None:
     await nr._write_file_via_provider(_SANDBOX_REF, "/home/user/prompt.md", "hello", provider_type=None)
+
+
+async def _probe_file_stat() -> Any:
+    return await nr._get_info_via_provider(_SANDBOX_REF, "/home/user/artifact.txt", provider_type=None)
+
+
+async def _probe_file_listing() -> Any:
+    return await nr._list_fs_entries_via_provider(
+        _SANDBOX_REF,
+        "/home/user",
+        watch_log_path=None,
+        watch_globs=["*"],
+        provider_type=None,
+    )
 
 
 def _evidence_state(*, dispatch_provider: Any = None) -> nr._SandboxDispatchState:
@@ -141,11 +172,16 @@ async def _probe_evidence_grounding(*, provider_type: str = "e2b", provider: Any
     )
 
 
+#: The five DIRECT probe seams that raise under air-gap. ``evidence-grounding``
+#: is deliberately NOT here: it drives ``_sandbox_retain_stall_evidence``, a
+#: DIAGNOSTIC/terminal path that must degrade an air-gap refusal (kill + retain
+#: + keep its terminal classification), covered separately below.
 _PROBES: dict[str, Callable[[], Awaitable[Any]]] = {
     "log-tail": _probe_log_tail,
     "read-file": _probe_read_file,
     "write-file": _probe_write_file,
-    "evidence-grounding": _probe_evidence_grounding,
+    "file-stat": _probe_file_stat,
+    "file-listing": _probe_file_listing,
 }
 
 
@@ -283,6 +319,144 @@ async def test_air_gap_on_non_e2b_evidence_grounding_still_probes(enable_air_gap
 
     assert provider.log_calls == [(_SANDBOX_REF, 6000)]
     assert provider.read_calls == [(_SANDBOX_REF, nr._SANDBOX_LOG_PATH)]
+
+
+# ---------------------------------------------------------------------------
+# FAR-2977: a DIAGNOSTIC log-tail fetch degrades an air-gap refusal to "".
+#
+# ``_read_log_tail_via_provider`` is the ENFORCEMENT seam and still refuses the
+# E2B route (above). Its diagnostic/terminal callers must not let that refusal
+# mask their own terminal classification — a stall/timeout must stay the
+# retryable ``SandboxNodeFailedError``, the invalid-output and schema-failure
+# arms must keep their own error class, and the generic-exception arm must not
+# replace the original dispatch failure. These tests drive each terminal helper
+# directly with air-gap ON (a retained sandbox that outlived the toggle) and
+# assert the classification the operator sees, plus that the stall path still
+# kills the sandbox and retains its evidence.
+# ---------------------------------------------------------------------------
+
+
+async def _run_stall_evidence(enable_air_gap: None, monkeypatch: pytest.MonkeyPatch) -> tuple[nr._SandboxDispatchState, AsyncMock, MagicMock]:
+    """Drive ``_sandbox_retain_stall_evidence`` under air-gap, returning state, marker and provider builder."""
+    build_log = MagicMock()
+    monkeypatch.setattr(nr, "_build_log_tail_provider", build_log)
+    monkeypatch.setattr(nr, "_build_file_io_provider", MagicMock())
+    state = _evidence_state()
+    state.stall_reason = "stalled"
+    marker = AsyncMock(return_value=None)
+    with patch.object(nr, "_retain_raw_output_marker", new=marker):
+        command_error, _source = await nr._sandbox_retain_stall_evidence(
+            state,
+            cmd_result=None,
+            node_id="n1",
+            run_id=_RUN_ID,
+            org_id=_ORG_ID,
+            session_factory=None,
+            sandbox_timeout=60,
+            delivery_sentinel=None,
+            stdout_cap=100_000,
+            _resolved_provider="e2b",
+        )
+    assert command_error == "stalled"
+    return state, marker, build_log
+
+
+async def test_air_gap_on_evidence_grounding_still_kills_and_retains(enable_air_gap: None, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The stall-evidence path degrades the refusal but still kills + retains."""
+    state, marker, build_log = await _run_stall_evidence(enable_air_gap, monkeypatch)
+
+    # The log-tail probe was refused (no vendor provider built) and degraded.
+    build_log.assert_not_called()
+    # The sandbox was still killed and the raw evidence still retained.
+    state.sandbox.kill.assert_awaited()
+    marker.assert_awaited_once()
+
+
+async def test_air_gap_on_stall_path_keeps_retryable_terminal_class(enable_air_gap: None, monkeypatch: pytest.MonkeyPatch) -> None:
+    """An air-gap refusal must NOT replace the retryable stall/timeout error."""
+    monkeypatch.setattr(nr, "_build_log_tail_provider", MagicMock())
+    monkeypatch.setattr(nr, "_build_file_io_provider", MagicMock())
+    state = _evidence_state()
+    state.stall_reason = "stalled"
+    marker = AsyncMock(return_value=None)
+    with patch.object(nr, "_retain_raw_output_marker", new=marker), pytest.raises(nr.SandboxNodeFailedError) as excinfo:
+        await nr._sandbox_derive_command_error(
+            state,
+            cmd_result=None,
+            watchdog=SimpleNamespace(budget_killed=False),
+            node_id="n1",
+            run_id=_RUN_ID,
+            org_id=_ORG_ID,
+            session_factory=None,
+            sandbox_mode="llm",
+            sandbox_timeout=60,
+            delivery_sentinel=None,
+            stdout_cap=100_000,
+            _resolved_provider="e2b",
+        )
+
+    assert not isinstance(excinfo.value, nr.AirGapProbeRefusedError)
+    assert "stalled" in str(excinfo.value)
+    state.sandbox.kill.assert_awaited()
+    marker.assert_awaited_once()
+
+
+async def test_air_gap_on_invalid_output_path_keeps_its_terminal_class(enable_air_gap: None, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The invalid-output arm keeps its ``SandboxNodeFailedError`` classification."""
+    monkeypatch.setattr(nr, "_build_log_tail_provider", MagicMock())
+    monkeypatch.setattr(nr, "_build_file_io_provider", MagicMock())
+    state = _evidence_state()
+    state.output_json = None
+    marker = AsyncMock(return_value=None)
+    with patch.object(nr, "_retain_raw_output_marker", new=marker), pytest.raises(nr.SandboxNodeFailedError) as excinfo:
+        await nr._sandbox_reject_unusable_output(
+            state,
+            raw_output="not json",
+            output_read_error="ValueError: bad json",
+            watchdog=SimpleNamespace(budget_killed=False),
+            node_id="n1",
+            run_id=_RUN_ID,
+            org_id=_ORG_ID,
+            session_factory=None,
+            sandbox_mode="llm",
+            delivery_sentinel=None,
+            stdout_cap=100_000,
+            _resolved_provider="e2b",
+            sandbox_timeout=60,
+        )
+
+    assert not isinstance(excinfo.value, nr.AirGapProbeRefusedError)
+    assert "no parseable output.json" in str(excinfo.value)
+    marker.assert_awaited_once()
+
+
+async def test_air_gap_on_schema_failure_path_keeps_its_terminal_class(enable_air_gap: None, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The schema-failure arm keeps its ``SandboxNodeFailedError`` classification."""
+    monkeypatch.setattr(nr, "_build_log_tail_provider", MagicMock())
+    state = _evidence_state()
+    state.output_json = {"summary": "done"}
+    request = nr._SandboxSchemaFailureRequest(
+        output_json={"summary": "done"},
+        node_id="n1",
+        run_id=_RUN_ID,
+        org_id=_ORG_ID,
+        session_factory=None,
+        sandbox_mode="llm",
+        start_time=0.0,
+        delivery_sentinel=None,
+        stdout_cap=100_000,
+        raw_output='{"summary": "done"}',
+        _resolved_provider="e2b",
+        _sandbox_repair_info={},
+        _node_schema_profile=None,
+    )
+    marker = AsyncMock(return_value=None)
+    with patch.object(nr, "_persist_enforcement_record_best_effort", new=AsyncMock(return_value=None)), patch.object(nr, "_finalize_artifact_writer", new=AsyncMock(return_value=None)), patch.object(nr, "_retain_raw_output_marker", new=marker), pytest.raises(nr.SandboxNodeFailedError) as excinfo:
+        await nr._sandbox_fail_schema_validation(state, ValueError("missing 'status'"), request)
+
+    assert not isinstance(excinfo.value, nr.AirGapProbeRefusedError)
+    assert "schema validation" in str(excinfo.value)
+    marker.assert_awaited_once()
 
 
 # ---------------------------------------------------------------------------

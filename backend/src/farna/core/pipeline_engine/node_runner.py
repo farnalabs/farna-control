@@ -1530,6 +1530,40 @@ async def _read_log_tail_via_provider(
         return ""
 
 
+async def _read_diagnostic_log_tail_via_provider(
+    sandbox_id: str | None,
+    *,
+    max_bytes: int = 6000,
+    provider_type: str | None = None,
+    borrowed_provider: "RuntimeProvider | None" = None,
+) -> str:
+    """Best-effort log-tail fetch for DIAGNOSTIC / terminal paths (FAR-2977).
+
+    :func:`_read_log_tail_via_provider` is an ENFORCEMENT seam: under air-gap
+    mode it raises ``AirGapProbeRefusedError`` for the E2B route before any
+    vendor contact. A diagnostic caller must never let that typed refusal mask
+    its own terminal classification — a stall/timeout must stay the retryable
+    ``SandboxNodeFailedError``, an invalid-output / schema failure must keep
+    its own error class, and a generic dispatch failure must not be replaced by
+    the refusal. This wrapper therefore catches the refusal and degrades to
+    ``""``, exactly the never-raises contract those paths already relied on for
+    every other provider failure. The air-gap promise still holds: the refusal
+    fires BEFORE the seam would contact the vendor, so no external call escapes.
+
+    Enforcement paths that must surface the refusal (the direct probe seams and
+    their tests) keep calling :func:`_read_log_tail_via_provider`.
+    """
+    try:
+        return await _read_log_tail_via_provider(
+            sandbox_id,
+            max_bytes=max_bytes,
+            provider_type=provider_type,
+            borrowed_provider=borrowed_provider,
+        )
+    except AirGapProbeRefusedError:
+        return ""
+
+
 def _build_isolation_provider(api_key: str) -> "RuntimeProvider | None":
     """FAR-1050 R3 isolation: build the E2B RuntimeProvider.
 
@@ -13532,8 +13566,8 @@ async def _sandbox_retain_stall_evidence(  # NOSONAR S3776 - one contiguous stal
     # The E2B kill reason only lives in the sandbox logs, and the logs
     # endpoint only serves live sandboxes — fetch the tail BEFORE the
     # kill below (FAR-97 observability).
-    # Deliberately fire-and-forget: the tail is not consumed here; the pre-kill probe is the FAR-97 observability contract.
-    await _read_log_tail_via_provider(_sandbox_id, max_bytes=6000, provider_type=_resolved_provider, borrowed_provider=_dispatch_provider)
+    # Deliberately fire-and-forget: the tail is not consumed here; the pre-kill probe is the FAR-97 observability contract. FAR-2977: the diagnostic fetch degrades an air-gap refusal to "" so the kill + evidence retention below still run.
+    await _read_diagnostic_log_tail_via_provider(_sandbox_id, max_bytes=6000, provider_type=_resolved_provider, borrowed_provider=_dispatch_provider)
     # The command stalled or timed out. Kill the sandbox BEFORE
     # reading output.json: the interrupted-but-alive process could
     # otherwise write a fabricated completion in the grace window
@@ -13794,7 +13828,7 @@ async def _sandbox_reject_unusable_output(
             # the kill reason lives) are fetched BEFORE the finally-block
             # kill, while the sandbox is still alive — the logs endpoint
             # only serves live sandboxes.
-            _no_output_log_tail = await _read_log_tail_via_provider(_sandbox_id, max_bytes=6000, provider_type=_resolved_provider, borrowed_provider=_dispatch_provider)
+            _no_output_log_tail = await _read_diagnostic_log_tail_via_provider(_sandbox_id, max_bytes=6000, provider_type=_resolved_provider, borrowed_provider=_dispatch_provider)
             if watchdog.budget_killed:
                 # FAR-296 Phase 3b-3: the platform-side resource-cap killer
                 # fired. On the REAL kill path the command handle raises an
@@ -14158,7 +14192,7 @@ async def _sandbox_fail_schema_validation(
                 max_artifact_bytes=_stdout_cap,
             ),
         )
-        _schema_log_tail = await _read_log_tail_via_provider(_sandbox_id, max_bytes=6000, provider_type=_resolved_provider, borrowed_provider=_dispatch_provider)
+        _schema_log_tail = await _read_diagnostic_log_tail_via_provider(_sandbox_id, max_bytes=6000, provider_type=_resolved_provider, borrowed_provider=_dispatch_provider)
         raise SandboxNodeFailedError(
             _build_schema_failure_message(
                 schema_exc=str(_schema_exc),
@@ -15414,8 +15448,13 @@ async def _sandbox_agent_impl(  # NOSONAR S3776 - sandbox root dispatch; delegat
         _exc_output_json = output_json
         # Best-effort sandbox trace on the generic-exception path too — the
         # sandbox may already be dead, in which case the helper returns "".
-
-        _exc_log_tail = await _read_log_tail_via_provider(_sandbox_id, max_bytes=6000, provider_type=_resolved_provider, borrowed_provider=_dispatch_provider)
+        # FAR-2977: this is a DIAGNOSTIC fetch, not an enforcement seam — it
+        # must degrade an air-gap refusal to "" rather than raise while another
+        # exception is being handled (which would mask the original dispatch
+        # failure with the refusal). ``_read_diagnostic_log_tail_via_provider``
+        # guarantees that; the original exception's error_type/message below
+        # are therefore preserved.
+        _exc_log_tail = await _read_diagnostic_log_tail_via_provider(_sandbox_id, max_bytes=6000, provider_type=_resolved_provider, borrowed_provider=_dispatch_provider)
         _cost_estimate_usd = _compute_sandbox_cost(elapsed, _exc_output_json)
         # FAR-582: finalize artifacts before returning on exception path.
         await _finalize_artifact_writer(
