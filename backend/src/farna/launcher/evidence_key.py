@@ -189,6 +189,18 @@ def load_or_create_evidence_signing_key(data_dir: Path) -> Path:
     return path
 
 
+def _inline_key_configured() -> bool:
+    """True when an operator supplied ``FARNA_CONTROL_EVIDENCE_SIGNING_KEY`` inline.
+
+    An inline key always wins over every file source, so it is the one supported
+    configuration where :func:`mint_for_container` correctly returns ``None``
+    even though signing already works. :func:`main` uses this to tell that
+    success apart from "no key at all", which is the only case that may fail the
+    boot.
+    """
+    return bool(os.environ.get(EVIDENCE_SIGNING_KEY_INLINE_ENV))
+
+
 def mint_for_container(data_dir: Path | None) -> Path | None:
     """Resolve the signing-key FILE a container boot should export.
 
@@ -212,7 +224,7 @@ def mint_for_container(data_dir: Path | None) -> Path | None:
     ``OSError``); callers must treat that as a boot failure so the container
     never starts unable to sign. Never returns or logs key material.
     """
-    if os.environ.get(EVIDENCE_SIGNING_KEY_INLINE_ENV):
+    if _inline_key_configured():
         _log.info("launcher.evidence_signing_key_operator_inline")
         return None
     operator_file = os.environ.get(EVIDENCE_SIGNING_KEY_FILE_ENV)
@@ -230,9 +242,12 @@ def main(argv: Sequence[str] | None = None) -> int:
     Used by the container entrypoints as
     ``python -m farna.launcher.evidence_key --key-dir <dir>``. On success the
     resolved file path is the ONLY thing written to stdout (never key material),
-    so the entrypoint can capture and export it. ``--optional`` tolerates the
-    absence of any key (no operator key and no key dir) with a warning; it never
-    tolerates a mint WRITE failure, which always exits non-zero. Returning
+    so the entrypoint can capture and export it. When an operator inline
+    ``FARNA_CONTROL_EVIDENCE_SIGNING_KEY`` is configured, no path is written and
+    the CLI exits 0: the inline key already reaches Settings, so signing works
+    and there is nothing for the entrypoint to export. ``--optional`` tolerates
+    the absence of any key (no operator key and no key dir) with a warning; it
+    never tolerates a mint WRITE failure, which always exits non-zero. Returning
     non-zero is the fail-closed signal ``set -e`` turns into a stopped container.
     """
     parser = argparse.ArgumentParser(
@@ -257,6 +272,11 @@ def main(argv: Sequence[str] | None = None) -> int:
         sys.stderr.write(f"FATAL: could not prepare the evidence signing key: {exc}\n")
         return 1
     if path is None:
+        # ``None`` is ambiguous: it means EITHER an operator inline key is
+        # configured (signing already works, there is no file path to export, so
+        # this is success) OR there is no key at all (fatal unless ``--optional``).
+        if _inline_key_configured():
+            return 0
         if args.optional:
             sys.stderr.write(f"WARNING: no evidence signing key is configured and no key directory was supplied, so signed evidence export will fail closed (HTTP 503) until {EVIDENCE_SIGNING_KEY_INLINE_ENV} is set or a persistent key directory is provided.\n")
             return 0

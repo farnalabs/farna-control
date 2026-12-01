@@ -140,6 +140,40 @@ class TestCliContract:
         assert "WARNING" in captured.err
         assert not captured.out
 
+    def test_the_cli_succeeds_with_an_inline_key_and_no_key_dir(self, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+        # The boot entrypoints call the CLI WITHOUT --optional. An inline key is
+        # configured and signing therefore already works, so a missing --key-dir
+        # must NOT be treated as a missing key: boot proceeds, nothing is exported.
+        monkeypatch.setenv(EVIDENCE_SIGNING_KEY_INLINE_ENV, "-----BEGIN PRIVATE KEY-----\nplaceholder\n-----END PRIVATE KEY-----\n")
+
+        assert main(["--key-dir", ""]) == 0
+        captured = capsys.readouterr()
+        assert not captured.out
+        assert "FATAL" not in captured.err
+
+    def test_the_optional_path_does_not_warn_when_an_inline_key_is_configured(self, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+        # The Fly entrypoint passes --optional. With an inline key configured,
+        # signing works, so the "no key is configured ... 503" warning is false
+        # and must not be emitted.
+        monkeypatch.setenv(EVIDENCE_SIGNING_KEY_INLINE_ENV, "-----BEGIN PRIVATE KEY-----\nplaceholder\n-----END PRIVATE KEY-----\n")
+
+        assert main(["--key-dir", "", "--optional"]) == 0
+        captured = capsys.readouterr()
+        assert not captured.out
+        assert "WARNING" not in captured.err
+        assert "FATAL" not in captured.err
+
+    def test_the_cli_with_an_inline_key_does_not_mint_into_a_key_dir(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+        # An inline key wins over the minted file, so the CLI must export no path
+        # and leave the persistent key directory untouched.
+        monkeypatch.setenv(EVIDENCE_SIGNING_KEY_INLINE_ENV, "-----BEGIN PRIVATE KEY-----\nplaceholder\n-----END PRIVATE KEY-----\n")
+        key_dir = tmp_path / "evidence"
+
+        assert main(["--key-dir", str(key_dir)]) == 0
+        captured = capsys.readouterr()
+        assert not captured.out
+        assert not (key_dir / EVIDENCE_SIGNING_KEY_FILENAME).exists()
+
     def test_the_private_key_is_never_written_to_a_log(self, tmp_path: Path, caplog: pytest.LogCaptureFixture) -> None:
         caplog.set_level(logging.DEBUG, logger="farna.launcher.evidence_key")
         key_dir = tmp_path / "evidence"
