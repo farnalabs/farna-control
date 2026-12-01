@@ -391,6 +391,35 @@ frontend:
   affinity: {}
   podAnnotations: {}
 
+# -- Evidence signing key (FAR-2911) -----------------------------------------
+# The backend mints an Ed25519 key on first boot (through the shared launcher
+# mint) and signs one run's offline-verifiable evidence pack with it, exactly as
+# a native or Compose install does. The key MUST survive a pod restart and be
+# shared by every backend replica, so it lives on a PersistentVolumeClaim mounted
+# at /var/lib/farna/evidence - the container root filesystem is read-only and an
+# emptyDir would give each pod its own key.
+#
+# Helm therefore NEEDS a PVC. The chart creates one for you (mint: true).
+#   * Single-replica backends (the default) work with the default
+#     ReadWriteOnce claim against the cluster's default StorageClass.
+#   * A backend scaled beyond one replica needs a ReadWriteMany StorageClass
+#     (most managed clusters offer one, e.g. EFS/Azure Files/Filestore) OR an
+#     operator-supplied key. Set existingClaim to a claim your team provisioned.
+#   * To use an operator key instead (e.g. FARNA_CONTROL_EVIDENCE_SIGNING_KEY via
+#     backend.env or an existing Secret), set mint: false; the entrypoint then
+#     mints nothing and uses the key it is given.
+evidenceSigningKey:
+  mint: true
+  # Name of a pre-existing ReadWriteMany PVC to mount instead of creating one.
+  # Empty means the chart creates <fullname>-evidence-key.
+  existingClaim: ""
+  accessMode: ReadWriteOnce
+  # The key is one PEM file a few KB at most, but several StorageClasses (CSI
+  # drivers in particular) reject a PVC below their minimum volume size, which
+  # fails the chart install rather than the boot. Request 1Gi, a size those
+  # minimums accept; the volume holds nothing else.
+  size: 1Gi
+
 # -- Ingress ----------------------------------------------------------------
 ingress:
   enabled: false
