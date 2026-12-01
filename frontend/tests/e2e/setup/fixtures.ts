@@ -530,6 +530,22 @@ export async function setupLocalMockApi(page: Page) {
       // pipeline the list read does not return (see MOCK_EVALS_PAGE). Without
       // this the /evals route answered the generic empty page and its
       // node-label join was never exercised.
+      //
+      // Honour the eval_type query filter. /settings/guardrails reads this SAME
+      // endpoint with `eval_type=guardrail` and the view projects each row via
+      // fieldLabel() -> config_json.field. MOCK_EVALS_PAGE rows are exact_match
+      // evals that carry no config_json, so returning them to the guardrails
+      // read crashed its render ("Cannot read properties of undefined (reading
+      // 'field')") and failed the WCAG contrast + render-error route scan. The
+      // real backend has no guardrails (settings-guardrails.spec.ts asserts the
+      // empty state), so answer the guardrail projection with an empty page.
+      if (new URL(url).searchParams.get('eval_type') === 'guardrail') {
+        return route.fulfill({
+          status: 200,
+          contentType: 'application/json',
+          body: JSON.stringify({ items: [], total: 0, page: 1, page_size: 100 }),
+        })
+      }
       return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(MOCK_EVALS_PAGE) })
     }
     if (url.includes('/api/v1/pipelines') && method === 'GET') {
