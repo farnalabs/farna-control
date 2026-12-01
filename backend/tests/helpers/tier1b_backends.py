@@ -15,6 +15,7 @@ Usage::
 
     from tests.helpers.tier1b_backends import (
         QWEN_05B_GGUF,
+        assert_health_and_completion,
         invoke_once,
         make_backend,
         ssrf_loopback_consent,
@@ -23,6 +24,7 @@ Usage::
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import Iterator
 from typing import TYPE_CHECKING
 
@@ -34,6 +36,17 @@ if TYPE_CHECKING:
     from farna.model_backends.module import OpenAICompatibleBackend
 
 QWEN_05B_GGUF = "https://huggingface.co/Qwen/Qwen2.5-0.5B-Instruct-GGUF/resolve/main/qwen2.5-0.5b-instruct-q4_k_m.gguf"
+
+# A local model server is a THIRD-PARTY container: it can accept a connection
+# and then never return a completion. Without a bound that hung call consumes
+# the whole suite-level ``--timeout`` and turns one unavailable container into a
+# hard gate failure for every dependent test (observed 2026-12-01, merge-train
+# run 46677972765: ``test_llamacpp_health_and_completion`` hung the full 900s
+# and failed the per-train tier1b job). Bound the real inference WELL under the
+# suite budget and record a skip — the same "unavailable container, recorded
+# skip" policy every seed-pull path in this suite already uses. A hung server is
+# unavailable, not a product failure.
+TIER1B_INFERENCE_TIMEOUT_SECONDS = 240.0
 
 
 @pytest.fixture(scope="session", autouse=True)
@@ -69,3 +82,24 @@ async def invoke_once(backend: OpenAICompatibleBackend) -> str:
 
     result = await backend.invoke([HumanMessage(content="Say the single word: modulo")])
     return str(result.content)
+
+
+async def assert_health_and_completion(provider: str, backend: OpenAICompatibleBackend) -> None:
+    """Prove a real container health-checks and returns a non-empty completion.
+
+    Both awaits are bounded by ``TIER1B_INFERENCE_TIMEOUT_SECONDS``; a container
+    that accepts the request but never answers is recorded as a skip (the
+    container is unavailable, like a stalled image pull) rather than left to
+    consume the suite-level timeout. A reachable-but-unhealthy or empty-response
+    container still fails loudly.
+    """
+    try:
+        health = await asyncio.wait_for(backend.health_check(), timeout=TIER1B_INFERENCE_TIMEOUT_SECONDS)
+    except TimeoutError:
+        pytest.skip(f"Tier 1b {provider} health check hung >{TIER1B_INFERENCE_TIMEOUT_SECONDS:.0f}s (recorded skip)")
+    assert health.ok, f"{provider} health check failed against real container: {health}"
+    try:
+        text = await asyncio.wait_for(invoke_once(backend), timeout=TIER1B_INFERENCE_TIMEOUT_SECONDS)
+    except TimeoutError:
+        pytest.skip(f"Tier 1b {provider} completion hung >{TIER1B_INFERENCE_TIMEOUT_SECONDS:.0f}s (recorded skip)")
+    assert text.strip(), f"{provider} completion must be non-empty from the real container"

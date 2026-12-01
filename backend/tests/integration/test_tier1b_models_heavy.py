@@ -17,7 +17,7 @@ from tests.helpers.testcontainers_harness import (
     start_tier1b_container,
 )
 from tests.helpers.tier1b_backends import (
-    invoke_once,
+    assert_health_and_completion,
     make_backend,
     ssrf_loopback_consent,  # noqa: F401 — imported fixture, autouse via module namespace
 )
@@ -59,10 +59,7 @@ def vllm_service() -> ContainerHandle:
 async def test_vllm_health_and_completion(vllm_service: ContainerHandle) -> None:
     backend = make_backend("vllm", QWEN_05B_REPO_ID, f"{vllm_service.base_url}/v1")
     try:
-        health = await backend.health_check()
-        assert health.ok, f"vllm health check failed against real container: {health}"
-        text = await invoke_once(backend)
-        assert text.strip(), "vllm completion must be non-empty from the real container"
+        await assert_health_and_completion("vllm", backend)
     finally:
         await backend.aclose()
 
@@ -97,9 +94,6 @@ def tgi_service() -> ContainerHandle:
 async def test_tgi_health_and_completion(tgi_service: ContainerHandle) -> None:
     backend = make_backend("tgi", QWEN_05B_REPO_ID, f"{tgi_service.base_url}/v1")
     try:
-        health = await backend.health_check()
-        assert health.ok, f"tgi health check failed against real container: {health}"
-        text = await invoke_once(backend)
-        assert text.strip(), "tgi completion must be non-empty from the real container"
+        await assert_health_and_completion("tgi", backend)
     finally:
         await backend.aclose()

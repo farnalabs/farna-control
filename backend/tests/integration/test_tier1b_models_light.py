@@ -29,7 +29,7 @@ from tests.helpers.testcontainers_harness import (
 )
 from tests.helpers.tier1b_backends import (
     QWEN_05B_GGUF,
-    invoke_once,
+    assert_health_and_completion,
     make_backend,
     ssrf_loopback_consent,  # noqa: F401 — imported fixture, autouse via module namespace
 )
@@ -82,10 +82,7 @@ def ollama_service() -> Iterator[ContainerHandle]:
 async def test_ollama_health_and_completion(ollama_service: ContainerHandle) -> None:
     backend = make_backend("ollama", "qwen2:0.5b", f"{ollama_service.base_url}/v1")
     try:
-        health = await backend.health_check()
-        assert health.ok, f"ollama health check failed against real container: {health}"
-        text = await invoke_once(backend)
-        assert text.strip(), "ollama completion must be non-empty from the real container"
+        await assert_health_and_completion("ollama", backend)
     finally:
         await backend.aclose()
 
@@ -130,7 +127,10 @@ def llamacpp_service() -> Iterator[ContainerHandle]:
                         "2",
                     ],
                     probe=probe_http("/health"),
-                    ready_timeout_seconds=900,
+                    # Must stay strictly BELOW the job's ``--timeout=900`` so a
+                    # slow boot reaches this fixture's own recorded-skip path
+                    # instead of being killed by the suite-level timeout.
+                    ready_timeout_seconds=600,
                     volumes=[(str(model_dir), "/models")],
                 )
             )
@@ -148,10 +148,7 @@ def llamacpp_service() -> Iterator[ContainerHandle]:
 async def test_llamacpp_health_and_completion(llamacpp_service: ContainerHandle) -> None:
     backend = make_backend("llamacpp", "qwen2.5-0.5b-instruct", f"{llamacpp_service.base_url}/v1")
     try:
-        health = await backend.health_check()
-        assert health.ok, f"llamacpp health check failed against real container: {health}"
-        text = await invoke_once(backend)
-        assert text.strip(), "llamacpp completion must be non-empty from the real container"
+        await assert_health_and_completion("llamacpp", backend)
     finally:
         await backend.aclose()
 
@@ -185,7 +182,10 @@ def localai_service() -> ContainerHandle:
                     },
                     volumes=[(str(model_dir), "/build/models")],
                     probe=probe_http("/readyz"),
-                    ready_timeout_seconds=900,
+                    # Must stay strictly BELOW the job's ``--timeout=900`` so a
+                    # slow boot reaches this fixture's own recorded-skip path
+                    # instead of being killed by the suite-level timeout.
+                    ready_timeout_seconds=600,
                 )
             )
         except Tier1bFixtureError as exc:
@@ -202,9 +202,6 @@ def localai_service() -> ContainerHandle:
 async def test_localai_health_and_completion(localai_service: ContainerHandle) -> None:
     backend = make_backend("localai", "qwen2", f"{localai_service.base_url}/v1")
     try:
-        health = await backend.health_check()
-        assert health.ok, f"localai health check failed against real container: {health}"
-        text = await invoke_once(backend)
-        assert text.strip(), "localai completion must be non-empty from the real container"
+        await assert_health_and_completion("localai", backend)
     finally:
         await backend.aclose()
