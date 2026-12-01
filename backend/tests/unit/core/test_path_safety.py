@@ -29,6 +29,16 @@ def test_colon_is_allowed_in_a_non_drive_component() -> None:
         ("a\x00b", "NUL"),
         ("C:escape", "absolute path"),
     ],
+    ids=[
+        "empty",
+        "dot",
+        "dot-dot",
+        "parent-traversal",
+        "forward-slash",
+        "backslash",
+        "nul-byte",
+        "drive-letter",
+    ],
 )
 def test_unsafe_component_reports_a_reason(value: str, reason_fragment: str) -> None:
     reason = path_component_error(value)

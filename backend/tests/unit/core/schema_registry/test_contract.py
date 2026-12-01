@@ -182,6 +182,17 @@ class TestNodeIdPathTraversal:
     @pytest.mark.parametrize(
         "node_id",
         ["../../escaped", "../escaped", "/abs/escaped", "a/b", "a\\b", "..", ".", "C:escaped", "a\x00b"],
+        ids=[
+            "parent-parent-traversal",
+            "parent-traversal",
+            "absolute-path",
+            "forward-slash",
+            "backslash",
+            "dot-dot",
+            "dot",
+            "drive-letter",
+            "nul-byte",
+        ],
     )
     def test_write_refuses_unsafe_node_id(self, tmp_path: Path, node_id: str) -> None:
         result = write_schema_contract(
