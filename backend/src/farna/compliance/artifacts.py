@@ -94,10 +94,11 @@ ARTIFACT_TYPES: Final[dict[str, ArtifactTypeSpec]] = {
             "The organisation's hash-chained, append-only audit trail. A ``present`` "
             "status means the trail exists in this instance - recording is not "
             "licence-gated, so a Community install records too. It does NOT assert "
-            "that the trail can be browsed, verified or exported here: browsing and "
-            "chain-verification, like the offline-verifiable evidence pack, need the "
-            "Team-tier audit_viewer feature (plus audit.manage), and the pack "
-            "additionally needs a configured FARNA_CONTROL_EVIDENCE_SIGNING_KEY."
+            "that the org-wide trail can be browsed, exported or scanned here: those "
+            "need the Team-tier audit_viewer feature plus audit.manage. "
+            "Chain-verification and a single run's signed evidence pack need only "
+            "audit.manage and are available on Community, and the pack is signed by "
+            "the key the install mints on first boot, so no manual key is required."
         ),
         indexed=True,
         instance_observable=True,
