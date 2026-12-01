@@ -6,10 +6,12 @@ The legacy ``queue`` job was deleted when the merge train became the only merge
 path. The train's two triage steps inherit the same obligations, scoped to the
 train:
 
-* each triage step posts a DURABLE per-PR signal (the ``merge-queue-failed``
-  label via ``gh api`` plus a ``gh pr comment``) BEFORE it dispatches the Branch
-  Fixer webhook, so a PR is never left with no record when the webhook is
-  undelivered;
+* each triage step posts a DURABLE ``gh pr comment`` BEFORE it dispatches the
+  Branch Fixer webhook, so a PR is never left with no record when the webhook is
+  undelivered; the excluded-PR step additionally applies the ``merge-queue-failed``
+  hold label (via ``gh api``), while the build/validation-failure step
+  deliberately does NOT - a repair, not a hold, so a red ``main`` cannot cool
+  innocent PRs down for an hour;
 * if the Branch Fixer dispatch fails, the step emits a loud ``::warning::``
   naming the durable signal and does NOT discard it with an ``exit 1`` (an
   undelivered notification must not fail the pass - the 2026-10-21 defect); and
@@ -80,15 +82,18 @@ def _branch_after(run: str, header: str) -> str:
 
 
 def test_triage_steps_post_a_durable_signal_before_dispatching() -> None:
-    """Each triage step labels + comments every PR before it notifies the fixer."""
+    """Each triage step posts a durable signal before it notifies the fixer."""
     for step_name in (EXCLUDED_STEP, CI_FAILURE_STEP):
         run = _step_run(step_name)
         dispatch = run.index(DISPATCH)
-        label_post = run.index("/issues/$NUM/labels")
         comment = run.index('gh pr comment "$NUM"')
-        assert label_post < dispatch, f"'{step_name}': the durable label is applied only after the Branch Fixer dispatch"
         assert comment < dispatch, f"'{step_name}': the durable PR comment is posted only after the Branch Fixer dispatch"
-        assert "merge-queue-failed" in run, f"'{step_name}': the durable label is not merge-queue-failed"
+
+    excluded_run = _step_run(EXCLUDED_STEP)
+    label_post = excluded_run.index("issues/$NUM/labels")
+    dispatch = excluded_run.index(DISPATCH)
+    assert label_post < dispatch, "the excluded-PR durable label is applied only after the Branch Fixer dispatch"
+    assert "merge-queue-failed" in excluded_run, "the excluded-PR durable label is not merge-queue-failed"
 
 
 def test_a_failed_dispatch_warns_and_keeps_the_durable_signal() -> None:
