@@ -174,7 +174,7 @@ def _exemption_has_live_evidence(route: APIRoute, reason: str) -> bool:
         return endpoint_name in {"protected_resource_metadata", "protected_resource_metadata_mcp", "authorization_server_metadata"}
     if "pre-auth" in reason or "SSO discovery" in reason:
         return endpoint_name in {"login_context", "org_login", "oidc_login", "oidc_callback", "saml_login", "saml_metadata", "saml_login_provider", "saml_metadata_provider", "consent_context", "sso_providers"}
-    if "self-profile" in reason or "user content" in reason or "onboarding" in reason or "Assistant" in reason or "OAuth" in reason or "setup flow" in reason or ("consent" in reason and "anonymous" not in reason):
+    if "self-profile" in reason or "user content" in reason or "onboarding" in reason or "OAuth" in reason or "setup flow" in reason or ("consent" in reason and "anonymous" not in reason):
         return bool(dependencies & PRINCIPAL_DEPENDENCIES)
     if "public" in reason or "static" in reason or "catalogue" in reason or "liveness" in reason or "deployment-level" in reason or "deploy-pipeline" in reason:
         return endpoint_name in {

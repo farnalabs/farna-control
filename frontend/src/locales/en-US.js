@@ -532,15 +532,15 @@ export default {
       "upgrading": "Upgrading...",
     },
     "AdminAssistantView": {
-      "configure_assistant_ai_assistant_behaviour_access_and_skills": "Decide who may use the assistant and which models it can call.",
+      "configure_assistant_ai_assistant_behaviour_access_and_skills": "Set the assistant access list, models and skills.",
       "default_model": "Default Model",
       "configure_an_openai_api_key_to_enable_gpt_models_gpt4o_gpt4o": "Configure an OpenAI API key to enable GPT models (GPT-4o, GPT-4o-mini).",
-      "control_who_can_use_assistant_within_the_organisation": "Control who can use Assistant within the organization",
+      "control_who_can_use_assistant_within_the_organisation": "Record who in the organization should use Assistant. Using the assistant needs the runner role or higher. This list is saved but does not yet restrict access.",
       "claudesonnet420250514_gpt4o_gemini25pro": "claude-sonnet-4-20250514, gpt-4o, gemini-2.5-pro",
       "users": "Users",
       "search_users_placeholder": "Search users...",
       "search_teams_placeholder": "Search teams...",
-      "users_with_the_selected_organisation_roles_will_have_access_": "Users with the selected organization roles will have access to Assistant. Admin is selected by default.",
+      "users_with_the_selected_organisation_roles_will_have_access_": "Roles to record on the access list. Using the assistant needs the runner role or higher. This list is saved but does not yet restrict access.",
       "default_model_configuration": "Default Model Configuration",
       "allowed_providers": "Allowed Providers",
       "api_key_configured_assistant_can_route_to": "API key configured — Assistant can route to",
@@ -562,7 +562,7 @@ export default {
       "no_teams_found": "No teams found",
       "no_teams_selected": "No teams selected",
       "no_users_found": "No users found",
-      "no_users_selected": "No users selected — all org members can use Assistant",
+      "no_users_selected": "No users selected",
       "api_keys_configured_for_each_llm_provider_assistant_will_use_thes": "API keys configured for each LLM provider — Assistant will use these to route requests",
       "additional_instructions": "Additional instructions...",
       "delete_skill": "Delete skill",
@@ -581,7 +581,6 @@ export default {
       "you_are_a_helpful_ai_assistant": "You are a helpful AI assistant...",
       "configure_a_deepseek_api_key_to_enable_deepseek_models_deeps": "Configure a DeepSeek API key to enable DeepSeek models (DeepSeek V3, DeepSeek R1).",
       "additional_guidance": "Additional Guidance",
-      "readonly_access_can_view_but_not_edit_use_assistant": "Read-only access — can view but not edit, use Assistant.",
       "full_access_to_all_settings_and_assistant_configuration": "Full access to all settings and Assistant configuration.",
       "configured_providers": "Configured Providers",
       "configure_a_groq_api_key_to_enable_fast_inference_on_openwei": "Configure a Groq API key to enable fast inference on open-weight models.",
@@ -613,7 +612,7 @@ export default {
       "org_config_description": "Organization configuration including feature flags and settings.",
       "feature_overview_description": "Overview of available features and their activation status.",
       "add_one_in_model_backends": "Add one in Model Backends",
-      "users_with_the_selected_organisation_roles_will_have_access": "Users with the selected organization roles will have access to Assistant.",
+      "users_with_the_selected_organisation_roles_will_have_access": "Roles to record on the access list. Using the assistant needs the runner role or higher. This list is saved but does not yet restrict access.",
       "save_the_current_access_list_configuration": "Save the current access list configuration.",
       "save_the_default_model_provider_and_allowed_model_configuration": "Save the default model provider and allowed model configuration.",
       "description": "Description",
@@ -3744,7 +3743,8 @@ export default {
       "empty_value": "—",
       "loading": "...",
       "create_description": "Create a new personal skill for Assistant.",
-      "edit_description": "Update your personal skill."
+      "edit_description": "Update your personal skill.",
+      "read_only_role_notice": "You can view your skills. Using the assistant, including changing skills, needs the runner role or higher."
     },
     "AdminAirGapView": {
       "title": "Air-gap readiness",
@@ -5715,7 +5715,8 @@ export default {
         "start_new": "Start a new conversation",
         "select_tab_or_new": "Select a tab above or start a new conversation",
         "assistant_unavailable": "Assistant is unavailable",
-        "assistant_unavailable_desc": "Assistant Only mode is not enabled for your workspace. Enable dev mode to use it."
+        "assistant_unavailable_desc": "Assistant Only mode is not enabled for your workspace. Enable dev mode to use it.",
+        "assistant_role_required_desc": "Using the assistant needs the runner role or higher. Ask an organization admin to change your role."
       }
     },
     "SsoProviderForm": {

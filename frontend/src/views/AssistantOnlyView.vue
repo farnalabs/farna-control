@@ -33,7 +33,7 @@
       <div class="flex flex-1 items-center justify-center p-8" data-testid="assistant-only-unavailable">
         <div class="max-w-md space-y-2 text-center">
           <h2 class="text-lg font-semibold">{{ $t('components.assistant.AssistantOnlyView.assistant_unavailable') }}</h2>
-          <p class="text-sm text-muted-foreground">{{ $t('components.assistant.AssistantOnlyView.assistant_unavailable_desc') }}</p>
+          <p class="text-sm text-muted-foreground">{{ unavailableDescription }}</p>
           <Button variant="secondary" size="sm" data-testid="assistant-only-return-home" @click="returnHome">
             {{ $t('components.assistant.AssistantOnlyView.return_home') }}
           </Button>
@@ -184,6 +184,7 @@ import { shortId } from '@/utils/format'
 import { useAssistantStore } from '@/composables/useAssistantStore'
 import { useAssistantTabsStore, type AssistantTab } from '@/composables/useAssistantTabsStore'
 import { usePlanStore } from '@/stores/planStore'
+import { useAssistantPermissions } from '@/composables/useAssistantPermissions'
 import StateTabs, { type StateTab } from '@/components/shared/StateTabs.vue'
 import AssistantChat from '@/components/assistant/AssistantChat.vue'
 import AssistantSkillManager from '@/components/assistant/AssistantSkillManager.vue'
@@ -196,6 +197,7 @@ const { t } = useI18n()
 const store = useAssistantStore()
 const tabsStore = useAssistantTabsStore()
 const planStore = usePlanStore()
+const { canUseAssistant } = useAssistantPermissions()
 const chatRef = ref<InstanceType<typeof AssistantChat> | null>(null)
 
 type SubTabKey = 'chat' | 'skills' | 'sources' | 'sessions'
@@ -248,7 +250,13 @@ function onSessionTabSelected(tabId: string) {
   if (tab) selectTab(tab)
 }
 
-const assistantUnavailable = computed(() => !planStore.devMode)
+const assistantUnavailable = computed(() => !canUseAssistant.value || !planStore.devMode)
+
+const unavailableDescription = computed(() =>
+  canUseAssistant.value
+    ? t('components.assistant.AssistantOnlyView.assistant_unavailable_desc')
+    : t('components.assistant.AssistantOnlyView.assistant_role_required_desc'),
+)
 
 function sessionTitle(sessionId: string): string {
   const session = store.sessions.find(s => s.id === sessionId)
@@ -307,6 +315,7 @@ watch(
 )
 
 onMounted(async () => {
+  if (!canUseAssistant.value) return
   if (!planStore.loaded) {
     await planStore.fetchPlan().catch(() => {})
   }

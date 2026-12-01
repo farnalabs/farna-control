@@ -46,6 +46,7 @@ import { formatApiError } from '@/lib/api/formatError'
 import { usePlanStore } from '@/stores/planStore'
 import { useAssistantStore } from '@/composables/useAssistantStore'
 import { useAssistantStream } from '@/composables/useAssistantStream'
+import { useAssistantPermissions } from '@/composables/useAssistantPermissions'
 import {
   buildAnalyzeSeedMessage,
   isAnalyzableFailure,
@@ -61,6 +62,7 @@ const TOOLTIP_ID = 'run-detail-analyze-tooltip'
 const { t } = useI18n()
 const planStore = usePlanStore()
 const assistantStore = useAssistantStore()
+const { canUseAssistant } = useAssistantPermissions()
 
 /** null = still checking whether a model backend is configured. */
 const configured = ref<boolean | null>(null)
@@ -77,8 +79,10 @@ const assistantEnabled = computed(() => planStore.featureEnabled('assistant') &&
 
 const analyzableFailure = computed(() => isAnalyzableFailure(props.run.status))
 
-/** Only render once we know the assistant is there — no dead buttons. */
-const visible = computed(() => analyzableFailure.value && assistantEnabled.value)
+/** Only render once we know the assistant is there for this role — no dead buttons. */
+const visible = computed(
+  () => analyzableFailure.value && assistantEnabled.value && canUseAssistant.value,
+)
 
 const disabledReason = computed<string | null>(() => {
   if (!visible.value) return null
