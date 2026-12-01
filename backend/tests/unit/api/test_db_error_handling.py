@@ -687,6 +687,19 @@ class TestDeploymentDrainMapping:
         assert any("prefix.deployment_drain.deployment_drain" in m for m in messages)
 
 
+def _route_answers_org_deleted_detail(src: str, template: str) -> bool:
+    """True when a route answers the given org-deleted detail.
+
+    After FAR-2960 the preferred shape is to delegate to the shared
+    ``_org_deleted_http`` arm (owned by ``routes/runs.py``) instead of inlining
+    the literal. A sibling route satisfies parity either by carrying the literal
+    itself or by calling the arm; a route that does neither answers an unproven
+    detail, so the guard must fail rather than assume parity. ``"_org_deleted_http("``
+    matches a call site only - the bare import line has no ``(`` after the name.
+    """
+    return template in src or "_org_deleted_http(" in src
+
+
 class TestOrgDeletedMapping:
     """``OrgDeletedError`` -> 409 (deleted) / 404 (missing), never 500 (FAR-1589).
 
@@ -725,11 +738,13 @@ class TestOrgDeletedMapping:
     def test_details_match_the_sibling_route_arms(self) -> None:
         """Byte-parity with the route-local ``except OrgDeletedError`` arms.
 
-        There is no importable helper for this mapping (unlike
-        ``pipeline_not_runnable_http``), so parity is asserted against the
-        detail templates the sibling routes actually contain: if a route
-        rewords its detail, this fails and the shared arm must be updated with
-        it — the two must never drift apart.
+        ``routes/runs.py`` OWNS the shared ``_org_deleted_http`` arm and must
+        carry both detail literals. Each sibling route (``routes/triggers.py``)
+        must answer the same detail: either by carrying the literal or by calling
+        the shared arm. Delegation is the preferred shape after FAR-2960 — the
+        route reuses the arm instead of duplicating the string — so calling
+        ``_org_deleted_http`` satisfies parity even without the literal. A route
+        that does neither answers an unproven detail and fails here.
         """
         import farna.api.routes.runs as runs_route
         import farna.api.routes.triggers as triggers_route
@@ -739,10 +754,51 @@ class TestOrgDeletedMapping:
 
         runs_src = Path(runs_route.__file__).read_text(encoding="utf-8")
         triggers_src = Path(triggers_route.__file__).read_text(encoding="utf-8")
+
+        # runs.py owns the shared arm: it must carry BOTH literals.
         assert deleted_template in runs_src, "routes/runs.py no longer answers this detail — update the shared arm"
         assert missing_template in runs_src, "routes/runs.py no longer answers this detail — update the shared arm"
-        assert deleted_template in triggers_src, "routes/triggers.py no longer answers this detail"
-        assert missing_template in triggers_src, "routes/triggers.py no longer answers this detail"
+
+        # triggers.py must answer the same detail: the literal OR the shared arm.
+        assert _route_answers_org_deleted_detail(triggers_src, deleted_template), "routes/triggers.py neither carries this detail nor calls the shared _org_deleted_http arm"
+        assert _route_answers_org_deleted_detail(triggers_src, missing_template), "routes/triggers.py neither carries this detail nor calls the shared _org_deleted_http arm"
+
+    async def test_sibling_route_answers_through_the_shared_arm(self) -> None:
+        """Behavioural parity: the trigger create path answers exactly as the
+        runs path, through the ONE shared arm — not a reworded copy.
+
+        Source text alone cannot prove the trigger path maps to the same status
+        and detail (a route could import the arm without calling it, or reword an
+        inline literal). This asserts the identity of the arm the trigger module
+        imported, drives it for the deleted and missing refusals, and pins that
+        its output is byte-identical to the decorator's chain-less backstop — the
+        path a route with no local arm (``variant_batches.re_fire_batch``) takes.
+        """
+        import farna.api.routes.runs as runs_route
+        import farna.api.routes.triggers as triggers_route
+
+        # Delegation, not duplication: the trigger create path runs this exact arm.
+        assert triggers_route._org_deleted_http is runs_route._org_deleted_http
+
+        deleted = OrgDeletedError(org_id=self._ORG, deleted=True)
+        deleted_http = runs_route._org_deleted_http(deleted)
+        assert deleted_http.status_code == status.HTTP_409_CONFLICT
+        assert deleted_http.detail == f"Cannot create run: organisation {self._ORG} is deleted"
+
+        with pytest.raises(HTTPException) as deleted_backstop:
+            await _run(_endpoint(deleted)())
+        assert deleted_backstop.value.status_code == deleted_http.status_code
+        assert deleted_backstop.value.detail == deleted_http.detail
+
+        missing = OrgDeletedError(org_id=self._ORG, deleted=False)
+        missing_http = runs_route._org_deleted_http(missing)
+        assert missing_http.status_code == status.HTTP_404_NOT_FOUND
+        assert missing_http.detail == f"Cannot create run: organisation {self._ORG} not found"
+
+        with pytest.raises(HTTPException) as missing_backstop:
+            await _run(_endpoint(missing)())
+        assert missing_backstop.value.status_code == missing_http.status_code
+        assert missing_backstop.value.detail == missing_http.detail
 
     async def test_route_that_translates_itself_is_not_double_handled(self) -> None:
         """A route-local ``except`` arm already raises HTTPException; the
