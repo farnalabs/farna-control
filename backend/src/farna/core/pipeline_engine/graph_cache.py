@@ -559,6 +559,29 @@ class NoMatchingConditionError(ValueError, RouterNoMatchError):
         super().__init__(f"No conditional route matched for {node_part}: {detail}. Conditions: [{cond_part}]. Add a normal (unconditional) outgoing edge or an explicit default_target so an unmatched condition has a defined route; refusing to fall back to the last-declared conditional target.")
 
 
+_PATH_ROOT_NODE_TYPES = frozenset({"subexpression", "index_expression", "projection", "filter_projection", "value_projection"})
+
+
+def _field_root_name(node: dict[str, Any]) -> list[str]:
+    """The root field name of a ``field`` AST node (``[]`` when not a string)."""
+    value = node.get("value")
+    return [value] if isinstance(value, str) else []
+
+
+def _collect_child_roots(children: Any, *, skip_exprefs: bool) -> list[str]:
+    """Collect root field names from AST *children*.
+
+    ``skip_exprefs`` drops ``&expr`` arguments: a ``function_expression``'s
+    exprefs address elements inside another argument's scope, never the root.
+    """
+    names: list[str] = []
+    for child in children:
+        if skip_exprefs and isinstance(child, dict) and child.get("type") == "expref":
+            continue
+        names.extend(_root_field_names(child))
+    return names
+
+
 def _root_field_names(node: Any) -> list[str]:
     """Path-root field names referenced by a parsed JMESPath AST node.
 
@@ -584,29 +607,14 @@ def _root_field_names(node: Any) -> list[str]:
     node_type = node.get("type")
     children = node.get("children") or []
     if node_type == "field":
-        value = node.get("value")
-        return [value] if isinstance(value, str) else []
-    if node_type in ("subexpression", "index_expression", "projection", "filter_projection", "value_projection"):
+        return _field_root_name(node)
+    if node_type in _PATH_ROOT_NODE_TYPES or node_type == "pipe":
         # Only the first child is the path root; the rest are accessors into it.
-        return _root_field_names(children[0]) if children else []
-    if node_type == "pipe":
-        # The right side applies to the piped value, not the root state.
         return _root_field_names(children[0]) if children else []
     if node_type == "expref":
         # ``&foo`` is evaluated against an element of another argument.
         return []
-    if node_type == "function_expression":
-        # Children are the function's arguments; skip element-scoped exprefs.
-        names: list[str] = []
-        for child in children:
-            if isinstance(child, dict) and child.get("type") == "expref":
-                continue
-            names.extend(_root_field_names(child))
-        return names
-    names = []
-    for child in children:
-        names.extend(_root_field_names(child))
-    return names
+    return _collect_child_roots(children, skip_exprefs=node_type == "function_expression")
 
 
 def _extract_missing_field(expr: str, state: dict[str, Any]) -> str | None:
