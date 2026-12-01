@@ -724,16 +724,16 @@ class TestOrgDeletedMapping:
         assert excinfo.value.detail == f"Cannot create run: organisation {self._ORG} not found"
 
     def test_details_match_the_sibling_route_arms(self) -> None:
-        """The decorator arm and the routes share one org-deleted mapping.
+        """Byte-parity with the sibling routes' ``except OrgDeletedError`` arms.
 
         ``_handle_org_deleted`` owns the decorator path; the detail templates
         live in ``routes/runs.py::_org_deleted_http``, which the sibling routes
         reuse rather than carry route-local copies (FAR-2960). Parity is
         therefore asserted twice: the templates are present in the shared
         helper and in the decorator arm, and ``routes/triggers.py`` both
-        imports and calls that helper. If a route stops using the shared
-        mapping, or either copy is reworded, this fails so the two can never
-        drift apart.
+        imports and calls that helper, delegating to it. If a route stops
+        using the shared mapping, or either copy is reworded, this fails so the
+        two can never drift apart.
         """
         import farna.api.db_error_handling as db_error_module
         import farna.api.routes.runs as runs_route
@@ -755,6 +755,7 @@ class TestOrgDeletedMapping:
         assert "_org_deleted_http" in imported_names, "routes/triggers.py no longer imports the shared _org_deleted_http helper"
         called_names = {node.func.id for node in ast.walk(triggers_tree) if isinstance(node, ast.Call) and isinstance(node.func, ast.Name)}
         assert "_org_deleted_http" in called_names, "routes/triggers.py imports _org_deleted_http but never calls it"
+        assert "raise _org_deleted_http(exc)" in triggers_src, "routes/triggers.py no longer delegates to the shared _org_deleted_http mapping"
 
     async def test_route_that_translates_itself_is_not_double_handled(self) -> None:
         """A route-local ``except`` arm already raises HTTPException; the
