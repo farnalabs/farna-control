@@ -802,18 +802,24 @@ def _notes_section(notes: Sequence[str]) -> list[str]:
     return lines
 
 
-def render_markdown(evidence: Mapping[str, Any]) -> str:
-    """A concise Markdown summary of the evidence record."""
-    contract = evidence.get("contract") or {}
-    observed = contract.get("observed") or {}
-    image_content = evidence.get("image_content") or {}
-    acceptance = evidence.get("acceptance") or {}
-    summary = acceptance.get("summary") or {}
-    result = "PASS" if evidence.get("ok") else "FAIL"
-    acceptance_status = _acceptance_status(acceptance)
-    image_content_status = ("PASS (no test-only artefacts)" if image_content.get("absent") else "FAIL (a test-only artefact was baked in)") if image_content.get("ran") else f"not run ({image_content.get('skipped_reason', 'unknown reason')})"
-    passed_line = _passed_tests_line(acceptance, summary)
-    lines = [
+def _image_content_status(image_content: Mapping[str, Any]) -> str:
+    """The one-line image-content status for the summary."""
+    if not image_content.get("ran"):
+        return f"not run ({image_content.get('skipped_reason', 'unknown reason')})"
+    if image_content.get("absent"):
+        return "PASS (no test-only artefacts)"
+    return "FAIL (a test-only artefact was baked in)"
+
+
+def _evidence_table(
+    evidence: Mapping[str, Any],
+    contract: Mapping[str, Any],
+    observed: Mapping[str, Any],
+    result: str,
+) -> list[str]:
+    """The title and identity/contract table at the top of the summary."""
+    expected = contract.get("expected") or {}
+    return [
         "# Air-gap runner verification",
         "",
         "| Field | Value |",
@@ -827,23 +833,50 @@ def render_markdown(evidence: Mapping[str, Any]) -> str:
         "",
         "## Image contract",
         "",
-        f"- Entrypoint: `{observed.get('entrypoint')}` (expected `{contract.get('expected', {}).get('entrypoint')}`)",
-        f"- Cmd: `{observed.get('cmd')}` (expected `{contract.get('expected', {}).get('cmd')}`)",
+        f"- Entrypoint: `{observed.get('entrypoint')}` (expected `{expected.get('entrypoint')}`)",
+        f"- Cmd: `{observed.get('cmd')}` (expected `{expected.get('cmd')}`)",
         f"- Contract: {'PASS' if contract.get('ok') else 'FAIL'}",
         "",
+    ]
+
+
+def _image_content_section(image_content: Mapping[str, Any]) -> list[str]:
+    """The image-content (no test-only artefacts) section of the summary."""
+    return [
         "## Image content (no test-only artefacts)",
         "",
-        f"- Status: {image_content_status}",
+        f"- Status: {_image_content_status(image_content)}",
         f"- Forbidden paths: {', '.join(image_content.get('forbidden_paths') or []) or '-'}",
         f"- Command: `{' '.join(image_content.get('command') or []) or '-'}`",
         "",
+    ]
+
+
+def _acceptance_section(acceptance: Mapping[str, Any], summary: Mapping[str, Any]) -> list[str]:
+    """The air-gap acceptance-rigs section of the summary."""
+    return [
         "## Air-gap acceptance rigs",
         "",
-        f"- Status: {acceptance_status}",
+        f"- Status: {_acceptance_status(acceptance)}",
         f"- Expected tests: {acceptance.get('expected_tests')}",
-        passed_line,
+        _passed_tests_line(acceptance, summary),
         f"- Command: `{' '.join(acceptance.get('command') or [])}`",
         "",
+    ]
+
+
+def render_markdown(evidence: Mapping[str, Any]) -> str:
+    """A concise Markdown summary of the evidence record."""
+    contract = evidence.get("contract") or {}
+    observed = contract.get("observed") or {}
+    image_content = evidence.get("image_content") or {}
+    acceptance = evidence.get("acceptance") or {}
+    summary = acceptance.get("summary") or {}
+    result = "PASS" if evidence.get("ok") else "FAIL"
+    lines = [
+        *_evidence_table(evidence, contract, observed, result),
+        *_image_content_section(image_content),
+        *_acceptance_section(acceptance, summary),
     ]
     lines.extend(_failures_section(evidence.get("failures") or []))
     lines.extend(_notes_section(evidence.get("notes") or []))
