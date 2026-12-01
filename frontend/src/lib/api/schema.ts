@@ -11939,9 +11939,9 @@ export interface components {
          * AirGapIncompatibleConfigured
          * @description How many existing instances of each class air-gap mode cannot use.
          *
-         *     These records are retained and remain visible for audit; only their use is
-         *     blocked while the mode is on. The counts are aggregate integers — no ids,
-         *     names or configuration cross the wire here.
+         *     These records are retained and remain visible for audit rather than hidden
+         *     or deleted. The counts are aggregate integers — no ids, names or
+         *     configuration cross the wire here.
          */
         AirGapIncompatibleConfigured: {
             /**
