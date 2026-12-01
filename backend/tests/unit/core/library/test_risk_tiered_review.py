@@ -463,6 +463,10 @@ class TestTierBackendMapping:
         empty = r.build_install_tier_backend_mapping(None)
         assert r.unmapped_review_tiers(empty.to_install_config()) == r.TIER_ORDER
 
+    def test_a_non_mapping_persisted_value_counts_as_unbound(self) -> None:
+        config = {r.INSTALL_CONFIG_KEY: "corrupt"}
+        assert r.unmapped_review_tiers(config) == r.TIER_ORDER
+
     def test_a_non_string_persisted_value_counts_as_unbound(self) -> None:
         """A corrupt/hand-edited record must read as unbound, never as bound."""
         config = {r.INSTALL_CONFIG_KEY: {"light": "b", "standard": None, "deep": "d"}}
