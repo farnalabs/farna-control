@@ -84,6 +84,11 @@
       "note": "Daily backup restore rehearsal (04:30). Two days plus two hours of slack."
     },
     {
+      "workflow": "nightly-explorer.yml",
+      "expected_max_silence_minutes": 3000,
+      "note": "Daily read-only explorer crawl of control.farna.dev (03:30). Two days plus two hours of slack."
+    },
+    {
       "workflow": "dast.yml",
       "expected_max_silence_minutes": 3000,
       "note": "Daily dynamic application security scan (02:25). Two days plus two hours of slack."
