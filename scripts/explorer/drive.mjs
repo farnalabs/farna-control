@@ -453,12 +453,16 @@ function stripTrailingSlash(value) {
 }
 
 /**
- * The app-shell containers a signed-in viewer's navigation lives in. Only
+ * Every root-relative link anywhere in the rendered app shell. The shell does
+ * not consistently mark its navigation with ``<nav>``/``<aside>``/
+ * ``role="navigation"`` (a sidebar can be a plain list or a component wrapper),
+ * so restricting discovery to those containers found nothing on the real app
+ * and the crawl silently fell back to the configured seed alone. Only
  * root-relative hrefs are taken from the DOM; a protocol-relative `//host/x`
  * starts with `/` too, so the origin is checked again after resolution - the
  * selector is never the only guard.
  */
-export const NAV_LINK_SELECTOR = 'nav a[href^="/"], aside a[href^="/"], [role="navigation"] a[href^="/"]'
+export const NAV_LINK_SELECTOR = 'a[href^="/"]'
 
 /**
  * Hard cap on discovered routes. The crawl is a nightly smoke walk, not a
@@ -1115,8 +1119,15 @@ function deniedMarkerForPath(path) {
  * access control, not a defect. The denied-marker check still runs first, so
  * the tolerance can never admit a denied path, and a landing outside the set or
  * on /login is still fatal.
+ *
+ * ``tolerateLockedRedirect`` - again only on the entry navigation - treats the
+ * app's dedicated access-denied page (``/locked``) exactly like a landing on
+ * another crawl route: a viewer bounced there by the app's own authorisation is
+ * reported as a skip, never as ``unexpected_redirect``. It is checked after the
+ * denied-marker and /login guards, so it can never swallow either, and it is
+ * scoped to ``/locked`` alone: any other unexplained landing still aborts.
  */
-async function assertLocation(page, ctx, { expectedPath, allowedPaths, route, action, selector, tolerateAllowedRedirect = false }) {
+async function assertLocation(page, ctx, { expectedPath, allowedPaths, route, action, selector, tolerateAllowedRedirect = false, tolerateLockedRedirect = false }) {
   const actual = new URL(page.url())
   const path = actual.pathname
   const marker = deniedMarkerForPath(path)
@@ -1137,6 +1148,12 @@ async function assertLocation(page, ctx, { expectedPath, allowedPaths, route, ac
       signature: `unexpected_redirect ${expectedPath || route} -> ${path} (session lost)`,
       network: `navigation: ${path} is the login page`,
     })
+  }
+  if (tolerateLockedRedirect && normalisePath(path) === '/locked') {
+    // The app's access-denied page. The viewer is signed in (the /login guard
+    // above passed) and the page is not a denied marker: this is the app
+    // refusing a route to the viewer's role, so the caller records a skip.
+    return { entered: false, landedOn: normalisePath(path) }
   }
   if (expectedPath !== undefined && expectedPath !== null && expectedPath !== '') {
     // The allowed set is the expected route plus every configured and
@@ -1420,16 +1437,18 @@ async function crawlRoute(page, ctx, config, route, allowedPaths) {  // NOSONAR 
     expectedPath: route.path,
     allowedPaths,
     tolerateAllowedRedirect: true,
+    tolerateLockedRedirect: true,
     route: route.path,
     action: 'navigate',
     selector: route.path,
   })
   if (!entry.entered) {
     // The viewer cannot open this route: the app redirected it to a route the
-    // viewer CAN open (no denied marker, not /login, inside the crawl set).
-    // That is access control, not a defect, so it is recorded loudly as a
-    // driver skip and the crawl moves on - a route that DOES load is still
-    // crawled, and an unexplained redirect still fails (assertLocation).
+    // viewer CAN open (no denied marker, not /login, inside the crawl set) or
+    // to its access-denied page (/locked). That is access control, not a
+    // defect, so it is recorded loudly as a driver skip and the crawl moves on
+    // - a route that DOES load is still crawled, and an unexplained redirect
+    // still fails (assertLocation).
     await flushStep(page, ctx, {
       route: route.path,
       action: 'navigate',
@@ -1470,8 +1489,13 @@ async function crawlRoute(page, ctx, config, route, allowedPaths) {  // NOSONAR 
     )
   }
 
-  ctx.planAllowed += plan.click.length
   const allowed = plan.click.slice(0, maxActions)
+  // Count only the controls the driver was actually offered. The cap is a
+  // deliberate limit (a discovered route crawled with max_actions_per_route 0
+  // is still discovered, never clicked): counting a truncated-away control
+  // would trip the "allowed but clicked none" guard on a run that is behaving
+  // exactly as configured.
+  ctx.planAllowed += allowed.length
   for (const planned of allowed) {
     if (planned.allowed !== true) {
       throw new Error(`safety plan handed the driver a non-allowed control: ${planned.label}`)
@@ -1685,16 +1709,23 @@ export async function main(argv = process.argv.slice(2)) {  // NOSONAR javascrip
       })
       const crawlRoutes = mergeCrawlRoutes(config.routes, discoveredRoutes)
       const allowedPaths = allowedRoutePaths(crawlRoutes)
-      process.stdout.write(
-        `discovered routes (${discoveredRoutes.length}): ${discoveredRoutes.join(' ') || '(none)'}\n`,
-      )
+      // An empty discovery is a state the run must STATE, not hide: the crawl
+      // then covers the configured seed only, and a reader needs to know that
+      // without inferring it from a missing list.
+      const discoveryEmpty = discoveredRoutes.length === 0
+      const discoveryLine = discoveryEmpty
+        ? 'discovered routes (0): (none) - discovery found no same-origin navigation links; crawling the configured seed only\n'
+        : `discovered routes (${discoveredRoutes.length}): ${discoveredRoutes.join(' ')}\n`
+      process.stdout.write(discoveryLine)
       ctx.emit(
         buildRecord(ctx, {
           kind: 'ok',
           route: normalisePath(new URL(page.url()).pathname),
           action: 'navigate',
-          selector: 'navigation-discovery',
-          networkExcerpt: `discovered_routes: ${discoveredRoutes.join(' ') || '(none)'}`,
+          selector: discoveryEmpty ? 'navigation-discovery-empty' : 'navigation-discovery',
+          networkExcerpt: discoveryEmpty
+            ? 'discovered_routes: (none) - discovery found no same-origin navigation links; crawling the configured seed only'
+            : `discovered_routes: ${discoveredRoutes.join(' ')}`,
           discoveredRoutes,
         }),
       )

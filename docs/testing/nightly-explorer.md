@@ -156,10 +156,12 @@ crawl: it covers surfaces the navigation does not link (a settings page behind
 a menu button, for example), but the nightly walk follows what the signed-in
 account can actually reach.
 
-After login and the read-only verification the driver reads the app shell's
-same-origin navigation (`nav a[href^="/"]`, `aside a[href^="/"]`,
-`[role="navigation"] a[href^="/"]`), normalises each href to a pathname, and
-drops:
+After login and the read-only verification the driver reads every same-origin
+root-relative link in the rendered app shell (`a[href^="/"]`), not only the
+ones inside `nav`/`aside`/`[role="navigation"]`: the real sidebar is not always
+marked that way, and binding discovery to those containers found nothing and
+silently left the configured seed as the whole crawl. It normalises each href
+to a pathname, and drops:
 
 - anything on another origin (an absolute URL, or a protocol-relative
   `//host/path`, which also starts with `/`) and anything containing a
@@ -174,19 +176,22 @@ route), kept in discovery order and capped at 40. The crawl list is the union:
 the configured routes first, then the discovered routes. Both are recorded:
 the discovered list is written to the evidence (`discovered_routes` on the
 `navigation-discovery` record) and printed on stdout, so a run states exactly
-what it crawled beyond the seed.
+what it crawled beyond the seed. Discovery finding **nothing** is stated too,
+never left implicit: stdout reads `discovered routes (0): (none) - discovery
+found no same-origin navigation links; crawling the configured seed only`, and
+the record carries the same text under a `navigation-discovery-empty` selector.
 
 A route a **viewer cannot open is never treated as a failure**. When navigating
-to a configured or discovered route lands on a *different* route the viewer can
-open - the app's own access control, e.g. `/risk-assessment` redirecting to `/`
-for a viewer - the driver records
-`skipped: viewer_inaccessible_redirect <route> -> <landing>` with
+to a configured or discovered route lands on the app's access-denied page
+(`/locked`) or on a *different* route the viewer can open - the app's own access
+control, e.g. `/risk-assessment` redirecting to `/` for a viewer - the driver
+records `skipped: viewer_inaccessible_redirect <route> -> <landing>` with
 `skipped_by: driver` and moves on. The tolerance is narrow: a bounce to
-`/login`, a denied marker, or a landing outside the crawl set is still recorded
-as `denied_route_reached` / `unexpected_redirect` and still fails the run, and
-a configured route that *does* load is still crawled. The tolerance applies to
-the entry navigation of a route only; after a click the navigation check stays
-strict, with the discovered routes added to its allowed set.
+`/login`, a denied marker, or any other landing outside the crawl set is still
+recorded as `unexpected_redirect` / `denied_route_reached` and still fails the
+run, and a configured route that *does* load is still crawled. The tolerance
+applies to the entry navigation of a route only; after a click the navigation
+check stays strict, with the discovered routes added to its allowed set.
 
 Admin- and system-admin-only pages (`/settings/monitoring`,
 `/settings/rate-limits`, `/settings/license`, …) are not crawled at all, and
@@ -365,12 +370,16 @@ while `POST /api/v1/me/settings` (method-exact) and `PUT /api/v1/runs/x`
 (path-exact) are still aborted and fail the run, and a malformed allowlist
 entry fails the run when the config is loaded.
 
-It also pins route discovery: a shell navigation link to `/extra` (not a
-configured route) is crawled and accepted by the post-click allowlist while a
-nav link to `/admin`, a protocol-relative link to another origin and `/logout`
-stay out of the crawl, and a configured route the viewer cannot open is
-recorded as a `viewer_inaccessible_redirect` driver skip rather than failing the
-run - while the configured route that does load is still crawled.
+It also pins route discovery: a plain `a[href^="/"]` link anywhere in the shell
+(not only inside `nav`/`aside`/`[role="navigation"]`) is discovered and crawled,
+a shell navigation link to `/extra` (not a configured route) is crawled and
+accepted by the post-click allowlist while a nav link to `/admin`, a
+protocol-relative link to another origin and `/logout` stay out of the crawl,
+and a configured route the viewer cannot open is recorded as a
+`viewer_inaccessible_redirect` driver skip rather than failing the run - both
+when it lands on another open route and when it lands on the app's
+access-denied page `/locked` - while the configured route that does load is
+still crawled and a `/login` bounce still fails the run.
 
 ```bash
 node scripts/explorer/proof/drive-proof.mjs

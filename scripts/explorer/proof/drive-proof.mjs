@@ -168,6 +168,18 @@ const pages = {
     </nav>
     </body></html>`,
   '/extra': '<!doctype html><html><body><h1>Extra page with enough body text to pass the blank-page check.</h1></body></html>',
+  // A shell whose only navigation link sits OUTSIDE <nav>/<aside>/role="navigation":
+  // a plain a[href^="/"] anywhere in the rendered shell must be discovered.
+  '/login-plain': `<!doctype html><html><body>${loginForm({ next: '/plain-shell' })}</body></html>`,
+  '/plain-shell': `<!doctype html><html><body>
+    <h1>Plain link shell page with enough body text to pass the blank-page check.</h1>
+    <div class="sidebar"><a href="/plain-until">Reachable destination</a></div>
+    </body></html>`,
+  '/plain-until': '<!doctype html><html><body><h1>Plain destination page with enough body text to pass the blank-page check.</h1></body></html>',
+  // The app's access-denied page a viewer is bounced to for a route it may not
+  // open. It is not a denied safety marker and not /login: a route-entry
+  // landing here is a driver skip, not a failure.
+  '/locked': '<!doctype html><html><body><h1>Access denied page with enough body text to pass the blank-page check.</h1></body></html>',
   '/runs': `<!doctype html><html><body>
     <h1>Runs list page with enough body text to pass the blank-page check.</h1>
     <a href="/runs/123"><span>Open details</span></a>
@@ -373,6 +385,13 @@ function handleRedirectRoute(url, response) {
     // The app's own access control: a route this viewer may not open is
     // redirected to a route the viewer CAN open. Legitimate, not a defect.
     response.writeHead(302, { location: '/' })
+    response.end()
+    return true
+  }
+  if (url.pathname === '/proof-locked') {
+    // The same access control, expressed as the app's dedicated /locked page
+    // rather than a route the viewer can open.
+    response.writeHead(302, { location: '/locked' })
     response.end()
     return true
   }
@@ -893,6 +912,52 @@ async function main() {
         'Y. the tolerated redirect writes no unexpected_redirect',
         !signatures(runY.records).some((signature) => signature.startsWith('unexpected_redirect')),
         JSON.stringify(signatures(runY.records)),
+      )
+
+      // Z1. A configured route landing on the app's access-denied page
+      // (/locked) is the same access control as Y, expressed differently: a
+      // driver skip, no unexpected_redirect, and the run does not fail. A
+      // /login bounce is still fatal - the tolerance is scoped to /locked and
+      // the login guard runs first.
+      const locked = writeConfig(root, 'locked', [{ name: 'locked', path: '/proof-locked', minimum_role: 'viewer' }], {
+        crawl: { max_actions_per_route: 0, settle_ms: 100 },
+      })
+      const runZ = await runDriver(root, 'locked', locked, baseUrl)
+      check('Z. a configured route that lands on /locked does not fail the run', runZ.status === 0, `status=${runZ.status} ${runZ.stderr}`)
+      check(
+        'Z. the /locked landing is recorded as a driver skip',
+        runZ.records.some(
+          (record) =>
+            record.kind === 'skipped' &&
+            record.skipped_by === 'driver' &&
+            record.error_signature === 'skipped: viewer_inaccessible_redirect /proof-locked -> /locked',
+        ),
+        JSON.stringify(signatures(runZ.records)),
+      )
+      check('Z. the /locked landing is not an unexpected_redirect', !signatures(runZ.records).some((signature) => signature.startsWith('unexpected_redirect')), JSON.stringify(signatures(runZ.records)))
+      check('Z. the app really served /locked', runZ.requests.includes('/locked'), JSON.stringify(runZ.requests))
+      check(
+        'Z. a /login bounce is still fatal alongside the /locked tolerance',
+        runC.status === 2 && signatures(runC.records).some((signature) => signature.startsWith('unexpected_redirect /proof-redirect -> /login')),
+        `runC.status=${runC.status} ${JSON.stringify(signatures(runC.records))}`,
+      )
+
+      // Z2. Discovery reads a plain a[href^="/"] nav link OUTSIDE <nav>,
+      // <aside> and role="navigation": binding discovery to those containers
+      // found nothing on the real shell.
+      const plain = writeConfig(root, 'plain-discovery', [{ name: 'plain-shell', path: '/plain-shell', minimum_role: 'viewer' }], {
+        login: { path: '/login-plain' },
+        crawl: { max_actions_per_route: 0, settle_ms: 100 },
+      })
+      const runZ2 = await runDriver(root, 'plain-discovery', plain, baseUrl)
+      const plainDiscoveryLine = runZ2.stdout.split('\n').find((line) => line.startsWith('discovered routes')) || ''
+      check('Z. a shell with a plain nav link crawls clean', runZ2.status === 0, `status=${runZ2.status} ${runZ2.stderr}`)
+      check('Z. discovery finds the plain a[href^="/"] link', plainDiscoveryLine.includes('/plain-until'), plainDiscoveryLine)
+      check('Z. the plain nav link is crawled', runZ2.requests.includes('/plain-until'), JSON.stringify(runZ2.requests))
+      check(
+        'Z. the plain nav link is crawled as a route of its own',
+        runZ2.records.some((record) => record.route === '/plain-until' && record.action === 'navigate' && record.kind === 'ok'),
+        JSON.stringify(runZ2.records.map((record) => `${record.route}:${record.action}:${record.kind}`)),
       )
 
       // S. The declared GET allowlist lifts the admin-API prefix deny for ONE
