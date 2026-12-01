@@ -5,11 +5,11 @@
     "account": "dedicated read-only explorer account"
   },
   "login": {
-    "path": "/login",
-    "email_selector": "[data-testid=\"login-email\"]",
-    "password_selector": "[data-testid=\"login-password\"]",
-    "submit_selector": "[data-testid=\"login-submit\"]",
-    "org_slug": "default",
+    "path": "/login/default",
+    "email_selector": "[data-testid=\"org-login-email\"]",
+    "password_selector": "[data-testid=\"org-login-password\"]",
+    "submit_selector": "[data-testid=\"org-login-submit\"]",
+    "org_slug": "",
     "org_slug_selector": "[data-testid=\"login-org-slug\"]",
     "org_slug_submit_selector": "[data-testid=\"login-org-entry-submit\"]"
   },
