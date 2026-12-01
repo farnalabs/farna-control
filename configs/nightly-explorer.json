@@ -1,0 +1,73 @@
+{
+  "target": {
+    "base_url": "https://control.farna.dev",
+    "environment": "control.farna.dev",
+    "account": "dedicated read-only explorer account"
+  },
+  "login": {
+    "path": "/login",
+    "email_selector": "[data-testid=\"login-email\"]",
+    "password_selector": "[data-testid=\"login-password\"]",
+    "submit_selector": "[data-testid=\"login-submit\"]",
+    "org_slug": "",
+    "org_slug_selector": "[data-testid=\"login-org-slug\"]",
+    "org_slug_submit_selector": "[data-testid=\"login-org-entry-submit\"]"
+  },
+  "routes": [
+    { "name": "home", "path": "/" },
+    { "name": "governance", "path": "/governance" },
+    { "name": "analytics", "path": "/analytics" },
+    { "name": "dashboard", "path": "/dashboard" },
+    { "name": "library", "path": "/library" },
+    { "name": "schemas", "path": "/schemas" },
+    { "name": "runs", "path": "/runs" },
+    { "name": "runs-diff", "path": "/runs/diff" },
+    { "name": "evidence", "path": "/evidence" },
+    { "name": "risk-assessment", "path": "/risk-assessment" },
+    { "name": "determination", "path": "/determination" },
+    { "name": "evals", "path": "/evals" },
+    { "name": "evals-proposals", "path": "/evals/proposals" },
+    { "name": "variants-compare", "path": "/variants/compare" },
+    { "name": "feedback-inbox", "path": "/feedback/inbox" },
+    { "name": "notifications", "path": "/notifications" },
+    { "name": "settings-notifications", "path": "/settings/notifications" },
+    { "name": "settings-monitoring", "path": "/settings/monitoring" },
+    { "name": "settings-observability", "path": "/settings/observability" },
+    { "name": "settings-rate-limits", "path": "/settings/rate-limits" },
+    { "name": "settings-license", "path": "/settings/license" },
+    { "name": "settings-mcp", "path": "/settings/mcp" },
+    { "name": "settings-triggers", "path": "/settings/triggers" },
+    { "name": "settings-guardrails", "path": "/settings/guardrails" },
+    { "name": "settings-hitl-review", "path": "/settings/hitl-review" },
+    { "name": "settings-assistant", "path": "/settings/assistant" }
+  ],
+  "crawl": {
+    "max_actions_per_route": 8,
+    "action_timeout_ms": 5000,
+    "settle_ms": 750,
+    "min_body_text": 40,
+    "error_selectors": [
+      "[role=\"alert\"]",
+      "[data-testid*=\"error\"]",
+      "[data-testid*=\"toast\"]"
+    ],
+    "error_page_selectors": [
+      "[data-testid=\"error-page\"]",
+      "[data-testid=\"not-found\"]"
+    ],
+    "ignore_url_patterns": [
+      "favicon.ico",
+      "sentry.io",
+      "datadoghq",
+      "google-analytics.com",
+      "googletagmanager.com"
+    ]
+  },
+  "issue": {
+    "title_prefix": "[nightly-explorer]"
+  },
+  "triage": {
+    "top_n_new_findings": 10,
+    "false_positive_default_accepted": 0
+  }
+}
