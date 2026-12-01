@@ -138,8 +138,14 @@ PY
     if command -v curl >/dev/null 2>&1; then
         PROBE_MECHANISM="curl --connect-timeout"
         # We only care whether a TCP connection can be made; nothing is sent.
-        curl --silent --show-error --connect-timeout "$PROBE_TIMEOUT_SECONDS" \
-            --max-time "$PROBE_TIMEOUT_SECONDS" "http://${address}:${port}/" >/dev/null 2>&1 || rc=$?
+        # NOSONAR shell:S5332: the http:// scheme here is deliberate and safe.
+        # This is a throwaway TCP-reachability probe to a hard-coded literal,
+        # never an HTTP request, so no payload exists for TLS to protect. An
+        # https:// probe would additionally need a TLS handshake, and a
+        # handshake failure would masquerade as "no network" and hide a live
+        # network - a false pass in the one direction this script must never
+        # get wrong.
+        curl --silent --show-error --connect-timeout "$PROBE_TIMEOUT_SECONDS" --max-time "$PROBE_TIMEOUT_SECONDS" "http://${address}:${port}/" >/dev/null 2>&1 || rc=$?  # NOSONAR shell:S5332
         if [[ "$rc" -eq 0 ]]; then
             return 0
         fi
