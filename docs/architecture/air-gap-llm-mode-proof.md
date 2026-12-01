@@ -557,6 +557,10 @@ and the nonce in the captured CLI output, not merely `exit_code == 0`.
   `context_files` entry; each run is a fresh container so the port cannot
   collide, and the per-run nonce and prompt marker close the stale-process trap
   the per-run port was meant to close.
-- Wiring the module into CI (the air-gap verification workflow) and linking this
-  document from the operator guide (section 9 item 6) remain follow-ups; both
-  are outside this change's scope.
+- The module is wired into the runner-ci docker harness
+  (`.github/workflows/runner-ci-harness.yml`), which runs every
+  `tests/docker/test_*.py` module under `-m docker`. It still skips at
+  collection unless `FARNA_CONTROL_AIR_GAP_ACCEPTANCE=1`, so wiring it into CI
+  costs nothing on a normal run.
+- Linking this document from the operator guide (section 9 item 6) remains a
+  follow-up; that edit is outside this change's scope.
