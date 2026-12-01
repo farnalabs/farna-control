@@ -20,14 +20,18 @@
  *    hide destructive text. Denied entries are recorded as `skipped`.
  * 4. THE REQUEST GUARD: installed BEFORE login, every request whose method is
  *    not GET/HEAD/OPTIONS is aborted with `blockedbyclient` - except the exact
- *    auth endpoints the session needs. A mutation-shaped GET (admin API, SSO
- *    initiation, a destructive path segment) is aborted too, unless the path is
- *    an EXACT entry of the declared GET allowlist (a public read such as
- *    `/api/v1/admin/tiers` that the login page performs before
- *    authentication). Each abort is an error record and fails the run. Service
- *    workers are blocked and WebSockets are denied; both fail closed, so a
- *    Playwright that cannot enforce either refuses to crawl instead of crawling
- *    without the guarantee.
+ *    auth endpoints the session needs and the one EXACT `<METHOD> <path>` pair
+ *    declared under `guard.allowed_write_paths`: `PUT /api/v1/me/settings`, the
+ *    signed-in user's own UI preference, which the app saves on route load.
+ *    Every other non-GET stays aborted, and the declared write is matched on
+ *    BOTH halves (a `POST` on that path and a `PUT` elsewhere are both
+ *    blocked). A mutation-shaped GET (admin API, SSO initiation, a destructive
+ *    path segment) is aborted too, unless the path is an EXACT entry of the
+ *    declared GET allowlist (a public read such as `/api/v1/admin/tiers` that
+ *    the login page performs before authentication). Each abort is an error
+ *    record and fails the run. Service workers are blocked and WebSockets are
+ *    denied; both fail closed, so a Playwright that cannot enforce either
+ *    refuses to crawl instead of crawling without the guarantee.
  * 5. EVERY NAVIGATION: after each goto/click the URL is re-read. A denied
  *    marker (decoded by the policy, so percent-encoding cannot hide it), a
  *    bounce to /login, or a path outside the current route or the configured
@@ -90,8 +94,31 @@ export const AUTH_POST_PREFIXES = Object.freeze(['/api/v1/auth/org-login/'])
  */
 export const ALLOWED_GET_PATHS = Object.freeze(['/api/v1/admin/tiers'])
 
+/**
+ * The ONLY non-safe-method requests beyond the auth endpoints that the
+ * read-only session may make, written as exact `<METHOD> <path>` pairs and
+ * matched on BOTH halves.
+ *
+ * The app saves the signed-in user's OWN UI preference on route load with
+ * `PUT /api/v1/me/settings`. That is the viewer's own preference - not org
+ * data, not another user's, and no resource is created or changed - but the
+ * guard would otherwise abort it and no page could ever be crawled. Every
+ * other non-GET/HEAD/OPTIONS request stays aborted. `configs/nightly-explorer.json`
+ * declares the same list under `guard.allowed_write_paths`, which is what the
+ * guard consults; this constant is the fail-safe default when a config omits
+ * it - the same contract `AUTH_POST_PATHS` has with `guard.allowed_post_paths`.
+ */
+export const ALLOWED_WRITE_PATHS = Object.freeze(['PUT /api/v1/me/settings'])
+
 /** Methods the request guard lets through untouched. */
 export const SAFE_METHODS = Object.freeze(['GET', 'HEAD', 'OPTIONS'])
+
+/**
+ * Methods a declared write allowlist entry may name. Anything else is a
+ * malformed entry and fails the run at load - the guard must never read an
+ * unknown method as "close enough".
+ */
+export const WRITE_METHODS = Object.freeze(['GET', 'HEAD', 'OPTIONS', 'POST', 'PUT', 'PATCH', 'DELETE'])
 
 /**
  * Where the frontend keeps the access token (`frontend/src/lib/api/auth.ts`).
@@ -298,11 +325,33 @@ function validateAllowedGetPaths(value) {
   }
 }
 
+/**
+ * Validate a config-declared write allowlist at load. Every entry must be an
+ * exact ``<METHOD> <absolute path>`` pair the guard can match on both halves;
+ * a malformed entry fails the run before the browser opens rather than being
+ * skipped (which would silently change what the guard aborts).
+ */
+function validateAllowedWritePaths(value) {
+  if (value === undefined) return
+  if (!Array.isArray(value)) {
+    throw new Error('config.guard.allowed_write_paths must be an array of "<METHOD> <path>" entries')
+  }
+  for (const entry of value) {
+    if (parseAllowedWritePath(entry) === null) {
+      throw new Error(
+        `config.guard.allowed_write_paths entries must be "<METHOD> <absolute path>" with a method in ` +
+          `${WRITE_METHODS.join('/')} and no wildcard or dot-segment: ${JSON.stringify(entry)}`,
+      )
+    }
+  }
+}
+
 function loadConfig(path) {
   const config = JSON.parse(readFileSync(path, 'utf8'))
   if (!config.target || typeof config.target.base_url !== 'string') throw new Error('config.target.base_url is required')
   if (!Array.isArray(config.routes) || config.routes.length === 0) throw new Error('config.routes must be a non-empty array')
   validateAllowedGetPaths(config.guard?.allowed_get_paths)
+  validateAllowedWritePaths(config.guard?.allowed_write_paths)
   return config
 }
 
@@ -402,6 +451,7 @@ function makeContext(args, outPath, screenshotDir) {
     outPath,
     screenshotDir,
     pending: [],
+    allowedWrites: [],
     violations: [],
     planAllowed: 0,
     clicksPerformed: 0,
@@ -491,6 +541,55 @@ export function isAllowedGetPath(path, allowedGetPaths) {
   for (const allowed of allowedGetPaths || []) {
     if (allowed === undefined || allowed === null || allowed === '') continue
     if (stripTrailingSlash(canonicalPath(allowed)) === target) return true
+  }
+  return false
+}
+
+/**
+ * Parse one declared write allowlist entry, or return ``null`` when it is not
+ * an exact ``<METHOD> <absolute path>`` pair.
+ *
+ * The guard matches BOTH halves exactly, so anything a looser reading could
+ * widen - a method outside ``WRITE_METHODS``, a relative path, a wildcard, a
+ * dot-segment or stray whitespace - is refused here rather than matched
+ * somewhere downstream. A ``null`` also never matches, so a malformed entry can
+ * only ever fail closed.
+ */
+export function parseAllowedWritePath(entry) {
+  if (typeof entry !== 'string') return null
+  const parts = entry.split(' ')
+  if (parts.length !== 2) return null
+  const [method, path] = parts
+  if (!WRITE_METHODS.includes(method)) return null
+  if (!path.startsWith('/')) return null
+  if (path.includes('*')) return null
+  if (path.includes('..')) return null
+  if (/\s/.test(path)) return null
+  return { method, path }
+}
+
+/** The write allowlist the guard must consult for ``config``. */
+export function resolveAllowedWritePaths(config) {
+  const declared = config?.guard?.allowed_write_paths
+  return Array.isArray(declared) ? declared : ALLOWED_WRITE_PATHS
+}
+
+/**
+ * True when ``method`` + ``path`` is an EXACT member of the declared write
+ * allowlist. The method must match case-insensitively (it is upper-cased on
+ * both sides) and the path is compared through ``canonicalPath`` with a
+ * trailing slash ignored - the same normalised form the deny checks use.
+ * Neither half alone is enough: ``POST /api/v1/me/settings`` and
+ * ``PUT /api/v1/runs/x`` are both still denied.
+ */
+export function isAllowedWritePath(method, path, allowedWritePaths) {
+  const wantedMethod = String(method || '').toUpperCase()
+  const wantedPath = stripTrailingSlash(canonicalPath(path))
+  for (const entry of allowedWritePaths || []) {
+    const parsed = parseAllowedWritePath(entry)
+    if (!parsed) continue
+    if (parsed.method !== wantedMethod) continue
+    if (stripTrailingSlash(canonicalPath(parsed.path)) === wantedPath) return true
   }
   return false
 }
@@ -728,7 +827,24 @@ async function flushStep(page, ctx, { route, action, selector, kind, screenshotL
     ctx.pending = filterIgnoredEvents(ctx.pending, ctx.currentIgnore)
   }
   const pending = ctx.pending.splice(0)
+  const allowedWrites = ctx.allowedWrites.splice(0)
   ctx.lastRoute = route
+  // Every declared write the guard let through is evidence too: it is recorded
+  // as an `ok` record naming the exact method and path, so the artifact shows
+  // the single exemption was exercised, on which step, and that nothing else
+  // slipped past the guard.
+  for (const event of allowedWrites) {
+    ctx.emit(
+      buildRecord(ctx, {
+        kind: 'ok',
+        route,
+        action,
+        selector: event.selector || selector,
+        signature: event.signature,
+        networkExcerpt: event.network,
+      }),
+    )
+  }
   // An error record must carry an artifact: take a screenshot whenever there
   // is anything to report, not only when login fails.
   const screenshot = pending.length > 0 ? await takeScreenshot(page, ctx, screenshotLabel || slug(route)) : ''
@@ -956,7 +1072,9 @@ async function verifyReadOnly(page, ctx, config) {
 /**
  * Abort every write-shaped request. Only GET/HEAD/OPTIONS pass - and even then
  * a mutation-shaped GET (admin API, SSO initiation, a destructive path
- * segment) is aborted - plus the exact auth endpoints the session needs.
+ * segment) is aborted - plus the exact auth endpoints the session needs and the
+ * exact declared write entries (the one self-preference `PUT /api/v1/me/settings`,
+ * matched on both method and path).
  *
  * Installed BEFORE login so a landing page cannot POST in the window between
  * the first navigation and a post-login install.
@@ -986,6 +1104,20 @@ async function installRequestGuard(context, ctx) {
     }
     if (method === 'POST' && AUTH_POST_PATHS.includes(pathname)) return route.continue()
     if (method === 'POST' && AUTH_POST_PREFIXES.some((prefix) => pathname.startsWith(prefix))) return route.continue()
+    // The declared write exemption: EXACT method + path, and never a path the
+    // safety predicate already denies, so a config entry cannot smuggle a write
+    // into the admin API or a destructive path.
+    if (
+      isAllowedWritePath(method, pathname, resolveAllowedWritePaths(ctx.args.config)) &&
+      !mutationGetReason(pathname, ctx.policy, [])
+    ) {
+      ctx.allowedWrites.push({
+        selector: pathname,
+        signature: `allowed_write_request ${method} ${pathname} (declared self-preference write)`,
+        network: `allowed: ${method} ${pathname} (declared self-preference write - the signed-in user's own UI preference)`,
+      })
+      return route.continue()
+    }
     const signature = `blocked_write_request ${method} ${pathname}`
     ctx.pending.push({ signature, network: `blocked: ${method} ${pathname} (read-only request guard)` })
     ctx.violations.push(signature)

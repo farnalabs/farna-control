@@ -1,9 +1,11 @@
 # Nightly read-only explorer (FAR-2707)
 
 The nightly explorer walks the live product as a dedicated **read-only**
-account and turns whatever it sees into evidence. It never performs a write
-action and never spends sandbox or model budget in the target app: no run is
-triggered, no assistant is invoked, no model is called.
+account and turns whatever it sees into evidence. It performs no write of its
+own: the only non-`GET`/`HEAD`/`OPTIONS` requests it lets through are the auth
+calls it needs to sign in and the app's own save of the signed-in user's UI
+preference (described below). It never spends sandbox or model budget in the
+target app: no run is triggered, no assistant is invoked, no model is called.
 
 The workflow is `.github/workflows/nightly-explorer.yml`. It runs at 03:30 UTC
 and by manual dispatch, against one target (`https://control.farna.dev`).
@@ -38,7 +40,7 @@ scripts/explorer/main.py        wires the steps, writes the artifact, opens
 ## The read-only guarantee
 
 The guarantee is enforced in five independent places, so no single bug can
-turn the explorer into a writer:
+widen the one declared write into anything else:
 
 1. **Startup route validation.** Every configured route is checked against the
    deny list (`billing`, `integrations`, `admin`) before the browser opens. A
@@ -91,9 +93,19 @@ turn the explorer into a writer:
    `/api/v1/auth/oidc/` and `/api/v1/auth/saml/`, or a path segment that names a
    destructive action), which is aborted. A `POST` to the exact auth endpoints
    the session needs (`/api/v1/auth/login`, `/api/v1/auth/refresh`, and the
-   org-slug `/api/v1/auth/org-login/` endpoint) passes; **every other method is
-   aborted with `blockedbyclient`**, recorded as an `error` record with its
-   screenshot, and fails the run. Service workers and WebSockets are denied,
+   org-slug `/api/v1/auth/org-login/` endpoint) passes, and so does exactly one
+   other non-safe request: the **exact** `PUT /api/v1/me/settings` declared
+   under `guard.allowed_write_paths`. That one is the signed-in user's own UI
+   preference, which the app saves on route load: it is not org data, not
+   another user's, and it creates or changes no resource - but without the
+   exemption the guard aborts it and no page can be crawled. The exemption is
+   matched on **both** halves: `POST /api/v1/me/settings` and
+   `PUT /api/v1/runs/x` are still aborted, and a malformed entry (unknown
+   method, relative path, wildcard or dot-segment) fails the run when the config
+   is loaded. Every allowed instance is recorded as an `ok` record named
+   `allowed_write_request PUT /api/v1/me/settings`. **Every other method and
+   path is aborted with `blockedbyclient`**, recorded as an `error` record with
+   its screenshot, and fails the run. Service workers and WebSockets are denied,
    and both denials **fail closed**: the context blocks service workers
    (`serviceWorkers: 'block'`) *and* an init script rejects
    `navigator.serviceWorker.register()`, every WebSocket is closed before a
@@ -140,6 +152,11 @@ Only routes a **viewer** can open are configured. Admin- and system-admin-only
 pages (`/settings/monitoring`, `/settings/rate-limits`, `/settings/license`,
 …) are not crawled at all, and redirecting legacy aliases (`/dashboard`) are
 not configured, because a redirect now fails the run.
+
+A viewer-inaccessible route is not crawled. `/runs/diff` is not configured: the
+app redirects it to `/` for a viewer, so crawling it would record an unexplained
+redirect every night and nothing else. The redirect check itself is unchanged -
+any other unexplained redirect still fails the run.
 
 A handful of reads inside an otherwise viewer-reachable page legitimately
 answer `403` for a viewer (for example `GET /api/v1/api-keys` on
@@ -305,6 +322,12 @@ fails the run, a link to `/runs/123` from the configured `/runs` route is
 allowed and crawled while `/admin` stays denied, a throwing login page yields
 an error record and a non-zero exit, and a captured error whose screenshot
 cannot be written fails the run.
+
+It also pins the write exemption: the one declared `PUT /api/v1/me/settings`
+passes, reaches the stub and is recorded as an allowed self-preference write,
+while `POST /api/v1/me/settings` (method-exact) and `PUT /api/v1/runs/x`
+(path-exact) are still aborted and fail the run, and a malformed allowlist
+entry fails the run when the config is loaded.
 
 ```bash
 node scripts/explorer/proof/drive-proof.mjs

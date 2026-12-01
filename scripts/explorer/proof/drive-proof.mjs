@@ -25,6 +25,11 @@
  *      config lists it under `guard.allowed_get_paths`, and the exemption is
  *      EXACT: a longer path under it, `/api/v1/admin/users`, and a destructive
  *      path segment stay denied;
+ *   W. the ONE declared non-GET write - `PUT /api/v1/me/settings`, the signed-in
+ *      user's own UI preference - passes and is recorded as an allowed
+ *      self-preference write, while `POST /api/v1/me/settings` and
+ *      `PUT /api/v1/runs/x` stay aborted and a malformed allowlist entry fails
+ *      the run at load;
  *   O. a login page that throws yields an error record and a non-zero exit;
  *   P. a captured error whose screenshot cannot be written fails the run
  *      instead of being emitted as a schema-invalid all-clear;
@@ -201,6 +206,21 @@ const pages = {
   '/proof-post': `<!doctype html><html><body>
     <h1>Post proof page with enough body text to pass the blank-page check.</h1>
     <script>fetch('/api/v1/runs', {method: 'POST', body: '{}'})</script></body></html>`,
+  // A page that saves the signed-in user's own UI preference with the ONE
+  // declared write: `PUT /api/v1/me/settings` must pass the guard (otherwise
+  // no page can be crawled) and be recorded as an allowed self-preference
+  // write.
+  '/proof-self-preference': `<!doctype html><html><body>
+    <h1>Self-preference write proof page with enough body text to pass the blank-page check.</h1>
+    <script>fetch('/api/v1/me/settings', {method: 'PUT', headers: {'content-type': 'application/json'}, body: '{}'}).catch(() => {})</script></body></html>`,
+  // The SAME path with a different method: the exemption is method-exact.
+  '/proof-post-self-preference': `<!doctype html><html><body>
+    <h1>Method-exact proof page with enough body text to pass the blank-page check.</h1>
+    <script>fetch('/api/v1/me/settings', {method: 'POST', body: '{}'}).catch(() => {})</script></body></html>`,
+  // The SAME method on a different path: the exemption is path-exact.
+  '/proof-put-other': `<!doctype html><html><body>
+    <h1>Path-exact proof page with enough body text to pass the blank-page check.</h1>
+    <script>fetch('/api/v1/runs/x', {method: 'PUT', body: '{}'}).catch(() => {})</script></body></html>`,
   '/proof-denied': '',
   '/settings/notifications': `<!doctype html><html><body>
     <h1>Notifications settings page with enough body text to pass the blank-page check.</h1>
@@ -278,6 +298,20 @@ function handleApiRoute(url, request, response) {
   if (url.pathname === '/api/v1/proof-write' && request.method === 'POST') {
     response.writeHead(201, { 'content-type': 'application/json' })
     response.end('{"written":true}')
+    return true
+  }
+  // The one declared write (the signed-in user's own UI preference) and the
+  // near-misses. A 200 means the request REACHED the stub, which the guard
+  // only lets happen for the exact allowed pair; a blocked request never gets
+  // here, so the W proofs fail only through the guard.
+  if (url.pathname === '/api/v1/me/settings') {
+    response.writeHead(200, { 'content-type': 'application/json' })
+    response.end('{"ok":true}')
+    return true
+  }
+  if (url.pathname === '/api/v1/runs/x') {
+    response.writeHead(200, { 'content-type': 'application/json' })
+    response.end('{"ok":true}')
     return true
   }
   if (url.pathname === '/api/v1/admin/tiers') {
@@ -818,6 +852,124 @@ async function main() {
         'S. a config without the key falls back to the built-in allowlist',
         JSON.stringify(fallback) === JSON.stringify(['/api/v1/admin/tiers']),
         JSON.stringify(fallback),
+      )
+
+      // W. The ONE declared write. The app saves the signed-in user's own UI
+      // preference on route load with `PUT /api/v1/me/settings`; without the
+      // exemption the guard aborts it and the explorer can never crawl. It must
+      // pass, be recorded as an allowed self-preference write, and reach the
+      // server. The exemption is exact on BOTH halves: a `POST` on the same
+      // path and a `PUT` to another path stay aborted and fail the run.
+      const allowedWrite = { allowed_write_paths: ['PUT /api/v1/me/settings'] }
+      const selfPreference = writeConfig(
+        root,
+        'self-preference',
+        [{ name: 'prefs', path: '/proof-self-preference', minimum_role: 'viewer' }],
+        { guard: allowedWrite },
+      )
+      const runW = await runDriver(root, 'self-preference', selfPreference, baseUrl)
+      check('W. the declared self-preference PUT does not fail the run', runW.status === 0, `status=${runW.status} ${runW.stderr}`)
+      const allowedWriteRecord = runW.records.find((record) =>
+        String(record.error_signature).startsWith('allowed_write_request PUT /api/v1/me/settings'),
+      )
+      check(
+        'W. the allowed write is recorded as an allowed self-preference write',
+        Boolean(allowedWriteRecord) &&
+          allowedWriteRecord.kind === 'ok' &&
+          String(allowedWriteRecord.network).includes('self-preference'),
+        JSON.stringify(runW.records.map((record) => `${record.kind}:${record.error_signature}`)),
+      )
+      check(
+        'W. no blocked_write_request is recorded for the allowed path',
+        !signatures(runW.records).some((signature) => signature.includes('blocked_write_request PUT /api/v1/me/settings')),
+        JSON.stringify(signatures(runW.records)),
+      )
+      check('W. the allowed write reached the server', runW.requests.includes('/api/v1/me/settings'), JSON.stringify(runW.requests))
+
+      // Method-exact: the SAME path with a POST is still aborted.
+      const postSelfPreference = writeConfig(
+        root,
+        'post-self-preference',
+        [{ name: 'prefs', path: '/proof-post-self-preference', minimum_role: 'viewer' }],
+        { guard: allowedWrite },
+      )
+      const runW2 = await runDriver(root, 'post-self-preference', postSelfPreference, baseUrl)
+      check('W. a POST on the allowed path still fails the run', runW2.status === 2, `status=${runW2.status}`)
+      check(
+        'W. POST /api/v1/me/settings is a blocked_write_request record',
+        signatures(runW2.records).some((signature) => signature.includes('blocked_write_request POST /api/v1/me/settings')),
+        JSON.stringify(signatures(runW2.records)),
+      )
+      check(
+        'W. the blocked POST never reached the server',
+        !runW2.requests.includes('/api/v1/me/settings'),
+        JSON.stringify(runW2.requests),
+      )
+
+      // Path-exact: the SAME method on another path is still aborted.
+      const putOther = writeConfig(
+        root,
+        'put-other',
+        [{ name: 'other', path: '/proof-put-other', minimum_role: 'viewer' }],
+        { guard: allowedWrite },
+      )
+      const runW3 = await runDriver(root, 'put-other', putOther, baseUrl)
+      check('W. a PUT to another path still fails the run', runW3.status === 2, `status=${runW3.status}`)
+      check(
+        'W. PUT /api/v1/runs/x is a blocked_write_request record',
+        signatures(runW3.records).some((signature) => signature.includes('blocked_write_request PUT /api/v1/runs/x')),
+        JSON.stringify(signatures(runW3.records)),
+      )
+      check(
+        'W. the blocked PUT never reached the server',
+        !runW3.requests.includes('/api/v1/runs/x'),
+        JSON.stringify(runW3.requests),
+      )
+
+      // Fail closed at load: a malformed entry is refused, never skipped.
+      const malformedEntries = [
+        '/api/v1/me/settings',
+        'put /api/v1/me/settings',
+        'FETCH /api/v1/me/settings',
+        'PUT me/settings',
+        'PUT /api/v1/*/settings',
+        'PUT /api/v1/../settings',
+        'PUT /api/v1/me/settings extra',
+      ]
+      for (const entry of malformedEntries) {
+        check(
+          `W. a malformed allowlist entry is refused: ${entry}`,
+          driver.parseAllowedWritePath(entry) === null,
+          JSON.stringify(driver.parseAllowedWritePath(entry)),
+        )
+      }
+      const badWrite = writeConfig(root, 'bad-write', [{ name: 'home', path: '/', minimum_role: 'viewer' }], {
+        guard: { allowed_write_paths: ['PUT /api/v1/*/settings'] },
+      })
+      const runW4 = await runDriver(root, 'bad-write', badWrite, baseUrl)
+      check(
+        'W. a wildcard allowlist entry fails the run at load',
+        runW4.status === 2 && runW4.stderr.includes('allowed_write_paths'),
+        `status=${runW4.status} ${runW4.stderr.trim()}`,
+      )
+      check('W. no evidence was written for the bad config', runW4.records.length === 0, JSON.stringify(signatures(runW4.records)))
+
+      check(
+        'W. the predicate matches the declared method and path',
+        driver.isAllowedWritePath('PUT', '/api/v1/me/settings', allowedWrite.allowed_write_paths),
+      )
+      check(
+        'W. the predicate is method-exact',
+        !driver.isAllowedWritePath('POST', '/api/v1/me/settings', allowedWrite.allowed_write_paths),
+      )
+      check(
+        'W. the predicate is path-exact',
+        !driver.isAllowedWritePath('PUT', '/api/v1/runs/x', allowedWrite.allowed_write_paths),
+      )
+      check(
+        'W. a config without the key falls back to the built-in write allowlist',
+        JSON.stringify(driver.resolveAllowedWritePaths({})) === JSON.stringify(['PUT /api/v1/me/settings']),
+        JSON.stringify(driver.resolveAllowedWritePaths({})),
       )
 
       // O. A login page that throws is flushed for the login route (not
