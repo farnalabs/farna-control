@@ -802,6 +802,23 @@ def _parse_sonar_coverage_exclusions(text: str, source: str) -> frozenset[str]:
 _COMPLEXITY_BUDGET_DIMENSIONS = frozenset({"lines", "maxFunctionComplexity"})
 
 
+def _complexity_budget_entry(path: str, entry: Any, source: str) -> dict[str, int]:
+    """Validate one complexity-budget entry and return its ``{dimension: allowance}``."""
+    if not isinstance(path, str) or not path.startswith("frontend/src/"):
+        raise RatchetError(f"{source}: entry key {path!r} must be a repo-relative path under frontend/src/")
+    if not isinstance(entry, dict) or not entry:
+        raise RatchetError(f"{source}: entry {path!r} must be a non-empty object")
+    unknown = set(entry) - _COMPLEXITY_BUDGET_DIMENSIONS
+    if unknown:
+        raise RatchetError(f"{source}: entry {path!r} has unknown key(s): {sorted(unknown)}")
+    pinned: dict[str, int] = {}
+    for dimension, value in entry.items():
+        if not isinstance(value, int) or isinstance(value, bool) or value < 1:
+            raise RatchetError(f"{source}: entry {path!r}.{dimension} must be a positive integer")
+        pinned[dimension] = value
+    return pinned
+
+
 def _parse_complexity_budget(text: str, source: str) -> dict[str, dict[str, int]]:
     """The frontend complexity budget: ``path -> {dimension: allowance}``.
 
@@ -814,22 +831,7 @@ def _parse_complexity_budget(text: str, source: str) -> dict[str, dict[str, int]
         raise RatchetError(f"{source}: not valid JSON: {exc}") from exc
     if not isinstance(raw, dict):
         raise RatchetError(f"{source}: must be a JSON object keyed by repo-relative path")
-    budget: dict[str, dict[str, int]] = {}
-    for path, entry in raw.items():
-        if not isinstance(path, str) or not path.startswith("frontend/src/"):
-            raise RatchetError(f"{source}: entry key {path!r} must be a repo-relative path under frontend/src/")
-        if not isinstance(entry, dict) or not entry:
-            raise RatchetError(f"{source}: entry {path!r} must be a non-empty object")
-        unknown = set(entry) - _COMPLEXITY_BUDGET_DIMENSIONS
-        if unknown:
-            raise RatchetError(f"{source}: entry {path!r} has unknown key(s): {sorted(unknown)}")
-        pinned: dict[str, int] = {}
-        for dimension, value in entry.items():
-            if not isinstance(value, int) or isinstance(value, bool) or value < 1:
-                raise RatchetError(f"{source}: entry {path!r}.{dimension} must be a positive integer")
-            pinned[dimension] = value
-        budget[path] = pinned
-    return budget
+    return {path: _complexity_budget_entry(path, entry, source) for path, entry in raw.items()}
 
 
 _READ_CREDENTIAL_KINDS = frozenset({"jwt_only", "shared_secret"})
@@ -850,6 +852,17 @@ class ReadCredentialAllowlist:
 
     entries: dict[tuple[str, str], str]
     counts: dict[str, int]
+
+
+def _transport_violation_entry(node: str, entry: Any, source: str) -> tuple[str, str, str]:
+    """Validate one violations entry and return its ``(node, kind, fingerprint)`` token."""
+    if not isinstance(entry, dict):
+        raise RatchetError(f"{source}: {node!r} entry {entry!r} is not an object (legacy kind-only entry)")
+    kind = entry.get("kind")
+    fingerprint = entry.get("fingerprint")
+    if not isinstance(kind, str) or not isinstance(fingerprint, str) or not fingerprint:
+        raise RatchetError(f"{source}: {node!r} entry {entry!r} needs a kind and a fingerprint")
+    return node, kind, fingerprint
 
 
 def _parse_transport_policy_violations(text: str, source: str) -> frozenset[tuple[str, str, str]]:
@@ -873,13 +886,7 @@ def _parse_transport_policy_violations(text: str, source: str) -> frozenset[tupl
         if not isinstance(node, str) or not isinstance(entries, list):
             raise RatchetError(f"{source}: malformed violations entry for {node!r}")
         for entry in entries:
-            if not isinstance(entry, dict):
-                raise RatchetError(f"{source}: {node!r} entry {entry!r} is not an object (legacy kind-only entry)")
-            kind = entry.get("kind")
-            fingerprint = entry.get("fingerprint")
-            if not isinstance(kind, str) or not isinstance(fingerprint, str) or not fingerprint:
-                raise RatchetError(f"{source}: {node!r} entry {entry!r} needs a kind and a fingerprint")
-            tokens.add((node, kind, fingerprint))
+            tokens.add(_transport_violation_entry(node, entry, source))
     return frozenset(tokens)
 
 

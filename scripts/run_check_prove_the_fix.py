@@ -593,21 +593,19 @@ def _modifier_chain_ends(source: str, index: int) -> Iterator[int]:
     yield index
 
 
-def _scan_call_tail(source: str, index: int) -> tuple[int, int, str] | None:
-    """Parse ``( <quote><title><quote>`` at *index*, returning the call span."""
-    cursor = index
+def _skip_whitespace(source: str, cursor: int) -> int:
+    """Advance ``cursor`` past any whitespace and return the new index."""
     while cursor < len(source) and source[cursor].isspace():
         cursor += 1
-    if cursor >= len(source) or source[cursor] != "(":
-        return None
-    cursor += 1
-    while cursor < len(source) and source[cursor].isspace():
-        cursor += 1
-    if cursor >= len(source) or source[cursor] not in _TS_QUOTES:
-        return None
-    quote = source[cursor]
-    quote_index = cursor
-    cursor += 1
+    return cursor
+
+
+def _scan_quoted_title(source: str, cursor: int, quote: str) -> tuple[int, str] | None:
+    """Scan a single-line, backslash-escaped quoted string starting after the quote.
+
+    Returns ``(index just past the closing quote, title)``, or ``None`` at a
+    newline or end of source before the closing quote.
+    """
     title_start = cursor
     while cursor < len(source):
         char = source[cursor]
@@ -615,11 +613,27 @@ def _scan_call_tail(source: str, index: int) -> tuple[int, int, str] | None:
             cursor += 2
             continue
         if char == quote:
-            return cursor + 1, quote_index, source[title_start:cursor]
+            return cursor + 1, source[title_start:cursor]
         if char == "\n":
             return None
         cursor += 1
     return None
+
+
+def _scan_call_tail(source: str, index: int) -> tuple[int, int, str] | None:
+    """Parse ``( <quote><title><quote>`` at *index*, returning the call span."""
+    cursor = _skip_whitespace(source, index)
+    if cursor >= len(source) or source[cursor] != "(":
+        return None
+    cursor = _skip_whitespace(source, cursor + 1)
+    if cursor >= len(source) or source[cursor] not in _TS_QUOTES:
+        return None
+    quote_index = cursor
+    scanned = _scan_quoted_title(source, cursor + 1, source[cursor])
+    if scanned is None:
+        return None
+    end, title = scanned
+    return end, quote_index, title
 
 
 def _scan_spec_call(source: str, index: int) -> tuple[int, int, str] | None:
