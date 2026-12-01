@@ -92,8 +92,10 @@ export function useEvalPolicyGate({
           if (data?.action) {
             actions[ev.id] = data.action
           }
-        } catch {
-          // 404 means no gate — skip silently
+        } catch (err) {
+          // A 404 means this eval has no gate and is expected; log at warn so a
+          // real failure is not silently swallowed (semgrep empty-catch-block).
+          console.warn('[eval-policy-gate] could not load a gate badge; treating it as gateless', err)
         }
       }),
     )
@@ -386,8 +388,10 @@ export function useEvalPolicyGate({
       gatePendingEvalId.value = null
       // §6.1 refresh the eval-list badge after a successful retry
       await loadGateBadges()
-    } catch {
-      // Network-level failure — keep error state available (§3.3)
+    } catch (err) {
+      // Network-level failure — keep error state available (§3.3), but log it so
+      // a swallowed failure is visible (semgrep empty-catch-block).
+      console.warn('[eval-policy-gate] policy-gate retry failed; keeping the error state', err)
     }
   }
 

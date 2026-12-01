@@ -64,6 +64,7 @@ function evalItem(over: Record<string, unknown> = {}) {
 }
 
 let evalsList: Record<string, unknown>[] = []
+let gateGetThrows = false
 const gateResponses: Record<string, { data: unknown; error: unknown }> = {}
 const responders: Record<string, { data: unknown; error: unknown }> = {}
 
@@ -88,6 +89,7 @@ function installRouter() {
     if (url === '/api/v1/admin/license') return ok({ tier: 'community' })
     if (url === '/api/v1/admin/tiers') return ok({ tiers: [] })
     if (url === GATE_URL) {
+      if (gateGetThrows) throw new Error('network down')
       const id = init?.params?.path?.eval_id ?? ''
       return gateResponses[id] ?? fail(404, 'Policy gate not found')
     }
@@ -159,6 +161,7 @@ describe('EvalEditorView — policy gate (FAR-1106 chunk 6, spec §7a)', () => {
     plan.features = { eval_system: true }
     plan.loaded = true
     evalsList = []
+    gateGetThrows = false
     for (const key of Object.keys(gateResponses)) delete gateResponses[key]
     responders.evalPost = ok({ id: 'new-eval' })
     responders.evalPut = ok({})
@@ -241,6 +244,27 @@ describe('EvalEditorView — policy gate (FAR-1106 chunk 6, spec §7a)', () => {
     const texts = badges.map((b) => b.text())
     expect(texts).toContain('block')
     expect(texts).toContain('warn')
+  })
+
+  // The badge lookup's failure path must log, not swallow (empty-catch lint).
+  it('logs a console.warn when a gate badge lookup throws instead of swallowing it', async () => {
+    evalsList = [evalItem({ id: 'eval-2', name: 'Gateless' })]
+    gateGetThrows = true
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    let warnedMessages: string[] = []
+    try {
+      const wrapper = mountView()
+      await flush()
+      await selectPipeline(wrapper)
+      await flush()
+    } finally {
+      // mockRestore() clears the recorded calls, so read them first.
+      warnedMessages = warn.mock.calls.map((call) => String(call[0]))
+      warn.mockRestore()
+    }
+    expect(warnedMessages).toContainEqual(
+      expect.stringContaining('[eval-policy-gate] could not load a gate badge'),
+    )
   })
 
   // Criterion 17 — the view's gate write is bound to the backend mutable-fields
@@ -460,6 +484,41 @@ describe('EvalEditorView — policy gate (FAR-1106 chunk 6, spec §7a)', () => {
     await flush()
     expect(apiPUT.mock.calls.filter((c) => c[0] === GATE_URL)).toHaveLength(gatePutsBeforeFinalSave)
     expect(apiPUT.mock.calls.filter((c) => c[0] === EVAL_PUT_URL)).toHaveLength(2)
+  })
+
+  // The retry's thrown-exception path must log, not swallow (empty-catch lint).
+  it('logs a console.warn when the gate retry throws instead of swallowing it', async () => {
+    evalsList = [evalItem({ id: 'eval-1' })]
+    gateResponses['eval-1'] = ok({ id: 'g1', action: 'warn', version: 2 })
+    responders.gatePut = fail(500, 'gate write failed')
+    const wrapper = mountView()
+    await flush()
+    await selectPipeline(wrapper)
+    await flush()
+    await openEditor(wrapper, 'eval-1')
+    await wrapper.find('[data-testid="policy-gate-action-block"]').setValue(true)
+    await nextTick()
+    await wrapper.find('[data-testid="eval-editor-save"]').trigger('click')
+    await flush()
+    expect(wrapper.find('[data-testid="policy-gate-retry"]').exists()).toBe(true)
+
+    // The next gate PUT rejects outright (a network-level throw, not an envelope).
+    apiPUT.mockImplementationOnce(() => Promise.reject(new Error('network down')))
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    let warnedMessages: string[] = []
+    try {
+      await wrapper.find('[data-testid="policy-gate-retry"]').trigger('click')
+      await flush()
+    } finally {
+      // mockRestore() clears the recorded calls, so read them first.
+      warnedMessages = warn.mock.calls.map((call) => String(call[0]))
+      warn.mockRestore()
+    }
+    expect(warnedMessages).toContainEqual(
+      expect.stringContaining('[eval-policy-gate] policy-gate retry failed'),
+    )
+    // The error state stays available (§3.3).
+    expect(wrapper.find('[data-testid="policy-gate-error"]').exists()).toBe(true)
   })
 
   // Criterion 23 — two-phase save reporting on the create path: the retry uses
