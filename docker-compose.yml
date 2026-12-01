@@ -1,6 +1,6 @@
 services:
   db:
-    image: postgres:16-alpine
+    image: postgres:18-alpine
     # FAR-2808: without a restart policy a container that exits stays exited and
     # `docker compose ps` presents a half-dead stack as "the stack". The app
     # services below carry one for the cold-start race; the datastores carry it
