@@ -9,7 +9,7 @@
     "email_selector": "[data-testid=\"login-email\"]",
     "password_selector": "[data-testid=\"login-password\"]",
     "submit_selector": "[data-testid=\"login-submit\"]",
-    "org_slug": "",
+    "org_slug": "default",
     "org_slug_selector": "[data-testid=\"login-org-slug\"]",
     "org_slug_submit_selector": "[data-testid=\"login-org-entry-submit\"]"
   },
