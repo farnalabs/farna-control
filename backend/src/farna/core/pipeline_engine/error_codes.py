@@ -1079,6 +1079,14 @@ LEGACY_ALIASES: dict[str, str] = {
     # cause confined to ``error_detail``. Canonicalizes to its own registered
     # code so analytics buckets it apart from genuinely unclassified failures.
     "SandboxDispatchUnboundError": _CODE_SANDBOX_DISPATCH_UNBOUND,
+    # FAR-1784: the air-gap substrate refusal is a ``SandboxDispatchUnboundError``
+    # subclass raised at dispatch by ``runner_dispatch`` when a pipeline-bound
+    # profile's substrate is not permitted in air-gap mode. The executor's
+    # generic catch publishes ``type(exc).__name__``, which is the SUBCLASS name,
+    # so without this alias an air-gap refusal bucketed as ``harness.unknown`` /
+    # "Unknown error" just as its parent did before FAR-1558. Shares the parent's
+    # canonical code so analytics sorts it with the dispatch-time refusal.
+    "AirGapSubstrateRefusedError": _CODE_SANDBOX_DISPATCH_UNBOUND,
     "executor_setup_failed": _CODE_HARNESS_EXECUTOR_FAILED,
     "executor_failed": _CODE_HARNESS_EXECUTOR_FAILED,
     "executor_heartbeat_lost": "harness.executor_heartbeat_lost",

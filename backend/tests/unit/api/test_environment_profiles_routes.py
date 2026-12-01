@@ -23,7 +23,8 @@ from farna.api.main import app
 from farna.auth.dependencies import get_current_tenant_user, get_current_user
 from farna.auth.jwt import AuthenticatedPrincipal, TenantPrincipal
 from farna.core import air_gap
-from farna.core.air_gap import AIR_GAP_CAPABLE_PROVIDER_TYPES
+from farna.core.air_gap import AIR_GAP_CAPABLE_PROVIDER_TYPES, AIR_GAP_MODE_KEY
+from farna.core.runtime_config.store import RuntimeConfigStore, get_runtime_config_store
 from farna.core.runtime_provider import ProviderNotConfiguredError
 from farna.core.runtime_provider.hub import RuntimeProviderHub
 from farna.db.crud.base import PageResult
@@ -149,6 +150,27 @@ def operator_client() -> Generator[TestClient, None, None]:
     app.dependency_overrides[get_plan_context] = lambda: mock_plan
     yield TestClient(app)
     app.dependency_overrides.clear()
+
+
+@pytest.fixture
+def enable_air_gap() -> Generator[None, None, None]:
+    """Turn the FAR-1784 air-gap toggle ON for one test, then restore OFF.
+
+    Uses the REAL runtime-config store (not a patch of the route's imported
+    symbol) so the test exercises the same hot-reloadable read the route does.
+    """
+    RuntimeConfigStore.reset()
+    get_runtime_config_store().set_override(AIR_GAP_MODE_KEY, "true")
+    yield
+    RuntimeConfigStore.reset()
+
+
+@pytest.fixture
+def disable_air_gap() -> Generator[None, None, None]:
+    """Guarantee the FAR-1784 air-gap toggle is OFF for one test (the default)."""
+    RuntimeConfigStore.reset()
+    yield
+    RuntimeConfigStore.reset()
 
 
 _ENV_AUTH_CASES = [
@@ -847,6 +869,93 @@ class TestProfileTestEndpoint:
         expected = str(ProviderNotConfiguredError("local_docker", "FARNA_CONTROL_DOCKER_HOST"))
         assert expected in resp.text
         assert "provisioning" in resp.text
+
+    def test_profile_test_air_gap_on_e2b_streams_failed_before_provisioning(self, client: TestClient, enable_air_gap: None) -> None:
+        """FAR-1784: air-gap ON + a stored E2B profile must refuse, not provision.
+
+        The profile LISTING hides E2B while the mode is on, but a by-id test
+        call (or a create-then-test) must not reach ``create_workspace`` — the
+        sandbox would be off-perimeter. The refusal names the provider type and
+        the remediation, and no hub is even built.
+        """
+        fake = _fake_profile(provider_type="e2b")
+        hub = RuntimeProviderHub()
+        provider = MagicMock()
+        provider.create_workspace = AsyncMock(return_value="ws-ref-air-gap")
+        provider.close = AsyncMock()
+        hub.register("e2b", provider)
+        with (
+            patch(f"{_ROUTES}.get_environment_profile") as mock_get,
+            patch(f"{_ROUTES}.set_rls_org"),
+            patch(f"{_ROUTES}._get_hub", return_value=hub) as mock_get_hub,
+        ):
+            mock_get.return_value = fake
+            resp = client.post(f"{self.URL}/{_PROFILE_ID}/test")
+
+        assert resp.status_code == 200
+        assert "text/event-stream" in resp.headers.get("content-type", "")
+        body = resp.text
+        assert "provisioning" in body
+        assert '"event": "failed"' in body
+        # Names the offending provider type AND the in-perimeter remediation.
+        assert "e2b" in body
+        assert "runner_docker" in body
+        assert "kubernetes" in body
+        assert "air-gap" in body.lower()
+        # Never provisioned, never even built a hub.
+        assert "provisioned" not in body
+        assert "command_complete" not in body
+        provider.create_workspace.assert_not_awaited()
+        mock_get_hub.assert_not_called()
+
+    def test_profile_test_air_gap_on_runner_docker_streams_through(self, client: TestClient, enable_air_gap: None) -> None:
+        """FAR-1784: air-gap ON must NOT block the in-perimeter runner_docker path."""
+        fake = _fake_profile(provider_type="runner_docker")
+        hub = RuntimeProviderHub()
+        provider = MagicMock()
+        provider.create_workspace = AsyncMock(return_value="ws-ref-runner")
+        provider.exec_command = AsyncMock(return_value=MagicMock(exit_code=0, stdout="ok", stderr="", duration_ms=1))
+        provider.destroy_workspace = AsyncMock()
+        provider.close = AsyncMock()
+        hub.register("runner_docker", provider)
+        with (
+            patch(f"{_ROUTES}.get_environment_profile") as mock_get,
+            patch(f"{_ROUTES}.set_rls_org"),
+            patch(f"{_ROUTES}._get_hub", return_value=hub),
+        ):
+            mock_get.return_value = fake
+            resp = client.post(f"{self.URL}/{_PROFILE_ID}/test")
+
+        assert resp.status_code == 200
+        assert "provisioned" in resp.text
+        assert "command_complete" in resp.text
+        assert "destroyed" in resp.text
+        provider.create_workspace.assert_awaited_once()
+
+    def test_profile_test_air_gap_off_e2b_is_unchanged(self, client: TestClient, disable_air_gap: None) -> None:
+        """FAR-1784: with air-gap OFF the E2B sandbox test behaves exactly as before."""
+        fake = _fake_profile(provider_type="e2b")
+        hub = RuntimeProviderHub()
+        provider = MagicMock()
+        provider.create_workspace = AsyncMock(return_value="ws-ref-e2b")
+        provider.exec_command = AsyncMock(return_value=MagicMock(exit_code=0, stdout="ok", stderr="", duration_ms=1))
+        provider.destroy_workspace = AsyncMock()
+        provider.close = AsyncMock()
+        hub.register("e2b", provider)
+        with (
+            patch(f"{_ROUTES}.get_environment_profile") as mock_get,
+            patch(f"{_ROUTES}.set_rls_org"),
+            patch(f"{_ROUTES}._get_hub", return_value=hub),
+        ):
+            mock_get.return_value = fake
+            resp = client.post(f"{self.URL}/{_PROFILE_ID}/test")
+
+        assert resp.status_code == 200
+        assert "provisioned" in resp.text
+        assert "command_complete" in resp.text
+        assert "destroyed" in resp.text
+        assert '"event": "failed"' not in resp.text
+        provider.create_workspace.assert_awaited_once()
 
     def test_profile_test_selected_on_docker_refuses_not_fail_open(self, client: TestClient) -> None:
         """FAR-1085 regression: profile 'selected' on a Docker-tier profile must

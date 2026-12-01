@@ -14987,6 +14987,24 @@ async def _sandbox_agent_impl(  # NOSONAR S3776 - sandbox root dispatch; delegat
             # build below.
             _route_image_ref = _route.image_ref_override
 
+    # FAR-1784: enforce the air-gap substrate boundary at the sandbox dispatch
+    # path. The legacy E2B route (``_resolved_provider`` is the E2B default —
+    # selected for the historical "none" default route, i.e. a sandbox node with
+    # NO bound profile, and for the session-factory-less direct-dispatch path;
+    # defensively an explicit "e2b" too) dispatches to the vendor-hosted E2B
+    # sandbox API, which is outside the perimeter. Refuse it HERE — after route
+    # resolution and before any provider or sandbox is created — while air-gap
+    # mode is on, so catalogue/listing filtering is not the only control. The
+    # toggle is read at dispatch time (not import time). A bound profile that
+    # declares e2b is already refused inside ``resolve_sandbox_dispatch_route``;
+    # a capable substrate (runner_docker / kubernetes) never reaches this raise.
+    if _is_legacy_e2b_route(_resolved_provider):
+        from farna.core.air_gap import is_air_gap_mode_enabled
+        from farna.core.bundled_runner.runner_dispatch import AirGapSubstrateRefusedError
+
+        if is_air_gap_mode_enabled():
+            raise AirGapSubstrateRefusedError(_resolved_provider)
+
     run_context: dict[str, Any] = state.get("run_context") or {}
     raw_input: Any = run_context.get("input", {})
 
