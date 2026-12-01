@@ -319,7 +319,13 @@ async def _collect_audit_chain(
     period_from: datetime | None = None,
     period_to: datetime | None = None,
 ) -> ArtifactEntry:
-    location = "GET /api/v1/admin/audit (browse), GET /api/v1/admin/audit/verify (integrity), GET /api/v1/admin/audit/evidence-pack (signed offline-verifiable export) - all three require the Team tier's audit_viewer feature plus audit.manage; the events themselves are recorded on every tier"
+    location = (
+        "GET /api/v1/admin/audit (org-wide browse), GET /api/v1/admin/audit/verify (integrity) "
+        "and GET /api/v1/admin/audit/evidence-pack (a single run's signed offline-verifiable export) - "
+        "org-wide browse needs the Team tier's audit_viewer feature plus audit.manage, while verify "
+        "and the single-run evidence pack need only audit.manage and are available on Community; "
+        "the events themselves are recorded on every tier"
+    )
     head = await get_chain_head(session, organisation_id)
     # Served by ix_audit_events_org_created_at (migration 0155): the count and
     # both min/max bounds are answered from one (organisation_id, created_at)
