@@ -60,18 +60,28 @@ the instance itself, not a side effect of the mode.
 
 ## How the block applies while the mode is ON
 
-The mode blocks use through the mechanisms that already exist for it:
+Refusal is enforced at execution time, at the point a stored instance is
+resolved for use, for all three classes:
 
 - **Environment profiles**: a profile whose substrate is not in-perimeter is
   refused at sandbox dispatch, before a provider is resolved or a sandbox is
   created. The pipeline dispatch boundary and the environment-profile sandbox
   test both refuse it with the same message, naming the offending provider type
   and the in-perimeter alternatives.
-- **Connector instances and model backends**: their types and providers are
-  removed from the creation catalogues, and an integration primitive that needs
-  a non-in-perimeter connector type is refused on library import. Retained
-  cloud-backed records therefore cannot be used to create new in-perimeter
-  configuration while the mode is on.
+- **Connector instances**: resolving a retained connector whose type is not
+  in-perimeter (`ConnectorHub.get`) refuses it before it is returned. The run
+  fails with a clear node error that names the connector, its type and the
+  remediation; it does not surface as an uncaught server error.
+- **Model backends**: resolving a retained backend (`ModelBackendHub.get` and
+  `get_with_rotation`) refuses it before it is returned when its provider is
+  not in-perimeter. A cloud fallback selected by rotation is refused the same
+  way. The refusal is a typed backend-unavailable error, so the model/agent
+  path reports a clear failure rather than an uncaught server error.
+
+In every case the record is still retained and visible. The code catalogue
+surfaces remain filtered as well, so the retained cloud types and providers are
+not offered when new configuration is created, and an integration primitive
+that needs a non-in-perimeter connector type is refused on library import.
 
 The readiness report is the operator's inventory of what remains configured but
 is incompatible. It reports aggregate counts only, with no instance ids, names

@@ -84,6 +84,7 @@ from farna.connectors.sonarqube import SonarQubeConnector
 from farna.connectors.teamcity import TeamCityConnector
 from farna.connectors.trello import TrelloConnector
 from farna.connectors.youtrack import YouTrackConnector
+from farna.core import air_gap
 from farna.core.plugin_registry import get_plugin_registry
 from farna.core.secrets_backend import SecretsBackend
 from farna.db.models.connector_instance import ConnectorInstance
@@ -135,6 +136,24 @@ class ConnectorDecryptError(ValueError):
     def __init__(self, connector_id: uuid.UUID) -> None:
         super().__init__(f"Failed to decrypt credentials for connector {connector_id}")
         self.connector_id = connector_id
+
+
+class AirGapConnectorRefusedError(ValueError):
+    """Raised when air-gap mode blocks a configured connector's use (FAR-2978).
+
+    Subclasses :class:`ValueError`: the connector node resolves the connector
+    inside an ``except Exception`` guard, so it fails with a clear "connector
+    error: ..." node result rather than an uncaught 500, while the sibling
+    health/determination/compensation callers (all ``except Exception`` too)
+    degrade gracefully. It is deliberately NOT a ``ConnectorNotFoundError``
+    (a ``KeyError``): the record exists and is visible — only its use is
+    refused, and callers that special-case "not found" must not misreport it.
+    """
+
+    def __init__(self, *, connector_name: str, connector_type: str) -> None:
+        self.connector_name = connector_name
+        self.connector_type = connector_type
+        super().__init__(air_gap.connector_air_gap_refusal_message(connector_name, connector_type))
 
 
 def resolve_shared_rate_limit_redis(org_id: str | None) -> Any | None:
@@ -244,6 +263,13 @@ class ConnectorHub:
         self._secrets_backend = secrets_backend
         self._connectors: dict[uuid.UUID, ConnectorBase] = {}
         self._acls: dict[uuid.UUID, ConnectorACL] = {}
+        # FAR-2978: the instance's connector-type id and display name, so
+        # air-gap refusal can decide against the SAME catalogue id the registry
+        # uses (the connector object's ``connector_type`` enum collapses every
+        # CI runner to ``ci-runner``, losing gitlab_ci vs github_actions_ci) and
+        # name the offending connector.
+        self._connector_types: dict[uuid.UUID, str] = {}
+        self._connector_names: dict[uuid.UUID, str] = {}
         # Instances that failed to initialise during the last initialise() call
         # (FAR-495), mapped to a "{ExcType}: {message}" summary. EVERY failure
         # class lands here — typed errors and unexpected exceptions alike —
@@ -376,6 +402,8 @@ class ConnectorHub:
         """
         self._connectors.clear()
         self._acls.clear()
+        self._connector_types.clear()
+        self._connector_names.clear()
         self.skipped.clear()
         self._redactors.clear()
         self.healthy.clear()
@@ -454,6 +482,8 @@ class ConnectorHub:
             self.skipped.clear()
             self.healthy.clear()
             self._redactors.clear()
+            self._connector_types.clear()
+            self._connector_names.clear()
             fetch_scope: set[str] | None = set(allowed_connectors) if allowed_connectors is not None else None
             for ci in instances:
                 await self._initialise_one(ci, fetch_scope)
@@ -595,6 +625,13 @@ class ConnectorHub:
 
     def _register_connector(self, ci: ConnectorInstance, creds: dict[str, Any]) -> None:
         """Bind a redactor, build + wrap the connector, and store it with its ACL."""
+        # FAR-2978: record the instance's own type id for air-gap refusal — the
+        # buildable-set registry key, which is precise for the hub-native CI
+        # runner types the ``ConnectorType`` enum does not distinguish.
+        self._connector_types[ci.id] = str(ci.connector_type_id).strip().lower()
+        name = getattr(ci, "name", None)
+        if name:
+            self._connector_names[ci.id] = str(name)
         # FAR-1651Fix3: bind a redactor to the decrypted creds BEFORE
         # attempting the build. Exceptions raised during the build (e.g. a
         # stem check that echoes ``auth_target``) and any later health-sweep
@@ -646,6 +683,27 @@ class ConnectorHub:
         self._acls[ci.id] = acl
         self.healthy.add(ci.id)
 
+    def _assert_air_gap_allows(self, connector_id: uuid.UUID) -> None:
+        """Refuse to hand out a connector that cannot run in air-gap mode (FAR-2978).
+
+        The record stays registered and visible; only its use is blocked. The
+        decision uses the instance's OWN ``connector_type_id`` — the same
+        catalogue id the air-gap registry names — rather than the wrapped
+        connector's enum, which collapses every CI runner to ``ci-runner``.
+        """
+        if not air_gap.is_air_gap_mode_enabled():
+            return
+        connector_type = self._connector_types.get(connector_id)
+        if connector_type is None:
+            connector_type = getattr(self._connectors[connector_id].connector_type, "value", None)
+        if connector_type is not None and air_gap.connector_type_is_air_gap_capable(connector_type):
+            return
+        name = self._connector_names.get(connector_id) or str(connector_id)
+        raise AirGapConnectorRefusedError(
+            connector_name=name,
+            connector_type=connector_type or "unknown",
+        )
+
     def _get_or_raise(self, connector_id: uuid.UUID) -> ConnectorBase:
         if not self._initialised:
             raise ConnectorNotFoundError(connector_id)
@@ -657,10 +715,14 @@ class ConnectorHub:
     def get(self, connector_id: uuid.UUID, *, operation: str | None = None) -> ConnectorBase:
         """Return the initialised connector. Raises ConnectorNotFoundError if absent.
 
+        When air-gap mode is on and this connector's type is not in-perimeter,
+        raises :class:`AirGapConnectorRefusedError` BEFORE returning it: the
+        record is retained and visible, but its use is refused (FAR-2978).
         When *operation* is provided, ACL is checked before returning the connector.
         Callers that already enforce ACL at a higher layer may omit it.
         """
         connector = self._get_or_raise(connector_id)
+        self._assert_air_gap_allows(connector_id)
         if operation is not None:
             self._acls[connector_id].check(operation)
         return connector
