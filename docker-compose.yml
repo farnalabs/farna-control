@@ -150,6 +150,16 @@ services:
       # cannot traverse the mount the probe fails open (capacity "none", stop
       # inert) rather than erroring - set DB_CAPACITY_BYTES to override.
       - pgdata:/var/lib/farna/db-volume:ro
+      # FAR-2911: the Ed25519 evidence signing key. backend/entrypoint.sh mints
+      # it on first boot (via the shared launcher mint) and exports
+      # FARNA_CONTROL_EVIDENCE_SIGNING_KEY_FILE. A NAMED volume, not the
+      # container layer, so the key survives `docker compose up` recreating the
+      # container and every later boot reuses it instead of rotating it. The API
+      # is the only process that signs a run's pack, so only this service needs
+      # it; the SAQ workers never build a pack. `compose down -v` deletes it,
+      # which rotates the key: publish the new verification key before relying
+      # on the old packs again.
+      - evidence_keys:/var/lib/farna/evidence
 
   # SAQ runs worker — executes run jobs (plan F8 local dev). Required for any
   # pipeline execution.
@@ -298,3 +308,5 @@ services:
 
 volumes:
   pgdata:
+  # FAR-2911: persists the evidence signing key across container recreation.
+  evidence_keys:

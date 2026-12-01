@@ -27,14 +27,27 @@ at this file; :mod:`farna.settings` and
 :func:`farna.core.evidence_pack.signing.resolve_signing_key_pem` read it.
 An operator can still supply an inline ``FARNA_CONTROL_EVIDENCE_SIGNING_KEY`` or
 an explicit ``FARNA_CONTROL_EVIDENCE_SIGNING_KEY_FILE``; those win.
+
+Container installs (FAR-2911) mint through the same function rather than a
+second copy of the key logic. The Compose and Helm entrypoints run
+``python -m farna.launcher.evidence_key --key-dir <persistent-dir>`` at boot,
+which calls :func:`mint_for_container`; the entrypoint then exports the resolved
+path as ``FARNA_CONTROL_EVIDENCE_SIGNING_KEY_FILE``. Persistence is the caller's
+job: the directory must be a mounted volume (Compose named volume / Helm PVC), so
+the key survives a restart and is shared by every process that signs. The
+precedence is unchanged: an operator inline key, then an operator file path,
+then the minted file. A mint that cannot write fails the boot.
 """
 
 from __future__ import annotations
 
+import argparse
 import contextlib
 import logging
 import os
+import sys
 import time
+from collections.abc import Sequence
 from pathlib import Path
 
 from farna.core.crypto import generate_keypair
@@ -49,6 +62,10 @@ EVIDENCE_SIGNING_KEY_FILENAME = "evidence-signing-key.pem"
 #: 0600 ``config.env``; an operator may set it directly (that always wins).
 EVIDENCE_SIGNING_KEY_FILE_ENV = "FARNA_CONTROL_EVIDENCE_SIGNING_KEY_FILE"
 
+#: Operator-supplied inline key (a PEM private key). When present it wins over
+#: every file source and no mint is attempted.
+EVIDENCE_SIGNING_KEY_INLINE_ENV = "FARNA_CONTROL_EVIDENCE_SIGNING_KEY"
+
 _PRIVATE_MODE = 0o600
 # Adopt-on-EEXIST retries (mirrors farna.launcher.secrets_file): a concurrent
 # first-boot winner is between open() and write() for only microseconds, but a
@@ -59,8 +76,11 @@ _ADOPT_RETRY_DELAY_SECONDS = 0.05
 __all__ = [
     "EVIDENCE_SIGNING_KEY_FILENAME",
     "EVIDENCE_SIGNING_KEY_FILE_ENV",
+    "EVIDENCE_SIGNING_KEY_INLINE_ENV",
     "EvidenceKeyError",
     "load_or_create_evidence_signing_key",
+    "main",
+    "mint_for_container",
 ]
 
 
@@ -161,3 +181,84 @@ def load_or_create_evidence_signing_key(data_dir: Path) -> Path:
     _write_new_key(path, private_pem.encode("utf-8"))
     _log.info("launcher.evidence_signing_key_generated path=%s", path)
     return path
+
+
+def mint_for_container(data_dir: Path | None) -> Path | None:
+    """Resolve the signing-key FILE a container boot should export.
+
+    Container installs (Compose, Helm, and a Fly deployment that mounts a
+    persistent volume) reuse :func:`load_or_create_evidence_signing_key`, so a
+    first boot mints a key and every later boot reuses it unchanged.
+
+    Precedence is the same as :func:`farna.core.evidence_pack.signing.resolve_signing_key_pem`:
+
+    * an operator inline ``FARNA_CONTROL_EVIDENCE_SIGNING_KEY`` wins and nothing
+      is minted - return ``None`` so the caller exports no file path (the inline
+      value already reaches Settings);
+    * an operator ``FARNA_CONTROL_EVIDENCE_SIGNING_KEY_FILE`` wins - return that
+      path unchanged, minting nothing;
+    * otherwise mint into ``data_dir`` and return the file path. ``data_dir`` is
+      ``None`` when the caller has no persistent directory to write to (the Fly
+      app machine with no mounted volume), in which case nothing is minted and
+      ``None`` is returned so the caller can decide whether that is tolerated.
+
+    A mint that cannot write raises (:class:`EvidenceKeyError` or the underlying
+    ``OSError``); callers must treat that as a boot failure so the container
+    never starts unable to sign. Never returns or logs key material.
+    """
+    if os.environ.get(EVIDENCE_SIGNING_KEY_INLINE_ENV):
+        _log.info("launcher.evidence_signing_key_operator_inline")
+        return None
+    operator_file = os.environ.get(EVIDENCE_SIGNING_KEY_FILE_ENV)
+    if operator_file:
+        _log.info("launcher.evidence_signing_key_operator_file path=%s", operator_file)
+        return Path(operator_file)
+    if data_dir is None:
+        return None
+    return load_or_create_evidence_signing_key(data_dir)
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    """Container-boot CLI: prepare the key and print its path, or fail closed.
+
+    Used by the container entrypoints as
+    ``python -m farna.launcher.evidence_key --key-dir <dir>``. On success the
+    resolved file path is the ONLY thing written to stdout (never key material),
+    so the entrypoint can capture and export it. ``--optional`` tolerates the
+    absence of any key (no operator key and no key dir) with a warning; it never
+    tolerates a mint WRITE failure, which always exits non-zero. Returning
+    non-zero is the fail-closed signal ``set -e`` turns into a stopped container.
+    """
+    parser = argparse.ArgumentParser(
+        prog="python -m farna.launcher.evidence_key",
+        description="Prepare the Ed25519 evidence signing key for a container boot.",
+    )
+    parser.add_argument(
+        "--key-dir",
+        default="",
+        help="Directory to mint or read the key in. Empty means no mint attempt.",
+    )
+    parser.add_argument(
+        "--optional",
+        action="store_true",
+        help="Exit 0 with a warning when no key is available, instead of failing the boot.",
+    )
+    args = parser.parse_args(argv)
+    key_dir = Path(args.key_dir) if args.key_dir else None
+    try:
+        path = mint_for_container(key_dir)
+    except (EvidenceKeyError, OSError) as exc:
+        sys.stderr.write(f"FATAL: could not prepare the evidence signing key: {exc}\n")
+        return 1
+    if path is None:
+        if args.optional:
+            sys.stderr.write(f"WARNING: no evidence signing key is configured and no key directory was supplied, so signed evidence export will fail closed (HTTP 503) until {EVIDENCE_SIGNING_KEY_INLINE_ENV} is set or a persistent key directory is provided.\n")
+            return 0
+        sys.stderr.write("FATAL: no evidence signing key is configured and no key directory was supplied; refusing to start unable to sign evidence.\n")
+        return 2
+    sys.stdout.write(f"{path}\n")
+    return 0
+
+
+if __name__ == "__main__":  # pragma: no cover - thin CLI shell
+    raise SystemExit(main())
