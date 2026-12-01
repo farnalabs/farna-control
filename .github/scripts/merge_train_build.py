@@ -2,21 +2,19 @@
 """Merge-train build.
 
 Given the train manifest written by merge_train_admit.py, this builds the train
-branch from the base branch, squash-merges the admitted PRs in order, runs the
-uv.lock freshness check and the migration-heads hard gate with per-PR attribution,
+branch from the base branch, squash-merges the admitted PR (the manifest admits
+exactly one), runs the uv.lock freshness check and the migration-heads hard gate,
 and writes a state JSON for the merge job.
+
+One PR per run makes the composition trivial: the train branch is `main` plus
+that single PR, so a validation failure is the PR's failure with nothing to
+bisect. The migration-heads logic is still the gate that can EXCLUDE the PR (a
+PR that would create multiple Alembic heads must not land), after which the
+branch is `main` alone and nothing validates or merges.
 
 This is the workflow's ONLY merge path: the legacy `queue` job was deleted, so the
 migration-heads / lock logic here is the single implementation (it no longer
 duplicates an inline copy).
-
-On a migration-head failure the script attributes each offending head to the
-PR that introduced it, DROPS those PR(s) and rebuilds, exactly as the merge gate
-requires, so one malformed PR cannot hold the rest of the train hostage.
-
-Bisection on a VALIDATION failure (a red combined branch with no attributable
-PR) is not implemented yet; see the TODO in the merge job's validation-failure
-triage step in merge-queue.yml.
 
 Exit code: 0 when the branch is ready to validate, 1 when the build failed. The
 state file is written on BOTH the success and the failure path so the merge job
