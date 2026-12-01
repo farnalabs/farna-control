@@ -232,104 +232,124 @@ const requestLog = []
 //: Sliced per run so a proof can assert the driver sent the stored token.
 const authLog = []
 
+function handleAuthRoute(url, request, response, authorization) {
+  if (url.pathname === '/api/v1/auth/login' && request.method === 'POST') {
+    response.writeHead(200, { 'content-type': 'application/json', 'set-cookie': 'modulo_session=stub; Path=/' })
+    response.end(JSON.stringify({ access_token: STUB_TOKEN }))
+    return true
+  }
+  if (url.pathname === '/api/v1/auth/me') {
+    // The token lives in localStorage, so the probe MUST send it explicitly.
+    // Without the Bearer header this is an unauthenticated request.
+    if (authorization !== `Bearer ${STUB_TOKEN}`) {
+      response.writeHead(401, { 'content-type': 'application/json' })
+      response.end('{"detail":"unauthenticated"}')
+      return true
+    }
+    response.writeHead(200, { 'content-type': 'application/json' })
+    response.end('{"id":"stub","email":"stub@example.test","org_role":"viewer","is_system_admin":false}')
+    return true
+  }
+  if (url.pathname === '/api/v1/auth/me-admin') {
+    // A viewer role, but a system admin: authorises writes independently.
+    if (authorization !== `Bearer ${STUB_TOKEN}`) {
+      response.writeHead(401, { 'content-type': 'application/json' })
+      response.end('{"detail":"unauthenticated"}')
+      return true
+    }
+    response.writeHead(200, { 'content-type': 'application/json' })
+    response.end('{"id":"stub","email":"stub@example.test","org_role":"viewer","is_system_admin":true}')
+    return true
+  }
+  if (url.pathname === '/api/v1/login-noise') {
+    response.writeHead(401, { 'content-type': 'application/json' })
+    response.end('{"detail":"unauthenticated"}')
+    return true
+  }
+  return false
+}
+
+function handleApiRoute(url, request, response) {
+  if (url.pathname === '/api/v1/notifications/in-app/preferences') {
+    response.writeHead(403, { 'content-type': 'application/json' })
+    response.end('{"detail":"forbidden for viewers"}')
+    return true
+  }
+  if (url.pathname === '/api/v1/proof-write' && request.method === 'POST') {
+    response.writeHead(201, { 'content-type': 'application/json' })
+    response.end('{"written":true}')
+    return true
+  }
+  if (url.pathname === '/api/v1/admin/tiers') {
+    // The allowlisted public tiers read. It must reach the stub, which means
+    // the driver let it through the guard.
+    response.writeHead(200, { 'content-type': 'application/json' })
+    response.end('{"tiers":[]}')
+    return true
+  }
+  // Page-report channels for the WebSocket / service-worker proofs. A 204 is
+  // not an error, so the driver records nothing: the assertion reads the
+  // request log instead.
+  if (['/proof-ws-open', '/proof-ws-closed', '/proof-ws-blocked', '/proof-sw-blocked', '/proof-sw-registered'].includes(url.pathname)) {
+    response.writeHead(204)
+    response.end()
+    return true
+  }
+  if (url.pathname === '/proof-sw.js') {
+    response.writeHead(200, { 'content-type': 'text/javascript' })
+    response.end("self.addEventListener('install', () => {})")
+    return true
+  }
+  return false
+}
+
+function handleRedirectRoute(url, response) {
+  if (url.pathname === '/proof-redirect') {
+    response.writeHead(302, { location: '/login' })
+    response.end()
+    return true
+  }
+  if (url.pathname === '/runs/legacy') {
+    // A link the policy allows whose target redirects into the denied area.
+    response.writeHead(302, { location: '/admin' })
+    response.end()
+    return true
+  }
+  if (url.pathname === '/proof-denied') {
+    response.writeHead(302, { location: '/admin/users' })
+    response.end()
+    return true
+  }
+  if (url.pathname === '/admin/users') {
+    response.writeHead(200, { 'content-type': 'text/html' })
+    response.end('<html><body><h1>Admin users page with enough body text to pass the blank-page check.</h1></body></html>')
+    return true
+  }
+  return false
+}
+
+function servePage(url, response) {
+  const body = pages[url.pathname]
+  if (body === undefined) {
+    response.writeHead(404, { 'content-type': 'text/html' })
+    response.end('<html><body>not found</body></html>')
+    return
+  }
+  response.writeHead(200, { 'content-type': 'text/html' })
+  response.end(body)
+}
+
 function startServer() {
   const server = createServer((request, response) => {
     const url = new URL(request.url, 'http://127.0.0.1')
     requestLog.push(url.pathname)
     const authorization = String(request.headers.authorization || '')
     if (url.pathname.startsWith('/api/v1/auth/me')) authLog.push({ pathname: url.pathname, authorization })
-    if (url.pathname === '/api/v1/auth/login' && request.method === 'POST') {
-      response.writeHead(200, { 'content-type': 'application/json', 'set-cookie': 'modulo_session=stub; Path=/' })
-      response.end(JSON.stringify({ access_token: STUB_TOKEN }))
-      return
-    }
-    if (url.pathname === '/api/v1/auth/me') {
-      // The token lives in localStorage, so the probe MUST send it explicitly.
-      // Without the Bearer header this is an unauthenticated request.
-      if (authorization !== `Bearer ${STUB_TOKEN}`) {
-        response.writeHead(401, { 'content-type': 'application/json' })
-        response.end('{"detail":"unauthenticated"}')
-        return
-      }
-      response.writeHead(200, { 'content-type': 'application/json' })
-      response.end('{"id":"stub","email":"stub@example.test","org_role":"viewer","is_system_admin":false}')
-      return
-    }
-    if (url.pathname === '/api/v1/auth/me-admin') {
-      // A viewer role, but a system admin: authorises writes independently.
-      if (authorization !== `Bearer ${STUB_TOKEN}`) {
-        response.writeHead(401, { 'content-type': 'application/json' })
-        response.end('{"detail":"unauthenticated"}')
-        return
-      }
-      response.writeHead(200, { 'content-type': 'application/json' })
-      response.end('{"id":"stub","email":"stub@example.test","org_role":"viewer","is_system_admin":true}')
-      return
-    }
-    if (url.pathname === '/api/v1/login-noise') {
-      response.writeHead(401, { 'content-type': 'application/json' })
-      response.end('{"detail":"unauthenticated"}')
-      return
-    }
-    if (url.pathname === '/api/v1/notifications/in-app/preferences') {
-      response.writeHead(403, { 'content-type': 'application/json' })
-      response.end('{"detail":"forbidden for viewers"}')
-      return
-    }
-    if (url.pathname === '/api/v1/proof-write' && request.method === 'POST') {
-      response.writeHead(201, { 'content-type': 'application/json' })
-      response.end('{"written":true}')
-      return
-    }
-    if (url.pathname === '/api/v1/admin/tiers') {
-      // The allowlisted public tiers read. It must reach the stub, which means
-      // the driver let it through the guard.
-      response.writeHead(200, { 'content-type': 'application/json' })
-      response.end('{"tiers":[]}')
-      return
-    }
-    if (url.pathname === '/proof-redirect') {
-      response.writeHead(302, { location: '/login' })
-      response.end()
-      return
-    }
-    if (url.pathname === '/runs/legacy') {
-      // A link the policy allows whose target redirects into the denied area.
-      response.writeHead(302, { location: '/admin' })
-      response.end()
-      return
-    }
-    // Page-report channels for the WebSocket / service-worker proofs. A 204 is
-    // not an error, so the driver records nothing: the assertion reads the
-    // request log instead.
-    if (['/proof-ws-open', '/proof-ws-closed', '/proof-ws-blocked', '/proof-sw-blocked', '/proof-sw-registered'].includes(url.pathname)) {
-      response.writeHead(204)
-      response.end()
-      return
-    }
-    if (url.pathname === '/proof-sw.js') {
-      response.writeHead(200, { 'content-type': 'text/javascript' })
-      response.end("self.addEventListener('install', () => {})")
-      return
-    }
-    if (url.pathname === '/proof-denied') {
-      response.writeHead(302, { location: '/admin/users' })
-      response.end()
-      return
-    }
-    if (url.pathname === '/admin/users') {
-      response.writeHead(200, { 'content-type': 'text/html' })
-      response.end('<html><body><h1>Admin users page with enough body text to pass the blank-page check.</h1></body></html>')
-      return
-    }
-    const body = pages[url.pathname]
-    if (body === undefined) {
-      response.writeHead(404, { 'content-type': 'text/html' })
-      response.end('<html><body>not found</body></html>')
-      return
-    }
-    response.writeHead(200, { 'content-type': 'text/html' })
-    response.end(body)
+
+    if (handleAuthRoute(url, request, response, authorization)) return
+    if (handleApiRoute(url, request, response)) return
+    if (handleRedirectRoute(url, response)) return
+    servePage(url, response)
   })
   return new Promise((resolveServer) => {
     server.listen(0, '127.0.0.1', () => {
