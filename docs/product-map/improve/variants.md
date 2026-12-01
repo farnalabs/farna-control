@@ -41,10 +41,10 @@ batch-compare view directly; it is a community-tier page with no feature flag
       <!-- behaviour: variants-03 | tests: backend/tests/bdd/features/variants/variant_groups.feature -->
 - [x] Variant groups can be listed, fetched, updated, deleted and restored
       (ownership asserted per organization, `api/routes/variants.py`)
-      <!-- behaviour: variants-04 | tests: none -->
+      <!-- behaviour: variants-04 | tests: backend/tests/unit/api/test_variants.py::test_returns_paginated_list, backend/tests/unit/api/test_variants.py::test_returns_group_when_found, backend/tests/unit/api/test_variants.py::test_updates_when_found, backend/tests/unit/api/test_variants.py::test_deletes_when_found, backend/tests/unit/api/test_variants.py::test_restores_deleted_group -->
 - [x] Comparison surfaces include coverage gaps, prompt diffs and the batch-compare
       summary (`prompt_diffs`, `coverage_gaps`, `batch_compare` endpoints)
-      <!-- behaviour: variants-05 | tests: none -->
+      <!-- behaviour: variants-05 | tests: backend/tests/unit/api/test_variants.py::test_returns_gaps, backend/tests/unit/api/test_variants.py::test_returns_diffs, backend/tests/unit/api/test_variants.py::test_returns_exactly_batch_runs -->
 - [x] Eval coverage gaps report the pipeline eval definitions each variant is
       missing, driving the real `get_coverage_gaps` seam (a variant claiming the
       eval is not flagged)
@@ -70,7 +70,7 @@ batch-compare view directly; it is a community-tier page with no feature flag
 - [x] Variant groups are created and batch-fired from the inline builder on
       `/variants/compare` (`components/variants/VariantGroupBuilder.vue`), which
       honors the `pipeline_id` deep-link from a pipeline's "Run as variant" action
-      <!-- behaviour: variants-09 | tests: none -->
+      <!-- behaviour: variants-09 | tests: frontend/src/__tests__/VariantGroupBuilder.spec.ts::fires the batch and navigates to the compare detail route with the group id, frontend/src/__tests__/VariantCompareView.spec.ts::opens the variant-group builder for the pipeline_id deep-link -->
 - [x] A terminal `rejected` run (FAR-1487) aggregates exactly like `cancelled`
       in the server-computed batch status: `_CANCELLED = {"cancelled",
       "rejected"}` in `api/routes/variant_batches.py`, so a batch whose runs are
@@ -92,7 +92,7 @@ batch-compare view directly; it is a community-tier page with no feature flag
       first visible row so it never lands empty-handed
       (`VariantCompareView.vue`, `VariantCompareView.spec.ts`,
       `variant-compare-groups.spec.ts`)
-      <!-- behaviour: variants-11 | tests: none -->
+      <!-- behaviour: variants-11 | tests: frontend/src/__tests__/VariantCompareView.spec.ts::selects a comparison in place from its row action without navigating, frontend/src/__tests__/VariantCompareView.spec.ts::asks for the 100-row page ceiling and reports the loaded count truthfully, frontend/src/__tests__/VariantCompareView.spec.ts::warns that the list may be capped when a full page comes back, frontend/src/__tests__/VariantCompareView.spec.ts::surfaces a pipeline-name read failure instead of silently showing ids, frontend/tests/e2e/variant-compare-groups.spec.ts::a search filters the rows and a row selects the comparison in place -->
 - [x] User-visible copy on the variants surface standardises on "comparison"
       (table columns, empty state, the inline explainer linking to `/evals`, the
       builder title/subtitle) while "variant group" stays the code and route
@@ -116,7 +116,7 @@ batch-compare view directly; it is a community-tier page with no feature flag
       (`VariantGroupBuilder.vue`, `VariantCompareView.vue`,
       `locales/en-US.js`, `VariantGroupBuilder.spec.ts`,
       `VariantCompareView.spec.ts`)
-      <!-- behaviour: variants-13 | tests: none -->
+      <!-- behaviour: variants-13 | tests: backend/tests/unit/db/crud/test_variant_group.py::test_injects_degraded_evals_flag_into_each_run, frontend/src/__tests__/VariantGroupBuilder.spec.ts::sends degraded_evals false unless the operator enables it, frontend/src/__tests__/VariantGroupBuilder.spec.ts::sends degraded_evals true when the operator enables the control, frontend/src/__tests__/VariantGroupBuilder.spec.ts::describes the degraded evals flag truthfully and links the help text -->
 
 ## Known Gaps
 
@@ -127,6 +127,16 @@ the per-token breakdown comparison the manifest previously parked as the lone
 
 ## QA History
 
+- 2026-12-01: **Improve Architecture product-map walk** - bound the five
+  behaviours that were ticked with `tests: none` to their existing proving
+  tests: the group list/get/update/delete/restore routes (`variants-04`), the
+  coverage-gap, prompt-diff and batch-compare surfaces (`variants-05`), the
+  inline builder's create/batch-fire and `pipeline_id` deep link
+  (`variants-09`), the `/variants/compare` comparison table with in-place
+  selection, 100-row ceiling and pipeline-name failure handling (`variants-11`),
+  and the group-level `degraded_evals` flag round-trip (`variants-13`). Two
+  behaviours remain unbound: the ungated route assertion (`variants-08`) and the
+  copy-standardisation claim (`variants-12`); no product behaviour changed.
 - 2026-11-21: **FAR-2611**: `degraded_evals` was API-only – `VariantGroupBuilder`
   always sent `false`, so the FAR-2598 comparisons table could never show its
   "Degraded evals" column. The backend consumer was read before writing copy:
