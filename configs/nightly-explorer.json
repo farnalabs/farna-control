@@ -27,6 +27,10 @@
     ],
     "allowed_post_prefixes": [
       "/api/v1/auth/org-login/"
+    ],
+    "allowed_get_paths_comment": "Exact GET paths exempt from the mutation-shaped-GET deny (the admin-API prefix). /api/v1/admin/tiers is the public tiers/pricing read the login page performs before authentication, so without this exemption every run aborts at the login step. Matching is EXACT: /api/v1/admin/users stays denied, and no prefix or wildcard is honoured.",
+    "allowed_get_paths": [
+      "/api/v1/admin/tiers"
     ]
   },
   "routes": [

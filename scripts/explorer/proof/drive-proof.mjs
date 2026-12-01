@@ -20,6 +20,11 @@
  *      `blocked_get_request` and fails the run;
  *   N. a configured route's dynamic descendant (/runs/123) is allowed and
  *      crawled, while a click that redirects into /admin is still denied;
+ *   S. a page-issued `GET /api/v1/admin/tiers` - the public tiers/pricing read
+ *      the login page performs before authentication - is allowed when the
+ *      config lists it under `guard.allowed_get_paths`, and the exemption is
+ *      EXACT: a longer path under it, `/api/v1/admin/users`, and a destructive
+ *      path segment stay denied;
  *   O. a login page that throws yields an error record and a non-zero exit;
  *   P. a captured error whose screenshot cannot be written fails the run
  *      instead of being emitted as a schema-invalid all-clear;
@@ -153,6 +158,12 @@ const pages = {
   '/proof-get': `<!doctype html><html><body>
     <h1>Mutation GET proof page with enough body text to pass the blank-page check.</h1>
     <script>fetch('/api/v1/admin/users').catch(() => {})</script></body></html>`,
+  // A page that issues the ONE mutation-shaped GET the login flow legitimately
+  // needs: the public tiers/pricing read. Allowed only when the config declares
+  // it under guard.allowed_get_paths.
+  '/proof-get-allowed': `<!doctype html><html><body>
+    <h1>Allowlisted GET proof page with enough body text to pass the blank-page check.</h1>
+    <script>fetch('/api/v1/admin/tiers').catch(() => {})</script></body></html>`,
   '/proof-post': `<!doctype html><html><body>
     <h1>Post proof page with enough body text to pass the blank-page check.</h1>
     <script>fetch('/api/v1/runs', {method: 'POST', body: '{}'})</script></body></html>`,
@@ -216,6 +227,13 @@ function startServer() {
     if (url.pathname === '/api/v1/proof-write' && request.method === 'POST') {
       response.writeHead(201, { 'content-type': 'application/json' })
       response.end('{"written":true}')
+      return
+    }
+    if (url.pathname === '/api/v1/admin/tiers') {
+      // The allowlisted public tiers read. It must reach the stub, which means
+      // the driver let it through the guard.
+      response.writeHead(200, { 'content-type': 'application/json' })
+      response.end('{"tiers":[]}')
       return
     }
     if (url.pathname === '/proof-redirect') {
@@ -286,6 +304,7 @@ function writeConfig(root, name, routes, overrides = {}) {
       require_not_system_admin: true,
       ...(overrides.auth || {}),
     },
+    ...(overrides.guard === undefined ? {} : { guard: overrides.guard }),
     routes,
     crawl: { max_actions_per_route: 4, settle_ms: 50, action_timeout_ms: 2000, min_body_text: 10, ...(overrides.crawl || {}) },
   }
@@ -610,6 +629,76 @@ async function main() {
         'N. the denied marker is still checked first',
         signatures(runN2.records).some((signature) => signature.startsWith('denied_route_reached /admin')),
         JSON.stringify(signatures(runN2.records)),
+      )
+
+      // S. The declared GET allowlist lifts the admin-API prefix deny for ONE
+      // exact path - the public tiers/pricing read the login page performs
+      // before authentication - and nothing else: the same allowlist leaves
+      // /api/v1/admin/users and every longer path under it denied, a non-GET
+      // is untouched, and a destructive path segment is still refused.
+      const allowlist = { allowed_get_paths: ['/api/v1/admin/tiers'] }
+      const allowedGet = writeConfig(root, 'allowed-get', [{ name: 'get', path: '/proof-get-allowed', minimum_role: 'viewer' }], {
+        guard: allowlist,
+      })
+      const runS = await runDriver(root, 'allowed-get', allowedGet, baseUrl)
+      check('S. an allowlisted mutation-shaped GET does not fail the run', runS.status === 0, `status=${runS.status} ${runS.stderr}`)
+      check(
+        'S. no blocked_get_request is recorded for the allowlisted path',
+        !signatures(runS.records).some((signature) => signature.includes('blocked_get_request GET /api/v1/admin/tiers')),
+        JSON.stringify(signatures(runS.records)),
+      )
+      check('S. the allowlisted read reached the server', runS.requests.includes('/api/v1/admin/tiers'), JSON.stringify(runS.requests))
+
+      // Negative control: the SAME read with no allowlist entry is denied, so it
+      // is the declared allowlist that lifts the deny and nothing else.
+      const undeclared = writeConfig(root, 'undeclared-get', [{ name: 'get', path: '/proof-get-allowed', minimum_role: 'viewer' }], {
+        guard: { allowed_get_paths: [] },
+      })
+      const runS2 = await runDriver(root, 'undeclared-get', undeclared, baseUrl)
+      check('S. the same read without the config entry fails the run', runS2.status === 2, `status=${runS2.status}`)
+      check(
+        'S. the undeclared read is a blocked_get_request record',
+        signatures(runS2.records).some((signature) => signature.includes('blocked_get_request GET /api/v1/admin/tiers')),
+        JSON.stringify(signatures(runS2.records)),
+      )
+      check('S. the undeclared read never reached the server', !runS2.requests.includes('/api/v1/admin/tiers'), JSON.stringify(runS2.requests))
+
+      // The SAME allowlist, a request for a different admin path: still denied.
+      const stillDenied = writeConfig(root, 'allowed-get-users', [{ name: 'get', path: '/proof-get', minimum_role: 'viewer' }], {
+        guard: allowlist,
+      })
+      const runT = await runDriver(root, 'allowed-get-users', stillDenied, baseUrl)
+      check('T. /api/v1/admin/users still fails the run with the allowlist in place', runT.status === 2, `status=${runT.status}`)
+      check(
+        'T. /api/v1/admin/users is a blocked_get_request record',
+        signatures(runT.records).some((signature) => signature.includes('blocked_get_request GET /api/v1/admin/users')),
+        JSON.stringify(signatures(runT.records)),
+      )
+      check(
+        'T. the blocked admin-users request never reached the server',
+        !runT.requests.includes('/api/v1/admin/users'),
+        JSON.stringify(runT.requests),
+      )
+
+      // The predicate is exact-path and normalised, and it never narrows the
+      // path-segment deny. The deny list itself comes from the real policy.
+      const policy = driver.safetyPolicy()
+      const predicateCases = [
+        { label: 'S. the declared allowlist lifts the prefix deny for the exact path', path: '/api/v1/admin/tiers', allowed: allowlist.allowed_get_paths, expected: null },
+        { label: 'S. the allowlist is matched on the decoded path', path: '/api/v1/%61dmin/tiers', allowed: allowlist.allowed_get_paths, expected: null },
+        { label: 'S. a longer path under an allowlisted one is still denied', path: '/api/v1/admin/tiers/secret', allowed: allowlist.allowed_get_paths, expected: 'denied_get_prefix:/api/v1/admin/' },
+        { label: 'T. /api/v1/admin/users is still denied by the same allowlist', path: '/api/v1/admin/users', allowed: allowlist.allowed_get_paths, expected: 'denied_get_prefix:/api/v1/admin/' },
+        { label: 'T. declaring an allowed path never narrows the destructive-segment deny', path: '/api/v1/runs/delete', allowed: ['/api/v1/runs/delete'], expected: 'denied_get_segment:delete' },
+      ]
+      for (const { label, path, allowed, expected } of predicateCases) {
+        const actual = driver.mutationGetReason(path, policy, allowed)
+        check(label, actual === expected, `expected=${JSON.stringify(expected)} actual=${JSON.stringify(actual)}`)
+      }
+      const fallback = driver.resolveAllowedGetPaths({})
+      check(
+        'S. a config without the key falls back to the built-in allowlist',
+        JSON.stringify(fallback) === JSON.stringify(['/api/v1/admin/tiers']),
+        JSON.stringify(fallback),
       )
 
       // O. A login page that throws is flushed for the login route (not

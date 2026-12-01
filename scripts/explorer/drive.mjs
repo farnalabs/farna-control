@@ -21,10 +21,13 @@
  * 4. THE REQUEST GUARD: installed BEFORE login, every request whose method is
  *    not GET/HEAD/OPTIONS is aborted with `blockedbyclient` - except the exact
  *    auth endpoints the session needs. A mutation-shaped GET (admin API, SSO
- *    initiation, a destructive path segment) is aborted too. Each abort is an
- *    error record and fails the run. Service workers are blocked and
- *    WebSockets are denied; both fail closed, so a Playwright that cannot
- *    enforce either refuses to crawl instead of crawling without the guarantee.
+ *    initiation, a destructive path segment) is aborted too, unless the path is
+ *    an EXACT entry of the declared GET allowlist (a public read such as
+ *    `/api/v1/admin/tiers` that the login page performs before
+ *    authentication). Each abort is an error record and fails the run. Service
+ *    workers are blocked and WebSockets are denied; both fail closed, so a
+ *    Playwright that cannot enforce either refuses to crawl instead of crawling
+ *    without the guarantee.
  * 5. EVERY NAVIGATION: after each goto/click the URL is re-read. A denied
  *    marker (decoded by the policy, so percent-encoding cannot hide it), a
  *    bounce to /login, or a path outside the current route or the configured
@@ -73,6 +76,19 @@ export const AUTH_POST_PATHS = Object.freeze(['/api/v1/auth/login', '/api/v1/aut
  * can never be introduced without this guard noticing.
  */
 export const AUTH_POST_PREFIXES = Object.freeze(['/api/v1/auth/org-login/'])
+
+/**
+ * Mutation-shaped GETs the login flow legitimately needs, matched by EXACT
+ * canonical path - never a prefix, so `/api/v1/admin/users` stays denied.
+ *
+ * The login page reads `GET /api/v1/admin/tiers` (the public tiers/pricing
+ * read) BEFORE authentication, so the admin-API prefix deny would otherwise
+ * abort every run at the login step. `configs/nightly-explorer.json` declares
+ * the same list under `guard.allowed_get_paths`, which is what the guard
+ * consults; this constant is the fail-safe default when a config omits it, the
+ * same contract `AUTH_POST_PATHS` has with `guard.allowed_post_paths`.
+ */
+export const ALLOWED_GET_PATHS = Object.freeze(['/api/v1/admin/tiers'])
 
 /** Methods the request guard lets through untouched. */
 export const SAFE_METHODS = Object.freeze(['GET', 'HEAD', 'OPTIONS'])
@@ -236,10 +252,34 @@ function parseArgs(argv) {
   return args
 }
 
+/**
+ * Validate a config-declared GET allowlist. Every entry must be an exact
+ * absolute path: the guard matches it EXACTLY, so a wildcard would silently
+ * never match (and must never be read as an invitation to prefix matching).
+ */
+function validateAllowedGetPaths(value) {
+  if (value === undefined) return
+  if (!Array.isArray(value)) throw new Error('config.guard.allowed_get_paths must be an array of exact paths')
+  for (const entry of value) {
+    const usable =
+      typeof entry === 'string' &&
+      entry.startsWith('/') &&
+      !entry.includes('*') &&
+      !entry.includes('..') &&
+      !/\s/.test(entry)
+    if (!usable) {
+      throw new Error(
+        `config.guard.allowed_get_paths entries must be absolute paths with no wildcard or dot-segment: ${JSON.stringify(entry)}`,
+      )
+    }
+  }
+}
+
 function loadConfig(path) {
   const config = JSON.parse(readFileSync(path, 'utf8'))
   if (!config.target || typeof config.target.base_url !== 'string') throw new Error('config.target.base_url is required')
   if (!Array.isArray(config.routes) || config.routes.length === 0) throw new Error('config.routes must be a non-empty array')
+  validateAllowedGetPaths(config.guard?.allowed_get_paths)
   return config
 }
 
@@ -408,11 +448,44 @@ export function canonicalPath(value) {
   }
 }
 
-/** The policy-declared mutation-shaped GET deny (see safety.DENIED_GET_PREFIXES). */
-export function mutationGetReason(path, policy) {
+/** The GET allowlist the guard must consult for ``config``. */
+export function resolveAllowedGetPaths(config) {
+  const declared = config?.guard?.allowed_get_paths
+  return Array.isArray(declared) ? declared : ALLOWED_GET_PATHS
+}
+
+/**
+ * True when ``path`` is an EXACT member of the declared GET allowlist.
+ *
+ * Both sides go through ``canonicalPath`` (decode-until-stable, dot-normalise,
+ * lower-case) and a trailing slash is ignored, so the exemption is decided on
+ * the same normalised form the deny checks use. Nothing else is equivalent: a
+ * longer path under an allowlisted one is NOT allowed, and the deny list keeps
+ * every other path.
+ */
+export function isAllowedGetPath(path, allowedGetPaths) {
+  const target = stripTrailingSlash(canonicalPath(path))
+  for (const allowed of allowedGetPaths || []) {
+    if (allowed === undefined || allowed === null || allowed === '') continue
+    if (stripTrailingSlash(canonicalPath(allowed)) === target) return true
+  }
+  return false
+}
+
+/**
+ * The policy-declared mutation-shaped GET deny (see safety.DENIED_GET_PREFIXES).
+ *
+ * ``allowedGetPaths`` is the config-declared exemption list. It only lifts a
+ * denied PREFIX: a destructive path segment still denies the request, so the
+ * deny list is never narrowed by declaring an allowed path.
+ */
+export function mutationGetReason(path, policy, allowedGetPaths = []) {
   const canonical = canonicalPath(path)
+  const allowed = isAllowedGetPath(canonical, allowedGetPaths)
   for (const prefix of policy?.denied_get_prefixes || []) {
-    if (canonical.startsWith(String(prefix).toLowerCase())) return `denied_get_prefix:${prefix}`
+    if (!canonical.startsWith(String(prefix).toLowerCase())) continue
+    if (allowed) break
+    return `denied_get_prefix:${prefix}`
   }
   const segments = new Set((policy?.denied_path_segments || []).map((segment) => String(segment).toLowerCase()))
   for (const segment of canonical.split('/')) {
@@ -845,7 +918,9 @@ async function installRequestGuard(context, ctx) {
       // Keep the raw URL as the path when it cannot be parsed.
     }
     if (SAFE_METHODS.includes(method)) {
-      const reason = mutationGetReason(pathname, ctx.policy)
+      // The declared GET allowlist is the ONLY exemption from the admin-API
+      // prefix deny, and it is exact-path only (see isAllowedGetPath).
+      const reason = mutationGetReason(pathname, ctx.policy, resolveAllowedGetPaths(ctx.args.config))
       if (reason) {
         const signature = `blocked_get_request ${method} ${pathname} ${reason}`
         ctx.pending.push({ signature, network: `blocked: ${method} ${pathname} (${reason})` })
