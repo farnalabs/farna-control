@@ -28,7 +28,7 @@ bdd:
   - backend/tests/bdd/features/costs/cost_controls.feature
 depends-on:
   - feat-pipelines
-status: partial
+status: covered
 ---
 
 # Cost Tracking, Spend Limits & Cost Controls
@@ -58,7 +58,7 @@ side. Surfaces: `/admin/costs`, `/admin/costs/limits`, `/admin/costs/controls`,
       absent or corrupt – so the bucket is not silently omitted from the card
       (`AdminCostBreakdownView.vue`,
       `frontend/src/__tests__/AdminCostBreakdownView.spec.ts`)
-      <!-- behaviour: costs-02 | tests: none -->
+      <!-- behaviour: costs-02 | tests: frontend/src/__tests__/AdminCostBreakdownView.spec.ts::requests the team grouping and discloses spend with no team attribution, frontend/src/__tests__/AdminCostBreakdownView.spec.ts::renders refused/clamped annotations and falls back to 0 for a zero-run team -->
 - [x] The four Costs pages are navigable from each other by CLICKING the page tabs
       (Overview / Spend Limits / Cost Components / Cost Controls) rendered by
       `PageHeader` from `useCostPageTabs`: each tab is a router-link to its own
@@ -71,20 +71,20 @@ side. Surfaces: `/admin/costs`, `/admin/costs/limits`, `/admin/costs/controls`,
       reloading in a loop (`frontend/tests/e2e/costs-tabs.spec.ts`,
       `frontend/src/__tests__/routerChunkRecovery.spec.ts`,
       `frontend/src/router/index.ts`)
-      <!-- behaviour: costs-03 | tests: none -->
+      <!-- behaviour: costs-03 | tests: frontend/tests/e2e/costs-tabs.spec.ts::every Costs tab click renders its own page, frontend/src/__tests__/routerChunkRecovery.spec.ts::does not reload forever when the destination chunk is still missing after the reload, frontend/src/__tests__/routerChunkRecovery.spec.ts::navigates the document through window.location.assign by default -->
 - [x] `GET/PUT /limits/org` and `PUT /limits/teams/{id}` read and set daily spend
       limits (null clears, negative rejected 422, cross-org team 404s untouched)
-      <!-- behaviour: costs-04 | tests: none -->
+      <!-- behaviour: costs-04 | tests: backend/tests/unit/api/test_costs.py::test_returns_limits, backend/tests/unit/api/test_costs.py::test_sets_limit, backend/tests/unit/api/test_costs.py::test_clears_limit, backend/tests/unit/api/test_costs.py::test_sets_team_limit, backend/tests/unit/api/test_costs.py::test_cross_org_team_returns_404_and_is_not_mutated -->
 - [x] `GET/PUT /controls` read/update the full cost-controls payload: budget,
       `max_run_cost` + `spend_ceiling` (explicit null clears a ceiling, 0 is a
       kill-switch that blocks all runs), cumulative spend, alert thresholds (written
       via a 1..100 validator, read through a corrupted-value-defensive fallback),
       circuit-breaker toggle, currency (USD/EUR/GBP), billing period
       (monthly/quarterly/annual)
-      <!-- behaviour: costs-05 | tests: none -->
+      <!-- behaviour: costs-05 | tests: backend/tests/unit/api/test_costs.py::test_controls_defaults_when_unset, backend/tests/unit/api/test_costs.py::test_update_persists_currency_and_settings, backend/tests/unit/api/test_costs.py::test_update_rejects_unknown_currency, backend/tests/unit/api/test_costs.py::test_update_rejects_unknown_billing_period -->
 - [x] `GET/PUT /ceiling` expose the dedicated FAR-391 hard-ceiling surface with
       `remaining_budget_usd = max(spend_ceiling - cumulative, 0)`
-      <!-- behaviour: costs-06 | tests: none -->
+      <!-- behaviour: costs-06 | tests: backend/tests/unit/api/test_costs.py::test_get_returns_ceilings_and_remaining, backend/tests/unit/api/test_costs.py::test_put_persists_cents, backend/tests/unit/api/test_costs.py::test_put_clears_ceiling_with_explicit_null, backend/tests/unit/api/test_costs.py::test_put_zero_org_ceiling_is_a_kill_switch, backend/tests/unit/api/test_costs.py::test_put_zero_per_run_ceiling_is_a_kill_switch, backend/tests/unit/api/test_costs.py::test_get_zero_ceiling_reports_exhausted_not_unlimited -->
 - [x] Terminal-only spend recording: `check_and_record_spend` (spec §9.3) records on
       terminal statuses and enforces refusal windows (spec §4.6) returning
       `daily_limit_exceeded: organisation` / `daily_limit_exceeded: team` reasons
@@ -166,11 +166,11 @@ side. Surfaces: `/admin/costs`, `/admin/costs/limits`, `/admin/costs/controls`,
       spend sources; `cost_controller/_cost_export_by_model`). The pre-2026-09
       explicit-422 refusal for `pipeline`/`model` is retired - the enum values
       now stream real rows.
-      <!-- behaviour: costs-12 | tests: none -->
+      <!-- behaviour: costs-12 | tests: backend/tests/unit/api/test_costs.py::test_export_csv, backend/tests/unit/api/test_costs.py::test_export_pipeline_grouping_streams_csv, backend/tests/unit/api/test_costs.py::test_export_model_grouping_streams_csv, backend/tests/unit/api/test_costs.py::test_export_invalid_period_returns_422 -->
 - [x] Scheduled cost reports: `POST/GET/DELETE /reports` manage org-owned
       daily/weekly/monthly, team/org, csv/json, one-time/recurring reports with
       `recipients` (email) required (min 1)
-      <!-- behaviour: costs-13 | tests: none -->
+      <!-- behaviour: costs-13 | tests: backend/tests/unit/api/test_costs.py::test_creates_report, backend/tests/unit/api/test_costs.py::test_create_report_missing_recipients_returns_422, backend/tests/unit/api/test_costs.py::test_list_reports, backend/tests/unit/api/test_costs.py::test_deletes_report, backend/tests/unit/api/test_costs.py::test_delete_report_not_found -->
 - [x] Rolling spend-anomaly detection: days whose org spend exceeds 2x the trailing
       7-day average are detected from `OrgDailyRunCount`, each fresh detection is
       persisted on first sight (`record_or_get_anomaly`, unique per detected
@@ -185,7 +185,7 @@ side. Surfaces: `/admin/costs`, `/admin/costs/limits`, `/admin/costs/controls`,
       <!-- behaviour: costs-15 | tests: backend/tests/unit/core/cost_controller/test_cost_components_crud.py -->
 - [x] The verification canary (`cost_controller/probe.py`, spec §4.7) and system
       config are unit-covered alongside the gate itself
-      <!-- behaviour: costs-16 | tests: none -->
+      <!-- behaviour: costs-16 | tests: backend/tests/unit/core/cost_controller/test_cost_probe.py::test_evaluate_run_ok_when_total_matches_sum, backend/tests/unit/core/cost_controller/test_cost_probe.py::test_evaluate_run_mismatch_when_total_differs, backend/tests/unit/core/cost_controller/test_cost_probe.py::test_evaluate_run_excludes_non_billable_components -->
 
 ## Known Gaps
 

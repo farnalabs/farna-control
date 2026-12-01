@@ -57,13 +57,17 @@ import json
 import re
 import subprocess
 import sys
+import tempfile
 import time
 from pathlib import Path
 from typing import Any
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 BACKEND_DIR = REPO_ROOT / "backend"
-PYPROJECT = BACKEND_DIR / "pyproject.toml"
+#: Single source of the backend project filename, so the two call sites that
+#: build a path to it never repeat the literal (S1192).
+PYPROJECT_FILENAME = "pyproject.toml"
+PYPROJECT = BACKEND_DIR / PYPROJECT_FILENAME
 
 #: Only Python under this prefix is in the mutation surface's path space.
 SOURCE_ROOT = "backend/src/farna"
@@ -139,6 +143,12 @@ _HUNK_RE = re.compile(r"^@@ -(?P<old_start>\d+)(?:,(?P<old_count>\d+))? \+(?P<ne
 _PLUS_FILE_RE = re.compile(r"^\+\+\+ (?:b/)?(?P<path>\S+)$")
 _TICKET_RE = re.compile(r"^FAR-\d+$")
 _DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+
+#: A base revision is a revision NAME, never an option. It cannot start with
+#: ``-`` and admits only SHAs, branch/tag names (``origin/main``), ancestor/range
+#: forms (``HEAD~3``, ``a..b``) and refspec punctuation, so a tainted value can
+#: never be read by git as an option or smuggled as a second argument (S8705).
+_GIT_REF_RE = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9._/~^@{}-]*$")
 
 
 class DiffParseError(ValueError):
@@ -226,27 +236,35 @@ def parse_diff(diff_text: str) -> dict[str, frozenset[int]]:
             saw_header = True
             current = None
             skipping_deleted = False
-            continue
-        if raw_line.startswith("+++ "):
-            match = _PLUS_FILE_RE.match(raw_line)
-            if not match:
-                raise DiffParseError(f"unparsable +++ header: {raw_line!r}")
-            path = match.group("path")
-            # A deleted file has no new side: its hunks are on the old side only.
-            skipping_deleted = path == "/dev/null"
-            current = None if skipping_deleted else path
-            if current is not None:
-                changed.setdefault(current, set())
-            continue
-        if raw_line.startswith("@@"):
-            if skipping_deleted:
-                continue
-            if current is None:
-                raise DiffParseError(f"hunk header before a usable +++ header: {raw_line!r}")
-            changed[current].update(_parse_hunk_header(raw_line))
+        elif raw_line.startswith("+++ "):
+            current, skipping_deleted = _apply_plus_header(raw_line, changed)
+        elif raw_line.startswith("@@"):
+            _apply_hunk_header(raw_line, current, skipping_deleted, changed)
     if diff_text.strip() and not saw_header:
         raise DiffParseError("diff has content but no 'diff --git' header; refusing to interpret it")
     return {path: frozenset(lines) for path, lines in changed.items()}
+
+
+def _apply_plus_header(raw_line: str, changed: dict[str, set[int]]) -> tuple[str | None, bool]:
+    """Record a ``+++`` file header; return ``(current path, skipping_deleted)``."""
+    match = _PLUS_FILE_RE.match(raw_line)
+    if not match:
+        raise DiffParseError(f"unparsable +++ header: {raw_line!r}")
+    path = match.group("path")
+    # A deleted file has no new side: its hunks are on the old side only.
+    if path == "/dev/null":
+        return None, True
+    changed.setdefault(path, set())
+    return path, False
+
+
+def _apply_hunk_header(raw_line: str, current: str | None, skipping_deleted: bool, changed: dict[str, set[int]]) -> None:
+    """Attribute one hunk's new-side lines to the current file, if any."""
+    if skipping_deleted:
+        return
+    if current is None:
+        raise DiffParseError(f"hunk header before a usable +++ header: {raw_line!r}")
+    changed[current].update(_parse_hunk_header(raw_line))
 
 
 def _parse_hunk_header(raw_line: str) -> set[int]:
@@ -635,6 +653,11 @@ def load_baseline(text: str, *, source: str = "baseline") -> MutationBaseline:
         raise BaselineError(f"{source}: expected a JSON object")
     if payload.get("version") != 1:
         raise BaselineError(f"{source}: expected 'version': 1, got {payload.get('version')!r}")
+    return MutationBaseline(survivors=_reviewed_survivors(payload, source), kill_rate=_reviewed_kill_rates(payload, source))
+
+
+def _reviewed_survivors(payload: dict[str, Any], source: str) -> frozenset[str]:
+    """Validate the ``survivors`` map: every key is a mutant name with a review."""
     survivors = payload.get("survivors", {})
     if not isinstance(survivors, dict):
         raise BaselineError(f"{source}: 'survivors' must be an object keyed by mutant name")
@@ -642,6 +665,11 @@ def load_baseline(text: str, *, source: str = "baseline") -> MutationBaseline:
         if not isinstance(name, str) or MUTANT_SUFFIX not in name:
             raise BaselineError(f"{source}: survivor key {name!r} is not a mutmut mutant name")
         _require_reviewed(entry, source=source, name=name)
+    return frozenset(survivors)
+
+
+def _reviewed_kill_rates(payload: dict[str, Any], source: str) -> dict[str, float]:
+    """Validate the ``kill_rate`` map: every module carries a reviewed floor in [0, 1]."""
     rates = payload.get("kill_rate", {})
     if not isinstance(rates, dict):
         raise BaselineError(f"{source}: 'kill_rate' must be an object keyed by module")
@@ -654,7 +682,7 @@ def load_baseline(text: str, *, source: str = "baseline") -> MutationBaseline:
         if not isinstance(value, (int, float)) or isinstance(value, bool) or not 0.0 <= float(value) <= 1.0:
             raise BaselineError(f"{source}: kill_rate[{module!r}].min_rate must be a number in [0, 1], got {value!r}")
         parsed_rates[module] = float(value)
-    return MutationBaseline(survivors=frozenset(survivors), kill_rate=parsed_rates)
+    return parsed_rates
 
 
 # ---------------------------------------------------------------------------
@@ -699,7 +727,7 @@ def _run_modules(
     subtree.
     """
     combined, failure = _run_once(
-        tuple(module for module in modules),
+        tuple(modules),
         wildcards=[wildcard for module in modules for wildcard in wildcard_factory(module)],
         backend_dir=backend_dir,
         deadline=deadline,
@@ -764,12 +792,61 @@ def _annotate(level: str, title: str, message: str) -> str:
     return f"::{level} title={title}::{escaped}"
 
 
+def _allowed_output_roots(repo_root: Path) -> tuple[Path, ...]:
+    """Roots a CLI-supplied report path may be written under.
+
+    The report is operator-named; CI writes it to the system temp dir and a
+    local run may write it inside the repo. Both are fixed, known roots, so
+    containing the write to them rejects an absolute escape or a ``..``
+    traversal (S8707) without breaking legitimate use.
+    """
+    return (repo_root.resolve(), Path(tempfile.gettempdir()).resolve())
+
+
+def _is_within(root: Path, resolved: Path) -> bool:
+    try:
+        resolved.relative_to(root)
+        return True
+    except ValueError:
+        return False
+
+
+def _safe_output_path(raw: str | Path, repo_root: Path) -> Path:
+    """Resolve ``raw`` and require it stays inside a permitted output root.
+
+    Fails closed (raises ``ValueError``) on any path that resolves outside the
+    repo root and the system temp dir. The check runs on the fully resolved
+    path, so a symlink cannot smuggle a write through it.
+    """
+    resolved = Path(raw).expanduser().resolve()
+    roots = _allowed_output_roots(repo_root)
+    if not any(_is_within(root, resolved) for root in roots):
+        permitted = ", ".join(str(root) for root in roots)
+        raise ValueError(f"report path {str(raw)!r} resolves outside the permitted roots ({permitted})")
+    return resolved
+
+
+def _write_json_report(raw_path: str, payload: dict[str, Any], *, repo_root: Path, emit: Any, prefix: str, announce: bool) -> int | None:
+    """Write the JSON report inside a permitted root; return an exit code on refusal."""
+    try:
+        target = _safe_output_path(raw_path, repo_root)
+    except ValueError as exc:
+        emit(f"{prefix} FAILED CLOSED: {exc}")
+        return EXIT_FAILED
+    target.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
+    if announce:
+        emit(f"{prefix} wrote {raw_path}")
+    return None
+
+
 # ---------------------------------------------------------------------------
 # Subcommand: diff
 # ---------------------------------------------------------------------------
 def _git_diff(base: str, *, repo_root: Path) -> str:
+    if _GIT_REF_RE.fullmatch(base) is None:
+        raise RuntimeError(f"base revision {base!r} is not a safe git revision name")
     completed = subprocess.run(
-        ["git", "diff", "--unified=0", "--no-color", "--no-ext-diff", "--no-textconv", base, "--", SOURCE_ROOT],
+        ["git", "diff", "--unified=0", "--no-color", "--no-ext-diff", "--no-textconv", "--end-of-options", base, "--", SOURCE_ROOT],
         cwd=repo_root,
         capture_output=True,
         text=True,
@@ -782,53 +859,94 @@ def _git_diff(base: str, *, repo_root: Path) -> str:
     return completed.stdout
 
 
+def _invalid_budget_message(budget_minutes: int) -> str | None:
+    """The config-error message for an out-of-range budget, else ``None``."""
+    if MIN_BUDGET_MINUTES <= budget_minutes <= MAX_BUDGET_MINUTES:
+        return None
+    return f"[diff-mutation] --budget-minutes must be between {MIN_BUDGET_MINUTES} and {MAX_BUDGET_MINUTES}, got {budget_minutes}"
+
+
+def _load_plan(args: argparse.Namespace, *, repo_root: Path, backend_dir: Path, emit: Any) -> tuple[MutationPlan, MutationBaseline] | None:
+    """Load the baseline and resolve the diff to a plan; ``None`` after emitting a failure."""
+    baseline_path = repo_root / args.baseline
+    try:
+        baseline = load_baseline(baseline_path.read_text(encoding="utf-8"), source=str(baseline_path))
+        surface = load_mutation_surface(backend_dir / PYPROJECT_FILENAME)
+        changed = parse_diff(_git_diff(args.base, repo_root=repo_root))
+        plan = build_plan(changed, repo_root=repo_root, surface=surface)
+    except (ValueError, RuntimeError, OSError) as exc:
+        emit(f"[diff-mutation] FAILED CLOSED: {exc}")
+        if args.github_annotations:
+            emit(_annotate("error", "Mutation diff mapping failed", str(exc)))
+        return None
+    return plan, baseline
+
+
+def _finish_no_modules(args: argparse.Namespace, plan: MutationPlan, *, budget_seconds: float, started: float, emit: Any) -> int:
+    """Report a plan with no runnable modules as not-a-pass, never a clean pass."""
+    if plan.changed:
+        reason = "changed in-surface code resolved to no mutatable function; the run is inconclusive, not clean"
+        emit(f"[diff-mutation] FAILED CLOSED: {reason}")
+        return _finish(args, plan, survivors=[], statuses={}, inconclusive=[reason], budget_seconds=budget_seconds, started=started, emit=emit)
+    emit("[diff-mutation] no changed file is in the configured mutation surface; nothing in surface, check skipped (not a pass).")
+    return _finish(args, plan, survivors=[], statuses={}, inconclusive=[], budget_seconds=budget_seconds, started=started, emit=emit)
+
+
+def _finish_run_failure(failure: str, args: argparse.Namespace, *, emit: Any) -> int:
+    """Map a mutmut run failure to its exit code (budget exhaustion is inconclusive)."""
+    budget_hit = "budget exhausted" in failure
+    emit(f"[diff-mutation] {'BUDGET' if budget_hit else 'FAILED'}: {failure}")
+    if args.github_annotations:
+        emit(_annotate("error", "Mutation diff run incomplete", failure))
+    return EXIT_BUDGET if budget_hit else EXIT_FAILED
+
+
+def _read_statuses_or_fail(backend_dir: Path, emit: Any, *, prefix: str, empty_message: str) -> tuple[dict[str, str] | None, int | None]:
+    """Read mutmut's recorded statuses; return ``(None, EXIT_FAILED)`` if it produced none."""
+    try:
+        statuses = read_mutant_statuses(backend_dir / "mutants")
+    except ValueError as exc:
+        emit(f"{prefix} FAILED CLOSED: {exc}")
+        return None, EXIT_FAILED
+    if not statuses:
+        emit(empty_message)
+        return None, EXIT_FAILED
+    return statuses, None
+
+
 def run_diff(args: argparse.Namespace, *, emit: Any) -> int:
     started = time.monotonic()
     repo_root = Path(args.repo_root).resolve()
     backend_dir = repo_root / "backend"
-    baseline_path = repo_root / args.baseline
     budget_minutes = args.budget_minutes
-    if not MIN_BUDGET_MINUTES <= budget_minutes <= MAX_BUDGET_MINUTES:
-        emit(f"[diff-mutation] --budget-minutes must be between {MIN_BUDGET_MINUTES} and {MAX_BUDGET_MINUTES}, got {budget_minutes}")
+    budget_message = _invalid_budget_message(budget_minutes)
+    if budget_message is not None:
+        emit(budget_message)
         return EXIT_CONFIG
 
-    try:
-        baseline = load_baseline(baseline_path.read_text(encoding="utf-8"), source=str(baseline_path))
-        surface = load_mutation_surface(backend_dir / "pyproject.toml")
-        changed = parse_diff(_git_diff(args.base, repo_root=repo_root))
-        plan = build_plan(changed, repo_root=repo_root, surface=surface)
-    except (BaselineError, DiffParseError, ValueError, RuntimeError, OSError) as exc:
-        emit(f"[diff-mutation] FAILED CLOSED: {exc}")
-        if args.github_annotations:
-            emit(_annotate("error", "Mutation diff mapping failed", str(exc)))
+    inputs = _load_plan(args, repo_root=repo_root, backend_dir=backend_dir, emit=emit)
+    if inputs is None:
         return EXIT_FAILED
+    plan, baseline = inputs
 
     _report_plan(plan, emit)
+    budget_seconds = budget_minutes * 60
     if not plan.modules:
-        if plan.changed:
-            reason = "changed in-surface code resolved to no mutatable function; the run is inconclusive, not clean"
-            emit(f"[diff-mutation] FAILED CLOSED: {reason}")
-            return _finish(args, plan, survivors=[], statuses={}, inconclusive=[reason], budget_seconds=budget_minutes * 60, started=started, emit=emit)
-        emit("[diff-mutation] no changed file is in the configured mutation surface; nothing in surface, check skipped (not a pass).")
-        return _finish(args, plan, survivors=[], statuses={}, inconclusive=[], budget_seconds=budget_minutes * 60, started=started, emit=emit)
+        return _finish_no_modules(args, plan, budget_seconds=budget_seconds, started=started, emit=emit)
 
-    deadline = time.monotonic() + budget_minutes * 60
+    deadline = time.monotonic() + budget_seconds
     runs, failure = _run_modules(plan.modules, backend_dir=backend_dir, deadline=deadline, emit=emit)
     if failure is not None:
-        budget_hit = "budget exhausted" in failure
-        emit(f"[diff-mutation] {'BUDGET' if budget_hit else 'FAILED'}: {failure}")
-        if args.github_annotations:
-            emit(_annotate("error", "Mutation diff run incomplete", failure))
-        return EXIT_BUDGET if budget_hit else EXIT_FAILED
+        return _finish_run_failure(failure, args, emit=emit)
 
-    try:
-        statuses = read_mutant_statuses(backend_dir / "mutants")
-    except ValueError as exc:
-        emit(f"[diff-mutation] FAILED CLOSED: {exc}")
-        return EXIT_FAILED
-    if not statuses:
-        emit("[diff-mutation] FAILED CLOSED: mutmut produced no mutant results; the run is not evidence of anything.")
-        return EXIT_FAILED
+    statuses, status_exit = _read_statuses_or_fail(
+        backend_dir,
+        emit,
+        prefix="[diff-mutation]",
+        empty_message="[diff-mutation] FAILED CLOSED: mutmut produced no mutant results; the run is not evidence of anything.",
+    )
+    if status_exit is not None:
+        return status_exit
 
     verdicts = scope_verdicts(statuses, plan.scopes)
     survivors = new_survivors(statuses, plan.prefixes, baseline.survivors)
@@ -841,7 +959,7 @@ def run_diff(args: argparse.Namespace, *, emit: Any) -> int:
         statuses=statuses,
         verdicts=verdicts,
         inconclusive=inconclusive,
-        budget_seconds=budget_minutes * 60,
+        budget_seconds=budget_seconds,
         started=started,
         emit=emit,
     )
@@ -927,7 +1045,18 @@ def _diff_disposition(plan: MutationPlan, survivors: list[str], inconclusive: li
     return "measured"
 
 
-def _finish(
+@dataclasses.dataclass(frozen=True)
+class _DiffReport:
+    """The diff-mode report plus the values the outcome emit and annotations need."""
+
+    report: dict[str, Any]
+    exit_code: int
+    disposition: str
+    blocking: bool
+    elapsed: float
+
+
+def _build_diff_report(
     args: argparse.Namespace,
     plan: MutationPlan,
     *,
@@ -935,12 +1064,11 @@ def _finish(
     statuses: dict[str, str],
     budget_seconds: float,
     started: float,
-    emit: Any,
-    inconclusive: list[str] | None = None,
-    verdicts: list[ScopeVerdict] | None = None,
-) -> int:
+    inconclusive: list[str],
+    verdicts: list[ScopeVerdict] | None,
+) -> _DiffReport:
+    """Assemble the machine-readable diff report and the values its emit needs."""
     elapsed = time.monotonic() - started
-    inconclusive = list(inconclusive or [])
     blocking = bool(getattr(args, "blocking", False))
     exit_code = EXIT_FAILED if survivors or inconclusive else EXIT_CLEAN
     in_scope = mutants_for_prefixes(statuses, plan.prefixes) if statuses else {}
@@ -971,9 +1099,11 @@ def _finish(
         "inconclusive": inconclusive,
         "exit_code": exit_code,
     }
-    if args.json_out:
-        Path(args.json_out).write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
-        emit(f"[diff-mutation] wrote {args.json_out}")
+    return _DiffReport(report=report, exit_code=exit_code, disposition=disposition, blocking=blocking, elapsed=elapsed)
+
+
+def _emit_outcome(disposition: str, inconclusive: list[str], survivors: list[str], elapsed: float, budget_seconds: float, emit: Any) -> None:
+    """Emit the human-readable disposition summary and the timing line."""
     if disposition == "nothing-in-surface":
         emit("[diff-mutation] OK - but NOTHING IN SURFACE: nothing changed inside [tool.mutmut] only_mutate, so this check measured nothing. Treat it as not applicable, never as a pass.")
     elif inconclusive:
@@ -983,6 +1113,10 @@ def _finish(
     else:
         emit("[diff-mutation] OK: every gated function has a killed mutant")
     emit(f"[diff-mutation] finished in {elapsed:.1f}s of the {budget_seconds:.0f}s budget")
+
+
+def _emit_annotations(args: argparse.Namespace, disposition: str, inconclusive: list[str], survivors: list[str], blocking: bool, emit: Any) -> None:
+    """Emit the GitHub Actions annotations for this run, if requested."""
     level = "error" if blocking else "warning"
     if inconclusive and args.github_annotations:
         emit(_annotate(level, "Mutation diff inconclusive", "\n".join(inconclusive) + "\nAdd a test that fails without the mutation: a 'no tests' function is a fail, not a pass."))
@@ -991,52 +1125,86 @@ def _finish(
         emit(_annotate(level, "Mutation survivors in changed functions", listing + "\nAdd a test that fails without the mutation, or triage it into the baseline with a ticket."))
     if disposition == "nothing-in-surface" and args.github_annotations:
         emit(_annotate("notice", "Mutation diff not applicable", "Nothing changed inside the mutation surface, so no mutant was measured. This is not a pass; do not read the green check as one."))
-    return exit_code
+
+
+def _finish(
+    args: argparse.Namespace,
+    plan: MutationPlan,
+    *,
+    survivors: list[str],
+    statuses: dict[str, str],
+    budget_seconds: float,
+    started: float,
+    emit: Any,
+    inconclusive: list[str] | None = None,
+    verdicts: list[ScopeVerdict] | None = None,
+) -> int:
+    inconclusive = list(inconclusive or [])
+    built = _build_diff_report(
+        args,
+        plan,
+        survivors=survivors,
+        statuses=statuses,
+        budget_seconds=budget_seconds,
+        started=started,
+        inconclusive=inconclusive,
+        verdicts=verdicts,
+    )
+    if args.json_out:
+        refusal = _write_json_report(args.json_out, built.report, repo_root=Path(args.repo_root).resolve(), emit=emit, prefix="[diff-mutation]", announce=True)
+        if refusal is not None:
+            return refusal
+    _emit_outcome(built.disposition, inconclusive, survivors, built.elapsed, budget_seconds, emit)
+    _emit_annotations(args, built.disposition, inconclusive, survivors, built.blocking, emit)
+    return built.exit_code
 
 
 # ---------------------------------------------------------------------------
 # Subcommand: kill-rate
 # ---------------------------------------------------------------------------
-def run_kill_rate(args: argparse.Namespace, *, emit: Any) -> int:
-    started = time.monotonic()
-    repo_root = Path(args.repo_root).resolve()
-    backend_dir = repo_root / "backend"
+def _kill_rate_inputs(args: argparse.Namespace, *, repo_root: Path, backend_dir: Path, emit: Any) -> tuple[MutationBaseline, tuple[str, ...]] | None:
+    """Load the baseline and surface for kill-rate mode; ``None`` after emitting a failure."""
     baseline_path = repo_root / args.baseline
     try:
         baseline = load_baseline(baseline_path.read_text(encoding="utf-8"), source=str(baseline_path))
-        surface = load_mutation_surface(backend_dir / "pyproject.toml")
-    except (BaselineError, ValueError, OSError) as exc:
+        surface = load_mutation_surface(backend_dir / PYPROJECT_FILENAME)
+    except (ValueError, OSError) as exc:
         emit(f"[mutation-kill-rate] FAILED CLOSED: {exc}")
-        return EXIT_FAILED
+        return None
+    return baseline, surface
 
+
+def _select_kill_rate_modules(args: argparse.Namespace, baseline: MutationBaseline, surface: tuple[str, ...], emit: Any) -> tuple[tuple[str, ...] | None, int | None]:
+    """Validate the requested modules; return ``(modules, None)`` or ``(None, exit_code)``."""
     modules = tuple(module.strip() for module in args.modules.split(",") if module.strip())
     if not modules:
         emit("[mutation-kill-rate] --modules must name at least one module")
-        return EXIT_CONFIG
+        return None, EXIT_CONFIG
     unknown = [module for module in modules if not _module_in_surface(module, surface)]
     if unknown:
         emit(f"[mutation-kill-rate] module(s) outside [tool.mutmut] source_paths: {', '.join(unknown)}")
-        return EXIT_CONFIG
+        return None, EXIT_CONFIG
     missing_floor = [module for module in modules if module not in baseline.kill_rate]
     if missing_floor:
         emit(f"[mutation-kill-rate] FAILED CLOSED: no reviewed kill-rate floor for {', '.join(missing_floor)}; add one to {args.baseline} with a ticket and review date.")
-        return EXIT_FAILED
+        return None, EXIT_FAILED
+    return modules, None
 
-    deadline = time.monotonic() + args.budget_minutes * 60
-    _runs, failure = _run_modules(modules, backend_dir=backend_dir, deadline=deadline, emit=emit, wildcard_factory=module_subtree_wildcards)
-    if failure is not None:
-        emit(f"[mutation-kill-rate] {'BUDGET' if 'budget exhausted' in failure else 'FAILED'}: {failure}")
-        return EXIT_BUDGET if "budget exhausted" in failure else EXIT_FAILED
 
-    try:
-        statuses = read_mutant_statuses(backend_dir / "mutants")
-    except ValueError as exc:
-        emit(f"[mutation-kill-rate] FAILED CLOSED: {exc}")
-        return EXIT_FAILED
-    if not statuses:
-        emit("[mutation-kill-rate] FAILED CLOSED: mutmut produced no statuses; the run is not evidence of anything.")
-        return EXIT_FAILED
+def _kill_rate_row(module: str, killed: int, measured: int, floor: float) -> tuple[dict[str, Any], str | None, str | None, str]:
+    """One module's row, regression reason, inconclusive reason and emit line."""
+    if measured == 0:
+        row = {"module": module, "killed": killed, "measured": measured, "rate": None, "floor": floor, "verdict": "INCONCLUSIVE"}
+        return row, None, f"{module}: no measured mutants (skipped scoring; mutmut did not produce a usable result)", f"  {module} | {killed} | {measured} | n/a | {floor:.3f} | INCONCLUSIVE"
+    rate = killed / measured
+    verdict = "OK" if rate + 1e-9 >= floor else "REGRESSION"
+    row = {"module": module, "killed": killed, "measured": measured, "rate": round(rate, 4), "floor": floor, "verdict": verdict}
+    regression = None if rate + 1e-9 >= floor else f"{module}: kill rate {rate:.3f} < committed floor {floor:.3f}"
+    return row, regression, None, f"  {module} | {killed} | {measured} | {rate:.3f} | {floor:.3f} | {verdict}"
 
+
+def _evaluate_kill_rates(modules: tuple[str, ...], statuses: dict[str, str], baseline: MutationBaseline, emit: Any) -> tuple[list[dict[str, Any]], list[str], list[str]]:
+    """Score every module; return ``(rows, regressions, inconclusive)``."""
     regressions: list[str] = []
     inconclusive: list[str] = []
     rows: list[dict[str, Any]] = []
@@ -1044,21 +1212,18 @@ def run_kill_rate(args: argparse.Namespace, *, emit: Any) -> int:
     for module in modules:
         killed, measured = kill_rate(statuses, module_subtree_prefixes(module))
         floor = baseline.kill_rate[module]
-        if measured == 0:
-            rows.append({"module": module, "killed": killed, "measured": measured, "rate": None, "floor": floor, "verdict": "INCONCLUSIVE"})
-            inconclusive.append(f"{module}: no measured mutants (skipped scoring; mutmut did not produce a usable result)")
-            emit(f"  {module} | {killed} | {measured} | n/a | {floor:.3f} | INCONCLUSIVE")
-            continue
-        rate = killed / measured
-        rows.append({"module": module, "killed": killed, "measured": measured, "rate": round(rate, 4), "floor": floor, "verdict": "OK" if rate + 1e-9 >= floor else "REGRESSION"})
-        verdict = "OK" if rate + 1e-9 >= floor else "REGRESSION"
-        emit(f"  {module} | {killed} | {measured} | {rate:.3f} | {floor:.3f} | {verdict}")
-        if rate + 1e-9 < floor:
-            regressions.append(f"{module}: kill rate {rate:.3f} < committed floor {floor:.3f}")
-    elapsed = time.monotonic() - started
-    emit(f"[mutation-kill-rate] {len(rows)} module(s) checked in {elapsed:.1f}s")
-    if args.json_out:
-        Path(args.json_out).write_text(json.dumps({"mode": "kill-rate", "elapsed_seconds": round(elapsed, 2), "modules": rows, "regressions": regressions, "inconclusive": inconclusive}, indent=2) + "\n", encoding="utf-8")
+        row, regression, inconclusive_reason, line = _kill_rate_row(module, killed, measured, floor)
+        rows.append(row)
+        emit(line)
+        if regression is not None:
+            regressions.append(regression)
+        if inconclusive_reason is not None:
+            inconclusive.append(inconclusive_reason)
+    return rows, regressions, inconclusive
+
+
+def _report_kill_rate_outcome(args: argparse.Namespace, regressions: list[str], inconclusive: list[str], emit: Any) -> int:
+    """Emit the kill-rate findings and return the mode's exit code."""
     if inconclusive:
         emit("[mutation-kill-rate] INCONCLUSIVE modules:")
         for reason in inconclusive:
@@ -1076,6 +1241,45 @@ def run_kill_rate(args: argparse.Namespace, *, emit: Any) -> int:
     if regressions:
         return EXIT_FAILED
     return EXIT_CLEAN
+
+
+def run_kill_rate(args: argparse.Namespace, *, emit: Any) -> int:
+    started = time.monotonic()
+    repo_root = Path(args.repo_root).resolve()
+    backend_dir = repo_root / "backend"
+    inputs = _kill_rate_inputs(args, repo_root=repo_root, backend_dir=backend_dir, emit=emit)
+    if inputs is None:
+        return EXIT_FAILED
+    baseline, surface = inputs
+
+    modules, selection_exit = _select_kill_rate_modules(args, baseline, surface, emit)
+    if selection_exit is not None:
+        return selection_exit
+
+    deadline = time.monotonic() + args.budget_minutes * 60
+    _runs, failure = _run_modules(modules, backend_dir=backend_dir, deadline=deadline, emit=emit, wildcard_factory=module_subtree_wildcards)
+    if failure is not None:
+        emit(f"[mutation-kill-rate] {'BUDGET' if 'budget exhausted' in failure else 'FAILED'}: {failure}")
+        return EXIT_BUDGET if "budget exhausted" in failure else EXIT_FAILED
+
+    statuses, status_exit = _read_statuses_or_fail(
+        backend_dir,
+        emit,
+        prefix="[mutation-kill-rate]",
+        empty_message="[mutation-kill-rate] FAILED CLOSED: mutmut produced no statuses; the run is not evidence of anything.",
+    )
+    if status_exit is not None:
+        return status_exit
+
+    rows, regressions, inconclusive = _evaluate_kill_rates(modules, statuses, baseline, emit)
+    elapsed = time.monotonic() - started
+    emit(f"[mutation-kill-rate] {len(rows)} module(s) checked in {elapsed:.1f}s")
+    if args.json_out:
+        payload = {"mode": "kill-rate", "elapsed_seconds": round(elapsed, 2), "modules": rows, "regressions": regressions, "inconclusive": inconclusive}
+        refusal = _write_json_report(args.json_out, payload, repo_root=repo_root, emit=emit, prefix="[mutation-kill-rate]", announce=False)
+        if refusal is not None:
+            return refusal
+    return _report_kill_rate_outcome(args, regressions, inconclusive, emit)
 
 
 def _module_in_surface(module: str, surface: tuple[str, ...]) -> bool:

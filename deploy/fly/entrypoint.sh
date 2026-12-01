@@ -533,6 +533,30 @@ payload = build_runtime_config_payload(os.environ)
 write_runtime_config_js(payload, "/usr/share/nginx/html/runtime-config.js")
 PY
 
+    # FAR-2911: the ONLY process group that serves the evidence-pack export is
+    # the app group, so it is the only one that prepares a signing key here.
+    #
+    # Unlike Compose and Helm, Fly has no persistent volume mounted on the app
+    # machine (fly.toml declares no [[mounts]]), and each machine's root
+    # filesystem is its own. Minting into that ephemeral disk would mint a
+    # DIFFERENT key on every app machine and rotate it on every deploy, silently
+    # invalidating every pack already exported. So this path mints ONLY when the
+    # operator supplies a persistent directory (FARNA_CONTROL_EVIDENCE_KEY_DIR
+    # pointing at a mounted Fly volume); otherwise an operator-supplied
+    # FARNA_CONTROL_EVIDENCE_SIGNING_KEY / _FILE is used, and with neither the
+    # export fails closed at the endpoint (HTTP 503) with one loud warning here.
+    # `--optional` tolerates that absence; it never tolerates a mint WRITE
+    # failure, which exits non-zero and stops the machine.
+    echo "=== Preparing the evidence signing key ==="
+    EVIDENCE_KEY_FILE="$(python3 -m farna.launcher.evidence_key --key-dir "${FARNA_CONTROL_EVIDENCE_KEY_DIR:-}" --optional)" || {
+        echo "FATAL: evidence signing key could not be prepared (see the FATAL line above); refusing to start unable to sign evidence." >&2
+        exit 1
+    }
+    if [[ -n "$EVIDENCE_KEY_FILE" ]]; then
+        export FARNA_CONTROL_EVIDENCE_SIGNING_KEY_FILE="$EVIDENCE_KEY_FILE"
+        echo "Evidence signing key ready: $EVIDENCE_KEY_FILE"
+    fi
+
     echo "=== Starting nginx ==="
     nginx -g "daemon off;" &
     NGINX_PID=$!
