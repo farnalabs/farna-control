@@ -16,15 +16,21 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy.exc import IntegrityError
+from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from farna.api.dependencies import _get_engine, get_db_session, get_plan_context
 from farna.api.main import app
 from farna.auth.dependencies import get_current_tenant_user, get_current_user
 from farna.auth.jwt import AuthenticatedPrincipal, TenantPrincipal
+from farna.core import air_gap
+from farna.core.air_gap import AIR_GAP_CAPABLE_PROVIDER_TYPES, AIR_GAP_MODE_KEY
+from farna.core.runtime_config.store import RuntimeConfigStore, get_runtime_config_store
 from farna.core.runtime_provider import ProviderNotConfiguredError
 from farna.core.runtime_provider.hub import RuntimeProviderHub
 from farna.db.crud.base import PageResult
-from farna.db.models.environment_profile import PROVIDER_TYPES
+from farna.db.crud.environment_profile import list_environment_profiles as list_profiles_crud
+from farna.db.models.base import Base
+from farna.db.models.environment_profile import PROVIDER_TYPES, EnvironmentProfile
 from farna.settings import Settings, get_settings
 from farna.util import WorkspaceNetworkValidationError
 from tests.unit.api.mock_session import configure_mock_session, configure_rls_preamble
@@ -146,6 +152,27 @@ def operator_client() -> Generator[TestClient, None, None]:
     app.dependency_overrides.clear()
 
 
+@pytest.fixture
+def enable_air_gap() -> Generator[None, None, None]:
+    """Turn the FAR-1784 air-gap toggle ON for one test, then restore OFF.
+
+    Uses the REAL runtime-config store (not a patch of the route's imported
+    symbol) so the test exercises the same hot-reloadable read the route does.
+    """
+    RuntimeConfigStore.reset()
+    get_runtime_config_store().set_override(AIR_GAP_MODE_KEY, "true")
+    yield
+    RuntimeConfigStore.reset()
+
+
+@pytest.fixture
+def disable_air_gap() -> Generator[None, None, None]:
+    """Guarantee the FAR-1784 air-gap toggle is OFF for one test (the default)."""
+    RuntimeConfigStore.reset()
+    yield
+    RuntimeConfigStore.reset()
+
+
 _ENV_AUTH_CASES = [
     ("GET", "/api/v1/environment-profiles"),
     ("POST", "/api/v1/environment-profiles"),
@@ -193,6 +220,123 @@ class TestListProfiles:
         data = resp.json()
         assert data["total"] == 0
         assert not data["items"]
+
+
+class TestListProfilesAirGap:
+    """FAR-1784: air-gap mode narrows the LIST to in-perimeter substrates."""
+
+    URL = "/api/v1/environment-profiles"
+
+    def test_on_mode_passes_the_shared_allowlist_to_the_query(self, client: TestClient) -> None:
+        fake = _fake_profile(provider_type="runner_docker")
+        with (
+            patch(f"{_ROUTES}.list_environment_profiles") as mock_list,
+            patch(f"{_ROUTES}.set_rls_org"),
+            patch.object(air_gap, "is_air_gap_mode_enabled", return_value=True),
+        ):
+            mock_list.return_value = PageResult(items=[fake], total=1, page=2, page_size=5)
+            resp = client.get(self.URL, params={"page": 2, "page_size": 5})
+        assert resp.status_code == 200
+        assert mock_list.await_args is not None
+        kwargs = mock_list.await_args.kwargs
+        # The SAME shared helper's allowlist, applied in the query (not on the
+        # fetched page), with the caller's pagination forwarded untouched.
+        assert kwargs["provider_types"] == AIR_GAP_CAPABLE_PROVIDER_TYPES
+        assert kwargs["page"] == 2
+        assert kwargs["page_size"] == 5
+        # The route reports the query's total verbatim; coherent totals are the
+        # query's job (proved against a real schema below).
+        assert resp.json()["total"] == 1
+
+    def test_off_mode_passes_no_filter(self, client: TestClient) -> None:
+        fake = _fake_profile(provider_type="e2b")
+        with (
+            patch(f"{_ROUTES}.list_environment_profiles") as mock_list,
+            patch(f"{_ROUTES}.set_rls_org"),
+        ):
+            mock_list.return_value = PageResult(items=[fake], total=1, page=1, page_size=20)
+            resp = client.get(self.URL)
+        assert resp.status_code == 200
+        assert mock_list.await_args is not None
+        assert mock_list.await_args.kwargs["provider_types"] is None
+        assert [item["provider_type"] for item in resp.json()["items"]] == ["e2b"]
+
+    def test_on_mode_with_empty_allowlist_returns_empty_page_without_raising(
+        self,
+        client: TestClient,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """An empty allowlist admits nothing and must not rely on ``IN ()``.
+
+        The real CRUD call runs (not patched) so the empty-allowlist guard in
+        ``list_environment_profiles`` executes: the endpoint must answer a
+        coherent empty page (``total == 0``) rather than raising or emitting a
+        query with an empty ``IN``.
+        """
+        monkeypatch.setattr(f"{_ROUTES}.air_gap_provider_type_filter", lambda: frozenset())
+        with patch(f"{_ROUTES}.set_rls_org"):
+            resp = client.get(self.URL)
+        assert resp.status_code == 200
+        data = resp.json()
+        assert data["total"] == 0
+        assert not data["items"]
+
+
+class TestListProfilesProviderFilterAppliedBeforePagination:
+    """The allowlist must narrow the COUNT, not just the page.
+
+    A fetch-all-then-filter leaf would report the UNFILTERED total while
+    returning only capable rows, so ``total`` would lie. Runs against a real
+    (SQLite) schema — the filter is SQL, and a mocked CRUD call cannot prove it.
+    """
+
+    async def test_filter_narrows_total_and_page(self) -> None:
+        engine = create_async_engine("sqlite+aiosqlite://")
+        async with engine.begin() as connection:
+            await connection.run_sync(lambda sync_connection: Base.metadata.create_all(sync_connection, tables=[EnvironmentProfile.__table__]))
+        factory = async_sessionmaker(engine, expire_on_commit=False)
+        try:
+            async with factory() as session:
+                session.add_all(
+                    [
+                        _db_profile("capable-runner", "runner_docker"),
+                        _db_profile("capable-k8s", "kubernetes"),
+                        _db_profile("capable-local", "local"),
+                        _db_profile("cloud-e2b", "e2b"),
+                        _db_profile("cloud-e2b-2", "e2b"),
+                        _db_profile("cloud-e2b-3", "e2b"),
+                    ]
+                )
+                await session.flush()
+
+                filtered = await list_profiles_crud(
+                    session,
+                    org_id=_ORG_ID,
+                    page=1,
+                    page_size=2,
+                    provider_types=AIR_GAP_CAPABLE_PROVIDER_TYPES,
+                )
+                unfiltered = await list_profiles_crud(session, org_id=_ORG_ID, page=1, page_size=20)
+        finally:
+            await engine.dispose()
+
+        # Filtered: total is the CAPABLE count (3), and the first page holds 2.
+        assert filtered.total == 3
+        assert len(filtered.items) == 2
+        assert {item.provider_type for item in filtered.items} <= AIR_GAP_CAPABLE_PROVIDER_TYPES
+        # Off-mode (no filter): every row is listed.
+        assert unfiltered.total == 6
+        assert len(unfiltered.items) == 6
+
+
+def _db_profile(name: str, provider_type: str) -> EnvironmentProfile:
+    return EnvironmentProfile(
+        id=uuid.uuid4(),
+        organisation_id=_ORG_ID,
+        name=name,
+        provider_type=provider_type,
+        account_id=_USER_ID,
+    )
 
 
 class TestCreateProfile:
@@ -725,6 +869,93 @@ class TestProfileTestEndpoint:
         expected = str(ProviderNotConfiguredError("local_docker", "FARNA_CONTROL_DOCKER_HOST"))
         assert expected in resp.text
         assert "provisioning" in resp.text
+
+    def test_profile_test_air_gap_on_e2b_streams_failed_before_provisioning(self, client: TestClient, enable_air_gap: None) -> None:
+        """FAR-1784: air-gap ON + a stored E2B profile must refuse, not provision.
+
+        The profile LISTING hides E2B while the mode is on, but a by-id test
+        call (or a create-then-test) must not reach ``create_workspace`` — the
+        sandbox would be off-perimeter. The refusal names the provider type and
+        the remediation, and no hub is even built.
+        """
+        fake = _fake_profile(provider_type="e2b")
+        hub = RuntimeProviderHub()
+        provider = MagicMock()
+        provider.create_workspace = AsyncMock(return_value="ws-ref-air-gap")
+        provider.close = AsyncMock()
+        hub.register("e2b", provider)
+        with (
+            patch(f"{_ROUTES}.get_environment_profile") as mock_get,
+            patch(f"{_ROUTES}.set_rls_org"),
+            patch(f"{_ROUTES}._get_hub", return_value=hub) as mock_get_hub,
+        ):
+            mock_get.return_value = fake
+            resp = client.post(f"{self.URL}/{_PROFILE_ID}/test")
+
+        assert resp.status_code == 200
+        assert "text/event-stream" in resp.headers.get("content-type", "")
+        body = resp.text
+        assert "provisioning" in body
+        assert '"event": "failed"' in body
+        # Names the offending provider type AND the in-perimeter remediation.
+        assert "e2b" in body
+        assert "runner_docker" in body
+        assert "kubernetes" in body
+        assert "air-gap" in body.lower()
+        # Never provisioned, never even built a hub.
+        assert "provisioned" not in body
+        assert "command_complete" not in body
+        provider.create_workspace.assert_not_awaited()
+        mock_get_hub.assert_not_called()
+
+    def test_profile_test_air_gap_on_runner_docker_streams_through(self, client: TestClient, enable_air_gap: None) -> None:
+        """FAR-1784: air-gap ON must NOT block the in-perimeter runner_docker path."""
+        fake = _fake_profile(provider_type="runner_docker")
+        hub = RuntimeProviderHub()
+        provider = MagicMock()
+        provider.create_workspace = AsyncMock(return_value="ws-ref-runner")
+        provider.exec_command = AsyncMock(return_value=MagicMock(exit_code=0, stdout="ok", stderr="", duration_ms=1))
+        provider.destroy_workspace = AsyncMock()
+        provider.close = AsyncMock()
+        hub.register("runner_docker", provider)
+        with (
+            patch(f"{_ROUTES}.get_environment_profile") as mock_get,
+            patch(f"{_ROUTES}.set_rls_org"),
+            patch(f"{_ROUTES}._get_hub", return_value=hub),
+        ):
+            mock_get.return_value = fake
+            resp = client.post(f"{self.URL}/{_PROFILE_ID}/test")
+
+        assert resp.status_code == 200
+        assert "provisioned" in resp.text
+        assert "command_complete" in resp.text
+        assert "destroyed" in resp.text
+        provider.create_workspace.assert_awaited_once()
+
+    def test_profile_test_air_gap_off_e2b_is_unchanged(self, client: TestClient, disable_air_gap: None) -> None:
+        """FAR-1784: with air-gap OFF the E2B sandbox test behaves exactly as before."""
+        fake = _fake_profile(provider_type="e2b")
+        hub = RuntimeProviderHub()
+        provider = MagicMock()
+        provider.create_workspace = AsyncMock(return_value="ws-ref-e2b")
+        provider.exec_command = AsyncMock(return_value=MagicMock(exit_code=0, stdout="ok", stderr="", duration_ms=1))
+        provider.destroy_workspace = AsyncMock()
+        provider.close = AsyncMock()
+        hub.register("e2b", provider)
+        with (
+            patch(f"{_ROUTES}.get_environment_profile") as mock_get,
+            patch(f"{_ROUTES}.set_rls_org"),
+            patch(f"{_ROUTES}._get_hub", return_value=hub),
+        ):
+            mock_get.return_value = fake
+            resp = client.post(f"{self.URL}/{_PROFILE_ID}/test")
+
+        assert resp.status_code == 200
+        assert "provisioned" in resp.text
+        assert "command_complete" in resp.text
+        assert "destroyed" in resp.text
+        assert '"event": "failed"' not in resp.text
+        provider.create_workspace.assert_awaited_once()
 
     def test_profile_test_selected_on_docker_refuses_not_fail_open(self, client: TestClient) -> None:
         """FAR-1085 regression: profile 'selected' on a Docker-tier profile must

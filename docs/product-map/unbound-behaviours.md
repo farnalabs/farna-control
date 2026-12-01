@@ -10,7 +10,7 @@ the stale-entry check until the entry is removed from the baseline.
 A behaviour whose intended test genuinely does not exist is a real coverage gap, not a
 paperwork gap. Write the test and bind it; do not delete the behaviour.
 
-Bound today: 561 of 924 ticked behaviours (175 node, 144 feature, 242 module strength).
+Bound today: 591 of 931 ticked behaviours (204 node, 145 feature, 242 module strength).
 Weak bindings (module-only): 242. This count is ratcheted shrink-only in the baseline.
 
 ## docs/product-map/admin/org.md
@@ -297,15 +297,6 @@ Derived status: `partial`
 - `guardrails-17` - Destroy redaction mode (FAR-209 Track B): `mode: destroy` replaces each
   - why: behaviour text names no test; only code paths (or nothing) are cited
 
-## docs/product-map/configure/mcp-server-registry.md
-
-Derived status: `partial`
-
-- `mcp-server-registry-02` - The create shape is constrained: `name` 1..255, `transport` one of
-  - why: behaviour text names no test; only code paths (or nothing) are cited
-- `mcp-server-registry-13` - The read model exposes the full pin state: `tools_json`, `tools_hash`,
-  - why: behaviour text names no test; only code paths (or nothing) are cited
-
 ## docs/product-map/configure/mcp.md
 
 Derived status: `partial`
@@ -384,35 +375,6 @@ Derived status: `partial`
 - `runtime-provider-core-12` - `read_log_tail` (FAR-1050 R1): bounded tail read (`max_bytes` newest-end
   - why: behaviour text names no test; only code paths (or nothing) are cited
 - `runtime-provider-core-13` - `apply_isolation` + the frozen `IsolationPolicy` carrier (FAR-1050 R3): the
-  - why: behaviour text names no test; only code paths (or nothing) are cited
-
-## docs/product-map/core/secrets-backend.md
-
-Derived status: `partial`
-
-- `secrets-backend-01` - ``SecretsBackend`` ABC with async ``get_secret`` / ``set_secret`` /
-  - why: behaviour text names no test; only code paths (or nothing) are cited
-- `secrets-backend-02` - Secret keys are validated / normalized (non-empty string, stripped) -
-  - why: behaviour text names no test; only code paths (or nothing) are cited
-- `secrets-backend-03` - Factory ``create_secrets_backend`` selects the backend from
-  - why: behaviour text names no test; only code paths (or nothing) are cited
-- `secrets-backend-04` - External backends (``vault`` / ``aws``) are available on ALL tiers with
-  - why: behaviour text names no test; only code paths (or nothing) are cited
-- `secrets-backend-05` - ``fernet`` backend encrypts values with ``cryptography.fernet.Fernet``
-  - why: behaviour text names no test; only code paths (or nothing) are cited
-- `secrets-backend-06` - ``fernet`` backend is RLS-aware - reads the organization id from the
-  - why: behaviour text names no test; only code paths (or nothing) are cited
-- `secrets-backend-07` - ``set_secret`` upserts under ``(organisation_id, key)`` with a
-  - why: behaviour text names no test; only code paths (or nothing) are cited
-- `secrets-backend-08` - ``get_secret`` retrieves and decrypts; a stored value the current key
-  - why: behaviour text names no test; only code paths (or nothing) are cited
-- `secrets-backend-09` - Invalid Fernet keys surface a friendly config ``ValueError`` at
-  - why: behaviour text names no test; only code paths (or nothing) are cited
-- `secrets-backend-10` - ``vault`` / ``aws`` backends call out synchronously via ``run_sync``
-  - why: behaviour text names no test; only code paths (or nothing) are cited
-- `secrets-backend-11` - Implementations never log or leak secret values in exceptions,
-  - why: behaviour text names no test; only code paths (or nothing) are cited
-- `secrets-backend-12` - ``fernet_rotation`` - no-downtime key rotation: ``decrypt_with_fallback``
   - why: behaviour text names no test; only code paths (or nothing) are cited
 
 ## docs/product-map/core/ssrf.md
@@ -560,21 +522,6 @@ Derived status: `partial`
 - `evals-18` - The `/evals/editor` view authors evals against a pipeline + node with a
   - why: behaviour text names no test; only code paths (or nothing) are cited
 
-## docs/product-map/improve/feedback.md
-
-Derived status: `partial`
-
-- `feedback-02` - `GET /feedback` returns a paginated (page/page_size) list filterable by status;
-  - why: behaviour text names no test; only code paths (or nothing) are cited
-- `feedback-03` - Status updates enforce the transition machine (`VALID_STATUS_TRANSITIONS`:
-  - why: behaviour text names no test; only code paths (or nothing) are cited
-- `feedback-04` - `GET /feedback/inbox` returns the paginated review queue filterable by type and
-  - why: behaviour text names no test; only code paths (or nothing) are cited
-- `feedback-05` - `POST /feedback/{record_id}/detect-gap` runs eval-gap detection over the feedback
-  - why: behaviour text names no test; only code paths (or nothing) are cited
-- `feedback-06` - Proposals: `GET /feedback/proposals` lists the eval proposals queue and
-  - why: behaviour text names no test; only code paths (or nothing) are cited
-
 ## docs/product-map/improve/variants.md
 
 Derived status: `partial`
@@ -618,8 +565,6 @@ Derived status: `partial`
 
 Derived status: `partial`
 
-- `deployment-drain-10` - The refusal is mapped to a typed outcome by the origins that catch it:
-  - why: behaviour text names no test; only code paths (or nothing) are cited
 - `deployment-drain-11` - The production deploy composes the control: it enters the drain before
   - why: behaviour text names no test; only code paths (or nothing) are cited
 
@@ -882,17 +827,6 @@ Derived status: `partial`
 - `system-maps-36` - The dashboard card's "Discover My System" control runs the real
   - why: behaviour text cites a test artefact that does not resolve to a proving test
 
-## docs/product-map/schemas/schemas.md
-
-Derived status: `partial`
-
-- `schemas-01` - A schema is created with a name that must be unique within the org – duplicate
-  - why: behaviour text cites a test artefact that does not resolve to a proving test
-- `schemas-02` - Create accepts an optional initial `definition_json`; a structurally-invalid
-  - why: behaviour text cites a test artefact that does not resolve to a proving test
-- `schemas-06` - Inference at `/api/v1/schemas/infer` builds a `definition_json` draft from a
-  - why: behaviour text cites a test artefact that does not resolve to a proving test
-
 ## docs/product-map/system/key-rotation.md
 
 Derived status: `partial`
@@ -997,7 +931,7 @@ Every clean binding is one of three strengths:
 - `feature` - a registered BDD feature file whose scenarios execute; scenario-level proof.
 - `module` - the test module as a whole; the weak form, tolerated while backfilling.
 
-Node: 175  Feature: 144  Module (weak): 242
+Node: 204  Feature: 145  Module (weak): 242
 
 ### Weak (module-only) bindings
 

@@ -1,4 +1,4 @@
-import { test, expect, loginAsAdmin, isDevModeTarget } from './setup/fixtures'
+import { test, expect, authenticateSmoke, isDevModeTarget } from './setup/fixtures'
 
 // Craft a real JWT (header.payload.signature) whose payload carries
 // org_role: 'admin' so the admin-role sidebar filter shows /admin/assistant.
@@ -26,7 +26,7 @@ test.describe('Assistant-only mode at /assistant', { tag: '@smoke' }, () => {
     test.setTimeout(120_000)
     test.skip(!isDevModeTarget(env), 'Assistant is dev-mode-gated (private_preview); only runs on a dev-mode target')
 
-    await loginAsAdmin(page, env)
+    await authenticateSmoke(page, env)
 
     // Register the dev_mode plan stub AFTER loginAsAdmin: setupLocalMockApi
     // installs a catch-all **/api/v1/** route, and Playwright matches the

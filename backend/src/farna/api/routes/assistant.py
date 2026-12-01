@@ -26,7 +26,7 @@ from collections.abc import AsyncGenerator
 from typing import Annotated, Any, cast
 
 import httpx
-from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
+from fastapi import Depends, HTTPException, Query, Request, status
 from langchain_core.messages import (
     AIMessage,
     AIMessageChunk,
@@ -48,11 +48,13 @@ from farna.api.constants import (
     MSG_UNEXPECTED_ERROR_PLEASE_TRY,
 )
 from farna.api.db_error_handling import handle_db_errors, raise_session_contract_error
-from farna.api.dependencies import get_db_session
+from farna.api.dependencies import get_db_session, require_permission
 from farna.api.mcp_tool_registry import build_tool_registry, get_mcp_tool_definitions
 from farna.api.pagination_params import validate_page
+from farna.api.permission_router import permission_gated_router
 from farna.auth.dependencies import get_current_tenant_user
 from farna.auth.jwt import TenantPrincipal
+from farna.auth.permissions import ASSISTANT_USE_PERMISSION
 from farna.auth.secret_storage import decode_stored_secret_scoped
 from farna.core.assistant.config_service import AssistantConfigService
 from farna.core.assistant.skill_loader import SkillLoader
@@ -74,7 +76,7 @@ _SSE_ERROR_PREFIX = "event: error\ndata: "
 
 logger = logging.getLogger(__name__)
 
-router = APIRouter(prefix="/api/v1/assistant", tags=["assistant"])
+router = permission_gated_router(require_permission(ASSISTANT_USE_PERMISSION), prefix="/api/v1/assistant", tags=["assistant"])
 
 _NAV_TOOLS: dict[str, dict[str, Any]] = {
     "get_manifest": {

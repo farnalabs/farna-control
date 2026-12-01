@@ -2517,6 +2517,7 @@ import PipelineEdge from '../components/pipeline/edges/PipelineEdge.vue'
 import { NODE_REGISTRY, PIPELINE_CONNECTORS_KEY, PIPELINE_TEAM_NAMES_KEY } from '../components/pipeline/nodes/NodeRegistry'
 import { projectCanvasEdge, projectGraphNode } from '../types/pipeline-graph-projection'
 import { shortId } from '../utils/format'
+import { AGENT_REQUIRED_MESSAGE, defaultEdgeForm } from './pipelineEditorConstants'
 import { doesNodeHaveCapabilityScope } from '../utils/pipeline-graph'
 import { isBlockingSeverity, type SnapshotDiffPayload } from '../lib/pipelineSnapshotDiff'
 import { formatDateShort } from '../lib/formatDate'
@@ -2563,12 +2564,6 @@ type ButtonInstance = InstanceType<typeof Button>
 // client has no deadline of its own, so the archive/pause toggles keep the
 // same bound and still surface an error if the request stalls.
 const TOGGLE_REQUEST_TIMEOUT_MS = 30000
-
-// FAR-2872: the graph-write validation message that means an `agent` node has
-// no agent bound. Matched so the Run action can replace it with plain language
-// instead of surfacing the raw schema string. A sandbox_agent node never
-// triggers it: it requires a template_id, not an agent.
-const AGENT_REQUIRED_MESSAGE = /require an agent/i
 
 const { t } = useI18n()
 const { track } = useProductAnalytics()
@@ -3612,24 +3607,6 @@ const folderPath = computed(() => {
   }
   return path
 })
-
-const defaultEdgeForm = {
-  edge_type: 'normal',
-  condition_expression: '',
-  max_iterations: 0,
-  routing_label: '',
-  hitl_enabled: false,
-  label: '',
-  description: '',
-  claim_expiry_minutes: 15,
-  // FAR-609: every HITL gate defaults to human_only; the checkbox opts out.
-  human_only: true,
-  condition_type: 'none',
-  condition: '',
-  eval_name: '',
-  eval_threshold: 0.8,
-  eval_operator: 'lt',
-}
 
 const edgeForm = reactive({ ...defaultEdgeForm })
 

@@ -42,6 +42,7 @@ from farna.auth.dependencies import get_current_tenant_user, get_current_tenant_
 from farna.auth.jwt import TenantPrincipal
 from farna.auth.secret_storage import decode_stored_secret_scoped
 from farna.auth.team_rbac import org_role_level
+from farna.core import air_gap
 from farna.core.audit_coverage import audited
 from farna.core.audit_logger import append_audit_event_isolated
 from farna.core.model_backend_endpoints import (
@@ -751,9 +752,16 @@ async def list_model_backend_presets_endpoint(
 ) -> ModelBackendPresetListResponse:
     """Return the curated provider presets for the quick-start create flow."""
     try:
+        # FAR-1784: air-gap mode hides catalogue entries that cannot run
+        # in-perimeter. This filters only the CREATE catalogue: the provider
+        # vocabulary (``_VALID_PROVIDERS``) is deliberately untouched, so a
+        # backend already stored on a hidden provider keeps validating and
+        # listing normally.
+        presets = air_gap.filter_model_provider_presets(MODEL_BACKEND_PRESETS)
+        base_url_providers = air_gap.filter_model_provider_ids(sorted(BASE_URL_CAPABLE_PROVIDERS))
         return ModelBackendPresetListResponse(
-            items=[ModelBackendPresetResponse(**preset.model_dump()) for preset in MODEL_BACKEND_PRESETS],
-            base_url_providers=sorted(BASE_URL_CAPABLE_PROVIDERS),
+            items=[ModelBackendPresetResponse(**preset.model_dump()) for preset in presets],
+            base_url_providers=base_url_providers,
         )
     except IntegrityError:
         logger.exception(_CODE_MODEL_BACKENDS_PRESETS)

@@ -16,9 +16,11 @@ from __future__ import annotations
 import asyncio
 import json
 import uuid
+from collections.abc import AsyncIterator
 from datetime import UTC, datetime
 
 import pytest
+import pytest_asyncio
 from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncEngine, async_sessionmaker
 
@@ -44,6 +46,36 @@ pytestmark = [
     pytest.mark.integration,
     pytest.mark.asyncio(loop_scope="session"),
 ]
+
+
+@pytest_asyncio.fixture(autouse=True, scope="module")
+async def _resume_claim_pipeline_headroom(
+    db_engine: AsyncEngine,
+    test_pipeline: uuid.UUID,
+) -> AsyncIterator[None]:
+    """Keep the resume-claim tests independent of their shard's composition.
+
+    ``test_pipeline`` is session-scoped and shared across the whole integration
+    process. Tests collected earlier in the same shard leave ``running`` /
+    ``claimed`` rows on it, and those rows count against its
+    ``max_concurrent_runs`` (10). ``claim_resume_run_async`` is the ONLY claim
+    that is capacity-admitted at claim time (the execute claim defers capacity
+    to the executor), so after a shard reassignment those resume-claim tests can
+    see the shared pipeline already full and match no row. They assert the
+    resume claim, not the pipeline cap, so give the shared pipeline headroom for
+    this module and restore the cap afterwards.
+    """
+    async with db_engine.connect() as conn, conn.begin():
+        await conn.execute(
+            text("UPDATE pipelines SET max_concurrent_runs = 1000 WHERE id = :id"),
+            {"id": str(test_pipeline)},
+        )
+    yield
+    async with db_engine.connect() as conn, conn.begin():
+        await conn.execute(
+            text("UPDATE pipelines SET max_concurrent_runs = 10 WHERE id = :id"),
+            {"id": str(test_pipeline)},
+        )
 
 
 async def _insert_run(
@@ -135,36 +167,52 @@ async def _insert_run_with_token(
         )
 
 
-async def _insert_resume_claim_pipeline(
-    engine: AsyncEngine,
-    *,
-    org_id: uuid.UUID,
-    account_id: uuid.UUID,
-) -> uuid.UUID:
-    """A fresh pipeline for the resume-claim tests, with room for every run.
+@pytest_asyncio.fixture(scope="session")
+async def claim_resume_pipeline(
+    db_engine: AsyncEngine,
+    test_org: uuid.UUID,
+    test_user: uuid.UUID,
+) -> tuple[uuid.UUID, uuid.UUID]:
+    """A pipeline + snapshot with effectively-unlimited capacity for the resume-claim tests.
 
-    The resume claim is capacity-admitted (FAR-2705): its UPDATE requires the
-    pipeline's ``max_concurrent_runs`` to have room for the row (excluding the
-    row itself). The shared session-scoped ``test_pipeline`` accumulates
-    capacity-holding runs across the whole integration session, so by the time
-    these tests run it can be at its cap and the claim matches ZERO rows - a
-    false failure that has nothing to do with the claim logic under test and
-    only appears on some merge-train shard compositions. These tests exercise
-    the resume claim, not pipeline-capacity admission, so they own a pipeline
-    with a generous cap that no other test touches.
+    The resume claim is capacity-admitted (FAR-2705): the atomic UPDATE also
+    requires room under the pipeline's ``max_concurrent_runs``. The shared
+    session-scoped ``test_pipeline`` (cap 10) accumulates committed active runs
+    from every earlier test on the same xdist worker, so by the time the
+    claim-mechanics tests run the pipeline can legitimately be at capacity and
+    the claim matches zero rows — an order/shard-composition flake, not a bug in
+    the claim. These tests exercise the claim itself, not admission, so they get
+    an isolated pipeline with a very high ``max_concurrent_runs`` that no amount
+    of sibling test traffic can exhaust. (It must be > 0: ``ck_pipelines_max_concurrent_runs``
+    rejects 0/negative, and ``validate_max_concurrent_runs`` treats those as a
+    permanently-wedged admission cap rather than "unlimited".)
     """
     pipeline_id = uuid.uuid4()
-    async with engine.connect() as conn, conn.begin():
+    snapshot_id = uuid.uuid4()
+    async with db_engine.connect() as conn, conn.begin():
         await conn.execute(
-            text("INSERT INTO pipelines (id, organisation_id, name, account_id, max_concurrent_runs, lock_wait_timeout_seconds, node_timeout_seconds, run_context_defaults, graph_nodes_json) VALUES (:id, :oid, :name, :uid, 100000, 30, 300, '{}'::json, '[]'::json)"),
+            text(
+                "INSERT INTO pipelines (id, organisation_id, name, account_id, max_concurrent_runs, lock_wait_timeout_seconds, node_timeout_seconds, run_context_defaults, graph_nodes_json) VALUES (:id, :oid, :name, :uid, 1000000, 30, 300, '{}'::json, '[]'::json)",
+            ),
             {
                 "id": str(pipeline_id),
-                "oid": str(org_id),
-                "name": f"Resume Claim Isolation {pipeline_id.hex[:8]}",
-                "uid": str(account_id),
+                "oid": str(test_org),
+                "name": "Resume Claim Pipeline",
+                "uid": str(test_user),
             },
         )
-    return pipeline_id
+        await conn.execute(
+            text(
+                "INSERT INTO pipeline_snapshots (id, pipeline_id, organisation_id, "
+                "snapshot_version, graph_json, connector_bindings_json, "
+                "schema_pins_json, prompt_pins_json, model_backend_pins_json, "
+                "run_context_defaults, config_json) "
+                "VALUES (:id, :pid, :oid, 1, '{}'::json, '[]'::json, "
+                "'[]'::json, '[]'::json, '[]'::json, '{}'::json, '{}'::json)",
+            ),
+            {"id": str(snapshot_id), "pid": str(pipeline_id), "oid": str(test_org)},
+        )
+    return pipeline_id, snapshot_id
 
 
 async def test_transition_run_fenced_and_superseded(
@@ -642,19 +690,18 @@ async def test_claim_resume_run_async_real_pg(
     db_engine: AsyncEngine,
     migrated_db_url: str,
     test_org: uuid.UUID,
-    test_user: uuid.UUID,
-    test_snapshot: uuid.UUID,
+    claim_resume_pipeline: tuple[uuid.UUID, uuid.UUID],
 ) -> None:
     """The resume claim variant (awaiting_human/claimed) works under real PG +
     RLS (non-superuser): a second immediate resume claim loses (idempotent)."""
+    pipeline_id, snapshot_id = claim_resume_pipeline
     run_id = uuid.uuid4()
-    pipeline_id = await _insert_resume_claim_pipeline(db_engine, org_id=test_org, account_id=test_user)
     await _insert_run_with_token(
         db_engine,
         run_id=run_id,
         org_id=test_org,
         pipeline_id=pipeline_id,
-        snapshot_id=test_snapshot,
+        snapshot_id=snapshot_id,
         status="awaiting_human",
         claim_token="tok-first",
     )
@@ -683,8 +730,7 @@ async def test_claim_resume_run_async_matches_hitl_parked_with_committed_decisio
     db_engine: AsyncEngine,
     migrated_db_url: str,
     test_org: uuid.UUID,
-    test_user: uuid.UUID,
-    test_snapshot: uuid.UUID,
+    claim_resume_pipeline: tuple[uuid.UUID, uuid.UUID],
 ) -> None:
     """FAR-604: the resume claim matches a ``hitl_parked`` run whose gate
     decision committed AFTER the park sweep moved it out of ``awaiting_human``.
@@ -697,14 +743,14 @@ async def test_claim_resume_run_async_matches_hitl_parked_with_committed_decisio
     success, retries never fire) and the reconcile loop re-enqueues the
     no-op every tick forever.
     """
+    pipeline_id, snapshot_id = claim_resume_pipeline
     run_id = uuid.uuid4()
-    pipeline_id = await _insert_resume_claim_pipeline(db_engine, org_id=test_org, account_id=test_user)
     await _insert_run(
         db_engine,
         run_id=run_id,
         org_id=test_org,
         pipeline_id=pipeline_id,
-        snapshot_id=test_snapshot,
+        snapshot_id=snapshot_id,
         status="hitl_parked",
     )
     # A parked run is not owned by any worker — its heartbeat froze when the
@@ -755,8 +801,7 @@ async def test_claim_resume_run_async_parked_real_pg(
     db_engine: AsyncEngine,
     migrated_db_url: str,
     test_org: uuid.UUID,
-    test_user: uuid.UUID,
-    test_snapshot: uuid.UUID,
+    claim_resume_pipeline: tuple[uuid.UUID, uuid.UUID],
 ) -> None:
     """A ``hitl_parked`` run with a committed gate decision is claimable by the
     resume claim — the park-sweep vs decide race self-heal (FAR-604 F1).
@@ -766,14 +811,14 @@ async def test_claim_resume_run_async_parked_real_pg(
     tick. Before this fix the claimable IN-list only matched
     ``('awaiting_human', 'claimed')`` and the resume claim matched ZERO rows.
     """
+    pipeline_id, snapshot_id = claim_resume_pipeline
     run_id = uuid.uuid4()
-    pipeline_id = await _insert_resume_claim_pipeline(db_engine, org_id=test_org, account_id=test_user)
     await _insert_run_with_token(
         db_engine,
         run_id=run_id,
         org_id=test_org,
         pipeline_id=pipeline_id,
-        snapshot_id=test_snapshot,
+        snapshot_id=snapshot_id,
         status="hitl_parked",
         claim_token="tok-parked",
     )
@@ -797,8 +842,7 @@ async def test_capacity_denied_resume_refunds_the_claim_real_pg(
     db_engine: AsyncEngine,
     migrated_db_url: str,
     test_org: uuid.UUID,
-    test_user: uuid.UUID,
-    test_snapshot: uuid.UUID,
+    claim_resume_pipeline: tuple[uuid.UUID, uuid.UUID],
 ) -> None:
     """FAR-1831 M1: repeated capacity-denied resumes never exhaust the claim cap.
 
@@ -811,14 +855,14 @@ async def test_capacity_denied_resume_refunds_the_claim_real_pg(
     drives the loop well past a deliberately small cap and asserts the claim
     still succeeds and the run is still resumable — the decision survives.
     """
+    pipeline_id, snapshot_id = claim_resume_pipeline
     run_id = uuid.uuid4()
-    pipeline_id = await _insert_resume_claim_pipeline(db_engine, org_id=test_org, account_id=test_user)
     await _insert_run_with_token(
         db_engine,
         run_id=run_id,
         org_id=test_org,
         pipeline_id=pipeline_id,
-        snapshot_id=test_snapshot,
+        snapshot_id=snapshot_id,
         status="awaiting_human",
         claim_token="tok-initial",
     )

@@ -89,6 +89,7 @@ from farna.core.runtime_config.telemetry_bridge import is_telemetry_enabled
 from farna.core.trigger_streak import (
     enforce_no_delivery_streaks,
 )
+from farna.db.background import apply_background_grant
 from farna.db.crud.run import CAPACITY_MARKERS
 from farna.db.models.organisation import SYSTEM_ORG_ID
 from farna.db.models.run import (
@@ -1075,14 +1076,16 @@ def compute_next_fire(
     """Compute the next fire time in *timezone* and return canonical UTC.
 
     If *after* is ``None``, the current UTC time is used. Naive values are
-    interpreted as UTC for backwards compatibility. ``croniter`` defines DST
-    handling: nonexistent local times advance to the first valid instant and
-    ambiguous local times use the first occurrence.
+    interpreted as UTC for backwards compatibility. DST handling: a
+    nonexistent local time advances to the first valid instant, and an
+    ambiguous local time (a fall-back fold) is served ONCE — see
+    :func:`_skip_repeated_fold_minute`.
     """
     base = after or datetime.now(UTC)
     if base.tzinfo is None:
         base = base.replace(tzinfo=UTC)
-    local_base = base.astimezone(ZoneInfo(timezone))
+    tz = ZoneInfo(timezone)
+    local_base = base.astimezone(tz)
     cron = croniter(cron_expression, local_base)
     next_dt = cron.get_next(datetime)
     if not isinstance(next_dt, datetime):
@@ -1090,7 +1093,59 @@ def compute_next_fire(
         raise TypeError(msg)
     if next_dt.tzinfo is None:
         next_dt = next_dt.replace(tzinfo=local_base.tzinfo)
+    next_dt = _skip_repeated_fold_minute(cron_expression, next_dt, local_base, tz)
     return next_dt.astimezone(UTC)
+
+
+def _skip_repeated_fold_minute(
+    cron_expression: str,
+    next_dt: datetime,
+    local_base: datetime,
+    tz: ZoneInfo,
+) -> datetime:
+    """Do not serve a fall-back wall time twice (Vixie cron semantics).
+
+    A wall time inside a DST fold occurs twice. ``croniter`` returns the FIRST
+    occurrence when the base precedes the fold, but the SECOND one when the
+    base already lies inside or after the repeated hour — which is exactly
+    where the scheduler sits one tick AFTER it fired the first occurrence
+    (``_advance_cron_next_fire`` / ``_advance_catchup_epoch`` both advance
+    from ``now``). The consequence was a duplicate fire: a daily
+    ``30 1 * * *`` trigger in ``America/New_York`` fired at 05:30Z and again
+    at 06:30Z on 2026-11-01, an hourly trigger fired local 01:00 twice (once
+    at +01:00, once at +00:00), and a sub-hourly ``*/30`` schedule repeated
+    every wall minute in the fold hour.
+
+    Unix cron never re-runs a job for a repeated wall time, and this module's
+    contract is "ambiguous local times use the first occurrence". So when the
+    candidate is the SECOND occurrence (``fold == 1``) and the SAME wall
+    time's first occurrence (``fold == 0``) is at or before the base, that
+    wall time has already been served — take the match after the candidate
+    instead.
+
+    Scoping: comparing the whole wall time's two instants (not just the
+    base's own minute) is what makes this cadence-independent — a ``*/30`` or
+    ``*/15`` advance from 01:30+01:00 to 01:00+00:00 is caught even though the
+    base minute differs. One skip is not enough for a sub-hourly cadence:
+    advancing past 01:00+00:00 lands on 01:30+00:00, whose first occurrence
+    (01:30+01:00) is also already served, so the loop keeps advancing until a
+    candidate is not a repeat. A base that precedes the fold (every UTC
+    trigger, and every candidate whose first occurrence is still in the
+    future) exits the loop unchanged, because ``fold`` is 0 or the first
+    occurrence is after the base.
+    """
+    candidate = next_dt
+    local_candidate = candidate.astimezone(tz)
+    while local_candidate.fold == 1 and local_candidate.replace(fold=0) <= local_base:
+        following = croniter(cron_expression, local_candidate).get_next(datetime)
+        if not isinstance(following, datetime):
+            msg = f"croniter returned unexpected type: {type(following)}"
+            raise TypeError(msg)
+        if following.tzinfo is None:
+            following = following.replace(tzinfo=local_candidate.tzinfo)
+        candidate = following
+        local_candidate = candidate.astimezone(tz)
+    return candidate
 
 
 def compute_next_send(cron_expression: str, after: datetime | None = None) -> datetime:
@@ -1110,16 +1165,18 @@ def compute_next_send(cron_expression: str, after: datetime | None = None) -> da
 
 
 async def _set_rls_org(session: AsyncSession, org_id: uuid.UUID) -> None:
-    """Set org-scoped RLS context for a cron/background transaction."""
-    dialect = session.get_bind().dialect.name
-    if dialect == "postgresql":
-        await session.execute(
-            text("SELECT set_config('app.organisation_id', :val, true)"),
-            {"val": str(org_id)},
-        )
-        await session.execute(text("SELECT set_config('app.execution_context', 'true', true)"))
-    else:
-        session.info["org_id"] = org_id
+    """Apply the background grant to a cron lane's already-open transaction.
+
+    Thin alias for :func:`farna.db.background.apply_background_grant`, the ONE
+    definition of the grant (org, then ``app.execution_context``, plus the
+    ``session.info`` markers the non-production ``db.rls_tripwire`` reads).
+    The cron lanes receive an open session from ``_open_factory()`` rather than
+    acquiring one, which is why this stays a session-taking helper; the name is
+    kept for its call sites and the tests that patch it. A new background lane
+    should acquire its session from ``background_session`` instead of copying
+    this.
+    """
+    await apply_background_grant(session, org_id)
 
 
 # ---------------------------------------------------------------------------
@@ -1592,6 +1649,8 @@ async def _build_polling_connector(
     trigger: Any,
     org_id: uuid.UUID,
     trigger_id: uuid.UUID,
+    *,
+    event_log: Any = None,
 ) -> tuple[Any, Any]:
     """Build the polling connector from stored creds; ``(None, None)`` on init failure.
 
@@ -1643,7 +1702,7 @@ async def _build_polling_connector(
         # trigger shows WHY it stopped polling — swallowing it as a generic
         # init failure would hide an ACL decision behind a build error.
         _log.warning("Polling read denied by connector ACL for trigger %s: %s", trigger_id, exc)
-        await _log_poll_event(
+        await (event_log or _log_poll_event)(
             session,
             trigger=trigger,
             org_id=org_id,
@@ -1658,7 +1717,7 @@ async def _build_polling_connector(
         raise
     except Exception as exc:
         _log.warning("Failed to initialise connector for polling trigger %s: %s", trigger_id, str(exc)[:200])
-        await _log_poll_event(
+        await (event_log or _log_poll_event)(
             session,
             trigger=trigger,
             org_id=org_id,
@@ -1675,20 +1734,26 @@ async def _run_poll_query(
     org_id: uuid.UUID,
     trigger_id: uuid.UUID,
     poll_query: str,
+    *,
+    event_log: Any = None,
 ) -> tuple[Any, dict[str, Any] | None]:
     """Run the poll query with a 60s bound.
 
     Returns ``(query_result, None)`` on success or ``(None, skip_result)`` with
-    the specific error result to return on timeout/failure.
+    the specific error result to return on timeout/failure. ``event_log``
+    overrides the TriggerEvent logger (the cron work-selector passes
+    :func:`_log_event` so a connector failure is recorded as a CRON event, never
+    a polling one).
     """
     from farna.connectors.base import ConnectorQuery
 
+    log = event_log or _log_poll_event
     try:
         query = ConnectorQuery(resource=poll_query)
         return await asyncio.wait_for(connector.query(query), timeout=60), None
     except TimeoutError:
         _log.warning("Poll query timed out for trigger %s", trigger_id)
-        await _log_poll_event(
+        await log(
             session,
             trigger=trigger,
             org_id=org_id,
@@ -1707,7 +1772,7 @@ async def _run_poll_query(
         raise
     except Exception as exc:
         _log.warning("Poll query failed for trigger %s: %s", trigger_id, str(exc)[:200])
-        await _log_poll_event(
+        await log(
             session,
             trigger=trigger,
             org_id=org_id,
@@ -1860,9 +1925,18 @@ async def _validate_cron_trigger(session: AsyncSession, trigger_id: uuid.UUID, o
         return None, {"status": "skipped", "reason": "trigger_inactive_or_missing"}
     if await _org_is_paused_degraded(session, org_id):
         return None, {"status": "skipped", "reason": PAUSE_SKIP_REASON}
-    active_count = await _count_active_runs(session, trigger_id)
-    if active_count >= trigger.max_concurrent_runs:
-        return trigger, await _concurrency_limit_skip(session, trigger, org_id, active_count)
+    # FAR-2931: a trigger carrying a ``work_selector`` governs concurrency by its
+    # OWN ``wip_limit`` (enforced up front in ``_fire_cron_work_selector``), not
+    # by ``max_concurrent_runs``. Applying the ``max_concurrent_runs`` gate here
+    # would refuse the whole tick once one run is in progress even when
+    # ``wip_limit`` admits more (the default ``max_concurrent_runs`` is 1), so the
+    # selector path is exempt from this early gate. Pipeline backpressure below
+    # still applies.
+    has_work_selector = isinstance((trigger.config_json or {}).get("work_selector"), dict)
+    if not has_work_selector:
+        active_count = await _count_active_runs(session, trigger_id)
+        if active_count >= trigger.max_concurrent_runs:
+            return trigger, await _concurrency_limit_skip(session, trigger, org_id, active_count)
     backpressured, bp_reason = await evaluate_backpressure(session, pipeline_id=pipeline_id)
     if backpressured:
         return trigger, await _backpressure_skip(session, trigger, org_id, bp_reason)
@@ -1893,6 +1967,34 @@ async def _fire_cron_trigger_in_session(
         return skip
     if trigger is None:
         return {"status": "skipped", "reason": "trigger_inactive_or_missing"}
+
+    # FAR-2931: a cron trigger may carry a ``work_selector`` — select work from a
+    # tracker through the user's own query and create a run per item, up to a WIP
+    # limit, instead of one blind run per tick. A malformed selector refuses the
+    # fire loudly rather than silently running once with no work item.
+    from farna.core.trigger_engine.work_selector import WorkSelectorConfigError, parse_work_selector
+
+    try:
+        selector = parse_work_selector(trigger.config_json or {})
+    except WorkSelectorConfigError as exc:
+        await _log_event(session, trigger=trigger, org_id=org_id, result="validation_failed", error_detail=str(exc)[:200])
+        # skip-not-defer: fire_due_triggers already advanced next_fire_at before
+        # this job ran, so a malformed-selector refusal that leaves
+        # last_fired_at stale stays catch-up-eligible and is re-fired by
+        # _fire_missed_cron_epochs after the marker TTL. Stamp the consumed epoch.
+        await _advance_cron_next_fire_at(session, trigger, cron_expression=cron_expression, advance_next_fire_at=advance_next_fire_at)
+        return {"status": "skipped", "reason": "work_selector_invalid", "error": str(exc)}
+    if selector is not None:
+        return await _fire_cron_work_selector(
+            session,
+            trigger=trigger,
+            selector=selector,
+            org_id=org_id,
+            pipeline_id=pipeline_id,
+            snapshot_id=snapshot_id,
+            cron_expression=cron_expression,
+            advance_next_fire_at=advance_next_fire_at,
+        )
 
     try:
         async with session.begin_nested():
@@ -1932,6 +2034,184 @@ async def _fire_cron_trigger_in_session(
     await session.execute(update(Trigger).where(Trigger.id == trigger_id).values(**values))
     _log.info("Cron trigger %s fired -> run %s", trigger_id, run.id)
     return {"status": "fired", "run_id": str(run.id), "event_id": str(event.id), "input_payload": input_payload}
+
+
+async def _fire_cron_work_selector(
+    session: AsyncSession,
+    *,
+    trigger: Any,
+    selector: Any,
+    org_id: uuid.UUID,
+    pipeline_id: uuid.UUID,
+    snapshot_id: uuid.UUID | None,
+    cron_expression: str,
+    advance_next_fire_at: bool,
+) -> dict[str, Any]:
+    """Fire one cron trigger through its work-item selector (FAR-2931).
+
+    Selects work items from the trigger's tracker connector through the USER's
+    query (``selector.poll_query``), then starts one run per selected item — up
+    to the configured work-in-progress limit. Each run carries ``trigger_id``
+    (which trigger supplied the work) and ``work_item_refs`` (the item's
+    provenance). When the WIP limit is already reached the fire REFUSES
+    explicitly (a ``concurrency_limit_reached`` event naming the WIP limit),
+    never silently doing nothing.
+
+    Connector lifecycle failures are recorded as CRON events (``_log_event``),
+    never polling events: this is a cron fire whose query rides the same
+    connector helpers, so attributing its failures to a nonexistent polling
+    trigger would misfile the audit record. ``advance_next_fire_at`` advances
+    ``next_fire_at`` exactly as the single-run cron path does.
+
+    Every terminal skip here (WIP refusal, missing/uninitialisable connector,
+    poll error/skip) stamps ``last_fired_at`` (skip-not-defer). ``fire_due_
+    triggers`` already advanced ``next_fire_at`` before this job ran, so a skip
+    that left ``last_fired_at`` stale would be re-fired by
+    ``_fire_missed_cron_epochs`` after the marker TTL — repeatedly, and as an
+    extra off-schedule batch once capacity frees.
+    """
+    from farna.db.crud.run import create_run
+    from farna.db.models.connector_instance import ConnectorInstance
+
+    in_progress = await _count_active_runs(session, trigger.id)
+    # Refuse UP FRONT when the limit is already reached: do not even query the
+    # tracker (no point spending the call when nothing could start).
+    if in_progress >= selector.wip_limit:
+        await _log_event(
+            session,
+            trigger=trigger,
+            org_id=org_id,
+            result="concurrency_limit_reached",
+            error_detail=(f"work-in-progress limit {selector.wip_limit} reached ({in_progress} in progress); refusing to start new work"),
+        )
+        # skip-not-defer: fire_due_triggers already advanced next_fire_at, so a
+        # refusal that leaves last_fired_at stale is re-fired by the catch-up
+        # scan after the marker TTL. Stamp the consumed epoch, mirroring
+        # _concurrency_limit_skip.
+        await _advance_cron_next_fire_at(session, trigger, cron_expression=cron_expression, advance_next_fire_at=advance_next_fire_at)
+        return {"status": "skipped", "reason": "wip_limit", "in_progress": in_progress, "wip_limit": selector.wip_limit}
+
+    connector_instance = (
+        await session.execute(
+            select(ConnectorInstance).where(
+                ConnectorInstance.id == selector.connector_instance_id,
+                ConnectorInstance.organisation_id == org_id,
+            )
+        )
+    ).scalar_one_or_none()
+    if connector_instance is None:
+        await _log_event(
+            session,
+            trigger=trigger,
+            org_id=org_id,
+            result="poll_error",
+            error_detail=f"Connector instance {selector.connector_instance_id} not found",
+        )
+        # skip-not-defer: stamp the consumed epoch so the catch-up scan does not
+        # re-fire a fire whose connector can never resolve.
+        await _advance_cron_next_fire_at(session, trigger, cron_expression=cron_expression, advance_next_fire_at=advance_next_fire_at)
+        return {"status": "error", "reason": "connector_not_found"}
+
+    from farna.core.trigger_engine.polling import _close_polling_resources
+    from farna.core.trigger_engine.work_selector import evaluate_wip_admission, map_records_to_work_items
+
+    connector = None
+    redis_client = None
+    try:
+        connector, redis_client = await _build_polling_connector(session, connector_instance, trigger, org_id, trigger.id, event_log=_log_event)
+        if connector is None:
+            # skip-not-defer: a connector that fails to initialise must not leave
+            # the consumed epoch catch-up-eligible (it would re-fire every TTL).
+            await _advance_cron_next_fire_at(session, trigger, cron_expression=cron_expression, advance_next_fire_at=advance_next_fire_at)
+            return {"status": "error", "reason": "connector_init_failed"}
+
+        query_result, skip = await _run_poll_query(session, connector, trigger, org_id, trigger.id, selector.poll_query, event_log=_log_event)
+        if skip is not None:
+            # skip-not-defer: a poll error/skip is a consumed epoch too — stamp it
+            # so the catch-up scan does not hammer the tracker every TTL.
+            await _advance_cron_next_fire_at(session, trigger, cron_expression=cron_expression, advance_next_fire_at=advance_next_fire_at)
+            return skip
+
+        items = map_records_to_work_items(query_result.records, selector)
+        if not items:
+            await _log_event(session, trigger=trigger, org_id=org_id, result="no_match")
+            await _advance_cron_next_fire_at(session, trigger, cron_expression=cron_expression, advance_next_fire_at=advance_next_fire_at)
+            return {"status": "no_match"}
+        # ``in_progress < wip_limit`` here (the up-front gate already returned
+        # otherwise), so the admission is at least 1 and simply caps how many
+        # selected items may start this tick.
+        admission = evaluate_wip_admission(in_progress, selector.wip_limit, len(items))
+
+        run_ids: list[str] = []
+        try:
+            async with session.begin_nested():
+                if snapshot_id is None:
+                    snapshot_id = await _auto_create_snapshot(session, trigger, org_id, pipeline_id)
+                    if snapshot_id is None:
+                        # skip-not-defer: the consumed epoch must be stamped even
+                        # when the pipeline vanished, or the catch-up scan re-fires
+                        # it every marker TTL. Mirrors the single-run path's gap
+                        # being closed here for the selector path.
+                        await _advance_cron_next_fire_at(session, trigger, cron_expression=cron_expression, advance_next_fire_at=advance_next_fire_at)
+                        return {"status": "skipped", "reason": "pipeline_not_found"}
+                for item in items[: admission.admitted]:
+                    input_payload = {
+                        **selector.input_template,
+                        "work_item": item.record,
+                        "work_item_ref": {"kind": item.kind, "ref": item.ref},
+                    }
+                    run = await create_run(
+                        session,
+                        org_id=org_id,
+                        pipeline_id=pipeline_id,
+                        snapshot_id=snapshot_id,
+                        trigger_type="cron",
+                        trigger_id=trigger.id,
+                        input_payload=input_payload,
+                        work_item_refs=[{"kind": item.kind, "ref": item.ref}],
+                    )
+                    run_ids.append(str(run.id))
+        except TriggersPausedError:
+            _log.info(_LOG_TRIGGERS_PAUSED_SKIP, trigger.id, org_id)
+            return {"status": "skipped", "reason": PAUSE_SKIP_REASON}
+        except PipelineNotRunnableError as exc:
+            _log.info(_LOG_PIPELINE_NOT_RUNNABLE_SKIP, trigger.id, org_id, exc.state)
+            return {"status": "skipped", "reason": PIPELINE_NOT_RUNNABLE_SKIP_REASON}
+
+        first_run_id = uuid.UUID(run_ids[0]) if run_ids else None
+        event = await _log_event(session, trigger=trigger, org_id=org_id, result="accepted", run_id=first_run_id)
+        await _advance_cron_next_fire_at(session, trigger, cron_expression=cron_expression, advance_next_fire_at=advance_next_fire_at)
+        _log.info("Cron work-selector trigger %s fired -> %d run(s)", trigger.id, len(run_ids))
+        return {"status": "fired", "run_ids": run_ids, "event_id": str(event.id), "admitted": admission.admitted}
+    finally:
+        await _close_polling_resources(connector, redis_client)
+
+
+async def _advance_cron_next_fire_at(
+    session: AsyncSession,
+    trigger: Any,
+    *,
+    cron_expression: str,
+    advance_next_fire_at: bool,
+) -> None:
+    """Stamp ``last_fired_at`` (and, when asked, ``next_fire_at``) for a cron fire.
+
+    Shared by the work-selector success and no-match paths so a caller passing
+    ``advance_next_fire_at=True`` always advances the schedule, exactly like the
+    single-run cron path.
+    """
+    from sqlalchemy import update
+
+    from farna.db.models.trigger import Trigger
+
+    values: dict[str, Any] = {"last_fired_at": datetime.now(UTC)}
+    if advance_next_fire_at:
+        values["next_fire_at"] = compute_next_fire(
+            cron_expression,
+            after=datetime.now(UTC),
+            timezone=trigger.cron_timezone or "UTC",
+        )
+    await session.execute(update(Trigger).where(Trigger.id == trigger.id).values(**values))
 
 
 async def _polling_pre_fire_gate(
@@ -8374,6 +8654,30 @@ async def _record_fact_for_terminalized_run(run_id: uuid.UUID, org_id: uuid.UUID
         _log.warning("cron_helpers.terminalized_facts_failed run=%s", run_id, exc_info=True)
 
 
+async def _emit_terminal_run_telemetry(run_id: uuid.UUID, org_id: uuid.UUID) -> None:
+    """Post-commit SLO telemetry for a run a terminalizer wrote raw (FAR-2704).
+
+    Every terminalizer in this module writes a raw ``UPDATE runs`` and never
+    runs ``finalize_cost``, so without this call a run it terminalises
+    (``executor_stalled``, ``no_progress``, ``claim_cap_exhausted``,
+    ``dispatch_failed``, ``hitl_review_expired``, ``hitl_review_missing``,
+    ``stranded_pending``, ...) emits no ``modulo_runs_total`` sample and never
+    re-derives the pending-HITL gauge. The per-org terminalizer transactions
+    have committed by the time ``_terminalize_run_facts`` runs, so this opens
+    its own RLS-scoped session (the ``_record_fact_for_terminalized_run``
+    shape) and re-selects the row. FAIL-OPEN per run: telemetry must never fail
+    the reconcile tick or roll back an already-committed terminal write.
+    """
+    try:
+        from farna.core.cost_controller.finalize import emit_terminal_run_telemetry_for_id
+
+        await emit_terminal_run_telemetry_for_id(_open_factory(), run_id, org_id)
+    except asyncio.CancelledError:
+        raise
+    except Exception:
+        _log.warning("cron_helpers.terminalized_telemetry_failed run=%s", run_id, exc_info=True)
+
+
 def _heartbeat_liveness_seconds(
     started_at: datetime | None,
     heartbeat_at: datetime | None,
@@ -9592,14 +9896,17 @@ async def _terminalize_run_facts(
     """Post-org fact, derived-cost and audit writes of ``_dispatcher_reconcile_body``.
 
     FAR-162 (P6') + FAR-746: record a capped daily fact for every run
-    terminalised this tick; FAR-1993: attribute the DERIVED sandbox cost of
-    every mid-graph age-gate run from its heartbeat liveness window; FAR-1549:
-    record every such run on its org's uncapped audit chain; FAR-1854: record
-    the gate-level outcome for HITL reviews the expiry sweep cancelled without
-    a decision. All per-org terminalizer transactions have committed by the
-    time this runs — each facts write opens its own RLS-scoped session.
-    Extracted for S3776; ordering (facts, derived cost, then run audits, then
-    gate-level expiry outcomes) is unchanged.
+    terminalised this tick; FAR-2704: emit the run-success SLI sample and
+    re-derive the pending-HITL level for every such run (the raw terminalizers
+    never run ``finalize_cost``, so nothing else would); FAR-1993: attribute
+    the DERIVED sandbox cost of every mid-graph age-gate run from its heartbeat
+    liveness window; FAR-1549: record every such run on its org's uncapped
+    audit chain; FAR-1854: record the gate-level outcome for HITL reviews the
+    expiry sweep cancelled without a decision. All per-org terminalizer
+    transactions have committed by the time this runs — each write opens its
+    own RLS-scoped session. Extracted for S3776; ordering (facts, telemetry,
+    derived cost, then run audits, then gate-level expiry outcomes) is
+    unchanged.
     """
     # FAR-162 (P6') — record a daily fact for every run terminalised this
     # tick (executor_stalled / no_progress / claim_cap_exhausted /
@@ -9620,6 +9927,18 @@ async def _terminalize_run_facts(
             summary["facts_deferred"] += len(terminalized_run_ids) - facts_written
             break
         await _record_fact_for_terminalized_run(run_id, run_org_id)
+    # FAR-2704 — the run-success SLI sample + pending-HITL level for every run
+    # this tick terminalised with a raw UPDATE. Every terminalizer here bypasses
+    # ``finalize_cost``, so without this a failing run on any of those paths is
+    # invisible to the error-ratio SLO and a review expiry never releases the
+    # gauge. Deliberately UNCAPPED, exactly like the derived-cost attribution
+    # below: the run is terminal now and is never re-selected, so a deferred
+    # sample would be lost forever. Each emission opens its own session and is
+    # fail-open, so one failure neither aborts the tick nor blocks the rest.
+    if stage is not None:
+        stage["op"] = "emit_terminal_telemetry"
+    for run_id, run_org_id in terminalized_run_ids:
+        await _emit_terminal_run_telemetry(run_id, run_org_id)
     # FAR-1993 — attribute the DERIVED sandbox cost of every run the mid-graph
     # age gate terminalised this tick, from its heartbeat liveness window.
     # Deliberately UNCAPPED (unlike the facts loop): a run is terminal now and

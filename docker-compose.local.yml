@@ -136,6 +136,10 @@ services:
     image: otel/opentelemetry-collector-contrib:latest
     command: ["--config=/etc/otel-collector.yml"]
     ports:
+      # FAR-2704: 4318 is the OTLP/HTTP receiver the SDK exporters POST to;
+      # 4317 is kept for gRPC clients. Publishing only 4317 left the HTTP
+      # exporters unable to reach the collector from the host.
+      - "127.0.0.1:4318:4318"
       - "127.0.0.1:4317:4317"
     volumes:
       - ./configs/otel-collector.yml:/etc/otel-collector.yml
@@ -151,6 +155,10 @@ services:
     ports:
       - "127.0.0.1:9090:9090"
     volumes:
+      # FAR-2704: the scrape job for otel-collector:8889. Without this mount the
+      # image's default config scrapes nothing and every dashboard panel is
+      # empty. See configs/prometheus.yml.
+      - ./configs/prometheus.yml:/etc/prometheus/prometheus.yml:ro
       - prometheus_data:/prometheus
     depends_on:
       - otel-collector

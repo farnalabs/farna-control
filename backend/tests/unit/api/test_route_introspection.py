@@ -97,21 +97,10 @@ EXEMPT: dict[tuple[str, str], str] = {
     ("POST", "/api/v1/onboarding/actions/{action_id}/complete"): "onboarding user action",
     ("POST", "/api/v1/onboarding/actions/{action_id}/skip"): "onboarding user action",
     ("POST", "/api/v1/onboarding/dismiss"): "onboarding user action",
-    # Assistant: dev-mode-only assistant with its own session auth model.
-    ("POST", "/api/v1/assistant/sessions"): "Assistant own session auth",
-    ("PATCH", "/api/v1/assistant/sessions/{session_id}"): "Assistant own session auth",
-    ("DELETE", "/api/v1/assistant/sessions/{session_id}"): "Assistant own session auth",
-    ("POST", "/api/v1/assistant/sessions/{session_id}/messages"): "Assistant own session auth",
-    ("POST", "/api/v1/assistant/sessions/{session_id}/stream"): "Assistant own session auth",
     # me/*: the user's own profile (get_current_user is the correct gate).
     ("PUT", "/api/v1/me/settings"): "self-profile (get_current_user)",
     ("PUT", "/api/v1/me/password"): "self-profile (get_current_user)",
     ("PUT", "/api/v1/me/hitl-email-preferences"): "self-profile (get_current_tenant_user)",
-    ("POST", "/api/v1/me/assistant/skills"): "self-profile (get_current_user)",
-    ("PUT", "/api/v1/me/assistant/skills/{skill_id}"): "self-profile (get_current_user)",
-    ("DELETE", "/api/v1/me/assistant/skills/{skill_id}"): "self-profile (get_current_user)",
-    ("PUT", "/api/v1/me/assistant/context-sources/{source_key}"): "self-profile (get_current_user)",
-    ("DELETE", "/api/v1/me/assistant/context-sources"): "self-profile (get_current_user)",
     # Libraries: creation-only + user content (ADR creation-only rule).
     ("POST", "/api/v1/libraries/{primitive_id}/ratings"): "user content",
     ("POST", "/api/v1/libraries/{primitive_id}/ratings/abuse"): "user content",
@@ -154,6 +143,9 @@ EXEMPT: dict[tuple[str, str], str] = {
     ("DELETE", "/api/v1/admin/users/invitations/{invitation_id}"): "inline admin check in handler",
     # Webhooks: HMAC/shared-secret is the authorization (exempt channel).
     ("POST", "/api/v1/triggers/{trigger_id}/webhook"): "HMAC/shared-secret channel",
+    # Tracker intake (FAR-2960): provider HMAC / shared-secret is the
+    # authorization (exempt channel, mirrors the trigger webhook).
+    ("POST", "/api/v1/triggers/{trigger_id}/tracker/{provider}"): "HMAC/shared-secret channel",
     # Stripe: Stripe-Signature (HMAC-SHA256 of the raw body with the webhook
     # secret) is the authorization (exempt channel, mirrors the trigger webhook).
     ("POST", "/api/v1/webhooks/stripe"): "Stripe-Signature HMAC channel",

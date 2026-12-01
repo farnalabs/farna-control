@@ -19,8 +19,14 @@ describe('SegmentedControl', () => {
   it('exposes a named group of native toggle buttons with per-option aria-pressed', () => {
     const wrapper = mountControl()
 
-    const group = wrapper.get('[role="group"]')
-    expect(group.attributes('aria-label')).toBe('Scope')
+    // Web:S6819 - the grouping is native markup: a <fieldset> named by a
+    // visually-hidden <legend>, not a <div role="group"> with an aria-label.
+    const group = wrapper.get('fieldset')
+    expect(group.element.tagName).toBe('FIELDSET')
+    expect(group.attributes('role')).toBeUndefined()
+    const legend = group.get('legend')
+    expect(legend.classes()).toContain('sr-only')
+    expect(legend.text()).toBe('Scope')
     expect(group.attributes('aria-labelledby')).toBeUndefined()
 
     const buttons = wrapper.findAll('button')
@@ -35,9 +41,10 @@ describe('SegmentedControl', () => {
       props: { modelValue: 'organisation', options: OPTIONS, ariaLabelledBy: 'scope-heading' },
     })
 
-    const propGroup = byProp.get('[role="group"]')
+    const propGroup = byProp.get('fieldset')
     expect(propGroup.attributes('aria-labelledby')).toBe('scope-heading')
-    expect(propGroup.attributes('aria-label')).toBeUndefined()
+    // An external id names the group, so no own legend is rendered.
+    expect(propGroup.find('legend').exists()).toBe(false)
 
     // The kebab attribute is NOT the camelCase prop (`ariaLabelledBy`): Vue
     // camelises it to `ariaLabelledby`, so it arrives as a passthrough
@@ -54,7 +61,7 @@ describe('SegmentedControl', () => {
       </div>`,
     }))
 
-    expect(byAttribute.get('[role="group"]').attributes('aria-labelledby')).toBe('scope-heading')
+    expect(byAttribute.get('fieldset').attributes('aria-labelledby')).toBe('scope-heading')
   })
 
   it('emits the selected value once and keeps selection single', async () => {
@@ -126,7 +133,7 @@ describe('SegmentedControl', () => {
 
     // Native <button> elements activate on Enter and Space; the component adds
     // no keydown handling that could pre-empt or duplicate that.
-    expect(wrapper.find('[role="group"]').attributes('tabindex')).toBeUndefined()
+    expect(wrapper.find('fieldset').attributes('tabindex')).toBeUndefined()
     await wrapper.get('[data-testid="scope-instance"]').trigger('click')
     expect(wrapper.emitted('update:modelValue')).toEqual([['instance']])
   })

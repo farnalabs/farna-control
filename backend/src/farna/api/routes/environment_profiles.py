@@ -30,6 +30,11 @@ from farna.api.team_scope import (
 )
 from farna.auth.dependencies import get_current_tenant_user
 from farna.auth.jwt import TenantPrincipal
+from farna.core.air_gap import (
+    air_gap_provider_type_filter,
+    is_air_gap_mode_enabled,
+    provider_type_is_air_gap_capable,
+)
 from farna.core.audit_coverage import audited
 from farna.core.runtime_provider import (
     ProviderNotConfiguredError,
@@ -215,7 +220,17 @@ async def list_profiles(
         async with session.begin():
             await set_rls_org(session, principal.organisation_id)
             await set_rls_user_context(session, principal.account_id, principal.org_role)
-            result = await list_environment_profiles(session, org_id=principal.organisation_id, page=page, page_size=page_size)
+            # FAR-1784: when air-gap mode is on, only in-perimeter substrates are
+            # listed. The allowlist rides the CRUD query (before pagination) so
+            # ``total`` and the page agree; ``None`` off-mode leaves the listing
+            # byte-identical to before.
+            result = await list_environment_profiles(
+                session,
+                org_id=principal.organisation_id,
+                page=page,
+                page_size=page_size,
+                provider_types=air_gap_provider_type_filter(),
+            )
     except ProgrammingError:
         _log.exception(_CODE_ENVIRONMENT_PROFILES_LIST_PROFILES)
         raise HTTPException(
@@ -779,6 +794,39 @@ async def _close_runtime_hub(hub: RuntimeProviderHub | None) -> None:
         _log.warning("Failed to close runtime provider hub after sandbox test", exc_info=True)
 
 
+def _air_gap_refusal_event(profile: EnvironmentProfile) -> str | None:
+    """The SSE 'failed' event when air-gap mode rejects the profile's substrate.
+
+    FAR-1784: a stored or freshly created E2B profile must not be able to
+    provision an off-perimeter sandbox while air-gap mode is on. The profile
+    LISTING already hides non-capable substrates, but that is a convenience,
+    not a control — a profile can still be fetched by id (or created and
+    tested in the same request). This checks the capability at dispatch time,
+    BEFORE the hub is built or a provider resolved, so no sandbox is ever
+    created. OFF mode returns ``None`` and the stream is byte-identical to the
+    pre-FAR-1784 behaviour.
+
+    The message mirrors the pipeline dispatch boundary's refusal
+    (``AirGapSubstrateRefusedError``) — naming the provider type and the
+    in-perimeter remediation — so operators see one refusal vocabulary on both
+    surfaces.
+    """
+    if not is_air_gap_mode_enabled():
+        return None
+    provider_type = (profile.provider_type or "").strip().lower()
+    if provider_type_is_air_gap_capable(provider_type):
+        return None
+    # Message deliberately mirrors the dispatch-boundary refusal
+    # (``farna.core.bundled_runner.runner_dispatch.AirGapSubstrateRefusedError``)
+    # so operators see one refusal vocabulary. It is built here rather than by
+    # importing that class because the API layer must not transitively import
+    # the pipeline engine (import-linter: "API layer uses pipeline_engine, not
+    # LangGraph directly"): ``runner_dispatch`` imports ``node_runner``, which
+    # imports LangGraph.
+    message = f"Air-gap mode is enabled, but the environment profile's provider type '{provider_type}' is not air-gap capable: it creates a sandbox outside the network perimeter. Use an in-perimeter provider (runner_docker or kubernetes), or turn air-gap mode off."
+    return _sse_event("failed", message)
+
+
 async def _sandbox_test_stream(profile: EnvironmentProfile) -> AsyncIterator[str]:
     """Stream sandbox lifecycle events as SSE."""
     provider_ref: str | None = None
@@ -787,6 +835,16 @@ async def _sandbox_test_stream(profile: EnvironmentProfile) -> AsyncIterator[str
 
     try:
         yield _sse_event("provisioning", "Creating sandbox...")
+
+        # FAR-1784: refuse an off-perimeter substrate (e.g. e2b) BEFORE the hub
+        # is built or a provider resolved, so no sandbox is created under
+        # air-gap mode. Follows the unconfigured-provider pattern below: a
+        # 'failed' event then return; OFF mode falls through unchanged.
+        air_gap_failure = _air_gap_refusal_event(profile)
+        if air_gap_failure is not None:
+            yield air_gap_failure
+            return
+
         await asyncio.sleep(0.5)
 
         hub = _get_hub()

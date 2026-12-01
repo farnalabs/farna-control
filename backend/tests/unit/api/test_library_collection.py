@@ -1519,6 +1519,8 @@ class TestInstallCollectionService:
             "schemas": {},
             "agents": {},
             "pipeline_id": None,
+            # FAR-2931: install-time trigger provenance snapshot.
+            "trigger_ids": [],
             "warnings": [],
             # FAR-759: install-time upgrade snapshot.
             "pins": [{"slug": "my-schema", "version": "1.0", "primitive_type": "schema"}],
@@ -2319,7 +2321,7 @@ class TestAllNewBundlesExist:
             assert coll.status == "published", f"Collection '{slug}' is not published"
 
     def test_all_collections_have_expected_tags(self) -> None:
-        from farna.core.library_service._seed_data import _BUILTIN_BY_SLUG
+        from farna.core.library_service._seed_data import _BUILTIN_BY_SLUG, NO_QUALITY_EVAL_TAG
 
         expected_tags = {
             "prompt-to-pr": {"library_collection", "code-generation", "pr", "github", "sandbox"},
@@ -2331,7 +2333,8 @@ class TestAllNewBundlesExist:
         }
         for slug, expected in expected_tags.items():
             coll = _BUILTIN_BY_SLUG[("library_collection", slug)]
-            assert set(coll.tags) == expected, f"Tags mismatch for '{slug}'"
+            # FAR-2940: every entry additionally carries the no-quality-eval label.
+            assert set(coll.tags) == expected | {NO_QUALITY_EVAL_TAG}, f"Tags mismatch for '{slug}'"
 
 
 class TestAllBundlePinsResolve:

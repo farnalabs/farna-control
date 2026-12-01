@@ -64,6 +64,14 @@ BUNDLE_FORMAT_VERSION = "1"
 MANIFEST_FILENAME = "bundle.json"
 DEFAULT_SCHEMA_VERSION = "1.0"
 
+#: Single size bound for an uploaded bundle, applied to BOTH the COMPRESSED
+#: archive and the DECOMPRESSED manifest. The compressed cap alone cannot stop a
+#: zip bomb: a deflated ``bundle.json`` compresses at ~1000:1, so a small archive
+#: can expand to many gigabytes, and ``zipfile.read`` materialises the whole
+#: member in memory before the JSON parse. The decompressed check uses
+#: ``file_size`` from the central directory, so it never decompresses the bomb.
+MAX_BUNDLE_BYTES = 100 * 1024 * 1024
+
 # Suffix appended to imported names that collide with existing entities.
 _IMPORTED_SUFFIX = "(imported)"
 DEFAULT_NODE_TIMEOUT = 300
@@ -316,6 +324,8 @@ async def _fetch_and_project_edges(session: AsyncSession, pipeline_id: uuid.UUID
             "target_node_id": str(e.target_node_id),
             "edge_type": e.edge_type,
             "hitl_review_config": e.hitl_review_config,
+            "retry": e.retry,
+            "on_failure_target": e.on_failure_target,
         }
         for e in edges
     ]
@@ -925,6 +935,8 @@ async def _fetch_and_project_edges_v2(session: AsyncSession, pipeline_id: uuid.U
             "target": str(e.target_node_id),
             "edge_type": e.edge_type,
             "hitl_review_config": e.hitl_review_config,
+            "retry": e.retry,
+            "on_failure_target": e.on_failure_target,
         }
         for e in edges
     ]
@@ -1354,14 +1366,21 @@ async def get_existing_agent_names(
 
 def extract_bundle_json_from_zip(zip_bytes: bytes) -> dict[str, Any]:
     """Extract bundle.json from a .modulo.zip archive."""
-    if len(zip_bytes) > 100 * 1024 * 1024:
-        raise ValueError(f"Bundle too large: {len(zip_bytes)} bytes (max 100 MB)")
+    if len(zip_bytes) > MAX_BUNDLE_BYTES:
+        raise ValueError(f"Bundle too large: {len(zip_bytes)} bytes (max {MAX_BUNDLE_BYTES // (1024 * 1024)} MB)")
 
     try:
         with zipfile.ZipFile(io.BytesIO(zip_bytes)) as zf:
             names = zf.namelist()
             if MANIFEST_FILENAME not in names:
                 raise LookupError(f"{MANIFEST_FILENAME} not found in archive (found: {names})")
+            # Bound the EXPANDED size before reading: the compressed archive
+            # cap above cannot stop a zip bomb, and ``zf.read`` allocates the
+            # whole decompressed member. ``file_size`` is read from the
+            # central directory, so this check itself never decompresses.
+            declared_size = zf.getinfo(MANIFEST_FILENAME).file_size
+            if declared_size > MAX_BUNDLE_BYTES:
+                raise ValueError(f"Invalid bundle: {MANIFEST_FILENAME} decompresses to {declared_size} bytes (max {MAX_BUNDLE_BYTES})")
             result: dict[str, Any] = json.loads(zf.read(MANIFEST_FILENAME))
             return result
     except zipfile.BadZipFile as exc:
@@ -2491,6 +2510,8 @@ def _materialize_edges(
             edge_type=edge_type,
             condition_expression=ed.get("condition_expression"),
             hitl_review_config=ed.get("hitl_review_config"),
+            retry=ed.get("retry"),
+            on_failure_target=ed.get("on_failure_target"),
             source_port=ed.get("source_port", "out"),
             target_port=ed.get("target_port", "in"),
         )

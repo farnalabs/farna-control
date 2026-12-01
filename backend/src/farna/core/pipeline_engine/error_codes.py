@@ -479,6 +479,13 @@ ERROR_CODE_REGISTRY: dict[str, ErrorCodeSpec] = {
         # re-hits the same wall, and the measured cost was 5 x 600s idle
         # timeouts (~137 minutes) before the terminal failure. One retry keeps
         # the recovery path for a real blip and removes ~4 of those attempts.
+        #
+        # FAR-2929: TWO is the DETERMINISTIC cap. The retry policy raises it by
+        # one (to three) ONLY when the runner's raw signal shows a transient
+        # death — at least one completed agent step, and the sandbox ended well
+        # inside its node budget (a model-fallback drop / CPU throttle, not a
+        # full-budget timeout). The override lives in
+        # ``pipeline_engine.retry_policy`` and never widens any other class.
         max_attempts=2,
     ),
     "sandbox.spawn": ErrorCodeSpec(
@@ -1072,6 +1079,14 @@ LEGACY_ALIASES: dict[str, str] = {
     # cause confined to ``error_detail``. Canonicalizes to its own registered
     # code so analytics buckets it apart from genuinely unclassified failures.
     "SandboxDispatchUnboundError": _CODE_SANDBOX_DISPATCH_UNBOUND,
+    # FAR-1784: the air-gap substrate refusal is a ``SandboxDispatchUnboundError``
+    # subclass raised at dispatch by ``runner_dispatch`` when a pipeline-bound
+    # profile's substrate is not permitted in air-gap mode. The executor's
+    # generic catch publishes ``type(exc).__name__``, which is the SUBCLASS name,
+    # so without this alias an air-gap refusal bucketed as ``harness.unknown`` /
+    # "Unknown error" just as its parent did before FAR-1558. Shares the parent's
+    # canonical code so analytics sorts it with the dispatch-time refusal.
+    "AirGapSubstrateRefusedError": _CODE_SANDBOX_DISPATCH_UNBOUND,
     "executor_setup_failed": _CODE_HARNESS_EXECUTOR_FAILED,
     "executor_failed": _CODE_HARNESS_EXECUTOR_FAILED,
     "executor_heartbeat_lost": "harness.executor_heartbeat_lost",

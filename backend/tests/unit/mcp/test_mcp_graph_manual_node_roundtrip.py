@@ -7,11 +7,12 @@ must too, otherwise read -> write of an unchanged graph fails.
 
 import copy
 import uuid
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
 
-from farna.api.mcp_server import _validate_graph_update
+from farna.api.mcp_server import _serialize_edges, _validate_graph_update
 from farna.api.middleware.sensitive_mask import mask_pipeline_graph_node
 from farna.core.library_service._seed_data import _PR_TEMPLATE_NODES
 from farna.db.crud.pipeline import ManualNodeOutputSchemaError, enforce_manual_node_output_schemas
@@ -90,3 +91,57 @@ def test_schemaless_manual_node_replacing_non_manual_stored_node_rejected() -> N
 def test_schemaless_manual_node_without_stored_graph_rejected() -> None:
     with pytest.raises(ManualNodeOutputSchemaError, match="requires an output schema"):
         enforce_manual_node_output_schemas([_schemaless_manual_node()])
+
+
+def test_edge_serialisation_round_trips_every_write_field() -> None:
+    """FAR-2927: an MCP graph read must carry every edge field the write accepts.
+
+    ``get_pipeline_graph`` -> edit -> ``update_pipeline_graph`` is a full-graph
+    replace. Serialising only id/source/target/edge_type cleared a condition,
+    HITL gate or failure policy on every MCP read-edit-write, so pin the full
+    round-trip.
+    """
+    source_id = uuid.uuid4()
+    target_id = uuid.uuid4()
+    retry = {"max_attempts": 2, "backoff": 1.0, "on": ["error"]}
+    retry_edge = SimpleNamespace(
+        id=uuid.uuid4(),
+        source_node_id=source_id,
+        target_node_id=target_id,
+        edge_type="normal",
+        condition_expression=None,
+        hitl_review_config=None,
+        retry=retry,
+        on_failure_target=None,
+        source_port="out",
+        target_port="in",
+    )
+    compensation_edge = SimpleNamespace(
+        id=uuid.uuid4(),
+        source_node_id=target_id,
+        target_node_id=source_id,
+        edge_type="conditional",
+        condition_expression='status == "ok"',
+        hitl_review_config={
+            "label": "Review",
+            "description": "A human confirms the change before it ships downstream.",
+            "claim_expiry_minutes": 60,
+        },
+        retry=None,
+        on_failure_target=str(target_id),
+        source_port="out2",
+        target_port="in2",
+    )
+
+    serialized = _serialize_edges([retry_edge, compensation_edge])
+
+    assert serialized[0]["retry"] == retry
+    assert serialized[0]["source_port"] == "out"
+    assert serialized[1]["condition_expression"] == 'status == "ok"'
+    assert serialized[1]["hitl_review_config"] is not None
+    assert serialized[1]["on_failure_target"] == str(target_id)
+    assert serialized[1]["source_port"] == "out2"
+    assert serialized[1]["target_port"] == "in2"
+
+    nodes = [{"id": str(node_id), "node_type": "agent", "agent_id": str(uuid.uuid4()), "position": {"x": 0, "y": 0}} for node_id in (source_id, target_id)]
+    assert _validate_graph_update(nodes, serialized) is None

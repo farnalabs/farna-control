@@ -1,7 +1,6 @@
 {
   "frontend/src/router/index.ts": {
-    "lines": 1447,
-    "maxFunctionComplexity": 29
+    "lines": 1419
   },
   "frontend/src/views/EvalEditorView.vue": {
     "lines": 1842

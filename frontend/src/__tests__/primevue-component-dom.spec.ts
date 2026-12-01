@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from 'vitest'
+import { describe, expect, it, vi, beforeEach, afterEach } from 'vitest'
 import { mount } from '@vue/test-utils'
 import { defineComponent, h, nextTick, ref } from 'vue'
 import { writeFileSync } from 'node:fs'
@@ -75,6 +75,25 @@ const MENU_MODEL = [
 ]
 
 describe('PrimeVue component DOM signature', () => {
+  // PrimeVue's TabList schedules a bare `setTimeout(updateInkBar, 150)` in
+  // mounted() and never cancels it in beforeUnmount (primevue/tablist), and
+  // overlay components schedule their own show/position timers. Under the real
+  // clock such a timer outlives this file, fires after Vitest has torn the
+  // jsdom globals down and surfaces as an unhandled
+  // `ReferenceError: HTMLElement is not defined`, failing the job while every
+  // assertion passed. Faking only the timeout pair keeps those timers on a
+  // clock this file owns (setImmediate stays real, so `vi.waitFor` and
+  // microtask flushing keep working) and the afterEach drops whatever is still
+  // pending, so no timer can run once a test has ended.
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+  })
+
+  afterEach(() => {
+    vi.clearAllTimers()
+    vi.useRealTimers()
+  })
+
   it('button — the seven variants the app renders', () => {
     const variants = [
       { label: 'default', props: {} },

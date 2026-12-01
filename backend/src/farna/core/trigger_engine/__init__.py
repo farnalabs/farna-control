@@ -58,6 +58,7 @@ import json
 import logging
 import time
 import uuid
+from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any, NoReturn
@@ -82,11 +83,21 @@ from farna.core.run_admission import (
     evaluate_backpressure,
     has_in_flight_ci_failure_run,
 )
+from farna.core.trigger_engine.tracker_intake import (
+    TRACKER_DEDUP_TTL_SECONDS,
+    TRACKER_PROVIDERS,
+    TrackerAuthError,
+    TrackerEvent,
+    TrackerEventNotActionableError,
+    TrackerPayloadError,
+    authenticate_tracker_delivery,
+    map_tracker_event,
+)
 from farna.db.crud.pipeline_snapshot_versioning import (
     resolve_snapshot_for_channel,
 )
 from farna.db.crud.run import WorkItemRefsRequiredError, coalesce_pending_run, create_run
-from farna.db.lifecycle_refs import _RESERVED_INPUT_PAYLOAD_KEYS
+from farna.db.lifecycle_refs import _RESERVED_INPUT_PAYLOAD_KEYS, canonical_work_item_id
 from farna.db.models.connector_instance import ConnectorInstance
 from farna.db.models.run import Run
 from farna.db.models.trigger import Trigger
@@ -95,6 +106,7 @@ from farna.db.models.webhook import WebhookDedupHash, WebhookPayload
 from farna.db.rls import set_rls_execution_context
 from farna.db.settings_resolver import ensure_triggers_resumable
 from farna.db.unique_violation import is_unique_violation
+from farna.util import sanitise_log_value
 
 _log = logging.getLogger(__name__)
 
@@ -491,6 +503,11 @@ _RECOGNISED_TRIGGER_CONFIG_KEYS: frozenset[str] = frozenset(
         "event_filters",
         "rate_limit",
         "work_item_ref_paths",
+        # Tracker event intake (FAR-2960 — tracker_intake adapter)
+        "tracker_provider",
+        "tracker_actions",
+        "tracker_states",
+        "tracker_mapping",
         # Rate-limit keying (TriggerEngine._compute_rate_limit_key)
         "key_fields",
         "match_mode",
@@ -503,6 +520,8 @@ _RECOGNISED_TRIGGER_CONFIG_KEYS: frozenset[str] = frozenset(
         "poll_query",
         "condition_expression",
         "connector_instance_id",
+        # Cron work-item selector (core/trigger_engine/work_selector.py — FAR-2931)
+        "work_selector",
         # Agent-signal source matching
         "source_pipeline_id",
         "source_node_id",
@@ -936,7 +955,10 @@ class TriggerEngine:
         # and row-loading semantics; detection is never reimplemented.
         post_guardrail_payload, dedup_hash, guardrail_results = await self._run_pre_trigger_guardrail(
             session,
-            delivery,
+            org_id=delivery.org_id,
+            trigger=delivery.trigger,
+            raw_payload=delivery.raw_payload,
+            raw_body=delivery.raw_body,
             payload_hash=payload_hash,
             is_replay=False,
         )
@@ -1096,6 +1118,321 @@ class TriggerEngine:
         finally:
             await self._release_trigger_lock(session, trigger_id)
 
+    async def authenticate_tracker_event(
+        self,
+        session: AsyncSession,
+        *,
+        trigger: Trigger,
+        org_id: uuid.UUID,
+        provider: str,
+        headers: Mapping[str, str],
+        raw_body: bytes,
+    ) -> None:
+        """Authenticate a tracker delivery BEFORE parsing and the pause check.
+
+        The tracker route calls this over the raw body first (mirroring
+        ``_receive_webhook_intake``, FAR-2960 review) so that an unauthenticated
+        malformed body is never recorded as a ``parse_failed`` event, and a
+        paused-org delivery is never acked without signature verification. The
+        refusal event is recorded in the caller's transaction; the typed
+        ``TrackerIntakeError`` (auth / provider mismatch) is re-raised for the
+        route to answer after the commit.
+        """
+        await self._authenticate_tracker_or_refuse(
+            session,
+            trigger=trigger,
+            org_id=org_id,
+            provider=provider,
+            headers=headers,
+            raw_body=raw_body,
+        )
+
+    async def _authenticate_tracker_or_refuse(
+        self,
+        session: AsyncSession,
+        *,
+        trigger: Trigger,
+        org_id: uuid.UUID,
+        provider: str,
+        headers: Mapping[str, str],
+        raw_body: bytes,
+    ) -> str:
+        """Provider-match + signature auth, recording a refusal and raising on failure.
+
+        Shared by :meth:`authenticate_tracker_event` (the route's pre-parse step)
+        and :meth:`handle_tracker_event` so a provider mismatch or a bad signature
+        is recorded exactly once with the same vocabulary. Returns the configured
+        (verified) provider when the delivery authenticates.
+        """
+        cfg: dict[str, Any] = trigger.config_json or {}
+        raw_payload_hash = sha256_hex(raw_body)
+        configured_provider = str(cfg.get("tracker_provider") or "").strip().lower()
+        if configured_provider not in TRACKER_PROVIDERS:
+            reason = "trigger is not configured with a supported tracker_provider"
+            await self._log_tracker_refusal(
+                session,
+                trigger=trigger,
+                org_id=org_id,
+                payload_hash=raw_payload_hash,
+                result="event_type_not_accepted",
+                reason=reason,
+            )
+            raise TrackerEventNotActionableError(reason)
+        if configured_provider != provider.strip().lower():
+            reason = f"trigger is configured for tracker provider {configured_provider!r}, delivery arrived for {provider!r}"
+            await self._log_tracker_refusal(
+                session,
+                trigger=trigger,
+                org_id=org_id,
+                payload_hash=raw_payload_hash,
+                result="event_type_not_accepted",
+                reason=reason,
+            )
+            raise TrackerEventNotActionableError(reason)
+
+        secret = await self._resolve_webhook_hmac_secret(
+            session,
+            trigger_id=trigger.id,
+            org_id=org_id,
+            cfg=cfg,
+        )
+        try:
+            authenticate_tracker_delivery(
+                provider=configured_provider,
+                secret=secret,
+                headers=headers,
+                raw_body=raw_body,
+            )
+        except TrackerAuthError as exc:
+            # A signature / shared-secret failure is the hmac_failed refusal.
+            # The literal (not exc.validation_result) keeps the write statically
+            # auditable against TriggerEvent.VALIDATION_RESULT_VALUES; an
+            # unmapped refusal family is left to propagate rather than have a
+            # vocabulary value invented for it.
+            await self._log_tracker_refusal(
+                session,
+                trigger=trigger,
+                org_id=org_id,
+                payload_hash=raw_payload_hash,
+                result="hmac_failed",
+                reason=exc.reason,
+            )
+            raise
+        except TrackerPayloadError as exc:
+            # An unsupported-provider refusal from authenticate_tracker_delivery
+            # is a parse_failed refusal.
+            await self._log_tracker_refusal(
+                session,
+                trigger=trigger,
+                org_id=org_id,
+                payload_hash=raw_payload_hash,
+                result="parse_failed",
+                reason=exc.reason,
+            )
+            raise
+        return configured_provider
+
+    async def handle_tracker_event(
+        self,
+        session: AsyncSession,
+        *,
+        trigger_id: uuid.UUID,
+        org_id: uuid.UUID,
+        provider: str,
+        headers: Mapping[str, str],
+        raw_body: bytes,
+        raw_payload: dict[str, Any],
+        create_snapshot: Callable[[], Awaitable[Any]],
+        pre_authenticated: bool = False,
+    ) -> tuple[Run, TriggerEvent, dict[str, Any]]:
+        """Validate a tracker delivery and start a run with its ticket id (FAR-2960).
+
+        The delivery is authenticated against the trigger's shared secret, mapped
+        to a canonical ticket id + work-item ref by the tracker intake adapter
+        (``tracker_intake``), and deduplicated on the provider delivery id before
+        a run is created. Every refusal — authentication, mapping, a
+        non-actionable event, or a replayed delivery — is recorded as a
+        ``webhook`` TriggerEvent (the trigger's own type, so the event-log
+        CHECK vocabulary is unchanged) carrying the reason, then raised as a
+        typed error so the route can answer and commit the record.
+
+        When ``pre_authenticated`` is True the caller has already authenticated
+        the raw body via :meth:`authenticate_tracker_event` before parsing and the
+        pause check (FAR-2960 review); the provider/gate/secret verification is
+        then skipped here so it is not repeated.
+
+        The created run carries ``trigger_type="webhook"`` and the trigger id
+        (the trigger's ``config_json.tracker_provider`` names the provider), its
+        ``work_item_refs`` is the canonical ticket, and its ``input_payload``
+        says which provider event supplied it (``tracker_event``). The
+        ``work_item_id`` anchor is the ticket's canonical journey id, so every
+        run for the same ticket chains together.
+
+        Raises ``TrackerIntakeError`` (auth / payload / non-actionable),
+        ``DuplicateWebhookError`` (replayed delivery) and the run-admission
+        errors ``create_run`` raises. The caller must have set the RLS context and
+        catch the typed errors inside its transaction so the recorded events
+        commit with the refusal.
+        """
+        await self._acquire_trigger_lock(session, trigger_id)
+        try:
+            trigger = await self._load_trigger(session, trigger_id, org_id)
+            cfg: dict[str, Any] = trigger.config_json or {}
+            raw_payload_hash = sha256_hex(raw_body)
+
+            if pre_authenticated:
+                # The route already authenticated and provider-gated the raw
+                # body before parsing and the pause check, so provider and
+                # signature are known-good here; do not repeat the work.
+                configured_provider = provider.strip().lower()
+            else:
+                configured_provider = await self._authenticate_tracker_or_refuse(
+                    session,
+                    trigger=trigger,
+                    org_id=org_id,
+                    provider=provider,
+                    headers=headers,
+                    raw_body=raw_body,
+                )
+            try:
+                # Pre-trigger guardrail pass (FAR-214) BEFORE mapping + dedup:
+                # a block-action guardrail rejects the delivery (recorded event,
+                # raw payload stored for replay, no dedup slot consumed) and a
+                # redact-action guardrail masks the payload before it is mapped,
+                # so tracker deliveries get the same intake-edge safety as the
+                # generic webhook path (FAR-2960 review).
+                post_guardrail_payload, _, guardrail_results = await self._run_pre_trigger_guardrail(
+                    session,
+                    org_id=org_id,
+                    trigger=trigger,
+                    raw_payload=raw_payload,
+                    raw_body=raw_body,
+                    payload_hash=raw_payload_hash,
+                    is_replay=False,
+                )
+                tracker_event: TrackerEvent = map_tracker_event(
+                    provider=configured_provider,
+                    config=cfg,
+                    headers=headers,
+                    raw_body=raw_body,
+                    raw_payload=post_guardrail_payload,
+                )
+            except TrackerPayloadError as exc:
+                # The adapter refused an unparseable / ticket-less delivery ->
+                # parse_failed. The literal (not exc.validation_result) keeps the
+                # write statically auditable against VALIDATION_RESULT_VALUES;
+                # then re-raise for the route to answer after the commit.
+                await self._log_tracker_refusal(
+                    session,
+                    trigger=trigger,
+                    org_id=org_id,
+                    payload_hash=raw_payload_hash,
+                    result="parse_failed",
+                    reason=exc.reason,
+                )
+                raise
+            except TrackerEventNotActionableError as exc:
+                # The adapter refused a non-work-item event -> event_type_not_accepted.
+                await self._log_tracker_refusal(
+                    session,
+                    trigger=trigger,
+                    org_id=org_id,
+                    payload_hash=raw_payload_hash,
+                    result="event_type_not_accepted",
+                    reason=exc.reason,
+                )
+                raise
+
+            is_new = await self._try_insert_dedup(
+                session,
+                trigger_id,
+                org_id,
+                tracker_event.dedup_key,
+                ttl_seconds=TRACKER_DEDUP_TTL_SECONDS,
+            )
+            if not is_new:
+                reason = f"tracker delivery {tracker_event.delivery_id!r} was already processed"
+                await self._log_tracker_refusal(
+                    session,
+                    trigger=trigger,
+                    org_id=org_id,
+                    payload_hash=tracker_event.raw_payload_hash,
+                    result="deduplicated",
+                    reason=reason,
+                )
+                raise DuplicateWebhookError(tracker_event.dedup_key)
+
+            await self._enforce_concurrency_limit(
+                session,
+                trigger=trigger,
+                org_id=org_id,
+                dedup_hash=tracker_event.raw_payload_hash,
+                trigger_id=trigger_id,
+            )
+
+            refs = [{"kind": tracker_event.ref_kind, "ref": tracker_event.work_item_ref, "source": "derived"}]
+            work_item_id = canonical_work_item_id(org_id, tracker_event.ref_kind, tracker_event.work_item_ref)
+            # Create the snapshot only NOW — after the delivery authenticated,
+            # passed the guardrail, was not deduplicated, and cleared the
+            # concurrency cap. A refused, replayed or paused delivery never
+            # performs durable snapshot work (FAR-2960 review: the snapshot used
+            # to be created before authentication, and the refusal/duplicate
+            # transaction committed it).
+            snapshot = await create_snapshot()
+            try:
+                run = await create_run(
+                    session,
+                    org_id=org_id,
+                    pipeline_id=trigger.pipeline_id,
+                    snapshot_id=snapshot.id,
+                    trigger_type="webhook",
+                    input_payload=tracker_event.input_payload,
+                    trigger_id=trigger.id,
+                    work_item_refs=refs,
+                    work_item_id=work_item_id,
+                )
+            except WorkItemRefsRequiredError as exc:
+                # Tracker intake always supplies the ticket ref, so this is a
+                # defensive mapping rather than an expected path.
+                await self._log_tracker_refusal(
+                    session,
+                    trigger=trigger,
+                    org_id=org_id,
+                    payload_hash=tracker_event.raw_payload_hash,
+                    result="required_refs_missing",
+                    reason=str(exc),
+                )
+                raise WorkItemRefsRequiredHTTPError(trigger.pipeline_id) from exc
+
+            trigger_event = await self._log_event(
+                session,
+                trigger=trigger,
+                org_id=org_id,
+                payload_hash=tracker_event.raw_payload_hash,
+                result="accepted",
+                run_id=run.id,
+                trigger_type="webhook",
+            )
+            # Persist the pre-trigger guardrail evidence against the accepted
+            # event, mirroring the generic webhook path (FAR-214).
+            self._persist_pre_trigger_guardrail_evidence(
+                session,
+                org_id=org_id,
+                trigger_event_id=trigger_event.id,
+                guardrail_results=guardrail_results,
+            )
+            trigger.last_fired_at = datetime.now(UTC)
+            _log.info(
+                "Tracker event accepted for trigger %s (%s %s) → run %s",
+                trigger.id,
+                sanitise_log_value(configured_provider),
+                sanitise_log_value(tracker_event.provider_event_type),
+                run.id,
+            )
+            return run, trigger_event, tracker_event.input_payload
+        finally:
+            await self._release_trigger_lock(session, trigger_id)
+
     async def replay_event(
         self,
         session: AsyncSession,
@@ -1204,7 +1541,10 @@ class TriggerEngine:
             # canonical POST-guardrail hash feeds the post-guardrail events.
             post_guardrail_payload, payload_hash, guardrail_results = await self._run_pre_trigger_guardrail(
                 session,
-                delivery,
+                org_id=org_id,
+                trigger=trigger,
+                raw_payload=raw_payload,
+                raw_body=raw_body,
                 payload_hash=raw_body_hash,
                 is_replay=True,
             )
@@ -1699,6 +2039,65 @@ class TriggerEngine:
         await session.flush()
         return event
 
+    async def record_tracker_refusal(
+        self,
+        session: AsyncSession,
+        *,
+        trigger: Trigger,
+        org_id: uuid.UUID,
+        raw_body: bytes,
+        result: str,
+        reason: str,
+    ) -> TriggerEvent:
+        """Record a tracker refusal discovered at the route boundary.
+
+        The engine writes every refusal it detects in-transaction through
+        :meth:`_log_tracker_refusal`; a body that cannot even be parsed as a
+        JSON object is detected before the engine is reached, so the route
+        calls this with the raw body to persist the same ``webhook``
+        TriggerEvent (result ``parse_failed``) the engine would have written
+        (FAR-2960 review: an unparseable delivery must not be silently dropped
+        by returning the 400 before any event row is committed).
+        """
+        return await self._log_tracker_refusal(
+            session,
+            trigger=trigger,
+            org_id=org_id,
+            payload_hash=sha256_hex(raw_body),
+            result=result,
+            reason=reason,
+        )
+
+    async def _log_tracker_refusal(
+        self,
+        session: AsyncSession,
+        *,
+        trigger: Trigger,
+        org_id: uuid.UUID,
+        payload_hash: str,
+        result: str,
+        reason: str,
+    ) -> TriggerEvent:
+        """Record a refused tracker delivery as a ``webhook`` TriggerEvent.
+
+        Every tracker refusal — authentication, unparseable payload,
+        non-actionable event, or a replayed delivery — is persisted with its
+        reason so it is visible in the event log rather than dropped. The
+        ``trigger_type`` is the trigger's own channel (``webhook``), which the
+        ``ck_trigger_events_trigger_type`` CHECK vocabulary admits; provider
+        provenance is recorded on the run's ``tracker_event`` input block. The
+        ``error_detail`` column is bounded to 2000 characters by the model.
+        """
+        return await self._log_event(
+            session,
+            trigger=trigger,
+            org_id=org_id,
+            payload_hash=payload_hash,
+            result=result,
+            error_detail=reason[:2000],
+            trigger_type="webhook",
+        )
+
     async def _enforce_event_acceptance(
         self,
         session: AsyncSession,
@@ -1769,8 +2168,11 @@ class TriggerEngine:
     async def _run_pre_trigger_guardrail(
         self,
         session: AsyncSession,
-        delivery: _WebhookDelivery,
         *,
+        org_id: uuid.UUID,
+        trigger: Trigger,
+        raw_payload: dict[str, Any],
+        raw_body: bytes,
         payload_hash: str,
         is_replay: bool,
     ) -> tuple[dict[str, Any], str, list[Any]]:
@@ -1780,6 +2182,11 @@ class TriggerEngine:
         never block) records a ``guardrail_blocked`` TriggerEvent, stores the
         raw payload for replay, and raises ``GuardrailBlockedAtIntakeError``.
         The canonical POST-guardrail payload hash is the dedup key (FAR-214).
+
+        Takes the delivery primitives (not a ``_WebhookDelivery``) so the
+        tracker intake can reuse the SAME seam before mapping its event — the
+        guardrail boundary applies to every intake path, not just the generic
+        webhook (FAR-2960 review).
         """
         from farna.core.trigger_engine.pre_guardrail import (
             GuardrailBlockedAtIntakeError,
@@ -1789,23 +2196,23 @@ class TriggerEngine:
 
         outcome = await run_pre_trigger_guardrail_pass(
             session,
-            org_id=delivery.org_id,
-            pipeline_id=delivery.trigger.pipeline_id,
-            raw_payload=delivery.raw_payload,
+            org_id=org_id,
+            pipeline_id=trigger.pipeline_id,
+            raw_payload=raw_payload,
             detection_only=is_replay,
         )
         if outcome.blocked:
             block_event = await self._log_event(
                 session,
-                trigger=delivery.trigger,
-                org_id=delivery.org_id,
+                trigger=trigger,
+                org_id=org_id,
                 payload_hash=payload_hash,
                 result="guardrail_blocked",
                 error_detail=outcome.block_message[:2000],
             )
             self._persist_pre_trigger_guardrail_evidence(
                 session,
-                org_id=delivery.org_id,
+                org_id=org_id,
                 trigger_event_id=block_event.id,
                 guardrail_results=outcome.results,
             )
@@ -1815,9 +2222,9 @@ class TriggerEngine:
             await self._store_raw_payload(
                 session,
                 trigger_event_id=block_event.id,
-                raw_body=delivery.raw_body,
-                raw_payload=delivery.raw_payload,
-                org_id=delivery.org_id,
+                raw_body=raw_body,
+                raw_payload=raw_payload,
+                org_id=org_id,
             )
             raise GuardrailBlockedAtIntakeError(
                 outcome.block_message,
@@ -1827,16 +2234,16 @@ class TriggerEngine:
             _log.info(
                 "guardrails.pre_trigger replay detection evaluated=%d for trigger %s pipeline %s",
                 outcome.evaluated_count,
-                delivery.trigger.id,
-                delivery.trigger.pipeline_id,
+                trigger.id,
+                trigger.pipeline_id,
             )
         else:
             _log.info(
                 "guardrails.pre_trigger evaluated=%d redactions=%d for trigger %s pipeline %s",
                 outcome.evaluated_count,
                 len(outcome.redactions),
-                delivery.trigger.id,
-                delivery.trigger.pipeline_id,
+                trigger.id,
+                trigger.pipeline_id,
             )
         return outcome.payload, canonical_payload_hash(outcome.payload), outcome.results
 

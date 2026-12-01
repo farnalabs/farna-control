@@ -652,6 +652,25 @@ async def _run_fallback(session: AsyncMock, run: MagicMock) -> None:
     )
 
 
+def _session_with_no_metric_rows() -> AsyncMock:
+    """A session whose every ``execute`` answers "no rows" for the metric reads.
+
+    ``_fallback_finalize`` ends with the FAR-2704 terminal telemetry (pipeline
+    name lookup + pending-HITL count). A bare ``AsyncMock`` answers those with
+    ``AsyncMock`` children, i.e. never-awaited coroutines; the helpers are
+    deliberately NOT weakened for it, so the double has to answer like a real
+    empty result set: ``scalar_one_or_none -> None`` (no pipeline row) and
+    ``scalar_one -> 0`` (no pending gate).
+    """
+    result = MagicMock()
+    result.scalar_one_or_none = MagicMock(return_value=None)
+    result.scalar_one = MagicMock(return_value=0)
+    session = AsyncMock()
+    session.execute = AsyncMock(return_value=result)
+    session.flush = AsyncMock()
+    return session
+
+
 async def test_fallback_finalize_rereises_lock_abort_from_ledger_block() -> None:
     """A lock abort (40P01/55P03) raised by the fallback's ledger block must
     PROPAGATE to the ownership layer's bounded whole-tx retry — never be
@@ -685,7 +704,7 @@ async def test_fallback_finalize_swallows_non_lock_ledger_error() -> None:
     """A NON-lock ledger failure inside the never-fail fallback envelope is
     logged and swallowed (the original exception must not be resurrected)."""
     run = _make_run()
-    session = AsyncMock()
+    session = _session_with_no_metric_rows()
     ledger = AsyncMock(side_effect=RuntimeError("ledger boom"))
     with (
         patch(
