@@ -1743,12 +1743,15 @@ async def _receive_tracker_intake(
     try:
         raw_payload = await _parse_tracker_payload(request)
     except TrackerPayloadError as exc:
+        # TrackerPayloadError's fixed vocabulary value is parse_failed; the
+        # literal keeps the write statically auditable against
+        # TriggerEvent.VALIDATION_RESULT_VALUES.
         await _trigger_engine.record_tracker_refusal(
             session,
             trigger=trigger,
             org_id=org_id,
             raw_body=raw_body,
-            result=exc.validation_result,
+            result="parse_failed",
             reason=exc.reason,
         )
         state.refusal = exc

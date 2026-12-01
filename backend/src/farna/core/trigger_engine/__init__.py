@@ -86,9 +86,10 @@ from farna.core.run_admission import (
 from farna.core.trigger_engine.tracker_intake import (
     TRACKER_DEDUP_TTL_SECONDS,
     TRACKER_PROVIDERS,
+    TrackerAuthError,
     TrackerEvent,
     TrackerEventNotActionableError,
-    TrackerIntakeError,
+    TrackerPayloadError,
     authenticate_tracker_delivery,
     map_tracker_event,
 )
@@ -1202,13 +1203,30 @@ class TriggerEngine:
                 headers=headers,
                 raw_body=raw_body,
             )
-        except TrackerIntakeError as exc:
+        except TrackerAuthError as exc:
+            # A signature / shared-secret failure is the hmac_failed refusal.
+            # The literal (not exc.validation_result) keeps the write statically
+            # auditable against TriggerEvent.VALIDATION_RESULT_VALUES; an
+            # unmapped refusal family is left to propagate rather than have a
+            # vocabulary value invented for it.
             await self._log_tracker_refusal(
                 session,
                 trigger=trigger,
                 org_id=org_id,
                 payload_hash=raw_payload_hash,
-                result=exc.validation_result,
+                result="hmac_failed",
+                reason=exc.reason,
+            )
+            raise
+        except TrackerPayloadError as exc:
+            # An unsupported-provider refusal from authenticate_tracker_delivery
+            # is a parse_failed refusal.
+            await self._log_tracker_refusal(
+                session,
+                trigger=trigger,
+                org_id=org_id,
+                payload_hash=raw_payload_hash,
+                result="parse_failed",
                 reason=exc.reason,
             )
             raise
@@ -1299,16 +1317,28 @@ class TriggerEngine:
                     raw_body=raw_body,
                     raw_payload=post_guardrail_payload,
                 )
-            except TrackerIntakeError as exc:
-                # The adapter's refusal is recorded with its own vocabulary value
-                # (hmac_failed / parse_failed / event_type_not_accepted), then
-                # re-raised for the route to answer after the transaction commits.
+            except TrackerPayloadError as exc:
+                # The adapter refused an unparseable / ticket-less delivery ->
+                # parse_failed. The literal (not exc.validation_result) keeps the
+                # write statically auditable against VALIDATION_RESULT_VALUES;
+                # then re-raise for the route to answer after the commit.
                 await self._log_tracker_refusal(
                     session,
                     trigger=trigger,
                     org_id=org_id,
                     payload_hash=raw_payload_hash,
-                    result=exc.validation_result,
+                    result="parse_failed",
+                    reason=exc.reason,
+                )
+                raise
+            except TrackerEventNotActionableError as exc:
+                # The adapter refused a non-work-item event -> event_type_not_accepted.
+                await self._log_tracker_refusal(
+                    session,
+                    trigger=trigger,
+                    org_id=org_id,
+                    payload_hash=raw_payload_hash,
+                    result="event_type_not_accepted",
                     reason=exc.reason,
                 )
                 raise
