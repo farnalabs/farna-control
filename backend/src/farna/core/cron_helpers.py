@@ -89,6 +89,7 @@ from farna.core.runtime_config.telemetry_bridge import is_telemetry_enabled
 from farna.core.trigger_streak import (
     enforce_no_delivery_streaks,
 )
+from farna.db.background import apply_background_grant
 from farna.db.crud.run import CAPACITY_MARKERS
 from farna.db.models.organisation import SYSTEM_ORG_ID
 from farna.db.models.run import (
@@ -1164,16 +1165,18 @@ def compute_next_send(cron_expression: str, after: datetime | None = None) -> da
 
 
 async def _set_rls_org(session: AsyncSession, org_id: uuid.UUID) -> None:
-    """Set org-scoped RLS context for a cron/background transaction."""
-    dialect = session.get_bind().dialect.name
-    if dialect == "postgresql":
-        await session.execute(
-            text("SELECT set_config('app.organisation_id', :val, true)"),
-            {"val": str(org_id)},
-        )
-        await session.execute(text("SELECT set_config('app.execution_context', 'true', true)"))
-    else:
-        session.info["org_id"] = org_id
+    """Apply the background grant to a cron lane's already-open transaction.
+
+    Thin alias for :func:`farna.db.background.apply_background_grant`, the ONE
+    definition of the grant (org, then ``app.execution_context``, plus the
+    ``session.info`` markers the non-production ``db.rls_tripwire`` reads).
+    The cron lanes receive an open session from ``_open_factory()`` rather than
+    acquiring one, which is why this stays a session-taking helper; the name is
+    kept for its call sites and the tests that patch it. A new background lane
+    should acquire its session from ``background_session`` instead of copying
+    this.
+    """
+    await apply_background_grant(session, org_id)
 
 
 # ---------------------------------------------------------------------------

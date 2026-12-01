@@ -22,6 +22,7 @@ resolution) that fails if the enforcement is removed.
 
 import json
 import uuid
+from collections.abc import Generator
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -29,11 +30,13 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from farna.core.air_gap import AIR_GAP_MODE_KEY
 from farna.core.bundled_runner.profile import (
     TEMPLATE_CONFIG_JSON,
     is_placeholder_bundled_runner_image_ref,
 )
 from farna.core.bundled_runner.runner_dispatch import (
+    AirGapSubstrateRefusedError,
     RunnerDispatchRoute,
     SandboxDispatchTimeoutValidationError,
     SandboxDispatchUnboundError,
@@ -44,6 +47,7 @@ from farna.core.bundled_runner.runner_dispatch import (
 )
 from farna.core.pipeline_engine import node_runner
 from farna.core.pipeline_engine.node_runner import SandboxTierRefusedError
+from farna.core.runtime_config.store import RuntimeConfigStore, get_runtime_config_store
 from farna.db.crud.pipeline_snapshot import create_snapshot_from_live_graph
 from farna.util import WorkspaceNetworkValidationError
 from tests.unit.db.test_pipeline_snapshot import (
@@ -122,6 +126,23 @@ def _session_factory_returning(profile: object) -> object:
     execute() resolves the profile (same-org enforced by the query contract)."""
     cm = _SessionCM(profile)
     return lambda: cm
+
+
+@pytest.fixture
+def enable_air_gap() -> Generator[None, None, None]:
+    """Turn the FAR-1784 air-gap toggle ON for one test, then restore OFF."""
+    RuntimeConfigStore.reset()
+    get_runtime_config_store().set_override(AIR_GAP_MODE_KEY, "true")
+    yield
+    RuntimeConfigStore.reset()
+
+
+@pytest.fixture
+def disable_air_gap() -> Generator[None, None, None]:
+    """Guarantee the FAR-1784 air-gap toggle is OFF for one test (the default)."""
+    RuntimeConfigStore.reset()
+    yield
+    RuntimeConfigStore.reset()
 
 
 # ---------------------------------------------------------------------------
@@ -1084,3 +1105,150 @@ async def test_sandbox_impl_runner_docker_validates_profile_timeout_cap(monkeypa
             await node_runner._sandbox_agent_impl(state, config=config)
     finally:
         node_runner._conformance_ctx_cv.set(None)
+
+
+# ---------------------------------------------------------------------------
+# FAR-1784: air-gap substrate enforcement at the dispatch boundary
+#
+# Catalogue/listing filtering alone is not a control: a stored environment
+# profile (e2b) or a profile-less sandbox node can still dispatch. These tests
+# pin the dispatch-time refusal so air-gap mode actually enforces the boundary.
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("provider_type", "provider_fragment"),
+    [
+        pytest.param("e2b", "e2b", id="refuses-e2b-profile"),
+        pytest.param("warp_drive", "warp_drive", id="refuses-unrecognised-profile"),
+    ],
+)
+async def test_air_gap_on_refuses_non_capable_profile_at_dispatch(
+    enable_air_gap: None,
+    provider_type: str,
+    provider_fragment: str,
+) -> None:
+    """Air-gap ON refuses e2b and any unrecognised provider at route resolution.
+
+    The refusal is an ``AirGapSubstrateRefusedError`` — a
+    ``SandboxDispatchUnboundError`` subclass, so every existing dispatch-unbound
+    handler catches it — and its message names the provider and the remediation.
+    """
+    with pytest.raises(AirGapSubstrateRefusedError) as exc_info:
+        await resolve_sandbox_dispatch_route(_session_factory_returning(_profile(provider_type)), _ORG, _PROFILE_ID)
+
+    error = exc_info.value
+    # Subclass contract: existing handlers catch the dispatch-unbound family.
+    assert isinstance(error, SandboxDispatchUnboundError)
+    message = str(error)
+    assert provider_fragment in message
+    # Remediation names both in-perimeter providers and the toggle.
+    assert "runner_docker" in message
+    assert "kubernetes" in message
+    assert "air-gap" in message.lower()
+
+
+async def test_air_gap_on_allows_runner_docker_substrate(enable_air_gap: None, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Air-gap ON must NOT block an in-perimeter runner_docker profile."""
+    monkeypatch.setenv("FARNA_CONTROL_RUNNER_MACHINE_ID", "unit-test-machine")
+    monkeypatch.setenv("FARNA_CONTROL_DOCKER_HOST", "tcp://localhost:2375")
+    route = await resolve_sandbox_dispatch_route(_session_factory_returning(_profile("runner_docker")), _ORG, _PROFILE_ID)
+    try:
+        assert route.provider_type == "runner_docker"
+    finally:
+        if route.hub is not None:
+            await route.hub.aclose()
+
+
+async def test_air_gap_on_allows_kubernetes_substrate(enable_air_gap: None, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Air-gap ON must NOT block an in-perimeter kubernetes profile."""
+    monkeypatch.setenv("FARNA_CONTROL_KUBERNETES_ENABLED", "1")
+    route = await resolve_sandbox_dispatch_route(_session_factory_returning(_profile("kubernetes")), _ORG, _PROFILE_ID)
+    try:
+        assert route.provider_type == "kubernetes"
+    finally:
+        if route.hub is not None:
+            await route.hub.aclose()
+
+
+async def test_air_gap_off_e2b_route_is_unchanged(disable_air_gap: None) -> None:
+    """Air-gap OFF (the default) leaves the e2b route exactly as it was."""
+    route = await resolve_sandbox_dispatch_route(_session_factory_returning(_profile("e2b")), _ORG, _PROFILE_ID)
+    assert route.provider_type == "e2b"
+
+
+async def test_air_gap_off_unrecognised_profile_stays_generic_dispatch_unbound(disable_air_gap: None) -> None:
+    """Air-gap OFF keeps the pre-existing generic refusal for an unknown type
+    (never the air-gap error)."""
+    with pytest.raises(SandboxDispatchUnboundError, match="not dispatchable") as exc_info:
+        await resolve_sandbox_dispatch_route(_session_factory_returning(_profile("warp_drive")), _ORG, _PROFILE_ID)
+    assert not isinstance(exc_info.value, AirGapSubstrateRefusedError)
+
+
+def _bare_sandbox_config(session_factory: object, *, sandbox_timeout: int = 300) -> MagicMock:
+    """A minimal ``_SandboxNodeConfig``-shaped double for the node-level guard.
+
+    Only the attributes read BEFORE the air-gap guard need real values; a
+    MagicMock covers the rest, matching the existing ``_sandbox_agent_impl``
+    timeout test's shape.
+    """
+    config = MagicMock()
+    for name, value in {
+        "node_id": "node-1",
+        "node_def": {},
+        "sandbox_mode": "script",
+        "agent_command": [],
+        "agent_prompt_template": "",
+        "template_id": "opencode",
+        "egress_policy": None,
+        "egress_allowlist": None,
+        "resource_limits": None,
+        "read_only": False,
+        "git_credentials": False,
+        "wallclock_budget_seconds": None,
+        "output_schema_json": None,
+        "sandbox_timeout": sandbox_timeout,
+        "stall_timeout_override": None,
+        "context_files": None,
+        "enable_heartbeat": False,
+        "watch_log_path": None,
+        "stdout_percentage_delta": None,
+        "watch_globs": None,
+        "stdout_retention_mode": None,
+        "stdout_max_bytes": None,
+        "delivery_sentinel": None,
+        "single_pr_per_run": False,
+        "loop_intercept_config": None,
+        "session_factory": session_factory,
+        "single_sandbox_node": False,
+        "workspace_inputs": None,
+        "schema_id": None,
+        "schema_version": None,
+    }.items():
+        setattr(config, name, value)
+    return config
+
+
+async def test_air_gap_on_refuses_legacy_e2b_sandbox_impl_without_bound_profile(
+    enable_air_gap: None,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The PRODUCTION no-bound-profile path (session_factory present, no bound
+    profile -> the historical "none" default route) must be refused by the node
+    guard before any provider or sandbox is created."""
+    node_runner._conformance_ctx_cv.set(None)
+    monkeypatch.setattr(node_runner, "_run_conformance_gate", AsyncMock())
+    monkeypatch.setattr(node_runner, "_resolve_schema_validator_mode", AsyncMock(return_value="lenient"))
+    provision = AsyncMock()
+    monkeypatch.setattr(node_runner, "_sandbox_provision_and_materialise", provision)
+
+    config = _bare_sandbox_config(_session_factory_returning(None))
+
+    try:
+        with pytest.raises(AirGapSubstrateRefusedError) as exc_info:
+            await node_runner._sandbox_agent_impl({"_org_id": str(_ORG)}, config=config)
+    finally:
+        node_runner._conformance_ctx_cv.set(None)
+
+    assert "e2b" in str(exc_info.value)
+    provision.assert_not_awaited()

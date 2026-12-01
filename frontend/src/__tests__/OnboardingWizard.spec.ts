@@ -16,6 +16,7 @@ vi.mock('../lib/api/client', () => ({
 }))
 
 import OnboardingWizard from '../views/OnboardingWizard.vue'
+import FirstRunFastPath from '../components/onboarding/FirstRunFastPath.vue'
 import AppSelect from '../components/shared/AppSelect.vue'
 import { api } from '../lib/api/client'
 
@@ -1265,6 +1266,17 @@ describe('OnboardingWizard - first run with one credential and no connector (FAR
     const cta = wrapper.find('[data-testid="onboarding-wizard-start-first-run"]')
     expect(cta.exists()).toBe(true)
     expect(cta.text()).toContain('Run your first agent now')
+  })
+
+  it('renders the first-run fast path through the extracted FirstRunFastPath component', async () => {
+    mockApis({ modelBackends: 0 })
+    const wrapper = mountWizard()
+    await nextTick()
+
+    await wrapper.find('[data-testid="onboarding-wizard-start-first-run"]').trigger('click')
+    await nextTick()
+
+    expect(wrapper.findComponent(FirstRunFastPath).exists()).toBe(true)
   })
 
   it('only needs a model backend: it shows the add-backend affordance when none exists', async () => {

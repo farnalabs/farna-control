@@ -13,13 +13,20 @@ import subprocess
 import time
 import urllib.request
 import uuid
+from collections.abc import Generator
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
+from farna.core.air_gap import AIR_GAP_MODE_KEY
 from farna.core.artifacts.store import LocalArtifactStore
+from farna.core.bundled_runner.runner_dispatch import (
+    AirGapSubstrateRefusedError,
+    SandboxDispatchUnboundError,
+)
 from farna.core.pipeline_engine.event_broker import get_registry
 from farna.core.pipeline_engine.node_runner import (
     _E2B_SANDBOX_USD_PER_HOUR,
@@ -43,10 +50,28 @@ from farna.core.pipeline_engine.node_runner import (
     make_sandbox_agent_fn,
     resolve_env_var_refs,
 )
+from farna.core.runtime_config.store import RuntimeConfigStore, get_runtime_config_store
 from tests.unit.pipeline_engine.conftest import FakeDispatchProvider, FakeFileIOProvider, install_fake_dispatch
 
 _ORG_ID = str(uuid.UUID("11111111-2222-3333-4444-555555555555"))
 _AGENT_COMMAND = "opencode run --auto --format json < /home/user/prompt.md"
+
+
+@pytest.fixture
+def enable_air_gap() -> Generator[None, None, None]:
+    """Turn the FAR-1784 air-gap toggle ON for one test, then restore OFF."""
+    RuntimeConfigStore.reset()
+    get_runtime_config_store().set_override(AIR_GAP_MODE_KEY, "true")
+    yield
+    RuntimeConfigStore.reset()
+
+
+@pytest.fixture
+def disable_air_gap() -> Generator[None, None, None]:
+    """Guarantee the FAR-1784 air-gap toggle is OFF for one test (the default)."""
+    RuntimeConfigStore.reset()
+    yield
+    RuntimeConfigStore.reset()
 
 
 def _read_router(output_json: str, log_content: str = ""):
@@ -3655,3 +3680,151 @@ async def test_provider_commands_helper_dispatched_under_bash():
 
     assert provider.last_command == ["bash", "-c", "set -euo pipefail; echo ok"]
     assert result.exit_code == 0
+
+
+# ---------------------------------------------------------------------------
+# FAR-1784: air-gap substrate enforcement on the legacy E2B sandbox route.
+#
+# A sandbox node with no bound profile takes the legacy E2B route (the
+# provider_type-None default). When air-gap mode is on, the dispatch must be
+# refused before any sandbox is created, with the air-gap error (a
+# SandboxDispatchUnboundError subclass). Off mode is unchanged.
+# ---------------------------------------------------------------------------
+
+
+async def test_air_gap_on_refuses_legacy_e2b_sandbox_route(enable_air_gap: None) -> None:
+    """Air-gap ON refuses the legacy E2B route (no bound profile) before creation."""
+    fn = make_sandbox_agent_fn(_base_node_def())
+    create = AsyncMock(side_effect=AssertionError("no sandbox may be created under air-gap"))
+    with (
+        patch("e2b.AsyncSandbox.create", new=create),
+        pytest.raises(AirGapSubstrateRefusedError) as exc_info,
+    ):
+        await fn(_run_state())
+
+    error = exc_info.value
+    assert isinstance(error, SandboxDispatchUnboundError)
+    message = str(error)
+    assert "e2b" in message
+    assert "runner_docker" in message
+    assert "kubernetes" in message
+    create.assert_not_awaited()
+
+
+async def test_air_gap_off_keeps_legacy_e2b_sandbox_route_dispatchable(disable_air_gap: None) -> None:
+    """Air-gap OFF leaves the legacy E2B route dispatchable (guard must not fire)."""
+    fn = make_sandbox_agent_fn(_base_node_def())
+    create = AsyncMock(return_value=_make_sandbox_mock())
+    with patch("e2b.AsyncSandbox.create", new=create):
+        result = await fn(_run_state())
+
+    assert result["telemetry"]["status"] == "completed"
+    assert create.await_count >= 1
+
+
+# ---------------------------------------------------------------------------
+# FAR-1784: the air-gap guard must NOT block the in-perimeter runner_docker
+# path. The guard is scoped to the LEGACY E2B route; a bound runner_docker
+# profile resolves through the REAL ``resolve_sandbox_dispatch_route`` (which
+# admits the capable substrate) and returns into the Bundled Runner path,
+# never the refusal.
+# ---------------------------------------------------------------------------
+
+
+class _NullTx:
+    """``session.begin()`` stand-in for the route-resolution session double."""
+
+    async def __aenter__(self) -> None:
+        return None
+
+    async def __aexit__(self, *args: object) -> None:
+        return None
+
+
+class _ProfileSessionCM:
+    """``session_factory()`` async CM whose SELECT resolves a runner profile.
+
+    Satisfies the ``set_rls_*`` preamble (active transaction + generic dialect)
+    and returns the supplied profile from ``execute(...).scalar_one_or_none()``
+    — the same double shape the dispatch-route tests use.
+    """
+
+    def __init__(self, profile: object) -> None:
+        self._session = SimpleNamespace(
+            execute=AsyncMock(return_value=SimpleNamespace(scalar_one_or_none=lambda: profile)),
+            begin=lambda: _NullTx(),
+            in_transaction=lambda: True,
+            get_bind=lambda: SimpleNamespace(dialect=SimpleNamespace(name="sqlite")),
+            info={},
+        )
+
+    async def __aenter__(self) -> SimpleNamespace:
+        return self._session
+
+    async def __aexit__(self, *args: object) -> None:
+        return None
+
+
+def _runner_docker_profile(profile_id: uuid.UUID) -> SimpleNamespace:
+    """A realistic org-visible runner_docker profile (non-placeholder digest)."""
+    return SimpleNamespace(
+        id=profile_id,
+        organisation_id=uuid.UUID(_ORG_ID),
+        name="Bundled Runner (Docker)",
+        provider_type="runner_docker",
+        image_ref="farna-runner:opencode@sha256:" + "a" * 64,
+        persistence_policy="ephemeral",
+        network_policy="outbound",
+        capabilities_json=[],
+        config_json={"timeout_seconds": 1800},
+        max_node_seconds=3300,
+        visibility="org",
+        owner_team_id=None,
+    )
+
+
+async def test_air_gap_on_allows_runner_docker_substrate(enable_air_gap: None, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Air-gap ON must not refuse an in-perimeter runner_docker dispatch.
+
+    The node guard is gated on the legacy E2B route, so a bound runner_docker
+    profile must route through the REAL route resolution (air-gap capability
+    check included) and reach the Bundled Runner path — never
+    ``AirGapSubstrateRefusedError``. ``run_bundled_runner_node`` is stubbed
+    because this test is about the refusal boundary, not the bundled runner
+    internals.
+    """
+    import farna.core.pipeline_engine.node_runner as nr
+
+    # The real runner_docker route builds a hub-resolved Docker provider.
+    monkeypatch.setenv("FARNA_CONTROL_RUNNER_MACHINE_ID", "unit-test-machine")
+    monkeypatch.setenv("FARNA_CONTROL_DOCKER_HOST", "tcp://localhost:2375")
+    profile_id = uuid.uuid4()
+    profile = _runner_docker_profile(profile_id)
+
+    def _session_factory() -> _ProfileSessionCM:
+        return _ProfileSessionCM(profile)
+
+    monkeypatch.setattr(nr, "_run_conformance_gate", AsyncMock(return_value=False))
+    monkeypatch.setattr(nr, "_resolve_schema_validator_mode", AsyncMock(return_value="lenient"))
+    monkeypatch.setattr(nr, "_read_org_stdout_retention_ceiling", AsyncMock(return_value=None))
+
+    sentinel: dict[str, Any] = {"telemetry": {"status": "completed"}, "output": {"ok": True}}
+    bundled = AsyncMock(return_value=sentinel)
+    monkeypatch.setattr("farna.core.bundled_runner.runner_dispatch.run_bundled_runner_node", bundled)
+
+    # The executor freezes the bound profile id into the conformance ctx; the
+    # route seam reads it from there, not from state.
+    nr._conformance_ctx_cv.set((_session_factory, _ORG_ID, profile_id, None, None, False))
+    try:
+        fn = make_sandbox_agent_fn(_base_node_def(), session_factory=_session_factory)
+        result = await fn(_run_state())
+    finally:
+        nr._conformance_ctx_cv.set(None)
+
+    assert result is sentinel
+    bundled.assert_awaited_once()
+    # The real route carried a hub-resolved provider; dispose it as the
+    # production dispatch does (the stub took over the bundled-runner body).
+    route = bundled.await_args.args[2]
+    if route.hub is not None:
+        await route.hub.aclose()

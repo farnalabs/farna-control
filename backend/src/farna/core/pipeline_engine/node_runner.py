@@ -69,6 +69,7 @@ from typing import TYPE_CHECKING, Any, NamedTuple, NoReturn, TypeGuard, cast, ge
 import httpx
 import jinja2
 from jinja2.sandbox import SandboxedEnvironment
+from jmespath.exceptions import JMESPathError
 from langchain_core.messages import HumanMessage
 from langgraph.types import interrupt
 
@@ -6231,6 +6232,13 @@ def _hitl_review_condition_evaluate(review_id: str, condition_expr: str | None, 
         return None, None
     try:
         result = evaluate_jmespath_result(state, condition_expr)
+    except JMESPathError:
+        # Compile failures are surfaced as a plain ValueError by
+        # ``compile_jmespath`` (below). A JMESPathError reaching here is a
+        # RUNTIME error during ``search`` (e.g. a type error in a function) and
+        # must percolate as a JMESPathError node error, not be re-labelled as an
+        # invalid expression — the expression itself parsed fine.
+        raise
     except ValueError:
         _log.exception("hitl_review.invalid_condition", extra={"condition": condition_expr})
         raise ValueError(f"Invalid HITL gate condition expression: {condition_expr}") from None
@@ -14986,6 +14994,24 @@ async def _sandbox_agent_impl(  # NOSONAR S3776 - sandbox root dispatch; delegat
             # branchlessly here; the template_id fallback lives at the spec
             # build below.
             _route_image_ref = _route.image_ref_override
+
+    # FAR-1784: enforce the air-gap substrate boundary at the sandbox dispatch
+    # path. The legacy E2B route (``_resolved_provider`` is the E2B default —
+    # selected for the historical "none" default route, i.e. a sandbox node with
+    # NO bound profile, and for the session-factory-less direct-dispatch path;
+    # defensively an explicit "e2b" too) dispatches to the vendor-hosted E2B
+    # sandbox API, which is outside the perimeter. Refuse it HERE — after route
+    # resolution and before any provider or sandbox is created — while air-gap
+    # mode is on, so catalogue/listing filtering is not the only control. The
+    # toggle is read at dispatch time (not import time). A bound profile that
+    # declares e2b is already refused inside ``resolve_sandbox_dispatch_route``;
+    # a capable substrate (runner_docker / kubernetes) never reaches this raise.
+    if _is_legacy_e2b_route(_resolved_provider):
+        from farna.core.air_gap import is_air_gap_mode_enabled
+        from farna.core.bundled_runner.runner_dispatch import AirGapSubstrateRefusedError
+
+        if is_air_gap_mode_enabled():
+            raise AirGapSubstrateRefusedError(_resolved_provider)
 
     run_context: dict[str, Any] = state.get("run_context") or {}
     raw_input: Any = run_context.get("input", {})

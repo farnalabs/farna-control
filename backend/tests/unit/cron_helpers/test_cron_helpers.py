@@ -58,6 +58,7 @@ class _MockSession:
         self._results = list(results)
         self.executed: list[tuple[Any, Any]] = []
         self.added: list[object] = []
+        self.info: dict[str, Any] = {}
         self.begin_cm = _MockBegin()
         bind = MagicMock()
         bind.dialect.name = "postgresql"
@@ -68,6 +69,11 @@ class _MockSession:
 
     async def __aexit__(self, *args: object) -> bool:
         return False
+
+    def in_transaction(self) -> bool:
+        """``set_rls_*`` refuses to run outside a transaction; every call site
+        here is inside ``session.begin()``."""
+        return True
 
     def begin(self) -> _MockBegin:
         return self.begin_cm
@@ -1687,6 +1693,15 @@ class TestComputeNextFire:
 
 
 class TestSetRlsOrg:
+    """The cron lane's grant delegates to the ONE background-grant helper.
+
+    ``_set_rls_org`` used to hand-roll ``set_config``; that copy wrote the RLS
+    GUCs but no ``session.info`` markers, so the non-production RLS tripwire
+    logged a false positive on every team-scoped read in the cron lane. It now
+    aliases ``farna.db.background.apply_background_grant``; these tests pin the
+    delegated grant AND the markers the tripwire reads.
+    """
+
     @pytest.mark.asyncio
     async def test_postgres_sets_config_via_sql(self) -> None:
         session = _MockSession([])
@@ -1696,7 +1711,21 @@ class TestSetRlsOrg:
 
         stmt, params = session.executed[0]
         assert "set_config" in str(stmt)
-        assert params["val"] == str(org_id)
+        assert "app.organisation_id" in str(stmt)
+        assert str(org_id) in params.values()
+        # Org scope, then the execution-context hatch.
+        assert len(session.executed) == 2
+        assert "app.execution_context" in str(session.executed[1][0])
+
+    @pytest.mark.asyncio
+    async def test_postgres_records_the_tripwire_markers(self) -> None:
+        """The markers are what ``db.rls_tripwire`` reads (it cannot see GUCs)."""
+        session = _MockSession([])
+        org_id = uuid.uuid4()
+
+        await ch._set_rls_org(session, org_id)
+
+        assert session.info["execution_context"] is True
 
     @pytest.mark.asyncio
     async def test_non_postgres_sets_session_info(self) -> None:
@@ -1708,6 +1737,18 @@ class TestSetRlsOrg:
         await ch._set_rls_org(session, org_id)
 
         assert session.info["org_id"] == org_id
+        assert session.info["execution_context"] is True
+
+    @pytest.mark.asyncio
+    async def test_delegates_to_apply_background_grant(self) -> None:
+        """One implementation: a change there must not need a change here."""
+        session = _MockSession([])
+        org_id = uuid.uuid4()
+
+        with patch.object(ch, "apply_background_grant", new_callable=AsyncMock) as grant:
+            await ch._set_rls_org(session, org_id)
+
+        grant.assert_awaited_once_with(session, org_id)
 
 
 class TestSetOrgStatementTimeout:
@@ -3687,6 +3728,10 @@ class _F1621Session:
 
     def get_bind(self) -> MagicMock:
         return self._bind
+
+    def in_transaction(self) -> bool:
+        """``set_rls_*`` (the background grant) runs inside ``session.begin()``."""
+        return True
 
     async def __aenter__(self) -> Self:
         return self

@@ -16,6 +16,7 @@ from __future__ import annotations
 import asyncio
 import json
 import uuid
+from collections.abc import AsyncIterator
 from datetime import UTC, datetime
 
 import pytest
@@ -45,6 +46,36 @@ pytestmark = [
     pytest.mark.integration,
     pytest.mark.asyncio(loop_scope="session"),
 ]
+
+
+@pytest_asyncio.fixture(autouse=True, scope="module")
+async def _resume_claim_pipeline_headroom(
+    db_engine: AsyncEngine,
+    test_pipeline: uuid.UUID,
+) -> AsyncIterator[None]:
+    """Keep the resume-claim tests independent of their shard's composition.
+
+    ``test_pipeline`` is session-scoped and shared across the whole integration
+    process. Tests collected earlier in the same shard leave ``running`` /
+    ``claimed`` rows on it, and those rows count against its
+    ``max_concurrent_runs`` (10). ``claim_resume_run_async`` is the ONLY claim
+    that is capacity-admitted at claim time (the execute claim defers capacity
+    to the executor), so after a shard reassignment those resume-claim tests can
+    see the shared pipeline already full and match no row. They assert the
+    resume claim, not the pipeline cap, so give the shared pipeline headroom for
+    this module and restore the cap afterwards.
+    """
+    async with db_engine.connect() as conn, conn.begin():
+        await conn.execute(
+            text("UPDATE pipelines SET max_concurrent_runs = 1000 WHERE id = :id"),
+            {"id": str(test_pipeline)},
+        )
+    yield
+    async with db_engine.connect() as conn, conn.begin():
+        await conn.execute(
+            text("UPDATE pipelines SET max_concurrent_runs = 10 WHERE id = :id"),
+            {"id": str(test_pipeline)},
+        )
 
 
 async def _insert_run(
