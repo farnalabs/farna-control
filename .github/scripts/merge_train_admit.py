@@ -14,21 +14,31 @@ workflow's only merge path. It applies the collection gates to a train manifest:
                              applied in the last 60m - removing the label releases
                              the PR immediately)
 
-Admission is gated on the cheap/fast tier ONLY, never a full suite: the combined
-branch is re-validated in full by the reusable `merge-validate.yml` before
-anything merges.
+Admission is gated on the cheap/fast tier ONLY, never a full suite: the admitted
+PR is re-validated in full by the reusable `merge-validate.yml` before anything
+merges.
 
-Sizing caps, read from repo variables by the calling job:
-  TRAIN_TARGET (default 6)  desired train size (admit at most this many)
-  TRAIN_MAX    (default 8)  hard ceiling on a train
-  TRAIN_WINDOW_MINUTES (default 30)  the batching window, recorded in the
-                            manifest. Phase 1 is a single admit pass (the build
-                            proceeds immediately); the value is carried so the
-                            phase-2 multi-tick batching can time-box a train.
+One PR per run
+==============
+
+A run admits EXACTLY ONE PR: the oldest eligible approved PR (at most one, with
+no sizing knobs). The train builds that single PR onto a branch cut from `main`,
+validates the combined tree, and lands it only if `origin/main^{tree}` equals the
+validated tree.
+
+One PR per run makes attribution exact: the admitted PR is the only variable, so
+a validation failure is that PR's failure and there is nothing to bisect. The
+validated tree is the landed tree by construction, which is why the landing proof
+can be strict. Slower throughput is the accepted cost of that correctness and
+simplicity.
+
+Any further eligible PRs are reported as `waiting` (and counted in
+`deferred_count`) so the caller can chain the next run immediately, one PR at a
+time.
 
 This script never fails the run for one PR: any per-PR error skips that PR with
 a warning. It exits 0 even when nothing is admitted, so the build job can gate on
-the manifest's size.
+whether the manifest admitted a PR.
 """
 
 from __future__ import annotations
@@ -326,17 +336,36 @@ def evaluate(repo: str, pr: dict, now: dt.datetime) -> tuple[str, str]:
     return "admit", "approved and fast-tier green at head"
 
 
+def compose_manifest(
+    repo: str,
+    eligible: list[dict],
+    waiting: list[dict],
+    skipped: list[dict],
+) -> dict:
+    """Build the train manifest, admitting EXACTLY ONE PR (the oldest eligible).
+
+    ``eligible`` is in creation order (the caller sorts open PRs by
+    ``createdAt``), so ``eligible[:1]`` is the oldest eligible approved PR. Any
+    further eligible PR becomes ``waiting`` with a note that it was deferred to
+    the next run, and is counted in ``deferred_count`` so the caller can chain
+    the next run immediately. A deferred PR's original detail is preserved.
+    """
+    admitted = eligible[:1]
+    deferred = [{**record, "detail": f"eligible; waiting for the next run (one PR per run); was: {record.get('detail', '')}"} for record in eligible[1:]]
+    return {
+        "repo": repo,
+        "admitted": admitted,
+        "waiting": [*waiting, *deferred],
+        "skipped": skipped,
+        "eligible_count": len(eligible),
+        "deferred_count": len(deferred),
+    }
+
+
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--out", required=True, help="manifest JSON output path")
     parser.add_argument("--repo", default=os.environ.get("GITHUB_REPOSITORY", ""))
-    parser.add_argument("--target", type=int, default=int(os.environ.get("TRAIN_TARGET", "6")))
-    parser.add_argument("--max", type=int, default=int(os.environ.get("TRAIN_MAX", "8")))
-    parser.add_argument(
-        "--window-minutes",
-        type=int,
-        default=int(os.environ.get("TRAIN_WINDOW_MINUTES", "30")),
-    )
     args = parser.parse_args()
 
     if not args.repo:
@@ -345,10 +374,7 @@ def main() -> int:
     repo = validate_repo(args.repo)
     out_path = resolve_within(args.out, (Path.cwd(), Path(tempfile.gettempdir())))
 
-    cap = max(1, min(args.target, args.max))
     now = _utc_now()
-    opened_at = now
-    closes_at = now + dt.timedelta(minutes=args.window_minutes)
 
     try:
         prs = _gh_json(
@@ -396,24 +422,15 @@ def main() -> int:
             skipped.append(record)
             print(f"  skip   #{number} -- {detail}")
 
-    admitted = eligible[:cap]
-    manifest = {
-        "repo": repo,
-        "cap": cap,
-        "train_target": args.target,
-        "train_max": args.max,
-        "window_minutes": args.window_minutes,
-        "opened_at": opened_at.isoformat(),
-        "closes_at": closes_at.isoformat(),
-        "admitted": admitted,
-        "waiting": waiting,
-        "skipped": skipped,
-        "eligible_count": len(eligible),
-    }
+    admitted = eligible[:1]
+    manifest = compose_manifest(repo, eligible, waiting, skipped)
     with out_path.open("w", encoding="utf-8") as fh:
         json.dump(manifest, fh, indent=2)
 
-    print(f"Admitted {len(admitted)} PR(s) of {len(eligible)} eligible (cap {cap}, target {args.target}, max {args.max}, window {args.window_minutes}m); {len(waiting)} waiting, {len(skipped)} skipped.")
+    if admitted:
+        print(f"Admitted PR #{admitted[0]['number']} (oldest eligible) of {len(eligible)} eligible; {manifest['deferred_count']} deferred to the next run, {len(waiting)} waiting, {len(skipped)} skipped.")
+    else:
+        print(f"Admitted no PR of {len(eligible)} eligible; {len(waiting)} waiting, {len(skipped)} skipped.")
     return 0
 
 

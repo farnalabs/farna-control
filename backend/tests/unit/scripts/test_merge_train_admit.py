@@ -268,3 +268,50 @@ def test_cooldown_reads_the_timeline_when_the_label_is_present(monkeypatch) -> N
     dropped, note = admit.dropped_within_hour("owner/name", 7, _NOW)
     assert dropped is True
     assert "within the 1h cooldown" in note
+
+
+# --- one PR per run (FAR-2949) ------------------------------------------------
+
+
+def _record(number: int, detail: str = "approved and fast-tier green at head") -> dict:
+    return {"number": number, "title": f"PR {number}", "head_ref": f"branch-{number}", "detail": detail}
+
+
+def test_compose_manifest_admits_only_the_oldest_eligible_pr() -> None:
+    """Exactly one PR is admitted - the first (oldest) eligible one."""
+    manifest = admit.compose_manifest("owner/name", [_record(10), _record(11), _record(12)], [], [])
+
+    assert [pr["number"] for pr in manifest["admitted"]] == [10]
+    assert manifest["eligible_count"] == 3
+    assert manifest["deferred_count"] == 2
+
+
+def test_compose_manifest_reports_a_second_eligible_pr_as_waiting() -> None:
+    """A second eligible PR is deferred to the next run, not admitted or dropped."""
+    manifest = admit.compose_manifest("owner/name", [_record(10), _record(11)], [], [])
+
+    waiting_numbers = [pr["number"] for pr in manifest["waiting"]]
+    assert 11 in waiting_numbers
+    deferred = next(pr for pr in manifest["waiting"] if pr["number"] == 11)
+    assert deferred["detail"].startswith("eligible; waiting for the next run")
+    assert "one PR per run" in deferred["detail"]
+
+
+def test_compose_manifest_with_no_eligible_pr_admits_nothing() -> None:
+    """An empty admission keeps the waiting/skipped records and reports zero deferred."""
+    manifest = admit.compose_manifest("owner/name", [], [{"number": 3}], [{"number": 4}])
+
+    assert not manifest["admitted"]
+    assert manifest["deferred_count"] == 0
+    assert manifest["waiting"] == [{"number": 3}]
+    assert manifest["skipped"] == [{"number": 4}]
+
+
+def test_compose_manifest_has_no_sizing_knobs() -> None:
+    """The train target/ceiling/window knobs are gone: one PR per run, no config."""
+    manifest = admit.compose_manifest("owner/name", [_record(1)], [], [])
+
+    assert "train_target" not in manifest
+    assert "train_max" not in manifest
+    assert "window_minutes" not in manifest
+    assert "cap" not in manifest
