@@ -601,12 +601,21 @@ def _canonicalise_idn_host(host: str) -> str:
     connect host identical. ASCII hosts are returned unchanged: the IDNA codec
     is stricter than a resolver (it rejects ``_``-labels and other LDH-odd
     names that resolve fine) and an ASCII host has no mapping divergence.
+
+    The normalisation MUST be IDNA-2008, the profile ``httpx``/``httpcore``
+    uses. Python's stdlib ``str.encode("idna")`` is IDNA-2003, whose nameprep
+    disagrees with the client for valid hosts (``faß.example`` -> ``fass.example``
+    under 2003 but ``xn--fa-hia.example`` under 2008; ``ς.example`` ->
+    ``xn--4xa.example`` vs ``xn--3xa.example``). Encoding through httpx's own
+    URL parser - the code path that populates ``URL.raw_host`` and hence the
+    host httpcore passes to ``connect_tcp`` - guarantees the validated host and
+    the dialled host are one value rather than two codec-dependent spellings.
     """
     if host.isascii():
         return host
     try:
-        return host.encode("idna").decode("ascii")
-    except UnicodeError:
+        return httpx.URL(f"http://{host}").raw_host.decode("ascii")
+    except (httpx.InvalidURL, UnicodeError):
         raise ValueError("URL host cannot be normalised to an IDNA/punycode hostname") from None
 
 
