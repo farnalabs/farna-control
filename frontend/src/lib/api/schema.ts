@@ -5743,6 +5743,46 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/triggers/{trigger_id}/tracker/{provider}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Receive Tracker Event
+         * @description Receive a Linear, Jira or GitHub Issues tracker event and start a run.
+         *
+         *     The trigger is a ``webhook`` trigger whose ``config_json`` declares a
+         *     ``tracker_provider`` (``linear`` / ``jira`` / ``github``) and an
+         *     ``hmac_secret`` holding the provider's webhook signing secret (or a shared
+         *     secret for the Farna Control scheme). The provider in the path must match
+         *     the trigger's configured provider.
+         *
+         *     The event is mapped to a canonical ticket id and work-item ref, the
+         *     provider delivery id is deduplicated (a replayed delivery answers
+         *     ``duplicate`` and does not run twice), and a run is created carrying the
+         *     ticket id as its input contract plus the provider event (``tracker_event``).
+         *     An unauthenticated, unparseable or non-actionable event is refused with its
+         *     reason recorded on the trigger event log.
+         *
+         *     Optional ``config_json`` keys: ``tracker_actions`` (an actionable-action
+         *     allowlist), ``tracker_states`` (an issue-state allowlist, e.g. a "ready"
+         *     state), and ``tracker_mapping`` (per-field dotted-path overrides).
+         *
+         *     Returns 202 on accept, duplicate and paused; 400 on an unparseable or
+         *     non-actionable event; 401 on an authentication failure.
+         */
+        post: operations["receive_tracker_event_api_v1_triggers__trigger_id__tracker__provider__post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/triggers/{trigger_id}/webhook/replay/{event_id}": {
         parameters: {
             query?: never;
@@ -23964,6 +24004,20 @@ export interface components {
             /** Enabled */
             enabled: boolean;
         };
+        /**
+         * TrackerIntakeResponse
+         * @description Outcome of a tracker event intake.
+         *
+         *     ``run_id`` is set only when a run was created (``status="accepted"``). A
+         *     replayed delivery answers ``status="duplicate"`` with no run, and a paused
+         *     org answers ``status="paused"`` with no run.
+         */
+        TrackerIntakeResponse: {
+            /** Run Id */
+            run_id?: string | null;
+            /** Status */
+            status: string;
+        };
         /** TransparencyResponse */
         TransparencyResponse: {
             /** Last Successful Dump At */
@@ -37091,6 +37145,94 @@ export interface operations {
             };
             /** @description Not Found */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Too Many Requests */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Not Implemented */
+            501: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    receive_tracker_event_api_v1_triggers__trigger_id__tracker__provider__post: {
+        parameters: {
+            query?: {
+                _fresh?: boolean;
+            };
+            header?: never;
+            path: {
+                trigger_id: string;
+                provider: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TrackerIntakeResponse"];
+                };
+            };
+            /** @description Unparseable or non-actionable tracker event */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Tracker signature or secret verification failed */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Pipeline not runnable */
+            409: {
                 headers: {
                     [name: string]: unknown;
                 };

@@ -145,7 +145,15 @@ def _exemption_has_live_evidence(route: APIRoute, reason: str) -> bool:
     if "SCIM" in reason:
         return "get_scim_principal" in dependencies
     if "HMAC" in reason or "Slack" in reason or "Stripe" in reason:
-        return any(name.startswith("verify_") and "signature" in name for name in calls) or "_verify_slack_delivery" in calls or "_verify_webhook_signature" in calls or "_replay_webhook_intake" in calls or "_receive_webhook_intake" in calls
+        return (
+            any(name.startswith("verify_") and "signature" in name for name in calls)
+            or "_verify_slack_delivery" in calls
+            or "_verify_webhook_signature" in calls
+            or "_replay_webhook_intake" in calls
+            or "_receive_webhook_intake" in calls
+            or "_receive_tracker_intake" in calls
+            or "_run_tracker_intake" in calls
+        )
     if "shared-secret Bearer" in reason:
         return "_require_drain_token" in calls
     if "auth (no principal" in reason or "refresh-token auth" in reason:

@@ -154,6 +154,9 @@ EXEMPT: dict[tuple[str, str], str] = {
     ("DELETE", "/api/v1/admin/users/invitations/{invitation_id}"): "inline admin check in handler",
     # Webhooks: HMAC/shared-secret is the authorization (exempt channel).
     ("POST", "/api/v1/triggers/{trigger_id}/webhook"): "HMAC/shared-secret channel",
+    # Tracker intake (FAR-2960): provider HMAC / shared-secret is the
+    # authorization (exempt channel, mirrors the trigger webhook).
+    ("POST", "/api/v1/triggers/{trigger_id}/tracker/{provider}"): "HMAC/shared-secret channel",
     # Stripe: Stripe-Signature (HMAC-SHA256 of the raw body with the webhook
     # secret) is the authorization (exempt channel, mirrors the trigger webhook).
     ("POST", "/api/v1/webhooks/stripe"): "Stripe-Signature HMAC channel",

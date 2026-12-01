@@ -48,6 +48,7 @@ from farna.api.middleware.sensitive_mask import (
 )
 from farna.api.pagination_params import validate_page
 from farna.api.routes.runs import (
+    _org_deleted_http,
     deployment_drain_http,
     pipeline_not_runnable_http,
     triggers_paused_http,
@@ -142,6 +143,11 @@ _RECOGNISED_TRIGGER_CONFIG_KEYS: frozenset[str] = frozenset(
         "event_filters",
         "rate_limit",
         "work_item_ref_paths",
+        # Tracker event intake (FAR-2960 — tracker_intake adapter)
+        "tracker_provider",
+        "tracker_actions",
+        "tracker_states",
+        "tracker_mapping",
         # Rate-limit keying (TriggerEngine._compute_rate_limit_key)
         "key_fields",
         "match_mode",
@@ -1860,15 +1866,7 @@ async def test_trigger(
         ) from None
     except OrgDeletedError as exc:
         _log.exception(_CODE_TRIGGERS_TEST_TRIGGER)
-        if exc.deleted:
-            raise HTTPException(
-                status_code=status.HTTP_409_CONFLICT,
-                detail=f"Cannot create run: organisation {exc.org_id} is deleted",
-            ) from None
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail=f"Cannot create run: organisation {exc.org_id} not found",
-        ) from None
+        raise _org_deleted_http(exc) from None
     except PipelineNotRunnableError as exc:
         # FAR-1528: the test run is refused at the create_run choke point when
         # the target pipeline is archived/soft-deleted — 409 Conflict, never a
