@@ -120,6 +120,23 @@ class TestFailClosed:
         assert "WARNING" not in captured.err
         assert not captured.out
 
+    def test_a_write_failure_after_the_file_is_created_cleans_up_the_partial_key(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        # os.open creates the key file EXCLUSIVELY; if the write after that fails
+        # (a full/read-only disk mid-write) the half-written file must not be
+        # left behind for the next boot to adopt as a valid key. _write_new_key
+        # unlinks it and re-raises so the boot fails closed with nothing orphaned.
+        key_dir = tmp_path / "evidence"
+
+        def _raise_fsync(_fd: int) -> None:
+            raise OSError("disk full")
+
+        monkeypatch.setattr(evidence_key.os, "fsync", _raise_fsync)
+
+        key_path = key_dir / EVIDENCE_SIGNING_KEY_FILENAME
+        with pytest.raises(OSError, match="disk full"):
+            mint_for_container(key_dir)
+        assert not key_path.exists()
+
 
 class TestCliContract:
     def test_the_cli_prints_only_the_key_path_and_never_key_material(self, tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
