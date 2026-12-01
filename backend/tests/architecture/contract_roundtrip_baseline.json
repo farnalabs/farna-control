@@ -624,7 +624,6 @@
     "put /api/v1/errors/notification-rules/{rule_id}",
     "put /api/v1/evals/suites/{suite_id}/alerting",
     "put /api/v1/evals/{eval_id}",
-    "put /api/v1/evals/{eval_id}/policy-gate",
     "put /api/v1/evidence/redaction-rules",
     "put /api/v1/lifecycle-maps/{lifecycle_map_id}",
     "put /api/v1/lifecycle-maps/{lifecycle_map_id}/versions/{version_id}",

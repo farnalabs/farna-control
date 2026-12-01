@@ -58,11 +58,15 @@ __all__ = [
     "TERMINAL_STATUSES",
 ]
 
+#: Shared CHECK/index fragment prefix, so every ``status IN (...)`` predicate is
+#: built from one literal rather than three copies (S1192).
+_STATUS_IN_PREFIX = "status IN ("
+
 #: The ``ck_runs_status`` CHECK text is DERIVED from the lifecycle vocabulary —
 #: never a second hand-written literal list. A status added to the table lands
 #: in the constraint automatically; the unit test parses this constraint back
 #: and asserts it equals ``ALL_RUN_STATUSES``.
-CK_RUNS_STATUS_SQL: str = "status IN (" + ", ".join(f"'{status}'" for status in sorted(ALL_RUN_STATUSES)) + ")"
+CK_RUNS_STATUS_SQL: str = _STATUS_IN_PREFIX + ", ".join(f"'{status}'" for status in sorted(ALL_RUN_STATUSES)) + ")"
 
 if TYPE_CHECKING:
     from farna.db.models.organisation import Organisation
@@ -301,8 +305,8 @@ class Run(OrgScoped):
         Index(
             "ix_runs_workspace_drift_sweep",
             "id",
-            postgresql_where=text("status IN (" + TERMINAL_STATUS_SQL + ") AND workspace_inputs_drift_detected IS NULL"),
-            sqlite_where=text("status IN (" + TERMINAL_STATUS_SQL + ") AND workspace_inputs_drift_detected IS NULL"),
+            postgresql_where=text(_STATUS_IN_PREFIX + TERMINAL_STATUS_SQL + ") AND workspace_inputs_drift_detected IS NULL"),
+            sqlite_where=text(_STATUS_IN_PREFIX + TERMINAL_STATUS_SQL + ") AND workspace_inputs_drift_detected IS NULL"),
         ),
         # FAR-2116 — pipeline-decay alerting (core/pipeline_decay_alerts.py).
         # The sweep runs on EVERY reconcile tick (60s) and reads a 2-hour
