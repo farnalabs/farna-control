@@ -39,7 +39,15 @@
   },
   "routes": [
     { "name": "home", "path": "/", "minimum_role": "viewer" },
-    { "name": "governance", "path": "/governance", "minimum_role": "viewer" },
+    {
+      "name": "governance",
+      "path": "/governance",
+      "minimum_role": "viewer",
+      "ignore": [
+        "403 GET /api/v1/api-keys",
+        "403 GET /api/v1/mcp/oauth/clients"
+      ]
+    },
     { "name": "analytics", "path": "/analytics", "minimum_role": "viewer" },
     { "name": "library", "path": "/library", "minimum_role": "viewer" },
     { "name": "schemas", "path": "/schemas", "minimum_role": "viewer" },

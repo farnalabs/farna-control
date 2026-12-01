@@ -267,6 +267,11 @@ def test_route_ignore_patterns_are_scoped_to_read_only_false_positives() -> None
     allowed_by_route = {
         "/settings/notifications": ("/api/v1/notifications/in-app/preferences",),
         "/settings/mcp": ("/api/v1/api-keys", "/api/v1/mcp/oauth/clients"),
+        # The governance page renders the same API-key and MCP OAuth client
+        # panels, so a viewer is refused both reads there too - the page must
+        # not expose keys to a viewer. Both were recorded by the first live
+        # crawl (FAR-2707).
+        "/governance": ("/api/v1/api-keys", "/api/v1/mcp/oauth/clients"),
     }
     for route in load_config()["routes"]:
         patterns = route.get("ignore") or []
