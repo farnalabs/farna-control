@@ -161,6 +161,29 @@ describe('cross-tab auth listeners (FAR-1852)', () => {
     unsubscribe()
   })
 
+  it('does not throw when a sibling hint arrives after storage is gone', async () => {
+    // Teardown race: the async BroadcastChannel message can be delivered after
+    // a jsdom environment is destroyed, where the `localStorage` global no
+    // longer exists. Firing listeners there must be a no-op, not an unhandled
+    // TypeError that fails the whole run.
+    const auth = await loadAuth()
+    const listener = vi.fn()
+    const unsubscribe = auth.onAuthChange(listener)
+    listener.mockClear()
+
+    vi.stubGlobal('localStorage', undefined)
+
+    expect(() =>
+      new MockBroadcastChannel('modulo-auth').postMessage({
+        type: 'refresh',
+        tabId: 'sibling',
+        ts: 1,
+      }),
+    ).not.toThrow()
+    expect(listener).not.toHaveBeenCalled()
+    unsubscribe()
+  })
+
   it('ignores broadcast messages that are not refresh hints', async () => {
     const auth = await loadAuth()
     const listener = vi.fn()
