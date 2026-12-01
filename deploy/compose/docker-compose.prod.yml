@@ -237,6 +237,15 @@ services:
       # `compose down`; only `compose down -v` deletes it, which also deletes
       # the database — so snapshots are NOT a substitute for an off-host backup.
       - snapshot_data:/backups
+      # FAR-2911: the Ed25519 evidence signing key. The all-in-one entrypoint
+      # (deploy/supervisor/entrypoint.sh) mints it on first boot through the
+      # shared launcher mint and exports FARNA_CONTROL_EVIDENCE_SIGNING_KEY_FILE;
+      # supervisord passes that environment to the API (the process that signs a
+      # run's pack). A NAMED volume, image-initialised at /var/lib/farna/evidence
+      # and owned by www-data, so the mint is writable and the key survives
+      # image replacement and `compose down`. `compose down -v` deletes it and
+      # therefore rotates the key.
+      - evidence_data:/var/lib/farna/evidence
     restart: unless-stopped
 
   # Health watchdog (Gatus) - same image and config as the root
@@ -288,3 +297,5 @@ volumes:
   # Pre-upgrade snapshot volume (FAR-2667). Image-initialised so /backups is
   # owned by the container user; see the application service's volume comment.
   snapshot_data:
+  # FAR-2911: persists the evidence signing key across container recreation.
+  evidence_data:
