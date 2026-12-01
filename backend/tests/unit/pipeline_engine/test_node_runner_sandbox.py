@@ -3772,7 +3772,7 @@ def _runner_docker_profile(profile_id: uuid.UUID) -> SimpleNamespace:
         organisation_id=uuid.UUID(_ORG_ID),
         name="Bundled Runner (Docker)",
         provider_type="runner_docker",
-        image_ref="modulo-runner:opencode@sha256:" + "a" * 64,
+        image_ref="farna-runner:opencode@sha256:" + "a" * 64,
         persistence_policy="ephemeral",
         network_policy="outbound",
         capabilities_json=[],
