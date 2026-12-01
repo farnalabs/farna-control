@@ -1172,8 +1172,8 @@ const {
 })
 
 // The toggle half is driven directly by the component instance in the
-// policy-gate spec (F9), so `doToggleGate` stays a view-level binding.
-void doToggleGate
+// policy-gate spec (F9), so `doToggleGate` is exposed for it.
+defineExpose({ doToggleGate })
 
 const isTyped = computed(() => form.eval_type === 'model_judge')
 
