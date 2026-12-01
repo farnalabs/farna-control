@@ -6,9 +6,10 @@ import { expect, test } from '@playwright/test'
  * Guard the canvas visual baselines against a vacuous theme axis.
  *
  * The canvas snapshots are captured once per `(state, viewport, theme,
- * platform)`. The light and dark captures exercise different CSS (`:root` dark
- * values vs the `.light` overrides in `style.css`), so for a given
- * `(state, viewport, platform)` the two committed PNGs MUST differ. When the
+ * project, platform)`. The light and dark captures exercise different CSS
+ * (`:root` dark values vs the `.light` overrides in `style.css`), so for a
+ * given `(state, viewport, project, platform)` the two committed PNGs MUST
+ * differ. When the
  * theme was pinned from an init script the parser overwrote it, every "light"
  * capture silently rendered the dark palette, and all 32 baselines pinned the
  * same (dark) render. This spec turns that class of regression — a theme
@@ -21,9 +22,11 @@ import { expect, test } from '@playwright/test'
 
 const SNAPSHOT_DIR = join(process.cwd(), 'tests', 'e2e', 'canvas.visual.spec.ts-snapshots')
 
-// `state` contains hyphens (e.g. `six-node-types`); the viewport/theme/platform
-// suffixes are a fixed enumeration, so anchor those and let state be greedy.
-const BASELINE = /^canvas-(?<state>.+)-(?<viewport>desktop|mobile)-(?<theme>light|dark)-(?<platform>[a-z0-9]+)\.png$/
+// `state` contains hyphens (e.g. `six-node-types`); the viewport/theme/project/
+// platform suffixes are a fixed enumeration, so anchor those and let state be
+// greedy. Playwright's snapshot path template injects the project name (`smoke`
+// or `full`) and the platform (`linux`) between the theme and the extension.
+const BASELINE = /^canvas-(?<state>.+)-(?<viewport>desktop|mobile)-(?<theme>light|dark)-(?<project>smoke|full)-(?<platform>[a-z0-9]+)\.png$/
 
 interface BaselinePair {
   key: string
@@ -37,8 +40,8 @@ function collectPairs(): BaselinePair[] {
   for (const file of files) {
     const match = BASELINE.exec(file)
     if (!match?.groups) continue
-    const { state, viewport, theme, platform } = match.groups
-    const key = `${state}-${viewport}-${platform}`
+    const { state, viewport, theme, project, platform } = match.groups
+    const key = `${state}-${viewport}-${project}-${platform}`
     const entry = grouped.get(key) ?? {}
     entry[theme as 'light' | 'dark'] = file
     grouped.set(key, entry)
