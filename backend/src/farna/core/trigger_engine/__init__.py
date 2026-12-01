@@ -1437,6 +1437,7 @@ class TriggerEngine:
         self,
         session: AsyncSession,
         *,
+        trigger_id: uuid.UUID,
         event_id: uuid.UUID,
         org_id: uuid.UUID,
         snapshot_id: uuid.UUID,
@@ -1444,11 +1445,23 @@ class TriggerEngine:
         """Re-fire a webhook run from a previous TriggerEvent log entry.
 
         Loads the original raw payload and re-runs the webhook pipeline.
+
+        ``trigger_id`` is the trigger named by the replay route
+        (``POST /triggers/{trigger_id}/webhook/replay/{event_id}``) and is the
+        authority the caller was authenticated against — its HMAC secret for an
+        unauthenticated replay, its pipeline's run-start team gate for an
+        authenticated one. The event MUST belong to that trigger: the run is
+        created on the event's trigger pipeline while ``snapshot_id`` is the
+        PATH trigger's snapshot, so replaying another trigger's event would
+        execute mismatched work (a run on pipeline B from pipeline A's
+        snapshot) and bypass B's team gate. A mismatched event is refused with
+        the SAME ``ReplayNotFoundError`` as a missing one.
         """
         result = await session.execute(
             select(TriggerEvent).where(
                 TriggerEvent.id == event_id,
                 TriggerEvent.organisation_id == org_id,
+                TriggerEvent.trigger_id == trigger_id,
                 TriggerEvent.trigger_type == "webhook",
                 # Replayable outcomes: the original accepted delivery, plus a
                 # delivery that was refused as BUSY (recorded post-unwind by
@@ -1460,6 +1473,10 @@ class TriggerEngine:
         )
         event = result.scalar_one_or_none()
         if event is None:
+            raise ReplayNotFoundError(event_id)
+        # Belt-and-braces against a session/driver that ignores the predicate:
+        # never proceed with an event bound to a different trigger.
+        if event.trigger_id != trigger_id:
             raise ReplayNotFoundError(event_id)
 
         # Load trigger with advisory lock

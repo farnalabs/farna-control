@@ -667,6 +667,11 @@ async def _replay_paused_path(
         select(TriggerEvent).where(
             TriggerEvent.id == event_id,
             TriggerEvent.organisation_id == org_id,
+            # Bind the source event to the trigger in the path: the paused
+            # event is written against ``trigger.id``, so a mismatched event
+            # must not donate its payload hash to another trigger's log. A
+            # mismatch is the same 404 as a missing event.
+            TriggerEvent.trigger_id == trigger.id,
         )
     )
     orig = orig_result.scalar_one_or_none()
@@ -1018,6 +1023,7 @@ async def _replay_webhook_intake(
 
         state.run, _, _input_payload = await _trigger_engine.replay_event(
             session,
+            trigger_id=trigger_id,
             event_id=event_id,
             org_id=org_id,
             snapshot_id=snapshot.id,

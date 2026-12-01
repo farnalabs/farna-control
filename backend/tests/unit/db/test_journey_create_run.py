@@ -552,6 +552,7 @@ class TestVariantAndReplayWiring:
         engine = TriggerEngine()
         _, _, _ = await engine.replay_event(
             _ReplaySession(),  # type: ignore[arg-type]
+            trigger_id=trigger_id,
             event_id=event_id,
             org_id=_ORG,
             snapshot_id=_SNAPSHOT,

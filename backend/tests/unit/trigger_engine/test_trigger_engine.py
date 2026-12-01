@@ -1984,6 +1984,7 @@ async def test_replay_event_success() -> None:
     with patch("farna.core.trigger_engine.create_run", return_value=run_mock):
         run, te, input_payload = await TriggerEngine().replay_event(
             session,
+            trigger_id=event.trigger_id,
             event_id=event.id,
             org_id=_ORG,
             snapshot_id=_SNAP,
@@ -1995,11 +1996,45 @@ async def test_replay_event_success() -> None:
     assert any(getattr(c[0][0], "validation_result", None) == "accepted" for c in session.add.call_args_list)
 
 
+async def test_replay_event_refuses_event_of_another_trigger() -> None:
+    """A replay may only re-fire an event of the trigger it was authorised for.
+
+    The replay route's authority is the ``{trigger_id}`` in the path (its HMAC
+    secret for an unauthenticated replay, its pipeline's team gate for a
+    signed-in one), but ``replay_event`` loads the event's OWN trigger and
+    creates the run on that pipeline with the PATH trigger's snapshot. An event
+    bound to a different trigger must be the same 404 as a missing event, and no
+    run may be created.
+    """
+    event_trigger = _make_trigger()
+    event = MagicMock()
+    event.id = uuid.uuid4()
+    event.trigger_id = event_trigger.id
+    subject_trigger_id = uuid.uuid4()  # the path trigger, different from the event's
+    session = _make_replay_session(
+        event=event,
+        trigger=event_trigger,
+        stored_payload=_make_stored_payload(),
+    )
+
+    with patch("farna.core.trigger_engine.create_run") as mock_create, pytest.raises(ReplayNotFoundError):
+        await TriggerEngine().replay_event(
+            session,
+            trigger_id=subject_trigger_id,
+            event_id=event.id,
+            org_id=_ORG,
+            snapshot_id=_SNAP,
+        )
+
+    mock_create.assert_not_called()
+
+
 async def test_replay_event_event_not_found() -> None:
     session = _make_replay_session(event=None, trigger=_make_trigger())
     with pytest.raises(ReplayNotFoundError):
         await TriggerEngine().replay_event(
             session,
+            trigger_id=uuid.uuid4(),
             event_id=uuid.uuid4(),
             org_id=_ORG,
             snapshot_id=_SNAP,
@@ -2014,6 +2049,7 @@ async def test_replay_event_trigger_not_found() -> None:
     with pytest.raises(TriggerNotFoundError):
         await TriggerEngine().replay_event(
             session,
+            trigger_id=event.trigger_id,
             event_id=event.id,
             org_id=_ORG,
             snapshot_id=_SNAP,
@@ -2029,6 +2065,7 @@ async def test_replay_event_trigger_inactive() -> None:
     with pytest.raises(TriggerInactiveError):
         await TriggerEngine().replay_event(
             session,
+            trigger_id=event.trigger_id,
             event_id=event.id,
             org_id=_ORG,
             snapshot_id=_SNAP,
@@ -2044,6 +2081,7 @@ async def test_replay_event_stored_payload_missing() -> None:
     with pytest.raises(ReplayNotFoundError):
         await TriggerEngine().replay_event(
             session,
+            trigger_id=event.trigger_id,
             event_id=event.id,
             org_id=_ORG,
             snapshot_id=_SNAP,
@@ -2059,6 +2097,7 @@ async def test_replay_event_busy_lock_not_acquired() -> None:
     with pytest.raises(TriggerBusyError):
         await TriggerEngine().replay_event(
             session,
+            trigger_id=event.trigger_id,
             event_id=event.id,
             org_id=_ORG,
             snapshot_id=_SNAP,
@@ -2079,6 +2118,7 @@ async def test_replay_event_concurrency_limit() -> None:
     with pytest.raises(ConcurrentRunLimitError):
         await TriggerEngine().replay_event(
             session,
+            trigger_id=event.trigger_id,
             event_id=event.id,
             org_id=_ORG,
             snapshot_id=_SNAP,
@@ -2099,6 +2139,7 @@ async def test_replay_event_event_type_not_accepted() -> None:
     with pytest.raises(EventNotAcceptedError, match="none of the accepted event types"):
         await TriggerEngine().replay_event(
             session,
+            trigger_id=event.trigger_id,
             event_id=event.id,
             org_id=_ORG,
             snapshot_id=_SNAP,
@@ -2123,6 +2164,7 @@ async def test_replay_event_value_filter_not_accepted() -> None:
     ):
         await TriggerEngine().replay_event(
             session,
+            trigger_id=event.trigger_id,
             event_id=event.id,
             org_id=_ORG,
             snapshot_id=_SNAP,
@@ -2149,6 +2191,7 @@ async def test_replay_event_accepted_event_present_passes() -> None:
     with patch("farna.core.trigger_engine.create_run", return_value=run_mock):
         run, te, input_payload = await TriggerEngine().replay_event(
             session,
+            trigger_id=event.trigger_id,
             event_id=event.id,
             org_id=_ORG,
             snapshot_id=_SNAP,
@@ -2175,6 +2218,7 @@ async def test_replay_event_rate_limit_exceeded() -> None:
     with pytest.raises(PipelineRateLimitError):
         await TriggerEngine().replay_event(
             session,
+            trigger_id=event.trigger_id,
             event_id=event.id,
             org_id=_ORG,
             snapshot_id=_SNAP,
@@ -2199,6 +2243,7 @@ async def test_replay_event_rate_limit_from_trigger_config() -> None:
     with pytest.raises(PipelineRateLimitError):
         await TriggerEngine().replay_event(
             session,
+            trigger_id=event.trigger_id,
             event_id=event.id,
             org_id=_ORG,
             snapshot_id=_SNAP,
@@ -2226,6 +2271,7 @@ async def test_replay_event_pipeline_not_found_skips_rate_limit() -> None:
     with patch("farna.core.trigger_engine.create_run", return_value=run_mock) as mock_create:
         run, te, _ = await TriggerEngine().replay_event(
             session,
+            trigger_id=event.trigger_id,
             event_id=event.id,
             org_id=_ORG,
             snapshot_id=_SNAP,
@@ -2263,6 +2309,7 @@ async def test_replay_event_rate_limit_not_exceeded_passes() -> None:
     with patch("farna.core.trigger_engine.create_run", return_value=run_mock) as mock_create:
         run, te, _ = await TriggerEngine().replay_event(
             session,
+            trigger_id=event.trigger_id,
             event_id=event.id,
             org_id=_ORG,
             snapshot_id=_SNAP,
@@ -2294,6 +2341,7 @@ async def test_replay_event_paused_org_raises() -> None:
     ):
         await TriggerEngine().replay_event(
             session,
+            trigger_id=event.trigger_id,
             event_id=event.id,
             org_id=_ORG,
             snapshot_id=_SNAP,
