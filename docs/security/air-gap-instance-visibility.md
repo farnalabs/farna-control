@@ -11,12 +11,20 @@ before the mode was turned on. It is the policy behind the readiness report at
 
 ## Policy
 
-Existing configured instances are **retained and remain visible**. They are
-never hidden from their own listings and they are never deleted by turning the
-mode on.
+Existing configured instances are **retained and are never deleted** by turning
+the mode on. Their **use is blocked while air-gap mode is ON**: turning the mode
+off restores the previous behaviour without recreating anything.
 
-The policy is that their **use is blocked while air-gap mode is ON**. Turning
-the mode off restores the previous behaviour without recreating anything.
+Visibility is per class, and the difference is deliberate:
+
+- **Connector instances and model backends** stay visible in their own
+  listings. The mode filters only the creation catalogues, so a stored record
+  still lists and still resolves; only its use is refused.
+- **Environment profiles** are retained and undeleted but are **omitted from
+  `GET /api/v1/environment-profiles` while the mode is ON** — that listing
+  offers an execution substrate, and an off-perimeter substrate cannot be
+  offered under the mode. A filtered-out profile reappears unchanged when the
+  mode is OFF.
 
 Reporting is factual in both modes. The readiness response reports how many
 configured instances are incompatible with air-gap mode whether the mode is ON
@@ -49,7 +57,9 @@ turned off.
 
 So the mode is a **forward-looking control**, not a retroactive cleanup:
 
-- list and detail reads keep resolving the stored record;
+- connector-instance and model-backend list and detail reads keep resolving the
+  stored record; an environment profile still resolves by id and in detail, but
+  its listing omits it while the mode is ON;
 - past runs keep resolving the connector, backend and profile they used;
 - audit evidence is not invalidated;
 - turning the mode off leaves the records unchanged.
@@ -66,8 +76,9 @@ resolved for use, for all three classes:
 - **Environment profiles**: a profile whose substrate is not in-perimeter is
   refused at sandbox dispatch, before a provider is resolved or a sandbox is
   created. The pipeline dispatch boundary and the environment-profile sandbox
-  test both refuse it with the same message, naming the offending provider type
-  and the in-perimeter alternatives.
+  test both refuse it, naming the offending provider type and the in-perimeter
+  alternatives; the two surfaces word the refusal slightly differently, but keep
+  the same vocabulary.
 - **Connector instances**: resolving a retained connector whose type is not
   in-perimeter (`ConnectorHub.get`) refuses it before it is returned. The run
   fails with a clear node error that names the connector, its type and the
@@ -78,8 +89,11 @@ resolved for use, for all three classes:
   way. The refusal is a typed backend-unavailable error, so the model/agent
   path reports a clear failure rather than an uncaught server error.
 
-In every case the record is still retained and visible. The code catalogue
-surfaces remain filtered as well, so the retained cloud types and providers are
+In every case the record is still retained and never deleted: connector
+instances and model backends stay listed, while an incompatible environment
+profile is omitted from its listing but still resolves by id and reappears when
+the mode is OFF. The code catalogue surfaces remain filtered as well, so the
+retained cloud types and providers are
 not offered when new configuration is created, and an integration primitive
 that needs a non-in-perimeter connector type is refused on library import.
 

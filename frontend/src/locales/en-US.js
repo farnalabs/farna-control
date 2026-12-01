@@ -3769,7 +3769,7 @@ export default {
       "runtime_config_note": "Air-gap mode is an instance setting controlled by FARNA_CONTROL_AIR_GAP_MODE. A system administrator sets it on the Runtime Config page.",
       "read_only_note": "This view is read-only. The entries above are the curated ids this instance can offer in-perimeter, not the connector instances or model backends already configured. Stored connector instances and model backends are never listed or changed here.",
       "incompatible_title": "Configured instances that cannot run air-gapped",
-      "incompatible_policy": "The instances counted here stay visible for audit and are not deleted. Their use is blocked while air-gap mode is on; turning the mode off leaves these records unchanged.",
+      "incompatible_policy": "The instances counted here are not deleted. Connector instances and model backends stay visible for audit; an incompatible environment profile is omitted from its listing while the mode is on but reappears unchanged when it is off. The use of every counted instance is blocked while air-gap mode is on.",
       "incompatible_connectors": "Connector instances",
       "incompatible_model_backends": "Model backends",
       "incompatible_environment_profiles": "Environment profiles",

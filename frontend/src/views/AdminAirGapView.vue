@@ -51,12 +51,14 @@
       </DataCard>
 
       <!-- FAR-2978: existing configured instances whose type cannot run
-           air-gapped. They are counted, never hidden or deleted, so audit and
-           history keep resolving them; only their USE is blocked while the mode
-           is on. This section reports aggregate counts only — never instance
-           ids, names or configuration. Semantic ids (not data-testids) keep the
-           surface out of the product-map element inventory, which this change
-           deliberately leaves unchanged. -->
+           air-gapped. They are counted and never deleted; connector instances
+           and model backends stay listed, while an incompatible environment
+           profile is omitted from its listing but still resolves by id. Only
+           their USE is blocked while the mode is on. This section reports
+           aggregate counts only — never instance ids, names or configuration.
+           Semantic ids (not data-testids) keep the surface out of the
+           product-map element inventory, which this change deliberately leaves
+           unchanged. -->
       <section
         id="air-gap-incompatible-section"
         class="mt-6"
