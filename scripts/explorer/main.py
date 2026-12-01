@@ -279,7 +279,7 @@ def _prepare_summary(
     rejected_count: int,
     cap: int,
 ) -> dict[str, Any]:
-    summary = triage.build_summary(records, update, run_meta, rejected_count=rejected_count, store=store)
+    summary = triage.build_summary(records, update, run_meta, rejected_count=rejected_count, store=store, issue_body_cap=cap)
     summary["issue_body"] = triage.render_issue_body(summary, cap=cap)
     summary["issue_title"] = _issue_title(str(run_meta["issue_prefix"]), summary)
     return summary

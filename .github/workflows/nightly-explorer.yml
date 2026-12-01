@@ -11,9 +11,13 @@
 #
 # Hard limits
 # -----------
-# * The explorer never performs a write action. The crawler asks safety.py for a
+# * The explorer performs no write of its own. The crawler asks safety.py for a
 #   plan per page and clicks ONLY the plan's `click` entries; denied controls are
-#   recorded as skipped and never touched.
+#   recorded as skipped and never touched. The single non-GET exception is the
+#   app's own save of the signed-in viewer's UI preference
+#   (`PUT /api/v1/me/settings`, the one pair declared under
+#   `guard.allowed_write_paths`); it can update that viewer's preference row and
+#   nothing else, and every other non-GET is aborted and fails the run.
 # * It never spends sandbox or model budget in the target app: no run is
 #   triggered, no assistant is invoked, no model is called.
 # * No `pull_request` trigger. This workflow only runs on the nightly cron and

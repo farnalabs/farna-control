@@ -4,7 +4,8 @@ The nightly explorer walks the live product as a dedicated **read-only**
 account and turns whatever it sees into evidence. It performs no write of its
 own: the only non-`GET`/`HEAD`/`OPTIONS` requests it lets through are the auth
 calls it needs to sign in and the app's own save of the signed-in user's UI
-preference (described below). It never spends sandbox or model budget in the
+preference (described below) - a write that can update that viewer's own
+preference row and nothing else. It never spends sandbox or model budget in the
 target app: no run is triggered, no assistant is invoked, no model is called.
 
 The workflow is `.github/workflows/nightly-explorer.yml`. It runs at 03:30 UTC
@@ -97,10 +98,11 @@ widen the one declared write into anything else:
    org-slug `/api/v1/auth/org-login/` endpoint) passes, and so does exactly one
    other non-safe request: the **exact** `PUT /api/v1/me/settings` declared
    under `guard.allowed_write_paths`. That one is the signed-in user's own UI
-   preference, which the app saves on route load: it is not org data, not
-   another user's, and it creates or changes no resource - but without the
-   exemption the guard aborts it and no page can be crawled. The exemption is
-   matched on **both** halves: `POST /api/v1/me/settings` and
+   preference, which the app saves on route load: it is not org data and not
+   another user's, and the only row it can touch is the signed-in viewer's own
+   preference - it creates no resource and cannot reach any other record - but
+   without the exemption the guard aborts it and no page can be crawled. The
+   exemption is matched on **both** halves: `POST /api/v1/me/settings` and
    `PUT /api/v1/runs/x` are still aborted, and a malformed entry (unknown
    method, relative path, wildcard or dot-segment) fails the run when the config
    is loaded. Every allowed instance is recorded as an `ok` record named

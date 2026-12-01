@@ -3,7 +3,9 @@
 The summary is the only thing the nightly job needs to read: it answers "what
 is new", "what keeps recurring" and "how much of this store is noise". The
 issue body is derived from the summary and is capped at the top
-``MAX_NEW_FINDINGS`` new findings so one bad night cannot open a wall of text.
+``MAX_NEW_FINDINGS`` new findings by default - ``--max-issue-findings`` /
+``triage.top_n_new_findings`` may lower or raise it, and the summary's
+``issue_body_cap`` records the cap actually used.
 
 Two honesty rules matter here:
 
@@ -74,8 +76,15 @@ def build_summary(  # NOSONAR python:S3776 - single fold over the run's records;
     *,
     rejected_count: int = 0,
     store: Mapping[str, Any] | None = None,
+    issue_body_cap: int = MAX_NEW_FINDINGS,
 ) -> dict[str, Any]:
-    """Build the run summary from this run's valid records and the store delta."""
+    """Build the run summary from this run's valid records and the store delta.
+
+    ``issue_body_cap`` is the cap the caller will render the issue body with
+    (``--max-issue-findings`` / ``triage.top_n_new_findings``); the summary
+    records THAT value, so ``summary.json`` never claims a cap the body was not
+    rendered with.
+    """
 
     routes: list[str] = []
     for record in records:
@@ -128,7 +137,7 @@ def build_summary(  # NOSONAR python:S3776 - single fold over the run's records;
         "triaged_findings": triage["triaged"],
         "false_positive_rate": evidence.false_positive_rate(findings_store),
         "has_new": bool(new_findings),
-        "issue_body_cap": MAX_NEW_FINDINGS,
+        "issue_body_cap": max(0, int(issue_body_cap)),
     }
 
 

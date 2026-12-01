@@ -25,10 +25,12 @@
  *    signed-in user's own UI preference, which the app saves on route load.
  *    Every other non-GET stays aborted, and the declared write is matched on
  *    BOTH halves (a `POST` on that path and a `PUT` elsewhere are both
- *    blocked). A mutation-shaped GET (admin API, SSO initiation, a destructive
- *    path segment) is aborted too, unless the path is an EXACT entry of the
- *    declared GET allowlist (a public read such as `/api/v1/admin/tiers` that
- *    the login page performs before authentication). Each abort is an error
+ *    blocked), on the target origin: a request to another host inherits no
+ *    exemption whatever its pathname says. A mutation-shaped GET (admin API,
+ *    SSO initiation, a destructive path segment) is aborted too, unless the
+ *    path is an EXACT entry of the declared GET allowlist (a public read such
+ *    as `/api/v1/admin/tiers` that the login page performs before
+ *    authentication). Each abort is an error
  *    record and fails the run. Service workers are blocked and WebSockets are
  *    denied; both fail closed, so a Playwright that cannot enforce either
  *    refuses to crawl instead of crawling without the guarantee.
@@ -1270,7 +1272,11 @@ async function assertLocation(page, ctx, { expectedPath, allowedPaths, route, ac
       network: `navigation: ${path} hit the denied marker ${marker}`,
     })
   }
-  if (normalisePath(path) === '/login' || path.includes('/login')) {
+  // Exact `/login`, or a `/login/` descendant (the multi-org `login/<slug>`
+  // step). Never a substring: `/settings/login-history` is a settings page, not
+  // a lost session, and `path.includes('/login')` aborted the crawl on it.
+  const loginPath = normalisePath(path).toLowerCase()
+  if (loginPath === '/login' || loginPath.startsWith('/login/')) {
     await abortRun(page, ctx, {
       route,
       action,
@@ -1439,21 +1445,31 @@ async function verifyReadOnly(page, ctx, config) {
  * a mutation-shaped GET (admin API, SSO initiation, a destructive path
  * segment) is aborted - plus the exact auth endpoints the session needs and the
  * exact declared write entries (the one self-preference `PUT /api/v1/me/settings`,
- * matched on both method and path).
+ * matched on both method and path). Every exemption also requires the request to
+ * stay on the target origin, so an allowlisted pathname cannot be replayed
+ * against another host.
  *
  * Installed BEFORE login so a landing page cannot POST in the window between
  * the first navigation and a post-login install.
  */
 async function installRequestGuard(context, ctx) {
+  const targetBaseUrl = ctx.args.baseUrl || ctx.args.config?.target?.base_url
   await context.route('**/*', async (route) => {
     const request = route.request()
     const method = request.method().toUpperCase()
-    let pathname = request.url()
+    const requestUrl = request.url()
+    let pathname = requestUrl
     try {
-      pathname = new URL(request.url()).pathname
+      pathname = new URL(requestUrl).pathname
     } catch {
       // Keep the raw URL as the path when it cannot be parsed.
     }
+    // Every allowance below is an allowance for THIS app. A sub-resource or a
+    // beacon that left the target origin never inherits it, whatever its
+    // pathname happens to say (`https://elsewhere/api/v1/auth/login` is not the
+    // app's login endpoint). An unparseable URL is never the target origin, so
+    // this can only fail closed.
+    const sameOrigin = isTargetOrigin(requestUrl, targetBaseUrl)
     if (SAFE_METHODS.includes(method)) {
       // The declared GET allowlist is the ONLY exemption from the admin-API
       // prefix deny, and it is exact-path only (see isAllowedGetPath).
@@ -1469,15 +1485,17 @@ async function installRequestGuard(context, ctx) {
     }
     // The auth exemption is matched on the SAME canonical, decoded path the
     // server resolves, so an encoded variant of an allowlisted endpoint cannot
-    // slip past the exact match (`/api/v1/auth/%6Cogin` decodes to `login`).
+    // slip past the exact match (`/api/v1/auth/%6Cogin` decodes to `login`),
+    // and on the target origin, so the exemption cannot be replayed elsewhere.
     const canonicalPathname = canonicalPath(pathname)
-    if (method === 'POST' && AUTH_POST_PATHS.includes(canonicalPathname)) return route.continue()
-    if (method === 'POST' && AUTH_POST_PREFIXES.some((prefix) => canonicalPathname.startsWith(prefix))) return route.continue()
-    // The declared write exemption: EXACT method + path, and never a path the
-    // safety predicate already denies, so a config entry cannot smuggle a write
-    // into the admin API or a destructive path (including a plural resource
-    // segment such as `PUT /api/v1/runs/x`).
+    if (sameOrigin && method === 'POST' && AUTH_POST_PATHS.includes(canonicalPathname)) return route.continue()
+    if (sameOrigin && method === 'POST' && AUTH_POST_PREFIXES.some((prefix) => canonicalPathname.startsWith(prefix))) return route.continue()
+    // The declared write exemption: EXACT method + path, on the target origin,
+    // and never a path the safety predicate already denies, so a config entry
+    // cannot smuggle a write into the admin API or a destructive path
+    // (including a plural resource segment such as `PUT /api/v1/runs/x`).
     if (
+      sameOrigin &&
       isAllowedWritePath(method, pathname, resolveAllowedWritePaths(ctx.args.config)) &&
       !mutationGetReason(pathname, ctx.policy, [], { method })
     ) {
@@ -1488,8 +1506,11 @@ async function installRequestGuard(context, ctx) {
       })
       return route.continue()
     }
-    const signature = `blocked_write_request ${method} ${pathname}`
-    ctx.pending.push({ signature, network: `blocked: ${method} ${pathname} (read-only request guard)` })
+    // A request that left the target origin is reported by its full URL: the
+    // path alone would read as if the app itself had written.
+    const blockedTarget = sameOrigin ? pathname : requestUrl
+    const signature = `blocked_write_request ${method} ${blockedTarget}`
+    ctx.pending.push({ signature, network: `blocked: ${method} ${blockedTarget} (read-only request guard)` })
     ctx.violations.push(signature)
     await route.abort('blockedbyclient')
   })
