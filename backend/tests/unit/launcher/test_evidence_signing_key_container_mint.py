@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import logging
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -245,3 +246,77 @@ def test_a_non_ed25519_existing_key_is_refused_not_overwritten(tmp_path: Path) -
     with pytest.raises(EvidenceKeyError, match="not a usable Ed25519 private key"):
         mint_for_container(key_dir)
     assert key_path.read_text(encoding="utf-8") == "not a pem key"
+
+
+class TestOwnerOnlyModeArms:
+    """The POSIX owner-only-mode arms of the mint.
+
+    These pin the exact branches the changed-lines gate measures: a platform
+    with no POSIX security bits must still mint and validate a key (skipping the
+    chmod pin), an unreadable existing key must fail closed with a readable
+    error, and a file whose mode cannot actually be pinned must be removed so
+    the next boot cannot adopt a key with the wrong permissions.
+    """
+
+    def test_a_fresh_mint_on_a_platform_without_posix_bits_still_writes_the_key(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        # O_NOFOLLOW and the post-write chmod pin only make sense where owner-only
+        # bits are meaningful. Without them the key must still be created and
+        # written; skipping the chmod must not skip the write.
+        monkeypatch.setattr(evidence_key, "supports_posix_security_bits", lambda: False)
+
+        def _must_not_chmod(_self: Path, _mode: int) -> None:
+            raise AssertionError("chmod must not run when POSIX security bits are unsupported")
+
+        monkeypatch.setattr(Path, "chmod", _must_not_chmod)
+        key_path = tmp_path / EVIDENCE_SIGNING_KEY_FILENAME
+
+        evidence_key._write_new_key(key_path, b"private-pem")
+
+        assert key_path.read_text(encoding="utf-8") == "private-pem"
+
+    def test_an_existing_key_is_validated_without_a_mode_check_when_posix_bits_are_unsupported(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        key_path = tmp_path / EVIDENCE_SIGNING_KEY_FILENAME
+        private_pem, _ = evidence_key.generate_keypair()
+        key_path.write_text(private_pem, encoding="utf-8")
+        monkeypatch.setattr(evidence_key, "supports_posix_security_bits", lambda: False)
+
+        def _must_not_stat(_self: Path) -> object:
+            raise AssertionError("the mode check must not run when POSIX security bits are unsupported")
+
+        monkeypatch.setattr(Path, "stat", _must_not_stat)
+
+        assert evidence_key._validate_existing(key_path) is None
+
+    def test_an_existing_key_that_cannot_be_read_fails_closed(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        key_path = tmp_path / EVIDENCE_SIGNING_KEY_FILENAME
+        key_path.write_text("anything", encoding="utf-8")
+
+        def _raise_read(_self: Path, *_args: object, **_kwargs: object) -> str:
+            raise OSError("permission denied")
+
+        monkeypatch.setattr(Path, "read_text", _raise_read)
+
+        with pytest.raises(EvidenceKeyError, match="could not read the evidence signing key"):
+            evidence_key._validate_existing(key_path)
+
+    def test_a_key_whose_mode_cannot_be_pinned_is_unlinked_and_the_mint_refused(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        # chmod "succeeds" but the filesystem ignores it (the stat still reports a
+        # group/other-readable mode). The partially written key must be removed so
+        # the next boot cannot adopt it with the wrong permissions.
+        monkeypatch.setattr(evidence_key, "supports_posix_security_bits", lambda: True)
+
+        real_stat = Path.stat
+
+        def _unstampable_mode(_self: Path) -> SimpleNamespace:
+            return SimpleNamespace(st_mode=0o100644)
+
+        monkeypatch.setattr(Path, "stat", _unstampable_mode)
+        key_path = tmp_path / EVIDENCE_SIGNING_KEY_FILENAME
+
+        with pytest.raises(EvidenceKeyError, match="mode could not be pinned to 0600"):
+            evidence_key._write_new_key(key_path, b"private-pem")
+
+        # Restore the real stat so the existence check sees the filesystem, not
+        # the fake 0644 mode above; the partially written key must be gone.
+        monkeypatch.setattr(Path, "stat", real_stat)
+        assert not key_path.exists()
