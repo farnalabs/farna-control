@@ -53,9 +53,16 @@ set -Eeuo pipefail
 
 #: A routable literal address, so the probe needs no DNS. Only reachability of
 #: the prospect of connecting matters - nothing is sent.
-PROBE_ADDRESS="1.1.1.1"
-PROBE_PORT="443"
-PROBE_TIMEOUT_SECONDS="5"
+#: These overrides exist ONLY so the proof logic can be exercised by the unit
+#: tests without a live namespace; production and the runbook never set them.
+PROBE_ADDRESS="${FARNA_AIRGAP_TEST_PROBE_ADDRESS:-1.1.1.1}"
+PROBE_PORT="${FARNA_AIRGAP_TEST_PROBE_PORT:-443}"
+PROBE_TIMEOUT_SECONDS="${FARNA_AIRGAP_TEST_PROBE_TIMEOUT:-5}"
+#: The interfaces visible in THIS network namespace. /proc/net/dev is
+#: per-namespace; /sys/class/net on an inherited /sys mount can still show the
+#: host's interfaces inside an unprivileged namespace (the FAR-2966 defect this
+#: replaced). The override is test-only, as above.
+NET_DEV_FILE="${FARNA_AIRGAP_TEST_NET_DEV:-/proc/net/dev}"
 
 usage() {
     cat <<'EOF'
@@ -168,15 +175,28 @@ PY
     return 1
 }
 
-prove_no_network() {
-    local interfaces="" entry
+# Print the interface names visible in THIS network namespace, space separated.
+# /proc/net/dev is per-network-namespace; /sys/class/net on an inherited /sys
+# mount can still list the host's interfaces inside an unprivileged namespace
+# (FAR-2966), which made the check fail on every normal host.
+list_interfaces() {
+    local line name rendered=""
+    while IFS= read -r line; do
+        [[ "$line" == *:* ]] || continue
+        name="${line%%:*}"
+        name="${name//[[:space:]]/}"
+        [[ -n "$name" ]] || continue
+        rendered="${rendered}${rendered:+ }$name"
+    done < "$1"
+    printf '%s' "$rendered"
+}
 
-    for entry in /sys/class/net/*; do
-        [[ -e "$entry" ]] || continue
-        interfaces="${interfaces}${interfaces:+ }$(basename -- "$entry")"
-    done
+prove_no_network() {
+    local interfaces=""
+
+    interfaces="$(list_interfaces "$NET_DEV_FILE" 2>/dev/null || true)"
     if [[ -z "$interfaces" ]]; then
-        printf 'interfaces: <cannot enumerate /sys/class/net - relying on the TCP probe>\n'
+        printf 'interfaces: <cannot enumerate %s - relying on the TCP probe>\n' "$NET_DEV_FILE"
     else
         printf 'interfaces: %s\n' "$interfaces"
         if [[ "$interfaces" != "lo" ]]; then

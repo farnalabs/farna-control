@@ -216,8 +216,10 @@ curl --silent --show-error --fail-with-body \
   "${FARNA_CONTROL_URL}/api/v1/admin/audit/verification-key"
 ```
 
-Adding `--json` prints the `key_id` fingerprint as well, which confirms that the
-auditor received the intended key.
+To also see the `key_id` fingerprint, inspect the key separately with
+`farna-control evidence public-key --json`: it emits JSON (including `key_id`),
+not the PEM key file, so it is a distinct invocation from the one redirected to
+`verification-key.pem` above.
 
 ### Step 3 - carry the two files across the air gap
 
@@ -272,10 +274,10 @@ host-wide, can be defeated by a connection that was already open, and is easy to
 leave behind - it weakens the proof in a way a transcript will not show.
 
 **The positive control.** The namespace is not taken on trust. Before verifying,
-the script enumerates `/sys/class/net` (it must show only `lo`) and attempts a
-TCP connection to `1.1.1.1:443`, which must fail. That failed connect is the
-observation behind "there is no network"; without it the run would only be an
-assertion.
+the script reads `/proc/net/dev`, which is per network namespace, so inside the
+air-gapped namespace it must list only `lo`; it then attempts a TCP connection to
+`1.1.1.1:443`, which must fail. That failed connect is the observation behind
+"there is no network"; without it the run would only be an assertion.
 
 ### Expected output
 
