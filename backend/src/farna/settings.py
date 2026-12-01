@@ -1154,9 +1154,20 @@ class Settings(BaseSettings):
     # Preflight cache max-age in seconds (default 600 = 10 min). Mapped from CORS_MAX_AGE.
     cors_max_age: int = Field(600)
 
+    # Explicit opt-in for the SCIM 2.0 provisioning surface (FAR-2956). Defaults
+    # OFF: while off, the SCIM router is not mounted, so the ``/scim/v2/...``
+    # routes do not exist and the paths are absent from ``/openapi.json``. SCIM
+    # is planned for Beta; this switch exists so the built feature can be turned
+    # back on deliberately rather than being advertised by accident.
+    scim_enabled: bool = Field(False, validation_alias="FARNA_CONTROL_SCIM_ENABLED")
+
     scim_token: str = Field("", validation_alias="FARNA_CONTROL_SCIM_TOKEN")
 
-    # Default org ID for SCIM provisioning. If empty, the first org in the DB is used.
+    # Target organisation for SCIM provisioning. REQUIRED whenever SCIM is
+    # enabled: there is deliberately no "first org in the DB" fallback, because
+    # silently selecting whichever organisation happens to be first is a
+    # foot-gun no operator chose. An enabled SCIM request with this unset fails
+    # closed with an explicit configuration error.
     scim_default_org_id: str = Field("", validation_alias="FARNA_CONTROL_SCIM_DEFAULT_ORG_ID")
 
     # Product analytics — opt-in aggregate usage metrics (design doc section 11).
@@ -1170,6 +1181,12 @@ class Settings(BaseSettings):
     telemetry_enabled: bool = Field(False, validation_alias="FARNA_CONTROL_TELEMETRY_ENABLED")
 
     otel_service_name: str = Field("modulo", validation_alias="FARNA_CONTROL_OTEL_SERVICE_NAME")
+
+    # OTLP traces collector (FAR-2704). Empty by default: a self-hosted instance
+    # exports no traces until an operator explicitly names a collector, so the
+    # product stays air-gap capable. When set, ``otel_bridge.export.setup_otel``
+    # adds a BatchSpanProcessor for this endpoint.
+    otlp_traces_endpoint: str = Field("", validation_alias="FARNA_CONTROL_OTLP_TRACES_ENDPOINT")
 
     # SSE event stream limits
     sse_max_connections_per_org: int = Field(100, validation_alias="FARNA_CONTROL_SSE_MAX_CONNECTIONS_PER_ORG")

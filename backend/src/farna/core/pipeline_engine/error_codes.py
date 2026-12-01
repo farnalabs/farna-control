@@ -479,6 +479,13 @@ ERROR_CODE_REGISTRY: dict[str, ErrorCodeSpec] = {
         # re-hits the same wall, and the measured cost was 5 x 600s idle
         # timeouts (~137 minutes) before the terminal failure. One retry keeps
         # the recovery path for a real blip and removes ~4 of those attempts.
+        #
+        # FAR-2929: TWO is the DETERMINISTIC cap. The retry policy raises it by
+        # one (to three) ONLY when the runner's raw signal shows a transient
+        # death — at least one completed agent step, and the sandbox ended well
+        # inside its node budget (a model-fallback drop / CPU throttle, not a
+        # full-budget timeout). The override lives in
+        # ``pipeline_engine.retry_policy`` and never widens any other class.
         max_attempts=2,
     ),
     "sandbox.spawn": ErrorCodeSpec(

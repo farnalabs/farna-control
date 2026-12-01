@@ -743,6 +743,11 @@ class StreamingMixin(_ExecutorHost):
         finally:
             # FAR-198: tear down the seeded OTel context + run root span on
             # every exit path (returns, exceptions, cancellation).
+            # FAR-2704: the run-success SLI sample is NOT derived here - the
+            # stream cannot name the authoritative terminal status (those three
+            # re-raised classes have none). ``end_run_root`` only ends the span
+            # and the active-runs level; ``cost_controller.finalize`` emits the
+            # run sample from the terminal-status commit.
             if run_root_token is not None:
                 _ref("context_api").detach(run_root_token)
             self._otel_bridge.end_run_root()

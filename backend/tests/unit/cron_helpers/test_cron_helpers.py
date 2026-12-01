@@ -2020,6 +2020,56 @@ class TestFireCronTrigger:
         assert log_event.await_args.kwargs["result"] == "concurrency_limit_reached"
 
     @pytest.mark.asyncio
+    async def test_work_selector_exempt_from_max_concurrent_runs_gate(self) -> None:
+        """FAR-2931 review fix: a selector trigger's concurrency is its
+        ``wip_limit`` (enforced in ``_fire_cron_work_selector``), not the default
+        ``max_concurrent_runs=1``. One in-progress run must not refuse the tick
+        when the selector admits more."""
+        trigger = _make_trigger(
+            max_concurrent_runs=1,
+            config_json={
+                "work_selector": {
+                    "kind": "linear",
+                    "connector_instance_id": str(uuid.uuid4()),
+                    "poll_query": "issues",
+                    "wip_limit": 3,
+                }
+            },
+        )
+        session = _MockSession([_lock_result(True), _trigger_result(trigger)])
+
+        with (
+            patch.object(ch, "_org_is_paused_degraded", new_callable=AsyncMock, return_value=False),
+            patch.object(ch, "_count_active_runs", new_callable=AsyncMock, return_value=1) as count,
+            patch("farna.core.run_admission.evaluate_backpressure", new_callable=AsyncMock, return_value=(False, None)),
+        ):
+            found, skip = await ch._validate_cron_trigger(session, trigger.id, ORG, trigger.pipeline_id)
+
+        assert found is trigger
+        assert skip is None
+        # The early max_concurrent_runs gate is skipped for the selector path.
+        count.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_plain_cron_trigger_still_gated_by_max_concurrent_runs(self) -> None:
+        """The exemption is scoped to the selector path; a plain cron trigger is
+        still concurrency-limited by ``max_concurrent_runs``."""
+        trigger = _make_trigger(max_concurrent_runs=1, config_json={})
+        session = _MockSession([_lock_result(True), _trigger_result(trigger)])
+        skip_result = {"status": "skipped", "reason": "concurrency_limit"}
+
+        with (
+            patch.object(ch, "_org_is_paused_degraded", new_callable=AsyncMock, return_value=False),
+            patch.object(ch, "_count_active_runs", new_callable=AsyncMock, return_value=1),
+            patch.object(ch, "_concurrency_limit_skip", new_callable=AsyncMock, return_value=skip_result) as limit_skip,
+        ):
+            found, skip = await ch._validate_cron_trigger(session, trigger.id, ORG, trigger.pipeline_id)
+
+        assert found is trigger
+        assert skip == skip_result
+        limit_skip.assert_awaited_once()
+
+    @pytest.mark.asyncio
     async def test_skips_when_pipeline_missing_for_auto_snapshot(self) -> None:
         trigger = _make_trigger()
         session = _MockSession([_lock_result(True), _trigger_result(trigger)])

@@ -58,6 +58,20 @@ describe('ErrorAlert', () => {
     expect(onRetry).toHaveBeenCalledTimes(1)
   })
 
+  it('lets a caller supply the retry test id', async () => {
+    // A view that documents its own retry testid in the product map keeps that
+    // id while still composing the shared alert (the manifest element inventory
+    // must resolve to a real data-testid).
+    const onRetry = vi.fn()
+    const wrapper = mount(ErrorAlert, {
+      props: { message: 'boom', onRetry, retryTestId: 'air-gap-retry' },
+    })
+    await nextTick()
+    expect(wrapper.find('[data-testid="error-alert-retry"]').exists()).toBe(false)
+    await wrapper.find('[data-testid="air-gap-retry"]').trigger('click')
+    expect(onRetry).toHaveBeenCalledTimes(1)
+  })
+
   it('omits the retry button when no onRetry is supplied', async () => {
     const wrapper = mount(ErrorAlert, {
       props: { message: 'boom' },

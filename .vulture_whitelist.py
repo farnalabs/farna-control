@@ -186,6 +186,10 @@ __all__ = [
     "clear_default_rule_tombstone",
     "restore_default_alert_rules_for_org",
     "record_settings_warning",
+    # FAR-2704: clears the process-local terminal-sample memo. Production never
+    # resets it (it is bounded and keyed by run id); tests call it between cases
+    # so one emission cannot suppress another's.
+    "reset_terminal_sample_memo",
     # --- Reporting / polling / scheduler helpers referenced only by tests ---
     "_set_test_engine",
     "_fire_scheduled_report",
@@ -478,4 +482,19 @@ __all__ = [
     #     re-exported by executor.py for the mock.patch targets the bridge exists
     #     to keep intercepting. ---
     "set_model_backend_hub",  # hubs.py model-backend ContextVar setter
+    # --- FAR-2933 risk-tiered review: the tier-to-backend install mapping
+    #     object. An entry cannot pin a customer's model backend, so the mapping
+    #     is supplied and persisted by the install-service step (the ticket's
+    #     "tier-to-backend mapping step at install"), which is outside this
+    #     content ticket's allowed surface. ``backend_for`` is the typed
+    #     accessor and ``to_install_config`` the install-record serializer; both
+    #     are the documented install-config contract and are referenced by
+    #     tests/unit/core/library/test_risk_tiered_review.py. ---
+    "backend_for",
+    "to_install_config",
+    # --- Pipeline JMESPath guard functions. jmespath resolves ``_func_*``
+    #     methods BY NAME through its function registry, so there is no Python
+    #     call site for vulture to follow; ``lower`` is used by the generated
+    #     escalation-floor guard in risk_tiered_review.build_review_router_rules.
+    "_func_lower",
 ]

@@ -28,7 +28,7 @@ from farna.api.main import app
 from farna.api.routes import runs as runs_module
 from farna.auth.dependencies import get_current_tenant_user, get_current_tenant_user_or_api_key, get_current_user
 from farna.auth.jwt import AuthenticatedPrincipal, TenantPrincipal
-from farna.core.exceptions import OrgDeletedError, PipelineNotRunnableError
+from farna.core.exceptions import DeploymentDrainError, OrgDeletedError, PipelineNotRunnableError
 from farna.settings import Settings, get_settings
 from tests.unit.api.mock_session import configure_rls_preamble
 
@@ -500,6 +500,26 @@ def test_rerun_non_runnable_pipeline_returns_409(client: TestClient, state: str)
 
     assert resp.status_code == 409
     assert state in resp.json()["detail"]
+
+
+def test_rerun_deployment_drain_returns_typed_409(client: TestClient) -> None:
+    """A deployment-drain refusal on a rerun is a typed 409, never a 500."""
+    source_run = _make_source_run()
+
+    with (
+        patch("farna.api.routes.runs.get_run", return_value=source_run),
+        patch("farna.api.routes.runs.get_pipeline", return_value=_make_pipeline()),
+        patch(
+            "farna.api.routes.runs.create_run",
+            side_effect=DeploymentDrainError(),
+        ),
+        patch("farna.api.routes.runs.set_rls_org"),
+        patch("farna.api.routes.runs.set_rls_user_context"),
+    ):
+        resp = client.post(f"/api/v1/runs/{_SOURCE_RUN_ID}/rerun", json={})
+
+    assert resp.status_code == 409
+    assert "Deployment drain" in resp.json()["detail"]
 
 
 # ---------------------------------------------------------------------------

@@ -44,6 +44,7 @@ class _PipelineRow:
         self.deleted_at = None
         self.graph_nodes_json = []
         self.owner_team_id = None
+        self.run_context_defaults = None
 
 
 class _PipelineRowWithoutRunContextDefaults(_PipelineRow):
@@ -52,7 +53,15 @@ class _PipelineRowWithoutRunContextDefaults(_PipelineRow):
     The save-time terminal-verdict gate must read the column defensively
     (``getattr(..., None)``) so an absent attribute cannot turn a structural
     HITL denial into ``server_error``.
+
+    ``_PipelineRow`` models the real column now, so the subclass has to drop
+    the attribute again; inheriting it would make this double indistinguishable
+    from a real row and stop the test exercising the fallback.
     """
+
+    def __init__(self) -> None:
+        super().__init__()
+        del self.run_context_defaults
 
 
 class _EdgeRow:

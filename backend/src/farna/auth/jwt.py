@@ -224,7 +224,14 @@ def refresh_access_token(refresh_token: str, secret_key: str) -> str:
 
 
 def decode_principal(token: str, secret_key: str, allowed_purposes: list[str] | None = None) -> AuthenticatedPrincipal:
-    """Decode and validate all identity claims needed for tenant-scoped API access."""
+    """Decode and validate all identity claims needed for tenant-scoped API access.
+
+    ``allowed_purposes`` selects the accepted token class. ``None`` (the
+    default, used by every access-token verifier) accepts ONLY a purpose-less
+    access token: any token carrying an explicit ``purpose`` claim (``refresh``,
+    ``ws``, ``claim_token``, ``oauth_access``, ...) is rejected so a
+    longer-lived refresh credential can never be replayed as a bearer.
+    """
     payload: dict[str, object] = jwt.decode(token, secret_key, algorithms=[_ALGORITHM])
     # The credential class is read BEFORE claim validation so the
     # non-string warning keeps its original ordering relative to a
@@ -281,6 +288,16 @@ def _extract_required_claims(
         purpose: object = payload.get("purpose")
         if not isinstance(purpose, str) or purpose not in allowed_purposes:
             raise JWTError(f"Token purpose '{purpose}' not in allowed list: {allowed_purposes}")
+    elif payload.get("purpose") is not None:
+        # Default (``allowed_purposes=None``) is the ACCESS-token path: access
+        # tokens carry NO ``purpose`` claim, while every other token class
+        # (refresh / ws / claim_token / oauth_access / oauth_refresh) carries
+        # one. None of those may be redeemed as a bearer access token — a
+        # refresh token is a long-lived credential whose theft is meant to be
+        # detected by rotation, so accepting it here would let a stolen refresh
+        # token drive the whole API (and the admin-only surfaces that trust
+        # ``decode_principal``) for its full TTL without ever rotating.
+        raise JWTError(f"Token purpose '{payload.get('purpose')}' is not valid for an access token")
     return sub, account_id, is_system_admin
 
 

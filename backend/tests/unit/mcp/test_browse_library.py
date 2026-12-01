@@ -416,3 +416,37 @@ class TestSearchLibrary:
 
         assert mock_list.await_args is not None
         assert mock_list.await_args.kwargs["primitive_types"] is None
+
+
+class TestCopyLibraryPrimitiveAirGap:
+    pytestmark = pytest.mark.asyncio
+
+    def _auth_ctx(self) -> None:
+        """Seed the MCP ContextVars for a runner (library.copy requires runner)."""
+        from farna.api.mcp_server import _ctx_node_allowed_tools, _ctx_org_id, _ctx_role, _ctx_team_id
+
+        _ctx_org_id.set("00000000-0000-0000-0000-000000000001")
+        _ctx_role.set("runner")
+        _ctx_node_allowed_tools.set(None)
+        _ctx_team_id.set(None)
+
+    async def test_air_gap_refusal_is_a_policy_refusal_not_a_server_error(self) -> None:
+        """FAR-1784: an air-gap refusal maps to ``air_gap_refused``, not server_error."""
+        from farna.api.mcp_server import copy_library_primitive
+        from farna.core.library_service import AirGapIntegrationImportError
+
+        self._auth_ctx()
+        with (
+            patch("farna.api.mcp_server.validate_current_auth", return_value=True),
+            patch("farna.api.mcp_server._session") as mock_session,
+            patch("farna.api.mcp_server.get_primitive", return_value=None),
+            patch(
+                "farna.api.mcp_server.library_copy_to_adapt",
+                side_effect=AirGapIntegrationImportError("Integration 'Slack Cloud' cannot be imported while air-gap mode is on"),
+            ),
+        ):
+            mock_session.return_value.__aenter__.return_value = AsyncMock()
+            result = await copy_library_primitive(primitive_id="00000000-0000-0000-0000-000000000001")
+
+        assert result["error"] == "air_gap_refused"
+        assert "air-gap mode is on" in result["detail"]
