@@ -6,10 +6,12 @@ The legacy ``queue`` job was deleted when the merge train became the only merge
 path. The train's two triage steps inherit the same obligations, scoped to the
 train:
 
-* each triage step posts a DURABLE per-PR signal (the ``merge-queue-failed``
-  label via ``gh api`` plus a ``gh pr comment``) BEFORE it dispatches the Branch
-  Fixer webhook, so a PR is never left with no record when the webhook is
-  undelivered;
+* each triage step posts a DURABLE per-PR signal BEFORE it dispatches the
+  Branch Fixer webhook, so a PR is never left with no record when the webhook is
+  undelivered. The exclusion step applies the ``merge-queue-failed`` hold label
+  via ``gh api`` plus a ``gh pr comment``; the build/validation-failure step
+  repairs the batch in place, so on a first failure it posts the durable
+  ``gh pr comment`` (the retry marker) and deliberately applies no hold label;
 * if the Branch Fixer dispatch fails, the step emits a loud ``::warning::``
   naming the durable signal and does NOT discard it with an ``exit 1`` (an
   undelivered notification must not fail the pass - the 2026-10-21 defect); and
@@ -80,15 +82,29 @@ def _branch_after(run: str, header: str) -> str:
 
 
 def test_triage_steps_post_a_durable_signal_before_dispatching() -> None:
-    """Each triage step labels + comments every PR before it notifies the fixer."""
-    for step_name in (EXCLUDED_STEP, CI_FAILURE_STEP):
-        run = _step_run(step_name)
-        dispatch = run.index(DISPATCH)
-        label_post = run.index("/issues/$NUM/labels")
-        comment = run.index('gh pr comment "$NUM"')
-        assert label_post < dispatch, f"'{step_name}': the durable label is applied only after the Branch Fixer dispatch"
-        assert comment < dispatch, f"'{step_name}': the durable PR comment is posted only after the Branch Fixer dispatch"
-        assert "merge-queue-failed" in run, f"'{step_name}': the durable label is not merge-queue-failed"
+    """Each triage step posts a durable per-PR signal before it notifies the fixer.
+
+    The exclusion step sets the PR aside for an hour with the
+    ``merge-queue-failed`` hold label, so its signal is that label plus a
+    comment. The build/validation-failure step repairs the failed batch in
+    place: a first failure deliberately applies NO hold label (a second failure
+    halves instead), so its durable signal is the PR comment (the retry marker)
+    - the fail-open dispatch must still never run before a record of the failure
+    exists on the PR.
+    """
+    # Exclusion: hold label + comment, both before the Branch Fixer dispatch.
+    run = _step_run(EXCLUDED_STEP)
+    dispatch = run.index(DISPATCH)
+    assert run.index("/issues/$NUM/labels") < dispatch, f"'{EXCLUDED_STEP}': the durable label is applied only after the Branch Fixer dispatch"
+    assert run.index('gh pr comment "$NUM"') < dispatch, f"'{EXCLUDED_STEP}': the durable PR comment is posted only after the Branch Fixer dispatch"
+    assert "merge-queue-failed" in run, f"'{EXCLUDED_STEP}': the durable label is not merge-queue-failed"
+
+    # Failure: a durable comment before the dispatch, and NO hold label on a
+    # first failure (the batch is repaired in place, not held).
+    run = _step_run(CI_FAILURE_STEP)
+    dispatch = run.index(DISPATCH)
+    assert run.index('gh pr comment "$NUM"') < dispatch, f"'{CI_FAILURE_STEP}': the durable PR comment is posted only after the Branch Fixer dispatch"
+    assert "/issues/$NUM/labels" not in run, f"'{CI_FAILURE_STEP}': a first failed batch must repair in place, not apply a hold label"
 
 
 def test_a_failed_dispatch_warns_and_keeps_the_durable_signal() -> None:
