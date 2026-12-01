@@ -514,6 +514,39 @@ class TestSeededOrganisation:
         assert entry.detail["supplied_by"] == "customer/operator"
 
 
+class TestBuildIdentityOmitsAbsentFields:
+    """The build-identity entry must name only what it can prove.
+
+    The autouse fixture pins a full release identity; these cover the arms where
+    one of the two optional build fields is not set, so the entry omits that
+    identifier and records it as missing instead of fabricating it.
+    """
+
+    def test_without_a_git_sha(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.delenv("GIT_SHA", raising=False)
+
+        entry = evidence_index_module._collect_build_identity(load_mapping_pack())
+
+        assert entry.status == STATUS_PRESENT
+        assert "product-version:9.9.9" in entry.identifiers
+        assert "build-timestamp:2026-01-15T09:00:00Z" in entry.identifiers
+        assert all(not identifier.startswith("git-sha:") for identifier in entry.identifiers)
+        assert entry.detail["git_sha"] is None
+        assert entry.detail["missing_build_fields"] == ["git_sha"]
+
+    def test_without_a_build_timestamp(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.delenv("BUILD_TIMESTAMP", raising=False)
+
+        entry = evidence_index_module._collect_build_identity(load_mapping_pack())
+
+        assert entry.status == STATUS_PRESENT
+        assert "product-version:9.9.9" in entry.identifiers
+        assert "git-sha:abc123" in entry.identifiers
+        assert all(not identifier.startswith("build-timestamp:") for identifier in entry.identifiers)
+        assert entry.detail["build_timestamp"] is None
+        assert entry.detail["missing_build_fields"] == ["build_timestamp"]
+
+
 class TestMissingArtefactsAreLoud:
     async def test_empty_org_surfaces_every_instance_artefact_as_absent(self, session: AsyncSession, monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.setattr(evidence_index_module, "get_version", lambda: "0.0.0-dev")
