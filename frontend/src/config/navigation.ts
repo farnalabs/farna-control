@@ -70,6 +70,7 @@ const routeConfigMap: Record<string, { icon: string; labelKey: string }> = {
   'settings-guardrails': { icon: 'ShieldAlert', labelKey: 'components.SidebarNav.item_settings_guardrails' },
   'admin-users': { icon: 'UserCircle', labelKey: 'components.SidebarNav.item_users' },
   'admin-org': { icon: 'Building', labelKey: 'components.SidebarNav.item_org_settings' },
+  'admin-air-gap': { icon: 'Shield', labelKey: 'components.SidebarNav.item_air_gap' },
   'admin-audit': { icon: 'FileText', labelKey: 'components.SidebarNav.item_audit_log' },
   'admin-trigger-events': { icon: 'History', labelKey: 'components.SidebarNav.item_trigger_event_log' },
   'admin-costs': { icon: 'DollarSign', labelKey: 'components.SidebarNav.item_costs' },
@@ -209,7 +210,7 @@ const manifestPathByName = new Map<string, string>(
 )
 
 function escapeRegExp(value: string): string {
-  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+  return value.replace(/[.*+?^${}()|[\]\\]/g, String.raw`\$&`)
 }
 
 // Compile each manifest key (static routes and `:param` patterns) once, so a
@@ -259,7 +260,7 @@ function resolveMatchedPath(matched: NavActiveRoute['matched']): string | undefi
     const record = records[index]
     const byName = manifestPathForName(record.name)
     if (byName !== undefined) return byName
-    if (Object.prototype.hasOwnProperty.call(manifestRouteTable, record.path)) return record.path
+    if (Object.hasOwn(manifestRouteTable, record.path)) return record.path
   }
   return undefined
 }
@@ -269,7 +270,7 @@ function resolveManifestPath(route: NavActiveRoute): string | undefined {
   if (byName !== undefined) return byName
   const fromMatched = resolveMatchedPath(route.matched)
   if (fromMatched !== undefined) return fromMatched
-  if (Object.prototype.hasOwnProperty.call(manifestRouteTable, route.path)) return route.path
+  if (Object.hasOwn(manifestRouteTable, route.path)) return route.path
   return resolvePatternPath(route.path)
 }
 

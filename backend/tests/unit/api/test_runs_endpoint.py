@@ -22,7 +22,12 @@ from farna.api.routes import runs as runs_module
 from farna.api.routes.runs import RunNotFoundError, _validate_run_input_basics
 from farna.auth.dependencies import get_current_tenant_user, get_current_tenant_user_or_api_key, get_current_user
 from farna.auth.jwt import AuthenticatedPrincipal, TenantPrincipal
-from farna.core.exceptions import OrgDeletedError, PipelineNotRunnableError, RateLimitConflictError
+from farna.core.exceptions import (
+    DeploymentDrainError,
+    OrgDeletedError,
+    PipelineNotRunnableError,
+    RateLimitConflictError,
+)
 from farna.core.pipeline_engine.recovery import (
     ConcurrentRecoveryError,
     GuardrailOverrideError,
@@ -481,6 +486,33 @@ def test_trigger_run_non_runnable_pipeline_returns_409(client: TestClient, state
 
     assert resp.status_code == 409
     assert state in resp.json()["detail"]
+
+
+def test_trigger_run_deployment_drain_returns_typed_409(client: TestClient) -> None:
+    """A deployment-drain refusal from create_run is a 409 naming the drain,
+    not the generic 500 the route's backstop would otherwise return."""
+    pipeline = _make_pipeline()
+
+    with (
+        patch("farna.api.routes.runs.get_pipeline", return_value=pipeline),
+        patch(
+            "farna.api.routes.runs.create_snapshot_from_live_graph",
+            return_value=_make_snapshot(),
+        ),
+        patch(
+            "farna.api.routes.runs.create_run",
+            side_effect=DeploymentDrainError(),
+        ),
+        patch("farna.api.routes.runs.set_rls_org"),
+    ):
+        resp = client.post(
+            "/api/v1/runs",
+            json={"pipeline_id": str(_PIPELINE_ID), "input_payload": {"k": "v"}},
+        )
+
+    assert resp.status_code == 409
+    assert "Deployment drain" in resp.json()["detail"]
+    assert "organisation None" not in resp.json()["detail"]
 
 
 def test_pipeline_not_runnable_http_maps_to_409_with_state() -> None:
@@ -2567,7 +2599,7 @@ def test_recover_node_undecided_rows_query_orders_matching_then_newest(client: T
             json={"input_data": {"a": 1}},
         )
 
-    stmt = mock_session.execute.await_args_list[0].args[0]
+    stmt = next(call.args[0] for call in mock_session.execute.await_args_list if "FROM hitl_claims" in str(call.args[0]))
     compiled = str(stmt.compile(compile_kwargs={"literal_binds": True}))
     order_by = compiled.rsplit("ORDER BY", maxsplit=1)[-1]
     assert "review_id = 'manual-node-1' DESC" in order_by

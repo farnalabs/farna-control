@@ -8,6 +8,7 @@ These tests exercise the router in isolation with a mocked session + CRUD layer.
 import json
 import uuid
 from collections.abc import AsyncGenerator, Generator
+from contextlib import contextmanager
 from datetime import UTC, datetime
 from typing import Any, ClassVar
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -15,23 +16,31 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy.exc import IntegrityError
+from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from farna.api.dependencies import _get_engine, get_db_session, get_plan_context
 from farna.api.main import app
 from farna.auth.dependencies import get_current_tenant_user, get_current_user
 from farna.auth.jwt import AuthenticatedPrincipal, TenantPrincipal
+from farna.core import air_gap
+from farna.core.air_gap import AIR_GAP_CAPABLE_PROVIDER_TYPES, AIR_GAP_MODE_KEY
+from farna.core.runtime_config.store import RuntimeConfigStore, get_runtime_config_store
 from farna.core.runtime_provider import ProviderNotConfiguredError
 from farna.core.runtime_provider.hub import RuntimeProviderHub
 from farna.db.crud.base import PageResult
-from farna.db.models.environment_profile import PROVIDER_TYPES
+from farna.db.crud.environment_profile import list_environment_profiles as list_profiles_crud
+from farna.db.models.base import Base
+from farna.db.models.environment_profile import PROVIDER_TYPES, EnvironmentProfile
 from farna.settings import Settings, get_settings
 from farna.util import WorkspaceNetworkValidationError
-from tests.unit.api.mock_session import configure_mock_session
+from tests.unit.api.mock_session import configure_mock_session, configure_rls_preamble
 
 _VALID_32 = "a" * 32
 _ORG_ID = uuid.UUID("00000000-0000-0000-0000-000000000001")
 _USER_ID = uuid.UUID("00000000-0000-0000-0000-000000000002")
 _PROFILE_ID = uuid.UUID("00000000-0000-0000-0000-000000000010")
+_TEAM_A = uuid.UUID("00000000-0000-0000-0000-0000000000a1")
+_TEAM_B = uuid.UUID("00000000-0000-0000-0000-0000000000b2")
 
 _ROUTES = "farna.api.routes.environment_profiles"
 
@@ -119,6 +128,51 @@ def unauth_client() -> Generator[TestClient, None, None]:
     app.dependency_overrides.clear()
 
 
+@pytest.fixture
+def operator_client() -> Generator[TestClient, None, None]:
+    """JWT client for owner-team validation tests (not an org admin)."""
+    app.dependency_overrides[get_settings] = _make_settings
+    app.dependency_overrides[_get_engine] = lambda: MagicMock()
+    app.dependency_overrides[get_current_user] = lambda: AuthenticatedPrincipal(
+        username="operator",
+        organisation_id=_ORG_ID,
+        account_id=_USER_ID,
+        org_role="operator",
+    )
+    app.dependency_overrides[get_current_tenant_user] = lambda: TenantPrincipal(
+        username="operator",
+        organisation_id=_ORG_ID,
+        account_id=_USER_ID,
+        org_role="operator",
+    )
+    mock_plan = MagicMock()
+    mock_plan.feature_enabled.return_value = True
+    app.dependency_overrides[get_plan_context] = lambda: mock_plan
+    yield TestClient(app)
+    app.dependency_overrides.clear()
+
+
+@pytest.fixture
+def enable_air_gap() -> Generator[None, None, None]:
+    """Turn the FAR-1784 air-gap toggle ON for one test, then restore OFF.
+
+    Uses the REAL runtime-config store (not a patch of the route's imported
+    symbol) so the test exercises the same hot-reloadable read the route does.
+    """
+    RuntimeConfigStore.reset()
+    get_runtime_config_store().set_override(AIR_GAP_MODE_KEY, "true")
+    yield
+    RuntimeConfigStore.reset()
+
+
+@pytest.fixture
+def disable_air_gap() -> Generator[None, None, None]:
+    """Guarantee the FAR-1784 air-gap toggle is OFF for one test (the default)."""
+    RuntimeConfigStore.reset()
+    yield
+    RuntimeConfigStore.reset()
+
+
 _ENV_AUTH_CASES = [
     ("GET", "/api/v1/environment-profiles"),
     ("POST", "/api/v1/environment-profiles"),
@@ -166,6 +220,123 @@ class TestListProfiles:
         data = resp.json()
         assert data["total"] == 0
         assert not data["items"]
+
+
+class TestListProfilesAirGap:
+    """FAR-1784: air-gap mode narrows the LIST to in-perimeter substrates."""
+
+    URL = "/api/v1/environment-profiles"
+
+    def test_on_mode_passes_the_shared_allowlist_to_the_query(self, client: TestClient) -> None:
+        fake = _fake_profile(provider_type="runner_docker")
+        with (
+            patch(f"{_ROUTES}.list_environment_profiles") as mock_list,
+            patch(f"{_ROUTES}.set_rls_org"),
+            patch.object(air_gap, "is_air_gap_mode_enabled", return_value=True),
+        ):
+            mock_list.return_value = PageResult(items=[fake], total=1, page=2, page_size=5)
+            resp = client.get(self.URL, params={"page": 2, "page_size": 5})
+        assert resp.status_code == 200
+        assert mock_list.await_args is not None
+        kwargs = mock_list.await_args.kwargs
+        # The SAME shared helper's allowlist, applied in the query (not on the
+        # fetched page), with the caller's pagination forwarded untouched.
+        assert kwargs["provider_types"] == AIR_GAP_CAPABLE_PROVIDER_TYPES
+        assert kwargs["page"] == 2
+        assert kwargs["page_size"] == 5
+        # The route reports the query's total verbatim; coherent totals are the
+        # query's job (proved against a real schema below).
+        assert resp.json()["total"] == 1
+
+    def test_off_mode_passes_no_filter(self, client: TestClient) -> None:
+        fake = _fake_profile(provider_type="e2b")
+        with (
+            patch(f"{_ROUTES}.list_environment_profiles") as mock_list,
+            patch(f"{_ROUTES}.set_rls_org"),
+        ):
+            mock_list.return_value = PageResult(items=[fake], total=1, page=1, page_size=20)
+            resp = client.get(self.URL)
+        assert resp.status_code == 200
+        assert mock_list.await_args is not None
+        assert mock_list.await_args.kwargs["provider_types"] is None
+        assert [item["provider_type"] for item in resp.json()["items"]] == ["e2b"]
+
+    def test_on_mode_with_empty_allowlist_returns_empty_page_without_raising(
+        self,
+        client: TestClient,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """An empty allowlist admits nothing and must not rely on ``IN ()``.
+
+        The real CRUD call runs (not patched) so the empty-allowlist guard in
+        ``list_environment_profiles`` executes: the endpoint must answer a
+        coherent empty page (``total == 0``) rather than raising or emitting a
+        query with an empty ``IN``.
+        """
+        monkeypatch.setattr(f"{_ROUTES}.air_gap_provider_type_filter", lambda: frozenset())
+        with patch(f"{_ROUTES}.set_rls_org"):
+            resp = client.get(self.URL)
+        assert resp.status_code == 200
+        data = resp.json()
+        assert data["total"] == 0
+        assert not data["items"]
+
+
+class TestListProfilesProviderFilterAppliedBeforePagination:
+    """The allowlist must narrow the COUNT, not just the page.
+
+    A fetch-all-then-filter leaf would report the UNFILTERED total while
+    returning only capable rows, so ``total`` would lie. Runs against a real
+    (SQLite) schema — the filter is SQL, and a mocked CRUD call cannot prove it.
+    """
+
+    async def test_filter_narrows_total_and_page(self) -> None:
+        engine = create_async_engine("sqlite+aiosqlite://")
+        async with engine.begin() as connection:
+            await connection.run_sync(lambda sync_connection: Base.metadata.create_all(sync_connection, tables=[EnvironmentProfile.__table__]))
+        factory = async_sessionmaker(engine, expire_on_commit=False)
+        try:
+            async with factory() as session:
+                session.add_all(
+                    [
+                        _db_profile("capable-runner", "runner_docker"),
+                        _db_profile("capable-k8s", "kubernetes"),
+                        _db_profile("capable-local", "local"),
+                        _db_profile("cloud-e2b", "e2b"),
+                        _db_profile("cloud-e2b-2", "e2b"),
+                        _db_profile("cloud-e2b-3", "e2b"),
+                    ]
+                )
+                await session.flush()
+
+                filtered = await list_profiles_crud(
+                    session,
+                    org_id=_ORG_ID,
+                    page=1,
+                    page_size=2,
+                    provider_types=AIR_GAP_CAPABLE_PROVIDER_TYPES,
+                )
+                unfiltered = await list_profiles_crud(session, org_id=_ORG_ID, page=1, page_size=20)
+        finally:
+            await engine.dispose()
+
+        # Filtered: total is the CAPABLE count (3), and the first page holds 2.
+        assert filtered.total == 3
+        assert len(filtered.items) == 2
+        assert {item.provider_type for item in filtered.items} <= AIR_GAP_CAPABLE_PROVIDER_TYPES
+        # Off-mode (no filter): every row is listed.
+        assert unfiltered.total == 6
+        assert len(unfiltered.items) == 6
+
+
+def _db_profile(name: str, provider_type: str) -> EnvironmentProfile:
+    return EnvironmentProfile(
+        id=uuid.uuid4(),
+        organisation_id=_ORG_ID,
+        name=name,
+        provider_type=provider_type,
+        account_id=_USER_ID,
+    )
 
 
 class TestCreateProfile:
@@ -487,8 +658,14 @@ class TestScopeChangeBindingGuard:
         mock_update.assert_called_once()
         assert any("from pipelines" in q.lower() for q in queries), queries
 
-    def test_team_flip_without_an_owner_team_refuses_when_bound(self, client: TestClient) -> None:
-        """Team-private with NO owner team is owned by nobody — fail closed."""
+    def test_team_flip_without_an_owner_team_is_refused(self, client: TestClient) -> None:
+        """Team-private with NO owner team is owned by nobody — fail closed.
+
+        FAR-2919: the SHARED transition validator now refuses the assignment
+        outright (``owner_team_id is required when visibility is 'team'``)
+        before the binding scan runs, so the refusal no longer depends on a
+        binding existing. Status stays 422; the write still never runs.
+        """
         queries: list[str] = []
         resp, mock_update = self._put(
             client,
@@ -498,8 +675,10 @@ class TestScopeChangeBindingGuard:
             queries=queries,
         )
         assert resp.status_code == 422, resp.text
-        assert "environment_profile_binding_team_mismatch" in resp.json()["detail"]
+        assert "owner_team_id is required" in resp.json()["detail"]
         mock_update.assert_not_called()
+        # Refused before the binding scan — the earlier of the two guards.
+        assert not any("from pipelines" in q.lower() for q in queries), queries
 
     def test_moving_the_owner_team_off_a_matching_binding_is_refused(self, client: TestClient) -> None:
         """A team-private profile whose owner team moves away from its bindings."""
@@ -562,14 +741,15 @@ class TestScopeChangeBindingGuard:
         mock_update.assert_called_once()
         assert not any("from pipelines" in q.lower() for q in queries), queries
 
-    def test_scope_change_on_a_missing_profile_defers_to_the_update_404(self, client: TestClient) -> None:
-        """A scope change for a profile that does not exist is not the guard's
-        job: it returns early and the update path raises the 404.
+    def test_scope_change_on_a_missing_profile_404s_before_the_write(self, client: TestClient) -> None:
+        """A scope change for a profile that does not exist 404s, no write.
 
-        The guard only refuses a scope change that would STRAND an existing
-        binding; when the profile row is absent there is nothing to strand, so
-        it must not raise the binding-mismatch 422 (nor run the team-blind
-        pipeline scan) — the following update produces the canonical 404.
+        The route resolves the CURRENT row in-transaction to feed the shared
+        transition validator, so the 404 is raised there — with the same
+        detail the tail-of-route check uses — and the update call is never
+        attempted (FAR-2919: the ownership check must not 403 a row that is
+        not there, and nothing must be written). The binding guard still does
+        not run its team-blind pipeline scan.
         """
         queries: list[str] = []
         resp, mock_update = self._put(
@@ -581,7 +761,7 @@ class TestScopeChangeBindingGuard:
         )
         assert resp.status_code == 404, resp.text
         assert resp.json()["detail"] == "Environment profile not found"
-        mock_update.assert_called_once()
+        mock_update.assert_not_called()
         # Early return BEFORE the binding scan: the pipelines query never ran.
         assert not any("from pipelines" in q.lower() for q in queries), queries
 
@@ -689,6 +869,93 @@ class TestProfileTestEndpoint:
         expected = str(ProviderNotConfiguredError("local_docker", "FARNA_CONTROL_DOCKER_HOST"))
         assert expected in resp.text
         assert "provisioning" in resp.text
+
+    def test_profile_test_air_gap_on_e2b_streams_failed_before_provisioning(self, client: TestClient, enable_air_gap: None) -> None:
+        """FAR-1784: air-gap ON + a stored E2B profile must refuse, not provision.
+
+        The profile LISTING hides E2B while the mode is on, but a by-id test
+        call (or a create-then-test) must not reach ``create_workspace`` — the
+        sandbox would be off-perimeter. The refusal names the provider type and
+        the remediation, and no hub is even built.
+        """
+        fake = _fake_profile(provider_type="e2b")
+        hub = RuntimeProviderHub()
+        provider = MagicMock()
+        provider.create_workspace = AsyncMock(return_value="ws-ref-air-gap")
+        provider.close = AsyncMock()
+        hub.register("e2b", provider)
+        with (
+            patch(f"{_ROUTES}.get_environment_profile") as mock_get,
+            patch(f"{_ROUTES}.set_rls_org"),
+            patch(f"{_ROUTES}._get_hub", return_value=hub) as mock_get_hub,
+        ):
+            mock_get.return_value = fake
+            resp = client.post(f"{self.URL}/{_PROFILE_ID}/test")
+
+        assert resp.status_code == 200
+        assert "text/event-stream" in resp.headers.get("content-type", "")
+        body = resp.text
+        assert "provisioning" in body
+        assert '"event": "failed"' in body
+        # Names the offending provider type AND the in-perimeter remediation.
+        assert "e2b" in body
+        assert "runner_docker" in body
+        assert "kubernetes" in body
+        assert "air-gap" in body.lower()
+        # Never provisioned, never even built a hub.
+        assert "provisioned" not in body
+        assert "command_complete" not in body
+        provider.create_workspace.assert_not_awaited()
+        mock_get_hub.assert_not_called()
+
+    def test_profile_test_air_gap_on_runner_docker_streams_through(self, client: TestClient, enable_air_gap: None) -> None:
+        """FAR-1784: air-gap ON must NOT block the in-perimeter runner_docker path."""
+        fake = _fake_profile(provider_type="runner_docker")
+        hub = RuntimeProviderHub()
+        provider = MagicMock()
+        provider.create_workspace = AsyncMock(return_value="ws-ref-runner")
+        provider.exec_command = AsyncMock(return_value=MagicMock(exit_code=0, stdout="ok", stderr="", duration_ms=1))
+        provider.destroy_workspace = AsyncMock()
+        provider.close = AsyncMock()
+        hub.register("runner_docker", provider)
+        with (
+            patch(f"{_ROUTES}.get_environment_profile") as mock_get,
+            patch(f"{_ROUTES}.set_rls_org"),
+            patch(f"{_ROUTES}._get_hub", return_value=hub),
+        ):
+            mock_get.return_value = fake
+            resp = client.post(f"{self.URL}/{_PROFILE_ID}/test")
+
+        assert resp.status_code == 200
+        assert "provisioned" in resp.text
+        assert "command_complete" in resp.text
+        assert "destroyed" in resp.text
+        provider.create_workspace.assert_awaited_once()
+
+    def test_profile_test_air_gap_off_e2b_is_unchanged(self, client: TestClient, disable_air_gap: None) -> None:
+        """FAR-1784: with air-gap OFF the E2B sandbox test behaves exactly as before."""
+        fake = _fake_profile(provider_type="e2b")
+        hub = RuntimeProviderHub()
+        provider = MagicMock()
+        provider.create_workspace = AsyncMock(return_value="ws-ref-e2b")
+        provider.exec_command = AsyncMock(return_value=MagicMock(exit_code=0, stdout="ok", stderr="", duration_ms=1))
+        provider.destroy_workspace = AsyncMock()
+        provider.close = AsyncMock()
+        hub.register("e2b", provider)
+        with (
+            patch(f"{_ROUTES}.get_environment_profile") as mock_get,
+            patch(f"{_ROUTES}.set_rls_org"),
+            patch(f"{_ROUTES}._get_hub", return_value=hub),
+        ):
+            mock_get.return_value = fake
+            resp = client.post(f"{self.URL}/{_PROFILE_ID}/test")
+
+        assert resp.status_code == 200
+        assert "provisioned" in resp.text
+        assert "command_complete" in resp.text
+        assert "destroyed" in resp.text
+        assert '"event": "failed"' not in resp.text
+        provider.create_workspace.assert_awaited_once()
 
     def test_profile_test_selected_on_docker_refuses_not_fail_open(self, client: TestClient) -> None:
         """FAR-1085 regression: profile 'selected' on a Docker-tier profile must
@@ -1061,3 +1328,316 @@ def test_build_workspace_spec_selected_refuses_without_allowlist() -> None:
 
     with pytest.raises(SandboxTierRefusedError, match="non-empty allowlist"):
         _build_workspace_spec(_fake_profile(network_policy="selected", provider_type="e2b"))
+
+
+# ---------------------------------------------------------------------------
+# FAR-2919: a client-supplied owner_team_id is an assignment and passes the
+# shared owner-team gate on BOTH write paths
+# ---------------------------------------------------------------------------
+#
+# Before this, ``POST``/``PUT /api/v1/environment-profiles`` persisted whatever
+# ``owner_team_id`` the request body carried: the routes are JWT-only, so any
+# logged-in user could hand a profile to a team they do not belong to. Every
+# other owner-team resource was brought through the shared validators by issue
+# #1793 and the FAR-2781/FAR-2880 sweeps; environment profiles were missed.
+#
+# The tests drive the real route (TestClient + the real FastAPI dependency
+# stack) with only the session doubled, so the shared validators execute for
+# real. The session answers by SQL text (never call order), and the queried
+# team id is read out of the compiled statement, so a membership answer cannot
+# be handed to the wrong team.
+
+_OPERATOR_ACCOUNT_ID = _USER_ID
+_OWNED_TEAM = uuid.UUID("00000000-0000-0000-0000-0000000000c3")
+_FOREIGN_TEAM = uuid.UUID("00000000-0000-0000-0000-0000000000d4")
+_MISSING_TEAM = uuid.UUID("00000000-0000-0000-0000-0000000000e5")
+
+_CREATE_DENIAL = "Cannot assign a resource to a team you are not a member of"
+_REASSIGN_DENIAL = "Cannot reassign a resource to a team you are not a member of"
+_REQUIRED_TEAM_DENIAL = "owner_team_id is required when visibility is 'team'"
+_BINDING_MISMATCH = "environment_profile_binding_team_mismatch"
+
+
+def _team_scope_result(*, first: Any = None, scalar_one_or_none: Any = None, all_rows: list[Any] | None = None) -> MagicMock:
+    result = MagicMock()
+    result.first.return_value = first
+    result.scalar_one_or_none.return_value = scalar_one_or_none
+    # ``all`` must be a real list: MagicMock's default ``__iter__`` yields
+    # nothing, which would make the binding guard pass vacuously.
+    result.all.return_value = list(all_rows or [])
+    result.scalars.return_value.all.return_value = list(all_rows or [])
+    return result
+
+
+def _queried_team_id(stmt: object) -> uuid.UUID | None:
+    """The team id a ``team_membership_exists`` statement filters on."""
+    compile_ = getattr(stmt, "compile", None)
+    if compile_ is None:
+        return None
+    for value in stmt.compile().params.values():  # type: ignore[union-attr]
+        if isinstance(value, uuid.UUID) and value != _OPERATOR_ACCOUNT_ID:
+            return value
+    return None
+
+
+def _team_scope_session(
+    *,
+    member_of: set[uuid.UUID],
+    existing_teams: set[uuid.UUID],
+    current_profile: Any = None,
+    bound_pipelines: list[Any] | None = None,
+) -> AsyncMock:
+    """Session double that answers the owner-team gate and the CRUD layer.
+
+    * ``authz_enforce`` / ``set_config`` — the permission kill-switch and the
+      RLS preamble (the sqlite dialect only writes ``session.info``);
+    * ``team_memberships`` — a membership row only for teams in ``member_of``;
+    * ``FROM teams`` — an existence row only for teams in ``existing_teams``;
+    * ``pipeline_snapshots`` / ``FROM pipelines`` — the binding guard's
+      team-blind scan (and its soft-delete-inclusive variant);
+    * ``environment_profiles`` — the current-row read (``scalar_one_or_none``)
+      and the binding guard's own read (``scalar_one_or_none`` on the same
+      table);
+    * anything else raises, so an unexpected query is a test failure rather
+      than a silently satisfied assertion.
+    """
+    session = AsyncMock()
+    configure_rls_preamble(session)
+    begin_cm = AsyncMock()
+    begin_cm.__aenter__ = AsyncMock(return_value=None)
+    begin_cm.__aexit__ = AsyncMock(return_value=False)
+    session.begin = MagicMock(return_value=begin_cm)
+    session.refresh = AsyncMock(return_value=None)
+
+    async def _execute(stmt: object, *_args: Any, **_kwargs: Any) -> MagicMock:
+        sql = str(stmt)
+        if "set_config" in sql:
+            return _team_scope_result()
+        if "authz_enforce" in sql:
+            return _team_scope_result(scalar_one_or_none=None)
+        if "team_memberships" in sql:
+            queried = _queried_team_id(stmt)
+            return _team_scope_result(first=queried if queried in member_of else None)
+        if "FROM teams" in sql:
+            queried = _queried_team_id(stmt)
+            return _team_scope_result(first=(queried,) if queried in existing_teams else None)
+        if "FROM pipelines" in sql:
+            return _team_scope_result(all_rows=bound_pipelines)
+        if "pipeline_snapshots" in sql:
+            result = MagicMock()
+            result.all.return_value = list(bound_pipelines or [])
+            return result
+        if "environment_profiles" in sql:
+            return _team_scope_result(scalar_one_or_none=current_profile)
+        raise AssertionError(f"Unexpected session.execute(): {sql}")
+
+    session.execute = AsyncMock(side_effect=_execute)
+    return session
+
+
+@contextmanager
+def _team_scope_client(session: AsyncMock, *, org_role: str) -> Generator[TestClient, None, None]:
+    """TestClient with the real dependency stack and a fixed principal role."""
+
+    async def override_session() -> AsyncGenerator[AsyncMock, None]:
+        yield session
+
+    app.dependency_overrides[get_settings] = _make_settings
+    app.dependency_overrides[get_db_session] = override_session
+    app.dependency_overrides[_get_engine] = lambda: MagicMock()
+    app.dependency_overrides[get_current_user] = lambda: AuthenticatedPrincipal(
+        username="owner-team-test",
+        organisation_id=_ORG_ID,
+        account_id=_OPERATOR_ACCOUNT_ID,
+        org_role=org_role,
+    )
+    app.dependency_overrides[get_current_tenant_user] = lambda: TenantPrincipal(
+        username="owner-team-test",
+        organisation_id=_ORG_ID,
+        account_id=_OPERATOR_ACCOUNT_ID,
+        org_role=org_role,
+    )
+    mock_plan = MagicMock()
+    mock_plan.feature_enabled.return_value = True
+    app.dependency_overrides[get_plan_context] = lambda: mock_plan
+    try:
+        yield TestClient(app)
+    finally:
+        app.dependency_overrides.clear()
+
+
+def _bound_pipeline(owner_team_id: uuid.UUID | None) -> MagicMock:
+    row = MagicMock()
+    row.id = uuid.uuid4()
+    row.owner_team_id = owner_team_id
+    return row
+
+
+class TestCreateOwnerTeamValidation:
+    """POST /api/v1/environment-profiles must run the shared create validator."""
+
+    URL = "/api/v1/environment-profiles"
+    _PAYLOAD: ClassVar[dict[str, Any]] = {"name": "owned", "provider_type": "e2b"}
+
+    def test_non_admin_cannot_create_for_a_team_they_do_not_belong_to(self) -> None:
+        session = _team_scope_session(member_of=set(), existing_teams={_FOREIGN_TEAM})
+        with (
+            patch(f"{_ROUTES}.create_environment_profile") as mock_create,
+            patch(f"{_ROUTES}.set_rls_org"),
+            patch(f"{_ROUTES}.set_rls_user_context"),
+            _team_scope_client(session, org_role="operator") as http,
+        ):
+            resp = http.post(
+                self.URL,
+                json={**self._PAYLOAD, "visibility": "team", "owner_team_id": str(_FOREIGN_TEAM)},
+            )
+        assert resp.status_code == 403, resp.text
+        assert resp.json()["detail"] == _CREATE_DENIAL
+        # Typed refusal BEFORE the write: no row is created.
+        mock_create.assert_not_called()
+
+    def test_org_admin_may_assign_a_team(self) -> None:
+        """The validator's admin arm: an org admin bypasses the membership check."""
+        profile = _fake_profile(visibility="team", owner_team_id=_FOREIGN_TEAM)
+        session = _team_scope_session(member_of=set(), existing_teams={_FOREIGN_TEAM})
+        with (
+            patch(f"{_ROUTES}.create_environment_profile", new=AsyncMock(return_value=profile)) as mock_create,
+            patch(f"{_ROUTES}.set_rls_org"),
+            patch(f"{_ROUTES}.set_rls_user_context"),
+            _team_scope_client(session, org_role="admin") as http,
+        ):
+            resp = http.post(
+                self.URL,
+                json={**self._PAYLOAD, "visibility": "team", "owner_team_id": str(_FOREIGN_TEAM)},
+            )
+        assert resp.status_code == 201, resp.text
+        assert resp.json()["owner_team_id"] == str(_FOREIGN_TEAM)
+        mock_create.assert_awaited_once()
+
+    def test_member_may_assign_their_own_team(self) -> None:
+        """Positive control: membership in the target team still passes."""
+        profile = _fake_profile(visibility="team", owner_team_id=_OWNED_TEAM)
+        session = _team_scope_session(member_of={_OWNED_TEAM}, existing_teams={_OWNED_TEAM})
+        with (
+            patch(f"{_ROUTES}.create_environment_profile", new=AsyncMock(return_value=profile)) as mock_create,
+            patch(f"{_ROUTES}.set_rls_org"),
+            patch(f"{_ROUTES}.set_rls_user_context"),
+            _team_scope_client(session, org_role="operator") as http,
+        ):
+            resp = http.post(
+                self.URL,
+                json={**self._PAYLOAD, "visibility": "team", "owner_team_id": str(_OWNED_TEAM)},
+            )
+        assert resp.status_code == 201, resp.text
+        assert resp.json()["owner_team_id"] == str(_OWNED_TEAM)
+        mock_create.assert_awaited_once()
+
+    def test_a_team_outside_the_organisation_is_404(self) -> None:
+        """A team that does not exist in this org is refused even for admins."""
+        session = _team_scope_session(member_of=set(), existing_teams=set())
+        with (
+            patch(f"{_ROUTES}.create_environment_profile") as mock_create,
+            patch(f"{_ROUTES}.set_rls_org"),
+            patch(f"{_ROUTES}.set_rls_user_context"),
+            _team_scope_client(session, org_role="admin") as http,
+        ):
+            resp = http.post(
+                self.URL,
+                json={**self._PAYLOAD, "visibility": "team", "owner_team_id": str(_MISSING_TEAM)},
+            )
+        assert resp.status_code == 404, resp.text
+        assert resp.json()["detail"] == f"Team {_MISSING_TEAM} not found in this organisation."
+        mock_create.assert_not_called()
+
+
+class TestUpdateOwnerTeamValidation:
+    """PUT /api/v1/environment-profiles/{id} must run the shared transition validator."""
+
+    URL = "/api/v1/environment-profiles"
+
+    def test_non_admin_cannot_reassign_to_a_team_they_do_not_belong_to(self) -> None:
+        """Refused with the validator's typed 403; the CRUD update never runs.
+
+        The profile is already team-private under ``_OWNED_TEAM`` (the caller is
+        a member), so the CURRENT-team gate passes and the refusal comes from
+        the NEW owner team alone — exactly the reassignment hole.
+        """
+        session = _team_scope_session(
+            member_of={_OWNED_TEAM},
+            existing_teams={_OWNED_TEAM, _FOREIGN_TEAM},
+            current_profile=_fake_profile(visibility="team", owner_team_id=_OWNED_TEAM),
+        )
+        with (
+            patch(f"{_ROUTES}.update_environment_profile") as mock_update,
+            patch(f"{_ROUTES}.set_rls_org"),
+            patch(f"{_ROUTES}.set_rls_user_context"),
+            _team_scope_client(session, org_role="operator") as http,
+        ):
+            resp = http.put(f"{self.URL}/{_PROFILE_ID}", json={"owner_team_id": str(_FOREIGN_TEAM)})
+        assert resp.status_code == 403, resp.text
+        assert resp.json()["detail"] == _REASSIGN_DENIAL
+        mock_update.assert_not_called()
+
+    def test_reassign_to_a_team_the_user_belongs_to_succeeds(self) -> None:
+        """Positive control: a member may hand the profile to their own team."""
+        profile = _fake_profile(visibility="team", owner_team_id=_OWNED_TEAM)
+        session = _team_scope_session(
+            member_of={_OWNED_TEAM},
+            existing_teams={_OWNED_TEAM},
+            current_profile=_fake_profile(visibility="org", owner_team_id=None),
+            bound_pipelines=[],
+        )
+        with (
+            patch(f"{_ROUTES}.update_environment_profile", new=AsyncMock(return_value=profile)) as mock_update,
+            patch(f"{_ROUTES}.set_rls_org"),
+            patch(f"{_ROUTES}.set_rls_user_context"),
+            _team_scope_client(session, org_role="operator") as http,
+        ):
+            resp = http.put(
+                f"{self.URL}/{_PROFILE_ID}",
+                json={"visibility": "team", "owner_team_id": str(_OWNED_TEAM)},
+            )
+        assert resp.status_code == 200, resp.text
+        assert resp.json()["owner_team_id"] == str(_OWNED_TEAM)
+        mock_update.assert_awaited_once()
+
+    def test_team_visibility_without_an_owner_team_is_422(self) -> None:
+        """The shared validator's input invariant fires before any write."""
+        session = _team_scope_session(
+            member_of=set(),
+            existing_teams=set(),
+            current_profile=_fake_profile(visibility="org", owner_team_id=None),
+        )
+        with (
+            patch(f"{_ROUTES}.update_environment_profile") as mock_update,
+            patch(f"{_ROUTES}.set_rls_org"),
+            patch(f"{_ROUTES}.set_rls_user_context"),
+            _team_scope_client(session, org_role="operator") as http,
+        ):
+            resp = http.put(f"{self.URL}/{_PROFILE_ID}", json={"visibility": "team"})
+        assert resp.status_code == 422, resp.text
+        assert resp.json()["detail"] == _REQUIRED_TEAM_DENIAL
+        mock_update.assert_not_called()
+
+    def test_binding_guard_still_422s_a_scope_change_that_strands_a_pipeline(self) -> None:
+        """FAR-1558 F2 must not regress: the ownership gate passes, then the
+        binding guard refuses the flip that would strand a team-B pipeline."""
+        session = _team_scope_session(
+            member_of={_OWNED_TEAM},
+            existing_teams={_OWNED_TEAM},
+            current_profile=_fake_profile(visibility="org", owner_team_id=None),
+            bound_pipelines=[_bound_pipeline(_FOREIGN_TEAM)],
+        )
+        with (
+            patch(f"{_ROUTES}.update_environment_profile") as mock_update,
+            patch(f"{_ROUTES}.set_rls_org"),
+            patch(f"{_ROUTES}.set_rls_user_context"),
+            _team_scope_client(session, org_role="operator") as http,
+        ):
+            resp = http.put(
+                f"{self.URL}/{_PROFILE_ID}",
+                json={"visibility": "team", "owner_team_id": str(_OWNED_TEAM)},
+            )
+        assert resp.status_code == 422, resp.text
+        assert _BINDING_MISMATCH in resp.json()["detail"]
+        mock_update.assert_not_called()

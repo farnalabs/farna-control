@@ -1,15 +1,29 @@
 import { formatApiError } from '../lib/api/formatError'
 import { decodeJwtPayload } from '../lib/jwt'
-import { createRouter, createWebHistory, type RouteMeta } from 'vue-router'
+import { createRouter, createWebHistory } from 'vue-router'
 import { getActivePinia } from 'pinia'
 import { getAccessToken } from '../lib/api/client'
 import { usePlanStore } from '../stores/planStore'
 import i18n from '../i18n'
-import manifest from '@/manifest.yaml'
 import LoginView from '../views/LoginView.vue'
 import OrgLoginView from '../views/OrgLoginView.vue'
 import AuthCallbackView from '../views/AuthCallbackView.vue'
 import { resolveDemoEntry } from '../lib/api/demo'
+import {
+  manifestRoutes,
+  manifestSidebarGroups,
+  manifestByName,
+  manifestByPath,
+  manifestPathToName,
+  type ManifestEntry,
+} from './manifestIndex'
+import {
+  decideRoleTierVisibility,
+  hiddenSurfaceWarning,
+  roleTierFacts,
+  type RoleTierOutcome,
+  type RoleTierPlanFacts,
+} from './roleTierVisibility'
 
 declare module 'vue-router' {
   interface RouteMeta {
@@ -25,39 +39,6 @@ declare module 'vue-router' {
     public?: boolean
     bare?: boolean
     title?: string
-  }
-}
-
-interface ManifestEntry {
-  name: string
-  breadcrumb: string
-  parent: string | null
-  testid: string
-  required_roles: string[] | null
-  required_entitlement: string | null
-  required_permissions: string[] | null
-  feature_flag: string | null
-  visibility?: 'public' | 'public_preview' | 'private_preview' | 'in_dev'
-  system_admin_only?: boolean
-  sidebar_group?: string | null
-}
-
-const manifestRoutes = (manifest as { routes?: Record<string, ManifestEntry> })?.routes ?? {}
-const manifestSidebarGroups = (manifest as { sidebar_groups?: Record<string, { system_admin_only?: boolean }> })?.sidebar_groups ?? {}
-const manifestByName = new Map<string, ManifestEntry & { path: string }>()
-// FAR-1950: the same entries indexed by their manifest path. A navigation can
-// resolve to a route record whose `name` is undefined (a named parent with an
-// unnamed, empty-path default child — Vue Router R0103), so the path index is
-// the fallback that keeps the gate bound to the record the manifest describes.
-const manifestByPath = new Map<string, ManifestEntry & { path: string }>()
-const manifestPathToName = new Map<string, string>()
-for (const [path, entry] of Object.entries(manifestRoutes)) {
-  if (!entry) continue
-  const withPath = { ...entry, path }
-  manifestByPath.set(path, withPath)
-  if (entry.name) {
-    manifestByName.set(entry.name, withPath)
-    manifestPathToName.set(path, entry.name)
   }
 }
 
@@ -92,6 +73,7 @@ const AdminAuditView = () => import('../views/AdminAuditView.vue')
 const AdminFeatureFlagsView = () => import('../views/AdminFeatureFlagsView.vue')
 const AdminPluginsView = () => import('../views/AdminPluginsView.vue')
 const PipelineEditorView = () => import('../views/PipelineEditorView.vue')
+const AgentEditorView = () => import('../views/AgentEditorView.vue')
 const CompositeEditorView = () => import('../views/pipeline/CompositeEditorView.vue')
 const CopyPipelineWizard = () => import('../views/CopyPipelineWizard.vue')
 // removed: PipelineTemplateGallery — merged into /library
@@ -106,6 +88,7 @@ const AdminEvidenceRedactionView = () => import('../views/AdminEvidenceRedaction
 const ComplianceEvidenceIndexView = () => import('../views/ComplianceEvidenceIndexView.vue')
 const AdminModelBackendsView = () => import('../views/AdminModelBackendsView.vue')
 const AdminOrgSettingsView = () => import('../views/AdminOrgSettingsView.vue')
+const AdminAirGapView = () => import('../views/AdminAirGapView.vue')
 const AdminRunRetentionView = () => import('../views/AdminRunRetentionView.vue')
 const NotificationsPage = () => import('../views/NotificationsPage.vue')
 const MyProfileView = () => import('../views/MyProfileView.vue')
@@ -145,35 +128,8 @@ const SystemMapDetailView = () => import('../views/SystemMapDetailView.vue')
 const DeterminationView = () => import('../views/DeterminationView.vue')
 const LockedRouteView = () => import('../views/LockedRouteView.vue')
 
-/**
- * Move focus to the newly entered route's content.
- *
- * The page heading is the preferred target. A route that renders no
- * `[data-page-heading]` (a bare `/assistant`, for example) otherwise leaves
- * focus on the outgoing view's detached element, so the shell `<main>` carries
- * `tabindex="-1"` as the deterministic fallback: programmatically focusable,
- * never tab-reachable. Focusing a landmark rather than the heading is also
- * what keeps a skip-link target honest.
- */
-export function focusRouteContent() {
-  const target =
-    document.querySelector<HTMLElement>('[data-page-heading]') ??
-    document.querySelector<HTMLElement>('[data-main-landmark]')
-  if (target && document.activeElement !== target && !target.contains(document.activeElement)) {
-    target.focus({ preventScroll: true })
-  }
-}
-
-/**
- * The `document.title` for a navigated route.
- *
- * A route with neither a manifest `title` nor a breadcrumb label falls back to
- * the bare product name rather than repeating it as "<product> | <product>".
- */
-export function documentTitleFor(meta: RouteMeta): string {
-  const pageTitle = meta.title ?? meta.breadcrumb
-  return pageTitle ? `${pageTitle} | Farna Control` : 'Farna Control'
-}
+import { documentTitleFor, focusRouteContent } from './pageMeta'
+export { documentTitleFor, focusRouteContent }
 
 const router = createRouter({
   history: createWebHistory(),
@@ -523,6 +479,13 @@ const router = createRouter({
       component: AdminOrgSettingsView,
     },
     {
+      // FAR-1784: read-only air-gap readiness. Meta (breadcrumb, roles) hydrates
+      // from the manifest entry like the sibling admin routes.
+      path: '/admin/air-gap',
+      name: 'admin-air-gap',
+      component: AdminAirGapView,
+    },
+    {
       path: '/admin/run-retention',
       name: 'admin-run-retention',
       component: AdminRunRetentionView,
@@ -604,6 +567,18 @@ const router = createRouter({
       path: '/pipelines/copy',
       name: 'pipeline-copy',
       component: CopyPipelineWizard,
+    },
+    {
+      // FAR-2901: agents were API-only. One form view serves both the create
+      // and the edit route; the route name selects the mode.
+      path: '/agents/new',
+      name: 'agent-create',
+      component: AgentEditorView,
+    },
+    {
+      path: '/agents/:id/edit',
+      name: 'agent-edit',
+      component: AgentEditorView,
     },
     {
       path: '/pipelines',
@@ -1039,107 +1014,72 @@ function activePlanStore(): ReturnType<typeof usePlanStore> | null {
 }
 
 /**
+ * The plan facts the role/tier decision reads, snapshotted after any fetch this
+ * guard performed — an org whose plan resolves during the guard must be judged
+ * on the resolved payload, not on the pre-fetch bootstrap default.
+ */
+function planFactsFor(planStore: ReturnType<typeof usePlanStore>): RoleTierPlanFacts {
+  return {
+    loaded: planStore.loaded,
+    devMode: planStore.devMode,
+    hasEntitlement: (entitlement) => planStore.hasEntitlement(entitlement),
+  }
+}
+
+/** Turn a gate decision into what the navigation guard hands back. */
+function guardResultFor(decision: RoleTierOutcome, to: RouteLocationTarget): GuardDenial | true {
+  switch (decision.outcome) {
+    case 'allow':
+      return true
+    case 'locked':
+      return lockedRouteFor(to, decision.reason)
+    case 'dashboard':
+      // FAR-2248: a hidden preview surface bounces to the dashboard by design
+      // (FAR-542 MVP cut), but a silent bounce is indistinguishable from a bug,
+      // so the cause is named in the console.
+      if (decision.reason === 'hidden_surface') {
+        console.warn(hiddenSurfaceWarning(to.name, to.meta?.visibility))
+      }
+      return { name: 'dashboard' }
+  }
+}
+
+/**
  * Enforce role, ENTITLEMENT and devMode/visibility access rules.  Returns a
  * redirect/locked route-object when access is denied, or `true` when the
- * caller may continue.  The plan store is lazily fetched so the guard sees the
- * real licence grant — the first navigation resolves *before*
- * AppLayout.onMounted kicks off `fetchPlan()`.
+ * caller may continue.
+ *
+ * The decision itself lives in `roleTierVisibility.ts`, which is pure; this
+ * function is its driver. It supplies the two asynchronously resolved inputs
+ * only when the decision reaches the gate that reads them, so the plan is
+ * lazily fetched (the first navigation resolves *before* AppLayout.onMounted
+ * kicks off `fetchPlan()`) and the permission list is never fetched for a route
+ * an earlier gate has already refused.
  */
 export async function enforceRoleTierVisibility(
   to: Parameters<Parameters<typeof router.beforeEach>[0]>[0],
   token: string,
 ): Promise<GuardDenial | true> {
-  const payload = decodeJwtPayload(token)
+  let facts = roleTierFacts(to.meta, decodeJwtPayload(token))
+  let decision = decideRoleTierVisibility(facts)
 
-  if (to.meta?.requiresSystemAdmin && !payload?.is_system_admin) {
-    // FAR-2688: an instance-admin refusal is not a broken application — land
-    // on the locked page, which names the instance-level restriction and the
-    // one person who can lift it, instead of a silent bounce to the Dashboard.
-    // The locked page carries no gate of its own (it is not in the manifest),
-    // so this cannot loop. The copy and the view branch already existed
-    // (FAR-2664); only this denial was still returning the Dashboard.
-    return lockedRouteFor(to, 'system_admin')
+  // At most two deferrals, in gate order: the resolved permissions, then the
+  // plan snapshot. Each input is resolved only once (the evaluator defers only
+  // on a `null` input), so this loop cannot spin.
+  while (decision.outcome === 'defer') {
+    if (decision.needs === 'permissions') {
+      facts = { ...facts, hasRequiredPermission: await hasRequiredPermissions(to) }
+    } else {
+      const planStore = usePlanStore()
+      if (!planStore.loaded) {
+        await planStore.fetchPlan()
+      }
+      facts = { ...facts, plan: planFactsFor(planStore) }
+    }
+    decision = decideRoleTierVisibility(facts)
   }
 
-  if (!(await hasRequiredPermissions(to))) {
-    // FAR-2688 (deliberate): a permission refusal keeps the Dashboard bounce.
-    // Unlike role / instance-admin / tier — all decided from OBSERVED token
-    // claims or a resolved tier — the permission list is resolved
-    // asynchronously and FAILS CLOSED: `fetchPermissions` sets
-    // `permissionsSource='unavailable'` with an empty list on a 4xx/5xx/
-    // timeout, which is indistinguishable here from a caller who genuinely
-    // holds none (stores/planStore.ts, FAR-2020). Explaining "your role cannot
-    // open this" would therefore assert a role change is needed during a
-    // transient fetch failure, when a retry is the actual fix. An explanation
-    // needs the unknown state separated from the observed one first; until
-    // then a silent bounce states nothing false.
-    return { name: 'dashboard' }
-  }
-
-  if (to.meta?.requiredRoles?.length) {
-    const orgRole = payload?.org_role
-    if (typeof orgRole !== 'string' || !to.meta.requiredRoles.includes(orgRole)) {
-      // FAR-2687: a role denial is not a broken application, exactly like a
-      // below-tier one — land on the locked page, which names the role the
-      // caller needs and the administrator who can grant it, instead of a
-      // silent bounce to the Dashboard. The locked page carries no role gate
-      // of its own (it is not in the manifest), so this cannot loop.
-      return lockedRouteFor(to, 'role')
-    }
-  }
-
-  const needsEntitlementOrVisibility =
-    // Boolean OR is deliberate: a falsy-but-present requiredEntitlement must
-    // still trigger the guard rather than fail open via `??`.
-    Boolean(to.meta?.requiredEntitlement) || // NOSONAR: fail closed on any falsy non-null requiredEntitlement
-    (to.meta?.visibility === 'private_preview' || to.meta?.visibility === 'in_dev')
-
-  if (needsEntitlementOrVisibility) {
-    const planStore = usePlanStore()
-    if (!planStore.loaded) {
-      await planStore.fetchPlan()
-    }
-    if (
-      to.meta?.requiredEntitlement &&
-      // Entitlement check keyed on PLAN KNOWLEDGE, not flag-map emptiness
-      // (FAR-1809 / FAR-2665). The two distinct states:
-      //   - KNOWN: a payload applied, so the licence answer is observed truth.
-      //     `loaded` is set together with the plan context, so a resolved
-      //     UNENTITLED org must still be refused — an empty flag map says
-      //     nothing about the grant.
-      //   - UNKNOWN: no server payload has ever applied (fetch failed ->
-      //     flagsSource 'unavailable', `loaded` stays false). Refusing on the
-      //     bootstrap default would bounce licensed users to the locked page on
-      //     a transient /plan failure — the exact wrong-tier defect FAR-1809
-      //     removed. Fail open here; the backend 402 still enforces the real
-      //     licence on the gated API routes.
-      // The devMode/visibility branch below is deliberately NOT flipped: a
-      // private_preview surface stays hidden when dev mode is unknown, which
-      // is the safe default for a hidden surface.
-      planStore.loaded &&
-      !planStore.hasEntitlement(to.meta.requiredEntitlement)
-    ) {
-      // FAR-2664: the caller is otherwise permitted — this route is simply
-      // outside their licence. Show the capability and the upgrade path instead
-      // of a silent dashboard bounce. The redirect stays for the genuinely
-      // unknown route, and for the role / instance-admin refusals above (a
-      // licence upgrade cannot fix those).
-      return lockedRouteFor(to)
-    }
-    const isPrivateOrDev =
-      to.meta?.visibility === 'private_preview' || to.meta?.visibility === 'in_dev'
-    if (isPrivateOrDev && !planStore.devMode) {
-      // FAR-2248: a hidden preview surface bounces to the dashboard by design
-      // (FAR-542 MVP cut), but the bounce used to be fully silent and so
-      // indistinguishable from a bug. Name the cause in the console.
-      console.warn(
-        `[router] ${String(to.name)} is a ${String(to.meta?.visibility)} surface and dev mode is off; redirecting to the dashboard`,
-      )
-      return { name: 'dashboard' }
-    }
-  }
-
-  return true
+  return guardResultFor(decision, to)
 }
 
 // Note: the phantom `variant_batch_compare` feature flag was removed in FAR-926.
@@ -1229,7 +1169,7 @@ export function noteNavigationStarted(to: { fullPath: string }): void {
   _chunkRetryTarget = to.fullPath
 }
 
-router.beforeEach(async (to) => {
+export async function routeTierGuard(to: RouteLocationTarget) {
   noteNavigationStarted(to)
   try {
     // FAR-535 demo auto-login: /demo never renders as a page. The guard owns
@@ -1290,7 +1230,9 @@ router.beforeEach(async (to) => {
     console.error('[router] navigation guard error:', err)
     return { name: 'dashboard' }
   }
-})
+}
+
+router.beforeEach(routeTierGuard)
 
 /**
  * FAR-2594: a route's lazy chunk can be missing even though the SPA itself is

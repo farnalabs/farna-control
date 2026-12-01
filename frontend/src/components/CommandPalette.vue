@@ -16,11 +16,11 @@
           ref="inputRef"
           v-model="query"
           :aria-label="$t('components.AppLayout.search_pages')"
+          :aria-controls="listboxId"
+          :aria-activedescendant="activeOptionId"
           :placeholder="$t('components.CommandPalette.search_placeholder')"
           class="h-12 flex-1 rounded-none border-0 bg-transparent p-0 text-sm shadow-none outline-none placeholder:text-muted-foreground focus:ring-0"
-          @keydown.down.prevent="selectedIndex = Math.min(selectedIndex + 1, filteredItems.length - 1)"
-          @keydown.up.prevent="selectedIndex = Math.max(selectedIndex - 1, 0)"
-          @keydown.enter.prevent="navigate"
+          @keydown="onInputKeydown"
         />
       </div>
       <div class="max-h-80 overflow-y-auto p-2" data-cmdk-container>
@@ -30,21 +30,23 @@
         >
           {{ $t('components.CommandPalette.no_results') }}
         </div>
-        <button type="button"
-          v-for="(item, idx) in filteredItems"
-          :key="item.path + item.label"
-          :class="[
-            'flex w-full items-center gap-3 rounded-md px-3 py-2.5 text-left text-sm transition-colors',
-            idx === selectedIndex ? 'bg-accent text-accent-foreground' : 'text-foreground',
-          ]"
-          @click="goTo(item.path)"
-          @mouseenter="selectedIndex = idx"
-          @focus="selectedIndex = idx"
+        <Listbox
+          v-if="paletteOptions.length > 0"
+          ref="listboxRef"
+          :options="paletteOptions"
+          :active-index="selectedIndex"
+          :aria-label="$t('components.CommandPalette.label')"
+          :option-class="paletteOptionClass"
+          @update:active-index="selectedIndex = $event"
+          @select="onSelect"
+          @close="close"
         >
-          <SvgIcon :name="item.icon" class="h-4 w-4 shrink-0 text-muted-foreground" />
-          <span class="flex-1 truncate">{{ item.label }}</span>
-          <span class="shrink-0 text-xs text-muted-foreground">{{ item.section }}</span>
-        </button>
+          <template #option="{ option }">
+            <SvgIcon :name="option.value.icon" class="h-4 w-4 shrink-0 text-muted-foreground" />
+            <span class="flex-1 truncate">{{ option.value.label }}</span>
+            <span class="shrink-0 text-xs text-muted-foreground">{{ option.value.section }}</span>
+          </template>
+        </Listbox>
       </div>
       <div class="border-t px-4 py-2 text-xs text-muted-foreground text-right">
         &uarr;&darr; navigate &middot; &crarr; open &middot; Esc close
@@ -58,8 +60,10 @@ import { ref, computed, onMounted, onUnmounted, watch, nextTick } from 'vue'
 import { useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import { getNavGroups, getVisibleNavGroups } from '../config/navigation'
+import { api } from '../lib/api/client'
 import SvgIcon from './SvgIcon.vue'
 import Input from './ui/Input.vue'
+import Listbox, { type ListboxExposed, type ListboxOption } from './ui/Listbox.vue'
 import { useNavVisibilityContext } from '../composables/useNavVisibilityContext'
 
 interface SearchItem {
@@ -74,6 +78,14 @@ interface SearchItem {
    * every user and then bounced by the router guard.
    */
   systemAdminOnly?: boolean
+  /**
+   * Routes that are not sidebar items carry their access gate on the manifest
+   * route (`required_permissions`) rather than a nav entry, so an extra applies
+   * the SAME any-of permission check the router guard enforces. A caller
+   * without one of these permissions is never offered a link the router would
+   * bounce.
+   */
+  requiredPermissions?: string[]
 }
 
 const router = useRouter()
@@ -84,6 +96,7 @@ const query = ref('')
 const selectedIndex = ref(0)
 const inputRef = ref<InstanceType<typeof Input> | null>(null)
 const dialogRef = ref<HTMLDialogElement | null>(null)
+const listboxRef = ref<ListboxExposed | null>(null)
 
 // Sections are the manifest's sidebar-group labels (FAR-2605: pipelines,
 // controls, runs, configuration, administration, system), so a result never
@@ -105,7 +118,49 @@ const paletteExtras: SearchItem[] = [
   { label: 'Organization', path: '/admin/org', icon: 'Building', section: t('components.SidebarNav.group_administration') },
   { label: 'System', path: '/admin/system/config', icon: 'Settings', section: t('components.SidebarNav.group_system'), systemAdminOnly: true },
   { label: 'Cost Management', path: '/admin/costs', icon: 'DollarSign', section: t('components.SidebarNav.group_runs') },
+  // FAR-2901 (NAV-3): /agents/new is a form page, not a sidebar item, so it
+  // must be curated here or the only way to create an extra agent is the
+  // editor's empty-picker link (which disappears once the org has agents). The
+  // route carries `agent.create`; gate the palette entry with the same
+  // permission so the palette never offers a link the router would bounce.
+  { label: 'New Agent', path: '/agents/new', icon: 'Bot', section: t('components.SidebarNav.group_pipelines'), requiredPermissions: ['agent.create'] },
 ]
+
+// FAR-2901 (NAV-3): /agents/:id/edit is per-entity, so a static extra cannot
+// point at it. The editable agents are fetched (once) and surfaced as one
+// entry per agent, giving every existing agent a Cmd+K route to its editor.
+// Best-effort: a failed or forbidden read simply contributes no entries rather
+// than blocking the palette.
+const agentEditItems = ref<SearchItem[]>([])
+let agentsRequested = false
+
+async function loadEditableAgents(): Promise<void> {
+  if (agentsRequested) return
+  if (!navContext.value.userPermissions.includes('agent.update')) return
+  agentsRequested = true
+  try {
+    const { data, error } = await api.GET('/api/v1/agents')
+    if (error) return
+    const list = (data as { items?: { id: string; name: string }[] } | undefined)?.items ?? []
+    agentEditItems.value = list.map((agent) => ({
+      label: `Edit ${agent.name}`,
+      path: `/agents/${agent.id}/edit`,
+      icon: 'Bot',
+      section: t('components.SidebarNav.group_pipelines'),
+      requiredPermissions: ['agent.update'],
+    }))
+  } catch (e) {
+    console.warn('[CommandPalette] agent catalog unavailable - edit entries stay hidden', e)
+  }
+}
+
+watch(
+  () => navContext.value.userPermissions.includes('agent.update'),
+  (canEdit) => {
+    if (canEdit) void loadEditableAgents()
+  },
+  { immediate: true },
+)
 
 const searchItems = computed<SearchItem[]>(() => {
   const seen = new Set<string>()
@@ -132,11 +187,15 @@ const searchItems = computed<SearchItem[]>(() => {
   // gates already applied), otherwise it stays hidden. An extra whose route the
   // sidebar never lists (an instance-level system page) has no nav entry for
   // that check to read, so it declares its own `systemAdminOnly` flag.
-  const extras: SearchItem[] = paletteExtras
+  const extras: SearchItem[] = [...paletteExtras, ...agentEditItems.value]
   const rawItems = getNavGroups().flatMap((g) => g.items)
   for (const extra of extras) {
     if (seen.has(extra.path)) continue
     if (extra.systemAdminOnly && !ctx.isSystemAdmin) continue
+    // A route the sidebar never lists keeps its gate on the manifest route, so
+    // an extra declares the same required permissions and is shown only when
+    // the caller holds at least one of them (any-of, as the router enforces).
+    if (extra.requiredPermissions && !extra.requiredPermissions.some((p) => ctx.userPermissions.includes(p))) continue
     const hasNavItem = rawItems.some((i) => i.to === extra.path)
     if (hasNavItem && !visiblePaths.has(extra.path)) continue
     seen.add(extra.path)
@@ -155,12 +214,37 @@ const filteredItems = computed(() => {
   )
 })
 
+// The listbox wants option records whose value is the search item itself.
+const paletteOptions = computed<ListboxOption<SearchItem>[]>(() =>
+  filteredItems.value.map(item => ({ value: item })),
+)
+
+// The primitive owns the listbox/option ids, so the focused input reads them
+// back from the exposed instance (`aria-controls` / `aria-activedescendant`).
+const listboxId = computed(() => listboxRef.value?.listboxId)
+const activeOptionId = computed(() => listboxRef.value?.activeOptionId)
+
+/**
+ * Row classes as a function so the active row drops the inactive text colour
+ * instead of stacking two conflicting `text-*` utilities.
+ */
+function paletteOptionClass(
+  _option: ListboxOption<SearchItem>,
+  _index: number,
+  active: boolean,
+): string {
+  return [
+    'flex w-full items-center gap-3 rounded-md px-3 py-2.5 text-left text-sm transition-colors',
+    active ? 'bg-accent text-accent-foreground' : 'text-foreground',
+  ].join(' ')
+}
+
 watch(selectedIndex, (idx) => {
   nextTick(() => {
     const container = document.querySelector('[data-cmdk-container]')
     if (!container) return
-    const buttons = container.querySelectorAll('button')
-    buttons[idx]?.scrollIntoView({ block: 'nearest' })
+    const options = container.querySelectorAll('[role="option"]')
+    options[idx]?.scrollIntoView({ block: 'nearest' })
   })
 })
 
@@ -206,11 +290,14 @@ function onBackdropClick(event: MouseEvent) {
 // curated path against the routes the manifest declares (FAR-2616).
 defineExpose({ open, paletteExtras })
 
-function navigate() {
-  const items = filteredItems.value
-  if (items.length === 0) return
-  const item = items[selectedIndex.value]
-  if (item) goTo(item.path)
+function onSelect(option: ListboxOption<SearchItem>) {
+  goTo(option.value.path)
+}
+
+// The input keeps focus, so the listbox's keyboard contract is invoked from
+// here rather than from a focusable option row.
+function onInputKeydown(event: KeyboardEvent) {
+  listboxRef.value?.handleKeydown(event)
 }
 
 function goTo(path: string) {

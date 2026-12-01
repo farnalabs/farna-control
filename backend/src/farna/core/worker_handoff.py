@@ -92,7 +92,7 @@ from types import SimpleNamespace
 from typing import Any
 
 from sqlalchemy import select, text
-from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
+from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
 
 from farna.core.dispatch_phases import PHASE_FIRST_NODE_DISPATCHED
 from farna.db.sqlstates import is_row_lock_timeout
@@ -115,11 +115,6 @@ WORKER_LOST_DETAIL = "Worker executing this run was shut down (deploy or restart
 #: plus the machine-checked reason — the operator learns both WHAT happened
 #: and WHY it was not retried, from the row alone.
 WORKER_LOST_NOT_REQUEUED_DETAIL = "Worker executing this run was shut down (deploy or restart); the run was terminal-failed instead of handed back for re-dispatch because a re-run is not safe (FAR-1627). Reason: "
-
-# RLS set_config helper — same contract as the periodic sweeps (the per-org
-# statement runs inside set_config('app.organisation_id', ...)).
-_SQL_SET_ORG_ID = "SELECT set_config('app.organisation_id', :val, true)"
-
 
 # The handback RE-QUEUE arm. Fenced exactly like every other claim-fenced
 # writer:
@@ -304,7 +299,7 @@ async def track_inflight_run(
 
 
 async def _load_handback_row(
-    conn: AsyncConnection,
+    conn: AsyncSession,
     *,
     run_id: uuid.UUID,
     org_id: uuid.UUID,
@@ -379,10 +374,14 @@ def _node_started_policy_allows(row: Any) -> tuple[bool, str]:
     """Does the pipeline ``retry_policy`` permit a worker-loss re-run (M1)?
 
     Never-retry veto, matching the sibling legs' vocabulary (FAR-733/1088):
-    an absent/malformed policy, or an explicit empty ``on`` (the ``{}``
-    column default and the FAR-525 GUI's inert no-op panel save), is NOT a
-    never-retry decision — it falls through to the handback's sanctioned
-    default requeue (FAR-1626's per-pipeline control is not implemented yet).
+    an absent/malformed policy, or the empty ``{}`` column default (no
+    policy object at all), is NOT a never-retry decision — it falls through
+    to the handback's sanctioned default requeue (FAR-1626's per-pipeline
+    control is not implemented yet). ANY non-empty policy — including an
+    explicit empty ``on`` (the FAR-525 GUI's inert no-op panel save) and one
+    with no ``max_retries`` key at all — is a budget: it is bounded by the
+    shared ``1 + max_retries`` ceiling (an absent budget reads as ``0``, one
+    execution), which refuses a re-run once that execution is consumed.
     A NON-EMPTY ``on`` that covers neither the failure class (the handback's
     own terminal spelling, ``harness.worker_lost``) nor the stall class (the
     executor-death outcome the nodeless sibling maps to) forbids the re-run,
@@ -394,13 +393,40 @@ def _node_started_policy_allows(row: Any) -> tuple[bool, str]:
     counting a capacity-demoted or resume claim as an execution.
     """
     from farna.core.pipeline_engine.executor import _retry_after_policy
-    from farna.core.retry_budget import retry_executions_consumed
+    from farna.core.retry_budget import (
+        retry_budget_exhausted,
+        retry_executions_consumed,
+        retry_max_executions,
+    )
 
     policy = getattr(row, "retry_policy", None)
     if not isinstance(policy, dict) or not policy:
         return True, ""
     on = policy.get("on")
     if not (isinstance(on, list) and on):
+        # No event COVERAGE declared, so the coverage veto does not apply —
+        # but ANY non-empty policy is still a budget, and
+        # ``farna.core.retry_budget`` is the one authority on it: the GUI's
+        # saved "no retries" panel (``{"on": [], "max_retries": 0}``), any
+        # ``{"max_retries": N}``, and a policy with no ``max_retries`` key at
+        # all (``{"on": []}``, ``{"on": None}``, ``{"backoff_schedule": ...}``)
+        # authorise ``1 + max_retries`` executions of the graph — an absent
+        # budget normalises to ``0`` (one execution). ``retry_budget_exhausted``
+        # returns False only for an absent/empty policy, which the guard above
+        # already excluded, so it is called UNCONDITIONALLY here. Gating it on
+        # ``"max_retries" in policy`` let a policy without that key grant one
+        # fresh re-execution per worker restart, forever — exactly the mismatch
+        # the sibling zero-node gate refuses
+        # (``cron_helpers._policy_allows_nodeless_redispatch``: "ANY non-empty
+        # policy is a budget").
+        if retry_budget_exhausted(
+            policy,
+            execution_attempt_count=getattr(row, "execution_attempt_count", 0),
+        ):
+            attempt = retry_executions_consumed(
+                execution_attempt_count=getattr(row, "execution_attempt_count", 0),
+            )
+            return False, f"retry budget exhausted (attempt {attempt} >= max executions {retry_max_executions(policy)})"
         return True, ""
     budget = _retry_after_policy(policy, "failed", WORKER_LOST_ERROR_CODE)
     if budget is None:
@@ -473,7 +499,7 @@ def _handback_decision(row: Any, graph_json: Any) -> _HandbackDecision:
 
 
 async def _handback_one_entry(
-    conn: AsyncConnection,
+    conn: AsyncSession,
     entry: InFlightRun,
     org_id: uuid.UUID,
 ) -> tuple[int, int, str | None]:
@@ -538,11 +564,26 @@ async def _handback_org(
     transaction back whole, so NONE of its runs moved. It is counted as skipped
     and the remaining orgs still run.
 
+    Transaction acquisition is :func:`farna.db.background.background_session`
+    (ADR 070 §3): the handback re-queues runs the shutting-down worker owned,
+    so it reads the runs family TEAM-BLIND — org plus the
+    ``app.execution_context`` grant — instead of org alone. Without the grant a
+    team-scoped ``runs`` policy (Phase 1B) would make every load come back
+    empty and the shutdown would silently release nothing.
+
+    One consequence of moving from a raw connection to a session: the ORM
+    soft-delete filter now applies to this read, so an in-flight run whose
+    PIPELINE has been soft-deleted is "not visible" and is skipped rather than
+    re-queued. That is the fail-closed direction and matches the sibling
+    reconcile lanes (which read on sessions too) — such a run is left to the
+    heartbeat-TTL sweeps instead of being re-dispatched into a deleted pipeline.
+
     Returns ``(handed_back, skipped, terminals, handed_back_entries)``. The
     entries handed back are returned so their FAR-2078 attempt rows can be
     closed AFTER this transaction commits — closing them here would open a
     second transaction while this one holds the run rows' locks.
     """
+    from farna.db.background import background_session
     from farna.db.crud.row_lock import set_mutation_row_lock_timeout
 
     handed_back = 0
@@ -550,9 +591,8 @@ async def _handback_org(
     terminals: list[tuple[InFlightRun, str]] = []
     handed_back_entries: list[InFlightRun] = []
     try:
-        async with async_engine.connect() as conn, conn.begin():
+        async with background_session(org_id, engine=async_engine) as conn:
             await set_mutation_row_lock_timeout(conn)
-            await conn.execute(text(_SQL_SET_ORG_ID), {"val": str(org_id)})
             for entry in org_entries:
                 entry_handed_back, entry_skipped, reason = await _handback_one_entry(conn, entry, org_id)
                 handed_back += entry_handed_back

@@ -1,7 +1,13 @@
 <template>
   <div class="page-narrow">
-    <PageHeader :title="$t('views.OnboardingWizard.sdlc_onboarding')" :subtitle="$t('views.OnboardingWizard.guided_setup_wizard_mdash_connect_tools_infer_schemas_browse')" />
+    <PageHeader
+      :title="$t('views.OnboardingWizard.sdlc_onboarding')"
+      :subtitle="firstRunActive
+        ? $t('views.OnboardingWizard.first_run_page_subtitle')
+        : $t('views.OnboardingWizard.guided_setup_wizard_mdash_connect_tools_infer_schemas_browse')"
+    />
 
+    <template v-if="!firstRunActive">
     <div class="flex items-center justify-center gap-0">
       <template v-for="(_, i) in steps" :key="i">
         <div class="flex items-center">
@@ -38,6 +44,12 @@
             <span><strong>{{ s.title }}:</strong> {{ s.subtitle }}</span>
           </li>
         </ul>
+        <div class="mx-auto max-w-md space-y-2 pt-2">
+          <Button class="w-full" data-testid="onboarding-wizard-start-first-run" @click="enterFirstRun">
+            {{ $t('views.OnboardingWizard.first_run_cta') }}
+          </Button>
+          <p class="text-xs text-muted-foreground">{{ $t('views.OnboardingWizard.first_run_cta_hint') }}</p>
+        </div>
       </div>
 
       <!-- Step 1: Connect Tools -->
@@ -81,14 +93,16 @@
           {{ $t('views.OnboardingWizard.connector_label') }} <strong>{{ wizardState.connectorName }}</strong>
         </div>
         <div>
-          <label for="onboardingwizard-field-7" class="mb-1 block text-sm font-medium">{{ $t('views.OnboardingWizard.resource_type') }}</label>
-          <input id="onboardingwizard-field-7"
-            v-model="wizardState.resourceType"
-            type="text"
-            data-testid="onboarding-wizard-resource-type"
-            class="w-full rounded-lg border border-input bg-background px-3 py-2 text-sm ring-offset-background focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-            :placeholder="$t('views.OnboardingWizard.resource_type_placeholder')"
-          />
+          <Field id="onboardingwizard-field-7" :label="$t('views.OnboardingWizard.resource_type')">
+            <Input
+              v-model="wizardState.resourceType"
+              type="text"
+              :aria-label="$t('views.OnboardingWizard.resource_type')"
+              data-testid="onboarding-wizard-resource-type"
+              class="w-full rounded-lg border border-input bg-background px-3 py-2 text-sm ring-offset-background focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              :placeholder="$t('views.OnboardingWizard.resource_type_placeholder')"
+            />
+          </Field>
         </div>
         <div>
           <label for="onboardingwizard-field-6" class="mb-1 block text-sm font-medium">{{ $t('views.OnboardingWizard.sample_query') }} <span class="text-muted-foreground">{{ $t('views.OnboardingWizard.optional') }}</span></label>
@@ -107,7 +121,7 @@
         </div>
         <ErrorAlert v-if="inferError" :message="inferError" :on-retry="inferSchema" />
 
-        <div v-if="wizardState.draftSchema" class="rounded-lg border bg-card p-4">
+        <DataCard v-if="wizardState.draftSchema">
           <h3 class="mb-3 text-sm font-semibold">{{ $t('views.OnboardingWizard.draft_label') }}: {{ wizardState.draftSchema.name }}</h3>
           <p v-if="wizardState.draftSchema.description" class="mb-3 text-xs text-muted-foreground">{{ wizardState.draftSchema.description }}</p>
           <div v-if="wizardState.draftSchema.fields.length > 0" class="table-wrapper">
@@ -135,7 +149,7 @@
             </table>
           </div>
           <p v-else class="text-sm text-muted-foreground">{{ $t('views.SchemaInferenceView.no_fields_inferred') }}</p>
-        </div>
+        </DataCard>
       </div>
 
       <!-- Step 3: Review Schemas -->
@@ -144,22 +158,26 @@
         <template v-else>
           <div class="flex items-center gap-4">
             <div>
-              <label for="onboardingwizard-field-5" class="mb-1 block text-sm font-medium">{{ $t('views.OnboardingWizard.schema_name') }}</label>
-              <input id="onboardingwizard-field-5"
-                v-model="editableSchemaName"
-                type="text"
-                data-testid="onboarding-wizard-schema-name"
-                class="w-full rounded-lg border border-input bg-background px-3 py-2 text-sm ring-offset-background focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-              />
+              <Field id="onboardingwizard-field-5" :label="$t('views.OnboardingWizard.schema_name')">
+                <Input
+                  v-model="editableSchemaName"
+                  type="text"
+                  :aria-label="$t('views.OnboardingWizard.schema_name')"
+                  data-testid="onboarding-wizard-schema-name"
+                  class="w-full rounded-lg border border-input bg-background px-3 py-2 text-sm ring-offset-background focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                />
+              </Field>
             </div>
             <div class="flex-1">
-              <label for="onboardingwizard-field-4" class="mb-1 block text-sm font-medium">{{ $t('views.OnboardingWizard.description') }}</label>
-              <input id="onboardingwizard-field-4"
-                v-model="editableSchemaDescription"
-                type="text"
-                data-testid="onboarding-wizard-schema-description"
-                class="w-full rounded-lg border border-input bg-background px-3 py-2 text-sm ring-offset-background focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-              />
+              <Field id="onboardingwizard-field-4" :label="$t('views.OnboardingWizard.description')">
+                <Input
+                  v-model="editableSchemaDescription"
+                  type="text"
+                  :aria-label="$t('views.OnboardingWizard.description')"
+                  data-testid="onboarding-wizard-schema-description"
+                  class="w-full rounded-lg border border-input bg-background px-3 py-2 text-sm ring-offset-background focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                />
+              </Field>
             </div>
           </div>
           <div>
@@ -208,7 +226,7 @@
         <EmptyState v-else-if="installableLibraryItems.length === 0" variant="bare" :title="$t('views.OnboardingWizard.no_library_items')" />
         <div v-else class="space-y-2">
           <div class="flex items-center gap-3">
-            <input id="onboardingwizard-library-search"
+            <Input id="onboardingwizard-library-search"
               v-model="librarySearch"
               type="text"
               :aria-label="$t('views.OnboardingWizard.search_library')"
@@ -260,14 +278,16 @@
       <!-- Step 5: Wire Pipeline -->
       <div v-if="currentStep === 5" class="space-y-4">
         <div>
-          <label for="onboardingwizard-field-2" class="mb-1 block text-sm font-medium">{{ $t('views.OnboardingWizard.pipeline_name') }}</label>
-          <input id="onboardingwizard-field-2"
-            v-model="wizardState.pipelineName"
-            type="text"
-            data-testid="onboarding-wizard-pipeline-name"
-            class="w-full rounded-lg border border-input bg-background px-3 py-2 text-sm ring-offset-background focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-            :placeholder="$t('views.OnboardingWizard.pipeline_name_placeholder')"
-          />
+          <Field id="onboardingwizard-field-2" :label="$t('views.OnboardingWizard.pipeline_name')">
+            <Input
+              v-model="wizardState.pipelineName"
+              type="text"
+              :aria-label="$t('views.OnboardingWizard.pipeline_name')"
+              data-testid="onboarding-wizard-pipeline-name"
+              class="w-full rounded-lg border border-input bg-background px-3 py-2 text-sm ring-offset-background focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              :placeholder="$t('views.OnboardingWizard.pipeline_name_placeholder')"
+            />
+          </Field>
         </div>
         <div>
           <label for="onboardingwizard-field-1" class="mb-1 block text-sm font-medium">{{ $t('views.OnboardingWizard.description') }}</label>
@@ -492,17 +512,41 @@
         </Button>
       </div>
     </div>
+    </template>
+
+    <!-- FAR-2842: first-run fast path. Pre-selected outcome, model backend only. -->
+    <FirstRunFastPath
+      v-else
+      :model-backend-check="modelBackendCheck"
+      :model-backend-error="modelBackendError"
+      :phase="firstRunPhase"
+      v-model:spec="firstRunSpec"
+      :readiness="firstRunReadiness"
+      :readiness-runnable="firstRunReadinessRunnable"
+      :run-id="firstRunRunId"
+      :run-record="firstRunRunRecord"
+      :run-io="firstRunIo"
+      :starting="firstRunStarting"
+      :missing-workflow="firstRunMissingWorkflow"
+      :error="firstRunError"
+      @run="runFirstRun"
+      @check-backend="checkModelBackend"
+      @exit-full-setup="exitFirstRunToFullSetup"
+      @exit-library="exitFirstRunToLibrary"
+    />
   </div>
 </template>
 
 <script setup lang="ts">
-import { ref, reactive, computed, onMounted, watch } from 'vue'
+import { ref, reactive, computed, onMounted, onBeforeUnmount, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { Check, ChartLine, Layers } from '@lucide/vue'
 import { api } from '../lib/api/client'
 import type { components } from '../lib/api/client'
 import PageHeader from '../components/shared/PageHeader.vue'
 import BaseCard from '../components/ui/BaseCard.vue'
+import DataCard from '../components/ui/DataCard.vue'
+import FirstRunFastPath from '../components/onboarding/FirstRunFastPath.vue'
 import EmptyState from '../components/shared/EmptyState.vue'
 import SkeletonBlock from '../components/shared/SkeletonBlock.vue'
 import ErrorAlert from '../components/shared/ErrorAlert.vue'
@@ -510,7 +554,10 @@ import Notice from '../components/shared/Notice.vue'
 import { formatApiError } from '../lib/api/formatError'
 import { useProductAnalytics } from '../composables/useProductAnalytics'
 import { ANALYTICS_EVENTS } from '../composables/productAnalyticsEvents'
+import { useFirstRun } from '../composables/useFirstRun'
 import Button from '../components/ui/Button.vue'
+import Field from '../components/ui/Field.vue'
+import Input from '../components/ui/Input.vue'
 import Select from '../components/shared/AppSelect.vue'
 
 type ConnectorItem = components['schemas']['ConnectorResponse']
@@ -539,6 +586,32 @@ const steps = computed(() => [
 const currentStep = ref(0)
 
 const { track } = useProductAnalytics()
+
+// FAR-2842: the first-run fast path. A pre-selected outcome (run an agent on a
+// spec with the no-connector Simplest Workflow) that needs only a model
+// backend. It is a distinct surface rendered in place of the step wizard, so a
+// new user can reach a real completed run without a connector or a schema while
+// the full wizard stays one click away.
+const {
+  modelBackendCheck,
+  modelBackendError,
+  phase: firstRunPhase,
+  error: firstRunError,
+  missingWorkflow: firstRunMissingWorkflow,
+  spec: firstRunSpec,
+  readiness: firstRunReadiness,
+  readinessRunnable: firstRunReadinessRunnable,
+  runId: firstRunRunId,
+  runRecord: firstRunRunRecord,
+  runResult: firstRunIo,
+  starting: firstRunStarting,
+  checkModelBackend,
+  startFirstRun,
+  reset: resetFirstRun,
+  dispose: disposeFirstRun,
+} = useFirstRun()
+
+const firstRunActive = ref(false)
 
 const wizardState = reactive({
   connectorId: '',
@@ -887,6 +960,27 @@ async function runPipeline() {
   }
 }
 
+function enterFirstRun() {
+  firstRunActive.value = true
+  void checkModelBackend()
+}
+
+function runFirstRun() {
+  void startFirstRun(firstRunSpec.value)
+}
+
+function exitFirstRunToFullSetup() {
+  firstRunActive.value = false
+  resetFirstRun()
+  currentStep.value = 1
+}
+
+function exitFirstRunToLibrary() {
+  firstRunActive.value = false
+  resetFirstRun()
+  currentStep.value = 4
+}
+
 function nextStep() {
   if (currentStep.value < steps.value.length - 1) {
     currentStep.value++
@@ -978,5 +1072,9 @@ watch(currentStep, (step) => {
 
 onMounted(() => {
   void loadConnectors()
+})
+
+onBeforeUnmount(() => {
+  disposeFirstRun()
 })
 </script>

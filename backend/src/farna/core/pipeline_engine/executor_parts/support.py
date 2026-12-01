@@ -26,7 +26,7 @@ import re
 import uuid
 from collections.abc import Callable
 from dataclasses import dataclass, field
-from typing import Any, Literal, NamedTuple
+from typing import TYPE_CHECKING, Any, Literal, NamedTuple
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -38,6 +38,9 @@ from farna.db.crud.run_node_outputs import DualWriteError
 from farna.db.models.pipeline import Pipeline
 from farna.db.models.pipeline_snapshot import PipelineSnapshot
 from farna.db.sqlstates import is_lock_abort
+
+if TYPE_CHECKING:
+    from farna.core.model_backend_hub import ModelBackendHub
 
 _ORIGINAL_MODULE: Any = None
 
@@ -140,16 +143,25 @@ async def _safe_pipeline_name(
 # data-hygiene leak. The FULL traceback is retained in the server log by each
 # caller's ``exc_info`` record; this only scrubs what is STORED on the row.
 #
-# The separator and the inner character class are MUTUALLY EXCLUSIVE: the inner
-# class excludes ``/`` and ``\`` so ``(?:[/\\][^/\\]+)+`` has exactly one way to
-# split a path. Leaving the separator inside the class yields
-# ``(?:[/\\][^...]+)+`` — the classic ``(a+)+`` shape that backtracks
-# catastrophically on a long run (a 660-char ``'/aaaaaaaaaa'`` repeat measured
-# >20s), which would hang the executor's ``except`` handler on every failed run.
-_SOURCE_PATH_RE = re.compile(r"(?:[A-Za-z]:)?(?:[/\\][^\s\"':;,()\[\]<>/\\]+)+\.py[cod]?\b")
+# There is deliberately NO nested quantifier: the path body is one flat
+# character class after a single mandatory separator, so the engine has exactly
+# one way to consume a run and backtracking stays linear. The earlier
+# ``(?:[/\\][^...]+)+`` shape was the classic ``(a+)+`` pattern that backtracks
+# catastrophically on a long separator run (a 660-char ``'/aaaaaaaaaa'`` repeat
+# measured >20s), which would hang the executor's ``except`` handler on every
+# failed run.
+#
+# The flat class also admits ``/`` and ``\``, so a match spans the WHOLE
+# path-ish run from its first separator instead of one segment at a time. That
+# is a strict superset of the old segment-by-segment match — reachable only on
+# degenerate shapes (a doubled separator, or a last segment that is itself
+# ``.py``) — and over-redacting inside one whitespace/punctuation-delimited
+# token is the safe direction for a scrubber: nothing the old pattern redacted
+# can survive.
+_SOURCE_PATH_RE = re.compile(r"(?:(?<![0-9A-Za-z])[A-Za-z]:)?[/\\][^\s\"':;,()\[\]<>]+\.py[cod]?\b")
 # One dotted segment (e.g. ``farna.db``) is already an internal module
 # reference and must be scrubbed too.
-_INTERNAL_MODULE_RE = re.compile(r"\bfarna(?:\.\w+){1,}\b")
+_INTERNAL_MODULE_RE = re.compile(r"\bfarna(?:\.\w+)+\b")
 _TRACEBACK_HEADER = "Traceback (most recent call last)"
 
 # Upper bound on the text handed to the scrub patterns above. They run on every
@@ -438,3 +450,57 @@ class _StreamConfig:
     broker: RunEventBroker
     pipeline_retry_policy: dict[str, Any] | None = None
     idempotency_key: Callable[[str, dict[str, Any]], str | None] | None = None
+
+
+@dataclass(frozen=True)
+class _ResumeStreamRequest:
+    """Immutable inputs for one resume's stream phase.
+
+    Bundles the fixed per-resume values ``_resume_stream_phase`` needs so the
+    method takes a single request instead of fourteen loose parameters
+    (SonarQube S107: too many parameters). A pure refactor - no behaviour,
+    ordering, or state-transition change.
+    """
+
+    compiled: Any
+    config: dict[str, Any]
+    node_ids: set[str]
+    broker: RunEventBroker
+    run_id: uuid.UUID
+    pipeline_id: uuid.UUID
+    org_id: uuid.UUID
+    resume_data: dict[str, Any]
+    completed_node_outputs: dict[str, Any]
+    guard: RunawayGuard | None
+    node_token_budgets: dict[str, int]
+    eval_defs_by_node: dict[str, list[EvalDefDTO]]
+    node_type_map: dict[str, str]
+    model_backend_hub: ModelBackendHub | None
+
+
+@dataclass(frozen=True)
+class _ExecuteStreamInputs:
+    """Immutable inputs ``_build_execute_stream_config`` reads.
+
+    Bundles the per-run values the config builder needs so it takes a single
+    input object instead of sixteen loose parameters (SonarQube S107: too many
+    parameters). A pure refactor - the builder still returns the same
+    ``(_RunScope, _StreamConfig)`` pair built from these exact values.
+    """
+
+    run_id: uuid.UUID
+    org_id: uuid.UUID
+    pipeline_id: uuid.UUID
+    snapshot_id: uuid.UUID
+    thread_id: str
+    snapshot: PipelineSnapshot
+    input_payload: dict[str, Any]
+    variant_config_snapshot: dict[str, Any] | None
+    graph_json: dict[str, Any]
+    eval_defs_by_node: dict[str, list[EvalDefDTO]]
+    guard: Any
+    node_type_map: dict[str, str]
+    pipeline_node_timeout_seconds: int
+    broker: RunEventBroker
+    pipeline_retry_policy: dict[str, Any] | None
+    run_number: int

@@ -123,6 +123,7 @@ The `PipelineExecutor` (`backend/src/farna/core/pipeline_engine/executor.py`) or
 - Legacy aliases mapped via shared `map_legacy_code` table so dotted and legacy spellings behave identically
 - Agent failure elevation (A1): self-reported agent failure elevates to `agent.failed` (feature-flagged)
 - Session-lost classification: envelope retained text surfaces classified to provider codes (e.g., `model.insufficient_funds` for HTTP 402) rather than masked as retryable `sandbox.no_output_json`
+- **Hard-stop terminal verdict (FAR-2888):** a `block` eval or guardrail raises `EvalBlockedError` / `GuardrailBlockedError`, which the streaming exception wrapper maps to the committed terminal pair `eval_failed` / `eval_blocked`. The graph ends there, so no downstream node runs. A pipeline that sets `run_context_defaults.terminal_verdict` (shape `{"node_id": "<graph node id>"}`, frozen onto the run's snapshot) has the engine publish the verdict itself once the terminal status has committed. For a gate that ends the graph, that is the ONE post-commit tail `_run_post_finalize_side_effects` (the same tail `execute()` and `resume()` converge on, after `finalize_cost` has committed); a node-conversion save that would strand the opt-in is refused with a 422 at save time; and a policy-gate pin-mismatch hard stop (a terminal `eval_failed` / `eval_blocked` run that returns from `execute()` / `resume()` before finalize) publishes from the entry point immediately after its own terminalizing transaction commits; and an ingestion-edge guardrail block (a payload refused at creation, which leaves the run terminal before dispatch so it never reaches the executor at all) publishes through `core/dispatch.py::dispatch_run`, the post-commit dispatch seam, with the same snapshot config and forced `state="failure"` semantics. The named node must be a `connector` node whose binding routes the `write` verb (validated with a 422 at pipeline create/update and on every graph write, including the node-conversion save, the MCP full-graph replacement, the MCP connector-bind path and the snapshot rollback); the engine reads the SNAPSHOT's graph and defaults, merges the run's committed `input_payload` into the binding's `data` with the connector-node rule, forces `state="failure"` and a `description` naming the gate (from `runs.error_detail`, sanitised and capped), and writes through a fresh connector hub. Failure-isolated: a missing hub, a bad config or a failed write is logged and never raises out of the publish path or changes the already-committed status; only `eval_blocked` publishes. The pure rules (config resolution, payload build) live in `core/pipeline_engine/terminal_publisher.py`.
 
 **Idempotency Gate (FAR-228)**
 - Guard A (early skip): node output carries `output_json.idempotency_gate` → skip re-firing `agent_signal` triggers
@@ -388,6 +389,8 @@ Versioned JSON Schema definitions (Draft 2020-12). Schemas are org-scoped, versi
 ### Library Service (`farna/core/library_service/`)
 
 Manages the local library of reusable primitives (agents, schemas, workflows, integrations). Copy-to-adapt via `CopyToAdaptWizard` UI component (ownership picker + optional binding step).
+
+Pipeline-template materialisation (the seeded/library install path, `POST /api/v1/pipelines/from-template/{id}` and `POST /api/v1/libraries/{id}/create-pipeline`) copies every live graph-node and graph-edge field the template declares onto the installed pipeline: connector bindings, router/HITL config, sandbox fields, conditional-edge `condition_expression` and ports. Because every node id is regenerated on install, node-id references nested inside that config – a Router rule's `target`/`target_port` and a HITL config's `reject_target`/`correction_target` – are remapped onto the new ids (a value that is not a known template node id is left unchanged, exactly as edge endpoints are), so a Router or HITL kick-back never routes to a dangling node. Two deliberate exceptions are `policy_gate` (evals and gates are not cloned, so a declared block is stripped with a recorded warning, FAR-1666) and `agent_id` (a template binds agents by `agent_index`, never by an instance-scoped id). A template **cannot materialise triggers**: any accepted primitive whose content declares a non-empty `triggers` list – including a `workflow` export bundle (`content.bundle`, `content.pipeline`) and a collection's nested pins – is refused before any write, rather than installed silently without a trigger that would never fire – create the trigger after install, or use `farna-control apply`. A template's `connector_binding` names a connector **type** (`connector_type_id`), not a live instance, so materialisation resolves that type to an ACTIVE connector instance in the installing organisation and rewrites the persisted binding to the live `ConnectorBinding` shape (`type` + the local `instance_id`, preserving `operation`/`dispatch_action`/`resource`/`filters`/`data`); a type with no active local instance, or no type at all, is refused loudly (422) rather than persisted as an unresolvable binding. The same binding is then subject to the connector team-visibility gate every graph save enforces (a team-private connector owned by another team is the named 409).
 
 ### Declarative Configuration CLI (`farna/cli/apply/`) – FAR-681
 
@@ -819,6 +822,7 @@ The posture for injected values (distinguish from the FAR-296 per-run minted key
 | Basic Auth | Alpha | Multi-user alpha (`FARNA_CONTROL_USERS` env var) |
 | OAuth 2.0 (authlib) | V1 | MCP clients (PKCE, exact redirect_uri) |
 | OIDC / SAML 2.0 | V1 (team) | SSO with JIT provisioning |
+| SCIM 2.0 provisioning | Disabled (planned for Beta) | IdP-pushed users and groups. Built and tested behind `/scim/v2/*`, but the router is mounted only when `FARNA_CONTROL_SCIM_ENABLED=true` (default off), so the routes and OpenAPI paths do not exist in a shipped deployment. Enabling it requires an explicit `FARNA_CONTROL_SCIM_DEFAULT_ORG_ID`; there is no first-org fallback. |
 
 ### JWT Security
 
@@ -1286,6 +1290,14 @@ The adapter is pure (constructs new objects), so extra wire keys are dropped.
 5. If the field is UI-relevant, add it to `projectGraphNode`/`projectGraphEdge`.
 6. If the field is UI-only (layout, styling), add it to `CanvasNodeUiState`
    instead - it does not belong in the wire contract.
+7. For a **node** field, add it to `TEMPLATE_GRAPH_NODE_FIELDS` (carried
+   verbatim by template materialisation) in
+   `backend/src/farna/core/library_service/install.py`. The coverage guard test
+   in `backend/tests/unit/core/library_service/test_install_coverage.py` fails
+   until the new field is accounted for (it treats `id`, `agent_id` and
+   `output_schema_id` as synthesised/remapped, and `policy_gate` as carried then
+   stripped by the import engine). An **edge** field is added to
+   `TEMPLATE_GRAPH_EDGE_FIELDS` the same way.
 
 Coverage: `[tool.coverage.run]` in `backend/pyproject.toml` measures **branch** coverage
 (not just line coverage) over `src/farna`, and `[tool.coverage.report]` sets

@@ -207,13 +207,13 @@ class TestConsumerWiring:
         try:
             # The hot token authenticates even though Settings says boot-token.
             hot = HTTPAuthorizationCredentials(scheme="Bearer", credentials="hot-token")
-            principal = await get_scim_principal(hot, settings, None)  # type: ignore[arg-type]
+            principal = await get_scim_principal(hot, settings)
             assert principal is not None
 
             # The boot token is rejected while the override is active.
             boot = HTTPAuthorizationCredentials(scheme="Bearer", credentials="boot-token")
             with pytest.raises(HTTPException) as exc:
-                await get_scim_principal(boot, settings, None)  # type: ignore[arg-type]
+                await get_scim_principal(boot, settings)
             assert exc.value.status_code == 401
         finally:
             store.clear_override("FARNA_CONTROL_SCIM_TOKEN")
@@ -222,7 +222,6 @@ class TestConsumerWiring:
         principal = await get_scim_principal(
             HTTPAuthorizationCredentials(scheme="Bearer", credentials="boot-token"),
             settings,
-            None,  # type: ignore[arg-type]
         )
         assert principal is not None
 
@@ -250,7 +249,6 @@ class TestConsumerWiring:
                 await get_scim_principal(
                     HTTPAuthorizationCredentials(scheme="Bearer", credentials="boot-token"),
                     settings,
-                    None,  # type: ignore[arg-type]
                 )
             assert exc.value.status_code == 501
         finally:

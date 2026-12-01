@@ -146,11 +146,112 @@ object as the node's `output`, so the branch is a plain JMESPath test on
 `output.verdict`.
 
 If you also want the product's hard stops, attach a `policy_gate` or a `block`
-guardrail to the gate node. Understand the consequence: a gate block stops the
-run **before** the publish node, so no verdict is published for the head commit.
-The merge is still blocked because a required check that was never reported is
-not satisfied, but the pull request shows a missing check rather than a red one
-with a reason. The recipe below does not attach a blocking gate for that reason.
+guardrail to the gate node. A gate block stops the run **before** the publish
+node, so no verdict node runs for the head commit. Opt the pipeline into the
+hard-stop publish (next section) and the engine reports the failure itself; the
+merge stays blocked either way, because a required check that was never reported
+is not satisfied. Without the opt-in the pull request shows a missing check
+rather than a red one with a reason.
+
+A guardrail block applied at the ingestion edge, where a webhook payload is
+refused before dispatch and the run is created terminal, publishes the same
+hard-stop verdict. `dispatch_run` (`core/dispatch.py`) is that path's
+post-commit seam: the run and its frozen snapshot are committed before dispatch
+runs, so the terminal branch publishes from the same snapshot config with the
+same forced `state="failure"` semantics as the in-execution path. The run
+remains terminal and is never dispatched or enqueued. The publish is
+failure-isolated: an ordinary error is logged and never changes the committed
+run status or the dispatch outcome; cancellation alone propagates.
+
+## Hard-stop verdicts: the engine publishes
+
+A `block` eval or guardrail gate raises `EvalBlockedError` /
+`GuardrailBlockedError` and terminalizes the run as `eval_failed` with
+`error_code=eval_blocked`. The graph ends there, so no downstream node, the
+"publish failure" node above included, can run. Since FAR-2888 the engine
+publishes the verdict itself once the terminal status has committed. For a gate
+that ends the graph, that is the single post-commit finalization tail (the one
+path `execute()` and `resume()` both converge on); a policy-gate pin-mismatch
+hard stop (which returns from `execute()` / `resume()` before finalize)
+publishes from the entry point immediately after its own terminalizing
+transaction commits, never before it:
+
+```text
+run commits eval_failed / eval_blocked
+        |
+        v
+read the run's FROZEN pipeline snapshot
+        |
+        v
+resolve run_context_defaults.terminal_verdict.node_id
+   (must be a connector node whose binding routes "write")
+        |
+        v
+write: state=failure,
+       description="Blocked by gate: <run error_detail, sanitised and capped>"
+```
+
+The opt-in is a pipeline setting, set once and frozen onto every run's snapshot:
+
+```json
+{"terminal_verdict": {"node_id": "11111111-1111-1111-1111-111111111104"}}
+```
+
+`node_id` names the graph node, not an inline instance id, so the connector
+instance is configured once in the graph and no instance id enters run context.
+The referenced node must be a `connector` node whose `connector_binding` routes
+the `write` operation with `resource: commit_status` (the only implemented
+forge-status write resource); any other write resource is refused so a verdict is
+never injected into an unrelated write. Its binding supplies the instance id,
+connector type, resource, filters and data.
+
+The contract, in full:
+
+- **Save-time validation.** A `terminal_verdict` that is present must be an
+  object with a string `node_id` naming a connector node with a write binding.
+  Anything else is refused with HTTP 422 on the pipeline create/update write
+  rather than being ignored. A newly created pipeline has no graph, so a create
+  that carries `terminal_verdict` is refused: save the graph first (apply below
+  does), then set the defaults, or send the graph and the defaults in one
+  `PATCH /api/v1/pipelines/{id}`. The same gate runs on EVERY graph write: the
+  REST full-replace (`PUT /{id}/graph`), the `graph_json` form of `PATCH
+  /{id}`, the node-conversion save (`convert-to-agent` / `revert-to-manual`), the
+  MCP full-graph replacement, the MCP connector-bind path and the snapshot
+  rollback, so an edit that removes, re-types or re-binds the publisher node is
+  refused while the opt-in is still set. The MCP bind and the rollback keep the
+  pipeline's `run_context_defaults`, so a write that would strand the opt-in is
+  refused rather than silently clearing the config.
+- **Snapshot, not live pipeline.** The publisher reads the graph and the setting
+  from the run's frozen `pipeline_snapshots` row. Editing the pipeline after a
+  run started never changes what that run published.
+- **Inputs.** The run's committed `input_payload` is merged into the binding's
+  `data` with the same rule a connector node uses (run input fills the values
+  the binding declares; anything else is a filter). That is why the publish
+  nodes above declare `repo`, `sha` and `branch` placeholders in `data`.
+- **Forced verdict.** `state` is forced to `failure` and `description` names the
+  blocking gate, derived from the run's `error_detail`. A `state: success` value
+  in the binding or in the trigger payload cannot turn a hard stop green. Every
+  other configured value survives, `context` included.
+- **Failure isolation.** The run is already terminal: a missing hub, a
+  connector refusal or a failed HTTP call is logged with the run id and the
+  reason, and never raises out of the tail or changes the committed status. A
+  malformed config, or one the frozen graph no longer satisfies, is logged and
+  skipped, never published half-way. Cancellation alone propagates.
+- **Only `eval_blocked`.** The publish fires for `eval_failed` /
+  `eval_blocked` only. Other terminal states (a HITL rejection, a `failed` run)
+  do not publish, so the check stays absent for them.
+
+`farna-control apply` does not manage `run_context_defaults`, so the opt-in is
+set with one API call after the apply:
+
+```text
+curl -X PATCH https://<your-deployment>/api/v1/pipelines/<pipeline_id> \
+  -H 'Authorization: Bearer <token>' -H 'Content-Type: application/json' \
+  -d '{"run_context_defaults": {"terminal_verdict": {"node_id": "11111111-1111-1111-1111-111111111104"}}}'
+```
+
+The node id above is the config's `Publish failure` node. Point at the failure
+node, not the success node: the engine publishes only the failure verdict.
 
 ## Security: the gate runs untrusted pull request code
 
@@ -387,7 +488,12 @@ missing-check outcome.
    - Content type: `application/json`
    - Secret: the same `GITHUB_WEBHOOK_SECRET`
    - Events: **Let me select individual events**, then **Pull requests** only.
-4. Run one pull request so at least one status exists, then add the required
+4. If the pipeline carries a blocking gate, opt into the hard-stop publish:
+   `PATCH /api/v1/pipelines/<pipeline_id>` with the `run_context_defaults`
+   body from "Hard-stop verdicts: the engine publishes" (apply does not manage
+   `run_context_defaults`). A malformed or dangling `node_id` is refused with
+   422, so a 200 here means the publisher resolved against the saved graph.
+5. Run one pull request so at least one status exists, then add the required
    check rule on the target branch (prerequisite 2).
 
 Farna Control accepts GitHub's own signature scheme on this endpoint: a request
@@ -435,12 +541,15 @@ from advisory. The full reason table and error semantics are in
   the connector reads branch protection first. A token that can write statuses
   but not read protection fails on the read before the status is posted, so a
   retry cannot duplicate a real side effect.
-- **A terminal block leaves the check absent.** If you attach a `block` gate and
-  it fires, the run ends as `eval_failed` before the publish node. No status is
-  reported for that commit. Expected behaviour, from branch protection's
-  semantics: a required check that is present in the rule but has no status is
-  not satisfied, so the merge stays blocked. The operator sees a missing check
-  rather than a red one; the run detail shows the blocking reason.
+- **A terminal block publishes `failure` when opted in, and is absent otherwise.**
+  With `run_context_defaults.terminal_verdict` set (see "Hard-stop verdicts:
+  the engine publishes"), a `block` gate's `eval_failed` run publishes a red
+  `farna-control/verdict` naming the gate, from the engine's shared
+  finalization tail, with the run's own input (repo, sha) as the status target.
+  Without the opt-in, no status is reported for that commit. Branch protection
+  does not treat a missing required check as satisfied, so the merge stays
+  blocked in both cases; the difference is whether the operator sees a red check
+  with a gate reason or a missing one.
 
 ## Scope and limits
 
@@ -461,6 +570,8 @@ from advisory. The full reason table and error semantics are in
   static binding values plus the trigger payload keys, not an upstream node's
   output, so the verdict reason cannot be interpolated into the status
   description. The reason lives in the gate node's output and the run detail.
+  The one exception is the hard-stop publish, whose `description` the engine
+  derives from the blocking gate's own error detail.
 - This doc has not been exercised end to end against a live GitHub repository as
   part of writing it. The behaviour above follows from the connector's contract
   (`docs/github-required-status-check.md`) and branch protection's documented

@@ -135,6 +135,10 @@ class _MockSession:
     def get_bind(self) -> Any:
         return self._get_bind()
 
+    def in_transaction(self) -> bool:
+        """``set_rls_*`` (the background grant) runs inside ``session.begin()``."""
+        return True
+
     async def flush(self) -> None:
         """Real AsyncSession.flush — the FAR-1329 aged-nodeless router calls it
         after delegating to _fail_nodeless_run (ORM writes must land before the
@@ -319,6 +323,11 @@ async def _run_reconcile(
 
     with contextlib.ExitStack() as stack:
         stack.enter_context(patch.object(ch, "_open_system_factory", return_value=factory))
+        # FAR-2704: the reconcile sweeps reach ``_open_factory`` (not
+        # ``_open_system_factory``) and a real asyncpg engine there costs a
+        # 10s connect timeout per sweep with no Postgres. Unit tests must never
+        # open a real engine, so bind both factories to the mock.
+        stack.enter_context(patch.object(ch, "_open_factory", return_value=factory))
         stack.enter_context(patch.object(ch, "get_settings", return_value=_settings(**(settings_overrides or {}))))
         stack.enter_context(patch.object(ch, "AsyncRedis", redis_cls))
         stack.enter_context(patch.object(ch, "RedisQueue", MagicMock(return_value=q)))
@@ -339,6 +348,9 @@ async def _run_reconcile(
             )
         )
         record_facts = stack.enter_context(patch.object(ch, "_record_fact_for_terminalized_run", new_callable=AsyncMock))
+        # FAR-2704: the uncapped post-commit telemetry loop opens its own real
+        # asyncpg engine; patch it so a unit test never needs Postgres.
+        stack.enter_context(patch.object(ch, "_emit_terminal_run_telemetry", new_callable=AsyncMock))
         attribute_age_gate = stack.enter_context(patch.object(ch, "_attribute_age_gate_derived_cost", new_callable=AsyncMock))
         if capacity_free is False:
             stack.enter_context(patch("farna.db.crud.run.count_active_runs_for_pipeline", new_callable=AsyncMock, return_value=5))
@@ -649,6 +661,9 @@ class TestReconcilePredicateMatrix:
             patch.object(ch, "_ingest_saq_error", new_callable=AsyncMock) as ingest,
             patch.object(ch, "_awaiting_human_has_committed_decision", new_callable=AsyncMock, return_value=True),
             patch.object(ch, "_record_fact_for_terminalized_run", new_callable=AsyncMock) as record_facts,
+            # FAR-2704: the uncapped post-commit telemetry loop opens its own real
+            # asyncpg engine; patch it so a unit test never needs Postgres.
+            patch.object(ch, "_emit_terminal_run_telemetry", new_callable=AsyncMock),
             patch("farna.db.crud.run.count_active_runs_for_pipeline", new_callable=AsyncMock, return_value=0),
         ):
             summary = await ch.dispatcher_reconcile()

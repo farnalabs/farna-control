@@ -37,7 +37,7 @@ from farna.api.routes.triggers import test_polling_condition as polling_test_rou
 from farna.api.team_scope import TeamGateDenial
 from farna.auth.dependencies import get_current_user
 from farna.auth.jwt import AuthenticatedPrincipal, TenantPrincipal
-from farna.core.exceptions import OrgDeletedError, PipelineNotRunnableError
+from farna.core.exceptions import DeploymentDrainError, OrgDeletedError, PipelineNotRunnableError
 from farna.core.team_visibility import (
     ConnectorBindingMissingError,
     ConnectorTeamMismatch,
@@ -1472,6 +1472,33 @@ def test_test_trigger_non_runnable_pipeline_mapping(
 
     assert resp.status_code == 409, resp.text
     assert state in resp.json()["detail"]
+
+
+def test_test_trigger_deployment_drain_returns_typed_409(
+    client: tuple[TestClient, AsyncMock],
+) -> None:
+    """The test-trigger route's in-body generic arm must not turn a
+    deployment-drain refusal into a 500 before @handle_db_errors can map it."""
+    http, session = client
+    session.execute = AsyncMock(return_value=_trigger_result([_make_trigger(trigger_type="manual")]))
+    ctxs = list(_happy_patches())
+    ctxs.append(patch(f"{_PREFIX}create_snapshot_from_live_graph", new=AsyncMock(return_value=MagicMock())))
+    ctxs.append(
+        patch(
+            f"{_PREFIX}create_run",
+            new=AsyncMock(side_effect=DeploymentDrainError()),
+        )
+    )
+    for c in ctxs:
+        c.__enter__()
+    try:
+        resp = http.post(f"/api/v1/triggers/{_TRIGGER_ID}/test", json={})
+    finally:
+        for c in reversed(ctxs):
+            c.__exit__(None, None, None)
+
+    assert resp.status_code == 409, resp.text
+    assert "Deployment drain" in resp.json()["detail"]
 
 
 # ---------------------------------------------------------------------------

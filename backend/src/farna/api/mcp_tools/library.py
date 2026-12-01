@@ -5,7 +5,7 @@ split of that module (structural hardening). Nothing here is reimplemented:
 the decorators, signatures, defaults and docstrings are byte-identical.
 
 Registration: importing this module decorates the handlers with
-``@mcp.tool`` / ``@mcp.resource`` on the SAME ``FastMCP`` app instance created
+``@mcp.tool`` / ``@mcp.resource`` on the SAME ``MCPServer`` app instance created
 in ``farna.api.mcp_server``, so the advertised tool/resource schema is
 unchanged. ``mcp_server`` imports this module at the end of its own body,
 after ``mcp`` and the shared spine exist, and re-exports the names the rest
@@ -54,6 +54,7 @@ from farna.api.mcp_tools._patch_surface import (
 )
 from farna.api.middleware.sensitive_mask import mask_pipeline_graph_node
 from farna.api.run_scope import team_boundary_blocked
+from farna.core.library_service import AirGapIntegrationImportError
 from farna.core.library_service.primitive_types import PRIMITIVE_TYPES
 from farna.core.mcp.scope_validator import MCPAuthorizationError
 
@@ -87,6 +88,11 @@ async def copy_library_primitive(
             result = await library_copy_to_adapt(s, org_id, pid, via_mcp=False)
         except LookupError:
             return {"error": "not_found", "primitive_id": primitive_id}
+        except AirGapIntegrationImportError as exc:
+            # FAR-1784: an air-gap refusal is a policy decision, not a server
+            # fault — surface it as a distinct, branchable refusal code with
+            # the refusal text instead of the generic server_error arm.
+            return {"error": "air_gap_refused", "detail": str(exc)}
         except ProgrammingError:
             _log.exception("copy_library_primitive failed")
             return {"error": "migration_required", "detail": _MSG_DB_MIGRATION_REQUIRED}
@@ -127,6 +133,15 @@ async def search_library(
         visible_primitive_types = None
         if not lifecycle_maps_allowed:
             visible_primitive_types = [primitive_name for primitive_name in PRIMITIVE_TYPES if primitive_name != "lifecycle_map"]
+        # FAR-2884: ``list_primitives`` gives ``primitive_types`` precedence
+        # over the single-value ``primitive_type`` filter. Passing the full
+        # visibility list alongside a caller-supplied single type silently
+        # ignored that type and returned every visible primitive, so drop the
+        # list when a single type is requested. Visibility is still enforced:
+        # a lifecycle_map request by a caller without the in-dev grant has
+        # already returned empty above, and every other type is visible.
+        if primitive_type:
+            visible_primitive_types = None
         async with _session(org_id) as s:
             result = await list_primitives(
                 s,

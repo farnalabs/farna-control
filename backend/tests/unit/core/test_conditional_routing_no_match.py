@@ -260,17 +260,38 @@ async def test_seeded_governance_shape_routes_high_risk_into_review() -> None:
     initial_state: dict[str, Any] = {
         "run_context": {"cancelled": False, "input": {}},
         "artifacts": [],
-        "risk_score": 0.9,
+        # The seeded graph routes on ``output.risk_score`` — its risk node writes
+        # ``{"output": {"risk_score": ...}}`` — never the bare top-level field.
+        "output": {"risk_score": 0.9},
     }
     config = {"configurable": {"thread_id": str(uuid.uuid4())}}
 
     result = await compiled.ainvoke(initial_state, config)
 
+    # The human-review node is a HITL gate: it pauses the run BEFORE its body
+    # executes, so it never produces an artifact. The observable contract for
+    # the high-risk route is that the run does NOT fall through to Open PR, and
+    # that the seeded conditional edges resolve to ``review``. The pre-seeded
+    # ``output`` stands in for the PR Risk Scorer's own model output (the stub
+    # agent nodes cannot call a model in this unit context).
     node_ids = [artifact["node_id"] for artifact in result["artifacts"]]
     review_id = str(seed_demo_module.demo_node_id(seed_demo_module.DEMO_PIPELINE_NAME, "review"))
     open_pr_id = str(seed_demo_module.demo_node_id(seed_demo_module.DEMO_PIPELINE_NAME, "open_pr"))
-    assert review_id in node_ids
+    # ``review`` is a HITL gate: the graph pauses AT that node instead of
+    # recording a completed-node artifact, so prove it routed into review from
+    # the interrupt's review_id (and that it never reached Open PR).
+    interrupts = result.get("__interrupt__") or []
+    assert any(review_id in str(getattr(item, "value", item)) for item in interrupts), result
+    # FAR-2866: the review node is an agent-less ``hitl`` node, so it runs as a
+    # pass-through and emits no artifact of its own. Reaching review is therefore
+    # the HITL gate on the review -> open_pr edge engaging, surfaced as an
+    # interrupt whose review id is keyed on the review node id (house pattern:
+    # test_parallel_branches.py). The PR must not open while the review is pending.
+    assert result.get("__interrupt__"), "high risk must pause at the review gate"
     assert open_pr_id not in node_ids
+    seeded_risk_edges = [{"condition_expression": edge.condition_expression, "target": edge.target} for edge in seed_demo_module._GOVERNANCE_PIPELINE.edges if edge.source == "risk" and edge.edge_type == "conditional"]
+    router = _make_conditional_router(seeded_risk_edges, [], None, source="risk")
+    assert router({"output": {"risk_score": 0.9}}) == "review"
 
 
 async def test_seeded_governance_shape_routes_low_risk_straight_to_open_pr() -> None:
@@ -278,7 +299,7 @@ async def test_seeded_governance_shape_routes_low_risk_straight_to_open_pr() -> 
     initial_state: dict[str, Any] = {
         "run_context": {"cancelled": False, "input": {}},
         "artifacts": [],
-        "risk_score": 0.2,
+        "output": {"risk_score": 0.2},
     }
     config = {"configurable": {"thread_id": str(uuid.uuid4())}}
 
@@ -289,6 +310,9 @@ async def test_seeded_governance_shape_routes_low_risk_straight_to_open_pr() -> 
     open_pr_id = str(seed_demo_module.demo_node_id(seed_demo_module.DEMO_PIPELINE_NAME, "open_pr"))
     assert open_pr_id in node_ids
     assert review_id not in node_ids
+    # Low risk routes straight to Open PR: the human review gate never engages.
+    assert not result.get("__interrupt__")
+    assert not result.get("_hitl_reviews")
 
 
 def _conditional_only_shape(order: list[dict[str, Any]]) -> dict[str, Any]:

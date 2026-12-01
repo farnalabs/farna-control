@@ -53,7 +53,7 @@ S2 (tool-definition pinning).
       approval-status / visibility vocabulary plus `owner_team_id NOT NULL`
       whenever `visibility = 'team'` (`db/models/mcp_server.py`,
       `0350_baseline_schema.py`).
-      <!-- behaviour: mcp-server-registry-02 | tests: none -->
+      <!-- behaviour: mcp-server-registry-02 | tests: backend/tests/unit/api/routes/test_far1692_registry_routes.py::test_create_mcp_server_rejects_out_of_shape_requests, backend/tests/unit/api/routes/test_far1692_registry_routes.py::test_create_mcp_server_applies_defaults_and_stamps_owner -->
 - [x] A supplied credential is encrypted at rest with Fernet through the shared
       `encrypt_stored_secret` helper and is never returned: the response carries
       only `has_credentials`. A partial update that omits `credentials` leaves
@@ -146,7 +146,7 @@ S2 (tool-definition pinning).
       `approval_status`, `approved_by` / `approved_at` / `approved_hash`,
       `last_observed_at`, `owner_account_id` and `has_credentials` (never the
       credential value) (`api/routes/mcp_servers.py`).
-      <!-- behaviour: mcp-server-registry-13 | tests: none -->
+      <!-- behaviour: mcp-server-registry-13 | tests: backend/tests/unit/api/routes/test_far1692_registry_routes.py::test_mcp_server_response_exposes_pin_state -->
 - [x] Error handling is typed and never leaks internals: `ToolPinningError` is
       422, a missing table (`ProgrammingError`) is 501, a constraint violation
       (`IntegrityError`) is 409, any other database failure is 503, a missing
@@ -182,6 +182,14 @@ S2 (tool-definition pinning).
   team gate on these routes (deliberately matching FAR-1514).
 
 ## QA History
+
+- 2026-11-30: **Improve Architecture product-map walk** - bound
+  `mcp-server-registry-02` (create-shape constraints, defaults and creator
+  stamping) to new route tests that drive each out-of-shape body to 422 without
+  reaching the CRUD seam and assert the documented defaults and
+  `owner_account_id` on a bare create, and bound `mcp-server-registry-13` (the
+  full pin state in the read model) to a get test that asserts every pin field
+  and that the credential value is never returned. No product code changed.
 
 - 2026-11-23: Added this tracker after walking the product map and finding the
   shipped FAR-1692 S1/S2 MCP server registry and tool-definition pinning had no

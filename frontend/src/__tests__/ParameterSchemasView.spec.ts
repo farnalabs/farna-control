@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest'
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import type { Mock } from 'vitest'
 
 vi.mock('../lib/api/client', () => ({
@@ -11,9 +11,11 @@ vi.mock('../lib/api/client', () => ({
   getAccessToken: vi.fn().mockReturnValue('mock-token'),
 }))
 
+import { createI18n } from 'vue-i18n'
 import AppSelect from '../components/shared/AppSelect.vue'
 import ErrorAlert from '../components/shared/ErrorAlert.vue'
 import { api } from '../lib/api/client'
+import enUS from '../locales/en-US.js'
 import {
   flush,
   listPayload,
@@ -27,9 +29,27 @@ import {
   switchTab,
 } from './helpers/parameterSchemasViewHarness'
 
+// PrimeVue's TabList schedules a bare `setTimeout(updateInkBar, 150)` in
+// mounted() and its beforeUnmount only unbinds the ink-bar/resize observers -
+// the timer itself is never cancelled (primevue/tablist). Under the real clock
+// that timer outlives this file: it fires after Vitest has torn the jsdom
+// globals down and surfaces as an unhandled `ReferenceError: HTMLElement is not
+// defined`, which fails the whole job even though every assertion passed.
+//
+// Faking ONLY the timeout pair puts it on a clock this file owns: setImmediate
+// stays real, so `flush()`/`flushPromises()` keep resolving, while the afterEach
+// drops every pending timer before the test can end. That is deterministic -
+// the callback can never run once the test is over, regardless of machine speed
+// or worker count - which a wall-clock wait would not be.
 beforeEach(() => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
   vi.clearAllMocks()
   mockGet()
+})
+
+afterEach(() => {
+  vi.clearAllTimers()
+  vi.useRealTimers()
 })
 
 describe('ParameterSchemasView — list', () => {
@@ -785,5 +805,44 @@ describe('ParameterSchemasView — picker preload', () => {
     const urls = (api.GET as Mock).mock.calls.map((c: unknown[]) => c[0])
     expect(urls).toContain('/api/v1/model-backends')
     expect(urls).toContain('/api/v1/schemas')
+  })
+})
+
+describe('ParameterSchemasView — a11y accessible names (FAR-366)', () => {
+  it('gives the schema and parameter editor inputs an aria-label', async () => {
+    const wrapper = await openEditor()
+    const i18n = createI18n({ legacy: false, locale: 'en-US', messages: { 'en-US': enUS } })
+    const expected: Record<string, string> = {
+      'paramschema-name-input': i18n.global.t('views.ParameterSchemasView.name'),
+      'paramschema-param-name-0': i18n.global.t('views.ParameterSchemasView.param_name'),
+      'paramschema-param-label-0': i18n.global.t('views.ParameterSchemasView.param_label'),
+      'paramschema-param-desc-0': i18n.global.t('views.ParameterSchemasView.param_desc'),
+    }
+    for (const [testid, label] of Object.entries(expected)) {
+      const control = wrapper.find(`[data-testid="${testid}"]`)
+      expect(control.exists(), testid).toBe(true)
+      expect(control.attributes('aria-label'), testid).toBe(label)
+    }
+  })
+})
+
+// Guards the mechanism above rather than one instance of the bug: this mounts a
+// real PrimeVue TabList and asserts its ink-bar timer really lands on the fake
+// clock, and that unmounting alone would not cancel it. If a PrimeVue upgrade
+// stops scheduling that timer (or starts clearing it on unmount) this fails, so
+// the guard is retired deliberately instead of silently rotting.
+describe('ParameterSchemasView — tab timer hygiene', () => {
+  it('keeps the TabList ink-bar timer on the fake clock so no timer can outlive the file', async () => {
+    const wrapper = await openEditor()
+    expect(wrapper.find('[role="tablist"]').exists()).toBe(true)
+    expect(vi.getTimerCount()).toBeGreaterThan(0)
+
+    wrapper.unmount()
+    // beforeUnmount only unbinds the ink-bar/resize observers, so an unmount
+    // leaves the timer pending - clearing it is the only reliable stop.
+    expect(vi.getTimerCount()).toBeGreaterThan(0)
+
+    vi.clearAllTimers()
+    expect(vi.getTimerCount()).toBe(0)
   })
 })

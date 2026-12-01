@@ -87,3 +87,26 @@ describe('useLoginPrefs', () => {
     expect(() => prefs.clearLastOrgSlug()).not.toThrow()
   })
 })
+
+describe('test environment web storage', () => {
+  // The setup.ts polyfill re-points the bare `localStorage`/`sessionStorage`
+  // globals at a working Storage when Node's experimental web-storage globals
+  // shadow jsdom's implementation with `undefined` (Node 22.4+). Without the
+  // polyfill these globals are `undefined` and every bare-storage access throws,
+  // so this fails without the setup change.
+  for (const name of ['localStorage', 'sessionStorage'] as const) {
+    it(`exposes a usable bare ${name} global`, () => {
+      const storage = (globalThis as unknown as Record<string, Storage | undefined>)[name]
+      expect(storage).toBeDefined()
+      expect(typeof storage?.getItem).toBe('function')
+
+      storage?.clear()
+      storage?.setItem('polyfill-probe', 'value')
+      expect(storage?.getItem('polyfill-probe')).toBe('value')
+      expect(storage?.length).toBe(1)
+      expect(storage?.key(0)).toBe('polyfill-probe')
+      storage?.removeItem('polyfill-probe')
+      expect(storage?.getItem('polyfill-probe')).toBeNull()
+    })
+  }
+})

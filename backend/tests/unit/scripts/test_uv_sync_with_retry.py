@@ -20,6 +20,12 @@ from pathlib import Path
 
 import pytest
 
+#: This module drives ``scripts/uv_sync_with_retry.sh`` through a real POSIX
+#: ``bash`` with a stubbed ``uv`` script, so it needs a POSIX shell.
+#: ``backend/tests/conftest.py`` is the single platform gate that skips it on
+#: Windows; Linux CI runs it for real.
+pytestmark = pytest.mark.posix_only
+
 REPO_ROOT = Path(__file__).resolve().parents[4]
 SCRIPT = REPO_ROOT / "scripts" / "uv_sync_with_retry.sh"
 
@@ -131,8 +137,9 @@ def test_deploy_workflow_routes_every_uv_sync_through_the_wrapper() -> None:
 def test_ci_workflow_routes_every_uv_sync_through_the_wrapper() -> None:
     ci = _assert_no_raw_uv_sync("ci.yml")
     # 6 since the PR tier went fast and the full-suite backend jobs moved to
-    # merge-validate.yml (the merge tier owns the heavy dependency installs).
-    assert ci.count("uv_sync_with_retry.sh") == 6
+    # merge-validate.yml (the merge tier owns the heavy dependency installs),
+    # plus 2 for the FAR-2702 transport-policy and contract-roundtrip jobs.
+    assert ci.count("uv_sync_with_retry.sh") == 8
 
 
 def test_merge_validate_workflow_routes_every_uv_sync_through_the_wrapper() -> None:

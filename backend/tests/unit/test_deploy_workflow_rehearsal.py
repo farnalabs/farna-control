@@ -980,25 +980,25 @@ def test_portable_artifact_presence_check_is_not_signature_gate() -> None:
     assert "verify_release_from_files" not in steps[portable_idx]["run"]
 
 
-def test_release_deploy_dispatch_runs_from_main_for_serialisation() -> None:
-    """Deploy must be dispatched from ``main``, not the RC tag.
+def test_release_dispatches_validation_and_not_a_deploy() -> None:
+    """FAR-2829: the release flow's dispatch step validates, it does not deploy.
 
-    ``deploy.yml`` serialises on ``deploy-pipeline-${{ github.ref_name }}``. A
-    dispatch ``--ref ${RC_TAG}`` gives every RC its own concurrency group, so
-    two forced RC deploys can run concurrently against the same Fly apps and
-    the older RC can win. The RC commit is still deployed from ``main`` because
-    ``deploy.yml`` checks out ``release_ref``/``release_sha`` explicitly.
+    ``control.farna.dev`` tracks ``main``, so an RC tag - an ancestor of
+    ``main`` - would be a downgrade there and the FAR-2659 startup guard refuses
+    it. Validation runs on the RC's own disposable stack, so the release step
+    dispatches ``rc-validate.yml`` and nothing else. ``deploy.yml`` keeps its
+    ``release_ref``/``release_sha`` inputs for a deliberate manual deploy.
     """
     workflow = yaml.safe_load(RELEASE_WORKFLOW.read_text(encoding="utf-8"))
     steps = workflow["jobs"]["release"]["steps"]
     names = _step_names(steps)
-    dispatch = steps[names.index("Dispatch Deploy and rc-validate")]["run"]
+    dispatch = steps[names.index("Dispatch rc-validate")]["run"]
 
-    assert 'gh workflow run "Deploy: Staging + Prod" --ref main' in dispatch
-    assert 'gh workflow run "Deploy: Staging + Prod" --ref "${RC_TAG}"' not in dispatch
-    assert "-f force_deploy=true" in dispatch
-    assert '-f release_ref="${RC_TAG}"' in dispatch
-    assert '-f release_sha="${RC_SHA}"' in dispatch
+    assert 'gh workflow run rc-validate.yml --ref main -f rc_tag="${RC_TAG}"' in dispatch
+    assert "Deploy: Staging + Prod" not in dispatch
+    assert "force_deploy" not in dispatch
+    assert "release_ref" not in dispatch
+    assert "release_sha" not in dispatch
 
 
 def test_release_cut_state_gate_checks_all_retry_safety_conditions() -> None:
@@ -5559,7 +5559,7 @@ def test_early_freeze_finalizer_clears_the_recorded_commit(tmp_path: Path) -> No
 
     assert result.returncode == 0, result.stdout + result.stderr
     assert "Cleared the early release freeze" in result.stdout
-    assert _git(repo, "ls-remote", "origin", "refs/heads/release-freeze") == ""
+    assert not _git(repo, "ls-remote", "origin", "refs/heads/release-freeze")
 
 
 @pytest.mark.posix_only

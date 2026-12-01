@@ -83,16 +83,16 @@
           </div>
 
           <!-- Breadcrumb navigation -->
-          <div class="mb-4 flex items-center gap-2 text-sm">
-            <template v-if="selectedFolderId && selectedFolderName">
-              <button type="button" class="text-muted-foreground hover:text-foreground transition-colors" data-testid="schema-list-all-schemas" @click="onSelectFolder(null)">
-                {{ $t('views.SchemaListView.all_schemas') }}
-              </button>
-              <ChevronRight class="h-3 w-3 text-muted-foreground" aria-hidden="true" />
-              <span class="font-medium text-foreground">{{ selectedFolderName }}</span>
-            </template>
-            <h2 v-else class="text-base font-semibold text-foreground">{{ $t('views.SchemaListView.all_schemas') }}</h2>
-          </div>
+          <FolderBreadcrumbs
+            v-if="selectedFolderId && selectedFolderName"
+            class="mb-4"
+            :root-label="$t('views.SchemaListView.all_schemas')"
+            root-testid="schema-list-all-schemas"
+            :current-label="selectedFolderName"
+            :aria-label="$t('views.SchemaListView.folders')"
+            @root-click="onSelectFolder(null)"
+          />
+          <h2 v-else class="mb-4 text-base font-semibold text-foreground">{{ $t('views.SchemaListView.all_schemas') }}</h2>
 
           <EmptyState
             v-if="schemas.length === 0"
@@ -245,9 +245,10 @@ import ErrorAlert from '../components/shared/ErrorAlert.vue'
 import EmptyState from '../components/shared/EmptyState.vue'
 import PageHeader from '../components/shared/PageHeader.vue'
 import TableSkeleton from '../components/shared/TableSkeleton.vue'
+import FolderBreadcrumbs from '../components/ui/FolderBreadcrumbs.vue'
 import FolderTree from '../components/pipelines/FolderTree.vue'
 import FolderListError from '../components/pipelines/FolderListError.vue'
-import { ChevronRight, Folder, FolderOpen, MoreVertical } from '@lucide/vue'
+import { Folder, FolderOpen, MoreVertical } from '@lucide/vue'
 import Menu from 'primevue/menu'
 import Select from '../components/shared/AppSelect.vue'
 

@@ -20,8 +20,12 @@ Data-safety semantics (FAR-672 / ADR 031 Decision 6/7):
 * The default archive contains no cleartext FERNET_KEY/SECRET_KEY-class
   material and no launcher secrets: safe to move through ordinary storage.
   ``--include-secrets`` produces a complete DR/machine-migration archive.
-* A backup against a data dir takes the exclusive data-dir lock (refusing
-  with the holder PID while a start is running) and persists the
+* A backup against a data dir takes the data-dir lock and is REFUSED while a
+  mutating holder (a restore) owns it; it may run ALONGSIDE a serving launcher
+  (FAR-2942), because it is a reader — a logical ``pg_dump`` plus copies of
+  launcher config files that are written atomically, never a copy of live
+  ``pgdata`` — and because a native install's bundled PostgreSQL is a launcher
+  child, so a stopped launcher has no database to dump. It persists the
   last-successful-backup timestamp in the HMAC'd state.json
   (``last_backup_at``, forward-compatible optional field).
 * Restore verifies EVERYTHING before it touches anything (manifest version,
@@ -844,11 +848,13 @@ def _lock_artifact_mode(backup_dir: Path, artifact_names: list[str], *, user_spe
 
 
 def _acquire_data_lock(data_dir: Path, *, mode: str) -> Any:
-    """Take the exclusive data-dir lock, refusing while a launcher runs.
+    """Take the data-dir lock, refusing while a mutating holder owns it.
 
-    A holder is named in the raised error (PIDs are part of the
-    DataDirLockError message), so a start in flight blocks backup/restore
-    with an actionable message instead of racing it.
+    A holder that may accompany this mode (``backup`` alongside a serving
+    launcher, FAR-2942) is named in the output and left holding the flock; a
+    mutating holder (a restore) is named in the raised error - PIDs are part of
+    the DataDirLockError message - so the operation refuses with an actionable
+    message instead of racing it.
     """
     from farna.launcher.supervisor import DataDirLock, DataDirLockError
 
@@ -857,6 +863,9 @@ def _acquire_data_lock(data_dir: Path, *, mode: str) -> Any:
         lock.acquire()
     except DataDirLockError as exc:
         raise click.ClickException(str(exc)) from exc
+    shared = lock.shared_with
+    if shared is not None:
+        click.echo(f"The launcher is serving (holder PID {shared.pid}); taking a logical snapshot alongside it (no live data files are copied).")
     return lock
 
 
@@ -876,6 +885,23 @@ def _live_launcher_holder(data_dir: Path) -> Any | None:
     from farna.launcher.upgrade import _pid_alive
 
     return holder if _pid_alive(holder.pid) else None
+
+
+def _refuse_if_a_backup_is_reading(data_dir: Path) -> None:
+    """Refuse a restore BEFORE anything is stopped while a backup reads.
+
+    A coexisting backup holds no flock (FAR-2942), so stopping the serving
+    launcher and then taking the flock would let the restore rewrite the
+    database and the data dir underneath a dump that is still running. The
+    data-dir lock enforces the same exclusion, but only after the launcher is
+    already stopped; checking here keeps a running launcher running.
+    """
+    from farna.launcher.supervisor import LOCK_SUFFIX, _live_readers
+
+    readers = _live_readers(data_dir.parent / (data_dir.name + LOCK_SUFFIX))
+    if readers:
+        names = ", ".join(f"PID {reader.pid}" for reader in readers)
+        raise click.ClickException(f"Refusing to restore: a backup is still reading {data_dir} ({names}). Wait for the backup to finish, then retry.")
 
 
 def _stop_launcher_writers(data_dir: Path) -> bool:
@@ -2333,6 +2359,10 @@ def _run_restore(opts: _RestoreOptions) -> None:
     completed = False
     try:
         if opts.data_dir is not None:
+            # FAR-2942: a coexisting backup holds no flock, so refuse BEFORE
+            # stopping the launcher rather than leaving it stopped and then
+            # discovering a dump is still reading the dir.
+            _refuse_if_a_backup_is_reading(opts.data_dir)
             # FAR-2667 item 5: a VIABLE restore stops the writers itself (it
             # never asks the operator to remember a stop) and leaves them
             # stopped. This runs only after the read-only verification above,
@@ -2695,7 +2725,7 @@ def cli() -> None:
     "--data-dir",
     type=click.Path(file_okay=False, path_type=Path),
     default=None,
-    help=("Launcher data dir to include (and lock): copies state.json, and the TLS keypair when present. Passes the secrets file / conf profile only with --include-secrets."),
+    help=("Launcher data dir to include (and lock): copies state.json, and the TLS keypair when present. Passes the secrets file / conf profile only with --include-secrets. A serving launcher may be left running."),
 )
 @click.option(
     "--include-secrets",
@@ -2710,8 +2740,10 @@ def backup(db_url: str | None, output_dir: Path | None, data_dir: Path | None, i
     JSON export, credentials references, and a versioned backup-info.json
     manifest. With --data-dir, the launcher state rides along (secrets only
     with --include-secrets; Redis/SAQ queue data is ephemeral and excluded
-    by design). Taking a data dir requires its exclusive lock — a running
-    launcher refuses with its holder PID.
+    by design). A running launcher may be left serving: the dump is a logical
+    pg_dump of a live database and no live data files are copied, so a native
+    install — whose bundled PostgreSQL only runs while the launcher does — can
+    be backed up without stopping it.
     """
     raw_url = _resolve_url(db_url, data_dir=data_dir)
     # The only Settings-derived value a backup needs is the key hash. Resolve

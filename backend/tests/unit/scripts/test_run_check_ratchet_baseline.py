@@ -20,6 +20,7 @@ repository, so the git-reading paths are exercised for real rather than mocked.
 
 from __future__ import annotations
 
+import json
 import os
 import subprocess
 import sys
@@ -191,6 +192,27 @@ _CONTRACT_ROUNDTRIP_BASE = '{"version": 1, "uncovered_routes": ["get /api/v1/age
 _CONTRACT_ROUNDTRIP_LOOSENED = '{"version": 1, "uncovered_routes": ["get /api/v1/agents", "post /api/v1/agents", "delete /api/v1/agents/{agent_id}"]}\n'
 _CONTRACT_ROUNDTRIP_TIGHTENED = '{"version": 1, "uncovered_routes": ["get /api/v1/agents"]}\n'
 
+# The mutation baseline (FAR-2706) is ONE file with two shrink-only sections:
+# reviewed survivors (an added key is a loosening) and per-module kill-rate
+# floors (a lowered floor is a loosening). Each generated fixture keeps the
+# other section valid so both parsers accept it.
+_MUTATION_ENTRY: dict[str, str] = {"ticket": "FAR-2706", "reviewed": "2026-11-29", "reason": "equivalent guard"}
+_MUTATION_MODULE: dict[str, object] = {"min_rate": 0.9, "ticket": "FAR-2706", "reviewed": "2026-11-29"}
+
+
+def _mutation_baseline(*, survivors: dict[str, object] | None = None, kill_rate: dict[str, object] | None = None) -> str:
+    survivors = {"farna.core.a.x_b__mutmut_1": _MUTATION_ENTRY} if survivors is None else survivors
+    kill_rate = {"farna.core.a": _MUTATION_MODULE} if kill_rate is None else kill_rate
+    return json.dumps({"version": 1, "survivors": survivors, "kill_rate": kill_rate}) + "\n"
+
+
+_MUTATION_SURVIVORS_BASE = _mutation_baseline()
+_MUTATION_SURVIVORS_LOOSENED = _mutation_baseline(survivors={"farna.core.a.x_b__mutmut_1": _MUTATION_ENTRY, "farna.core.a.x_c__mutmut_2": _MUTATION_ENTRY})
+_MUTATION_SURVIVORS_TIGHTENED = _mutation_baseline(survivors={})
+_MUTATION_KILL_RATE_BASE = _mutation_baseline()
+_MUTATION_KILL_RATE_LOOSENED = _mutation_baseline(kill_rate={"farna.core.a": {**_MUTATION_MODULE, "min_rate": 0.8}})
+_MUTATION_KILL_RATE_TIGHTENED = _mutation_baseline(kill_rate={"farna.core.a": {**_MUTATION_MODULE, "min_rate": 0.95}})
+
 #: ``(key, base text, loosened text, tightened text)`` for every registry entry.
 _CASES: dict[str, tuple[str, str, str]] = {
     "brand-consistency": ("a.md\t2\n", "a.md\t3\n", "a.md\t1\n"),
@@ -234,6 +256,11 @@ _CASES: dict[str, tuple[str, str, str]] = {
         "sonar.coverage.exclusions=tests/**,docs/**,scripts/**\n",
         "sonar.coverage.exclusions=tests/**\n",
     ),
+    "complexity-budget": (
+        '{"frontend/src/a.vue": {"lines": 1400}}\n',
+        '{"frontend/src/a.vue": {"lines": 1500}}\n',
+        '{"frontend/src/a.vue": {"lines": 1300}}\n',
+    ),
     "read-credential-allowlist": (
         _READ_CREDENTIAL_BASE,
         _READ_CREDENTIAL_LOOSENED,
@@ -241,6 +268,8 @@ _CASES: dict[str, tuple[str, str, str]] = {
     ),
     "transport-policy": (_TRANSPORT_BASE, _TRANSPORT_LOOSENED, _TRANSPORT_TIGHTENED),
     "contract-roundtrip": (_CONTRACT_ROUNDTRIP_BASE, _CONTRACT_ROUNDTRIP_LOOSENED, _CONTRACT_ROUNDTRIP_TIGHTENED),
+    "mutation-survivor-baseline": (_MUTATION_SURVIVORS_BASE, _MUTATION_SURVIVORS_LOOSENED, _MUTATION_SURVIVORS_TIGHTENED),
+    "mutation-kill-rate-baseline": (_MUTATION_KILL_RATE_BASE, _MUTATION_KILL_RATE_LOOSENED, _MUTATION_KILL_RATE_TIGHTENED),
 }
 
 
@@ -475,9 +504,11 @@ _RATCHET_FIXTURES: dict[str, str] = {
     ".trivyignore": "# header\n",
     ".semgrepignore": "node_modules/\n",
     "sonar-project.properties": "sonar.coverage.exclusions=tests/**\n",
+    "frontend/complexity-budget.json": '{"frontend/src/a.vue": {"lines": 1400}}\n',
     READ_CREDENTIAL_ALLOWLIST: _READ_CREDENTIAL_BASE,
     f"{ARCH}/transport_policy_baseline.json": _TRANSPORT_BASE,
     f"{ARCH}/contract_roundtrip_baseline.json": _CONTRACT_ROUNDTRIP_BASE,
+    f"{ARCH}/mutation_survivor_baseline.json": _MUTATION_SURVIVORS_BASE,
 }
 
 

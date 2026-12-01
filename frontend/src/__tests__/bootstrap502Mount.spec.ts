@@ -2,11 +2,12 @@
  * FAR-1888 — does a 502 on a bootstrap call block the SPA mount?
  *
  * The hypothesis under test: `main.ts` mounts only after `await router.isReady()`,
- * and the router guard awaits `planStore.fetchPlan()` (router/index.ts:759), so a
+ * and the router guard awaits `planStore.fetchPlan()` (router/index.ts's
+ * `beforeEach` navigation guard), so a
  * bootstrap 502 sits on the first-mount path and could strand `#app` empty.
  *
- * These tests exercise the REAL guard callback (retrieved from the callback
- * `router/index.ts` registered on `router.beforeEach`) and the REAL plan store,
+ * These tests exercise the REAL guard callback (`routeTierGuard`, the callback
+ * `router/index.ts` registers on `router.beforeEach`) and the REAL plan store,
  * stubbing only the API client so every bootstrap read returns the shape a 502
  * from the Vite dev proxy produces. They pin the observed invariant:
  *
@@ -23,8 +24,7 @@
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { setActivePinia, createPinia } from 'pinia'
-import { createRouter } from 'vue-router'
-import { enforceRoleTierVisibility } from '../router'
+import { enforceRoleTierVisibility, routeTierGuard } from '../router'
 import { usePlanStore } from '../stores/planStore'
 import { clearAllRegistrations } from '../stores/syncRegistry'
 import { getAccessToken } from '../lib/api/client'
@@ -43,7 +43,6 @@ vi.mock('../lib/api/client', async (importOriginal) => {
 
 type GuardRoute = Parameters<typeof enforceRoleTierVisibility>[0]
 type Guard = (to: GuardRoute) => Promise<unknown>
-type RouterStub = { beforeEach: { mock: { calls: Array<[Guard]> } } }
 
 function encodeSegment(payload: Record<string, unknown>): string {
   return btoa(JSON.stringify(payload)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '')
@@ -71,14 +70,18 @@ async function mockBootstrap502(): Promise<void> {
   )
 }
 
-/** The REAL guard callback `router/index.ts` registered on the shared router stub. */
+/**
+ * The REAL guard callback `router/index.ts` registers on `router.beforeEach`.
+ *
+ * Imported directly as the named export rather than fished out of
+ * `createRouter.mock.results`: the global `vue-router` setup mock can be
+ * instantiated more than once across the module graph, so the test's
+ * `createRouter` mock is not reliably the same `vi.fn` the router module called.
+ * The named export is the exact function the router registers, so this remains
+ * non-vacuous (the tests below assert it drives the real plan store).
+ */
 function registeredGuard(): Guard {
-  const stub = (createRouter as unknown as { mock: { results: Array<{ value: RouterStub }> } })
-    .mock.results[0]?.value
-  if (!stub) throw new Error('router/index.ts did not construct a router')
-  const call = stub.beforeEach.mock.calls[0]
-  if (!call) throw new Error('router/index.ts did not register a beforeEach guard')
-  return call[0]
+  return routeTierGuard as unknown as Guard
 }
 
 beforeEach(() => {

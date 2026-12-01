@@ -90,6 +90,11 @@ defaults:
   run:
     shell: bash
 
+env:
+  # The log-group terminator every scripted ::group:: block closes with,
+  # defined once and referenced as "${LOG_ENDGROUP}" instead of repeated.
+  LOG_ENDGROUP: "::endgroup::"
+
 permissions:
   contents: read
 
@@ -350,7 +355,7 @@ jobs:
             echo '::error::bundled Python runtime does not link against libSystem.B.dylib' >&2
             exit 1
           }
-          echo '::endgroup::'
+          echo "${LOG_ENDGROUP}"
           RUNTIME_VERSION_OUTPUT_RAW="$("$RUNTIME" --version 2>&1)"
           RUNTIME_VERSION_OUTPUT="$(RUNTIME_VERSION_OUTPUT_RAW="$RUNTIME_VERSION_OUTPUT_RAW" python3 -c 'import os; text = os.environ["RUNTIME_VERSION_OUTPUT_RAW"].rstrip(" \\t\\r\\n"); print(text.replace("\\\\ ", " "), end="")')"
           RUNTIME_VERSION_CASE='Python\ 3.12.14'
@@ -388,7 +393,7 @@ jobs:
                  ;;
              esac
            done < <(find "$APP/Contents" -type l -print0)
-           echo '::endgroup::'
+           echo "${LOG_ENDGROUP}"
 
 
       - name: Sign, notarize and smoke-test native installer
@@ -1401,7 +1406,7 @@ jobs:
           printf 'nested_binary_discovery: %d Mach-O file(s) selected for signing\n' "${#NESTED_BINARIES[@]}"
           echo '::group::Mach-O files selected for signing (inside-out)'
           cat "$DATA/pre-smoke-nested_binary_discovery.log"
-          echo '::endgroup::'
+          echo "${LOG_ENDGROUP}"
           binary_index=0
           # FAR-2588: bash 3.2 + set -u treats an empty "${ARR[@]}" as unbound.
           for binary in ${NESTED_BINARIES[@]+"${NESTED_BINARIES[@]}"}; do
@@ -1455,7 +1460,7 @@ jobs:
           # Diagnostics only - the helper always exits 0.
           echo '::group::signature diagnostics (signed bundle, pre-DMG)'
           bash scripts/macos/signature-diagnostics.sh --quick pre_dmg "$APP"
-          echo '::endgroup::'
+          echo "${LOG_ENDGROUP}"
 
 
           DMG="build/FarnaControl-${VERSION_NUM}-macos-${MACOS_ARCH}.dmg"
@@ -1536,7 +1541,7 @@ jobs:
           if [[ -s "${CODESIGN_RETRY_LOG:-}" ]]; then
             echo '::group::codesign timestamp retry log'
             cat "$CODESIGN_RETRY_LOG"
-            echo '::endgroup::'
+            echo "${LOG_ENDGROUP}"
           fi
           # shellcheck disable=SC2016
           run_pre_smoke notary_key_decode bash -c 'printf "%s" "$1" | tr -d "[:space:]" | base64 -D > "$2"' bash "$NOTARY_KEY_B64" "$NOTARY_KEY"
@@ -1581,7 +1586,7 @@ jobs:
           if [[ -s "$DATA/notarization-evidence.env" ]]; then
             echo '::group::Apple notarization submission evidence'
             cat "$DATA/notarization-evidence.env"
-            echo '::endgroup::'
+            echo "${LOG_ENDGROUP}"
           else
             echo '::error::the notarization submission evidence file was not written; the submission status is unproven.' >&2
             exit 1
@@ -1739,7 +1744,7 @@ jobs:
             if [[ "$mounted_app_spctl_passed" -ne 1 ]]; then
               echo '::group::signature diagnostics (mounted app, Gatekeeper rejected)'
               bash scripts/macos/signature-diagnostics.sh mounted_app "$MOUNTED_APP" "$APP"
-              echo '::endgroup::'
+              echo "${LOG_ENDGROUP}"
               exit 1
             fi
             # END mounted_app_spctl_with_retry

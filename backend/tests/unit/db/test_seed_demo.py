@@ -1028,6 +1028,49 @@ async def test_seed_sample_data_inserts_recover_after_conflict(
 
 
 @pytest.mark.parametrize(
+    ("entity", "recovery_message"),
+    [
+        pytest.param(VariantGroup, "demo_seed.variant_group_recovered_after_conflict", id="variant-group"),
+        pytest.param(FeedbackRecord, "demo_seed.feedback_recovered_after_conflict", id="feedback-record"),
+    ],
+)
+async def test_readonly_surface_fixture_adoption_runs_for_its_side_effect(
+    session: AsyncSession,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    entity: type,
+    recovery_message: str,
+) -> None:
+    """The discarded ``_insert_fixture_or_adopt`` return value is not needed.
+
+    FAR-366 drops the unused ``variant =``/``feedback =`` bindings in
+    ``_seed_demo_readonly_surfaces`` but keeps the ``await`` because the call is
+    taken for its side effect: on a concurrent-boot race it adopts the winner
+    and logs the recovery. A regression that removes the await (or the call)
+    leaves the already-seeded row in place, so a counts-only check still passes;
+    asserting the recovery event proves the coroutine actually ran and adopted.
+    """
+    await _run_seed(session, monkeypatch, _demo_settings())
+    counts_before = await _count(session, entity)
+
+    hide = _HideCheckOnce(session, entity)
+    flaky = _FlakyFlush(session, entity)
+    hide.install()
+    flaky.install()
+    try:
+        with caplog.at_level(logging.INFO, logger="farna.db.seed_demo"):
+            caplog.clear()
+            summary = await _run_seed(session, monkeypatch, _demo_settings())
+    finally:
+        flaky.uninstall()
+        hide.uninstall()
+
+    assert summary == f"org={DEMO_ORG_SLUG} user={_DEMO_EMAIL}"
+    assert await _count(session, entity) == counts_before
+    assert any(record.getMessage() == recovery_message for record in caplog.records)
+
+
+@pytest.mark.parametrize(
     "entity",
     [
         pytest.param(Schema, id="schema"),
@@ -2127,19 +2170,23 @@ async def test_governance_pipeline_mirrors_the_intro_video_flow(session: AsyncSe
     assert ticket_ready.trigger_type == "webhook"
 
 
-def _stub_governance_agent_factory(risk_node_id: str, risk_score: float) -> Any:
+def _stub_governance_agent_factory(risk_node_id: str, risk_score: float, *, executed: list[str] | None = None) -> Any:
     """Fake agent-node factory standing in for the demo's (unbound) model backend.
 
     The seeded demo agents have no model backend bound, so a real agent call
     cannot run. The stub writes the SAME state shape a completed node writes —
     ``{"output": {"risk_score": ...}}`` — which is exactly what the seeded edge
-    conditions must read.
+    conditions must read. When *executed* is supplied it records the id of every
+    node whose body actually ran, so a test can prove which route was taken
+    rather than inferring it from the absence of an interrupt.
     """
 
     def _factory(node_def: dict[str, Any], **_kwargs: Any) -> Any:
         node_id = str(node_def["id"])
 
         async def _fn(state: dict[str, Any]) -> dict[str, Any]:
+            if executed is not None:
+                executed.append(node_id)
             if node_id == risk_node_id:
                 return {"output": {"risk_score": risk_score, "summary": f"Risk {risk_score:.2f}."}}
             return {}
@@ -2199,7 +2246,8 @@ async def test_governance_seeded_graph_pauses_once_exactly_where_the_sample_data
     # checkpointer the interrupt needs.
     assert _graph_is_interactive(graph_json) is True
 
-    with patch.object(graph_cache_module, "make_node_fn", _stub_governance_agent_factory(risk_node_id, risk_score)):
+    executed_nodes: list[str] = []
+    with patch.object(graph_cache_module, "make_node_fn", _stub_governance_agent_factory(risk_node_id, risk_score, executed=executed_nodes)):
         compiled = build_graph_from_json(graph_json)
     compiled.checkpointer = InMemorySaver()
 
@@ -2210,8 +2258,10 @@ async def test_governance_seeded_graph_pauses_once_exactly_where_the_sample_data
     if expect_pause:
         assert len(interrupts) == 1
         assert interrupts[0].value["review_id"] == gate_id
+        assert open_pr_node_id not in executed_nodes, "a paused run must not reach Open PR before the decision"
     else:
         assert not interrupts
+        assert open_pr_node_id in executed_nodes, "the safe route must reach Open PR, proving it took the risk <= 0.50 edge rather than stalling on a fallback"
 
 
 def test_demo_node_ids_are_deterministic_uuids() -> None:

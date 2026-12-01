@@ -771,8 +771,12 @@ describe('DashboardView', () => {
   it('fetches a period-scoped summary when a window is selected', async () => {
     const wrapper = mount(DashboardView)
     await flushPromises()
+    expect(wrapper.find('[data-testid="trend-toggle-3"]').attributes('aria-pressed')).toBe('true')
+
     await wrapper.find('[data-testid="trend-toggle-7"]').trigger('click')
     await flushPromises()
+    expect(wrapper.find('[data-testid="trend-toggle-7"]').attributes('aria-pressed')).toBe('true')
+    expect(wrapper.find('[data-testid="trend-toggle-3"]').attributes('aria-pressed')).toBe('false')
     expect(mockGet).toHaveBeenCalledWith(
       '/api/v1/dashboard/summary',
       expect.objectContaining({ params: { query: { days: 7 } } }),

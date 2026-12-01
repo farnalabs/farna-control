@@ -19,7 +19,7 @@ from farna.api.main import app
 from farna.auth.dependencies import get_current_user
 from farna.auth.jwt import AuthenticatedPrincipal
 from farna.auth.permissions import PERMISSIONS
-from farna.core.feature_flags import FeatureFlagRegistry
+from farna.core.feature_flags import DEFAULT_OFF_FLAGS, FeatureFlagRegistry, get_registry
 from farna.core.library_service.primitive_types import (
     COLLECTION_PIN_TYPES,
     MAX_COLLECTION_PINS,
@@ -106,6 +106,36 @@ def _build_client_flag(principal: AuthenticatedPrincipal, *, enabled: bool) -> t
 
     with patch("farna.api.routes.library.get_registry", return_value=mock_registry):
         test_client = TestClient(app)
+    test_client.mock_session = mock_session  # type: ignore[attr-defined]
+    return test_client, mock_session
+
+
+def _build_client_default_flags(principal: AuthenticatedPrincipal) -> tuple[TestClient, AsyncMock]:
+    """Like ``_build_client`` but adds NO feature-flag override at all.
+
+    ``library_collection`` is never overridden, so the route resolves it exactly
+    as a fresh install does (default-OFF). ``FeatureFlagRegistry._overrides`` is
+    class-level, so an override left by an earlier test in the same xdist worker
+    would otherwise leak in; clearing it on the PROCESS-GLOBAL registry also
+    refreshes that registry's per-flag ``currently_active`` state, which is what
+    the request path actually reads.
+    """
+    mock_session = _make_mock_session()
+
+    async def override_session() -> AsyncGenerator[AsyncMock, None]:
+        yield mock_session
+
+    app.dependency_overrides[get_settings] = _make_settings
+    app.dependency_overrides[get_db_session] = override_session
+    app.dependency_overrides[_get_engine] = lambda: MagicMock()
+    app.dependency_overrides[get_current_user] = lambda: principal
+    mock_plan = MagicMock()
+    mock_plan.feature_enabled.return_value = True
+    app.dependency_overrides[get_plan_context] = lambda: mock_plan
+
+    get_registry().clear_override("library_collection")
+
+    test_client = TestClient(app)
     test_client.mock_session = mock_session  # type: ignore[attr-defined]
     return test_client, mock_session
 
@@ -467,6 +497,187 @@ class TestCollectionFeatureFlag:
         client, _ = _build_client_flag(_principal(), enabled=False)
         resp = client.post(f"/api/v1/libraries/collections/{uuid.uuid4()}/publish")
         assert resp.status_code == 404
+
+    def test_version_create_flag_disabled_returns_404(self) -> None:
+        client, _ = _build_client_flag(_principal(), enabled=False)
+        resp = client.post(f"/api/v1/libraries/collections/{uuid.uuid4()}/versions")
+        assert resp.status_code == 404
+
+
+# ---------------------------------------------------------------------------
+# FAR-2839: install / uninstall are ungated (authoring-only flag)
+# ---------------------------------------------------------------------------
+
+
+class TestCollectionInstallIsNotGated:
+    """``library_collection`` gates AUTHORING only — never install/uninstall.
+
+    A fresh organisation cannot flip the flag, so if install or uninstall
+    required it the shipped one-click collections would be unreachable on a
+    default install. These tests pin the ungated behaviour directly.
+    """
+
+    def test_install_succeeds_with_the_flag_disabled(self) -> None:
+        from farna.core.library_service.runnability import Readiness
+
+        client, _ = _build_client_flag(_principal(), enabled=False)
+        mock_install = _make_install_record()
+        with (
+            patch(
+                "farna.api.routes.library.install_collection",
+                new_callable=AsyncMock,
+                return_value=mock_install,
+            ),
+            patch(
+                "farna.api.routes.library.compute_readiness",
+                new_callable=AsyncMock,
+                return_value=Readiness(runnable=True, unmet=[]),
+            ),
+            _patch_no_newer_version(),
+        ):
+            resp = client.post(
+                f"/api/v1/libraries/collections/{mock_install.collection_id}/install",
+            )
+        assert resp.status_code == 201, resp.text
+        assert resp.json()["install_id"] == str(mock_install.install_id)
+
+    def test_uninstall_succeeds_with_the_flag_disabled(self) -> None:
+        client, _ = _build_client_flag(_principal(), enabled=False)
+        install_id = uuid.uuid4()
+        coll_id = uuid.uuid4()
+        with patch(
+            "farna.api.routes.library.uninstall_collection",
+            new_callable=AsyncMock,
+            return_value={
+                "install_id": str(install_id),
+                "deleted": [],
+                "detached": [],
+            },
+        ):
+            resp = client.post(
+                f"/api/v1/libraries/collections/{coll_id}/uninstall",
+                json={"install_id": str(install_id)},
+            )
+        assert resp.status_code == 200, resp.text
+        assert resp.json()["install_id"] == str(install_id)
+
+    def test_install_succeeds_at_the_shipped_default_flag_state(self) -> None:
+        """A FRESH org — no flag override at all — can install a collection.
+
+        This is the regression the ticket exists for: ``library_collection`` is
+        in ``DEFAULT_OFF_FLAGS``, so before FAR-2839 install answered 404 for
+        every shipped collection on a default install. Authoring is asserted to
+        still 404 in the SAME state first, so the install success cannot be a
+        leaked override from an earlier test.
+
+        The org-override layer is stubbed to ``None`` — that is what a fresh
+        organisation with no ``feature_overrides`` entry looks like, and it keeps
+        this unit test off the database.
+        """
+        from farna.core.library_service.runnability import Readiness
+
+        client, _ = _build_client_default_flags(_principal())
+        mock_install = _make_install_record()
+        with (
+            patch.object(
+                FeatureFlagRegistry,
+                "_get_org_override",
+                new_callable=AsyncMock,
+                return_value=None,
+            ),
+            patch(
+                "farna.api.routes.library.install_collection",
+                new_callable=AsyncMock,
+                return_value=mock_install,
+            ),
+            patch(
+                "farna.api.routes.library.compute_readiness",
+                new_callable=AsyncMock,
+                return_value=Readiness(runnable=True, unmet=[]),
+            ),
+            _patch_no_newer_version(),
+        ):
+            create_resp = client.post(
+                "/api/v1/libraries/collections",
+                json={"name": "Bespoke", "slug": "bespoke"},
+            )
+            assert create_resp.status_code == 404, "authoring must stay gated at the shipped default"
+
+            resp = client.post(
+                f"/api/v1/libraries/collections/{mock_install.collection_id}/install",
+            )
+        assert resp.status_code == 201, resp.text
+
+    def test_flag_stays_default_off_and_guards_authoring_only(self) -> None:
+        """Keep ``library_collection`` in ``DEFAULT_OFF_FLAGS``.
+
+        It gates AUTHORING, which is deliberately opt-in. Install and uninstall
+        are intentionally ungated (FAR-2839), so do not "fix" a
+        fresh-install problem by removing the flag from this set — that would
+        also enable bespoke collection authoring by default.
+        """
+        assert "library_collection" in DEFAULT_OFF_FLAGS
+
+        client, _ = _build_client_flag(_principal(), enabled=False)
+        resp = client.post(
+            "/api/v1/libraries/collections",
+            json={"name": "Bespoke", "slug": "bespoke"},
+        )
+        assert resp.status_code == 404
+
+
+class TestCollectionUpdateAndUpgradeAreNotGated:
+    """Update preview and upgrade are CONSUMPTION, so the flag never gates them.
+
+    A default organisation that installed a shipped collection must be able to
+    see that a newer published version exists and apply it (FAR-2839), for the
+    same reason it can install and uninstall it.
+    """
+
+    def test_update_preview_succeeds_with_the_flag_disabled(self) -> None:
+        client, _ = _build_client_flag(_principal(), enabled=False)
+        report = {
+            "update_available": False,
+            "current_version": "1.0",
+            "available_version": None,
+            "available_version_id": None,
+            "delta": None,
+            "warnings": [],
+        }
+        with patch(
+            "farna.api.routes.library.detect_collection_update",
+            new_callable=AsyncMock,
+            return_value=report,
+        ):
+            resp = client.get(
+                f"/api/v1/libraries/collections/{uuid.uuid4()}/installs/{uuid.uuid4()}/update",
+            )
+        assert resp.status_code == 200, resp.text
+        assert resp.json()["update_available"] is False
+
+    def test_upgrade_succeeds_with_the_flag_disabled(self) -> None:
+        client, _ = _build_client_flag(_principal(), enabled=False)
+        install_id = uuid.uuid4()
+        report = {
+            "install_id": str(install_id),
+            "from_version": "1.0",
+            "to_version": "1.1",
+            "reconciled": [{"slug": "s1", "entity_type": "schema", "entity_id": str(uuid.uuid4())}],
+            "preserved": [],
+            "reported": [],
+            "warnings": [],
+        }
+        with patch(
+            "farna.api.routes.library.upgrade_collection",
+            new_callable=AsyncMock,
+            return_value=report,
+        ):
+            resp = client.post(
+                f"/api/v1/libraries/collections/{uuid.uuid4()}/installs/{install_id}/upgrade",
+            )
+        assert resp.status_code == 200, resp.text
+        assert resp.json()["install_id"] == str(install_id)
+        assert resp.json()["to_version"] == "1.1"
 
 
 # ---------------------------------------------------------------------------
@@ -1308,6 +1519,8 @@ class TestInstallCollectionService:
             "schemas": {},
             "agents": {},
             "pipeline_id": None,
+            # FAR-2931: install-time trigger provenance snapshot.
+            "trigger_ids": [],
             "warnings": [],
             # FAR-759: install-time upgrade snapshot.
             "pins": [{"slug": "my-schema", "version": "1.0", "primitive_type": "schema"}],

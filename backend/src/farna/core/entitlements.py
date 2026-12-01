@@ -78,10 +78,18 @@ ENTITLEMENTS: dict[str, Entitlement] = {
         flags=("sso", "scim", "team_rbac"),
         legacy_keys=("sso", "scim", "team_rbac"),
     ),
+    # FAR-2903: ``audit_evidence`` gates the multi-RUN evidence ESTATE — the
+    # compliance evidence index across runs, long-term run retention, cross-run
+    # cryptographic chaining and assembled/scheduled compliance packs. It does
+    # NOT gate a single run's own signed, offline-verifiable pack, which is
+    # run-level truth and ships on Community (see api/routes/audit.py
+    # evidence_pack_endpoint / verification_key_endpoint). The entitlement key and
+    # its flags are unchanged so existing licences keep working and the estate
+    # surfaces below stay bought.
     "audit_evidence": Entitlement(
         key="audit_evidence",
         name="Audit and evidence",
-        description="Tamper-evident audit log viewer, chain verification and run retention",
+        description="Cross-run evidence estate: the compliance evidence index, long-term retention, cross-run chaining and assembled compliance packs",
         flags=("audit_viewer", "admin_run_retention"),
         legacy_keys=("audit_viewer", "admin_run_retention"),
     ),

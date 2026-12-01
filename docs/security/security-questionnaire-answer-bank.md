@@ -128,17 +128,25 @@ Evidence: `docs/security/secret-management.md`; `.semgrep/credential_in_state.py
 
 **Q: How do users authenticate?**
 
-A: Local accounts, OIDC, SAML 2.0, or scoped API keys. SCIM 2.0 is available for
-provisioning and deprovisioning. Two conditions apply: SSO (OIDC/SAML) and SCIM
-are **Team-tier** features - an unlicensed Community install answers HTTP 402 -
-and SCIM additionally requires `FARNA_CONTROL_SCIM_TOKEN` to be configured, answering
-"SCIM is not configured - set FARNA_CONTROL_SCIM_TOKEN" otherwise.
+A: Local accounts, OIDC, SAML 2.0, or scoped API keys. SCIM 2.0 provisioning
+(users and groups pushed from an IdP) is implemented in the codebase but
+**disabled by default and not available in the current release**; it is planned
+for Beta. While disabled, the `/scim/v2/...` routes do not exist and the paths
+are absent from the OpenAPI document, so do not offer it as an available
+capability. SSO (OIDC/SAML) is a **Team-tier** feature - an unlicensed Community
+install answers HTTP 402. When SCIM is enabled by an operator
+(`FARNA_CONTROL_SCIM_ENABLED=true`), it additionally requires
+`FARNA_CONTROL_SCIM_TOKEN` and an explicit `FARNA_CONTROL_SCIM_DEFAULT_ORG_ID`;
+a missing token answers "SCIM is not configured - set FARNA_CONTROL_SCIM_TOKEN"
+and a missing target organisation fails closed rather than selecting one.
 
 Evidence: `docs/product-map/auth/oidc-integration.md`;
 `docs/product-map/auth/saml-integration.md`;
 `docs/product-map/auth/scim-provisioning.md`; `docs/architecture.md`
-("Authentication & Authorization"); the `sso` and `scim` feature flags in
-`backend/src/farna/core/feature_flags.py`; `backend/src/farna/auth/scim_auth.py`.
+("Authentication & Authorization"); `docs/configuration-reference.md` ("SCIM
+Provisioning"); the `sso` and `scim` feature flags in
+`backend/src/farna/core/feature_flags.py`; `backend/src/farna/auth/scim_auth.py`;
+the default-off router gate in `backend/src/farna/api/main.py`.
 
 **Q: How is authorization enforced?**
 

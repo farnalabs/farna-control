@@ -78,16 +78,17 @@
                   >
                     <Pencil class="h-4 w-4" aria-hidden="true" focusable="false" />
                   </Button>
-                  <button
+                  <Button
                     type="button"
+                    variant="danger-text"
+                    class="rounded p-1 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                     :data-testid="`assistant-user-skill-delete-${rowKey(skill, index)}`"
-                    class="rounded p-1 text-destructive hover:bg-destructive/10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                     :aria-label="$t('views.AdminAssistantView.delete_skill')"
                     :title="$t('components.assistant.AssistantSkillDialog.delete_skill')"
                     @click="skillDialogRef?.openDelete(skill)"
                   >
                     <Trash2 class="h-4 w-4" aria-hidden="true" focusable="false" />
-                  </button>
+                  </Button>
                 </div>
               </td>
             </tr>

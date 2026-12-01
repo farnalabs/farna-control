@@ -1590,8 +1590,14 @@ async def get_system_map_overview_endpoint(
     Metrics cover the trailing `window_days` UTC days.
     """
     if revision_id and at:
+        # 422, matching every other request-shape rejection on this API (FastAPI
+        # answers 422 for a path/query the schema refuses). This branch is the
+        # same class of error - a query-string combination the endpoint cannot
+        # accept - so answering 400 here made one endpoint's validation contract
+        # disagree with every sibling's (FAR-2800: the RC fuzz leg flagged the
+        # 400 as the only non-SAML-metadata 400 on the whole GET surface).
         raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
             detail="Cannot specify both revision_id and at; choose one",
         )
     try:
@@ -2300,7 +2306,12 @@ async def _evaluate_discovery_gate(
         model_judge_callable=judge,
     )
     passed = eval_result.outcome is JudgeOutcome.PASS
-    verdict = "pass" if passed else ("error" if eval_result.outcome is JudgeOutcome.ERROR else "fail")
+    if passed:
+        verdict = "pass"
+    elif eval_result.outcome is JudgeOutcome.ERROR:
+        verdict = "error"
+    else:
+        verdict = "fail"
     if not passed:
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,

@@ -96,17 +96,18 @@
               class="flex-1 rounded-lg border border-input bg-background px-3 py-2 text-sm ring-offset-background focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
               :placeholder="$t('views.SettingsObservabilityView.header_value')"
             />
-            <button
+            <Button
               v-if="canManage"
               type="button"
-              class="rounded p-1 text-destructive hover:bg-destructive/10"
+              variant="danger-text"
+              class="rounded p-1"
               data-testid="settings-observability-remove-header"
               :aria-label="$t('views.SettingsObservabilityView.remove_header')"
               :title="$t('views.SettingsObservabilityView.remove_header')"
               @click="removeHeader(index)"
             >
               <X class="h-4 w-4" aria-hidden="true" />
-            </button>
+            </Button>
           </div>
         </DataCard>
 

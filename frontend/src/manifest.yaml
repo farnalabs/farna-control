@@ -261,6 +261,33 @@ routes:
         <<: *community
         deprecated: false
 
+    /agents/new:
+        name: agent-create
+        breadcrumb: New Agent
+        parent: /pipelines
+        product_map: [feat-pipelines]
+        sidebar_group:
+        sidebar_order:
+        type: form_page
+        <<: *community
+        required_permissions: [agent.create]
+        deprecated: false
+
+    /agents/:id/edit:
+        name: agent-edit
+        breadcrumb: Edit Agent
+        parent: /pipelines
+        product_map: [feat-pipelines]
+        sidebar_group:
+        sidebar_order:
+        type: form_page
+        pattern: /agents/:id/edit
+        dynamic_params:
+          - id
+        <<: *community
+        required_permissions: [agent.update]
+        deprecated: false
+
     /runs/:id:
         name: run-detail
         breadcrumb: Run Detail
@@ -650,6 +677,24 @@ routes:
         # render OUTSIDE it so an unentitled admin can use them: the HITL review
         # window, the human-linked MCP HITL authority, and the organisation
         # feature flags.
+        <<: *community
+        required_roles: [admin]
+        deprecated: false
+
+    /admin/air-gap:
+        name: admin-air-gap
+        breadcrumb: Air-gap readiness
+        parent: /
+        product_map: [feat-air-gap]
+        sidebar_group: administration
+        sidebar_order: 80
+        type: page
+        # FAR-1784: read-only readiness report over the static curated registry
+        # (GET /api/v1/admin/air-gap/readiness, org.config viewer read). The
+        # air-gap toggle itself is set through Runtime Config; this page never
+        # writes and never lists configured instances. Community-tier with an
+        # explicit ["admin"] role list — the FAR-462 pattern used by
+        # /admin/users and /admin/org.
         <<: *community
         required_roles: [admin]
         deprecated: false
@@ -1530,6 +1575,52 @@ elements:
         type: button
         dynamic_testid: false
       - testid: accept-invite-success
+        type: element
+        dynamic_testid: false
+    /admin/air-gap:
+      - testid: air-gap-mode-live
+        type: element
+        dynamic_testid: false
+      - testid: air-gap-loading
+        type: element
+        dynamic_testid: false
+      - testid: air-gap-load-error-region
+        type: element
+        dynamic_testid: false
+      - testid: air-gap-load-error
+        type: element
+        dynamic_testid: false
+      - testid: air-gap-retry
+        type: button
+        dynamic_testid: false
+      - testid: air-gap-state
+        type: element
+        dynamic_testid: false
+      - testid: air-gap-state-description
+        type: element
+        dynamic_testid: false
+      - testid: air-gap-empty
+        type: element
+        dynamic_testid: false
+      - testid: air-gap-table
+        type: element
+        dynamic_testid: false
+      - testid: air-gap-row
+        type: element
+        dynamic_testid: false
+      - testid: air-gap-category
+        type: element
+        dynamic_testid: false
+      - testid: air-gap-available
+        type: element
+        dynamic_testid: false
+      - testid: air-gap-status
+        type: element
+        dynamic_testid: false
+      - testid: air-gap-runtime-config-note
+        type: element
+        dynamic_testid: false
+      - testid: air-gap-read-only-note
         type: element
         dynamic_testid: false
     /admin/audit:
@@ -4718,6 +4809,63 @@ elements:
       - testid: onboarding-wizard-telemetry-saved
         type: element
         dynamic_testid: false
+      - testid: onboarding-wizard-start-first-run
+        type: button
+        dynamic_testid: false
+      - testid: onboarding-wizard-first-run-needs-backend
+        type: element
+        dynamic_testid: false
+      - testid: onboarding-wizard-first-run-add-backend
+        type: link
+        dynamic_testid: false
+      - testid: onboarding-wizard-first-run-full-setup
+        type: button
+        dynamic_testid: false
+      - testid: onboarding-wizard-first-run-running
+        type: element
+        dynamic_testid: false
+      - testid: onboarding-wizard-first-run-handoff
+        type: element
+        dynamic_testid: false
+      - testid: onboarding-wizard-first-run-open-run
+        type: link
+        dynamic_testid: false
+      - testid: onboarding-wizard-first-run-result
+        type: element
+        dynamic_testid: false
+      - testid: onboarding-wizard-first-run-status
+        type: element
+        dynamic_testid: false
+      - testid: onboarding-wizard-first-run-usage
+        type: element
+        dynamic_testid: false
+      - testid: onboarding-wizard-first-run-gate
+        type: element
+        dynamic_testid: false
+      - testid: onboarding-wizard-first-run-output
+        type: element
+        dynamic_testid: false
+      - testid: onboarding-wizard-first-run-view-run
+        type: link
+        dynamic_testid: false
+      - testid: onboarding-wizard-first-run-add-bundle
+        type: button
+        dynamic_testid: false
+      - testid: onboarding-wizard-first-run-dashboard
+        type: link
+        dynamic_testid: false
+      - testid: onboarding-wizard-first-run-outcome-title
+        type: element
+        dynamic_testid: false
+      - testid: onboarding-wizard-first-run-blocked
+        type: element
+        dynamic_testid: false
+      - testid: onboarding-wizard-first-run-spec
+        type: textarea
+        dynamic_testid: false
+      - testid: onboarding-wizard-first-run-start
+        type: button
+        dynamic_testid: false
     /pipelines:
       - testid: pipeline-list-move-error
         type: element
@@ -5554,6 +5702,20 @@ elements:
         dynamic_testid: false
       - testid: pipeline-editor-bind-agent-select
         type: element
+        dynamic_testid: false
+      - testid: pipeline-editor-create-agent-link
+        type: link
+        dynamic_testid: false
+      - testid: pipeline-editor-edit-agent-link
+        type: link
+        dynamic_testid: false
+      # FAR-2891: links from the editor to the page that configures the model
+      # backend a fresh org is missing (bind-agent notice and run refusal).
+      - testid: pipeline-editor-bind-agent-model-backends-link
+        type: link
+        dynamic_testid: false
+      - testid: pipeline-editor-run-model-backends-link
+        type: link
         dynamic_testid: false
     /pipelines/copy:
       - testid: copy-wizard-pipeline-option
@@ -7306,6 +7468,104 @@ elements:
       - testid: variant-batch-new-comparison
         type: element
         dynamic_testid: false
+    /agents/new:
+      - testid: agent-editor-name
+        type: input
+        dynamic_testid: false
+      - testid: agent-editor-description
+        type: input
+        dynamic_testid: false
+      - testid: agent-editor-prompt
+        type: input
+        dynamic_testid: false
+      - testid: agent-editor-model-backend
+        type: select
+        dynamic_testid: false
+      - testid: agent-editor-input-schema
+        type: select
+        dynamic_testid: false
+      - testid: agent-editor-output-schema
+        type: select
+        dynamic_testid: false
+      - testid: agent-editor-template-id
+        type: input
+        dynamic_testid: false
+      - testid: agent-editor-capabilities
+        type: input
+        dynamic_testid: false
+      - testid: agent-editor-commands
+        type: input
+        dynamic_testid: false
+      - testid: agent-editor-executable
+        type: input
+        dynamic_testid: false
+      - testid: agent-editor-cancel
+        type: button
+        dynamic_testid: false
+      - testid: agent-editor-submit
+        type: button
+        dynamic_testid: false
+      - testid: agent-editor-created
+        type: element
+        dynamic_testid: false
+      - testid: agent-editor-loading
+        type: element
+        dynamic_testid: false
+      - testid: agent-editor-load-error
+        type: element
+        dynamic_testid: false
+      - testid: agent-editor-submit-error
+        type: element
+        dynamic_testid: false
+    /agents/:id/edit:
+      - testid: agent-editor-name
+        type: input
+        dynamic_testid: false
+      - testid: agent-editor-description
+        type: input
+        dynamic_testid: false
+      - testid: agent-editor-prompt
+        type: input
+        dynamic_testid: false
+      - testid: agent-editor-model-backend
+        type: select
+        dynamic_testid: false
+      - testid: agent-editor-input-schema
+        type: select
+        dynamic_testid: false
+      - testid: agent-editor-output-schema
+        type: select
+        dynamic_testid: false
+      - testid: agent-editor-template-id
+        type: input
+        dynamic_testid: false
+      - testid: agent-editor-capabilities
+        type: input
+        dynamic_testid: false
+      - testid: agent-editor-commands
+        type: input
+        dynamic_testid: false
+      - testid: agent-editor-executable
+        type: input
+        dynamic_testid: false
+      - testid: agent-editor-cancel
+        type: button
+        dynamic_testid: false
+      - testid: agent-editor-submit
+        type: button
+        dynamic_testid: false
+      - testid: agent-editor-created
+        type: element
+        dynamic_testid: false
+      - testid: agent-editor-loading
+        type: element
+        dynamic_testid: false
+      - testid: agent-editor-load-error
+        type: element
+        dynamic_testid: false
+      - testid: agent-editor-submit-error
+        type: element
+        dynamic_testid: false
 features:
     feat-auth:
         description: OAuth authorization, sessions, and user profile
@@ -7635,7 +7895,7 @@ features:
             # Bundled Runner (Docker) — seeded profile (FAR-590 D4)
             - "[x] Every organisation is seeded a 'Bundled Runner (Docker)' environment profile at org-creation (owned by the org's admin account, idempotent — an existing live runner_docker row is kept and any operator-pinned image survives); an install that predates the hook gains it from the idempotent re-seed of the first tenant org at API boot, which never rewrites an existing row"
             - "[x] The seeded profile pins provider runner_docker, the release-advanced image digest constant (farna/db/bundled_runner_template.py; the committed default on main is the all-zero placeholder and the release job bakes the release's runner-opencode digest into the constant in the CI checkout, gated by scripts/check_released_runner_image_ref.py), the hardening preset (read-only rootfs + tmpfs workdir/tmp, dropped caps + no-new-privileges, 1.0 CPU / 1 GiB, non-root uid 1001), the dedicated modulo-runner-workspace bridge network, and persistence LOCKED to 'ephemeral' — the CRUD validator rejects retained/cache for runner_docker on create AND update, and dispatch re-checks (typed SandboxDispatchUnboundError)"
-            - "[x] Template drift is computed LIVE against the shipped constants (no fingerprint lifecycle): a divergent seeded row (edited template-owned config) reports drifted with the exact drifted fields so the Runners page (D5) can surface 'shipped template updated - apply'; apply refreshes template-owned fields while preserving operator-owned ones, and the image reference is template-owned while it is empty, the release placeholder digest, or a first-party runner reference at any digest (the canonical ghcr.io/farnalabs/farna-control/runner-opencode repository or the legacy modulo-runner:opencode name) — so an advanced release constant advances the digest on EVERY release, not only the first advance off the placeholder — while an operator-set image reference in another repository neither reports drift nor is ever reset by an apply"
+            - "[x] Template drift is computed LIVE against the shipped constants (no fingerprint lifecycle): a divergent seeded row (edited template-owned config) reports drifted with the exact drifted fields so the Runners page (D5) can surface 'shipped template updated - apply'; apply refreshes template-owned fields while preserving operator-owned ones, and the image reference is template-owned while it is empty, the release placeholder digest, or a first-party runner reference at any digest (the canonical ghcr.io/farnalabs/farna-control/runner-opencode repository or the legacy pre-rename image name) — so an advanced release constant advances the digest on EVERY release, not only the first advance off the placeholder — while an operator-set image reference in another repository neither reports drift nor is ever reset by an apply"
             - "[x] The sandbox_agent dispatch branches on the PIPELINE-LEVEL bound profile's provider (the same-org-enforced PipelineSnapshot.environment_profile_id): runner_docker routes through the hub-resolved Docker provider with both sandbox_mode values; e2b keeps its path and gains a LOUD dispatch-time timeout validation at <=3300 (GraphValidator parity, no silent clamp); local / legacy-inert local_docker bindings raise the typed SandboxDispatchUnboundError at dispatch instead of silently activating (the D4 upgrade rule); an unregistered runner_docker (no FARNA_CONTROL_DOCKER_HOST / DOCKER_HOST env) fails with remediation copy naming FARNA_CONTROL_DOCKER_HOST (FAR-996: unrelated FARNA_CONTROL_RUNNER_* variables do not register Docker)"
             - "[x] The pipeline -> profile binding is settable per-pipeline (FAR-1558 slice 1): PATCH /api/v1/pipelines/{pipeline_id} accepts environment_profile_id (omit to leave unchanged, null clears and restores the default route), validated in the route against the EFFECTIVE post-update owner team - the profile must exist in the caller's organisation and be either org-visible or a team profile owned by that team; a foreign or cross-team id is 422 (never 404, which would confirm it exists) and a team/visibility change re-validates a STORED binding so a move can never strand an ineligible profile. The binding is frozen onto every snapshot created afterwards (db/crud/pipeline_snapshot.create_snapshot_from_live_graph), which is the value dispatch reads; NULL keeps the historical default behaviour. The team rule is enforced at ALL THREE writers of the invariant (FAR-1558 F2): bind time, a pipeline scope change (stored-binding re-validation), and a PROFILE scope change - PUT /api/v1/environment-profiles/{profile_id} refuses a visibility/owner_team_id change that would strand an existing binding with 422 environment_profile_binding_team_mismatch BEFORE any write (org-visible changes are never checked, since they cannot strand anything), so a team-private profile can never be used by a mismatched pipeline. The team rule itself is ONE shared predicate + shared wire-code constants in core/team_visibility.py (FAR-1558 minor: the three writers cannot drift), and the profile-side bound-pipelines scan runs team-blind through db.crud.team_scope.team_blind_org_scope - the FAR-1515 CRITICAL-1 mechanism - because a non-admin operator caller cannot see another team's team-private pipeline in their own RLS context, so a caller-context scan would return nothing and pass vacuously (proved against real Postgres RLS in backend/tests/integration/test_environment_profile_scope_rls_guard.py). The bind-time 422 detail is deliberately generic (FAR-1558 F3): it carries the typed code only and never the profile's name, id or owner team, because a pipeline-PATCH caller need not be a member of the profile's team. Column + FK + index + same-org tenant trigger: migration 0289 (backend/src/farna/api/routes/pipelines.py _assert_environment_profile_bindable, backend/src/farna/api/routes/environment_profiles.py _assert_scope_change_keeps_bindings_eligible, backend/tests/unit/api/test_pipeline_environment_profile_binding.py, backend/tests/unit/api/test_environment_profiles_routes.py)"
             - "[x] The pipeline editor binds or clears the profile from a labelled Environment profile select in the toolbar settings group (FAR-1558 slice 2, PipelineEditorViewEnvironmentProfile.spec.ts): options are the org's environment profiles each labelled with its provider tier (components.RunnerTier), an untouched select sends nothing so the stored binding stays omitted and unchanged, the None (default route) option sends an explicit environment_profile_id null that clears the binding and restores the default route, and a chosen profile id sends the bind; the control renders only while the environment_profiles plan feature is on (the list endpoint is feature-gated), a bound profile missing from the team-scoped list still renders as an unresolvable option so the select never misrepresents the binding, a refused or failed write reverts the control to the stored value and surfaces an alert region with the API error, and a successful write announces the outcome through a status region"
@@ -7731,7 +7991,7 @@ features:
         behaviours:
             - "[x] The library lists native primitives with search and type filtering"
             - "[x] Library items can be copied into the org with the CopyToAdaptWizard"
-            - "[x] Library collections authoring and publishing ship behind the library_collection feature flag: a collection is created as a draft, its manifest pins are updated while draft, and it is published — invalid/duplicate pins, an empty manifest and more than MAX_COLLECTION_PINS are rejected 422, a duplicate slug is 409, and every collection endpoint 404s when the flag is off (docs/product-map/library/library.md, backend/tests/unit/api/test_library_collection.py)"
+            - "[x] Library collections AUTHORING is gated by the default-off library_collection feature flag and CONSUMPTION is not: create, update, publish and version-create 404 when the flag is off, while install, uninstall, the install reads and the update preview/upgrade stay ungated, so a default organisation can install, update and remove a shipped collection; a collection is created as a draft, its manifest pins are updated while draft, and it is published — invalid/duplicate pins, an empty manifest and more than MAX_COLLECTION_PINS are rejected 422, a duplicate slug is 409 (docs/product-map/library/library.md, backend/tests/unit/api/test_library_collection.py)"
             - "[x] Workflow bundle export writes a .modulo.zip / signed YAML bundle with org-private fields (owner_team_id, visibility, credentials/ciphertexts, env secrets) stripped, and workflow import runs a two-phase REST contract — /import/analyse resolves connector/schema(abstract_name)/model-backend references and detects pipeline-name conflicts with a disambiguation suffix, /import/confirm materialises the pipeline (200 imported); a tampered non-JSON bundle is rejected 400 without creating entities (backend/tests/bdd/features/workflows/import.feature, workflows/export.feature, steps/test_workflows.py)"
             - "[x] Composite library-primitive content is masked on every read surface (FAR-1380): the shared LibraryPrimitiveResponse._mask_composite_graph_credentials validator masks credential-bearing node fields inside a composite primitive's content_json for the library list/get/create/patch/delete/restore/adapt responses, the fixture contributions list, and the MCP modulo://library/{type}/{slug} resource masks composite nodes before rendering; non-composite primitives pass through byte-identical. The FAR-1374 sentinel rule applies on write: POST /api/v1/libraries, PATCH /api/v1/libraries/{id} resolve a submitted mask echo against the stored sub-graph (resolve_and_reject_mask_sentinels) and refuse an unmappable sentinel with 422 COMPOSITE_SUBGRAPH_MASKED_CREDENTIAL, and a masked-read -> patch round-trip preserves the stored secret (backend/tests/unit/api/test_library_primitive_masking.py, api/routes/library.py, api/mcp_server.py; control statement docs/deployment-security.md 2.6)"
         deferrals:
@@ -7904,6 +8164,7 @@ features:
             - "[x] Running from the Done step shows the empty-input-payload confirmation for EVERY pipeline, materialised or not, before POSTing /runs with `input_payload: {}` (STATE-4, frontend/src/views/OnboardingWizard.vue, frontend/src/__tests__/OnboardingWizard.spec.ts)"
             - "[x] Skip logic ships: per-action complete/skip (POST /api/v1/onboarding/actions/{id}/complete|skip) and whole-wizard dismiss (POST /api/v1/onboarding/dismiss) persist and recompute progress (docs/product-map/auth/onboarding.md)"
             - "[x] Onboarding telemetry is wired into the wizard as a dedicated Telemetry Opt-In step (FAR-1131): the wizard loads GET /api/v1/admin/telemetry and records the preference via PUT /api/v1/admin/telemetry (backed by core/runtime_config/telemetry_bridge.py), a non-system-admin caller sees the softer admin-only note instead of a raw 403, and skip leaves the current preference untouched (OnboardingWizard.vue, OnboardingWizard.spec.ts)"
+            - "[x] The first-run fast path reaches a real completed run with ONE credential and no connector or schema (FAR-2842): from the Welcome step the operator can pick the pre-selected outcome 'run an agent on a spec', which checks GET /api/v1/model-backends (the only precondition), resolves the shipped Simplest Workflow bundle (slug simplest-workflow) through GET /api/v1/libraries, materialises it into a REAL pipeline via POST /api/v1/libraries/{id}/onboarding-pipeline (FAR-2838, no stub or dry run), starts a real run with the spec as input, polls GET /api/v1/runs/{id} and reads GET /api/v1/runs/{id}/io, then shows the run record (status and observed model usage), the readiness + runtime gate result and the real result; the connector and schema steps are skipped on this path, bundles are offered as a later step from the same surface (switch to the library step), and the full wizard remains one click away (frontend/src/views/OnboardingWizard.vue, frontend/src/composables/useFirstRun.ts, frontend/src/__tests__/OnboardingWizard.spec.ts, frontend/src/__tests__/useFirstRun.spec.ts)"
     feat-org:
         description: Organization settings and feature flags
         status: covered
@@ -7915,11 +8176,19 @@ features:
             - "[x] The org-settings UI ships at /admin/org: product-analytics (product-analytics-toggle) toggles render, the product-analytics error strip dismisses via shared ErrorAlert, and the page intentionally exposes no self-service organisation-delete affordance (FAR-2225: active-org deletion is refused 403 by every self-service route) — surface documented in the manifest elements inventory; backend admin-org endpoints drive it (docs/product-map/admin/org.md)"
             - "[x] The /admin/org page is reachable on every plan (FAR-1269): the route carries an explicit [admin] role list and no required_entitlement (roles and the entitlement grant are enforced as separate guards), the Team-only sections (org info, data export, product analytics) stay behind the team_rbac FeatureGate disabled overlay, and three org-scoped cards render outside the gate so an unentitled admin can use them on any plan: the HITL review window, the human-linked MCP HITL authority, and the organisation feature flags"
             - "[x] The org-management flows ship on the real REST surfaces: self-service org profile read/rename + API-key regeneration are admin-gated unit coverage (api/routes/admin.py, tests/unit/api/test_admin.py — slug immutability and operator/viewer 403 pinned); member invites are BDD-executed (system_admin_users.feature); API-key create/revoke + non-admin 403 are BDD-executed (auth/api_keys.feature); viewer denial is BDD-executed at the org-context boundary (viewmodel_current.feature)"
+    feat-air-gap:
+        description: Read-only air-gap readiness report for the curated in-perimeter registry
+        status: covered
+        behaviours:
+            - "[x] The read-only /admin/air-gap page reports the air-gap mode state and all eight registration categories (forge, ci, issues, quality, secrets, observability, models, notifications), each with the curated in-perimeter ids this instance can offer or an explicit gap reason, for an admin on any plan (GET /api/v1/admin/air-gap/readiness, org.config viewer read, community tier with an explicit [admin] role); the page names the FARNA_CONTROL_AIR_GAP_MODE setting and states a system administrator sets it on the Runtime Config page (/settings/runtime-config), with no link to a route an ordinary org admin cannot open; its read-only note is exact — while the mode is on the connector-type and model-provider catalogues and environment-profile listings are filtered to in-perimeter entries, while stored connector instances and model backends are never listed or changed here (frontend/src/views/AdminAirGapView.vue, backend/src/farna/api/routes/air_gap.py, docs/product-map/admin/air-gap.md)"
+            - "[x] The readiness payload is the STATIC curated registry, not configured instances: each category carries `available` curated ids (empty for a known-gap category) and every category with no capable entry carries a `gap` reason that is also present in `known_gaps`; the response reads the same hot-reloadable air-gap toggle that filters the catalogue and environment-profile listings (backend/src/farna/api/routes/air_gap.py, backend/src/farna/core/air_gap.py)"
+            - "[x] The page renders loading (announced with accessible text), error-with-retry and empty states; announces the mode state through a persistent polite live region that exists before the read resolves; presents the categories in a table with a caption and scoped column and row headers so a gap is never conveyed by colour alone; and falls back to the payload's known_gaps map when a per-category gap is absent and to the raw category id when no label key exists (frontend/src/views/AdminAirGapView.vue, frontend/src/__tests__/AdminAirGapView.spec.ts)"
     feat-pipelines:
         description: Visual pipeline editor, composite editor, and node categories
         status: covered
         behaviours:
             - "[x] The pipeline editor creates, edits, and saves pipeline graphs with nodes and edges"
+            - "[x] Agents are authored in the product UI (FAR-2901) instead of only through the API: /agents/new creates one behind agent.create and /agents/:id/edit updates one behind agent.update, both sending the exact AgentCreate/AgentUpdate body the REST endpoints require, including required_environment_capabilities and template_id which have no default and 422 when omitted. An edit only sends a schema id that actually changed, so an unchanged pinned binding is never silently moved to the org's latest version. The pipeline editor's bind-agent picker links here when the org has no agents, gated on the agent catalog having actually loaded so a failed fetch never claims the org has none. Both routes are reachable from the Cmd+K command palette: a permission-gated New Agent entry behind agent.create, and one edit entry per existing agent behind agent.update, so neither authoring page is stranded outside the palette."
             - "[x] Composite editor supports expand-only composite nodes"
             - "[x] Node categories are configurable for pipeline organization"
             - "[x] The pipeline editor exposes the per-pipeline capacity-queue timeout (far-1883): create/update carry `queue_timeout_seconds` (1..604800, null/empty = never) and the editor renders an editable field next to the HITL review window; on expiry a capacity-queued run ends as the `queue.expired` supersession (status `rejected`, not a failure), anchored on the run's created_at"
@@ -7987,7 +8256,7 @@ features:
         status: covered
         behaviours:
             # Run rerun (FAR-788)
-            - "[x] POST /api/v1/runs/{run_id}/rerun (run.trigger permission, 202) re-executes a terminal run by reusing the source run's snapshot_id and a SERVER-SIDE deep copy of its input_payload (the request carries no body; the caller can never inject a payload), stamping the new run trigger_type='rerun' with lineage via parent_run_id and the caller's account_id, bypassing trigger rate limits (operator-initiated recovery, not a new trigger) while still passing the pause gate and guardrails kill-switch"
+            - "[x] POST /api/v1/runs/{run_id}/rerun (run.trigger permission, 202) re-executes a terminal run by reusing the source run's snapshot_id and a SERVER-SIDE deep copy of its input_payload (the request carries no body; the caller can never inject a payload), stamping the new run trigger_type='rerun' with lineage via parent_run_id and the caller's account_id, bypassing trigger rate limits (operator-initiated recovery, not a new trigger) while still passing the pause gate and guardrails kill-switch. A rerun applies the same team check as a new run, evaluated on the pipeline's current owner: for a team-private pipeline only members of the owning team and org admins may re-run it (403 with the shared team-gate message)"
             - "[x] Rerun admission guards: a non-terminal source run is 409 (only terminal runs re-run), a source run with snapshot_id NULL is 409 (legacy/pre-snapshot runs cannot re-run faithfully), a missing source run or deleted pipeline is 404, and a missing snapshot row is 409; the response carries the new run's snapshot_id + run_id so lineage is verifiable"
             - "[x] Migration 0212 widens the runs and run_daily_facts trigger-vocabulary CHECK constraints with 'rerun' (drop + re-add NOT VALID + VALIDATE) so analytics bucket the new trigger type without a table rewrite"
             - "[x] The run detail page shows a Re-run button for terminal runs; when every node in the pipeline's graph is flagged idempotent the click fires the request directly, otherwise the button requires a second confirm click with a warning that a non-idempotent re-run may repeat side effects; an unreadable or empty graph falls back to the confirm path; success navigates to the new run's detail page"
@@ -7996,6 +8265,8 @@ features:
             - "[x] The terminal `rejected` run status (FAR-1487: a HITL reject with no reject route ended the run) is part of the closed run-status vocabulary everywhere (TERMINAL_STATUSES, ck_runs_status via migration 0284, run status filters, analytics status enum, badge/label with locale keys): it is not a failure, so the Analyze action excludes it like cancelled, failure analytics and the cost probe's failure paths ignore it, and it never advances a lifecycle journey"
             - "[x] The run detail page shows an Analyze button for failed runs - every terminal failure status (failed, eval_failed, stalled, budget_exceeded, cost_ceiling_exceeded, router_no_match, compensation_failed) but never complete, cancelled or rejected - and only when the assistant feature flag is active, dev mode is on (the only environment where an Assistant conversation surface exists) and the org role is runner or above; with the assistant enabled but no model backend holding credentials the button stays visible but aria-disabled, focusable, with a hover/focus tooltip explaining that the Assistant is not configured"
             - "[x] Pressing Analyze creates a NEW assistant session titled with the run label, seeds it with the run identity (run, pipeline, status), the error (code, detail capped at 4000 chars, failing node when per-node telemetry recorded one) and a root-cause-analysis request, opens the Assistant panel, and streams the reply through the existing POST /api/v1/assistant/sessions/{session_id}/stream path - no new backend endpoint; a busy Assistant (stream already running) blocks a second press with its own tooltip and an aria-live status line reports starting/started/failed"
+            # Team check on every run start or resume (FAR-2910)
+            - "[x] Starting or resuming a run applies the pipeline's team check on every surface a person or their credential can use: manual trigger, the MCP trigger_pipeline tool, variant run / batch run / batch re-fire, AI-feedback and inbox correction runs, signed-in webhook replay, node recovery and guardrail override. For a team-private pipeline only members of the owning team and org admins may do so, evaluated on the pipeline's current owner"
             # Run-level cost warnings (missing self-report surfacing)
             - "[x] Agent-reported provenance is visible on declared-cost figures in run detail (FAR-1780, ADR 059): a per-node model-cost cell whose node_token_usage entry's per-datum provenance map carries 'reported' on a COST datum (model_cost_usd / model_cost_raw_usd) and a cost-breakdown entry carrying provenance:'reported' or billable:false render a 'reported by agent' badge (self-reported by the agent, not measured by Modulo) beside the figure; a token-only reported map (reported_* stamps without a cost datum) renders NO cost badge — reporting tokens never attests cost — and entries lacking those fields (runs before the change) render no badge. The union surface deliberately carries NO envelope-summary badge: the backend propagates no summary stamp on the union (finalize.py's datum map excludes summary/output_json — the union summary can be engine-substituted on failure), so no truthful summary badge signal exists on that surface, and the run caveat already states per-node cost never equals the run total"
             - "[x] A self_reported cost component with at least one eligible sandbox node but no agent report is a CLEAR non-billing state: its breakdown entry stays visible (source self_reported, missing_self_report true) but never renders as a normal $0.000000 money line in the run detail breakdown (no numeric basis, no phantom reported=0/node_count=0)"
@@ -8043,7 +8314,7 @@ features:
             - "[x] Pinned-image presence aggregates over NON-placeholder refs only — a placeholder-digest org reads unknown (None), never a permanent false 'image not pulled'; a non-404 inspect failure records unknown (a transient error must not read as absent); the worst-of strip state is stale > engine_unreachable > image_not_pulled > healthy, and a stale cache can never read green — a dead probe renders 'status unknown (last checked Xs ago)'"
             - "[x] A healthy→unreachable transition emits BOTH an error-dashboard entry (signal runner_unavailable) and an in-app notification (category runner, action URL /admin/runners/concurrency) — detected against the previous cached row so a dead probe never loops alerts, the FIRST down probe also alerts (no previous row defaults to was-reachable), and re-alerting requires a recovery in between"
             - "[x] GET /api/v1/runners/status (runners.status, environment_profiles feature) returns the per-machine strip states with server-side staleness, the worst-of aggregate, per-profile health + live template drift, and the org's sandbox-concurrency contract with the engine-resource preflight; multi-machine preflight sizes against WORST-OF (min reported CPU, min reported memory) because dispatches can land on any machine; corpse rows beyond the 24h retention window are invisible to both the tick and the read; the profile read paginates instead of silently capping at 100"
-            - "[x] POST /api/v1/runners/profiles/{profile_id}/apply-template (environment_profile.update) refreshes the template-owned fields of a drifted seeded Bundled Runner row (network_policy/persistence_policy + drifted config_json keys), preserving operator-owned ones — `image_ref` ownership is FIRST-PARTY-REPOSITORY-SCOPED: an operator-set ref in another repository is operator-owned and is preserved and never reported as drift, while an empty ref, the release-placeholder ref, or a ref under the first-party runner repository (ghcr.io/farnalabs/farna-control/runner-opencode, or the legacy modulo-runner:opencode name) at any digest is template-owned and is refreshed by apply to the release-advanced BUNDLED_RUNNER_IMAGE_REF — so the digest advances on every release, not only the first advance off the placeholder, and an apply never resets a BYO image back to the bundled reference; a non-template or cross-org row 404s (404 must not leak other orgs' rows — pinned by the two-org RLS integration tests)"
+            - "[x] POST /api/v1/runners/profiles/{profile_id}/apply-template (environment_profile.update) refreshes the template-owned fields of a drifted seeded Bundled Runner row (network_policy/persistence_policy + drifted config_json keys), preserving operator-owned ones — `image_ref` ownership is FIRST-PARTY-REPOSITORY-SCOPED: an operator-set ref in another repository is operator-owned and is preserved and never reported as drift, while an empty ref, the release-placeholder ref, or a ref under the first-party runner repository (ghcr.io/farnalabs/farna-control/runner-opencode, or the legacy pre-rename image name) at any digest is template-owned and is refreshed by apply to the release-advanced BUNDLED_RUNNER_IMAGE_REF — so the digest advances on every release, not only the first advance off the placeholder, and an apply never resets a BYO image back to the bundled reference; a non-template or cross-org row 404s (404 must not leak other orgs' rows — pinned by the two-org RLS integration tests)"
             - "[x] The Runners page (route-per-tab under /admin/runners/profiles + /admin/runners/concurrency) renders a persistent status strip (60s auto-refetch, worst-of across machines, loading/unknown/unavailable states never render confident green, probe error surfaced with remediation copy pointing at docs/security/bundled-runner-operator-guide.md), the Profiles tab (health badges, per-row template-apply, sandbox-agent style test-connection events), and the Concurrency tab (the D3b org sandbox-concurrency cap with the ge=0 le=100 clamp, effective-cap display refetched after a successful save, preflight warnings); every legacy route (/environment-profiles, /environment-profiles/new, /environment-profiles/:id, /admin/sandbox-concurrency) redirects"
             - "[x] A hung socket-proxy cannot stall the probe: the aiodocker client carries a bounded timeout (total 10s, connect 5s), so the hang becomes a recorded unreachable with a real transition alert well under the 120s job timeout, and any Docker URL userinfo in engine error strings is scrubbed to ***@ before persisting or logging (credential-bearing FARNA_CONTROL_DOCKER_HOST)"
         deferrals:
@@ -8138,7 +8409,7 @@ features:
             - "[x] A browser-facing SSO callback failure (OIDC callback / SAML ACS) redirects with HTTP 303 to the login page carrying a whitelisted error code (`not_invited` / `auth_failed` / `provider_unavailable`) instead of rendering a raw JSON error page (FAR-1791): a denied join carries its org so the user lands on `/login/{slug}`, any other handled callback failure — including an unknown, disabled or non-SAML provider slug on the ACS — falls back to `/login`; the ACS attempt is still audited with an honest `outcome=error` (the failure RAISES, so the `saml_acs_attempted` audit dependency sees it), the real error is still logged server-side, exception text never reaches the URL (the code is a fixed whitelist), and the success path keeps its 307. `LoginView.vue` / `OrgLoginView.vue` read `?sso_error` synchronously — via the shared `lib/ssoError.ts` normaliser — and render it in the shared ErrorAlert (unknown codes fall back to the `auth_failed` copy; the raw value is never rendered)"
         deferrals:
             - IdP-initiated SSO and ACS paths are exercised with the XML-signature step mocked (xmlsec cannot sign/verify round-trip on this Windows host); a Linux CI job with a real signed response would close the gap
-            - SAML single logout (SLO) is not implemented yet (SCIM user/group provisioning and deprovisioning ship API-only and are tracked under feat-scim)
+            - SAML single logout (SLO) is not implemented yet. SCIM user/group provisioning is implemented in code but DISABLED by default under FAR-2956, and it is not offered - the router mounts only when FARNA_CONTROL_SCIM_ENABLED=true, so the /scim/v2 paths are absent from the API. It is planned for Beta and tracked under feat-scim.
     feat-support:
         description: Canonical support references and redacted, bounded support bundles
         status: covered

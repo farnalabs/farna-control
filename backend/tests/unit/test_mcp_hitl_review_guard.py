@@ -44,6 +44,24 @@ class _PipelineRow:
         self.deleted_at = None
         self.graph_nodes_json = []
         self.owner_team_id = None
+        self.run_context_defaults = None
+
+
+class _PipelineRowWithoutRunContextDefaults(_PipelineRow):
+    """A row double that deliberately omits ``run_context_defaults``.
+
+    The save-time terminal-verdict gate must read the column defensively
+    (``getattr(..., None)``) so an absent attribute cannot turn a structural
+    HITL denial into ``server_error``.
+
+    ``_PipelineRow`` models the real column now, so the subclass has to drop
+    the attribute again; inheriting it would make this double indistinguishable
+    from a real row and stop the test exercising the fallback.
+    """
+
+    def __init__(self) -> None:
+        super().__init__()
+        del self.run_context_defaults
 
 
 class _EdgeRow:
@@ -78,13 +96,18 @@ def _statement_entity(stmt: object) -> object | None:
     return descriptions[0].get("entity")
 
 
-def _patch_session_and_audit(monkeypatch: pytest.MonkeyPatch, *, old_edge: _EdgeRow | None) -> tuple[AsyncMock, AsyncMock]:
+def _patch_session_and_audit(
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    old_edge: _EdgeRow | None,
+    pipeline: _PipelineRow | None = None,
+) -> tuple[AsyncMock, AsyncMock]:
     import farna.api.mcp_server as _ms
     from farna.db.models.pipeline import Pipeline
     from farna.db.models.pipeline_edge import PipelineEdge
 
     session = AsyncMock()
-    pipeline = _PipelineRow()
+    pipeline = _PipelineRow() if pipeline is None else pipeline
     pipeline_result = MagicMock()
     pipeline_result.scalar_one_or_none.return_value = pipeline
     edge_result = MagicMock()
@@ -220,4 +243,27 @@ async def test_mcp_denial_audit_never_masked_by_audit_failure(monkeypatch: pytes
     result = await update_pipeline_graph(pipeline_id=_PIPELINE, nodes=[], edges=_weakening_edge_payload())
 
     assert result["error"] == "hitl_review_removal_denied"
+    assert result["reason_code"] == "mcp-weakening-not-permitted"
+
+
+async def test_a_row_without_run_context_defaults_still_answers_the_hitl_denial(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A row double omitting ``run_context_defaults`` must not mask a denial.
+
+    The save-time terminal-verdict gate reads the column with
+    ``getattr(..., None)``; a bare attribute access raised ``AttributeError`` and
+    answered ``server_error`` before the structural HITL check could refuse the
+    weakening write.
+    """
+    from farna.api.mcp_server import _ctx_role, update_pipeline_graph
+
+    _ctx_role.set("admin")
+    row = _PipelineRowWithoutRunContextDefaults()
+    assert not hasattr(row, "run_context_defaults")
+    _session, _audit = _patch_session_and_audit(monkeypatch, old_edge=_EdgeRow(), pipeline=row)
+
+    result = await update_pipeline_graph(pipeline_id=_PIPELINE, nodes=[], edges=_weakening_edge_payload())
+
+    assert result["error"] == "hitl_review_removal_denied", result
     assert result["reason_code"] == "mcp-weakening-not-permitted"

@@ -36,6 +36,7 @@ from farna.core.pipeline_engine.eval_persist_order import EvalDefDTO
 from farna.core.pipeline_engine.modulo_saver import ModuloPostgresSaver
 from farna.core.pipeline_engine.port_resolver import compute_port_topology_hash
 from farna.core.pipeline_engine.runaway_protection import RunawayGuard, RunawayRunError
+from farna.core.pipeline_engine.terminal_publisher import TERMINAL_VERDICT_KEY
 from farna.core.run_context.autonomy import (
     PIPELINE_MAX_AUTONOMY_KEY,
     AutonomyLevel,
@@ -63,17 +64,25 @@ _GATED_EVAL_MODES_KEY = "gated_eval_modes"
 # import executor) UNION ``_run_overrides``, which is NOT in that set (it is
 # a node_runner override boundary key, not a context-setter write guard) but
 # is equally engine-managed: it is seeded ONLY from the run's frozen
-# ``variant_config_snapshot`` in ``_seed_state`` below.
-_ENGINE_MANAGED_SEED_KEYS: frozenset[str] = _RESERVED_RUN_CONTEXT_KEYS | {"_run_overrides"}
+# ``variant_config_snapshot`` in ``_seed_state`` below. ``terminal_verdict``
+# belongs here too: it is engine CONFIG the finalize path reads straight from
+# the snapshot, never node/agent context, so it must not leak into every run's
+# run_context (FAR-2888 review).
+_ENGINE_MANAGED_SEED_KEYS: frozenset[str] = _RESERVED_RUN_CONTEXT_KEYS | {"_run_overrides", TERMINAL_VERDICT_KEY}
 
 # Node types that can PAUSE a run for human input and therefore REQUIRE a
 # LangGraph checkpointer to be able to resume. Any pipeline containing one is
 # "interactive". Everything else (agent / connector / sandbox_agent) is a
 # batch pipeline that never pauses, so its checkpoints are pure overhead.
 #
-# ``hitl`` is included because its pause lives either on the synthetic gate
-# compiled from its outgoing normal edge or, when no edge gate compiles, on a
-# manual node body — both call ``interrupt()``. In the STORED graph the gate
+# ``hitl`` is included because an AGENTLESS hitl node's pause lives either on
+# the synthetic gate compiled from its outgoing normal edge or, when no edge
+# gate compiles, on its own manual node body — both call ``interrupt()``. An
+# agent-backed hitl node is different: it runs its agent body and pauses only
+# at an edge gate, so with no outgoing normal edge it runs and never
+# interrupts. It is still listed here because the stored node type is the only
+# cache-hit-safe signal, and the cost of the conservative match is merely an
+# unused checkpointer. In the STORED graph the gate
 # config is attached to the node (``hitl_config``), not the edge, so a check
 # that only looked for ``hitl_review_config`` on edges missed every hitl-node
 # pipeline until the builder had mutated the same dict (FAR-2866). Deriving it
@@ -406,9 +415,13 @@ def _graph_is_interactive(graph_json: dict[str, Any] | None) -> bool:
       - an edge carrying ``hitl_review_config`` (a HITL gate is inserted between
         source and target and interrupts for human approval / review), and
       - a node with ``node_type`` of ``manual`` or ``hitl`` (a manual-input node
-        interrupts and waits for human output; an ``hitl`` node pauses either at
-        the gate compiled from its outgoing normal edge or, with no such edge,
-        on its own manual body).
+        interrupts and waits for human output; an AGENTLESS ``hitl`` node
+        pauses either at the gate compiled from its outgoing normal edge or,
+        with no such edge, on its own manual body. An agent-backed ``hitl``
+        node instead runs its agent body and pauses only at an edge gate, so
+        with no outgoing normal edge it runs and never interrupts — it is still
+        matched here because the stored node type is the only cache-hit-safe
+        signal, and the cost is merely an unused checkpointer).
 
     The ``hitl`` node check is deliberately on the NODE, not the edge: the
     compile step stamps ``hitl_review_config`` onto the hitl node's outgoing

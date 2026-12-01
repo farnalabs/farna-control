@@ -24,8 +24,17 @@ from farna.api.constants import (
 from farna.api.db_error_handling import handle_db_errors, raise_session_contract_error
 from farna.api.dependencies import get_db_session, require_feature, require_permission
 from farna.api.pagination_params import validate_page
+from farna.api.team_scope import (
+    validate_owner_team_for_create,
+    validate_team_transition_for_update,
+)
 from farna.auth.dependencies import get_current_tenant_user
 from farna.auth.jwt import TenantPrincipal
+from farna.core.air_gap import (
+    air_gap_provider_type_filter,
+    is_air_gap_mode_enabled,
+    provider_type_is_air_gap_capable,
+)
 from farna.core.audit_coverage import audited
 from farna.core.runtime_provider import (
     ProviderNotConfiguredError,
@@ -211,7 +220,17 @@ async def list_profiles(
         async with session.begin():
             await set_rls_org(session, principal.organisation_id)
             await set_rls_user_context(session, principal.account_id, principal.org_role)
-            result = await list_environment_profiles(session, org_id=principal.organisation_id, page=page, page_size=page_size)
+            # FAR-1784: when air-gap mode is on, only in-perimeter substrates are
+            # listed. The allowlist rides the CRUD query (before pagination) so
+            # ``total`` and the page agree; ``None`` off-mode leaves the listing
+            # byte-identical to before.
+            result = await list_environment_profiles(
+                session,
+                org_id=principal.organisation_id,
+                page=page,
+                page_size=page_size,
+                provider_types=air_gap_provider_type_filter(),
+            )
     except ProgrammingError:
         _log.exception(_CODE_ENVIRONMENT_PROFILES_LIST_PROFILES)
         raise HTTPException(
@@ -256,6 +275,12 @@ async def create_profile(
         async with session.begin():
             await set_rls_org(session, principal.organisation_id)
             await set_rls_user_context(session, principal.account_id, principal.org_role)
+            # FAR-2919: a client-supplied ``owner_team_id`` is an ASSIGNMENT and
+            # must pass the shared owner-team gate before it is persisted —
+            # same validator every other owner-team resource uses (issue #1793,
+            # FAR-2781, FAR-2880). Without it a logged-in non-admin can mint a
+            # profile for a team they do not belong to.
+            await validate_owner_team_for_create(session, principal, req.owner_team_id)
             profile = await create_environment_profile(
                 session,
                 org_id=principal.organisation_id,
@@ -458,6 +483,33 @@ async def update_profile(
         async with session.begin():
             await set_rls_org(session, principal.organisation_id)
             await set_rls_user_context(session, principal.account_id, principal.org_role)
+            # FAR-2919: resolve the CURRENT row in-transaction BEFORE any guard
+            # or write — the shared transition validator needs the stored
+            # owner team/visibility as the "from" side, and the route previously
+            # only discovered a missing profile when the CRUD call returned
+            # None. A missing row 404s HERE, with the same detail the tail-of-
+            # route 404 uses, so "profile does not exist" never surfaces as a
+            # 403 from the ownership check on a row that is not there. Loaded
+            # only when this request actually re-scopes the profile, so a plain
+            # field update keeps its single CRUD read.
+            if "visibility" in updates or "owner_team_id" in updates:
+                current = await get_environment_profile(session, profile_id)
+                if current is None:
+                    raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=MSG_ENVIRONMENT_PROFILE_NOT_FOUND)
+                # FAR-2919: ownership/authorisation FIRST — the shared
+                # transition validator (owner-membership + the credential's own
+                # team boundary, FAR-2781) over CURRENT vs NEW scope. A caller
+                # who may not hand the profile to a team must not learn whether
+                # any pipeline is bound to it, so this precedes the binding
+                # guard.
+                await validate_team_transition_for_update(
+                    session,
+                    principal,
+                    current_owner_team_id=current.owner_team_id,
+                    current_visibility=current.visibility,
+                    new_owner_team_id=updates.get("owner_team_id", current.owner_team_id),
+                    new_visibility=updates.get("visibility", current.visibility),
+                )
             # FAR-1558 F2: fail closed BEFORE any write when the scope change
             # would strand an existing pipeline binding (see the helper).
             await _assert_scope_change_keeps_bindings_eligible(
@@ -742,6 +794,39 @@ async def _close_runtime_hub(hub: RuntimeProviderHub | None) -> None:
         _log.warning("Failed to close runtime provider hub after sandbox test", exc_info=True)
 
 
+def _air_gap_refusal_event(profile: EnvironmentProfile) -> str | None:
+    """The SSE 'failed' event when air-gap mode rejects the profile's substrate.
+
+    FAR-1784: a stored or freshly created E2B profile must not be able to
+    provision an off-perimeter sandbox while air-gap mode is on. The profile
+    LISTING already hides non-capable substrates, but that is a convenience,
+    not a control — a profile can still be fetched by id (or created and
+    tested in the same request). This checks the capability at dispatch time,
+    BEFORE the hub is built or a provider resolved, so no sandbox is ever
+    created. OFF mode returns ``None`` and the stream is byte-identical to the
+    pre-FAR-1784 behaviour.
+
+    The message mirrors the pipeline dispatch boundary's refusal
+    (``AirGapSubstrateRefusedError``) — naming the provider type and the
+    in-perimeter remediation — so operators see one refusal vocabulary on both
+    surfaces.
+    """
+    if not is_air_gap_mode_enabled():
+        return None
+    provider_type = (profile.provider_type or "").strip().lower()
+    if provider_type_is_air_gap_capable(provider_type):
+        return None
+    # Message deliberately mirrors the dispatch-boundary refusal
+    # (``farna.core.bundled_runner.runner_dispatch.AirGapSubstrateRefusedError``)
+    # so operators see one refusal vocabulary. It is built here rather than by
+    # importing that class because the API layer must not transitively import
+    # the pipeline engine (import-linter: "API layer uses pipeline_engine, not
+    # LangGraph directly"): ``runner_dispatch`` imports ``node_runner``, which
+    # imports LangGraph.
+    message = f"Air-gap mode is enabled, but the environment profile's provider type '{provider_type}' is not air-gap capable: it creates a sandbox outside the network perimeter. Use an in-perimeter provider (runner_docker or kubernetes), or turn air-gap mode off."
+    return _sse_event("failed", message)
+
+
 async def _sandbox_test_stream(profile: EnvironmentProfile) -> AsyncIterator[str]:
     """Stream sandbox lifecycle events as SSE."""
     provider_ref: str | None = None
@@ -750,6 +835,16 @@ async def _sandbox_test_stream(profile: EnvironmentProfile) -> AsyncIterator[str
 
     try:
         yield _sse_event("provisioning", "Creating sandbox...")
+
+        # FAR-1784: refuse an off-perimeter substrate (e.g. e2b) BEFORE the hub
+        # is built or a provider resolved, so no sandbox is created under
+        # air-gap mode. Follows the unconfigured-provider pattern below: a
+        # 'failed' event then return; OFF mode falls through unchanged.
+        air_gap_failure = _air_gap_refusal_event(profile)
+        if air_gap_failure is not None:
+            yield air_gap_failure
+            return
+
         await asyncio.sleep(0.5)
 
         hub = _get_hub()

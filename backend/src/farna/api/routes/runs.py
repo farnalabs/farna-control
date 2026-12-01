@@ -52,17 +52,19 @@ from farna.api.middleware.sensitive_mask import (
 from farna.api.pagination_params import invalid_cursor_http_exception, validate_page
 from farna.api.routes.pipelines import _masked_snapshot_graph
 from farna.api.run_scope import load_run_in_scope, run_visible_to_principal
-from farna.api.team_scope import enforce_principal_team_scope, resolve_trigger_run_team_scope
+from farna.api.team_scope import enforce_principal_team_scope, enforce_run_start_team_gate, resolve_trigger_run_team_scope
 from farna.auth.dependencies import get_current_tenant_user, get_current_tenant_user_or_api_key
 from farna.auth.jwt import TenantPrincipal
 from farna.core.audit_coverage import audited
 from farna.core.cost_controller.breakdown.params import compute_run_warnings, compute_run_warnings_count
 from farna.core.dispatch import dispatch_run
 from farna.core.exceptions import (
+    DeploymentDrainError,
     OrgDeletedError,
     PipelineNotRunnableError,
     RateLimitConflictError,
     SnapshotLockNotAvailableError,
+    TriggersPausedError,
 )
 from farna.core.guardrails import GuardrailSummary
 from farna.core.guardrails.coverage import SeamCoverageStatement, parse_seam_coverage
@@ -1779,6 +1781,32 @@ async def _create_manual_run(
     return run
 
 
+def deployment_drain_http(exc: DeploymentDrainError) -> HTTPException:
+    """Map a deployment-drain refusal to its own 409 response.
+
+    The drain subclasses ``TriggersPausedError`` so existing background origins
+    keep handling it, but a REST caller must be told the drain is active rather
+    than that some organisation is paused (the drain carries no org).
+    """
+    return HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc))
+
+
+def triggers_paused_http(exc: TriggersPausedError) -> HTTPException:
+    """Map the org-wide pause refusal to its 409 response (FAR-1589).
+
+    Shared by the REST routes that catch the refusal inside their own
+    transaction (manual trigger, rerun, test trigger), so it matches the shared
+    ``@handle_db_errors`` arm instead of falling through to their local generic
+    500. ``DeploymentDrainError`` is a subclass and is mapped just before this
+    helper by ``deployment_drain_http``; background origins catch both via the
+    base type.
+    """
+    return HTTPException(
+        status_code=status.HTTP_409_CONFLICT,
+        detail=f"Cannot create run: triggers are paused for organisation {exc.org_id}",
+    )
+
+
 def _org_deleted_http(exc: OrgDeletedError) -> HTTPException:
     """Map an ``OrgDeletedError`` to 409 (deleted) or 404 (not found).
 
@@ -1903,6 +1931,12 @@ async def trigger_run(
         )
         raise pipeline_not_runnable_http(exc) from None
 
+    except DeploymentDrainError as exc:
+        raise deployment_drain_http(exc) from None
+
+    except TriggersPausedError as exc:
+        raise triggers_paused_http(exc) from None
+
     except WorkItemRefsRequiredError as exc:
         # FAR-794 slice 2a: the pipeline declares work_item_refs_required and
         # the delivery carried none. 422 (not 500): a client-fixable input
@@ -1934,6 +1968,28 @@ async def trigger_run(
 # ---------------------------------------------------------------------------
 # Rerun (FAR-788): re-execute a terminal run against its pinned snapshot
 # ---------------------------------------------------------------------------
+
+
+async def _require_rerun_team_gate(session: AsyncSession, principal: TenantPrincipal, pipeline: Pipeline) -> None:
+    """Apply the new-run team gate to the pipeline a rerun would execute (FAR-2908).
+
+    The same ``evaluate_team_gate`` matrix that ``trigger_run`` reaches through
+    its team dependency, evaluated on the pipeline's CURRENT owner and
+    visibility: the rerun is a new run of that pipeline, so the source run's
+    stamped owner does not decide who may start it.
+    """
+    from farna.api.team_scope import evaluate_team_gate
+
+    denial = await evaluate_team_gate(
+        session,
+        owner_team_id=pipeline.owner_team_id,
+        visibility=pipeline.visibility,
+        account_id=principal.account_id,
+        org_role=principal.org_role,
+        team_key_id=principal.team_id,
+    )
+    if denial is not None:
+        raise HTTPException(status_code=denial.status_code, detail=denial.detail)
 
 
 async def _create_rerun_run(session: AsyncSession, principal: TenantPrincipal, source_run: Run) -> Run:
@@ -1972,6 +2028,7 @@ async def _create_rerun_run(session: AsyncSession, principal: TenantPrincipal, s
             status_code=status.HTTP_404_NOT_FOUND,
             detail=f"Pipeline {source_run.pipeline_id} not found",
         )
+    await _require_rerun_team_gate(session, principal, pipeline)
 
     snapshot_result = await session.execute(select(PipelineSnapshot).where(PipelineSnapshot.id == source_run.snapshot_id))
     snapshot = snapshot_result.scalar_one_or_none()
@@ -2038,6 +2095,10 @@ async def trigger_rerun(
     run carries ``trigger_type='rerun'``, ``parent_run_id=<source run id>``,
     the source run's ``snapshot_id`` and a server-side copy of its input
     payload. Only runs in a terminal status can be re-run (409 otherwise).
+
+    A rerun applies the same team check as a new run: for a team-private
+    pipeline (visibility='team'), only members of the owning team (or org
+    admins) may re-run it.
     """
     org_id = principal.organisation_id
 
@@ -2093,6 +2154,12 @@ async def trigger_rerun(
             exc.state,
         )
         raise pipeline_not_runnable_http(exc) from None
+
+    except DeploymentDrainError as exc:
+        raise deployment_drain_http(exc) from None
+
+    except TriggersPausedError as exc:
+        raise triggers_paused_http(exc) from None
 
     except WorkItemRefsRequiredError as exc:
         # FAR-794 slice 2a: the rerun copied the source payload server-side and
@@ -3708,8 +3775,11 @@ async def recover_run_node(
             # boundary is applied HERE, at the route, before the core call. A
             # run outside the principal's team boundary is the caller's normal
             # NOT FOUND — no stamp is resolved and no recovery is attempted.
-            if await _load_run_in_scope(session, principal, run_id) is None:
+            target_run = await _load_run_in_scope(session, principal, run_id)
+            if target_run is None:
                 raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=MSG_RUN_NOT_FOUND)
+            # FAR-2910: recovery resumes the run, so it answers to the new-run team check.
+            await enforce_run_start_team_gate(session, principal, target_run.pipeline_id)
             stamp_review_id = await _resolve_recovery_stamp(session, principal, run_id, node_id)
             run = await _recover_node_or_http_error(session, principal, run_id, node_id, req.input_data)
     except IntegrityError:
@@ -3793,8 +3863,11 @@ async def _do_guardrail_override(
     """
     await set_rls_org(session, principal.organisation_id)
     await set_rls_user_context(session, principal.account_id, principal.org_role)
-    if await _load_run_in_scope(session, principal, run_id) is None:
+    target_run = await _load_run_in_scope(session, principal, run_id)
+    if target_run is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=MSG_RUN_NOT_FOUND)
+    # FAR-2910: an override re-dispatches the run, so it answers to the new-run team check.
+    await enforce_run_start_team_gate(session, principal, target_run.pipeline_id)
     try:
         return await guardrail_override(
             session,

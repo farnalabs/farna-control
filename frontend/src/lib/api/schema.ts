@@ -1495,6 +1495,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/admin/air-gap/readiness": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Air Gap Readiness
+         * @description Report per-category in-perimeter availability for this instance.
+         */
+        get: operations["get_air_gap_readiness_api_v1_admin_air_gap_readiness_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/auth/login": {
         parameters: {
             query?: never;
@@ -4797,6 +4817,10 @@ export interface paths {
          *     run carries ``trigger_type='rerun'``, ``parent_run_id=<source run id>``,
          *     the source run's ``snapshot_id`` and a server-side copy of its input
          *     payload. Only runs in a terminal status can be re-run (409 otherwise).
+         *
+         *     A rerun applies the same team check as a new run: for a team-private
+         *     pipeline (visibility='team'), only members of the owning team (or org
+         *     admins) may re-run it.
          */
         post: operations["trigger_rerun_api_v1_runs__run_id__rerun_post"];
         delete?: never;
@@ -6110,11 +6134,13 @@ export interface paths {
         };
         /**
          * Evidence Pack Endpoint
-         * @description Build and sign the offline-verifiable evidence pack for the org's chain.
+         * @description Build and sign the offline-verifiable evidence pack for ONE run.
          *
          *     The response is a self-contained artefact (signed manifest + Ed25519
          *     signature + published verification key + file bytes) that a third party can
-         *     verify with nothing but this body and the pre-published public key.
+         *     verify with nothing but this body and the pre-published public key. The pack
+         *     contains only the named run's audit events; the wider org chain stays behind
+         *     the ``audit_evidence`` entitlement on the list/export/scan routes.
          */
         get: operations["evidence_pack_endpoint_api_v1_admin_audit_evidence_pack_get"];
         put?: never;
@@ -6580,10 +6606,10 @@ export interface paths {
          *     different installed version answers 422 directing the caller to the
          *     collection upgrade flow.
          *
-         *     A ``library_collection`` install is gated on the ``library_collection``
-         *     feature flag exactly like the collection routes; a ``pipeline_template`` or
-         *     a legacy ``workflow`` stays ungated so onboarding works on a default
-         *     organisation.
+         *     A ``library_collection`` install is CONSUMPTION and is therefore ungated,
+         *     like the collection install / uninstall / update-preview / upgrade routes:
+         *     any shipped collection installs on a default organisation. A
+         *     ``pipeline_template`` or a legacy ``workflow`` is likewise ungated.
          */
         post: operations["onboarding_pipeline_endpoint_api_v1_libraries__primitive_id__onboarding_pipeline_post"];
         delete?: never;
@@ -7047,6 +7073,19 @@ export interface paths {
          *     merged run outputs (``parse_self_report_refs`` is only needed for nested
          *     run-output trees). A malformed entry is rejected and counted, never a
          *     whole-request 422 (fail-open per ref).
+         *
+         *     Team scope (FAR-2918): this write is bounded TWICE. The credential's team
+         *     boundary is applied to the map itself immediately after the map is loaded —
+         *     a team-A-scoped key is refused for a team-B-owned map even when that map is
+         *     org-visible (the route's team gate only bounds team-private rows) — and
+         *     then, per ref, the journey match and advance are confined to journey rows
+         *     owned by NULL or by the credential's team, so a mixed set can never advance
+         *     another team's journey. An out-of-scope ref is simply unmatched (the
+         *     advisory contract). An unbound credential (browser JWT, org-wide key) and an
+         *     org-level map (no owner team) keep the previous behaviour, as does an
+         *     org-level journey row. Note that journey rows carry no owner today (no
+         *     writer stamps ``journeys.owner_team_id``), so the per-ref arm is a forward
+         *     guard while the map boundary is the live control.
          *
          *     When ``stage_id`` is supplied it is resolved against this map's CURRENT
          *     ``lifecycle_map_stages`` projection (the table's ``(map_id, version,
@@ -8560,7 +8599,8 @@ export interface paths {
          *
          *     Returns a paginated list of eval results with the eval definition name
          *     included for convenience. Requires the run to belong to the caller's
-         *     organisation.
+         *     organisation **and** to be inside the caller's team boundary (ADR 070 §4 —
+         *     the eval results are a run child reached by the run id).
          *
          *     Optional query parameters ``node_id`` and ``eval_id`` filter results
          *     by the evaluation's target node or eval definition respectively. When
@@ -10406,99 +10446,6 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/scim/v2/ServiceProviderConfig": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /** Get Service Provider Config */
-        get: operations["get_service_provider_config_scim_v2_ServiceProviderConfig_get"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/scim/v2/Users": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /** List Users */
-        get: operations["list_users_scim_v2_Users_get"];
-        put?: never;
-        /** Create User */
-        post: operations["create_user_scim_v2_Users_post"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/scim/v2/Users/{user_id}": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /** Get User */
-        get: operations["get_user_scim_v2_Users__user_id__get"];
-        /** Replace User */
-        put: operations["replace_user_scim_v2_Users__user_id__put"];
-        post?: never;
-        /** Delete User */
-        delete: operations["delete_user_scim_v2_Users__user_id__delete"];
-        options?: never;
-        head?: never;
-        /** Patch User */
-        patch: operations["patch_user_scim_v2_Users__user_id__patch"];
-        trace?: never;
-    };
-    "/scim/v2/Groups": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /** List Groups */
-        get: operations["list_groups_scim_v2_Groups_get"];
-        put?: never;
-        /** Create Group */
-        post: operations["create_group_scim_v2_Groups_post"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/scim/v2/Groups/{group_id}": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /** Get Group */
-        get: operations["get_group_scim_v2_Groups__group_id__get"];
-        /** Replace Group */
-        put: operations["replace_group_scim_v2_Groups__group_id__put"];
-        post?: never;
-        /** Delete Group */
-        delete: operations["delete_group_scim_v2_Groups__group_id__delete"];
-        options?: never;
-        head?: never;
-        /** Patch Group */
-        patch: operations["patch_group_scim_v2_Groups__group_id__patch"];
-        trace?: never;
-    };
     "/api/v1/templates": {
         parameters: {
             query?: never;
@@ -11153,6 +11100,9 @@ export interface paths {
          * Get Evidence Endpoint
          * @description Return one evidence row for the caller org, redacted for their role.
          *
+         *     A run/node-subject row also follows its PARENT RUN's team boundary (ADR 070
+         *     §4) — a 404, so a refused row is indistinguishable from a missing one.
+         *
          *     The 404 for a missing row is raised inside the body and passed through
          *     untouched by ``@handle_db_errors``; DB failures use the shared mapping.
          */
@@ -11177,6 +11127,11 @@ export interface paths {
          * @description List a run's evidence rows for the caller org, redacted for their role.
          *
          *     At most :data:`_EVIDENCE_LIST_LIMIT` rows are returned.
+         *
+         *     ADR 070 §4: the list follows the PARENT RUN's team boundary. An
+         *     out-of-boundary or unknown run answers an empty list — the shape this route
+         *     already used for a run that does not exist, so a refusal never confirms the
+         *     run exists.
          *
          *     The org's redaction rules are loaded ONCE per request and each row resolved
          *     in memory from that list — never one rule query per row. DB failures use the
@@ -11927,6 +11882,29 @@ export interface components {
             output_schema_id?: string | null;
             /** Output Schema Version */
             output_schema_version?: string | null;
+        };
+        /**
+         * AirGapCategoryReadiness
+         * @description One registration category's curated in-perimeter availability.
+         */
+        AirGapCategoryReadiness: {
+            /** Category */
+            category: string;
+            /** Available */
+            available?: string[];
+            /** Gap */
+            gap?: string | null;
+        };
+        /** AirGapReadinessResponse */
+        AirGapReadinessResponse: {
+            /** Enabled */
+            enabled: boolean;
+            /** Categories */
+            categories?: components["schemas"]["AirGapCategoryReadiness"][];
+            /** Known Gaps */
+            known_gaps?: {
+                [key: string]: string;
+            };
         };
         /** AnalyseBundleRequest */
         AnalyseBundleRequest: {
@@ -15423,6 +15401,29 @@ export interface components {
             /** Artifacts */
             artifacts: components["schemas"]["ArtifactEntry"][];
         };
+        /** EvidencePackResponse */
+        EvidencePackResponse: {
+            /** Pack Version */
+            pack_version: string;
+            /** Manifest */
+            manifest: {
+                [key: string]: unknown;
+            };
+            /** Signature */
+            signature: {
+                [key: string]: unknown;
+            };
+            /** Verification Key */
+            verification_key: {
+                [key: string]: unknown;
+            };
+            /** Files */
+            files: {
+                [key: string]: {
+                    [key: string]: unknown;
+                };
+            };
+        };
         /**
          * EvidenceReference
          * @description A reference to evidence without copying or upgrading the source claim.
@@ -15517,6 +15518,15 @@ export interface components {
             updated_at: string;
             /** Action */
             action?: string | null;
+        };
+        /** EvidenceVerificationKeyResponse */
+        EvidenceVerificationKeyResponse: {
+            /** Algorithm */
+            algorithm: string;
+            /** Public Key Pem */
+            public_key_pem: string;
+            /** Key Id */
+            key_id: string;
         };
         /** ExportPreviewResponse */
         ExportPreviewResponse: {
@@ -15673,6 +15683,27 @@ export interface components {
             tier: string;
             /** Active */
             active: boolean;
+        };
+        /** FeedbackCreatedResponse */
+        FeedbackCreatedResponse: {
+            /** Id */
+            id: string;
+            /** Run Id */
+            run_id: string;
+            /** Review Id */
+            review_id: string;
+            /** Rejected By */
+            rejected_by: string;
+            /** Rejection Reason */
+            rejection_reason: string;
+            /** Feedback Status */
+            feedback_status: string;
+            /** Feedback Handler Type */
+            feedback_handler_type: string;
+            /** Eval Gap */
+            eval_gap: boolean | null;
+            /** Correction Run Id */
+            correction_run_id: string | null;
         };
         /** FindingResponse */
         FindingResponse: {
@@ -18875,6 +18906,18 @@ export interface components {
              */
             condition_expression?: string | null;
             /**
+             * Retry
+             * @description Transition-edge retry block (max_attempts/backoff/on); re-executes the source node on the configured events.
+             */
+            retry?: {
+                [key: string]: unknown;
+            } | null;
+            /**
+             * On Failure Target
+             * @description Node id of the compensation node a failure of this edge's source routes to.
+             */
+            on_failure_target?: string | null;
+            /**
              * Source Port
              * @description Output port on the source node this edge originates from.
              * @default out
@@ -21296,6 +21339,56 @@ export interface components {
             /** Run Concurrency Limit */
             run_concurrency_limit?: number | null;
         };
+        /**
+         * RunEvalListResponse
+         * @description Paginated eval-result list for a run.
+         */
+        RunEvalListResponse: {
+            /** Items */
+            items: components["schemas"]["RunEvalResultResponse"][];
+            /** Total */
+            total: number;
+            /** Page */
+            page: number;
+            /** Page Size */
+            page_size: number;
+        };
+        /**
+         * RunEvalResultResponse
+         * @description One eval result row for a run, as serialised by ``list_run_evals``.
+         */
+        RunEvalResultResponse: {
+            /** Id */
+            id: string;
+            /** Run Id */
+            run_id: string;
+            /** Node Id */
+            node_id: string | null;
+            /** Eval Id */
+            eval_id: string;
+            /** Outcome */
+            outcome: string;
+            /** Passed */
+            passed: boolean;
+            /** Score */
+            score: number | null;
+            /** Detail */
+            detail: string | null;
+            /** Error Code */
+            error_code: string | null;
+            /** Judge Confidence Kind */
+            judge_confidence_kind: string | null;
+            /** Evaluated At */
+            evaluated_at: string | null;
+            /** Resolution */
+            resolution: string;
+            /** Resolution Reason */
+            resolution_reason: string | null;
+            /** Resolved At */
+            resolved_at: string | null;
+            /** Resolved By */
+            resolved_by: string | null;
+        };
         /** RunEventItem */
         RunEventItem: {
             /** Seq */
@@ -21982,101 +22075,6 @@ export interface components {
              * Format: date-time
              */
             updated_at: string;
-        };
-        /** ScimEmail */
-        ScimEmail: {
-            /** Value */
-            value: string;
-            /**
-             * Type
-             * @default work
-             */
-            type: string;
-            /**
-             * Primary
-             * @default false
-             */
-            primary: boolean;
-        };
-        /** ScimGroupRequest */
-        ScimGroupRequest: {
-            /** Schemas */
-            schemas: string[];
-            /** Displayname */
-            displayName: string;
-            /** Members */
-            members?: components["schemas"]["ScimMemberRef"][];
-            /** Externalid */
-            externalId?: string | null;
-        };
-        /** ScimListResponse */
-        ScimListResponse: {
-            /** Schemas */
-            schemas: string[];
-            /** Totalresults */
-            totalResults: number;
-            /** Itemsperpage */
-            itemsPerPage: number;
-            /** Startindex */
-            startIndex: number;
-            /** Resources */
-            Resources: {
-                [key: string]: unknown;
-            }[];
-        };
-        /** ScimMemberRef */
-        ScimMemberRef: {
-            /** Value */
-            value: string;
-            /**
-             * Type
-             * @default User
-             */
-            type: string;
-            /** $Ref */
-            $ref?: string | null;
-        };
-        /** ScimName */
-        ScimName: {
-            /** Formatted */
-            formatted?: string | null;
-            /** Givenname */
-            givenName?: string | null;
-            /** Familyname */
-            familyName?: string | null;
-        };
-        /** ScimPatchOperation */
-        ScimPatchOperation: {
-            /** Op */
-            op: string;
-            /** Path */
-            path?: string | null;
-            /** Value */
-            value?: unknown;
-        };
-        /** ScimPatchRequest */
-        ScimPatchRequest: {
-            /** Schemas */
-            schemas: string[];
-            /** Operations */
-            Operations?: components["schemas"]["ScimPatchOperation"][];
-        };
-        /** ScimUserRequest */
-        ScimUserRequest: {
-            /** Schemas */
-            schemas: string[];
-            /** Username */
-            userName: string;
-            name?: components["schemas"]["ScimName"] | null;
-            /** Emails */
-            emails?: components["schemas"]["ScimEmail"][];
-            /**
-             * Active
-             * @default true
-             */
-            active: boolean;
-            /** Externalid */
-            externalId?: string | null;
         };
         /**
          * SeamCoverageProvenance
@@ -24387,6 +24385,67 @@ export interface components {
             field: string;
             /** Message */
             message: string;
+        };
+        /** VariantBatchDetailResponse */
+        VariantBatchDetailResponse: {
+            /** Batch Id */
+            batch_id: string;
+            /** Name */
+            name: string;
+            /** Pipeline Id */
+            pipeline_id: string;
+            /** Pipeline Name */
+            pipeline_name: string | null;
+            /** Status */
+            status: string;
+            /** Created At */
+            created_at: string;
+            /** Updated At */
+            updated_at: string;
+            /** Runs */
+            runs: components["schemas"]["VariantBatchRunResponse"][];
+        };
+        /** VariantBatchRunEvalResponse */
+        VariantBatchRunEvalResponse: {
+            /** Eval Id */
+            eval_id: string;
+            /** Node Id */
+            node_id: string | null;
+            /** Passed */
+            passed: boolean;
+            /** Score */
+            score: number | null;
+            /** Detail */
+            detail: string | null;
+        };
+        /** VariantBatchRunResponse */
+        VariantBatchRunResponse: {
+            /** Run Id */
+            run_id: string;
+            /** Variant Name */
+            variant_name: string;
+            /** Snapshot Label */
+            snapshot_label: string | null;
+            /** Input Label */
+            input_label: string | null;
+            /** Run Status */
+            run_status: string;
+            /** Pass Rate */
+            pass_rate: number | null;
+            /** Total Cost Usd */
+            total_cost_usd: number | null;
+            /** Total Tokens */
+            total_tokens: number | null;
+            /** Node Token Usage */
+            node_token_usage: {
+                [key: string]: unknown;
+            } | null;
+            /** Eval Results */
+            eval_results: components["schemas"]["VariantBatchRunEvalResponse"][];
+            /** Node Outputs */
+            node_outputs: {
+                [key: string]: unknown;
+            } | null;
         };
         /** VariantDef */
         VariantDef: {
@@ -28470,6 +28529,37 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["OrgFeatureFlagItem"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProblemDetail"];
+                };
+            };
+        };
+    };
+    get_air_gap_readiness_api_v1_admin_air_gap_readiness_get: {
+        parameters: {
+            query?: {
+                _fresh?: boolean;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AirGapReadinessResponse"];
                 };
             };
             /** @description Validation Error */
@@ -37816,9 +37906,9 @@ export interface operations {
     };
     evidence_pack_endpoint_api_v1_admin_audit_evidence_pack_get: {
         parameters: {
-            query?: {
-                /** @description Optional run id to name in the pack manifest */
-                run_id?: string | null;
+            query: {
+                /** @description Run id whose signed evidence pack to export */
+                run_id: string;
                 _fresh?: boolean;
             };
             header?: never;
@@ -37833,9 +37923,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    };
+                    "application/json": components["schemas"]["EvidencePackResponse"];
                 };
             };
             /** @description Validation Error */
@@ -37866,9 +37954,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    };
+                    "application/json": components["schemas"]["EvidenceVerificationKeyResponse"];
                 };
             };
             /** @description Validation Error */
@@ -42971,9 +43057,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    };
+                    "application/json": components["schemas"]["RunEvalListResponse"];
                 };
             };
             /** @description Validation Error */
@@ -46667,7 +46751,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": unknown;
+                    "application/json": components["schemas"]["VariantBatchDetailResponse"];
                 };
             };
             /** @description Validation Error */
@@ -46704,9 +46788,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    };
+                    "application/json": components["schemas"]["FeedbackCreatedResponse"];
                 };
             };
             /** @description Validation Error */
@@ -47394,469 +47476,6 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["PluginHealth"];
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ProblemDetail"];
-                };
-            };
-        };
-    };
-    get_service_provider_config_scim_v2_ServiceProviderConfig_get: {
-        parameters: {
-            query?: {
-                _fresh?: boolean;
-            };
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    };
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ProblemDetail"];
-                };
-            };
-        };
-    };
-    list_users_scim_v2_Users_get: {
-        parameters: {
-            query?: {
-                filter?: string | null;
-                startIndex?: number;
-                count?: number;
-                _fresh?: boolean;
-            };
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ScimListResponse"];
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ProblemDetail"];
-                };
-            };
-        };
-    };
-    create_user_scim_v2_Users_post: {
-        parameters: {
-            query?: {
-                _fresh?: boolean;
-            };
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["ScimUserRequest"];
-            };
-        };
-        responses: {
-            /** @description Successful Response */
-            201: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    };
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ProblemDetail"];
-                };
-            };
-        };
-    };
-    get_user_scim_v2_Users__user_id__get: {
-        parameters: {
-            query?: {
-                _fresh?: boolean;
-            };
-            header?: never;
-            path: {
-                user_id: string;
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    };
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ProblemDetail"];
-                };
-            };
-        };
-    };
-    replace_user_scim_v2_Users__user_id__put: {
-        parameters: {
-            query?: {
-                _fresh?: boolean;
-            };
-            header?: never;
-            path: {
-                user_id: string;
-            };
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["ScimUserRequest"];
-            };
-        };
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    };
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ProblemDetail"];
-                };
-            };
-        };
-    };
-    delete_user_scim_v2_Users__user_id__delete: {
-        parameters: {
-            query?: {
-                _fresh?: boolean;
-            };
-            header?: never;
-            path: {
-                user_id: string;
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            204: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content?: never;
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ProblemDetail"];
-                };
-            };
-        };
-    };
-    patch_user_scim_v2_Users__user_id__patch: {
-        parameters: {
-            query?: {
-                _fresh?: boolean;
-            };
-            header?: never;
-            path: {
-                user_id: string;
-            };
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["ScimPatchRequest"];
-            };
-        };
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    };
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ProblemDetail"];
-                };
-            };
-        };
-    };
-    list_groups_scim_v2_Groups_get: {
-        parameters: {
-            query?: {
-                filter?: string | null;
-                startIndex?: number;
-                count?: number;
-                _fresh?: boolean;
-            };
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ScimListResponse"];
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ProblemDetail"];
-                };
-            };
-        };
-    };
-    create_group_scim_v2_Groups_post: {
-        parameters: {
-            query?: {
-                _fresh?: boolean;
-            };
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["ScimGroupRequest"];
-            };
-        };
-        responses: {
-            /** @description Successful Response */
-            201: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    };
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ProblemDetail"];
-                };
-            };
-        };
-    };
-    get_group_scim_v2_Groups__group_id__get: {
-        parameters: {
-            query?: {
-                _fresh?: boolean;
-            };
-            header?: never;
-            path: {
-                group_id: string;
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    };
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ProblemDetail"];
-                };
-            };
-        };
-    };
-    replace_group_scim_v2_Groups__group_id__put: {
-        parameters: {
-            query?: {
-                _fresh?: boolean;
-            };
-            header?: never;
-            path: {
-                group_id: string;
-            };
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["ScimGroupRequest"];
-            };
-        };
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    };
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ProblemDetail"];
-                };
-            };
-        };
-    };
-    delete_group_scim_v2_Groups__group_id__delete: {
-        parameters: {
-            query?: {
-                _fresh?: boolean;
-            };
-            header?: never;
-            path: {
-                group_id: string;
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            204: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content?: never;
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ProblemDetail"];
-                };
-            };
-        };
-    };
-    patch_group_scim_v2_Groups__group_id__patch: {
-        parameters: {
-            query?: {
-                _fresh?: boolean;
-            };
-            header?: never;
-            path: {
-                group_id: string;
-            };
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["ScimPatchRequest"];
-            };
-        };
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    };
                 };
             };
             /** @description Validation Error */

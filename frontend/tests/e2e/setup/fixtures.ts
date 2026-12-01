@@ -810,6 +810,21 @@ export async function loginAsAdmin(page: Page, env: TestEnv) {
 }
 
 /**
+ * Authenticate a `@smoke` test (FAR-2704).
+ *
+ * Global setup logs in ONCE per non-local run and the `smoke` Playwright project
+ * restores that `storageState`, so a smoke test must NOT log in again on a
+ * remote target - that would be a second real authentication write on every
+ * 15-minute probe tick. A local run is the one target with no storageState
+ * (global setup returns before login), so it seeds the mock session here.
+ */
+export async function authenticateSmoke(page: Page, env: TestEnv): Promise<void> {
+  if (env.name === 'local') {
+    await loginAsAdmin(page, env)
+  }
+}
+
+/**
  * Mint a real JWT whose payload marks the principal as a system admin
  * (is_system_admin + org_role admin). The local mock login token is a plain org
  * admin, so the router's SYSTEM-group gate (`requiresSystemAdmin`) redirects

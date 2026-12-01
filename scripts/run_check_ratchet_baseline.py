@@ -39,6 +39,8 @@ backend/tests/architecture/transport_policy_baseline.json
                                              an added violation fingerprint
 backend/tests/architecture/contract_roundtrip_baseline.json
                                              an added uncovered route
+backend/tests/architecture/mutation_survivor_baseline.json
+                                             an added survivor, or a LOWERED kill-rate floor
 ===========================================  ==================================
 
 Tightening any of them passes: a removed entry, a lowered count, a raised
@@ -191,6 +193,7 @@ import tomllib
 from collections import Counter
 from collections.abc import Callable
 from dataclasses import dataclass
+from datetime import date
 from itertools import combinations
 from pathlib import Path
 from typing import Any
@@ -210,6 +213,12 @@ _PYPROJECT_TOML = "backend/pyproject.toml"
 
 #: The shrink-only read-credential allowlist introduced by FAR-2727.
 _READ_CREDENTIAL_ALLOWLIST = "backend/tests/unit/api/read_credential_jwt_only_allowlist.txt"
+
+#: FAR-2706: the reviewed mutation baseline. One file holds two shrink-only
+#: ratchets - the tolerated SURVIVORS (added key = loosening) and the per-module
+#: kill-rate FLOORS (lowered floor = loosening) - because both are reviewed
+#: together and a second file would be a second thing to forget.
+_MUTATION_BASELINE = f"{_ARCH}/mutation_survivor_baseline.json"
 
 _MISSING = object()
 
@@ -790,6 +799,39 @@ def _parse_sonar_coverage_exclusions(text: str, source: str) -> frozenset[str]:
     return found
 
 
+_COMPLEXITY_BUDGET_DIMENSIONS = frozenset({"lines", "maxFunctionComplexity"})
+
+
+def _parse_complexity_budget(text: str, source: str) -> dict[str, dict[str, int]]:
+    """The frontend complexity budget: ``path -> {dimension: allowance}``.
+
+    Mirrors the shape validated by ``frontend/complexity-budget.json``'s own
+    spec so a hand-edited budget the gate would reject is also rejected here.
+    """
+    try:
+        raw = json.loads(text)
+    except json.JSONDecodeError as exc:
+        raise RatchetError(f"{source}: not valid JSON: {exc}") from exc
+    if not isinstance(raw, dict):
+        raise RatchetError(f"{source}: must be a JSON object keyed by repo-relative path")
+    budget: dict[str, dict[str, int]] = {}
+    for path, entry in raw.items():
+        if not isinstance(path, str) or not path.startswith("frontend/src/"):
+            raise RatchetError(f"{source}: entry key {path!r} must be a repo-relative path under frontend/src/")
+        if not isinstance(entry, dict) or not entry:
+            raise RatchetError(f"{source}: entry {path!r} must be a non-empty object")
+        unknown = set(entry) - _COMPLEXITY_BUDGET_DIMENSIONS
+        if unknown:
+            raise RatchetError(f"{source}: entry {path!r} has unknown key(s): {sorted(unknown)}")
+        pinned: dict[str, int] = {}
+        for dimension, value in entry.items():
+            if not isinstance(value, int) or isinstance(value, bool) or value < 1:
+                raise RatchetError(f"{source}: entry {path!r}.{dimension} must be a positive integer")
+            pinned[dimension] = value
+        budget[path] = pinned
+    return budget
+
+
 _READ_CREDENTIAL_KINDS = frozenset({"jwt_only", "shared_secret"})
 
 #: Fields the read-credential allowlist header freezes. Each appears once.
@@ -867,6 +909,70 @@ def _parse_contract_roundtrip_uncovered_routes(text: str, source: str) -> frozen
     return frozenset(routes)
 
 
+_MUTATION_TICKET_RE = re.compile(r"^FAR-\d+$")
+_MUTATION_DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+
+
+def _mutation_payload(text: str, source: str) -> dict[str, Any]:
+    """Parse the shared mutation baseline envelope (``version`` + two sections)."""
+    try:
+        payload = json.loads(text)
+    except json.JSONDecodeError as exc:
+        raise RatchetError(f"{source}: not valid JSON: {exc}") from exc
+    if not isinstance(payload, dict):
+        raise RatchetError(f"{source}: expected a JSON object")
+    if payload.get("version") != 1:
+        raise RatchetError(f"{source}: expected 'version': 1, got {payload.get('version')!r}")
+    return payload
+
+
+def _mutation_reviewed(entry: Any, *, source: str, name: str) -> None:
+    """Every mutation-baseline entry names its triage ticket and review date."""
+    if not isinstance(entry, dict):
+        raise RatchetError(f"{source}: entry {name!r} must be an object")
+    ticket = entry.get("ticket")
+    reviewed = entry.get("reviewed")
+    if not isinstance(ticket, str) or not _MUTATION_TICKET_RE.match(ticket):
+        raise RatchetError(f"{source}: entry {name!r} needs a 'ticket' like FAR-1234, got {ticket!r}")
+    if not isinstance(reviewed, str) or not _MUTATION_DATE_RE.match(reviewed):
+        raise RatchetError(f"{source}: entry {name!r} needs a 'reviewed' ISO date, got {reviewed!r}")
+    try:
+        date.fromisoformat(reviewed)
+    except ValueError as exc:
+        raise RatchetError(f"{source}: entry {name!r} has an invalid 'reviewed' date: {reviewed!r}") from exc
+
+
+def _parse_mutation_survivors(text: str, source: str) -> frozenset[str]:
+    """The tolerated survivor keys; adding one is the loosening this ratchet blocks."""
+    payload = _mutation_payload(text, source)
+    survivors = payload.get("survivors", {})
+    if not isinstance(survivors, dict):
+        raise RatchetError(f"{source}: 'survivors' must be an object keyed by mutant name")
+    for name, entry in survivors.items():
+        if not isinstance(name, str) or "__mutmut_" not in name:
+            raise RatchetError(f"{source}: survivor key {name!r} is not a mutmut mutant name")
+        _mutation_reviewed(entry, source=source, name=name)
+    return frozenset(survivors)
+
+
+def _parse_mutation_kill_rate(text: str, source: str) -> dict[str, float]:
+    """The per-module kill-rate floors; lowering one is a loosening."""
+    payload = _mutation_payload(text, source)
+    rates = payload.get("kill_rate", {})
+    if not isinstance(rates, dict):
+        raise RatchetError(f"{source}: 'kill_rate' must be an object keyed by module")
+    floors: dict[str, float] = {}
+    for module, entry in rates.items():
+        if not isinstance(module, str) or not module:
+            raise RatchetError(f"{source}: kill_rate key {module!r} must be a module name")
+        _mutation_reviewed(entry, source=source, name=module)
+        value = entry.get("min_rate")
+        if not isinstance(value, (int, float)) or isinstance(value, bool) or not 0.0 <= float(value) <= 1.0:
+            raise RatchetError(f"{source}: kill_rate[{module!r}].min_rate must be a number in [0, 1], got {value!r}")
+        floors[module] = float(value)
+    return floors
+
+
 def _read_credential_header_counts(text: str, source: str) -> dict[str, int]:
     """The frozen counts from the ``#`` header block, exactly one of each."""
     header = "\n".join(line for line in text.splitlines() if line.lstrip().startswith("#"))
@@ -934,6 +1040,47 @@ def _counted_loosenings(base: Any, current: Any) -> list[str]:
 
 def _added_set_loosenings(base: Any, current: Any) -> list[str]:
     return [f"ADDED {entry}" for entry in sorted(current - base)]
+
+
+def _mutation_kill_rate_loosenings(base: dict[str, float], current: dict[str, float]) -> list[str]:
+    """A module's committed kill-rate floor may only rise.
+
+    Removing a floor or lowering one lets the weekly trend regress silently -
+    that is the loosening. A NEW module with a reviewed floor is not a loosening
+    of an existing gate (it widens coverage, and its floor is reviewed on the
+    ticket like every other entry).
+    """
+    findings: list[str] = []
+    for module in sorted(base):
+        if module not in current:
+            findings.append(f"floor for {module!r} was REMOVED (base {base[module]:.3f})")
+        elif current[module] < base[module]:
+            findings.append(f"floor for {module!r} was LOWERED: {current[module]:.3f} < {base[module]:.3f} (lower = looser)")
+    return findings
+
+
+def _complexity_budget_loosenings(base: dict[str, dict[str, int]], current: dict[str, dict[str, int]]) -> list[str]:
+    """The complexity budget may only shrink.
+
+    A loosening is a NEW entry (an allowance that did not exist before), a NEW
+    pinned dimension on an existing entry, or a RAISED value. Removals and
+    lowerings are tightenings. (New-file entries are dropped before this runs
+    for the ratchet guard; the writer refuses every add regardless.)
+    """
+    findings: list[str] = []
+    for path in sorted(current):
+        before = base.get(path)
+        if before is None:
+            findings.append(f"ADDED {path}: not in the base complexity budget")
+            continue
+        for dimension in sorted(current[path]):
+            value = current[path][dimension]
+            was = before.get(dimension)
+            if was is None:
+                findings.append(f"ADDED {path}.{dimension} = {value} (was ceiling-policed only)")
+            elif value > was:
+                findings.append(f"RAISED {path}.{dimension}: {value} > {was}")
+    return findings
 
 
 def _read_credential_loosenings(base: ReadCredentialAllowlist, current: ReadCredentialAllowlist) -> list[str]:
@@ -1167,6 +1314,14 @@ RATCHETS: tuple[Ratchet, ...] = (
         _added_set_loosenings,
     ),
     Ratchet(
+        "complexity-budget",
+        "frontend/complexity-budget.json",
+        "frontend complexity allowances (add an entry/pin or raise a value = looser)",
+        _parse_complexity_budget,
+        _complexity_budget_loosenings,
+        allow_new_file_entries=True,
+    ),
+    Ratchet(
         "read-credential-allowlist",
         _READ_CREDENTIAL_ALLOWLIST,
         "read routes exempt from mk_ capability (added route or changed kind = looser)",
@@ -1186,6 +1341,20 @@ RATCHETS: tuple[Ratchet, ...] = (
         "routes tolerated without an executable contract round-trip (add = looser)",
         _parse_contract_roundtrip_uncovered_routes,
         _added_set_loosenings,
+    ),
+    Ratchet(
+        "mutation-survivor-baseline",
+        _MUTATION_BASELINE,
+        "reviewed surviving mutants tolerated in changed functions (add = looser)",
+        _parse_mutation_survivors,
+        _added_set_loosenings,
+    ),
+    Ratchet(
+        "mutation-kill-rate-baseline",
+        _MUTATION_BASELINE,
+        "committed per-module mutation kill-rate floors (lower = looser)",
+        _parse_mutation_kill_rate,
+        _mutation_kill_rate_loosenings,
     ),
 )
 

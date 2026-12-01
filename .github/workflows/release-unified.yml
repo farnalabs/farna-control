@@ -6,7 +6,7 @@ name: "Release: Unified Pipeline"
 #   cut      - Bump the version on main through a protected PR, establish
 #              release-freeze at that bump merge commit, tag vX.Y.Z-rcN,
 #              publish 4 RC images to GHCR, build/sign/attest bundle,
-#              push bundle-v* tag, create GitHub Release, dispatch Deploy + rc-validate
+#              push bundle-v* tag, create GitHub Release, dispatch rc-validate
 #   recut    - Tag current main as the next RC and re-publish (no version bump)
 #   promote  - Promote RC to GA (retag images to stable/latest, push Helm chart to OCI,
 #              update release/changelog, lift freeze)
@@ -997,7 +997,7 @@ jobs:
             echo "| Release bundle | Built and signed by the bundle rehearsal job, not published |"
             echo "| GitHub Release | Not created |"
             echo "| Helm chart | Not pushed to OCI |"
-            echo "| Deploy / rc-validate | Not dispatched |"
+            echo "| rc-validate | Not dispatched |"
             echo "| SBOM | Generated and uploaded as artefact |"
           } >> "$GITHUB_STEP_SUMMARY"
 
@@ -2152,7 +2152,7 @@ jobs:
           fi
 
           # rc-validate.yml is dispatched once, by the consolidated
-          # "Dispatch Deploy and rc-validate" step after the artefacts publish.
+          # "Dispatch rc-validate" step after the artefacts publish.
           echo "rc_tag=$RC_TAG" >> "$GITHUB_OUTPUT"
           echo "cut_sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
 
@@ -2276,7 +2276,7 @@ jobs:
           git push origin "$RC_TAG"
 
           # Move the freeze to the new RC commit so main remains frozen at the
-          # exact commit sent to deploy and rc-validate. Only this conditional
+          # exact commit sent to rc-validate. Only this conditional
           # marker push needs the admin credential; a recut with freeze disabled
           # performs no marker operation at all.
           if [ "${{ inputs.freeze }}" = "true" ]; then
@@ -3079,10 +3079,17 @@ jobs:
           done
 
       # -----------------------------------------------------------------------
-      # Dispatch Deploy + rc-validate (cut and recut)
+      # Dispatch rc-validate (cut and recut)
       # -----------------------------------------------------------------------
-      - name: Dispatch Deploy and rc-validate
-
+      # FAR-2829: the release flow never deploys the RC. control.farna.dev
+      # tracks main, so an RC tag - an ancestor of main - would be a downgrade
+      # there, and the FAR-2659 startup guard correctly refuses it because main
+      # has already migrated the database past the RC's head. Validation does
+      # not need a deployment at all (FAR-2800): rc-validate boots the RC's own
+      # disposable stack and fuzzes that. deploy.yml still accepts
+      # release_ref/release_sha so a human can deploy a release ref
+      # deliberately, but nothing in this workflow invokes it.
+      - name: Dispatch rc-validate
         if: inputs.mode == 'cut' || inputs.mode == 'recut'
         env:
           GH_TOKEN: ${{ github.token }}
@@ -3097,23 +3104,9 @@ jobs:
           set -euo pipefail
           RC_TAG="${RESUME_RC_TAG:-}${CUT_RC_TAG:-}${RECUT_RC_TAG:-}"
           if [ -z "$RC_TAG" ]; then
-            echo "::error::No RC tag is available to deploy and validate; refusing to dispatch an unspecified release."
+            echo "::error::No RC tag is available to validate; refusing to dispatch an unspecified release."
             exit 1
           fi
-
-          # The release freeze pauses merges only. It must not prevent the
-          # forced deploy that puts this RC into the production soak.
-          echo "Dispatching Deploy: Staging + Prod for ${RC_TAG} (force_deploy=true)."
-          RC_SHA="$(git rev-parse "${RC_TAG}^{commit}")"
-          # Dispatch from main, NOT the RC tag: deploy.yml serialises on
-          # `deploy-pipeline-${{ github.ref_name }}`, so a tag ref gives each
-          # RC its own concurrency group and two forced deploys can race the
-          # same Fly apps (the older RC can win). The RC commit is deployed via
-          # release_ref/release_sha, which deploy.yml checks out explicitly.
-          gh workflow run "Deploy: Staging + Prod" --ref main \
-            -f force_deploy=true \
-            -f release_ref="${RC_TAG}" \
-            -f release_sha="${RC_SHA}"
 
           # FAR-2800: validation is independent of any deployment. rc-validate
           # boots the RC's own disposable stack and fuzzes that, so it takes
@@ -3123,7 +3116,7 @@ jobs:
           # re-validated after a validation-only fix.
           gh workflow run rc-validate.yml --ref main -f rc_tag="${RC_TAG}"
 
-          echo "Dispatched Deploy (force) and rc-validate for ${RC_TAG}."
+          echo "Dispatched rc-validate for ${RC_TAG}."
 
       # -----------------------------------------------------------------------
       # Retag container images for GA (promote only)
@@ -3505,6 +3498,25 @@ jobs:
             echo "target_pinned=${target_pinned}"
           } >> "$GITHUB_OUTPUT"
           echo "Release candidate tag exposed to dependent jobs: '${rc_tag}' (target ${target_sha}, pinned=${target_pinned})"
+
+  # ---------------------------------------------------------------------------
+  # Post-release air-gap verification (FAR-1770)
+  #
+  # Deliberately remains independent of bundle, release-notes and
+  # publish-release: it runs in parallel and marks the workflow red without
+  # stopping publication when verification fails.
+  # ---------------------------------------------------------------------------
+  air-gap-runner-verification:
+    name: Verify air-gap runner image
+    needs: [release]
+    if: needs.release.result == 'success'
+    permissions:
+      contents: read
+      packages: read
+    uses: ./.github/workflows/air-gap-runner-verification.yml
+    with:
+      tag: ${{ needs.release.outputs.rc_tag || needs.release.outputs.ga_tag }}
+      digest: ${{ needs.release.outputs.runner_opencode_digest }}
 
   # ---------------------------------------------------------------------------
   # FAR-2745 resume: the immutable release artefact set.

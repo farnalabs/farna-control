@@ -9,7 +9,7 @@ This module is imported through the normal import machinery, so Python caches it
 in ``sys.modules``: one state, one registration, one report.
 
 The recorded data is credential-free by construction - an operation label, a
-status code, a boolean.
+status code, a boolean and (for an allowance) the policy's own reason string.
 """
 
 from __future__ import annotations
@@ -22,7 +22,7 @@ import threading
 from collections import Counter
 from pathlib import Path
 
-from rc_fuzz_policy import PASS_NAMES, Finding, findings_payload, render_report
+from rc_fuzz_policy import PASS_NAMES, AllowanceHit, Finding, findings_payload, render_report
 
 PASS = os.environ.get("RC_FUZZ_PASS", "")
 if PASS not in PASS_NAMES:
@@ -31,26 +31,36 @@ if PASS not in PASS_NAMES:
 _LOCK = threading.Lock()
 _TALLY: Counter[int] = Counter()
 _FINDINGS: Counter[tuple[str, int, bool]] = Counter()
+#: Route-specific allowances the run relied on, keyed by (operation, status,
+#: credential_sent, reason) so the report can show WHY an expected answer was
+#: expected - an allowance that fired is part of the evidence, not noise.
+_ALLOWANCES: Counter[tuple[str, int, bool, str]] = Counter()
 
 
-def record(*, operation: str, status_code: int, credential_sent: bool, is_finding: bool) -> None:
+def record(*, operation: str, status_code: int, credential_sent: bool, is_finding: bool, allowance_reason: str | None = None) -> None:
     """Record one classified response."""
     with _LOCK:
         _TALLY[status_code] += 1
         if is_finding:
             _FINDINGS[(operation, status_code, credential_sent)] += 1
+        elif allowance_reason is not None:
+            _ALLOWANCES[(operation, status_code, credential_sent, allowance_reason)] += 1
 
 
-def snapshot() -> tuple[list[Finding], dict[int, int]]:
-    """The distinct findings and the status tally recorded so far."""
+def snapshot() -> tuple[list[Finding], dict[int, int], list[AllowanceHit]]:
+    """The distinct findings, the status tally and the allowances relied on so far."""
     with _LOCK:
         findings = [Finding(operation=operation, status_code=status_code, credential_sent=credential_sent, count=count) for (operation, status_code, credential_sent), count in _FINDINGS.items()]
-        return findings, dict(_TALLY)
+        allowances = [
+            AllowanceHit(operation=operation, status_code=status_code, credential_sent=credential_sent, reason=reason, count=count)
+            for (operation, status_code, credential_sent, reason), count in _ALLOWANCES.items()
+        ]
+        return findings, dict(_TALLY), allowances
 
 
 def _write_reports() -> None:
-    findings, tally = snapshot()
-    report = render_report(PASS, findings, tally)
+    findings, tally, allowances = snapshot()
+    report = render_report(PASS, findings, tally, allowances)
     # The report is printed as well as written: the CI log then carries the
     # verdict even if the artefact upload is the step that fails.
     sys.stdout.write(report)
@@ -60,7 +70,7 @@ def _write_reports() -> None:
         Path(report_path).write_text(report, encoding="utf-8")
     findings_path = os.environ.get("RC_FUZZ_FINDINGS_JSON")
     if findings_path:
-        payload = findings_payload(PASS, findings, tally)
+        payload = findings_payload(PASS, findings, tally, allowances)
         Path(findings_path).write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
 
 

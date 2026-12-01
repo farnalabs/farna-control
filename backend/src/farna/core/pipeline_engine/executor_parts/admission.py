@@ -76,6 +76,9 @@ class AdmissionMixin(_ExecutorHost):
     # Assigned on the host in ``PipelineExecutor.__init__``.
     _session_factory: async_sessionmaker[AsyncSession]
     _claim_token: str | None
+    # ``LangGraphOtelBridge`` (typed loosely to keep this mixin free of the
+    # otel_bridge import graph and the executor's import-linter contracts).
+    _otel_bridge: Any
 
     async def _check_capacity(
         self,
@@ -179,6 +182,35 @@ class AdmissionMixin(_ExecutorHost):
         if run is not None:
             return run
         return await self._defer_after_admission_lock_timeout(run_id=run_id, org_id=org_id, lock_timeout=second_timeout)
+
+    def _record_claim_otel(self, run: Run, pipeline_name: str | None) -> None:
+        """Stamp the run's metric context and emit the queue-wait sample.
+
+        The SLO is "a run starts within 50s of being created": at the claim
+        transition the wait is ``now - run.created_at``. This is the ONLY point
+        the queue wait is observable - the run is ``pending`` until here and
+        ``running`` after. ``pipeline_name`` is the name the dashboards and the
+        SLO rules group by; ``"unknown"`` is the floor, never an invented id.
+        Never raises: a metrics failure must not block admission.
+        """
+        try:
+            from datetime import UTC, datetime
+
+            from farna.otel_bridge.export import record_run_queue_wait
+
+            self._otel_bridge.set_run_context(str(run.organisation_id), str(run.pipeline_id), pipeline_name)
+            created_at = getattr(run, "created_at", None)
+            if not isinstance(created_at, datetime):
+                return
+            created_utc = created_at if created_at.tzinfo is not None else created_at.replace(tzinfo=UTC)
+            record_run_queue_wait(
+                pipeline_name=pipeline_name or "unknown",
+                seconds=max((datetime.now(UTC) - created_utc).total_seconds(), 0.0),
+            )
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            _log.debug("pipeline.claim_otel_failed", exc_info=True)
 
     async def _claim_or_lock_timeout(self, **kwargs: Any) -> tuple[Run | None, Exception | None]:
         """Attempt ONE admission, translating a 55P03 row-lock timeout into data.
@@ -699,6 +731,14 @@ class AdmissionMixin(_ExecutorHost):
         The terminalizing write happens in the CALLER's transaction
         (*session* is caller-owned so the execute() and resume() paths can
         pass a session that already holds the run's row lock).
+
+        A halted row is returned ONLY when the fenced write actually landed
+        AND the reloaded row is the ``eval_failed`` / ``eval_blocked`` pair.
+        When the fence rejects the write (stale claim token, or a cancellation
+        pending for a non-cancel write) this raises
+        :class:`RetryBudgetGateRefusedError` — the existing non-terminal
+        admission refusal — so execution aborts and the caller never publishes
+        a verdict for a run it does not own.
         """
         fingerprint = snapshot.policy_gate_pins_fingerprint
         if not isinstance(fingerprint, str):
@@ -716,7 +756,15 @@ class AdmissionMixin(_ExecutorHost):
         )
         if not blocked:
             return None
-        await _ref("update_run_status")(
+        # The fenced write RETURNS None when its WHERE clause rejects it — a
+        # superseded claim token, or a cancellation requested while this write
+        # is not a cancel write. Do NOT fall through to a plain re-read and
+        # hand the row back: both call sites publish a hard-stop verdict for
+        # whatever ``pin_run`` they receive, so a stale/pending row would
+        # publish a failure for a run that is not blocked. Only the landed
+        # write + the reloaded ``eval_failed`` / ``eval_blocked`` pair is a
+        # pin-halt.
+        halted_run: Run | None = await _ref("update_run_status")(
             session,
             run_id,
             "eval_failed",
@@ -724,9 +772,30 @@ class AdmissionMixin(_ExecutorHost):
             error_detail=block_message,
             claim_token=claim_token,
         )
-        halted_run: Run | None = await _ref("get_run")(session, run_id)
         if halted_run is None:
-            raise RunNotFoundError(run_id)
+            # The gap the fence exists to close. ``populate_existing`` forces a
+            # REAL row read: the fenced write is raw SQL, so a session that
+            # already loaded the run (the resume path does) would otherwise
+            # return the STALE pre-write object.
+            authoritative = await session.get(Run, run_id, populate_existing=True)
+            if authoritative is None:
+                raise RunNotFoundError(run_id)
+            if authoritative.cancellation_requested:
+                raise RetryBudgetGateRefusedError(run_id, reason="cancellation pending")
+            if claim_token is not None and authoritative.claim_token != claim_token:
+                raise RetryBudgetGateRefusedError(run_id, reason="superseded claim token")
+            raise RetryBudgetGateRefusedError(
+                run_id,
+                reason=f"pin-halt terminal write lost the fence (row is {authoritative.status!r})",
+            )
+        if halted_run.status != "eval_failed" or halted_run.error_code != "eval_blocked":
+            # A concurrent writer resolved the row to something other than the
+            # blocked pair (for example a cancellation rewrite). It is not this
+            # attempt's terminal outcome, so it must not publish.
+            raise RetryBudgetGateRefusedError(
+                run_id,
+                reason=f"pin-halt write resolved to {halted_run.status!r}/{halted_run.error_code!r}, not the eval_blocked terminal pair",
+            )
         _log.error(
             "policy_gates.pin_fingerprint_mismatch_terminalized",
             extra={
@@ -765,6 +834,23 @@ class AdmissionMixin(_ExecutorHost):
         running_run: Run | None = await _ref("get_run")(session, run_id)
         if running_run is None:
             raise RunNotFoundError(run_id)
+        # FAR-2704: the claim transition is the one place a run becomes
+        # ``running``, so this is where the queue-wait SLO sample belongs
+        # (now - created_at) and where the bridge learns the real
+        # ``pipeline_name`` the dashboards group by. Both are failure-isolated:
+        # a metrics/labeling problem must never block admission.
+        pipeline_name: str | None = None
+        try:
+            pipeline_name = await _ref("_safe_pipeline_name")(session, pipeline_id, org_id, run_id)
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            _log.warning(
+                "pipeline.claim_pipeline_name_lookup_failed",
+                extra={"run_id": str(run_id), "pipeline_id": str(pipeline_id)},
+                exc_info=True,
+            )
+        self._record_claim_otel(running_run, pipeline_name)
         try:
             actor_user_id, actor_label = _ref("resolve_run_actor")(
                 trigger_type=running_run.trigger_type,
@@ -781,7 +867,7 @@ class AdmissionMixin(_ExecutorHost):
                 # in core and serves both layers.
                 **_ref("run_provenance_fields")(running_run),
                 "summary": _ref("compose_run_started_summary")(
-                    await _ref("_safe_pipeline_name")(session, pipeline_id, org_id, run_id),
+                    pipeline_name,
                     pipeline_id,
                     running_run.trigger_type,
                 ),

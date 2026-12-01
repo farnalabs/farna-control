@@ -561,6 +561,7 @@ OWNED_PAGES = {
         "frontend/src/components/shared/PageHeader.vue",
         "frontend/src/components/shared/ErrorAlert.vue",
     ),
+    "/admin/air-gap": "frontend/src/views/AdminAirGapView.vue",
     "/admin/audit": (
         "frontend/src/views/AdminAuditView.vue",
         "frontend/src/components/shared/PageHeader.vue",
@@ -880,6 +881,9 @@ OWNED_PAGES = {
         "frontend/src/views/CopyPipelineWizard.vue",
         "frontend/src/components/shared/FilterBar.vue",
     ),
+    # FAR-2901: one form view serves the agent create and edit routes.
+    "/agents/new": "frontend/src/views/AgentEditorView.vue",
+    "/agents/:id/edit": "frontend/src/views/AgentEditorView.vue",
     "/runs/diff": (
         "frontend/src/views/AgentOutputDiffView.vue",
         "frontend/src/components/shared/JsonViewer.vue",

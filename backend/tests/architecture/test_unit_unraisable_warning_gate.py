@@ -42,8 +42,8 @@ A gate that can be deleted silently is not a gate. These tests pin:
   workflow, main-integration workflow, deploy pre-deploy unit and integration
   steps, the merge-train validation's unit / architecture / connector-contract /
   BDD-module / Tier-1b-light / integration runs, CI's break-glass and
-  product-map steps, merge-queue unit
-  run, schemathesis and Tier 1b nightly runs, both conformance-suite commands
+  product-map steps, the merge train's delegated unit run in merge-validate.yml,
+  schemathesis and Tier 1b nightly runs, both conformance-suite commands
   in the k8s-conformance workflow, and the runner-ci docker harness suite);
 - the runner-ci harness command runs EVERY module in ``tests/docker`` (a gated
   test that no CI job runs is a test the gate cannot protect);
@@ -264,7 +264,6 @@ def _workflow_run_commands(path: Path) -> Iterator[str]:
         # The integration shard expands a computed --ignore list, so pin it by
         # the selection it runs rather than a file name.
         (VALIDATE_WORKFLOW, "pytest tests/integration/ -m integration"),
-        (MERGE_QUEUE_WORKFLOW, "pytest tests/unit/"),
         (SCHEMATHESIS_WORKFLOW, "pytest tests/integration/test_schemathesis.py"),
         (TIER1B_NIGHTLY_WORKFLOW, "tests/integration/test_tier1b_connectors_heavy.py"),
         (RUNNER_CI_WORKFLOW, "pytest tests/docker/test_bundled_runner_harness.py"),
@@ -286,7 +285,6 @@ def _workflow_run_commands(path: Path) -> Iterator[str]:
         "validate-bdd-step-rot",
         "validate-tier1b-light",
         "validate-integration",
-        "merge-queue-unit",
         "schemathesis-nightly",
         "tier1b-nightly",
         "runner-ci-docker",
@@ -301,6 +299,20 @@ def test_ci_command_for_a_gated_suite_carries_the_escalation(workflow: Path, nee
         assert _ESCALATION in command, f"{workflow.name} command lost the escalation: {command}"
         assert "-p no:warnings" not in command, f"{workflow.name} command disables the warnings plugin: {command}"
         assert "--disable-warnings" in command, f"{workflow.name} command lacks --disable-warnings: {command}"
+
+
+def test_merge_train_delegates_unit_validation_to_the_gated_workflow() -> None:
+    """The merge train's unit run lives in merge-validate.yml, delegated by validate.
+
+    The legacy merge-queue ``queue`` job ran ``pytest tests/unit/`` directly; that
+    job was deleted and the train's ``validate`` job now calls the reusable
+    ``merge-validate.yml``, which owns the gated unit command (pinned by the
+    ``validate-unit`` case above). This fails if the train stops delegating to
+    that workflow - a computed or inline unit run would then escape the gate.
+    """
+    workflow = yaml.safe_load(MERGE_QUEUE_WORKFLOW.read_text(encoding="utf-8"))
+    validate = workflow["jobs"]["validate"]
+    assert validate.get("uses") == "./.github/workflows/merge-validate.yml"
 
 
 def test_runner_ci_command_runs_every_docker_test_module() -> None:

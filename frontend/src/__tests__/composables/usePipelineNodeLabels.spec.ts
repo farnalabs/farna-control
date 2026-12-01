@@ -82,6 +82,20 @@ describe('usePipelineNodeLabels', () => {
     expect(nodeLabelsUnavailable('p1')).toBe(false)
   })
 
+  it('resolves an empty-string label to null so the row shows its short id', async () => {
+    mockGraphs({
+      p1: { data: { nodes: [{ id: 'n1', label: '', node_type: '' }] } },
+    })
+    const { ensureNodeLabels, nodeLabel } = usePipelineNodeLabels()
+
+    await ensureNodeLabels(['p1'])
+
+    // An empty label and node_type are cached as '' and must still resolve to
+    // null; a plain non-null check would leak the empty string into the view
+    // instead of falling back to the short id.
+    expect(nodeLabel('p1', 'n1')).toBeNull()
+  })
+
   it('skips nodes without an id', async () => {
     mockGraphs({
       p1: { data: { nodes: [{ node_type: 'agent' }, { id: '', label: 'blank' }, { id: 'n2', label: 'X' }] } },

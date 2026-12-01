@@ -1302,6 +1302,75 @@ class TestReEncryptCredentialsSync:
 # ── CLI: backup ───────────────────────────────────────────────────────────────
 
 
+_REQUIRES_POSIX_LOCK = pytest.mark.skipif(sys.platform == "win32", reason="the data-dir lock is POSIX-only")
+
+
+@_REQUIRES_POSIX_LOCK
+@patch("farna.cli.backup._print_size")
+@patch("farna.cli.backup._export_checkpoint_writes_sync")
+@patch("farna.cli.backup._export_checkpoints_sync")
+@patch("farna.cli.backup._export_credentials_references_sync")
+@patch("farna.cli.backup._export_checkpoint_blobs_sync")
+@patch("farna.cli.backup._run_pg_dump")
+@patch("farna.cli.backup._get_schema_versions")
+@patch("farna.cli.backup._get_db_version")
+@patch("farna.cli.backup.get_settings")
+def test_backup_runs_while_the_launcher_serves(
+    mock_settings: MagicMock,
+    mock_get_db_version: MagicMock,
+    mock_get_schema_versions: MagicMock,
+    mock_pg_dump: MagicMock,
+    mock_export_blobs: MagicMock,
+    mock_export_creds: MagicMock,
+    mock_export_cp: MagicMock,
+    mock_export_cw: MagicMock,
+    mock_print_size: MagicMock,
+    tmp_path: Path,
+) -> None:
+    """FAR-2942: `backup --data-dir` succeeds against a SERVED data dir.
+
+    This is the native flow the canary walks: the bundled PostgreSQL is a
+    launcher child, so `farna-control stop` takes the database down with it and
+    a stopped install has nothing to dump. The archive is a logical pg_dump (no
+    live data files are copied), so it may accompany a serving launcher —
+    previously the lock refused with "mode 'backup' is refused".
+    """
+    from farna.launcher.supervisor import DataDirLock
+
+    mock_settings.return_value.fernet_key = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    mock_settings.return_value.database_url = _TEST_APP_DB_URL
+    mock_get_db_version.return_value = "PostgreSQL 16.0"
+    mock_get_schema_versions.return_value = ["rev123"]
+    mock_export_blobs.return_value = []
+    mock_export_creds.return_value = {"connector_instances": [], "model_backends": []}
+    mock_export_cp.return_value = []
+    mock_export_cw.return_value = []
+
+    def _fake_pg_dump(raw_url: str, output: Path, **kwargs: Any) -> None:
+        output.write_text("-- pg_dump output")
+
+    mock_pg_dump.side_effect = _fake_pg_dump
+
+    data_dir = tmp_path / "data"
+    data_dir.mkdir()
+    backup_dir = tmp_path / "backup"
+    serve = DataDirLock(data_dir, mode="serve")
+    serve.acquire()
+    try:
+        result = CliRunner().invoke(cli, ["backup", "--data-dir", str(data_dir), "--output-dir", str(backup_dir)])
+        holder = serve.holder
+    finally:
+        serve.release()
+
+    assert result.exit_code == 0, result.output
+    assert "is refused" not in result.output
+    assert "taking a logical snapshot alongside it" in result.output
+    assert (backup_dir / "database.sql").exists()
+    # The reader must not have disturbed the serving launcher's record.
+    assert holder is not None
+    assert holder.mode == "serve"
+
+
 class TestBackupCli:
     @patch("farna.cli.backup._print_size")
     @patch("farna.cli.backup._export_checkpoint_writes_sync")

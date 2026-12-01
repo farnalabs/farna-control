@@ -32,15 +32,16 @@ import asyncio
 import json
 import logging
 import math
+import threading
 import uuid
-from collections import Counter
+from collections import Counter, OrderedDict
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 from typing import Any, NamedTuple
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -128,13 +129,23 @@ from farna.db.lifecycle_refs import (
 from farna.db.models.agent import Agent
 from farna.db.models.cost_component import CostComponent
 from farna.db.models.daily_run_count import OrgDailyRunCount
+from farna.db.models.hitl_claim import HitlClaim
 from farna.db.models.journey import Journey
 from farna.db.models.organisation import Organisation
+from farna.db.models.pipeline import Pipeline
 from farna.db.models.pipeline_snapshot import PipelineSnapshot
 from farna.db.models.run import Run
 from farna.db.models.run_daily_facts import JourneyFact
 from farna.db.rls import set_rls_org
 from farna.db.sqlstates import is_lock_abort
+from farna.lifecycle import TERMINAL_STATUSES
+from farna.otel_bridge.export import (
+    anonymise_id,
+    normalize_run_outcome,
+    record_cost_usd,
+    record_pipeline_run,
+    set_hitl_reviews_active,
+)
 from farna.settings import get_settings, work_item_refs_cap
 
 _log = logging.getLogger(__name__)
@@ -266,6 +277,26 @@ class FinalizeMetricSink:
         """Queue a ``finalize_deferred`` emission for the committing attempt."""
         self._pending.append(lambda: record_finalize_deferred(reason=reason, team=team))
 
+    def cost_usd(self, org_id: uuid.UUID, pipeline_id: uuid.UUID | None, breakdown: Any, total: Any) -> None:
+        """Queue the finalised-spend metric for the committing attempt (FAR-2704)."""
+        self._pending.append(lambda: _emit_cost_usd_metric(org_id=org_id, pipeline_id=pipeline_id, breakdown=breakdown, total=total))
+
+    def run_sample(self, *, run_id: uuid.UUID, pipeline_name: str, status: str, duration_seconds: float) -> None:
+        """Queue the run-success SLI sample for the committing attempt (FAR-2704).
+
+        The memo claim happens at FLUSH time (after the commit), not here: a
+        rolled-back attempt must not consume the run's single emission, and a
+        retried attempt must still emit exactly once.
+        """
+        self._pending.append(
+            lambda: _record_pipeline_sample_once(
+                run_id=run_id,
+                pipeline_name=pipeline_name,
+                status=status,
+                duration_seconds=duration_seconds,
+            )
+        )
+
     def flush(self) -> None:
         """Emit every buffered metric ONCE (called only after a commit)."""
         pending, self._pending = self._pending, []
@@ -295,6 +326,320 @@ def _emit_finalize_deferred(reason: str, team: str, sink: FinalizeMetricSink | N
         record_finalize_deferred(reason=reason, team=team)
     else:
         sink.finalize_deferred(reason, team)
+
+
+#: Component keys are operator-configured, so this cap only guards against a
+#: pathological config; it keeps the label value bounded.
+_COST_COMPONENT_LABEL_MAX = 48
+
+
+def _curate_cost_component(raw: Any) -> str:
+    """Reduce a breakdown component key to a bounded, Prometheus-safe label.
+
+    ``cost_model_id`` on ``modulo_cost_usd_total`` is deliberately a CURATED
+    component key (``llm_tokens``, ``sandbox_infra``, ...) rather than a model
+    name: the cost controller finalises a run's spend without ever seeing which
+    model produced the tokens, and a raw/free-form model string as a label
+    would be both unattributable and unbounded. Per-model volume lives on
+    ``modulo_llm_tokens_total``, where the model IS known.
+    """
+    text = str(raw or "").strip().lower()
+    safe = "".join(ch if (ch.isalnum() or ch == "_") else "_" for ch in text).strip("_")
+    if not safe:
+        return "unattributed"
+    return safe[:_COST_COMPONENT_LABEL_MAX]
+
+
+def _emit_billable_component(entry: Any, *, org_label: str, pipeline_label: str) -> bool:
+    """Emit one billable breakdown component; return ``True`` when a sample was emitted.
+
+    Skips a non-dict entry, an entry marked ``billable: false``, and an amount
+    that is unparseable, non-finite or non-positive, so a malformed component can
+    never produce an unattributable or misleading cost series.
+    """
+    if not isinstance(entry, dict) or entry.get("billable") is False:
+        return False
+    try:
+        amount = Decimal(str(entry.get("amount_usd") or "0"))
+    except (ArithmeticError, ValueError):
+        return False
+    if not amount.is_finite() or amount <= 0:
+        return False
+    record_cost_usd(
+        cost_org_id=org_label,
+        cost_pipeline_id=pipeline_label,
+        cost_model_id=_curate_cost_component(entry.get("component")),
+        usd=float(amount),
+    )
+    return True
+
+
+def _emit_fallback_cost_sample(total: Any, *, org_label: str, pipeline_label: str) -> None:
+    """Emit the single ``unattributed`` sample when no billable component emitted."""
+    try:
+        fallback_total = Decimal(str(total or "0"))
+    except (ArithmeticError, ValueError):
+        return
+    if fallback_total.is_finite() and fallback_total > 0:
+        record_cost_usd(
+            cost_org_id=org_label,
+            cost_pipeline_id=pipeline_label,
+            cost_model_id="unattributed",
+            usd=float(fallback_total),
+        )
+
+
+def _emit_cost_usd_metric(*, org_id: uuid.UUID, pipeline_id: uuid.UUID | None, breakdown: Any, total: Any) -> None:
+    """Emit ``modulo_cost_usd_total`` for a finalised run (never raises).
+
+    One sample per BILLABLE breakdown component, so the cost dashboard's
+    component breakdown is real data rather than a single opaque total. Routes
+    with no breakdown (legacy fallback / derived ledger block) emit one
+    ``unattributed`` sample carrying the finalised total.
+    """
+    try:
+        org_label = anonymise_id(str(org_id)) or "unknown"
+        pipeline_label = (anonymise_id(str(pipeline_id)) if pipeline_id is not None else None) or "unknown"
+        emitted = False
+        for entry in breakdown or []:
+            if _emit_billable_component(entry, org_label=org_label, pipeline_label=pipeline_label):
+                emitted = True
+        if not emitted:
+            _emit_fallback_cost_sample(total, org_label=org_label, pipeline_label=pipeline_label)
+    except asyncio.CancelledError:
+        raise
+    except Exception:
+        _log.debug("cost_metrics.record_cost_usd_failed", exc_info=True)
+
+
+async def _metrics_pipeline_name(session: AsyncSession, run: Run) -> str:
+    """Best-effort ``pipeline_name`` for the run's metric labels (never raises)."""
+    try:
+        result = await session.execute(select(Pipeline.name).where(Pipeline.id == run.pipeline_id))
+        return result.scalar_one_or_none() or "unknown"
+    except asyncio.CancelledError:
+        raise
+    except Exception:
+        _log.debug("cost_metrics.pipeline_name_lookup_failed", extra={"run_id": str(run.id)}, exc_info=True)
+        return "unknown"
+
+
+def _run_duration_seconds(run: Run) -> float:
+    """Wall-clock duration of a run for the pipeline-duration histogram.
+
+    Measured from ``started_at`` (falling back to ``created_at``) to now, so a
+    run whose executor never seeded an OTel root span still produces a sample.
+    """
+    start = getattr(run, "started_at", None) or getattr(run, "created_at", None)
+    if not isinstance(start, datetime):
+        return 0.0
+    start_utc = start if start.tzinfo is not None else start.replace(tzinfo=UTC)
+    return max((datetime.now(UTC) - start_utc).total_seconds(), 0.0)
+
+
+def _run_was_terminal(run: Run) -> bool:
+    """True when the run row was ALREADY terminal before this finalisation."""
+    return str(getattr(run, "status", "") or "").strip().lower() in TERMINAL_STATUSES
+
+
+#: Bound on the process-local terminal-sample memo below. A worker is
+#: long-lived, so an unbounded set of run ids would be a slow leak; the memo
+#: only has to span the window in which ONE run's terminal write can be
+#: reached by a second path (raw writer then re-finalise, same process).
+_TERMINAL_SAMPLE_MEMO_MAX = 4096
+
+#: Runs whose ``modulo_runs_total`` sample this process has already emitted.
+#: Insertion-ordered so the oldest id is evicted first (bounded memo).
+_terminal_sample_emitted: OrderedDict[uuid.UUID, None] = OrderedDict()
+_terminal_sample_lock = threading.Lock()
+
+
+def _claim_terminal_sample(run_id: uuid.UUID) -> bool:
+    """Return True exactly ONCE per process for *run_id* (thread-safe).
+
+    A terminal run can be reached by more than one writer in the same process -
+    ``fail_run_terminal`` writes the raw row and the same watchdog path then
+    re-finalises it - so every emission point claims the run here first. The
+    claim therefore belongs at the point the sample is actually recorded (after
+    the commit / at sink flush), never where it is merely queued.
+    """
+    with _terminal_sample_lock:
+        if run_id in _terminal_sample_emitted:
+            return False
+        _terminal_sample_emitted[run_id] = None
+        while len(_terminal_sample_emitted) > _TERMINAL_SAMPLE_MEMO_MAX:
+            _terminal_sample_emitted.popitem(last=False)
+        return True
+
+
+def reset_terminal_sample_memo() -> None:
+    """Drop the process-local terminal-sample memo (tests / provider swap)."""
+    with _terminal_sample_lock:
+        _terminal_sample_emitted.clear()
+
+
+def _record_pipeline_sample_once(*, run_id: uuid.UUID, pipeline_name: str, status: str, duration_seconds: float) -> None:
+    """Record the run-success SLI sample for *run_id* at most once (never raises)."""
+    if not _claim_terminal_sample(run_id):
+        return
+    record_pipeline_run(
+        pipeline_name=pipeline_name,
+        status=normalize_run_outcome(status),
+        duration_seconds=duration_seconds,
+    )
+
+
+async def _refresh_hitl_active_level(session: AsyncSession, *, org_id: uuid.UUID, pipeline_id: uuid.UUID, pipeline_name: str) -> None:
+    """Set the pending-HITL gauge from a database count (never raises).
+
+    The gate is "awaiting a human" while it is UNDECIDED and its run is not
+    terminal. Deriving the level from the database (instead of a process-local
+    counter) is what makes cancellation release it: the cancelled run is
+    terminal, so it no longer counts, and the gauge returns to zero.
+    """
+    try:
+        result = await session.execute(
+            select(func.count())
+            .select_from(HitlClaim)
+            .join(Run, Run.id == HitlClaim.run_id)
+            .where(
+                HitlClaim.organisation_id == org_id,
+                HitlClaim.pipeline_id == pipeline_id,
+                HitlClaim.decision.is_(None),
+                Run.status.not_in(TERMINAL_STATUSES),
+            )
+        )
+        set_hitl_reviews_active(pipeline_name=pipeline_name, active=int(result.scalar_one() or 0))
+    except asyncio.CancelledError:
+        raise
+    except Exception:
+        _log.debug("cost_metrics.hitl_active_refresh_failed", extra={"org_id": str(org_id)}, exc_info=True)
+
+
+async def _emit_terminal_run_metrics(
+    session: AsyncSession,
+    *,
+    run: Run,
+    org_id: uuid.UUID,
+    status: str,
+    is_terminal: bool,
+    was_terminal: bool,
+    metric_sink: FinalizeMetricSink | None,
+) -> None:
+    """Emit the SLO-level metrics for a COMMITTED terminal run (FAR-2704).
+
+    Called from EVERY finalize write path (empty segment, enriched, legacy
+    fallback), so the run-success sample exists for every terminal run - not
+    only the ones whose bridge happened to hold a root span. ``status`` is the
+    status this finalisation wrote (after cancel-wins / budget override), and
+    *was_terminal* is the run's status BEFORE the write (captured by the caller,
+    since the write updates the same ORM object).
+
+    The run sample rides ``metric_sink`` when the caller owns a retry loop, so
+    a rolled-back attempt emits nothing and a retried finalisation emits once.
+    A run that was ALREADY terminal before this call (a duplicate/backfill
+    finalisation) does not emit a second sample, and the process-local memo
+    keeps a run that two terminal paths both reach from counting twice.
+
+    The pending-HITL level is re-derived from the database on EVERY terminal
+    write (it is an absolute level, not a counter), so expiry, supersede and
+    cancellation bring it back down.
+    """
+    if not is_terminal:
+        return
+    pipeline_name = await _metrics_pipeline_name(session, run)
+    if not was_terminal:
+        duration = _run_duration_seconds(run)
+        if metric_sink is None:
+            _record_pipeline_sample_once(
+                run_id=run.id,
+                pipeline_name=pipeline_name,
+                status=status,
+                duration_seconds=duration,
+            )
+        else:
+            metric_sink.run_sample(
+                run_id=run.id,
+                pipeline_name=pipeline_name,
+                status=status,
+                duration_seconds=duration,
+            )
+    await _refresh_hitl_active_level(session, org_id=org_id, pipeline_id=run.pipeline_id, pipeline_name=pipeline_name)
+
+
+async def emit_terminal_run_telemetry(
+    session: AsyncSession,
+    *,
+    run: Run,
+    org_id: uuid.UUID,
+    status: str | None = None,
+) -> None:
+    """Emit the terminal-run SLO telemetry for a run ALREADY written terminal.
+
+    The BYPASS terminal writers - ``pipeline_execution.fail_run_terminal``, the
+    dispatcher reconcile terminalizers (``hitl_review_expired`` /
+    ``executor_stalled`` / the age gate / ``dispatch_failed`` / ...) and
+    ``_write_derived_deadline_terminal`` - never run ``finalize_cost``, so
+    without this call a run they terminalise produces no ``modulo_runs_total``
+    sample (the error-ratio SLO under-fires) and a review expiry never releases
+    the pending-HITL gauge.
+
+    *status* overrides the row's status for the ``ok`` / ``error`` bucket; it
+    defaults to the status the caller just wrote. The emission is idempotent
+    per run id, so a path that ALSO reaches ``finalize_cost`` (or
+    ``fail_run_terminal`` followed by a re-finalise) still counts exactly once.
+    Failure-isolated: telemetry can never undo a committed terminal write.
+    """
+    try:
+        row_status = str(getattr(run, "status", "") or "").strip().lower()
+        effective_status = str(status or row_status).strip().lower()
+        if effective_status not in TERMINAL_STATUSES:
+            return
+        await _emit_terminal_run_metrics(
+            session,
+            run=run,
+            org_id=org_id,
+            status=effective_status,
+            is_terminal=True,
+            # The caller already wrote the terminal status; that write is the
+            # emission being accounted for, so this is a FIRST sample, not a
+            # duplicate finalisation. The memo still guards a second path.
+            was_terminal=False,
+            metric_sink=None,
+        )
+    except asyncio.CancelledError:
+        raise
+    except Exception:
+        _log.debug("cost_metrics.terminal_run_telemetry_failed", extra={"run_id": str(getattr(run, "id", None))}, exc_info=True)
+
+
+async def emit_terminal_run_telemetry_for_id(
+    session_factory: Callable[[], Any],
+    run_id: uuid.UUID,
+    org_id: uuid.UUID,
+    *,
+    status: str | None = None,
+) -> None:
+    """Post-commit wrapper: re-select a terminal run in its OWN session, emit once.
+
+    The raw terminal writers own their connection/transaction and commit before
+    returning, so they cannot hand their session to the emitter. This opens a
+    fresh RLS-scoped session (the established ``_record_fact_for_terminalized_run``
+    shape), re-selects the row - a pre-write entity would still say
+    ``running`` - and emits only when the row really is terminal. Fail-open.
+    """
+    try:
+        async with session_factory() as session, session.begin():
+            await set_rls_org(session, org_id)
+            run = (await session.execute(select(Run).where(Run.id == run_id))).scalar_one_or_none()
+            if run is None:
+                _log.debug("cost_metrics.terminal_run_telemetry_run_missing", extra={"run_id": str(run_id)})
+                return
+            await emit_terminal_run_telemetry(session, run=run, org_id=org_id, status=status)
+    except asyncio.CancelledError:
+        raise
+    except Exception:
+        _log.debug("cost_metrics.terminal_run_telemetry_lookup_failed", extra={"run_id": str(run_id)}, exc_info=True)
 
 
 # Union JSON size guardrail — log-only, not a cap (§4.2).
@@ -605,10 +950,17 @@ def _stamp_rejected_zero(node_dict: dict[str, Any], *presented: Any) -> None:
     node_dict["model_cost_rejection_reason"] = reason
 
 
-def _presented_zero_values(raw_output: Any) -> tuple[Any, ...]:
-    """Return cost values explicitly presented by a pure node return."""
+def _presented_zero_values(raw_output: Any) -> tuple[Any, Any]:
+    """Return cost values explicitly presented by a pure node return.
+
+    Always a two-element tuple, so every return path has the same shape: a
+    non-dict return presents nothing, expressed as the ``(None, None)`` pair
+    the callers already handle — ``None`` is never a refusal class in
+    ``_classify_refusal_reason``, so this is the same outcome as the empty
+    tuple it used to return.
+    """
     if not isinstance(raw_output, dict):
-        return ()
+        return None, None
     return raw_output.get("model_cost_usd"), raw_output.get("model_cost_raw_usd")
 
 
@@ -1786,6 +2138,21 @@ async def _ledger_block(
     locked.ledger_written = True
     await session.flush()
     await _check_circuit_breaker(session, locked, org_id, total, run_id)
+    # FAR-2704: spend is FINALISED here (the ledger row for this run just
+    # landed), so this is the one honest emission point for
+    # ``modulo_cost_usd_total``. Tenant and pipeline ids are the SAME truncated
+    # SHA-256 labels the spans carry; ``cost_model_id`` is a CURATED component
+    # key from the breakdown (a bounded, operator-configured vocabulary), never
+    # a raw model string.
+    if metric_sink is None:
+        _emit_cost_usd_metric(
+            org_id=org_id,
+            pipeline_id=locked.pipeline_id,
+            breakdown=finalize_fields.get("cost_breakdown"),
+            total=total,
+        )
+    else:
+        metric_sink.cost_usd(org_id, locked.pipeline_id, finalize_fields.get("cost_breakdown"), total)
 
 
 async def _handle_limit_refused(
@@ -2418,6 +2785,7 @@ async def _fallback_finalize(
     session_factory: Callable[[], Any] | None,
     claim_token: str | None,
     metric_sink: FinalizeMetricSink | None = None,
+    was_terminal: bool = False,
 ) -> None:
     """The LEGACY FALLBACK write (§1.5) — runs when the component build failed.
 
@@ -2480,6 +2848,17 @@ async def _fallback_finalize(
                     "cost_ledger.fallback_block_failed",
                     extra={"run_id": str(run_id)},
                 )
+    # FAR-2704: the legacy fallback is still a terminal commit - emit the same
+    # run-success sample / pending-HITL level as the enriched path.
+    await _emit_terminal_run_metrics(
+        session,
+        run=run,
+        org_id=org_id,
+        status=status,
+        is_terminal=is_terminal,
+        was_terminal=was_terminal,
+        metric_sink=metric_sink,
+    )
 
 
 async def _terminal_ledger_block(
@@ -2589,6 +2968,9 @@ async def finalize_cost(
         return
 
     status = _apply_cancel_wins(run, status)
+    # FAR-2704: capture the PRE-WRITE terminality. The status write below updates
+    # this same ORM object, so asking later would always read "terminal".
+    was_terminal = _run_was_terminal(run)
 
     merged_usage = _merge(run.node_token_usage, segment_node_token_usage, segment_wins=True)
     # FAR-583 read-switch: the stored cumulative blobs reassemble from
@@ -2613,6 +2995,17 @@ async def finalize_cost(
             is_terminal,
             run,
             merged_outputs,
+        )
+        # FAR-2704: the run-success SLI sample is emitted from the path that
+        # commits the terminal status, never from a span callback.
+        await _emit_terminal_run_metrics(
+            session,
+            run=run,
+            org_id=org_id,
+            status=status,
+            is_terminal=is_terminal,
+            was_terminal=was_terminal,
+            metric_sink=metric_sink,
         )
         return
 
@@ -2658,6 +3051,18 @@ async def finalize_cost(
             built,
             _TerminalWrite(status, error_code, error_detail, claim_token),
         )
+        # FAR-2704: emit the run-success SLI + pending-HITL level from the
+        # authoritative terminal write (buffered on the sink when the caller
+        # owns the retry loop, so a rolled-back attempt emits nothing).
+        await _emit_terminal_run_metrics(
+            session,
+            run=run,
+            org_id=org_id,
+            status=status,
+            is_terminal=is_terminal,
+            was_terminal=was_terminal,
+            metric_sink=metric_sink,
+        )
     except asyncio.CancelledError:
         raise
     except DualWriteError:
@@ -2683,6 +3088,7 @@ async def finalize_cost(
             session_factory,
             claim_token,
             metric_sink,
+            was_terminal,
         )
         return
 
@@ -3583,6 +3989,13 @@ async def _write_derived_deadline_terminal(
         error_detail=error_detail,
     )
     await _record_terminal_analytics(session, run, status, {}, writer=_WRITER_EARLY_RETURN)
+    # FAR-2704: this writer never runs ``finalize_cost``, so it is one of the
+    # bypass terminal paths. Emit the run-success sample + pending-HITL level
+    # here. The run is ALREADY terminal (this is a compensating cost write on a
+    # terminal row), so the sample is truthful even if this transaction later
+    # rolls back; the process-local memo makes a preceding ``fail_run_terminal``
+    # emission win instead of double counting.
+    await emit_terminal_run_telemetry(session, run=run, org_id=org_id, status=status)
 
 
 async def _write_derived_ledger_block(

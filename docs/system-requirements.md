@@ -265,9 +265,13 @@ supported-version matrix (`.github/workflows/postgres-version-matrix.yml`)
 runs the schema, Alembic-migration and integration suites against each of 16,
 17 and 18 on its own server, so a regression in those suites on a supported
 major fails that night's run. The per-PR merge train still runs PostgreSQL 16
-only, and the suites that remain single-major in CI are PostgreSQL 16 only:
-backup/restore (`backup-restore-nightly.yml`), the BDD suite (`bdd.yml`) and
-the schemathesis contract run (`schemathesis-nightly.yml`).
+only. The nightly backup/restore gate (`backup-restore-nightly.yml`) runs its
+full round trip on PostgreSQL 16, 17 and 18, including matching-major PGDG
+`pg_dump`/`psql` client tools. The nightly schemathesis contract run
+(`schemathesis-nightly.yml`) runs all five groups on PostgreSQL 16 and the
+`pipelines` group on PostgreSQL 17 and 18. BDD (`bdd.yml`) remains PostgreSQL
+16-only; its non-16 coverage is not implied by the schemathesis representative
+leg.
 
 The bundled Docker Compose stack ships PostgreSQL 16 (the lowest tested major)
 and the native installer bundles PostgreSQL 16, so a self-hosted deployment may
@@ -281,7 +285,7 @@ partial dump.
 
 | Database | Version | Status | Production Ready | Notes |
 |----------|---------|--------|-----------------|-------|
-| **PostgreSQL** | 16, 17, 18 | **Supported** | **Yes — 16, 17, 18** | The only supported runtime and production database engine. 16 is the bundled default and the baseline every suite runs (including backup/restore, BDD and schemathesis); 17 and 18 are covered by the nightly schema, migration and integration matrix |
+| **PostgreSQL** | 16, 17, 18 | **Supported** | **Yes – 16, 17, 18** | The only supported runtime and production database engine. 16 is the bundled default. Nightly proof covers backup/restore on 16, 17 and 18; schemathesis covers all five groups on 16 plus `pipelines` on 17 and 18; BDD remains 16-only |
 | **SQLite** | 3.x | Test-only | **No** | Used by the automated test suite (in-memory `create_all`), behind the test-only `FARNA_CONTROL_ALLOW_SQLITE=1` opt-in; not deployable |
 | **MySQL** | 8+ | Not supported | **No** | `FARNA_CONTROL_DB=mysql` is rejected at startup; there is no production path |
 | **MariaDB** | 11+ | Not supported | **No** | `FARNA_CONTROL_DB=mariadb` is rejected at startup; there is no production path |

@@ -1,7 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
-import { mount, flushPromises } from '@vue/test-utils'
-import { createRouter, createWebHistory } from 'vue-router'
-import { createPinia, setActivePinia } from 'pinia'
+import { flushPromises } from '@vue/test-utils'
 import { nextTick } from 'vue'
 
 // NOTE: this spec mounts PipelineEditorView with the REAL useDataFetch —
@@ -11,37 +9,18 @@ import { nextTick } from 'vue'
 // fetcher previously threw a pageErrorRef TDZ on every mount, which this
 // suite now pins as fixed).
 
-const useApiFns = vi.hoisted(() => ({
-  get: vi.fn(),
-  post: vi.fn(),
-}))
-
 const apiGetMock = vi.hoisted(() => vi.fn())
 
-vi.mock('../composables/useApi', () => ({
-  useApi: () => useApiFns,
-}))
+vi.mock('../composables/useApi', async () =>
+  (await import('./helpers/pipelineEditorViewApi')).useApiMock(),
+)
 
-vi.mock('../lib/api/client', () => ({
-  api: {
-    GET: apiGetMock,
-    POST: vi.fn().mockResolvedValue({ data: {}, error: undefined }),
-    PATCH: vi.fn().mockResolvedValue({ data: {}, error: undefined }),
-    PUT: vi.fn().mockResolvedValue({ data: {}, error: undefined }),
-    DELETE: vi.fn().mockResolvedValue({ data: {}, error: undefined }),
-  },
-  getAccessToken: vi.fn().mockReturnValue(`h.${btoa(JSON.stringify({ org_role: 'operator' }))}.s`),
-}))
+vi.mock('../lib/api/client', async () =>
+  (await import('./helpers/pipelineEditorViewApi')).apiClientMock({ GET: apiGetMock }),
+)
 
-import PipelineEditorView from '../views/PipelineEditorView.vue'
-import { usePlanStore } from '../stores/planStore'
-
-const router = createRouter({
-  history: createWebHistory(),
-  routes: [
-    { path: '/pipelines/:id/editor', name: 'pipeline-editor', component: PipelineEditorView },
-  ],
-})
+import { useApiFns } from './helpers/pipelineEditorViewApi'
+import { mountPipelineEditor, pipelineEditorRouter as router, setPipelineEditorRoute } from './helpers/pipelineEditorViewHarness'
 
 function graphPayload() {
   return {
@@ -90,29 +69,14 @@ function seedApiSuccess() {
 }
 
 function mountEditor() {
-  const pinia = createPinia()
-  setActivePinia(pinia)
-  const store = usePlanStore()
-  store.currentTier = 'team'
-  return mount(PipelineEditorView, {
-    global: {
-      plugins: [pinia, router],
-      stubs: {
-        VueFlow: { template: '<div><slot /></div>' },
-        Background: true,
-        Controls: true,
-      },
-    },
-  })
+  return mountPipelineEditor()
 }
 
 // The global test setup mocks vue-router with a static route (params {}). The
 // view captures `route.params.id` at setup, so seed it before every mount so
 // pipeline-scoped calls and lifecycle-map matching carry the real id.
-beforeEach(async () => {
-  const { useRoute } = await import('vue-router')
-  const route = (useRoute as unknown as () => { params: Record<string, string> })()
-  route.params = { id: 'test-pipeline-id' }
+beforeEach(() => {
+  setPipelineEditorRoute()
 })
 
 describe('PipelineEditorView — page load', () => {
@@ -438,6 +402,113 @@ describe('PipelineEditorView — page failure and retry', () => {
     expect(wrapper.find('[role="alert"]').exists()).toBe(false)
     expect(wrapper.text()).toContain('Test Pipeline')
     expect(wrapper.find('[data-testid="pipeline-editor-toolbar"]').exists()).toBe(true)
+    wrapper.unmount()
+  })
+})
+
+// FAR-2901 review: a failed /api/v1/agents fetch must never be mistaken for an
+// org that has no agents. Both collapse to `[]`, so the empty-state "create
+// one" link is gated on the catalog request having actually SUCCEEDED.
+describe('PipelineEditorView — empty agent catalog gate', () => {
+  const unboundGraph = () => ({
+    nodes: [
+      {
+        id: 'node-unbound',
+        node_type: 'agent',
+        agent_id: null,
+        label: 'Unbound Agent',
+        description: '',
+        position: { x: 0, y: 0 },
+      },
+    ],
+    edges: [],
+  })
+
+  function seedGraph() {
+    seedApiSuccess()
+    apiGetMock.mockImplementation((url: string) => {
+      if (url.includes('/pipelines/{pipeline_id}/graph')) {
+        return Promise.resolve({ data: unboundGraph(), error: undefined })
+      }
+      if (url.includes('/snapshots')) {
+        return Promise.resolve({ data: { items: [] }, error: undefined })
+      }
+      if (url.includes('/pipelines/{pipeline_id}')) {
+        return Promise.resolve({ data: { id: 'test-pipeline-id', name: 'Test Pipeline' }, error: undefined })
+      }
+      return Promise.resolve({ data: { items: [] }, error: undefined })
+    })
+  }
+
+  async function mountAndSelectUnbound() {
+    router.push('/pipelines/test-pipeline-id/editor')
+    await router.isReady()
+    const wrapper = mountEditor()
+    await flushPromises()
+    await nextTick()
+    ;(wrapper.vm as any).onNodeClick({ node: { id: 'node-unbound' } })
+    await nextTick()
+    return wrapper
+  }
+
+  beforeEach(() => {
+    vi.clearAllMocks()
+  })
+
+  it('offers the create-agent link when the agent catalog loaded empty', async () => {
+    seedGraph()
+    const wrapper = await mountAndSelectUnbound()
+
+    expect((wrapper.vm as any).agentCatalogLoaded).toBe(true)
+    expect(wrapper.find('[data-testid="pipeline-editor-create-agent-link"]').exists()).toBe(true)
+    wrapper.unmount()
+  })
+
+  it('withholds the create-agent link when the agents request returns an error', async () => {
+    seedGraph()
+    apiGetMock.mockImplementation((url: string) => {
+      if (url.includes('/api/v1/agents')) {
+        return Promise.resolve({ data: null, error: { detail: 'agents down' } })
+      }
+      if (url.includes('/pipelines/{pipeline_id}/graph')) {
+        return Promise.resolve({ data: unboundGraph(), error: undefined })
+      }
+      if (url.includes('/snapshots')) {
+        return Promise.resolve({ data: { items: [] }, error: undefined })
+      }
+      if (url.includes('/pipelines/{pipeline_id}')) {
+        return Promise.resolve({ data: { id: 'test-pipeline-id', name: 'Test Pipeline' }, error: undefined })
+      }
+      return Promise.resolve({ data: { items: [] }, error: undefined })
+    })
+    const wrapper = await mountAndSelectUnbound()
+
+    expect((wrapper.vm as any).agentCatalogLoaded).toBe(false)
+    expect(wrapper.find('[data-testid="pipeline-editor-create-agent-link"]').exists()).toBe(false)
+    wrapper.unmount()
+  })
+
+  it('withholds the create-agent link when the agents request rejects', async () => {
+    seedGraph()
+    apiGetMock.mockImplementation((url: string) => {
+      if (url.includes('/api/v1/agents')) {
+        return Promise.reject(new Error('network down'))
+      }
+      if (url.includes('/pipelines/{pipeline_id}/graph')) {
+        return Promise.resolve({ data: unboundGraph(), error: undefined })
+      }
+      if (url.includes('/snapshots')) {
+        return Promise.resolve({ data: { items: [] }, error: undefined })
+      }
+      if (url.includes('/pipelines/{pipeline_id}')) {
+        return Promise.resolve({ data: { id: 'test-pipeline-id', name: 'Test Pipeline' }, error: undefined })
+      }
+      return Promise.resolve({ data: { items: [] }, error: undefined })
+    })
+    const wrapper = await mountAndSelectUnbound()
+
+    expect((wrapper.vm as any).agentCatalogLoaded).toBe(false)
+    expect(wrapper.find('[data-testid="pipeline-editor-create-agent-link"]').exists()).toBe(false)
     wrapper.unmount()
   })
 })

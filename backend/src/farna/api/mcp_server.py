@@ -2587,6 +2587,12 @@ def _serialize_edges(edges: list[Any]) -> list[dict[str, Any]]:
             "source_node_id": str(e.source_node_id),
             "target_node_id": str(e.target_node_id),
             "edge_type": e.edge_type,
+            "condition_expression": getattr(e, "condition_expression", None),
+            "hitl_review_config": getattr(e, "hitl_review_config", None),
+            "retry": getattr(e, "retry", None),
+            "on_failure_target": getattr(e, "on_failure_target", None),
+            "source_port": getattr(e, "source_port", "out"),
+            "target_port": getattr(e, "target_port", "in"),
         }
         for e in edges
     ]

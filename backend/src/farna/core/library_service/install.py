@@ -26,12 +26,14 @@ Runnability is computed on read (pure function, not stored) — see
 
 from __future__ import annotations
 
+import copy
 import hashlib
 import json
 import logging
 import uuid
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from sqlalchemy import inspect as sa_inspect
@@ -41,21 +43,24 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from farna.core.connector_refs import connector_ref_type_id
 from farna.core.library_service import get_primitive, get_primitive_by_slug
 from farna.core.library_service._seed_data import BUILTIN_ORG_ID
-from farna.core.workflow_import_export import BUNDLE_FORMAT_VERSION, materialize_import
+from farna.core.workflow_import_export import BUNDLE_FORMAT_VERSION, materialize_import, resolve_connector_type
 from farna.db.models.agent import Agent
 from farna.db.models.collection_install import CollectionInstall, CollectionInstallEntity
 from farna.db.models.library_primitive import LibraryPrimitive
 from farna.db.models.organisation import Organisation
 from farna.db.models.schema import Schema, SchemaVersion
+from farna.db.models.trigger import Trigger
 from farna.db.rls import set_rls_org
 
 __all__ = [
     "LibraryItemInstallResult",
     "agent_entity_fingerprint",
+    "collect_trigger_declarations",
     "compute_entity_fingerprint",
     "install_collection",
     "install_library_item",
     "snapshot_entity_fingerprints",
+    "template_declares_triggers",
 ]
 
 logger = logging.getLogger(__name__)
@@ -82,6 +87,658 @@ _VISIBLE_EVERYWHERE_SOURCES = frozenset({"farna_control"})
 # ``workflow`` content is ``{nodes: [{id, agent}], edges: [], entry}`` — the
 # shape the in-code built-ins (e.g. "Simplest Workflow") still use.
 _INSTALLABLE_PRIMITIVE_TYPES: tuple[str, ...] = ("library_collection", "pipeline_template", "workflow")
+
+# Live graph-node fields a library template may declare that template
+# materialisation copies VERBATIM onto the installed pipeline node.
+#
+# Three live fields are synthesised/remapped rather than copied: ``id`` and
+# ``output_schema_id`` are regenerated per install, and ``agent_id`` is bound
+# from the template's ``agent_index`` (a template binds agents by position,
+# never by an instance-scoped id). ``policy_gate`` IS carried into the bundle so
+# the shared import engine strips it with its recorded warning (FAR-1666: evals
+# and gates are not cloned). Adding a field to the live graph model means adding
+# it here — the coverage guard test
+# (tests/unit/core/library_service/test_install_coverage.py) fails otherwise.
+TEMPLATE_GRAPH_NODE_FIELDS: frozenset[str] = frozenset(
+    {
+        "node_type",
+        "position",
+        "connector_binding",
+        "input_schema_pin",
+        "output_schema_pin",
+        "output_schema_json",
+        # A template may declare a node-level INPUT contract. The import engine
+        # reads a node's ``input_schema_json`` from the installed
+        # ``graph_nodes_json`` (the classifier's ``changed_paths`` requirement is
+        # carried here, because an embedded agent's dict ``input_schema`` is not
+        # persisted), so it must be copied verbatim like ``output_schema_json``.
+        "input_schema_json",
+        "capability_scope",
+        "label",
+        "role",
+        "autonomy_recommendation",
+        "idempotent",
+        "composite_ref",
+        "composite_parameter_values",
+        "composite_input_mapping",
+        "composite_output_mapping",
+        "parameter_set_id",
+        "parameter_overrides",
+        "template_id",
+        "mode",
+        "agent_commands",
+        "commands_concatenation_string",
+        "agent_prompt",
+        "script_command",
+        "model_class",
+        "egress_policy",
+        "egress_allowlist",
+        "resource_limits",
+        "read_only",
+        "git_credentials",
+        "wallclock_budget_seconds",
+        "delivery_sentinel",
+        "single_pr_per_run",
+        "env_vars",
+        "context_files",
+        "timeout_seconds",
+        "schema_profile",
+        "description",
+        "stall_timeout_seconds",
+        "enable_heartbeat",
+        "watch_log_path",
+        "stdout_percentage_delta",
+        "watch_globs",
+        "router_config",
+        "hitl_config",
+        # Kept in the bundle so materialize_import strips it with its existing
+        # FAR-1666 warning/audit semantics; template install must not drop the
+        # declaration silently before the shared importer sees it.
+        "policy_gate",
+        "fan_out",
+        "collect",
+        "aggregate",
+        "join_partial_policy",
+        "inputs",
+        "outputs",
+        "stdout_retention_mode",
+        "stdout_max_bytes",
+        "workspace_inputs",
+        "await_completion",
+        "wait_timeout",
+    }
+)
+
+# Live graph-edge fields copied verbatim onto the installed pipeline edge.
+TEMPLATE_GRAPH_EDGE_FIELDS: frozenset[str] = frozenset(
+    {
+        "edge_type",
+        "condition_expression",
+        "hitl_review_config",
+        "retry",
+        "on_failure_target",
+        "source_port",
+        "target_port",
+    }
+)
+
+# Trigger types a library entry may ship. This is the SAME closed vocabulary the
+# ``ck_triggers_type`` DB CHECK enforces; a declaration naming anything else is
+# refused before any write so an install can never smuggle an unpersistable row.
+_KNOWN_TRIGGER_TYPES: frozenset[str] = frozenset(
+    {"manual", "webhook", "cron", "polling", "agent_signal", "ongoing", "slack_app_mention"},
+)
+
+# Guidance for routes that build a pipeline DIRECTLY from a template, bypassing
+# the library INSTALL path (which now materialises declared triggers). Those
+# routes create no Trigger rows, so a declared trigger would be silently lost;
+# they refuse instead, pointing the operator at the install path.
+TRIGGERS_UNSUPPORTED_MESSAGE = "this path does not create triggers; install the template from the library (which materialises its triggers) instead"
+
+
+def copy_template_node_fields(node: dict[str, Any]) -> dict[str, Any]:
+    """Return the live graph-node fields a template node declares, verbatim.
+
+    Identity and schema references are omitted (the caller sets them). A
+    ``policy_gate`` block is carried so the shared import engine strips it with
+    its own warning/audit (FAR-1666). A new live graph field must be added to
+    :data:`TEMPLATE_GRAPH_NODE_FIELDS`, or the coverage guard test fails.
+    """
+    return {key: copy.deepcopy(value) for key, value in node.items() if key in TEMPLATE_GRAPH_NODE_FIELDS}
+
+
+def copy_template_edge_fields(edge: dict[str, Any]) -> dict[str, Any]:
+    """Return the live graph-edge fields a template edge declares, verbatim."""
+    return {key: copy.deepcopy(value) for key, value in edge.items() if key in TEMPLATE_GRAPH_EDGE_FIELDS}
+
+
+def remap_template_node_references(node: dict[str, Any], node_id_map: dict[str, str]) -> None:
+    """Remap node-id references inside a copied node's Router/HITL config.
+
+    A template names *other* nodes inside its nested config: a Router rule's
+    ``target``/``target_port`` and a HITL config's ``reject_target``/
+    ``correction_target`` are node ids. Materialisation regenerates every node
+    id, so a verbatim copy would leave those references dangling at the
+    template's pre-remap ids — and the pipeline engine uses them directly as
+    LangGraph node names (``make_router_node_fn`` / HITL kick-back), so a
+    dangling id routes to a nonexistent node.
+
+    ``node`` is mutated in place. Values that are not a known template node id
+    are left unchanged, exactly as edge endpoints are. Non-dict/non-list config
+    shapes are left untouched rather than guessed at.
+    """
+    router_config = node.get("router_config")
+    if isinstance(router_config, dict):
+        rules = router_config.get("rules")
+        if isinstance(rules, list):
+            for rule in rules:
+                if not isinstance(rule, dict):
+                    continue
+                for key in ("target", "target_port"):
+                    reference = rule.get(key)
+                    if isinstance(reference, str) and reference in node_id_map:
+                        rule[key] = node_id_map[reference]
+    hitl_config = node.get("hitl_config")
+    if isinstance(hitl_config, dict):
+        for key in ("reject_target", "correction_target"):
+            reference = hitl_config.get(key)
+            if isinstance(reference, str) and reference in node_id_map:
+                hitl_config[key] = node_id_map[reference]
+
+
+def template_declares_triggers(content: dict[str, Any]) -> bool:
+    """True when a template/workflow declares any non-empty trigger configuration.
+
+    A library entry MAY ship triggers (FAR-2931): the install path materialises
+    them against the installed pipeline. This predicate is the detector used to
+    find and collect those declarations (see :func:`collect_trigger_declarations`).
+    Any truthy value counts — a malformed declaration is still detected here and
+    then refused by the collector, never dropped quietly.
+
+    Checked on the content itself AND on the containers a ``workflow`` nests a
+    graph under: a workflow whose content is an export bundle carries its
+    triggers under ``content["bundle"]`` (and an inner ``pipeline`` section), so
+    a top-level-only check would miss those.
+    """
+    if not isinstance(content, dict):
+        return False
+    if content.get("triggers"):
+        return True
+    for key in _TRIGGER_CONTAINER_KEYS:
+        nested = content.get(key)
+        if isinstance(nested, dict) and template_declares_triggers(nested):
+            return True
+    return False
+
+
+# The content keys a ``workflow`` nests its exported graph under (a v1 export
+# bundle is ``{"bundle": {"pipeline": {...}, ...}}``). A trigger declaration
+# inside either is the same declaration as a top-level one.
+_TRIGGER_CONTAINER_KEYS: tuple[str, ...] = ("bundle", "pipeline")
+
+
+def _trigger_declarations_in_value(value: Any, *, owner: str) -> list[dict[str, Any]]:
+    """Return a trigger declaration list, refusing a malformed shape loudly.
+
+    A present-but-non-list ``triggers`` value (for example a bare dict) is a
+    malformed declaration: it must refuse the install rather than being silently
+    ignored, so an entry cannot ship a trigger that never materialises.
+    """
+    if not value:
+        return []
+    if not isinstance(value, list) or not all(isinstance(decl, dict) for decl in value):
+        raise CollectionInstallError(f"'{owner}' declares triggers in a malformed shape; 'triggers' must be a list of trigger declaration objects")
+    return list(value)
+
+
+def collect_trigger_declarations(content: dict[str, Any] | None, *, owner: str) -> list[dict[str, Any]]:
+    """Collect the portable trigger declarations a primitive's content carries.
+
+    A declaration may sit at the top level, or inside a workflow export bundle
+    (``content["bundle"]["triggers"]`` / ``content["bundle"]["pipeline"]["triggers"]``).
+    Declarations are returned in document order; a malformed container refuses
+    the install (see :func:`_trigger_declarations_in_value`).
+    """
+    if not isinstance(content, dict):
+        return []
+    declarations: list[dict[str, Any]] = _trigger_declarations_in_value(content.get("triggers"), owner=owner)
+    bundle = content.get("bundle")
+    if isinstance(bundle, dict):
+        declarations.extend(_trigger_declarations_in_value(bundle.get("triggers"), owner=owner))
+        pipeline = bundle.get("pipeline")
+        if isinstance(pipeline, dict):
+            declarations.extend(_trigger_declarations_in_value(pipeline.get("triggers"), owner=owner))
+    return declarations
+
+
+def _validate_cron_expression(expression: str, *, name: str, timezone: str | None = None) -> None:
+    """Refuse a cron trigger whose expression OR timezone is invalid.
+
+    Reuse ``cron_helpers.validate_cron_expression`` — the SAME validator the
+    REST/MCP write path uses — instead of re-implementing the check with
+    ``croniter.is_valid`` alone. The bare ``croniter`` check drops the timezone
+    validation, so an invalid ``cron_timezone`` used to pass this pre-write gate
+    and then raise ``ZoneInfoNotFoundError`` during ``_materialise_bundle_triggers``
+    (after ``materialize_import``), breaking the refuse-before-any-write
+    guarantee. The shared validator refuses both up front.
+    """
+    from farna.core.cron_helpers import validate_cron_expression
+
+    error = validate_cron_expression(expression, timezone or "UTC")
+    if error is not None:
+        raise CollectionInstallError(f"trigger '{name}' declares an invalid cron_expression or cron_timezone: {error}")
+
+
+def _optional_str(value: Any) -> str | None:
+    """Return *value* when it is a string, else ``None``."""
+    return value if isinstance(value, str) else None
+
+
+# The pipeline ``materialize_import`` creates for an install is org-visible with
+# no team, and ``create_pipeline`` applies the pipeline model's default
+# ``max_concurrent_runs`` (5). An ongoing trigger's target is validated against
+# that cap exactly as the REST/MCP create path validates it against the live
+# pipeline's cap.
+_INSTALLED_PIPELINE_MAX_CONCURRENT_RUNS = 5
+
+
+def _validate_trigger_schedule(*, trigger_type: str, cron_expression: Any, cron_timezone: Any, owner: str, name: str) -> None:
+    """Refuse a cron trigger with no valid expression or timezone.
+
+    The ongoing schedule rules (positive spend limit, target within 1..20 and
+    under the pipeline cap) are NOT re-written here — they are validated by the
+    shared :func:`farna.core.trigger_validation.validate_ongoing_config` in
+    :func:`_normalise_trigger_declaration`, so the install path cannot drift
+    from the REST/MCP write path. Split out of
+    :func:`_normalise_trigger_declaration` to keep that function's cognitive
+    complexity within the SonarQube limit.
+    """
+    if trigger_type == "cron":
+        if not isinstance(cron_expression, str) or not cron_expression.strip():
+            raise CollectionInstallError(f"cron trigger '{name}' of '{owner}' must declare a cron_expression")
+        _validate_cron_expression(cron_expression, name=name, timezone=_optional_str(cron_timezone))
+
+
+def _normalise_trigger_declaration(declaration: dict[str, Any], *, owner: str, seen_names: set[str]) -> dict[str, Any]:
+    """Validate one portable declaration and return keyword args for ``Trigger``.
+
+    Refuses — never silently drops — a declaration that cannot be materialised:
+    a missing/duplicate name, an unknown trigger type, a non-boolean ``active``,
+    an invalid cron expression, or an ongoing trigger without a positive daily
+    spend limit. ``seen_names`` is mutated so a bundle cannot ship two triggers
+    that would collide on the ``(pipeline, name)`` unique index.
+    """
+    name = str(declaration.get("name") or "").strip()
+    if not name:
+        raise CollectionInstallError(f"'{owner}' declares a trigger with no name")
+    if name in seen_names:
+        raise CollectionInstallError(f"'{owner}' declares more than one trigger named '{name}'")
+    seen_names.add(name)
+
+    trigger_type = str(declaration.get("trigger_type") or "").strip()
+    if trigger_type not in _KNOWN_TRIGGER_TYPES:
+        allowed = ", ".join(sorted(_KNOWN_TRIGGER_TYPES))
+        raise CollectionInstallError(f"trigger '{name}' of '{owner}' has unknown trigger_type '{trigger_type}'; accepted types: {allowed}")
+
+    active = declaration.get("active", True)
+    if not isinstance(active, bool):
+        raise CollectionInstallError(f"trigger '{name}' of '{owner}' declares a non-boolean 'active' value")
+
+    max_concurrent_runs = declaration.get("max_concurrent_runs", 1)
+    if isinstance(max_concurrent_runs, bool) or not isinstance(max_concurrent_runs, int) or max_concurrent_runs <= 0:
+        raise CollectionInstallError(f"trigger '{name}' of '{owner}' declares a non-positive-integer 'max_concurrent_runs'")
+
+    config_json = declaration.get("config_json") or {}
+    if not isinstance(config_json, dict):
+        raise CollectionInstallError(f"trigger '{name}' of '{owner}' declares a non-object 'config_json'")
+    _reject_trigger_config_secrets(config_json, owner=owner, name=name)
+
+    cron_expression = declaration.get("cron_expression")
+    cron_timezone = declaration.get("cron_timezone")
+    daily_spend_limit = declaration.get("daily_spend_limit")
+    _validate_trigger_schedule(
+        trigger_type=trigger_type,
+        cron_expression=cron_expression,
+        cron_timezone=cron_timezone,
+        owner=owner,
+        name=name,
+    )
+
+    fields: dict[str, Any] = {
+        "name": name,
+        "trigger_type": trigger_type,
+        "active": active,
+        "max_concurrent_runs": max_concurrent_runs,
+        "config_json": config_json,
+        "cron_expression": _optional_str(cron_expression),
+        "cron_timezone": _optional_str(cron_timezone),
+        "daily_spend_limit": daily_spend_limit,
+    }
+    # Reuse the ONE ongoing-config validator the REST/MCP write paths use, so a
+    # spend limit that is absent, zero or negative, or an ongoing target outside
+    # 1..20 (or above the pipeline cap), is refused here with the same rule that
+    # would otherwise surface as an opaque DB CHECK ``IntegrityError``.
+    _validate_trigger_ongoing_config(fields, owner=owner, name=name)
+    return fields
+
+
+def _reject_trigger_config_secrets(config_json: dict[str, Any], *, owner: str, name: str) -> None:
+    """Refuse a declaration that ships a plaintext secret config field.
+
+    The install path has no caller-supplied Fernet write step, so unlike the
+    trigger create/update routes it must never persist ``hmac_secret`` /
+    ``signing_secret`` verbatim (that would store the secret in the clear). A
+    library entry cannot carry secrets: the operator sets them after install
+    through the trigger update path, which encrypts them at rest (FAR-1732).
+    """
+    from farna.core.secret_patterns import TRIGGER_CONFIG_SECRET_KEYS
+
+    present = sorted(set(config_json) & TRIGGER_CONFIG_SECRET_KEYS)
+    if present:
+        raise CollectionInstallError(f"trigger '{name}' of '{owner}' ships secret config field(s) {present} in plaintext; library entries cannot carry secrets — set them after install via the trigger update path, which encrypts them at rest")
+
+
+def _validate_trigger_config_keys(config_json: dict[str, Any], *, owner: str, name: str) -> None:
+    """Reuse the ONE write-time config-key gate instead of a hand-written duplicate."""
+    from fastapi import HTTPException
+
+    from farna.core.trigger_validation import validate_trigger_config_keys
+
+    try:
+        validate_trigger_config_keys(config_json)
+    except HTTPException as exc:
+        raise CollectionInstallError(f"trigger '{name}' of '{owner}' is invalid: {exc.detail}") from exc
+
+
+def _validate_trigger_ongoing_config(fields: dict[str, Any], *, owner: str, name: str) -> None:
+    """Reuse the shared ongoing validator instead of a hand-written duplicate.
+
+    ``validate_ongoing_config`` is the single source of truth the REST/MCP write
+    paths use: it rejects a spend limit that is absent / zero / negative,
+    ``max_concurrent_runs`` outside 1..20 and a target above the pipeline cap.
+    Its ``HTTPException(422)`` is translated to ``CollectionInstallError`` so the
+    install surfaces the same refusal rather than hitting the DB CHECK as an
+    opaque ``IntegrityError``.
+    """
+    from fastapi import HTTPException
+
+    from farna.core.trigger_validation import validate_ongoing_config
+
+    try:
+        validate_ongoing_config(
+            fields["trigger_type"],
+            max_concurrent_runs=fields["max_concurrent_runs"],
+            daily_spend_limit=fields["daily_spend_limit"],
+            config_json=fields["config_json"],
+            pipeline_max_concurrent_runs=_INSTALLED_PIPELINE_MAX_CONCURRENT_RUNS,
+        )
+    except HTTPException as exc:
+        raise CollectionInstallError(f"trigger '{name}' of '{owner}' is invalid: {exc.detail}") from exc
+
+
+def _validate_trigger_work_selector(config_json: dict[str, Any], *, owner: str, name: str) -> Any:
+    """Refuse a malformed ``work_selector`` block before any write; return it when present."""
+    from farna.core.trigger_engine.work_selector import WorkSelectorConfigError, parse_work_selector
+
+    try:
+        return parse_work_selector(config_json)
+    except WorkSelectorConfigError as exc:
+        raise CollectionInstallError(f"trigger '{name}' of '{owner}' has an invalid work_selector: {exc}") from exc
+
+
+async def _validate_trigger_connector_scope(
+    session: AsyncSession,
+    *,
+    org_id: uuid.UUID,
+    config_json: dict[str, Any],
+    selector: Any,
+    owner: str,
+    name: str,
+) -> None:
+    """Apply the connector team-scope gate to every connector the trigger names.
+
+    Reuses the core ``find_connector_team_mismatches`` read (the same one the
+    REST/MCP gates wrap) so a team-private connector is refused at install just
+    as it is at trigger create/update. Both the top-level
+    ``connector_instance_id`` and the nested ``work_selector.connector_instance_id``
+    are judged.
+    """
+    from farna.core.team_visibility import ConnectorBindingMissingError, connector_team_mismatch_detail, find_connector_team_mismatches
+
+    raw_ids: list[Any] = []
+    top_level = (config_json or {}).get("connector_instance_id")
+    if top_level:
+        raw_ids.append(top_level)
+    if selector is not None:
+        raw_ids.append(selector.connector_instance_id)
+    bindings: list[dict[str, Any]] = []
+    for raw in raw_ids:
+        try:
+            connector_id = uuid.UUID(str(raw))
+        except (TypeError, ValueError):
+            # A non-UUID can never resolve to a connector row, so it can never
+            # read one's credentials; the fire path's own parse fails loudly.
+            continue
+        bindings.append({"node_id": None, "connector_instance_id": str(connector_id)})
+    if not bindings:
+        return
+    try:
+        mismatches = await find_connector_team_mismatches(
+            session,
+            org_id,
+            pipeline_owner_team_id=None,
+            connector_bindings=bindings,
+        )
+    except ConnectorBindingMissingError as exc:
+        raise CollectionInstallError(f"trigger '{name}' of '{owner}' references a connector that cannot be team-validated: {exc}") from exc
+    if mismatches:
+        raise CollectionInstallError(f"trigger '{name}' of '{owner}': {connector_team_mismatch_detail(mismatches)}")
+
+
+async def _validate_trigger_declarations_pre_write(
+    session: AsyncSession,
+    *,
+    org_id: uuid.UUID,
+    declarations: list[dict[str, Any]],
+    owner: str,
+) -> None:
+    """Refuse an invalid trigger declaration BEFORE the install writes anything.
+
+    The earlier implementation validated only inside ``_materialise_bundle_triggers``
+    (after ``_persist_collection_row`` and ``materialize_import``), so an entry
+    with a bad trigger still wrote its collection row and pipeline before
+    failing. Running the full gate set here restores the refuse-before-any-write
+    property: structural/schedule normalisation, the config-key gate, the shared
+    ongoing validator, work-selector parsing and the connector team-scope gate.
+    """
+    if not declarations:
+        return
+    seen_names: set[str] = set()
+    for declaration in declarations:
+        fields = _normalise_trigger_declaration(declaration, owner=owner, seen_names=seen_names)
+        _validate_trigger_config_keys(fields["config_json"], owner=owner, name=fields["name"])
+        selector = _validate_trigger_work_selector(fields["config_json"], owner=owner, name=fields["name"])
+        await _validate_trigger_connector_scope(
+            session,
+            org_id=org_id,
+            config_json=fields["config_json"],
+            selector=selector,
+            owner=owner,
+            name=fields["name"],
+        )
+
+
+def _initial_next_fire_at(fields: Mapping[str, Any]) -> datetime | None:
+    """Compute the first due time for a materialised trigger (FAR-2931).
+
+    The cron and polling due scans select only rows with
+    ``next_fire_at IS NOT NULL`` (see ``cron_helpers._process_due_cron_scan`` /
+    ``_process_due_polling_scan``), so a materialised trigger that leaves it
+    NULL can never fire. This mirrors the REST/MCP create path exactly: a cron
+    trigger uses its expression, polling starts one interval out, ongoing fires
+    on the first tick, and every other type (webhook/manual/etc.) is not scanned
+    by time and leaves it NULL.
+    """
+    trigger_type = fields["trigger_type"]
+    if trigger_type == "cron":
+        expression = fields.get("cron_expression")
+        if not isinstance(expression, str) or not expression:
+            return None
+        from farna.core.cron_helpers import compute_next_fire
+
+        return compute_next_fire(expression, timezone=fields.get("cron_timezone") or "UTC")
+    if trigger_type == "polling":
+        raw_interval = (fields.get("config_json") or {}).get("poll_interval_seconds")
+        interval = raw_interval if isinstance(raw_interval, int) and not isinstance(raw_interval, bool) and raw_interval >= 1 else 60
+        return datetime.now(UTC) + timedelta(seconds=interval)
+    if trigger_type == "ongoing":
+        # A fresh ongoing trigger must fire on the first scheduler tick.
+        return datetime.now(UTC)
+    return None
+
+
+async def _materialise_bundle_triggers(
+    session: AsyncSession,
+    *,
+    org_id: uuid.UUID,
+    created_by: uuid.UUID,
+    pipeline_id: uuid.UUID,
+    declarations: list[dict[str, Any]],
+    owner: str,
+) -> list[dict[str, str]]:
+    """Create the ``Trigger`` rows a bundle declares, bound to the installed pipeline.
+
+    Returns the per-trigger tracking entries (``entity_type="trigger"``) so the
+    caller records them against the install exactly like schemas/agents/pipelines
+    — that record is what makes uninstall symmetric (it disables/deletes the
+    triggers this install wrote). A trigger ships inactive when its declaration
+    says ``active: false``.
+
+    Each trigger is given its initial ``next_fire_at`` (cron expression, polling
+    interval or ongoing now) so an installed ACTIVE trigger is actually due — the
+    due scans skip a NULL ``next_fire_at``.
+    """
+    entities: list[dict[str, str]] = []
+    seen_names: set[str] = set()
+    for declaration in declarations:
+        fields = _normalise_trigger_declaration(declaration, owner=owner, seen_names=seen_names)
+        trigger = Trigger(
+            id=uuid.uuid4(),
+            organisation_id=org_id,
+            pipeline_id=pipeline_id,
+            account_id=created_by,
+            next_fire_at=_initial_next_fire_at(fields),
+            **fields,
+        )
+        session.add(trigger)
+        entities.append({"entity_type": "trigger", "entity_id": str(trigger.id)})
+    if entities:
+        await session.flush()
+    return entities
+
+
+def connector_binding_type_id(binding: dict[str, Any]) -> str | None:
+    """The connector type a binding names, in portable or live form.
+
+    A library template stores the PORTABLE shape (``connector_type_id``, an
+    export-time type name such as ``github``); a live graph stores the
+    ``ConnectorBinding`` shape (``type``). Both are accepted so a template
+    written either way resolves, and the install always rewrites to the live
+    shape.
+    """
+    for key in ("connector_type_id", "type"):
+        value = binding.get(key)
+        if isinstance(value, str) and value:
+            return value
+    return None
+
+
+async def resolve_connector_types_for_nodes(
+    session: AsyncSession,
+    org_id: uuid.UUID,
+    nodes: list[dict[str, Any]],
+    *,
+    item_name: str,
+) -> dict[str, str]:
+    """Resolve every connector type a node set binds to an ACTIVE local instance.
+
+    A template's binding is written by its author in another organisation, so
+    its ``instance_id`` is meaningless here and its portable
+    ``connector_type_id`` is the only durable reference. Resolution reuses the
+    shared import resolver (:func:`resolve_connector_type`), which picks an
+    active instance of that type in ``org_id``, preferring an org-visibility
+    instance because every materialised pipeline here is org-owned
+    (``owner_team_id`` is None) and a newer team-private instance must not win
+    the pick and then fail the connector team gate.
+
+    Returns ``connector_type_id -> local instance id``. A type with no active
+    local instance — or a binding naming no type at all — is a loud
+    :class:`ConnectorBindingUnresolvedError` naming the node and the type: a
+    graph persisted with an unresolvable binding cannot be re-saved (the live
+    ``ConnectorBinding`` model rejects it) and the node would never resolve at
+    run time, so it must never be persisted.
+    """
+    instance_ids_by_type: dict[str, str] = {}
+    for node in nodes:
+        binding = node.get("connector_binding")
+        if not isinstance(binding, dict):
+            continue
+        node_name = node.get("label") or node.get("id") or "?"
+        connector_type_id = connector_binding_type_id(binding)
+        if connector_type_id is None:
+            raise ConnectorBindingUnresolvedError(f"Node '{node_name}' of '{item_name}' declares a connector binding with no connector type; add a 'connector_type_id' (or 'type') naming the connector to bind")
+        if connector_type_id in instance_ids_by_type:
+            continue
+        resolved = await resolve_connector_type(session, org_id, connector_type_id, prefer_org_visibility=True)
+        instance_id = resolved.get("instance_id")
+        if not instance_id:
+            raise ConnectorBindingUnresolvedError(f"Node '{node_name}' of '{item_name}' binds connector type '{connector_type_id}', which has no active connector instance in this organisation; create one before installing")
+        instance_ids_by_type[connector_type_id] = str(instance_id)
+    return instance_ids_by_type
+
+
+def apply_resolved_connector_bindings(
+    nodes: list[dict[str, Any]],
+    instance_ids_by_type: Mapping[str, str],
+) -> None:
+    """Rewrite each node's ``connector_binding`` to the live write shape.
+
+    The live model (``ConnectorBinding`` in ``farna.api.routes.pipelines``)
+    requires ``type`` and a LOCAL ``instance_id``; every other binding input
+    (``operation``, ``dispatch_action``, ``resource``, ``filters``, ``data``) is
+    preserved verbatim. The portable ``connector_type_id`` key is dropped so the
+    persisted graph round-trips through the live model unchanged.
+
+    A binding whose type is absent from ``instance_ids_by_type`` is left
+    untouched: the caller resolves first
+    (:func:`resolve_connector_types_for_nodes`), which refuses an unresolvable
+    type, so this pure helper never has to raise.
+    """
+    for node in nodes:
+        binding = node.get("connector_binding")
+        if not isinstance(binding, dict):
+            continue
+        connector_type_id = connector_binding_type_id(binding)
+        instance_id = instance_ids_by_type.get(connector_type_id) if connector_type_id else None
+        if instance_id is None:
+            continue
+        rewritten = {key: value for key, value in binding.items() if key != "connector_type_id"}
+        rewritten["type"] = connector_type_id
+        rewritten["instance_id"] = instance_id
+        node["connector_binding"] = rewritten
+
+
+async def materialise_connector_bindings(
+    session: AsyncSession,
+    org_id: uuid.UUID,
+    nodes: list[dict[str, Any]],
+    *,
+    item_name: str,
+) -> None:
+    """Resolve and rewrite every node's connector binding, in place (pre-write)."""
+    instance_ids_by_type = await resolve_connector_types_for_nodes(session, org_id, nodes, item_name=item_name)
+    apply_resolved_connector_bindings(nodes, instance_ids_by_type)
+
 
 # Library-primitive ``content_json["fields"]`` → JSON Schema type conversion.
 _FIELD_TYPE_MAP: dict[str, str] = {
@@ -214,6 +871,15 @@ class CollectionNotPublishedError(CollectionInstallError):
 
 class PinResolutionError(CollectionInstallError):
     """Raised when a manifest pin cannot be resolved to a visible primitive."""
+
+
+class ConnectorBindingUnresolvedError(CollectionInstallError):
+    """A template node pins a connector type with no active instance locally.
+
+    A subclass of :class:`CollectionInstallError` so every existing install-path
+    refusal handler already maps it (the REST routes add an explicit 422 arm for
+    it where they write a graph directly).
+    """
 
 
 @dataclass(frozen=True)
@@ -478,12 +1144,14 @@ def _build_bundle_from_pins(
     graph_nodes: list[dict[str, Any]] = []
     edges: list[dict[str, Any]] = []
     redacted_credentials: list[dict[str, Any]] = []
+    triggers: list[dict[str, Any]] = []
 
     schema_ids_by_slug = {p.slug: str(p.id) for p in resolved_pins if p.primitive_type == "schema"}
 
     for pin in resolved_pins:
         ptype = pin.primitive_type
         content = pin.content_json or {}
+        triggers.extend(collect_trigger_declarations(content, owner=pin.name))
         if ptype == "schema":
             schemas.append(_schema_bundle_entry(pin))
         elif ptype == "workflow":
@@ -516,6 +1184,7 @@ def _build_bundle_from_pins(
         schemas=schemas,
         edges=edges,
         redacted_credentials=redacted_credentials,
+        triggers=triggers,
     )
 
 
@@ -526,6 +1195,7 @@ def _assemble_bundle(
     schemas: list[dict[str, Any]],
     edges: list[dict[str, Any]],
     redacted_credentials: list[dict[str, Any]],
+    triggers: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     """Assemble the top-level bundle ``materialize_import`` consumes.
 
@@ -533,6 +1203,11 @@ def _assemble_bundle(
     legacy workflow shape): the pipeline defaults here are what an installed
     pipeline inherits, so a second builder emitting its own skeleton would let
     the two install paths drift apart.
+
+    ``triggers`` are carried on the bundle for :func:`_materialise_install`,
+    which pops them BEFORE calling ``materialize_import`` (the import engine
+    materialises pipelines/agents/schemas, never triggers) and creates the
+    ``Trigger`` rows against the freshly created pipeline.
     """
     return {
         "format_version": BUNDLE_FORMAT_VERSION,
@@ -553,6 +1228,7 @@ def _assemble_bundle(
         # Same top-level key the v1 importer reads off an export bundle — the
         # collection-install path runs through the identical warning mechanism.
         "redacted_credentials": redacted_credentials,
+        "triggers": list(triggers or []),
     }
 
 
@@ -642,6 +1318,7 @@ async def _build_bundle_from_legacy_workflow(
         schemas=schemas,
         edges=edges,
         redacted_credentials=[],
+        triggers=collect_trigger_declarations(content, owner=workflow.name),
     )
 
 
@@ -761,7 +1438,10 @@ def _append_pipeline_template_pin(
     export ids), the template's graph nodes reference them via
     ``agent_index`` → the export id (which ``materialize_import`` rewires),
     and the template's edges are emitted as real pipeline edges with their
-    HITL gate configs preserved.
+    live graph fields (HITL gate config, condition expression, ports) preserved.
+
+    Any triggers the template declares are collected separately at the pin
+    level (:func:`collect_trigger_declarations`) and materialised after import.
     """
     template_agents = content.get("agents", [])
     template_nodes = content.get("graph_nodes", [])
@@ -825,18 +1505,32 @@ def _template_node_entry(
     export_agent_ids: list[str],
     schema_ids_by_slug: dict[str, str],
 ) -> dict[str, Any]:
-    """Build one bundle graph node from a template graph node."""
-    new_node: dict[str, Any] = {
-        "id": node_id_map.get(node.get("id", ""), node.get("id", "")) or str(uuid.uuid4()),
-        "node_type": node.get("node_type", "agent"),
-        "position": node.get("position", {"x": 0, "y": 0}),
-        "label": node.get("label", ""),
-    }
+    """Build one bundle graph node from a template graph node.
+
+    Every live graph-node field the template declares is carried verbatim
+    (connector bindings, router/HITL config, sandbox fields, ...); identity and
+    schema references are synthesised/remapped, and ``policy_gate`` is left to
+    the import engine's deliberate strip.
+    """
+    new_node = copy_template_node_fields(node)
+    new_node["id"] = node_id_map.get(node.get("id", ""), node.get("id", "")) or str(uuid.uuid4())
+    # Router/HITL configs point at other nodes by id; those ids are regenerated
+    # above, so remap the references onto the freshly materialised node ids.
+    remap_template_node_references(new_node, node_id_map)
+    new_node.setdefault("node_type", "agent")
+    new_node.setdefault("position", {"x": 0, "y": 0})
+    new_node.setdefault("label", "")
     agent_index = node.get("agent_index")
-    if agent_index is not None and 0 <= agent_index < len(export_agent_ids):
+    if isinstance(agent_index, int) and not isinstance(agent_index, bool) and 0 <= agent_index < len(export_agent_ids):
         new_node["agent_id"] = export_agent_ids[agent_index]
-    if node.get("output_schema_id") and node["output_schema_id"] in schema_ids_by_slug:
-        new_node["output_schema_id"] = schema_ids_by_slug[node["output_schema_id"]]
+    # The template names its output schema by slug; only a slug the install
+    # actually materialised a schema for can be persisted. A raw slug is not a
+    # UUID and a foreign/org-absent id would make the graph unsavable, so an
+    # unmapped reference is omitted (exactly as it was before the live-field
+    # sweep) rather than copied through.
+    output_schema_id = node.get("output_schema_id")
+    if output_schema_id and output_schema_id in schema_ids_by_slug:
+        new_node["output_schema_id"] = schema_ids_by_slug[output_schema_id]
     return new_node
 
 
@@ -850,17 +1544,25 @@ def _append_template_edges(
 
 
 def _template_edge_entry(edge: dict[str, Any], node_id_map: dict[str, str]) -> dict[str, Any]:
-    """Build one bundle pipeline edge from a template edge."""
+    """Build one bundle pipeline edge from a template edge.
+
+    Carries every live graph-edge field the template declares (conditional
+    expression, HITL gate config, retry block, ports, compensation target) and
+    remaps the endpoints onto the freshly materialised node ids.
+    """
     source = edge.get("source_node_id", edge.get("source", ""))
     target = edge.get("target_node_id", edge.get("target", ""))
-    new_edge: dict[str, Any] = {
-        "id": str(uuid.uuid4()),
-        "source_node_id": node_id_map.get(source, source),
-        "target_node_id": node_id_map.get(target, target),
-        "edge_type": edge.get("edge_type", "normal"),
-    }
-    if edge.get("hitl_review_config"):
-        new_edge["hitl_review_config"] = edge["hitl_review_config"]
+    new_edge = copy_template_edge_fields(edge)
+    new_edge["id"] = str(uuid.uuid4())
+    new_edge["source_node_id"] = node_id_map.get(source, source)
+    new_edge["target_node_id"] = node_id_map.get(target, target)
+    new_edge.setdefault("edge_type", "normal")
+    # FAR-2927: the compensation target is a NODE reference, so it must be
+    # remapped onto the materialised node ids like the endpoints are. An
+    # unmapped value is a reference to a node outside the template, left as-is.
+    failure_target = new_edge.get("on_failure_target")
+    if isinstance(failure_target, str) and failure_target in node_id_map:
+        new_edge["on_failure_target"] = node_id_map[failure_target]
     return new_edge
 
 
@@ -1252,6 +1954,11 @@ async def _materialise_install(
     entity stamping, the entity child rows, the FAR-759 fingerprint snapshot
     and the connector checklist.
     """
+    # Triggers are materialised HERE (after ``materialize_import`` gives us the
+    # pipeline id), not by the import engine — pop them so the engine's bundle
+    # contract is unchanged.
+    trigger_declarations = bundle.pop("triggers", []) if isinstance(bundle, dict) else []
+
     install_id = uuid.uuid4()
 
     # Create the provenance row up front and flush it so the
@@ -1291,6 +1998,23 @@ async def _materialise_install(
     # Stamp collection_install_id on created entities
     entities = await _stamp_install_id(session, org_id, install_id, result)
 
+    # FAR-2931: create the triggers the entry declared, bound to the installed
+    # pipeline, and record them against this install (the record makes uninstall
+    # symmetric — it disables/deletes exactly these triggers).
+    trigger_ids: list[str] = []
+    pipeline_id_str = result.get("pipeline_id")
+    if trigger_declarations and pipeline_id_str:
+        trigger_entities = await _materialise_bundle_triggers(
+            session,
+            org_id=org_id,
+            created_by=created_by,
+            pipeline_id=uuid.UUID(str(pipeline_id_str)),
+            declarations=trigger_declarations,
+            owner=primitive.name,
+        )
+        entities = [*entities, *trigger_entities]
+        trigger_ids = [ent["entity_id"] for ent in trigger_entities]
+
     # Record entities in collection_install_entity
     _record_entities(session, install_id, entities)
 
@@ -1313,6 +2037,7 @@ async def _materialise_install(
         "schemas": result.get("schemas", {}),
         "agents": result.get("agents", {}),
         "pipeline_id": result.get("pipeline_id"),
+        "trigger_ids": trigger_ids,
         "warnings": warnings,
         # FAR-759 upgrade snapshot.
         "pins": [{"slug": p.slug, "version": p.version, "primitive_type": p.primitive_type} for p in resolved_pins],
@@ -1364,7 +2089,23 @@ async def install_collection(
     # 2. Resolve manifest pins
     resolved_pins = await _resolve_manifest_pins(session, org_id, collection)
 
-    # 2b. Persist ONLY the collection row when it comes from the in-code
+    # 3. Build the materialize_import bundle. A collection may declare triggers
+    # on its own content in addition to those on its pins; both are installed.
+    bundle = _build_bundle_from_pins(resolved_pins)
+    bundle["triggers"] = [*collect_trigger_declarations(collection.content_json or {}, owner=collection.name), *bundle["triggers"]]
+
+    # 4. Validate every declared trigger BEFORE any write. Building the bundle
+    # first lets the SAME declaration list the materialiser will use be checked;
+    # nothing has been persisted at this point, so an invalid declaration still
+    # refuses without leaving a collection row or pipeline behind.
+    await _validate_trigger_declarations_pre_write(
+        session,
+        org_id=org_id,
+        declarations=bundle["triggers"],
+        owner=collection.name,
+    )
+
+    # 5. Persist ONLY the collection row when it comes from the in-code
     # registry (built-in items). ``collection_install.collection_id``
     # references ``library_primitives``, so that one row must exist on disk;
     # pin rows are NEVER persisted — pin content is consumed in-memory by
@@ -1374,13 +2115,18 @@ async def install_collection(
     # row already existed under a different id).
     collection_row_id = await _persist_collection_row(session, org_id, collection)
 
-    # 3. Build the materialize_import bundle
-    bundle = _build_bundle_from_pins(resolved_pins)
-
-    # 4. Refuse if the collection is already installed in this organisation.
+    # 6. Refuse if the collection is already installed in this organisation.
     if await _find_live_install(session, org_id, collection_row_id) is not None:
         raise CollectionInstallError(f"Collection '{collection.name}' is already installed in this organisation")
 
+    # 7. Resolve every declared connector binding to a real, ACTIVE instance in
+    # THIS organisation before the write. A template's binding names a type, not
+    # a local instance, so persisting it verbatim would leave a graph the live
+    # write model rejects and a node that never resolves; an unresolvable type
+    # refuses the whole install, before any write.
+    await materialise_connector_bindings(session, org_id, bundle["pipeline"]["graph_nodes_json"], item_name=collection.name)
+
+    # 8. Materialise.
     return await _materialise_install(
         session,
         org_id=org_id,
@@ -1440,14 +2186,22 @@ async def install_library_item(
     if primitive.primitive_type == "library_collection" and primitive.status != "published":
         raise CollectionNotPublishedError(f"Collection '{primitive.name}' must be published before installing (current status: {primitive.status})")
 
-    # Persist the backing row (idempotent on the unique tuple) so the install
-    # FK always targets a row that exists on disk.
-    collection_row_id = await _persist_collection_row(session, org_id, primitive)
+    # A collection is judged on its resolved pins (a nested
+    # ``pipeline_template``/``workflow`` pin is where its triggers/agents/schemas
+    # live), so they are resolved here and reused below rather than twice.
+    if primitive.primitive_type == "library_collection":
+        resolved_pins = await _resolve_manifest_pins(session, org_id, primitive)
+    else:
+        resolved_pins = [primitive]
 
     # Key the idempotency/different-version check on the item's slug lineage,
     # not just this version's row id: a distinct version of the same primitive
     # lives in a different library_primitives row, so an id-only lookup would
     # miss it and install a second pipeline instead of the documented 422.
+    # Checked BEFORE the bundle is built: a repeat install must return without
+    # resolving the item's content (which may no longer resolve), and creates
+    # nothing. The lineage lookup reads the slug's rows directly, so it does
+    # not depend on ``_persist_collection_row`` having run first.
     existing = await _find_live_install_for_slug(session, org_id, primitive)
     if existing is not None:
         if existing.collection_version == primitive.version:
@@ -1455,18 +2209,38 @@ async def install_library_item(
         raise CollectionInstallError(f"'{primitive.name}' version {existing.collection_version or 'unknown'} is already installed; use the collection upgrade flow to install version {primitive.version}")
 
     if primitive.primitive_type == "library_collection":
-        resolved_pins = await _resolve_manifest_pins(session, org_id, primitive)
         bundle = _build_bundle_from_pins(resolved_pins)
+        # The collection's own content may declare triggers in addition to its pins.
+        bundle["triggers"] = [*collect_trigger_declarations(primitive.content_json or {}, owner=primitive.name), *bundle["triggers"]]
     elif primitive.primitive_type == "pipeline_template":
-        resolved_pins = [primitive]
         bundle = _build_bundle_from_pins([primitive])
     else:
-        resolved_pins = [primitive]
         bundle = await _build_bundle_from_legacy_workflow(session, org_id, primitive)
+
+    # Validate every declared trigger BEFORE any write: an invalid declaration
+    # must refuse before ``_persist_collection_row`` writes the backing row or
+    # ``materialize_import`` writes the pipeline/agents/schemas.
+    await _validate_trigger_declarations_pre_write(
+        session,
+        org_id=org_id,
+        declarations=bundle.get("triggers", []),
+        owner=primitive.name,
+    )
+
+    # Persist the backing row (idempotent on the unique tuple) so the install
+    # FK always targets a row that exists on disk.
+    collection_row_id = await _persist_collection_row(session, org_id, primitive)
 
     # A bundle with no graph nodes would install an unusable, empty pipeline —
     # refuse it before any write (MAJOR A).
     _reject_empty_pipeline_graph(bundle, primitive.name)
+
+    # Resolve every declared connector binding to a real, ACTIVE instance in
+    # THIS organisation before the write: a template's binding names a type
+    # (not a local instance), and persisting it verbatim leaves a graph the live
+    # write model rejects and a node that can never resolve. An unresolvable
+    # type refuses the whole install, before any write.
+    await materialise_connector_bindings(session, org_id, bundle["pipeline"]["graph_nodes_json"], item_name=primitive.name)
 
     # The pipeline the operator asked for: their name, and their description
     # when supplied, falling back to the primitive's own description (the

@@ -52,6 +52,15 @@ os.environ.setdefault("FARNA_CONTROL_ADMIN_PASSWORD", "test")
 os.environ.setdefault("FARNA_CONTROL_AUTH_RATE_LIMIT_ENABLED", "false")
 os.environ.setdefault("FARNA_CONTROL_CSRF_ENABLED", "false")
 os.environ.setdefault("FARNA_CONTROL_DEV_MODE", "true")
+# A default install mints an Ed25519 evidence signing key on first boot, so the
+# evidence-pack and verification-key routes are reachable without manual key
+# handling. The integration suite exercises those routes live (they are sampled
+# by the contract round-trip), so provide an ephemeral test key here — generated
+# per run, never a checked-in credential. A caller can still override it.
+if not os.environ.get("FARNA_CONTROL_EVIDENCE_SIGNING_KEY"):
+    from farna.core.crypto import generate_keypair
+
+    os.environ.setdefault("FARNA_CONTROL_EVIDENCE_SIGNING_KEY", generate_keypair()[0])
 
 BACKEND_ROOT = Path(__file__).parents[2]
 
@@ -329,6 +338,16 @@ def db_url(
     # auth.dependencies._verify_identity hits tables that don't exist there and
     # every API-backed integration test fails with a 503.
     session_monkeypatch.setenv("DATABASE_URL", url)
+    # Force the backend knob back to Postgres too. tests/bdd/conftest.py sets
+    # FARNA_CONTROL_DB=sqlite (and ALLOW_SQLITE=1) at IMPORT time, so when a
+    # single pytest process collects a BDD step module alongside an integration
+    # module (the strict-transport policy runs exactly that mix), the knob stays
+    # "sqlite" for the whole session. Settings._apply_sqlite_mode then rewrites
+    # the Postgres DATABASE_URL back to sqlite, and the live-role re-read in
+    # auth.dependencies._verify_identity queries a SQLite file with no
+    # "accounts" table -> 503. Pin the knob here, next to the URL it must agree
+    # with, so the testcontainer wins regardless of collection order.
+    session_monkeypatch.setenv("FARNA_CONTROL_DB", "postgres")
     # Point the system (BYPASSRLS) engine at the same migrated testcontainer.
     # Without FARNA_CONTROL_SYSTEM_DATABASE_URL set, the process-global system engine
     # falls back to the scoped app role and system_engine_is_fallback() becomes

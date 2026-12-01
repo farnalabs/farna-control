@@ -15,7 +15,7 @@ bdd:
 depends-on:
   - feat-evals
   - feat-runs
-status: partial
+status: covered
 ---
 
 # Feedback Inbox
@@ -37,7 +37,7 @@ also reachable), feed a review inbox and an eval
       <!-- behaviour: feedback-01 | tests: backend/tests/unit/api/test_feedback_endpoint.py -->
 - [x] `GET /feedback` returns a paginated (page/page_size) list filterable by status;
       `GET /feedback/{record_id}` returns a single record (404 when missing)
-      <!-- behaviour: feedback-02 | tests: none -->
+      <!-- behaviour: feedback-02 | tests: backend/tests/unit/api/test_feedback_endpoint.py::test_returns_paginated_list, backend/tests/unit/api/test_feedback_endpoint.py::test_filters_by_status, backend/tests/unit/api/test_feedback_endpoint.py::test_exposes_has_more_false_on_last_page -->
 - [x] Status updates enforce the transition machine (`VALID_STATUS_TRANSITIONS`:
       `pending`/`routing`/`correcting` → `resolved` or `dismissed`, plus
       `routing`/`correcting` → `escalated`), an unknown status value is 422 and an
@@ -46,19 +46,19 @@ also reachable), feed a review inbox and an eval
       audit event (the PATCH route also carries the coarse
       `feedback_status_updated` audited dependency); audit failure does not block
       the update
-      <!-- behaviour: feedback-03 | tests: none -->
+      <!-- behaviour: feedback-03 | tests: backend/tests/unit/api/test_feedback_endpoint.py::test_updates_status, backend/tests/unit/api/test_feedback_endpoint.py::test_returns_409_on_invalid_transition, backend/tests/unit/api/test_feedback_endpoint.py::test_rejects_invalid_status, backend/tests/unit/api/test_feedback_endpoint.py::test_emits_status_changed_audit, backend/tests/unit/api/test_feedback_endpoint.py::test_status_audit_failure_does_not_block_update -->
 - [x] `GET /feedback/inbox` returns the paginated review queue filterable by type and
       status, with date-range filtering; `GET /feedback/inbox/{record_id}` and
       `POST /feedback/inbox/{record_id}/review` expose and advance the review workflow
-      <!-- behaviour: feedback-04 | tests: none -->
+      <!-- behaviour: feedback-04 | tests: backend/tests/unit/api/test_feedback_endpoint.py::test_returns_paginated_inbox, backend/tests/unit/api/test_feedback_endpoint.py::test_filters_by_type_and_status, backend/tests/unit/api/test_feedback_endpoint.py::test_filters_by_date_range, backend/tests/unit/api/test_feedback_endpoint.py::test_marks_as_reviewed, backend/tests/unit/api/test_feedback_endpoint.py::test_dismisses_feedback, backend/tests/unit/api/test_feedback_endpoint.py::test_review_with_annotation -->
 - [x] `POST /feedback/{record_id}/detect-gap` runs eval-gap detection over the feedback
       record, producing an eval proposal (`FeedbackManager.detect_eval_gap`), and
       round-trips ORM eval definitions through the endpoint
-      <!-- behaviour: feedback-05 | tests: none -->
+      <!-- behaviour: feedback-05 | tests: backend/tests/unit/api/test_feedback_endpoint.py::test_detects_eval_gap, backend/tests/unit/api/test_feedback_endpoint.py::test_round_trips_orm_eval_definitions_through_endpoint, backend/tests/unit/api/test_feedback_endpoint.py::test_returns_empty_when_no_run_id -->
 - [x] Proposals: `GET /feedback/proposals` lists the eval proposals queue and
       `POST /feedback/proposals/{record_id}/publish` promotes a proposal to a live eval
       definition (PRD §8.20 "Eval suite growth #3")
-      <!-- behaviour: feedback-06 | tests: none -->
+      <!-- behaviour: feedback-06 | tests: backend/tests/unit/api/test_feedback_endpoint.py::test_returns_proposals, backend/tests/unit/api/test_feedback_endpoint.py::test_returns_empty_when_no_proposals, backend/tests/unit/api/test_feedback_endpoint.py::test_publishes_proposal_with_explicit_node_id, backend/tests/unit/api/test_feedback_endpoint.py::test_publish_transitions_record_to_resolved, backend/tests/unit/api/test_feedback_endpoint.py::test_publish_requires_eval_gap_record, backend/tests/unit/api/test_feedback_endpoint.py::test_publish_rejects_non_pending_status -->
 - [x] Feedback records are org-scoped (every route sets the RLS context and the
       manager's queries carry an explicit `organisation_id` predicate), validators
       reject malformed inputs, and the state machine rejects out-of-order
@@ -75,6 +75,13 @@ also reachable), feed a review inbox and an eval
 
 ## QA History
 
+- 2026-11-30: **Improve Architecture product-map walk** - bound the five API
+  behaviours (`feedback-02` to `feedback-06`) that were ticked with `tests: none`
+  to their existing proving tests in `test_feedback_endpoint.py` (list/get
+  pagination and filtering, the status-transition machine and its audit events,
+  the inbox review workflow with type/status/date filters, eval-gap detection,
+  and the proposals list/publish flow). The entry's derived status is now
+  `covered`; no product behaviour changed.
 - 2026-10-10: **product-map review pass** - reconciled the tracker with the
   shipped code: corrected the status-machine description (added `escalated`),
   fixed the audit-event name (`feedback.status_changed`, not the nonexistent

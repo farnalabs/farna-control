@@ -1,7 +1,7 @@
 name: "Merge train: validate"
 
-# Reusable FULL validation of a combined branch, for the merge train
-# (merge-queue.yml `train` path, behind the MERGE_TRAIN_ENABLED repo variable).
+# Reusable FULL validation of a combined branch for the merge train
+# (merge-queue.yml's `validate` job).
 #
 # Why this is a separate reusable workflow, not a step
 # ----------------------------------------------------
@@ -15,10 +15,10 @@ name: "Merge train: validate"
 # a caller-supplied ref, re-expressed as INDEPENDENT PARALLEL jobs so a pass
 # costs the SLOWEST gate, not the sum (the old single-job combined validation is
 # ~34 min). Provenance:
-#   backend-unit      ci.yml backend-test (unit suite). Unsharded with a retry:
-#                     the train runs once per pass, and ci.yml records standard-2
-#                     runner terminations on this suite at ~14 min with zero
-#                     failing tests, so a retry replaces the sharding ci.yml uses.
+#   backend-unit      ci.yml backend-test (unit suite), split into four
+#                     deterministic shards with a retry. The unsharded train job
+#                     exceeded its 60-minute budget on every train run (FAR-2915),
+#                     so four parallel shards keep each validation within budget.
 #   backend-non-unit  ci.yml backend-non-unit (architecture scan + FAR-2699
 #                     ratchet, connector contracts, self-contained BDD modules).
 #   integration       deploy.yml's sharding pattern (4 shards; auth IdP files in
@@ -49,10 +49,16 @@ name: "Merge train: validate"
 #                     so it runs HERE, once per train, against the composed
 #                     branch (path-filtered internally against base_ref). Do not
 #                     let backend/tests/docker/** go unrun before merge.
-#   sonar             former ci.yml sonarcloud-scan (coverage import).
-#   sonar-new-issues  former ci.yml sonar-new-issues-gate (PR-scoped; retired from
-#                     the PR tier - the train passes no PR number so it reports a
-#                     notice - see the job note).
+#   sonar             SonarCloud scan WITH coverage import and the new-code
+#                     quality gate, on the composed tree. Needs BOTH `coverage`
+#                     (backend coverage.xml) and `frontend` (frontend-coverage
+#                     lcov); a missing frontend artifact now fails this job fast
+#                     and loudly (FAR-2949).
+#   sonar-new-issues  PR-scoped BUG/VULNERABILITY + BLOCKER/CRITICAL CODE_SMELL
+#                     count gate for a MANUAL dispatch that passes a PR number;
+#                     the train passes none, so it reports a notice. The PR tier
+#                     now runs the attributable version of this gate on the PR
+#                     itself (ci.yml `sonarcloud`, FAR-2949) - see the job note.
 #   coverage          ci.yml backend-coverage thresholds + coverage-gate
 #                     (diff-cover changed lines).
 #   bdd               bdd.yml's backend pytest-bdd suite against a live app
@@ -164,15 +170,38 @@ permissions:
 
 jobs:
   backend-unit:
-    # The whole unit suite on one runner (unsharded) with a retry. Runner size is
-    # standard-2; ci.yml's own comment records standard-2 terminations on this
-    # suite at ~14 min with zero failing tests, so retry the process.
+    # The unit suite, split into four deterministic shards. It used to run
+    # unsharded on one runner with a retry, and `timeout-minutes: 60` fired on
+    # EVERY train run (FAR-2915: five consecutive runs show this job cancelled
+    # after exactly 60 minutes), so the train never validated at all. Four
+    # concurrent shards put each within budget.
+    #
+    # Partition: the sorted unit test-file list is dealt by line number (file k
+    # -> shard (k % 4) + 1), so every file runs in exactly one shard and the
+    # split is reproducible across runners. Each shard keeps `tests/unit/` as
+    # its pytest root and passes `--ignore` for the files the other shards own -
+    # the convention .github/scripts/coverage-thresholds.sh already uses. The
+    # root matters: it keeps the command naming the gated suite, so
+    # tests/architecture/test_unit_unraisable_warning_gate.py can still see it
+    # and require the PytestUnraisableExceptionWarning escalation (a computed
+    # file list names no suite path and would slip past that scan), and a new
+    # test module is collected by whichever shard owns it instead of vanishing.
+    # Measured cost of the ignore list: ~1,230 file arguments per shard. They
+    # are read from shard-ignores.txt into an array, so nothing is re-parsed and
+    # no single argument or environment string grows with the suite.
+    #
+    # A shard whose assigned set is EMPTY fails loudly rather than reporting a
+    # green run over zero files.
     #
     # --cov-fail-under=0: NO threshold here. The whole-suite + per-module floors
-    # fire once, in the `coverage` job, against the report this job uploads.
-    name: "Validation: backend unit (unsharded)"
+    # fire once, in the `coverage` job, against the report these shards upload.
+    name: "Validation: backend unit (shard ${{ matrix.shard }}/4)"
     runs-on: ubicloud-standard-2
-    timeout-minutes: 60
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4]
     permissions:
       contents: read
     defaults:
@@ -188,31 +217,68 @@ jobs:
           python-version: "3.12"
           enable-cache: true
       - run: bash ../scripts/uv_sync_with_retry.sh --frozen  # NOSONAR githubactions:S8541: the lockfile pins source-archive deps (pytest-bdd, ibm-cos-sdk); --frozen pins exact revisions so builds are deterministic.
-      - name: Run unit tests (unsharded, retried)
+      - name: Select this shard's test files
         shell: bash
         env:
-          # The shard file name `coverage combine` reads, matching ci.yml's
-          # shard convention so the coverage job combines it the same way.
-          COVERAGE_FILE: .coverage.unit-1
+          SHARD: ${{ matrix.shard }}
+        run: |
+          set -euo pipefail
+          TOTAL_SHARDS=4
+          LIST=$(mktemp)
+          trap 'rm -f "$LIST"' EXIT
+          # Exhaustive, depth-independent selection: a `tests/unit/**/test_*.py`
+          # git pathspec requires a `/test_` component, so it silently drops the
+          # ~95 test modules sitting directly in tests/unit/. Enumerate the
+          # whole tree and match the module name instead; the count is asserted
+          # against the tree itself so the selector can never quietly shrink.
+          git ls-files -- 'tests/unit/' \
+            | grep -E '(^|/)test_[^/]*\.py$' \
+            | LC_ALL=C sort > "$LIST"
+          ON_DISK=$(find tests/unit -type f -name 'test_*.py' | wc -l)
+          LISTED=$(wc -l < "$LIST")
+          if [ "$LISTED" -ne "$ON_DISK" ]; then
+            echo "::error::the unit test-file selection lists ${LISTED} file(s) but ${ON_DISK} exist on disk - the shard partition would silently skip tests."
+            exit 1
+          fi
+          awk -v s="$SHARD" -v n="$TOTAL_SHARDS" 'NR % n == s - 1' "$LIST" > shard-files.txt
+          awk -v s="$SHARD" -v n="$TOTAL_SHARDS" 'NR % n != s - 1' "$LIST" > shard-ignores.txt
+          SELECTED=$(wc -l < shard-files.txt)
+          echo "Unit shard ${SHARD}/${TOTAL_SHARDS}: ${SELECTED} test file(s) assigned, $(wc -l < shard-ignores.txt) owned by other shards."
+          cat shard-files.txt
+          if [ "$SELECTED" -eq 0 ]; then
+            echo "::error::Unit shard ${SHARD}/${TOTAL_SHARDS} selected no test files - the partition is broken, so this shard must not report success."
+            exit 1
+          fi
+      - name: Run unit tests (sharded, retried)
+        shell: bash
+        env:
+          # One data file per shard: the `coverage` job downloads
+          # `coverage-shard-*` and `coverage combine` folds the four together.
+          COVERAGE_FILE: .coverage.unit-${{ matrix.shard }}
           DATABASE_URL: "postgresql+asyncpg://unused:${{ secrets.POSTGRES_PASSWORD || 'unused' }}@localhost/unused"
         run: |
           MAX_ATTEMPTS=2
           BACKOFF_SECONDS=30
+          IGNORE_ARGS=()
+          while IFS= read -r other_shard_file; do
+            IGNORE_ARGS+=("--ignore=${other_shard_file}")
+          done < shard-ignores.txt
           for attempt in $(seq 1 "$MAX_ATTEMPTS"); do
-            echo "--- unit tests attempt ${attempt} of ${MAX_ATTEMPTS} ---"
+            echo "--- unit shard ${{ matrix.shard }}/4, attempt ${attempt} of ${MAX_ATTEMPTS} (${#IGNORE_ARGS[@]} file(s) owned by other shards ignored) ---"
             if uv run --no-build --no-sync pytest tests/unit/ \
                  -n 2 -x -q --timeout=120 --dist worksteal \
                  --cov=src/farna --cov-report= --cov-fail-under=0 \
-                 -W "error::pytest.PytestUnraisableExceptionWarning" --disable-warnings; then
-              echo "Unit tests passed on attempt ${attempt}."
+                 -W "error::pytest.PytestUnraisableExceptionWarning" --disable-warnings \
+                 "${IGNORE_ARGS[@]}"; then
+              echo "Unit shard ${{ matrix.shard }} passed on attempt ${attempt}."
               exit 0
             fi
             if [ "$attempt" -lt "$MAX_ATTEMPTS" ]; then
-              echo "::warning::Unit tests did not complete on attempt ${attempt}/${MAX_ATTEMPTS}; retrying in ${BACKOFF_SECONDS}s."
+              echo "::warning::Unit shard ${{ matrix.shard }} did not complete on attempt ${attempt}/${MAX_ATTEMPTS}; retrying in ${BACKOFF_SECONDS}s."
               sleep "$BACKOFF_SECONDS"
             fi
           done
-          echo "::error::Unit tests failed on every one of ${MAX_ATTEMPTS} attempts."
+          echo "::error::Unit shard ${{ matrix.shard }} failed on every one of ${MAX_ATTEMPTS} attempts."
           exit 1
       - name: Upload unit coverage data
         # if: always() so the coverage job can still report reached lines when the
@@ -221,7 +287,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: coverage-shard-1
+          name: coverage-shard-${{ matrix.shard }}
           path: backend/.coverage.unit-*
           include-hidden-files: true
           retention-days: 7
@@ -790,11 +856,15 @@ jobs:
 
   sonar:
     # SonarCloud scan with coverage import. It needs the combined backend
-    # coverage report (from `coverage`) and runs after it purely as a data
-    # dependency, not a sequencing choice.
+    # coverage report (from `coverage`) AND the frontend-coverage artifact (from
+    # `frontend`); both are hard data dependencies, not a sequencing choice.
+    # `frontend` is explicit because the frontend-coverage download below now
+    # FAILS the job when the artifact is missing (FAR-2949): without the edge the
+    # download could run while `frontend` was still producing it and the train
+    # would fail with a misleading "frontend job must produce coverage" message.
     name: "Validation: sonarcloud"
     if: ${{ inputs.full }}
-    needs: [coverage]
+    needs: [coverage, frontend]
     runs-on: ubicloud-standard-2
     timeout-minutes: 30
     permissions:
@@ -815,9 +885,12 @@ jobs:
         with:
           node-version: "26"
       - name: Download frontend coverage report (from the frontend job)
-        # A missing lcov is a NON-FATAL Sonar warning, never a job failure;
-        # `gh run download` inside an `if` keeps a missing artifact non-fatal
-        # without the banned continue-on-error setting.
+        # A missing lcov is FATAL here: without it Sonar imports no JS coverage,
+        # so JavaScript new-code coverage collapses and the quality gate fails
+        # for a reason that belongs to the FRONTEND job, not this one. Fail
+        # loudly and name the cause instead of letting it surface downstream in
+        # Sonar. `gh run download` inside an `if` keeps a missing artifact from
+        # aborting the step without the banned continue-on-error setting.
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
@@ -827,7 +900,8 @@ jobs:
           if gh run download "$RUN_ID" --repo "$REPO" --name frontend-coverage --dir frontend/coverage; then
             ls -l frontend/coverage/lcov.info
           else
-            echo "::warning::frontend-coverage artifact unavailable (the frontend job failed before producing coverage, or the artifact expired); Sonar will import no JS coverage for this run."
+            echo "::error::frontend-coverage artifact unavailable. The frontend job must produce coverage before Sonar can run: without frontend/coverage/lcov.info Sonar imports no JS coverage, which collapses new-code coverage and fails the SonarCloud quality gate for a reason that belongs to the frontend job, not this one."
+            exit 1
           fi
       - name: Install SonarScanner CLI
         env:
@@ -939,15 +1013,16 @@ jobs:
           exit 1
 
   sonar-new-issues:
-    # The former ci.yml sonar-new-issues-gate, re-homed here on 2026-11-27.
-    # RETIREMENT, stated explicitly: PR CI no longer runs a SonarCloud analysis,
-    # so the automatic PR-scoped BUG/VULNERABILITY + BLOCKER/CRITICAL CODE_SMELL
-    # count gate is retired from the PR tier. The pre-merge quality signal is the
-    # SonarCloud quality gate on the `sonar` scan above (new-code ratios, which
-    # `sonar.qualitygate.wait=true` enforces). This job still runs the full count
-    # gate when a caller supplies a PR number (a manual dispatch); the train
-    # validates a BRANCH with no PR analysis, so it leaves pr_number empty and
-    # this job reports a clear notice rather than a false pass. Wiring a
+    # The PR-scoped blocking count gate, re-homed here on 2026-11-27.
+    # CURRENT SPLIT (FAR-2949): the PR tier runs its own SonarCloud analysis AND
+    # this same count gate on the PR itself (ci.yml `sonarcloud`), so the result
+    # is attributable to the PR and fixable on it by the Branch Fixer. That
+    # PR-tier scan imports NO coverage and does NOT wait on the quality gate (a
+    # PR tier produces no full coverage report). THIS train job belongs to the
+    # full scan above, which imports coverage and enforces the new-code quality
+    # gate; its count gate still serves a MANUAL dispatch that supplies a PR
+    # number. The train itself validates a BRANCH with no PR analysis, so with no
+    # pr_number it reports a clear notice rather than a false pass. Wiring a
     # branch-scoped issue count is a phase-2 refinement, not a silent gap.
     name: "Validation: new issues gate (SonarCloud)"
     if: ${{ always() && inputs.full && needs.sonar.result == 'success' }}
@@ -1017,7 +1092,13 @@ jobs:
     # per-module floors (auth 93, pipeline_engine 91, rls 95) and writes the
     # coverage.xml both Sonar and the changed-lines gate consume.
     name: "Validation: coverage + changed lines"
-    needs: [backend-unit]
+    # `frontend` is a hard data dependency: this job downloads the
+    # frontend-coverage artifact for the changed-lines JS leg. Without the edge
+    # the download could race the producing job and silently fall back to
+    # `--allow-missing-js-report`, leaving changed JS lines ungated. The run
+    # already waits for `frontend` (the summary job needs it), so this orders
+    # coverage after a job that is required anyway; it adds no new required job.
+    needs: [backend-unit, frontend]
     runs-on: ubicloud-standard-2
     timeout-minutes: 20
     permissions:

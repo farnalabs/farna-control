@@ -141,7 +141,9 @@ class TestDispatchRunRouting:
     async def test_terminal_run_never_dispatched(self) -> None:
         """A terminal (eval_failed) run is refused at dispatch — no enqueue."""
         session = _MockSession()
-        session._run = SimpleNamespace(status="eval_failed")
+        # A real ``Run`` row always carries ``error_code`` (nullable); the fake
+        # mirrors that so the FAR-2950 pair check can read it.
+        session._run = SimpleNamespace(status="eval_failed", error_code=None)
         with (
             patch.object(dispatch, "get_settings", return_value=_make_settings()),
             _rls_patch(),
@@ -159,6 +161,114 @@ class TestDispatchRunRouting:
         dispatched.assert_not_called()
         # Capacity gates are never consulted for a terminal run.
         cap.assert_not_called()
+
+    @pytest.mark.asyncio
+    async def test_terminal_eval_blocked_run_publishes_the_ingestion_verdict(self) -> None:
+        """FAR-2950: a guardrail-blocked run publishes its terminal verdict.
+
+        The run is created ``eval_failed`` / ``eval_blocked`` at ingestion and is
+        never dispatched, so the executor's terminal tail never runs. The
+        dispatch seam publishes the configured verdict exactly once and still
+        refuses to enqueue.
+        """
+        session = _MockSession()
+        run = SimpleNamespace(status="eval_failed", error_code="eval_blocked", id=uuid.UUID(RUN_ID))
+        session._run = run
+        with (
+            patch.object(dispatch, "get_settings", return_value=_make_settings()),
+            _rls_patch(),
+            patch.object(dispatch, "_publish_ingestion_terminal_verdict", new_callable=AsyncMock) as publish,
+            _enqueue_patch() as enqueue,
+            patch.object(dispatch, "_open_session", return_value=session),
+        ):
+            outcome, job_id = await dispatch.dispatch_run(RUN_ID, ORG_ID)
+
+        assert outcome == "terminal_skipped"
+        assert job_id is None
+        enqueue.assert_not_called()
+        publish.assert_awaited_once()
+        run_arg, org_arg = publish.await_args.args
+        assert run_arg is run
+        assert org_arg == uuid.UUID(ORG_ID)
+
+    @pytest.mark.asyncio
+    async def test_terminal_non_eval_blocked_run_does_not_publish(self) -> None:
+        """FAR-2950: only the ``eval_failed`` / ``eval_blocked`` pair publishes.
+
+        Any other terminal run (e.g. a failed execution) already reached the
+        executor's terminal tail, so the dispatch seam must not publish again.
+        """
+        session = _MockSession()
+        session._run = SimpleNamespace(status="failed", error_code="node_failed", id=uuid.UUID(RUN_ID))
+        with (
+            patch.object(dispatch, "get_settings", return_value=_make_settings()),
+            _rls_patch(),
+            patch.object(dispatch, "_publish_ingestion_terminal_verdict", new_callable=AsyncMock) as publish,
+            patch.object(dispatch, "_open_session", return_value=session),
+        ):
+            outcome, job_id = await dispatch.dispatch_run(RUN_ID, ORG_ID)
+
+        assert outcome == "terminal_skipped"
+        assert job_id is None
+        publish.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_terminal_verdict_publish_failure_is_swallowed(self) -> None:
+        """FAR-2950: a failing publisher never changes the dispatch outcome.
+
+        The helper is failure-isolated (guard-the-guard): a raise from
+        ``PipelineExecutor.publish_terminal_verdict`` is logged and the run is
+        still refused as terminal with its own status untouched.
+        """
+        session = _MockSession()
+        session._run = SimpleNamespace(status="eval_failed", error_code="eval_blocked", id=uuid.UUID(RUN_ID))
+        with (
+            patch.object(dispatch, "get_settings", return_value=_make_settings()),
+            _rls_patch(),
+            patch.object(dispatch, "_open_session", return_value=session),
+            patch("farna.api.dependencies.get_or_create_engine", return_value=MagicMock()),
+            patch("farna.settings.get_settings", return_value=MagicMock()),
+            patch(
+                "farna.core.pipeline_engine.executor.PipelineExecutor.publish_terminal_verdict",
+                new_callable=AsyncMock,
+                side_effect=RuntimeError("connector down"),
+            ) as publish,
+        ):
+            outcome, job_id = await dispatch.dispatch_run(RUN_ID, ORG_ID)
+
+        assert outcome == "terminal_skipped"
+        assert job_id is None
+        assert session._run.status == "eval_failed"
+        publish.assert_awaited_once()
+
+    @pytest.mark.asyncio
+    async def test_terminal_verdict_cancellation_propagates(self) -> None:
+        """FAR-2950: cancellation is NOT swallowed by the failure guard.
+
+        The helper is failure-isolated for ordinary errors, but a
+        ``CancelledError`` raised by the publisher must propagate so an aborted
+        dispatch is never reported as a clean terminal skip. The run is already
+        terminal, so its status is untouched either way.
+        """
+        session = _MockSession()
+        session._run = SimpleNamespace(status="eval_failed", error_code="eval_blocked", id=uuid.UUID(RUN_ID))
+        with (
+            pytest.raises(asyncio.CancelledError),
+            patch.object(dispatch, "get_settings", return_value=_make_settings()),
+            _rls_patch(),
+            patch.object(dispatch, "_open_session", return_value=session),
+            patch("farna.api.dependencies.get_or_create_engine", return_value=MagicMock()),
+            patch("farna.settings.get_settings", return_value=MagicMock()),
+            patch(
+                "farna.core.pipeline_engine.executor.PipelineExecutor.publish_terminal_verdict",
+                new_callable=AsyncMock,
+                side_effect=asyncio.CancelledError,
+            ) as publish,
+        ):
+            await dispatch.dispatch_run(RUN_ID, ORG_ID)
+
+        publish.assert_awaited_once()
+        assert session._run.status == "eval_failed"
 
     @pytest.mark.asyncio
     async def test_execute_enqueues_and_sets_dispatcher(self) -> None:
@@ -1337,6 +1447,13 @@ class _F6aMockSession:
 
     def begin(self) -> _F6aMockBegin:
         return self.begin_cm
+
+    def in_transaction(self) -> bool:
+        # Mirror AsyncSession.in_transaction for the real reconcile path, which
+        # calls set_rls_org inside ``async with session.begin():``; the guard in
+        # rls._ensure_active_transaction must see an active transaction.
+        """``set_rls_*`` (the background grant) runs inside ``session.begin()``."""
+        return True
 
     def get_bind(self) -> Any:
         return self._get_bind()

@@ -85,7 +85,7 @@
             <div class="space-y-4">
               <div>
                 <label for="evaleditorview-field-6" class="mb-1 block text-sm font-medium">{{ $t('views.EvalEditorView.name') }}</label>
-                <input id="evaleditorview-field-6"
+                <Input id="evaleditorview-field-6"
                   v-model="form.name"
                   type="text"
                   data-testid="eval-editor-name"
@@ -180,7 +180,7 @@
 
                     <div v-else>
                       <label for="evaleditorview-backing-vendor" class="mb-1 block text-sm font-medium">{{ $t('views.EvalEditorView.judging.decisionVendor') }}</label>
-                      <input
+                      <Input
                         id="evaleditorview-backing-vendor"
                         v-model="typedDraft.decisionVendor"
                         type="text"
@@ -189,7 +189,7 @@
                         :placeholder="$t('views.EvalEditorView.judging.decisionVendorPlaceholder')"
                       />
                       <label for="evaleditorview-backing-model-class" class="mb-1 mt-2 block text-sm font-medium">{{ $t('views.EvalEditorView.judging.decisionModelClass') }}</label>
-                      <input
+                      <Input
                         id="evaleditorview-backing-model-class"
                         v-model="typedDraft.decisionModelClass"
                         type="text"
@@ -235,7 +235,7 @@
 
                     <div>
                       <label for="evaleditorview-field" class="mb-1 block text-sm font-medium">{{ $t('views.EvalEditorView.judging.judgedField') }}</label>
-                      <input
+                      <Input
                         id="evaleditorview-field"
                         v-model="typedDraft.field"
                         type="text"
@@ -244,20 +244,19 @@
                         class="w-full rounded-lg border border-input bg-background px-3 py-2 font-mono text-xs ring-offset-background focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50"
                         :placeholder="$t('views.EvalEditorView.judging.judgedFieldPlaceholder')"
                       />
-                      <label class="mt-2 flex items-center gap-2 text-xs">
-                        <input
-                          v-model="typedDraft.judgeWholeOutput"
-                          type="checkbox"
-                          data-testid="eval-editor-judge-whole-output"
-                          class="accent-primary"
-                        />
+                      <Checkbox
+                        v-model="typedDraft.judgeWholeOutput"
+                        class="mt-2 flex items-center gap-2 text-xs"
+                        control-class="accent-primary"
+                        data-testid="eval-editor-judge-whole-output"
+                      >
                         <span>{{ $t('views.EvalEditorView.judging.judgeWholeOutput') }}</span>
-                      </label>
+                      </Checkbox>
                     </div>
 
                     <div>
                       <label for="evaleditorview-context-fields" class="mb-1 block text-sm font-medium">{{ $t('views.EvalEditorView.judging.contextFields') }}</label>
-                      <input
+                      <Input
                         id="evaleditorview-context-fields"
                         v-model="typedDraft.contextFields"
                         type="text"
@@ -304,7 +303,7 @@
                         <div class="grid gap-2 sm:grid-cols-2">
                           <div>
                             <span class="mb-1 block text-xs font-medium">{{ $t('views.EvalEditorView.judging.questionId') }}</span>
-                            <input
+                            <Input
                               v-model="question.id"
                               type="text"
                               data-testid="eval-editor-question-id"
@@ -357,7 +356,7 @@
                         <div class="grid gap-2 sm:grid-cols-3">
                           <div>
                             <span class="mb-1 block text-xs font-medium">{{ $t('views.EvalEditorView.judging.weight') }}</span>
-                            <input
+                            <Input
                               v-model="question.weight"
                               type="number"
                               min="0"
@@ -369,7 +368,7 @@
                           </div>
                           <div>
                             <span class="mb-1 block text-xs font-medium">{{ $t('views.EvalEditorView.judging.minPassConfidence') }}</span>
-                            <input
+                            <Input
                               v-model="question.minPassConfidence"
                               type="number"
                               min="0"
@@ -380,16 +379,15 @@
                               class="w-full rounded-lg border border-input bg-background px-2 py-1.5 text-xs ring-offset-background focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                             />
                           </div>
-                          <label class="flex items-end gap-2 pb-1 text-xs">
-                            <input
-                              v-model="question.required"
-                              type="checkbox"
-                              data-testid="eval-editor-question-required"
-                              :aria-label="$t('views.EvalEditorView.judging.requiredAria', { index: questionIndex + 1 })"
-                              class="accent-primary"
-                            />
+                          <Checkbox
+                            v-model="question.required"
+                            class="flex items-end gap-2 pb-1 text-xs"
+                            control-class="accent-primary"
+                            data-testid="eval-editor-question-required"
+                            :aria-label="$t('views.EvalEditorView.judging.requiredAria', { index: questionIndex + 1 })"
+                          >
                             <span>{{ $t('views.EvalEditorView.judging.required') }}</span>
-                          </label>
+                          </Checkbox>
                         </div>
 
                         <div v-if="question.type === 'choice'" class="rounded border border-dashed p-2">
@@ -411,7 +409,7 @@
                             :key="optionIndex"
                             class="mb-2 grid gap-2 sm:grid-cols-12"
                           >
-                            <input
+                            <Input
                               v-model="option.key"
                               type="text"
                               data-testid="eval-editor-question-option-key"
@@ -419,7 +417,7 @@
                               :placeholder="$t('views.EvalEditorView.judging.optionKey')"
                               class="rounded-lg border border-input bg-background px-2 py-1.5 font-mono text-xs sm:col-span-3"
                             />
-                            <input
+                            <Input
                               v-model="option.description"
                               type="text"
                               data-testid="eval-editor-question-option-description"
@@ -427,17 +425,16 @@
                               :placeholder="$t('views.EvalEditorView.judging.optionDescription')"
                               class="rounded-lg border border-input bg-background px-2 py-1.5 text-xs sm:col-span-4"
                             />
-                            <label class="flex items-center gap-1 text-xs sm:col-span-2">
-                              <input
-                                v-model="option.passing"
-                                type="checkbox"
-                                data-testid="eval-editor-question-option-passing"
-                                :aria-label="$t('views.EvalEditorView.judging.optionPassingAria', { question: questionIndex + 1, option: optionIndex + 1 })"
-                                class="accent-primary"
-                              />
+                            <Checkbox
+                              v-model="option.passing"
+                              class="flex items-center gap-1 text-xs sm:col-span-2"
+                              control-class="accent-primary"
+                              data-testid="eval-editor-question-option-passing"
+                              :aria-label="$t('views.EvalEditorView.judging.optionPassingAria', { question: questionIndex + 1, option: optionIndex + 1 })"
+                            >
                               <span>{{ $t('views.EvalEditorView.judging.passing') }}</span>
-                            </label>
-                            <input
+                            </Checkbox>
+                            <Input
                               v-model="option.score"
                               type="number"
                               min="0"
@@ -482,7 +479,7 @@
                             :key="levelIndex"
                             class="mb-2 grid gap-2 sm:grid-cols-12"
                           >
-                            <input
+                            <Input
                               v-model="level.score"
                               type="number"
                               data-testid="eval-editor-question-level-score"
@@ -490,7 +487,7 @@
                               :placeholder="$t('views.EvalEditorView.judging.levelScore')"
                               class="rounded-lg border border-input bg-background px-2 py-1.5 text-xs sm:col-span-3"
                             />
-                            <input
+                            <Input
                               v-model="level.description"
                               type="text"
                               data-testid="eval-editor-question-level-description"
@@ -513,7 +510,7 @@
                           <div class="grid gap-2 sm:grid-cols-2">
                             <div>
                               <span class="mb-1 block text-xs font-medium">{{ $t('views.EvalEditorView.judging.passFrom') }}</span>
-                              <input
+                              <Input
                                 v-model="question.passFrom"
                                 type="number"
                                 data-testid="eval-editor-question-pass-from"
@@ -530,7 +527,7 @@
                     <div class="grid gap-2 sm:grid-cols-3">
                       <div>
                         <label for="evaleditorview-pass-rule" class="mb-1 block text-xs font-medium">{{ $t('views.EvalEditorView.judging.passRuleThreshold') }}</label>
-                        <input
+                        <Input
                           id="evaleditorview-pass-rule"
                           v-model="typedDraft.threshold"
                           type="number"
@@ -543,7 +540,7 @@
                       </div>
                       <div>
                         <label for="evaleditorview-timeout-question" class="mb-1 block text-xs font-medium">{{ $t('views.EvalEditorView.judging.perQuestionSeconds') }}</label>
-                        <input
+                        <Input
                           id="evaleditorview-timeout-question"
                           v-model="typedDraft.perQuestionSeconds"
                           type="number"
@@ -555,7 +552,7 @@
                       </div>
                       <div>
                         <label for="evaleditorview-timeout-definition" class="mb-1 block text-xs font-medium">{{ $t('views.EvalEditorView.judging.perDefinitionSeconds') }}</label>
-                        <input
+                        <Input
                           id="evaleditorview-timeout-definition"
                           v-model="typedDraft.perDefinitionSeconds"
                           type="number"
@@ -692,7 +689,7 @@
                    </p>
                    <div v-if="policyGate.exists && gateSnapshot.action === 'block' && policyGate.action === 'warn'" class="space-y-1">
                      <label for="policy-gate-reason" class="mb-1 block text-xs font-medium">{{ $t('common.reason') }}</label>
-                     <input
+                     <Input
                        id="policy-gate-reason"
                        v-model="policyGate.reason"
                        type="text"
@@ -1043,6 +1040,8 @@ import FeatureGate from '../components/FeatureGate.vue'
 import PageHeader from '../components/shared/PageHeader.vue'
 import ToggleSwitch from '../components/shared/ToggleSwitch.vue'
 import Button from '../components/ui/Button.vue'
+import Checkbox from '../components/ui/Checkbox.vue'
+import Input from '../components/ui/Input.vue'
 import Select from '../components/shared/AppSelect.vue'
 import { Pencil, Trash2 } from '@lucide/vue'
 import { api } from '../lib/api/client'
@@ -1664,7 +1663,7 @@ function syncPipelineQuery() {
   if (current === next) return
   // The eval id belongs to the pipeline that carried it, so a pipeline change
   // drops it rather than leaving a stale id in a shareable URL.
-  replacePipelineQuery(next, undefined)
+  replacePipelineQuery(next)
 }
 
 /**
@@ -1724,7 +1723,7 @@ async function resolveLinkedEval(
     // never throws — so a missing eval simply has no data and is treated as
     // "nothing to preselect".
     const fetched = (data ?? null) as EvalDefinition | null
-    if (fetched && fetched.pipeline_id === pipelineId) return fetched
+    if (fetched?.pipeline_id === pipelineId) return fetched
   } catch {
     // Network-level failure only — treat as "no such eval".
   }

@@ -16,6 +16,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import random
+from dataclasses import dataclass
 from typing import Any
 
 from langgraph.errors import NodeCancelledError
@@ -150,6 +151,41 @@ _NEVER_RETRYABLE_PROVIDER_CODES: frozenset[str] = frozenset(
         "model_disabled",
     }
 )
+
+
+# ---------------------------------------------------------------------------
+# FAR-2929: transient no-output allowance for the sandbox no-output class.
+# ---------------------------------------------------------------------------
+# The registry caps ``sandbox.no_output_json`` at TWO executions because a
+# no-output death is USUALLY deterministic — the retrying run re-hits the same
+# wall. The Prompt-to-PR incident (FAR-2929 / run ``bac480f0``) was not: the
+# sandbox exited after ONE tool-call step, ~2.5 minutes into a 55-minute node
+# budget, with ``deadline_triage`` empty (no deadline kill) and only 338 output
+# tokens. That is the signature of a transient model/sandbox fault (a
+# model-fallback drop, an E2B CPU throttle), and re-running it can succeed.
+#
+# The runner records the RAW evidence on the raised failure — whether the agent
+# completed at least one step and what fraction of the node budget the attempt
+# consumed (``NO_OUTPUT_TRANSIENT_SIGNAL_ATTR``). The POLICY lives here: a
+# no-output death is transient only when the agent completed a step AND the
+# sandbox ended well inside its budget; only then is ONE extra (third)
+# execution allowed. A fault that consumed the budget, or produced no step at
+# all, keeps the registry's deterministic two-execution cap.
+#
+#: Attribute on the raised sandbox failure under which the runner records the
+#: raw no-output transient signal (``{"partial_step": bool,
+#: "budget_fraction": float | None}``). The runner attaches it with ``setattr``
+#: because ``sandbox_errors`` is a deliberately dependency-free shared module
+#: (its ``SandboxNodeFailedError`` is imported by the API layer); the policy
+#: owns the NAME so the writer and the reader cannot drift.
+NO_OUTPUT_TRANSIENT_SIGNAL_ATTR = "no_output_transient_signal"
+#: The most of the node budget a TRANSIENT no-output death may have spent.
+#: Half is generous against the observed ~5% and still refuses a genuine
+#: full-budget timeout, which must keep the deterministic cap.
+NO_OUTPUT_TRANSIENT_MAX_BUDGET_FRACTION = 0.5
+#: Total EXECUTION allowance for a transient no-output death: one extra
+#: attempt over the registry's deterministic cap of two.
+NO_OUTPUT_TRANSIENT_ATTEMPT_CAP = 3
 
 
 # ---------------------------------------------------------------------------
@@ -489,29 +525,41 @@ def record_retry_redispatch(*, reason: str, schedule_state: str, delay_seconds: 
 # Executor-facing orchestration helpers (pure functions, no executor state).
 # These are called by executor.py which provides the necessary context.
 # ---------------------------------------------------------------------------
+@dataclass(frozen=True)
+class _RetryPolicyRequest:
+    """Immutable inputs for ONE run-level retry_policy decision.
+
+    Bundles the keyword-only parameter set ``maybe_retry_after_policy`` reads so
+    the helper takes a single request instead of twenty loose parameters
+    (SonarQube S107: too many parameters). The callable seams are still invoked
+    exactly as before, so behaviour, ordering and the caller-owned side effects
+    are unchanged. A pure refactor.
+    """
+
+    run_id: Any
+    org_id: Any
+    pipeline_retry_policy: dict[str, Any] | None
+    final_status: str
+    error_code: str | None
+    error_detail: str | None
+    is_correction_run: bool
+    graph_idempotent: bool
+    graph_json: dict[str, Any]
+    model_backend_hub: Any | None
+    connector_hub: Any | None
+    broker: Any
+    claim_token: str | None
+    fenced_pending_reset_fn: Any
+    cleanup_run_resources_fn: Any
+    record_attempt_reset_fn: Any
+    probe_script_lease_fn: Any
+    read_retry_attempt_state_fn: Any
+    graph_has_script_mode_fn: Any
+    node_timeouts: Any
+
+
 async def maybe_retry_after_policy(
-    *,
-    run_id: Any,
-    org_id: Any,
-    pipeline_retry_policy: dict[str, Any] | None,
-    final_status: str,
-    error_code: str | None,
-    error_detail: str | None,
-    is_correction_run: bool,
-    graph_idempotent: bool,
-    graph_json: dict[str, Any],
-    model_backend_hub: Any | None,
-    connector_hub: Any | None,
-    broker: Any,
-    session_factory: Any,
-    claim_token: str | None,
-    fenced_pending_reset_fn: Any,
-    cleanup_run_resources_fn: Any,
-    record_attempt_reset_fn: Any,
-    probe_script_lease_fn: Any,
-    read_retry_attempt_state_fn: Any,
-    graph_has_script_mode_fn: Any,
-    node_timeouts: Any,
+    request: _RetryPolicyRequest,
 ) -> str:
     """Apply the pipeline retry_policy after a terminal outcome.
 
@@ -526,11 +574,11 @@ async def maybe_retry_after_policy(
     ``run_failed`` publish happened here and the caller sets the
     code/detail), or ``"none"`` (nothing to do).
     """
-    retry_budget = retry_after_policy(pipeline_retry_policy, final_status, error_code, error_detail)
+    retry_budget = retry_after_policy(request.pipeline_retry_policy, request.final_status, request.error_code, request.error_detail)
     # FAR-295 / FAR-210: a non-idempotent graph or a correction run is
     # NEVER re-dispatched by the retry_policy (re-running would re-execute
     # a side-effecting node / a correction's budget is owned elsewhere).
-    if not retry_policy_applies(retry_budget, is_correction_run, graph_idempotent):
+    if not retry_policy_applies(retry_budget, request.is_correction_run, request.graph_idempotent):
         return "none"
     # _retry_policy_applies guarantees a budget (not None) here; a defensive
     # narrowing keeps mypy strict-clean without introducing an ``assert``.
@@ -538,27 +586,27 @@ async def maybe_retry_after_policy(
     # policy is already excluded by this same narrowing — folding it in keeps
     # the type of ``pipeline_retry_policy`` narrowed for _redispatch_after_policy
     # without an ``assert`` that would vanish under ``python -O``.
-    if retry_budget is None or pipeline_retry_policy is None:
+    if retry_budget is None or request.pipeline_retry_policy is None:
         return "none"
-    execution_attempt_count, current_claim_token, attempt_started_at = await read_retry_attempt_state_fn(org_id, run_id)
-    superseded = claim_token is not None and current_claim_token is not None and current_claim_token != claim_token
+    execution_attempt_count, current_claim_token, attempt_started_at = await request.read_retry_attempt_state_fn(request.org_id, request.run_id)
+    superseded = request.claim_token is not None and current_claim_token is not None and current_claim_token != request.claim_token
     # FAR-2025: an attempt that already consumed the graph's whole node-budget
     # allowance is an over-budget TASK, not a transient failure — re-running it
     # re-consumes the same budgets and ends the same way. Refuse the retry so the
     # ladder cannot multiply occupancy for no chance of success.
     attempt_consumed_budget = _attempt_consumed_node_budget(
         _attempt_elapsed_seconds(attempt_started_at),
-        node_timeouts,
+        request.node_timeouts,
     )
     if attempt_consumed_budget:
         _log.warning(
             "pipeline.retry_policy_budget_exhausted",
             extra={
-                "run_id": str(run_id),
-                "error_code": error_code,
+                "run_id": str(request.run_id),
+                "error_code": request.error_code,
                 "attempt": execution_attempt_count,
                 "budget": retry_budget,
-                "node_budget_seconds": sum(t for t in node_timeouts if isinstance(t, int) and t > 0),
+                "node_budget_seconds": sum(t for t in request.node_timeouts if isinstance(t, int) and t > 0),
             },
         )
     # FAR-2562: a class with a registry execution cap must not be re-dispatched
@@ -568,7 +616,7 @@ async def maybe_retry_after_policy(
     # The cap is keyed on the run's terminal code, which for a no-output death
     # IS the class code (``sandbox.no_output_json``); every other class carries
     # no cap, so this cannot change their behaviour.
-    attempt_cap = _failure_class_attempt_cap(error_code)
+    attempt_cap = _failure_class_attempt_cap(request.error_code)
     # FAR-2076: ``execution_attempt_count`` counts EXECUTIONS of the graph
     # (one per admitted ``execute_run``), so ``<= retry_budget`` means the
     # budget counts actual RETRIES: budget=1 permits execution 1
@@ -580,8 +628,8 @@ async def maybe_retry_after_policy(
     # FAR-296 Phase 2: before ANY requeue of a script-mode run, prove
     # no script process could still be alive (stale-claim lease probe).
     script_retry_probe_ok = True
-    if graph_has_script_mode_fn(graph_json):
-        script_retry_probe_ok = await probe_script_lease_fn(run_id=run_id, org_id=org_id)
+    if request.graph_has_script_mode_fn(request.graph_json):
+        script_retry_probe_ok = await request.probe_script_lease_fn(run_id=request.run_id, org_id=request.org_id)
     budget_permits = can_retry_after_policy(
         execution_attempt_count,
         retry_budget,
@@ -597,8 +645,8 @@ async def maybe_retry_after_policy(
         _log.warning(
             "pipeline.retry_policy_attempt_cap_reached",
             extra={
-                "run_id": str(run_id),
-                "error_code": error_code,
+                "run_id": str(request.run_id),
+                "error_code": request.error_code,
                 "attempt": execution_attempt_count,
                 "attempt_cap": attempt_cap,
                 "budget": retry_budget,
@@ -606,21 +654,21 @@ async def maybe_retry_after_policy(
         )
     if budget_permits and not attempt_cap_reached:
         await _redispatch_after_policy(
-            run_id=run_id,
-            org_id=org_id,
-            final_status=final_status,
-            error_code=error_code,
+            run_id=request.run_id,
+            org_id=request.org_id,
+            final_status=request.final_status,
+            error_code=request.error_code,
             execution_attempt_count=execution_attempt_count,
             retry_budget=retry_budget,
-            pipeline_retry_policy=pipeline_retry_policy,
-            model_backend_hub=model_backend_hub,
-            connector_hub=connector_hub,
-            fenced_pending_reset_fn=fenced_pending_reset_fn,
-            cleanup_run_resources_fn=cleanup_run_resources_fn,
-            record_attempt_reset_fn=record_attempt_reset_fn,
+            pipeline_retry_policy=request.pipeline_retry_policy,
+            model_backend_hub=request.model_backend_hub,
+            connector_hub=request.connector_hub,
+            fenced_pending_reset_fn=request.fenced_pending_reset_fn,
+            cleanup_run_resources_fn=request.cleanup_run_resources_fn,
+            record_attempt_reset_fn=request.record_attempt_reset_fn,
         )
     if not script_retry_probe_ok:
-        return _publish_script_side_effect_unknown(broker, run_id)
+        return _publish_script_side_effect_unknown(request.broker, request.run_id)
     return "none"
 
 
@@ -903,7 +951,7 @@ def _is_non_retryable_error_code(code: str | None) -> bool:
     return not spec.retryable
 
 
-def _failure_class_attempt_cap(code: str | None) -> int | None:
+def _failure_class_attempt_cap(code: str | None, *, transient_retry: bool = False) -> int | None:
     """The registry's per-class EXECUTION cap for *code*, or None (FAR-2562).
 
     A code with NO registry entry (or an entry carrying no ``max_attempts``) has
@@ -913,12 +961,22 @@ def _failure_class_attempt_cap(code: str | None) -> int | None:
     exactly like ``_is_non_retryable_error_code``, so an exception-class name
     (``SandboxNodeFailedError``) is judged as its canonical code
     (``sandbox.no_output_json``).
+
+    FAR-2929: the ``sandbox.no_output_json`` cap is raised by one execution
+    (deterministic two -> transient three) when *transient_retry* is True. That
+    verdict comes from the runner's raw signal via
+    :func:`sandbox_failure_transient_retry`, passed as an EXPLICIT argument so
+    it cannot be lost through a string round-trip; the code itself stays a plain
+    ``str`` and every DB / SSE / analytics write is unchanged.
     """
     if not code:
         return None
-    spec = ERROR_CODE_REGISTRY.get(LEGACY_ALIASES.get(code, code))
+    canonical = LEGACY_ALIASES.get(code, code)
+    spec = ERROR_CODE_REGISTRY.get(canonical)
     if spec is None:
         return None
+    if spec.max_attempts is not None and canonical == _CODE_SANDBOX_NO_OUTPUT_JSON and transient_retry:
+        return max(spec.max_attempts, NO_OUTPUT_TRANSIENT_ATTEMPT_CAP)
     return spec.max_attempts
 
 
@@ -943,6 +1001,7 @@ def _can_fenced_requeue(
     error_code: str | None = None,
     *,
     failure_class_code: str | None = None,
+    transient_retry: bool = False,
 ) -> bool:
     """Can a transient node failure be fenced back to ``pending`` for a retry?
 
@@ -967,13 +1026,22 @@ def _can_fenced_requeue(
     multiplied by the transport budget. ``None`` (no cap) leaves the decision
     exactly as it was.
 
-    Both additions NARROW when the fence fires — they never weaken it: every
+    ``transient_retry`` (FAR-2929) is the EXPLICIT transient no-output verdict
+    (see :func:`sandbox_failure_transient_retry`): it raises only the
+    ``sandbox.no_output_json`` cap by one execution. It is a real argument, not
+    a bit smuggled through the code string, so a plain-str round-trip can never
+    silently disable it and it can never leak onto another class.
+
+    All three additions NARROW when the fence fires — they never weaken it: every
     existing invariant (claim token, fencing, script lease, idempotency) still
     applies.
     """
     if _is_non_retryable_error_code(error_code):
         return False
-    if _attempt_cap_reached(_failure_class_attempt_cap(failure_class_code), execution_attempt_count):
+    if _attempt_cap_reached(
+        _failure_class_attempt_cap(failure_class_code, transient_retry=transient_retry),
+        execution_attempt_count,
+    ):
         return False
     return execution_attempt_count < retries and not superseded and not stalled and script_lease_ok and graph_idempotent
 
@@ -1017,11 +1085,69 @@ def _attempt_capped_failure_detail(
     cannot recover. Callers use it ONLY when the cap is the binding reason —
     a run whose transport budget is also spent keeps the (accurate)
     retries-exhausted wording.
+
+    FAR-2929: ``_attempt_cap_reason`` replaces the bare "deterministic fault"
+    sentence with the ACTUAL evidence — the budget share consumed, whether the
+    agent completed a step, and (for a transient no-output) that the third
+    attempt WAS granted before the allowance ran out. A failure carrying no
+    signal keeps the original deterministic wording.
     """
     return _sanitize_detail(
-        (f"Sandbox node failed; not retried after {execution_attempt_count} attempt(s): the failure class {capped_code} is capped at {attempt_cap} attempt(s) because a further attempt re-hits the same deterministic fault: " + str(exc)),
+        (f"Sandbox node failed; not retried after {execution_attempt_count} attempt(s): the failure class {capped_code} is capped at {attempt_cap} attempt(s) because {_attempt_cap_reason(capped_code, exc, attempt_cap)}: " + str(exc)),
         limit=5000,
     )
+
+
+def _no_output_signal(exc: Any) -> dict[str, Any] | None:
+    """The raw no-output transient signal recorded on *exc*, or ``None``.
+
+    The runner attaches ``{"partial_step": bool, "budget_fraction": float |
+    None}`` at the no-output raise site. Anything else (absent / wrong shape)
+    reads as no signal — the deterministic cap then applies, which is the safe
+    default. Never raises.
+    """
+    signal = getattr(exc, NO_OUTPUT_TRANSIENT_SIGNAL_ATTR, None)
+    return signal if isinstance(signal, dict) else None
+
+
+def _no_output_signal_is_transient(exc: Any) -> bool:
+    """True when a no-output death looks transient (FAR-2929).
+
+    Transient means BOTH: the agent completed at least one step (it ran, then
+    something interrupted it) AND the sandbox ended within
+    ``NO_OUTPUT_TRANSIENT_MAX_BUDGET_FRACTION`` of its node budget (it was not
+    a genuine full-budget timeout). A missing or unknown signal means NOT
+    transient — a fault we cannot prove transient keeps the deterministic cap.
+    """
+    signal = _no_output_signal(exc)
+    if signal is None or signal.get("partial_step") is not True:
+        return False
+    fraction = signal.get("budget_fraction")
+    if isinstance(fraction, bool) or not isinstance(fraction, (int, float)):
+        return False
+    return 0.0 <= float(fraction) <= NO_OUTPUT_TRANSIENT_MAX_BUDGET_FRACTION
+
+
+def _attempt_cap_reason(capped_code: str, exc: Exception, attempt_cap: int) -> str:
+    """WHY the class's attempt cap bound the decision (FAR-2929).
+
+    Never the bare old cap text: for a no-output death it names the evidence
+    that made the fault deterministic (budget spent, no completed step), or —
+    when the third attempt WAS granted — that the transient allowance has now
+    been exhausted too. Any other capped class, or a failure carrying no
+    signal, keeps the original deterministic wording.
+    """
+    signal = _no_output_signal(exc)
+    canonical = LEGACY_ALIASES.get(capped_code, capped_code)
+    if canonical != _CODE_SANDBOX_NO_OUTPUT_JSON or signal is None:
+        return "a further attempt re-hits the same deterministic fault"
+    fraction = signal.get("budget_fraction")
+    spent = "an unknown share" if isinstance(fraction, bool) or not isinstance(fraction, (int, float)) else f"{float(fraction):.0%}"
+    if _no_output_signal_is_transient(exc):
+        return f"the sandbox ended early ({spent} of its node budget) with at least one completed agent step, so a transient retry was allowed; that allowance of {attempt_cap} attempt(s) is now exhausted"
+    if signal.get("partial_step") is True:
+        return f"the sandbox consumed {spent} of its node budget, so the no-output fault is deterministic and a further attempt re-hits the same wall"
+    return f"the agent completed no step and the sandbox consumed {spent} of its node budget, so the no-output fault is deterministic"
 
 
 def sandbox_failure_error_code(exc: Any) -> str:
@@ -1038,11 +1164,34 @@ def sandbox_failure_error_code(exc: Any) -> str:
     only for the BASE class or a subclass the alias table does not map —
     never to ``harness.unknown``, which would be a regression for an
     unclassified sandbox failure.
+
+    Always a plain ``str`` — the FAR-2929 transient verdict is NOT smuggled
+    through the code object (that would be lost by a str round-trip); it travels
+    as the explicit ``_can_fenced_requeue(..., transient_retry=...)`` argument,
+    resolved by :func:`sandbox_failure_transient_retry`.
     """
     return LEGACY_ALIASES.get(type(exc).__name__, _CODE_SANDBOX_NO_OUTPUT_JSON)
 
 
+def sandbox_failure_transient_retry(exc: Any) -> bool:
+    """Whether *exc* is a TRANSIENT ``sandbox.no_output_json`` death (FAR-2929).
+
+    The explicit verdict the requeue gate and the terminal cap read, resolved
+    from the raw signal the runner records on the failure. True only for the
+    capped no-output class — every subclass with its own canonical code keeps
+    its own cap, and a failure carrying no (or a non-transient) signal is
+    deterministic. Never raises.
+    """
+    canonical = LEGACY_ALIASES.get(type(exc).__name__, _CODE_SANDBOX_NO_OUTPUT_JSON)
+    if canonical != _CODE_SANDBOX_NO_OUTPUT_JSON:
+        return False
+    return _no_output_signal_is_transient(exc)
+
+
 __all__ = [
+    "NO_OUTPUT_TRANSIENT_ATTEMPT_CAP",
+    "NO_OUTPUT_TRANSIENT_MAX_BUDGET_FRACTION",
+    "NO_OUTPUT_TRANSIENT_SIGNAL_ATTR",
     "_ERROR_CODE_AGENT_FAILED",
     "_ERROR_CODE_EVAL_BLOCKED",
     "_ERROR_CODE_HARNESS_IDEMPOTENCY_GATE",
@@ -1060,6 +1209,7 @@ __all__ = [
     "_RETRY_POLICY_EVENTS",
     "RunRetryPolicyError",
     "_attempt_cap_reached",
+    "_attempt_cap_reason",
     "_attempt_capped_failure_detail",
     "_attempt_consumed_node_budget",
     "_attempt_elapsed_seconds",
@@ -1069,6 +1219,8 @@ __all__ = [
     "_failure_class_attempt_cap",
     "_failure_event_matches",
     "_graph_has_script_mode",
+    "_no_output_signal",
+    "_no_output_signal_is_transient",
     "_non_retryable_failure_detail",
     "_publish_script_side_effect_unknown",
     "_redispatch_after_policy",
@@ -1083,4 +1235,5 @@ __all__ = [
     "retry_backoff_seconds",
     "retry_policy_applies",
     "sandbox_failure_error_code",
+    "sandbox_failure_transient_retry",
 ]

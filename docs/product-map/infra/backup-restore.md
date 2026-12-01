@@ -74,16 +74,22 @@ operator-facing contract lives in `docs/operations/backup.md`.
       `::test_backup_include_secrets_copies_and_warns_loudly`,
       `::test_backup_manifest_documents_ephemeral_by_design`).
       <!-- behaviour: backup-restore-03 | tests: backend/tests/unit/cli/test_backup_restore_semantics.py::test_backup_default_archive_carries_no_credentials -->
-- [x] A backup against a launcher data directory takes its exclusive lock and
-      records `last_backup_at` in the HMAC'd `state.json`; a running launcher
-      refuses the backup with the holder PID, and the lock is released in a
-      `finally`. Backup artifacts are written owner-only, the directory gets the
-      search bit, and an output directory under a cloud-synced root warns
-      (`backup.py`; `test_backup_restore_semantics.py::test_backup_refuses_while_a_launcher_is_running`,
-      `::test_backup_persists_last_backup_timestamp`,
+- [x] A backup against a launcher data directory takes the data-dir lock and
+      records `last_backup_at` in the HMAC'd `state.json`; it may run ALONGSIDE
+      a live serving launcher (the native flow — the bundled PostgreSQL only
+      runs while the launcher does, and the archive is a logical pg_dump, never
+      a copy of live `pgdata`), while a MUTATING holder refuses it with the
+      holder PID and the lock is released in a `finally`. Backup artifacts are
+      written owner-only, the directory gets the search bit, and an output
+      directory under a cloud-synced root warns
+      (`backup.py`; `test_backup_restore_semantics.py::test_backup_refuses_while_a_mutating_holder_owns_the_data_dir`,
+      `test_backup.py::test_backup_runs_while_the_launcher_serves`,
+      `test_supervisor.py::test_lock_lets_a_backup_acquire_accompany_a_serve_holder`,
+      `::test_lock_still_refuses_a_mutating_acquire_beside_a_serve_holder`,
+      `test_backup_restore_semantics.py::test_backup_persists_last_backup_timestamp`,
       `::test_backup_artifacts_are_owner_only`, `::test_backup_inside_cloud_synced_root_warns`,
       `test_backup_paths.py`).
-      <!-- behaviour: backup-restore-04 | tests: backend/tests/unit/cli/test_backup_restore_semantics.py::test_backup_refuses_while_a_launcher_is_running, backend/tests/unit/cli/test_backup_paths.py -->
+      <!-- behaviour: backup-restore-04 | tests: backend/tests/unit/cli/test_backup_restore_semantics.py::test_backup_refuses_while_a_mutating_holder_owns_the_data_dir, backend/tests/unit/cli/test_backup.py::test_backup_runs_while_the_launcher_serves, backend/tests/unit/launcher/test_supervisor.py::test_lock_lets_a_backup_acquire_accompany_a_serve_holder, backend/tests/unit/launcher/test_supervisor.py::test_lock_still_refuses_a_mutating_acquire_beside_a_serve_holder, backend/tests/unit/cli/test_backup_paths.py -->
 - [x] `farna-control restore` verifies everything before it touches the target:
       manifest shape and scalar types, manifest version, per-file checksums,
       instance identity from the HMAC'd `state.json`, a populated-target
@@ -153,8 +159,10 @@ operator-facing contract lives in `docs/operations/backup.md`.
       <!-- behaviour: backup-restore-11 | tests: backend/tests/unit/scripts/test_backup_prune.py, backend/tests/unit/scripts/test_backup_prune_classify_one.py -->
 - [x] `.github/workflows/backup-restore-nightly.yml` runs
       `scripts/verify_backup_restore.py` daily at 04:30 UTC and on manual
-      dispatch. Against a throwaway Postgres 16 it seeds real rows, creates and
-      seeds the three checkpoint tables, runs `farna-control backup` and
+      dispatch, once per supported major (PostgreSQL 16, 17 and 18) with a
+      matching-major PGDG `pg_dump`/`psql`. Against a throwaway server of each
+      major it seeds real rows, creates and seeds the three checkpoint tables,
+      runs `farna-control backup` and
       `farna-control restore` into a second empty database, asserts the seeded
       rows and checkpoint rows survived, re-asserts the app role is
       `NOBYPASSRLS` with its grants, then proves `alembic downgrade -1` moves off
@@ -423,9 +431,10 @@ operator-facing contract lives in `docs/operations/backup.md`.
 - `scripts/backup-prune.py` prunes only the encrypted
   `modulo-backup-*.tar.gz.enc` archives. It does not prune `farna-control
   backup` directories, which the operator must delete.
-- The nightly gate proves the backup/restore/downgrade path on Postgres 16
-  only, and it deliberately resets cluster-scoped runtime roles, so it must
-  never be pointed at a shared database server.
+- The nightly gate proves the backup/restore/downgrade path on PostgreSQL 16,
+  17 and 18, each leg with a matching-major client, and it deliberately resets
+  cluster-scoped runtime roles, so it must never be pointed at a shared
+  database server.
 - Restore requires the running release's migration heads to be a superset of
   the archive's recorded heads. A dump from a newer release than the binary
   doing the restore is refused, so a rollback-and-restore must use the matching

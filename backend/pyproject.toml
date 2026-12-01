@@ -15,7 +15,7 @@ name = "farna-control"
 # scripts/bump-version.py into backend/uv.lock, frontend/package.json and
 # deploy/helm/farna-control/Chart.yaml (version + appVersion). Files carry X.Y.Z only;
 # -rcN prerelease suffixes live in git tags only. See docs/upgrade-process.md.
-version = "0.3.332"
+version = "0.3.333"
 description = "Agent governance for your agentic SDLC"
 license = "BUSL-1.1"
 license-files = ["LICENSE"]
@@ -663,31 +663,39 @@ exclude_lines = [
 ]
 
 [tool.mutmut]
+# FAR-2706: `source_paths` is the COPY ROOT, `only_mutate` is the real SURFACE.
+# Mutmut copies every file under source_paths into mutants/ (so the mutated
+# package stays importable) and only mutates what passes only_mutate. Narrowing
+# `source_paths` itself to the three modules broke imports (mutants/src/farna
+# lost every other module), so it stays the whole package while generation is
+# scoped here: ~250 s for these three paths on 4 vCPU, paid on every pull
+# request by the diff-scoped gate. Widen only_mutate deliberately: measure the
+# added generation time, keep the diff budget within its 15-minute ceiling, and
+# record the decision on the ticket.
 source_paths = [
-    "src/farna/auth/",
+    "src/farna/",
+]
+only_mutate = [
     "src/farna/db/rls.py",
     "src/farna/core/license.py",
-    "src/farna/core/pipeline_engine/",
-    "src/farna/core/eval_engine/",
-    "src/farna/core/cost_controller/",
-    "src/farna/core/audit_logger/",
-    "src/farna/core/connector_hub/",
-    "src/farna/core/model_backend_hub/",
-    "src/farna/core/graph_validator/",
-    "src/farna/core/run_context/",
+    "src/farna/core/graph_validator/*",
 ]
 runner = "pytest -q --timeout=60 -m 'not integration and not e2e'"
 backup = false
+# Only the tests that can kill a mutant in this surface: mutmut runs this
+# selection once to learn which test covers which mutant, so a broader
+# selection is pure wall-clock on every run (~2 min for graph_validator alone).
 pytest_add_cli_args_test_selection = [
-    "tests/unit/auth",
-    "tests/unit/core",
-    "tests/unit/db",
     "tests/unit/graph_validator",
-    "tests/unit/audit_logger",
-    "tests/unit/pipeline_engine",
-    "tests/unit/connector_hub",
-    "tests/unit/model_backend_hub",
-    "tests/architecture",
+    "tests/unit/db/test_rls.py",
+    "tests/unit/db/test_rls_multibackend.py",
+    "tests/unit/core/test_far1128_cap_license.py",
+    "tests/unit/core/test_license_anchor.py",
+    "tests/unit/core/test_license_key.py",
+    "tests/unit/core/test_license_persistence.py",
+    "tests/unit/core/test_license_renewal_claims.py",
+    "tests/unit/core/test_license_signing.py",
+    "tests/unit/core/test_license_starts_at.py",
 ]
 
 [tool.importlinter]

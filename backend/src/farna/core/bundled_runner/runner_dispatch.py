@@ -49,6 +49,7 @@ from typing import TYPE_CHECKING, Any
 
 import jinja2
 
+from farna.core.air_gap import is_air_gap_mode_enabled, provider_type_is_air_gap_capable
 from farna.core.bundled_runner.profile import (
     TEMPLATE_CONFIG_JSON,
     is_placeholder_bundled_runner_image_ref,
@@ -94,6 +95,25 @@ _LOOP_BRIDGE_CLOSE_TIMEOUT = 30.0
 
 class SandboxDispatchUnboundError(ValueError):
     """Typed config error for a dispatch-unbound pipeline-level provider ref."""
+
+
+class AirGapSubstrateRefusedError(SandboxDispatchUnboundError):
+    """Air-gap mode is on but the selected substrate is not in-perimeter (FAR-1784).
+
+    Subclasses :class:`SandboxDispatchUnboundError` deliberately: every existing
+    handler of the dispatch-unbound family catches it unchanged (it is a
+    :class:`ValueError` too), and the refusal is still a typed config error, not
+    a generic runtime failure. Raised at dispatch time by both the Bundled
+    Runner route resolution (:func:`resolve_sandbox_dispatch_route`) and the
+    legacy E2B sandbox path in ``node_runner`` so a stored non-capable profile
+    or a profile-less sandbox node cannot dispatch off-perimeter.
+
+    The message names the offending provider type and the remediation.
+    """
+
+    def __init__(self, provider_type: str) -> None:
+        self.provider_type = provider_type
+        super().__init__(f"Air-gap mode is enabled, but the execution substrate provider type '{provider_type}' is not air-gap capable: it dispatches outside the network perimeter. Bind an in-perimeter provider (runner_docker or kubernetes) to the pipeline, or turn air-gap mode off.")
 
 
 class SandboxDispatchTimeoutValidationError(ValueError):
@@ -381,6 +401,13 @@ async def resolve_sandbox_dispatch_route(
       as the dispatch provider and disposes the hub in its finally.
     - ``local`` / ``local_docker`` -> dispatch-unbound: typed config error
       (the D4 upgrade rule — never silently activated).
+    - Any non-capable substrate while air-gap mode is ON (``e2b``, or an
+      unrecognised ``provider_type``) -> :class:`AirGapSubstrateRefusedError`
+      (a :class:`SandboxDispatchUnboundError` subclass) naming the provider and
+      the remediation, raised before a provider or sandbox is created. The
+      toggle is read at dispatch time. A capable substrate (``runner_docker``,
+      ``kubernetes``, and the never-dispatch-relevant ``local``/``local_docker``
+      which still raise above) is unaffected.
 
     FAR-1598 team-scope backstop: right after the profile loads — and BEFORE
     any provider branch — a team-private profile is validated against
@@ -409,6 +436,8 @@ async def resolve_sandbox_dispatch_route(
     provider_type = (getattr(profile, "provider_type", "") or "").strip().lower()
     if provider_type in ("local", "local_docker"):
         raise SandboxDispatchUnboundError(f"Pipeline-level environment profile '{getattr(profile, 'name', profile)}' is bound to provider '{provider_type}' which is not dispatch-relevant — re-bind the pipeline to a Runner provider (runner_docker or e2b), or unbind it.")
+    if is_air_gap_mode_enabled() and not provider_type_is_air_gap_capable(provider_type):
+        raise AirGapSubstrateRefusedError(provider_type)
     validate_persistence_for_provider(profile)
     if provider_type == "e2b":
         return RunnerDispatchRoute(provider_type="e2b", profile=profile)

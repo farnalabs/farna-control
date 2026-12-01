@@ -232,6 +232,22 @@ def test_extract_bundle_rejects_missing_manifest() -> None:
         extract_bundle_json_from_zip(data)
 
 
+def test_extract_bundle_rejects_oversized_decompressed_manifest(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A highly compressible manifest must not expand unbounded in memory.
+
+    The archive is capped by COMPRESSED size, but deflate reaches ~1000:1, so a
+    few-KB zip can declare (and ``zipfile.read`` would allocate) gigabytes. The
+    DECOMPRESSED size is bounded independently before the read.
+    """
+    monkeypatch.setattr(mod, "MAX_BUNDLE_BYTES", 1024)
+    payload = json.dumps({"format_version": "1", "pad": "A" * 4096})
+    data = _zip_bytes({"bundle.json": payload})
+    # The archive itself is tiny — only the EXPANDED size is the risk.
+    assert len(data) < 1024
+    with pytest.raises(ValueError, match="decompresses to"):
+        extract_bundle_json_from_zip(data)
+
+
 # ---------------------------------------------------------------------------
 # _sanitize_retry_policy — malformed policies must not break imported runs
 # ---------------------------------------------------------------------------
@@ -667,6 +683,72 @@ async def test_resolve_connector_type_returns_active_instance() -> None:
     assert resolved == {"instance_id": str(inst.id), "instance_name": "GitHub", "warning": None}
 
 
+async def test_resolve_connector_type_prefers_org_over_a_newer_team_instance() -> None:
+    """Org-owned materialisation must not bind a team-private instance.
+
+    Two ACTIVE instances of the same type exist: a team-private one created
+    LATER (so it wins the default newest-first order) and an org-visibility one.
+    An org-owned install must resolve the org-visibility instance, otherwise the
+    pipeline binds a team-private instance it cannot legitimately use (and the
+    connector team gate then 409s even though a valid org instance exists).
+    """
+    from datetime import UTC, datetime, timedelta
+
+    from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
+
+    from farna.db.models.connector_instance import ConnectorInstance
+
+    engine = create_async_engine("sqlite+aiosqlite://", echo=False)
+    try:
+        async with engine.begin() as conn:
+            await conn.run_sync(ConnectorInstance.__table__.create)
+        factory = async_sessionmaker(engine, expire_on_commit=False)
+        team_id = uuid.uuid4()
+        org_instance_id = uuid.uuid4()
+        team_instance_id = uuid.uuid4()
+        older = datetime(2026, 1, 1, tzinfo=UTC)
+        newer = older + timedelta(days=1)
+        async with factory() as session:
+            session.add_all(
+                [
+                    ConnectorInstance(
+                        id=org_instance_id,
+                        name="org-gh",
+                        connector_type_id="github",
+                        account_id=_ACCOUNT_ID,
+                        owner_team_id=None,
+                        visibility="org",
+                        credentials_ciphertext=b"x",
+                        status="active",
+                        organisation_id=_ORG_ID,
+                        created_at=older,
+                    ),
+                    ConnectorInstance(
+                        id=team_instance_id,
+                        name="team-gh",
+                        connector_type_id="github",
+                        account_id=_ACCOUNT_ID,
+                        owner_team_id=team_id,
+                        visibility="team",
+                        credentials_ciphertext=b"x",
+                        status="active",
+                        organisation_id=_ORG_ID,
+                        created_at=newer,
+                    ),
+                ]
+            )
+            await session.commit()
+
+        async with factory() as session:
+            default_pick = await resolve_connector_type(session, _ORG_ID, "github")
+            org_pick = await resolve_connector_type(session, _ORG_ID, "github", prefer_org_visibility=True)
+
+        assert default_pick["instance_id"] == str(team_instance_id)
+        assert org_pick["instance_id"] == str(org_instance_id)
+    finally:
+        await engine.dispose()
+
+
 async def test_resolve_connector_type_not_found_warns() -> None:
     session = AsyncMock()
     result = MagicMock()
@@ -799,6 +881,8 @@ def _pipeline_fakes() -> dict[str, Any]:
         target_node_id=uuid.uuid4(),
         edge_type="normal",
         hitl_review_config=None,
+        retry={"max_attempts": 2, "backoff": 1.0, "on": ["error"]},
+        on_failure_target=str(uuid.uuid4()),
     )
     return {
         "pipeline": pipeline,
@@ -886,6 +970,8 @@ async def test_export_pipeline_bundle_builds_portable_zip(monkeypatch: pytest.Mo
             "target_node_id": str(fakes["edge"].target_node_id),
             "edge_type": "normal",
             "hitl_review_config": None,
+            "retry": fakes["edge"].retry,
+            "on_failure_target": fakes["edge"].on_failure_target,
         }
     ]
 
@@ -952,6 +1038,8 @@ async def test_export_pipeline_bundle_without_graph_nodes(monkeypatch: pytest.Mo
             "target_node_id": str(fakes["edge"].target_node_id),
             "edge_type": "normal",
             "hitl_review_config": None,
+            "retry": fakes["edge"].retry,
+            "on_failure_target": fakes["edge"].on_failure_target,
         }
     ]
 
@@ -2144,6 +2232,33 @@ async def test_materialize_defaults_unknown_edge_type(monkeypatch: pytest.Monkey
     assert any("Unknown edge type" in w for w in result["warnings"])
     added_edge = session.add.call_args.args[0]
     assert added_edge.edge_type == "normal"
+
+
+async def test_materialize_carries_edge_failure_policy(monkeypatch: pytest.MonkeyPatch) -> None:
+    """FAR-2927: a bundle-imported edge keeps its retry block and compensation target."""
+    _patch_crud(monkeypatch)
+    session = _FakeSession()
+    retry = {"max_attempts": 2, "backoff": 1.0, "on": ["error"]}
+    compensation_target = str(uuid.uuid4())
+    bundle = _make_bundle(
+        pipeline={"name": "Imported", "graph_nodes_json": [], "retry_policy": {}},
+        edges=[
+            {
+                "id": str(uuid.uuid4()),
+                "source_node_id": str(uuid.uuid4()),
+                "target_node_id": str(uuid.uuid4()),
+                "edge_type": "normal",
+                "retry": retry,
+                "on_failure_target": compensation_target,
+            }
+        ],
+    )
+    result = await materialize_import(session, _ORG_ID, _ACCOUNT_ID, bundle)
+
+    assert result["edge_count"] == 1
+    added_edge = session.add.call_args.args[0]
+    assert added_edge.retry == retry
+    assert added_edge.on_failure_target == compensation_target
 
 
 async def test_materialize_warns_on_unresolved_agent_refs(monkeypatch: pytest.MonkeyPatch) -> None:

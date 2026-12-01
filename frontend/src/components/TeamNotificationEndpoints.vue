@@ -167,6 +167,7 @@
             <Input
               v-model="editForm.url"
               type="url"
+              :aria-label="$t('components.TeamNotificationEndpoints.url')"
               data-testid="team-notif-edit-url"
               class="w-full rounded-lg border border-input bg-background px-3 py-2 text-sm"
               placeholder="https://example.com/webhook"
@@ -187,22 +188,16 @@
             />
           </div>
           <div>
-            <span class="mb-1 block text-xs font-medium">{{ $t('components.TeamNotificationEndpoints.events') }}</span>
-            <div class="flex flex-wrap gap-3">
-              <label
-                v-for="evt in availableEvents"
-                :key="evt"
-                class="flex items-center gap-1.5 text-sm"
-              >
-                <input
-                  type="checkbox"
-                  :value="evt"
-                  v-model="editForm.events"
-                  class="rounded border-input"
-                />
-                {{ eventLabel(evt) }}
-              </label>
-            </div>
+            <span id="team-notif-edit-events-label" class="mb-1 block text-xs font-medium">{{ $t('components.TeamNotificationEndpoints.events') }}</span>
+            <CheckboxGroup
+              :model-value="editForm.events"
+              :options="eventOptions"
+              layout="inline"
+              option-class="flex items-center gap-1.5 text-sm"
+              control-class="rounded border-input"
+              aria-labelledby="team-notif-edit-events-label"
+              @update:model-value="editForm.events = $event"
+            />
             <output
               v-if="!eventsLoading && availableEvents.length === 0"
               class="mt-1 block text-xs text-destructive"
@@ -229,6 +224,7 @@
             <Input
               v-model="editForm.description"
               type="text"
+              :aria-label="$t('components.TeamNotificationEndpoints.description')"
               data-testid="team-notif-edit-description"
               class="w-full rounded-lg border border-input bg-background px-3 py-2 text-sm"
             />
@@ -264,6 +260,7 @@
           <Input
             v-model="addForm.url"
             type="url"
+            :aria-label="$t('components.TeamNotificationEndpoints.url')"
             data-testid="team-notif-add-url"
             class="w-full rounded-lg border border-input bg-background px-3 py-2 text-sm"
             placeholder="https://example.com/webhook"
@@ -281,22 +278,16 @@
           />
         </div>
         <div>
-          <span class="mb-1 block text-xs font-medium">{{ $t('components.TeamNotificationEndpoints.events') }}</span>
-          <div class="flex flex-wrap gap-3">
-            <label
-              v-for="evt in availableEvents"
-              :key="evt"
-              class="flex items-center gap-1.5 text-sm"
-            >
-              <input
-                type="checkbox"
-                :value="evt"
-                v-model="addForm.events"
-                class="rounded border-input"
-              />
-              {{ eventLabel(evt) }}
-            </label>
-          </div>
+          <span id="team-notif-add-events-label" class="mb-1 block text-xs font-medium">{{ $t('components.TeamNotificationEndpoints.events') }}</span>
+          <CheckboxGroup
+            :model-value="addForm.events"
+            :options="eventOptions"
+            layout="inline"
+            option-class="flex items-center gap-1.5 text-sm"
+            control-class="rounded border-input"
+            aria-labelledby="team-notif-add-events-label"
+            @update:model-value="addForm.events = $event"
+          />
           <output
             v-if="!eventsLoading && availableEvents.length === 0"
             class="mt-1 block text-xs text-destructive"
@@ -323,6 +314,7 @@
           <Input
             v-model="addForm.description"
             type="text"
+            :aria-label="$t('components.TeamNotificationEndpoints.description')"
             data-testid="team-notif-add-description"
             class="w-full rounded-lg border border-input bg-background px-3 py-2 text-sm"
           />
@@ -364,6 +356,7 @@ import { ref, computed, onMounted } from "vue";
 import { api } from "../lib/api/client";
 import { useCurrentUser } from "../composables/useCurrentUser";
 import Button from './ui/Button.vue'
+import CheckboxGroup from './ui/CheckboxGroup.vue'
 import Field from './ui/Field.vue'
 import Input from './ui/Input.vue'
 import ErrorAlert from './shared/ErrorAlert.vue'
@@ -407,6 +400,14 @@ function eventLabel(evt: string): string {
  */
 const availableEvents = ref<string[]>([]);
 const eventsLoading = ref(false);
+
+/**
+ * The registry event list as `CheckboxGroup` options: the same values and the
+ * same display labels the hand-rolled pickers rendered (FAR-2909).
+ */
+const eventOptions = computed(() =>
+  availableEvents.value.map((evt) => ({ value: evt, label: eventLabel(evt) })),
+);
 
 async function loadAvailableEvents() {
   eventsLoading.value = true;
