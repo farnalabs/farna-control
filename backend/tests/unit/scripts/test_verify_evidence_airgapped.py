@@ -10,6 +10,7 @@ reader and run the proof's decision logic for real:
 * a valid pack (stub CLI prints ``VALID``, exits 0) verifies;
 * a pack whose first line is ``INVALID`` is rejected even when the stub exits 0
   (``INVALID`` contains the substring ``VALID`` - the trap the script guards);
+* a non-zero verify exit is rejected even when the first line reads ``VALID``;
 * a reachable network is detected and the run fails;
 * a non-loopback interface in the reported interface list is detected and fails.
 
@@ -48,6 +49,15 @@ INVALID_ZERO_EXIT_STUB = """\
 set -eu
 printf 'INVALID\\n  authorship:  FAILED\\n'
 exit 0
+"""
+
+#: Stub CLI that reports ``VALID`` but exits non-zero: the exit status must
+#: reject the run even though the first line looks acceptable.
+NONZERO_EXIT_STUB = """\
+#!/usr/bin/env bash
+set -eu
+printf 'VALID\\n  authorship:  ok\\n'
+exit 1
 """
 
 
@@ -153,6 +163,20 @@ def test_exit_zero_invalid_is_still_rejected(tmp_path: Path) -> None:
     )
     assert result.returncode == 1, result.stdout + result.stderr
     assert "did not report VALID" in result.stdout + result.stderr
+
+
+def test_nonzero_verify_exit_is_rejected(tmp_path: Path) -> None:
+    """A non-zero CLI exit fails the run even when the first line says ``VALID``."""
+    stub = _write_stub(tmp_path, NONZERO_EXIT_STUB)
+    result = _run_inner(
+        tmp_path,
+        _net_dev(tmp_path, ["lo"]),
+        stub=stub,
+        probe_address="127.0.0.1",
+        probe_port=_closed_loopback_port(),
+    )
+    assert result.returncode == 1, result.stdout + result.stderr
+    assert "verification exited 1" in result.stdout + result.stderr
 
 
 def test_reachable_network_is_detected(tmp_path: Path) -> None:
