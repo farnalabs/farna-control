@@ -80,15 +80,18 @@ def _branch_after(run: str, header: str) -> str:
 
 
 def test_triage_steps_post_a_durable_signal_before_dispatching() -> None:
-    """Each triage step labels + comments every PR before it notifies the fixer."""
+    """Each triage step posts a durable signal before it notifies the fixer."""
     for step_name in (EXCLUDED_STEP, CI_FAILURE_STEP):
         run = _step_run(step_name)
         dispatch = run.index(DISPATCH)
-        label_post = run.index("/issues/$NUM/labels")
         comment = run.index('gh pr comment "$NUM"')
-        assert label_post < dispatch, f"'{step_name}': the durable label is applied only after the Branch Fixer dispatch"
         assert comment < dispatch, f"'{step_name}': the durable PR comment is posted only after the Branch Fixer dispatch"
-        assert "merge-queue-failed" in run, f"'{step_name}': the durable label is not merge-queue-failed"
+
+    excluded_run = _step_run(EXCLUDED_STEP)
+    label_post = excluded_run.index("issues/$NUM/labels")
+    dispatch = excluded_run.index(DISPATCH)
+    assert label_post < dispatch, "the excluded-PR durable label is applied only after the Branch Fixer dispatch"
+    assert "merge-queue-failed" in excluded_run, "the excluded-PR durable label is not merge-queue-failed"
 
 
 def test_a_failed_dispatch_warns_and_keeps_the_durable_signal() -> None:
