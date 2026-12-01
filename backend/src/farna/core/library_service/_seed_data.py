@@ -55,6 +55,50 @@ CONTRIBUTION_REVIEW_QUEUE = "review_queue"
 CONTRIBUTION_PUBLISHED = "published"
 
 
+# ---------------------------------------------------------------------------
+# Eval posture (FAR-2940) — check, not gate
+# ---------------------------------------------------------------------------
+# No shipped library primitive can pin or run a QUALITY eval (a ``model_judge``
+# eval that fails on a plausible bad output). The platform evidence is:
+#
+# * a collection manifest pins only ``schema | agent | workflow |
+#   pipeline_template`` (ADR 032; ``PRIMITIVE_TYPES`` has no ``eval`` member at
+#   all, so an eval cannot even exist as a library primitive);
+# * the install bundle does not import evals and strips any declared
+#   ``policy_gate`` block, because evals and gates are not part of a bundle;
+# * the only in-library eval carrier, a composite's ``output_validation``, runs
+#   ``regex`` / ``json_schema`` only and refuses ``model_judge`` (ADR 066 D11);
+# * an agent's ``evals`` column round-trips through install/import but has no
+#   runtime consumer, so writing one there is inert.
+#
+# Every job-shaped entry therefore states visibly — via the library tag below,
+# which the list/get API returns and the library card renders among its first
+# tags — that its enforcement is an output-shape check and never a quality
+# gate. See ``tests/unit/library_service/test_eval_posture.py`` for the pins.
+CHECK_NOT_GATE_TAG = "check-not-gate"
+
+# Primitive types offered to a customer as a unit of work ("entries"): each one
+# runs something and could, in principle, be held to a quality gate.
+ENTRY_PRIMITIVE_TYPES: frozenset[str] = frozenset(
+    {
+        "library_collection",
+        "pipeline_template",
+        "workflow",
+        "composite",
+        "agent",
+    }
+)
+
+# Every other primitive type is not an entry, so a quality gate is not a
+# meaningful concept and it does not carry the entry label:
+# * ``schema`` / ``test_fixture`` define data shape / test data and are only
+#   consumed inside an entry;
+# * ``integration`` is connector configuration, not a unit of output;
+# * ``lifecycle_map`` is a view over the product's own data (ADR 008), not an
+#   entry that produces an output to grade.
+NON_ENTRY_PRIMITIVE_TYPES: frozenset[str] = frozenset({"schema", "test_fixture", "integration", "lifecycle_map"})
+
+
 def _build_builtin(
     pid: str,
     primitive_type: str,
@@ -74,7 +118,14 @@ def _build_builtin(
     Built-ins are the Native library (``source="farna_control"``); the retired
     ``community`` source is no longer seeded. They live in the built-in sentinel
     org so they are visible to every organisation, and are ``tier="native"``.
+
+    Every job-shaped entry (``ENTRY_PRIMITIVE_TYPES``) is stamped with the
+    ``check-not-gate`` label here, once, so a new entry cannot ship without it.
+    It is placed FIRST because the library card renders only the first three
+    tags (``LibraryPrimitiveCard.vue``).
     """
+    if primitive_type in ENTRY_PRIMITIVE_TYPES and CHECK_NOT_GATE_TAG not in tags:
+        tags = [CHECK_NOT_GATE_TAG, *tags]
     p = LibraryPrimitive(
         id=uuid.UUID(pid),
         organisation_id=BUILTIN_ORG_ID,
@@ -365,7 +416,7 @@ _BUILTIN_PRIMITIVES: list[LibraryPrimitive] = [
                 "max_validation_retries": 2,
             },
         },
-        tags=["composite", "approval", "gate", "validation"],
+        tags=["composite", "approval", "validation"],
     ),
     _make_native(
         pid="00000000-0000-0000-0000-000000000091",
