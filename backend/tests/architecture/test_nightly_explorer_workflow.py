@@ -324,6 +324,13 @@ def test_the_dead_config_keys_are_wired_or_deleted() -> None:
 def test_login_selectors_are_configured() -> None:
     login = load_config()["login"]
 
-    assert login["path"] == "/login"
+    # /login is the two-step entry: it asks for an org slug, then navigates to
+    # /login/:slug, which renders OrgLoginView. Going straight at /login/default
+    # skips that step, so the form ids are the org-login-* ones - the login-*
+    # ids belong to LoginView's slug page and are never rendered on this route.
+    assert login["path"] == "/login/default"
     for key in ("email_selector", "password_selector", "submit_selector"):
         assert login.get(key), f"login.{key} is not configured"
+    assert login["email_selector"] == '[data-testid="org-login-email"]'
+    assert login["password_selector"] == '[data-testid="org-login-password"]'
+    assert login["submit_selector"] == '[data-testid="org-login-submit"]'
