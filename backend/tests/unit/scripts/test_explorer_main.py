@@ -193,7 +193,7 @@ def test_a_clean_raw_stream_replays_and_reports(tmp_path: Path, capsys: pytest.C
 
     assert exit_code == explorer_main.EXIT_OK, capsys.readouterr().err
     assert "1 new finding(s)" in capsys.readouterr().out
-    assert (tmp_path / "evidence" / "rejected.jsonl").read_text(encoding="utf-8") == ""
+    assert not (tmp_path / "evidence" / "rejected.jsonl").read_text(encoding="utf-8")
 
 
 def test_the_report_stage_reports_a_recurring_finding(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

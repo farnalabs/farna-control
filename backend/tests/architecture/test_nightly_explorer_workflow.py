@@ -301,8 +301,10 @@ def test_the_guard_whitelist_matches_the_driver() -> None:
     assert declared_prefixes is not None, "drive.mjs no longer declares AUTH_POST_PREFIXES"
     driver_prefixes = set(re.findall(r"'([^']+)'", declared_prefixes.group(1)))
 
-    assert config_paths == driver_paths == {"/api/v1/auth/login", "/api/v1/auth/refresh"}
-    assert config_prefixes == driver_prefixes == {"/api/v1/auth/org-login/"}
+    assert config_paths == driver_paths
+    assert config_paths == {"/api/v1/auth/login", "/api/v1/auth/refresh"}
+    assert config_prefixes == driver_prefixes
+    assert config_prefixes == {"/api/v1/auth/org-login/"}
     assert "/api/v1/auth/logout" not in config_paths, "a read-only crawl must never be able to log itself out"
     assert not any("logout" in prefix for prefix in config_prefixes)
 

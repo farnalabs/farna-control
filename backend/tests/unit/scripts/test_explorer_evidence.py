@@ -157,6 +157,7 @@ def test_redacts_a_bare_secret_assignment_in_a_console_line() -> None:
 @pytest.mark.parametrize(
     "key",
     ["accessToken", "refreshToken", "idToken", "apiKey", "clientSecret", "privateKey", "sessionId", "authToken", "X-Api-Key", "refresh_token"],
+    ids=["access-token", "refresh-token", "id-token", "api-key", "client-secret", "private-key", "session-id", "auth-token", "x-api-key", "refresh-token-snake"],
 )
 def test_redacts_a_camel_case_secret_key_in_json(key: str) -> None:
     payload = json.dumps({key: "super-sekret-value", "page": 2})
@@ -447,7 +448,7 @@ def test_rejected_errors_selects_only_error_records() -> None:
 
     assert len(lost) == 1
     assert lost[0]["kind"] == "error"
-    assert evidence.rejected_errors([{"reason": "invalid_json: x"}]) == []
+    assert not evidence.rejected_errors([{"reason": "invalid_json: x"}])
 
 
 def test_write_jsonl_round_trips(tmp_path: Path) -> None:

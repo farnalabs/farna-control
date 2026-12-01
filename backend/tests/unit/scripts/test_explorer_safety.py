@@ -87,6 +87,7 @@ def test_additional_write_verbs_are_denied() -> None:
 @pytest.mark.parametrize(
     "label",
     ["Purge history", "Rename run", "Discard draft", "Deactivate member", "Terminate job", "Wipe cache", "Clear filters", "Publish map", "Promote variant"],
+    ids=["purge-history", "rename-run", "discard-draft", "deactivate-member", "terminate-job", "wipe-cache", "clear-filters", "publish-map", "promote-variant"],
 )
 def test_the_reviewed_destructive_verbs_are_denied(label: str) -> None:
     assert safety.decide(control(label), "/runs").allowed is False, label
@@ -105,6 +106,7 @@ def test_the_reviewed_destructive_verbs_are_denied(label: str) -> None:
         ("Show token", "show token"),
         ("Roll back release", "roll back"),
     ],
+    ids=["sign-out", "log-out-everywhere", "sign-off", "turn-off-alerts", "generate-api-key", "generate-token", "reveal-secret", "show-token", "roll-back-release"],
 )
 def test_multi_word_write_phrases_are_denied(label: str, phrase: str) -> None:
     assert safety.decide(control(label, role="a", href="/runs"), "/runs").reason == f"denied_phrase:{phrase}"
@@ -344,7 +346,7 @@ def test_plan_carries_the_name_sources_so_the_driver_can_re_decide() -> None:
     assert entry["label"] == "Open Evidence"
     assert entry["aria_label"] == "Open"
     assert entry["inner_text"] == "Evidence"
-    assert entry["tag"] == ""
+    assert not entry["tag"]
 
 
 def test_check_routes_flags_a_denied_route() -> None:
@@ -384,6 +386,7 @@ def test_cli_describe_matches_the_constants() -> None:
         capture_output=True,
         text=True,
         check=True,
+        timeout=60,
     )
 
     described = json.loads(completed.stdout)
