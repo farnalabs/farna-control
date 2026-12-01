@@ -46,11 +46,44 @@ def _make_settings() -> Settings:
     )
 
 
-def _make_mock_session() -> AsyncMock:
+_DEFAULT_COUNTS: dict[str, int] = {
+    "connectors": 0,
+    "model_backends": 0,
+    "environment_profiles": 0,
+}
+
+
+def _make_mock_session(counts: dict[str, int] | None = None) -> AsyncMock:
+    """A strict session double that answers the three count SELECTs by table.
+
+    The air-gap readiness handler issues one ``SELECT count(*)`` per instance
+    class after the RLS preamble. Every other statement (the authz-enforce
+    read) keeps the historical permissive answer. Executed statements are
+    recorded on ``session.captured_statements`` so a test can prove the org
+    predicate and that nothing was written.
+    """
+    resolved = {**_DEFAULT_COUNTS, **(counts or {})}
     session = configure_mock_session(AsyncMock())
-    authz_result = MagicMock()
-    authz_result.scalar_one_or_none = MagicMock(return_value=True)
-    session.execute = AsyncMock(return_value=authz_result)
+    captured: list[Any] = []
+    session.captured_statements = captured
+
+    async def _execute(stmt: Any, *args: Any, **kwargs: Any) -> MagicMock:
+        captured.append(stmt)
+        sql = str(stmt)
+        result = MagicMock()
+        if "connector_instances" in sql:
+            result.scalar_one.return_value = resolved["connectors"]
+            return result
+        if "model_backends" in sql:
+            result.scalar_one.return_value = resolved["model_backends"]
+            return result
+        if "environment_profiles" in sql:
+            result.scalar_one.return_value = resolved["environment_profiles"]
+            return result
+        result.scalar_one_or_none.return_value = True
+        return result
+
+    session.execute = AsyncMock(side_effect=_execute)
     begin_cm = AsyncMock()
     begin_cm.__aenter__ = AsyncMock(return_value=None)
     begin_cm.__aexit__ = AsyncMock(return_value=False)
@@ -58,8 +91,8 @@ def _make_mock_session() -> AsyncMock:
     return session
 
 
-def _client_for(role: str) -> Generator[TestClient, None, None]:
-    mock_session = _make_mock_session()
+def _client_and_session(role: str, counts: dict[str, int] | None = None) -> Generator[tuple[TestClient, AsyncMock], None, None]:
+    mock_session = _make_mock_session(counts)
 
     async def override_session() -> AsyncGenerator[AsyncMock, None]:
         yield mock_session
@@ -77,8 +110,13 @@ def _client_for(role: str) -> Generator[TestClient, None, None]:
     mock_plan = MagicMock()
     mock_plan.feature_enabled.return_value = True
     app.dependency_overrides[get_plan_context] = lambda: mock_plan
-    yield TestClient(app)
+    yield TestClient(app), mock_session
     app.dependency_overrides.clear()
+
+
+def _client_for(role: str, counts: dict[str, int] | None = None) -> Generator[TestClient, None, None]:
+    for client, _session in _client_and_session(role, counts):
+        yield client
 
 
 @pytest.fixture
@@ -89,6 +127,15 @@ def client() -> Generator[TestClient, None, None]:
 @pytest.fixture
 def viewer_client() -> Generator[TestClient, None, None]:
     yield from _client_for("viewer")
+
+
+@pytest.fixture
+def seeded_client() -> Generator[tuple[TestClient, AsyncMock], None, None]:
+    """A client whose three instance classes each have incompatible rows."""
+    yield from _client_and_session(
+        "admin",
+        {"connectors": 2, "model_backends": 3, "environment_profiles": 1},
+    )
 
 
 @pytest.fixture
@@ -207,6 +254,99 @@ class TestPayload:
         payload = _readiness(client)
         assert payload.get("configured") is None
         assert all("configured" not in entry for entry in payload["categories"])
+
+
+class TestIncompatibleConfigured:
+    """FAR-2978: existing instances whose type cannot run air-gapped.
+
+    They are counted, never hidden or deleted: the counts are factual in both
+    modes, and only dispatch blocks their use while the mode is ON.
+    """
+
+    def test_counts_are_reported_per_instance_class(self, seeded_client: tuple[TestClient, AsyncMock]) -> None:
+        client, _session = seeded_client
+        assert _readiness(client)["incompatible_configured"] == {
+            "connectors": 2,
+            "model_backends": 3,
+            "environment_profiles": 1,
+        }
+
+    def test_counts_are_factual_in_off_mode(self, seeded_client: tuple[TestClient, AsyncMock]) -> None:
+        client, _session = seeded_client
+        payload = _readiness(client)
+        assert payload["enabled"] is False
+        assert payload["incompatible_configured"] == {
+            "connectors": 2,
+            "model_backends": 3,
+            "environment_profiles": 1,
+        }
+
+    def test_counts_are_factual_in_on_mode(self, seeded_client: tuple[TestClient, AsyncMock]) -> None:
+        client, _session = seeded_client
+        get_runtime_config_store().set_override(AIR_GAP_MODE_KEY, "true")
+        payload = _readiness(client)
+        assert payload["enabled"] is True
+        assert payload["incompatible_configured"] == {
+            "connectors": 2,
+            "model_backends": 3,
+            "environment_profiles": 1,
+        }
+
+    def test_zero_counts_when_every_instance_is_capable(self, client: TestClient) -> None:
+        assert _readiness(client)["incompatible_configured"] == {
+            "connectors": 0,
+            "model_backends": 0,
+            "environment_profiles": 0,
+        }
+
+    def test_counts_do_not_leak_into_the_curated_category_payload(self, seeded_client: tuple[TestClient, AsyncMock]) -> None:
+        client, _session = seeded_client
+        payload = _readiness(client)
+        # ``available`` stays the curated registry; the live counts live only
+        # under their own key and never imply per-category configured ids.
+        assert payload.get("configured") is None
+        assert all("configured" not in entry for entry in payload["categories"])
+
+    def test_counts_are_org_scoped_and_never_mutate(self, seeded_client: tuple[TestClient, AsyncMock]) -> None:
+        client, session = seeded_client
+        with patch.object(air_gap_route, "set_rls_org", new=AsyncMock()) as rls:
+            assert client.get(_URL).status_code == 200
+
+        # The existing org-scoping pattern: RLS is activated with the caller's org.
+        rls.assert_awaited_once_with(session, _ORG_ID)
+
+        count_statements = [stmt for stmt in session.captured_statements if "count" in str(stmt).lower()]
+        assert len(count_statements) == 3
+        by_table = {table: [stmt for stmt in count_statements if table in str(stmt)] for table in ("connector_instances", "model_backends", "environment_profiles")}
+        for table, statements in by_table.items():
+            assert len(statements) == 1, table
+            sql = str(statements[0])
+            # Explicit org predicate on top of RLS, so the count cannot cross orgs.
+            assert "organisation_id" in sql
+            # Soft-deleted rows are not configured instances.
+        connector_sql = str(by_table["connector_instances"][0])
+        assert "deleted_at IS NULL" in connector_sql
+        assert "connector_type_id" in connector_sql
+        assert "NOT IN" in connector_sql
+        model_sql = str(by_table["model_backends"][0])
+        assert "model_backends.provider" in model_sql
+        assert "NOT IN" in model_sql
+        profile_sql = str(by_table["environment_profiles"][0])
+        assert "deleted_at IS NULL" in profile_sql
+        assert "provider_type" in profile_sql
+        assert "NOT IN" in profile_sql
+
+        # Read-only: no row was added, updated or deleted.
+        assert not session.add.call_args_list
+        assert not session.delete.call_args_list
+        for stmt in session.captured_statements:
+            assert not any(word in str(stmt).upper().split() for word in ("INSERT", "UPDATE", "DELETE"))
+
+    def test_repeated_reads_are_stable(self, seeded_client: tuple[TestClient, AsyncMock]) -> None:
+        client, _session = seeded_client
+        first = _readiness(client)["incompatible_configured"]
+        second = _readiness(client)["incompatible_configured"]
+        assert first == second
 
 
 class TestToggleUsesTheSharedPredicate:

@@ -112,6 +112,8 @@ image archive on that engine:
 docker load --input runner-opencode.tar
 ```
 
+For how already-configured cloud-backed instances behave while air-gap mode is on, see [Air-gap instance visibility](air-gap-instance-visibility.md).
+
 Alternatively, copy the image into a registry reachable from the deployment
 and set the environment profile's `image_ref` to that mirror repository at the
 same immutable digest. A mirror reference is operator-owned, so the shipped
