@@ -76,6 +76,9 @@ class AdmissionMixin(_ExecutorHost):
     # Assigned on the host in ``PipelineExecutor.__init__``.
     _session_factory: async_sessionmaker[AsyncSession]
     _claim_token: str | None
+    # ``LangGraphOtelBridge`` (typed loosely to keep this mixin free of the
+    # otel_bridge import graph and the executor's import-linter contracts).
+    _otel_bridge: Any
 
     async def _check_capacity(
         self,
@@ -179,6 +182,35 @@ class AdmissionMixin(_ExecutorHost):
         if run is not None:
             return run
         return await self._defer_after_admission_lock_timeout(run_id=run_id, org_id=org_id, lock_timeout=second_timeout)
+
+    def _record_claim_otel(self, run: Run, pipeline_name: str | None) -> None:
+        """Stamp the run's metric context and emit the queue-wait sample.
+
+        The SLO is "a run starts within 50s of being created": at the claim
+        transition the wait is ``now - run.created_at``. This is the ONLY point
+        the queue wait is observable - the run is ``pending`` until here and
+        ``running`` after. ``pipeline_name`` is the name the dashboards and the
+        SLO rules group by; ``"unknown"`` is the floor, never an invented id.
+        Never raises: a metrics failure must not block admission.
+        """
+        try:
+            from datetime import UTC, datetime
+
+            from farna.otel_bridge.export import record_run_queue_wait
+
+            self._otel_bridge.set_run_context(str(run.organisation_id), str(run.pipeline_id), pipeline_name)
+            created_at = getattr(run, "created_at", None)
+            if not isinstance(created_at, datetime):
+                return
+            created_utc = created_at if created_at.tzinfo is not None else created_at.replace(tzinfo=UTC)
+            record_run_queue_wait(
+                pipeline_name=pipeline_name or "unknown",
+                seconds=max((datetime.now(UTC) - created_utc).total_seconds(), 0.0),
+            )
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            _log.debug("pipeline.claim_otel_failed", exc_info=True)
 
     async def _claim_or_lock_timeout(self, **kwargs: Any) -> tuple[Run | None, Exception | None]:
         """Attempt ONE admission, translating a 55P03 row-lock timeout into data.
@@ -802,6 +834,23 @@ class AdmissionMixin(_ExecutorHost):
         running_run: Run | None = await _ref("get_run")(session, run_id)
         if running_run is None:
             raise RunNotFoundError(run_id)
+        # FAR-2704: the claim transition is the one place a run becomes
+        # ``running``, so this is where the queue-wait SLO sample belongs
+        # (now - created_at) and where the bridge learns the real
+        # ``pipeline_name`` the dashboards group by. Both are failure-isolated:
+        # a metrics/labeling problem must never block admission.
+        pipeline_name: str | None = None
+        try:
+            pipeline_name = await _ref("_safe_pipeline_name")(session, pipeline_id, org_id, run_id)
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            _log.warning(
+                "pipeline.claim_pipeline_name_lookup_failed",
+                extra={"run_id": str(run_id), "pipeline_id": str(pipeline_id)},
+                exc_info=True,
+            )
+        self._record_claim_otel(running_run, pipeline_name)
         try:
             actor_user_id, actor_label = _ref("resolve_run_actor")(
                 trigger_type=running_run.trigger_type,
@@ -818,7 +867,7 @@ class AdmissionMixin(_ExecutorHost):
                 # in core and serves both layers.
                 **_ref("run_provenance_fields")(running_run),
                 "summary": _ref("compose_run_started_summary")(
-                    await _ref("_safe_pipeline_name")(session, pipeline_id, org_id, run_id),
+                    pipeline_name,
                     pipeline_id,
                     running_run.trigger_type,
                 ),

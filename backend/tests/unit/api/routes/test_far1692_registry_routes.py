@@ -25,11 +25,14 @@ from tests.unit.api.mock_session import configure_rls_preamble
 
 import farna.api.routes.external_agents as ext_mod
 import farna.api.routes.mcp_servers as mcp_mod
+import farna.api.routes.registry as registry_mod
 from farna.api.dependencies import _get_engine, get_db_session
 from farna.api.main import app
 from farna.auth.dependencies import get_current_tenant_user, get_current_user
 from farna.auth.jwt import AuthenticatedPrincipal, TenantPrincipal
+from farna.core.air_gap import AIR_GAP_MODE_KEY
 from farna.core.mcp.tool_pinning import ObservationResult, ToolPinningError
+from farna.core.runtime_config.store import get_runtime_config_store
 from farna.db.crud.base import PageResult
 from farna.db.models.external_agent import ExternalAgent
 from farna.db.models.mcp_server import (
@@ -455,7 +458,7 @@ def test_create_mcp_server_applies_defaults_and_stamps_owner(client: TestClient)
         resp = client.post(SERVERS, json={"name": "plain", "transport": "http"})
     assert resp.status_code == 201
     kwargs = create.call_args.kwargs
-    assert kwargs["declared_scopes"] == []
+    assert not kwargs["declared_scopes"]
     assert kwargs["visibility"] == "org"
     assert kwargs["owner_account_id"] == _USER_ID
     assert kwargs["endpoint"] is None
@@ -723,3 +726,114 @@ def test_patched_principal_is_authenticated() -> None:
     principal = _principal()
     assert isinstance(principal, AuthenticatedPrincipal)
     assert principal.org_role == "admin"
+
+
+# ---------------------------------------------------------------------------
+# registry primitive download — FAR-1784 air-gap import guard
+# ---------------------------------------------------------------------------
+
+
+DOWNLOADS = "/api/v1/registry/primitives/farnalabs/example/download"
+
+
+def _registry_entry(*, primitive_type: str = "integration", connector_type: str | None = "rest") -> MagicMock:
+    entry = MagicMock()
+    entry.slug = "farnalabs/example"
+    entry.author = "farnalabs"
+    entry.name = "example"
+    entry.version = "1.0"
+    entry.primitive_type = primitive_type
+    entry.description = "An example primitive"
+    entry.tags = []
+    entry.content_json = {} if connector_type is None else {"connector_type": connector_type}
+    entry.checksum_sha256 = "deadbeef"
+    entry.ed25519_signature_hex = "ab" * 32
+    entry.signing_key_fingerprint = "abc123"
+    entry.publisher_status = "community"
+    entry.published_at = _NOW
+    entry.download_count = 0
+    return entry
+
+
+@pytest.fixture
+def air_gap() -> Generator[Any, None, None]:
+    """Toggle instance air-gap mode for one test and always clear the override."""
+
+    def _set(enabled: bool) -> None:
+        get_runtime_config_store().set_override(AIR_GAP_MODE_KEY, "true" if enabled else "false")
+
+    yield _set
+    get_runtime_config_store().clear_override(AIR_GAP_MODE_KEY)
+
+
+def test_download_refuses_cloud_integration_when_air_gap_on(client: TestClient, air_gap: Any) -> None:
+    """A registry download IS an import: a cloud integration is refused with 422.
+
+    The refusal must happen before ``create_library_primitive`` so no library
+    row is written and the download counter is not incremented.
+    """
+    air_gap(True)
+    entry = _registry_entry(primitive_type="integration", connector_type="slack")
+    with (
+        patch.object(registry_mod, "get_registry_primitive", return_value=entry),
+        patch.object(registry_mod, "create_library_primitive", AsyncMock()) as create_mock,
+    ):
+        resp = client.post(DOWNLOADS)
+
+    assert resp.status_code == 422
+    assert "example" in resp.json()["detail"]
+    assert "air-gap mode" in resp.json()["detail"]
+    create_mock.assert_not_awaited()
+    assert entry.download_count == 0
+
+
+def test_download_allows_cloud_integration_when_air_gap_off(client: TestClient, air_gap: Any) -> None:
+    """Off mode is unchanged: the same cloud integration downloads normally."""
+    air_gap(False)
+    entry = _registry_entry(primitive_type="integration", connector_type="slack")
+    with (
+        patch.object(registry_mod, "get_registry_primitive", return_value=entry),
+        patch.object(registry_mod, "verify_primitive_signature", return_value=True),
+        patch.object(registry_mod, "verify_bundle_integrity", return_value=True),
+        patch.object(registry_mod, "set_rls_org", AsyncMock()),
+        patch.object(registry_mod, "set_rls_user_context", AsyncMock()),
+        patch.object(registry_mod, "create_library_primitive", AsyncMock()) as create_mock,
+    ):
+        resp = client.post(DOWNLOADS)
+
+    assert resp.status_code == 200
+    create_mock.assert_awaited_once()
+    assert entry.download_count == 1
+
+
+def test_download_allows_capable_integration_when_air_gap_on(client: TestClient, air_gap: Any) -> None:
+    """A capable (in-perimeter) integration is allowed while air-gap is on."""
+    air_gap(True)
+    entry = _registry_entry(primitive_type="integration", connector_type="rest")
+    with (
+        patch.object(registry_mod, "get_registry_primitive", return_value=entry),
+        patch.object(registry_mod, "verify_primitive_signature", return_value=True),
+        patch.object(registry_mod, "verify_bundle_integrity", return_value=True),
+        patch.object(registry_mod, "set_rls_org", AsyncMock()),
+        patch.object(registry_mod, "set_rls_user_context", AsyncMock()),
+        patch.object(registry_mod, "create_library_primitive", AsyncMock()) as create_mock,
+    ):
+        resp = client.post(DOWNLOADS)
+
+    assert resp.status_code == 200
+    create_mock.assert_awaited_once()
+
+
+def test_download_refuses_integration_without_connector_type_when_air_gap_on(client: TestClient, air_gap: Any) -> None:
+    """An integration that declares no connector type cannot prove capability."""
+    air_gap(True)
+    entry = _registry_entry(primitive_type="integration", connector_type=None)
+    with (
+        patch.object(registry_mod, "get_registry_primitive", return_value=entry),
+        patch.object(registry_mod, "create_library_primitive", AsyncMock()) as create_mock,
+    ):
+        resp = client.post(DOWNLOADS)
+
+    assert resp.status_code == 422
+    assert "none declared" in resp.json()["detail"]
+    create_mock.assert_not_awaited()

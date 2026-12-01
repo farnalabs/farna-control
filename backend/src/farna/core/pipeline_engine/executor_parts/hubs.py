@@ -545,3 +545,27 @@ class HubsMixin:
             if hub is not None:
                 await _ref("_teardown_hub")(hub)
             _ref("set_connector_hub")(None)
+
+    async def publish_terminal_verdict(
+        self,
+        *,
+        org_id: uuid.UUID,
+        run_id: uuid.UUID,
+        final_run: Run,
+    ) -> None:
+        """Public seam over :meth:`_publish_terminal_verdict` (FAR-2950).
+
+        A run terminalised at the ingestion edge (a block-action guardrail
+        creates it ``eval_failed`` / ``eval_blocked``) is never dispatched, so
+        it never reaches the executor's terminal tail and the pipeline's
+        configured ``run_context_defaults.terminal_verdict`` publisher would
+        never fire. ``dispatch_run`` calls this after the run row and its
+        snapshot have committed, so the hard-stop verdict is published for that
+        run too.
+
+        Deliberately a thin delegate: the snapshot resolution, config
+        validation, payload build, fresh-hub write and teardown stay in ONE
+        implementation (``_publish_terminal_verdict``), shared by the executor
+        tail and this ingestion seam.
+        """
+        await self._publish_terminal_verdict(org_id=org_id, run_id=run_id, final_run=final_run)

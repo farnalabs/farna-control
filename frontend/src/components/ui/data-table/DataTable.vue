@@ -133,22 +133,13 @@ function onRowKeydown(event: KeyboardEvent, row: DataTableRow) {
     <!-- The scroll container is focusable so a keyboard user reaches a wide
          table that has no focusable cell (a non-clickable, unsortable one) and
          can scroll it with the arrow keys; the ring makes that stop visible
-         (A11Y-3). It carries no click/keydown handler: the named region role
-         identifies the keyboard-reachable scroll viewport without claiming an
-         interaction the container does not have. -->
-    <!-- sonar-ignore:S6819,S6845 - Required for A11Y-3 keyboard scroll accessibility:
-     role="region" identifies the keyboard-reachable scroll viewport (ARIA landmark)
-     and aria-label gives that region its accessible name (S6845). tabindex="0" makes
-     it a focus stop so users can scroll with arrow keys when no cell is focusable.
-     Both are required by accessibility tests. -->
+         (A11Y-3). It carries no click/keydown handler, so it claims no
+         interaction it does not have.
+         It is a native <section> with an accessible name, which IS the region
+         landmark - the same semantics as the `role="region"` it used to carry,
+         without the redundant ARIA role (Web:S6819). -->
     <div class="table-wrapper">
-      <div
-        class="max-w-full overflow-x-auto overscroll-x-contain focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
-        role="region"
-        tabindex="0"
-        :aria-label="t('components.DataTable.scroll_region_label')"
-        :aria-describedby="scrollInstructionsId"
-      >
+      <section class="max-w-full overflow-x-auto overscroll-x-contain focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset" tabindex="0" :aria-label="t('components.DataTable.scroll_region_label')" :aria-describedby="scrollInstructionsId"> <!-- NOSONAR (Web:S6845): a named, focusable scroll region is the only keyboard route to the overflowed columns when no cell is focusable (axe scrollable-region-focusable); removing tabindex would trade this a11y requirement for the smell. -->
         <!-- FAR-2584: the table (and its column headers) renders even when
              there are no rows. Hiding it left an empty scroll region - a
              zero-height, focusable landmark carrying scroll instructions with
@@ -231,7 +222,7 @@ function onRowKeydown(event: KeyboardEvent, row: DataTableRow) {
         </tr>
       </tbody>
         </table>
-      </div>
+      </section>
       <!-- FAR-2539: the empty state lives OUTSIDE the horizontally scrolling
            region (inside it, it took the table's min-w-max scroll width -
            wider than a phone - and sat under the scroll-edge fade mask) but

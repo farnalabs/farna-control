@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest'
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { mount } from '@vue/test-utils'
 import { setActivePinia, createPinia } from 'pinia'
 import { nextTick } from 'vue'
@@ -93,10 +93,21 @@ function composite(overrides: Partial<CompositeDefinition> = {}): CompositeDefin
 describe('SchemaMappingPanel', () => {
   let pinia: ReturnType<typeof createPinia>
 
+  // The `vi.mock` block above already keeps the real TabList out of this file,
+  // so no PrimeVue timer is scheduled here today. Faking the timeout pair and
+  // dropping anything still pending keeps that guarantee if a future edit
+  // swaps a stub back for the real component: a leaked timer would otherwise
+  // outlive the file and fire against a torn-down environment.
   beforeEach(() => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
     pinia = createPinia()
     setActivePinia(pinia)
     vi.clearAllMocks()
+  })
+
+  afterEach(() => {
+    vi.clearAllTimers()
+    vi.useRealTimers()
   })
 
   it('renders without crashing', async () => {

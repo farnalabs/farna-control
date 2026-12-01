@@ -2028,6 +2028,48 @@ async def test_deliver_manual_persists_output_payload():
     assert values["decision_payload"] == {"action": "deliver_manual", "output": manual, "review_id": _GATE}
 
 
+@pytest.mark.parametrize(
+    ("decision", "expected_status"),
+    [
+        pytest.param("deliver_manual", "approved", id="deliver-manual-is-approval-equivalent"),
+        pytest.param("rejected", "rejected", id="rejected-maps-to-rejected"),
+    ],
+)
+async def test_decision_records_expected_hitl_review_metric(decision: str, expected_status: str):
+    """The ``modulo_hitl_reviews_total`` label must reflect the decision's sign.
+
+    ``deliver_manual`` is approval-equivalent (``sweep_alarm`` counts it as
+    such), so the metric must record it as ``approved``, not ``rejected``
+    (FAR-2704 review finding).
+    """
+    future = datetime.now(UTC) + timedelta(minutes=5)
+    gate = _gate(account_id=_USER, claim_token="good-token", expires_at=future)
+    gate_decided = _gate(account_id=None, claim_token=None, expires_at=None, decision=decision)
+    session, _captured = _session_decide_capture(gate.id, gate_decided)
+    mgr = HITLManager()
+    with patch("farna.core.hitl_manager.record_hitl_review") as mock_metric:
+        if decision == "deliver_manual":
+            await mgr.deliver_manual(
+                session,
+                run_id=_RUN,
+                review_id=_GATE,
+                org_id=_ORG,
+                claim_token="good-token",
+                output={"summary": "manual"},
+            )
+        else:
+            await mgr.reject(
+                session,
+                run_id=_RUN,
+                review_id=_GATE,
+                org_id=_ORG,
+                claim_token="good-token",
+                reason="nope",
+            )
+    mock_metric.assert_called_once()
+    assert mock_metric.call_args.kwargs["hitl_status"] == expected_status
+
+
 async def test_decide_accepts_payload_stamped_for_this_gate():
     """FAR-541 (iteration 3): a payload already stamped with the row's own
     gate id is persisted verbatim — no duplicate stamp, no error."""

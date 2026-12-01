@@ -1,4 +1,4 @@
-import { test, expect, loginAsAdmin } from './setup/fixtures'
+import { test, expect, authenticateSmoke } from './setup/fixtures'
 
 /**
  * FAR-2594: the Costs page "buttons" (Spend Limits / Cost Components / Cost
@@ -37,7 +37,7 @@ const FORWARD_TABS = TABS.slice(1)
 
 test.describe('Costs tabs navigate on click', { tag: '@regression' }, () => {
   test('every Costs tab click renders its own page', { tag: ['@smoke', '@regression'] }, async ({ page, env }) => {
-    await loginAsAdmin(page, env)
+    await authenticateSmoke(page, env)
 
     // A goto (not a click) is the entry point, and is also what the
     // Community-tier staging guard in setup/target-tier.ts inspects before
@@ -79,7 +79,7 @@ test.describe('Costs tabs navigate on click', { tag: '@regression' }, () => {
  */
 test.describe('Costs tabs recover from a stale bundle', { tag: '@smoke' }, () => {
   test('a route chunk that no longer exists reloads into the destination instead of doing nothing', { tag: '@smoke' }, async ({ page, env }) => {
-    await loginAsAdmin(page, env)
+    await authenticateSmoke(page, env)
     await page.goto('/admin/costs')
     await expect(
       page.getByRole('heading', { level: 1, name: START_TAB.heading }),

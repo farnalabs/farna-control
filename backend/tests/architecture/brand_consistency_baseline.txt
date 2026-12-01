@@ -28,7 +28,7 @@
 .github/workflows/pr-conflict-reconcile.yml	7
 .github/workflows/pr-review.yml	1
 .github/workflows/publish-images.yml	1
-.github/workflows/rc-validate.yml	10
+.github/workflows/rc-validate.yml	12
 .github/workflows/release-unified.yml	7
 .github/workflows/windows-artifacts.yml	7
 .github/workflows/windows-installer.yml	5
@@ -127,10 +127,9 @@ backend/src/farna/core/capacity_alerts.py	1
 backend/src/farna/core/composite_engine/expander.py	1
 backend/src/farna/core/connector_hub/__init__.py	1
 backend/src/farna/core/cost_controller/breakdown/metrics.py	19
-backend/src/farna/core/cost_controller/finalize.py	7
 backend/src/farna/core/cost_controller/probe.py	1
 backend/src/farna/core/credential_issuer.py	13
-backend/src/farna/core/cron_helpers.py	1
+backend/src/farna/core/cron_helpers.py	2
 backend/src/farna/core/egress_metrics.py	6
 backend/src/farna/core/error_tracking/forwarders/datadog.py	1
 backend/src/farna/core/error_tracking/forwarders/loki.py	2
@@ -251,8 +250,6 @@ backend/src/farna/model_backends/cohere/__init__.py	1
 backend/src/farna/model_backends/mistral/__init__.py	1
 backend/src/farna/model_backends/stub/backend.py	1
 backend/src/farna/model_backends/watsonx/__init__.py	1
-backend/src/farna/otel_bridge/export.py	1
-backend/src/farna/otel_bridge/handler.py	4
 backend/src/farna/settings.py	6
 backend/src/farna/support/bundle.py	9
 backend/src/farna/tools/__init__.py	1
@@ -660,7 +657,6 @@ backend/tests/unit/workflow_import_export/test_import_export.py	19
 configs/grafana/dashboards/cost-tracking.json	13
 configs/grafana/dashboards/hitl-review.json	15
 configs/grafana/dashboards/pipeline-performance.json	15
-configs/otel-collector.yml	1
 deploy/caddy/Caddyfile	1
 deploy/caddy/README.md	1
 deploy/compose/.env.prod.example	1
@@ -938,3 +934,30 @@ backend/tests/unit/core/test_persisted_value_migration.py	1
 # to match historical rows.
 backend/src/farna/db/migrations/versions/0370_redact_error_detail_tracebacks.py	1
 backend/tests/unit/db/test_migration_0370_redact_error_detail_tracebacks.py	2
+
+# Added by FAR-2704 (smoke probe / SLO telemetry): the `modulo_*` metric
+# instrument names are an internal series namespace (not brand copy), so the
+# dashboards, SLO rules, collector and their tests must spell them.
+backend/tests/architecture/test_dashboard_instruments.py	30
+backend/tests/unit/test_otel_bridge_instruments.py	52
+configs/grafana/alerting/README.md	1
+configs/grafana/alerting/farnalabs-slo-alerts.yml	31
+configs/prometheus.yml	2
+docs/observability.md	39
+backend/src/farna/core/cost_controller/finalize.py	13
+backend/src/farna/otel_bridge/export.py	27
+backend/src/farna/otel_bridge/handler.py	7
+configs/otel-collector.yml	6
+
+# Added by the FAR-2933 risk-tiered review entry: the frozen trust-header
+# provenance literal {"source": "modulo", ...}. This is an internal identifier,
+# not brand copy — the persisted-value migration plan deliberately KEPT the
+# builtin trust source as "modulo", and test_persisted_identifier_contract.py
+# pins that exact literal.
+backend/src/farna/core/library/risk_tiered_review.py	1
+
+# Retained internal identifiers that are not brand copy: ``.modulo.zip`` is the
+# accepted upload suffix (FAR-2702) and ``modulo_hitl_reviews_total`` is the
+# Prometheus metric named by the FAR-2704 HITL metric test.
+backend/tests/integration/test_contract_roundtrip.py	1
+backend/tests/unit/hitl_manager/test_hitl_manager.py	1

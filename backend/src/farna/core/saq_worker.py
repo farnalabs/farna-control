@@ -634,23 +634,43 @@ async def resume_run(
 
 
 async def _dispatch_created_run(result: dict[str, Any], *, org_id: str, log_context: str) -> dict[str, Any]:
-    """Dispatch a run the fire job just created, sharing the dispatch path.
+    """Dispatch the run(s) a fire job just created, sharing the dispatch path.
 
-    Called only when a fire helper reports successful creation with a run id;
-    attaches the dispatch outcome and the enqueued job id to ``result``. The
-    ``dispatch_run`` import stays lazy, matching the surrounding worker jobs.
+    A single-run fire reports ``run_id``; a cron work-selector fire reports
+    ``run_ids`` (one run per selected work item). BOTH shapes are dispatched
+    here — otherwise the selector's runs would only start via the 60s
+    ``dispatcher_reconcile`` backstop. The single-run outcome keeps its existing
+    ``dispatch`` / ``job_id`` fields; the multi-run outcome records one entry per
+    run under ``dispatches``. A dispatch failure is logged and does not lose the
+    created run (it stays queued for the reconcile backstop).
     """
     from farna.core.dispatch import dispatch_run
 
-    if result.get("status") == "fired" and result.get("run_id"):
+    if result.get("status") != "fired":
+        return result
+
+    queue = get_settings().saq_runs_queue
+    run_ids = list(result.get("run_ids") or [])
+    if not run_ids and result.get("run_id"):
+        run_ids = [result["run_id"]]
+
+    dispatches: list[dict[str, Any]] = []
+    for run_id in run_ids:
         try:
-            outcome, job_id = await dispatch_run(result["run_id"], org_id, queue=get_settings().saq_runs_queue)
-            result["dispatch"] = outcome
-            result["job_id"] = job_id
+            outcome, job_id = await dispatch_run(run_id, org_id, queue=queue)
         except asyncio.CancelledError:
             raise
         except Exception:
-            _log.exception("%s: dispatch failed for run %s", log_context, result["run_id"])
+            _log.exception("%s: dispatch failed for run %s", log_context, run_id)
+            continue
+        dispatches.append({"run_id": run_id, "dispatch": outcome, "job_id": job_id})
+
+    if len(run_ids) == 1 and dispatches:
+        # Preserve the single-run contract existing callers rely on.
+        result["dispatch"] = dispatches[0]["dispatch"]
+        result["job_id"] = dispatches[0]["job_id"]
+    if dispatches:
+        result["dispatches"] = dispatches
     return result
 
 
@@ -2288,7 +2308,7 @@ def _base_worker_settings(queue_name: str, functions: list[Any]) -> dict[str, An
         # callbacks even when cancellation timed out. The hook therefore only
         # releases runs whose task actually observed the cancellation (see
         # worker_handoff's cancellation-observation gate).
-        "shutdown": _shutdown_handoff_hook,
+        "shutdown": _shutdown_hooks,
         # Instance identity for worker metadata shared with the health gate —
         # platform-neutral resolver at call time (ADR 043 / FAR-1194).
         "metadata": {"hostname": resolve_instance_identity()},
@@ -2410,6 +2430,25 @@ async def _startup_event_bus_hook(_ctx: dict[str, Any]) -> None:
         # steps below; the log line IS the signal).
         _log.exception("saq_worker.event_loop_stall_attribution_install_failed")
 
+    # FAR-2704: install the SAME OTel tracer + meter providers the API installs
+    # at startup. The worker is the process that EXECUTES runs, so without this
+    # the global meter provider is the SDK's no-op proxy here and every metric
+    # the bridge emits is silently discarded - the whole telemetry surface would
+    # be dead for exactly the runs it is meant to measure. Fail-open: telemetry
+    # must never prevent a worker from serving jobs.
+    try:
+        from farna.core.runtime_config.telemetry_bridge import is_telemetry_enabled
+        from farna.otel_bridge import setup_otel
+
+        setup_otel(
+            service_name=settings.otel_service_name,
+            telemetry_enabled=is_telemetry_enabled(),
+        )
+    except asyncio.CancelledError:
+        raise
+    except Exception:
+        _log.exception("saq_worker.otel_setup_failed")
+
     try:
         register_listeners()
     except asyncio.CancelledError:
@@ -2459,6 +2498,19 @@ async def _startup_event_bus_hook(_ctx: dict[str, Any]) -> None:
         raise
     except Exception:
         _log.exception("saq_worker.event_subscription_spawn_failed")
+
+
+async def _shutdown_hooks(_ctx: dict[str, Any]) -> None:
+    """SAQ shutdown hook: hand runs back and flush the OTel providers."""
+    await _shutdown_handoff_hook(_ctx)
+    try:
+        from farna.otel_bridge import shutdown_otel
+
+        shutdown_otel()
+    except asyncio.CancelledError:
+        raise
+    except Exception:
+        _log.exception("saq_worker.otel_shutdown_failed")
 
 
 async def _shutdown_handoff_hook(_ctx: dict[str, Any]) -> None:

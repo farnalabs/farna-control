@@ -681,6 +681,24 @@ routes:
         required_roles: [admin]
         deprecated: false
 
+    /admin/air-gap:
+        name: admin-air-gap
+        breadcrumb: Air-gap readiness
+        parent: /
+        product_map: [feat-air-gap]
+        sidebar_group: administration
+        sidebar_order: 80
+        type: page
+        # FAR-1784: read-only readiness report over the static curated registry
+        # (GET /api/v1/admin/air-gap/readiness, org.config viewer read). The
+        # air-gap toggle itself is set through Runtime Config; this page never
+        # writes and never lists configured instances. Community-tier with an
+        # explicit ["admin"] role list — the FAR-462 pattern used by
+        # /admin/users and /admin/org.
+        <<: *community
+        required_roles: [admin]
+        deprecated: false
+
     /admin/audit:
         name: admin-audit
         breadcrumb: Audit Log
@@ -1557,6 +1575,52 @@ elements:
         type: button
         dynamic_testid: false
       - testid: accept-invite-success
+        type: element
+        dynamic_testid: false
+    /admin/air-gap:
+      - testid: air-gap-mode-live
+        type: element
+        dynamic_testid: false
+      - testid: air-gap-loading
+        type: element
+        dynamic_testid: false
+      - testid: air-gap-load-error-region
+        type: element
+        dynamic_testid: false
+      - testid: air-gap-load-error
+        type: element
+        dynamic_testid: false
+      - testid: air-gap-retry
+        type: button
+        dynamic_testid: false
+      - testid: air-gap-state
+        type: element
+        dynamic_testid: false
+      - testid: air-gap-state-description
+        type: element
+        dynamic_testid: false
+      - testid: air-gap-empty
+        type: element
+        dynamic_testid: false
+      - testid: air-gap-table
+        type: element
+        dynamic_testid: false
+      - testid: air-gap-row
+        type: element
+        dynamic_testid: false
+      - testid: air-gap-category
+        type: element
+        dynamic_testid: false
+      - testid: air-gap-available
+        type: element
+        dynamic_testid: false
+      - testid: air-gap-status
+        type: element
+        dynamic_testid: false
+      - testid: air-gap-runtime-config-note
+        type: element
+        dynamic_testid: false
+      - testid: air-gap-read-only-note
         type: element
         dynamic_testid: false
     /admin/audit:
@@ -4744,6 +4808,63 @@ elements:
         dynamic_testid: false
       - testid: onboarding-wizard-telemetry-saved
         type: element
+        dynamic_testid: false
+      - testid: onboarding-wizard-start-first-run
+        type: button
+        dynamic_testid: false
+      - testid: onboarding-wizard-first-run-needs-backend
+        type: element
+        dynamic_testid: false
+      - testid: onboarding-wizard-first-run-add-backend
+        type: link
+        dynamic_testid: false
+      - testid: onboarding-wizard-first-run-full-setup
+        type: button
+        dynamic_testid: false
+      - testid: onboarding-wizard-first-run-running
+        type: element
+        dynamic_testid: false
+      - testid: onboarding-wizard-first-run-handoff
+        type: element
+        dynamic_testid: false
+      - testid: onboarding-wizard-first-run-open-run
+        type: link
+        dynamic_testid: false
+      - testid: onboarding-wizard-first-run-result
+        type: element
+        dynamic_testid: false
+      - testid: onboarding-wizard-first-run-status
+        type: element
+        dynamic_testid: false
+      - testid: onboarding-wizard-first-run-usage
+        type: element
+        dynamic_testid: false
+      - testid: onboarding-wizard-first-run-gate
+        type: element
+        dynamic_testid: false
+      - testid: onboarding-wizard-first-run-output
+        type: element
+        dynamic_testid: false
+      - testid: onboarding-wizard-first-run-view-run
+        type: link
+        dynamic_testid: false
+      - testid: onboarding-wizard-first-run-add-bundle
+        type: button
+        dynamic_testid: false
+      - testid: onboarding-wizard-first-run-dashboard
+        type: link
+        dynamic_testid: false
+      - testid: onboarding-wizard-first-run-outcome-title
+        type: element
+        dynamic_testid: false
+      - testid: onboarding-wizard-first-run-blocked
+        type: element
+        dynamic_testid: false
+      - testid: onboarding-wizard-first-run-spec
+        type: textarea
+        dynamic_testid: false
+      - testid: onboarding-wizard-first-run-start
+        type: button
         dynamic_testid: false
     /pipelines:
       - testid: pipeline-list-move-error
@@ -8040,6 +8161,7 @@ features:
             - "[x] Running from the Done step shows the empty-input-payload confirmation for EVERY pipeline, materialised or not, before POSTing /runs with `input_payload: {}` (STATE-4, frontend/src/views/OnboardingWizard.vue, frontend/src/__tests__/OnboardingWizard.spec.ts)"
             - "[x] Skip logic ships: per-action complete/skip (POST /api/v1/onboarding/actions/{id}/complete|skip) and whole-wizard dismiss (POST /api/v1/onboarding/dismiss) persist and recompute progress (docs/product-map/auth/onboarding.md)"
             - "[x] Onboarding telemetry is wired into the wizard as a dedicated Telemetry Opt-In step (FAR-1131): the wizard loads GET /api/v1/admin/telemetry and records the preference via PUT /api/v1/admin/telemetry (backed by core/runtime_config/telemetry_bridge.py), a non-system-admin caller sees the softer admin-only note instead of a raw 403, and skip leaves the current preference untouched (OnboardingWizard.vue, OnboardingWizard.spec.ts)"
+            - "[x] The first-run fast path reaches a real completed run with ONE credential and no connector or schema (FAR-2842): from the Welcome step the operator can pick the pre-selected outcome 'run an agent on a spec', which checks GET /api/v1/model-backends (the only precondition), resolves the shipped Simplest Workflow bundle (slug simplest-workflow) through GET /api/v1/libraries, materialises it into a REAL pipeline via POST /api/v1/libraries/{id}/onboarding-pipeline (FAR-2838, no stub or dry run), starts a real run with the spec as input, polls GET /api/v1/runs/{id} and reads GET /api/v1/runs/{id}/io, then shows the run record (status and observed model usage), the readiness + runtime gate result and the real result; the connector and schema steps are skipped on this path, bundles are offered as a later step from the same surface (switch to the library step), and the full wizard remains one click away (frontend/src/views/OnboardingWizard.vue, frontend/src/composables/useFirstRun.ts, frontend/src/__tests__/OnboardingWizard.spec.ts, frontend/src/__tests__/useFirstRun.spec.ts)"
     feat-org:
         description: Organization settings and feature flags
         status: covered
@@ -8051,6 +8173,13 @@ features:
             - "[x] The org-settings UI ships at /admin/org: product-analytics (product-analytics-toggle) toggles render, the product-analytics error strip dismisses via shared ErrorAlert, and the page intentionally exposes no self-service organisation-delete affordance (FAR-2225: active-org deletion is refused 403 by every self-service route) — surface documented in the manifest elements inventory; backend admin-org endpoints drive it (docs/product-map/admin/org.md)"
             - "[x] The /admin/org page is reachable on every plan (FAR-1269): the route carries an explicit [admin] role list and no required_entitlement (roles and the entitlement grant are enforced as separate guards), the Team-only sections (org info, data export, product analytics) stay behind the team_rbac FeatureGate disabled overlay, and three org-scoped cards render outside the gate so an unentitled admin can use them on any plan: the HITL review window, the human-linked MCP HITL authority, and the organisation feature flags"
             - "[x] The org-management flows ship on the real REST surfaces: self-service org profile read/rename + API-key regeneration are admin-gated unit coverage (api/routes/admin.py, tests/unit/api/test_admin.py — slug immutability and operator/viewer 403 pinned); member invites are BDD-executed (system_admin_users.feature); API-key create/revoke + non-admin 403 are BDD-executed (auth/api_keys.feature); viewer denial is BDD-executed at the org-context boundary (viewmodel_current.feature)"
+    feat-air-gap:
+        description: Read-only air-gap readiness report for the curated in-perimeter registry
+        status: covered
+        behaviours:
+            - "[x] The read-only /admin/air-gap page reports the air-gap mode state and all eight registration categories (forge, ci, issues, quality, secrets, observability, models, notifications), each with the curated in-perimeter ids this instance can offer or an explicit gap reason, for an admin on any plan (GET /api/v1/admin/air-gap/readiness, org.config viewer read, community tier with an explicit [admin] role); the page names the FARNA_CONTROL_AIR_GAP_MODE setting and states a system administrator sets it on the Runtime Config page (/settings/runtime-config), with no link to a route an ordinary org admin cannot open; its read-only note is exact — while the mode is on the connector-type and model-provider catalogues and environment-profile listings are filtered to in-perimeter entries, while stored connector instances and model backends are never listed or changed here (frontend/src/views/AdminAirGapView.vue, backend/src/farna/api/routes/air_gap.py, docs/product-map/admin/air-gap.md)"
+            - "[x] The readiness payload is the STATIC curated registry, not configured instances: each category carries `available` curated ids (empty for a known-gap category) and every category with no capable entry carries a `gap` reason that is also present in `known_gaps`; the response reads the same hot-reloadable air-gap toggle that filters the catalogue and environment-profile listings (backend/src/farna/api/routes/air_gap.py, backend/src/farna/core/air_gap.py)"
+            - "[x] The page renders loading (announced with accessible text), error-with-retry and empty states; announces the mode state through a persistent polite live region that exists before the read resolves; presents the categories in a table with a caption and scoped column and row headers so a gap is never conveyed by colour alone; and falls back to the payload's known_gaps map when a per-category gap is absent and to the raw category id when no label key exists (frontend/src/views/AdminAirGapView.vue, frontend/src/__tests__/AdminAirGapView.spec.ts)"
     feat-pipelines:
         description: Visual pipeline editor, composite editor, and node categories
         status: covered
@@ -8276,7 +8405,7 @@ features:
             - "[x] A browser-facing SSO callback failure (OIDC callback / SAML ACS) redirects with HTTP 303 to the login page carrying a whitelisted error code (`not_invited` / `auth_failed` / `provider_unavailable`) instead of rendering a raw JSON error page (FAR-1791): a denied join carries its org so the user lands on `/login/{slug}`, any other handled callback failure — including an unknown, disabled or non-SAML provider slug on the ACS — falls back to `/login`; the ACS attempt is still audited with an honest `outcome=error` (the failure RAISES, so the `saml_acs_attempted` audit dependency sees it), the real error is still logged server-side, exception text never reaches the URL (the code is a fixed whitelist), and the success path keeps its 307. `LoginView.vue` / `OrgLoginView.vue` read `?sso_error` synchronously — via the shared `lib/ssoError.ts` normaliser — and render it in the shared ErrorAlert (unknown codes fall back to the `auth_failed` copy; the raw value is never rendered)"
         deferrals:
             - IdP-initiated SSO and ACS paths are exercised with the XML-signature step mocked (xmlsec cannot sign/verify round-trip on this Windows host); a Linux CI job with a real signed response would close the gap
-            - SAML single logout (SLO) is not implemented yet (SCIM user/group provisioning and deprovisioning ship API-only and are tracked under feat-scim)
+            - SAML single logout (SLO) is not implemented yet. SCIM user/group provisioning is implemented in code but DISABLED by default under FAR-2956, and it is not offered - the router mounts only when FARNA_CONTROL_SCIM_ENABLED=true, so the /scim/v2 paths are absent from the API. It is planned for Beta and tracked under feat-scim.
     feat-support:
         description: Canonical support references and redacted, bounded support bundles
         status: covered

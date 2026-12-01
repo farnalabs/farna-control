@@ -740,7 +740,11 @@ def test_upgrade_swap_phase_refuses_a_live_holder_naming_pid(tmp_path: Path) -> 
 
 @requires_posix
 def test_restore_refuses_while_a_start_holds_the_data_dir_lock(tmp_path: Path) -> None:
-    """restore/backup refuse while the launcher holds the exclusive lock."""
+    """restore refuses while the launcher holds the exclusive lock.
+
+    (A backup may accompany a serving launcher — FAR-2942 — so only the
+    mutating mode is pinned here.)
+    """
     from farna.launcher.supervisor import DataDirLock
 
     data_dir = tmp_path / "data"

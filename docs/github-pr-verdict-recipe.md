@@ -154,12 +154,14 @@ is not satisfied. Without the opt-in the pull request shows a missing check
 rather than a red one with a reason.
 
 A guardrail block applied at the ingestion edge, where a webhook payload is
-refused before dispatch and the run is created terminal, does not publish a
-hard-stop verdict yet. That path has no post-commit publisher seam without
-changing the many run-creation callers, and the engine deliberately never
-publishes before the terminal run write commits. The limitation is explicit:
-the hard-stop publisher described below covers terminal blocks reached after
-dispatch and the policy-gate pin-mismatch path, not an ingestion-edge refusal.
+refused before dispatch and the run is created terminal, publishes the same
+hard-stop verdict. `dispatch_run` (`core/dispatch.py`) is that path's
+post-commit seam: the run and its frozen snapshot are committed before dispatch
+runs, so the terminal branch publishes from the same snapshot config with the
+same forced `state="failure"` semantics as the in-execution path. The run
+remains terminal and is never dispatched or enqueued. The publish is
+failure-isolated: an ordinary error is logged and never changes the committed
+run status or the dispatch outcome; cancellation alone propagates.
 
 ## Hard-stop verdicts: the engine publishes
 
@@ -211,11 +213,11 @@ The contract, in full:
   rather than being ignored. A newly created pipeline has no graph, so a create
   that carries `terminal_verdict` is refused: save the graph first (apply below
   does), then set the defaults, or send the graph and the defaults in one
-  `PATCH /api/v1/pipelines/{id}`. The same gate runs on EVERY graph write — the
+  `PATCH /api/v1/pipelines/{id}`. The same gate runs on EVERY graph write: the
   REST full-replace (`PUT /{id}/graph`), the `graph_json` form of `PATCH
   /{id}`, the node-conversion save (`convert-to-agent` / `revert-to-manual`), the
   MCP full-graph replacement, the MCP connector-bind path and the snapshot
-  rollback — so an edit that removes, re-types or re-binds the publisher node is
+  rollback, so an edit that removes, re-types or re-binds the publisher node is
   refused while the opt-in is still set. The MCP bind and the rollback keep the
   pipeline's `run_context_defaults`, so a write that would strand the opt-in is
   refused rather than silently clearing the config.
