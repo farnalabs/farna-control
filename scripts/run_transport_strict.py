@@ -60,7 +60,7 @@ ENV_REPORT = "FARNA_STRICT_TRANSPORT_REPORT"
 #: git option or smuggled as a second argument (S8705). It admits SHAs, branch
 #: and tag names (``origin/main``), ancestor/range forms (``HEAD~3``, ``a..b``)
 #: and refspec punctuation, and nothing else.
-_SAFE_REF_RE = re.compile(r"[A-Za-z0-9_][A-Za-z0-9._/~^@{}-]*")
+_SAFE_REF_RE = re.compile(r"\w[\w./~^@{}-]*", re.ASCII)
 
 
 def _allowed_input_roots() -> tuple[Path, ...]:
@@ -159,7 +159,7 @@ def _git_diff_changed_modules(base_ref: str) -> list[Path]:
     if not base_ref or base_ref.startswith("-") or _SAFE_REF_RE.fullmatch(base_ref) is None:
         raise BaseRefError(f"base ref {base_ref!r} is empty, option-like or not a safe revision name")
     resolved = subprocess.run(
-        ["git", "rev-parse", "--verify", "--quiet", f"{base_ref}^{{commit}}"],
+        ["git", "rev-parse", "--verify", "--quiet", "--end-of-options", f"{base_ref}^{{commit}}"],
         cwd=REPO_ROOT,
         capture_output=True,
         text=True,
@@ -168,7 +168,7 @@ def _git_diff_changed_modules(base_ref: str) -> list[Path]:
     if resolved.returncode != 0 or not resolved.stdout.strip():
         raise BaseRefError(f"base ref {base_ref!r} does not resolve to a commit in this repository")
     result = subprocess.run(
-        ["git", "diff", "--name-only", f"{base_ref}...HEAD", "--", "backend/tests"],
+        ["git", "diff", "--name-only", "--end-of-options", f"{base_ref}...HEAD", "--", "backend/tests"],
         cwd=REPO_ROOT,
         capture_output=True,
         text=True,
@@ -234,13 +234,21 @@ def _report_produced(path: Path) -> bool:
     return path.exists() or any(path.parent.glob(f"{path.name}.*.jsonl"))
 
 
+def _pytest_module_arg(module: Path) -> str:
+    """A backend-relative posix path for a collectable module under ``backend/``.
+
+    Every module handed to pytest is validated against the allow-list here, so a
+    path outside ``backend/`` (or a non-collectable file) can never reach the
+    pytest argv; it raises instead of being passed through (S8705).
+    """
+    resolved = module.resolve()
+    if not _is_within(BACKEND.resolve(), resolved) or not _is_collectable(resolved.name):
+        raise ValueError(f"module {str(module)!r} is not a collectable file under backend/")
+    return resolved.relative_to(BACKEND.resolve()).as_posix()
+
+
 def _run_pytest(modules: list[Path], report: Path, timeout: int, jobs: int, baseline_path: Path, *, record: bool = False) -> int:
-    relative = []
-    for module in modules:
-        try:
-            relative.append(module.resolve().relative_to(BACKEND).as_posix())
-        except ValueError:
-            relative.append(str(module))
+    relative = [_pytest_module_arg(module) for module in modules]
     env = dict(os.environ)
     env[ENV_FLAG] = "1"
     env[ENV_REPORT] = str(report)
@@ -288,8 +296,7 @@ def _run_pytest(modules: list[Path], report: Path, timeout: int, jobs: int, base
     # as a pytest flag (S8705). Options stay BEFORE it so they are still parsed
     # as options; every argument after it is unconditionally a path.
     if relative:
-        command.append("--")
-        command.extend(relative)
+        command.extend(["--", *relative])
     print("+ " + " ".join(command))
     completed = subprocess.run(command, cwd=BACKEND, env=env, check=False)
     return completed.returncode
@@ -341,10 +348,11 @@ def _write_baseline(path: Path, baseline: dict, report: set[tuple[str, str, str]
     # fingerprint instead of being lost.
     entries: dict[str, set[tuple[str, str]]] = {node: {(entry["kind"], entry["fingerprint"]) for entry in node_entries if isinstance(entry, dict)} for node, node_entries in baseline.get("violations", {}).items()}
     entries = {node: node_entries for node, node_entries in entries.items() if node_entries}
-    for node in list(entries):
-        module = _module_of(node)
-        if module in scanned_modules and module not in preserve:
-            del entries[node]
+    # Collect the dropped nodes first, then delete: mutating the dict while
+    # iterating it would raise, and copying it just to iterate is avoidable.
+    removable = [node for node in entries if _module_of(node) in scanned_modules and _module_of(node) not in preserve]
+    for node in removable:
+        del entries[node]
     for node, kind, fingerprint in report:
         if _module_of(node) in scanned_modules:
             entries.setdefault(node, set()).add((kind, fingerprint))
@@ -374,6 +382,179 @@ def _resolve_arg(raw: str) -> Path:
     return REPO_ROOT / candidate
 
 
+def _requested_modules(args: argparse.Namespace) -> tuple[list[Path] | None, int | None]:
+    """Resolve explicitly named modules; refuse a missing or out-of-backend one."""
+    requested = [_resolve_arg(p) for p in args.paths]
+    missing = [path for path in requested if not path.exists() or not _is_collectable(path.name)]
+    if missing:
+        # A caller that names modules asked for THOSE modules. Silently
+        # dropping a nonexistent one would turn a typo (or a deleted test)
+        # into a green no-op.
+        print(
+            f"::error::strict transport policy was given module(s) that do not exist or are not collectable: {', '.join(str(path) for path in missing)}. Refusing to pass.",
+            file=sys.stderr,
+        )
+        return None, 2
+    # Reject any module that resolves outside backend/, so a CLI argument can
+    # never point pytest at an arbitrary file elsewhere on disk (S8705).
+    unsafe = [path for path in requested if not _is_safe_module(path)]
+    if unsafe:
+        print(
+            f"::error::strict transport policy was given module(s) outside backend/: {', '.join(str(path) for path in unsafe)}. Refusing to pass.",
+            file=sys.stderr,
+        )
+        return None, 2
+    return requested, None
+
+
+def _select_modules(args: argparse.Namespace, baseline: dict) -> tuple[list[Path] | None, int | None]:
+    """Pick the modules to run from the CLI selection; ``(None, exit_code)`` on refusal."""
+    if args.paths:
+        return _requested_modules(args)
+    if args.all:
+        return _baseline_modules(baseline), None
+    try:
+        return _git_diff_changed_modules(args.base_ref), None
+    except BaseRefError as exc:
+        print(f"::error::strict transport policy cannot select changed modules: {exc}. Refusing to pass with an unusable base ref.", file=sys.stderr)
+        return None, 2
+
+
+def _handle_empty_selection(args: argparse.Namespace, *, explicitly_requested: bool) -> int | None:
+    """Handle an empty post-filter selection; ``None`` when it is a legitimate no-op."""
+    if explicitly_requested:
+        print("::error::strict transport policy was given only modules that were filtered out; refusing to pass with an empty selection.", file=sys.stderr)
+        return 2
+    # Still create the report when one was requested: CI runs the ratchet
+    # architecture test unconditionally against that path, and a missing
+    # file must mean "the runner never ran", never "nothing changed".
+    if args.report is not None:
+        args.report.parent.mkdir(parents=True, exist_ok=True)
+        args.report.write_text("", encoding="utf-8")
+        print(f"report: {args.report} (empty)")
+    print("No collectable test modules to check - strict transport policy is a no-op for this change.")
+    return None
+
+
+def _run_and_read(args: argparse.Namespace, modules: list[Path]) -> tuple[int, set[tuple[str, str, str]], bool]:
+    """Run pytest over ``modules`` and read its report; return ``(rc, report, produced)``."""
+    if args.report is not None:
+        args.report.parent.mkdir(parents=True, exist_ok=True)
+        for stale_shard in args.report.parent.glob(f"{args.report.name}.*.jsonl"):
+            stale_shard.unlink(missing_ok=True)
+        report_path = args.report
+        pytest_rc = _run_pytest(modules, report_path, args.timeout, args.jobs, args.baseline, record=args.write_baseline)
+        print(f"report: {report_path}")
+        return pytest_rc, _read_report(report_path), _report_produced(report_path)
+    with tempfile.TemporaryDirectory(prefix="farna-strict-transport-") as tmp:
+        report_path = Path(tmp) / "report.jsonl"
+        pytest_rc = _run_pytest(modules, report_path, args.timeout, args.jobs, args.baseline, record=args.write_baseline)
+        return pytest_rc, _read_report(report_path), _report_produced(report_path)
+
+
+def _write_baseline_stage(
+    args: argparse.Namespace,
+    baseline: dict,
+    report: set[tuple[str, str, str]],
+    scanned_modules: set[str],
+    pytest_rc: int,
+    *,
+    explicitly_requested: bool,
+) -> int:
+    """Write the baseline, refusing a run it cannot trust; return the exit code."""
+    # Writing the baseline is the ONE operation that can loosen the policy,
+    # so it must never succeed on a run it cannot trust.
+    #
+    # (a) pytest rc outside {0, 5}. Baselined findings never fail their
+    #     test, so anything else is a genuine failure (a broken module, a
+    #     failed assertion, a collection error). Recording its report would
+    #     pin a broken run as the new truth.
+    if pytest_rc not in (0, 5):
+        print(
+            f"::error::--write-baseline refuses to write: pytest exited {pytest_rc} (outside {{0, 5}}), so this report does not describe a healthy run. Fix the failure and regenerate.",
+            file=sys.stderr,
+        )
+        return 1
+    # (b) A module that produced no rows. Replacing a scanned module's
+    #     entries with "nothing" silently deletes them, and an explicitly
+    #     requested module that reported nothing almost always means it was
+    #     skipped wholesale (missing marker, missing env, a typo in the
+    #     selector). Refuse; the caller either fixes the selection or uses
+    #     --shrink-baseline deliberately.
+    modules_with_rows = {_module_of(node) for node, _kind, _fingerprint in report}
+    empty = sorted(scanned_modules - modules_with_rows)
+    if explicitly_requested and empty:
+        print(
+            "::error::--write-baseline refuses to write: explicitly requested module(s) produced no report rows: " + ", ".join(empty) + ". That usually means the module was not collected or was skipped wholesale. Fix the selection, or use --shrink-baseline to drop entries deliberately.",
+            file=sys.stderr,
+        )
+        return 2
+    # A module in a --all / baseline-derived scan that produced no rows
+    # keeps its existing entries: it may simply have no findings, and
+    # deleting them is what --shrink-baseline is for.
+    _write_baseline(args.baseline, baseline, report, scanned_modules, preserve=frozenset(empty))
+    return 0
+
+
+def _shrink_baseline(path: Path, baseline: dict, baseline_keys: set[tuple[str, str, str]], stale: list[tuple[str, str, str]]) -> None:
+    """Drop the stale entries from the baseline and write it back."""
+    remaining = baseline_keys - set(stale)
+    by_node: dict[str, set[tuple[str, str]]] = {}
+    for node, kind, fingerprint in remaining:
+        by_node.setdefault(node, set()).add((kind, fingerprint))
+    baseline["version"] = 2
+    baseline["violations"] = {node: [{"kind": kind, "fingerprint": fingerprint} for kind, fingerprint in sorted(by_node[node])] for node in sorted(by_node)}
+    path.write_text(json.dumps(baseline, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    print(f"baseline shrunk: {path} ({sum(len(v) for v in by_node.values())} violation(s))")
+
+
+def _report_ratchet(
+    args: argparse.Namespace,
+    baseline: dict,
+    report: set[tuple[str, str, str]],
+    scanned_modules: set[str],
+    pytest_rc: int,
+) -> int:
+    """Compare the run against the baseline, emit findings, and return the exit code."""
+    baseline_keys = _baseline_keys(baseline)
+
+    new_violations = sorted(report - baseline_keys)
+
+    stale = sorted((node, kind, fingerprint) for node, kind, fingerprint in baseline_keys if _module_of(node) in scanned_modules and (node, kind, fingerprint) not in report)
+
+    for node, kind, fingerprint in stale:
+        print(f"  baseline may shrink: {node} [{kind}] {fingerprint} no longer reproduces")
+
+    if args.shrink_baseline:
+        _shrink_baseline(args.baseline, baseline, baseline_keys, stale)
+
+    if new_violations:
+        print("\nNew strict-transport violations (not in the baseline):")
+        for node, kind, fingerprint in new_violations:
+            print(f"  {node} [{kind}] {fingerprint}")
+        print(
+            "\nFix the test (use every registered route, stub every outbound request, send the write headers) or, only for a pre-existing defect outside this change's scope, record it deliberately with --write-baseline and say why in the PR.",
+        )
+        return 1
+
+    if report:
+        print(f"\n{len(report)} violation(s) reproduced, all already in the baseline.")
+    else:
+        print("\nNo strict-transport violations.")
+
+    if pytest_rc not in (0, 5):
+        # Baselined findings no longer fail their tests, so any non-zero code
+        # other than "no tests collected" (5) is a genuine test failure. Never
+        # infer this from whether the report looks clean: a module with one real
+        # assertion failure and no transport finding used to slip through here.
+        print(
+            f"::error::pytest exited {pytest_rc}; that is outside {{0, 5}} and means a real test failure (a new violation or a failed assertion), not a baselined finding.",
+            file=sys.stderr,
+        )
+        return 1
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("paths", nargs="*", help="Test modules to run (default: changed vs --base-ref)")
@@ -401,73 +582,21 @@ def main(argv: list[str] | None = None) -> int:
     baseline = _load_baseline(args.baseline)
 
     explicitly_requested = bool(args.paths)
-    if args.paths:
-        requested = [_resolve_arg(p) for p in args.paths]
-        missing = [path for path in requested if not path.exists() or not _is_collectable(path.name)]
-        if missing:
-            # A caller that names modules asked for THOSE modules. Silently
-            # dropping a nonexistent one would turn a typo (or a deleted test)
-            # into a green no-op.
-            print(
-                f"::error::strict transport policy was given module(s) that do not exist or are not collectable: {', '.join(str(path) for path in missing)}. Refusing to pass.",
-                file=sys.stderr,
-            )
-            return 2
-        # Reject any module that resolves outside backend/, so a CLI argument can
-        # never point pytest at an arbitrary file elsewhere on disk (S8705).
-        unsafe = [path for path in requested if not _is_safe_module(path)]
-        if unsafe:
-            print(
-                f"::error::strict transport policy was given module(s) outside backend/: {', '.join(str(path) for path in unsafe)}. Refusing to pass.",
-                file=sys.stderr,
-            )
-            return 2
-        modules = requested
-    elif args.all:
-        modules = _baseline_modules(baseline)
-    else:
-        try:
-            modules = _git_diff_changed_modules(args.base_ref)
-        except BaseRefError as exc:
-            print(f"::error::strict transport policy cannot select changed modules: {exc}. Refusing to pass with an unusable base ref.", file=sys.stderr)
-            return 2
+    selected, selection_exit = _select_modules(args, baseline)
+    if selection_exit is not None:
+        return selection_exit
 
-    modules = [m for m in modules if m.exists() and _is_collectable(m.name)]
+    modules = [m for m in (selected or []) if m.exists() and _is_collectable(m.name)]
     if not modules:
-        if explicitly_requested:
-            print("::error::strict transport policy was given only modules that were filtered out; refusing to pass with an empty selection.", file=sys.stderr)
-            return 2
-        # Still create the report when one was requested: CI runs the ratchet
-        # architecture test unconditionally against that path, and a missing
-        # file must mean "the runner never ran", never "nothing changed".
-        if args.report is not None:
-            args.report.parent.mkdir(parents=True, exist_ok=True)
-            args.report.write_text("", encoding="utf-8")
-            print(f"report: {args.report} (empty)")
-        print("No collectable test modules to check - strict transport policy is a no-op for this change.")
-        return 0
+        empty_exit = _handle_empty_selection(args, explicitly_requested=explicitly_requested)
+        return 0 if empty_exit is None else empty_exit
 
     scanned_modules = {_relative(m) for m in modules}
     print(f"Strict transport policy over {len(modules)} module(s):")
     for module in modules:
         print(f"  {_relative(module)}")
 
-    if args.report is not None:
-        args.report.parent.mkdir(parents=True, exist_ok=True)
-        for stale_shard in args.report.parent.glob(f"{args.report.name}.*.jsonl"):
-            stale_shard.unlink(missing_ok=True)
-        report_path = args.report
-        pytest_rc = _run_pytest(modules, report_path, args.timeout, args.jobs, args.baseline, record=args.write_baseline)
-        print(f"report: {report_path}")
-        produced = _report_produced(report_path)
-        report = _read_report(report_path)
-    else:
-        with tempfile.TemporaryDirectory(prefix="farna-strict-transport-") as tmp:
-            report_path = Path(tmp) / "report.jsonl"
-            pytest_rc = _run_pytest(modules, report_path, args.timeout, args.jobs, args.baseline, record=args.write_baseline)
-            produced = _report_produced(report_path)
-            report = _read_report(report_path)
-
+    pytest_rc, report, produced = _run_and_read(args, modules)
     if not produced:
         # Modules were selected and pytest ran, but the instrumentation wrote
         # nothing - not even the empty file start_session creates. The policy
@@ -479,83 +608,9 @@ def main(argv: list[str] | None = None) -> int:
         return 2
 
     if args.write_baseline:
-        # Writing the baseline is the ONE operation that can loosen the policy,
-        # so it must never succeed on a run it cannot trust.
-        #
-        # (a) pytest rc outside {0, 5}. Baselined findings never fail their
-        #     test, so anything else is a genuine failure (a broken module, a
-        #     failed assertion, a collection error). Recording its report would
-        #     pin a broken run as the new truth.
-        if pytest_rc not in (0, 5):
-            print(
-                f"::error::--write-baseline refuses to write: pytest exited {pytest_rc} (outside {{0, 5}}), so this report does not describe a healthy run. Fix the failure and regenerate.",
-                file=sys.stderr,
-            )
-            return 1
-        # (b) A module that produced no rows. Replacing a scanned module's
-        #     entries with "nothing" silently deletes them, and an explicitly
-        #     requested module that reported nothing almost always means it was
-        #     skipped wholesale (missing marker, missing env, a typo in the
-        #     selector). Refuse; the caller either fixes the selection or uses
-        #     --shrink-baseline deliberately.
-        modules_with_rows = {_module_of(node) for node, _kind, _fingerprint in report}
-        empty = sorted(scanned_modules - modules_with_rows)
-        if explicitly_requested and empty:
-            print(
-                "::error::--write-baseline refuses to write: explicitly requested module(s) produced no report rows: " + ", ".join(empty) + ". That usually means the module was not collected or was skipped wholesale. Fix the selection, or use --shrink-baseline to drop entries deliberately.",
-                file=sys.stderr,
-            )
-            return 2
-        # A module in a --all / baseline-derived scan that produced no rows
-        # keeps its existing entries: it may simply have no findings, and
-        # deleting them is what --shrink-baseline is for.
-        _write_baseline(args.baseline, baseline, report, scanned_modules, preserve=frozenset(empty))
-        return 0
+        return _write_baseline_stage(args, baseline, report, scanned_modules, pytest_rc, explicitly_requested=explicitly_requested)
 
-    baseline_keys = _baseline_keys(baseline)
-
-    new_violations = sorted(report - baseline_keys)
-
-    stale = sorted((node, kind, fingerprint) for node, kind, fingerprint in baseline_keys if _module_of(node) in scanned_modules and (node, kind, fingerprint) not in report)
-
-    for node, kind, fingerprint in stale:
-        print(f"  baseline may shrink: {node} [{kind}] {fingerprint} no longer reproduces")
-
-    if args.shrink_baseline:
-        remaining = baseline_keys - set(stale)
-        by_node: dict[str, set[tuple[str, str]]] = {}
-        for node, kind, fingerprint in remaining:
-            by_node.setdefault(node, set()).add((kind, fingerprint))
-        baseline["version"] = 2
-        baseline["violations"] = {node: [{"kind": kind, "fingerprint": fingerprint} for kind, fingerprint in sorted(by_node[node])] for node in sorted(by_node)}
-        args.baseline.write_text(json.dumps(baseline, indent=2, sort_keys=True) + "\n", encoding="utf-8")
-        print(f"baseline shrunk: {args.baseline} ({sum(len(v) for v in by_node.values())} violation(s))")
-
-    if new_violations:
-        print("\nNew strict-transport violations (not in the baseline):")
-        for node, kind, fingerprint in new_violations:
-            print(f"  {node} [{kind}] {fingerprint}")
-        print(
-            "\nFix the test (use every registered route, stub every outbound request, send the write headers) or, only for a pre-existing defect outside this change's scope, record it deliberately with --write-baseline and say why in the PR.",
-        )
-        return 1
-
-    if report:
-        print(f"\n{len(report)} violation(s) reproduced, all already in the baseline.")
-    else:
-        print("\nNo strict-transport violations.")
-
-    if pytest_rc not in (0, 5):
-        # Baselined findings no longer fail their tests, so any non-zero code
-        # other than "no tests collected" (5) is a genuine test failure. Never
-        # infer this from whether the report looks clean: a module with one real
-        # assertion failure and no transport finding used to slip through here.
-        print(
-            f"::error::pytest exited {pytest_rc}; that is outside {{0, 5}} and means a real test failure (a new violation or a failed assertion), not a baselined finding.",
-            file=sys.stderr,
-        )
-        return 1
-    return 0
+    return _report_ratchet(args, baseline, report, scanned_modules, pytest_rc)
 
 
 if __name__ == "__main__":

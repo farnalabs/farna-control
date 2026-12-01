@@ -44,7 +44,14 @@ RUN --mount=type=cache,target=/root/.cache/uv \
     chmod +x entrypoint.sh
 
 RUN useradd --create-home --uid 10001 appuser && \
-    chown -R appuser:appuser /app
+    chown -R appuser:appuser /app && \
+    # FAR-2911: the evidence signing key lives here. Compose mounts a named
+    # volume and Helm mounts a PVC at this path; Docker seeds a fresh named
+    # volume from this directory, so creating it here (owned by the runtime
+    # user) is what makes the mounted volume writable on first boot. The
+    # entrypoint mints into it and exports FARNA_CONTROL_EVIDENCE_SIGNING_KEY_FILE.
+    mkdir -p /var/lib/farna/evidence && \
+    chown -R appuser:appuser /var/lib/farna
 USER appuser
 
 CMD ["./entrypoint.sh"]
