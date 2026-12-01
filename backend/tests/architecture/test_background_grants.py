@@ -18,7 +18,8 @@ The rule (deliberately a conjunction, because either half alone drowns in noise)
 A module is a **background reader** when it BOTH
 
 1. opens its own database session - an ``async_sessionmaker(...)`` /
-   ``sessionmaker(...)`` / ``AsyncSessionLocal`` acquisition, or a call to a
+   ``sessionmaker(...)`` / ``AsyncSessionLocal`` acquisition, a raw
+   ``engine.connect()`` / ``engine.begin()`` connection, or a call to a
    session-factory-shaped callee (a name ending ``_factory`` that mentions
    ``session``, e.g. ``session_factory()``, ``_make_session_factory()``,
    ``engine_session_factory()``, ``get_or_create_session_factory()``); AND
@@ -28,7 +29,9 @@ A module is a **background reader** when it BOTH
    ``LifecycleMap``, ``McpServer``, ``SystemMap``, ``Trigger``, ``PipelineEdge``
    and the runs-family children ``RunAttempt``, ``RunEvidence``,
    ``RunNodeOutput``) - by import / attribute reference in the AST, never by
-   searching the file text.
+   searching the file text. An ``as`` alias (``Run as RunModel``) and a
+   module-qualified access (``models.Run`` / ``farna.db.models.run.Run``) name
+   the same model and count too.
 
 Such a module FAILS unless it calls ``background_session`` or
 ``apply_background_grant``, or holds an explicit allowlist entry
@@ -45,22 +48,24 @@ Why the conjunction is what keeps the false positives out
   team-scoped model (every route and CRUD helper) but take their session from
   the caller.
 * The acquisition predicate is name-based on purpose: it counts
-  ``session_factory`` / ``*_session_factory`` callables and the two
-  sessionmaker constructors, and NOT every ``*_factory`` call. A statement
-  factory (``sqlalchemy.dialects.postgresql.insert`` reached as
-  ``insert_factory``, ``snapshot_factory``) opens no session, so
-  ``db/crud/run_node_outputs.py`` and ``core/pipeline_engine/
-  workspace_input_audit.py`` are correctly not flagged.
+  ``session_factory`` / ``*_session_factory`` callables, the two
+  sessionmaker constructors, and ``.connect()`` / ``.begin()`` on an
+  engine-shaped base. A statement factory (``sqlalchemy.dialects.postgresql.
+  insert`` reached as ``insert_factory``, ``snapshot_factory``) opens no
+  session, so ``db/crud/run_node_outputs.py`` and ``core/pipeline_engine/
+  workspace_input_audit.py`` are correctly not flagged; ``conn.begin()`` on an
+  already-open connection is not a new acquisition.
 * A model name is only counted when the AST actually binds it (``Run`` or
-  ``Run.id``, or an ``import`` that binds the name), so a docstring that says
+  ``Run.id``, an ``import`` that binds the name - under any ``as`` alias - or a
+  ``models.Run`` access through the models package), so a docstring that says
   "runs" is not a reference and an org-scoped model (``Organisation``,
   ``Account``) is not in the set at all.
 
-Measured on the tree this shipped against: 893 modules are scanned, 84 of them
-acquire a session, and only 47 of those also name a team-scoped model - so the
-model half of the conjunction discards 37 session acquirers that own no team
-table and cannot under-read one. Of the 47 background readers, 5 already route
-through the grant and the other 42 are enumerated in the allowlist, one category
+Measured on the tree this shipped against: 893 modules are scanned, 90 of them
+acquire a session, and only 48 of those also name a team-scoped model - so the
+model half of the conjunction discards 42 session acquirers that own no team
+table and cannot under-read one. Of the 48 background readers, 5 already route
+through the grant and the other 43 are enumerated in the allowlist, one category
 and one reason per entry (15 of which are ``pending_conversion``: a real to-do,
 not a justification).
 
@@ -82,9 +87,14 @@ Documented limitations
   analysis is future work; this gate closes the class where it is cheapest - the
   next new module.
 * An acquisition reached through a name this predicate does not know (a helper
-  called something other than a ``*_factory``) is not detected. Adding a lane
+  whose final identifier neither ends ``*_factory``-with-session nor is
+  ``connect``/``begin`` on an engine-shaped base) is not detected. Adding a lane
   that way bypasses the gate; the allowlist's ``pending_conversion`` entries and
   ``db.rls_tripwire`` are the compensating controls.
+* An engine handed to an engine-shaped name the predicate does not recognise
+  (the base must contain ``engine``) is still a blind spot; the live spellings
+  (``engine``, ``async_engine``, ``aengine``, ``self._engine``) are covered and
+  pinned by the synthetic controls.
 * ORM reads on a caller-supplied ``AsyncSession`` are out of scope: the module
   is a consumer, not an acquirer (``caller_granted`` covers the ones that build
   the factory themselves and hand it on).
@@ -157,6 +167,24 @@ SESSION_MAKER_NAMES: frozenset[str] = frozenset({"async_sessionmaker", "sessionm
 #: every cron lane).
 EXTRA_ACQUISITION_CALLEE_NAMES: frozenset[str] = frozenset({"_open_factory", "_open_session", "_open_system_factory"})
 
+#: The models package. A module-qualified reference (``models.Run`` or
+#: ``farna.db.models.run.Run``) names the same team-scoped model as a bare
+#: ``Run``, so the model lens must see it too. The team-scoped classes live in
+#: per-model submodules (``farna.db.models.run``, ``...pipeline``), not only the
+#: aggregate ``farna.db.models``, and the repo imports them via ``as`` aliases
+#: (``from farna.db.models.run import Run as RunModel``), so the lens resolves
+#: both spellings rather than only the bare name.
+MODELS_PACKAGE = "farna.db.models"
+
+#: Methods that, called on an engine-shaped base, open a RAW connection rather
+#: than a session. ``engine.connect()`` / ``engine.begin()`` acquire a connection
+#: that ``background_session`` never touches, so a lane that reads a team-scoped
+#: table through one is exactly as org-only as a bare session - and just as
+#: silent once Phase 1B flips the runs family (``core/run_admission.py``'s sweeps
+#: are the live example). ``conn.begin()`` is not counted: its base is a
+#: connection, not an engine.
+RAW_ENGINE_ACQUISITION_METHODS: frozenset[str] = frozenset({"connect", "begin"})
+
 #: The modules that OWN the grant definitions: ``rls.py`` writes the GUC and
 #: ``background.py`` is the only composition of "what a background grant is".
 #: Every other module must call them instead of restating them.
@@ -170,7 +198,9 @@ SKIP_PREFIXES: tuple[str, ...] = ("db/migrations/",)
 #: A literal org-scope write, i.e. a second definition of "scope this session to
 #: an organisation". ``current_setting`` (a READ) and ``app.user_id`` /
 #: ``app.execution_context`` are not matched: only the write that db/rls.py owns.
-_RAW_ORG_SCOPE_SQL = re.compile(r"set_config\(\s*['\"]app\.organisation_id['\"]")
+#: SQL keywords are case-insensitive, so ``SELECT SET_CONFIG(...)`` is the same
+#: statement as ``set_config(...)``.
+_RAW_ORG_SCOPE_SQL = re.compile(r"set_config\(\s*['\"]app\.organisation_id['\"]", re.IGNORECASE)
 
 #: Every category an allowlist entry may carry, with the justification each one
 #: is allowed to replace. A category is a claim about WHY the module may hold an
@@ -247,6 +277,43 @@ def _callee_name(func: ast.expr) -> str | None:
     return None
 
 
+def _dotted_name(node: ast.expr) -> str | None:
+    """The dotted source spelling of a Name/Attribute chain, or ``None``.
+
+    ``farna.db.models.run.Run`` -> ``"farna.db.models.run.Run"`` and
+    ``models.Run`` -> ``"models.Run"``; a call or subscript base has no stable
+    dotted spelling and returns ``None``.
+    """
+    parts: list[str] = []
+    current: ast.expr = node
+    while isinstance(current, ast.Attribute):
+        parts.append(current.attr)
+        current = current.value
+    if not isinstance(current, ast.Name):
+        return None
+    parts.append(current.id)
+    return ".".join(reversed(parts))
+
+
+def _base_identifier(node: ast.expr) -> str | None:
+    """The final identifier of an attribute base (``self._engine`` -> ``_engine``)."""
+    if isinstance(node, ast.Name):
+        return node.id
+    if isinstance(node, ast.Attribute):
+        return node.attr
+    return None
+
+
+def _is_engine_shaped(identifier: str | None) -> bool:
+    """Whether *identifier* names an engine (the base of ``.connect()``/``.begin()``).
+
+    The engine is spelled ``engine``, ``async_engine``, ``aengine`` or
+    ``self._engine`` across the tree, so the predicate looks for ``engine`` in the
+    base name. ``conn.begin()``'s base is ``conn`` and is correctly excluded.
+    """
+    return identifier is not None and "engine" in identifier.lower()
+
+
 def _is_session_factory_callee(name: str) -> bool:
     """Whether *name* is a session-factory-shaped callable.
 
@@ -287,6 +354,9 @@ class _ModuleVisitor(ast.NodeVisitor):
     def __init__(self, docstring_ids: set[int]) -> None:
         self._docstring_ids = docstring_ids
         self._scope: list[str] = []
+        #: Bound names of imports of the models package (``import farna.db.models
+        #: as models`` -> ``models``), so ``models.Run`` counts as ``Run``.
+        self._model_module_aliases: set[str] = set()
         self.acquisitions: list[_Acquisition] = []
         self.team_models: set[str] = set()
         self.grants: list[str] = []
@@ -312,6 +382,12 @@ class _ModuleVisitor(ast.NodeVisitor):
     def visit_ImportFrom(self, node: ast.ImportFrom) -> None:
         for alias in node.names:
             bound = alias.asname or alias.name
+            # An aliased import still names the same team-scoped model:
+            # `from farna.db.models.run import Run as RunModel` binds RunModel,
+            # but the model referenced is Run, so record the SOURCE name whether
+            # or not `asname` rebinds it. The repo uses this spelling widely.
+            if alias.name in TEAM_SCOPED_MODELS:
+                self.team_models.add(alias.name)
             if bound in TEAM_SCOPED_MODELS:
                 self.team_models.add(bound)
         self.generic_visit(node)
@@ -321,6 +397,12 @@ class _ModuleVisitor(ast.NodeVisitor):
             bound = (alias.asname or alias.name).rsplit(".", 1)[-1]
             if bound in TEAM_SCOPED_MODELS:
                 self.team_models.add(bound)
+            # `import farna.db.models as models` (or a per-model submodule) binds
+            # an alias of the models package, so `models.Run` names a model. With
+            # no `asname` the top-level package (`farna`) is what gets bound and
+            # `farna.db.models...Run` is matched by its dotted spelling below.
+            if alias.name == MODELS_PACKAGE or alias.name.startswith(MODELS_PACKAGE + "."):
+                self._model_module_aliases.add(alias.asname or alias.name.split(".", 1)[0])
         self.generic_visit(node)
 
     def visit_Call(self, node: ast.Call) -> None:
@@ -328,6 +410,10 @@ class _ModuleVisitor(ast.NodeVisitor):
         if name is not None:
             if _is_session_factory_callee(name):
                 self.acquisitions.append(_Acquisition(callee=name, lineno=node.lineno, scope=".".join(self._scope) or "<module>"))
+            if name in RAW_ENGINE_ACQUISITION_METHODS and isinstance(node.func, ast.Attribute):
+                base = _base_identifier(node.func.value)
+                if _is_engine_shaped(base):
+                    self.acquisitions.append(_Acquisition(callee=f"{base}.{name}", lineno=node.lineno, scope=".".join(self._scope) or "<module>"))
             if name in GRANT_FUNCTION_NAMES:
                 self.grants.append(name)
         self.generic_visit(node)
@@ -344,9 +430,20 @@ class _ModuleVisitor(ast.NodeVisitor):
     def visit_Attribute(self, node: ast.Attribute) -> None:
         if isinstance(node.value, ast.Name) and node.value.id in TEAM_SCOPED_MODELS:
             self.team_models.add(node.value.id)
+        elif node.attr in TEAM_SCOPED_MODELS and self._is_models_package_reference(node):
+            # Module-qualified: `models.Run` via an `import ... as models`, or
+            # `farna.db.models.run.Run` via the full dotted path.
+            self.team_models.add(node.attr)
         elif node.attr == "AsyncSessionLocal":
             self.acquisitions.append(_Acquisition(callee=node.attr, lineno=node.lineno, scope=".".join(self._scope) or "<module>"))
         self.generic_visit(node)
+
+    def _is_models_package_reference(self, node: ast.Attribute) -> bool:
+        """Whether *node* accesses a name through the models package (``.Run``)."""
+        if isinstance(node.value, ast.Name) and node.value.id in self._model_module_aliases:
+            return True
+        dotted = _dotted_name(node)
+        return dotted is not None and (dotted == MODELS_PACKAGE or dotted.startswith(MODELS_PACKAGE + "."))
 
     def visit_Constant(self, node: ast.Constant) -> None:
         if isinstance(node.value, str) and id(node) not in self._docstring_ids and _RAW_ORG_SCOPE_SQL.search(node.value):
@@ -676,6 +773,10 @@ def test_acquisition_lens_flags_every_documented_spelling() -> None:
         "factory = _open_factory()\n",
         "factory = _make_session_factory(a, b)\n",
         "factory = get_or_create_session_factory(engine)\n",
+        "async with engine.connect() as conn:\n    pass\n",
+        "async with async_engine.connect() as conn, conn.begin():\n    pass\n",
+        "async with aengine.begin() as conn:\n    pass\n",
+        "async with self._engine.connect() as c:\n    pass\n",
     )
     for source in spellings:
         facts = _scan_source("synthetic.py", source)
@@ -683,12 +784,15 @@ def test_acquisition_lens_flags_every_documented_spelling() -> None:
 
 
 def test_acquisition_lens_ignores_non_session_factories() -> None:
-    """Synthetic control: statement and client factories acquire no session."""
+    """Synthetic control: statement and client factories acquire no session, and a
+    ``conn.begin()`` on an already-open connection is not a new acquisition."""
     negatives = (
         "stmt = insert_factory(RunNodeOutput).values(**values)\n",
         "factory = snapshot_factory(bind=conn)\n",
         "client = _client_factory(settings)\n",
         "coro = coro_factory()\n",
+        "async with conn.begin():\n    pass\n",
+        "async with session.begin():\n    pass\n",
     )
     for source in negatives:
         facts = _scan_source("synthetic.py", source)
@@ -696,12 +800,17 @@ def test_acquisition_lens_ignores_non_session_factories() -> None:
 
 
 def test_model_lens_reads_imports_and_attributes_not_text() -> None:
-    """Synthetic control: the model lens sees ``Run``/``Run.id`` bindings and a
-    bare import, and ignores the word 'run' in a docstring or identifier."""
+    """Synthetic control: the model lens sees ``Run``/``Run.id`` bindings, a bare
+    import, an ``as`` alias and a module-qualified access, and ignores the word
+    'run' in a docstring or identifier."""
     positives = (
         "from farna.db.models import Run\n",
         "stmt = select(Run).where(Run.id == run_id)\n",
         "async def f(session):\n    return await session.get(Pipeline, pid)\n",
+        "from farna.db.models.run import Run as RunModel\n",
+        "import farna.db.models as models\nstmt = select(models.Run)\n",
+        "import farna.db.models.run as run_module\nstmt = select(run_module.Run)\n",
+        "import farna.db.models\nstmt = select(farna.db.models.run.Run)\n",
     )
     for source in positives:
         facts = _scan_source("synthetic.py", source)
@@ -738,9 +847,12 @@ def test_grant_lens_flags_both_spellings() -> None:
 
 def test_org_scope_lens_flags_sql_but_not_prose() -> None:
     """Synthetic control: a real statement constant is flagged; the same text in a
-    docstring (describing the grant) is prose, not a definition."""
+    docstring (describing the grant) is prose, not a definition. SQL keywords are
+    case-insensitive, so an upper-cased ``SET_CONFIG`` is the same statement."""
     positive = "_SQL_SET_ORG_ID = \"SELECT set_config('app.organisation_id', :val, true)\"\n"
     assert _scan_source("synthetic.py", positive).raw_org_scope_lines == (1,)
+    upper = "_SQL_SET_ORG_ID = \"SELECT SET_CONFIG('app.organisation_id', :val, true)\"\n"
+    assert _scan_source("synthetic.py", upper).raw_org_scope_lines == (1,)
     quoted = 'def f() -> None:\n    """Scope with ``set_config(\'app.organisation_id\', :val, true)``."""\n'
     assert not _scan_source("synthetic.py", quoted).raw_org_scope_lines
     other_gucs = "stmt = text(\"SELECT set_config('app.user_id', :val, true)\")\n"
