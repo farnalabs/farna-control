@@ -320,6 +320,26 @@ describe('PipelineEditorView', () => {
     expect(savedNode.agent_id).toBe('agent-9')
   })
 
+  it('ignores an agent bind when no node is selected (FAR-2872)', async () => {
+    // With nothing selected, `selectedNodeData` is null: the optional-chain
+    // guard must short-circuit so a bind is a safe no-op rather than throwing
+    // or mutating an unrelated node.
+    router.push('/pipelines/test-pipeline-id/editor')
+    await router.isReady()
+    const wrapper = mountEditor()
+    await flushPromises()
+
+    const vm = wrapper.vm as any
+    vm.rawNodes = [
+      { id: 'node-1', node_type: 'agent', label: 'spec-implementer', description: '', position: { x: 0, y: 0 } },
+    ]
+    expect(vm.selectedNodeData).toBeNull()
+
+    expect(() => vm.bindAgentToSelectedNode('agent-9')).not.toThrow()
+    await nextTick()
+    expect(vm.rawNodes[0].agent_id).toBeUndefined()
+  })
+
   it('does not let a run-only role fake a local agent binding (FAR-2872)', async () => {
     // `runner` holds run.trigger but not pipeline.graph.update, so the editor's
     // graph-write switch is read-only: the picker is disabled and a bind is a
