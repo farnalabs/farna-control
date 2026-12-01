@@ -45,17 +45,21 @@ def _install(
     org_id: uuid.UUID | None = None,
     checklist: list | None = None,
     deleted_at=None,
+    resolved_manifest: dict | None = None,
 ) -> MagicMock:
     """Create a mock CollectionInstall.
 
     ``deleted_at`` defaults to None explicitly: a bare ``MagicMock``
     auto-creates it as a truthy mock, which the retired-install guard
-    rejects as already-uninstalled.
+    rejects as already-uninstalled. ``resolved_manifest`` is set explicitly for
+    the same reason — the tier → backend readiness check reads it, and a
+    bare mock value is not a mapping.
     """
     inst = MagicMock()
     inst.organisation_id = org_id or uuid.uuid4()
     inst.connector_checklist = checklist
     inst.deleted_at = deleted_at
+    inst.resolved_manifest = resolved_manifest
     return inst
 
 
@@ -252,6 +256,114 @@ class TestComputeReadiness:
         codes = [requirement.code for requirement in readiness.unmet]
         assert codes == ["connector.unbound", "connector.unbound", "model_backend.missing"]
         assert not readiness.runnable
+
+
+class TestTierBackendReadiness:
+    """FAR-2958: a mapping captured at install must bind every review tier.
+
+    The mapping lives on the install RECORD, so the verdict is derived from the
+    record — an install with a partial mapping is not ready and the requirement
+    names the unbound tier, rather than that tier silently falling back to
+    whatever backend its node happens to carry.
+    """
+
+    async def test_partial_mapping_is_not_ready_and_names_the_tier(self) -> None:
+        session = _session(
+            _install(
+                checklist=[],
+                resolved_manifest={"tier_backend_mapping": {"light": "backend-cheap", "deep": "backend-best"}},
+            ),
+            _graphs_result(_graph("agent")),
+            _backend(present=True),
+        )
+
+        readiness = await compute_readiness(session, uuid.uuid4())
+
+        assert readiness.runnable is False
+        assert [requirement.code for requirement in readiness.unmet] == ["tier_backend.unmapped"]
+        assert "'standard'" in readiness.unmet[0].detail
+
+    async def test_complete_mapping_is_ready(self) -> None:
+        session = _session(
+            _install(
+                checklist=[],
+                resolved_manifest={"tier_backend_mapping": {"light": "b1", "standard": "b2", "deep": "b3"}},
+            ),
+            _graphs_result(_graph("agent")),
+            _backend(present=True),
+        )
+
+        readiness = await compute_readiness(session, uuid.uuid4())
+
+        assert readiness.runnable is True
+        assert not readiness.unmet
+
+    async def test_an_install_with_no_mapping_step_is_unaffected(self) -> None:
+        """An ordinary entry records no mapping, so no tier requirement exists."""
+        session = _session(_install(checklist=[], resolved_manifest={"warnings": []}), _graphs_result(_graph("agent")), _backend(present=True))
+
+        readiness = await compute_readiness(session, uuid.uuid4())
+
+        assert readiness.runnable is True
+        assert not readiness.unmet
+
+    async def test_an_empty_mapping_names_every_tier(self) -> None:
+        session = _session(
+            _install(checklist=[], resolved_manifest={"tier_backend_mapping": {}}),
+            _graphs_result(_graph("agent")),
+            _backend(present=True),
+        )
+
+        readiness = await compute_readiness(session, uuid.uuid4())
+
+        assert readiness.runnable is False
+        assert [requirement.code for requirement in readiness.unmet] == [
+            "tier_backend.unmapped",
+            "tier_backend.unmapped",
+            "tier_backend.unmapped",
+        ]
+        named = {requirement.detail for requirement in readiness.unmet}
+        assert any("'light'" in detail for detail in named)
+        assert any("'standard'" in detail for detail in named)
+        assert any("'deep'" in detail for detail in named)
+
+    async def test_a_corrupt_persisted_value_reads_as_unbound(self) -> None:
+        """A null backend id must be reported, never silently treated as bound."""
+        session = _session(
+            _install(
+                checklist=[],
+                resolved_manifest={"tier_backend_mapping": {"light": "b1", "standard": None, "deep": "b3"}},
+            ),
+            _graphs_result(_graph("agent")),
+            _backend(present=True),
+        )
+
+        readiness = await compute_readiness(session, uuid.uuid4())
+
+        assert readiness.runnable is False
+        assert [requirement.code for requirement in readiness.unmet] == ["tier_backend.unmapped"]
+        assert "'standard'" in readiness.unmet[0].detail
+
+    async def test_the_tier_requirement_is_reported_with_the_others(self) -> None:
+        """An unbound connector, an unbound tier and a missing backend all surface."""
+        session = _session(
+            _install(
+                checklist=[{"connector_type_id": "github", "status": "missing"}],
+                resolved_manifest={"tier_backend_mapping": {"light": "b1"}},
+            ),
+            _graphs_result(_graph("agent")),
+            _backend(present=False),
+        )
+
+        readiness = await compute_readiness(session, uuid.uuid4())
+
+        codes = [requirement.code for requirement in readiness.unmet]
+        assert codes == [
+            "connector.unbound",
+            "tier_backend.unmapped",
+            "tier_backend.unmapped",
+            "model_backend.missing",
+        ]
 
 
 class TestGraphDerivedModelRequirement:

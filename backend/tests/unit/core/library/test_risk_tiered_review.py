@@ -426,6 +426,57 @@ class TestTierBackendMapping:
         for role in roles.values():
             assert role in {"cheap", "mid", "best"}
 
+    # -- FAR-2958: the install-time capture of the mapping ------------------
+
+    def test_entry_two_declares_the_mapping_step(self) -> None:
+        assert r.entry_declares_tier_backend_mapping(r.REVIEW_TIER_COLLECTION)
+
+    def test_an_entry_without_the_step_declares_nothing(self) -> None:
+        assert not r.entry_declares_tier_backend_mapping({"graph_nodes": []})
+        assert not r.entry_declares_tier_backend_mapping(None)
+
+    def test_install_accepts_a_partial_mapping(self) -> None:
+        """An operator may install before every tier is bound; readiness names the rest."""
+        mapping = r.build_install_tier_backend_mapping({"light": "backend-cheap", "deep": "backend-best"})
+        assert mapping.mapping == {"light": "backend-cheap", "deep": "backend-best"}
+        assert r.unmapped_review_tiers(mapping.to_install_config()) == (r.TIER_STANDARD,)
+
+    def test_install_refuses_an_unknown_tier(self) -> None:
+        with pytest.raises(r.TierBackendMappingError, match="unknown review tier"):
+            r.build_install_tier_backend_mapping({"light": "b", "paranoid": "x"})
+
+    def test_install_refuses_a_blank_backend_id(self) -> None:
+        with pytest.raises(r.TierBackendMappingError, match="empty backend id"):
+            r.build_install_tier_backend_mapping({"light": "  "})
+
+    def test_install_keeps_the_model_roles_on_the_record(self) -> None:
+        mapping = r.build_install_tier_backend_mapping(self._BACKENDS)
+        config = mapping.to_install_config()
+        assert config["model_roles"] == {tier: r.TIER_MODEL_ROLES[tier].role for tier in r.TIER_ORDER}
+
+    def test_an_entry_without_the_step_reports_no_unbound_tiers(self) -> None:
+        """A partial-looking config on an install with no mapping step is not applicable."""
+        assert not r.unmapped_review_tiers({})
+        assert not r.unmapped_review_tiers({"schemas": {}})
+
+    def test_no_bound_tier_is_named_for_an_empty_mapping(self) -> None:
+        empty = r.build_install_tier_backend_mapping(None)
+        assert r.unmapped_review_tiers(empty.to_install_config()) == r.TIER_ORDER
+
+    def test_a_non_mapping_persisted_value_counts_as_unbound(self) -> None:
+        config = {r.INSTALL_CONFIG_KEY: "corrupt"}
+        assert r.unmapped_review_tiers(config) == r.TIER_ORDER
+
+    def test_a_non_string_persisted_value_counts_as_unbound(self) -> None:
+        """A corrupt/hand-edited record must read as unbound, never as bound."""
+        config = {r.INSTALL_CONFIG_KEY: {"light": "b", "standard": None, "deep": "d"}}
+        assert r.unmapped_review_tiers(config) == (r.TIER_STANDARD,)
+
+    def test_backend_for_refuses_an_unbound_tier(self) -> None:
+        mapping = r.build_install_tier_backend_mapping({"light": "b"})
+        with pytest.raises(r.TierBackendMappingError, match="no backend bound"):
+            mapping.backend_for(r.TIER_DEEP)
+
 
 # ---------------------------------------------------------------------------
 # Content integrity
