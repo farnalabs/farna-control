@@ -103,6 +103,23 @@ class TestFailClosed:
         assert "BEGIN PRIVATE KEY" not in captured.out
         assert "BEGIN PRIVATE KEY" not in captured.err
 
+    def test_optional_never_tolerates_a_mint_write_failure(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+        # ``main``'s contract: --optional tolerates ABSENCE of a key, never a
+        # mint that cannot write. Pinned because the inline-key fix added an
+        # early success return; a reordering that routed write failures through
+        # the tolerant arm would boot a container unable to sign.
+
+        def _raise() -> tuple[str, str]:
+            raise OSError("read-only filesystem")
+
+        monkeypatch.setattr(evidence_key, "generate_keypair", _raise)
+
+        assert main(["--key-dir", str(tmp_path / "evidence"), "--optional"]) == 1
+        captured = capsys.readouterr()
+        assert "FATAL" in captured.err
+        assert "WARNING" not in captured.err
+        assert not captured.out
+
 
 class TestCliContract:
     def test_the_cli_prints_only_the_key_path_and_never_key_material(self, tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
@@ -173,6 +190,23 @@ class TestCliContract:
         captured = capsys.readouterr()
         assert not captured.out
         assert not (key_dir / EVIDENCE_SIGNING_KEY_FILENAME).exists()
+
+    def test_an_inline_key_succeeds_even_when_the_key_dir_cannot_be_minted(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+        # Precedence, pinned against a reordering: the inline check runs BEFORE
+        # any write attempt, so an inline-key operator whose persistent volume is
+        # read-only still boots (nothing needs minting), where a mint failure on
+        # the real path would correctly stop the container.
+        monkeypatch.setenv(EVIDENCE_SIGNING_KEY_INLINE_ENV, "-----BEGIN PRIVATE KEY-----\nplaceholder\n-----END PRIVATE KEY-----\n")
+
+        def _raise() -> tuple[str, str]:
+            raise OSError("read-only filesystem")
+
+        monkeypatch.setattr(evidence_key, "generate_keypair", _raise)
+
+        assert main(["--key-dir", str(tmp_path / "evidence")]) == 0
+        captured = capsys.readouterr()
+        assert not captured.out
+        assert "FATAL" not in captured.err
 
     def test_the_private_key_is_never_written_to_a_log(self, tmp_path: Path, caplog: pytest.LogCaptureFixture) -> None:
         caplog.set_level(logging.DEBUG, logger="farna.launcher.evidence_key")

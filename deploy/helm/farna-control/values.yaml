@@ -414,7 +414,11 @@ evidenceSigningKey:
   # Empty means the chart creates <fullname>-evidence-key.
   existingClaim: ""
   accessMode: ReadWriteOnce
-  size: 1Mi
+  # The key is one PEM file a few KB at most, but several StorageClasses (CSI
+  # drivers in particular) reject a PVC below their minimum volume size, which
+  # fails the chart install rather than the boot. Request 1Gi, a size those
+  # minimums accept; the volume holds nothing else.
+  size: 1Gi
 
 # -- Ingress ----------------------------------------------------------------
 ingress:
