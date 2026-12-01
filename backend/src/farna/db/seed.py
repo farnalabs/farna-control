@@ -128,19 +128,26 @@ async def seed_bundled_runner_profile(session: AsyncSession, org_id: uuid.UUID, 
     drift against ``BUNDLED_RUNNER_IMAGE_REF`` and an apply writes the release
     constant, while an operator-set image survives untouched.
     """
-    from sqlalchemy import text
-
     from farna.db.bundled_runner_template import (
         TEMPLATE_PROFILE_NAME,
         build_bundled_runner_profile_values,
     )
     from farna.db.models.environment_profile import EnvironmentProfile
 
+    # ORM select (not raw text) so the Uuid bind is rendered by the dialect:
+    # SQLite stores Uuid columns as 32-char hex while ``str(uuid)`` is dashed,
+    # so a raw-text comparison silently misses an existing row and collides with
+    # ``uq_environment_profiles_org_name`` on a second seed.
     existing = await session.execute(
-        text("SELECT id FROM environment_profiles WHERE organisation_id = :oid AND provider_type = 'runner_docker' AND deleted_at IS NULL LIMIT 1"),
-        {"oid": str(org_id)},
+        select(EnvironmentProfile.id)
+        .where(
+            EnvironmentProfile.organisation_id == org_id,
+            EnvironmentProfile.provider_type == "runner_docker",
+            EnvironmentProfile.deleted_at.is_(None),
+        )
+        .limit(1)
     )
-    if existing.fetchone() is not None:
+    if existing.first() is not None:
         return
     values = build_bundled_runner_profile_values()
     profile = EnvironmentProfile(
@@ -218,6 +225,48 @@ async def ensure_default_organisation(session: Any) -> tuple[Any, bool]:
     await session.flush()
     _log.info("startup.default_org_created", extra={"org_id": str(org.id)})
     return org, True
+
+
+async def seed_bundled_runner_profile_guarded(
+    session: Any,
+    org_id: uuid.UUID,
+    account_id: uuid.UUID,
+    *,
+    log_key: str,
+) -> None:
+    """Best-effort ``seed_bundled_runner_profile`` isolated in a savepoint.
+
+    A first-admin / first-login / rehash seed runs inside the caller's
+    transaction, and the account grant it accompanies must survive any seed
+    failure.  On a real session the seed is wrapped in a SAVEPOINT so a failed
+    INSERT — a concurrent seed's unique violation, or a database that has not
+    yet migrated ``environment_profiles`` — rolls back ONLY the seed and leaves
+    the caller's transaction usable.  Without this, a failure on PostgreSQL
+    aborts the whole transaction and the commit that follows it fails, turning
+    a missing profile into a failed login or failed user creation.
+
+    Lightweight session doubles (unit tests that mock the session) expose no
+    savepoint, so they are passed straight through; the seed's own existence
+    read makes it a no-op there.
+
+    Failures are logged loudly and never re-raised (``CancelledError`` always
+    propagates): the caller's grant is the primary operation, the profile seed
+    is bootstrap that the next boot / login retries.
+    """
+    try:
+        if isinstance(session, AsyncSession):
+            async with session.begin_nested():
+                await seed_bundled_runner_profile(session, org_id, account_id)
+        else:
+            await seed_bundled_runner_profile(session, org_id, account_id)
+    except asyncio.CancelledError:
+        raise
+    except Exception:
+        _log.warning(
+            log_key,
+            extra={"org_id": str(org_id), "account_id": str(account_id)},
+            exc_info=True,
+        )
 
 
 async def seed_modulo_users(session_factory: Callable[[], Any], users: str) -> None:
@@ -371,6 +420,17 @@ async def seed_modulo_user(session: Any, org: Any, entry: str) -> None:
             "role": membership.role,
         },
     )
+    # ``users add --admin`` and the FARNA_CONTROL_USERS boot path can create the
+    # tenant organisation immediately before this user.  They both use this
+    # shared seeder, so seed the account-owned runner profile here as well as in
+    # the explicit organisation-creation hook.  This closes the first-admin
+    # path's gap without requiring a second boot.
+    await seed_bundled_runner_profile_guarded(
+        session,
+        org.id,
+        account.id,
+        log_key="seed.bundled_runner_profile_failed_for_seeded_user",
+    )
 
 
 async def rehash_existing_user(session: Any, org: Any, existing_account: Any, email: str, pw_hash: str) -> None:
@@ -427,4 +487,14 @@ async def rehash_existing_user(session: Any, org: Any, existing_account: Any, em
             "role": final_role,
             "role_granted": role_granted,
         },
+    )
+    # An upgrade can rehash an account that already exists in an org whose
+    # runner profile was never seeded (FAR-2981).  The account is a valid owner
+    # by the time we get here, so seed it now rather than waiting for a client
+    # login.  Idempotent; failures are isolated and never discard the rehash.
+    await seed_bundled_runner_profile_guarded(
+        session,
+        org.id,
+        existing_account.id,
+        log_key="seed.bundled_runner_profile_failed_for_rehashed_user",
     )

@@ -83,6 +83,7 @@ from farna.db.models.org_membership import OrgMembership
 from farna.db.models.organisation import SYSTEM_ORG_ID, Organisation
 from farna.db.models.token_family import TokenFamily
 from farna.db.rls import bootstrap_read, set_rls_org
+from farna.db.seed import seed_bundled_runner_profile_guarded
 from farna.settings import Settings, get_settings
 
 _MSG_INCORRECT_EMAIL_PASSWORD = "Incorrect email or password"  # nosec B105 — error message, not a real credential
@@ -480,6 +481,20 @@ async def _run_login_transaction(
         if org_id is not None:
             await set_rls_org(session, org_id)
             family = await create_family(session, account.id, org_id)
+            # FAR-2981: some account-creation paths run after the boot-time
+            # environment-profile seed (SSO auto-provision, an admin-created
+            # invitation accepted on first login, a first user seeded into an
+            # org the boot created with no account owner yet).  The org has an
+            # owner account only once someone logs in, so seed the account-owned
+            # Bundled Runner profile here.  The helper is idempotent (one RLS
+            # existence read after the first login) and isolates a failure in a
+            # savepoint, so a profile seed can never block authentication.
+            await seed_bundled_runner_profile_guarded(
+                session,
+                org_id,
+                account.id,
+                log_key="auth.bundled_runner_profile_seed_failed",
+            )
         else:
             async with bootstrap_read(session):
                 family = await create_family(session, account.id, org_id)
