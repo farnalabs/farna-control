@@ -211,10 +211,15 @@ to 403s on those endpoints by a test.
 
 The login page has the same escape hatch under `login.ignore` (an array of the
 same host-less `<status> <method> <path>` patterns), for a genuinely expected
-error before authentication. It ships empty: the login page's only pre-auth
-reads (`/api/v1/auth/login-context`, `/api/v1/auth/sso/providers`) are
-documented anonymous endpoints that must answer without credentials, so any
-error there is a real finding and fails the run.
+error before authentication. The shipped `configs/nightly-explorer.json` does
+**not** set `login.ignore` (the driver treats an absent key as an empty list),
+so no login-page error is ignored by default. The one pre-auth read that needs
+an explicit exemption is `GET /api/v1/admin/tiers` - the public tiers/pricing
+read the login page performs before authentication - and it is exempted from
+the mutation-shaped-GET deny through `guard.allowed_get_paths`, not through
+`login.ignore`. Other anonymous reads (`/api/v1/auth/login-context`,
+`/api/v1/auth/sso/providers`) are ordinary safe-method requests the guard
+already lets through; any error on them is a real finding and fails the run.
 
 ## The evidence schema
 
@@ -256,8 +261,15 @@ in any casing (`accessToken`, `refreshToken`, `idToken`, `apiKey`,
 `clientSecret`, `privateKey`, `sessionId`, `authToken`) and one-time path
 tokens (`/reset/<token>`, `/invite/<token>`, `/verify/<token>`,
 `/accept/<token>`) are redacted before a record is written, then redacted again
-at intake. Password and api-key/token/secret inputs are masked before any
-screenshot is taken.
+at intake. The `route` field is redacted too: a navigation link the crawler
+discovers can be `/verify/<token>`, and that token must never reach the
+evidence file, the findings store or the issue body. Password and
+api-key/token/secret inputs are masked before any screenshot is taken.
+
+Each record carries `schema_version`. `scripts/explorer/evidence.py` owns the
+authoritative `SCHEMA_VERSION`, and `main.py` passes it to the driver; the
+intake rejects a record whose `schema_version` is newer than it understands
+(a lower version is a legacy record still validated field by field).
 
 ## Fingerprints and the findings store
 
@@ -368,7 +380,11 @@ It also pins the write exemption: the one declared `PUT /api/v1/me/settings`
 passes, reaches the stub and is recorded as an allowed self-preference write,
 while `POST /api/v1/me/settings` (method-exact) and `PUT /api/v1/runs/x`
 (path-exact) are still aborted and fail the run, and a malformed allowlist
-entry fails the run when the config is loaded.
+entry fails the run when the config is loaded. A config that omits
+`guard.allowed_write_paths` resolves to an EMPTY write allowlist (fail closed),
+and a config that *declares* `PUT /api/v1/runs/x` still cannot reach the
+server: the plural `runs` is an inflected destructive verb, so the write gate
+refuses it.
 
 It also pins route discovery: a plain `a[href^="/"]` link anywhere in the shell
 (not only inside `nav`/`aside`/`[role="navigation"]`) is discovered and crawled,
@@ -384,6 +400,11 @@ still crawled and a `/login` bounce still fails the run.
 ```bash
 node scripts/explorer/proof/drive-proof.mjs
 ```
+
+The proof runs in CI on every pull request that changes `scripts/explorer/**`,
+`frontend/pnpm-lock.yaml` or the proof workflow itself
+(`.github/workflows/explorer-proof.yml`), and by manual dispatch. Its runtime
+behaviour cannot regress while only the unit tests stay green.
 
 ## The agent-driver seam
 

@@ -1143,9 +1143,84 @@ async function main() {
         !driver.isAllowedWritePath('PUT', '/api/v1/runs/x', allowedWrite.allowed_write_paths),
       )
       check(
-        'W. a config without the key falls back to the built-in write allowlist',
-        JSON.stringify(driver.resolveAllowedWritePaths({})) === JSON.stringify(['PUT /api/v1/me/settings']),
+        'W. a config without the key has an EMPTY write allowlist (fail closed)',
+        JSON.stringify(driver.resolveAllowedWritePaths({})) === JSON.stringify([]),
         JSON.stringify(driver.resolveAllowedWritePaths({})),
+      )
+
+      // A config that DECLARES a destructive API write must still not let it
+      // reach the server: `runs` is the plural of the denied `run` verb, so the
+      // write gate refuses the plural resource segment, not only the singular.
+      const declaredDestructive = writeConfig(
+        root,
+        'declared-destructive-write',
+        [{ name: 'other', path: '/proof-put-other', minimum_role: 'viewer' }],
+        { guard: { allowed_write_paths: ['PUT /api/v1/runs/x'] } },
+      )
+      const runW5 = await runDriver(root, 'declared-destructive-write', declaredDestructive, baseUrl)
+      check('W. a declared destructive API write fails the run', runW5.status === 2, `status=${runW5.status} ${runW5.stderr}`)
+      check(
+        'W. the declared destructive write is a blocked_write_request record',
+        signatures(runW5.records).some((signature) => signature.includes('blocked_write_request PUT /api/v1/runs/x')),
+        JSON.stringify(signatures(runW5.records)),
+      )
+      check(
+        'W. the declared destructive write never reached the server',
+        !runW5.requests.includes('/api/v1/runs/x'),
+        JSON.stringify(runW5.requests),
+      )
+      const destructiveWriteReason = driver.mutationGetReason('/api/v1/runs/x', policy, [], { method: 'PUT' })
+      check(
+        'W. the write gate denies the plural destructive API segment',
+        destructiveWriteReason === 'denied_get_segment:run',
+        JSON.stringify(destructiveWriteReason),
+      )
+      check(
+        'W. the same plural resource is still a normal GET read',
+        driver.mutationGetReason('/api/v1/runs/x', policy, []) === null &&
+          driver.mutationGetReason('/api/v1/runs', policy, []) === null,
+        JSON.stringify({
+          detail: driver.mutationGetReason('/api/v1/runs/x', policy, []),
+          collection: driver.mutationGetReason('/api/v1/runs', policy, []),
+        }),
+      )
+
+      // R. A one-time token in the ROUTE must be redacted. The navigation
+      // crawler records the URL it visited, and a discovered /verify/<token>
+      // link would otherwise leak the token into the evidence, the store and
+      // the issue body. The driver redacts it here; the Python intake redacts
+      // it again. The record also carries the schema version the driver was
+      // told to write.
+      const recordCtx = {
+        args: { runId: 'proof', buildSha: 'proof', environment: 'stub', schemaVersion: driver.SCHEMA_VERSION },
+        nextStep: () => 1,
+      }
+      const secretRoute = driver.buildRecord(recordCtx, {
+        kind: 'ok',
+        route: '/verify/SUPER-SECRET-TOKEN-123',
+        action: 'navigate',
+        selector: '/verify/SUPER-SECRET-TOKEN-123',
+      })
+      check(
+        'R. a one-time token in the route is redacted by the driver',
+        secretRoute.route === '/verify/[REDACTED]' && !JSON.stringify(secretRoute).includes('SUPER-SECRET-TOKEN-123'),
+        JSON.stringify(secretRoute),
+      )
+      check(
+        'R. the driver stamps the schema version it was handed',
+        secretRoute.schema_version === driver.SCHEMA_VERSION,
+        String(secretRoute.schema_version),
+      )
+
+      // The navigation assert must compare the ORIGIN as well as the path: a
+      // redirect to another host can land on an allowed-looking path.
+      check(
+        'R. a same-origin URL is the target origin',
+        driver.isTargetOrigin('https://control.farna.dev/runs', 'https://control.farna.dev'),
+      )
+      check(
+        'R. another origin is not the target origin',
+        !driver.isTargetOrigin('https://evil.example/runs', 'https://control.farna.dev'),
       )
 
       // O. A login page that throws is flushed for the login route (not

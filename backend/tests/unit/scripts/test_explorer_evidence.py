@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -10,6 +11,10 @@ from typing import Any
 import pytest
 from explorer import evidence
 from explorer import main as explorer_main
+
+REPO_ROOT = Path(__file__).resolve().parents[4]
+DRIVE_SCRIPT = REPO_ROOT / "scripts" / "explorer" / "drive.mjs"
+EXPLORER_CONFIG = REPO_ROOT / "configs" / "nightly-explorer.json"
 
 
 def make_record(**overrides: Any) -> dict[str, Any]:
@@ -98,6 +103,40 @@ def test_bad_timestamp_and_step_are_rejected() -> None:
 
 def test_unknown_kind_is_rejected() -> None:
     assert any("kind must be one of" in problem for problem in evidence.validate_record(make_record(kind="boom")))
+
+
+def test_a_known_schema_version_is_accepted() -> None:
+    assert not evidence.validate_record(make_record(schema_version=evidence.SCHEMA_VERSION))
+    # A lower version is a legacy record the current schema still validates.
+    assert not evidence.validate_record(make_record(schema_version=1))
+
+
+def test_a_newer_or_malformed_schema_version_is_rejected() -> None:
+    """``SCHEMA_VERSION`` is a contract, not a free-form integer."""
+
+    newer = evidence.validate_record(make_record(schema_version=evidence.SCHEMA_VERSION + 1))
+    assert any("schema_version must be between" in problem for problem in newer)
+
+    malformed = evidence.validate_record(make_record(schema_version="2"))
+    assert any("schema_version must be an integer" in problem for problem in malformed)
+
+    boolean = evidence.validate_record(make_record(schema_version=True))
+    assert any("schema_version must be an integer" in problem for problem in boolean)
+
+
+def test_the_driver_schema_version_matches_the_intake() -> None:
+    """One source of truth: the Python constant and the driver default agree.
+
+    ``main.py`` passes ``evidence.SCHEMA_VERSION`` to the driver on every
+    production run, and this pins the driver's standalone default so the two
+    cannot drift silently.
+    """
+
+    source = DRIVE_SCRIPT.read_text(encoding="utf-8")
+    declared = re.search(r"export const SCHEMA_VERSION = (\d+)", source)
+
+    assert declared is not None, "drive.mjs no longer declares SCHEMA_VERSION"
+    assert int(declared.group(1)) == evidence.SCHEMA_VERSION
 
 
 def test_partition_records_keeps_valid_and_reports_reasons() -> None:
@@ -207,6 +246,90 @@ def test_redact_record_covers_every_free_text_field() -> None:
     for field in ("console", "network", "error_signature", "screenshot", "selector"):
         assert secret not in redacted[field], field
         assert "[REDACTED]" in redacted[field], field
+
+
+def test_redact_record_redacts_a_one_time_token_in_the_route() -> None:
+    """The navigation crawler records the URL it visited.
+
+    A discovered ``/verify/<token>`` link must be redacted exactly like every
+    other free-text field, or the token leaks into the evidence, the store and
+    the issue body.
+    """
+
+    record = make_record(route="/verify/SUPER-SECRET-TOKEN-123")
+
+    redacted = evidence.redact_record(record)
+
+    assert redacted["route"] == "/verify/[REDACTED]"
+    assert "SUPER-SECRET-TOKEN-123" not in redacted["route"]
+
+
+def test_a_route_token_never_reaches_the_store_or_the_issue_body(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    """End-to-end: a token in ``route`` is redacted by the intake.
+
+    The driver redacts too, but a driver bug must not be able to leak the token
+    into the committed store or the issue body, so this exercises the Python
+    second pass through the real run pipeline.
+    """
+
+    token = "SUPER-SECRET-TOKEN-123"
+    raw = tmp_path / "raw.jsonl"
+    raw.write_text(
+        json.dumps(
+            {
+                "run_id": "run-1",
+                "build_sha": "abc1234",
+                "environment": "control.farna.dev",
+                "route": f"/verify/{token}",
+                "action": "navigate",
+                "selector": f"/verify/{token}",
+                "step": 1,
+                "timestamp": "2026-12-01T03:30:00+00:00",
+                "error_signature": f"http_500 GET /verify/{token}",
+                "screenshot": "screenshots/verify.png",
+                "console": "",
+                "network": f"500 GET /verify/{token}",
+                "kind": "error",
+            }
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    evidence_dir = tmp_path / "evidence"
+    store_path = tmp_path / "store.json"
+
+    exit_code = explorer_main.main(
+        [
+            "--raw-jsonl",
+            str(raw),
+            "--config",
+            str(EXPLORER_CONFIG),
+            "--evidence-dir",
+            str(evidence_dir),
+            "--store",
+            str(store_path),
+            "--report-only",
+            "--print-issue-body",
+        ]
+    )
+
+    assert exit_code == explorer_main.EXIT_OK, capsys.readouterr().err
+    issue_body = capsys.readouterr().out
+    store_text = store_path.read_text(encoding="utf-8")
+    evidence_text = (evidence_dir / "evidence.jsonl").read_text(encoding="utf-8")
+    summary_text = (evidence_dir / "summary.json").read_text(encoding="utf-8")
+
+    for label, text in (
+        ("issue body", issue_body),
+        ("store", store_text),
+        ("evidence", evidence_text),
+        ("summary", summary_text),
+    ):
+        assert token not in text, label
+    assert "/verify/[REDACTED]" in store_text
+    store = json.loads(store_text)
+    finding = next(iter(store["findings"].values()))
+    assert finding["route"] == "/verify/[REDACTED]"
 
 
 # --------------------------------------------------------------------------- #

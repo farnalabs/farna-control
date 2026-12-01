@@ -16,10 +16,12 @@ either meets the schema or is rejected. This module is the intake contract.
   per fingerprint, across runs, and never resets a human triage verdict.
 * :func:`redact_text` scrubs cookies, authorization headers, Bearer/JWT tokens,
   tokenised query parameters, secret-looking JSON/assignment keys (camelCase
-  included) and one-time path tokens (``/reset/<token>``). The Node driver
-  redacts before writing; this is the second pass on the Python side, so a
-  driver bug cannot leak a credential into the committed store or an issue
-  body.
+  included) and one-time path tokens (``/reset/<token>``, ``/verify/<token>``,
+  ``/invite/<token>``, ``/accept/<token>``). The Node driver redacts before
+  writing; this is the second pass on the Python side, so a driver bug cannot
+  leak a credential into the committed store or an issue body. ``route`` is
+  included: the navigation crawler records the URL it visited, and a link such
+  as ``/verify/<token>`` must never reach the store or the issue body.
 
 Required evidence fields (all present, or the record is rejected)::
 
@@ -242,8 +244,11 @@ def redact_text(value: str) -> str:
     return _ASSIGN_PAIR_RE.sub(_redact_assignment, text)
 
 
-#: Fields that may contain request/response text and must be redacted.
-_REDACTED_FIELDS: tuple[str, ...] = ("console", "network", "error_signature", "screenshot", "selector")
+#: Fields that may contain request/response text and must be redacted. ``route``
+#: is included because a discovered navigation link such as ``/verify/<token>``
+#: is recorded verbatim by the driver and would otherwise leak the one-time
+#: token into the evidence file, the findings store and the issue body.
+_REDACTED_FIELDS: tuple[str, ...] = ("route", "console", "network", "error_signature", "screenshot", "selector")
 
 
 def redact_record(record: Mapping[str, Any]) -> dict[str, Any]:
@@ -291,6 +296,19 @@ def validate_record(record: Mapping[str, Any]) -> list[str]:  # NOSONAR python:S
     kind = record.get("kind")
     if kind not in RECORD_KINDS:
         problems.append(f"kind must be one of {RECORD_KINDS}, got {kind!r}")
+
+    # ``schema_version`` is written by the driver and is not part of the
+    # required field set (older evidence files predate it). When present it must
+    # be an integer this intake understands: a version newer than
+    # ``SCHEMA_VERSION`` may carry fields whose meaning this code would misread,
+    # so it is rejected rather than silently accepted. A lower version is a
+    # legacy record the current schema still validates field-by-field.
+    if "schema_version" in record:
+        version = record.get("schema_version")
+        if isinstance(version, bool) or not isinstance(version, int):
+            problems.append(f"schema_version must be an integer, got {version!r}")
+        elif version < 1 or version > SCHEMA_VERSION:
+            problems.append(f"schema_version must be between 1 and {SCHEMA_VERSION}, got {version!r}")
 
     problems.extend(f"{field} must be a non-empty string" for field in ("run_id", "build_sha", "environment", "route") if not _is_non_empty_str(record.get(field)))
 

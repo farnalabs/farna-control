@@ -79,6 +79,16 @@ const SAFETY_SCRIPT = join(HERE, 'safety.py')
 const CONTROL_SELECTOR = 'a[href], button, [role="button"], [role="tab"], [role="menuitem"], summary'
 const DEFAULT_ERROR_SELECTORS = ['[role="alert"]', '[data-testid*="error"]', '[data-testid*="toast"]']
 
+/**
+ * The evidence schema version this driver emits. ``scripts/explorer/evidence.py``
+ * owns the authoritative ``SCHEMA_VERSION``: ``main.py`` passes it down through
+ * ``--schema-version`` on every production invocation, and
+ * ``test_explorer_evidence.py`` pins this default to the Python constant so the
+ * two cannot drift. The default exists only for a direct invocation (the runtime
+ * proof and local runs).
+ */
+export const SCHEMA_VERSION = 2
+
 /** The only non-GET requests the read-only session may ever make. */
 export const AUTH_POST_PATHS = Object.freeze(['/api/v1/auth/login', '/api/v1/auth/refresh'])
 
@@ -104,18 +114,20 @@ export const AUTH_POST_PREFIXES = Object.freeze(['/api/v1/auth/org-login/'])
 export const ALLOWED_GET_PATHS = Object.freeze(['/api/v1/admin/tiers'])
 
 /**
- * The ONLY non-safe-method requests beyond the auth endpoints that the
- * read-only session may make, written as exact `<METHOD> <path>` pairs and
- * matched on BOTH halves.
+ * The ONE non-safe-method request beyond the auth endpoints that the shipped
+ * config declares, written as an exact ``<METHOD> <path>`` pair and matched on
+ * BOTH halves.
  *
  * The app saves the signed-in user's OWN UI preference on route load with
  * `PUT /api/v1/me/settings`. That is the viewer's own preference - not org
  * data, not another user's, and no resource is created or changed - but the
  * guard would otherwise abort it and no page could ever be crawled. Every
- * other non-GET/HEAD/OPTIONS request stays aborted. `configs/nightly-explorer.json`
- * declares the same list under `guard.allowed_write_paths`, which is what the
- * guard consults; this constant is the fail-safe default when a config omits
- * it - the same contract `AUTH_POST_PATHS` has with `guard.allowed_post_paths`.
+ * other non-GET/HEAD/OPTIONS request stays aborted. This constant is the
+ * canonical pair the shipped ``configs/nightly-explorer.json`` declares under
+ * ``guard.allowed_write_paths``. It is NOT an implicit default: a config that
+ * omits the key resolves to an EMPTY write allowlist (fail closed - see
+ * ``resolveAllowedWritePaths``), so a missing declaration can never widen the
+ * guard.
  */
 export const ALLOWED_WRITE_PATHS = Object.freeze(['PUT /api/v1/me/settings'])
 
@@ -287,6 +299,7 @@ function parseArgs(argv) {
     baseUrl: process.env.EXPLORER_BASE_URL || '',
     maxActions: null,
     listRoutes: false,
+    schemaVersion: SCHEMA_VERSION,
   }
   for (let index = 0; index < argv.length; index += 1) {
     const token = argv[index]
@@ -304,9 +317,13 @@ function parseArgs(argv) {
       case '--environment': args.environment = next(); break
       case '--base-url': args.baseUrl = next(); break
       case '--max-actions': args.maxActions = Number.parseInt(next(), 10); break
+      case '--schema-version': args.schemaVersion = Number.parseInt(next(), 10); break
       case '--list-routes': args.listRoutes = true; break
       default: throw new Error(`unknown argument: ${token}`)
     }
+  }
+  if (!Number.isInteger(args.schemaVersion) || args.schemaVersion < 1) {
+    throw new Error(`--schema-version must be a positive integer, got ${args.schemaVersion}`)
   }
   return args
 }
@@ -507,6 +524,25 @@ function resolveOrigin(baseUrl) {
 }
 
 /**
+ * True when ``url`` belongs to the target origin derived from ``baseUrl``.
+ *
+ * ``assertLocation`` compares paths; without an origin check a redirect to
+ * another host could land on an allowed-looking path while leaving the app.
+ * An empty/unparseable base URL yields the placeholder origin, which is also
+ * what a relative crawl URL resolves against, so the comparison stays
+ * meaningful. A ``url`` that cannot be parsed is never the target origin.
+ */
+export function isTargetOrigin(url, baseUrl) {
+  const target = resolveOrigin(baseUrl)
+  if (!target) return true
+  try {
+    return new URL(String(url)).origin === target
+  } catch {
+    return false
+  }
+}
+
+/**
  * Resolve one raw nav href to a same-origin path, or null when it is not a
  * crawlable same-origin path. Protocol-relative `//host/x` and backslash
  * escapes are dropped even though they begin with `/`.
@@ -680,11 +716,15 @@ export function buildRecord(
   { kind, route, action, selector, signature, screenshot = '', consoleExcerpt = '', networkExcerpt = '', skippedBy = '', discoveredRoutes = null },
 ) {
   const record = {
-    schema_version: 1,
+    schema_version: ctx.args.schemaVersion,
     run_id: ctx.args.runId,
     build_sha: ctx.args.buildSha,
     environment: ctx.args.environment,
-    route,
+    // The route is the URL the crawler visited. A discovered navigation link
+    // such as /verify/<token> or /accept/<token> carries a one-time token, so
+    // the route is redacted exactly like the selector/console/network excerpts
+    // (the Python intake redacts it again as the second pass).
+    route: redactText(route),
     action,
     selector: redactText(selector),
     step: ctx.nextStep(),
@@ -778,10 +818,18 @@ export function parseAllowedWritePath(entry) {
   return { method, path }
 }
 
-/** The write allowlist the guard must consult for ``config``. */
+/**
+ * The write allowlist the guard must consult for ``config``.
+ *
+ * FAIL CLOSED: a config that omits ``guard.allowed_write_paths`` resolves to an
+ * EMPTY list, so the guard aborts every non-GET/HEAD/OPTIONS request. The
+ * declaration must be explicit in the config; there is no implicit default
+ * that could silently widen the guard. (``ALLOWED_WRITE_PATHS`` documents the
+ * pair the shipped config declares; it is not a fallback.)
+ */
 export function resolveAllowedWritePaths(config) {
   const declared = config?.guard?.allowed_write_paths
-  return Array.isArray(declared) ? declared : ALLOWED_WRITE_PATHS
+  return Array.isArray(declared) ? declared : []
 }
 
 /**
@@ -805,13 +853,77 @@ export function isAllowedWritePath(method, path, allowedWritePaths) {
 }
 
 /**
+ * Irregular verb inflections the suffix rules cannot derive. Kept in step with
+ * ``scripts/explorer/safety.py::_IRREGULAR_FORMS`` so the JS write gate and the
+ * Python GET predicate agree on what a destructive verb is.
+ */
+const IRREGULAR_VERB_FORMS = Object.freeze({
+  run: ['running', 'rerun', 'ran'],
+  send: ['sent', 'sending'],
+  submit: ['submitted', 'submitting', 'submission'],
+  apply: ['applied', 'applies', 'applying'],
+  retry: ['retried', 'retries', 'retrying'],
+  reset: ['resetting'],
+  stop: ['stopped', 'stopping'],
+  purge: ['purged', 'purging'],
+  wipe: ['wiped', 'wiping'],
+  clear: ['cleared', 'clearing'],
+  promote: ['promoted', 'promoting'],
+  terminate: ['terminated', 'terminating'],
+  deactivate: ['deactivated', 'deactivating'],
+  rollback: ['rolledback'],
+})
+
+/** Every inflected form of ``verb`` (the same set ``safety._verb_forms`` builds). */
+function verbForms(verb) {
+  const forms = new Set([verb, `${verb}s`, `${verb}es`, `${verb}d`, `${verb}ed`])
+  const stem = verb.endsWith('e') ? verb.slice(0, -1) : verb
+  forms.add(`${stem}ing`)
+  for (const irregular of IRREGULAR_VERB_FORMS[verb] || []) forms.add(irregular)
+  return forms
+}
+
+/**
+ * The inflected destructive verb in an API path, or ``null``.
+ *
+ * The exact base-form segment check used for GETs deliberately leaves the
+ * plural resource collection alone (``/api/v1/runs`` and ``/api/v1/runs/<id>``
+ * are normal reads). A NON-safe request has no such excuse: a declared write to
+ * ``/api/v1/runs/x`` is a mutation on the ``run`` resource, and its ``runs``
+ * segment is the plural of the denied verb ``run``. The write gate must refuse
+ * it even though it is not a base-form segment.
+ */
+function apiVerbSegmentReason(path, policy) {
+  const formToVerb = new Map()
+  for (const verb of policy?.denied_verbs || []) {
+    const base = String(verb).toLowerCase()
+    for (const form of verbForms(base)) {
+      if (!formToVerb.has(form)) formToVerb.set(form, base)
+    }
+  }
+  for (const segment of canonicalPath(path).split('/')) {
+    const compact = segment.replace(/[^a-z0-9]+/g, '')
+    const verb = compact ? formToVerb.get(compact) : undefined
+    if (verb) return verb
+  }
+  return null
+}
+
+/**
  * The policy-declared mutation-shaped GET deny (see safety.DENIED_GET_PREFIXES).
  *
  * ``allowedGetPaths`` is the config-declared exemption list. It only lifts a
  * denied PREFIX: a destructive path segment still denies the request, so the
  * deny list is never narrowed by declaring an allowed path.
+ *
+ * ``options.method`` defaults to GET. For a non-safe method the check is
+ * stricter: an API path whose segment is an INFLECTED destructive verb (the
+ * plural ``runs`` in ``/api/v1/runs/x``) is denied too, because that check is
+ * what stops a declared write allowlist entry from smuggling a mutation onto a
+ * destructive API path. The exact base-form check alone only matches the
+ * singular (``run``), which would let ``PUT /api/v1/runs/x`` through.
  */
-export function mutationGetReason(path, policy, allowedGetPaths = []) {
+export function mutationGetReason(path, policy, allowedGetPaths = [], { method = 'GET' } = {}) {
   const canonical = canonicalPath(path)
   const allowed = isAllowedGetPath(canonical, allowedGetPaths)
   for (const prefix of policy?.denied_get_prefixes || []) {
@@ -823,6 +935,11 @@ export function mutationGetReason(path, policy, allowedGetPaths = []) {
   for (const segment of canonical.split('/')) {
     const compact = segment.replace(/[^a-z0-9]+/g, '')
     if (segments.has(compact)) return `denied_get_segment:${compact}`
+  }
+  const safeMethod = SAFE_METHODS.includes(String(method || 'GET').toUpperCase())
+  if (!safeMethod && canonical.startsWith('/api/')) {
+    const verb = apiVerbSegmentReason(canonical, policy)
+    if (verb) return `denied_get_segment:${verb}`
   }
   return null
 }
@@ -1130,6 +1247,19 @@ function deniedMarkerForPath(path) {
 async function assertLocation(page, ctx, { expectedPath, allowedPaths, route, action, selector, tolerateAllowedRedirect = false, tolerateLockedRedirect = false }) {
   const actual = new URL(page.url())
   const path = actual.pathname
+  // The path checks below say nothing about WHERE they resolved: a redirect to
+  // another origin can land on an allowed-looking path while leaving the app
+  // (and the guard's same-origin assumption) behind. Compare the origin to the
+  // target origin as well, and fail closed when it moved.
+  if (!isTargetOrigin(page.url(), ctx.args.baseUrl || ctx.args.config?.target?.base_url)) {
+    await abortRun(page, ctx, {
+      route,
+      action,
+      selector,
+      signature: `unexpected_origin ${actual.origin} -> ${resolveOrigin(ctx.args.baseUrl || ctx.args.config?.target?.base_url)}`,
+      network: `navigation: ${actual.origin}${path} left the target origin`,
+    })
+  }
   const marker = deniedMarkerForPath(path)
   if (marker) {
     await abortRun(page, ctx, {
@@ -1337,14 +1467,19 @@ async function installRequestGuard(context, ctx) {
       }
       return route.continue()
     }
-    if (method === 'POST' && AUTH_POST_PATHS.includes(pathname)) return route.continue()
-    if (method === 'POST' && AUTH_POST_PREFIXES.some((prefix) => pathname.startsWith(prefix))) return route.continue()
+    // The auth exemption is matched on the SAME canonical, decoded path the
+    // server resolves, so an encoded variant of an allowlisted endpoint cannot
+    // slip past the exact match (`/api/v1/auth/%6Cogin` decodes to `login`).
+    const canonicalPathname = canonicalPath(pathname)
+    if (method === 'POST' && AUTH_POST_PATHS.includes(canonicalPathname)) return route.continue()
+    if (method === 'POST' && AUTH_POST_PREFIXES.some((prefix) => canonicalPathname.startsWith(prefix))) return route.continue()
     // The declared write exemption: EXACT method + path, and never a path the
     // safety predicate already denies, so a config entry cannot smuggle a write
-    // into the admin API or a destructive path.
+    // into the admin API or a destructive path (including a plural resource
+    // segment such as `PUT /api/v1/runs/x`).
     if (
       isAllowedWritePath(method, pathname, resolveAllowedWritePaths(ctx.args.config)) &&
-      !mutationGetReason(pathname, ctx.policy, [])
+      !mutationGetReason(pathname, ctx.policy, [], { method })
     ) {
       ctx.allowedWrites.push({
         selector: pathname,

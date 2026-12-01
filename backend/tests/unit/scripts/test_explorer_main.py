@@ -236,6 +236,29 @@ def test_an_invalid_agent_timeout_fails_loudly(monkeypatch: pytest.MonkeyPatch) 
         explorer_main._agent_timeout()
 
 
+def test_the_default_issue_repo_is_farna_control() -> None:
+    assert explorer_main.DEFAULT_REPO == "farnalabs/farna-control"
+
+
+def test_the_deterministic_driver_is_told_the_schema_version(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """One source of truth: main.py passes evidence.SCHEMA_VERSION to drive.mjs."""
+
+    monkeypatch.setattr(explorer_main.shutil, "which", lambda name: "node")
+    captured: dict[str, list[str]] = {}
+
+    def fake_run(argv: list[str], *, env: dict[str, str] | None = None, timeout: float | None = None) -> int:
+        captured["argv"] = argv
+        return 0
+
+    monkeypatch.setattr(explorer_main, "_run_process", fake_run)
+    args = explorer_main.build_parser().parse_args([])
+
+    assert explorer_main._run_deterministic_driver(args, {}, tmp_path / "raw.jsonl", tmp_path / "shots") == 0
+    argv = captured["argv"]
+    assert "--schema-version" in argv
+    assert argv[argv.index("--schema-version") + 1] == str(explorer_main.evidence.SCHEMA_VERSION)
+
+
 def test_the_agent_driver_has_a_bounded_timeout(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     monkeypatch.setenv("EXPLORER_AGENT_CMD", "true")
     monkeypatch.setenv("EXPLORER_AGENT_TIMEOUT", "12.5")

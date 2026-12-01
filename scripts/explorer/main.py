@@ -50,7 +50,7 @@ from explorer import evidence, safety, triage
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 DRIVE_SCRIPT = Path(__file__).resolve().parent / "drive.mjs"
-DEFAULT_REPO = "farnalabs/modulo"
+DEFAULT_REPO = "farnalabs/farna-control"
 DEFAULT_ISSUE_PREFIX = "[nightly-explorer]"
 DEFAULT_EVIDENCE_DIR = ".nightly-explorer"
 DEFAULT_AGENT_TIMEOUT_SECONDS = 3600
@@ -141,6 +141,11 @@ def _run_deterministic_driver(args: argparse.Namespace, config: dict[str, Any], 
         args.build_sha,
         "--environment",
         args.environment,
+        # One source of truth for the evidence schema version: the Python
+        # intake owns SCHEMA_VERSION and hands it to the driver, so the value
+        # the driver writes can never drift from the value the intake validates.
+        "--schema-version",
+        str(evidence.SCHEMA_VERSION),
     ]
     if args.base_url:
         argv.extend(["--base-url", args.base_url])
