@@ -94,6 +94,29 @@ export const ALLOWED_GET_PATHS = Object.freeze(['/api/v1/admin/tiers'])
 export const SAFE_METHODS = Object.freeze(['GET', 'HEAD', 'OPTIONS'])
 
 /**
+ * Where the frontend keeps the access token (`frontend/src/lib/api/auth.ts`).
+ * The read-only probe has to read it from the page: `page.request` shares the
+ * context's cookies but never script-visible storage, so without this header
+ * `/api/v1/auth/me` answers 401.
+ */
+export const ACCESS_TOKEN_STORAGE_KEY = 'modulo_access_token'
+
+/**
+ * Why a stored access token cannot be used as a Bearer credential, or '' when
+ * it can. Fails closed: an absent, blank, whitespace-bearing or non-token
+ * value is refused rather than sent. The backend mints base64url JWTs, so the
+ * accepted character set covers `header.payload.signature` and token68.
+ */
+export function accessTokenProblem(value) {
+  if (typeof value !== 'string') return 'absent'
+  const token = value.trim()
+  if (token === '') return 'absent'
+  if (/\s/.test(token)) return 'contains whitespace'
+  if (!/^[A-Za-z0-9._~+/=-]+$/.test(token)) return 'invalid characters'
+  return ''
+}
+
+/**
  * Browser-cancelled request failures. A navigation that wins the race cancels
  * whatever was still in flight (the login POST is the common case), and the
  * server never answered: that is not a defect. Every other request failure
@@ -840,7 +863,13 @@ async function login(page, config, args) {
 
 /**
  * Verify the signed-in account is the configured read-only role. Fails closed:
- * an unreadable body, a non-2xx response or an unexpected role all abort.
+ * a missing/unusable access token, an unreadable body, a non-2xx response or an
+ * unexpected role all abort.
+ *
+ * The access token lives in localStorage, which `page.request` cannot see (it
+ * shares only the context's cookies), so it is read from the page and sent as
+ * an explicit Bearer credential. Without it the probe is unauthenticated and
+ * `/api/v1/auth/me` answers 401 - which says nothing about the role.
  */
 async function verifyReadOnly(page, ctx, config) {
   const auth = config.auth || {}
@@ -852,7 +881,32 @@ async function verifyReadOnly(page, ctx, config) {
   let role
   let systemAdmin
   try {
-    const response = await page.request.get(new URL(endpoint, base).toString(), { failOnStatusCode: false })
+    const token = await page.evaluate(
+      (key) => {
+        try {
+          return window.localStorage.getItem(key)
+        } catch {
+          return null
+        }
+      },
+      ACCESS_TOKEN_STORAGE_KEY,
+    )
+    const tokenProblem = accessTokenProblem(token)
+    if (tokenProblem) {
+      // Never send an unauthenticated probe: a 401 would mask the real reason
+      // the read-only guarantee could not be established.
+      await abortRun(page, ctx, {
+        route: '/login',
+        action: 'navigate',
+        selector: endpoint,
+        signature: `read_only_unverified ${endpoint} no token (${tokenProblem})`,
+        network: `auth: ${endpoint} not requested - no access token (${tokenProblem})`,
+      })
+    }
+    const response = await page.request.get(new URL(endpoint, base).toString(), {
+      headers: { authorization: `Bearer ${token.trim()}` },
+      failOnStatusCode: false,
+    })
     if (!response.ok()) {
       await abortRun(page, ctx, {
         route: '/login',

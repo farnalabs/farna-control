@@ -57,23 +57,55 @@ function check(label, condition, detail = '') {
   }
 }
 
-const LOGIN_FORM = `
+//: The access token the stub login mints. JWT-shaped so it is a realistic
+//: Bearer credential: the driver refuses an empty or malformed token.
+const STUB_TOKEN = 'eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJzdHViIn0.c3R1Yi1zaWduYXR1cmU'
+
+//: A login form that mints a session exactly as the frontend does. `storeToken`
+//: controls whether the access token reaches localStorage: with it false the
+//: page is authenticated in the browser's own view but the driver's probe has
+//: no credential, which must fail closed.
+function loginForm({ next, storeToken = true }) {
+  if (storeToken) {
+    return `
     <form id="f"><input data-testid="login-email"><input data-testid="login-password" type="password">
     <button data-testid="login-submit">Sign in</button></form>
     <script>
       document.getElementById('f').addEventListener('submit', async (event) => {
         event.preventDefault()
-        await fetch('/api/v1/auth/login', {method: 'POST', headers: {'content-type': 'application/json'}, body: '{}'})
-        window.location.href = 'NEXT'
+        const response = await fetch('/api/v1/auth/login', {method: 'POST', headers: {'content-type': 'application/json'}, body: '{}'})
+        const body = await response.json()
+        localStorage.setItem('modulo_access_token', body.access_token)
+        window.location.href = '${next}'
       })
       document.querySelector('[data-testid="login-submit"]').addEventListener('click', (event) => {
         event.preventDefault()
         document.getElementById('f').dispatchEvent(new Event('submit'))
       })
     </script>`
+  }
+  return `
+    <form id="f"><input data-testid="login-email"><input data-testid="login-password" type="password">
+    <button data-testid="login-submit">Sign in</button></form>
+    <script>
+      document.getElementById('f').addEventListener('submit', async (event) => {
+        event.preventDefault()
+        await fetch('/api/v1/auth/login', {method: 'POST', headers: {'content-type': 'application/json'}, body: '{}'})
+        window.location.href = '${next}'
+      })
+      document.querySelector('[data-testid="login-submit"]').addEventListener('click', (event) => {
+        event.preventDefault()
+        document.getElementById('f').dispatchEvent(new Event('submit'))
+      })
+    </script>`
+}
 
 const pages = {
-  '/login': `<!doctype html><html><body>${LOGIN_FORM.replace('NEXT', '/dashboard')}</body></html>`,
+  '/login': `<!doctype html><html><body>${loginForm({ next: '/dashboard' })}</body></html>`,
+  // The same login, minus the token: the browser thinks it is signed in (it
+  // navigates to the dashboard) but localStorage holds no credential, so the
+  // read-only probe must fail closed instead of sending an unauthenticated GET.
+  '/login-notoken': `<!doctype html><html><body>${loginForm({ next: '/dashboard', storeToken: false })}</body></html>`,
   // A login page with one expected-but-noisy read (a 401) that completes
   // BEFORE the submit, so the timing is deterministic. With no login.ignore it
   // fails the run; with the matching pattern it does not.
@@ -85,7 +117,9 @@ const pages = {
       document.getElementById('f').addEventListener('submit', async (event) => {
         event.preventDefault()
         await noise
-        await fetch('/api/v1/auth/login', {method: 'POST', headers: {'content-type': 'application/json'}, body: '{}'})
+        const response = await fetch('/api/v1/auth/login', {method: 'POST', headers: {'content-type': 'application/json'}, body: '{}'})
+        const body = await response.json()
+        localStorage.setItem('modulo_access_token', body.access_token)
         window.location.href = '/dashboard'
       })
       document.querySelector('[data-testid="login-submit"]').addEventListener('click', (event) => {
@@ -96,12 +130,12 @@ const pages = {
   // A login page that also POSTs a write the moment it loads: with the guard
   // installed AFTER login this POST would reach the server before the guard is
   // live. The run must fail.
-  '/login-pre': `<!doctype html><html><body>${LOGIN_FORM.replace('NEXT', '/')}
+  '/login-pre': `<!doctype html><html><body>${loginForm({ next: '/' })}
     <script>fetch('/api/v1/proof-write', {method: 'POST', body: '{}'}).catch(() => {})</script>
     </body></html>`,
   // A login page that throws while it loads. The error must be flushed for the
   // login route (not spliced away) and must fail the run.
-  '/login-throw': `<!doctype html><html><body>${LOGIN_FORM.replace('NEXT', '/dashboard')}
+  '/login-throw': `<!doctype html><html><body>${loginForm({ next: '/dashboard' })}
     <script>throw new Error('proof login page explosion')</script>
     </body></html>`,
   '/dashboard': `<!doctype html><html><body>
@@ -194,22 +228,40 @@ const pages = {
 //: the DRIVER has no record of (a page fetch fired by a WebSocket close).
 const requestLog = []
 
+//: The Authorization header of every read-only probe (`/api/v1/auth/me*`).
+//: Sliced per run so a proof can assert the driver sent the stored token.
+const authLog = []
+
 function startServer() {
   const server = createServer((request, response) => {
     const url = new URL(request.url, 'http://127.0.0.1')
     requestLog.push(url.pathname)
+    const authorization = String(request.headers.authorization || '')
+    if (url.pathname.startsWith('/api/v1/auth/me')) authLog.push({ pathname: url.pathname, authorization })
     if (url.pathname === '/api/v1/auth/login' && request.method === 'POST') {
       response.writeHead(200, { 'content-type': 'application/json', 'set-cookie': 'modulo_session=stub; Path=/' })
-      response.end('{"access_token":"stub"}')
+      response.end(JSON.stringify({ access_token: STUB_TOKEN }))
       return
     }
     if (url.pathname === '/api/v1/auth/me') {
+      // The token lives in localStorage, so the probe MUST send it explicitly.
+      // Without the Bearer header this is an unauthenticated request.
+      if (authorization !== `Bearer ${STUB_TOKEN}`) {
+        response.writeHead(401, { 'content-type': 'application/json' })
+        response.end('{"detail":"unauthenticated"}')
+        return
+      }
       response.writeHead(200, { 'content-type': 'application/json' })
       response.end('{"id":"stub","email":"stub@example.test","org_role":"viewer","is_system_admin":false}')
       return
     }
     if (url.pathname === '/api/v1/auth/me-admin') {
       // A viewer role, but a system admin: authorises writes independently.
+      if (authorization !== `Bearer ${STUB_TOKEN}`) {
+        response.writeHead(401, { 'content-type': 'application/json' })
+        response.end('{"detail":"unauthenticated"}')
+        return
+      }
       response.writeHead(200, { 'content-type': 'application/json' })
       response.end('{"id":"stub","email":"stub@example.test","org_role":"viewer","is_system_admin":true}')
       return
@@ -321,6 +373,7 @@ function runDriver(root, name, configPath, baseUrl, options = {}) {
   const out = join(root, `${name}.jsonl`)
   const screenshots = options.screenshots || join(root, `${name}-shots`)
   const logStart = requestLog.length
+  const authStart = authLog.length
   return new Promise((resolveRun) => {
     const child = spawn(
       process.execPath,
@@ -365,7 +418,7 @@ function runDriver(root, name, configPath, baseUrl, options = {}) {
       } catch {
         records = []
       }
-      resolveRun({ status, stderr, stdout, records, requests: requestLog.slice(logStart) })
+      resolveRun({ status, stderr, stdout, records, requests: requestLog.slice(logStart), auths: authLog.slice(authStart) })
     })
   })
 }
@@ -471,6 +524,39 @@ async function main() {
         JSON.stringify(signatures(runH.records)),
       )
 
+      // U. The read-only probe reads the access token from localStorage and
+      // sends it as a Bearer credential. The stub's /me answers 401 to anything
+      // else, so a run that gets past the probe proves the header arrived - and
+      // the post-crawl re-check proves it is read again after the session has
+      // been live.
+      const probe = writeConfig(root, 'probe-token', [{ name: 'home', path: '/', minimum_role: 'viewer' }])
+      const runU = await runDriver(root, 'probe-token', probe, baseUrl)
+      check('U. the probe passes with the stored token', runU.status === 0, `status=${runU.status} ${runU.stderr}`)
+      check(
+        'U. every /me probe carried the stored token as a Bearer credential',
+        runU.auths.length > 0 && runU.auths.every((entry) => entry.authorization === `Bearer ${STUB_TOKEN}`),
+        JSON.stringify(runU.auths),
+      )
+      check(
+        'U. the post-crawl re-check probed /me a second time',
+        runU.auths.filter((entry) => entry.pathname === '/api/v1/auth/me').length === 2,
+        JSON.stringify(runU.auths),
+      )
+
+      // V. Without the token in localStorage the probe fails closed: it must not
+      // send an unauthenticated /me at all, and the run must not report clean.
+      const noToken = writeConfig(root, 'no-token', [{ name: 'home', path: '/', minimum_role: 'viewer' }], {
+        login: { path: '/login-notoken' },
+      })
+      const runV = await runDriver(root, 'no-token', noToken, baseUrl)
+      check('V. a missing token fails the run', runV.status === 2, `status=${runV.status} ${runV.stderr}`)
+      check(
+        'V. the failure is a read_only_unverified no-token signature',
+        signatures(runV.records).some((signature) => signature.startsWith('read_only_unverified /api/v1/auth/me no token')),
+        JSON.stringify(signatures(runV.records)),
+      )
+      check('V. no unauthenticated /me probe was sent', runV.auths.length === 0, JSON.stringify(runV.auths))
+
       // I. a real 403 on an explicitly ignored read is not a finding; the same
       // 403 without the ignore IS a finding.
       const notifRoute = { name: 'notif', path: '/settings/notifications', minimum_role: 'viewer' }
@@ -523,6 +609,19 @@ async function main() {
       // frame: the page reports the close and never reports an open, and a
       // context that cannot deny WebSockets refuses to crawl.
       const driver = await import(pathToFileURL(DRIVER).href)
+      // U. The token predicate fails closed on anything that is not a usable
+      // Bearer credential, and accepts the JWT the backend actually mints.
+      const tokenCases = [
+        { label: 'U. no token is refused', value: null, expected: 'absent' },
+        { label: 'U. a blank token is refused', value: '   ', expected: 'absent' },
+        { label: 'U. a whitespace-bearing token is refused', value: 'a b', expected: 'contains whitespace' },
+        { label: 'U. a token with illegal characters is refused', value: 'abc<def>', expected: 'invalid characters' },
+        { label: 'U. the stored JWT is accepted', value: STUB_TOKEN, expected: '' },
+      ]
+      for (const { label, value, expected } of tokenCases) {
+        const actual = driver.accessTokenProblem(value)
+        check(label, actual === expected, `expected=${JSON.stringify(expected)} actual=${JSON.stringify(actual)}`)
+      }
       const ws = writeConfig(root, 'ws', [
         { name: 'ws', path: '/proof-ws', minimum_role: 'viewer' },
         { name: 'home', path: '/', minimum_role: 'viewer' },
