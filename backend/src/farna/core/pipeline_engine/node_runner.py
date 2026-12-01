@@ -69,6 +69,7 @@ from typing import TYPE_CHECKING, Any, NamedTuple, NoReturn, TypeGuard, cast, ge
 import httpx
 import jinja2
 from jinja2.sandbox import SandboxedEnvironment
+from jmespath.exceptions import JMESPathError
 from langchain_core.messages import HumanMessage
 from langgraph.types import interrupt
 
@@ -6231,6 +6232,13 @@ def _hitl_review_condition_evaluate(review_id: str, condition_expr: str | None, 
         return None, None
     try:
         result = evaluate_jmespath_result(state, condition_expr)
+    except JMESPathError:
+        # Compile failures are surfaced as a plain ValueError by
+        # ``compile_jmespath`` (below). A JMESPathError reaching here is a
+        # RUNTIME error during ``search`` (e.g. a type error in a function) and
+        # must percolate as a JMESPathError node error, not be re-labelled as an
+        # invalid expression — the expression itself parsed fine.
+        raise
     except ValueError:
         _log.exception("hitl_review.invalid_condition", extra={"condition": condition_expr})
         raise ValueError(f"Invalid HITL gate condition expression: {condition_expr}") from None
