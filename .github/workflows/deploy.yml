@@ -588,8 +588,7 @@ jobs:
           #      (exit 2);
           #   3. any other audit failure -> fail closed as unrecognised (exit 3).
           # The gate stays fail-closed: any non-zero exit fails the deploy.
-          cd "$GITHUB_WORKSPACE"
-          python3 scripts/run_pnpm_audit.py
+          python3 "$GITHUB_WORKSPACE/scripts/run_pnpm_audit.py"
 
   integration-tests:
     name: "Pre-deploy: Integration tests shard ${{ matrix.shard }}/10"
