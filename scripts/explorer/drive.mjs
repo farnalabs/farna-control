@@ -34,11 +34,20 @@
  *    refuses to crawl instead of crawling without the guarantee.
  * 5. EVERY NAVIGATION: after each goto/click the URL is re-read. A denied
  *    marker (decoded by the policy, so percent-encoding cannot hide it), a
- *    bounce to /login, or a path outside the current route or the configured
- *    route allowlist is an error record and fails the run. A configured route
- *    also covers its dynamic descendants (`/runs` allows `/runs/<id>`); the
+ *    bounce to /login, or a path outside the crawl allowlist is an error record
+ *    and fails the run. The crawl allowlist is the configured routes UNION the
+ *    routes discovered from the signed-in app shell's navigation, and every
+ *    route covers its dynamic descendants (`/runs` allows `/runs/<id>`); the
  *    denied-marker check runs first, so `/variants/compare/../../admin` stays
- *    denied.
+ *    denied and a discovered link can never open a path around the deny list.
+ *
+ * The crawl is what the viewer can see. The configured routes are a SEED (a
+ * surface the navigation does not link, such as a settings page behind a menu
+ * button), and the same-origin navigation links are discovered after login. A
+ * route the app serves a viewer by redirecting it to another allowed route
+ * (access control, e.g. `/risk-assessment` -> `/`) is recorded as a driver
+ * skip, never as a failure; a bounce to /login, a denied marker or a landing
+ * outside the crawl set is still fatal.
  *
  * Nothing captured is ever discarded. Whatever is pending is flushed for the
  * step it belongs to - the login step included - and a captured error whose
@@ -443,6 +452,153 @@ function stripTrailingSlash(value) {
   return trimmed === '' ? '/' : trimmed
 }
 
+/**
+ * The app-shell containers a signed-in viewer's navigation lives in. Only
+ * root-relative hrefs are taken from the DOM; a protocol-relative `//host/x`
+ * starts with `/` too, so the origin is checked again after resolution - the
+ * selector is never the only guard.
+ */
+export const NAV_LINK_SELECTOR = 'nav a[href^="/"], aside a[href^="/"], [role="navigation"] a[href^="/"]'
+
+/**
+ * Hard cap on discovered routes. The crawl is a nightly smoke walk, not a
+ * spider: a shell with a hundred links must not turn one run into a hundred
+ * page loads. The cap is applied AFTER every rejection, so a denied link never
+ * consumes a slot.
+ */
+export const MAX_DISCOVERED_ROUTES = 40
+
+/**
+ * Every verdict the policy gives for one path - the denied route marker, the
+ * session/SSO href marker and the mutation-shaped-GET reason - in a single
+ * spawn. Discovery asks this and drops a path on ANY of them, so a nav link to
+ * `/admin`, `/logout` or `/api/v1/admin/users` never becomes a crawl route.
+ */
+function pathVerdict(path) {
+  const result = safetyCli(['--check-path'], { path })
+  return {
+    marker: result.marker || null,
+    hrefReason: result.href_reason || null,
+    mutationGetReason: result.mutation_get_reason || null,
+  }
+}
+
+/**
+ * Turn the shell's raw nav hrefs into crawlable routes.
+ *
+ * Kept pure (the policy is injected) so the proof pins every rejection without
+ * a browser: an external origin, a protocol-relative or backslash href, the
+ * login page, a mutation-shaped API path, a denied route marker, a session/SSO
+ * href and a destructive action all drop out. What survives is deduped on its
+ * canonical form (`/runs` and `/runs/` are one route), order-preserving and
+ * capped.
+ */
+export function normaliseDiscoveredRoutes(
+  hrefs,
+  { baseUrl = '', excludePaths = [], limit = MAX_DISCOVERED_ROUTES, checkPath = pathVerdict } = {},
+) {
+  let origin = null
+  try {
+    origin = new URL(String(baseUrl || ''), 'http://explorer.invalid').origin
+  } catch {
+    origin = null
+  }
+  const excluded = (excludePaths || [])
+    .filter((entry) => typeof entry === 'string' && entry)
+    .map((entry) => stripTrailingSlash(canonicalPath(entry)))
+  const isExcluded = (key) => excluded.some((base) => (base === '/' ? key === '/' : key === base || key.startsWith(`${base}/`)))
+  const seen = new Set()
+  const routes = []
+  for (const raw of hrefs || []) {
+    if (typeof raw !== 'string') continue
+    const href = raw.trim()
+    if (!href.startsWith('/')) continue
+    if (href.includes('\\')) continue
+    let url
+    try {
+      url = new URL(href, origin ? `${origin}/` : 'http://explorer.invalid/')
+    } catch {
+      continue
+    }
+    if (origin !== null && url.origin !== origin) continue
+    const path = stripTrailingSlash(url.pathname)
+    if (!path.startsWith('/')) continue
+    if (canonicalPath(path).startsWith('/api/')) continue
+    const key = stripTrailingSlash(canonicalPath(path))
+    if (isExcluded(key)) continue
+    const verdict = checkPath(path) || {}
+    if (verdict.marker || verdict.hrefReason || verdict.mutationGetReason) continue
+    if (seen.has(key)) continue
+    seen.add(key)
+    routes.push(path)
+    if (routes.length >= limit) break
+  }
+  return routes
+}
+
+/**
+ * Read the signed-in app shell's same-origin navigation. Read-only: it reads
+ * href attributes and never clicks. It returns [] when the shell exposes no
+ * navigation or the read itself fails - the configured seed is then the whole
+ * crawl, which is still a complete, guarded crawl and is recorded as
+ * `discovered routes (0)` in the evidence.
+ */
+export async function discoverNavigation(
+  page,
+  { baseUrl = '', excludePaths = [], limit = MAX_DISCOVERED_ROUTES, settleMs = 0 } = {},
+) {
+  // The shell renders its navigation asynchronously after login; give it the
+  // same settle budget a route visit gets so a slow paint is not read as "no
+  // navigation".
+  if (settleMs > 0) await page.waitForTimeout(settleMs)
+  let hrefs = []
+  try {
+    hrefs = await page.$$eval(NAV_LINK_SELECTOR, (nodes) => nodes.map((node) => node.getAttribute('href') || ''))
+  } catch {
+    return []
+  }
+  return normaliseDiscoveredRoutes(hrefs, { baseUrl, excludePaths, limit })
+}
+
+/**
+ * The crawl list: the configured routes first - the config is a seed for
+ * surfaces the navigation does not link - then the discovered routes in
+ * discovery order, deduped on the canonical path so a nav link that duplicates
+ * a configured route is crawled (and reported) once.
+ */
+export function mergeCrawlRoutes(configuredRoutes, discoveredPaths) {
+  const routes = []
+  const seen = new Set()
+  const add = (route) => {
+    const key = stripTrailingSlash(canonicalPath(route.path))
+    if (seen.has(key)) return
+    seen.add(key)
+    routes.push(route)
+  }
+  for (const route of configuredRoutes || []) {
+    if (route && typeof route.path === 'string' && route.path) add(route)
+  }
+  for (const path of discoveredPaths || []) {
+    if (typeof path !== 'string' || !path) continue
+    add({ name: `discovered-${slug(path)}`, path, minimum_role: 'viewer', discovered: true })
+  }
+  return routes
+}
+
+/** The paths a post-click navigation may land on: configured plus discovered. */
+export function allowedRoutePaths(routes) {
+  const paths = []
+  const seen = new Set()
+  for (const route of routes || []) {
+    if (!route || typeof route.path !== 'string' || !route.path) continue
+    const key = stripTrailingSlash(canonicalPath(route.path))
+    if (seen.has(key)) continue
+    seen.add(key)
+    paths.push(route.path)
+  }
+  return paths
+}
+
 function makeContext(args, outPath, screenshotDir) {
   let step = 0
   let token = 0
@@ -471,7 +627,10 @@ function makeContext(args, outPath, screenshotDir) {
   }
 }
 
-export function buildRecord(ctx, { kind, route, action, selector, signature, screenshot = '', consoleExcerpt = '', networkExcerpt = '', skippedBy = '' }) {
+export function buildRecord(
+  ctx,
+  { kind, route, action, selector, signature, screenshot = '', consoleExcerpt = '', networkExcerpt = '', skippedBy = '', discoveredRoutes = null },
+) {
   const record = {
     schema_version: 1,
     run_id: ctx.args.runId,
@@ -489,6 +648,9 @@ export function buildRecord(ctx, { kind, route, action, selector, signature, scr
     kind,
   }
   if (kind === 'skipped') record.skipped_by = skippedBy === 'driver' ? 'driver' : 'policy'
+  // The discovery record names the routes read from the app shell, so the run
+  // evidence states exactly what was crawled beyond the configured seed.
+  if (Array.isArray(discoveredRoutes)) record.discovered_routes = discoveredRoutes.map((entry) => redactText(String(entry)))
   return record
 }
 
@@ -899,10 +1061,18 @@ function deniedMarkerForPath(path) {
 
 /**
  * Assert the browser is where the crawl believes it is. A denied marker, a
- * bounce to /login, or a path outside the expected route / explicit allowlist
- * fails the run.
+ * bounce to /login, or a path outside the crawl allowlist fails the run.
+ *
+ * ``allowedPaths`` is the crawl allowlist (configured union discovered); a
+ * member also covers its dynamic descendants. With
+ * ``tolerateAllowedRedirect`` - only the entry navigation of a route visit sets
+ * it - landing on a DIFFERENT member of that set is reported instead of
+ * failing: the app served the signed-in viewer a route it can open, which is
+ * access control, not a defect. The denied-marker check still runs first, so
+ * the tolerance can never admit a denied path, and a landing outside the set or
+ * on /login is still fatal.
  */
-async function assertLocation(page, ctx, { expectedPath, allowedPaths, route, action, selector }) {
+async function assertLocation(page, ctx, { expectedPath, allowedPaths, route, action, selector, tolerateAllowedRedirect = false }) {
   const actual = new URL(page.url())
   const path = actual.pathname
   const marker = deniedMarkerForPath(path)
@@ -925,10 +1095,10 @@ async function assertLocation(page, ctx, { expectedPath, allowedPaths, route, ac
     })
   }
   if (expectedPath !== undefined && expectedPath !== null && expectedPath !== '') {
-    // The allowed set is the expected route plus every configured route, and a
-    // configured route also covers its dynamic descendants (/runs/<id>). The
-    // denied-marker check above already ran, so an escape out of a route into
-    // a denied area never reaches this comparison.
+    // The allowed set is the expected route plus every configured and
+    // discovered route, and a route also covers its dynamic descendants
+    // (/runs/<id>). The denied-marker check above already ran, so an escape out
+    // of a route into a denied area never reaches this comparison.
     const allowed = [...(allowedPaths || []), expectedPath]
     if (!isOnAllowedRoute(path, allowed)) {
       await abortRun(page, ctx, {
@@ -936,10 +1106,14 @@ async function assertLocation(page, ctx, { expectedPath, allowedPaths, route, ac
         action,
         selector,
         signature: `unexpected_redirect ${expectedPath} -> ${path}`,
-        network: `navigation: ${expectedPath} landed on ${path}, outside the configured routes`,
+        network: `navigation: ${expectedPath} landed on ${path}, outside the crawl routes`,
       })
     }
+    if (tolerateAllowedRedirect && !isOnAllowedRoute(path, [expectedPath])) {
+      return { entered: false, landedOn: normalisePath(path) }
+    }
   }
+  return { entered: true, landedOn: normalisePath(path) }
 }
 
 async function abortRun(page, ctx, { route, action, selector, signature, network }) {
@@ -1186,12 +1360,11 @@ async function stampAndClick(page, ctx, match, config) {
   return true
 }
 
-async function crawlRoute(page, ctx, config, route) {  // NOSONAR javascript:S3776 - single route crawl; the sequencing is the read-only contract
+async function crawlRoute(page, ctx, config, route, allowedPaths) {  // NOSONAR javascript:S3776 - single route crawl; the sequencing is the read-only contract
   const base = ctx.args.baseUrl || config.target.base_url
   const routeUrl = new URL(route.path, base).toString()
   const maxActions = ctx.args.maxActions ?? Number(config.crawl?.max_actions_per_route ?? 8)
   const settle = Number(config.crawl?.settle_ms ?? 750)
-  const configuredPaths = config.routes.map((entry) => entry.path)
   // Residue from the previous step is flushed with the ignore list it was
   // captured under, never spliced away by the next navigation.
   await flushPending(page, ctx, { route: ctx.lastRoute || route.path, action: 'navigate', selector: 'route-start' })
@@ -1199,7 +1372,38 @@ async function crawlRoute(page, ctx, config, route) {  // NOSONAR javascript:S37
 
   await page.goto(routeUrl, { waitUntil: 'domcontentloaded' })
   await page.waitForTimeout(settle)
-  await assertLocation(page, ctx, { expectedPath: route.path, route: route.path, action: 'navigate', selector: route.path })
+  const entry = await assertLocation(page, ctx, {
+    expectedPath: route.path,
+    allowedPaths,
+    tolerateAllowedRedirect: true,
+    route: route.path,
+    action: 'navigate',
+    selector: route.path,
+  })
+  if (!entry.entered) {
+    // The viewer cannot open this route: the app redirected it to a route the
+    // viewer CAN open (no denied marker, not /login, inside the crawl set).
+    // That is access control, not a defect, so it is recorded loudly as a
+    // driver skip and the crawl moves on - a route that DOES load is still
+    // crawled, and an unexplained redirect still fails (assertLocation).
+    await flushStep(page, ctx, {
+      route: route.path,
+      action: 'navigate',
+      selector: `redirect:${entry.landedOn}`,
+      kind: 'ok',
+    })
+    ctx.emit(
+      buildRecord(ctx, {
+        kind: 'skipped',
+        route: route.path,
+        action: 'navigate',
+        selector: `redirect:${entry.landedOn}`,
+        signature: `skipped: viewer_inaccessible_redirect ${route.path} -> ${entry.landedOn}`,
+        skippedBy: 'driver',
+      }),
+    )
+    return
+  }
   for (const finding of await detectBlankOrErrorPage(page, config)) ctx.pending.push(finding)
   await flushStep(page, ctx, { route: route.path, action: 'navigate', selector: route.path, kind: 'ok' })
 
@@ -1274,7 +1478,7 @@ async function crawlRoute(page, ctx, config, route) {  // NOSONAR javascript:S37
     } catch (error) {
       ctx.pending.push({ signature: `click_failed: ${error.message}`, network: `click: ${error.message}` })
     }
-    await assertLocation(page, ctx, { expectedPath: route.path, allowedPaths: configuredPaths, route: route.path, action: 'click', selector })
+    await assertLocation(page, ctx, { expectedPath: route.path, allowedPaths, route: route.path, action: 'click', selector })
     for (const finding of await detectBlankOrErrorPage(page, config)) ctx.pending.push(finding)
     await flushStep(page, ctx, {
       route: route.path,
@@ -1426,8 +1630,32 @@ export async function main(argv = process.argv.slice(2)) {  // NOSONAR javascrip
     }
     await verifyReadOnly(page, ctx, config)
     try {
-      for (const route of config.routes) {
-        await crawlRoute(page, ctx, config, route)
+      // The crawl is what the viewer can see: the configured routes are the
+      // seed, and the signed-in shell's same-origin navigation is discovered
+      // and crawled too (a viewer-inaccessible route is never a failure).
+      const loginPath = config.login?.path || '/login'
+      const discoveredRoutes = await discoverNavigation(page, {
+        baseUrl: base,
+        excludePaths: [loginPath, '/login'],
+        settleMs: Number(config.crawl?.settle_ms ?? 750),
+      })
+      const crawlRoutes = mergeCrawlRoutes(config.routes, discoveredRoutes)
+      const allowedPaths = allowedRoutePaths(crawlRoutes)
+      process.stdout.write(
+        `discovered routes (${discoveredRoutes.length}): ${discoveredRoutes.join(' ') || '(none)'}\n`,
+      )
+      ctx.emit(
+        buildRecord(ctx, {
+          kind: 'ok',
+          route: normalisePath(new URL(page.url()).pathname),
+          action: 'navigate',
+          selector: 'navigation-discovery',
+          networkExcerpt: `discovered_routes: ${discoveredRoutes.join(' ') || '(none)'}`,
+          discoveredRoutes,
+        }),
+      )
+      for (const route of crawlRoutes) {
+        await crawlRoute(page, ctx, config, route, allowedPaths)
       }
       // Probe an authenticated endpoint AFTER the crawl: a session that died
       // mid-run would otherwise leave every route recorded as ok.

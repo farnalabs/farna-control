@@ -153,6 +153,21 @@ const pages = {
     <button>Untitled action</button>
     </main></body></html>`,
   '/': '<!doctype html><html><body><h1>Home page with enough body text to pass the blank-page check.</h1></body></html>',
+  // A signed-in shell whose navigation is the only description of what this
+  // viewer can reach: /extra is a real route, /admin is denied, the
+  // protocol-relative link is another origin and /logout is a session side
+  // effect. Only /extra may become a crawl route.
+  '/login-nav': `<!doctype html><html><body>${loginForm({ next: '/nav-shell' })}</body></html>`,
+  '/nav-shell': `<!doctype html><html><body>
+    <h1>Navigation shell page with enough body text to pass the blank-page check.</h1>
+    <nav>
+      <a href="/extra">Extra</a>
+      <a href="/admin">Admin area</a>
+      <a href="//example.test/outside">External docs</a>
+      <a href="/logout">Sign out</a>
+    </nav>
+    </body></html>`,
+  '/extra': '<!doctype html><html><body><h1>Extra page with enough body text to pass the blank-page check.</h1></body></html>',
   '/runs': `<!doctype html><html><body>
     <h1>Runs list page with enough body text to pass the blank-page check.</h1>
     <a href="/runs/123"><span>Open details</span></a>
@@ -351,6 +366,13 @@ function handleRedirectRoute(url, response) {
   }
   if (url.pathname === '/proof-denied') {
     response.writeHead(302, { location: '/admin/users' })
+    response.end()
+    return true
+  }
+  if (url.pathname === '/proof-viewer-blocked') {
+    // The app's own access control: a route this viewer may not open is
+    // redirected to a route the viewer CAN open. Legitimate, not a defect.
+    response.writeHead(302, { location: '/' })
     response.end()
     return true
   }
@@ -782,6 +804,95 @@ async function main() {
         'N. the denied marker is still checked first',
         signatures(runN2.records).some((signature) => signature.startsWith('denied_route_reached /admin')),
         JSON.stringify(signatures(runN2.records)),
+      )
+
+      // X. The crawl is the viewer-visible navigation plus the configured
+      // seed. The shell links /extra (a real route), /admin (denied),
+      // //example.test/outside (another origin) and /logout (session side
+      // effect): only /extra may be discovered and crawled, and it is NOT a
+      // configured route, so the post-click allowlist has to accept it.
+      const navDiscovery = writeConfig(root, 'nav-discovery', [{ name: 'nav-shell', path: '/nav-shell', minimum_role: 'viewer' }], {
+        login: { path: '/login-nav' },
+        crawl: { max_actions_per_route: 3, settle_ms: 100 },
+      })
+      const runX = await runDriver(root, 'nav-discovery', navDiscovery, baseUrl)
+      const discoveryLine = runX.stdout.split('\n').find((line) => line.startsWith('discovered routes')) || ''
+      check('X. a shell with a discovered route crawls clean', runX.status === 0, `status=${runX.status} ${runX.stderr}`)
+      check('X. the nav link to /extra is crawled', runX.requests.includes('/extra'), JSON.stringify(runX.requests))
+      check(
+        'X. the discovered route is crawled as a route of its own',
+        runX.records.some((record) => record.route === '/extra' && record.action === 'navigate' && record.kind === 'ok'),
+        JSON.stringify(runX.records.map((record) => `${record.route}:${record.action}:${record.kind}:${record.selector}`)),
+      )
+      check('X. the nav link to /admin is not crawled', !runX.requests.includes('/admin'), JSON.stringify(runX.requests))
+      check(
+        'X. the discovery line names /extra and never /admin',
+        discoveryLine.includes('/extra') && !discoveryLine.includes('/admin') && !discoveryLine.includes('example.test'),
+        discoveryLine,
+      )
+      check(
+        'X. the discovered routes are recorded in the run evidence',
+        runX.records.some((record) => Array.isArray(record.discovered_routes) && record.discovered_routes.includes('/extra')),
+        JSON.stringify(runX.records.filter((record) => Array.isArray(record.discovered_routes))),
+      )
+      check(
+        'X. a discovered route is accepted by the post-click allowlist',
+        driver.isOnAllowedRoute('/extra', ['/nav-shell', '/extra']) && !driver.isOnAllowedRoute('/extra', ['/nav-shell']),
+        JSON.stringify(driver.allowedRoutePaths([{ path: '/nav-shell' }, { path: '/extra' }])),
+      )
+      check(
+        'X. a path outside the crawl routes is still rejected',
+        !driver.isOnAllowedRoute('/not-a-route', ['/nav-shell', '/extra']),
+      )
+      const normalised = driver.normaliseDiscoveredRoutes(
+        ['/extra', '/admin', '//example.test/outside', '/logout', '/api/v1/admin/users', '/extra', '/extra/'],
+        { baseUrl: 'http://127.0.0.1:1' },
+      )
+      check(
+        'X. host, denied and side-effect links are dropped and duplicates collapse',
+        JSON.stringify(normalised) === JSON.stringify(['/extra']),
+        JSON.stringify(normalised),
+      )
+      const merged = driver.mergeCrawlRoutes([{ name: 'seed', path: '/nav-shell' }], ['/nav-shell', '/extra'])
+      check(
+        'X. the crawl list is the config first, then discovery, deduped',
+        JSON.stringify(merged.map((route) => route.path)) === JSON.stringify(['/nav-shell', '/extra']),
+        JSON.stringify(merged.map((route) => route.path)),
+      )
+
+      // Y. A configured route the viewer cannot open is not a failure: the app
+      // redirects it to a route the viewer CAN open, which is recorded as a
+      // driver skip. A configured route that DOES load is still crawled.
+      const viewerBlocked = writeConfig(
+        root,
+        'viewer-blocked',
+        [
+          { name: 'viewer-blocked', path: '/proof-viewer-blocked', minimum_role: 'viewer' },
+          { name: 'home', path: '/', minimum_role: 'viewer' },
+        ],
+        { crawl: { max_actions_per_route: 0, settle_ms: 100 } },
+      )
+      const runY = await runDriver(root, 'viewer-blocked', viewerBlocked, baseUrl)
+      check('Y. a viewer-inaccessible configured route does not fail the run', runY.status === 0, `status=${runY.status} ${runY.stderr}`)
+      check(
+        'Y. the access-control redirect is recorded as a driver skip',
+        runY.records.some(
+          (record) =>
+            record.kind === 'skipped' &&
+            record.skipped_by === 'driver' &&
+            String(record.error_signature).startsWith('skipped: viewer_inaccessible_redirect /proof-viewer-blocked -> /'),
+        ),
+        JSON.stringify(signatures(runY.records)),
+      )
+      check(
+        'Y. a configured route that does load is still crawled',
+        runY.records.some((record) => record.route === '/' && record.action === 'navigate' && record.kind === 'ok'),
+        JSON.stringify(runY.records.map((record) => `${record.route}:${record.action}:${record.kind}`)),
+      )
+      check(
+        'Y. the tolerated redirect writes no unexpected_redirect',
+        !signatures(runY.records).some((signature) => signature.startsWith('unexpected_redirect')),
+        JSON.stringify(signatures(runY.records)),
       )
 
       // S. The declared GET allowlist lifts the admin-API prefix deny for ONE

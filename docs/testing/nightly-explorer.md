@@ -17,9 +17,10 @@ configs/nightly-explorer.json
         |
         v
 scripts/explorer/drive.mjs      Node + Playwright: log in once, prove the
-        |                       session is read-only, visit each route, click
-        |                       only what safety.py allows, capture errors,
-        |                       write redacted raw JSONL
+        |                       session is read-only, discover the viewer's
+        |                       navigation, visit each route, click only what
+        |                       safety.py allows, capture errors, write redacted
+        |                       raw JSONL
         v
 scripts/explorer/safety.py      the deny list; drive.mjs asks for a plan per
                                 page and clicks ONLY plan.click
@@ -116,8 +117,9 @@ widen the one declared write into anything else:
 5. **Every navigation is re-checked.** After every `goto` and every click the
    driver reads `page.url()`. A denied marker (decoded by the policy, so
    percent-encoding cannot hide it), a bounce to `/login`, or a path that is
-   neither the current route nor a configured route (nor a dynamic descendant
-   of one: `/runs` allows `/runs/<id>`, `/variants/compare` allows
+   neither in the crawl set (the configured routes **plus** the routes
+   discovered from the viewer's navigation) nor a dynamic descendant of one
+   (`/runs` allows `/runs/<id>`, `/variants/compare` allows
    `/variants/compare/<id>`) is recorded as `denied_route_reached` /
    `unexpected_redirect <expected> -> <actual>` and fails the run. The
    denied-marker check runs first, so a descendant escape such as
@@ -146,17 +148,50 @@ reason and `skipped_by: policy`.
 If the plan allowed controls across the run but the driver clicked none, the
 driver exits non-zero: silence is never reported as a clean crawl.
 
-## Routes and the read-only role
+## Routes: the configured seed plus what the viewer can see
 
-Only routes a **viewer** can open are configured. Admin- and system-admin-only
-pages (`/settings/monitoring`, `/settings/rate-limits`, `/settings/license`,
-…) are not crawled at all, and redirecting legacy aliases (`/dashboard`) are
-not configured, because a redirect now fails the run.
+The explorer crawls the **viewer-visible navigation plus the configured seed**.
+The route list in `configs/nightly-explorer.json` is a seed, not the whole
+crawl: it covers surfaces the navigation does not link (a settings page behind
+a menu button, for example), but the nightly walk follows what the signed-in
+account can actually reach.
 
-A viewer-inaccessible route is not crawled. `/runs/diff` is not configured: the
-app redirects it to `/` for a viewer, so crawling it would record an unexplained
-redirect every night and nothing else. The redirect check itself is unchanged -
-any other unexplained redirect still fails the run.
+After login and the read-only verification the driver reads the app shell's
+same-origin navigation (`nav a[href^="/"]`, `aside a[href^="/"]`,
+`[role="navigation"] a[href^="/"]`), normalises each href to a pathname, and
+drops:
+
+- anything on another origin (an absolute URL, or a protocol-relative
+  `//host/path`, which also starts with `/`) and anything containing a
+  backslash;
+- the login page, so a discovered link can never bounce the session;
+- an `/api/` path, and any path the safety policy rejects: a denied-route
+  marker (`billing`, `integrations`, `admin`), a session/SSO href (`logout`,
+  `signout`, `signin`, `oidc`, `saml`) or a mutation-shaped API path.
+
+What survives is deduped on its canonical path (so `/runs` and `/runs/` are one
+route), kept in discovery order and capped at 40. The crawl list is the union:
+the configured routes first, then the discovered routes. Both are recorded:
+the discovered list is written to the evidence (`discovered_routes` on the
+`navigation-discovery` record) and printed on stdout, so a run states exactly
+what it crawled beyond the seed.
+
+A route a **viewer cannot open is never treated as a failure**. When navigating
+to a configured or discovered route lands on a *different* route the viewer can
+open - the app's own access control, e.g. `/risk-assessment` redirecting to `/`
+for a viewer - the driver records
+`skipped: viewer_inaccessible_redirect <route> -> <landing>` with
+`skipped_by: driver` and moves on. The tolerance is narrow: a bounce to
+`/login`, a denied marker, or a landing outside the crawl set is still recorded
+as `denied_route_reached` / `unexpected_redirect` and still fails the run, and
+a configured route that *does* load is still crawled. The tolerance applies to
+the entry navigation of a route only; after a click the navigation check stays
+strict, with the discovered routes added to its allowed set.
+
+Admin- and system-admin-only pages (`/settings/monitoring`,
+`/settings/rate-limits`, `/settings/license`, …) are not crawled at all, and
+redirecting legacy aliases (`/dashboard`) are not configured: a configured
+alias would only ever produce one recorded skip per night.
 
 A handful of reads inside an otherwise viewer-reachable page legitimately
 answer `403` for a viewer (for example `GET /api/v1/api-keys` on
@@ -249,7 +284,8 @@ The store is the only cross-run state. The workflow restores and saves it with
   findings, 0 triaged)` - until something is actually triaged. A zero-finding
   or unjudged store never prints a measured-looking `0.0%`.
 - **Actions skipped**: only `skipped_by: policy` skips are counted as safety
-  skips; driver skips (a control that vanished on reload) are reported apart.
+  skips; driver skips (a control that vanished on reload, a route the viewer
+  cannot open) are reported apart.
 - **Issue body cap**: at most the top 10 new findings are listed; the rest are
   summarised as "N more, see the artifact". Every free-text value is escaped
   for Markdown.
@@ -328,6 +364,13 @@ passes, reaches the stub and is recorded as an allowed self-preference write,
 while `POST /api/v1/me/settings` (method-exact) and `PUT /api/v1/runs/x`
 (path-exact) are still aborted and fail the run, and a malformed allowlist
 entry fails the run when the config is loaded.
+
+It also pins route discovery: a shell navigation link to `/extra` (not a
+configured route) is crawled and accepted by the post-click allowlist while a
+nav link to `/admin`, a protocol-relative link to another origin and `/logout`
+stay out of the crawl, and a configured route the viewer cannot open is
+recorded as a `viewer_inaccessible_redirect` driver skip rather than failing the
+run - while the configured route that does load is still crawled.
 
 ```bash
 node scripts/explorer/proof/drive-proof.mjs
