@@ -383,6 +383,12 @@ describe('PipelineEditorView', () => {
     expect(wrapper.find('#pipeline-editor-bind-agent').exists()).toBe(false)
     // And the run refusal never names a valid sandbox node as missing an agent.
     expect(vm.unboundAgentNodeLabels()).toEqual([])
+
+    // Binding is likewise an agent-node-only action: a sandbox_agent (or any
+    // non-agent node) must ignore it rather than mutate the graph.
+    vm.bindAgentToSelectedNode('agent-9')
+    await nextTick()
+    expect(vm.rawNodes[0].agent_id).toBeUndefined()
   })
 
   it('translates the missing-agent save failure into plain language, never a raw schema string (FAR-2872)', async () => {
