@@ -17,6 +17,14 @@ auditConfig:
 overrides:
   esbuild: ">=0.28.1"
   qs: ">=6.15.3"
+  # GHSA-ghv9-86vm-4v8m: cross-spawn command injection on Windows when
+  # spawning batch files. Affected >=7.0.0 <7.1.0; first patched 7.1.0. Capped
+  # to the 7.x major (8.x drops the API these consumers declare); every
+  # consumer is dev-only (`cross-env`, `eslint`, `@stryker-mutator/core` via
+  # `execa`); nothing in the production bundle depends on it. Lower bound, not
+  # a pin, to match house style. Remove once every consumer accepts >=7.1.0
+  # natively.
+  cross-spawn: ">=7.1.0 <8"
   # GHSA-g3hv-75wg-m249 (CVE in minimatch): globparts amplification DoS,
   # affected < 11.0.1, first patched 11.0.1. The 10.x line stops at 10.2.6, so
   # there is no in-line patch. Every consumer is dev-only (`eslint`,
