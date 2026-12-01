@@ -557,6 +557,81 @@ jobs:
             echo "manifest_present=false" >> "$GITHUB_ENV"
           fi
 
+      # --- No-op path: the admitted PR's content is already on main ----------
+      # A squash that produces no diff means the PR's content is ALREADY on
+      # `main` (e.g. it was landed by another path). The build records it in
+      # `no_changes_prs` instead of silently skipping it: a silent skip left the
+      # PR open with no label, so the next run admitted it again - a permanent
+      # livelock (observed PR #3851, run 46595546277). Close it as landed. This
+      # is NOT an exclusion (nothing is wrong with the PR), so it must never
+      # apply the merge-queue-failed hold label.
+      - name: Close admitted PRs that have no changes to merge
+        id: no_changes
+        if: always() && needs.build.result == 'success' && needs.build.outputs.should_validate != 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          NO_CHANGES=$(jq -r '(.no_changes_prs // []) | map(tostring) | join(" ")' /tmp/train_state.json 2>/dev/null || echo "")
+          if [ -z "$NO_CHANGES" ]; then
+            # No no-change PR: a build that SUCCEEDED but produced no branch is
+            # either the legitimate exclusion case (handled by the next step) or
+            # an unknown failure. The latter must FAIL, never end green as a
+            # silent no-op (the class the workflow-noop gate exists to catch).
+            EXCLUDED=$(jq -r '(.excluded_prs // []) | map(.number) | join(" ")' /tmp/train_state.json 2>/dev/null || echo "")
+            if [ -z "$EXCLUDED" ]; then
+              echo "::error::build succeeded but should_validate is not 'true', and train-state records no merged, excluded or no-change PR - the build produced no branch for an unknown reason (fail CLOSED)."
+              {
+                echo "## Merge train: FAILED - build produced no branch"
+                echo ""
+                echo "The build succeeded, but the train state records no merged PR, no"
+                echo "excluded PR and no no-change PR. Nothing would have validated or"
+                echo "merged, and staying green would be a silent no-op."
+              } >> "$GITHUB_STEP_SUMMARY"
+              exit 1
+            fi
+            echo "No PRs with no changes to merge this train."
+            exit 0
+          fi
+          RUN_URL="${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
+          CLOSED_COUNT=0
+          CLOSE_FAILED=0
+          for NUM in $NO_CHANGES; do
+            BODY=$(printf '%s\n' \
+              "The merge train found this PR's content **already present on \`main\`**, so there was nothing to merge." \
+              "" \
+              "It is being closed as **landed**: the change is on \`main\`, and leaving the PR open would make the train re-admit it every run (a livelock)." \
+              "" \
+              "Train run: ${RUN_URL}")
+            if gh pr comment "$NUM" --body "$BODY" > /dev/null 2>&1; then
+              echo "  PR #$NUM: posted the already-landed notice."
+            else
+              echo "::warning::PR #$NUM: could not post the already-landed notice (continuing)."
+            fi
+            # --delete-branch=false: the content is already on main; do not touch
+            # the head branch. NEVER apply the merge-queue-failed hold label -
+            # nothing is wrong with the PR.
+            if gh pr close "$NUM" --delete-branch=false > /dev/null 2>&1; then
+              echo "  PR #$NUM: closed as already-landed."
+              CLOSED_COUNT=$((CLOSED_COUNT + 1))
+            else
+              echo "::error::PR #$NUM: could not close a PR whose content is already on main - the livelock would repeat."
+              CLOSE_FAILED=1
+            fi
+          done
+          echo "closed_count=$CLOSED_COUNT" >> "$GITHUB_OUTPUT"
+          {
+            echo "## Merge train: PR(s) closed as already-landed"
+            echo ""
+            echo "The train found the content of PR(s) #${NO_CHANGES// /, #} already on \`main\` and closed them as landed (not excluded - nothing is wrong with them)."
+            echo ""
+            echo "- Closed: ${CLOSED_COUNT}"
+            echo "- Train run: ${RUN_URL}"
+          } >> "$GITHUB_STEP_SUMMARY"
+          if [ "$CLOSE_FAILED" = "1" ]; then
+            exit 1
+          fi
+
       # --- Failure path: the admitted PR was excluded at build time -----------
       # A build that SUCCEEDED can still have EXCLUDED its one admitted PR (a
       # migration collision or a conflict), leaving the train branch equal to
@@ -1339,13 +1414,16 @@ jobs:
           git push origin --delete "refs/heads/${{ needs.build.outputs.branch_ref }}" 2>/dev/null || true
           echo "Cleaned up the train branch."
 
-      # One PR per run: when this run LANDED its PR and another eligible PR is
-      # already waiting, chain the next run immediately (one at a time, back to
-      # back). Gated on success so a failed run never spins the chain; the
+      # One PR per run: when this run MADE PROGRESS - it landed its PR, or it
+      # closed a PR whose content was already on main - and another eligible PR
+      # is already waiting, chain the next run immediately (one at a time, back
+      # to back). Gated on success so a failed run never spins the chain; the
       # event-gate's depth cap re-anchors a long chain to the hourly cron.
       - name: Chain the next one-PR run while an approved PR is waiting
         if: >-
-          success() && steps.ghmerge.outputs.gh_merged_pr_nums != ''
+          success()
+          && (steps.ghmerge.outputs.gh_merged_pr_nums != ''
+              || (steps.no_changes.outputs.closed_count != '' && steps.no_changes.outputs.closed_count != '0'))
           && needs.admit.outputs.deferred != '' && needs.admit.outputs.deferred != '0'
         env:
           GH_TOKEN: ${{ github.token }}

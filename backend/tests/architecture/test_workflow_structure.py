@@ -1064,6 +1064,91 @@ def test_failed_train_triage_blames_the_single_admitted_pr() -> None:
     assert not violations, "merge-queue.yml does not blame the single admitted PR on a failed train (FAR-2949):\n" + "\n".join(violations)
 
 
+# --- No-change PRs: close as landed, never livelock -------------------------
+#
+# A squash that produces no diff means the PR's content is already on main. The
+# build records it in `no_changes_prs` (a list of ints, NOT `excluded_prs` -
+# nothing is wrong with the PR). Before this guard the build silently `continue`d,
+# leaving the PR open with no label, so every run re-admitted it and the train
+# livelocked (PR #3851, run 46595546277). The merge job must close it as landed,
+# never apply the hold label, count it as progress for the self-chain, and fail
+# closed when a successful build produced no branch for an unknown reason.
+
+NO_CHANGES_STEP_NAME = "Close admitted PRs that have no changes to merge"
+
+
+def test_no_change_pr_is_closed_as_landed_not_livelocked() -> None:
+    """A no-diff PR is closed as landed, never silently skipped.
+
+    A squash that produces no diff means the PR's content is already on main.
+    Silently skipping it left the PR open with no label, so every run re-admitted
+    it and the train livelocked (PR #3851, run 46595546277). The step must close
+    it as already-landed (never applying the merge-queue-failed hold label,
+    because nothing is wrong with it), record the count in the step summary, and
+    fail closed when a successful build produced no branch for an unknown reason.
+    A no-change close also counts as progress for the existing self-chain.
+    """
+    steps = _merge_job_steps()
+    step = _merge_step_named(steps, NO_CHANGES_STEP_NAME)
+    run = step.get("run") or ""
+    condition = step.get("if") or ""
+    violations: list[str] = []
+
+    if step.get("id") != "no_changes":
+        violations.append(f"  {NO_CHANGES_STEP_NAME!r}: id is {step.get('id')!r}, expected 'no_changes'")
+    if "needs.build.result == 'success'" not in condition:
+        violations.append(f"  {NO_CHANGES_STEP_NAME!r}: `if:` does not require a successful build ({condition!r})")
+    if "needs.build.outputs.should_validate != 'true'" not in condition:
+        violations.append(f"  {NO_CHANGES_STEP_NAME!r}: `if:` does not restrict to the no-branch path (should_validate != 'true') ({condition!r})")
+
+    # It must run BEFORE the exclusion triage: a no-change PR is closed as
+    # landed, separately from a genuine exclusion.
+    no_changes_index = _merge_step_index(steps, NO_CHANGES_STEP_NAME)
+    exclusion_index = _merge_step_index(steps, "Triage excluded PRs (migration collisions / conflicts)")
+    if no_changes_index > exclusion_index:
+        violations.append(f"  {NO_CHANGES_STEP_NAME!r}: runs after the exclusion triage — a no-change PR must be closed before, and separately from, genuine exclusions")
+
+    if "no_changes_prs" not in run:
+        violations.append(f"  {NO_CHANGES_STEP_NAME!r}: does not read `no_changes_prs` from train-state")
+    if 'gh pr comment "$NUM"' not in run:
+        violations.append(f"  {NO_CHANGES_STEP_NAME!r}: does not comment on the no-change PR")
+    if "/actions/runs/" not in run:
+        violations.append(f"  {NO_CHANGES_STEP_NAME!r}: the PR comment does not name the train run URL")
+    if 'gh pr close "$NUM" --delete-branch=false' not in run:
+        violations.append(f"  {NO_CHANGES_STEP_NAME!r}: does not close the PR with `gh pr close --delete-branch=false`")
+    if "merge-queue-failed" in _code(run):
+        violations.append(f"  {NO_CHANGES_STEP_NAME!r}: applies the merge-queue-failed hold label — a no-change PR is not an exclusion and must never be held")
+    if "GITHUB_STEP_SUMMARY" not in run:
+        violations.append(f"  {NO_CHANGES_STEP_NAME!r}: does not write the count / outcome to $GITHUB_STEP_SUMMARY")
+    if "already-landed" not in run:
+        violations.append(f"  {NO_CHANGES_STEP_NAME!r}: the summary/comment does not say plainly the PR was closed as already-landed")
+
+    # Fail-closed arm: a successful build that produced no branch for an unknown
+    # reason must FAIL, not end green. A genuine exclusion (excluded_prs) is the
+    # one legitimate no-branch outcome and must not trip it.
+    if "::error::" not in run:
+        violations.append(f"  {NO_CHANGES_STEP_NAME!r}: has no ::error:: for the unknown-no-branch case")
+    fail_closed_arm = run.split("no_changes_prs", 1)[-1]
+    if "excluded_prs" not in fail_closed_arm:
+        violations.append(f"  {NO_CHANGES_STEP_NAME!r}: the fail-closed arm does not distinguish a genuine exclusion (excluded_prs) from an unknown no-branch build")
+    if "exit 1" not in run:
+        violations.append(f"  {NO_CHANGES_STEP_NAME!r}: the fail-closed arm does not exit 1")
+
+    # Chaining: the ONE existing chain step counts a no-change close as progress.
+    chain_steps = [s for s in steps if "merge-queue-chain" in (s.get("run") or "")]
+    assert chain_steps, "merge-queue.yml: no step dispatches merge-queue-chain - a made-progress run will not chain"
+    if len(chain_steps) != 1:
+        violations.append(f"  expected exactly ONE chain-dispatch step, found {len(chain_steps)} — reuse the existing step, do not add a second chain")
+    for chain in chain_steps:
+        chain_condition = chain.get("if") or ""
+        if "steps.no_changes.outputs.closed_count" not in chain_condition:
+            violations.append(f"  {chain.get('name')!r}: the chain does not count a no-change close as progress ({chain_condition!r})")
+        if "needs.admit.outputs.deferred != '0'" not in chain_condition:
+            violations.append(f"  {chain.get('name')!r}: the chain does not require a deferred PR to be waiting ({chain_condition!r})")
+
+    assert not violations, "merge-queue.yml livelocks on a PR whose content is already on main (PR #3851):\n" + "\n".join(violations)
+
+
 def test_merge_queue_chains_the_next_one_pr_run() -> None:
     """A landed PR with another eligible PR waiting chains the next single-PR run.
 
