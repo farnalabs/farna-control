@@ -723,14 +723,17 @@ class TestOrgDeletedMapping:
         assert excinfo.value.detail == f"Cannot create run: organisation {self._ORG} not found"
 
     def test_details_match_the_sibling_route_arms(self) -> None:
-        """Byte-parity with the route-local ``except OrgDeletedError`` arms.
+        """Byte-parity with the route-local / shared ``OrgDeletedError`` arms.
 
-        There is no importable helper for this mapping (unlike
-        ``pipeline_not_runnable_http``), so parity is asserted against the
-        detail templates the sibling routes actually contain: if a route
-        rewords its detail, this fails and the shared arm must be updated with
-        it — the two must never drift apart.
+        The detail strings live in two places that must never drift apart: the
+        ``handle_db_errors`` backstop in ``api/db_error_handling.py`` and the
+        ``_org_deleted_http`` helper in ``routes/runs.py`` that the manual
+        trigger, rerun and ``routes/triggers.py`` test-trigger arms all use.
+        Assert both templates against the shared backstop and the run helper,
+        and assert ``routes/triggers.py`` either delegates to that helper or
+        carries the byte-identical templates itself.
         """
+        import farna.api.db_error_handling as db_error_handling
         import farna.api.routes.runs as runs_route
         import farna.api.routes.triggers as triggers_route
 
@@ -739,10 +742,13 @@ class TestOrgDeletedMapping:
 
         runs_src = Path(runs_route.__file__).read_text(encoding="utf-8")
         triggers_src = Path(triggers_route.__file__).read_text(encoding="utf-8")
-        assert deleted_template in runs_src, "routes/runs.py no longer answers this detail — update the shared arm"
-        assert missing_template in runs_src, "routes/runs.py no longer answers this detail — update the shared arm"
-        assert deleted_template in triggers_src, "routes/triggers.py no longer answers this detail"
-        assert missing_template in triggers_src, "routes/triggers.py no longer answers this detail"
+        shared_src = Path(db_error_handling.__file__).read_text(encoding="utf-8")
+        for src, name in ((runs_src, "routes/runs.py"), (shared_src, "api/db_error_handling.py")):
+            assert deleted_template in src, f"{name} no longer answers this detail — update the other arm"
+            assert missing_template in src, f"{name} no longer answers this detail — update the other arm"
+        # routes/triggers.py maps the refusal through the shared helper; if it
+        # stops doing so it must carry the same byte-identical templates.
+        assert "_org_deleted_http" in triggers_src or (deleted_template in triggers_src and missing_template in triggers_src), "routes/triggers.py neither delegates to _org_deleted_http nor carries the shared detail templates"
 
     async def test_route_that_translates_itself_is_not_double_handled(self) -> None:
         """A route-local ``except`` arm already raises HTTPException; the

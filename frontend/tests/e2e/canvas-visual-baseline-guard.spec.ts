@@ -21,9 +21,12 @@ import { expect, test } from '@playwright/test'
 
 const SNAPSHOT_DIR = join(process.cwd(), 'tests', 'e2e', 'canvas.visual.spec.ts-snapshots')
 
-// `state` contains hyphens (e.g. `six-node-types`); the viewport/theme/platform
-// suffixes are a fixed enumeration, so anchor those and let state be greedy.
-const BASELINE = /^canvas-(?<state>.+)-(?<viewport>desktop|mobile)-(?<theme>light|dark)-(?<platform>[a-z0-9]+)\.png$/
+// Playwright appends the project name (`full` — the @visual subset lives in the
+// non-smoke project) plus the platform to the capture name, so the committed
+// baselines already carry that `-full-` segment. `state` contains hyphens
+// (e.g. `six-node-types`); the viewport/theme/project/platform suffixes are a
+// fixed enumeration, so anchor those and let state be greedy.
+const BASELINE = /^canvas-(?<state>.+)-(?<viewport>desktop|mobile)-(?<theme>light|dark)-full-(?<platform>[a-z0-9]+)\.png$/
 
 interface BaselinePair {
   key: string
