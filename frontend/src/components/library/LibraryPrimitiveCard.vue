@@ -124,6 +124,47 @@ defineEmits<{
   'toggle-auto-update': [prim: LibraryPrimitive]
 }>()
 
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null
+}
+
+/**
+ * Collect the declared node ids, or `null` when the node list is unusable: not
+ * a non-empty array, or any node without a unique non-empty string id.
+ */
+function collectNodeIds(raw: unknown): Set<string> | null {
+  if (!Array.isArray(raw) || raw.length === 0) return null
+  const nodeIds = new Set<string>()
+  for (const node of raw) {
+    if (!isRecord(node)) return null
+    const id = node.id
+    if (typeof id !== 'string' || id === '' || nodeIds.has(id)) return null
+    nodeIds.add(id)
+  }
+  return nodeIds
+}
+
+/**
+ * Edges, when the content declares them, must be a list whose every source and
+ * target resolve to a declared node. An absent `edges` key is valid.
+ */
+function edgesConnectDeclaredNodes(
+  content: Record<string, unknown>,
+  nodeIds: Set<string>,
+): boolean {
+  if (!Object.hasOwn(content, 'edges')) return true
+  const edges = content.edges
+  if (!Array.isArray(edges)) return false
+  for (const edge of edges) {
+    if (!isRecord(edge)) return false
+    const source = edge.source ?? edge.source_node_id
+    const target = edge.target ?? edge.target_node_id
+    if (typeof source !== 'string' || !nodeIds.has(source)) return false
+    if (typeof target !== 'string' || !nodeIds.has(target)) return false
+  }
+  return true
+}
+
 /**
  * FAR-2870: a workflow primitive installs as a pipeline when it carries the
  * same graph the backend builder consumes (`graph_nodes` or the declarative
@@ -134,31 +175,11 @@ defineEmits<{
  */
 function workflowHasUsableGraph(prim: LibraryPrimitive): boolean {
   const content = prim.content_json
-  if (!content || typeof content !== 'object') return false
-  const raw = Object.prototype.hasOwnProperty.call(content, 'graph_nodes')
-    ? content.graph_nodes
-    : content.nodes
-  if (!Array.isArray(raw) || raw.length === 0) return false
-  const nodeIds = new Set<string>()
-  for (const node of raw) {
-    if (!node || typeof node !== 'object') return false
-    const id = (node as Record<string, unknown>).id
-    if (typeof id !== 'string' || id === '' || nodeIds.has(id)) return false
-    nodeIds.add(id)
-  }
-  if (Object.prototype.hasOwnProperty.call(content, 'edges')) {
-    const edges = content.edges
-    if (!Array.isArray(edges)) return false
-    for (const edge of edges) {
-      if (!edge || typeof edge !== 'object') return false
-      const record = edge as Record<string, unknown>
-      const source = record.source ?? record.source_node_id
-      const target = record.target ?? record.target_node_id
-      if (typeof source !== 'string' || !nodeIds.has(source)) return false
-      if (typeof target !== 'string' || !nodeIds.has(target)) return false
-    }
-  }
-  return true
+  if (!isRecord(content)) return false
+  const raw = Object.hasOwn(content, 'graph_nodes') ? content.graph_nodes : content.nodes
+  const nodeIds = collectNodeIds(raw)
+  if (nodeIds === null) return false
+  return edgesConnectDeclaredNodes(content, nodeIds)
 }
 
 const canCreatePipeline = computed(() => {

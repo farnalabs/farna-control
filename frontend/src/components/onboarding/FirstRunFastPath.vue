@@ -303,10 +303,23 @@ const costUsd = computed<number | null>(() => {
   return null
 })
 
+/**
+ * Drop the trailing fractional zeros from a fixed-point string, then a dot they
+ * leave behind: ``"0.012300"`` -> ``"0.0123"`` and ``"15.000000"`` -> ``"15"``.
+ * A single linear scan (S8786): the previous ``/0+$/`` pattern backtracked
+ * quadratically on a long non-terminal run of zeros.
+ */
+function trimTrailingFractionalZeros(fixed: string): string {
+  let end = fixed.length
+  while (end > 0 && fixed[end - 1] === '0') end -= 1
+  if (end > 0 && fixed[end - 1] === '.') end -= 1
+  return fixed.slice(0, end)
+}
+
 const costText = computed<string>(() => {
   const value = costUsd.value
   if (value === null) return ''
-  const fixed = value.toFixed(6).replace(/0+$/, '').replace(/\.$/, '')
+  const fixed = trimTrailingFractionalZeros(value.toFixed(6))
   return `$${fixed}`
 })
 

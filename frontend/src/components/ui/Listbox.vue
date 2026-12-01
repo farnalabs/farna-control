@@ -216,26 +216,13 @@ defineExpose({ handleKeydown, activeOptionId, listboxId, resolvedActiveIndex })
 </script>
 
 <template>
-  <div
-    v-bind="attrs"
-    :id="listboxId"
-    role="listbox"
-    :class="props.class"
-    :aria-label="ariaLabel"
-    :aria-labelledby="ariaLabelledBy"
-  >
-    <div
-      v-for="(option, index) in options"
-      :id="optionId(option, index)"
-      :key="option.id ?? index"
-      role="option"
-      :data-testid="option.testid"
-      :aria-selected="isActive(index) ? 'true' : 'false'"
-      :class="rowClass(option, index)"
-      @mousedown.prevent
-      @click="onOptionClick(option, index)"
-      @mouseenter="setActive(index)"
-    >
+  <!-- NOSONAR (Web:S6819) below: a WAI-ARIA 1.2 combobox popup whose focus stays
+       in the caller's input (aria-activedescendant) has no native <select> /
+       <datalist> equivalent - those cannot host the caller-slotted, richly
+       rendered option rows or the external-focus keyboard contract this
+       primitive owns. The role and its option children are the correct ARIA. -->
+  <div v-bind="attrs" :id="listboxId" role="listbox" :class="props.class" :aria-label="ariaLabel" :aria-labelledby="ariaLabelledBy"> <!-- NOSONAR: no native element can express this controlled combobox listbox; see the note above. -->
+    <div v-for="(option, index) in options" :id="optionId(option, index)" :key="option.id ?? index" role="option" :data-testid="option.testid" :aria-selected="isActive(index) ? 'true' : 'false'" :class="rowClass(option, index)" @mousedown.prevent @click="onOptionClick(option, index)" @mouseenter="setActive(index)"> <!-- NOSONAR: a bare <option> is only valid inside a native <select>; this row is the listbox option of the combobox above. -->
       <slot name="option" :option="option" :index="index" :active="isActive(index)" :selected="isActive(index)">
         {{ option.label }}
       </slot>
