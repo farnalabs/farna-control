@@ -5,22 +5,30 @@ either meets the schema or is rejected. This module is the intake contract.
 
 * :func:`validate_record` returns every schema violation in a record.
   :func:`partition_records` splits a raw stream into ``(valid, rejected)`` and
-  the rejected records carry their reasons, so a malformed record is never
-  silently dropped and never reaches the findings store.
+  the rejected records carry their source line and reasons, so a malformed
+  record is never silently dropped and never reaches the findings store.
 * :func:`fingerprint` collapses a record to ``route + action + normalised
-  error signature``. Volatile ids, numbers and whitespace are normalised so
-  the same defect seen twice produces one fingerprint.
+  error signature``. Query strings, UUIDs, long hex ids, numeric ids and
+  whitespace are normalised and the signature is capped before hashing, so the
+  same defect seen twice (with two cache-buster values) produces one
+  fingerprint.
 * :func:`update_store` maintains ``first_seen`` / ``last_seen`` / ``count``
-  per fingerprint, across runs.
-* :func:`redact_text` scrubs cookies, authorization headers, Bearer/JWT tokens
-  and query tokens. The Node driver redacts before writing; this is the second
-  pass on the Python side, so a driver bug cannot leak a credential into the
-  committed store or an issue body.
+  per fingerprint, across runs, and never resets a human triage verdict.
+* :func:`redact_text` scrubs cookies, authorization headers, Bearer/JWT tokens,
+  tokenised query parameters, secret-looking JSON/assignment keys (camelCase
+  included) and one-time path tokens (``/reset/<token>``). The Node driver
+  redacts before writing; this is the second pass on the Python side, so a
+  driver bug cannot leak a credential into the committed store or an issue
+  body.
 
 Required evidence fields (all present, or the record is rejected)::
 
     run_id, build_sha, environment, route, action, selector, step,
     timestamp, error_signature, screenshot, console, network
+
+An ``error`` record additionally needs a non-empty ``screenshot`` and at least
+one non-empty ``console``/``network`` observation: an error with no artifact
+and no observation is a claim, not evidence.
 """
 
 from __future__ import annotations
@@ -34,7 +42,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 
 #: Every record must carry these keys. Presence is not optional.
 REQUIRED_FIELDS: tuple[str, ...] = (
@@ -59,26 +67,89 @@ RECORD_KINDS: tuple[str, ...] = ("ok", "error", "skipped")
 #: Actions a record may describe.
 ACTIONS: tuple[str, ...] = ("navigate", "click", "skipped")
 
+#: Who decided a control was skipped. Only ``policy`` skips are evidence that
+#: the read-only guard did its job; ``driver`` skips are crawler mechanics
+#: (a control vanished on reload, a click timed out) and are counted apart.
+SKIP_SOURCES: tuple[str, ...] = ("policy", "driver")
+
+#: How long a normalised signature may be before it is hashed.
+SIGNATURE_MAX_CHARS = 200
+
 _REDACTED = "[REDACTED]"
 
-_JSON_SECRET_RE = re.compile(
-    r'(?i)("(?:cookie|set-cookie|authorization|proxy-authorization|x-api-key|x-auth-token|token|access_token|refresh_token|id_token|api_key|apikey|secret|password|session|jwt)"\s*:\s*)"[^"]*"'
-)
-_HEADER_RE = re.compile(r"(?i)\b(authorization|proxy-authorization|set-cookie|cookie|x-api-key|x-auth-token)\s*:\s*[^\r\n]+")
+# --- credential patterns ---------------------------------------------------- #
+
+_COOKIE_OR_HEADER_RE = re.compile(r"(?i)\b(authorization|proxy-authorization|set-cookie|cookie|x-api-key|x-auth-token)\s*:\s*[^\r\n]+")
 _USERINFO_RE = re.compile(r"(?i)\b(https?://)[^/\s:@]+:[^/\s@]+@")
 _BEARER_RE = re.compile(r"(?i)\bBearer\s+[A-Za-z0-9._~+/=-]+")
 _JWT_RE = re.compile(r"\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b")
-_QUERY_SECRET_RE = re.compile(
-    r"(?i)([?&](?:token|access_token|refresh_token|id_token|api_key|apikey|key|secret|password|passwd|code|session|sessionid|jwt|signature|sig)=)[^&#\s\"']+"
+_QUERY_SECRET_RE = re.compile(r"(?i)([?&](?:token|access_token|refresh_token|id_token|api_key|apikey|key|secret|password|passwd|code|session|sessionid|jwt|signature|sig)=)[^&#\s\"']+")
+#: Any query parameter whose NAME looks like a credential, in any casing, so
+#: ``?accessToken=...`` is caught as well as ``?access_token=...``.
+_QUERY_PAIR_RE = re.compile(r"([?&])([A-Za-z0-9_.\-]{1,60})=([^&#\s\"']*)")
+#: A one-time token in the PATH (reset / invite / verify / accept links).
+_PATH_TOKEN_RE = re.compile(r"(?i)(/(?:reset|invite|verify|accept)/)[^/?#\s\"']+")
+#: A quoted JSON key -> value pair. The key is inspected in code, so camelCase
+#: (accessToken), snake_case (access_token) and kebab-case (x-api-key) all land.
+_JSON_PAIR_RE = re.compile(r'"([A-Za-z0-9_.\-]{1,80})"\s*:\s*("(?:[^"\\]|\\.)*"|[^,}\]]+)')
+#: A bare (unquoted) ``key=value`` / ``key: value`` assignment.
+_ASSIGN_PAIR_RE = re.compile(r'(?i)\b([A-Za-z_][A-Za-z0-9_.\-]{0,60})\s*[:=]\s*("(?:[^"\\]|\\.)*"|[^\s&,;}\]]+)')
+
+#: Key fragments (camelCase-aware) that mark a credential.
+_SECRET_PARTS: frozenset[str] = frozenset(
+    {
+        "token",
+        "tokens",
+        "secret",
+        "secrets",
+        "password",
+        "passwd",
+        "passwords",
+        "session",
+        "sessionid",
+        "jwt",
+        "sig",
+        "signature",
+        "signatures",
+        "credential",
+        "credentials",
+        "key",
+        "keys",
+        "apikey",
+        "apikeys",
+        "authorization",
+        "cookie",
+        "cookies",
+        "auth",
+        "accesskey",
+        "secretkey",
+    }
 )
-# A console line often carries a bare "token=..." (no query string around it).
-_ASSIGN_SECRET_RE = re.compile(
-    r"(?i)\b(token|access_token|refresh_token|id_token|api_key|apikey|secret|password|passwd|session|sessionid|jwt|signature|sig)=[^&\s\"']+"
+
+#: Long key names that end in a credential word (refreshToken, clientSecret).
+_SECRET_SUFFIXES: tuple[str, ...] = (
+    "token",
+    "secret",
+    "password",
+    "passwd",
+    "credential",
+    "session",
+    "jwt",
+    "signature",
+    "apikey",
+    "accesskey",
+    "secretkey",
 )
+
+# --- normalisation patterns ------------------------------------------------- #
 
 _UUID_RE = re.compile(r"\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b", re.IGNORECASE)
 _LONG_HEX_RE = re.compile(r"\b[0-9a-f]{12,}\b", re.IGNORECASE)
+#: Any alphanumeric run of 6+ characters that contains a digit (cache busters,
+#: ULIDs, short ids, content hashes).
+_ALNUM_ID_RE = re.compile(r"\b(?=[a-z0-9]{6,}\b)(?=[a-z0-9]*[0-9])[a-z0-9]+")
 _NUMBER_RE = re.compile(r"\b\d+\b")
+_QUERY_OR_FRAGMENT_RE = re.compile(r"[?#][^\s]*")
 _WHITESPACE_RE = re.compile(r"\s+")
 
 
@@ -103,18 +174,64 @@ class Partition:
 # --------------------------------------------------------------------------- #
 
 
+def _key_parts(key: str) -> list[str]:
+    """Split a key into lower-case words on camelCase and separators."""
+
+    spaced = re.sub(r"([a-z0-9])([A-Z])", r"\1 \2", key)
+    return [part.lower() for part in re.split(r"[^A-Za-z0-9]+", spaced) if part]
+
+
+def is_secret_key(key: str) -> bool:
+    """True when ``key`` names a credential, in any casing or separator style.
+
+    ``accessToken``, ``refresh_token``, ``X-Api-Key`` and ``clientSecret`` all
+    match; ``keyword`` and ``monkey`` do not.
+    """
+
+    parts = _key_parts(key)
+    if not parts:
+        return False
+    if any(part in _SECRET_PARTS for part in parts):
+        return True
+    joined = "".join(parts)
+    return len(joined) > 8 and any(joined.endswith(suffix) for suffix in _SECRET_SUFFIXES)
+
+
+def _redact_json_pair(match: re.Match[str]) -> str:
+    key = match.group(1)
+    if not is_secret_key(key):
+        return match.group(0)
+    return f'"{key}": "{_REDACTED}"'
+
+
+def _redact_assignment(match: re.Match[str]) -> str:
+    key = match.group(1)
+    if not is_secret_key(key):
+        return match.group(0)
+    return f"{key}={_REDACTED}"
+
+
+def _redact_query_pair(match: re.Match[str]) -> str:
+    separator, key = match.group(1), match.group(2)
+    if not is_secret_key(key):
+        return match.group(0)
+    return f"{separator}{key}={_REDACTED}"
+
+
 def redact_text(value: str) -> str:
-    """Scrub credentials and tokenised query parameters from ``value``."""
+    """Scrub credentials and tokenised parameters from ``value``."""
 
     if not value:
         return ""
-    text = _JSON_SECRET_RE.sub(r'\1"[REDACTED]"', value)
-    text = _HEADER_RE.sub(lambda match: f"{match.group(1)}: {_REDACTED}", text)
+    text = _JSON_PAIR_RE.sub(_redact_json_pair, value)
+    text = _COOKIE_OR_HEADER_RE.sub(lambda match: f"{match.group(1)}: {_REDACTED}", text)
     text = _USERINFO_RE.sub(rf"\1{_REDACTED}@", text)
     text = _BEARER_RE.sub(f"Bearer {_REDACTED}", text)
     text = _JWT_RE.sub("[REDACTED_JWT]", text)
+    text = _PATH_TOKEN_RE.sub(rf"\1{_REDACTED}", text)
     text = _QUERY_SECRET_RE.sub(lambda match: f"{match.group(1)}{_REDACTED}", text)
-    return _ASSIGN_SECRET_RE.sub(lambda match: f"{match.group(1)}={_REDACTED}", text)
+    text = _QUERY_PAIR_RE.sub(_redact_query_pair, text)
+    return _ASSIGN_PAIR_RE.sub(_redact_assignment, text)
 
 
 #: Fields that may contain request/response text and must be redacted.
@@ -167,9 +284,7 @@ def validate_record(record: Mapping[str, Any]) -> list[str]:
     if kind not in RECORD_KINDS:
         problems.append(f"kind must be one of {RECORD_KINDS}, got {kind!r}")
 
-    problems.extend(
-        f"{field} must be a non-empty string" for field in ("run_id", "build_sha", "environment", "route") if not _is_non_empty_str(record.get(field))
-    )
+    problems.extend(f"{field} must be a non-empty string" for field in ("run_id", "build_sha", "environment", "route") if not _is_non_empty_str(record.get(field)))
 
     action = record.get("action")
     if action not in ACTIONS:
@@ -192,9 +307,18 @@ def validate_record(record: Mapping[str, Any]) -> list[str]:
     elif kind == "error" and not signature.strip():
         problems.append("error_signature must be non-empty for an error record")
 
-    problems.extend(
-        f"{field} must be a string" for field in ("screenshot", "console", "network") if not isinstance(record.get(field), str)
-    )
+    problems.extend(f"{field} must be a string" for field in ("screenshot", "console", "network") if not isinstance(record.get(field), str))
+
+    if kind == "error":
+        if not _is_non_empty_str(record.get("screenshot")) and not _is_non_empty_str(record.get("video")):
+            problems.append("an error record needs a non-empty screenshot or video")
+        if not _is_non_empty_str(record.get("console")) and not _is_non_empty_str(record.get("network")):
+            problems.append("an error record needs at least one non-empty console or network observation")
+
+    if kind == "skipped":
+        skipped_by = record.get("skipped_by")
+        if skipped_by not in SKIP_SOURCES:
+            problems.append(f"a skipped record needs skipped_by one of {SKIP_SOURCES}, got {skipped_by!r}")
 
     return problems
 
@@ -214,14 +338,21 @@ def require_valid(record: Mapping[str, Any]) -> dict[str, Any]:
 
 
 def normalise_signature(signature: str) -> str:
-    """Collapse a raw error signature to its stable shape."""
+    """Collapse a raw error signature to its stable shape, capped for hashing.
+
+    The query string (a cache buster) is dropped entirely; UUIDs, long hex ids
+    and any alphanumeric run of 6+ containing a digit become ``<id>``; bare
+    numbers become ``<n>``; whitespace is collapsed; the result is capped.
+    """
 
     text = (signature or "").strip().lower()
+    text = _QUERY_OR_FRAGMENT_RE.sub("", text)
     text = _UUID_RE.sub("<id>", text)
-    text = _LONG_HEX_RE.sub("<hex>", text)
+    text = _LONG_HEX_RE.sub("<id>", text)
+    text = _ALNUM_ID_RE.sub("<id>", text)
     text = _NUMBER_RE.sub("<n>", text)
-    text = _WHITESPACE_RE.sub(" ", text)
-    return text.strip()
+    text = _WHITESPACE_RE.sub(" ", text).strip()
+    return text[:SIGNATURE_MAX_CHARS].strip()
 
 
 def fingerprint(record: Mapping[str, Any]) -> str:
@@ -248,7 +379,8 @@ def read_jsonl(path: Path) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     """Read a JSONL file into ``(objects, rejected)``.
 
     A line that is not a JSON object becomes a rejected entry with its line
-    number and reason; it never aborts the read.
+    number and reason; it never aborts the read. Each accepted object carries
+    ``_source_line`` so a later schema rejection can name its source line too.
     """
 
     objects: list[dict[str, Any]] = []
@@ -266,6 +398,7 @@ def read_jsonl(path: Path) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
         if not isinstance(value, dict):
             rejected.append({"line": line_number, "reason": "not_an_object"})
             continue
+        value["_source_line"] = line_number
         objects.append(value)
     return objects, rejected
 
@@ -277,10 +410,17 @@ def write_jsonl(path: Path, records: Iterable[Mapping[str, Any]]) -> int:
     count = 0
     with path.open("w", encoding="utf-8", newline="\n") as handle:
         for record in records:
-            handle.write(json.dumps(record, sort_keys=True, ensure_ascii=True))
+            row = {key: value for key, value in record.items() if not key.startswith("_")}
+            handle.write(json.dumps(row, sort_keys=True, ensure_ascii=True))
             handle.write("\n")
             count += 1
     return count
+
+
+def strip_source_line(record: Mapping[str, Any]) -> dict[str, Any]:
+    """Return ``record`` without the internal ``_source_line`` marker."""
+
+    return {key: value for key, value in record.items() if not key.startswith("_")}
 
 
 def partition_records(records: Sequence[Mapping[str, Any]]) -> Partition:
@@ -291,7 +431,11 @@ def partition_records(records: Sequence[Mapping[str, Any]]) -> Partition:
     for position, record in enumerate(records):
         problems = validate_record(record)
         if problems:
-            rejected.append({"index": position, "reason": "; ".join(problems)})
+            entry: dict[str, Any] = {"index": position, "reason": "; ".join(problems)}
+            line = record.get("_source_line")
+            if isinstance(line, int):
+                entry["line"] = line
+            rejected.append(entry)
         else:
             valid.append(dict(record))
     return Partition(valid=valid, rejected=rejected)
@@ -345,7 +489,7 @@ def update_store(store: dict[str, Any], records: Sequence[Mapping[str, Any]], *,
 
     Only ``kind == "error"`` records with a fingerprintable signature are
     stored. ``count`` counts occurrences; ``run_count`` counts distinct runs.
-    ``accepted`` marks a finding a human accepted as a false positive and is
+    ``accepted`` / ``confirmed`` record a human triage verdict and are
     deliberately never reset by this function.
     """
 
@@ -377,6 +521,7 @@ def update_store(store: dict[str, Any], records: Sequence[Mapping[str, Any]], *,
                 "run_count": 1,
                 "last_run_id": run_id,
                 "accepted": False,
+                "confirmed": False,
             }
         else:
             existing["last_seen"] = timestamp
@@ -393,19 +538,58 @@ def update_store(store: dict[str, Any], records: Sequence[Mapping[str, Any]], *,
     return StoreUpdate(new=new, repeated=repeated, error_records=sum(len(grouped) for grouped in occurrences.values()))
 
 
-def false_positive_rate(store: Mapping[str, Any]) -> float:
-    """Return accepted findings / total findings (0.0 for an empty store).
+def _has(finding: Mapping[str, Any], key: str) -> bool:
+    return bool(finding.get(key))
 
-    The default is zero accepted findings, so a fresh store reports a 0.0
-    false-positive rate - not an unmeasured one.
+
+def triage_counts(store: Mapping[str, Any]) -> dict[str, int]:
+    """Return ``total`` / ``accepted`` / ``confirmed`` / ``triaged`` for a store.
+
+    ``triaged`` is every finding a human has judged (accepted as noise or
+    confirmed as real). It is the denominator of the false-positive rate, so a
+    store with no judgement reports ``triaged == 0`` rather than a 0.0 rate
+    that looks measured.
     """
 
     findings = store.get("findings") or {}
-    total = len(findings)
-    if total == 0:
-        return 0.0
-    accepted = sum(1 for finding in findings.values() if finding.get("accepted"))
-    return accepted / total
+    accepted = sum(1 for finding in findings.values() if _has(finding, "accepted"))
+    confirmed = sum(1 for finding in findings.values() if _has(finding, "confirmed") and not _has(finding, "accepted"))
+    return {
+        "total": len(findings),
+        "accepted": accepted,
+        "confirmed": confirmed,
+        "triaged": accepted + confirmed,
+    }
+
+
+def false_positive_rate(store: Mapping[str, Any]) -> float | None:
+    """Return accepted / triaged, or ``None`` when nothing has been triaged.
+
+    A store whose findings have not been judged reports ``None`` (rendered as
+    "untriaged"), never a measured-looking ``0.0``.
+    """
+
+    counts = triage_counts(store)
+    if counts["triaged"] == 0:
+        return None
+    return counts["accepted"] / counts["triaged"]
+
+
+def mark_finding(store: dict[str, Any], fingerprint_value: str, *, accepted: bool, confirmed: bool = False) -> dict[str, Any]:
+    """Record a human triage verdict on one finding and return it.
+
+    Raises :class:`StoreError` when the fingerprint is not in the store, so a
+    typo can never create a phantom triage entry.
+    """
+
+    findings = store.setdefault("findings", {})
+    finding = findings.get(fingerprint_value)
+    if finding is None:
+        raise StoreError(f"no finding with fingerprint {fingerprint_value!r}")
+    finding["accepted"] = bool(accepted)
+    finding["confirmed"] = bool(confirmed) and not accepted
+    finding["triaged_at"] = utc_now().isoformat()
+    return finding
 
 
 def utc_now() -> datetime:

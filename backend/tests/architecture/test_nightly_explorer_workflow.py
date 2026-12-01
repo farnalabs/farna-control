@@ -1,7 +1,7 @@
 """FAR-2707 - structural invariants of the nightly read-only explorer workflow.
 
 CI never exercises ``.github/workflows/`` itself, so these invariants pin the
-load-bearing properties of ``nightly-explorer.yml``:
+load-bearing properties of ``nightly-explorer.yml`` and of the config it drives:
 
 * no ``pull_request`` (or any other write-triggering) trigger, and exactly the
   nightly cron plus ``workflow_dispatch``;
@@ -9,14 +9,20 @@ load-bearing properties of ``nightly-explorer.yml``:
   the only write surface;
 * the credential preflight fails the job loudly when ``EXPLORER_EMAIL`` /
   ``EXPLORER_PASSWORD`` are absent;
-* the issue step is guarded by ``has_new`` so an all-clear run opens nothing;
+* the issue step is guarded by ``has_new`` OR a recurring finding, so an
+  all-clear run opens nothing but a repeat is still reported;
 * evidence (raw JSONL, screenshots and the summary) is uploaded on every run;
-* a single target, and no configured route touches billing/integrations/admin.
+* a single target, and no configured route touches billing/integrations/admin;
+* every configured route is reachable by the READ-ONLY role: it is a real
+  non-redirect Vue route and carries ``minimum_role: viewer``. A viewer that
+  gets a 403 on an admin page is a nightly false positive, so admin-only pages
+  are not in the list at all.
 """
 
 from __future__ import annotations
 
 import json
+import re
 from pathlib import Path
 from typing import Any
 
@@ -26,9 +32,28 @@ BACKEND = Path(__file__).resolve().parent.parent.parent
 REPO = BACKEND.parent
 WORKFLOW_PATH = REPO / ".github" / "workflows" / "nightly-explorer.yml"
 CONFIG_PATH = REPO / "configs" / "nightly-explorer.json"
+ROUTER_PATH = REPO / "frontend" / "src" / "router" / "index.ts"
+DRIVE_PATH = REPO / "scripts" / "explorer" / "drive.mjs"
 
 EXPECTED_CRON = "30 3 * * *"
 ALLOWED_PERMISSIONS = {"contents": "read", "issues": "write"}
+
+#: Pages whose manifest gate is admin / system-admin only. A read-only account
+#: cannot open them, so they are not crawled.
+ADMIN_ONLY_ROUTES = (
+    "/settings/monitoring",  # system.config.manage
+    "/settings/rate-limits",  # *admin
+    "/settings/license",  # org.license.manage
+    "/settings/runtime-config",  # *admin
+    "/settings/error-forwarders",  # *admin
+    "/settings/teams",  # *admin
+    "/settings/sso",  # *admin
+    "/settings/email",  # *admin
+)
+
+#: Routes that redirect (or are a legacy alias) and would now fail the crawl's
+#: unexpected-redirect check if listed.
+REDIRECTING_ROUTES = ("/dashboard", "/remy", "/settings/remy", "/admin/remy")
 
 
 def load_workflow() -> dict[str, Any]:
@@ -36,6 +61,12 @@ def load_workflow() -> dict[str, Any]:
     data = yaml.safe_load(WORKFLOW_PATH.read_text(encoding="utf-8"))
     assert isinstance(data, dict), "workflow root is not a mapping"
     return data
+
+
+def load_config() -> dict[str, Any]:
+    config = json.loads(CONFIG_PATH.read_text(encoding="utf-8"))
+    assert isinstance(config, dict), "config root is not a mapping"
+    return config
 
 
 def on_block(workflow: dict[str, Any]) -> dict[str, Any]:
@@ -116,15 +147,20 @@ def test_the_crawl_step_cannot_open_an_issue_on_its_own() -> None:
     run = str(crawl.get("run", ""))
     assert "--report-only" in run
     assert "--github-output" in run
+    assert '--evidence-dir "$EVIDENCE_DIR"' in run, "the crawl must write to the workflow's EVIDENCE_DIR"
 
 
-def test_issue_step_is_guarded_by_has_new() -> None:
+def test_issue_step_is_guarded_by_has_new_or_a_repeat() -> None:
     job = only_job(load_workflow())
     report_steps = [step for step in steps(job) if "--stage report" in str(step.get("run", ""))]
     assert len(report_steps) == 1, f"expected exactly one report step, found {len(report_steps)}"
     issue_step = report_steps[0]
-    assert issue_step.get("if") == "steps.explore.outputs.has_new == 'true'"
+    condition = str(issue_step.get("if"))
+    assert "steps.explore.outputs.has_new == 'true'" in condition
+    assert "repeated_count" in condition
+    assert "> 0" in condition
     assert "issue" in str(issue_step.get("name", "")).lower()
+    assert '--evidence-dir "$EVIDENCE_DIR"' in str(issue_step.get("run", ""))
 
 
 def test_evidence_is_uploaded_on_every_run() -> None:
@@ -148,7 +184,7 @@ def test_concurrency_guard_is_present() -> None:
 
 def test_single_target_is_control_farna_dev() -> None:
     job = only_job(load_workflow())
-    config = json.loads(CONFIG_PATH.read_text(encoding="utf-8"))
+    config = load_config()
 
     assert (job.get("env") or {}).get("EXPLORER_BASE_URL") == "https://control.farna.dev"
     assert config["target"]["base_url"] == "https://control.farna.dev"
@@ -156,8 +192,7 @@ def test_single_target_is_control_farna_dev() -> None:
 
 
 def test_configured_routes_never_touch_denied_areas() -> None:
-    config = json.loads(CONFIG_PATH.read_text(encoding="utf-8"))
-    routes = [route["path"] for route in config["routes"]]
+    routes = [route["path"] for route in load_config()["routes"]]
 
     assert routes, "config declares no routes"
     for route in routes:
@@ -166,9 +201,89 @@ def test_configured_routes_never_touch_denied_areas() -> None:
             assert marker not in lowered, f"configured route {route} hits the denied marker {marker}"
 
 
+def test_no_configured_route_is_admin_only_for_the_read_only_role() -> None:
+    routes = {route["path"] for route in load_config()["routes"]}
+
+    removed = routes & set(ADMIN_ONLY_ROUTES)
+    assert not removed, f"a read-only crawl cannot open admin-only pages: {sorted(removed)}"
+
+
+def test_no_configured_route_redirects() -> None:
+    routes = {route["path"] for route in load_config()["routes"]}
+
+    redirecting = routes & set(REDIRECTING_ROUTES)
+    assert not redirecting, f"a redirecting route fails the unexpected-redirect check: {sorted(redirecting)}"
+
+
+def test_every_configured_route_is_a_real_non_redirect_vue_route() -> None:
+    router_source = ROUTER_PATH.read_text(encoding="utf-8")
+    config = load_config()
+
+    for route in config["routes"]:
+        matches = [match.start() for match in re.finditer(re.escape(f"path: '{route['path']}'"), router_source)]
+        assert matches, f"route {route['path']} is not declared in frontend/src/router/index.ts"
+        for start in matches:
+            tail = router_source[start : start + 400]
+            assert "redirect:" not in tail.split("component:")[0], f"route {route['path']} redirects"
+
+
+def test_every_configured_route_is_viewer_reachable() -> None:
+    config = load_config()
+
+    for route in config["routes"]:
+        assert route.get("minimum_role") == "viewer", f"route {route['path']} is not viewer-reachable"
+
+
+def test_route_ignore_patterns_are_scoped_to_read_only_false_positives() -> None:
+    """Ignore patterns exist only for reads a viewer legitimately 403s on."""
+
+    allowed_by_route = {
+        "/settings/notifications": ("/api/v1/notifications/in-app/preferences",),
+        "/settings/mcp": ("/api/v1/api-keys", "/api/v1/mcp/oauth/clients"),
+    }
+    for route in load_config()["routes"]:
+        patterns = route.get("ignore") or []
+        allowed = allowed_by_route.get(route["path"], ())
+        for pattern in patterns:
+            assert str(pattern).startswith("403 "), f"{route['path']} ignores a non-403: {pattern}"
+            assert any(endpoint in str(pattern) for endpoint in allowed), f"{route['path']} ignores an unexpected endpoint: {pattern}"
+
+
+def test_the_config_declares_the_read_only_verification() -> None:
+    auth = load_config()["auth"]
+
+    assert auth["verify_endpoint"] == "/api/v1/auth/me"
+    assert auth["role_field"] == "org_role"
+    assert auth["read_only_role"] == "viewer"
+
+
+def test_the_guard_whitelist_matches_the_driver() -> None:
+    """The config's allowlist and the driver constant must not drift."""
+
+    config_paths = set(load_config()["guard"]["allowed_post_paths"])
+    source = DRIVE_PATH.read_text(encoding="utf-8")
+    declared = re.search(r"AUTH_POST_PATHS = Object\.freeze\(\[([^\]]*)\]\)", source)
+    assert declared is not None, "drive.mjs no longer declares AUTH_POST_PATHS"
+    driver_paths = set(re.findall(r"'([^']+)'", declared.group(1)))
+
+    assert config_paths == driver_paths == {"/api/v1/auth/login", "/api/v1/auth/refresh"}
+    assert "/api/v1/auth/logout" not in config_paths, "a read-only crawl must never be able to log itself out"
+
+
+def test_the_dead_config_keys_are_wired_or_deleted() -> None:
+    config = load_config()
+    main_source = (REPO / "scripts" / "explorer" / "main.py").read_text(encoding="utf-8")
+
+    triage_block = config.get("triage") or {}
+    assert "false_positive_default_accepted" not in triage_block, "a default acceptance fabricates the triage rate"
+    assert "top_n_new_findings" in triage_block
+    assert "top_n_new_findings" in main_source
+    assert config["issue"]["title_prefix"] == "[nightly-explorer]"
+    assert "title_prefix" in main_source
+
+
 def test_login_selectors_are_configured() -> None:
-    config = json.loads(CONFIG_PATH.read_text(encoding="utf-8"))
-    login = config["login"]
+    login = load_config()["login"]
 
     assert login["path"] == "/login"
     for key in ("email_selector", "password_selector", "submit_selector"):

@@ -13,33 +13,58 @@
     "org_slug_selector": "[data-testid=\"login-org-slug\"]",
     "org_slug_submit_selector": "[data-testid=\"login-org-entry-submit\"]"
   },
+  "auth": {
+    "verify_endpoint": "/api/v1/auth/me",
+    "role_field": "org_role",
+    "read_only_role": "viewer"
+  },
+  "guard": {
+    "comment": "Only these exact POST paths survive the read-only request guard; every other non-GET/HEAD/OPTIONS request is aborted and fails the run.",
+    "allowed_post_paths": [
+      "/api/v1/auth/login",
+      "/api/v1/auth/refresh"
+    ]
+  },
   "routes": [
-    { "name": "home", "path": "/" },
-    { "name": "governance", "path": "/governance" },
-    { "name": "analytics", "path": "/analytics" },
-    { "name": "dashboard", "path": "/dashboard" },
-    { "name": "library", "path": "/library" },
-    { "name": "schemas", "path": "/schemas" },
-    { "name": "runs", "path": "/runs" },
-    { "name": "runs-diff", "path": "/runs/diff" },
-    { "name": "evidence", "path": "/evidence" },
-    { "name": "risk-assessment", "path": "/risk-assessment" },
-    { "name": "determination", "path": "/determination" },
-    { "name": "evals", "path": "/evals" },
-    { "name": "evals-proposals", "path": "/evals/proposals" },
-    { "name": "variants-compare", "path": "/variants/compare" },
-    { "name": "feedback-inbox", "path": "/feedback/inbox" },
-    { "name": "notifications", "path": "/notifications" },
-    { "name": "settings-notifications", "path": "/settings/notifications" },
-    { "name": "settings-monitoring", "path": "/settings/monitoring" },
-    { "name": "settings-observability", "path": "/settings/observability" },
-    { "name": "settings-rate-limits", "path": "/settings/rate-limits" },
-    { "name": "settings-license", "path": "/settings/license" },
-    { "name": "settings-mcp", "path": "/settings/mcp" },
-    { "name": "settings-triggers", "path": "/settings/triggers" },
-    { "name": "settings-guardrails", "path": "/settings/guardrails" },
-    { "name": "settings-hitl-review", "path": "/settings/hitl-review" },
-    { "name": "settings-assistant", "path": "/settings/assistant" }
+    { "name": "home", "path": "/", "minimum_role": "viewer" },
+    { "name": "governance", "path": "/governance", "minimum_role": "viewer" },
+    { "name": "analytics", "path": "/analytics", "minimum_role": "viewer" },
+    { "name": "library", "path": "/library", "minimum_role": "viewer" },
+    { "name": "schemas", "path": "/schemas", "minimum_role": "viewer" },
+    { "name": "runs", "path": "/runs", "minimum_role": "viewer" },
+    { "name": "runs-diff", "path": "/runs/diff", "minimum_role": "viewer" },
+    { "name": "evidence", "path": "/evidence", "minimum_role": "viewer" },
+    { "name": "risk-assessment", "path": "/risk-assessment", "minimum_role": "viewer" },
+    { "name": "determination", "path": "/determination", "minimum_role": "viewer" },
+    { "name": "evals", "path": "/evals", "minimum_role": "viewer" },
+    { "name": "evals-proposals", "path": "/evals/proposals", "minimum_role": "viewer" },
+    { "name": "variants-compare", "path": "/variants/compare", "minimum_role": "viewer" },
+    { "name": "feedback-inbox", "path": "/feedback/inbox", "minimum_role": "viewer" },
+    { "name": "notifications", "path": "/notifications", "minimum_role": "viewer" },
+    {
+      "name": "settings-notifications",
+      "path": "/settings/notifications",
+      "minimum_role": "viewer",
+      "ignore": [
+        "403 GET /api/v1/notifications/in-app/preferences"
+      ]
+    },
+    { "name": "settings-observability", "path": "/settings/observability", "minimum_role": "viewer" },
+    {
+      "name": "settings-mcp",
+      "path": "/settings/mcp",
+      "minimum_role": "viewer",
+      "ignore": [
+        "403 GET /api/v1/api-keys",
+        "403 GET /api/v1/api-keys/mcp-config",
+        "403 GET /api/v1/api-keys/grantable-permissions",
+        "403 GET /api/v1/mcp/oauth/clients"
+      ]
+    },
+    { "name": "settings-triggers", "path": "/settings/triggers", "minimum_role": "viewer" },
+    { "name": "settings-guardrails", "path": "/settings/guardrails", "minimum_role": "viewer" },
+    { "name": "settings-hitl-review", "path": "/settings/hitl-review", "minimum_role": "viewer" },
+    { "name": "settings-assistant", "path": "/settings/assistant", "minimum_role": "viewer" }
   ],
   "crawl": {
     "max_actions_per_route": 8,
@@ -67,7 +92,6 @@
     "title_prefix": "[nightly-explorer]"
   },
   "triage": {
-    "top_n_new_findings": 10,
-    "false_positive_default_accepted": 0
+    "top_n_new_findings": 10
   }
 }

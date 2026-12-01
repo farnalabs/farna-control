@@ -29,7 +29,11 @@ def make_record(route: str = "/runs", signature: str = "http_500 GET /api/v1/run
 
 
 def make_ok(route: str = "/runs") -> dict[str, Any]:
-    return make_record(route=route, signature="", kind="ok")
+    return make_record(route=route, signature="", kind="ok", screenshot="")
+
+
+def make_skip(reason: str = "skipped: denied_phrase:sign out", skipped_by: str = "policy") -> dict[str, Any]:
+    return make_record(route="/runs", signature=reason, kind="skipped", action="skipped", screenshot="", skipped_by=skipped_by)
 
 
 def run_update(store: dict[str, Any], records: list[dict[str, Any]], run_id: str, day: int) -> evidence.StoreUpdate:
@@ -104,7 +108,21 @@ def test_issue_body_respects_an_explicit_cap() -> None:
     assert "2 more new finding(s) omitted" in body
 
 
-def test_false_positive_rate_reflects_accepted_findings() -> None:
+def test_only_policy_skips_are_reported_as_safety_skips() -> None:
+    """A driver skip is crawler mechanics, not evidence the guard refused a write."""
+
+    store = evidence.empty_store()
+    records = [make_ok(), make_skip(), make_skip("skipped: control_not_found_on_reload", "driver")]
+    update = run_update(store, records, "run-1", 1)
+
+    summary = triage.build_summary(records, update, meta("run-1"), store=store)
+
+    assert summary["actions_skipped"] == 1
+    assert summary["actions_skipped_driver"] == 1
+    assert "actions skipped by the safety policy | 1" in triage.render_issue_body(summary)
+
+
+def test_false_positive_rate_is_reported_as_untriaged_when_nothing_is_triaged() -> None:
     store = evidence.empty_store()
     records = [
         make_record(route="/runs", signature="boom one"),
@@ -113,35 +131,63 @@ def test_false_positive_rate_reflects_accepted_findings() -> None:
     update = run_update(store, records, "run-1", 1)
 
     summary = triage.build_summary(records, update, meta("run-1"), store=store)
-    assert summary["false_positive_rate"] == 0.0
-    assert summary["accepted_findings"] == 0
+    assert summary["false_positive_rate"] is None
+    assert summary["triaged_findings"] == 0
+    body = triage.render_issue_body(summary)
+    assert "untriaged (2 findings, 0 triaged)" in body
+    assert "%" not in body.split("false-positive rate")[1].split("\n")[0]
 
+
+def test_false_positive_rate_reflects_a_triage_verdict() -> None:
+    store = evidence.empty_store()
+    records = [
+        make_record(route="/runs", signature="boom one"),
+        make_record(route="/evidence", signature="boom two"),
+    ]
+    update = run_update(store, records, "run-1", 1)
     finding = next(iter(store["findings"].values()))
-    finding["accepted"] = True
+    evidence.mark_finding(store, finding["fingerprint"], accepted=True)
+
     summary = triage.build_summary(records, update, meta("run-1"), store=store)
 
     assert summary["accepted_findings"] == 1
-    assert summary["false_positive_rate"] == 0.5
-    assert "50.0%" in triage.render_issue_body(summary)
+    assert summary["triaged_findings"] == 1
+    assert summary["false_positive_rate"] == 1.0
+    assert "100.0% (1 of 1 triaged findings accepted)" in triage.render_issue_body(summary)
 
 
-def test_issue_body_escapes_markdown_table_pipes() -> None:
+def test_an_empty_store_reports_untriaged_not_a_zero_rate() -> None:
     store = evidence.empty_store()
-    record = make_record(signature="bad | value | here")
+    update = evidence.StoreUpdate(new=[], repeated=[], error_records=0)
+
+    summary = triage.build_summary([make_ok()], update, meta("run-1"), store=store)
+
+    assert summary["false_positive_rate"] is None
+    assert "untriaged (0 findings, 0 triaged)" in triage.render_issue_body(summary)
+
+
+def test_issue_body_escapes_markdown_control_characters() -> None:
+    store = evidence.empty_store()
+    record = make_record(signature="bad | value | <b>**bold**</b> `code` [link](x)")
     update = run_update(store, [record], "run-1", 1)
     summary = triage.build_summary([record], update, meta("run-1"), store=store)
 
     body = triage.render_issue_body(summary)
 
-    assert "bad \\| value \\| here" in body
+    assert "bad \\| value \\|" in body
+    assert "<b>" not in body
+    assert "&lt;b&gt;" in body
+    assert "\\*\\*bold\\*\\*" in body
+    assert "\\`code\\`" in body
+    assert "\\[link\\](x)" in body
 
 
 def test_all_clear_body_says_no_new_findings() -> None:
     store = evidence.empty_store()
     records = [make_ok()]
-    assert evidence.update_store(store, records, run_id="run-1", now=datetime(2026, 12, 1, tzinfo=UTC)).new == []
+    update = evidence.update_store(store, records, run_id="run-1", now=datetime(2026, 12, 1, tzinfo=UTC))
+    assert not update.new
 
-    update = evidence.StoreUpdate(new=[], repeated=[], error_records=0)
     summary = triage.build_summary(records, update, meta("run-1"), store=store)
     body = triage.render_issue_body(summary)
 
@@ -160,3 +206,4 @@ def test_markdown_summary_reports_the_run() -> None:
     assert "Nightly explorer run" in rendered
     assert "new findings: 1" in rendered
     assert "2 rejected" in rendered
+    assert "false-positive rate: untriaged (1 findings, 0 triaged)" in rendered

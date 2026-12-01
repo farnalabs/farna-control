@@ -3,25 +3,37 @@
  * FAR-2707 - deterministic read-only Playwright driver for the nightly explorer.
  *
  * This is the driver that ships. It logs in ONCE with EXPLORER_EMAIL /
- * EXPLORER_PASSWORD, visits every route in configs/nightly-explorer.json, and
- * clicks only the controls returned by scripts/explorer/safety.py.
+ * EXPLORER_PASSWORD, proves the session is read-only, visits every route in
+ * configs/nightly-explorer.json, and clicks only the controls returned by
+ * scripts/explorer/safety.py.
  *
- * The safety seam is not re-implemented here: for every page the candidate
- * controls are sent to `python scripts/explorer/safety.py --plan` and only the
- * entries in the plan's `click` array are ever clicked. Denied entries are
- * recorded as `skipped` with the reason and never touched.
+ * The read-only guarantee is enforced in five independent places:
+ *
+ * 1. STARTUP: every configured route is validated against the safety deny list
+ *    (`safety.py --check-routes`). A billing/integrations/admin route fails the
+ *    run before the browser opens.
+ * 2. AFTER LOGIN: `GET /api/v1/auth/me` must report the configured read-only
+ *    role (viewer). If it cannot be verified, the run fails closed.
+ * 3. THE PLAN: only entries the policy returns under `click` are ever clicked;
+ *    the accessible name is rebuilt from every source so an aria-label cannot
+ *    hide destructive text. Denied entries are recorded as `skipped`.
+ * 4. THE REQUEST GUARD: after login, every request whose method is not
+ *    GET/HEAD/OPTIONS is aborted with `blockedbyclient` - except the exact
+ *    auth endpoints the session needs. Each abort is an error record and fails
+ *    the run.
+ * 5. EVERY NAVIGATION: after each goto/click the URL is re-read. A denied
+ *    marker, a bounce to /login or a path that is not the configured route is
+ *    an error record and fails the run.
  *
  * It captures console errors, page errors, failed requests (>= 400), visible
- * error toasts/banners and blank/error pages, and writes redacted raw JSONL:
- * run_id, build_sha, environment, route, action, selector, step, timestamp,
- * error_signature, screenshot, console, network, kind.
+ * error toasts/banners and blank/error pages, masks password/api-key inputs,
+ * and writes redacted raw JSONL: run_id, build_sha, environment, route,
+ * action, selector, step, timestamp, error_signature, screenshot, console,
+ * network, kind.
  *
- * Cookies, authorization headers, Bearer/JWT tokens and query tokens are
- * redacted BEFORE a record is written. scripts/explorer/evidence.py redacts a
- * second time at intake, so a bug here cannot leak a credential into the store.
- *
- * Exit codes: 0 = crawl completed; 2 = configuration, Playwright or login
- * failure (a crawl that could not start is never reported as clean).
+ * Exit codes: 0 = crawl completed; 2 = configuration, Playwright, login,
+ * read-only verification or safety failure (a crawl that could not start, or
+ * that broke the read-only contract, is never reported as clean).
  */
 
 import { execFileSync } from 'node:child_process'
@@ -38,31 +50,122 @@ const SAFETY_SCRIPT = join(HERE, 'safety.py')
 const CONTROL_SELECTOR = 'a[href], button, [role="button"], [role="tab"], [role="menuitem"], summary'
 const DEFAULT_ERROR_SELECTORS = ['[role="alert"]', '[data-testid*="error"]', '[data-testid*="toast"]']
 
+/** The only non-GET requests the read-only session may ever make. */
+export const AUTH_POST_PATHS = Object.freeze(['/api/v1/auth/login', '/api/v1/auth/refresh'])
+
+/** Methods the request guard lets through untouched. */
+export const SAFE_METHODS = Object.freeze(['GET', 'HEAD', 'OPTIONS'])
+
+/** The keys `controlKey` reads. `safety.py --plan` must emit every one. */
+export const CONTROL_KEY_FIELDS = Object.freeze(['tag', 'role', 'label', 'href'])
+
+/** Name sources, in the same order safety.accessible_name concatenates them. */
+export const NAME_SOURCES = Object.freeze(['aria_label', 'inner_text', 'title', 'img_alt', 'svg_title', 'value'])
+
 const QUERY_SECRET = /([?&](?:token|access_token|refresh_token|id_token|api_key|apikey|key|secret|password|passwd|code|session|sessionid|jwt|signature|sig)=)[^&#\s"']+/gi
-const ASSIGN_SECRET = /\b(token|access_token|refresh_token|id_token|api_key|apikey|secret|password|passwd|session|sessionid|jwt|signature|sig)=[^&\s"']+/gi
+const QUERY_PAIR = /([?&])([A-Za-z0-9_.-]{1,60})=([^&#\s"']*)/g
+const JSON_PAIR = /"([A-Za-z0-9_.-]{1,80})"\s*:\s*("(?:[^"\\]|\\.)*"|[^,}\]]+)/g
+const ASSIGN_SECRET = /\b([A-Za-z_][A-Za-z0-9_.-]{0,60})\s*[:=]\s*(["']?)[^\s&,;}\]]+/gi
+const SECRET_KEYS = new Set([
+  'token',
+  'tokens',
+  'secret',
+  'secrets',
+  'password',
+  'passwd',
+  'session',
+  'sessionid',
+  'jwt',
+  'sig',
+  'signature',
+  'credential',
+  'credentials',
+  'key',
+  'keys',
+  'apikey',
+  'apikeys',
+  'authorization',
+  'cookie',
+  'cookies',
+  'auth',
+])
+const SECRET_SUFFIXES = /(token|secret|password|passwd|credential|session|jwt|signature|apikey|accesskey|secretkey)$/
 const AUTH_HEADER = /\b(authorization|proxy-authorization|x-api-key|x-auth-token)\s*:\s*[^\r\n]+/gi
 const COOKIE_HEADER = /\b(set-cookie|cookie)\s*:\s*[^\r\n]+/gi
 const USERINFO = /\b(https?:\/\/)[^/\s:@]+:[^/\s@]+@/gi
 const BEARER = /\bBearer\s+[A-Za-z0-9._~+/=-]+/gi
 const JWT = /\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b/g
+const PATH_TOKEN = /(\/(?:reset|invite|verify|accept)\/)[^/?#\s"']+/gi
 
-/** Redact credentials and tokenised query parameters from arbitrary text. */
+function camelParts(key) {
+  return String(key)
+    .replace(/([a-z0-9])([A-Z])/g, '$1 $2')
+    .split(/[^A-Za-z0-9]+/)
+    .filter(Boolean)
+    .map((part) => part.toLowerCase())
+}
+
+/** True when a key names a credential in any casing (accessToken, X-Api-Key). */
+export function isSecretKey(key) {
+  const parts = camelParts(key)
+  if (parts.length === 0) return false
+  if (parts.some((part) => SECRET_KEYS.has(part))) return true
+  const joined = parts.join('')
+  return joined.length > 8 && SECRET_SUFFIXES.test(joined)
+}
+
+function redactJsonPairs(text) {
+  return text.replace(JSON_PAIR, (match, key) => (isSecretKey(key) ? `"${key}": "[REDACTED]"` : match))
+}
+
+function redactAssignments(text) {
+  return text.replace(ASSIGN_SECRET, (match, key) => (isSecretKey(key) ? `${key}=[REDACTED]` : match))
+}
+
+function redactQueryPairs(text) {
+  return text.replace(QUERY_PAIR, (match, separator, key) => (isSecretKey(key) ? `${separator}${key}=[REDACTED]` : match))
+}
+
+/** Redact credentials and tokenised parameters from arbitrary text. */
 export function redactText(value) {
   if (!value) return ''
-  return String(value)
-    .replace(AUTH_HEADER, (match) => `${match.split(':')[0]}: [REDACTED]`)
-    .replace(COOKIE_HEADER, (match) => `${match.split(':')[0]}: [REDACTED]`)
-    .replace(USERINFO, '$1[REDACTED]@')
-    .replace(BEARER, 'Bearer [REDACTED]')
-    .replace(JWT, '[REDACTED_JWT]')
-    .replace(QUERY_SECRET, '$1[REDACTED]')
-    .replace(ASSIGN_SECRET, '$1=[REDACTED]')
+  return redactAssignments(
+    redactQueryPairs(
+      redactJsonPairs(
+        String(value)
+          .replace(AUTH_HEADER, (match) => `${match.split(':')[0]}: [REDACTED]`)
+          .replace(COOKIE_HEADER, (match) => `${match.split(':')[0]}: [REDACTED]`)
+          .replace(USERINFO, '$1[REDACTED]@')
+          .replace(BEARER, 'Bearer [REDACTED]')
+          .replace(JWT, '[REDACTED_JWT]')
+          .replace(PATH_TOKEN, '$1[REDACTED]')
+          .replace(QUERY_SECRET, '$1[REDACTED]'),
+      ),
+    ),
+  )
 }
 
 /** Redact a URL while keeping its path (the useful part of network evidence). */
 export function redactUrl(value) {
   return redactText(value)
 }
+
+/** Build the accessible name exactly as safety.accessible_name does. */
+export function accessibleName(control) {
+  const seen = new Set()
+  const parts = []
+  for (const field of NAME_SOURCES) {
+    const value = control && typeof control[field] === 'string' ? control[field] : ''
+    const cleaned = value.replace(/\s+/g, ' ').trim()
+    if (cleaned && !seen.has(cleaned)) {
+      seen.add(cleaned)
+      parts.push(cleaned)
+    }
+  }
+  return parts.join(' ')
+}
+
+class RunFailed extends Error {}
 
 function parseArgs(argv) {
   const args = {
@@ -129,14 +232,28 @@ function pythonBinary() {
   return process.env.EXPLORER_PYTHON || (process.platform === 'win32' ? 'python' : 'python3')
 }
 
-/** Ask safety.py to split candidates into click / skipped. Never re-implemented here. */
-export function safetyPlan(route, controls) {
-  const output = execFileSync(pythonBinary(), [SAFETY_SCRIPT, '--plan'], {
-    input: JSON.stringify({ route, controls }),
+function safetyCli(args, payload) {
+  const output = execFileSync(pythonBinary(), [SAFETY_SCRIPT, ...args], {
+    input: payload === undefined ? undefined : JSON.stringify(payload),
     encoding: 'utf8',
     maxBuffer: 32 * 1024 * 1024,
   })
   return JSON.parse(output)
+}
+
+/** Ask safety.py to split candidates into click / skipped. Never re-implemented here. */
+export function safetyPlan(route, controls) {
+  return safetyCli(['--plan'], { route, controls })
+}
+
+/** Fetch the policy as data (deny markers, name sources, ...). */
+export function safetyPolicy() {
+  return safetyCli(['--describe'])
+}
+
+/** Validate configured routes at startup. Returns the violations. */
+export function checkRoutes(routes) {
+  return safetyCli(['--check-routes'], { routes }).violations || []
 }
 
 function slug(value) {
@@ -147,16 +264,30 @@ function slug(value) {
     .slice(0, 60) || 'root'
 }
 
+function normalisePath(value) {
+  const trimmed = String(value || '/').replace(/\/+$/, '')
+  return trimmed === '' ? '/' : trimmed
+}
+
 function makeContext(args, outPath, screenshotDir) {
   let step = 0
+  let token = 0
   return {
     args,
     outPath,
     screenshotDir,
     pending: [],
+    violations: [],
+    planAllowed: 0,
+    clicksPerformed: 0,
+    currentIgnore: [],
     nextStep() {
       step += 1
       return step
+    },
+    uniqueToken() {
+      token += 1
+      return `explorer-target-${token}`
     },
     emit(record) {
       appendFileSync(outPath, `${JSON.stringify(record)}\n`)
@@ -164,8 +295,8 @@ function makeContext(args, outPath, screenshotDir) {
   }
 }
 
-function buildRecord(ctx, { kind, route, action, selector, signature, screenshot = '', consoleExcerpt = '', networkExcerpt = '' }) {
-  return {
+export function buildRecord(ctx, { kind, route, action, selector, signature, screenshot = '', consoleExcerpt = '', networkExcerpt = '', skippedBy = '' }) {
+  const record = {
     schema_version: 1,
     run_id: ctx.args.runId,
     build_sha: ctx.args.buildSha,
@@ -181,6 +312,8 @@ function buildRecord(ctx, { kind, route, action, selector, signature, screenshot
     network: redactText(networkExcerpt),
     kind,
   }
+  if (kind === 'skipped') record.skipped_by = skippedBy === 'driver' ? 'driver' : 'policy'
+  return record
 }
 
 function isIgnoredUrl(url, config) {
@@ -189,28 +322,59 @@ function isIgnoredUrl(url, config) {
   return patterns.some((pattern) => lower.includes(String(pattern).toLowerCase()))
 }
 
+function isIgnoredEvent(event, ignorePatterns) {
+  if (!ignorePatterns || ignorePatterns.length === 0) return false
+  const haystack = `${event.signature || ''} ${event.console || ''} ${event.network || ''}`.toLowerCase()
+  return ignorePatterns.some((pattern) => haystack.includes(String(pattern).toLowerCase()))
+}
+
 function attachCapture(page, ctx) {
   const push = (event) => ctx.pending.push(event)
   page.on('console', (message) => {
     if (message.type() === 'error') push({ signature: message.text(), console: message.text() })
   })
-  page.on('pageerror', (error) => push({ signature: `pageerror: ${error.message}`, console: error.stack || '' }))
+  page.on('pageerror', (error) => push({ signature: `pageerror: ${error.message}`, console: error.stack || error.message }))
   page.on('requestfailed', (request) => {
     if (isIgnoredUrl(request.url(), ctx.args.config)) return
     const url = redactUrl(request.url())
-    push({ signature: `requestfailed ${request.method()} ${url}`, network: `failed: ${request.method()} ${url} ${request.failure()?.errorText || ''}` })
+    push({
+      signature: `requestfailed ${request.method()} ${url}`,
+      network: `failed: ${request.method()} ${url} ${request.failure()?.errorText || ''}`,
+    })
   })
   page.on('response', (response) => {
     if (response.status() < 400) return
     if (isIgnoredUrl(response.url(), ctx.args.config)) return
     const url = redactUrl(response.url())
-    push({ signature: `http_${response.status()} ${response.request().method()} ${url}`, network: `${response.status()} ${response.request().method()} ${url}` })
+    push({
+      signature: `http_${response.status()} ${response.request().method()} ${url}`,
+      network: `${response.status()} ${response.request().method()} ${url}`,
+    })
   })
+}
+
+/** Mask password and api-key/token/secret inputs before a screenshot. */
+async function maskSensitive(page) {
+  try {
+    await page.evaluate(() => {
+      for (const input of document.querySelectorAll('input[type="password"]')) {
+        input.value = ''
+        input.setAttribute('value', '')
+      }
+      const selector = '[data-testid*="key"], [data-testid*="token"], [data-testid*="secret"]'
+      for (const node of document.querySelectorAll(selector)) {
+        node.textContent = '[REDACTED]'
+      }
+    })
+  } catch {
+    // A screenshot of a page we cannot mutate is still better than none.
+  }
 }
 
 async function takeScreenshot(page, ctx, label) {
   try {
     mkdirSync(ctx.screenshotDir, { recursive: true })
+    await maskSensitive(page)
     const name = `${label}-${ctx.args.runId}.png`.replace(/[^a-zA-Z0-9._-]+/g, '-')
     const target = join(ctx.screenshotDir, name)
     await page.screenshot({ path: target, fullPage: false, timeout: 10_000 })
@@ -242,14 +406,16 @@ async function detectBlankOrErrorPage(page, config) {
   try {
     const text = (await page.locator('body').innerText({ timeout: 2_000 })).trim()
     const minimum = Number(config.crawl?.min_body_text ?? 40)
-    if (text.length < minimum) findings.push({ signature: `blank_page body_chars=${text.length}` })
+    if (text.length < minimum) {
+      findings.push({ signature: `blank_page body_chars=${text.length}`, network: `page: body_chars=${text.length}` })
+    }
   } catch {
-    findings.push({ signature: 'blank_page body_unreadable' })
+    findings.push({ signature: 'blank_page body_unreadable', network: 'page: body_unreadable' })
   }
   for (const selector of config.crawl?.error_page_selectors || []) {
     try {
       if (await page.locator(selector).first().isVisible({ timeout: 500 })) {
-        findings.push({ signature: `error_page selector=${selector}` })
+        findings.push({ signature: `error_page selector=${selector}`, network: `page: error_page_selector=${selector}` })
       }
     } catch {
       // Not present is the normal case.
@@ -259,34 +425,56 @@ async function detectBlankOrErrorPage(page, config) {
 }
 
 async function discoverControls(page) {
-  // The index is the control's position among ALL selector matches, because the
-  // click below uses page.locator(CONTROL_SELECTOR).nth(index). Indexing the
-  // filtered/visible subset instead would drift and click the wrong element.
-  return page.$$eval(CONTROL_SELECTOR, (nodes) =>
-    nodes
+  // The index is the control's position among ALL selector matches. The click
+  // stamps the vetted node with a unique attribute, so the index is used only
+  // to NAME the node once - never to click by position later.
+  return page.$$eval(CONTROL_SELECTOR, (nodes) => {
+    const readText = (node, selector) => {
+      const found = selector ? node.querySelector(selector) : null
+      return found ? String(found.textContent || '') : ''
+    }
+    return nodes
       .map((node, index) => ({ node, index }))
       .filter(({ node }) => node.getClientRects().length > 0)
       .slice(0, 250)
       .map(({ node, index }) => {
         const tag = node.tagName.toLowerCase()
         const role = (node.getAttribute('role') || (tag === 'a' ? 'a' : tag)).toLowerCase()
-        const label = (node.getAttribute('aria-label') || node.innerText || node.value || '').replace(/\s+/g, ' ').trim().slice(0, 120)
-        return { index, tag, role, label, href: node.getAttribute('href') || '', action: 'click' }
-      }),
-  )
+        const img = node.querySelector('img')
+        return {
+          index,
+          tag,
+          role,
+          href: node.getAttribute('href') || '',
+          action: 'click',
+          aria_label: node.getAttribute('aria-label') || '',
+          inner_text: (node.innerText || '').replace(/\s+/g, ' ').trim().slice(0, 120),
+          title: node.getAttribute('title') || '',
+          img_alt: img ? img.getAttribute('alt') || '' : '',
+          svg_title: readText(node, 'svg title').replace(/\s+/g, ' ').trim().slice(0, 120),
+          value: typeof node.value === 'string' ? node.value.slice(0, 120) : '',
+        }
+      })
+  })
 }
 
 function controlKey(control) {
-  return `${control.tag}|${control.role}|${control.label}|${control.href}`
+  const label = typeof control.label === 'string' && control.label ? control.label : accessibleName(control)
+  return `${control.tag}|${control.role}|${label}|${control.href}`
 }
 
-async function flushStep(page, ctx, { route, action, selector, kind, screenshotLabel }) {
+async function flushStep(page, ctx, { route, action, selector, kind, screenshotLabel, skippedBy }) {
   const toasts = await collectToasts(page, ctx.args.config?.crawl?.error_selectors)
   for (const toast of toasts) {
     ctx.pending.push({ signature: `error_toast: ${toast}`, console: toast })
   }
-  const screenshot = kind === 'error' ? await takeScreenshot(page, ctx, screenshotLabel || slug(route)) : ''
+  if (ctx.currentIgnore.length > 0) {
+    ctx.pending = ctx.pending.filter((event) => !isIgnoredEvent(event, ctx.currentIgnore))
+  }
   const pending = ctx.pending.splice(0)
+  // An error record must carry an artifact: take a screenshot whenever there
+  // is anything to report, not only when login fails.
+  const screenshot = pending.length > 0 ? await takeScreenshot(page, ctx, screenshotLabel || slug(route)) : ''
   if (pending.length === 0) {
     ctx.emit(buildRecord(ctx, { kind: kind || 'ok', route, action, selector, signature: '', screenshot }))
     return
@@ -301,10 +489,59 @@ async function flushStep(page, ctx, { route, action, selector, kind, screenshotL
         signature: event.signature,
         screenshot,
         consoleExcerpt: event.console || '',
-        networkExcerpt: event.network || '',
+        networkExcerpt: event.network || `page: ${event.signature}`,
       }),
     )
   }
+}
+
+function deniedMarkerInPath(path, markers) {
+  const lower = String(path).toLowerCase()
+  return (markers || []).find((marker) => lower.includes(String(marker).toLowerCase())) || null
+}
+
+/**
+ * Assert the browser is where the crawl believes it is. A denied marker, a
+ * bounce to /login, or a different path than the configured route fails the run.
+ */
+async function assertLocation(page, ctx, { expectedPath, route, action, selector }) {
+  const actual = new URL(page.url())
+  const path = actual.pathname
+  const marker = deniedMarkerInPath(path, ctx.policy?.denied_route_markers)
+  if (marker) {
+    await abortRun(page, ctx, {
+      route,
+      action,
+      selector,
+      signature: `denied_route_reached ${path} -> ${marker}`,
+      network: `navigation: ${path} hit the denied marker ${marker}`,
+    })
+  }
+  if (normalisePath(path) === '/login' || path.includes('/login')) {
+    await abortRun(page, ctx, {
+      route,
+      action,
+      selector,
+      signature: `unexpected_redirect ${expectedPath || route} -> ${path} (session lost)`,
+      network: `navigation: ${path} is the login page`,
+    })
+  }
+  if (expectedPath && normalisePath(path) !== normalisePath(expectedPath)) {
+    await abortRun(page, ctx, {
+      route,
+      action,
+      selector,
+      signature: `unexpected_redirect ${expectedPath} -> ${path}`,
+      network: `navigation: ${expectedPath} landed on ${path}`,
+    })
+  }
+}
+
+async function abortRun(page, ctx, { route, action, selector, signature, network }) {
+  ctx.pending.push({ signature, network: network || `page: ${signature}` })
+  ctx.violations.push(signature)
+  await flushStep(page, ctx, { route, action, selector, kind: 'error', screenshotLabel: `${slug(route)}-${slug(signature)}` })
+  throw new RunFailed(signature)
 }
 
 async function login(page, config, args) {
@@ -335,15 +572,103 @@ async function login(page, config, args) {
   }
 }
 
+/**
+ * Verify the signed-in account is the configured read-only role. Fails closed:
+ * an unreadable body, a non-2xx response or an unexpected role all abort.
+ */
+async function verifyReadOnly(page, ctx, config) {
+  const auth = config.auth || {}
+  const endpoint = auth.verify_endpoint || '/api/v1/auth/me'
+  const roleField = auth.role_field || 'org_role'
+  const required = String(auth.read_only_role || 'viewer').toLowerCase()
+  const base = ctx.args.baseUrl || config.target.base_url
+  let role
+  try {
+    const response = await page.request.get(new URL(endpoint, base).toString(), { failOnStatusCode: false })
+    if (!response.ok()) {
+      await abortRun(page, ctx, {
+        route: '/login',
+        action: 'navigate',
+        selector: endpoint,
+        signature: `read_only_unverified ${endpoint} status=${response.status()}`,
+        network: `auth: ${endpoint} returned ${response.status()}`,
+      })
+    }
+    const body = await response.json()
+    role = String(body?.[roleField] ?? '').toLowerCase()
+  } catch (error) {
+    if (error instanceof RunFailed) throw error
+    await abortRun(page, ctx, {
+      route: '/login',
+      action: 'navigate',
+      selector: endpoint,
+      signature: `read_only_unverified ${endpoint} unreadable`,
+      network: `auth: ${endpoint} could not be read (${error.message})`,
+    })
+    return
+  }
+  if (role !== required) {
+    await abortRun(page, ctx, {
+      route: '/login',
+      action: 'navigate',
+      selector: endpoint,
+      signature: `read_only_role_mismatch expected=${required} actual=${role || 'none'}`,
+      network: `auth: ${endpoint} reported ${roleField}=${role || 'none'}`,
+    })
+  }
+}
+
+/**
+ * Abort every write-shaped request after login. Only GET/HEAD/OPTIONS pass,
+ * plus the exact auth endpoints the session needs to keep itself alive.
+ */
+async function installRequestGuard(context, ctx) {
+  await context.route('**/*', async (route) => {
+    const request = route.request()
+    const method = request.method().toUpperCase()
+    if (SAFE_METHODS.includes(method)) return route.continue()
+    let pathname = request.url()
+    try {
+      pathname = new URL(request.url()).pathname
+    } catch {
+      // Keep the raw URL as the path when it cannot be parsed.
+    }
+    if (method === 'POST' && AUTH_POST_PATHS.includes(pathname)) return route.continue()
+    const signature = `blocked_write_request ${method} ${pathname}`
+    ctx.pending.push({ signature, network: `blocked: ${method} ${pathname} (read-only request guard)` })
+    ctx.violations.push(signature)
+    await route.abort('blockedbyclient')
+  })
+}
+
+async function stampAndClick(page, ctx, match, config) {
+  const token = ctx.uniqueToken()
+  const stamped = await page.evaluate(
+    ({ selector, index, tokenValue }) => {
+      for (const node of document.querySelectorAll('[data-explorer-target]')) node.removeAttribute('data-explorer-target')
+      const node = document.querySelectorAll(selector)[index]
+      if (!node) return false
+      node.setAttribute('data-explorer-target', tokenValue)
+      return true
+    },
+    { selector: CONTROL_SELECTOR, index: match.index, tokenValue: token },
+  )
+  if (!stamped) return false
+  await page.locator(`[data-explorer-target="${token}"]`).click({ timeout: Number(config.crawl?.action_timeout_ms ?? 5_000) })
+  return true
+}
+
 async function crawlRoute(page, ctx, config, route) {
   const base = ctx.args.baseUrl || config.target.base_url
   const routeUrl = new URL(route.path, base).toString()
   const maxActions = ctx.args.maxActions ?? Number(config.crawl?.max_actions_per_route ?? 8)
   const settle = Number(config.crawl?.settle_ms ?? 750)
+  ctx.currentIgnore = Array.isArray(route.ignore) ? route.ignore : []
 
   ctx.pending.splice(0)
   await page.goto(routeUrl, { waitUntil: 'domcontentloaded' })
   await page.waitForTimeout(settle)
+  await assertLocation(page, ctx, { expectedPath: route.path, route: route.path, action: 'navigate', selector: route.path })
   for (const finding of await detectBlankOrErrorPage(page, config)) ctx.pending.push(finding)
   await flushStep(page, ctx, { route: route.path, action: 'navigate', selector: route.path, kind: 'ok' })
 
@@ -361,14 +686,20 @@ async function crawlRoute(page, ctx, config, route) {
         action: 'skipped',
         selector: denied.label || denied.href || `index=${denied.index}`,
         signature: `skipped: ${denied.reason}`,
+        skippedBy: 'policy',
       }),
     )
   }
 
+  ctx.planAllowed += plan.click.length
   const allowed = plan.click.slice(0, maxActions)
   for (const planned of allowed) {
+    if (planned.allowed !== true) {
+      throw new Error(`safety plan handed the driver a non-allowed control: ${planned.label}`)
+    }
     await page.goto(routeUrl, { waitUntil: 'domcontentloaded' })
     await page.waitForTimeout(settle)
+    await assertLocation(page, ctx, { expectedPath: route.path, route: route.path, action: 'navigate', selector: route.path })
     const fresh = await discoverControls(page)
     const match = fresh.find((control) => controlKey(control) === controlKey(planned))
     if (!match) {
@@ -379,20 +710,48 @@ async function crawlRoute(page, ctx, config, route) {
           action: 'skipped',
           selector: planned.label || planned.href || `index=${planned.index}`,
           signature: 'skipped: control_not_found_on_reload',
+          skippedBy: 'driver',
         }),
       )
       continue
     }
-    ctx.pending.splice(0)
+    // Re-assert the decision on the fresh node: the DOM changed on reload.
+    const recheck = safetyCli(['--decide'], { route: route.path, control: match })
+    if (recheck.allowed !== true) {
+      ctx.emit(
+        buildRecord(ctx, {
+          kind: 'skipped',
+          route: route.path,
+          action: 'skipped',
+          selector: planned.label || planned.href || `index=${planned.index}`,
+          signature: `skipped: ${recheck.reason}`,
+          skippedBy: 'policy',
+        }),
+      )
+      continue
+    }
+    // The reload's own errors belong to this step; never clear them silently.
+    for (const finding of await detectBlankOrErrorPage(page, config)) ctx.pending.push(finding)
+    await flushStep(page, ctx, { route: route.path, action: 'navigate', selector: route.path, kind: 'ok' })
+
     const selector = planned.label || planned.href || `index=${planned.index}`
     try {
-      await page.locator(CONTROL_SELECTOR).nth(match.index).click({ timeout: Number(config.crawl?.action_timeout_ms ?? 5_000) })
+      const clicked = await stampAndClick(page, ctx, match, config)
+      if (!clicked) throw new Error('the vetted node disappeared before the click')
+      ctx.clicksPerformed += 1
       await page.waitForTimeout(settle)
     } catch (error) {
-      ctx.pending.push({ signature: `click_failed: ${error.message}` })
+      ctx.pending.push({ signature: `click_failed: ${error.message}`, network: `click: ${error.message}` })
     }
+    await assertLocation(page, ctx, { expectedPath: '', route: route.path, action: 'click', selector })
     for (const finding of await detectBlankOrErrorPage(page, config)) ctx.pending.push(finding)
-    await flushStep(page, ctx, { route: route.path, action: 'click', selector, kind: 'ok', screenshotLabel: `${slug(route.path)}-${slug(selector)}` })
+    await flushStep(page, ctx, {
+      route: route.path,
+      action: 'click',
+      selector,
+      kind: 'ok',
+      screenshotLabel: `${slug(route.path)}-${slug(selector)}`,
+    })
   }
 }
 
@@ -406,12 +765,20 @@ export async function main(argv = process.argv.slice(2)) {
   }
   if (!args.out) throw new Error('--out <raw.jsonl> is required')
 
+  const violations = checkRoutes(config.routes)
+  if (violations.length > 0) {
+    const detail = violations.map((violation) => `${violation.path} (${violation.marker})`).join(', ')
+    throw new Error(`configured routes hit the safety deny list: ${detail}`)
+  }
+  const policy = safetyPolicy()
+
   const outPath = resolve(args.out)
   const screenshotDir = resolve(args.screenshots || join(dirname(outPath), 'screenshots'))
   mkdirSync(dirname(outPath), { recursive: true })
   writeEmpty(outPath)
   const ctx = makeContext(args, outPath, screenshotDir)
   ctx.args.config = config
+  ctx.policy = policy
 
   if (!process.env.EXPLORER_EMAIL || !process.env.EXPLORER_PASSWORD) {
     throw new Error('EXPLORER_EMAIL and EXPLORER_PASSWORD must be set; the read-only account is required to crawl')
@@ -427,6 +794,7 @@ export async function main(argv = process.argv.slice(2)) {
     try {
       await login(page, config, args)
     } catch (error) {
+      if (error instanceof RunFailed) return 2
       ctx.emit(
         buildRecord(ctx, {
           kind: 'error',
@@ -435,13 +803,40 @@ export async function main(argv = process.argv.slice(2)) {
           selector: config.login?.submit_selector || 'login-submit',
           signature: `login_failed: ${error.message.split('\n')[0]}`,
           screenshot: await takeScreenshot(page, ctx, 'login-failed'),
+          network: `login: ${error.message.split('\n')[0]}`,
         }),
       )
       return 2
     }
     ctx.pending.splice(0)
-    for (const route of config.routes) {
-      await crawlRoute(page, ctx, config, route)
+    await verifyReadOnly(page, ctx, config)
+    await installRequestGuard(context, ctx)
+    try {
+      for (const route of config.routes) {
+        await crawlRoute(page, ctx, config, route)
+      }
+      // Probe an authenticated endpoint AFTER the crawl: a session that died
+      // mid-run would otherwise leave every route recorded as ok.
+      await verifyReadOnly(page, ctx, config)
+    } catch (error) {
+      if (!(error instanceof RunFailed)) throw error
+      return 2
+    }
+    if (ctx.pending.length > 0) {
+      // Anything captured after the last route (a late blocked request) still
+      // becomes an error record with its screenshot.
+      ctx.currentIgnore = []
+      await flushStep(page, ctx, { route: config.routes[0].path, action: 'navigate', selector: 'crawl-end', kind: 'ok' })
+    }
+    if (ctx.violations.length > 0) {
+      process.stderr.write(`read-only violations: ${ctx.violations.join('; ')}\n`)
+      return 2
+    }
+    if (ctx.planAllowed > 0 && ctx.clicksPerformed === 0) {
+      process.stderr.write(
+        `the safety plan allowed ${ctx.planAllowed} control(s) but the driver clicked none; refusing to report a clean crawl\n`,
+      )
+      return 2
     }
     await context.close()
     return 0

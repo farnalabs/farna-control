@@ -123,17 +123,20 @@ jobs:
           uv run --no-project --python 3.12 python scripts/explorer/main.py \
             --stage run \
             --report-only \
+            --evidence-dir "$EVIDENCE_DIR" \
             --base-url "$EXPLORER_BASE_URL" \
             --github-output "$GITHUB_OUTPUT"
 
-      # The issue step is guarded: an all-clear run never opens one. The
-      # de-duplication lives in main.py (one issue found by its title prefix).
+      # The issue step is guarded: an all-clear run never opens one, but a run
+      # whose findings are all RECURRING still reports (a repeat is a signal the
+      # tool exists to surface). The de-duplication lives in main.py (one issue
+      # found by its title prefix across all states).
       - name: Open or refresh the single explorer issue
-        if: steps.explore.outputs.has_new == 'true'
+        if: steps.explore.outputs.has_new == 'true' || fromJSON(steps.explore.outputs.repeated_count || '0') > 0
         shell: bash
         run: |
           set -euo pipefail
-          uv run --no-project --python 3.12 python scripts/explorer/main.py --stage report
+          uv run --no-project --python 3.12 python scripts/explorer/main.py --stage report --evidence-dir "$EVIDENCE_DIR"
 
       - name: Upload evidence
         if: always()

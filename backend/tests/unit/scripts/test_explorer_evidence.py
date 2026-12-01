@@ -9,6 +9,7 @@ from typing import Any
 
 import pytest
 from explorer import evidence
+from explorer import main as explorer_main
 
 
 def make_record(**overrides: Any) -> dict[str, Any]:
@@ -38,13 +39,14 @@ def error_record(**overrides: Any) -> dict[str, Any]:
         kind="error",
         console="Uncaught TypeError: boom",
         network="500 GET /api/v1/runs",
+        screenshot="screenshots/runs-error.png",
     )
     record.update(overrides)
     return record
 
 
 def test_valid_record_has_no_problems() -> None:
-    assert evidence.validate_record(make_record()) == []
+    assert not evidence.validate_record(make_record())
 
 
 @pytest.mark.parametrize("field", evidence.REQUIRED_FIELDS)
@@ -56,8 +58,36 @@ def test_every_required_field_is_required(field: str) -> None:
 
 
 def test_error_record_requires_a_signature() -> None:
-    problems = evidence.validate_record(make_record(kind="error", error_signature="   "))
+    problems = evidence.validate_record(make_record(kind="error", error_signature="   ", screenshot="shot.png", console="boom"))
     assert "error_signature must be non-empty for an error record" in problems
+
+
+def test_an_error_record_without_a_screenshot_is_rejected() -> None:
+    """An error with no artifact is a claim, not evidence."""
+
+    problems = evidence.validate_record(error_record(screenshot=""))
+
+    assert "an error record needs a non-empty screenshot or video" in problems
+
+
+def test_an_error_record_without_an_observation_is_rejected() -> None:
+    problems = evidence.validate_record(error_record(console="", network=""))
+
+    assert "an error record needs at least one non-empty console or network observation" in problems
+
+
+def test_an_error_record_with_a_video_is_accepted() -> None:
+    assert not evidence.validate_record(error_record(screenshot="", video="screenshots/runs-error.webm"))
+
+
+def test_a_skipped_record_must_say_who_skipped_it() -> None:
+    record = make_record(kind="skipped", action="skipped", skipped_by="policy")
+    assert not evidence.validate_record(record)
+
+    problems = evidence.validate_record({key: value for key, value in record.items() if key != "skipped_by"})
+    assert any("skipped_by" in problem for problem in problems)
+
+    assert any("skipped_by" in problem for problem in evidence.validate_record({**record, "skipped_by": "nobody"}))
 
 
 def test_bad_timestamp_and_step_are_rejected() -> None:
@@ -77,6 +107,11 @@ def test_partition_records_keeps_valid_and_reports_reasons() -> None:
     assert len(partition.rejected) == 2
     assert "route must be a non-empty string" in partition.rejected[0]["reason"]
     assert "selector must be a string" in partition.rejected[1]["reason"]
+
+
+# --------------------------------------------------------------------------- #
+# Redaction
+# --------------------------------------------------------------------------- #
 
 
 def test_redacts_authorization_cookie_and_query_tokens() -> None:
@@ -119,19 +154,63 @@ def test_redacts_a_bare_secret_assignment_in_a_console_line() -> None:
     assert "token=[REDACTED]" in redacted
 
 
+@pytest.mark.parametrize(
+    "key",
+    ["accessToken", "refreshToken", "idToken", "apiKey", "clientSecret", "privateKey", "sessionId", "authToken", "X-Api-Key", "refresh_token"],
+)
+def test_redacts_a_camel_case_secret_key_in_json(key: str) -> None:
+    payload = json.dumps({key: "super-sekret-value", "page": 2})
+
+    redacted = evidence.redact_text(payload)
+
+    assert "super-sekret-value" not in redacted
+    assert f'"{key}": "[REDACTED]"' in redacted
+    assert '"page": 2' in redacted
+
+
+@pytest.mark.parametrize("key", ["keyword", "monkey", "page"])
+def test_a_benign_key_containing_key_is_not_redacted(key: str) -> None:
+    payload = json.dumps({key: "visible-value"})
+
+    assert "visible-value" in evidence.redact_text(payload)
+
+
+def test_redacts_a_camel_case_assignment_outside_json() -> None:
+    redacted = evidence.redact_text("debug accessToken=sekret-xyz next=ok")
+
+    assert "sekret-xyz" not in redacted
+    assert "accessToken=[REDACTED]" in redacted
+    assert "next=ok" in redacted
+
+
+@pytest.mark.parametrize("marker", ["reset", "invite", "verify", "accept"])
+def test_redacts_the_one_time_token_in_a_path(marker: str) -> None:
+    redacted = evidence.redact_text(f"https://control.farna.dev/{marker}/one-time-token-123?x=1")
+
+    assert "one-time-token-123" not in redacted
+    assert f"/{marker}/[REDACTED]" in redacted
+
+
 def test_redact_record_covers_every_free_text_field() -> None:
     secret = "sekret-value-123"
     record = error_record(
         console=f"Authorization: Bearer {secret}",
         network=f"GET /x?token={secret}",
         error_signature=f"http_500 ?api_key={secret}",
+        screenshot=f"/evidence/screenshots/shot.png?accessToken={secret}",
+        selector=f"a[href=/x?accessToken={secret}]",
     )
 
     redacted = evidence.redact_record(record)
 
-    assert secret not in redacted["console"]
-    assert secret not in redacted["network"]
-    assert secret not in redacted["error_signature"]
+    for field in ("console", "network", "error_signature", "screenshot", "selector"):
+        assert secret not in redacted[field], field
+        assert "[REDACTED]" in redacted[field], field
+
+
+# --------------------------------------------------------------------------- #
+# Fingerprinting
+# --------------------------------------------------------------------------- #
 
 
 def test_fingerprint_is_stable_across_volatile_ids() -> None:
@@ -157,9 +236,34 @@ def test_fingerprint_preserves_the_http_status() -> None:
     assert evidence.fingerprint(server_error) != evidence.fingerprint(not_found)
 
 
+def test_two_cache_buster_values_yield_one_fingerprint() -> None:
+    first = error_record(error_signature="http_500 GET /api/v1/runs?v=abc123")
+    second = error_record(error_signature="http_500 GET /api/v1/runs?v=xyz789")
+
+    assert evidence.fingerprint(first) == evidence.fingerprint(second)
+    assert "?" not in evidence.normalise_signature(first["error_signature"])
+
+
+def test_a_short_alphanumeric_id_with_a_digit_is_collapsed() -> None:
+    normalised = evidence.normalise_signature("chunk a1b2c3 failed to load")
+
+    assert normalised == "chunk <id> failed to load"
+
+
+def test_a_long_signature_is_capped_before_hashing() -> None:
+    normalised = evidence.normalise_signature("x" * 500)
+
+    assert len(normalised) <= evidence.SIGNATURE_MAX_CHARS
+
+
 def test_fingerprint_requires_a_signature() -> None:
     with pytest.raises(evidence.EvidenceError):
         evidence.fingerprint(make_record(kind="error"))
+
+
+# --------------------------------------------------------------------------- #
+# Store and triage
+# --------------------------------------------------------------------------- #
 
 
 def test_update_store_tracks_first_last_count_and_run_count() -> None:
@@ -176,7 +280,7 @@ def test_update_store_tracks_first_last_count_and_run_count() -> None:
 
     later = now + timedelta(days=1)
     second = evidence.update_store(store, [record], run_id="run-2", now=later)
-    assert second.new == []
+    assert not second.new
     assert len(second.repeated) == 1
     stored = store["findings"][key]
     assert stored["count"] == 3
@@ -189,16 +293,67 @@ def test_update_store_tracks_first_last_count_and_run_count() -> None:
     assert stored["accepted"] is True, "an accepted finding must stay accepted across runs"
 
 
-def test_false_positive_rate_defaults_to_zero_and_counts_accepted() -> None:
+def test_false_positive_rate_is_none_until_something_is_triaged() -> None:
     store = evidence.empty_store()
     now = datetime(2026, 12, 1, 3, 30, tzinfo=UTC)
+
+    assert evidence.false_positive_rate(store) is None
+    assert evidence.triage_counts(store)["total"] == 0
+
     evidence.update_store(store, [error_record()], run_id="run-1", now=now)
-    assert evidence.false_positive_rate(store) == 0.0
-    assert evidence.false_positive_rate(evidence.empty_store()) == 0.0
+    assert evidence.false_positive_rate(store) is None, "an unjudged store is not a measured 0.0"
+    assert evidence.triage_counts(store) == {"total": 1, "accepted": 0, "confirmed": 0, "triaged": 0}
 
     finding = next(iter(store["findings"].values()))
-    finding["accepted"] = True
+    evidence.mark_finding(store, finding["fingerprint"], accepted=True)
     assert evidence.false_positive_rate(store) == 1.0
+
+
+def test_a_confirmed_finding_is_triaged_but_not_a_false_positive() -> None:
+    store = evidence.empty_store()
+    evidence.update_store(store, [error_record()], run_id="run-1", now=datetime(2026, 12, 1, tzinfo=UTC))
+    accepted = next(iter(store["findings"].values()))
+    evidence.mark_finding(store, accepted["fingerprint"], accepted=True)
+    second = error_record(route="/evidence", error_signature="http_500 GET /api/v1/evidence")
+    evidence.update_store(store, [second], run_id="run-1", now=datetime(2026, 12, 1, tzinfo=UTC))
+    confirmed = store["findings"][evidence.fingerprint(second)]
+    evidence.mark_finding(store, confirmed["fingerprint"], accepted=False, confirmed=True)
+
+    counts = evidence.triage_counts(store)
+    assert counts == {"total": 2, "accepted": 1, "confirmed": 1, "triaged": 2}
+    assert evidence.false_positive_rate(store) == 0.5
+
+
+def test_marking_an_unknown_fingerprint_is_refused() -> None:
+    with pytest.raises(evidence.StoreError):
+        evidence.mark_finding(evidence.empty_store(), "deadbeef", accepted=True)
+
+
+def test_the_triage_stage_marks_a_finding_accepted(tmp_path: Path) -> None:
+    """The false-positive rate needs a real, executable triage path."""
+
+    store_path = tmp_path / "findings-store.json"
+    store = evidence.empty_store()
+    record = error_record()
+    evidence.update_store(store, [record], run_id="run-1", now=datetime(2026, 12, 1, tzinfo=UTC))
+    evidence.save_store(store_path, store)
+    fingerprint_value = evidence.fingerprint(record)
+
+    exit_code = explorer_main.main(["--stage", "triage", "--store", str(store_path), "--accept", fingerprint_value])
+
+    assert exit_code == explorer_main.EXIT_OK
+    reloaded = evidence.load_store(store_path)
+    assert reloaded["findings"][fingerprint_value]["accepted"] is True
+    assert evidence.false_positive_rate(reloaded) == 1.0
+
+
+def test_the_triage_stage_refuses_an_unknown_fingerprint(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    store_path = tmp_path / "findings-store.json"
+
+    exit_code = explorer_main.main(["--stage", "triage", "--store", str(store_path), "--accept", "nope"])
+
+    assert exit_code == explorer_main.EXIT_FAILURE
+    assert "no finding with fingerprint" in capsys.readouterr().err
 
 
 def test_store_round_trips_through_disk(tmp_path: Path) -> None:
@@ -211,6 +366,11 @@ def test_store_round_trips_through_disk(tmp_path: Path) -> None:
 
     assert evidence.load_store(path) == store
     assert evidence.load_store(tmp_path / "missing.json") == evidence.empty_store()
+
+
+# --------------------------------------------------------------------------- #
+# Raw stream
+# --------------------------------------------------------------------------- #
 
 
 def test_read_jsonl_rejects_malformed_lines(tmp_path: Path) -> None:
@@ -230,8 +390,20 @@ def test_read_jsonl_rejects_malformed_lines(tmp_path: Path) -> None:
     objects, rejected = evidence.read_jsonl(path)
 
     assert len(objects) == 1
+    assert objects[0]["_source_line"] == 1
     assert rejected[0]["reason"].startswith("invalid_json:")
     assert rejected[1]["reason"] == "not_an_object"
+
+
+def test_a_rejected_record_carries_its_source_line(tmp_path: Path) -> None:
+    path = tmp_path / "raw.jsonl"
+    path.write_text("\n".join([json.dumps(make_record()), json.dumps(make_record(route=""))]), encoding="utf-8")
+
+    objects, _ = evidence.read_jsonl(path)
+    partition = evidence.partition_records(objects)
+
+    assert partition.rejected[0]["line"] == 2
+    assert "route must be a non-empty string" in partition.rejected[0]["reason"]
 
 
 def test_write_jsonl_round_trips(tmp_path: Path) -> None:
@@ -241,4 +413,13 @@ def test_write_jsonl_round_trips(tmp_path: Path) -> None:
     objects, rejected = evidence.read_jsonl(path)
 
     assert len(objects) == 2
-    assert rejected == []
+    assert not rejected
+
+
+def test_write_jsonl_strips_the_internal_source_line(tmp_path: Path) -> None:
+    path = tmp_path / "evidence.jsonl"
+    record = {**make_record(), "_source_line": 7}
+
+    evidence.write_jsonl(path, [record])
+
+    assert "_source_line" not in path.read_text(encoding="utf-8")

@@ -4,6 +4,15 @@ The summary is the only thing the nightly job needs to read: it answers "what
 is new", "what keeps recurring" and "how much of this store is noise". The
 issue body is derived from the summary and is capped at the top
 ``MAX_NEW_FINDINGS`` new findings so one bad night cannot open a wall of text.
+
+Two honesty rules matter here:
+
+* ``actions_skipped`` counts ONLY safety-policy skips. A control the driver
+  failed to re-find on reload is crawler mechanics, not evidence that the
+  read-only guard refused a write, and is reported separately.
+* The false-positive rate is ``None`` (rendered "untriaged") until at least one
+  finding has been judged. A zero-finding or unjudged store never prints a
+  measured-looking ``0.0%``.
 """
 
 from __future__ import annotations
@@ -19,16 +28,43 @@ MAX_NEW_FINDINGS = 10
 #: Repeat findings shown in the body (the store keeps them all).
 MAX_REPEAT_FINDINGS = 5
 
+#: Characters that would change Markdown/HTML structure if left raw.
+_MARKDOWN_ESCAPES = {
+    "\\": "\\\\",
+    "|": "\\|",
+    "`": "\\`",
+    "*": "\\*",
+    "_": "\\_",
+    "[": "\\[",
+    "]": "\\]",
+    "<": "&lt;",
+    ">": "&gt;",
+    "#": "\\#",
+    "~": "\\~",
+}
+
 
 def _escape(value: Any) -> str:
-    """Make ``value`` safe inside a Markdown table cell."""
+    """Make ``value`` safe inside a Markdown table cell or list item."""
 
     text = " ".join(str(value if value is not None else "").split())
-    return text.replace("|", "\\|")
+    return "".join(_MARKDOWN_ESCAPES.get(char, char) for char in text)
 
 
 def _truncate(value: str, limit: int) -> str:
     return value if len(value) <= limit else f"{value[: limit - 1]}..."
+
+
+def _render_rate(summary: Mapping[str, Any]) -> str:
+    """Render the false-positive rate, or the honest untriaged statement."""
+
+    rate = summary.get("false_positive_rate")
+    total = int(summary.get("total_findings", 0))
+    triaged = int(summary.get("triaged_findings", 0))
+    if rate is None or triaged == 0:
+        return f"untriaged ({total} findings, 0 triaged)"
+    accepted = int(summary.get("accepted_findings", 0))
+    return f"{float(rate):.1%} ({accepted} of {triaged} triaged findings accepted)"
 
 
 def build_summary(
@@ -49,16 +85,24 @@ def build_summary(
 
     counts = {"ok": 0, "error": 0, "skipped": 0}
     actions_clicked = 0
+    policy_skips = 0
+    driver_skips = 0
     for record in records:
         kind = str(record.get("kind") or "")
         if kind in counts:
             counts[kind] += 1
         if record.get("action") == "click" and kind != "skipped":
             actions_clicked += 1
+        if kind == "skipped":
+            if record.get("skipped_by") == "policy":
+                policy_skips += 1
+            else:
+                driver_skips += 1
 
     findings_store = store if store is not None else {"findings": {}}
     new_findings = [dict(finding) for finding in update.new]
     repeated_findings = [dict(finding) for finding in update.repeated]
+    triage = evidence.triage_counts(findings_store)
 
     return {
         "run_id": str(run_meta.get("run_id", "")),
@@ -72,13 +116,16 @@ def build_summary(
         "skipped_records": counts["skipped"],
         "rejected_records": rejected_count,
         "actions_clicked": actions_clicked,
-        "actions_skipped": counts["skipped"],
+        "actions_skipped": policy_skips,
+        "actions_skipped_driver": driver_skips,
         "new_findings": new_findings,
         "repeated_findings": repeated_findings,
         "new_count": len(new_findings),
         "repeated_count": len(repeated_findings),
-        "total_findings": len(findings_store.get("findings") or {}),
-        "accepted_findings": sum(1 for finding in (findings_store.get("findings") or {}).values() if finding.get("accepted")),
+        "total_findings": triage["total"],
+        "accepted_findings": triage["accepted"],
+        "confirmed_findings": triage["confirmed"],
+        "triaged_findings": triage["triaged"],
         "false_positive_rate": evidence.false_positive_rate(findings_store),
         "has_new": bool(new_findings),
         "issue_body_cap": MAX_NEW_FINDINGS,
@@ -103,8 +150,9 @@ def render_issue_body(summary: Mapping[str, Any], *, cap: int = MAX_NEW_FINDINGS
         f"| routes visited | {len(summary.get('routes_visited') or [])} |",
         f"| actions clicked | {summary.get('actions_clicked', 0)} |",
         f"| actions skipped by the safety policy | {summary.get('actions_skipped', 0)} |",
+        f"| actions skipped by the driver | {summary.get('actions_skipped_driver', 0)} |",
         f"| records rejected by the evidence schema | {summary.get('rejected_records', 0)} |",
-        f"| false-positive rate | {float(summary.get('false_positive_rate', 0.0)):.1%} ({summary.get('accepted_findings', 0)} of {summary.get('total_findings', 0)} accepted) |",
+        f"| false-positive rate | {_escape(_render_rate(summary))} |",
         "",
         f"### New findings (showing {len(shown)} of {len(new_findings)})",
         "",
@@ -174,7 +222,7 @@ def render_markdown_summary(summary: Mapping[str, Any]) -> str:
             f"- records: {summary.get('records_total', 0)} total, {summary.get('error_records', 0)} error, {summary.get('skipped_records', 0)} skipped, {summary.get('rejected_records', 0)} rejected",
             f"- new findings: {summary.get('new_count', 0)}",
             f"- repeated findings: {summary.get('repeated_count', 0)}",
-            f"- false-positive rate: {float(summary.get('false_positive_rate', 0.0)):.1%}",
+            f"- false-positive rate: {_render_rate(summary)}",
             "",
         ]
     )

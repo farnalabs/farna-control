@@ -14,9 +14,10 @@ and by manual dispatch, against one target (`https://control.farna.dev`).
 configs/nightly-explorer.json
         |
         v
-scripts/explorer/drive.mjs      Node + Playwright: log in once, visit each
-        |                       route, click only what safety.py allows,
-        |                       capture errors, write redacted raw JSONL
+scripts/explorer/drive.mjs      Node + Playwright: log in once, prove the
+        |                       session is read-only, visit each route, click
+        |                       only what safety.py allows, capture errors,
+        |                       write redacted raw JSONL
         v
 scripts/explorer/safety.py      the deny list; drive.mjs asks for a plan per
                                 page and clicks ONLY plan.click
@@ -34,25 +35,84 @@ scripts/explorer/main.py        wires the steps, writes the artifact, opens
                                 or refreshes ONE de-duplicated issue
 ```
 
-## The safety rules
+## The read-only guarantee
 
-`safety.py` is the single source of truth. A control is clicked only when all
-of the following hold:
+The guarantee is enforced in five independent places, so no single bug can
+turn the explorer into a writer:
 
-- the current route's path contains none of `billing`, `integrations`, `admin`;
-- the action is `click` (page visits are performed directly, not decided here);
-- the href, if present, is in-app, is not on a denied route, and is not an
-  absolute/`mailto:`/`tel:` URL;
-- the accessible label contains no destructive verb (the required Run, Delete,
-  Archive, Save, Invite, Connect, Disconnect, Rotate, Disable, Enable, Approve,
-  Reject, Submit, Send, plus additional write verbs such as Create, Update,
-  Edit, Confirm, Start, Stop, Upload) and no common inflection of one;
-- the DOM role is one of `a`, `button`, `tab`, `menuitem`, `summary`, `link`.
+1. **Startup route validation.** Every configured route is checked against the
+   deny list (`billing`, `integrations`, `admin`) before the browser opens. A
+   denied route fails the run loudly.
+2. **Read-only verification after login.** `GET /api/v1/auth/me` must report
+   `org_role: viewer` (the configured `auth.read_only_role`). An unreadable
+   body, a non-2xx response or a different role **fails closed**. The same
+   probe runs again after the crawl, so a session that dies mid-run cannot
+   leave every route recorded as a clean `ok`.
+3. **Default-deny control policy.** `safety.py` is the single source of truth.
+   A control is clicked only when ALL of these hold:
+   - the current route's path contains none of `billing`, `integrations`,
+     `admin`;
+   - the action is `click` (page visits are performed directly, not decided here);
+   - the accessible name - built from **every** source concatenated
+     (`aria-label`, inner text, `title`, image `alt`, SVG `<title>`, form
+     `value`) - is non-empty, so an `aria-label` of "Options" cannot shadow
+     visible text that says "Delete";
+   - the name contains no destructive verb (Run, Delete, Archive, Save, Invite,
+     Connect, Disconnect, Rotate, Disable, Enable, Approve, Reject, Submit,
+     Send, plus Create, Update, Edit, Add, Remove, Confirm, Reset, Start, Stop,
+     Pause, Resume, Retry, Requeue, Execute, Upload, Import, Sync, Merge,
+     Deploy, Logout, Toggle, Apply, Install, Uninstall, Revoke, Grant, Assign,
+     Unassign, Purge, Rename, Discard, Deactivate, Terminate, Wipe, Clear,
+     Publish, Rollback, Promote - and their common inflections) and no denied
+     multi-word phrase ("sign out", "log out", "sign off", "turn off", "generate
+     api key", "generate token", "reveal secret", "show token", "roll back");
+   - the href, if present, is in-app, is not on a denied route, contains no
+     backslash, and is not an absolute/`mailto:`/`tel:` URL;
+   - **the control has an href**. A button, tab, menu item, summary or an `a`
+     with no href is `unsafe_no_href` and is skipped: a click on it may submit
+     a form, toggle state or fire a request that is invisible from the DOM.
 
-`drive.mjs` does not re-implement this. It sends the page's candidate controls
-to `python scripts/explorer/safety.py --plan`, clicks only the entries in the
-plan's `click` array, and records every `skipped` entry with its reason. A
-denied button is therefore never clicked by construction, not by convention.
+   A plain in-app link is navigation. Nothing else is. Over-denying is
+   deliberate: a link labelled "Runs" is skipped because "runs" is a required
+   destructive-verb inflection.
+
+4. **The HTTP request guard.** Immediately after login the browser context
+   routes every request. `GET`, `HEAD` and `OPTIONS` pass; a `POST` to the
+   exact auth endpoints the session needs (`/api/v1/auth/login`,
+   `/api/v1/auth/refresh`) passes; **every other method is aborted with
+   `blockedbyclient`**, recorded as an `error` record with its screenshot, and
+   fails the run. A page that needs a write-shaped read is a finding, not
+   something to tolerate silently.
+
+5. **Every navigation is re-checked.** After every `goto` and every click the
+   driver reads `page.url()`. A denied marker, a bounce to `/login`, or a path
+   that is not the configured route is recorded as `denied_route_reached` /
+   `unexpected_redirect <expected> -> <actual>` and fails the run.
+
+`drive.mjs` does not re-implement the policy. It sends the page's candidate
+controls to `python scripts/explorer/safety.py --plan`, clicks only the entries
+in the plan's `click` array (asserting `allowed === true` first), and re-asks
+the policy (`--decide`) about the fresh node after the reload that resets the
+page. The vetted node is stamped with a unique `data-explorer-target`
+attribute and clicked through that attribute, never by position. Everything
+else is recorded as `skipped` with its reason and `skipped_by: policy`.
+
+If the plan allowed controls across the run but the driver clicked none, the
+driver exits non-zero: silence is never reported as a clean crawl.
+
+## Routes and the read-only role
+
+Only routes a **viewer** can open are configured. Admin- and system-admin-only
+pages (`/settings/monitoring`, `/settings/rate-limits`, `/settings/license`,
+…) are not crawled at all, and redirecting legacy aliases (`/dashboard`) are
+not configured, because a redirect now fails the run.
+
+A handful of reads inside an otherwise viewer-reachable page legitimately
+answer `403` for a viewer (for example `GET /api/v1/api-keys` on
+`/settings/mcp`, which the page renders as a restricted state). Those exact
+`<status> <method> <path>` patterns are listed per route under `ignore` and are
+dropped before a record is written, so a legitimate 403 is not a nightly false
+positive. Ignore patterns are scoped to 403s on those endpoints by a test.
 
 ## The evidence schema
 
@@ -73,27 +133,41 @@ Every record must carry all of these fields, or it is rejected:
 | `console` | console excerpt (redacted) |
 | `network` | network excerpt (redacted) |
 
-`kind` is `ok`, `error` or `skipped`. Records that fail the schema are written
-to `rejected.jsonl` with their reasons; they never reach the findings store.
-A run where **no** record is valid fails loudly rather than reporting a clean
-crawl.
+`kind` is `ok`, `error` or `skipped`. An `error` record additionally needs a
+**non-empty `screenshot` (or `video`)** and at least one non-empty
+`console`/`network` observation: an error with no artifact and no observation
+is a claim, not evidence. A `skipped` record needs `skipped_by` (`policy` or
+`driver`). The driver takes a screenshot whenever a step has anything to
+report, not only when login fails.
+
+Records that fail the schema are written to `rejected.jsonl` with their
+reasons **and their source line**; they never reach the findings store. A run
+where no record is valid fails loudly rather than reporting a clean crawl.
 
 Cookies, `Authorization` / `Set-Cookie` headers, Bearer and JWT tokens, URL
-userinfo and tokenised query parameters are redacted before a record is
-written, then redacted again at intake.
+userinfo, tokenised query parameters, credential-shaped JSON/assignment keys
+in any casing (`accessToken`, `refreshToken`, `idToken`, `apiKey`,
+`clientSecret`, `privateKey`, `sessionId`, `authToken`) and one-time path
+tokens (`/reset/<token>`, `/invite/<token>`, `/verify/<token>`,
+`/accept/<token>`) are redacted before a record is written, then redacted again
+at intake. Password and api-key/token/secret inputs are masked before any
+screenshot is taken.
 
 ## Fingerprints and the findings store
 
 The fingerprint is `sha256(route + action + normalised error signature)`. The
-signature is lower-cased and volatile values (UUIDs, long hex ids, numbers,
-whitespace) are normalised, so the same defect seen twice collapses to one
-fingerprint.
+query string is dropped, the signature is lower-cased, UUIDs, long hex ids and
+any alphanumeric run of 6+ containing a digit become `<id>`, bare numbers
+become `<n>`, whitespace is collapsed and the result is capped at 200
+characters before hashing - so the same defect seen twice, including two
+cache-buster values, collapses to one fingerprint.
 
 The store (`.nightly-explorer/findings-store.json`) keeps, per fingerprint:
 
 - `first_seen` / `last_seen` (ISO-8601);
 - `count` (occurrences) and `run_count` (distinct runs);
-- `accepted` - a human judgement that the finding is a false positive.
+- `accepted` - a human judgement that the finding is noise;
+- `confirmed` - a human judgement that the finding is real.
 
 The store is the only cross-run state. The workflow restores and saves it with
 `actions/cache`; it is also in the uploaded artifact.
@@ -103,16 +177,31 @@ The store is the only cross-run state. The workflow restores and saves it with
 - **New findings**: fingerprints not present in the store before this run.
 - **Repeat counts**: findings already in the store, with their occurrence and
   run counts.
-- **False-positive rate**: `accepted / total` from the store. The default is
-  zero accepted findings, so a fresh store reports `0.0%`, not "unmeasured".
+- **False-positive rate**: `accepted / triaged`, where `triaged` is the number
+  of findings a human has judged. It is `None` - rendered `untriaged (N
+  findings, 0 triaged)` - until something is actually triaged. A zero-finding
+  or unjudged store never prints a measured-looking `0.0%`.
+- **Actions skipped**: only `skipped_by: policy` skips are counted as safety
+  skips; driver skips (a control that vanished on reload) are reported apart.
 - **Issue body cap**: at most the top 10 new findings are listed; the rest are
-  summarised as "N more, see the artifact".
+  summarised as "N more, see the artifact". Every free-text value is escaped
+  for Markdown.
 
 The run opens or refreshes **one** issue, found by its `[nightly-explorer]`
-title prefix. It never opens one ticket per finding, and an all-clear run
-opens nothing: the workflow's issue step is guarded by the crawl step's
-`has_new` output. Raw JSONL, valid evidence, rejected records, the summary and
-screenshots are uploaded as an artifact on every run, including failures.
+title prefix **across all states** (so an issue a human closed last night is
+reopened, not duplicated) and narrowed server-side by the prefix so the
+1000-row page cannot truncate the match. An all-clear run opens nothing; a run
+whose findings are all recurring still reports. Raw JSONL, valid evidence,
+rejected records, the summary and screenshots are uploaded as an artifact on
+every run, including failures.
+
+To record a verdict:
+
+```bash
+python scripts/explorer/main.py --stage triage --list
+python scripts/explorer/main.py --stage triage --accept <fingerprint>
+python scripts/explorer/main.py --stage triage --confirm <fingerprint>
+```
 
 ## Running it locally
 
@@ -128,29 +217,51 @@ pnpm --dir frontend exec playwright install chromium
 python scripts/explorer/main.py --stage run --report-only --print-issue-body
 
 # Replay existing evidence (no browser, no credentials) through the same intake.
-python scripts/explorer/main.py --raw-jsonl path/to/raw.jsonl --report-only --print-issue-body
+python scripts/explorer/main.py --raw-jsonl scripts/explorer/fixtures/raw-evidence.jsonl --report-only --print-issue-body
 ```
 
-`main.py` exits `0` on a completed run, `2` when it cannot run (missing
-credentials, Playwright, driver failure, or no valid evidence), and `3` with
-`--fail-on-new` when new findings exist.
+`EVIDENCE_DIR` (default `.nightly-explorer`) is the artifact directory, and the
+store defaults to `<EVIDENCE_DIR>/findings-store.json`. `main.py` exits `0` on
+a completed run, `2` when it cannot run (missing credentials, Playwright,
+driver failure, a safety violation, or no valid evidence), and `3` with
+`--fail-on-new` when new findings exist. The driver exits `2` on any safety
+violation.
+
+## Proofs
+
+`scripts/explorer/proof/drive-proof.mjs` drives the real driver against a local
+stub app and asserts the runtime behaviours unit tests cannot see: a POST is
+aborted and fails the run, a redirect to `/login` fails the run, a denied route
+fails the run, an admin route fails at startup, an unlabelled control and a
+"Sign out" link are skipped, and an aria-label cannot hide "Delete".
+
+```bash
+node scripts/explorer/proof/drive-proof.mjs
+```
 
 ## The agent-driver seam
 
 The deterministic Playwright driver is what ships. `--driver agent` raises a
 clear "agent driver not configured" error unless `EXPLORER_AGENT_CMD` names a
 command that writes redacted evidence JSONL to `$EXPLORER_RAW_JSONL` and exits
-0. An LLM-driven exploration driver is a documented follow-up; it is not
+0. The command runs with a bounded `EXPLORER_AGENT_TIMEOUT` (seconds, default
+3600). An LLM-driven exploration driver is a documented follow-up; it is not
 faked here.
 
 ## Tests
 
-- `backend/tests/unit/scripts/test_explorer_evidence.py` - schema, redaction,
-  fingerprint dedupe, store.
-- `backend/tests/unit/scripts/test_explorer_safety.py` - the deny list, and
-  that a denied button is skipped and never clicked.
+- `backend/tests/unit/scripts/test_explorer_evidence.py` - schema (including
+  the error-record artifact rule), redaction (camelCase keys, path tokens),
+  fingerprint dedupe (cache busters, short ids, cap), store and triage.
+- `backend/tests/unit/scripts/test_explorer_safety.py` - the pinned fourteen
+  verbs, the phrase map, default-deny for unlabelled/href-less controls, the
+  plan/driver key contract, route validation.
 - `backend/tests/unit/scripts/test_explorer_triage.py` - new/repeat counts,
-  false-positive rate, issue-body cap.
+  policy-only skip counting, the untriaged rate, Markdown escaping, the cap.
+- `backend/tests/unit/scripts/test_explorer_main.py` - `has_new` only on
+  success, issue de-duplication across states, the config wiring and the agent
+  seam.
 - `backend/tests/architecture/test_nightly_explorer_workflow.py` - no
   `pull_request`, the cron, the credential preflight, `issues: write` and no
-  broader permission, the guarded issue step and the artifact upload.
+  broader permission, the guarded issue step, the artifact upload, and the
+  read-only route audit.

@@ -5,13 +5,15 @@ Wires the pieces together:
 1. run the deterministic Playwright driver (``drive.mjs``) or consume a raw
    JSONL file replayed with ``--raw-jsonl``;
 2. redact and validate every record against the evidence schema, writing valid
-   evidence and rejected records with reasons;
+   evidence and rejected records with reasons (and their source line);
 3. fold the run into the findings store (``first_seen`` / ``last_seen`` /
    ``count``);
 4. triage into a summary with new fingerprints, repeat counts and the
-   false-positive rate;
+   false-positive rate (``None`` until something has actually been triaged);
 5. optionally open or refresh ONE de-duplicated GitHub issue found by its title
-   prefix. ``--report-only`` skips the issue entirely.
+   prefix across ALL states. ``--report-only`` skips the issue entirely;
+6. ``--stage triage`` records a human verdict (``--accept`` / ``--confirm``) so
+   the false-positive rate has a real denominator.
 
 The LLM-driven agent driver is a follow-up. ``--driver agent`` raises a clear
 "agent driver not configured" error unless ``EXPLORER_AGENT_CMD`` names the
@@ -21,6 +23,7 @@ Usage::
 
     python scripts/explorer/main.py --stage run --report-only
     python scripts/explorer/main.py --stage report
+    python scripts/explorer/main.py --stage triage --accept <fingerprint>
     python scripts/explorer/main.py --raw-jsonl fixtures.jsonl --print-issue-body
 """
 
@@ -29,11 +32,12 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import shlex
 import shutil
 import subprocess
 import sys
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -42,12 +46,14 @@ _PACKAGE_PARENT = Path(__file__).resolve().parent.parent
 if str(_PACKAGE_PARENT) not in sys.path:
     sys.path.insert(0, str(_PACKAGE_PARENT))
 
-from explorer import evidence, triage
+from explorer import evidence, safety, triage
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 DRIVE_SCRIPT = Path(__file__).resolve().parent / "drive.mjs"
 DEFAULT_REPO = "farnalabs/modulo"
 DEFAULT_ISSUE_PREFIX = "[nightly-explorer]"
+DEFAULT_EVIDENCE_DIR = ".nightly-explorer"
+DEFAULT_AGENT_TIMEOUT_SECONDS = 3600
 EXIT_OK = 0
 EXIT_FAILURE = 2
 EXIT_NEW_FINDINGS = 3
@@ -59,6 +65,20 @@ class ExplorerError(RuntimeError):
 
 def _utc_now() -> datetime:
     return datetime.now(tz=UTC)
+
+
+def _config_path(raw: str) -> Path:
+    """Resolve ``--config``: an absolute path, the CWD, then the repo root.
+
+    The workflow runs from the repo root; the unit suite runs from ``backend/``.
+    Both must find ``configs/nightly-explorer.json``.
+    """
+
+    candidate = Path(raw)
+    if candidate.is_absolute() or candidate.exists():
+        return candidate
+    from_root = REPO_ROOT / candidate
+    return from_root if from_root.exists() else candidate
 
 
 def _load_config(path: Path) -> dict[str, Any]:
@@ -73,11 +93,31 @@ def _load_config(path: Path) -> dict[str, Any]:
     return config
 
 
-def _run_process(argv: Sequence[str], *, env: dict[str, str] | None = None) -> int:
+def _issue_prefix(args: argparse.Namespace, config: dict[str, Any]) -> str:
+    """The configured title prefix, unless the caller overrode it explicitly."""
+
+    if args.issue_prefix:
+        return str(args.issue_prefix)
+    configured = (config.get("issue") or {}).get("title_prefix")
+    return str(configured or DEFAULT_ISSUE_PREFIX)
+
+
+def _issue_cap(args: argparse.Namespace, config: dict[str, Any]) -> int:
+    """The configured issue-body cap, unless the caller overrode it explicitly."""
+
+    if args.max_issue_findings:
+        return int(args.max_issue_findings)
+    configured = (config.get("triage") or {}).get("top_n_new_findings")
+    return int(configured or triage.MAX_NEW_FINDINGS)
+
+
+def _run_process(argv: Sequence[str], *, env: dict[str, str] | None = None, timeout: float | None = None) -> int:
     try:
-        completed = subprocess.run(list(argv), check=False, env=env)
+        completed = subprocess.run(list(argv), check=False, env=env, timeout=timeout)
     except FileNotFoundError as exc:
         raise ExplorerError(f"cannot run {argv[0]!r}: {exc}") from exc
+    except subprocess.TimeoutExpired as exc:
+        raise ExplorerError(f"{argv[0]!r} timed out after {timeout}s") from exc
     return int(completed.returncode)
 
 
@@ -89,7 +129,7 @@ def _run_deterministic_driver(args: argparse.Namespace, config: dict[str, Any], 
         node,
         str(DRIVE_SCRIPT),
         "--config",
-        str(Path(args.config).resolve()),
+        str(_config_path(args.config).resolve()),
         "--out",
         str(raw_path),
         "--screenshots",
@@ -106,14 +146,23 @@ def _run_deterministic_driver(args: argparse.Namespace, config: dict[str, Any], 
     return _run_process(argv)
 
 
+def _agent_timeout() -> float:
+    raw = os.environ.get("EXPLORER_AGENT_TIMEOUT", "").strip()
+    if not raw:
+        return float(DEFAULT_AGENT_TIMEOUT_SECONDS)
+    try:
+        value = float(raw)
+    except ValueError as exc:
+        raise ExplorerError(f"EXPLORER_AGENT_TIMEOUT is not a number: {raw!r}") from exc
+    if value <= 0:
+        raise ExplorerError("EXPLORER_AGENT_TIMEOUT must be positive")
+    return value
+
+
 def _run_agent_driver(args: argparse.Namespace, raw_path: Path) -> int:
     command = os.environ.get("EXPLORER_AGENT_CMD", "").strip()
     if not command:
-        raise ExplorerError(
-            "agent driver not configured: set EXPLORER_AGENT_CMD to a command that writes redacted evidence "
-            "JSONL to $EXPLORER_RAW_JSONL and exits 0. The LLM-driven driver is a documented follow-up; the "
-            "deterministic driver is what ships."
-        )
+        raise ExplorerError("agent driver not configured: set EXPLORER_AGENT_CMD to a command that writes redacted evidence JSONL to $EXPLORER_RAW_JSONL and exits 0. The LLM-driven driver is a documented follow-up; the deterministic driver is what ships.")
     argv = shlex.split(command)
     if not argv:
         raise ExplorerError("EXPLORER_AGENT_CMD is empty after parsing")
@@ -128,7 +177,7 @@ def _run_agent_driver(args: argparse.Namespace, raw_path: Path) -> int:
             "EXPLORER_BASE_URL": args.base_url,
         }
     )
-    return _run_process(argv, env=env)
+    return _run_process(argv, env=env, timeout=_agent_timeout())
 
 
 def _write_github_output(path: str, values: dict[str, Any]) -> None:
@@ -154,14 +203,46 @@ def _gh(argv: Sequence[str], *, body: str | None = None) -> str:
     return completed.stdout
 
 
-def upsert_issue(*, repo: str, prefix: str, title: str, body: str) -> str:
+def _search_term(prefix: str) -> str:
+    """A plain search word for the title prefix (search ignores punctuation)."""
+
+    term = re.sub(r"[^A-Za-z0-9_-]+", " ", prefix).strip()
+    return term or "nightly"
+
+
+def upsert_issue(
+    *,
+    repo: str,
+    prefix: str,
+    title: str,
+    body: str,
+    run_gh: Callable[..., str] = _gh,
+) -> str:
     """Create one issue, or refresh the existing one found by ``prefix``.
 
-    Never one ticket per finding: the open issue whose title starts with the
-    prefix is reused and retitled so the next run finds it again.
+    The lookup is across ALL states (a human closing last night's issue must
+    not make tonight's create a duplicate) and narrowed server-side by the
+    prefix in the title so the 1000-row page cannot truncate the match. If the
+    single match is closed it is reopened. Several matches reuse the lowest
+    issue number and leave the rest alone.
     """
 
-    listed = _gh(["issue", "list", "--repo", repo, "--state", "open", "--limit", "1000", "--json", "number,title"])
+    listed = run_gh(
+        [
+            "issue",
+            "list",
+            "--repo",
+            repo,
+            "--state",
+            "all",
+            "--limit",
+            "1000",
+            "--search",
+            f'"{_search_term(prefix)}" in:title',
+            "--json",
+            "number,title,state",
+        ]
+    )
     issues = json.loads(listed) if listed.strip() else []
     existing = sorted(
         (issue for issue in issues if str(issue.get("title", "")).startswith(prefix)),
@@ -169,19 +250,18 @@ def upsert_issue(*, repo: str, prefix: str, title: str, body: str) -> str:
     )
     if existing:
         number = str(existing[0]["number"])
-        _gh(["issue", "comment", number, "--repo", repo, "--body-file", "-"], body=body)
-        _gh(["issue", "edit", number, "--repo", repo, "--title", title])
+        if str(existing[0].get("state", "")).upper() == "CLOSED":
+            run_gh(["issue", "reopen", number, "--repo", repo])
+        run_gh(["issue", "comment", number, "--repo", repo, "--body-file", "-"], body=body)
+        run_gh(["issue", "edit", number, "--repo", repo, "--title", title])
         return f"updated #{number}"
-    created = _gh(["issue", "create", "--repo", repo, "--title", title, "--body-file", "-"], body=body)
+    created = run_gh(["issue", "create", "--repo", repo, "--title", title, "--body-file", "-"], body=body)
     return f"created {created.strip()}"
 
 
 def _issue_title(prefix: str, summary: dict[str, Any]) -> str:
     build = str(summary.get("build_sha", ""))[:7]
-    return (
-        f"{prefix} {summary.get('new_count', 0)} new finding(s) on "
-        f"{summary.get('environment', '')} (build {build})"
-    )
+    return f"{prefix} {summary.get('new_count', 0)} new finding(s) on {summary.get('environment', '')} (build {build})"
 
 
 def _prepare_summary(
@@ -199,11 +279,26 @@ def _prepare_summary(
     return summary
 
 
+def _check_config_routes(config: dict[str, Any]) -> None:
+    """Fail before the browser opens when a configured route is denied."""
+
+    routes = config.get("routes")
+    if not isinstance(routes, list) or not routes:
+        raise ExplorerError("config.routes must be a non-empty array")
+    violations = safety.check_routes([route for route in routes if isinstance(route, dict)])
+    if violations:
+        detail = ", ".join(f"{violation['path']} ({violation['marker']})" for violation in violations)
+        raise ExplorerError(f"configured routes hit the safety deny list: {detail}")
+
+
 def run_stage(args: argparse.Namespace) -> int:
-    config = _load_config(Path(args.config))
+    config = _load_config(_config_path(args.config))
+    _check_config_routes(config)
     evidence_dir = Path(args.evidence_dir)
     evidence_dir.mkdir(parents=True, exist_ok=True)
     screenshots_dir = evidence_dir / "screenshots"
+    prefix = _issue_prefix(args, config)
+    cap = _issue_cap(args, config)
 
     raw_path = Path(args.raw_jsonl) if args.raw_jsonl else evidence_dir / "raw.jsonl"
     if not args.raw_jsonl:
@@ -218,18 +313,16 @@ def run_stage(args: argparse.Namespace) -> int:
     redacted = [evidence.redact_record(record) for record in raw_records]
     partition = evidence.partition_records(redacted)
     rejected = [*parse_rejected, *partition.rejected]
-    evidence.write_jsonl(evidence_dir / "evidence.jsonl", partition.valid)
+    valid = [evidence.strip_source_line(record) for record in partition.valid]
+    evidence.write_jsonl(evidence_dir / "evidence.jsonl", valid)
     evidence.write_jsonl(evidence_dir / "rejected.jsonl", rejected)
 
-    if not partition.valid:
-        _write_github_output(args.github_output, {"has_new": "false", "new_count": 0, "rejected": len(rejected)})
-        raise ExplorerError(
-            f"no record met the evidence schema ({len(rejected)} rejected); a run with no valid evidence is not clean"
-        )
+    if not valid:
+        raise ExplorerError(f"no record met the evidence schema ({len(rejected)} rejected); a run with no valid evidence is not clean")
 
     store_path = Path(args.store)
     store = evidence.load_store(store_path)
-    update = evidence.update_store(store, partition.valid, run_id=args.run_id, now=_utc_now())
+    update = evidence.update_store(store, valid, run_id=args.run_id, now=_utc_now())
     evidence.save_store(store_path, store)
 
     run_meta = {
@@ -237,9 +330,9 @@ def run_stage(args: argparse.Namespace) -> int:
         "build_sha": args.build_sha,
         "environment": args.environment,
         "generated_at": _utc_now().isoformat(),
-        "issue_prefix": args.issue_prefix,
+        "issue_prefix": prefix,
     }
-    summary = _prepare_summary(partition.valid, update, store, run_meta, rejected_count=len(rejected), cap=args.max_issue_findings)
+    summary = _prepare_summary(valid, update, store, run_meta, rejected_count=len(rejected), cap=cap)
     (evidence_dir / "summary.json").write_text(json.dumps(summary, indent=2, sort_keys=True) + "\n", encoding="utf-8")
     (evidence_dir / "summary.md").write_text(triage.render_markdown_summary(summary), encoding="utf-8")
 
@@ -256,10 +349,10 @@ def run_stage(args: argparse.Namespace) -> int:
 
     if args.print_issue_body:
         sys.stdout.write(summary["issue_body"])
-    elif summary["has_new"] and not args.report_only:
+    elif (summary["has_new"] or summary["repeated_count"] > 0) and not args.report_only:
         outcome = upsert_issue(
             repo=args.repo,
-            prefix=args.issue_prefix,
+            prefix=prefix,
             title=summary["issue_title"],
             body=summary["issue_body"],
         )
@@ -278,16 +371,42 @@ def report_stage(args: argparse.Namespace) -> int:
     if args.report_only:
         sys.stdout.write("report-only: no issue will be opened or refreshed\n")
         return EXIT_OK
-    if not summary.get("has_new"):
-        sys.stdout.write("all clear: no new findings, no issue opened\n")
+    if not summary.get("has_new") and int(summary.get("repeated_count", 0)) == 0:
+        sys.stdout.write("all clear: no new or recurring findings, no issue opened\n")
         return EXIT_OK
+    config = _load_config(_config_path(args.config))
+    prefix = _issue_prefix(args, config)
     outcome = upsert_issue(
         repo=args.repo,
-        prefix=args.issue_prefix,
-        title=str(summary.get("issue_title") or _issue_title(args.issue_prefix, summary)),
+        prefix=prefix,
+        title=str(summary.get("issue_title") or _issue_title(prefix, summary)),
         body=str(summary.get("issue_body") or ""),
     )
     sys.stdout.write(f"explorer issue: {outcome}\n")
+    return EXIT_OK
+
+
+def triage_stage(args: argparse.Namespace) -> int:
+    """Record a human verdict on one or more stored findings."""
+
+    store_path = Path(args.store)
+    store = evidence.load_store(store_path)
+    if args.list_findings:
+        for finding in sorted(store.get("findings", {}).values(), key=lambda item: (item.get("route", ""), item.get("error_signature", ""))):
+            verdict = "accepted" if finding.get("accepted") else ("confirmed" if finding.get("confirmed") else "untriaged")
+            sys.stdout.write(f"{finding.get('fingerprint')}  {verdict}  {finding.get('route')}  {finding.get('error_signature')}\n")
+        return EXIT_OK
+    if not args.accept and not args.confirm:
+        raise ExplorerError("--stage triage needs --accept <fingerprint>, --confirm <fingerprint> or --list")
+    changed = 0
+    for fingerprint in args.accept or []:
+        evidence.mark_finding(store, fingerprint, accepted=True)
+        changed += 1
+    for fingerprint in args.confirm or []:
+        evidence.mark_finding(store, fingerprint, accepted=False, confirmed=True)
+        changed += 1
+    evidence.save_store(store_path, store)
+    sys.stdout.write(f"triaged {changed} finding(s) in {store_path}\n")
     return EXIT_OK
 
 
@@ -298,10 +417,14 @@ def _default_run_id(build_sha: str) -> str:
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="Nightly read-only explorer (FAR-2707).")
-    parser.add_argument("--stage", choices=("run", "report"), default="run")
+    parser.add_argument("--stage", choices=("run", "report", "triage"), default="run")
     parser.add_argument("--config", default="configs/nightly-explorer.json")
-    parser.add_argument("--evidence-dir", default=".nightly-explorer")
-    parser.add_argument("--store", default=str(Path(".nightly-explorer") / "findings-store.json"))
+    parser.add_argument(
+        "--evidence-dir",
+        default=os.environ.get("EVIDENCE_DIR") or DEFAULT_EVIDENCE_DIR,
+        help="artifact directory (defaults to $EVIDENCE_DIR, then .nightly-explorer)",
+    )
+    parser.add_argument("--store", default="", help="findings store (defaults to <evidence-dir>/findings-store.json)")
     parser.add_argument("--driver", choices=("deterministic", "agent"), default="deterministic")
     parser.add_argument("--raw-jsonl", default="", help="consume an existing raw JSONL instead of crawling")
     parser.add_argument("--run-id", default="")
@@ -309,12 +432,15 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--environment", default="control.farna.dev")
     parser.add_argument("--base-url", default=os.environ.get("EXPLORER_BASE_URL", ""))
     parser.add_argument("--repo", default=os.environ.get("GITHUB_REPOSITORY", DEFAULT_REPO))
-    parser.add_argument("--issue-prefix", default=DEFAULT_ISSUE_PREFIX)
-    parser.add_argument("--max-issue-findings", type=int, default=triage.MAX_NEW_FINDINGS)
+    parser.add_argument("--issue-prefix", default="", help="override issue.title_prefix from the config")
+    parser.add_argument("--max-issue-findings", type=int, default=0, help="override triage.top_n_new_findings")
     parser.add_argument("--report-only", action="store_true", help="never open or refresh the issue")
     parser.add_argument("--print-issue-body", action="store_true", help="print the capped issue body and exit")
     parser.add_argument("--github-output", default="")
     parser.add_argument("--fail-on-new", action="store_true", help="exit 3 when new findings are present")
+    parser.add_argument("--accept", action="append", default=[], help="fingerprint to mark as an accepted false positive")
+    parser.add_argument("--confirm", action="append", default=[], help="fingerprint to mark as a confirmed real finding")
+    parser.add_argument("--list", dest="list_findings", action="store_true", help="list the store's findings and verdicts")
     return parser
 
 
@@ -323,9 +449,13 @@ def main(argv: Sequence[str] | None = None) -> int:
     args = parser.parse_args(argv)
     if not args.run_id:
         args.run_id = _default_run_id(args.build_sha)
+    if not args.store:
+        args.store = str(Path(args.evidence_dir) / "findings-store.json")
     try:
         if args.stage == "report":
             return report_stage(args)
+        if args.stage == "triage":
+            return triage_stage(args)
         return run_stage(args)
     except (ExplorerError, evidence.EvidenceError, evidence.StoreError, OSError, ValueError) as exc:
         sys.stderr.write(f"nightly explorer failed: {exc}\n")

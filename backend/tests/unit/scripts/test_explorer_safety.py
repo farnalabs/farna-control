@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -13,10 +14,31 @@ from explorer import safety
 
 REPO_ROOT = Path(__file__).resolve().parents[4]
 EXPLORER_CONFIG = REPO_ROOT / "configs" / "nightly-explorer.json"
+DRIVE_SCRIPT = REPO_ROOT / "scripts" / "explorer" / "drive.mjs"
+
+#: FAR-2707's required deny list, written out HERE independently of the
+#: constant: deleting a verb from safety.py must fail this test, which a
+#: parametrisation over the constant itself could never do.
+TICKET_REQUIRED_VERBS = (
+    "run",
+    "delete",
+    "archive",
+    "save",
+    "invite",
+    "connect",
+    "disconnect",
+    "rotate",
+    "disable",
+    "enable",
+    "approve",
+    "reject",
+    "submit",
+    "send",
+)
 
 
-def control(label: str, *, role: str = "button", href: str = "", action: str = "click") -> dict[str, str]:
-    return {"action": action, "label": label, "href": href, "role": role}
+def control(label: str, *, role: str = "button", href: str = "", action: str = "click", **sources: str) -> dict[str, str]:
+    return {"action": action, "label": label, "href": href, "role": role, **sources}
 
 
 @pytest.mark.parametrize("verb", safety.DENIED_VERBS)
@@ -25,6 +47,20 @@ def test_every_destructive_verb_is_denied(verb: str) -> None:
 
     assert decision.allowed is False
     assert decision.reason == f"destructive_verb:{verb}"
+
+
+def test_the_tickets_required_verbs_are_pinned_independently() -> None:
+    """The fourteen required verbs, pinned as a literal tuple.
+
+    A test that parametrises over ``safety.DENIED_VERBS`` cannot notice a verb
+    being deleted from it. This one can.
+    """
+
+    assert len(TICKET_REQUIRED_VERBS) == 14
+    assert tuple(safety.REQUIRED_DENIED_VERBS) == TICKET_REQUIRED_VERBS
+    for verb in TICKET_REQUIRED_VERBS:
+        assert verb in safety.DENIED_VERBS, f"required verb {verb!r} was removed from DENIED_VERBS"
+        assert safety.decide(control(f"{verb.capitalize()} now"), "/runs").allowed is False
 
 
 @pytest.mark.parametrize(
@@ -48,8 +84,53 @@ def test_additional_write_verbs_are_denied() -> None:
         assert safety.decide(control(label), "/settings/monitoring").allowed is False, label
 
 
+@pytest.mark.parametrize(
+    "label",
+    ["Purge history", "Rename run", "Discard draft", "Deactivate member", "Terminate job", "Wipe cache", "Clear filters", "Publish map", "Promote variant"],
+)
+def test_the_reviewed_destructive_verbs_are_denied(label: str) -> None:
+    assert safety.decide(control(label), "/runs").allowed is False, label
+
+
+@pytest.mark.parametrize(
+    ("label", "phrase"),
+    [
+        ("Sign out", "sign out"),
+        ("Log out everywhere", "log out"),
+        ("Sign off", "sign off"),
+        ("Turn off alerts", "turn off"),
+        ("Generate api key", "generate api key"),
+        ("Generate token", "generate token"),
+        ("Reveal secret", "reveal secret"),
+        ("Show token", "show token"),
+        ("Roll back release", "roll back"),
+    ],
+)
+def test_multi_word_write_phrases_are_denied(label: str, phrase: str) -> None:
+    assert safety.decide(control(label, role="a", href="/runs"), "/runs").reason == f"denied_phrase:{phrase}"
+
+
+def test_sign_out_is_denied_with_the_real_label_and_a_plain_link() -> None:
+    """The exact control that let the session die mid-crawl."""
+
+    decision = safety.decide(control("Sign out", role="a", href="/logout"), "/dashboard")
+
+    assert decision.allowed is False
+    assert decision.reason == "denied_phrase:sign out"
+
+
 def test_navigation_only_control_is_allowed() -> None:
     decision = safety.decide(control("Open evidence", role="a", href="/evidence"), "/dashboard")
+
+    assert decision.allowed is True
+    assert decision.reason == "navigation_read"
+
+
+def test_a_plain_in_app_link_is_allowed_without_a_read_verb() -> None:
+    # NOTE: a link labelled "Runs" is (safely) over-denied, because "runs" is a
+    # required destructive verb inflection. Over-denying is safe; under-denying
+    # is not, so the verb stays.
+    decision = safety.decide(control("Analytics", role="a", href="/analytics"), "/dashboard")
 
     assert decision.allowed is True
     assert decision.reason == "navigation_only"
@@ -59,6 +140,48 @@ def test_word_boundary_does_not_deny_an_unrelated_word() -> None:
     decision = safety.decide(control("Runtime configuration", role="a", href="/settings/runtime-config"), "/settings")
 
     assert decision.allowed is True
+
+
+def test_a_control_with_no_accessible_name_is_denied() -> None:
+    assert safety.decide(control("", role="a", href="/runs"), "/runs").reason == "unlabelled_control"
+    assert safety.decide({"action": "click", "role": "a", "href": "/runs"}, "/runs").reason == "unlabelled_control"
+
+
+def test_an_aria_label_cannot_shadow_the_visible_destructive_text() -> None:
+    """The name is EVERY source concatenated, not aria-label first-wins."""
+
+    decision = safety.decide(
+        control("", role="button", href="", aria_label="Options", inner_text="Delete report"),
+        "/runs",
+    )
+
+    assert decision.allowed is False
+    assert decision.reason == "destructive_verb:delete"
+
+
+@pytest.mark.parametrize(
+    "shaped",
+    [
+        {"action": "click", "role": "button", "label": "Export"},
+        {"action": "click", "role": "tab", "label": "Overview"},
+        {"action": "click", "role": "menuitem", "label": "Settings"},
+        {"action": "click", "role": "a", "label": "Details"},
+        {"action": "click", "role": "summary", "label": "Advanced"},
+    ],
+)
+def test_a_control_without_an_href_is_never_navigation_safe(shaped: dict[str, str]) -> None:
+    decision = safety.decide(shaped, "/runs")
+
+    assert decision.allowed is False
+    assert decision.reason == "unsafe_no_href"
+
+
+@pytest.mark.parametrize("href", ["\\\\evil.example\\x", "/foo\\bar", "..\\..\\library"])
+def test_a_backslash_href_is_denied(href: str) -> None:
+    decision = safety.decide(control("Open", role="a", href=href), "/runs")
+
+    assert decision.allowed is False
+    assert decision.reason == "unsafe_href:backslash"
 
 
 @pytest.mark.parametrize("route", ["/billing", "/billing/overview", "/integrations/github", "/admin/users"])
@@ -78,7 +201,7 @@ def test_external_or_non_http_href_is_denied(href: str) -> None:
 
 
 def test_unsafe_role_is_denied() -> None:
-    decision = safety.decide(control("Open", role=""), "/runs")
+    decision = safety.decide(control("Open", role="", href="/runs"), "/runs")
 
     assert decision.allowed is False
     assert decision.reason == "unsafe_role:none"
@@ -110,8 +233,54 @@ def test_a_denied_button_is_skipped_and_never_clicked() -> None:
     assert all(entry["allowed"] is True for entry in plan["click"])
 
 
+def test_plan_emits_every_key_the_driver_reads() -> None:
+    """The plan/driver contract.
+
+    ``drive.mjs`` matches the vetted control again with ``controlKey``. When the
+    plan did not emit ``tag`` the key never matched, so the crawler clicked
+    nothing and exited 0. The key fields are read out of the driver source so
+    adding one there fails here too.
+    """
+
+    source = DRIVE_SCRIPT.read_text(encoding="utf-8")
+    declared = re.search(r"CONTROL_KEY_FIELDS = Object\.freeze\(\[([^\]]*)\]\)", source)
+    assert declared is not None, "drive.mjs no longer declares CONTROL_KEY_FIELDS"
+    declared_fields = set(re.findall(r"'([^']+)'", declared.group(1)))
+    key_body = re.search(r"function controlKey\(control\) \{.*?\n\}", source, re.DOTALL)
+    assert key_body is not None, "drive.mjs no longer defines controlKey"
+    used_fields = set(re.findall(r"control\.([a-z_]+)", key_body.group(0)))
+
+    assert declared_fields == used_fields, "CONTROL_KEY_FIELDS drifted from controlKey"
+    assert declared_fields == {"tag", "role", "label", "href"}
+
+    plan_entry = safety.plan("/runs", [control("Open evidence", role="a", href="/evidence")])["click"][0]
+    missing = declared_fields - set(plan_entry)
+    assert not missing, f"the safety plan omits keys controlKey reads: {sorted(missing)}"
+
+
+def test_plan_carries_the_name_sources_so_the_driver_can_re_decide() -> None:
+    entry = safety.plan("/runs", [control("", role="a", href="/evidence", aria_label="Open", inner_text="Evidence")])["click"][0]
+
+    assert entry["label"] == "Open Evidence"
+    assert entry["aria_label"] == "Open"
+    assert entry["inner_text"] == "Evidence"
+    assert entry["tag"] == ""
+
+
+def test_check_routes_flags_a_denied_route() -> None:
+    violations = safety.check_routes([{"path": "/runs"}, {"path": "/admin/users"}])
+
+    assert violations == [{"path": "/admin/users", "marker": "admin"}]
+
+
+def test_every_configured_route_passes_the_startup_check() -> None:
+    config = json.loads(EXPLORER_CONFIG.read_text(encoding="utf-8"))
+
+    assert not safety.check_routes(config["routes"])
+
+
 def test_cli_plan_is_the_same_decision(capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch) -> None:
-    payload = {"route": "/runs", "controls": [control("Run pipeline"), control("Open evidence", role="a")]}
+    payload = {"route": "/runs", "controls": [control("Run pipeline"), control("Open evidence", role="a", href="/evidence")]}
     monkeypatch.setattr(sys, "stdin", __import__("io").StringIO(json.dumps(payload)))
 
     assert safety.main(["--plan"]) == 0
@@ -119,6 +288,14 @@ def test_cli_plan_is_the_same_decision(capsys: pytest.CaptureFixture[str], monke
     plan = json.loads(capsys.readouterr().out)
     assert [entry["label"] for entry in plan["click"]] == ["Open evidence"]
     assert [entry["reason"] for entry in plan["skipped"]] == ["destructive_verb:run"]
+
+
+def test_cli_check_routes(capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(sys, "stdin", __import__("io").StringIO(json.dumps({"routes": [{"path": "/billing/overview"}]})))
+
+    assert safety.main(["--check-routes"]) == 0
+
+    assert json.loads(capsys.readouterr().out) == {"violations": [{"path": "/billing/overview", "marker": "billing"}]}
 
 
 def test_cli_describe_matches_the_constants() -> None:
@@ -131,6 +308,8 @@ def test_cli_describe_matches_the_constants() -> None:
 
     described = json.loads(completed.stdout)
     assert described["denied_verbs"] == list(safety.DENIED_VERBS)
+    assert described["required_denied_verbs"] == list(TICKET_REQUIRED_VERBS)
+    assert described["denied_phrases"] == list(safety.DENIED_PHRASES)
     assert described["denied_route_markers"] == list(safety.DENIED_ROUTE_MARKERS)
     assert described["allowed_actions"] == sorted(safety.ALLOWED_ACTIONS)
 
