@@ -184,6 +184,19 @@ describe('evidencePresentation', () => {
     expect(displayEvidenceText('scan:repos')).toEqual({ withheld: false, text: 'scan:repos' })
   })
 
+  it('withholds an assignment-shaped credential that carries no provider prefix', () => {
+    // None of these match a credential PREFIX pattern, so only the
+    // name-then-`:`/`=` rule (SECRET_ASSIGNMENT) can catch them. This pins the
+    // `String.raw` regex that compiles those names.
+    expect(looksLikeSecret('api_key=abc123')).toBe(true)
+    expect(looksLikeSecret('client_secret: s3cr3tValue')).toBe(true)
+    expect(looksLikeSecret('password = hunter2')).toBe(true)
+    expect(looksLikeSecret('authtoken=opaquevalue')).toBe(true)
+    expect(looksLikeSecret('refresh-token: abc123')).toBe(true)
+    // A bare mention with no assignment operator is not a credential.
+    expect(looksLikeSecret('the password field is optional')).toBe(false)
+  })
+
   it('detects long high-entropy blobs but not hex digests or plain words', () => {
     // Long, non-hex and mixed upper/lower/digit: a bare token.
     expect(looksLikeSecret('AbCdEf0123456789abcdefghijABCDEF0123456789')).toBe(true)
