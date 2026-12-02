@@ -118,6 +118,48 @@ describe('usePipelineNodeLabels', () => {
     expect(nodeLabel('p1', 'n1')).toBe('One')
   })
 
+  it('requests no graph for an id missing from the known pipeline set', async () => {
+    mockGraphs({
+      p1: { data: { nodes: [{ id: 'n1', label: 'One' }] } },
+      stale: { data: undefined, error: { detail: 'Pipeline not found' } },
+    })
+    const { ensureNodeLabels, nodeLabel, nodeLabelsUnavailable } = usePipelineNodeLabels()
+
+    // An eval row can outlive its pipeline; the caller passes the pipeline list
+    // it actually loaded, and a row bound to a deleted pipeline must not
+    // trigger a graph read that could only 404. It must also not throw.
+    await expect(ensureNodeLabels(['p1', 'stale'], ['p1'])).resolves.toBeUndefined()
+
+    expect(requestedPipelineIds()).toEqual(['p1'])
+    expect(nodeLabel('p1', 'n1')).toBe('One')
+    // Absent, not failed: no request means no failure to report.
+    expect(nodeLabelsUnavailable('stale')).toBe(false)
+  })
+
+  it('falls back to the short id, without a request, when the known set is empty', async () => {
+    mockGraphs({ p1: { data: { nodes: [{ id: 'n1', label: 'One' }] } } })
+    const { ensureNodeLabels, nodeLabel, nodeLabelsUnavailable } = usePipelineNodeLabels()
+
+    // The pipeline list read failed (or has not landed): no pipeline is known,
+    // so nothing can be resolved and every row keeps its short id.
+    await ensureNodeLabels(['p1'], [])
+
+    expect(graphCalls()).toHaveLength(0)
+    expect(nodeLabel('p1', 'n1')).toBeNull()
+    expect(nodeLabelsUnavailable('p1')).toBe(false)
+  })
+
+  it('reads each pipeline once when a known set is supplied', async () => {
+    mockGraphs({ p1: { data: { nodes: [{ id: 'n1', label: 'One' }] } } })
+    const { ensureNodeLabels, nodeLabel } = usePipelineNodeLabels()
+
+    await ensureNodeLabels(['p1', 'p1'], ['p1', 'p2'])
+    await ensureNodeLabels(['p1'], ['p1'])
+
+    expect(requestedPipelineIds()).toEqual(['p1'])
+    expect(nodeLabel('p1', 'n1')).toBe('One')
+  })
+
   it('does not re-request a cached or already-failed pipeline', async () => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
     mockGraphs({

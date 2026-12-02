@@ -1,0 +1,116 @@
+{
+  "target": {
+    "base_url": "https://control.farna.dev",
+    "environment": "control.farna.dev",
+    "account": "dedicated read-only explorer account"
+  },
+  "login": {
+    "path": "/login/default",
+    "email_selector": "[data-testid=\"org-login-email\"]",
+    "password_selector": "[data-testid=\"org-login-password\"]",
+    "submit_selector": "[data-testid=\"org-login-submit\"]",
+    "org_slug": "",
+    "org_slug_selector": "[data-testid=\"login-org-slug\"]",
+    "org_slug_submit_selector": "[data-testid=\"login-org-entry-submit\"]"
+  },
+  "auth": {
+    "verify_endpoint": "/api/v1/auth/me",
+    "role_field": "org_role",
+    "read_only_role": "viewer",
+    "require_not_system_admin": true
+  },
+  "guard": {
+    "comment": "Only these POST paths survive the read-only request guard; every other non-GET/HEAD/OPTIONS request is aborted and fails the run. The org-slug submit resolves through the GET /api/v1/auth/org-login/{slug} endpoint; it is allowlisted explicitly so a POST-shaped variant cannot appear unnoticed.",
+    "allowed_post_paths": [
+      "/api/v1/auth/login",
+      "/api/v1/auth/refresh"
+    ],
+    "allowed_post_prefixes": [
+      "/api/v1/auth/org-login/"
+    ],
+    "allowed_write_paths_comment": "Exact '<METHOD> <path>' entries for the ONLY non-GET/HEAD/OPTIONS requests beyond the auth POSTs that survive the guard. The app saves the signed-in user's own UI preference on route load with PUT /api/v1/me/settings: that preference belongs to the explorer's own viewer account, it is not org data, not another user's, and it creates or changes no resource. Without this entry every run aborts on the first page and the explorer can never crawl. Matching is exact in BOTH method and path, so POST /api/v1/me/settings and PUT /api/v1/runs/x are still aborted and fail the run. A malformed entry (unknown method, relative path, wildcard or dot-segment) fails the run at config load.",
+    "allowed_write_paths": [
+      "PUT /api/v1/me/settings"
+    ],
+    "allowed_get_paths_comment": "Exact GET paths exempt from the mutation-shaped-GET deny (the admin-API prefix). /api/v1/admin/tiers is the public tiers/pricing read the login page performs before authentication, so without this exemption every run aborts at the login step. Matching is EXACT: /api/v1/admin/users stays denied, and no prefix or wildcard is honoured.",
+    "allowed_get_paths": [
+      "/api/v1/admin/tiers"
+    ]
+  },
+  "routes": [
+    { "name": "home", "path": "/", "minimum_role": "viewer" },
+    {
+      "name": "governance",
+      "path": "/governance",
+      "minimum_role": "viewer",
+      "ignore": [
+        "403 GET /api/v1/api-keys",
+        "403 GET /api/v1/mcp/oauth/clients"
+      ]
+    },
+    { "name": "analytics", "path": "/analytics", "minimum_role": "viewer" },
+    { "name": "library", "path": "/library", "minimum_role": "viewer" },
+    { "name": "schemas", "path": "/schemas", "minimum_role": "viewer" },
+    { "name": "runs", "path": "/runs", "minimum_role": "viewer" },
+    { "name": "evidence", "path": "/evidence", "minimum_role": "viewer" },
+    { "name": "risk-assessment", "path": "/risk-assessment", "minimum_role": "viewer" },
+    { "name": "determination", "path": "/determination", "minimum_role": "viewer" },
+    { "name": "evals", "path": "/evals", "minimum_role": "viewer" },
+    { "name": "evals-proposals", "path": "/evals/proposals", "minimum_role": "viewer" },
+    { "name": "variants-compare", "path": "/variants/compare", "minimum_role": "viewer" },
+    { "name": "feedback-inbox", "path": "/feedback/inbox", "minimum_role": "viewer" },
+    { "name": "notifications", "path": "/notifications", "minimum_role": "viewer" },
+    {
+      "name": "settings-notifications",
+      "path": "/settings/notifications",
+      "minimum_role": "viewer",
+      "ignore": [
+        "403 GET /api/v1/notifications/in-app/preferences"
+      ]
+    },
+    { "name": "settings-observability", "path": "/settings/observability", "minimum_role": "viewer" },
+    {
+      "name": "settings-mcp",
+      "path": "/settings/mcp",
+      "minimum_role": "viewer",
+      "ignore": [
+        "403 GET /api/v1/api-keys",
+        "403 GET /api/v1/api-keys/mcp-config",
+        "403 GET /api/v1/api-keys/grantable-permissions",
+        "403 GET /api/v1/mcp/oauth/clients"
+      ]
+    },
+    { "name": "settings-triggers", "path": "/settings/triggers", "minimum_role": "viewer" },
+    { "name": "settings-guardrails", "path": "/settings/guardrails", "minimum_role": "viewer" },
+    { "name": "settings-hitl-review", "path": "/settings/hitl-review", "minimum_role": "viewer" },
+    { "name": "settings-assistant", "path": "/settings/assistant", "minimum_role": "viewer" }
+  ],
+  "crawl": {
+    "max_actions_per_route": 8,
+    "action_timeout_ms": 5000,
+    "settle_ms": 750,
+    "min_body_text": 40,
+    "error_selectors": [
+      "[role=\"alert\"]",
+      "[data-testid*=\"error\"]",
+      "[data-testid*=\"toast\"]"
+    ],
+    "error_page_selectors": [
+      "[data-testid=\"error-page\"]",
+      "[data-testid=\"not-found\"]"
+    ],
+    "ignore_url_patterns": [
+      "favicon.ico",
+      "sentry.io",
+      "datadoghq",
+      "google-analytics.com",
+      "googletagmanager.com"
+    ]
+  },
+  "issue": {
+    "title_prefix": "[nightly-explorer]"
+  },
+  "triage": {
+    "top_n_new_findings": 10
+  }
+}

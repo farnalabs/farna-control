@@ -1339,6 +1339,30 @@ describe('OnboardingWizard - first run with one credential and no connector (FAR
     expect(wrapper.find('[data-testid="onboarding-wizard-first-run-output"]').text()).toContain('Done: implemented greet()')
   })
 
+  it('trims a whole-dollar cost to no trailing dot or zeros', async () => {
+    // A fixed-point `15.000000` must render `$15`, not `$15.` or `$15.000000`:
+    // this pins the second step of trimTrailingFractionalZeros (drop the dot the
+    // zeros leave behind), the branch the plain fractional case never exercises.
+    mockApis({
+      modelBackends: 1,
+      library: [simplestWorkflowItem],
+      run: { ...firstRunCompletedRun, total_cost_usd: '15.000000', aggregate_cost_usd: '15.000000' },
+    })
+    const wrapper = mountWizard()
+    await nextTick()
+
+    await wrapper.find('[data-testid="onboarding-wizard-start-first-run"]').trigger('click')
+    await nextTick()
+    await wrapper.find('[data-testid="onboarding-wizard-first-run-spec"]').setValue('Add a greet function')
+    await wrapper.find('[data-testid="onboarding-wizard-first-run-start"]').trigger('click')
+    await nextTick()
+
+    const usage = wrapper.find('[data-testid="onboarding-wizard-first-run-usage"]').text()
+    expect(usage).toContain('$15')
+    expect(usage).not.toContain('$15.')
+    expect(usage).not.toContain('15.000000')
+  })
+
   it('opens the full wizard from the fast path when the operator wants connectors or schemas', async () => {
     mockApis({ modelBackends: 1, library: [simplestWorkflowItem] })
     const wrapper = mountWizard()

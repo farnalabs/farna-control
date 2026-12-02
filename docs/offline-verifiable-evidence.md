@@ -63,12 +63,12 @@ events (the chain summary is marked `scope: "run"`). A single run's own pack is
 (FAR-2903); it is gated by the existing `audit.manage` permission (an org
 admin). A run's events are a *subsequence* of the organization's hash chain, so
 the run-scoped chain re-anchors across interleaved events and records them as
-`gaps` — it proves the exported run events were authored and not mutated, not
+`gaps` - it proves the exported run events were authored and not mutated, not
 that no other event was omitted (that completeness is the estate's guarantee).
 
-The multi-run evidence **estate** — the whole-org chain (`/export`, `/scan`),
+The multi-run evidence **estate** - the whole-org chain (`/export`, `/scan`),
 the compliance evidence index, long-term retention, cross-run chaining and
-assembled/scheduled compliance packs — remains Team-licensed under the
+assembled/scheduled compliance packs - remains Team-licensed under the
 `audit_evidence` entitlement, which bundles the `audit_viewer` and
 `admin_run_retention` flags, plus the `audit.manage` permission.
 
@@ -142,7 +142,7 @@ install with no launcher and no configured key), the export returns HTTP 503 and
 no unsigned pack is produced. On a native install the launcher mints the key at
 boot, so a filesystem that cannot be written makes the boot itself fail loudly
 (`load_or_create_evidence_signing_key` raises) rather than surfacing later as a
-per-request 503 — an instance never starts up silently unable to sign.
+per-request 503 - an instance never starts up silently unable to sign.
 
 - `FARNA_CONTROL_EVIDENCE_SIGNING_KEY_FILE` - the path the launcher sets to the
   minted key file; set it directly to use a key you manage yourself.
