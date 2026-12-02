@@ -479,3 +479,35 @@ async def test_query_fallback_rate_skips_non_mapping_classification(session: Asy
         rate = await query_fallback_rate(session, org_id=_ORG, date_from=window_from, date_to=now)
     assert rate.total == 1
     assert rate.fallbacks == 1
+
+
+def test_find_triage_report_prefers_an_embedded_record_over_a_raw_report() -> None:
+    """A normal run has the agent report AND the apply record: the record wins.
+
+    The agent node id sorts before the apply node id here (``agent`` <
+    ``apply``), which is the order that used to return the raw report and make
+    terminalization recompute at the default threshold.
+    """
+    embedded = {
+        "confidence": 0.9,
+        "threshold": 0.95,
+        "auto_applied": False,
+        "requires_human": True,
+        "reason": "below_threshold",
+        "labels": [],
+        "human_fields": list(TRIAGE_HUMAN_FIELDS),
+        "threshold_source": "node_config",
+    }
+    apply_output = {"output": {**_REPORT, TRIAGE_RECORD_KEY: embedded}}
+    outputs = {"agent": _REPORT, "apply": apply_output}
+
+    found = find_triage_report(outputs)
+    assert found is not None
+    assert found[TRIAGE_RECORD_KEY] == embedded
+
+    record = build_run_triage_record(outputs, None)
+    assert record is not None
+    assert record.threshold == pytest.approx(0.95)
+    assert record.threshold_source == "node_config"
+    assert record.requires_human is True
+    assert record.auto_applied is False

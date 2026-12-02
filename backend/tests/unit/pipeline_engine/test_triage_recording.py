@@ -237,6 +237,8 @@ async def test_terminalization_prefers_the_apply_record_when_the_agent_node_sort
         connector_type="github",
         allowed_connectors=None,
     )
+    assert apply_output["triage_record"]["requires_human"] is True
+    assert not connector.calls
 
     async with session.begin():
         run = await _seed_run(
@@ -252,6 +254,7 @@ async def test_terminalization_prefers_the_apply_record_when_the_agent_node_sort
     assert triage["threshold_source"] == "node_config"
     assert triage["auto_applied"] is False
     assert triage["requires_human"] is True
+    assert not triage["labels"]
 
 
 async def test_agent_only_output_records_fallback_not_auto_applied(session: AsyncSession) -> None:
