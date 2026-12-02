@@ -1,6 +1,6 @@
 # Air-gap LLM-mode `sandbox_agent` proof
 
-Owner: Backend (Barry). Status: design, not implemented. Tracking: FAR-2846 (follow-on to the FAR-1770 deny-all-egress acceptance rig).
+Owner: Backend (Barry). Status: implemented as an opt-in acceptance rig (`backend/tests/docker/test_air_gap_llm_mode.py`); see section 10. Tracking: FAR-2846 (follow-on to the FAR-1770 deny-all-egress acceptance rig).
 
 This document designs how to prove that a real large-language-model turn on the
 Bundled Runner `sandbox_agent` path (`opencode run` against a model endpoint) can
@@ -390,6 +390,13 @@ the model path was never exercised or the prompt was not delivered.
   only the OS packages, Node, and the pinned OpenCode CLI
   (`deploy/docker/runner-opencode.Dockerfile:53-111`); the acceptance test should
   assert the image contains no stub file, so an accidental bake is caught.
+  The post-release verifier (`scripts/verify_air_gap_runner_release.py`) enforces
+  this: it runs the LLM-mode rig alongside the script-mode rig in one pytest
+  invocation and a bounded `docker run --network none --entrypoint /bin/sh` probe
+  that fails if any injected path (`/home/user/stub/server.js`,
+  `/home/user/.config/opencode/opencode.json`, `/home/user/observe.js`) exists in
+  the image (see `docs/release-process.md`, "Post-release air-gap runner
+  verification").
 - It must **not weaken `network_policy: none`**. The stub binds `127.0.0.1`
   inside the already-isolated container and changes nothing about the network
   mode. The test keeps the deny-all assertions in the same run (section 2,
@@ -462,3 +469,105 @@ Follow-ups (separate tickets):
    (`docs/security/bundled-runner-operator-guide.md:296-327`) when the proof
    lands. That edit is out of scope for this change and is listed here so it is
    not forgotten.
+
+## 10. Implementation status (FAR-2846)
+
+The proof ships as an opt-in acceptance module,
+`backend/tests/docker/test_air_gap_llm_mode.py`, added alongside the existing
+script-mode rig. It is gated by the same `FARNA_CONTROL_AIR_GAP_ACCEPTANCE=1`
+flag and the same digest-pinned `FARNA_CONTROL_AIR_GAP_RUNNER_IMAGE`; with the
+flag set, a missing engine or image is a failure, never a skip. It reuses the
+existing image-preparation helpers, the entrypoint-neutralised provider and the
+container lookup/cleanup helpers from `test_air_gap_acceptance.py`.
+
+### 10.1 The OpenCode config shape that works (opencode 1.18.29)
+
+The pinned CLI resolves a provider declared in `~/.config/opencode/opencode.json`
+(a `context_files` entry written at run time). The shape below points it at the
+loopback stub **without any npm/registry fetch** under deny-all:
+
+```json
+{
+  "$schema": "https://opencode.ai/config.json",
+  "provider": {
+    "airgap": {
+      "npm": "@ai-sdk/openai-compatible",
+      "name": "Air-gap Stub",
+      "options": {
+        "baseURL": "http://127.0.0.1:18080/v1",
+        "apiKey": "air-gap-dummy-key"
+      },
+      "models": { "airgap-stub-model": { "name": "airgap-stub-model" } }
+    }
+  },
+  "model": "airgap/airgap-stub-model"
+}
+```
+
+Two findings settle open question 1 and risk 2:
+
+- **The built-in `openai` provider is not usable for this proof.** With
+  `provider.openai.options.baseURL` overridden it resolves, but it issues the
+  **Responses API** (`POST /v1/responses`), not `/v1/chat/completions`, so it
+  cannot be proven against the chat-completions contract this design specifies.
+- **The `@ai-sdk/openai-compatible` SDK resolves locally under deny-all**
+  (bundled in the compiled CLI), so declaring it as a custom provider's `npm`
+  package performs **no install** and no registry fetch. The only network
+  attempt the CLI makes is its `https://models.opencode.ai/api.json` fetch,
+  which fails under deny-all and is logged as a non-fatal
+  `Failed to fetch models.dev` error; the session proceeds and the model turn
+  completes. No model-registry lookup is required because the model id is
+  declared under the provider.
+
+The CLI sends `stream: true` to `/v1/chat/completions`, so the SSE path is the
+one exercised; the stub also implements the non-streamed JSON path.
+
+### 10.2 What the rig proves, and the evidence shape
+
+The node is `sandbox_agent` in `llm` mode with a single `agent_commands` bash
+script. The script starts the stub (`/home/user/stub/server.js`), waits for
+`GET /v1/models` in a bounded `curl` loop, runs
+`opencode run --model airgap/airgap-stub-model --auto --format json`, captures
+the CLI exit code and output, runs `/home/user/observe.js` (a third
+`context_files` entry) to write `/home/user/output.json`, then kills the stub by
+PID and exits with the CLI exit code. The per-run **nonce** is passed to the stub
+as an env var and appears only in the stub's response; the per-run **prompt
+marker** is rendered into `agent_prompt` and appears only in the prompt.
+
+An observed run (local image built from this repo's fixed
+`deploy/docker/runner-opencode.Dockerfile`, digest
+`sha256:8ceb8ad132ee2805ddec59d0c1ad9156d441ae898ad3e9fdd43b641e439fa24f`)
+produced:
+
+- `telemetry.status == "completed"`, `telemetry.exit_code == 0`;
+- a stub request log with `POST /v1/chat/completions`, `model:
+  "airgap-stub-model"`, `stream: true`, `prompt_marker_present: true`, and the
+  run nonce on both the title-generation and build calls;
+- `cli_output_has_nonce: true` (the CLI output carried the nonce the stub
+  returned);
+- `/proc/net/route` with no default route, `loopback: "ok"`, and
+  `public_tcp: "error:ENETUNREACH"` from inside the same workspace;
+- the provider recorded `NetworkMode=none` at container build, and the
+  workspace container was gone after teardown.
+
+The test fails if the stub is never called even when the CLI exits zero: the
+assertions require a matching request (model + nonce + prompt marker present)
+and the nonce in the captured CLI output, not merely `exit_code == 0`.
+
+### 10.3 Deviations and follow-ups
+
+- The design's section 7 image-content assertion (the runner image contains no
+  stub) is **not** part of this rig; it is a cheap follow-up (a `docker run`
+  with `test ! -e /home/user/stub`) rather than part of the five pass criteria
+  here.
+- The rig uses a fixed loopback port because the config is a static
+  `context_files` entry; each run is a fresh container so the port cannot
+  collide, and the per-run nonce and prompt marker close the stale-process trap
+  the per-run port was meant to close.
+- The module is wired into the runner-ci docker harness
+  (`.github/workflows/runner-ci-harness.yml`), which runs every
+  `tests/docker/test_*.py` module under `-m docker`. It still skips at
+  collection unless `FARNA_CONTROL_AIR_GAP_ACCEPTANCE=1`, so wiring it into CI
+  costs nothing on a normal run.
+- Linking this document from the operator guide (section 9 item 6) remains a
+  follow-up; that edit is outside this change's scope.

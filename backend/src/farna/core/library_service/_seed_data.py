@@ -16,6 +16,7 @@ from datetime import UTC, datetime
 from typing import Any
 
 from farna.core.library import risk_tiered_review as risk_review
+from farna.core.library_service.primitive_types import ENTRY_PRIMITIVE_TYPES
 from farna.db.models.library_primitive import LibraryPrimitive
 
 # Fixed sentinel used as organisation_id for built-in primitives.
@@ -55,6 +56,31 @@ CONTRIBUTION_REVIEW_QUEUE = "review_queue"
 CONTRIBUTION_PUBLISHED = "published"
 
 
+# ---------------------------------------------------------------------------
+# Eval posture (FAR-2940) — check, not gate
+# ---------------------------------------------------------------------------
+# No shipped library primitive can pin or run a QUALITY eval (a ``model_judge``
+# eval that fails on a plausible bad output). The platform evidence is:
+#
+# * a collection manifest pins only ``schema | agent | workflow |
+#   pipeline_template`` (ADR 032; ``PRIMITIVE_TYPES`` has no ``eval`` member at
+#   all, so an eval cannot even exist as a library primitive);
+# * the install bundle does not import evals and strips any declared
+#   ``policy_gate`` block, because evals and gates are not part of a bundle;
+# * the only in-library eval carrier, a composite's ``output_validation``, runs
+#   ``regex`` / ``json_schema`` only and refuses ``model_judge`` (ADR 066 D11);
+# * an agent's ``evals`` column round-trips through install/import but has no
+#   runtime consumer, so writing one there is inert.
+#
+# Every job-shaped entry therefore states visibly — via the library tag below,
+# which the list/get API returns and the library card renders among its first
+# tags — that it carries no quality eval. The label is deliberately about the
+# eval, not about gating: a manual/``human_only`` HITL gate is a real,
+# engine-enforced gate, and this label never denies one. See
+# ``tests/unit/library_service/test_eval_posture.py`` for the pins.
+NO_QUALITY_EVAL_TAG = "no-quality-eval"
+
+
 def _build_builtin(
     pid: str,
     primitive_type: str,
@@ -74,7 +100,14 @@ def _build_builtin(
     Built-ins are the Native library (``source="farna_control"``); the retired
     ``community`` source is no longer seeded. They live in the built-in sentinel
     org so they are visible to every organisation, and are ``tier="native"``.
+
+    Every job-shaped entry (``ENTRY_PRIMITIVE_TYPES``) is stamped with the
+    ``no-quality-eval`` label here, once, so a new entry cannot ship without it.
+    It is placed FIRST because the library card renders only the first three
+    tags (``LibraryPrimitiveCard.vue``).
     """
+    if primitive_type in ENTRY_PRIMITIVE_TYPES and NO_QUALITY_EVAL_TAG not in tags:
+        tags = [NO_QUALITY_EVAL_TAG, *tags]
     p = LibraryPrimitive(
         id=uuid.UUID(pid),
         organisation_id=BUILTIN_ORG_ID,
@@ -323,7 +356,7 @@ _BUILTIN_PRIMITIVES: list[LibraryPrimitive] = [
         primitive_type="composite",
         name="Approver",
         slug="approver",
-        description="Binary approval gate. Output starts with APPROVED or REJECTED. Self-corrects on failure.",
+        description="Output starts with APPROVED or REJECTED. Shape-checked by regex, not a quality gate; self-corrects on failure.",
         content_json={
             "parameter_ports": [
                 {
@@ -365,7 +398,7 @@ _BUILTIN_PRIMITIVES: list[LibraryPrimitive] = [
                 "max_validation_retries": 2,
             },
         },
-        tags=["composite", "approval", "gate", "validation"],
+        tags=["composite", "approval", "validation"],
     ),
     _make_native(
         pid="00000000-0000-0000-0000-000000000091",

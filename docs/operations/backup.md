@@ -266,7 +266,7 @@ Why running alongside the launcher is safe:
   is still running instead of rewriting the database underneath it.
 
 What is refused: the data-dir lock still refuses a backup while a **mutating**
-holder owns the dir — a `farna-control restore` in progress — naming its holder
+holder owns the dir - a `farna-control restore` in progress - naming its holder
 PID. Never run a backup concurrently with a restore or an upgrade: the stop an
 upgrade performs takes PostgreSQL down mid-dump, which fails the backup rather
 than producing a partial archive.

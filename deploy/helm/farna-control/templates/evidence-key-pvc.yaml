@@ -1,0 +1,22 @@
+{{- if and .Values.evidenceSigningKey.mint (not .Values.evidenceSigningKey.existingClaim) }}
+# FAR-2911: persistent storage for the Ed25519 evidence signing key the backend
+# mints on first boot. It must outlive pod restarts and be shared by every
+# backend replica. The default ReadWriteOnce mode is correct for the chart's
+# default single-replica backend; scale the backend beyond one replica only with
+# a ReadWriteMany StorageClass (set evidenceSigningKey.accessMode) or an
+# operator-supplied existingClaim. See values.yaml for the full explanation.
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: {{ include "farna-control.fullname" . }}-evidence-key
+  namespace: {{ include "farna-control.namespace" . }}
+  labels:
+    {{- include "farna-control.labels" . | nindent 4 }}
+    app.kubernetes.io/component: evidence-key
+spec:
+  accessModes:
+    - {{ .Values.evidenceSigningKey.accessMode | quote }}
+  resources:
+    requests:
+      storage: {{ .Values.evidenceSigningKey.size | quote }}
+{{- end }}

@@ -74,7 +74,7 @@ prompt-reveal actions, and error-state recovery BDD (`failed_state` / `recovery`
 `backend/src/farna/lifecycle.py` is the single source of truth for the
 run statuses and the legal transitions between them (`TRANSITIONS`:
 `(from_status, action, to_status)`, each action documented on one line). Every
-derived status set is a projection of that table — `ACTIVE_RUN_STATUSES`,
+derived status set is a projection of that table - `ACTIVE_RUN_STATUSES`,
 `EXECUTING_STATUSES` / `PIPELINE_CAPACITY_STATUSES`, `LIVE_STATUSES`,
 `TRIGGER_SLOT_HOLDING_STATUSES`, `HITL_CLAIMABLE_RUN_STATUSES`,
 `HITL_ACTIONABLE_RUN_STATUSES`, `REDISPATCHABLE_STATUSES` and
@@ -92,7 +92,7 @@ outgoing transition except a declared `reopens_terminal` operator-recovery edge
 Every entry into execution is capacity-admitted against the pipeline's
 `max_concurrent_runs`: the executor's `_check_capacity` on a queued claim, the
 HITL claim route's `evaluate_gate_claim_admission` on a gate claim
-(`awaiting_human` -> `claimed`), and — FAR-2705 — the capacity predicate inside
+(`awaiting_human` -> `claimed`), and - FAR-2705 - the capacity predicate inside
 the RESUME claim UPDATE (`claim_resume_run_async`). A resume refused at cap
 matches no row, so the run keeps its committed decision in
 `awaiting_human`/`hitl_parked` and `dispatcher_reconcile` re-dispatches the
@@ -101,7 +101,7 @@ resume once a slot frees (a committed human decision is queued, never failed).
 The table is pinned by `backend/tests/unit/core/test_run_lifecycle.py` (frozen
 literal snapshots of every documented projection, the parsed `ck_runs_status`
 constraint asserted equal to the vocabulary, and the proof that a seventh
-non-terminal status — or a projection that drops one — fails the pins) and
+non-terminal status - or a projection that drops one - fails the pins) and
 exercised against the real functions by the Hypothesis state machine in
 `backend/tests/integration/test_run_lifecycle_stateful.py` (its own isolated
 database, non-superuser RLS, real capacity admission and the real

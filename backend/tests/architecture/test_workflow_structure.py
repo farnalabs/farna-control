@@ -975,145 +975,219 @@ def test_landing_integrity_polls_mergeability_between_verdict_and_merge() -> Non
     assert not violations, "merge-queue.yml can fail to land a mergeable PR on GitHub's asynchronous mergeability recompute (FAR-2943):\n" + "\n".join(violations)
 
 
-# --- FAR-2915: a failed train is attributed to the PRs that broke it ---------
+# --- FAR-2949: a batch of four, repaired in place on failure -----------------
 #
-# Every admitted PR used to be labelled `merge-queue-failed` (a one-hour
-# admission cool-down) on any validation failure, so one bad pair froze the
-# whole batch, innocent PRs included. 2026-11-29: PR #3707 removed
-# `_require_library_collection_flag` from `library.py` while PR #3704 added calls
-# to it - each green alone, composed they fail mypy with `src/farna/api/routes/
-# library.py:3642: error: Name ... is not defined`. The triage now parses the
-# failing job logs for file locations, intersects them with each admitted PR's
-# changed files, and holds only the PRs it can implicate - falling back to the
-# whole admitted batch, and saying so, when nothing can be attributed.
+# A run admits up to TRAIN_BATCH_SIZE (default 4) eligible PRs. A failed batch is
+# repaired, not re-selected: the triage parses the failing log for file paths,
+# implicates the admitted PRs that touch them (or the whole batch when none
+# match), posts one durable comment per implicated PR and dispatches the Branch
+# Fixer at the SAME batch so the fix is pushed onto the PR branches. No hold
+# label is applied on a first failure; it is recorded with a retry marker. Only a
+# SECOND failure of the same batch halves it: the newer half is marked
+# `<!-- merge-train-halve -->`, which admission treats as a one-hour deferral so
+# a permanently incompatible pair cannot stall the queue.
 
 TRIAGE_FAILURE_STEP_NAME = "Triage build/validation failure"
-ATTRIBUTION_HELPER = ".github/scripts/merge_train_attribute.py"
+FAILURE_FILES_HELPER = ".github/scripts/merge_train_failure_files.py"
 
 
-def test_failed_train_triage_attributes_the_label_but_never_silently() -> None:
-    """The triage must narrow what it labels from evidence, not from a guess.
+def test_merge_train_admits_a_batch_of_four_by_default() -> None:
+    """Admission is one named knob (`TRAIN_BATCH_SIZE`, default 4), not three."""
+    source = _code(MERGE_TRAIN_ADMIT_PY.read_text(encoding="utf-8"))
+    workflow_raw = MERGE_QUEUE_YML.read_text(encoding="utf-8")
+    violations: list[str] = []
+    if "DEFAULT_BATCH_SIZE = 4" not in source:
+        violations.append("  merge_train_admit.py: the default batch size is not 4")
+    if '"TRAIN_BATCH_SIZE"' not in source:
+        violations.append("  merge_train_admit.py: does not read the TRAIN_BATCH_SIZE repository variable")
+    if "eligible[:batch_size]" not in source:
+        violations.append("  merge_train_admit.py: does not admit the oldest `batch_size` eligible PRs")
+    for field in ('"admitted": admitted', '"waiting"', '"skipped": skipped', '"eligible_count"', '"deferred_count"', '"batch_size": batch_size'):
+        if field not in source:
+            violations.append(f"  merge_train_admit.py: the manifest no longer exposes {field}")
+    if "vars.TRAIN_BATCH_SIZE" not in workflow_raw:
+        violations.append("  merge-queue.yml: the admit job does not pass the TRAIN_BATCH_SIZE variable")
+    for knob in ("--target", "--max", "--window-minutes"):
+        if knob in source:
+            violations.append(f"  merge_train_admit.py: sizing grew a second knob ({knob}); TRAIN_BATCH_SIZE is the only one")
+    assert not violations, "the merge train is no longer a batch of four (FAR-2949):\n" + "\n".join(violations)
 
-    Attribution is best effort and must never be the thing that loses the
-    signal: the default target set is the whole admitted batch, the helper is
-    invoked (and its absence tolerated), the PR file lists are fetched, and the
-    Branch Fixer dispatch carries the ATTRIBUTED set so it repairs what is at
-    fault. When attribution finds nothing the fallback labels everything.
+
+def test_failed_train_triage_repairs_the_batch_instead_of_reselecting() -> None:
+    """A failed batch is repaired in place: no hold, same batch, fixer dispatched.
+
+    The triage parses the failing log, implicates the admitted PRs whose changed
+    files intersect the named paths (or the whole batch when the intersection is
+    empty), posts the failing jobs + run URL per implicated PR, and dispatches the
+    Branch Fixer with both the batch and the implicated set.
     """
     steps = _merge_job_steps()
     triage = _merge_step_named(steps, TRIAGE_FAILURE_STEP_NAME)
     run = triage.get("run") or ""
+    condition = triage.get("if") or ""
     violations: list[str] = []
-    if ATTRIBUTION_HELPER not in run:
-        violations.append(f"  {TRIAGE_FAILURE_STEP_NAME!r}: does not invoke {ATTRIBUTION_HELPER} - the failure is not attributed from evidence")
-    if "pulls/$NUM/files" not in run:
-        violations.append(f"  {TRIAGE_FAILURE_STEP_NAME!r}: does not fetch each admitted PR's changed files - attribution has nothing to intersect with")
-    if 'ATTR_MODE="fallback"' not in run:
-        violations.append(f"  {TRIAGE_FAILURE_STEP_NAME!r}: does not default to the fallback mode (labelling the whole admitted batch)")
-    if 'TARGETS="$ADMITTED"' not in run:
-        violations.append(f"  {TRIAGE_FAILURE_STEP_NAME!r}: does not default TARGETS to the whole admitted batch - a failed attribution would label nothing")
-    if "for NUM in $TARGETS; do" not in run:
-        violations.append(f"  {TRIAGE_FAILURE_STEP_NAME!r}: does not label the target set (it must iterate TARGETS, not ADMITTED directly)")
-    if "for NUM in $ADMITTED; do" not in run:
-        violations.append(f"  {TRIAGE_FAILURE_STEP_NAME!r}: does not iterate the admitted set at all - the fallback and the per-PR file fetch are gone")
-    if '--arg merged_prs "$TARGETS"' not in run:
-        violations.append(f"  {TRIAGE_FAILURE_STEP_NAME!r}: the Branch Fixer dispatch does not carry the attributed set (it must pass TARGETS as mergedPrs)")
+    if "needs.build.result" not in condition or "needs.validate.result" not in condition:
+        violations.append(f"  {TRIAGE_FAILURE_STEP_NAME!r}: no longer triggers on a failed build/validate ({condition!r})")
+    if 'for NUM in "${ADMITTED_ARR[@]}"; do' not in run:
+        violations.append(f"  {TRIAGE_FAILURE_STEP_NAME!r}: does not iterate the admitted batch")
+    if FAILURE_FILES_HELPER not in run:
+        violations.append(f"  {TRIAGE_FAILURE_STEP_NAME!r}: does not parse the failing log with {FAILURE_FILES_HELPER}")
+    if 'gh api --paginate "repos/$REPO/pulls/$NUM/files' not in run:
+        violations.append(f"  {TRIAGE_FAILURE_STEP_NAME!r}: does not read each admitted PR's changed files to implicate it")
+    if "IMPLICATED=" not in run or 'IMPLICATED="$ADMITTED"' not in run:
+        violations.append(f"  {TRIAGE_FAILURE_STEP_NAME!r}: does not fall back to the whole batch when no PR touches a named file")
+    if 'gh pr comment "$NUM"' not in run:
+        violations.append(f"  {TRIAGE_FAILURE_STEP_NAME!r}: does not post a durable comment on the implicated PR(s)")
+    if "FAILING" not in run or "/actions/runs/" not in run:
+        violations.append(f"  {TRIAGE_FAILURE_STEP_NAME!r}: the PR comment does not carry the failing job names and the run URL")
+    if "merge-queue-failed" in _code(run):
+        violations.append(f"  {TRIAGE_FAILURE_STEP_NAME!r}: applies the merge-queue-failed hold label on a failed batch - a first failure must repair, not hold")
+    if '--arg merged_prs "$ADMITTED"' not in run:
+        violations.append(f"  {TRIAGE_FAILURE_STEP_NAME!r}: the Branch Fixer dispatch does not carry the batch")
+    if '--arg implicated_prs "$IMPLICATED"' not in run or "implicatedPrs:" not in run:
+        violations.append(f"  {TRIAGE_FAILURE_STEP_NAME!r}: the Branch Fixer dispatch does not carry the implicated set")
     if "mergedPrs:" not in run or "failureDescription:" not in run or "runUrl:" not in run:
         violations.append(f"  {TRIAGE_FAILURE_STEP_NAME!r}: the dispatch payload lost a field the receiving pipeline expects (mergedPrs / failureDescription / runUrl)")
+    assert not violations, "merge-queue.yml does not repair a failed batch in place (FAR-2949):\n" + "\n".join(violations)
+
+
+def test_failed_train_triage_halves_on_the_second_failure() -> None:
+    """A second failure of the same batch halves it instead of looping forever.
+
+    The first failure records `merge-train-retry:1`. When every admitted PR
+    already carries it, the triage writes `merge-train-retry:2`, marks the newer
+    half with `merge-train-halve` (a one-hour deferral admission honours) and sets
+    a `halved` step output. No hold label is applied either way.
+    """
+    steps = _merge_job_steps()
+    triage = _merge_step_named(steps, TRIAGE_FAILURE_STEP_NAME)
+    run = triage.get("run") or ""
+    # The marker literals live in the step env and are referenced by name in the
+    # run block, so pin the whole step text, not just the shell body.
+    step_text = run + "\n" + "\n".join(str(value) for value in (triage.get("env") or {}).values())
+    violations: list[str] = []
+    if "merge-train-retry:1" not in step_text:
+        violations.append(f"  {TRIAGE_FAILURE_STEP_NAME!r}: does not record the first retry with the merge-train-retry:1 marker")
+    if "merge-train-retry:2" not in step_text:
+        violations.append(f"  {TRIAGE_FAILURE_STEP_NAME!r}: does not record the second retry with the merge-train-retry:2 marker")
+    if "merge-train-halve" not in step_text:
+        violations.append(f"  {TRIAGE_FAILURE_STEP_NAME!r}: does not write the merge-train-halve marker")
+    if 'RETRIED" -ge' not in run:
+        violations.append(f"  {TRIAGE_FAILURE_STEP_NAME!r}: does not key the halve on the admitted PRs already carrying retry:1")
+    if "halved=" not in run:
+        violations.append(f"  {TRIAGE_FAILURE_STEP_NAME!r}: does not set a halved step output")
+    assert not violations, "merge-queue.yml cannot halve a batch that failed twice (FAR-2949):\n" + "\n".join(violations)
+
+
+# --- No-change PRs: close as landed, never livelock -------------------------
+#
+# A squash that produces no diff means the PR's content is already on main. The
+# build records it in `no_changes_prs` (a list of ints, NOT `excluded_prs` -
+# nothing is wrong with the PR). Before this guard the build silently `continue`d,
+# leaving the PR open with no label, so every run re-admitted it and the train
+# livelocked (PR #3851, run 46595546277). The merge job must close it as landed,
+# never apply the hold label, count it as progress for the self-chain, and fail
+# closed when a successful build produced no branch for an unknown reason.
+
+NO_CHANGES_STEP_NAME = "Close admitted PRs that have no changes to merge"
+
+
+def test_no_change_pr_is_closed_as_landed_not_livelocked() -> None:
+    """A no-diff PR is closed as landed, never silently skipped.
+
+    A squash that produces no diff means the PR's content is already on main.
+    Silently skipping it left the PR open with no label, so every run re-admitted
+    it and the train livelocked (PR #3851, run 46595546277). The step must close
+    it as already-landed (never applying the merge-queue-failed hold label,
+    because nothing is wrong with it), record the count in the step summary, and
+    fail closed when a successful build produced no branch for an unknown reason.
+    A no-change close also counts as progress for the existing self-chain.
+    """
+    steps = _merge_job_steps()
+    step = _merge_step_named(steps, NO_CHANGES_STEP_NAME)
+    run = step.get("run") or ""
+    condition = step.get("if") or ""
+    violations: list[str] = []
+
+    if step.get("id") != "no_changes":
+        violations.append(f"  {NO_CHANGES_STEP_NAME!r}: id is {step.get('id')!r}, expected 'no_changes'")
+    if "needs.build.result == 'success'" not in condition:
+        violations.append(f"  {NO_CHANGES_STEP_NAME!r}: `if:` does not require a successful build ({condition!r})")
+    if "needs.build.outputs.should_validate != 'true'" not in condition:
+        violations.append(f"  {NO_CHANGES_STEP_NAME!r}: `if:` does not restrict to the no-branch path (should_validate != 'true') ({condition!r})")
+
+    # It must run BEFORE the exclusion triage: a no-change PR is closed as
+    # landed, separately from a genuine exclusion.
+    no_changes_index = _merge_step_index(steps, NO_CHANGES_STEP_NAME)
+    exclusion_index = _merge_step_index(steps, "Triage excluded PRs (migration collisions / conflicts)")
+    if no_changes_index > exclusion_index:
+        violations.append(f"  {NO_CHANGES_STEP_NAME!r}: runs after the exclusion triage — a no-change PR must be closed before, and separately from, genuine exclusions")
+
+    if "no_changes_prs" not in run:
+        violations.append(f"  {NO_CHANGES_STEP_NAME!r}: does not read `no_changes_prs` from train-state")
+    if 'gh pr comment "$NUM"' not in run:
+        violations.append(f"  {NO_CHANGES_STEP_NAME!r}: does not comment on the no-change PR")
+    if "/actions/runs/" not in run:
+        violations.append(f"  {NO_CHANGES_STEP_NAME!r}: the PR comment does not name the train run URL")
+    if 'gh pr close "$NUM" --delete-branch=false' not in run:
+        violations.append(f"  {NO_CHANGES_STEP_NAME!r}: does not close the PR with `gh pr close --delete-branch=false`")
+    if "merge-queue-failed" in _code(run):
+        violations.append(f"  {NO_CHANGES_STEP_NAME!r}: applies the merge-queue-failed hold label — a no-change PR is not an exclusion and must never be held")
     if "GITHUB_STEP_SUMMARY" not in run:
-        violations.append(f"  {TRIAGE_FAILURE_STEP_NAME!r}: does not summarise which attribution branch it took")
-    if 'if [ -f "$ATTR_HELPER" ]' not in run:
-        violations.append(f"  {TRIAGE_FAILURE_STEP_NAME!r}: does not tolerate a missing helper - attribution must never fail the pass")
-    assert not violations, "merge-queue.yml mis-attributes a failed train (FAR-2915):\n" + "\n".join(violations)
+        violations.append(f"  {NO_CHANGES_STEP_NAME!r}: does not write the count / outcome to $GITHUB_STEP_SUMMARY")
+    if "already-landed" not in run:
+        violations.append(f"  {NO_CHANGES_STEP_NAME!r}: the summary/comment does not say plainly the PR was closed as already-landed")
+
+    # Fail-closed arm: a successful build that produced no branch for an unknown
+    # reason must FAIL, not end green. A genuine exclusion (excluded_prs) is the
+    # one legitimate no-branch outcome and must not trip it.
+    if "::error::" not in run:
+        violations.append(f"  {NO_CHANGES_STEP_NAME!r}: has no ::error:: for the unknown-no-branch case")
+    fail_closed_arm = run.split("no_changes_prs", 1)[-1]
+    if "excluded_prs" not in fail_closed_arm:
+        violations.append(f"  {NO_CHANGES_STEP_NAME!r}: the fail-closed arm does not distinguish a genuine exclusion (excluded_prs) from an unknown no-branch build")
+    if "exit 1" not in run:
+        violations.append(f"  {NO_CHANGES_STEP_NAME!r}: the fail-closed arm does not exit 1")
+
+    # Chaining: the ONE existing chain step counts a no-change close as progress.
+    chain_steps = [s for s in steps if "merge-queue-chain" in (s.get("run") or "")]
+    assert chain_steps, "merge-queue.yml: no step dispatches merge-queue-chain - a made-progress run will not chain"
+    if len(chain_steps) != 1:
+        violations.append(f"  expected exactly ONE chain-dispatch step, found {len(chain_steps)} — reuse the existing step, do not add a second chain")
+    for chain in chain_steps:
+        chain_condition = chain.get("if") or ""
+        if "steps.no_changes.outputs.closed_count" not in chain_condition:
+            violations.append(f"  {chain.get('name')!r}: the chain does not count a no-change close as progress ({chain_condition!r})")
+        if "needs.admit.outputs.deferred != '0'" not in chain_condition:
+            violations.append(f"  {chain.get('name')!r}: the chain does not require a deferred PR to be waiting ({chain_condition!r})")
+
+    assert not violations, "merge-queue.yml livelocks on a PR whose content is already on main (PR #3851):\n" + "\n".join(violations)
 
 
-def test_failed_train_triage_never_penalises_a_batch_for_a_main_failure() -> None:
-    """A failure no admitted PR touches belongs to main, not the batch (FAR-2943).
+def test_merge_queue_chains_the_next_batch_run() -> None:
+    """A landed batch with another eligible PR waiting chains the next run.
 
-    On 2026-11-30 ``main`` was red, so every train failed and each failure applied
-    ``merge-queue-failed`` to the WHOLE admitted batch - including the PRs that
-    fix main - until the queue deadlocked on its own cool-down labels. The helper
-    now reports ``main-red`` when failure paths parse but none belongs to an
-    admitted PR. The step must then label nobody, comment on nobody and dispatch
-    no Branch Fixer, while still failing loudly; it must NOT collapse that case
-    into the parse-empty ``unattributed`` fallback (a failure we cannot locate
-    must not be assumed to be main's).
+    Throughput is recovered by chaining: when the run landed at least one PR and
+    `deferred_count > 0`, it dispatches the next `merge-queue-chain` run
+    immediately. The dispatch is gated on a successful landing so a failing run
+    never spins the chain.
     """
     steps = _merge_job_steps()
-    triage = _merge_step_named(steps, TRIAGE_FAILURE_STEP_NAME)
-    run = triage.get("run") or ""
-    label_loop = "for NUM in $TARGETS; do"
+    chain_steps = [step for step in steps if "merge-queue-chain" in (step.get("run") or "")]
+    assert chain_steps, "merge-queue.yml: no step dispatches merge-queue-chain - a landed PR with more approved PRs waiting will not chain"
     violations: list[str] = []
-    if 'ATTR_MODE="main-red"' not in run:
-        violations.append(f"  {TRIAGE_FAILURE_STEP_NAME!r}: does not recognise the main-red outcome the helper reports")
-    if 'ATTR_MODE="unattributed"' not in run:
-        violations.append(f"  {TRIAGE_FAILURE_STEP_NAME!r}: collapses the parse-empty case (unattributed) - it must stay distinct from main-red")
-    if 'TARGETS=""' not in run:
-        violations.append(f"  {TRIAGE_FAILURE_STEP_NAME!r}: never clears TARGETS, so a main-red failure would label the whole batch")
-    if label_loop not in run:
-        violations.append(f"  {TRIAGE_FAILURE_STEP_NAME!r}: the label loop no longer iterates TARGETS")
-    if "::error::The composed train failed in code no admitted PR touches" not in run:
-        violations.append(f"  {TRIAGE_FAILURE_STEP_NAME!r}: a main-red failure is not announced with an ::error::")
-    if 'if [ -n "$DISPATCH_URL" ]; then' not in run:
-        violations.append(f"  {TRIAGE_FAILURE_STEP_NAME!r}: the Branch Fixer dispatch guard moved; update this test deliberately")
-    if "issues/$NUM/labels" not in run:
-        violations.append(f"  {TRIAGE_FAILURE_STEP_NAME!r}: the merge-queue-failed label application is gone")
-
-    if not violations:
-        main_red = run.index('ATTR_MODE="main-red"')
-        cleared = run.index('TARGETS=""')
-        label_loop_index = run.index(label_loop)
-        label_api_index = run.index("issues/$NUM/labels")
-        dispatch_index = run.index('if [ -n "$DISPATCH_URL" ]; then')
-        if not main_red < cleared < label_loop_index:
-            violations.append(f"  {TRIAGE_FAILURE_STEP_NAME!r}: main-red does not clear TARGETS before the label loop - an empty target set is what stops the whole batch being labelled")
-        if label_api_index < label_loop_index:
-            violations.append(f"  {TRIAGE_FAILURE_STEP_NAME!r}: the merge-queue-failed label is applied outside the TARGETS loop")
-        main_red_guard_start = run.rfind('if [ "$ATTR_MODE" = "main-red" ]; then', 0, dispatch_index)
-        if main_red_guard_start == -1:
-            violations.append(f"  {TRIAGE_FAILURE_STEP_NAME!r}: the Branch Fixer dispatch is not preceded by a main-red guard")
-        elif "exit 1" not in run[main_red_guard_start:dispatch_index]:
-            violations.append(f"  {TRIAGE_FAILURE_STEP_NAME!r}: the main-red guard does not fail the step before the dispatch, so the fixer could still be asked to fix main's failure on a batch branch")
-        if '--arg merged_prs "$TARGETS"' not in run:
-            violations.append(f"  {TRIAGE_FAILURE_STEP_NAME!r}: the dispatch payload no longer passes the target set")
-
-    assert not violations, "merge-queue.yml penalises a batch for a failure that belongs to main (FAR-2943):\n" + "\n".join(violations)
-
-
-def test_failed_train_triage_never_infers_main_red_from_incomplete_evidence() -> None:
-    """A missing PR file list must not be read as "the failure belongs to main".
-
-    The triage writes an empty file list for a PR whose ``pulls/<n>/files``
-    fetch failed. Treating that as ``main-red`` would blame nobody, dispatch no
-    fixer and fail the job - the opposite of the safe whole-batch fallback.
-    The step must track the failed fetch and force ``unattributed`` regardless
-    of what the helper inferred from the partial map.
-    """
-    steps = _merge_job_steps()
-    triage = _merge_step_named(steps, TRIAGE_FAILURE_STEP_NAME)
-    run = triage.get("run") or ""
-    violations: list[str] = []
-    if 'FILE_FETCH_FAILED="true"' not in run:
-        violations.append(f"  {TRIAGE_FAILURE_STEP_NAME!r}: does not record a failed changed-file fetch")
-    if 'if [ "$FILE_FETCH_FAILED" = "true" ]; then' not in run:
-        violations.append(f"  {TRIAGE_FAILURE_STEP_NAME!r}: never checks the failed-fetch flag, so incomplete evidence can still reach main-red")
-    if "treating the attribution as incomplete" not in run:
-        violations.append(f"  {TRIAGE_FAILURE_STEP_NAME!r}: does not say why it fell back to the whole batch on incomplete evidence")
-    if "::warning::At least one admitted PR's changed-file fetch failed" not in run:
-        violations.append(f"  {TRIAGE_FAILURE_STEP_NAME!r}: incomplete evidence is not surfaced as a warning")
-
-    if not violations:
-        override_index = run.index('if [ "$FILE_FETCH_FAILED" = "true" ]; then')
-        helper_index = run.index('if [ -f "$ATTR_HELPER" ]')
-        override_body = run[override_index:]
-        if helper_index > override_index:
-            violations.append(f"  {TRIAGE_FAILURE_STEP_NAME!r}: the incomplete-evidence override runs before the helper, so the helper can still set main-red afterwards")
-        if 'ATTR_MODE="unattributed"' not in override_body:
-            violations.append(f"  {TRIAGE_FAILURE_STEP_NAME!r}: the incomplete-evidence override does not force unattributed")
-        if 'TARGETS="$ADMITTED"' not in override_body:
-            violations.append(f"  {TRIAGE_FAILURE_STEP_NAME!r}: the incomplete-evidence override does not restore the whole-batch target set")
-
-    assert not violations, "merge-queue.yml can infer main-red from incomplete PR evidence (FAR-2943):\n" + "\n".join(violations)
+    for step in chain_steps:
+        condition = step.get("if") or ""
+        run = step.get("run") or ""
+        if "steps.ghmerge.outputs.gh_merged_pr_nums != ''" not in condition:
+            violations.append(f"  {step.get('name')!r}: chains without requiring a landed PR ({condition!r})")
+        if "needs.admit.outputs.deferred != '0'" not in condition:
+            violations.append(f"  {step.get('name')!r}: chains without checking that an eligible PR is deferred ({condition!r})")
+        if "dispatches" not in run:
+            violations.append(f"  {step.get('name')!r}: does not POST to the repository dispatches API")
+        if "ready_at" not in run:
+            violations.append(f"  {step.get('name')!r}: does not carry the ready_at payload field the event gate reads")
+    assert not violations, "merge-queue.yml cannot chain the next merge-train batch run (FAR-2949):\n" + "\n".join(violations)
 
 
 def test_landing_integrity_tree_proof_certifies_the_landed_tree() -> None:
@@ -3031,9 +3105,55 @@ def test_merge_validate_runs_the_e2e_route_coverage_gate() -> None:
     provenance comments claimed it still ran. This pin fails if the script
     leaves every workflow OR its owning job is statically disabled, so it
     cannot be silently re-orphaned again. The merge train owns it (the fast PR
-    tier is deliberately slimmed to ESLint/vue-tsc), so it is pinned here.
+    tier is deliberately slimmed to ESLint, vue-tsc and the two cheap ratchet
+    guards), so it is pinned here.
     """
     workflow = _load_yaml(VALIDATE_YML)
     command = "check_e2e_route_coverage.py"
     hits = _enabled_jobs_running(workflow, command)
     assert hits, f"merge-validate.yml: no enabled job runs the FAR-637 e2e route-coverage gate ({command!r}); it would have no gate at all"
+
+
+def test_frontend_lint_runs_the_frontend_ratchet_guards() -> None:
+    """The two cheap ratchet guards run on every frontend-touching PR.
+
+    The complexity budget and the design-system baseline are pure-JS file scans
+    in ``frontend/src/__tests__`` that finish in seconds, so the fast PR tier can
+    afford them. They must run in ``frontend-lint``: a frontend PR could
+    otherwise grow a budgeted file or add a hand-rolled primitive and only fail
+    when the merge train validated the whole batch, costing a full train cycle
+    (merge-train run 46816628155). The step must stay gated on a frontend change
+    - it must not run (and install dependencies) on backend-only PRs, and it
+    must not be dropped for frontend ones - and it must run after the
+    dependency install so the specs can resolve their imports.
+    """
+    jobs = _load_yaml(CI_YML).get("jobs") or {}
+    job = jobs.get("frontend-lint")
+    assert isinstance(job, dict), "ci.yml: `frontend-lint` job missing - the frontend ratchet guards have no PR-tier home"
+    steps = [step for step in (job.get("steps") or []) if isinstance(step, dict)]
+    guard_name = "Frontend architecture guards (complexity budget + design system)"
+    guard_steps = [step for step in steps if step.get("name") == guard_name]
+    violations: list[str] = []
+    if len(guard_steps) != 1:
+        violations.append(f"  frontend-lint: expected exactly one {guard_name!r} step, found {len(guard_steps)} - the ratchet guards moved; update this test deliberately")
+    else:
+        step = guard_steps[0]
+        run = str(step.get("run") or "")
+        for spec in (
+            "src/__tests__/complexity-budget.spec.ts",
+            "src/__tests__/design-system-guard.spec.ts",
+        ):
+            if spec not in run:
+                violations.append(f"  frontend-lint: the ratchet guard step does not run {spec}")
+        if "vitest run" not in run:
+            violations.append("  frontend-lint: the ratchet guard step does not run them with `vitest run`")
+        condition = str(step.get("if") or "")
+        if "needs.changes.outputs.frontend == 'true'" not in condition:
+            violations.append(f"  frontend-lint: the ratchet guard step is not gated on a frontend change (`if:` = {condition!r})")
+        install_index = next((index for index, candidate in enumerate(steps) if "pnpm install" in str(candidate.get("run") or "")), None)
+        guard_index = steps.index(step)
+        if install_index is None:
+            violations.append("  frontend-lint: no `pnpm install` step - the ratchet guards cannot resolve their imports")
+        elif guard_index < install_index:
+            violations.append("  frontend-lint: the ratchet guard step runs before the dependency install")
+    assert not violations, "ci.yml no longer runs the frontend ratchet guards on every frontend PR:\n" + "\n".join(violations)

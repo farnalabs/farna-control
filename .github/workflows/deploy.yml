@@ -578,25 +578,17 @@ jobs:
           pnpm run type-check
           pnpm run test:unit
           pnpm run build
-          # pnpm audit hits the public npm registry; a transient network error
-          # (connection reset / timeout — observed as npm error 23) must not block
-          # a deploy. Retry a few times, but still fail the gate on a genuine
-          # critical advisory.
-          AUDIT_OK=""
-          attempt=0
-          until [ "$attempt" -ge 3 ]; do
-            attempt=$((attempt + 1))
-            if pnpm audit --audit-level=critical; then
-              AUDIT_OK=1
-              break
-            fi
-            echo "pnpm audit attempt $attempt failed (likely transient registry network error); retrying in 15s..." >&2
-            sleep 15
-          done
-          if [ -z "$AUDIT_OK" ]; then
-            echo "::error::pnpm audit failed after 3 attempts"
-            exit 1
-          fi
+          # pnpm audit has three distinct outcomes and the classifier in
+          # scripts/run_pnpm_audit.py keeps them apart (unit-tested, stdlib only):
+          #   1. a genuine critical advisory -> fail fast with its details
+          #      (exit 1, no retry);
+          #   2. a transport failure reaching the npm registry (connection reset /
+          #      timeout / HTTP 429/502/503/504) -> retry with exponential backoff
+          #      and jitter, then fail closed with a registry-outage message
+          #      (exit 2);
+          #   3. any other audit failure -> fail closed as unrecognised (exit 3).
+          # The gate stays fail-closed: any non-zero exit fails the deploy.
+          python3 "$GITHUB_WORKSPACE/scripts/run_pnpm_audit.py"
 
   integration-tests:
     name: "Pre-deploy: Integration tests shard ${{ matrix.shard }}/10"
