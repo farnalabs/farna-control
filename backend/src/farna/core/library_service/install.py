@@ -217,6 +217,36 @@ def copy_template_edge_fields(edge: dict[str, Any]) -> dict[str, Any]:
     return {key: copy.deepcopy(value) for key, value in edge.items() if key in TEMPLATE_GRAPH_EDGE_FIELDS}
 
 
+#: Router-rule / HITL-config keys whose value is a node id.
+_ROUTER_REFERENCE_KEYS: tuple[str, ...] = ("target", "target_port")
+_HITL_REFERENCE_KEYS: tuple[str, ...] = ("reject_target", "correction_target")
+
+
+def _remap_reference_keys(config: dict[str, Any], keys: tuple[str, ...], node_id_map: dict[str, str]) -> None:
+    """Remap the node-id references held under *keys* of *config*, in place.
+
+    A value that is not a known template node id is left unchanged.
+    """
+    for key in keys:
+        reference = config.get(key)
+        if isinstance(reference, str) and reference in node_id_map:
+            config[key] = node_id_map[reference]
+
+
+def _remap_router_rule_references(router_config: dict[str, Any], node_id_map: dict[str, str]) -> None:
+    """Remap every Router rule's ``target``/``target_port`` in place.
+
+    A non-list ``rules`` block or a non-dict rule is left untouched rather than
+    guessed at.
+    """
+    rules = router_config.get("rules")
+    if not isinstance(rules, list):
+        return
+    for rule in rules:
+        if isinstance(rule, dict):
+            _remap_reference_keys(rule, _ROUTER_REFERENCE_KEYS, node_id_map)
+
+
 def remap_template_node_references(node: dict[str, Any], node_id_map: dict[str, str]) -> None:
     """Remap node-id references inside a copied node's Router/HITL config.
 
@@ -234,21 +264,10 @@ def remap_template_node_references(node: dict[str, Any], node_id_map: dict[str, 
     """
     router_config = node.get("router_config")
     if isinstance(router_config, dict):
-        rules = router_config.get("rules")
-        if isinstance(rules, list):
-            for rule in rules:
-                if not isinstance(rule, dict):
-                    continue
-                for key in ("target", "target_port"):
-                    reference = rule.get(key)
-                    if isinstance(reference, str) and reference in node_id_map:
-                        rule[key] = node_id_map[reference]
+        _remap_router_rule_references(router_config, node_id_map)
     hitl_config = node.get("hitl_config")
     if isinstance(hitl_config, dict):
-        for key in ("reject_target", "correction_target"):
-            reference = hitl_config.get(key)
-            if isinstance(reference, str) and reference in node_id_map:
-                hitl_config[key] = node_id_map[reference]
+        _remap_reference_keys(hitl_config, _HITL_REFERENCE_KEYS, node_id_map)
 
 
 def template_declares_triggers(content: dict[str, Any]) -> bool:
@@ -2192,6 +2211,50 @@ async def install_collection(
     )
 
 
+async def _resolve_install_primitive(session: AsyncSession, org_id: uuid.UUID, primitive_id: uuid.UUID) -> tuple[LibraryPrimitive, list[LibraryPrimitive]]:
+    """Resolve and validate the primitive, returning the pins used to build it."""
+    primitive = await _resolve_visible_primitive(session, org_id, primitive_id)
+    if primitive is None:
+        raise CollectionInstallError(f"Library primitive {primitive_id} not found")
+    if primitive.primitive_type not in _INSTALLABLE_PRIMITIVE_TYPES:
+        accepted = ", ".join(_INSTALLABLE_PRIMITIVE_TYPES)
+        raise CollectionInstallError(f"Library primitive '{primitive.name}' has type '{primitive.primitive_type}', which cannot be installed as a pipeline. Accepted types: {accepted}")
+    if primitive.primitive_type == "library_collection" and primitive.status != "published":
+        raise CollectionNotPublishedError(f"Collection '{primitive.name}' must be published before installing (current status: {primitive.status})")
+    pins = await _resolve_manifest_pins(session, org_id, primitive) if primitive.primitive_type == "library_collection" else [primitive]
+    return primitive, pins
+
+
+async def _build_install_bundle(
+    session: AsyncSession,
+    org_id: uuid.UUID,
+    primitive: LibraryPrimitive,
+    resolved_pins: list[LibraryPrimitive],
+) -> dict[str, Any]:
+    """Build the install bundle for an installable primitive."""
+    if primitive.primitive_type == "library_collection":
+        bundle = _build_bundle_from_pins(resolved_pins)
+        # The collection's own content may declare triggers in addition to its pins.
+        bundle["triggers"] = [
+            *collect_trigger_declarations(primitive.content_json or {}, owner=primitive.name),
+            *bundle["triggers"],
+        ]
+        return bundle
+    if primitive.primitive_type == "pipeline_template":
+        return _build_bundle_from_pins([primitive])
+    return await _build_bundle_from_legacy_workflow(session, org_id, primitive)
+
+
+async def _check_existing_install(session: AsyncSession, org_id: uuid.UUID, primitive: LibraryPrimitive) -> LibraryItemInstallResult | None:
+    """Return the idempotent result or raise for a different installed version."""
+    existing = await _find_live_install_for_slug(session, org_id, primitive)
+    if existing is None:
+        return None
+    if existing.collection_version == primitive.version:
+        return LibraryItemInstallResult(install=existing, already_installed=True, primitive_type=primitive.primitive_type)
+    raise CollectionInstallError(f"'{primitive.name}' version {existing.collection_version or 'unknown'} is already installed; use the collection upgrade flow to install version {primitive.version}")
+
+
 async def install_library_item(
     session: AsyncSession,
     org_id: uuid.UUID,
@@ -2236,23 +2299,11 @@ async def install_library_item(
     kept, and its readiness report names each unbound tier.
     """
     # Resolve the primitive with the shared resolver: org-scoped DB row first,
-    # then the visible-everywhere built-in registry (ADR 032 §4).
-    primitive = await _resolve_visible_primitive(session, org_id, primitive_id)
-    if primitive is None:
-        raise CollectionInstallError(f"Library primitive {primitive_id} not found")
-    if primitive.primitive_type not in _INSTALLABLE_PRIMITIVE_TYPES:
-        accepted = ", ".join(_INSTALLABLE_PRIMITIVE_TYPES)
-        raise CollectionInstallError(f"Library primitive '{primitive.name}' has type '{primitive.primitive_type}', which cannot be installed as a pipeline. Accepted types: {accepted}")
-    if primitive.primitive_type == "library_collection" and primitive.status != "published":
-        raise CollectionNotPublishedError(f"Collection '{primitive.name}' must be published before installing (current status: {primitive.status})")
-
-    # A collection is judged on its resolved pins (a nested
-    # ``pipeline_template``/``workflow`` pin is where its triggers/agents/schemas
-    # live), so they are resolved here and reused below rather than twice.
-    if primitive.primitive_type == "library_collection":
-        resolved_pins = await _resolve_manifest_pins(session, org_id, primitive)
-    else:
-        resolved_pins = [primitive]
+    # then the visible-everywhere built-in registry (ADR 032 §4). A collection
+    # is judged on its resolved pins (a nested ``pipeline_template``/``workflow``
+    # pin is where its triggers/agents/schemas live), so they are resolved here
+    # and reused below rather than twice.
+    primitive, resolved_pins = await _resolve_install_primitive(session, org_id, primitive_id)
 
     # Key the idempotency/different-version check on the item's slug lineage,
     # not just this version's row id: a distinct version of the same primitive
@@ -2262,20 +2313,11 @@ async def install_library_item(
     # resolving the item's content (which may no longer resolve), and creates
     # nothing. The lineage lookup reads the slug's rows directly, so it does
     # not depend on ``_persist_collection_row`` having run first.
-    existing = await _find_live_install_for_slug(session, org_id, primitive)
-    if existing is not None:
-        if existing.collection_version == primitive.version:
-            return LibraryItemInstallResult(install=existing, already_installed=True, primitive_type=primitive.primitive_type)
-        raise CollectionInstallError(f"'{primitive.name}' version {existing.collection_version or 'unknown'} is already installed; use the collection upgrade flow to install version {primitive.version}")
+    already_installed = await _check_existing_install(session, org_id, primitive)
+    if already_installed is not None:
+        return already_installed
 
-    if primitive.primitive_type == "library_collection":
-        bundle = _build_bundle_from_pins(resolved_pins)
-        # The collection's own content may declare triggers in addition to its pins.
-        bundle["triggers"] = [*collect_trigger_declarations(primitive.content_json or {}, owner=primitive.name), *bundle["triggers"]]
-    elif primitive.primitive_type == "pipeline_template":
-        bundle = _build_bundle_from_pins([primitive])
-    else:
-        bundle = await _build_bundle_from_legacy_workflow(session, org_id, primitive)
+    bundle = await _build_install_bundle(session, org_id, primitive, resolved_pins)
 
     # Validate every declared trigger BEFORE any write: an invalid declaration
     # must refuse before ``_persist_collection_row`` writes the backing row or
