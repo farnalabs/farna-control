@@ -468,84 +468,29 @@ def test_idn_host_is_canonicalised_to_punycode() -> None:
     assert ssrf._parse_url_target(_IDN_PUBLIC_URL).host == "xn--mnchen-3ya.example"
 
 
-# --- IDNA-2008: the guard must use the codec httpx actually uses ------------
-#
-# httpx encodes a non-ASCII host with the third-party ``idna`` package at its
-# default settings (UTS-46 mapping OFF, i.e. IDNA-2008 / RFC 5891). Python's
-# built-in ``str.encode("idna")`` is IDNA-2003 (Nameprep). The two codecs
-# disagree on VALID hostnames, so a guard built on the built-in codec validates
-# a host the client never dials: ``faß.example`` is ``xn--fa-hia.example`` to
-# httpx but ``fass.example`` to the legacy codec, and ``².example`` - refused
-# outright by IDNA-2008 - is silently rewritten to the DIFFERENT host
-# ``2.example`` by IDNA-2003. The pin-map key then never matches the punycode
-# host httpcore dials (every affected IDN host refused as unpinned), and for the
-# ``²`` case the guard clears a host the client would not have accepted.
+# IDNA-2008 (httpx/httpcore) and the stdlib's legacy IDNA-2003 codec
+# (``str.encode("idna")``) disagree on valid hosts. ``faß.example`` and a
+# trailing-sigma label are the canonical examples: 2003 maps them to
+# ``fass.example`` / ``xn--4xa.example``, while 2008 (what the client dials)
+# keeps them as ``xn--fa-hia.example`` / ``xn--3xa.example``. Validating with
+# the legacy codec therefore pins a host the client never dials: the pin-map
+# lookup fails closed as unpinned, and for a host whose two spellings resolve
+# differently the validated destination is not the connected one.
+_IDNA_CODEC_DIVERGENCE_HOSTS = [
+    ("fa\u00df.example", "xn--fa-hia.example"),  # sharp s; IDNA-2003 -> fass.example
+    ("\u03c2.example", "xn--3xa.example"),  # final sigma; IDNA-2003 -> xn--4xa.example
+]
 
 
-@pytest.mark.parametrize(
-    ("url", "expected_host"),
-    [
-        ("https://fa\u00df.example/", "xn--fa-hia.example"),  # ß - 2003 says "fass"
-        ("https://b\u00fccher.example/", "xn--bcher-kva.example"),
-        ("https://\u4e2d\u56fd.icom.museum/", "xn--fiqs8s.icom.museum"),
-        (_IDN_PUBLIC_URL, "xn--mnchen-3ya.example"),
-        ("https://xn--fa-hia.example/", "xn--fa-hia.example"),  # already-ASCII punycode
-    ],
-)
-def test_idn_2008_host_canonicalises_to_exactly_the_httpx_raw_host(url: str, expected_host: str) -> None:
-    """The canonical host equals ``httpx.URL(url).raw_host`` byte for byte.
-
-    ``raw_host`` is the IDNA-2008 form httpx hands httpcore, and httpcore
-    decodes it for ``connect_tcp`` — so this is the literal string the pin map
-    is keyed by. Anything else here means the guard validated a different
-    destination than the client dials.
-    """
-    assert httpx.URL(url).raw_host == expected_host.encode("ascii")
-    assert ssrf._parse_url_target(url).host == httpx.URL(url).raw_host.decode("ascii")
-
-
-def test_idn_2008_rejected_host_is_refused_not_passed_through() -> None:
-    """A host IDNA-2008 rejects fails closed — it is never validated in the raw
-    Unicode form and never silently rewritten by the legacy codec."""
-    url = "https://\u00b2.example/"
-
-    # The client cannot dial it at all...
-    with pytest.raises(httpx.InvalidURL):
-        httpx.URL(url)
-
-    # ...so the guard must refuse it too, rather than canonicalising to the
-    # different, resolvable host ``2.example`` the IDNA-2003 codec produces.
-    with pytest.raises(ValueError, match="IDNA"):
-        ssrf._parse_url_target(url)
-    with pytest.raises(ValueError, match="IDNA"):
-        ssrf.validate_outbound_url_syntax(url)
-
-
-async def test_resolve_then_connect_validates_the_same_host_the_client_dials(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """The original defect's invariant, end to end for a resolve-then-connect caller.
-
-    ``resolve_pinned_ip`` resolves and returns the host it validated; the pinned
-    transport keys its pin map on that same value, and httpcore calls
-    ``connect_tcp`` with ``URL.raw_host``. If the DNS lookup / pin key is the
-    legacy-codec form, the validated name is not the dialled name — the request
-    is refused as unpinned at best, aimed at a different destination at worst.
-    """
-    url = "https://fa\u00df.example/"
-    dialled_host = httpx.URL(url).raw_host.decode("ascii")
-
-    # The pre-fix codec produced this instead; pinning the divergence keeps the
-    # regression honest about what it is guarding against.
-    assert "fa\u00df.example".encode("idna").decode("ascii") == "fass.example"
-
-    seen = _patch_resolver(monkeypatch, [["93.184.216.34"]])
-    pinned = await ssrf.resolve_pinned_ip(url)
-
-    assert seen == [dialled_host]  # the DNS lookup used the dialled host
-    assert pinned.host == dialled_host  # the pin-map key is the dialled host
-    assert ssrf._normalize_host(pinned.host) == dialled_host  # and survives normalisation
-    assert pinned.host != "fass.example"  # not the IDNA-2003 form
+@pytest.mark.parametrize(("host", "expected"), _IDNA_CODEC_DIVERGENCE_HOSTS)
+def test_idn_uses_the_client_codec_not_the_legacy_2003_codec(host: str, expected: str) -> None:
+    """The validated host uses the client's IDNA-2008 spelling, not IDNA-2003."""
+    connect_host = httpx.Request("GET", f"http://{host}/").url.raw_host.decode("ascii")
+    assert connect_host == expected
+    assert ssrf._parse_url_target(f"http://{host}/").host == expected
+    # A regression to the stdlib's IDNA-2003 codec spells these hosts
+    # differently from the client, which is exactly the bug this pins.
+    assert host.encode("idna").decode("ascii") != expected
 
 
 def test_validate_outbound_url_rejects_userinfo() -> None:

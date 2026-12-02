@@ -124,7 +124,6 @@ from urllib.parse import urlparse
 
 import httpcore
 import httpx
-import idna
 from httpcore._backends.base import SOCKET_OPTION
 
 from farna.core import egress_metrics
@@ -603,30 +602,20 @@ def _canonicalise_idn_host(host: str) -> str:
     is stricter than a resolver (it rejects ``_``-labels and other LDH-odd
     names that resolve fine) and an ASCII host has no mapping divergence.
 
-    The encoding must be the *same* IDNA profile httpx uses, not merely an
-    "IDNA-ish" one. ``httpx._urlparse.encode_host`` ends with
-    ``idna.encode(host.lower())`` — the third-party ``idna`` package at its
-    default settings, i.e. **UTS-46 mapping disabled** and therefore IDNA-2008
-    (RFC 5891) semantics. Python's built-in ``str.encode("idna")`` codec is
-    IDNA-**2003** (Nameprep) and disagrees with it for valid hostnames:
-    ``faß.example`` is ``xn--fa-hia.example`` under 2008 but ``fass.example``
-    under 2003, and ``².example`` — rejected outright by 2008 — is silently
-    mapped to ``2.example`` by 2003. Validating one form while the client dials
-    another refuses every affected IDN host as unpinned and, worse, clears a
-    host whose 2003 form resolves somewhere the 2008 form does not.
-
-    A host the IDNA-2008 codec rejects is invalid for the client too, so it
-    fails closed here rather than being passed through raw.
+    The normalisation MUST be IDNA-2008, the profile ``httpx``/``httpcore``
+    uses. Python's stdlib ``str.encode("idna")`` is IDNA-2003, whose nameprep
+    disagrees with the client for valid hosts (``faß.example`` -> ``fass.example``
+    under 2003 but ``xn--fa-hia.example`` under 2008; ``ς.example`` ->
+    ``xn--4xa.example`` vs ``xn--3xa.example``). Encoding through httpx's own
+    URL parser - the code path that populates ``URL.raw_host`` and hence the
+    host httpcore passes to ``connect_tcp`` - guarantees the validated host and
+    the dialled host are one value rather than two codec-dependent spellings.
     """
     if host.isascii():
         return host
     try:
-        # Exactly httpx's call: IDNA-2008, UTS-46 mapping off.
-        return idna.encode(host.lower(), uts46=False).decode("ascii")
-    except UnicodeError:
-        # ``idna.IDNAError`` subclasses ``UnicodeError``; a host that cannot be
-        # represented in IDNA-2008 is unconnectable for a 2008 client, so it
-        # must be refused rather than validated in its raw Unicode form.
+        return httpx.URL(scheme="http", host=host).raw_host.decode("ascii")
+    except (httpx.InvalidURL, UnicodeError):
         raise ValueError("URL host cannot be normalised to an IDNA/punycode hostname") from None
 
 
