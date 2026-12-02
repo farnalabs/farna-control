@@ -3105,9 +3105,55 @@ def test_merge_validate_runs_the_e2e_route_coverage_gate() -> None:
     provenance comments claimed it still ran. This pin fails if the script
     leaves every workflow OR its owning job is statically disabled, so it
     cannot be silently re-orphaned again. The merge train owns it (the fast PR
-    tier is deliberately slimmed to ESLint/vue-tsc), so it is pinned here.
+    tier is deliberately slimmed to ESLint, vue-tsc and the two cheap ratchet
+    guards), so it is pinned here.
     """
     workflow = _load_yaml(VALIDATE_YML)
     command = "check_e2e_route_coverage.py"
     hits = _enabled_jobs_running(workflow, command)
     assert hits, f"merge-validate.yml: no enabled job runs the FAR-637 e2e route-coverage gate ({command!r}); it would have no gate at all"
+
+
+def test_frontend_lint_runs_the_frontend_ratchet_guards() -> None:
+    """The two cheap ratchet guards run on every frontend-touching PR.
+
+    The complexity budget and the design-system baseline are pure-JS file scans
+    in ``frontend/src/__tests__`` that finish in seconds, so the fast PR tier can
+    afford them. They must run in ``frontend-lint``: a frontend PR could
+    otherwise grow a budgeted file or add a hand-rolled primitive and only fail
+    when the merge train validated the whole batch, costing a full train cycle
+    (merge-train run 46816628155). The step must stay gated on a frontend change
+    - it must not run (and install dependencies) on backend-only PRs, and it
+    must not be dropped for frontend ones - and it must run after the
+    dependency install so the specs can resolve their imports.
+    """
+    jobs = _load_yaml(CI_YML).get("jobs") or {}
+    job = jobs.get("frontend-lint")
+    assert isinstance(job, dict), "ci.yml: `frontend-lint` job missing - the frontend ratchet guards have no PR-tier home"
+    steps = [step for step in (job.get("steps") or []) if isinstance(step, dict)]
+    guard_name = "Frontend architecture guards (complexity budget + design system)"
+    guard_steps = [step for step in steps if step.get("name") == guard_name]
+    violations: list[str] = []
+    if len(guard_steps) != 1:
+        violations.append(f"  frontend-lint: expected exactly one {guard_name!r} step, found {len(guard_steps)} - the ratchet guards moved; update this test deliberately")
+    else:
+        step = guard_steps[0]
+        run = str(step.get("run") or "")
+        for spec in (
+            "src/__tests__/complexity-budget.spec.ts",
+            "src/__tests__/design-system-guard.spec.ts",
+        ):
+            if spec not in run:
+                violations.append(f"  frontend-lint: the ratchet guard step does not run {spec}")
+        if "vitest run" not in run:
+            violations.append("  frontend-lint: the ratchet guard step does not run them with `vitest run`")
+        condition = str(step.get("if") or "")
+        if "needs.changes.outputs.frontend == 'true'" not in condition:
+            violations.append(f"  frontend-lint: the ratchet guard step is not gated on a frontend change (`if:` = {condition!r})")
+        install_index = next((index for index, candidate in enumerate(steps) if "pnpm install" in str(candidate.get("run") or "")), None)
+        guard_index = steps.index(step)
+        if install_index is None:
+            violations.append("  frontend-lint: no `pnpm install` step - the ratchet guards cannot resolve their imports")
+        elif guard_index < install_index:
+            violations.append("  frontend-lint: the ratchet guard step runs before the dependency install")
+    assert not violations, "ci.yml no longer runs the frontend ratchet guards on every frontend PR:\n" + "\n".join(violations)
