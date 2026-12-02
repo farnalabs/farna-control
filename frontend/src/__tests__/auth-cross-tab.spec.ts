@@ -173,8 +173,9 @@ describe('cross-tab auth listeners (FAR-1852)', () => {
 
     vi.stubGlobal('localStorage', undefined)
 
+    const sibling = new MockBroadcastChannel(MockBroadcastChannel.channels[0].name)
     expect(() =>
-      new MockBroadcastChannel('modulo-auth').postMessage({
+      sibling.postMessage({
         type: 'refresh',
         tabId: 'sibling',
         ts: 1,
