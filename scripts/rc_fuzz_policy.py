@@ -148,7 +148,7 @@ AUTHENTICATED = "authenticated"
 PASS_NAMES: tuple[str, ...] = (UNAUTHENTICATED, AUTHENTICATED)
 
 #: The status the API's rate limiter answers with when the caller exceeds its
-#: budget (``urn:problem:modulo:rate_limited``).
+#: budget (the rate-limited problem type).
 RATE_LIMITED = 429
 
 #: The share cap on the ``429`` allowance, in whole percent of the responses

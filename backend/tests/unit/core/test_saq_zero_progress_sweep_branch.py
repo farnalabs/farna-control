@@ -184,9 +184,16 @@ class TestSweepOrgSaqZeroProgressRuns:
 
         assert len(conn.statements) >= 2
         assert "lock_timeout" in conn.statements[0]
-        # The org set_config binds the org id (the lock bound binds the
-        # timeout value into its own set_config — both use a "val" param).
-        assert any(p.get("val") == str(org_id) for p in conn.params)
+        # The org is scoped through the shared RLS helper, so the statement is
+        # ``set_config('app.organisation_id', :oid, true)`` and its bind carries
+        # the org id as a string. Asserting against the org-scope statement (not
+        # any captured bind) keeps the test biting: drop the ``set_rls_org`` call
+        # and no statement carries ``app.organisation_id`` at all, even though
+        # the UPDATE's own ``oid`` bind still does.
+        org_scope = [(stmt, bind) for stmt, bind in zip(conn.statements, conn.params, strict=True) if "set_config('app.organisation_id'" in stmt]
+        assert len(org_scope) == 1
+        _org_scope_stmt, org_scope_bind = org_scope[0]
+        assert str(org_id) in org_scope_bind.values()
 
     async def test_counts_and_collects_terminalised_rows(self) -> None:
         """Rows returned by the UPDATE are counted and collected into the
