@@ -2481,6 +2481,13 @@ import { FOCUSABLE_SELECTOR, trapTabInElement } from '../composables/useFocusTra
 import { usePipelineRestore } from '../composables/usePipelineRestore'
 import { usePipelineVersionQuery } from '../composables/usePipelineVersionQuery'
 import {
+  coverageFromStored,
+  maxRetriesFromStored,
+  retryPolicyOptions,
+  scheduleFromStored,
+} from '../composables/pipelineRetryPolicy'
+import type { PipelineRetryPolicySource, RetryPolicy } from '../composables/pipelineRetryPolicy'
+import {
   AUTONOMY_PANEL_METRICS,
   RETRY_POLICY_PANEL_METRICS,
   SAVE_AS_DROPDOWN_METRICS,
@@ -3144,24 +3151,6 @@ const retryEventOptions = computed(() =>
   })),
 )
 
-const retryPolicyOptions = [
-  { value: 'stall', labelKey: 'views.PipelineEditorView.retry_policy_stall' },
-  { value: 'timeout', labelKey: 'views.PipelineEditorView.retry_policy_timeout' },
-  { value: 'failure', labelKey: 'views.PipelineEditorView.retry_policy_failure' },
-  { value: 'eval_failed', labelKey: 'views.PipelineEditorView.retry_policy_eval_failed' },
-]
-const retryPolicyEventValues = new Set(retryPolicyOptions.map((o) => o.value))
-
-interface RetryPolicy {
-  on?: string[]
-  max_retries?: number
-  [key: string]: unknown
-}
-
-type PipelineRetryPolicySource = {
-  retry_policy?: RetryPolicy | null
-}
-
 const retryPolicyNoRetriesWarning = computed(() => {
   const max = Number(retryPolicyMaxRetries.value) || 0
   // FAR-649: granular with ZERO events selected = retry effectively off —
@@ -3238,82 +3227,14 @@ function worstCaseText(worstCase: WorstCase): string {
   })
 }
 
-// FAR-649: coverage mode from the stored shape. An ABSENT `on` (key
-// missing or null) renders as All-errors — the runtime resolves it to all
-// retryable events. An explicit `on` list renders as granular (a stored
-// empty list is retry-effectively-off, surfaced by the zero-selected
-// warning). A malformed non-list `on` fail-closes at runtime (no retry),
-// so it renders as granular with nothing selected to surface the warning.
-function _coverageFromStored(rp: RetryPolicy): { mode: 'all' | 'specific'; events: string[] } {
-  const stored = rp as Record<string, unknown>
-  if (stored.on === undefined || stored.on === null) {
-    return { mode: 'all', events: [] }
-  }
-  if (Array.isArray(stored.on)) {
-    return {
-      mode: 'specific',
-      events: (stored.on as unknown[]).filter((e): e is string =>
-        retryPolicyEventValues.has(e as string),
-      ),
-    }
-  }
-  return { mode: 'specific', events: [] }
-}
-
-function _maxRetriesFromStored(rp: RetryPolicy): number {
-  const max = typeof rp.max_retries === 'number' ? Math.round(rp.max_retries) : 0
-  return Math.min(5, Math.max(0, max))
-}
-
-// FAR-525: the run-level backoff schedule. Out-of-range stored values are
-// clamped here for editing ONLY — the runtime resolver fails open to the
-// default 45s x 2.0 schedule, which the caller surfaces via `clamped`.
-function _scheduleFromStored(rp: RetryPolicy): {
-  delay: number
-  multiplier: number
-  clamped: boolean
-} {
-  const stored = rp as Record<string, unknown>
-  const schedule = stored.backoff_schedule
-  if (!schedule || typeof schedule !== 'object' || Array.isArray(schedule)) {
-    return { delay: 45, multiplier: 2, clamped: false }
-  }
-  const s = schedule as Record<string, unknown>
-  let clamped = false
-
-  const rawDelay = Number(s.delay_seconds)
-  let delay: number
-  if (Number.isFinite(rawDelay) && rawDelay >= 1 && rawDelay <= 300) {
-    delay = Math.round(rawDelay)
-  } else {
-    delay = Number.isFinite(rawDelay) ? Math.min(300, Math.max(1, Math.round(rawDelay))) : 45
-    clamped = true
-  }
-
-  let multiplier: number
-  if (s.multiplier === undefined) {
-    multiplier = 2
-  } else {
-    const rawMult = Number(s.multiplier)
-    if (Number.isFinite(rawMult) && rawMult >= 1 && rawMult <= 10) {
-      multiplier = rawMult
-    } else {
-      multiplier = Number.isFinite(rawMult) ? Math.min(10, Math.max(1, rawMult)) : 2
-      clamped = true
-    }
-  }
-
-  return { delay, multiplier, clamped }
-}
-
 function syncRetryPolicyFromPipeline() {
   const rp = (pipeline.value as PipelineRetryPolicySource | null)?.retry_policy
   retryPolicyScheduleWarning.value = null
   if (rp && typeof rp === 'object' && !Array.isArray(rp)) {
-    const coverage = _coverageFromStored(rp)
+    const coverage = coverageFromStored(rp)
     retryPolicyMode.value = coverage.mode
     retryPolicyEvents.value = coverage.events
-    retryPolicyMaxRetries.value = _maxRetriesFromStored(rp)
+    retryPolicyMaxRetries.value = maxRetriesFromStored(rp)
 
     // FAR-525: keep the legacy node-level inherited `backoff` so a save can
     // re-send it losslessly (the editor rebuilds the policy from a whitelist).
@@ -3321,7 +3242,7 @@ function syncRetryPolicyFromPipeline() {
     retryPolicyLegacyBackoff.value =
       typeof legacyBackoff === 'number' && Number.isFinite(legacyBackoff) ? legacyBackoff : undefined
 
-    const schedule = _scheduleFromStored(rp)
+    const schedule = scheduleFromStored(rp)
     retryPolicyDelaySeconds.value = schedule.delay
     retryPolicyMultiplier.value = schedule.multiplier
     if (schedule.clamped) {
