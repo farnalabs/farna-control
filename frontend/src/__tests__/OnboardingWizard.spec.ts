@@ -93,6 +93,7 @@ function mockApis(over: {
   library?: unknown
   libraryError?: boolean
   modelBackends?: number
+  modelBackendItems?: unknown[]
   run?: unknown
   runIo?: unknown
 } = {}) {
@@ -106,7 +107,8 @@ function mockApis(over: {
       return { data: { items: over.library ?? [libraryItem('lib-1'), libraryItem('lib-2', { primitive_type: 'pipeline_template', tags: [] })] }, error: undefined }
     }
     if (url === '/api/v1/model-backends') {
-      return { data: { total: over.modelBackends ?? 0, items: [] }, error: undefined }
+      const items = over.modelBackendItems ?? []
+      return { data: { total: over.modelBackends ?? items.length, items }, error: undefined }
     }
     if (url === '/api/v1/runs/{run_id}') {
       return { data: over.run ?? firstRunCompletedRun, error: undefined }
@@ -1442,5 +1444,145 @@ describe('OnboardingWizard - first run with one credential and no connector (FAR
 
     // Stop the composable's pending poll timer before the test ends.
     wrapper.unmount()
+  })
+})
+
+// FAR-2973: the install step carries the entry-declared review tier -> backend
+// mapping, so entry 2 installs ready instead of landing with every tier
+// unbound and no remedy in the product path.
+const backendOption = (id: string, over: Record<string, unknown> = {}) => ({
+  id,
+  name: `${id}-model`,
+  display_name: `Backend ${id}`,
+  provider: 'openai',
+  model_id: 'gpt-4o-mini',
+  has_credentials: true,
+  default_params: {},
+  visibility: 'org',
+  tier: 'native',
+  created_by: 'acct-1',
+  created_at: '2026-01-01T00:00:00Z',
+  ...over,
+})
+
+const tieredReviewItem = (over: Record<string, unknown> = {}) => libraryItem('lib-2', {
+  name: 'Risk-Tiered PR Review',
+  content_json: {
+    tier_backend_mapping: {
+      config_key: 'tier_backend_mapping',
+      requires: ['light', 'standard', 'deep'],
+    },
+  },
+  ...over,
+})
+
+async function advanceToStep5WithItem(item: unknown, backends: unknown[] = []) {
+  mockApis({ library: [item], modelBackendItems: backends })
+  const wrapper = await advanceToStep4()
+  await wrapper.findAll('[data-testid="onboarding-wizard-library-item"]')[0].trigger('click')
+  await nextTick()
+  await clickNext(wrapper) // -> step 5
+  return wrapper
+}
+
+describe('OnboardingWizard - review tier mapping (FAR-2973)', () => {
+  it('does not offer the mapping step for an entry that does not declare it', async () => {
+    const wrapper = await advanceToStep5WithItem(libraryItem('lib-1'), [backendOption('b1')])
+
+    expect(wrapper.find('[data-testid="tier-backend-mapping-light"]').exists()).toBe(false)
+    expect(wrapper.text()).not.toContain('Review tier model backends')
+  })
+
+  it('suggests a binding and sends the mapping with the install', async () => {
+    const wrapper = await advanceToStep5WithItem(tieredReviewItem(), [
+      backendOption('b1'),
+      backendOption('b2'),
+    ])
+
+    expect(wrapper.find('[data-testid="tier-backend-mapping-light"]').exists()).toBe(true)
+    // The suggestion fills every unbound tier with the first backend, so the
+    // install lands ready without the operator having to touch it.
+    expect(wrapper.find('[data-testid="tier-backend-mapping-unbound"]').exists()).toBe(false)
+
+    await wrapper.find('[data-testid="onboarding-wizard-pipeline-name"]').setValue('Tiered Review')
+    await wrapper.find('[data-testid="onboarding-wizard-create-pipeline"]').trigger('click')
+    await nextTick()
+
+    const call = (api.POST as Mock).mock.calls.find(
+      ([url]) => url === '/api/v1/libraries/{primitive_id}/onboarding-pipeline',
+    )
+    expect(call).toBeDefined()
+    expect(call?.[1].body).toMatchObject({
+      name: 'Tiered Review',
+      tier_backend_mapping: { light: 'b1', standard: 'b1', deep: 'b1' },
+    })
+  })
+
+  it('warns that every tier is unbound when the organisation has no backend, and still installs', async () => {
+    const wrapper = await advanceToStep5WithItem(tieredReviewItem(), [])
+
+    expect(wrapper.find('[data-testid="tier-backend-mapping-no-backends"]').exists()).toBe(true)
+    const warning = wrapper.get('[data-testid="tier-backend-mapping-unbound"]')
+    expect(warning.text()).toContain('Light, Standard, Deep')
+
+    await wrapper.find('[data-testid="onboarding-wizard-pipeline-name"]').setValue('Tiered Review')
+    await wrapper.find('[data-testid="onboarding-wizard-create-pipeline"]').trigger('click')
+    await nextTick()
+
+    const call = (api.POST as Mock).mock.calls.find(
+      ([url]) => url === '/api/v1/libraries/{primitive_id}/onboarding-pipeline',
+    )
+    expect(call).toBeDefined()
+    // No binding to send: omitted rather than sent empty.
+    expect(call?.[1].body).not.toHaveProperty('tier_backend_mapping')
+  })
+
+  it('does not send a mapping for an entry that declares none', async () => {
+    const wrapper = await advanceToStep5WithItem(libraryItem('lib-1'), [backendOption('b1')])
+
+    await wrapper.find('[data-testid="onboarding-wizard-pipeline-name"]').setValue('Plain Install')
+    await wrapper.find('[data-testid="onboarding-wizard-create-pipeline"]').trigger('click')
+    await nextTick()
+
+    const call = (api.POST as Mock).mock.calls.find(
+      ([url]) => url === '/api/v1/libraries/{primitive_id}/onboarding-pipeline',
+    )
+    expect(call?.[1].body).not.toHaveProperty('tier_backend_mapping')
+  })
+
+  it('readiness names each unbound tier and offers the install that can complete it', async () => {
+    const wrapper = await advanceToStep5WithItem(tieredReviewItem(), [backendOption('b1')])
+
+    ;(api.POST as Mock).mockImplementation(async (url: string) => {
+      if (url === '/api/v1/libraries/{primitive_id}/onboarding-pipeline') {
+        return {
+          data: {
+            pipeline_id: 'blocked-pipe-1',
+            pipeline_name: 'Tiered Review',
+            primitive_id: 'lib-2',
+            bundle_version: '1.0',
+            already_installed: false,
+            installed_entities: [],
+            readiness: {
+              runnable: false,
+              unmet: [
+                { code: 'tier_backend.unmapped', detail: "Review tier 'standard' has no model backend bound on this install; bind one before running" },
+              ],
+            },
+            connector_checklist: [],
+            warnings: [],
+          },
+          error: undefined,
+        }
+      }
+      return { data: null, error: undefined }
+    })
+
+    await wrapper.find('[data-testid="onboarding-wizard-pipeline-name"]').setValue('Tiered Review')
+    await wrapper.find('[data-testid="onboarding-wizard-create-pipeline"]').trigger('click')
+    await nextTick()
+
+    expect(wrapper.text()).toContain("Review tier 'standard' has no model backend bound")
+    expect(wrapper.text()).toContain('Complete the tier mapping on this install')
   })
 })

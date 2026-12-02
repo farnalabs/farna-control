@@ -1575,6 +1575,47 @@ elements:
       - testid: collection-upgrade-error
         type: element
         dynamic_testid: false
+      # FAR-2973: readiness detail on an install, and the in-place fix that
+      # completes a review tier -> backend mapping without uninstalling.
+      - testid: collection-install-unmet
+        type: element
+        dynamic_testid: false
+      - testid: collection-complete-tier-mapping
+        type: button
+        dynamic_testid: false
+      - testid: collection-tier-mapping-saved
+        type: element
+        dynamic_testid: false
+      - testid: collection-tier-mapping-cancel
+        type: button
+        dynamic_testid: false
+      - testid: collection-tier-mapping-save
+        type: button
+        dynamic_testid: false
+      - testid: tier-backend-mapping
+        type: element
+        dynamic_testid: false
+      - testid: tier-backend-mapping-no-backends
+        type: element
+        dynamic_testid: false
+      - testid: tier-backend-mapping-add-backend
+        type: link
+        dynamic_testid: false
+      - testid: tier-backend-mapping-light
+        type: select
+        dynamic_testid: false
+      - testid: tier-backend-mapping-standard
+        type: select
+        dynamic_testid: false
+      - testid: tier-backend-mapping-deep
+        type: select
+        dynamic_testid: false
+      - testid: tier-backend-mapping-unbound-live
+        type: element
+        dynamic_testid: false
+      - testid: tier-backend-mapping-unbound
+        type: element
+        dynamic_testid: false
     /accept-invite:
       - testid: accept-invite-missing-token
         type: element
@@ -4886,6 +4927,38 @@ elements:
       - testid: onboarding-wizard-first-run-start
         type: button
         dynamic_testid: false
+      # FAR-2973: the install-time review tier -> backend mapping step, plus the
+      # fix link the readiness panel offers when a tier is left unbound.
+      - testid: onboarding-wizard-complete-tier-mapping
+        type: link
+        dynamic_testid: false
+      - testid: onboarding-wizard-done-complete-tier-mapping
+        type: link
+        dynamic_testid: false
+      - testid: tier-backend-mapping
+        type: element
+        dynamic_testid: false
+      - testid: tier-backend-mapping-no-backends
+        type: element
+        dynamic_testid: false
+      - testid: tier-backend-mapping-add-backend
+        type: link
+        dynamic_testid: false
+      - testid: tier-backend-mapping-light
+        type: select
+        dynamic_testid: false
+      - testid: tier-backend-mapping-standard
+        type: select
+        dynamic_testid: false
+      - testid: tier-backend-mapping-deep
+        type: select
+        dynamic_testid: false
+      - testid: tier-backend-mapping-unbound-live
+        type: element
+        dynamic_testid: false
+      - testid: tier-backend-mapping-unbound
+        type: element
+        dynamic_testid: false
     /pipelines:
       - testid: pipeline-list-move-error
         type: element
@@ -8030,6 +8103,7 @@ features:
             # Runnability (FAR-762)
             - "[x] compute_runnable is a pure read-time check: returns True when all connector_checklist entries are configured+bound and the org has at least one active model backend; returns False otherwise"
             # Registry trust gate (FAR-764 / ADR 032 D2)
+            - "[x] An install whose entry ships the risk-tiered review content can be completed IN PLACE (FAR-2973): readiness reports every review tier with no model backend bound (one tier_backend.unmapped requirement per unbound tier, each naming the tier), and PATCH /api/v1/libraries/collections/{id}/installs/{install_id}/tier-backend-mapping replaces the mapping stored on the install record, so the verdict flips to runnable without uninstalling. The body is the operator's complete desired binding (a tier omitted becomes unbound and readiness names it); an unknown tier or blank backend id is refused 422, a missing/retired/foreign install is 404, and an install whose entry declares no mapping step is refused 400 rather than acquiring a requirement it never shipped. The install detail view renders each unmet requirement and offers the fix (collection-install-unmet, collection-complete-tier-mapping, the tier-backend-mapping-* controls, collection-tier-mapping-save), announcing the save (backend/src/farna/core/library_service/install.py set_install_tier_backend_mapping, backend/src/farna/api/routes/library.py set_install_tier_backend_mapping_endpoint, frontend/src/views/CollectionDetailView.vue, frontend/src/components/library/TierBackendMappingFields.vue)"
             - "[x] Registry-sourced collections restrict agent tool/connector access until an operator explicitly grants access via grant_collection_agents (sets agents_granted=True, idempotent)"
             - "[x] Non-registry-sourced collections (source=local) are not subject to the grant gate and agents are immediately usable"
             # Connector checklist
@@ -8184,6 +8258,7 @@ features:
             - "[x] Running from the Done step shows the empty-input-payload confirmation for EVERY pipeline, materialised or not, before POSTing /runs with `input_payload: {}` (STATE-4, frontend/src/views/OnboardingWizard.vue, frontend/src/__tests__/OnboardingWizard.spec.ts)"
             - "[x] Skip logic ships: per-action complete/skip (POST /api/v1/onboarding/actions/{id}/complete|skip) and whole-wizard dismiss (POST /api/v1/onboarding/dismiss) persist and recompute progress (docs/product-map/auth/onboarding.md)"
             - "[x] Onboarding telemetry is wired into the wizard as a dedicated Telemetry Opt-In step (FAR-1131): the wizard loads GET /api/v1/admin/telemetry and records the preference via PUT /api/v1/admin/telemetry (backed by core/runtime_config/telemetry_bridge.py), a non-system-admin caller sees the softer admin-only note instead of a raw 403, and skip leaves the current preference untouched (OnboardingWizard.vue, OnboardingWizard.spec.ts)"
+            - "[x] The wizard's install step carries the review tier -> backend mapping the entry declares (FAR-2973): when the selected entry's content declares the tier_backend_mapping step (entry 2, the risk-tiered review), the Wire Pipeline step loads the organisation's own model backends, SUGGESTS a binding (keeping any existing choice) and sends them as POST /api/v1/libraries/{id}/onboarding-pipeline's optional tier_backend_mapping, so the materialised pipeline is ready rather than landing with every tier unbound. A tier left unbound is warned about in an announced region, the install still completes (a partial mapping is accepted by design), and the readiness panel names each unbound tier and links to the install that can complete it (frontend/src/views/OnboardingWizard.vue, frontend/src/lib/reviewTiers.ts, backend/src/farna/api/routes/library.py onboarding_pipeline_endpoint)"
             - "[x] The first-run fast path reaches a real completed run with ONE credential and no connector or schema (FAR-2842): from the Welcome step the operator can pick the pre-selected outcome 'run an agent on a spec', which checks GET /api/v1/model-backends (the only precondition), resolves the shipped Simplest Workflow bundle (slug simplest-workflow) through GET /api/v1/libraries, materialises it into a REAL pipeline via POST /api/v1/libraries/{id}/onboarding-pipeline (FAR-2838, no stub or dry run), starts a real run with the spec as input, polls GET /api/v1/runs/{id} and reads GET /api/v1/runs/{id}/io, then shows the run record (status and observed model usage), the readiness + runtime gate result and the real result; the connector and schema steps are skipped on this path, bundles are offered as a later step from the same surface (switch to the library step), and the full wizard remains one click away (frontend/src/views/OnboardingWizard.vue, frontend/src/composables/useFirstRun.ts, frontend/src/__tests__/OnboardingWizard.spec.ts, frontend/src/__tests__/useFirstRun.spec.ts)"
     feat-org:
         description: Organization settings and feature flags
