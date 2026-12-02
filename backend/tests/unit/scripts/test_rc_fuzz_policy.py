@@ -354,7 +354,7 @@ def test_the_minimum_operation_sample_is_derived_from_the_cap() -> None:
 def test_a_429_share_below_the_cap_produces_no_finding() -> None:
     shares = share_allowance_summary(AUTHENTICATED, _responses({"GET /api/v1/analytics/query": {200: 75, 429: 5, 422: 20}}))
 
-    assert share_cap_findings(shares) == []
+    assert not share_cap_findings(shares)
 
 
 def test_a_429_share_above_the_cap_is_a_finding_that_names_the_cap() -> None:
@@ -438,7 +438,7 @@ def test_an_operation_below_the_minimum_sample_is_not_judged() -> None:
     responses = _responses({"GET /api/v1/analytics/scan": {200: 5, 429: 1}, **{f"GET /api/v1/other/{index}": {200: 200} for index in range(10)}})
     shares = share_allowance_summary(AUTHENTICATED, responses)
 
-    assert share_cap_findings(shares) == []
+    assert not share_cap_findings(shares)
     report = render_report(AUTHENTICATED, [], {200: 2005, 429: 1}, (), shares)
     assert "GET /api/v1/analytics/scan: 1 of 6 (16.67%) - not judged: fewer than the 20-response minimum sample" in report
 
@@ -561,7 +561,14 @@ print("recorded", file=sys.stderr)
         "RC_FUZZ_SCRIPTS": str(Path(__file__).resolve().parents[4] / "scripts"),
     }
 
-    completed = subprocess.run([sys.executable, "-c", script], env=env, capture_output=True, text=True, check=False)  # noqa: S603 - fixed argv, the repo module under test
+    completed = subprocess.run(  # noqa: S603 - fixed argv, the repo module under test
+        [sys.executable, "-c", script],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=120,
+    )
 
     assert completed.returncode == 0, completed.stderr
     payload = json.loads(findings_file.read_text(encoding="utf-8"))
