@@ -1180,17 +1180,22 @@ def assert_pg_dump_supports_server(db_url: str, executable: str) -> str:
 
 
 def _alembic_heads() -> list[str]:
-    """The OLD runtime's current alembic head(s) (unknown → placeholder)."""
+    """The OLD runtime's current alembic head(s) (``["unknown"]`` placeholder).
+
+    The ``Config`` comes from :func:`farna.db.health_checks.build_alembic_config`
+    - the ONE place ``script_location`` is pinned to the installed migration
+    tree. Building it here from ``alembic.ini`` alone reused that file's
+    RELATIVE ``script_location``, so a native install (whose helper runs from
+    whatever directory the operator is in) could not resolve
+    ``src/farna/db/migrations`` and reported unknown heads. Delegating also
+    keeps this resolver identical to the boot fast-path's resolution (FAR-2986).
+    """
     try:
-        from alembic.config import Config
         from alembic.script import ScriptDirectory
 
-        backend_dir = Path(__file__).resolve().parents[3]  # backend/
-        alembic_ini = backend_dir / "alembic.ini"
-        if not alembic_ini.exists():
-            return ["unknown"]
-        script = ScriptDirectory.from_config(Config(str(alembic_ini)))
-        return sorted(script.get_heads())
+        from farna.db.health_checks import build_alembic_config
+
+        return sorted(ScriptDirectory.from_config(build_alembic_config()).get_heads())
     except Exception as exc:
         _log.warning("upgrade.alembic_heads_unresolved error=%s", exc)
         return ["unknown"]
