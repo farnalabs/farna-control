@@ -80,7 +80,11 @@ describe('CheckboxGroup', () => {
       options: OPTIONS,
     })
 
-    expect(labelled.get('[role="group"]').attributes('aria-label')).toBe('Retry events')
+    // Native grouping (Web:S6819): a <fieldset> IS the group, and the
+    // visually-hidden <legend> carries the aria-label text as its name.
+    const group = labelled.get('fieldset')
+    expect(group.element.tagName).toBe('FIELDSET')
+    expect(group.get('legend').text()).toBe('Retry events')
 
     const byId = mountHarness(
       `<div>
@@ -90,7 +94,7 @@ describe('CheckboxGroup', () => {
       { events: ref([]), options: OPTIONS },
     )
 
-    expect(byId.get('[role="group"]').attributes('aria-labelledby')).toBe('events-heading')
+    expect(byId.get('fieldset').attributes('aria-labelledby')).toBe('events-heading')
   })
 
   it('keeps each option testid on its own native checkbox', () => {
@@ -121,7 +125,7 @@ describe('CheckboxGroup', () => {
       events: ref([]),
       options: OPTIONS,
     })
-    const inlineGroup = inline.get('[role="group"]')
+    const inlineGroup = inline.get('fieldset')
 
     expect(inlineGroup.classes()).toContain('flex-wrap')
     expect(inlineGroup.classes()).toContain('flex')
@@ -130,7 +134,7 @@ describe('CheckboxGroup', () => {
       events: ref([]),
       options: OPTIONS,
     })
-    const stackGroup = stacked.get('[role="group"]')
+    const stackGroup = stacked.get('fieldset')
 
     expect(stackGroup.classes()).toContain('flex-col')
     expect(stackGroup.classes()).not.toContain('flex-wrap')
@@ -185,7 +189,7 @@ describe('CheckboxGroup', () => {
     )
     const group = wrapper.get('[data-testid="events-group"]')
 
-    expect(group.attributes('role')).toBe('group')
+    expect(group.element.tagName).toBe('FIELDSET')
   })
 
   it('takes its invalid state and description from an enclosing Field', () => {
@@ -195,7 +199,7 @@ describe('CheckboxGroup', () => {
       </Field>`,
       { events: ref([]), options: OPTIONS },
     )
-    const group = wrapper.get('[role="group"]')
+    const group = wrapper.get('fieldset')
 
     expect(group.attributes('aria-invalid')).toBe('true')
     expect(group.attributes('aria-describedby')).toBeTruthy()
