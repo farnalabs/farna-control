@@ -1495,6 +1495,107 @@ describe('SettingsTriggersView — FAR-617 create/delete/error-state coverage', 
     expect((wrapper.vm as any).formError).toContain('cron rejected')
   })
 
+  // Characterisation of `openEditDialog`: the one place that maps a stored
+  // trigger's `config_json` back onto the form model. It covers every trigger
+  // type's keys plus the defaults a missing key must fall back to, so the
+  // mapping can be moved/refactored without silently changing which field a
+  // config key populates (or prettifying headers/templates differently).
+  it('edit: restores webhook, polling and agent_signal config keys onto the form', async () => {
+    const wrapper = mountWithApi(fakeJwt('admin'), baseListData)
+    await flush()
+    const vm = wrapper.vm as any
+
+    vm.openEditDialog({
+      id: 'trig-webhook-1',
+      pipeline_id: 'p1',
+      name: 'Webhook trigger',
+      trigger_type: 'webhook',
+      active: false,
+      config_json: { url: 'https://hook.example/x', method: 'PUT', headers: { 'X-Key': 'v' } },
+    })
+    expect(vm.dialogOpen).toBe(true)
+    expect(vm.editingId).toBe('trig-webhook-1')
+    expect(vm.editingType).toBe('webhook')
+    expect(vm.form).toMatchObject({
+      name: 'Webhook trigger',
+      pipeline_id: 'p1',
+      trigger_type: 'webhook',
+      active: false,
+      webhook_url: 'https://hook.example/x',
+      webhook_method: 'PUT',
+      // Headers are pretty-printed so the textarea shows editable JSON.
+      webhook_headers: '{\n  "X-Key": "v"\n}',
+    })
+
+    vm.openEditDialog({
+      id: 'trig-polling-1',
+      pipeline_id: 'p1',
+      name: 'Polling trigger',
+      trigger_type: 'polling',
+      active: true,
+      config_json: {
+        connector_instance_id: 'conn-1',
+        poll_query: 'select 1',
+        poll_interval_seconds: 120,
+        condition_expression: 'x > 1',
+      },
+    })
+    expect(vm.form).toMatchObject({
+      connector_instance_id: 'conn-1',
+      poll_query: 'select 1',
+      poll_interval: 120,
+      condition_expression: 'x > 1',
+    })
+
+    vm.openEditDialog({
+      id: 'trig-signal-1',
+      pipeline_id: 'p1',
+      name: 'Signal trigger',
+      trigger_type: 'agent_signal',
+      active: true,
+      config_json: { source_pipeline_id: 'p2', source_node_id: 'node-1' },
+    })
+    expect(vm.form).toMatchObject({
+      signal_source_pipeline: 'p2',
+      signal_source_node: 'node-1',
+    })
+    await flush()
+  })
+
+  it('edit: pre-fills the documented defaults when the row and config_json omit them', async () => {
+    const wrapper = mountWithApi(fakeJwt('admin'), baseListData)
+    await flush()
+    const vm = wrapper.vm as any
+
+    vm.openEditDialog({
+      id: 'trig-bare',
+      pipeline_id: 'p1',
+      name: 'Bare trigger',
+      trigger_type: 'webhook',
+      active: true,
+    })
+
+    expect(vm.form).toMatchObject({
+      webhook_url: '',
+      webhook_method: 'POST',
+      webhook_headers: '',
+      cron_expression: '',
+      cron_timezone: 'UTC',
+      input_template: '',
+      connector_instance_id: '',
+      poll_query: '',
+      poll_interval: 60,
+      condition_expression: '',
+      signal_source_pipeline: '',
+      signal_source_node: '',
+      max_concurrent_runs: 1,
+      daily_spend_limit: '',
+      ongoing_scan_interval: 60,
+      snapshot_id: '',
+    })
+    await flush()
+  })
+
   it('create: a thrown API error surfaces the catch-path form error ("Error: {detail}")', async () => {
     const wrapper = mountWithApi(fakeJwt('admin'), baseListData)
     await flush()
@@ -1539,6 +1640,109 @@ describe('SettingsTriggersView — FAR-617 create/delete/error-state coverage', 
     expect(wrapper.find('[data-testid="settings-triggers-delete-error"]').exists()).toBe(true)
     expect(wrapper.text()).toContain('trigger busy')
     expect(vm.deleteDialogOpen).toBe(true)
+  })
+
+  // FAR-617: the extracted composable's remaining branch arms. The logic moved
+  // out of the view's template into useTriggerForm.ts, so these paths must be
+  // exercised here or the changed-lines branch gate regresses (it failed the
+  // merge train at 93.8% < 98% before these cases were added).
+  it('edit: restores an ongoing trigger snapshot id onto the form (openEditDialog ternary)', async () => {
+    const wrapper = mountWithApi(fakeJwt('admin'), baseListData)
+    await flush()
+    const vm = wrapper.vm as any
+
+    vm.openEditDialog({
+      id: 'trig-ongoing-snap',
+      pipeline_id: 'p1',
+      name: 'Ongoing snapshot',
+      trigger_type: 'ongoing',
+      active: true,
+      config_json: { scan_interval_seconds: 300, snapshot_id: 'snap-9' },
+      max_concurrent_runs: 2,
+      daily_spend_limit: 10,
+    })
+
+    expect(vm.form.snapshot_id).toBe('snap-9')
+    await flush()
+  })
+
+  it('create: saving without a trigger type shows the trigger-type error and never POSTs', async () => {
+    const wrapper = mountWithApi(fakeJwt('admin'), baseListData)
+    await flush()
+    const vm = wrapper.vm as any
+    vm.form = { ...vm.defaultForm, name: 'my-trigger', pipeline_id: 'p1', trigger_type: '' }
+    await vm.saveTrigger()
+    await flush()
+
+    expect(vm.formError).toContain('Please select a trigger type')
+    expect(api.POST).not.toHaveBeenCalled()
+  })
+
+  it('create ongoing: a zero target run count is rejected before the POST', async () => {
+    const wrapper = mountWithApi(fakeJwt('admin'), baseListData)
+    await flush()
+    const vm = wrapper.vm as any
+    vm.form = {
+      ...vm.defaultForm,
+      name: 'my-trigger',
+      pipeline_id: 'p1',
+      trigger_type: 'ongoing',
+      daily_spend_limit: 10,
+      max_concurrent_runs: 0,
+      ongoing_scan_interval: 60,
+    }
+    await vm.saveTrigger()
+    await flush()
+
+    expect(vm.formError).toContain('Target runs must be between 1 and 20')
+    expect(api.POST).not.toHaveBeenCalled()
+  })
+
+  it('edit cron: an empty expression is omitted and an empty timezone defaults to UTC', async () => {
+    const wrapper = mountWithApi(fakeJwt('admin'), { ...baseListData, items: [cronTrigger] })
+    await flush()
+    const vm = wrapper.vm as any
+
+    vm.openEditDialog(cronTrigger)
+    await flush()
+    vm.form.cron_expression = ''
+    vm.form.cron_timezone = ''
+    await flush()
+
+    await wrapper.find('form').trigger('submit')
+    await flush()
+
+    expect(api.PUT).toHaveBeenCalledTimes(1)
+    const [, options] = (api.PUT as any).mock.calls[0]
+    expect(options.body.cron_expression).toBeUndefined()
+    expect(options.body.cron_timezone).toBe('UTC')
+  })
+
+  it('create cron: an empty expression is omitted and an empty timezone defaults to UTC', async () => {
+    const wrapper = mountWithApi(fakeJwt('admin'), baseListData)
+    await flush()
+
+    await wrapper.find('[data-testid="settings-triggers-create"]').trigger('click')
+    await flush()
+    const vm = wrapper.vm as any
+    vm.form = {
+      ...vm.defaultForm,
+      name: 'my-trigger',
+      pipeline_id: 'p1',
+      trigger_type: 'cron',
+      cron_expression: '',
+      cron_timezone: '',
+      input_template: '',
+    }
+    await flush()
+
+    await wrapper.find('form').trigger('submit')
+    await flush()
+
+    expect(api.POST).toHaveBeenCalledTimes(1)
+    const [, options] = (api.POST as any).mock.calls[0]
+    expect(options.body.cron_expression).toBeUndefined()
+    expect(options.body.cron_timezone).toBe('UTC')
   })
 })
 
