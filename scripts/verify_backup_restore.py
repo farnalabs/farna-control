@@ -19,11 +19,12 @@ Postgres and proves the whole self-hosted disaster-recovery loop:
      assert ALL six artefacts exist and ``database.sql`` is non-empty
   7. ``farna-control restore`` that backup into the second, empty database
   8. assert the seeded rows AND the three seeded checkpoint rows survived the
-     restore, then re-assert the runtime role posture for ``farna_control_app``
-     (NOBYPASSRLS + the expected grants) — the restore's own posture step
-     swallows its failures, so the gate must check the end state itself, and
-     the posture is deliberately broken before the restore so that check
-     cannot pass vacuously
+     restore, then assert ``farna_control_app``'s runtime role posture directly
+     (NOBYPASSRLS + the expected grants) as the restore's own posture step left
+     it — that step resolves the application role from ``$DATABASE_URL``, so
+     the gate runs with ``$DATABASE_URL`` naming the app role; the posture is
+     deliberately broken before the restore, so the assertion can only pass if
+     the restore actually re-applied it
   9. ``alembic downgrade -1`` on the restored DB, assert it moved OFF head and
      the seeded rows are still there
  10. ``alembic upgrade heads`` again, assert it is back at head with the seeded
@@ -58,8 +59,13 @@ worktree-unique-port principle the local e2e harness applies::
         -e POSTGRES_DB=farna_control_test -p 0:5432 postgres:16-alpine
     PORT=$(docker port "$NAME" 5432/tcp | tail -1 | sed 's/.*://')
 
-    export DATABASE_URL=postgresql+asyncpg://farna_control_test:farna_control_test@localhost:$PORT/farna_control_test
-    uv run --project backend python scripts/verify_backup_restore.py
+    # Production-shaped split: DATABASE_URL names the least-privilege
+    # application role the restore's posture step configures, while the
+    # privileged cluster/database administration connection is passed
+    # explicitly with --database-url (see docs/operations/backup.md).
+    export DATABASE_URL=postgresql+asyncpg://farna_control_app:apppass@localhost:$PORT/farna_control_test
+    uv run --project backend python scripts/verify_backup_restore.py \\
+        --database-url postgresql://farna_control_test:farna_control_test@localhost:$PORT/farna_control_test
 
 Run it from the REPOSITORY ROOT — the script lives at ``scripts/`` and imports
 the backend package from ``backend/``, so ``cd backend`` first is wrong, not
@@ -76,7 +82,10 @@ host is a loopback/private scratch host AND its database name ends in a scratch
 suffix (``_test``, ``_src``, ``_restored``, ...), or ``--allow-role-reset`` is
 passed. Only ever point it at a dedicated throwaway server.
 
-``--database-url`` overrides ``$DATABASE_URL``. ``pg_dump`` and ``psql``
+``--database-url`` is the privileged administration URL this gate uses for
+cluster and database work (it defaults to ``$DATABASE_URL``); ``$DATABASE_URL``
+is the application-role URL the restore's posture step resolves. Run the split
+above so the two are not the same role. ``pg_dump`` and ``psql``
 (major version >= the server's) must be on ``PATH``: ``farna-control backup`` and
 ``farna-control restore`` shell out to them.
 """
@@ -148,7 +157,7 @@ _ROLE_DDL = (
     'DROP ROLE IF EXISTS "farna_control_app"',
     "CREATE ROLE farna_control_migrate NOSUPERUSER NOLOGIN BYPASSRLS",
     "CREATE ROLE farna_control_breakglass LOGIN BYPASSRLS PASSWORD 'bgpass'",
-    "CREATE ROLE farna_control_app NOSUPERUSER NOBYPASSRLS LOGIN PASSWORD 'apppass'",
+    (f"CREATE ROLE farna_control_app NOSUPERUSER NOBYPASSRLS LOGIN PASSWORD '{_APP_ROLE_PASSWORD}'"),
 )
 
 
@@ -727,23 +736,15 @@ def _restore_pre_upgrade_snapshot(database_url: str, drift_snapshot: Path) -> No
 # -- Restore posture --------------------------------------------------------
 
 
-def _url_with_user(url: str, user: str, password: str) -> str:
-    """Rebuild ``url`` with a different user/password, same host/port/database."""
-    parsed = urlparse(url)
-    netloc = f"{user}:{password}@{parsed.hostname}"
-    if parsed.port is not None:
-        netloc += f":{parsed.port}"
-    return urlunparse(parsed._replace(netloc=netloc))
-
-
 def _break_app_role_posture(database_url: str) -> None:
     """Give ``farna_control_app`` BYPASSRLS *before* the restore.
 
-    Roles are CLUSTER-scoped and are not in the dump, so a restore cannot
-    repair them. Breaking the posture first is what stops the post-restore
-    assertion from being vacuous: it can only pass if the promoted posture path
-    actually resets ``rolbypassrls``, rather than observing a value the
-    provisioning step happened to leave correct.
+    Roles are CLUSTER-scoped and are not in the dump, so replaying the dump
+    cannot restore them; the restore's own posture step is what re-applies
+    them. Breaking the posture first is what stops the post-restore assertion
+    from being vacuous: it can only pass if that step actually resets
+    ``rolbypassrls``, rather than observing a value the provisioning step
+    happened to leave correct.
     """
     from psycopg import sql
 
@@ -752,32 +753,16 @@ def _break_app_role_posture(database_url: str) -> None:
     print(f"      broke {_APP_ROLE}'s posture (BYPASSRLS) before the restore, so the check below can bite")
 
 
-def _apply_runtime_role_posture(database_url: str) -> None:
-    """Re-run the promoted bootstrap path with the REAL runtime app role.
-
-    ``farna-control restore`` derives its app role from ``--db-url``. In this gate
-    that user is the scratch superuser psql needs to replay the dump, so the
-    restore's posture step configures the superuser rather than ``farna_control_app``.
-    Running the same promoted path once with ``farna_control_app`` as the app URL is
-    what makes the grant assertions below meaningful — and it fails loudly if
-    ``bootstrap_roles`` itself stops applying the posture.
-    """
-    import asyncio
-
-    from farna.db.bootstrap_role import bootstrap_roles
-
-    app_url = _url_with_user(database_url, _APP_ROLE, _APP_ROLE_PASSWORD)
-    asyncio.run(bootstrap_roles(database_url, app_url))
-    print(f"      re-applied the promoted bootstrap posture for {_APP_ROLE}")
-
-
 def _assert_restore_posture(database_url: str) -> None:
     """Observe ``farna_control_app``'s role posture and grants directly after restore.
 
-    ``farna-control restore``'s own posture step (``_ensure_restore_posture``) catches
-    every exception, logs a warning and returns — a restore that left
-    ``farna_control_app`` able to bypass RLS, or without the grants the app needs,
-    still exits 0. The gate therefore checks the end state itself: a
+    This asserts the END STATE the restore itself left behind, with no manual
+    re-run of the posture path in between: ``farna-control restore`` resolves its
+    application role from ``$DATABASE_URL`` and runs ``_ensure_restore_posture``
+    (fatal on failure). Because the posture is deliberately broken before the
+    restore, this can only pass if the restore's own step actually re-applied it.
+
+    Checking the end state independently is still worth doing: a
     ``--clean --no-owner --no-acl`` dump strips every table ACL, so the grants
     below are re-created by the posture path and are the real signal.
     """
@@ -966,10 +951,11 @@ def main(argv: list[str] | None = None) -> int:
     print("[8/11] Asserting data integrity after restore")
     _assert_integrity(restored_url, expected, "after restore")
     _assert_checkpoint_rows(restored_url, expected, "after restore")
-    # `farna-control restore` derives its app role from --db-url, which here is the
-    # scratch superuser, so re-run the promoted first-boot posture path with
-    # the REAL runtime role before checking it.
-    _apply_runtime_role_posture(restored_url)
+    # The restore applies the posture itself: it resolves the application role
+    # from $DATABASE_URL (which this gate runs with set to the app role) and its
+    # posture step fails the restore outright on error. Assert the end state it
+    # left, with no manual re-run in between, so a regression in that step is
+    # caught here rather than masked.
     _assert_restore_posture(restored_url)
 
     print(f"[9/11] alembic downgrade -1 on the restored database (expect {parent})")

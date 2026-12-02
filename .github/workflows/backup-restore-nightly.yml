@@ -142,7 +142,7 @@ jobs:
           # superuser that owns the scratch database and runs the dump/restore.
           # The gate passes that privileged URL explicitly for its
           # cluster/database administration work below.
-          DATABASE_URL: postgresql+asyncpg://farna_control_app:apppass@localhost:5432/farna_control_test
+          DATABASE_URL: postgresql+asyncpg://farna_control_app:apppass@localhost:5432/farna_control_test  # NOSONAR secrets:S6698: the password is a fixed non-secret scratch fixture (`_APP_ROLE_PASSWORD` in scripts/verify_backup_restore.py, which also creates the role with it) for the ephemeral loopback Postgres this gate starts; it is never a real credential.
         run: >-
           uv run --project backend --no-sync --no-build python
           scripts/verify_backup_restore.py
