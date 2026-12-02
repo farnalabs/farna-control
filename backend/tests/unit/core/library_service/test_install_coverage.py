@@ -1107,6 +1107,17 @@ class TestTemplateNodeReferenceRemap:
         assert no_targets["router_config"] == {"mode": "classifier"}
         assert no_targets["hitl_config"] == {"mode": "manual"}
 
+    def test_router_rules_must_be_a_list_to_be_remapped(self) -> None:
+        # The extracted router-rule helper only walks a ``rules`` LIST; a
+        # mapping (or any other malformed shape) is passed through untouched
+        # rather than guessed at.
+        node: dict[str, Any] = {
+            "id": "router",
+            "router_config": {"mode": "classifier", "rules": {"target": "hitl"}},
+        }
+        remap_template_node_references(node, {"hitl": "h-uuid"})
+        assert node["router_config"]["rules"] == {"target": "hitl"}
+
 
 class TestTemplateGraphFieldPreservation:
     async def test_seeded_template_materialisation_preserves_live_graph_fields(self) -> None:
