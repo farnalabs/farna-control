@@ -2,15 +2,16 @@
 
 The report answers "what did the agents change this period, under which model
 and policy, and who approved it" from Farna Control's own run records. It is a
-product surface, not a pipeline: every fact is read from a row Modulo already
-observed, and the report never reaches into an agent runtime or invents a field.
+product surface, not a pipeline: every fact is read from a row Farna Control
+already observed, and the report never reaches into an agent runtime or invents a
+field.
 
 Provenance is a first-class field of the report (FAR-2924). Every fact carries
 one of three grades:
 
-* :data:`PROVENANCE_OBSERVED` — Modulo itself recorded the value (a run status,
-  the model and policy pinned into the run's immutable snapshot, an autonomy
-  decision on the audit chain, a human decision on a HITL claim).
+* :data:`PROVENANCE_OBSERVED` — Farna Control itself recorded the value (a run
+  status, the model and policy pinned into the run's immutable snapshot, an
+  autonomy decision on the audit chain, a human decision on a HITL claim).
 * :data:`PROVENANCE_DERIVED` — the value is computed from observed rows (the
   terminal classification verdict, the summary counts, the section buckets).
 * :data:`PROVENANCE_SELF_REPORTED` — the value is the agent's own account of
@@ -42,8 +43,7 @@ from typing import Any
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from farna.core.email_service import EmailSendingError, send_email
-from farna.settings import get_settings
+from farna.core.reports.email_delivery import deliver_email_report
 
 PROVENANCE_OBSERVED = "observed"
 PROVENANCE_DERIVED = "derived"
@@ -58,10 +58,6 @@ _FAILED_STATUSES: frozenset[str] = frozenset({"failed", "stalled", "compensation
 #: Statuses that mean a guardrail/eval gate (the policy in force) stopped or
 #: escalated the work rather than the agent failing on its own.
 _POLICY_STOP_STATUSES: frozenset[str] = frozenset({"eval_failed"})
-#: Decision vocabulary on ``hitl_claims`` (mirrors ck_hitl_claims_decision).
-_DECISION_APPROVED = "approved"
-_DECISION_REJECTED = "rejected"
-_DECISION_MANUAL = "deliver_manual"
 
 
 class ProvenanceError(ValueError):
@@ -210,7 +206,7 @@ def _change_fact(run: Any) -> dict[str, Any]:
             "classification_reason": record.get("reason"),
         },
         PROVENANCE_DERIVED,
-        "runs.run_classification (Modulo's classifier over observed run data)",
+        "runs.run_classification (Farna Control's classifier over observed run data)",
     )
 
 
@@ -544,25 +540,4 @@ async def deliver_activity_report(
     recipient_config: dict[str, Any],
 ) -> list[dict[str, Any]]:
     """Deliver a formatted activity report to its configured email recipients."""
-    if recipient_config.get("type") != "email":
-        raise ValueError("Scheduled activity reports require an email recipient configuration")
-    raw_emails = recipient_config.get("emails")
-    if not isinstance(raw_emails, list):
-        raise ValueError("Scheduled activity report recipients must be a list")
-    emails = [email for email in raw_emails if isinstance(email, str) and email]
-    if len(emails) != len(raw_emails) or not emails:
-        raise ValueError("Scheduled activity report recipients must be non-empty email strings")
-
-    import asyncio
-
-    delivered = await asyncio.to_thread(
-        send_email,
-        get_settings(),
-        emails,
-        payload["subject"],
-        payload["body_html"],
-        payload["body_text"],
-    )
-    if not delivered:
-        raise EmailSendingError("SMTP is not configured for scheduled activity reports")
-    return [{"type": "email", "status": "delivered", "recipient_count": len(emails)}]
+    return await deliver_email_report(payload, recipient_config, report_kind="activity")

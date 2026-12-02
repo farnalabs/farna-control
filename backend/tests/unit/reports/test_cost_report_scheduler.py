@@ -47,8 +47,8 @@ async def test_generate_format_and_deliver_cost_report() -> None:
     assert "total_spend_usd" in payload["body_text"]
 
     with (
-        patch("farna.core.reports.cost_report.get_settings", return_value=MagicMock()),
-        patch("farna.core.reports.cost_report.send_email", return_value=True) as send,
+        patch("farna.core.reports.email_delivery.get_settings", return_value=MagicMock()),
+        patch("farna.core.reports.email_delivery.send_email", return_value=True) as send,
     ):
         results = await deliver_cost_report(payload, {"type": "email", "emails": ["admin@example.com"]})
 
@@ -138,8 +138,8 @@ def test_format_cost_report_rejects_unknown_format() -> None:
 async def test_deliver_cost_report_rejects_invalid_recipients(recipient_config: dict[str, object], match: str) -> None:
     payload = {"subject": "Cost", "body_html": "<p />", "body_text": "cost"}
     with (
-        patch("farna.core.reports.cost_report.get_settings"),
-        patch("farna.core.reports.cost_report.send_email", new_callable=AsyncMock) as send,
+        patch("farna.core.reports.email_delivery.get_settings"),
+        patch("farna.core.reports.email_delivery.send_email", new_callable=AsyncMock) as send,
         pytest.raises(ValueError, match=match),
     ):
         await deliver_cost_report(payload, recipient_config)
@@ -149,8 +149,8 @@ async def test_deliver_cost_report_rejects_invalid_recipients(recipient_config: 
 async def test_deliver_cost_report_raises_when_smtp_unconfigured() -> None:
     payload = {"subject": "Cost", "body_html": "<p />", "body_text": "cost"}
     with (
-        patch("farna.core.reports.cost_report.get_settings", return_value=MagicMock()),
-        patch("farna.core.reports.cost_report.send_email", return_value=False) as send,
+        patch("farna.core.reports.email_delivery.get_settings", return_value=MagicMock()),
+        patch("farna.core.reports.email_delivery.send_email", return_value=False) as send,
         pytest.raises(EmailSendingError, match="SMTP is not configured"),
     ):
         await deliver_cost_report(payload, {"type": "email", "emails": ["admin@example.com"]})
