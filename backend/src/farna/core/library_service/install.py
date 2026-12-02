@@ -42,6 +42,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from farna.core.connector_refs import connector_ref_type_id
 from farna.core.library.risk_tiered_review import (
+    INSTALL_CONFIG_KEY,
     TierBackendMapping,
     build_install_tier_backend_mapping,
     entry_declares_tier_backend_mapping,
@@ -58,12 +59,15 @@ from farna.db.models.trigger import Trigger
 from farna.db.rls import set_rls_org
 
 __all__ = [
+    "InstallTierBackendMappingNotFoundError",
     "LibraryItemInstallResult",
+    "TierBackendMappingNotApplicableError",
     "agent_entity_fingerprint",
     "collect_trigger_declarations",
     "compute_entity_fingerprint",
     "install_collection",
     "install_library_item",
+    "set_install_tier_backend_mapping",
     "snapshot_entity_fingerprints",
     "template_declares_triggers",
 ]
@@ -868,6 +872,26 @@ def _schema_bundle_entry(pin: LibraryPrimitive) -> dict[str, Any]:
 
 class CollectionInstallError(Exception):
     """Base error for collection install failures."""
+
+
+class InstallTierBackendMappingNotFoundError(LookupError):
+    """The install a tier → backend mapping patch targets does not exist.
+
+    Deliberately its own type rather than a subclass of ``CollectionInstallError``
+    (the install-REFUSAL family, which maps to 400): a patch aimed at an absent,
+    retired, or foreign install is a 404, not a refused install. It is also
+    deliberately distinct from the uninstall/grant modules' same-named
+    ``InstallNotFoundError`` classes, whose handlers live in those flows.
+    """
+
+
+class TierBackendMappingNotApplicableError(ValueError):
+    """The install's entry does not declare a tier → backend mapping step.
+
+    A patch would persist a mapping requirement the entry never declared, which
+    then makes an otherwise-ready install report NOT READY for a reason the
+    operator cannot see. Refused as caller error (400) naming the reason.
+    """
 
 
 class CollectionNotPublishedError(CollectionInstallError):
@@ -2324,3 +2348,54 @@ async def install_library_item(
         tier_backend_mapping=tier_mapping,
     )
     return LibraryItemInstallResult(install=install, already_installed=False, primitive_type=primitive.primitive_type)
+
+
+async def set_install_tier_backend_mapping(
+    session: AsyncSession,
+    *,
+    org_id: uuid.UUID,
+    install_id: uuid.UUID,
+    collection_id: uuid.UUID,
+    tier_backend_mapping: Mapping[str, Any],
+) -> CollectionInstall:
+    """Replace an EXISTING install's tier → backend mapping (FAR-2973).
+
+    The remedy for an install created before every tier was bound: an operator
+    can complete the mapping on the live install record instead of uninstalling
+    and reinstalling (the install may already own materialised entities, a
+    pipeline and a trigger contract).
+
+    Contract:
+
+    * The mapping REPLACES the stored one — the request is the operator's
+      complete desired binding, so a tier omitted here becomes unbound and the
+      readiness check names it. :func:`build_install_tier_backend_mapping` still
+      refuses an unknown tier or a blank backend id (``TierBackendMappingError``).
+    * Nothing is re-derived from the entry: the value is written onto the
+      install's ``resolved_manifest`` under :data:`INSTALL_CONFIG_KEY`, exactly
+      where :func:`unmapped_review_tiers` reads it, so the readiness verdict
+      flips (or stays not-ready) on the next read.
+    * Only an install whose entry DECLARES the mapping step (or that already
+      carries one) can be patched. Refusing the rest keeps an ordinary entry
+      from acquiring a mapping requirement it never shipped.
+    """
+    install = await session.get(CollectionInstall, install_id)
+    # A soft-deleted (uninstalled) install is retired history: ``session.get``
+    # can resolve it from the session identity map, bypassing the global
+    # ``deleted_at IS NULL`` filter, so the guard is explicit (same rule as the
+    # install-detail route).
+    if install is None or install.deleted_at is not None or install.collection_id != collection_id or install.organisation_id != org_id:
+        raise InstallTierBackendMappingNotFoundError(f"Install {install_id} not found for collection {collection_id}")
+
+    existing_config = dict(install.resolved_manifest or {})
+    primitive = await session.get(LibraryPrimitive, install.collection_id)
+    if not entry_declares_tier_backend_mapping(primitive.content_json if primitive is not None else None) and INSTALL_CONFIG_KEY not in existing_config:
+        raise TierBackendMappingNotApplicableError(f"Collection {collection_id} does not declare a review-tier backend mapping; there is none to complete on install {install_id}")
+
+    frozen = build_install_tier_backend_mapping(tier_backend_mapping)
+    # Reassign rather than mutate: ``resolved_manifest`` is a plain JSONB column
+    # (no MutableDict wrapper), so an in-place update is not change-tracked and
+    # would be silently dropped on commit.
+    install.resolved_manifest = {**existing_config, **frozen.to_install_config()}
+    await session.flush()
+    return install
