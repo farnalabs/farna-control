@@ -274,10 +274,11 @@ gh workflow run "Air-gap runner verification" -f tag=v0.3.332-rc2
 
 The workflow is also callable from the release pipeline (`workflow_call` with the same `tag`/`digest` inputs), so a later release can chain it without changing `release-unified.yml`. A `digest` may be supplied instead of, or alongside, the tag; when both are given they must resolve to the same digest.
 
-It checks out the requested tag so the acceptance rig matches that release, and passes only when both criteria hold:
+It checks out the requested tag so the acceptance rig matches that release, and passes only when all three criteria hold:
 
 1. the image contract - `ENTRYPOINT` exactly `["/usr/bin/tini", "--"]` with no `sleep` entry, and `CMD` exactly `["sleep", "infinity"]`;
-2. the five docker-marked tests of the merged deny-all-egress acceptance rig (`backend/tests/docker/test_air_gap_acceptance.py`) pass against the digest-pinned published image. The run writes a JUnit report and the workflow requires exactly five passing tests, not merely a zero exit code: `pytest -m docker -q` still exits 0 when a test is renamed, removed, xfailed or deselected, so the pass count is asserted to catch a partial collection.
+2. the six docker-marked tests of the merged deny-all-egress acceptance rigs (`backend/tests/docker/test_air_gap_acceptance.py` and `backend/tests/docker/test_air_gap_llm_mode.py`, the latter proving a real LLM turn against a loopback stub under deny-all) pass against the digest-pinned published image. The run writes a JUnit report and the workflow requires exactly six passing tests, not merely a zero exit code: `pytest -m docker -q` still exits 0 when a test is renamed, removed, xfailed or deselected, so the pass count is asserted to catch a partial collection;
+3. the image bakes none of the LLM-mode rig's test-only artefacts - a bounded `docker run --rm --network none --entrypoint /bin/sh <image>` probe fails if the image contains the stub server (`/home/user/stub/server.js`), the injected OpenCode config (`/home/user/.config/opencode/opencode.json`) or the observer script (`/home/user/observe.js`). These are written into the workspace at run time, never baked into the image (design: `docs/architecture/air-gap-llm-mode-proof.md`, section 7).
 
 The workflow checks out the requested tag, so it can only verify tags that contain the verification tooling - that is, tags cut after this script and the acceptance rig landed. A tag older than that, including the motivating `v0.3.332-rc1`, has no `scripts/verify_air_gap_runner_release.py` in its tree; the workflow fails fast with an explicit message rather than a bare file-not-found. To check the contract of an image that predates the tooling, run the script from a newer checkout against the published digest with `--contract-only` (the contract check inspects the published image and needs no release tree):
 
@@ -285,7 +286,7 @@ The workflow checks out the requested tag, so it can only verify tags that conta
 python scripts/verify_air_gap_runner_release.py --tag v0.3.332-rc1 --contract-only
 ```
 
-The workflow uploads `air-gap-runner-verification.json` as the `air-gap-runner-verification` artifact. It records the image reference, digest, the observed entrypoint and CMD, the acceptance exit code, command and passed/collected test counts, the git commit and a UTC timestamp. That record is the artifact published next to an air-gap claim; a run that fails - or that was never dispatched - blocks the unqualified claim, and the failure names the observed values so the image defect is diagnosable from the run log alone.
+The workflow uploads `air-gap-runner-verification.json` as the `air-gap-runner-verification` artifact. It records the image reference, digest, the observed entrypoint and CMD, the image-content result (whether any test-only artefact was baked in), the acceptance exit code, command and passed/collected test counts, the git commit and a UTC timestamp. That record is the artifact published next to an air-gap claim; a run that fails - or that was never dispatched - blocks the unqualified claim, and the failure names the observed values so the image defect is diagnosable from the run log alone.
 
 The same check runs locally, and the acceptance leg needs only a Docker engine and the backend environment:
 

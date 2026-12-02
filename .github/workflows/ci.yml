@@ -18,11 +18,20 @@ on:
   # exact head SHA (.github/scripts/merge_train_admit.py), so it must stay green
   # and quick. Every whole-repo suite lives in merge-validate.yml and runs once
   # per train instead of ~150 times a day per PR:
-  #   backend unit shards, architecture/connector/BDD-module suites, integration
-  #   shards, Tier 1b testcontainers, full frontend vitest + WCAG + build, the
+  #   backend unit shards, connector/BDD-module suites, integration shards,
+  #   Tier 1b testcontainers, full frontend vitest + WCAG + build, the
   #   Playwright mobile-nav / visual-token / canvas @visual / route-coverage
   #   gates, the Bundled Runner docker harness (FAR-773), SonarCloud (scan and
   #   its new-code quality gate) and the changed-lines coverage gate.
+  #
+  # ONE deliberate exception to "the train owns the whole-repo suites": the
+  # backend architecture suite ALSO runs per PR, as the `backend-architecture`
+  # job (backend changes only). It is fully deterministic and takes about 13
+  # minutes with -n 4, whereas a violation found only at train time fails a
+  # 40-70 minute composed batch and lands nothing: 11 of the last 14 train runs
+  # failed, and the architecture gate (e.g. retired-brand drift in a new file)
+  # was one of the two dominant classes. The train still runs the suite on the
+  # composed tree as the final proof.
   # The PR tier ALSO runs its own SonarCloud PR analysis + new-issues COUNT gate
   # (the `sonarcloud` job, FAR-2949). The train validates a composed BRANCH and
   # passes no PR number, so a train-only count gate could neither attribute a
@@ -30,10 +39,9 @@ on:
   # imports no coverage and does not wait on the quality gate (a PR tier has no
   # full coverage report), so the COUNT gate is its signal; the train still
   # enforces the new-code quality gate on the composed tree.
-  # A check that is cheap, deterministic and NOT duplicated there still runs
-  # here: gitleaks, migration-heads (incl. the numeric-prefix collision check),
-  # schema freshness, copy consistency, and the deploy-critical E2E route-method
-  # guard.
+  # A check that is cheap, deterministic and cheap to repeat still runs here:
+  # gitleaks, migration-heads (incl. the numeric-prefix collision check), schema
+  # freshness, copy consistency, and the deploy-critical E2E route-method guard.
   #
   # NOTE (FAR-773): the weekly Bundled Runner backstop cron deliberately does
   # NOT live here. A schedule trigger would fire this ENTIRE workflow, and the
@@ -660,10 +668,57 @@ jobs:
             python scripts/run_affected_tests.py \
             --prepush --base "$BASE" --max-files 80 --time-budget-seconds 600
 
+  backend-architecture:
+    # The architecture suite runs on every backend PR as well as in the merge
+    # train (merge-validate.yml `backend-non-unit`). That is a deliberate
+    # duplication, not drift: the suite is fully deterministic and takes about
+    # 13 minutes with -n 4, while a violation caught only at train time fails
+    # the whole composed batch (40-70 minutes) and lands nothing. Brand drift
+    # (`test_brand_consistency.py`) and the workflow/property structure checks
+    # are pure source scans, so a PR result is as trustworthy as the train's;
+    # the train still runs the suite on the composed tree as the final proof.
+    #
+    # Path-gated at JOB level: unlike the step-level gates used elsewhere in this
+    # workflow, a frontend/docs-only PR has nothing at all for the job to do, so
+    # a skipped job is the honest result. `== 'true'` is safe because the
+    # `changes` detector FAILS OPEN to every-true for non-PR events, so a
+    # workflow_dispatch to main still runs this job (and `notify-main-failure`
+    # lists it).
+    name: Test (Backend) architecture
+    needs: [current-head-gate, changes]
+    if: needs.current-head-gate.outputs.current == 'true' && needs.changes.outputs.backend == 'true'
+    runs-on: ubicloud-standard-2
+    timeout-minutes: 25
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78
+        with:
+          python-version: "3.12"
+          enable-cache: true
+      - name: Sync backend dependencies
+        working-directory: backend
+        run: bash ../scripts/uv_sync_with_retry.sh --frozen  # NOSONAR githubactions:S8541: backend lockfile pins source-archive deps (pytest-bdd, ibm-cos-sdk); --frozen pins exact revisions so builds are deterministic.
+      - name: Run architecture tests
+        working-directory: backend
+        shell: bash
+        run: uv run --no-build --no-sync pytest tests/architecture/ -q --tb=short --timeout=300 -n 4 -W "error::pytest.PytestUnraisableExceptionWarning" --disable-warnings
+
   frontend-lint:
-    # The PR-tier frontend gate: ESLint and vue-tsc only. Everything else the
-    # frontend needs (vitest with coverage, WCAG contrast, the production build)
-    # runs in merge-validate.yml on the composed train branch.
+    # The PR-tier frontend gate: ESLint, vue-tsc, and the two cheap ratchet
+    # guards (the complexity budget and the design-system baseline). Everything
+    # else the frontend needs (the full vitest suite with coverage, WCAG
+    # contrast, the production build) runs in merge-validate.yml on the composed
+    # train branch.
+    #
+    # The ratchet guards are vitest specs, but they are pure-JS file scans that
+    # finish in seconds, so the fast PR tier can afford them - and they must run
+    # here, because a frontend PR could otherwise grow a budgeted file or add a
+    # hand-rolled primitive and only fail when the merge train validated the
+    # whole batch, costing a full train cycle (merge-train run 46816628155).
     #
     # The type-check is the expensive half (~1 min) and the lint ~25 s, both
     # measured on ubicloud-standard-2; the dependency install is cached.
@@ -696,6 +751,9 @@ jobs:
         if: needs.changes.outputs.frontend == 'true'
       - run: pnpm run type-check
         if: needs.changes.outputs.frontend == 'true'
+      - name: Frontend architecture guards (complexity budget + design system)
+        if: needs.changes.outputs.frontend == 'true'
+        run: pnpm exec vitest run src/__tests__/complexity-budget.spec.ts src/__tests__/design-system-guard.spec.ts
 
   schema-freshness:
     # Regenerates frontend/src/lib/api/schema.ts from the backend's OpenAPI and
@@ -1413,7 +1471,7 @@ jobs:
     # with no `if:`, so it runs - and can fail - on every pull_request and must
     # stay listed here. `sonarcloud` (FAR-2949) is PR-only and CAN fail on a
     # pull_request, so its failure must reach the Branch Fixer and it is listed.
-    needs: [current-head-gate, changes, backend-lint, uv-lock-check, backend-affected-tests, frontend-lint, schema-freshness, gitleaks, copy-consistency, migration-heads-check, e2e-route-methods-check, transport-policy, contract-roundtrip, break-glass-deploy-gate, sonarcloud, renovate-config]
+    needs: [current-head-gate, changes, backend-lint, uv-lock-check, backend-affected-tests, backend-architecture, frontend-lint, schema-freshness, gitleaks, copy-consistency, migration-heads-check, e2e-route-methods-check, transport-policy, contract-roundtrip, break-glass-deploy-gate, sonarcloud, renovate-config]
     runs-on: ubicloud-standard-2
     permissions:
       actions: write
@@ -1845,7 +1903,7 @@ jobs:
     # (`github.event_name == 'pull_request' && ...`) never runs on a push or
     # dispatch to main, so it cannot fail there.
     if: (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main' && always()
-    needs: [current-head-gate, changes, backend-lint, uv-lock-check, backend-affected-tests, frontend-lint, schema-freshness, gitleaks, copy-consistency, migration-heads-check, e2e-route-methods-check, transport-policy, contract-roundtrip, break-glass-deploy-gate, renovate-config]
+    needs: [current-head-gate, changes, backend-lint, uv-lock-check, backend-affected-tests, backend-architecture, frontend-lint, schema-freshness, gitleaks, copy-consistency, migration-heads-check, e2e-route-methods-check, transport-policy, contract-roundtrip, break-glass-deploy-gate, renovate-config]
     runs-on: ubicloud-standard-2
     permissions:
       actions: write

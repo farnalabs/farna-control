@@ -216,6 +216,14 @@ defineExpose({ handleKeydown, activeOptionId, listboxId, resolvedActiveIndex })
 </script>
 
 <template>
+  <!-- WAI-ARIA 1.2 combobox popup (Web:S6819 false positive). Focus stays in the
+       caller's input and this listbox is driven through aria-activedescendant,
+       so the option rows are intentionally not focus stops. No native <select>
+       or <datalist> can host the caller-slotted, richly rendered option rows or
+       the external-focus keyboard contract this primitive owns. Inline NOSONAR
+       is ineffective for Web rules (see sonar-project.properties e2/e3), so
+       rule Web:S6819 is excluded for this file there; the accessible structure
+       is pinned by frontend/src/__tests__/Listbox.spec.ts. -->
   <div
     v-bind="attrs"
     :id="listboxId"

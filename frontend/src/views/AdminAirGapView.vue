@@ -50,6 +50,66 @@
         </p>
       </DataCard>
 
+      <!-- FAR-2978: existing configured instances whose type cannot run
+           air-gapped. They are counted and never deleted; connector instances
+           and model backends stay listed, while an incompatible environment
+           profile is omitted from its listing but still resolves by id. Only
+           their USE is blocked while the mode is on. This section reports
+           aggregate counts only — never instance ids, names or configuration.
+           Semantic ids (not data-testids) keep the surface out of the
+           product-map element inventory, which this change deliberately leaves
+           unchanged. -->
+      <section
+        id="air-gap-incompatible-section"
+        class="mt-6"
+        :aria-label="$t('views.AdminAirGapView.incompatible_title')"
+      >
+        <DataCard
+          variant="bordered"
+          heading-level="h2"
+          :title="$t('views.AdminAirGapView.incompatible_title')"
+        >
+          <p id="air-gap-incompatible-policy" class="text-sm text-muted-foreground">
+            {{ $t('views.AdminAirGapView.incompatible_policy') }}
+          </p>
+
+          <div v-if="totalIncompatible === 0" id="air-gap-incompatible-empty" class="mt-3">
+            <EmptyState
+              variant="bare"
+              :title="$t('views.AdminAirGapView.incompatible_empty_title')"
+              :description="$t('views.AdminAirGapView.incompatible_empty_description')"
+            />
+          </div>
+
+          <dl v-else class="mt-3 grid gap-3 sm:grid-cols-3">
+            <div class="rounded-md bg-secondary/40 px-3 py-2">
+              <dt class="text-xs font-medium text-muted-foreground">
+                {{ $t('views.AdminAirGapView.incompatible_connectors') }}
+              </dt>
+              <dd id="air-gap-incompatible-connectors" class="mt-1 text-lg font-semibold">
+                {{ incompatible.connectors }}
+              </dd>
+            </div>
+            <div class="rounded-md bg-secondary/40 px-3 py-2">
+              <dt class="text-xs font-medium text-muted-foreground">
+                {{ $t('views.AdminAirGapView.incompatible_model_backends') }}
+              </dt>
+              <dd id="air-gap-incompatible-model-backends" class="mt-1 text-lg font-semibold">
+                {{ incompatible.model_backends }}
+              </dd>
+            </div>
+            <div class="rounded-md bg-secondary/40 px-3 py-2">
+              <dt class="text-xs font-medium text-muted-foreground">
+                {{ $t('views.AdminAirGapView.incompatible_environment_profiles') }}
+              </dt>
+              <dd id="air-gap-incompatible-environment-profiles" class="mt-1 text-lg font-semibold">
+                {{ incompatible.environment_profiles }}
+              </dd>
+            </div>
+          </dl>
+        </DataCard>
+      </section>
+
       <div
         v-if="categories.length === 0"
         class="mt-6"
@@ -150,6 +210,20 @@ const { data: readinessData, loading, error, load } = useDataFetch<AirGapReadine
 const readiness = computed(() => readinessData.value)
 const categories = computed<AirGapCategory[]>(() => readiness.value?.categories ?? [])
 
+/** Existing configured instances whose type cannot run air-gapped (FAR-2978).
+ *  Reported as aggregate counts in both modes; the mode only decides whether
+ *  their use is blocked. Normalise absent fields so an older payload renders
+ *  zeros rather than blank cells. */
+const incompatible = computed(() => ({
+  connectors: readiness.value?.incompatible_configured?.connectors ?? 0,
+  model_backends: readiness.value?.incompatible_configured?.model_backends ?? 0,
+  environment_profiles: readiness.value?.incompatible_configured?.environment_profiles ?? 0,
+}))
+
+const totalIncompatible = computed(
+  () => incompatible.value.connectors + incompatible.value.model_backends + incompatible.value.environment_profiles,
+)
+
 /** The persistent live region's text: empty until the read resolves, then the
  *  mode state. Kept out of the visible card so the announcement is not doubled. */
 const modeAnnouncement = computed(() => {
@@ -194,6 +268,8 @@ function gapReason(category: AirGapCategory): string | null {
 // Config page (/settings/runtime-config). This page never writes. While the mode
 // is on, the connector-type catalogue, the model-provider presets and
 // environment-profile listings are filtered to in-perimeter entries; stored
-// connector instances and model backends are not hidden, and this page never
-// lists, edits or hides them.
+// connector instances, model backends and environment profiles are not hidden or
+// deleted. FAR-2978 surfaces only the aggregate COUNT of those whose type cannot
+// run air-gapped, so the retained-but-incompatible set is visible without
+// listing, editing or hiding any record.
 </script>

@@ -37,6 +37,7 @@ from farna.core.audit_coverage import audited
 from farna.core.audit_logger import append_audit_event
 from farna.core.connector_refs import connector_ref_type_id
 from farna.core.feature_flags import get_registry
+from farna.core.library.risk_tiered_review import TierBackendMappingError
 from farna.core.library_service import (
     BUILTIN_ORG_ID as _BUILTIN_ORG_ID,
 )
@@ -3218,6 +3219,25 @@ class CollectionUninstallRequest(BaseModel):
     install_id: uuid.UUID
 
 
+class CollectionInstallRequest(BaseModel):
+    """Optional install-time configuration for a collection install (FAR-2958).
+
+    ``tier_backend_mapping`` binds one of the organisation's model backends to
+    each review tier of an entry that ships the risk-tiered review content
+    (entry 2), e.g. ``{"light": "<backend-id>", "standard": "...", "deep": "..."}``.
+    The mapping is stored on the install record, so editing the entry later
+    never rewrites it. A PARTIAL mapping is accepted on purpose — the install is
+    then reported NOT READY naming each unbound tier rather than a tier
+    silently falling back to whatever backend its node carries. An unknown tier
+    or a blank backend id is refused with 422.
+    """
+
+    tier_backend_mapping: dict[str, str] | None = Field(
+        default=None,
+        description="One of the organisation's model backend ids per review tier (light, standard, deep).",
+    )
+
+
 class ReadinessRequirementResponse(BaseModel):
     """One unmet runnability requirement (FAR-2838)."""
 
@@ -3468,6 +3488,7 @@ async def _install_collection_in_transaction(
     principal: TenantPrincipal,
     org_id: uuid.UUID,
     primitive_id: uuid.UUID,
+    tier_backend_mapping: dict[str, str] | None = None,
 ) -> tuple[CollectionInstall, list[dict[str, Any]], _InstallFacts]:
     """Install a collection and run the post-install gates in one transaction.
 
@@ -3475,6 +3496,10 @@ async def _install_collection_in_transaction(
     flat failure-mapping ``except`` chain while the transaction body — the
     connector-team gate, the RLS-scoped entity load and the RLS-scoped
     response facts — stays in one place.
+
+    ``tier_backend_mapping`` is the caller's optional install-time tier →
+    backend binding (FAR-2958), validated and stored by the install service
+    inside this transaction with the rest of the install.
     """
     async with session.begin():
         await _set_rls_context(session, principal)
@@ -3483,6 +3508,7 @@ async def _install_collection_in_transaction(
             org_id=org_id,
             created_by=principal.account_id,
             collection_id=primitive_id,
+            tier_backend_mapping=tier_backend_mapping,
         )
         # FAR-1515 MAJOR 4: a collection install materialises the same
         # rewired graph as a workflow import — run the same connector-team
@@ -3538,6 +3564,7 @@ async def _install_collection_in_transaction(
 @handle_db_errors("library.install_collection_endpoint")
 async def install_collection_endpoint(
     primitive_id: uuid.UUID,
+    payload: CollectionInstallRequest | None = None,
     session: AsyncSession = Depends(get_db_session),
     principal: TenantPrincipal = require_permission("pipeline.create"),
 ) -> CollectionInstallResponse:
@@ -3545,17 +3572,24 @@ async def install_collection_endpoint(
 
     Requires the AND union of: library.copy + schema.create + agent.create +
     pipeline.create (all resolve to 'operator' role).
+
+    An optional body binds one model backend per review tier for an entry that
+    ships the risk-tiered review content (entry 2); the mapping is stored on
+    the install record and a partial one makes the install report NOT READY
+    naming the unbound tier.
     """
     org_id = _require_organisation_id(principal)
     # FAR-2839: deliberately NOT gated by ``library_collection``. That flag is
     # AUTHORING-ONLY: a shipped, already-published collection must be
     # installable on a default organisation, so install stays ungated.
+    tier_backend_mapping = payload.tier_backend_mapping if payload is not None else None
     try:
         install, installed_entities, facts = await _install_collection_in_transaction(
             session,
             principal,
             org_id,
             primitive_id,
+            tier_backend_mapping,
         )
     except GitContentRefError as exc:
         _log.warning("install_collection_endpoint: unpinned git-content agent prompt rejected: %s", exc)
@@ -3576,6 +3610,15 @@ async def install_collection_endpoint(
     except CollectionInstallError as exc:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
+            detail=str(exc),
+        ) from None
+    except TierBackendMappingError as exc:
+        # FAR-2958: the supplied tier → backend mapping is caller input (an
+        # unknown tier, or a blank backend id). Refuse it naming the fault
+        # instead of letting the generic ValueError arm below describe it as an
+        # invalid BUNDLE, which it is not.
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
             detail=str(exc),
         ) from None
     except ValueError as exc:

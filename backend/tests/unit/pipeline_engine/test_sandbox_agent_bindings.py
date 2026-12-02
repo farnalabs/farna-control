@@ -15,6 +15,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 
 import farna.core.pipeline_engine.node_runner as node_runner
+from farna.core.model_backend_hub import AirGapModelBackendRefusedError
 from farna.core.pipeline_engine.node_runner import (
     SandboxBindingResolutionError,
     SandboxQueueTimeoutError,
@@ -274,3 +275,36 @@ async def test_real_e2b_provider_error_surfaced_in_failure_envelope() -> None:
     assert result["telemetry"]["status"] == "failed"
     assert result["telemetry"]["error_type"] == "SandboxException"
     assert "400: Timeout cannot be greater than 1 hours" in result["telemetry"]["error_message"]
+
+
+async def test_air_gap_refusal_fails_before_sandbox_create() -> None:
+    """FAR-2978: an air-gap refusal of a bound backend is deterministic.
+
+    The same typed ``AirGapModelBackendRefusedError`` the hub raises must
+    surface as the node's failure (NOT the retryable
+    ``sandbox.binding_resolution`` wrapper), and the sandbox is never created —
+    so a retained cloud backend's credential is never provisioned while the
+    mode is ON.
+    """
+    fn = make_sandbox_agent_fn(_script_node_def())
+    sandbox = _script_sandbox_mock()
+
+    def _refuse(**kwargs):
+        raise AirGapModelBackendRefusedError(
+            backend_id=uuid.uuid4(),
+            backend_name="gpt-4",
+            provider="openai",
+        )
+
+    with (
+        patch("e2b.AsyncSandbox.create", new=AsyncMock(return_value=sandbox)) as create_mock,
+        patch("farna.core.runner_bindings.resolve_agent_bindings", new=_refuse),
+    ):
+        result = await fn(_run_state())
+
+    create_mock.assert_not_called()
+    assert result["telemetry"]["status"] == "failed"
+    # The typed refusal (config) — NOT the retryable binding-resolution wrapper.
+    assert result["telemetry"]["error_type"] == "AirGapModelBackendRefusedError"
+    assert "air-gap mode" in result["telemetry"]["error_message"]
+    assert "gpt-4" in result["telemetry"]["error_message"]
