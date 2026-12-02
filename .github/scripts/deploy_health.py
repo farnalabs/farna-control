@@ -407,14 +407,77 @@ def _short(sha: str) -> str:
 # empty. ``test_deploy_health.py`` parses deploy.yml and asserts these exact
 # display names, so a rename in the workflow fails CI instead of silently
 # disabling classification again.
+_SHARD_NOUN = "shard"
+_MATRIX_TEMPLATE = "matrix.shard"
+_TEMPLATE_OPEN = "${{"
+_TEMPLATE_CLOSE = "}}"
+_DIGIT_RE = re.compile(r"\d")
+_DIGITS_RE = re.compile(r"\d+")
+
+
+def _is_digit(character: str) -> bool:
+    """True when ``character`` is a digit in the sense of the regex ``\\d``."""
+    return _DIGIT_RE.fullmatch(character) is not None
+
+
+def _whitespace_run_start(name: str, index: int) -> int:
+    """Start of the non-empty whitespace run ending at ``index``, or -1."""
+    start = index
+    while start > 0 and name[start - 1].isspace():
+        start -= 1
+    if start == index:
+        return -1
+    return start
+
+
+def _suffix_start_before_count(name: str, count_start: int) -> int:
+    """Start of ``<ws>shard<ws>`` that ends at ``count_start``, or -1."""
+    run_start = _whitespace_run_start(name, count_start)
+    if run_start < 0:
+        return -1
+    token_start = run_start - len(_SHARD_NOUN)
+    if token_start < 0 or name[token_start:run_start] != _SHARD_NOUN:
+        return -1
+    return _whitespace_run_start(name, token_start)
+
+
+def _shard_suffix_start(name: str) -> int:
+    """Index where a trailing ``shard N/M`` suffix begins, or -1 when absent."""
+    head, slash, tail = name.rpartition("/")
+    if not slash or _DIGITS_RE.fullmatch(tail) is None:
+        return -1
+    # Plain ``shard 2/10``: the digits run sits immediately before the slash.
+    digits_start = len(head)
+    while digits_start > 0 and _is_digit(head[digits_start - 1]):
+        digits_start -= 1
+    if digits_start < len(head):
+        return _suffix_start_before_count(name, digits_start)
+    # Raw template ``shard ${{ matrix.shard }}/10``.
+    if not head.endswith(_TEMPLATE_CLOSE):
+        return -1
+    opened = head[: -len(_TEMPLATE_CLOSE)].rstrip()
+    if not opened.endswith(_MATRIX_TEMPLATE):
+        return -1
+    opened = opened[: -len(_MATRIX_TEMPLATE)].rstrip()
+    if not opened.endswith(_TEMPLATE_OPEN):
+        return -1
+    return _suffix_start_before_count(name, len(opened) - len(_TEMPLATE_OPEN))
+
+
 def _normalise_job_name(job_name: str) -> str:
     """Collapse GitHub matrix-expanded display names to a stable lookup key."""
-    # (?:^|(?<=\S)) pins a whitespace run to ONE start position and (?>\s+)
-    # makes that run atomic, so a long non-matching run is not re-scanned at
-    # every offset before the trailing ``shard N/M`` is found (the super-linear
-    # case). Neither changes which whitespace run can satisfy the pattern, so
-    # the matched set is identical to the plain ``\s+`` form.
-    return re.sub(r"(?:^|(?<=\S))(?>\s+)shard\s+(?:\d+/\d+|\$\{\{\s*matrix\.shard\s*\}\}/\d+)$", "", job_name)
+    # Strip a trailing ``shard N/M`` suffix by scanning from the end rather than
+    # searching with ``\s+shard ...$``: the regex engine re-tries the whitespace
+    # run at every offset of a long non-matching name, which is super-linear
+    # (S8786), whereas this walk is linear. The stripped set is identical - the
+    # suffix ends at the string end (bar the single trailing newline that ``$``
+    # also matches before), ``shard`` is wrapped in whitespace runs, and
+    # everything from the start of the run before ``shard`` is removed.
+    body = job_name.removesuffix("\n")
+    suffix_start = _shard_suffix_start(body)
+    if suffix_start < 0:
+        return job_name
+    return body[:suffix_start] + job_name[len(body) :]
 
 
 def _stage_for_job_name(job_name: str) -> str | None:
