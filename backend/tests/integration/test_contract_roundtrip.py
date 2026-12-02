@@ -419,6 +419,11 @@ CONTRACT_SAMPLED_ROUTES: tuple[dict[str, str], ...] = (
         "method": "put",
         "operation_id": "update_policy_gate_api_v1_evals__eval_id__policy_gate_put",
     },
+    {
+        "path": "/api/v1/pipelines/{pipeline_id}/snapshots/by-version/{snapshot_version}",
+        "method": "get",
+        "operation_id": "get_snapshot_by_version_endpoint_api_v1_pipelines__pipeline_id__snapshots_by_version__snapshot_version__get",
+    },
 )
 
 #: REFUSAL samples: routes that carry NO success JSON body - they always refuse
@@ -489,6 +494,28 @@ SAMPLE_PAYLOADS: dict[str, Any] = {
     },
     "/api/v1/pipelines/{pipeline_id}/nodes/{node_id}/convert-to-agent": {"nodes": [], "edges": []},
     "/api/v1/pipelines/{pipeline_id}/nodes/{node_id}/revert-to-manual": {"nodes": [], "edges": []},
+    "/api/v1/pipelines/{pipeline_id}/snapshots/by-version/{snapshot_version}": {
+        "id": "00000000-0000-0000-0000-000000000022",
+        "pipeline_id": "00000000-0000-0000-0000-000000000021",
+        "snapshot_version": 1,
+        "tag": None,
+        "notes": None,
+        "created_at": "2026-01-02T03:04:05Z",
+        "created_by": None,
+        "version_kind": "run",
+        "created_kind": "run",
+        "draft": False,
+        "channel": "none",
+        "environment_profile_id": None,
+        "graph_json": None,
+        "connector_bindings_json": None,
+        "schema_pins_json": None,
+        "prompt_pins_json": None,
+        "model_backend_pins_json": None,
+        "default_autonomy_level": None,
+        "max_autonomy_level": None,
+        "run_context_defaults": None,
+    },
     "/api/v1/me": {
         "user": {"username": "someone"},
         "org": {"org_id": "00000000-0000-0000-0000-000000000001", "org_name": "Org", "settings": {}},
