@@ -132,7 +132,7 @@
         <p id="dashboard-team-breakdown-scroll-instructions" class="sr-only">
           {{ $t('views.DashboardView.team_breakdown_scroll_instructions') }}
         </p>
-        <section class="max-w-full overflow-x-auto overscroll-x-contain focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset" tabindex="0" :aria-label="$t('views.DashboardView.team_breakdown_scroll_label')" aria-describedby="dashboard-team-breakdown-scroll-instructions" data-scroll="team-breakdown"> <!-- NOSONAR: tabindex is required for WCAG 2.1.1 keyboard scrolling; Web:S6845 does not model scrollable containers. -->
+        <section class="max-w-full overflow-x-auto overscroll-x-contain focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset" tabindex="0" :aria-label="$t('views.DashboardView.team_breakdown_scroll_label')" aria-describedby="dashboard-team-breakdown-scroll-instructions" data-scroll="team-breakdown"> <!-- NOSONAR (Web:S6845): a named, focusable scroll region is required for WCAG 2.1.1 keyboard scrolling (axe scrollable-region-focusable); the rule does not model scrollable containers, and removing tabindex would trade that a11y requirement for the smell. Pinned by DashboardView-branches.spec.ts. -->
         <table class="w-full min-w-max text-sm">
           <thead>
             <tr>
