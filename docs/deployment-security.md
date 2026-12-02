@@ -223,7 +223,8 @@ Create a dedicated role for the application – never use the Postgres superuser
 
 ```sql
 CREATE ROLE farna_control_app WITH LOGIN PASSWORD '<random>';
-GRANT CONNECT ON DATABASE modulo TO farna_control_app;
+-- `farna_control` is the shipped Compose/native database name; substitute your own if different.
+GRANT CONNECT ON DATABASE farna_control TO farna_control_app;
 GRANT USAGE ON SCHEMA public TO farna_control_app;
 GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO farna_control_app;
 GRANT USAGE ON ALL SEQUENCES IN SCHEMA public TO farna_control_app;

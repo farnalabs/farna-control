@@ -658,7 +658,7 @@ Once confirmed, contact security@modulo.run to re-enable SSO.
 
 - [ ] Container logs exported: `docker compose -f deploy/compose/docker-compose.prod.yml logs farna-control > incident-YYYYMMDD-container.log`
 - [ ] Audit log window exported: `GET /api/v1/admin/audit/export` (Team-tier `audit_viewer` feature plus `audit.manage`; paginated; there is no audit CLI). On a Community install the events are still recorded, but there is no product route to export them - preserve the database snapshot instead
-- [ ] Database snapshot: `pg_dump -Fc modulo > incident-YYYYMMDD.dump`
+- [ ] Database snapshot: `pg_dump -Fc farna_control > incident-YYYYMMDD.dump` (substitute the database named in `DATABASE_URL` if different)
 - [ ] Container image digest recorded: `docker image inspect ghcr.io/farnalabs/farna-control:${TAG} | jq '.[0].RepoDigests'` (the production compose service uses the image pinned in `deploy/compose/docker-compose.prod.yml`; substitute your own registry prefix if you mirror the image)
 - [ ] Network logs captured from cloud provider (VPC flow logs, host firewall logs)
 - [ ] Active users/accounts snapshot: query the accounts via the admin API (`GET /api/v1/admin/users`); there is no session CLI
