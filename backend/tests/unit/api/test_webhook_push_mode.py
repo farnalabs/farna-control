@@ -9,6 +9,10 @@ real route handler with the dependency overrides the existing webhook suite uses
 
 from __future__ import annotations
 
+import hashlib
+import hmac
+import json
+import time
 import uuid
 from collections.abc import AsyncGenerator, Generator
 from contextlib import asynccontextmanager
@@ -90,7 +94,7 @@ def _make_mock_session() -> AsyncMock:
 @pytest.fixture
 def client() -> Generator[TestClient, None, None]:
     mock_session = _make_mock_session()
-    mock_system_session = make_system_session_mock(trigger_org_id=_ORG_ID)
+    mock_system_session = make_system_session_mock(trigger_org_id=_ORG_ID, trigger_config={"hmac_secret": "test-hmac-secret"})
 
     async def override_session() -> AsyncGenerator[AsyncMock, None]:
         yield mock_session
@@ -111,11 +115,19 @@ def client() -> Generator[TestClient, None, None]:
     app.dependency_overrides.clear()
 
 
-def _post(client: TestClient, body: dict[str, Any]) -> Any:
+def _post(client: TestClient, body: dict[str, Any], *, hmac_secret: str = "test-hmac-secret") -> Any:
+    """POST *body* signed with the trigger's HMAC secret (the authenticated path)."""
+    raw_body = json.dumps(body).encode()
+    timestamp = str(int(time.time()))
+    signature = "sha256=" + hmac.new(hmac_secret.encode(), f"{timestamp}.".encode() + raw_body, hashlib.sha256).hexdigest()
     return client.post(
         f"/api/v1/triggers/{_TRIGGER_ID}/webhook",
-        json=body,
-        headers={"X-Farna-Control-Timestamp": "1700000000", "X-Farna-Control-Webhook-Secret": "test-hmac"},
+        content=raw_body,
+        headers={
+            "Content-Type": "application/json",
+            "X-Farna-Control-Timestamp": timestamp,
+            "X-Farna-Control-Webhook-Secret": signature,
+        },
     )
 
 
@@ -151,6 +163,25 @@ def test_new_branch_is_forwarded_into_the_run_payload(client: TestClient) -> Non
     assert audit.await_args.kwargs["event_type"] == "branch_fixer.push_mode_requested"
     assert audit.await_args.kwargs["payload_json"]["push_mode"] == "new_branch"
     assert audit.await_args.kwargs["resource_id"] == _RUN_ID
+
+
+def test_push_mode_is_refused_on_an_unauthenticated_delivery(client: TestClient) -> None:
+    """An HMAC-less trigger accepts public deliveries, but not a push_mode request."""
+    no_hmac_session = make_system_session_mock(trigger_config=None, trigger_org_id=_ORG_ID)
+
+    async def override_system_session() -> AsyncGenerator[AsyncMock, None]:
+        yield no_hmac_session
+
+    app.dependency_overrides[get_system_db_session] = override_system_session
+    try:
+        with patch("farna.api.routes.webhooks._trigger_engine.handle_webhook", new_callable=AsyncMock) as handle:
+            resp = _post(client, {"push_mode": "new_branch"})
+    finally:
+        app.dependency_overrides.pop(get_system_db_session, None)
+
+    assert resp.status_code == 403
+    assert "authenticated webhook delivery" in resp.json()["detail"]
+    handle.assert_not_awaited()
 
 
 def test_absent_push_mode_records_no_audit_line_and_no_key(client: TestClient) -> None:
