@@ -185,7 +185,7 @@ class TestConsumerWiring:
         provider = create_local_provider_from_env()
         assert provider._max_concurrency == 5
 
-    async def test_scim_token_override_wins_over_settings(self) -> None:
+    def test_scim_token_override_wins_over_settings(self) -> None:
         import uuid
 
         from fastapi import HTTPException
@@ -207,25 +207,25 @@ class TestConsumerWiring:
         try:
             # The hot token authenticates even though Settings says boot-token.
             hot = HTTPAuthorizationCredentials(scheme="Bearer", credentials="hot-token")
-            principal = await get_scim_principal(hot, settings)
+            principal = get_scim_principal(hot, settings)
             assert principal is not None
 
             # The boot token is rejected while the override is active.
             boot = HTTPAuthorizationCredentials(scheme="Bearer", credentials="boot-token")
             with pytest.raises(HTTPException) as exc:
-                await get_scim_principal(boot, settings)
+                get_scim_principal(boot, settings)
             assert exc.value.status_code == 401
         finally:
             store.clear_override("FARNA_CONTROL_SCIM_TOKEN")
 
         # After clear, the Settings value applies again.
-        principal = await get_scim_principal(
+        principal = get_scim_principal(
             HTTPAuthorizationCredentials(scheme="Bearer", credentials="boot-token"),
             settings,
         )
         assert principal is not None
 
-    async def test_scim_token_empty_override_disables_scim(self) -> None:
+    def test_scim_token_empty_override_disables_scim(self) -> None:
         import uuid
 
         from fastapi import HTTPException
@@ -246,7 +246,7 @@ class TestConsumerWiring:
         store.set_override("FARNA_CONTROL_SCIM_TOKEN", "")
         try:
             with pytest.raises(HTTPException) as exc:
-                await get_scim_principal(
+                get_scim_principal(
                     HTTPAuthorizationCredentials(scheme="Bearer", credentials="boot-token"),
                     settings,
                 )

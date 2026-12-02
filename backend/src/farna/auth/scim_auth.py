@@ -37,7 +37,7 @@ class ScimPrincipal:
         self.organisation_id = organisation_id
 
 
-async def get_scim_principal(
+def get_scim_principal(
     credentials: HTTPAuthorizationCredentials | None = Depends(_scim_bearer),
     settings: Settings = Depends(get_settings),
 ) -> ScimPrincipal:
