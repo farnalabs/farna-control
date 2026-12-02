@@ -12,6 +12,7 @@ from collections.abc import AsyncGenerator, Generator
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+from fastapi import HTTPException
 from fastapi.testclient import TestClient
 from sqlalchemy.exc import IntegrityError
 
@@ -354,3 +355,116 @@ def test_serialize_rule_returns_full_webhook_url_for_admin() -> None:
     rule.updated_at = None
 
     assert _serialize_rule(rule)["webhook_url"] == "https://hooks.example.com/services/T000/B000/secret"
+
+
+# ── Update patch semantics and the list route's HTTPException passthrough ──
+#
+# ``_apply_rule_updates`` is an explicit per-field ``if req.X is not None``
+# chain, so a fully-populated PUT and an empty PUT are two distinct behaviours
+# that both need driving: the first must apply every field, the second must
+# leave the stored rule untouched. Separately, a list read that raises an
+# already-translated HTTPException must re-raise it unchanged, never re-wrap it
+# as a 500.
+
+
+def _existing_rule() -> rules_module.ErrorNotificationRule:
+    return rules_module.ErrorNotificationRule(
+        id=uuid.uuid4(),
+        organisation_id=_ORG_ID,
+        name="original",
+        enabled=True,
+        condition_level="error",
+        condition_min_count=1,
+        condition_window_seconds=300,
+        action_type="in_app",
+        webhook_url=None,
+        cooldown_seconds=300,
+    )
+
+
+def _make_rule_lookup_session(rule: object) -> AsyncMock:
+    """A session whose SELECT resolves to *rule*, with a real begin() contract."""
+    session = configure_rls_preamble(AsyncMock())
+    begin_cm = AsyncMock()
+    begin_cm.__aenter__ = AsyncMock(return_value=None)
+    begin_cm.__aexit__ = AsyncMock(return_value=False)
+    session.begin = MagicMock(return_value=begin_cm)
+    lookup = MagicMock()
+    lookup.scalar_one_or_none.return_value = rule
+    session.execute = AsyncMock(return_value=lookup)
+    session.flush = AsyncMock(return_value=None)
+    return session
+
+
+def _admin_principal() -> TenantPrincipal:
+    return TenantPrincipal(username="testuser", organisation_id=_ORG_ID, account_id=_USER_ID, org_role="admin")
+
+
+async def test_update_applies_every_optional_field() -> None:
+    rule = _existing_rule()
+    session = _make_rule_lookup_session(rule)
+    request = rules_module.ErrorNotificationRuleUpdate(
+        name="renamed",
+        enabled=False,
+        condition_level="warning",
+        condition_min_count=5,
+        condition_window_seconds=120,
+        action_type="webhook",
+        webhook_url="https://hooks.example.com/renamed",
+        cooldown_seconds=30,
+    )
+
+    with (
+        patch.object(rules_module, "_validate_webhook_url", AsyncMock()) as validate,
+        patch.object(rules_module, "set_rls_org", AsyncMock()),
+    ):
+        updated = await rules_module.update_notification_rule(rule.id, request, session, _admin_principal())
+
+    validate.assert_awaited_once_with("https://hooks.example.com/renamed")
+    assert updated["name"] == "renamed"
+    assert rule.enabled is False
+    assert rule.condition_level == "warning"
+    assert rule.condition_min_count == 5
+    assert rule.condition_window_seconds == 120
+    assert rule.action_type == "webhook"
+    assert rule.webhook_url == "https://hooks.example.com/renamed"
+    assert rule.cooldown_seconds == 30
+
+
+async def test_update_with_no_fields_leaves_the_rule_untouched() -> None:
+    rule = _existing_rule()
+    session = _make_rule_lookup_session(rule)
+
+    with patch.object(rules_module, "set_rls_org", AsyncMock()):
+        updated = await rules_module.update_notification_rule(
+            rule.id,
+            rules_module.ErrorNotificationRuleUpdate(),
+            session,
+            _admin_principal(),
+        )
+
+    assert updated["name"] == "original"
+    assert rule.enabled is True
+    assert rule.condition_level == "error"
+    assert rule.condition_min_count == 1
+    assert rule.condition_window_seconds == 300
+    assert rule.action_type == "in_app"
+    assert rule.webhook_url is None
+    assert rule.cooldown_seconds == 300
+
+
+async def test_list_reraises_a_translated_http_exception_unchanged() -> None:
+    session = configure_rls_preamble(AsyncMock())
+    begin_cm = AsyncMock()
+    begin_cm.__aenter__ = AsyncMock(return_value=None)
+    begin_cm.__aexit__ = AsyncMock(return_value=False)
+    session.begin = MagicMock(return_value=begin_cm)
+    error = HTTPException(status_code=409, detail="conflict")
+
+    with (
+        patch.object(rules_module, "set_rls_org", AsyncMock(side_effect=error)),
+        pytest.raises(HTTPException) as caught,
+    ):
+        await rules_module.list_notification_rules(limit=20, offset=0, session=session, principal=_admin_principal())
+
+    assert caught.value is error

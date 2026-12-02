@@ -21,7 +21,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
-from farna.core.air_gap import AIR_GAP_MODE_KEY
+from farna.core.air_gap import AIR_GAP_MODE_KEY, AirGapProbeRefusedError
 from farna.core.artifacts.store import LocalArtifactStore
 from farna.core.bundled_runner.runner_dispatch import (
     AirGapSubstrateRefusedError,
@@ -3399,6 +3399,42 @@ async def test_sandbox_generic_exception_envelope_includes_error_type_and_messag
     # And the reduced top-level output view must surface them too (not masked).
     assert result["telemetry"]["error_type"] == "_BoomError"
     assert "connection reset" in result["telemetry"]["error_message"]
+
+
+async def test_air_gap_probe_refusal_does_not_mask_generic_exception():
+    """FAR-2977: an air-gap refusal on the DIAGNOSTIC log-tail fetch must not
+    replace the original dispatch failure on the generic-exception path.
+
+    The refusal is injected at ``_read_log_tail_via_provider`` (the enforcement
+    seam) rather than toggling global air-gap mode, because real air-gap mode
+    refuses the E2B dispatch BEFORE a sandbox is created (FAR-1784), so the
+    generic handler is only reachable for a retained sandbox that outlived the
+    toggle. The diagnostic wrapper must catch the refusal and keep building the
+    envelope from the original exception.
+    """
+    node_def = _base_node_def(timeout_seconds=60)
+    fn = make_sandbox_agent_fn(node_def)
+
+    class _BoomError(Exception):
+        pass
+
+    refusal = AirGapProbeRefusedError(operation="log tail", sandbox_ref="sbx-1", provider_type=None)
+
+    with (
+        patch("e2b.AsyncSandbox.create", new=AsyncMock(side_effect=_BoomError("connection reset"))),
+        patch(
+            "farna.core.pipeline_engine.node_runner._read_log_tail_via_provider",
+            new=AsyncMock(side_effect=refusal),
+        ),
+    ):
+        result = await fn(_run_state())
+
+    telemetry = result["telemetry"]
+    assert telemetry["status"] == "failed"
+    # The original provisioning failure is preserved — the refusal is diagnostic.
+    assert telemetry["error_type"] == "_BoomError"
+    assert "connection reset" in telemetry["error_message"]
+    assert telemetry["error_type"] != "AirGapProbeRefusedError"
 
 
 def _raise_once_then_compute(real_compute_cost, raises):

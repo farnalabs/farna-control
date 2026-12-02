@@ -22,6 +22,7 @@ from sqlalchemy import select
 from tqdm import tqdm
 
 from farna.auth.jwt import decode_principal
+from farna.db.background import background_session
 from farna.db.crud.account import get_account_by_id
 from farna.db.crud.org_membership import get_membership_by_account_and_org
 from farna.db.crud.organisation import get_organisation
@@ -554,7 +555,14 @@ def export_org(ctx: click.Context, org_id: str, output: Path, pipelines_only: bo
 async def _async_export_org(ctx: click.Context, org_id: uuid.UUID, output: Path, scope: _ScopeFlags) -> None:
     export_completed = False
     try:
-        async with asyncio.timeout(_DB_OP_TIMEOUT_SECONDS), _session_factory()() as session:
+        # ADR 070 §3: the export reads pipelines, runs, agents and connectors —
+        # all team-scoped — so it must acquire its session from
+        # ``background_session`` (org scope plus the execution-context arm), not
+        # from a bare factory + ``set_rls_org``. An org-only session would drop
+        # every team-owned row once Phase 1B flips the runs family. Same
+        # transaction boundary as before: one transaction, committed by the
+        # manager on a clean exit.
+        async with asyncio.timeout(_DB_OP_TIMEOUT_SECONDS), background_session(org_id, session_factory=_session_factory()) as session:
             await _verify_admin_access(session, org_id, ctx.obj["admin_user_id"])
             bundle = await _collect_org_data(session, org_id, pipelines_only=scope.pipelines_only, users_only=scope.users_only)
             hashes = _write_jsonl(bundle, output)
@@ -622,7 +630,12 @@ async def _async_import_org(
         raise click.ClickException("Import aborted: hash verification failed — file may be corrupted")
 
     try:
-        async with asyncio.timeout(_DB_OP_TIMEOUT_SECONDS), _session_factory()() as session:
+        # ADR 070 §3: same grant as the export — the import's existence probes
+        # and inserts touch the same team-scoped tables, so an org-only session
+        # would both miss (and re-create) team-owned rows once Phase 1B flips
+        # the runs family. The manager's transaction ends at COMMIT on a clean
+        # exit and ROLLBACK on a raise.
+        async with asyncio.timeout(_DB_OP_TIMEOUT_SECONDS), background_session(org_id, session_factory=_session_factory()) as session:
             await _verify_admin_access(session, org_id, ctx.obj["admin_user_id"])
             counts = await _import_org_data(
                 session,

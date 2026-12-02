@@ -80,7 +80,7 @@ function loginForm({ next, storeToken = true }) {
         event.preventDefault()
         const response = await fetch('/api/v1/auth/login', {method: 'POST', headers: {'content-type': 'application/json'}, body: '{}'})
         const body = await response.json()
-        localStorage.setItem('modulo_access_token', body.access_token)
+        localStorage.setItem('farna_access_token', body.access_token)
         window.location.href = '${next}'
       })
       document.querySelector('[data-testid="login-submit"]').addEventListener('click', (event) => {
@@ -124,7 +124,7 @@ const pages = {
         await noise
         const response = await fetch('/api/v1/auth/login', {method: 'POST', headers: {'content-type': 'application/json'}, body: '{}'})
         const body = await response.json()
-        localStorage.setItem('modulo_access_token', body.access_token)
+        localStorage.setItem('farna_access_token', body.access_token)
         window.location.href = '/dashboard'
       })
       document.querySelector('[data-testid="login-submit"]').addEventListener('click', (event) => {
@@ -281,7 +281,7 @@ const authLog = []
 
 function handleAuthRoute(url, request, response, authorization) {
   if (url.pathname === '/api/v1/auth/login' && request.method === 'POST') {
-    response.writeHead(200, { 'content-type': 'application/json', 'set-cookie': 'modulo_session=stub; Path=/' })
+    response.writeHead(200, { 'content-type': 'application/json', 'set-cookie': 'farna_session=stub; Path=/' })
     response.end(JSON.stringify({ access_token: STUB_TOKEN }))
     return true
   }

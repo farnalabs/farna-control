@@ -74,11 +74,12 @@ from langchain_core.messages import HumanMessage
 from langgraph.types import interrupt
 
 from farna.connectors.base import DEFAULT_ON_UNKNOWN, ON_UNKNOWN_MODES, connector_binding_operation
+from farna.core import air_gap
 from farna.core.runtime_provider import (
     ProviderCapabilityUnsupportedError,
     WorkspaceMetrics,
 )
-from farna.core.secret_patterns import AWS_ACCESS_KEY_PATTERN, GITHUB_PAT_PATTERN
+from farna.core.secret_patterns import AWS_ACCESS_KEY_PATTERN, GITHUB_PAT_PATTERN, mask_secret_values_in_text
 
 if TYPE_CHECKING:
     from farna.core.artifacts.streaming import StreamingArtifactWriter
@@ -124,6 +125,7 @@ from farna.core.node_output_split import (
 from farna.core.pipeline_engine.ancestor_refs import collect_injected_refs
 from farna.core.pipeline_engine.decorator import cancellable_node
 from farna.core.pipeline_engine.error_codes import (
+    _CODE_CONNECTOR_AIR_GAP_REFUSED,
     _CODE_CONNECTOR_FAILED,
     _CODE_CONNECTOR_UNKNOWN,
     _CODE_SANDBOX_WORKSPACE_INPUTS_DISABLED,
@@ -535,6 +537,34 @@ class SandboxBindingResolutionError(SandboxNodeFailedError):
     binding. The sandbox was NEVER created and the script PROCESS was NEVER
     started, so re-dispatch is safe.
     """
+
+
+#: FAR-2977: the typed air-gap probe refusal now lives in ``farna.core.air_gap``
+#: so this module and ``farna.core.pipeline_engine.evidence`` raise the SAME
+#: class (one class name, one ``sandbox.probe_refused`` code) with no import
+#: cycle. Kept as a module attribute for the probe seams and callers below.
+AirGapProbeRefusedError = air_gap.AirGapProbeRefusedError
+
+
+def _refuse_e2b_probe_when_air_gapped(operation: str, sandbox_ref: str | None, provider_type: str | None) -> None:
+    """Refuse an E2B-route sandbox probe while air-gap mode is on (FAR-2977).
+
+    Thin delegate to :func:`farna.core.air_gap.refuse_e2b_probe_when_air_gapped`
+    — the ONE shared guard, so this module's post-run probes and
+    ``evidence``'s no-op evidence probe enforce the identical policy. Semantics
+    (unchanged from the pre-extraction helper):
+
+    * Air-gap OFF -> returns immediately; pre-FAR-2977 behaviour unchanged.
+    * A non-E2B route (``kubernetes`` / ``runner_docker``) -> returns
+      immediately; only the E2B route contacts the vendor-hosted API.
+    * Air-gap ON + the E2B route -> raises
+      :class:`AirGapProbeRefusedError` BEFORE the caller builds a provider or
+      issues a request.
+
+    The toggle is read at CALL time (never import time), so an admin override
+    takes effect on the next probe without a restart.
+    """
+    air_gap.refuse_e2b_probe_when_air_gapped(operation, sandbox_ref, provider_type)
 
 
 class DispatchWaitTimeoutError(Exception):
@@ -1408,6 +1438,15 @@ def _compute_sandbox_cost(elapsed_seconds: float, output_json: Any) -> float:
     return round(total, 6)
 
 
+#: Probe-operation labels for the FAR-2977 air-gap refusal. One per probe
+#: entrypoint so ``AirGapProbeRefusedError`` names exactly what was attempted.
+_PROBE_OP_LOG_TAIL = "log tail"
+_PROBE_OP_READ_FILE = "read file"
+_PROBE_OP_WRITE_FILE = "write file"
+_PROBE_OP_FILE_STAT = "file stat"
+_PROBE_OP_FILE_LIST = "file listing"
+
+
 def _build_log_tail_provider(api_key: str) -> "RuntimeProvider | None":
     """Build the E2B RuntimeProvider for the sandbox log probe (FAR-1050 R1).
 
@@ -1454,9 +1493,31 @@ async def _read_log_tail_via_provider(
     NEVER closed here; when the seam builds one, it closes it in the
     ``finally`` below so a probe can never leak a client. The legacy E2B
     arm ignores it entirely (unchanged).
+
+    Credential scrubbing: the returned tail is a LIVE WORKSPACE LOG — the
+    sandbox runs with ``GITHUB_TOKEN`` (a PAT) and ``OPENCODE_API_KEY``
+    injected, and agent ``git push``/``clone``/``gh`` output routinely embeds
+    tokenized URLs (``https://x-access-token:<PAT>@github.com/...``). Every
+    consumer persists this value (``sandbox_log_tail`` on the node telemetry /
+    retention markers, and inside the no-output error message), so it is
+    masked HERE at the single capture seam with the canonical value masker,
+    which covers tokenized URLs and the canonical token formats before any
+    consumer persists the tail. It is NOT identical to the cancel path's
+    ``_redact_raw_output``: that remains a BROADER downstream scrub because it
+    also masks bare ``x-access-token:`` / ``token=`` labels this value masker
+    does not match outside a URL. The two passes are idempotent, so masking a
+    clean or already-redacted tail is a no-op and the existing cancel-path
+    scrub remains safe.
+
+    FAR-2977: when air-gap mode is ON this raises ``AirGapProbeRefusedError``
+    for the E2B route BEFORE a provider is built or contacted — the one
+    exception to the never-raises contract, and deliberate: an E2B log probe
+    is external vendor contact the air-gap promise forbids. OFF mode and every
+    non-E2B route keep the never-raises contract unchanged.
     """
     if not isinstance(sandbox_id, str) or not sandbox_id:
         return ""
+    _refuse_e2b_probe_when_air_gapped(_PROBE_OP_LOG_TAIL, sandbox_id, provider_type)
     if not _is_legacy_e2b_route(provider_type):
         profile_provider: RuntimeProvider | None = None
         try:
@@ -1469,7 +1530,7 @@ async def _read_log_tail_via_provider(
         finally:
             if borrowed_provider is None:
                 await _close_seam_provider(profile_provider)
-        return bytes(profile_raw).decode("utf-8", errors="replace")
+        return mask_secret_values_in_text(bytes(profile_raw).decode("utf-8", errors="replace"))
     from farna.core.runtime_config.key_bridge import get_e2b_api_key
 
     api_key = get_e2b_api_key() or os.environ.get("E2B_API_KEY")
@@ -1480,8 +1541,42 @@ async def _read_log_tail_via_provider(
         if provider is None:
             return ""
         raw = await provider.read_log_tail(sandbox_id, max_bytes=max_bytes)
-        return raw.decode("utf-8", errors="replace")
+        return mask_secret_values_in_text(raw.decode("utf-8", errors="replace"))
     except Exception:
+        return ""
+
+
+async def _read_diagnostic_log_tail_via_provider(
+    sandbox_id: str | None,
+    *,
+    max_bytes: int = 6000,
+    provider_type: str | None = None,
+    borrowed_provider: "RuntimeProvider | None" = None,
+) -> str:
+    """Best-effort log-tail fetch for DIAGNOSTIC / terminal paths (FAR-2977).
+
+    :func:`_read_log_tail_via_provider` is an ENFORCEMENT seam: under air-gap
+    mode it raises ``AirGapProbeRefusedError`` for the E2B route before any
+    vendor contact. A diagnostic caller must never let that typed refusal mask
+    its own terminal classification — a stall/timeout must stay the retryable
+    ``SandboxNodeFailedError``, an invalid-output / schema failure must keep
+    its own error class, and a generic dispatch failure must not be replaced by
+    the refusal. This wrapper therefore catches the refusal and degrades to
+    ``""``, exactly the never-raises contract those paths already relied on for
+    every other provider failure. The air-gap promise still holds: the refusal
+    fires BEFORE the seam would contact the vendor, so no external call escapes.
+
+    Enforcement paths that must surface the refusal (the direct probe seams and
+    their tests) keep calling :func:`_read_log_tail_via_provider`.
+    """
+    try:
+        return await _read_log_tail_via_provider(
+            sandbox_id,
+            max_bytes=max_bytes,
+            provider_type=provider_type,
+            borrowed_provider=borrowed_provider,
+        )
+    except AirGapProbeRefusedError:
         return ""
 
 
@@ -1739,7 +1834,12 @@ async def _write_file_via_provider(
     its ``asyncio.wait_for`` bound, so the I/O timeout threading is
     identical on both arms. ``provider_type`` (FAR-1051) selects the
     profile's provider exactly as :func:`_file_io_provider_for` documents.
+
+    FAR-2977: air-gap mode ON refuses this E2B-route write BEFORE a provider
+    is built or contacted (``AirGapProbeRefusedError``); OFF mode and every
+    non-E2B route are unchanged.
     """
+    _refuse_e2b_probe_when_air_gapped(_PROBE_OP_WRITE_FILE, sandbox_id, provider_type)
     async with _file_io_provider_session(
         sandbox_id,
         provider_type=provider_type,
@@ -1761,7 +1861,12 @@ async def _read_file_via_provider(
     replacement on undecodable input) so both arms hand downstream code the
     same ``str`` type and the same length semantics. ``provider_type``
     (FAR-1051) selects the profile's provider.
+
+    FAR-2977: air-gap mode ON refuses this E2B-route read BEFORE a provider
+    is built or contacted (``AirGapProbeRefusedError``); OFF mode and every
+    non-E2B route are unchanged.
     """
+    _refuse_e2b_probe_when_air_gapped(_PROBE_OP_READ_FILE, sandbox_id, provider_type)
     async with _file_io_provider_session(
         sandbox_id,
         provider_type=provider_type,
@@ -1787,9 +1892,13 @@ async def _get_info_via_provider(
     way the legacy SDK call would (the probe's ``except Exception`` turns
     it into a quiet probe failure). ``provider_type`` (FAR-1051) selects
     the profile's provider exactly as :func:`_file_io_provider_for` documents.
+
+    FAR-2977: air-gap mode ON refuses this E2B-route stat BEFORE a provider is
+    built or contacted (``AirGapProbeRefusedError``).
     """
     from farna.core.runtime_provider import RuntimeProviderError
 
+    _refuse_e2b_probe_when_air_gapped(_PROBE_OP_FILE_STAT, sandbox_id, provider_type)
     async with _file_io_provider_session(
         sandbox_id,
         provider_type=provider_type,
@@ -1827,7 +1936,11 @@ async def _list_fs_entries_via_provider(
     profile's provider; ``borrowed_provider`` threads the dispatch's own
     provider through the per-call session (see
     :func:`_file_io_provider_session`).
+
+    FAR-2977: air-gap mode ON refuses this E2B-route listing BEFORE a provider
+    is built or contacted (``AirGapProbeRefusedError``).
     """
+    _refuse_e2b_probe_when_air_gapped(_PROBE_OP_FILE_LIST, sandbox_id, provider_type)
     async with _file_io_provider_session(
         sandbox_id,
         provider_type=provider_type,
@@ -6920,7 +7033,24 @@ def _resolve_binding_connector(
     try:
         connector = hub.get(instance_uuid)
     except Exception as _conn_exc:
-        return None, {"artifacts": [{"node_id": node_id, "status": "failed", "error": f"connector error: {_conn_exc}"}]}
+        # FAR-2978: an air-gap refusal is a typed config fault, so the failure
+        # envelope carries its taxonomy code at both the artifact and the
+        # envelope level (the executor reads the former, and a caller that
+        # returns the node result verbatim surfaces the latter). Every other
+        # hub error keeps the pre-existing generic "connector error: ..." shape
+        # with NO error_code.
+        from farna.core.connector_hub import AirGapConnectorRefusedError
+
+        artifact: dict[str, Any] = {
+            "node_id": node_id,
+            "status": "failed",
+            "error": f"connector error: {_conn_exc}",
+        }
+        envelope: dict[str, Any] = {"artifacts": [artifact]}
+        if isinstance(_conn_exc, AirGapConnectorRefusedError):
+            artifact["error_code"] = _CODE_CONNECTOR_AIR_GAP_REFUSED
+            envelope["error_code"] = _CODE_CONNECTOR_AIR_GAP_REFUSED
+        return None, envelope
     return connector, None
 
 
@@ -11181,6 +11311,7 @@ async def _sandbox_resolve_runner_bindings(
     deliberate: profile secrets < runner bindings < node ``env_vars_extra`` —
     THE NODE WINS (see ``_build_sandbox_envs``).
     """
+    from farna.core.model_backend_hub import AirGapModelBackendRefusedError
     from farna.core.runner_bindings import (
         AgentBindingResolutionError,
         LocalProviderBindingsRefusedError,
@@ -11234,6 +11365,19 @@ async def _sandbox_resolve_runner_bindings(
             },
         )
         raise SandboxBindingResolutionError(f"Runner binding resolution failed for node '{node_id}': {str(exc)[:_MAX_ERROR_MSG]}") from exc
+    except AirGapModelBackendRefusedError:
+        # FAR-2978: a bound model backend outside the perimeter is a
+        # DETERMINISTIC config refusal, not a retryable secrets/resolution
+        # failure. Re-raise the typed error untouched so the node fails with
+        # ``error_type=AirGapModelBackendRefusedError`` (which the taxonomy maps
+        # to ``model.air_gap_refused``) rather than being wrapped as the
+        # RETRYABLE ``sandbox.binding_resolution`` — mirroring the connector/SSE
+        # air-gap refusals. The sandbox is never created.
+        _log.warning(
+            "sandbox_agent.bindings_air_gap_refused",
+            extra={"run_id": run_id, "node_id": node_id},
+        )
+        raise
     except asyncio.CancelledError:
         raise
     except Exception as exc:
@@ -13469,8 +13613,8 @@ async def _sandbox_retain_stall_evidence(  # NOSONAR S3776 - one contiguous stal
     # The E2B kill reason only lives in the sandbox logs, and the logs
     # endpoint only serves live sandboxes — fetch the tail BEFORE the
     # kill below (FAR-97 observability).
-    # Deliberately fire-and-forget: the tail is not consumed here; the pre-kill probe is the FAR-97 observability contract.
-    await _read_log_tail_via_provider(_sandbox_id, max_bytes=6000, provider_type=_resolved_provider, borrowed_provider=_dispatch_provider)
+    # Deliberately fire-and-forget: the tail is not consumed here; the pre-kill probe is the FAR-97 observability contract. FAR-2977: the diagnostic fetch degrades an air-gap refusal to "" so the kill + evidence retention below still run.
+    await _read_diagnostic_log_tail_via_provider(_sandbox_id, max_bytes=6000, provider_type=_resolved_provider, borrowed_provider=_dispatch_provider)
     # The command stalled or timed out. Kill the sandbox BEFORE
     # reading output.json: the interrupted-but-alive process could
     # otherwise write a fabricated completion in the grace window
@@ -13731,7 +13875,7 @@ async def _sandbox_reject_unusable_output(
             # the kill reason lives) are fetched BEFORE the finally-block
             # kill, while the sandbox is still alive — the logs endpoint
             # only serves live sandboxes.
-            _no_output_log_tail = await _read_log_tail_via_provider(_sandbox_id, max_bytes=6000, provider_type=_resolved_provider, borrowed_provider=_dispatch_provider)
+            _no_output_log_tail = await _read_diagnostic_log_tail_via_provider(_sandbox_id, max_bytes=6000, provider_type=_resolved_provider, borrowed_provider=_dispatch_provider)
             if watchdog.budget_killed:
                 # FAR-296 Phase 3b-3: the platform-side resource-cap killer
                 # fired. On the REAL kill path the command handle raises an
@@ -14095,7 +14239,7 @@ async def _sandbox_fail_schema_validation(
                 max_artifact_bytes=_stdout_cap,
             ),
         )
-        _schema_log_tail = await _read_log_tail_via_provider(_sandbox_id, max_bytes=6000, provider_type=_resolved_provider, borrowed_provider=_dispatch_provider)
+        _schema_log_tail = await _read_diagnostic_log_tail_via_provider(_sandbox_id, max_bytes=6000, provider_type=_resolved_provider, borrowed_provider=_dispatch_provider)
         raise SandboxNodeFailedError(
             _build_schema_failure_message(
                 schema_exc=str(_schema_exc),
@@ -15351,8 +15495,13 @@ async def _sandbox_agent_impl(  # NOSONAR S3776 - sandbox root dispatch; delegat
         _exc_output_json = output_json
         # Best-effort sandbox trace on the generic-exception path too — the
         # sandbox may already be dead, in which case the helper returns "".
-
-        _exc_log_tail = await _read_log_tail_via_provider(_sandbox_id, max_bytes=6000, provider_type=_resolved_provider, borrowed_provider=_dispatch_provider)
+        # FAR-2977: this is a DIAGNOSTIC fetch, not an enforcement seam — it
+        # must degrade an air-gap refusal to "" rather than raise while another
+        # exception is being handled (which would mask the original dispatch
+        # failure with the refusal). ``_read_diagnostic_log_tail_via_provider``
+        # guarantees that; the original exception's error_type/message below
+        # are therefore preserved.
+        _exc_log_tail = await _read_diagnostic_log_tail_via_provider(_sandbox_id, max_bytes=6000, provider_type=_resolved_provider, borrowed_provider=_dispatch_provider)
         _cost_estimate_usd = _compute_sandbox_cost(elapsed, _exc_output_json)
         # FAR-582: finalize artifacts before returning on exception path.
         await _finalize_artifact_writer(

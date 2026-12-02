@@ -16,6 +16,7 @@ import pytest
 from saq import Status
 
 from farna.core.error_tracking import saq_hooks
+from tests.unit.api.mock_session import configure_rls_preamble
 
 RUN_ID = str(uuid.uuid4())
 ORG_ID = str(uuid.uuid4())
@@ -33,6 +34,12 @@ def _make_async_session() -> AsyncMock:
     begin_cm.__aenter__ = AsyncMock(return_value=None)
     begin_cm.__aexit__ = AsyncMock(return_value=False)
     session.begin = MagicMock(return_value=begin_cm)
+    # The mark/facts sessions are acquired through ``background_session``
+    # (ADR 070 §3), which runs the REAL grant helpers. They need the
+    # AsyncSession preamble and a dict ``info`` for the transaction-scoped
+    # markers — the in-process evidence the RLS tripwire reads.
+    configure_rls_preamble(session)
+    session.info = {}
     return session
 
 
@@ -123,7 +130,6 @@ class TestAfterProcess:
         mark_session = _mark_session(rowcount=1)
         with (
             patch.object(saq_hooks, "_open_factory") as factory,
-            patch("farna.db.rls.set_rls_org", new_callable=AsyncMock),
             patch("farna.db.crud.run.get_run", new_callable=AsyncMock, return_value=MagicMock()) as get_run,
             patch("farna.core.analytics.record_run_facts", new_callable=AsyncMock) as record_facts,
         ):
@@ -160,7 +166,6 @@ class TestAfterProcess:
         mark_session = _mark_session(rowcount=1)
         with (
             patch.object(saq_hooks, "_open_factory") as factory,
-            patch("farna.db.rls.set_rls_org", new_callable=AsyncMock),
             patch("farna.db.crud.run.get_run", new_callable=AsyncMock, return_value=MagicMock()),
             patch("farna.core.analytics.record_run_facts", new_callable=AsyncMock),
         ):
@@ -183,7 +188,6 @@ class TestAfterProcess:
         mark_session = _mark_session(rowcount=1)
         with (
             patch.object(saq_hooks, "_open_factory") as factory,
-            patch("farna.db.rls.set_rls_org", new_callable=AsyncMock),
             patch("farna.db.crud.run.get_run", new_callable=AsyncMock, return_value=MagicMock()),
             patch("farna.core.analytics.record_run_facts", new_callable=AsyncMock),
         ):
@@ -202,7 +206,6 @@ class TestAfterProcess:
         mark_session = _mark_session(rowcount=1)
         with (
             patch.object(saq_hooks, "_open_factory") as factory,
-            patch("farna.db.rls.set_rls_org", new_callable=AsyncMock),
             patch("farna.db.crud.run.get_run", new_callable=AsyncMock, return_value=MagicMock()),
             patch("farna.core.analytics.record_run_facts", new_callable=AsyncMock),
         ):
@@ -222,7 +225,6 @@ class TestAfterProcess:
         mark_session = _mark_session(rowcount=1)
         with (
             patch.object(saq_hooks, "_open_factory") as factory,
-            patch("farna.db.rls.set_rls_org", new_callable=AsyncMock),
             patch("farna.db.crud.run.get_run", new_callable=AsyncMock, return_value=MagicMock()),
             patch("farna.core.analytics.record_run_facts", new_callable=AsyncMock),
         ):
@@ -243,7 +245,6 @@ class TestAfterProcess:
         mark_session = _mark_session(rowcount=0)
         with (
             patch.object(saq_hooks, "_open_factory") as factory,
-            patch("farna.db.rls.set_rls_org", new_callable=AsyncMock),
             patch("farna.db.crud.run.get_run", new_callable=AsyncMock),
             patch("farna.core.analytics.record_run_facts", new_callable=AsyncMock) as record_facts,
         ):
@@ -259,7 +260,6 @@ class TestAfterProcess:
         mark_session = _mark_session(rowcount=1)
         with (
             patch.object(saq_hooks, "_open_factory") as factory,
-            patch("farna.db.rls.set_rls_org", new_callable=AsyncMock),
             patch("farna.db.crud.run.get_run", new_callable=AsyncMock, return_value=MagicMock()),
             patch(
                 "farna.core.analytics.record_run_facts",
@@ -291,10 +291,14 @@ class TestAfterProcess:
         }
         with (
             patch.object(saq_hooks, "_open_factory") as factory,
-            patch("farna.db.rls.set_rls_org", new_callable=AsyncMock),
             patch("farna.core.error_tracking.ErrorIngestionService") as ingestion_cls,
         ):
-            session = AsyncMock()
+            # ``_ingest_error_event`` is NOT a background-grant lane (it writes
+            # the org-global ``error_*`` tables and still binds org scope via
+            # ``set_rls_org`` directly), so its bare double needs the
+            # AsyncSession preamble for that call.
+            session = configure_rls_preamble(AsyncMock())
+            session.info = {}
             session.__aenter__ = AsyncMock(return_value=session)
             session.__aexit__ = AsyncMock(return_value=False)
             begin_cm = AsyncMock()
@@ -519,22 +523,41 @@ class _PgRecordingMarkSession:
 
     `_mark_run_failed` gates its bound on ``get_bind().dialect.name`` (SQLite
     has no ``SET LOCAL lock_timeout``), so this double takes the LIVE branch
-    and records the bound alongside the UPDATE for ORDER/value assertions.
+    and records the bound alongside the UPDATE for ORDER/value assertions. The
+    session is now acquired through ``background_session``, so the recorded SQL
+    also carries the transaction-scoped ``set_config`` grant preamble;
+    ``statements`` filters that out because it is the grant, not the bound.
     Plain ``AsyncMock`` doubles report neither dialect, which keeps every
     pre-existing assertion over their ``execute.await_count`` unchanged.
     """
 
     def __init__(self, rowcount: int = 1) -> None:
-        self.statements: list[str] = []
+        self.all_statements: list[str] = []
         self.params: list[dict[str, object] | None] = []
         bind = MagicMock()
         bind.dialect.name = "postgresql"
         self._bind = bind
         self._rowcount = rowcount
+        self.info: dict[str, object] = {}
         begin_cm = AsyncMock()
         begin_cm.__aenter__ = AsyncMock(return_value=None)
         begin_cm.__aexit__ = AsyncMock(return_value=False)
         self._begin_cm = begin_cm
+
+    @property
+    def statements(self) -> list[str]:
+        """Recorded SQL EXCLUDING the background-grant preamble.
+
+        ``_mark_run_failed`` acquires its session from ``background_session``
+        (ADR 070 §3), which issues its org / execution-context ``set_config``
+        calls inside the transaction before the body runs. Those are the GRANT,
+        not the lock bound these tests pin, so the ORDER assertions read this
+        filtered view; ``all_statements`` keeps the unfiltered record.
+        """
+        return [statement for statement in self.all_statements if "set_config" not in statement]
+
+    def in_transaction(self) -> bool:
+        return True
 
     def get_bind(self) -> MagicMock:
         return self._bind
@@ -549,7 +572,7 @@ class _PgRecordingMarkSession:
         return False
 
     async def execute(self, stmt: object, params: dict[str, object] | None = None) -> MagicMock:
-        self.statements.append(str(stmt))
+        self.all_statements.append(str(stmt))
         self.params.append(params)
         result = MagicMock()
         result.rowcount = self._rowcount
@@ -566,7 +589,8 @@ class TestMarkRunFailedLockBoundFAR1601:
         at all, so the guarded ``runs`` UPDATE could wait unbounded inside the
         worker's after_process hook.
 
-        The bound is the FIRST statement, carries ``SET LOCAL``
+        The bound is the FIRST statement after the background grant, carries
+        ``SET LOCAL``
         (transaction-local, reverts on COMMIT/ROLLBACK — it can never leak
         onto the pooled connection the hook opens), and its value comes from
         ``Settings.mutation_row_lock_timeout_ms`` — never a literal. The
@@ -576,7 +600,6 @@ class TestMarkRunFailedLockBoundFAR1601:
         session = _PgRecordingMarkSession()
         with (
             patch.object(saq_hooks, "_open_factory", return_value=MagicMock(return_value=session)),
-            patch("farna.db.rls.set_rls_org", new_callable=AsyncMock),
             patch("farna.settings.get_settings", return_value=MagicMock(mutation_row_lock_timeout_ms=4321)),
         ):
             rowcount = await saq_hooks._mark_run_failed(RUN_ID, ORG_ID)
@@ -595,7 +618,6 @@ class TestMarkRunFailedLockBoundFAR1601:
         session = _PgRecordingMarkSession()
         with (
             patch.object(saq_hooks, "_open_factory", return_value=MagicMock(return_value=session)),
-            patch("farna.db.rls.set_rls_org", new_callable=AsyncMock),
             patch("farna.settings.get_settings", return_value=MagicMock(mutation_row_lock_timeout_ms=4321)),
         ):
             await saq_hooks._mark_run_failed(RUN_ID, ORG_ID, lock_timeout_ms=2000)

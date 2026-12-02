@@ -67,7 +67,6 @@ backend/src/farna/api/mcp_tools/library.py	5
 backend/src/farna/api/mcp_tools/pipelines.py	6
 backend/src/farna/api/mcp_tools/runs.py	5
 backend/src/farna/api/mcp_tools/schema_registry.py	2
-backend/src/farna/api/middleware/csrf.py	1
 backend/src/farna/api/models/problem.py	3
 backend/src/farna/api/openapi.py	1
 backend/src/farna/api/routes/admin_notifications.py	1
@@ -75,7 +74,7 @@ backend/src/farna/api/routes/admin_orgs.py	2
 backend/src/farna/api/routes/admin_rotation.py	1
 backend/src/farna/api/routes/analytics.py	1
 backend/src/farna/api/routes/api_keys.py	1
-backend/src/farna/api/routes/auth.py	5
+backend/src/farna/api/routes/auth.py	4
 backend/src/farna/api/routes/costs.py	1
 backend/src/farna/api/routes/dashboard.py	2
 backend/src/farna/api/routes/error_forwarder_config.py	1
@@ -377,7 +376,6 @@ backend/tests/unit/api/test_admin_system_config.py	4
 backend/tests/unit/api/test_analytics_export_contract.py	1
 backend/tests/unit/api/test_api_keys_endpoint.py	1
 backend/tests/unit/api/test_auth_rate_limiter.py	1
-backend/tests/unit/api/test_auth_routes_coverage.py	5
 backend/tests/unit/api/test_break_glass_login.py	1
 backend/tests/unit/api/test_coverage_batch5_routes.py	1
 backend/tests/unit/api/test_dashboard.py	1
@@ -420,7 +418,7 @@ backend/tests/unit/api/test_webhooks_endpoint.py	6
 backend/tests/unit/api/test_ws_token.py	1
 backend/tests/unit/assistant/test_context_tools.py	2
 backend/tests/unit/assistant/test_skill_loader.py	6
-backend/tests/unit/auth/test_demo_login_endpoint.py	8
+backend/tests/unit/auth/test_demo_login_endpoint.py	2
 backend/tests/unit/auth/test_login_endpoint.py	1
 backend/tests/unit/auth/test_refresh_endpoint.py	1
 backend/tests/unit/auth/test_saml_audience_containment.py	28
@@ -502,11 +500,13 @@ backend/tests/unit/db/crud/test_library_org_clamp.py	3
 backend/tests/unit/db/crud/test_organisation.py	3
 backend/tests/unit/db/crud/test_run_coverage_extra.py	2
 backend/tests/unit/db/test_apply_bundled_runner_template.py	3
+backend/tests/unit/db/test_background_grant_lanes_batch2.py	2
 backend/tests/unit/db/test_baseline_migration_coverage.py	1
 backend/tests/unit/db/test_bootstrap_promotion.py	23
 backend/tests/unit/db/test_bootstrap_role.py	50
 backend/tests/unit/db/test_capacity.py	2
 backend/tests/unit/db/test_external_agent_mcp_server_crud.py	1
+backend/tests/unit/db/test_first_admin_seeds_bundled_runner_profile.py	4
 backend/tests/unit/db/test_guardrail_override_e2e.py	3
 backend/tests/unit/db/test_journey_api.py	3
 backend/tests/unit/db/test_journey_create_run.py	4
@@ -676,7 +676,7 @@ deploy/windows/modulo.iss	20
 docker-compose.yml	5
 docs/adr-030-draft.md	1
 docs/agent-config.md	1
-docs/api/examples/README.md	3
+docs/api/examples/README.md	2
 docs/api/examples/auth-login/curl.sh	2
 docs/api/examples/auth-login/js.js	6
 docs/api/examples/auth-login/python.py	6
@@ -774,8 +774,8 @@ frontend/src/__tests__/SettingsRuntimeConfigView.spec.ts	1
 frontend/src/__tests__/StageConfigPanel.spec.ts	2
 frontend/src/__tests__/SystemMapDetailView.spec.ts	1
 frontend/src/__tests__/SystemMapsView.spec.ts	1
-frontend/src/__tests__/api-auth.spec.ts	13
-frontend/src/__tests__/auth-cross-tab.spec.ts	11
+frontend/src/__tests__/api-auth.spec.ts	12
+frontend/src/__tests__/auth-cross-tab.spec.ts	10
 frontend/src/__tests__/components/AppLayout.spec.ts	3
 frontend/src/__tests__/components/AppLayoutLicenceBanner.spec.ts	3
 frontend/src/__tests__/components/AppSidebar.spec.ts	1
@@ -789,7 +789,6 @@ frontend/src/__tests__/determination/useDetermination.spec.ts	1
 frontend/src/__tests__/environment-profiles/EnvironmentProfileForm.spec.ts	3
 frontend/src/__tests__/error-tracking.spec.ts	2
 frontend/src/__tests__/evidence-index.spec.ts	3
-frontend/src/__tests__/flagCache.spec.ts	2
 frontend/src/__tests__/formatError.spec.ts	3
 frontend/src/__tests__/lib-utils.spec.ts	2
 frontend/src/__tests__/main-bootstrap.spec.ts	9
@@ -804,7 +803,6 @@ frontend/src/__tests__/systemMapsStore.spec.ts	1
 frontend/src/__tests__/typedJudge.spec.ts	1
 frontend/src/__tests__/useApi.spec.ts	2
 frontend/src/__tests__/useLoginPrefs.spec.ts	6
-frontend/src/__tests__/useNavVisibilityContext.spec.ts	1
 frontend/src/components/AppLayout.vue	1
 frontend/src/components/SidebarFull.vue	1
 frontend/src/components/SidebarRail.vue	1
@@ -819,7 +817,7 @@ frontend/src/components/variants/VariantGroupBuilder.vue	1
 frontend/src/composables/useLoginPrefs.ts	2
 frontend/src/config/flagCache.ts	1
 frontend/src/config/runtime.ts	1
-frontend/src/lib/api/auth.ts	9
+frontend/src/lib/api/auth.ts	8
 frontend/src/lib/api/formatError.ts	5
 frontend/src/lib/api/notifications.ts	1
 frontend/src/lib/api/runs.ts	2
@@ -863,29 +861,20 @@ frontend/src/views/SettingsNotificationsView.vue	1
 frontend/src/views/SettingsTriggersView.vue	1
 frontend/src/views/environment-profiles/EnvironmentProfileForm.vue	1
 frontend/src/views/lifecycle-map/LifecycleMapView.vue	4
-frontend/tests/e2e/admin-node-categories.spec.ts	1
 frontend/tests/e2e/analytics.spec.ts	1
-frontend/tests/e2e/assistant-only.spec.ts	1
 frontend/tests/e2e/environment-profiles.spec.ts	1
 frontend/tests/e2e/journeys/runs-filter-journey.spec.ts	1
-frontend/tests/e2e/journeys/tenancy-rbac.spec.ts	1
-frontend/tests/e2e/login.spec.ts	2
-frontend/tests/e2e/mobile-layout.spec.ts	2
-frontend/tests/e2e/mobile-nav-flash.spec.ts	2
-frontend/tests/e2e/mobile-nav-usable.spec.ts	4
-frontend/tests/e2e/mobile-overlays.spec.ts	2
-frontend/tests/e2e/mobile-pages.spec.ts	2
-frontend/tests/e2e/polish-capture.spec.ts	2
+frontend/tests/e2e/login.spec.ts	1
+frontend/tests/e2e/mobile-layout.spec.ts	1
+frontend/tests/e2e/mobile-nav-flash.spec.ts	1
+frontend/tests/e2e/mobile-nav-usable.spec.ts	1
+frontend/tests/e2e/mobile-overlays.spec.ts	1
+frontend/tests/e2e/mobile-pages.spec.ts	1
+frontend/tests/e2e/polish-capture.spec.ts	1
 frontend/tests/e2e/search.spec.ts	3
-frontend/tests/e2e/settings-license.spec.ts	1
-frontend/tests/e2e/settings-mcp-oauth.spec.ts	1
-frontend/tests/e2e/settings-mcp.spec.ts	1
-frontend/tests/e2e/settings-sso-provider.spec.ts	2
-frontend/tests/e2e/setup/fixtures.ts	4
+frontend/tests/e2e/setup/fixtures.ts	2
 frontend/tests/e2e/setup/wcag.ts	3
 frontend/tests/e2e/sse-reconnect-banner.spec.ts	2
-frontend/tests/e2e/sso-invite-allowlist.spec.ts	3
-frontend/tests/e2e/wcag-contrast.spec.ts	1
 frontend/tests/visual-baseline/v5/fingerprints.json	1
 plugins/modulo/.claude-plugin/plugin.json	3
 plugins/modulo/.mcp.json	1
@@ -961,13 +950,3 @@ backend/src/farna/core/library/risk_tiered_review.py	1
 # Prometheus metric named by the FAR-2704 HITL metric test.
 backend/tests/integration/test_contract_roundtrip.py	1
 backend/tests/unit/hitl_manager/test_hitl_manager.py	1
-
-# FAR-2707 nightly explorer: retained internal identifiers, not brand copy.
-# ``modulo_access_token`` is the app's real localStorage token key
-# (frontend/src/lib/api/auth.ts TOKEN_KEY) that the explorer driver must read to
-# authenticate, ``modulo_session`` is the stub cookie the proof harness sets, and
-# ``farnalabs/modulo`` is a repo slug used as mocked test data (the gh call is
-# stubbed). None is user-facing brand copy.
-backend/tests/unit/scripts/test_explorer_main.py	5
-scripts/explorer/drive.mjs	1
-scripts/explorer/proof/drive-proof.mjs	3

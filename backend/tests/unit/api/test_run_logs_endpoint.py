@@ -30,6 +30,7 @@ from farna.core.run_log_correlation import (
     SOURCE_WORKSPACE_LOG_TAIL,
     correlate_run_logs,
 )
+from farna.core.secret_patterns import SENSITIVE_VALUE_MASK
 from farna.settings import Settings, get_settings
 from tests.unit.api.mock_session import configure_rls_preamble
 
@@ -183,6 +184,35 @@ def test_tail_excerpt_is_bounded() -> None:
     assert len(entries[0].excerpt) == LOG_TAIL_EXCERPT_CHARS
 
 
+def test_straddling_credential_is_masked_before_the_tail_is_bounded() -> None:
+    """A credential crossing the display bound is masked, never served in part.
+
+    A stored tail longer than the display bound is truncated to its trailing
+    ``LOG_TAIL_EXCERPT_CHARS``. If masking ran AFTER that truncation, a
+    credential whose prefix falls just before the cut would lose its ``ghp_``
+    prefix and the surviving body would escape the value patterns. Masking at
+    the correlation seam, before bounding, keeps the credential whole: the
+    excerpt carries the mask and none of the token body.
+    """
+    token = "ghp_" + "Q" * 36
+    secret_url = f"https://x-access-token:{token}@github.com/o/r.git"
+    # Put >6000 chars after the credential and start the trailing window inside
+    # the token's ``ghp_`` prefix, so a truncate-first slice alone would lose
+    # ``ghp_`` and show only the surviving body, which no pattern matches.
+    suffix = "z" * (6024 - len(secret_url))
+    tail = ("a" * 100) + secret_url + suffix
+    assert "ghp_" not in tail[-LOG_TAIL_EXCERPT_CHARS:]
+    telemetry = {_NODE_ID: {"status": "failed", "sandbox_log_tail": tail, "provider": "e2b"}}
+
+    entries = correlate_run_logs(telemetry=telemetry)
+
+    assert len(entries) == 1
+    excerpt = entries[0].excerpt
+    assert len(excerpt) == LOG_TAIL_EXCERPT_CHARS
+    assert "Q" * 36 not in excerpt
+    assert SENSITIVE_VALUE_MASK in excerpt
+
+
 def test_non_mapping_marker_is_skipped() -> None:
     """A malformed marker value (not a mapping) carries no log content."""
     markers: dict[str, Any] = {f"run:{_RUN_ID}:node:{_NODE_ID}:1": "not-a-mapping"}
@@ -269,6 +299,38 @@ def test_logs_returns_provenance_typed_entries(client: TestClient, mock_session:
     assert entries
     classes = {entry["provenance"] for entry in entries}
     assert classes == {PROVENANCE_OBSERVED, PROVENANCE_ATTESTED}
+
+
+_TAIL_SENTINEL = "ghp_" + "Q" * 36
+
+
+def test_logs_masks_credentials_in_a_retained_tail(client: TestClient, mock_session: AsyncMock) -> None:
+    """A credential embedded in a stored workspace tail is masked in the response.
+
+    The retained tail is agent-authored text captured from a sandbox that runs
+    with ``GITHUB_TOKEN`` injected; a tokenized ``git push`` URL is the
+    documented real-world source. ``GET /runs/{id}/nodes/{node_id}/output``
+    already masks node output — the run-logs projection must agree, including
+    for a tail stored by an older release (before capture-time masking).
+    """
+    mock_session.execute = AsyncMock(return_value=_audit_result([]))
+    leaky_tail = f"To https://x-access-token:{_TAIL_SENTINEL}@github.com/o/r.git\nremote: Permission denied\n"
+    telemetry = {_NODE_ID: {"status": "failed", "sandbox_log_tail": leaky_tail, "provider": "e2b"}}
+    with (
+        patch("farna.api.routes.runs.get_run", new_callable=AsyncMock) as mock_get_run,
+        patch("farna.api.routes.runs.read_run_markers", new_callable=AsyncMock) as mock_markers,
+        patch("farna.api.routes.runs.read_run_telemetry", new_callable=AsyncMock) as mock_telemetry,
+    ):
+        mock_get_run.return_value = MagicMock()
+        mock_markers.return_value = {}
+        mock_telemetry.return_value = telemetry
+        response = client.get(f"/api/v1/runs/{_RUN_ID}/logs")
+
+    assert response.status_code == 200
+    assert _TAIL_SENTINEL not in response.text
+    excerpts = [entry["excerpt"] for entry in response.json()["entries"]]
+    assert excerpts
+    assert "remote: Permission denied" in excerpts[0]
 
 
 def test_logs_audit_query_carries_org_predicate(client: TestClient, mock_session: AsyncMock) -> None:

@@ -37,7 +37,7 @@ _HARDCODED_EXEMPT_PATHS: frozenset[str] = frozenset({"/mcp/oauth/token", "/mcp/o
 class CsrfMiddleware(BaseHTTPMiddleware):
     """Double-submit cookie CSRF protection for cookie-authenticated requests."""
 
-    SESSION_COOKIE = "modulo_session"
+    SESSION_COOKIE = "farna_session"
     CSRF_COOKIE = "XSRF-TOKEN"
     CSRF_HEADER = "X-CSRF-Token"
 

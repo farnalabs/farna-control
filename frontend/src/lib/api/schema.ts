@@ -5028,6 +5028,16 @@ export interface paths {
          *     ``deadline_triage`` surface, the workspace tail is available for **every**
          *     run, not only a deadline-killed one. Display excerpts stay bounded (6 KB
          *     tail); no raw payload is added.
+         *
+         *     Credential scrubbing: a retained workspace tail is agent-authored text from
+         *     a sandbox that runs with ``GITHUB_TOKEN`` / ``OPENCODE_API_KEY`` injected, so
+         *     it can embed a credential (a tokenized ``git push`` URL is the canonical
+         *     case). The tail is masked at capture
+         *     (``node_runner._read_log_tail_via_provider``), and the excerpt is ALSO
+         *     scrubbed here with the canonical value masker so a tail stored by an older
+         *     release — or by any writer that bypassed the seam — can never be served
+         *     verbatim. The same masker ``_mask_output_value`` applies to node output, so
+         *     the two read surfaces agree on what a secret looks like.
          */
         get: operations["get_run_logs_api_v1_runs__run_id__logs_get"];
         put?: never;
@@ -11940,6 +11950,31 @@ export interface components {
             /** Gap */
             gap?: string | null;
         };
+        /**
+         * AirGapIncompatibleConfigured
+         * @description How many existing instances of each class air-gap mode cannot use.
+         *
+         *     These records are retained and remain visible for audit rather than hidden
+         *     or deleted. The counts are aggregate integers — no ids, names or
+         *     configuration cross the wire here.
+         */
+        AirGapIncompatibleConfigured: {
+            /**
+             * Connectors
+             * @default 0
+             */
+            connectors: number;
+            /**
+             * Model Backends
+             * @default 0
+             */
+            model_backends: number;
+            /**
+             * Environment Profiles
+             * @default 0
+             */
+            environment_profiles: number;
+        };
         /** AirGapReadinessResponse */
         AirGapReadinessResponse: {
             /** Enabled */
@@ -11950,6 +11985,7 @@ export interface components {
             known_gaps?: {
                 [key: string]: string;
             };
+            incompatible_configured?: components["schemas"]["AirGapIncompatibleConfigured"];
         };
         /** AnalyseBundleRequest */
         AnalyseBundleRequest: {

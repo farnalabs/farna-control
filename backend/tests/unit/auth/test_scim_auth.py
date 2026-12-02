@@ -36,14 +36,14 @@ def _credentials(token: str = "valid-scim-token") -> HTTPAuthorizationCredential
 
 
 class TestGetScimPrincipal:
-    async def test_valid_token_with_default_org_id(self) -> None:
+    def test_valid_token_with_default_org_id(self) -> None:
         org_id = uuid.uuid4()
         settings = _settings(default_org_id=str(org_id))
-        principal = await get_scim_principal(_credentials(), settings)
+        principal = get_scim_principal(_credentials(), settings)
         assert isinstance(principal, ScimPrincipal)
         assert principal.organisation_id == org_id
 
-    async def test_missing_default_org_id_fails_closed(self) -> None:
+    def test_missing_default_org_id_fails_closed(self) -> None:
         """FAR-2956: no explicit target org is a configuration error, not a guess.
 
         The retired behaviour resolved whichever organisation was created first,
@@ -54,34 +54,34 @@ class TestGetScimPrincipal:
         """
         settings = _settings()
         with pytest.raises(HTTPException) as exc:
-            await get_scim_principal(_credentials(), settings)
+            get_scim_principal(_credentials(), settings)
         assert exc.value.status_code == 500
         assert exc.value.detail == SCIM_TARGET_ORG_NOT_CONFIGURED
         assert "FARNA_CONTROL_SCIM_DEFAULT_ORG_ID" in exc.value.detail
         assert "session" not in inspect.signature(get_scim_principal).parameters, "get_scim_principal must not take a database session: the target org is configured explicitly, never discovered from the database"
 
-    async def test_missing_credentials_returns_401(self) -> None:
+    def test_missing_credentials_returns_401(self) -> None:
         settings = _settings()
         with pytest.raises(HTTPException) as exc:
-            await get_scim_principal(None, settings)
+            get_scim_principal(None, settings)
         assert exc.value.status_code == 401
         assert "Missing SCIM token" in exc.value.detail
 
-    async def test_missing_scim_token_returns_501(self) -> None:
+    def test_missing_scim_token_returns_501(self) -> None:
         settings = _settings(scim_token="")
         with pytest.raises(HTTPException) as exc:
-            await get_scim_principal(_credentials(), settings)
+            get_scim_principal(_credentials(), settings)
         assert exc.value.status_code == 501
         assert "SCIM is not configured" in exc.value.detail
 
-    async def test_wrong_token_returns_401(self) -> None:
+    def test_wrong_token_returns_401(self) -> None:
         settings = _settings()
         with pytest.raises(HTTPException) as exc:
-            await get_scim_principal(_credentials("wrong-token"), settings)
+            get_scim_principal(_credentials("wrong-token"), settings)
         assert exc.value.status_code == 401
         assert "Invalid SCIM token" in exc.value.detail
 
-    async def test_non_ascii_token_returns_401_without_raising(self) -> None:
+    def test_non_ascii_token_returns_401_without_raising(self) -> None:
         """A non-ASCII bearer token must produce a clean 401, not a 500.
 
         Starlette decodes the Authorization header as latin-1, so a single high
@@ -91,14 +91,14 @@ class TestGetScimPrincipal:
         """
         settings = _settings()
         with pytest.raises(HTTPException) as exc:
-            await get_scim_principal(_credentials("valid-scim-token-é"), settings)
+            get_scim_principal(_credentials("valid-scim-token-é"), settings)
         assert exc.value.status_code == 401
         assert "Invalid SCIM token" in exc.value.detail
 
-    async def test_invalid_uuid_in_default_org_id_returns_500(self) -> None:
+    def test_invalid_uuid_in_default_org_id_returns_500(self) -> None:
         settings = _settings(default_org_id="not-a-uuid")
         with pytest.raises(HTTPException) as exc:
-            await get_scim_principal(_credentials(), settings)
+            get_scim_principal(_credentials(), settings)
         assert exc.value.status_code == 500
         assert "not a valid UUID" in exc.value.detail
 

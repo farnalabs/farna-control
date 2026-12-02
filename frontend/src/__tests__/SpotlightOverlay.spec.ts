@@ -204,6 +204,68 @@ describe('SpotlightOverlay', () => {
     expect(spotlight.active.value).toBe(true)
   })
 
+  it('does not dismiss on a non-Escape key while the spotlight is active', async () => {
+    targetEl('spot-target')
+    spotlight.highlight('spot-target')
+    mountOverlay()
+    expect(overlayEl()).not.toBeNull()
+
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', bubbles: true }))
+    await Promise.resolve()
+
+    expect(overlayEl()).not.toBeNull()
+  })
+
+  it('renders the centred fallback with the step message when the target cannot be found', async () => {
+    spotlight.highlight('missing-target', 'follow along')
+    const wrapper = mountOverlay()
+    await nextTick()
+
+    // No resolvable target means no positioned cutout (the lone child div is
+    // the centred fallback card), but the coachmark copy still shows.
+    expect(overlayEl()!.querySelector(':scope > div')!.getAttribute('style')).toBeNull()
+    expect(wrapper.text()).toContain('follow along')
+    expect(wrapper.text()).toContain('Press Esc to dismiss')
+  })
+
+  it('falls back to the default coachmark copy when there is no message', async () => {
+    spotlight.highlight('missing-target')
+    const wrapper = mountOverlay()
+    await nextTick()
+
+    expect(wrapper.text()).toContain('Follow the next step to continue setting up Farna Control.')
+  })
+
+  it('clears the cutout when the spotlight moves to a target that no longer exists', async () => {
+    targetEl('spot-target')
+    spotlight.highlight('spot-target', 'step one')
+    const wrapper = mountOverlay()
+    await nextTick()
+    // The positioned cutout carries the first target's geometry.
+    expect(overlayEl()!.querySelector(':scope > div')!.getAttribute('style')).not.toBeNull()
+
+    spotlight.highlight('gone-target', 'step two')
+    await nextTick()
+
+    // The new step has no resolvable element, so the stale rectangle is
+    // dropped and the centred fallback takes over.
+    expect(overlayEl()!.querySelector(':scope > div')!.getAttribute('style')).toBeNull()
+    expect(wrapper.text()).toContain('step two')
+  })
+
+  it('unmounts cleanly when no target was ever highlighted', () => {
+    spotlight.highlight('never-rendered')
+    const wrapper = mountOverlay()
+    expect(overlayEl()).not.toBeNull()
+
+    // No target means no ResizeObserver was ever created; teardown must still
+    // remove the document listener without throwing.
+    const removeDocumentSpy = vi.spyOn(document, 'removeEventListener')
+    expect(() => wrapper.unmount()).not.toThrow()
+    expect(removeDocumentSpy).toHaveBeenCalledWith('keydown', expect.any(Function))
+    removeDocumentSpy.mockRestore()
+  })
+
   it('stops Enter/Space propagation on the cutout so they do not bubble to the overlay', async () => {
     targetEl('spot-target')
     const wrapper = mountOverlay()

@@ -361,7 +361,7 @@ class TestProvisionWorkspaceInputsInSandbox:
             ResolvedInput(
                 url="https://github.com/org/repo.git",
                 dest="/home/user/repo",
-                resolved_sha="abc123",
+                resolved_sha="0123456789abcdef0123456789abcdef01234567",
             )
         ]
         await provision_workspace_inputs_in_sandbox(sandbox, resolved)
@@ -376,7 +376,7 @@ class TestProvisionWorkspaceInputsInSandbox:
             ResolvedInput(
                 url="https://github.com/org/repo.git",
                 dest="/home/user/repo",
-                resolved_sha="abc123",
+                resolved_sha="0123456789abcdef0123456789abcdef01234567",
                 credential_setup_script="#!/bin/sh\nsetup\n",
                 credential_teardown_script="#!/bin/sh\ntearardown\n",
             )
@@ -393,7 +393,7 @@ class TestProvisionWorkspaceInputsInSandbox:
             ResolvedInput(
                 url="https://github.com/org/repo.git",
                 dest="/home/user/repo",
-                resolved_sha="abc123",
+                resolved_sha="0123456789abcdef0123456789abcdef01234567",
             )
         ]
         with pytest.raises(ProvisioningError, match="clone failed") as exc_info:
@@ -409,7 +409,7 @@ class TestProvisionWorkspaceInputsInSandbox:
             ResolvedInput(
                 url="https://github.com/org/repo.git",
                 dest="/home/user/repo",
-                resolved_sha="abc123",
+                resolved_sha="0123456789abcdef0123456789abcdef01234567",
                 credential_setup_script="#!/bin/sh\nsetup\n",
             )
         ]
@@ -434,7 +434,7 @@ class TestProvisionWorkspaceInputsInSandbox:
             ResolvedInput(
                 url="https://github.com/org/repo.git",
                 dest="/home/user/repo",
-                resolved_sha="abc123",
+                resolved_sha="0123456789abcdef0123456789abcdef01234567",
                 credential_setup_script="#!/bin/sh\nsetup\n",
                 credential_teardown_script="#!/bin/sh\nteardown\n",
             )

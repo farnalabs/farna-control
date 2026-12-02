@@ -88,3 +88,27 @@ async def test_health_check_reports_stub_as_healthy() -> None:
 def test_content_as_text_ignores_none_and_non_text_blocks() -> None:
     assert not _content_as_text(None)
     assert not _content_as_text([{"type": "image_url", "image_url": "ignored"}])
+
+
+def test_content_as_text_skips_non_string_blocks_and_non_string_text() -> None:
+    # A block that is neither a string nor a dict is skipped, and a dict whose
+    # ``text`` value is not a string is skipped too.
+    assert _content_as_text([123, {"text": 5}, {"text": "kept"}, "tail"]) == "kept\ntail"
+
+
+def test_sync_invoke_returns_the_fixture_response() -> None:
+    backend = StubModelBackend({"hello": "world"})
+
+    result = backend.invoke([HumanMessage(content="hello")])
+
+    assert isinstance(result, AIMessage)
+    assert result.content == "world"
+
+
+def test_package_reexports_the_stub_surface() -> None:
+    from farna.model_backends import stub as stub_package
+
+    assert stub_package.StubModelBackend is StubModelBackend
+    assert stub_package.UnexpectedInputError is UnexpectedInputError
+    assert stub_package.normalize_input is normalize_input
+    assert set(stub_package.__all__) == {"StubModelBackend", "UnexpectedInputError", "normalize_input"}
