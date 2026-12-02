@@ -1815,6 +1815,42 @@ def _as_int_lines(values: object) -> list[int]:
     return out
 
 
+def _measured_lines_and_violations(
+    src_stats: dict[object, object],
+) -> tuple[dict[str, set[int]], list[dict[str, object]], set[tuple[str, int]]]:
+    measured: dict[str, set[int]] = {}
+    uncovered: list[dict[str, object]] = []
+    line_entries: set[tuple[str, int]] = set()
+    for path, stats in src_stats.items():
+        if not isinstance(path, str) or not isinstance(stats, dict):
+            continue
+        violation_lines = _as_int_lines(stats.get("violation_lines"))
+        measured[path] = set(_as_int_lines(stats.get("covered_lines"))) | set(violation_lines)
+        for line in violation_lines:
+            key = (path, line)
+            if key not in line_entries:
+                line_entries.add(key)
+                uncovered.append({"file": path, "line": line, "kind": "line"})
+    return measured, uncovered, line_entries
+
+
+def _uncovered_branch_entries(
+    report_path: Path,
+    language: str,
+    measured: dict[str, set[int]],
+    line_entries: set[tuple[str, int]],
+    js_src_root: str,
+) -> list[dict[str, object]]:
+    raw_branch = _parse_cobertura_branches(report_path) if language == "Python" else _parse_lcov_branches(report_path)
+    branch_data = _normalize_branch_data_keys(raw_branch, list(measured), language, js_src_root)
+    uncovered: list[dict[str, object]] = []
+    for path, line_branches in branch_data.items():
+        for line, (covered, total) in line_branches.items():
+            if total > 0 and covered < total and line in measured.get(path, set()) and (path, line) not in line_entries:
+                uncovered.append({"file": path, "line": line, "kind": "branch"})
+    return uncovered
+
+
 def _uncovered_locations(
     json_data: dict | None,
     report_path: Path | None,
@@ -1838,29 +1874,9 @@ def _uncovered_locations(
     """
     if not json_data or not isinstance(json_data.get("src_stats"), dict):
         return []
-    src_stats = json_data["src_stats"]
-    measured: dict[str, set[int]] = {}
-    line_entries: set[tuple[str, int]] = set()
-    uncovered: list[dict[str, object]] = []
-    for path, stats in src_stats.items():
-        if not isinstance(stats, dict):
-            continue
-        lines = set(_as_int_lines(stats.get("covered_lines"))) | set(_as_int_lines(stats.get("violation_lines")))
-        measured[path] = lines
-        for line in _as_int_lines(stats.get("violation_lines")):
-            key = (path, line)
-            if key in line_entries:
-                continue
-            line_entries.add(key)
-            uncovered.append({"file": path, "line": line, "kind": "line"})
+    measured, uncovered, line_entries = _measured_lines_and_violations(json_data["src_stats"])
     if report_path is not None and report_path.exists():
-        raw_branch = _parse_cobertura_branches(report_path) if language == "Python" else _parse_lcov_branches(report_path)
-        branch_data = _normalize_branch_data_keys(raw_branch, list(measured), language, js_src_root)
-        for path, line_branches in branch_data.items():
-            measured_lines = measured.get(path, set())
-            for line, (covered, total) in line_branches.items():
-                if total > 0 and covered < total and line in measured_lines and (path, line) not in line_entries:
-                    uncovered.append({"file": path, "line": line, "kind": "branch"})
+        uncovered.extend(_uncovered_branch_entries(report_path, language, measured, line_entries, js_src_root))
     return uncovered
 
 
