@@ -24,6 +24,7 @@ from farna.api.main import app
 from farna.auth.dependencies import get_current_user
 from farna.auth.jwt import AuthenticatedPrincipal
 from farna.core.feature_flags import FeatureFlagRegistry
+from farna.core.library.risk_tiered_review import TierBackendMappingError
 from farna.core.library_service.install import (
     CollectionInstallError,
     CollectionNotPublishedError,
@@ -491,3 +492,65 @@ class TestOnboardingPipelineFailureMapping:
             )
 
         assert resp.status_code == expected_status, resp.text
+
+
+class TestOnboardingPipelineCarriesTheTierMapping:
+    """FAR-2973: the install step's tier -> backend binding reaches the install."""
+
+    def test_the_mapping_is_forwarded_to_the_install(self, client: TestClient) -> None:
+        primitive_id = uuid.uuid4()
+        pipeline_id = uuid.uuid4()
+        install = _install_record()
+        mapping = {"light": "b-light", "standard": "b-standard", "deep": "b-deep"}
+
+        install_patch, entities_patch, readiness_patch, pipeline_patch, gate_patch = _route_patches(
+            install=install,
+            already_installed=False,
+            installed_entities=_pipeline_entity(pipeline_id),
+            pipeline=_pipeline_row("Tiered Review"),
+        )
+        with install_patch as install_call, entities_patch, readiness_patch, pipeline_patch, gate_patch:
+            resp = client.post(
+                f"/api/v1/libraries/{primitive_id}/onboarding-pipeline",
+                json={"name": "Tiered Review", "tier_backend_mapping": mapping},
+            )
+
+        assert resp.status_code == 201, resp.text
+        assert install_call.await_args.kwargs["tier_backend_mapping"] == mapping
+
+    def test_an_omitted_mapping_stays_omitted(self, client: TestClient) -> None:
+        primitive_id = uuid.uuid4()
+        pipeline_id = uuid.uuid4()
+        install = _install_record()
+
+        install_patch, entities_patch, readiness_patch, pipeline_patch, gate_patch = _route_patches(
+            install=install,
+            already_installed=False,
+            installed_entities=_pipeline_entity(pipeline_id),
+            pipeline=_pipeline_row("Plain Install"),
+        )
+        with install_patch as install_call, entities_patch, readiness_patch, pipeline_patch, gate_patch:
+            resp = client.post(
+                f"/api/v1/libraries/{primitive_id}/onboarding-pipeline",
+                json={"name": "Plain Install"},
+            )
+
+        assert resp.status_code == 201, resp.text
+        assert install_call.await_args.kwargs["tier_backend_mapping"] is None
+
+    def test_an_unknown_tier_is_refused_as_caller_input_not_a_bundle_error(self, client: TestClient) -> None:
+        primitive_id = uuid.uuid4()
+
+        with patch(
+            "farna.api.routes.library.install_library_item",
+            new_callable=AsyncMock,
+            side_effect=TierBackendMappingError("unknown review tier(s) in mapping: ['paranoid']"),
+        ):
+            resp = client.post(
+                f"/api/v1/libraries/{primitive_id}/onboarding-pipeline",
+                json={"name": "Tiered Review", "tier_backend_mapping": {"paranoid": "x"}},
+            )
+
+        assert resp.status_code == 422, resp.text
+        assert "unknown review tier" in resp.json()["detail"]
+        assert "bundle" not in resp.json()["detail"].lower()

@@ -22,8 +22,8 @@ from farna.api.middleware.sensitive_mask import (
     mask_sensitive_value,
     merge_masked_config_json,
 )
-from farna.auth.dependencies import get_current_user
-from farna.auth.jwt import AuthenticatedPrincipal
+from farna.auth.dependencies import get_current_tenant_user, get_current_user
+from farna.auth.jwt import AuthenticatedPrincipal, TenantPrincipal
 from farna.settings import Settings, get_settings
 from tests.unit.api.mock_session import configure_mock_session
 
@@ -715,6 +715,137 @@ class TestRevealEndpoint:
         # Degraded path: Redis is unavailable so no server-side token is stored;
         # expires_in_seconds must be 0 to signal "no expiry exists".
         assert resp.json()["expires_in_seconds"] == 0
+
+
+# ---------------------------------------------------------------------------
+# Reveal: audit trail + team boundary (security regression)
+# ---------------------------------------------------------------------------
+
+
+class TestRevealAuditAndTeamBoundary:
+    """The reveal must leave an audit trace and honour the team boundary."""
+
+    @staticmethod
+    def _connector(connector_id: uuid.UUID, owner_team_id: uuid.UUID | None, secret: str) -> MagicMock:
+        connector = MagicMock()
+        connector.id = connector_id
+        connector.organisation_id = _ORG_ID
+        connector.owner_team_id = owner_team_id
+        connector.config_json = {"api_key": secret, "name": "team connector"}
+        return connector
+
+    @staticmethod
+    def _team_principal(team_id: uuid.UUID) -> TenantPrincipal:
+        return TenantPrincipal(
+            username="admin",
+            organisation_id=_ORG_ID,
+            account_id=_USER_ID,
+            org_role="admin",
+            team_id=team_id,
+        )
+
+    def test_team_scoped_credential_cannot_reveal_another_teams_connector(self, client: TestClient) -> None:
+        team_a = uuid.uuid4()
+        team_b = uuid.uuid4()
+        connector_id = uuid.uuid4()
+        foreign_connector = self._connector(connector_id, team_b, "team-b-secret")
+        session = _session_holder[0]
+        emitted: list[object] = []
+
+        async def execute(stmt: object) -> AsyncMock:
+            emitted.append(stmt)
+            result = AsyncMock()
+            # Model the database: a SELECT carrying the team boundary filters a
+            # foreign-team row out; an unscoped SELECT would return it.
+            filtered = "owner_team_id IS NULL" in str(stmt)
+            result.scalar_one_or_none = MagicMock(return_value=None if filtered else foreign_connector)
+            return result
+
+        session.execute = AsyncMock(side_effect=execute)
+        app.dependency_overrides[get_current_tenant_user] = lambda: self._team_principal(team_a)
+        try:
+            with patch("farna.api.middleware.sensitive_mask.Redis.from_url", side_effect=RuntimeError("offline")):
+                resp = client.post(
+                    "/api/v1/admin/sensitive/reveal",
+                    json={"resource_type": "connector", "resource_id": str(connector_id)},
+                )
+        finally:
+            app.dependency_overrides.pop(get_current_tenant_user, None)
+
+        assert resp.status_code == 404
+        assert resp.json()["detail"] == "Connector not found"
+        # The boundary must be ON THE QUERY (not merely a None result): the
+        # emitted SELECT carries the team-scope predicate bound to team A.
+        compiled = emitted[0].compile()  # type: ignore[attr-defined]
+        assert "owner_team_id IS NULL" in str(compiled)
+        assert str(team_a) in str(compiled.params)
+
+    def test_org_wide_admin_can_reveal_connector_config(self, client: TestClient) -> None:
+        connector_id = uuid.uuid4()
+        connector = self._connector(connector_id, uuid.uuid4(), "org-wide-reachable")
+        self._setup_connector_execute(connector)
+
+        with patch("farna.api.middleware.sensitive_mask.Redis.from_url", side_effect=RuntimeError("offline")):
+            resp = client.post(
+                "/api/v1/admin/sensitive/reveal",
+                json={"resource_type": "connector", "resource_id": str(connector_id)},
+            )
+
+        assert resp.status_code == 200
+        assert json.loads(resp.json()["value"])["api_key"] == "org-wide-reachable"
+
+    def _setup_connector_execute(self, connector: MagicMock | None) -> None:
+        session = _session_holder[0]
+        execute_result = AsyncMock()
+        execute_result.scalar_one_or_none = MagicMock(return_value=connector)
+        session.execute = AsyncMock(return_value=execute_result)
+
+    def test_successful_reveal_writes_audit_without_the_value(self, client: TestClient) -> None:
+        connector_id = uuid.uuid4()
+        secret = "super-secret-value"
+        connector = self._connector(connector_id, None, secret)
+        self._setup_connector_execute(connector)
+        audit = AsyncMock()
+
+        with (
+            patch("farna.api.middleware.sensitive_mask.append_audit_event_isolated", new=audit, create=True),
+            patch("farna.api.middleware.sensitive_mask.Redis.from_url", side_effect=RuntimeError("offline")),
+        ):
+            resp = client.post(
+                "/api/v1/admin/sensitive/reveal",
+                json={"resource_type": "connector", "resource_id": str(connector_id), "field": "api_key"},
+            )
+
+        assert resp.status_code == 200
+        assert resp.json()["value"] == secret
+        audit.assert_awaited_once()
+        kwargs = audit.await_args.kwargs  # type: ignore[union-attr]
+        assert kwargs["event_type"] == "sensitive_value_revealed"
+        assert kwargs["resource_type"] == "connector"
+        assert kwargs["resource_id"] == connector_id
+        assert kwargs["payload"]["resource_id"] == str(connector_id)
+        assert kwargs["payload"]["field"] == "api_key"
+        assert kwargs["payload"]["outcome"] == "success"
+        # The revealed value (and the reveal token) never enter the audit event.
+        assert secret not in json.dumps(kwargs["payload"])
+
+    def test_refused_reveal_is_audited_as_an_errored_attempt(self, client: TestClient) -> None:
+        connector_id = uuid.uuid4()
+        self._setup_connector_execute(None)
+        audit = AsyncMock()
+
+        with patch("farna.api.middleware.sensitive_mask.append_audit_event_isolated", new=audit, create=True):
+            resp = client.post(
+                "/api/v1/admin/sensitive/reveal",
+                json={"resource_type": "connector", "resource_id": str(connector_id)},
+            )
+
+        assert resp.status_code == 404
+        audit.assert_awaited_once()
+        kwargs = audit.await_args.kwargs  # type: ignore[union-attr]
+        assert kwargs["event_type"] == "sensitive_value_revealed"
+        assert kwargs["resource_id"] == connector_id
+        assert kwargs["payload"]["outcome"] == "error"
 
 
 # ---------------------------------------------------------------------------
