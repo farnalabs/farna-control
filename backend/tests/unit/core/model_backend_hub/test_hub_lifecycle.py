@@ -7,17 +7,20 @@ from __future__ import annotations
 
 import asyncio
 import uuid
-from collections.abc import AsyncGenerator
+from collections.abc import AsyncGenerator, Generator
 from unittest.mock import AsyncMock
 
 import pytest
 
+from farna.core.air_gap import AIR_GAP_MODE_KEY
 from farna.core.model_backend_hub import (
+    AirGapModelBackendRefusedError,
     BackendDecryptError,
     BackendNotFoundError,
     BackendUnavailableError,
     ModelBackendHub,
 )
+from farna.core.runtime_config.store import RuntimeConfigStore, get_runtime_config_store
 from farna.model_backends.base import HealthResult
 from farna.model_backends.stub import StubModelBackend
 
@@ -268,3 +271,142 @@ async def test_get_propagates_audit_logger_cancellation(
 
     with pytest.raises(asyncio.CancelledError):
         await hub.get(primary, audit_logger=_cancel)
+
+
+# ---------------------------------------------------------------------------
+# FAR-2978: air-gap execution-time refusal of retained model backends
+# ---------------------------------------------------------------------------
+
+
+@pytest.fixture
+def enable_air_gap() -> Generator[None, None, None]:
+    """Turn air-gap mode ON for one test, then restore the default."""
+    RuntimeConfigStore.reset()
+    get_runtime_config_store().set_override(AIR_GAP_MODE_KEY, "true")
+    yield
+    RuntimeConfigStore.reset()
+
+
+@pytest.fixture
+def disable_air_gap() -> Generator[None, None, None]:
+    """Guarantee air-gap mode is OFF for one test (the default)."""
+    RuntimeConfigStore.reset()
+    yield
+    RuntimeConfigStore.reset()
+
+
+@pytest.mark.anyio
+async def test_get_refuses_non_capable_provider_when_air_gap_on(enable_air_gap) -> None:
+    """A retained cloud backend is refused at use, not silently returned."""
+    hub = ModelBackendHub()
+    bid = uuid.uuid4()
+    hub.register(bid, StubModelBackend(), provider="openai", backend_name="gpt-4")
+
+    # The record is retained and stays visible while its use is blocked.
+    assert bid in hub.backend_ids
+    with pytest.raises(AirGapModelBackendRefusedError) as exc_info:
+        await hub.get(bid)
+
+    err = exc_info.value
+    assert err.backend_id == bid
+    assert err.provider == "openai"
+    assert err.backend_name == "gpt-4"
+    assert "gpt-4" in str(err)
+    assert "openai" in str(err)
+    assert "air-gap mode" in str(err)
+
+
+@pytest.mark.anyio
+async def test_get_returns_non_capable_provider_when_air_gap_off(disable_air_gap) -> None:
+    """OFF mode is unchanged: the same retained cloud backend resolves normally."""
+    hub = ModelBackendHub()
+    bid = uuid.uuid4()
+    backend = StubModelBackend()
+    hub.register(bid, backend, provider="openai", backend_name="gpt-4")
+
+    assert await hub.get(bid) is backend
+
+
+@pytest.mark.anyio
+async def test_get_returns_capable_provider_when_air_gap_on(enable_air_gap) -> None:
+    """An in-perimeter provider is still usable while the mode is ON."""
+    hub = ModelBackendHub()
+    bid = uuid.uuid4()
+    backend = StubModelBackend()
+    hub.register(bid, backend, provider="ollama", backend_name="local-llama")
+
+    assert await hub.get(bid) is backend
+
+
+@pytest.mark.anyio
+async def test_get_refuses_cloud_fallback_when_air_gap_on(enable_air_gap) -> None:
+    """A cloud fallback must not be handed out when the primary is unhealthy."""
+    hub = ModelBackendHub()
+    primary, fallback = uuid.uuid4(), uuid.uuid4()
+    hub.register(primary, StubModelBackend(), provider="ollama", backend_name="local-llama")
+    hub.register(fallback, StubModelBackend(), provider="openai", backend_name="gpt-4")
+    hub.mark_unhealthy(primary)
+    hub._fallbacks[primary] = [fallback]
+
+    with pytest.raises(AirGapModelBackendRefusedError) as exc_info:
+        await hub.get(primary)
+
+    assert exc_info.value.provider == "openai"
+    assert exc_info.value.backend_id == fallback
+
+
+@pytest.mark.anyio
+async def test_get_with_rotation_refuses_non_capable_primary_when_air_gap_on(enable_air_gap) -> None:
+    hub = ModelBackendHub()
+    bid = uuid.uuid4()
+    hub.register(bid, StubModelBackend(), provider="openai", backend_name="gpt-4")
+
+    with pytest.raises(AirGapModelBackendRefusedError):
+        await hub.get_with_rotation(bid)
+
+
+@pytest.mark.anyio
+async def test_get_with_rotation_refuses_cloud_scan_fallback_when_air_gap_on(enable_air_gap) -> None:
+    """The scan-all rotation path must not return a cloud backend either."""
+    hub = ModelBackendHub()
+    primary = uuid.uuid4()
+    cloud = uuid.uuid4()
+    hub.register(primary, StubModelBackend(), provider="ollama", backend_name="local-llama")
+    hub.register(cloud, StubModelBackend(), provider="openai", backend_name="gpt-4")
+    hub.mark_unhealthy(primary)
+
+    with pytest.raises(AirGapModelBackendRefusedError) as exc_info:
+        await hub.get_with_rotation(primary)
+
+    assert exc_info.value.backend_id == cloud
+
+
+@pytest.mark.anyio
+async def test_get_with_rotation_returns_capable_fallback_when_air_gap_on(enable_air_gap) -> None:
+    """Rotation still works between two in-perimeter backends."""
+    hub = ModelBackendHub()
+    primary, fallback = uuid.uuid4(), uuid.uuid4()
+    hub.register(primary, StubModelBackend(), provider="ollama", backend_name="local-llama")
+    fallback_backend = StubModelBackend()
+    hub.register(fallback, fallback_backend, provider="vllm", backend_name="local-vllm")
+    hub.mark_unhealthy(primary)
+    hub._fallbacks[primary] = [fallback]
+
+    result = await hub.get_with_rotation(primary)
+
+    assert result.rotated is True
+    assert result.backend is fallback_backend
+
+
+@pytest.mark.anyio
+async def test_get_refuses_unknown_provider_when_air_gap_on(enable_air_gap) -> None:
+    """An unverifiable provider is refused (fail closed), never assumed capable."""
+    hub = ModelBackendHub()
+    bid = uuid.uuid4()
+    # StubModelBackend exposes no backend_id, so no provider can be derived.
+    hub.register(bid, StubModelBackend())
+
+    with pytest.raises(AirGapModelBackendRefusedError) as exc_info:
+        await hub.get(bid)
+
+    assert exc_info.value.provider == "unknown"

@@ -124,6 +124,7 @@ from farna.core.node_output_split import (
 from farna.core.pipeline_engine.ancestor_refs import collect_injected_refs
 from farna.core.pipeline_engine.decorator import cancellable_node
 from farna.core.pipeline_engine.error_codes import (
+    _CODE_CONNECTOR_AIR_GAP_REFUSED,
     _CODE_CONNECTOR_FAILED,
     _CODE_CONNECTOR_UNKNOWN,
     _CODE_SANDBOX_WORKSPACE_INPUTS_DISABLED,
@@ -6920,7 +6921,24 @@ def _resolve_binding_connector(
     try:
         connector = hub.get(instance_uuid)
     except Exception as _conn_exc:
-        return None, {"artifacts": [{"node_id": node_id, "status": "failed", "error": f"connector error: {_conn_exc}"}]}
+        # FAR-2978: an air-gap refusal is a typed config fault, so the failure
+        # envelope carries its taxonomy code at both the artifact and the
+        # envelope level (the executor reads the former, and a caller that
+        # returns the node result verbatim surfaces the latter). Every other
+        # hub error keeps the pre-existing generic "connector error: ..." shape
+        # with NO error_code.
+        from farna.core.connector_hub import AirGapConnectorRefusedError
+
+        artifact: dict[str, Any] = {
+            "node_id": node_id,
+            "status": "failed",
+            "error": f"connector error: {_conn_exc}",
+        }
+        envelope: dict[str, Any] = {"artifacts": [artifact]}
+        if isinstance(_conn_exc, AirGapConnectorRefusedError):
+            artifact["error_code"] = _CODE_CONNECTOR_AIR_GAP_REFUSED
+            envelope["error_code"] = _CODE_CONNECTOR_AIR_GAP_REFUSED
+        return None, envelope
     return connector, None
 
 
