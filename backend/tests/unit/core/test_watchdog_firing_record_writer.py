@@ -26,10 +26,7 @@ from typing import Any, Self
 
 import pytest
 
-from farna.core.pipeline_execution import (
-    _SQL_SET_ORG_ID,
-    _record_node_deadline_watchdog_firing,
-)
+from farna.core.pipeline_execution import _record_node_deadline_watchdog_firing
 
 _RUN_ID = "7b2f2e7e-3a0a-4f5c-9a0e-1a2b3c4d5e6f"
 _ORG_ID = "8c3f3f8f-4b0b-4f6d-9b1f-2b3c4d5e6f70"
@@ -91,8 +88,8 @@ async def test_firing_record_sets_rls_scopes_update_and_commits() -> None:
 
     assert len(engine.statements) == 2
     set_org_sql, set_org_params = engine.statements[0]
-    assert set_org_sql == _SQL_SET_ORG_ID
-    assert set_org_params == {"val": _ORG_ID}
+    assert set_org_sql == "SELECT set_config('app.organisation_id', :oid, true)"
+    assert set_org_params == {"oid": _ORG_ID}
 
     update_sql, update_params = engine.statements[1]
     assert "UPDATE runs SET node_deadline_watchdog_fired_count = node_deadline_watchdog_fired_count + 1" in update_sql
