@@ -9,13 +9,16 @@ so the predicates, the messages and the taxonomy cannot drift apart.
 from __future__ import annotations
 
 import uuid
+from collections.abc import Iterator
 
 import pytest
 
 from farna.connectors.base import ConnectorType
 from farna.core.air_gap import (
+    AIR_GAP_MODE_KEY,
     connector_air_gap_refusal_message,
     connector_type_is_air_gap_capable,
+    is_air_gap_mode_enabled,
     model_backend_air_gap_refusal_message,
     model_provider_is_air_gap_capable,
 )
@@ -29,6 +32,7 @@ from farna.core.pipeline_engine.error_codes import (
     known_error_codes,
     map_legacy_code,
 )
+from farna.core.runtime_config.store import RuntimeConfigStore, get_runtime_config_store
 
 
 @pytest.mark.parametrize("connector_type", ["filesystem", "shell", "rest", "gitlab_ci", "woodpecker", "grafana"])
@@ -126,3 +130,152 @@ def test_exception_class_names_are_the_aliased_spellings() -> None:
     """The alias keys are the class names the executor's generic catch publishes."""
     assert AirGapConnectorRefusedError.__name__ in known_error_codes()
     assert AirGapModelBackendRefusedError.__name__ in known_error_codes()
+
+
+# ---------------------------------------------------------------------------
+# FAR-2978: the connector-node resolver surfaces the air-gap refusal code
+# ---------------------------------------------------------------------------
+
+
+@pytest.fixture
+def enable_air_gap() -> Iterator[None]:
+    """Turn air-gap mode ON for one test, then restore the default."""
+    RuntimeConfigStore.reset()
+    get_runtime_config_store().set_override(AIR_GAP_MODE_KEY, "true")
+    yield
+    RuntimeConfigStore.reset()
+
+
+@pytest.fixture
+def disable_air_gap() -> Iterator[None]:
+    """Guarantee air-gap mode is OFF for one test (the default)."""
+    RuntimeConfigStore.reset()
+    yield
+    RuntimeConfigStore.reset()
+
+
+class _AirGapAwareStubHub:
+    """Hub stand-in that mirrors ``ConnectorHub.get``'s air-gap refusal.
+
+    It delegates the decision to the real ``air_gap`` predicate and raises the
+    real :class:`AirGapConnectorRefusedError`, so the resolver is exercised
+    against exactly the exception production raises rather than a hand-rolled
+    look-alike. A non-refused ``get`` returns a bare connector stand-in (never
+    queried by these tests).
+    """
+
+    def __init__(self, *, connector_name: str, connector_type: str) -> None:
+        self.connector_name = connector_name
+        self.connector_type = connector_type
+        self.get_calls = 0
+
+    def get(self, instance_id: uuid.UUID) -> object:
+        self.get_calls += 1
+        if is_air_gap_mode_enabled() and not connector_type_is_air_gap_capable(self.connector_type):
+            raise AirGapConnectorRefusedError(
+                connector_name=self.connector_name,
+                connector_type=self.connector_type,
+            )
+        return object()
+
+
+class _RaisingStubHub:
+    """Hub stand-in whose ``get`` always raises the supplied exception."""
+
+    def __init__(self, exc: Exception) -> None:
+        self.exc = exc
+        self.get_calls = 0
+
+    def get(self, instance_id: uuid.UUID) -> object:
+        self.get_calls += 1
+        raise self.exc
+
+
+def _github_binding() -> dict[str, object]:
+    return {"instance_id": str(uuid.uuid4()), "type": "github", "operation": "query"}
+
+
+def test_resolver_air_gap_refusal_carries_the_taxonomy_code(enable_air_gap: None) -> None:
+    """A refused cloud connector yields a failure envelope with the code + message."""
+    from farna.core.pipeline_engine.decorator import set_connector_hub
+    from farna.core.pipeline_engine.node_runner import _resolve_binding_connector
+
+    hub = _AirGapAwareStubHub(connector_name="prod-github", connector_type="github")
+    set_connector_hub(hub)
+    try:
+        connector, artifact = _resolve_binding_connector(_github_binding(), "gh-node")
+    finally:
+        set_connector_hub(None)
+
+    assert connector is None
+    assert artifact is not None
+    # The envelope-level code (what a caller returning the result verbatim sees).
+    assert artifact["error_code"] == "connector.air_gap_refused"
+    failure = artifact["artifacts"][0]
+    assert failure["status"] == "failed"
+    # The artifact-level code (what the executor's failure classifier reads).
+    assert failure["error_code"] == "connector.air_gap_refused"
+    # The message still names the connector and the remediation.
+    assert "prod-github" in failure["error"]
+    assert "github" in failure["error"]
+    assert "air-gap mode" in failure["error"]
+    assert "turn air-gap mode off" in failure["error"]
+
+
+def test_resolver_air_gap_off_resolves_cloud_connector_unchanged(disable_air_gap: None) -> None:
+    """OFF mode is unchanged: the same cloud connector resolves normally."""
+    from farna.core.pipeline_engine.decorator import set_connector_hub
+    from farna.core.pipeline_engine.node_runner import _resolve_binding_connector
+
+    hub = _AirGapAwareStubHub(connector_name="prod-github", connector_type="github")
+    set_connector_hub(hub)
+    try:
+        connector, artifact = _resolve_binding_connector(_github_binding(), "gh-node")
+    finally:
+        set_connector_hub(None)
+
+    assert artifact is None
+    assert connector is not None
+    assert hub.get_calls == 1
+
+
+def test_resolver_generic_hub_error_does_not_carry_the_air_gap_code() -> None:
+    """Every other hub error keeps the generic envelope with NO error_code."""
+    from farna.core.pipeline_engine.decorator import set_connector_hub
+    from farna.core.pipeline_engine.node_runner import _resolve_binding_connector
+
+    hub = _RaisingStubHub(RuntimeError("hub exploded"))
+    set_connector_hub(hub)
+    try:
+        connector, artifact = _resolve_binding_connector(_github_binding(), "gh-node")
+    finally:
+        set_connector_hub(None)
+
+    assert connector is None
+    assert artifact is not None
+    assert "error_code" not in artifact
+    failure = artifact["artifacts"][0]
+    assert failure["status"] == "failed"
+    assert "error_code" not in failure
+    assert failure["error"] == "connector error: hub exploded"
+
+
+async def test_connector_node_result_carries_the_air_gap_code(enable_air_gap: None) -> None:
+    """The node returns the resolver envelope verbatim, so the code reaches the result."""
+    from farna.core.pipeline_engine.decorator import set_connector_hub
+    from farna.core.pipeline_engine.node_runner import make_connector_fn
+
+    hub = _AirGapAwareStubHub(connector_name="prod-github", connector_type="github")
+    set_connector_hub(hub)
+    try:
+        node_def = {"id": str(uuid.uuid4()), "connector_binding": _github_binding()}
+        fn = make_connector_fn(node_def, timeout=30)
+        result = await fn({"run_context": {"input": {}}})
+    finally:
+        set_connector_hub(None)
+
+    assert result["error_code"] == "connector.air_gap_refused"
+    artifact = result["artifacts"][0]
+    assert artifact["status"] == "failed"
+    assert artifact["error_code"] == "connector.air_gap_refused"
+    assert "prod-github" in artifact["error"]
