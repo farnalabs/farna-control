@@ -11,7 +11,7 @@ bdd:
 depends-on:
   - feat-model-backends
   - feat-schemas
-status: partial
+status: covered
 ---
 
 # Onboarding
@@ -31,27 +31,27 @@ agent, pipeline) and create a starter pipeline.
 - [x] `GET /api/v1/onboarding/status` returns `is_first_run`, `progress_pct`,
       `completed_actions`, `skipped_actions`, `dismissed` and the ordered action list;
       the progress row is created lazily on first read
-      <!-- behaviour: onboarding-01 | tests: none -->
+      <!-- behaviour: onboarding-01 | tests: backend/tests/unit/api/test_onboarding.py::test_get_status_first_run, backend/tests/unit/api/test_onboarding.py::test_get_status_with_completed_actions, backend/tests/unit/api/test_onboarding.py::test_get_status_dismissed, backend/tests/unit/api/test_onboarding.py::test_get_status_skipped_actions -->
 - [x] Auto-completion: `login` is always completed, and `add_ai_model` /
       `create_first_agent` / `create_first_schema` / `create_first_pipeline` /
       `run_first_pipeline` auto-complete when the org actually has a model backend,
       agent, schema, pipeline or run respectively (`_check_auto_completion`)
-      <!-- behaviour: onboarding-02 | tests: none -->
+      <!-- behaviour: onboarding-02 | tests: backend/tests/unit/api/test_onboarding.py::test_get_status_with_auto_detection, backend/tests/bdd/features/onboarding/sdlc_onboarding.feature -->
 - [x] `POST /actions/{id}/complete` marks an action complete (idempotent, removes it
       from skipped) and `POST /actions/{id}/skip` marks it skipped; invalid ids reject
       with 422 and a list of valid ids; both recompute `progress_pct`
-      <!-- behaviour: onboarding-03 | tests: none -->
+      <!-- behaviour: onboarding-03 | tests: backend/tests/unit/api/test_onboarding.py::test_mark_action_complete_valid, backend/tests/unit/api/test_onboarding.py::test_mark_action_complete_already_done, backend/tests/unit/api/test_onboarding.py::test_mark_action_complete_invalid, backend/tests/unit/api/test_onboarding.py::test_mark_action_skip_valid, backend/tests/unit/api/test_onboarding.py::test_mark_action_skip_invalid -->
 - [x] `POST /dismiss` persists the dismissal so the wizard no longer shows as first-run
-      <!-- behaviour: onboarding-04 | tests: none -->
+      <!-- behaviour: onboarding-04 | tests: backend/tests/unit/api/test_onboarding.py::test_dismiss_onboarding -->
 - [x] `POST /seed-examples` creates the {name="Truth Classifier"} schema + v1.0
       published definition, a "Statement Input" schema + version, an executable agent
       bound to the org's first model backend, and an example pipeline interlinked with
       that agent; when the org has no model backend the seed refuses with a 409 and a
       message pointing at the "Add an AI Model" step instead of silently seeding a
       partial, agent-less example (no writes are performed on refusal)
-      <!-- behaviour: onboarding-05 | tests: none -->
+      <!-- behaviour: onboarding-05 | tests: backend/tests/unit/api/test_onboarding.py::test_seed_examples, backend/tests/unit/api/test_onboarding.py::test_seed_examples_no_model_backend -->
 - [x] `POST /starter-pipeline` creates a starter pipeline for the org
-      <!-- behaviour: onboarding-06 | tests: none -->
+      <!-- behaviour: onboarding-06 | tests: backend/tests/unit/api/test_onboarding.py::test_create_starter_pipeline -->
 - [x] All mutations run under org RLS (`set_rls_org` / `set_rls_user_context`); the
       seed path requires `pipeline.create` + `agent.create` + `schema.create` permits
       (`test_onboarding.py`)
@@ -67,7 +67,7 @@ agent, pipeline) and create a starter pipeline.
       error envelope + retry, skip). No separate telemetry surface is required on
       the onboarding REST API – the opt-in preference is an instance-level
       deployment toggle, distinct from the org-level product-analytics consent.
-      <!-- behaviour: onboarding-08 | tests: none -->
+      <!-- behaviour: onboarding-08 | tests: frontend/src/__tests__/OnboardingWizard.spec.ts::loads telemetry status when reaching the telemetry step, frontend/src/__tests__/OnboardingWizard.spec.ts::enable button calls PUT with enabled=true, frontend/src/__tests__/OnboardingWizard.spec.ts::skip button advances to Done without calling PUT, frontend/src/__tests__/OnboardingWizard.spec.ts::softens a 403 into an admin-only note and hides the enable button -->
 
 ## Known Gaps
 
@@ -76,6 +76,18 @@ agent, pipeline) and create a starter pipeline.
 
 ## QA History
 
+- 2026-12-02: **Improve Architecture product-map walk**: bound the seven ticked
+  onboarding behaviours that carried `tests: none` to the proving tests that
+  already exercise them - the status payload and its first-run/dismissed/skipped
+  variants (`onboarding-01`, `test_onboarding.py`), auto-completion from real org
+  state (`onboarding-02`, `test_get_status_with_auto_detection` plus the BDD
+  `sdlc_onboarding.feature` real-detection scenarios), complete/skip including
+  idempotency and 422 rejection (`onboarding-03`), dismissal persistence
+  (`onboarding-04`), the complete seed and the no-model-backend refusal
+  (`onboarding-05`), starter-pipeline creation (`onboarding-06`), and the
+  Telemetry Opt-In wizard step's load/save/skip/403 softening (`onboarding-08`,
+  `OnboardingWizard.spec.ts`). No product behaviour changed; the shrink-only
+  baseline and generated unbound report were regenerated.
 - 2026-09-25: **Improve Architecture product-map walk**: closed the last
   `feat-onboarding` partial: the "telemetry/opt-in preferences not wired into the
   wizard" gap was stale. The wizard ships a Telemetry Opt-In step (step 6,

@@ -649,34 +649,6 @@
       "entry": "docs/product-map/auth/oidc-integration.md",
       "reason": "behaviour text names no test; only code paths (or nothing) are cited"
     },
-    "onboarding-01": {
-      "entry": "docs/product-map/auth/onboarding.md",
-      "reason": "behaviour text names no test; only code paths (or nothing) are cited"
-    },
-    "onboarding-02": {
-      "entry": "docs/product-map/auth/onboarding.md",
-      "reason": "behaviour text names no test; only code paths (or nothing) are cited"
-    },
-    "onboarding-03": {
-      "entry": "docs/product-map/auth/onboarding.md",
-      "reason": "behaviour text names no test; only code paths (or nothing) are cited"
-    },
-    "onboarding-04": {
-      "entry": "docs/product-map/auth/onboarding.md",
-      "reason": "behaviour text names no test; only code paths (or nothing) are cited"
-    },
-    "onboarding-05": {
-      "entry": "docs/product-map/auth/onboarding.md",
-      "reason": "behaviour text names no test; only code paths (or nothing) are cited"
-    },
-    "onboarding-06": {
-      "entry": "docs/product-map/auth/onboarding.md",
-      "reason": "behaviour text names no test; only code paths (or nothing) are cited"
-    },
-    "onboarding-08": {
-      "entry": "docs/product-map/auth/onboarding.md",
-      "reason": "behaviour text cites a test artefact that does not resolve to a proving test"
-    },
     "org-08": {
       "entry": "docs/product-map/admin/org.md",
       "reason": "behaviour text names no test; only code paths (or nothing) are cited"

@@ -10,7 +10,7 @@ the stale-entry check until the entry is removed from the baseline.
 A behaviour whose intended test genuinely does not exist is a real coverage gap, not a
 paperwork gap. Write the test and bind it; do not delete the behaviour.
 
-Bound today: 605 of 932 ticked behaviours (218 node, 145 feature, 242 module strength).
+Bound today: 612 of 932 ticked behaviours (225 node, 145 feature, 242 module strength).
 Weak bindings (module-only): 242. This count is ratcheted shrink-only in the baseline.
 
 ## docs/product-map/admin/org.md
@@ -72,25 +72,6 @@ Derived status: `partial`
   - why: behaviour text names no test; only code paths (or nothing) are cited
 - `oidc-integration-06` - OIDC SSO callback exchanges the authorization code and issues a JWT pair
   - why: behaviour text names no test; only code paths (or nothing) are cited
-
-## docs/product-map/auth/onboarding.md
-
-Derived status: `partial`
-
-- `onboarding-01` - `GET /api/v1/onboarding/status` returns `is_first_run`, `progress_pct`,
-  - why: behaviour text names no test; only code paths (or nothing) are cited
-- `onboarding-02` - Auto-completion: `login` is always completed, and `add_ai_model` /
-  - why: behaviour text names no test; only code paths (or nothing) are cited
-- `onboarding-03` - `POST /actions/{id}/complete` marks an action complete (idempotent, removes it
-  - why: behaviour text names no test; only code paths (or nothing) are cited
-- `onboarding-04` - `POST /dismiss` persists the dismissal so the wizard no longer shows as first-run
-  - why: behaviour text names no test; only code paths (or nothing) are cited
-- `onboarding-05` - `POST /seed-examples` creates the {name="Truth Classifier"} schema + v1.0
-  - why: behaviour text names no test; only code paths (or nothing) are cited
-- `onboarding-06` - `POST /starter-pipeline` creates a starter pipeline for the org
-  - why: behaviour text names no test; only code paths (or nothing) are cited
-- `onboarding-08` - Onboarding telemetry is wired into the wizard as a dedicated Telemetry
-  - why: behaviour text cites a test artefact that does not resolve to a proving test
 
 ## docs/product-map/auth/saml-integration.md
 
@@ -900,7 +881,7 @@ Every clean binding is one of three strengths:
 - `feature` - a registered BDD feature file whose scenarios execute; scenario-level proof.
 - `module` - the test module as a whole; the weak form, tolerated while backfilling.
 
-Node: 218  Feature: 145  Module (weak): 242
+Node: 225  Feature: 145  Module (weak): 242
 
 ### Weak (module-only) bindings
 
