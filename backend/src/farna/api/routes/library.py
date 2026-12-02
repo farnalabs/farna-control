@@ -226,6 +226,23 @@ def _primitive_visible_to(
     )
 
 
+def _install_visible_to(
+    install: CollectionInstall,
+    principal: TenantPrincipal,
+) -> bool:
+    """Whether *install* is readable by the caller (FAR-2883).
+
+    A team-visible install records its owner team at install time, and a
+    team-bound credential outside that team must not read it. The shared
+    boundary predicate keeps this aligned with every other team-scoped read; an
+    org-scoped install (``owner_team_id IS NULL``) stays visible to everyone.
+    """
+    return not team_boundary_blocked(
+        getattr(principal, "team_id", None),
+        install.owner_team_id,
+    )
+
+
 async def _require_readable_primitive(
     session: AsyncSession,
     principal: TenantPrincipal,
@@ -3469,7 +3486,10 @@ def _install_response(
         collection_id=install.collection_id,
         collection_version=install.collection_version,
         organisation_id=install.organisation_id,
-        status=install.status,
+        # A repeat install is reported distinctly without changing the stored
+        # status: the provenance row stays "installed", the response says
+        # "already_installed" (FAR-2883).
+        status="already_installed" if getattr(install, "already_installed", False) is True else install.status,
         registry_sourced=install.registry_sourced,
         agents_granted=install.agents_granted,
         resolved_manifest=install.resolved_manifest,
@@ -3966,6 +3986,10 @@ async def list_collection_installs_endpoint(
                 .order_by(CollectionInstall.created_at.desc())
             )
             installs = list((await session.execute(stmt)).scalars())
+            # FAR-2883: a team-visible install is only listed to a caller whose
+            # credential may see that team. The team predicate is evaluated here
+            # (not in SQL) so an org-level row stays visible to every team.
+            installs = [install for install in installs if _install_visible_to(install, principal)]
             # FAR-1754: load each install's entity list while the org RLS
             # context is still live (the child policy fails closed outside
             # the transaction) — one query per install, mirroring the
@@ -4076,6 +4100,13 @@ async def get_collection_install_endpoint(
             # the session identity map, bypassing the global ``deleted_at IS
             # NULL`` filter, so the guard is explicit.
             if install is None or install.deleted_at is not None or install.collection_id != primitive_id or install.organisation_id != org_id:
+                raise HTTPException(
+                    status_code=status.HTTP_404_NOT_FOUND,
+                    detail=f"Install {install_id} not found for collection {primitive_id}",
+                )
+            # FAR-2883: a team-visible install is refused (indistinguishably from
+            # a missing one) to a reader outside its owning team.
+            if not _install_visible_to(install, principal):
                 raise HTTPException(
                     status_code=status.HTTP_404_NOT_FOUND,
                     detail=f"Install {install_id} not found for collection {primitive_id}",

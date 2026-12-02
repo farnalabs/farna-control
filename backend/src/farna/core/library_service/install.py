@@ -38,6 +38,7 @@ from typing import Any
 
 from sqlalchemy import inspect as sa_inspect
 from sqlalchemy import select
+from sqlalchemy.exc import ProgrammingError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from farna.core.connector_refs import connector_ref_type_id
@@ -58,11 +59,13 @@ from farna.db.models.trigger import Trigger
 from farna.db.rls import set_rls_org
 
 __all__ = [
+    "CollectionInstallBatchItem",
     "LibraryItemInstallResult",
     "agent_entity_fingerprint",
     "collect_trigger_declarations",
     "compute_entity_fingerprint",
     "install_collection",
+    "install_collection_batch",
     "install_library_item",
     "snapshot_entity_fingerprints",
     "template_declares_triggers",
@@ -900,6 +903,17 @@ class LibraryItemInstallResult:
     install: CollectionInstall
     already_installed: bool
     primitive_type: str
+
+
+@dataclass(frozen=True)
+class CollectionInstallBatchItem:
+    """One independent result from :func:`install_collection_batch`."""
+
+    collection_id: uuid.UUID
+    outcome: str
+    install: CollectionInstall | None = None
+    reason: str | None = None
+    pending_prerequisites: list[dict[str, Any]] | None = None
 
 
 async def _resolve_visible_primitive(
@@ -1973,6 +1987,7 @@ async def _materialise_install(
     bundle: dict[str, Any],
     pipeline_name_override: str,
     tier_backend_mapping: TierBackendMapping | None = None,
+    owner_team_id: uuid.UUID | None = None,
 ) -> CollectionInstall:
     """Create the install provenance row and materialise the bundle.
 
@@ -2004,6 +2019,7 @@ async def _materialise_install(
         status="installed",
         registry_sourced=primitive.source == "registry",
         created_by=created_by,
+        owner_team_id=owner_team_id,
     )
     session.add(install)
     await session.flush()
@@ -2102,6 +2118,7 @@ async def install_collection(
     collection_id: uuid.UUID,
     *,
     tier_backend_mapping: Mapping[str, str] | None = None,
+    owner_team_id: uuid.UUID | None = None,
 ) -> CollectionInstall:
     """Install a published collection into the organisation.
 
@@ -2167,9 +2184,16 @@ async def install_collection(
     # row already existed under a different id).
     collection_row_id = await _persist_collection_row(session, org_id, collection)
 
-    # 6. Refuse if the collection is already installed in this organisation.
-    if await _find_live_install(session, org_id, collection_row_id) is not None:
-        raise CollectionInstallError(f"Collection '{collection.name}' is already installed in this organisation")
+    # 6. Idempotency on (org, bundle, version): a live install of the SAME
+    # collection row means this exact version is already installed, so return
+    # the existing provenance row with ``already_installed`` set on the
+    # instance. A repeat is not an error and creates nothing.
+    existing = await _find_live_install(session, org_id, collection_row_id)
+    if existing is not None:
+        if existing.collection_version == collection.version:
+            existing.already_installed = True
+            return existing
+        raise CollectionInstallError(f"Collection '{collection.name}' version {existing.collection_version or 'unknown'} is already installed in this organisation; use the collection upgrade flow to install version {collection.version}")
 
     # 7. Resolve every declared connector binding to a real, ACTIVE instance in
     # THIS organisation before the write. A template's binding names a type, not
@@ -2178,8 +2202,11 @@ async def install_collection(
     # refuses the whole install, before any write.
     await materialise_connector_bindings(session, org_id, bundle["pipeline"]["graph_nodes_json"], item_name=collection.name)
 
-    # 8. Materialise.
-    return await _materialise_install(
+    # 8. Materialise. The owner team is stamped from an explicit assignment or,
+    # when omitted, from the SOURCE collection's owner team. Stamping here (not
+    # deriving on read) keeps a historical install unambiguous after the
+    # collection is re-scoped.
+    install = await _materialise_install(
         session,
         org_id=org_id,
         created_by=created_by,
@@ -2189,7 +2216,10 @@ async def install_collection(
         bundle=bundle,
         pipeline_name_override=f"Collection: {collection.name}",
         tier_backend_mapping=tier_mapping,
+        owner_team_id=owner_team_id if owner_team_id is not None else collection.owner_team_id,
     )
+    install.already_installed = False
+    return install
 
 
 async def install_library_item(
@@ -2201,6 +2231,7 @@ async def install_library_item(
     pipeline_name: str | None = None,
     pipeline_description: str | None = None,
     tier_backend_mapping: Mapping[str, str] | None = None,
+    owner_team_id: uuid.UUID | None = None,
 ) -> LibraryItemInstallResult:
     """Install one library primitive as a real, materialised pipeline (FAR-2838).
 
@@ -2265,6 +2296,7 @@ async def install_library_item(
     existing = await _find_live_install_for_slug(session, org_id, primitive)
     if existing is not None:
         if existing.collection_version == primitive.version:
+            existing.already_installed = True
             return LibraryItemInstallResult(install=existing, already_installed=True, primitive_type=primitive.primitive_type)
         raise CollectionInstallError(f"'{primitive.name}' version {existing.collection_version or 'unknown'} is already installed; use the collection upgrade flow to install version {primitive.version}")
 
@@ -2322,5 +2354,103 @@ async def install_library_item(
         bundle=bundle,
         pipeline_name_override=pipeline_name or primitive.name,
         tier_backend_mapping=tier_mapping,
+        owner_team_id=owner_team_id if owner_team_id is not None else primitive.owner_team_id,
     )
+    install.already_installed = False
     return LibraryItemInstallResult(install=install, already_installed=False, primitive_type=primitive.primitive_type)
+
+
+def _install_visible_to_viewer(install: CollectionInstall, viewer_team_id: uuid.UUID | None) -> bool:
+    """Whether a team-bound caller may see *install* (FAR-2883).
+
+    Mirrors the single boundary predicate used by the REST read routes
+    (``api.run_scope.team_boundary_blocked``): an unbound caller sees every
+    install, and an org-scoped install (``owner_team_id IS NULL``) is visible
+    to every caller. This copy exists because ``core`` must not import ``api``;
+    the predicate is a pure comparison, so drift is a one-line change.
+    """
+    if viewer_team_id is None:
+        return True
+    return install.owner_team_id is None or install.owner_team_id == viewer_team_id
+
+
+def _pending_prerequisites(install: CollectionInstall) -> list[dict[str, Any]]:
+    """Pending connector work recorded on an install, for a per-item outcome."""
+    return [dict(entry) for entry in (install.connector_checklist or []) if isinstance(entry, dict) and entry.get("status") == "pending"]
+
+
+async def install_collection_batch(
+    session: AsyncSession,
+    org_id: uuid.UUID,
+    created_by: uuid.UUID,
+    collection_ids: list[uuid.UUID],
+    *,
+    owner_team_id: uuid.UUID | None = None,
+    viewer_team_id: uuid.UUID | None = None,
+) -> list[CollectionInstallBatchItem]:
+    """Install N library bundles and report an independent outcome per bundle.
+
+    This is the server-side primitive the multi-install UI and a future MCP
+    tool share (FAR-2883). Each bundle is materialised through the ONE existing
+    installer (:func:`install_library_item`, itself the shared
+    ``materialize_import`` body), and each runs inside its own SAVEPOINT, so:
+
+    * entity materialisation stays atomic PER bundle — a failure rolls that
+      bundle back and leaves the rest of the batch installed;
+    * an already-installed bundle is reported as ``already_installed`` with its
+      existing install id instead of aborting the selection;
+    * a bundle that cannot be installed is reported as ``failed`` with its
+      reason, never an exception that discards the other results.
+
+    ``owner_team_id`` is the explicit team assignment for the whole batch; when
+    omitted each bundle falls back to its own collection's owner team.
+    ``viewer_team_id`` is the caller's team boundary: an already-installed
+    bundle owned by another team is reported as ``failed`` rather than leaking
+    its install id to a caller outside that team.
+
+    Outcomes are returned in request order. ``pending_prerequisites`` names the
+    connector work still outstanding for a successful install.
+    """
+    results: list[CollectionInstallBatchItem] = []
+    for collection_id in collection_ids:
+        try:
+            async with session.begin_nested():
+                result = await install_library_item(
+                    session,
+                    org_id,
+                    created_by,
+                    collection_id,
+                    owner_team_id=owner_team_id,
+                )
+                install = result.install
+        except ProgrammingError:
+            # A missing table / un-migrated schema is an environment fault, not
+            # a per-bundle outcome: surface it instead of reporting N identical
+            # "failed" items and letting the caller believe the bundles were bad.
+            raise
+        except Exception as exc:
+            # This is the ONE place a batch swallows an error: each bundle is
+            # independently atomic, and the alternative (abort the whole
+            # selection) is the defect this primitive exists to remove. The
+            # failure is returned with its reason and logged for the operator.
+            logger.exception("install_collection_batch: bundle %s failed", collection_id)
+            results.append(CollectionInstallBatchItem(collection_id=collection_id, outcome="failed", reason=str(exc)))
+            continue
+        if result.already_installed and not _install_visible_to_viewer(install, viewer_team_id):
+            results.append(
+                CollectionInstallBatchItem(
+                    collection_id=collection_id,
+                    outcome="failed",
+                    reason=f"Collection {collection_id} is already installed under a team you cannot see",
+                )
+            )
+            continue
+        results.append(
+            CollectionInstallBatchItem(
+                collection_id=collection_id,
+                outcome="already_installed" if result.already_installed else "installed",
+                install=install,
+                pending_prerequisites=_pending_prerequisites(install),
+            )
+        )
+    return results

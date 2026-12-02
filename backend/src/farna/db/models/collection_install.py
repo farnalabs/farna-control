@@ -109,6 +109,15 @@ class CollectionInstall(SoftDeleteMixin, Base):
         nullable=True,
         index=True,
     )
+    # Team ownership is stamped at install time, rather than inferred from the
+    # current collection. This keeps historical installs unambiguous when a
+    # collection is later re-scoped.
+    owner_team_id: Mapped[UUID | None] = mapped_column(
+        Uuid(),
+        ForeignKey("teams.id", ondelete="RESTRICT", name="fk_collection_install_owner_team_id"),
+        nullable=True,
+        index=True,
+    )
 
     __table_args__ = (
         ForeignKeyConstraint(
@@ -140,6 +149,21 @@ class CollectionInstall(SoftDeleteMixin, Base):
             sqlite_where=text("deleted_at IS NULL"),
         ),
     )
+
+    @property
+    def already_installed(self) -> bool:
+        """Service-only response marker for an idempotent repeat (FAR-2883).
+
+        Never persisted and never mapped: it lives in the instance ``__dict__``
+        so a repeat install can report ``already_installed`` from the SAME
+        provenance row without changing its stored ``status``. A row loaded from
+        the database reads False.
+        """
+        return bool(self.__dict__.get("_already_installed", False))
+
+    @already_installed.setter
+    def already_installed(self, value: bool) -> None:
+        self.__dict__["_already_installed"] = value
 
 
 class CollectionInstallEntity(Base):
