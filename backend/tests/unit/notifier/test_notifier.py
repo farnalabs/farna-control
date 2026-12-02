@@ -389,11 +389,13 @@ async def test_dispatch_corrupt_signing_secret_fails_closed_without_sending(noti
         patch.object(notifier, "_record_delivery", AsyncMock()) as mock_record,
         patch.object(notifier, "_increment_dead_letter", AsyncMock()) as mock_dead,
     ):
+        # No route is registered: ``respx.mock`` turns any outbound request into
+        # an unmatched-request failure, so this test passes only if NOTHING is
+        # sent. Registering a dead stub here would violate the strict transport
+        # policy (FAR-2702) with an ``unused_route`` finding.
         async with respx.mock:
-            route = respx.post(ep.url).mock(Response(200))
             result = await _do_dispatch(notifier, ep)
 
-    assert not route.called
     assert result.status == "dead_lettered"
     assert result.attempt_count == 0
     assert result.last_error is not None
