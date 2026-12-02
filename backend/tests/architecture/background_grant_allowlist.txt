@@ -27,7 +27,7 @@
 # definition of each):
 #   request_scoped, preauth_ingress, caller_granted, self_granted,
 #   system_bypass, boot_seed, operator_cli, audit_only, team_blind_escape,
-#   raw_engine, not_a_team_table, pending_conversion
+#   not_a_team_table, pending_conversion
 #
 # THIS LIST ONLY SHRINKS
 # ----------------------
@@ -40,6 +40,15 @@
 # `pending_conversion` is the honest category for a lane that should be granted
 # and is not. It is the only category that is a to-do, and it converts to a
 # stale-entry failure the moment the lane is fixed.
+#
+# CONVERTING A BATCH (merge order matters)
+# ----------------------------------------
+# When several `pending_conversion` lanes are converted by a SET of batch PRs,
+# each lane's entry goes stale the instant its conversion lands: the gate's
+# stale-entry test fails until the entry is deleted. That failure is the ratchet
+# working, NOT a regression. Land the batch PRs first, then delete the matching
+# `pending_conversion` entries (ideally each batch PR deletes its own entries);
+# never suppress or re-add an entry to silence the stale-entry test.
 
 acquisition | api/mcp_server.py | request_scoped | MCP tool surface: every session comes from the request-scoped process factory and is scoped to the authenticated principal's org (and user) before the tool body runs.
 acquisition | api/routes/hitl.py | request_scoped | REST/MCP request path: a short session over the request engine, org set from the principal; the human-only denial helper writes only an audit event.
@@ -73,13 +82,13 @@ acquisition | core/pipeline_engine/node_runner.py | self_granted | Node executio
 acquisition | core/pipeline_engine/workspace_input_orchestration.py | pending_conversion | Workspace-input resolution reads connector_instances with set_rls_org only (batch 1 of the conversion report).
 acquisition | core/product_analytics/metrics_dump.py | system_bypass | Deliberately org-less cross-org aggregation on the BYPASSRLS system factory, which background_session refuses by construction.
 acquisition | core/rollback_thresholds.py | pending_conversion | The rollback-threshold sweep reads runs with set_rls_org only (batch 1 of the conversion report).
-acquisition | core/run_admission.py | audit_only | Its only self-acquired session is handed to record_run_state_change_audits, which writes audit_events only - an ADR 070 non-goal.
+acquisition | core/run_admission.py | audit_only | Its ONLY self-acquired SESSION is the async_sessionmaker handed to record_run_state_change_audits, which writes audit_events only (an ADR 070 non-goal); its engine.connect() sweeps are NOT covered by this entry - they read/write team-scoped runs org-only and are flagged separately as a raw_org_scope pending_conversion.
 acquisition | core/runner_bindings.py | self_granted | Applies org plus execution context inline before resolving runner bindings.
 acquisition | core/runner_capacity.py | self_granted | Runners as a capacity resource: applies org plus execution context inline before touching the run and dispatch markers.
 acquisition | core/trigger_streak.py | self_granted | Applies the grant through cron_helpers._set_rls_org, the documented alias of apply_background_grant, so it is routed through the one implementation.
 acquisition | db/crud/org_deletion.py | pending_conversion | The admin org export opens a READ ONLY REPEATABLE READ snapshot connection and re-applies the org only, so the caller's admin and user RLS arms are absent on it.
 acquisition | db/crud/pipeline.py | caller_granted | The dedicated step (a) read connection re-applies the caller's full RLS context (org and user) before reading.
-acquisition | db/crud/pipeline_snapshot.py | raw_engine | The one engine-level connection is used solely to hold and poll the per-pipeline advisory lock (pg_try_advisory_lock/pg_advisory_unlock); every team-scoped model read goes through the caller-supplied session.
+acquisition | db/crud/pipeline_snapshot.py | caller_granted | Every team-scoped read (pipeline, edges, agents, connectors, model backends) runs on the caller-supplied AsyncSession; the module's only self-acquired connection is a dedicated engine.connect() that executes just pg_try_advisory_lock, so it reads no team-scoped row itself.
 acquisition | db/crud/run.py | caller_granted | credential_issuer.issue_for_run supplies the session factory and this helper scopes it to the run's org.
 acquisition | db/seed.py | boot_seed | Boot seeder creates the default organisation and its org-wide rows before any tenant context exists; every tenant write is org-scoped with set_rls_org.
 acquisition | db/seed_demo.py | self_granted | Standalone demo seeder applies org plus execution context inline per organisation.
