@@ -77,8 +77,12 @@
              toolbar, the toolbar must keep its min-content height (scroll the
              column to reach it) rather than being squeezed. -->
           <div class="flex shrink-0 flex-wrap items-start gap-x-2 gap-y-2 border-b bg-card px-3 py-2 md:items-center" :aria-label="$t('views.PipelineEditorView.pipeline_editor_toolbar')" data-testid="pipeline-editor-toolbar">
-          <!-- Group: identity -->
-          <div class="flex min-w-0 items-center gap-1.5" role="group" :aria-label="$t('views.PipelineEditorView.toolbar_identity')" data-testid="pipeline-editor-toolbar-group-identity">
+          <!-- Group: identity. A native <fieldset> + <legend> carries the group
+               semantics and the accessible name; Tailwind preflight already
+               clears the fieldset's UA border/padding, and `min-w-0` drops the
+               UA `min-inline-size: min-content` so the name can still truncate. -->
+          <fieldset class="flex min-w-0 items-center gap-1.5" data-testid="pipeline-editor-toolbar-group-identity">
+            <legend class="sr-only">{{ $t('views.PipelineEditorView.toolbar_identity') }}</legend>
             <h2 class="truncate text-sm font-semibold">{{ pipeline?.name || $t('views.PipelineEditorView.pipeline_editor') }}</h2>
             <Button
               v-if="!isViewing && canUpdatePipeline"
@@ -126,7 +130,7 @@
             >
               {{ $t('views.PipelineEditorView.version_chip_unavailable') }}
             </button>
-          </div>
+          </fieldset>
           <!-- FAR-2463: read-only governance state derived from the pipeline
                record this view already loads: the autonomy ceiling, the
                configured concurrency cap and the spend circuit-breaker
@@ -135,7 +139,8 @@
           <PipelineGovernanceVisibility :pipeline="pipeline" mode="toolbar" />
           <span :class="groupDividerClass" />
           <!-- Group: graph file actions -->
-          <div class="flex items-center gap-1.5" role="group" :aria-label="$t('views.PipelineEditorView.toolbar_primary_actions')" data-testid="pipeline-editor-toolbar-group-file">
+          <fieldset class="flex items-center gap-1.5" data-testid="pipeline-editor-toolbar-group-file">
+            <legend class="sr-only">{{ $t('views.PipelineEditorView.toolbar_primary_actions') }}</legend>
             <Button
               v-if="!graphReadOnly"
               type="button"
@@ -194,7 +199,7 @@
                 </button>
               </div>
             </div>
-          </div>
+          </fieldset>
           <!-- FAR-1812: in the historic (read-only) view every write affordance
                is UNMOUNTED, not disabled — Run, Save, Save-as-template, the
                whole pipeline-settings group and the node palette are absent,
@@ -205,7 +210,8 @@
           <template v-if="!isViewing && canRunPipeline">
             <span :class="groupDividerClass" />
             <!-- Group: run -->
-            <div class="flex items-center gap-1.5" role="group" :aria-label="$t('views.PipelineEditorView.toolbar_run_actions')" data-testid="pipeline-editor-toolbar-group-run">
+            <fieldset class="flex items-center gap-1.5" data-testid="pipeline-editor-toolbar-group-run">
+              <legend class="sr-only">{{ $t('views.PipelineEditorView.toolbar_run_actions') }}</legend>
               <Button
                 type="button"
                 variant="action"
@@ -220,7 +226,7 @@
                 {{ running ? $t('views.PipelineEditorView.running') : $t('views.PipelineEditorView.run_pipeline') }}
               </Button>
               <span v-if="saveGraphError" class="max-w-40 truncate text-xs text-destructive" :title="saveGraphError" data-testid="pipeline-editor-save-error">{{ saveGraphError }}</span>
-            </div>
+            </fieldset>
           </template>
           <!-- FAR-2855: the settings are governance information, so every role
                sees them; a role without `pipeline.update` gets them with every
@@ -228,8 +234,8 @@
           <template v-if="!isViewing">
           <span :class="groupDividerClass" />
           <!-- Group: pipeline settings -->
-          <div class="flex w-full flex-wrap items-center gap-1.5 rounded-md border border-border/70 bg-muted/20 p-1.5 md:w-auto" role="group" :aria-label="$t('views.PipelineEditorView.toolbar_settings')" data-testid="pipeline-editor-toolbar-group-settings">
-            <span class="sr-only">{{ $t('views.PipelineEditorView.toolbar_settings') }}</span>
+          <fieldset class="flex w-full flex-wrap items-center gap-1.5 rounded-md border border-border/70 bg-muted/20 p-1.5 md:w-auto" data-testid="pipeline-editor-toolbar-group-settings">
+            <legend class="sr-only">{{ $t('views.PipelineEditorView.toolbar_settings') }}</legend>
             <Button
               ref="settingsToggleRef"
               type="button"
@@ -777,11 +783,12 @@
               </dialog>
             </div>
             </div>
-          </div>
+          </fieldset>
           </template>
           <span :class="groupDividerClass" />
           <!-- Group: canvas tools -->
-          <div class="flex items-center gap-1.5" role="group" :aria-label="$t('views.PipelineEditorView.toolbar_canvas_actions')" data-testid="pipeline-editor-toolbar-group-canvas">
+          <fieldset class="flex items-center gap-1.5" data-testid="pipeline-editor-toolbar-group-canvas">
+            <legend class="sr-only">{{ $t('views.PipelineEditorView.toolbar_canvas_actions') }}</legend>
             <template v-if="!graphReadOnly">
               <Select
                 v-model="newNodeType"
@@ -840,7 +847,7 @@
               <Maximize2Icon class="h-3 w-3" aria-hidden="true" />
               {{ $t('views.PipelineEditorView.fit_to_view') }}
             </Button>
-          </div>
+          </fieldset>
         </div>
         <!-- Folder-list load failure. In-flow directly beneath the toolbar —
              never absolutely positioned and never inside the fixed-height
@@ -1004,16 +1011,8 @@
              sheet whose trigger (a VueFlow node/edge wrapper) is not focusable
              (FAR-1861). -->
         <!-- eslint-disable-next-line vuejs-accessibility/no-static-element-interactions --><!-- canvas keyboard region: focus owner for arrow navigation, nudge and the command palette -->
-        <div
-          v-show="!compareMode"
-          ref="canvasRef"
-          class="relative min-h-[8rem] flex-1"
-          tabindex="0"
-          role="group"
-          :aria-label="$t('views.PipelineEditorView.canvas_keyboard_label')"
-          data-testid="pipeline-editor-canvas"
-          @keydown="onCanvasKeydown"
-        >
+        <fieldset v-show="!compareMode" ref="canvasRef" class="relative min-h-[8rem] min-w-0 flex-1" tabindex="0" data-testid="pipeline-editor-canvas" @keydown="onCanvasKeydown"> <!-- NOSONAR: Web:S6845 - the canvas is a keyboard interaction region (arrow-key navigation, Shift+Arrow nudge, Ctrl+K command palette) and must stay focusable for WCAG 2.1.1 keyboard operation; it is not a static decorative element. -->
+          <legend class="sr-only">{{ $t('views.PipelineEditorView.canvas_keyboard_label') }}</legend>
         <!-- Empty-state overlay on top of the canvas (latest mode only — its
              rename/archive/delete/add-node row is all write affordances, so a
              historical view of an empty graph shows the canvas alone). -->
@@ -1052,11 +1051,17 @@
           </div>
         </div>
         <!-- eslint-disable-next-line vuejs-accessibility/no-static-element-interactions --><!-- palette keyboard region: Escape works from any palette control, including the option buttons -->
-        <div
+        <!-- A native non-modal <dialog> (`open`, no showModal) rather than a div
+             with role="dialog". The UA dialog box is neutralised explicitly so
+             the anchored top-left placement is unchanged: `bottom-auto` undoes
+             the UA `inset-block-end: 0`, `max-w-none`/`max-h-none` undo the UA
+             viewport caps, and `text-foreground` replaces the UA `canvastext`
+             colour so it inherits the app palette instead. -->
+        <dialog
           v-if="canvasPaletteOpen"
-          class="absolute left-4 top-4 z-30 w-80 rounded-lg border border-border bg-card p-3 shadow-xl"
-          role="dialog"
+          open
           aria-modal="false"
+          class="absolute bottom-auto left-4 top-4 z-30 w-80 max-h-none max-w-none rounded-lg border border-border bg-card p-3 text-foreground shadow-xl"
           :aria-label="$t('views.PipelineEditorView.canvas_command_palette')"
           data-testid="pipeline-editor-command-palette"
           @keydown="onCanvasPaletteKeydown"
@@ -1074,14 +1079,17 @@
             :placeholder="$t('views.PipelineEditorView.canvas_command_search')"
             data-testid="pipeline-editor-command-palette-input"
           />
-          <ul role="listbox" class="max-h-56 overflow-y-auto" data-testid="pipeline-editor-command-palette-list">
+          <!-- A native list of native buttons: the command palette is a
+               filtered list, not a form listbox, so it needs no ARIA
+               listbox/option roles. The active row is still exposed to
+               assistive tech via `aria-current` (the current item of the set). -->
+          <ul class="max-h-56 overflow-y-auto" data-testid="pipeline-editor-command-palette-list">
             <li v-for="(command, index) in filteredCanvasCommands" :key="command.id">
               <button
                 type="button"
                 class="flex w-full items-center justify-between rounded px-2 py-1.5 text-left text-sm hover:bg-accent"
                 :class="{ 'bg-accent': index === canvasPaletteIndex }"
-                :aria-selected="index === canvasPaletteIndex"
-                role="option"
+                :aria-current="index === canvasPaletteIndex ? 'true' : undefined"
                 :data-testid="'pipeline-editor-command-option-' + command.id"
                 @click="runCanvasCommand(command.id)"
               >
@@ -1091,7 +1099,7 @@
             </li>
             <li v-if="filteredCanvasCommands.length === 0" class="px-2 py-4 text-center text-xs text-muted-foreground">{{ $t('views.PipelineEditorView.canvas_command_no_results') }}</li>
           </ul>
-        </div>
+        </dialog>
         <!-- Run dialog modal -->
         <!-- eslint-disable-next-line vuejs-accessibility/no-static-element-interactions --><!-- modal backdrop: needs keyboard Escape handler for accessible dismissal -->
         <div
@@ -1222,7 +1230,7 @@
             <PipelineEdge v-bind="edgeProps" />
           </template>
         </VueFlow>
-        </div>
+        </fieldset>
         <!-- FAR-1818: semantic-led old-vs-latest compare mode. Rendered in the
              canvas slot (the canvas above is hidden) so the presentation has
              room; the pair pickers keep the route query authoritative, which is
@@ -2481,6 +2489,13 @@ import { FOCUSABLE_SELECTOR, trapTabInElement } from '../composables/useFocusTra
 import { usePipelineRestore } from '../composables/usePipelineRestore'
 import { usePipelineVersionQuery } from '../composables/usePipelineVersionQuery'
 import {
+  coverageFromStored,
+  maxRetriesFromStored,
+  retryPolicyOptions,
+  scheduleFromStored,
+} from '../composables/pipelineRetryPolicy'
+import type { PipelineRetryPolicySource, RetryPolicy } from '../composables/pipelineRetryPolicy'
+import {
   AUTONOMY_PANEL_METRICS,
   RETRY_POLICY_PANEL_METRICS,
   SAVE_AS_DROPDOWN_METRICS,
@@ -2549,9 +2564,14 @@ import Button from '../components/ui/Button.vue'
 import Checkbox from '../components/ui/Checkbox.vue'
 import CheckboxGroup from '../components/ui/CheckboxGroup.vue'
 import Input from '../components/ui/Input.vue'
-import Select from '../components/shared/AppSelect.vue'
 import { Pencil as PencilIcon, LoaderCircle as LoaderCircleIcon, Download as DownloadIcon, Play as PlayIcon, Plus as PlusIcon, Maximize2 as Maximize2Icon, X as XIcon } from '@lucide/vue'
 import PipelineGovernanceVisibility from '../components/pipeline/PipelineGovernanceVisibility.vue'
+
+// `AppSelect` and the PrimeVue-shaped `Select` are the SAME component. It is
+// imported once, then aliased, rather than imported twice: the template keeps
+// the two spellings it always used (`<AppSelect>` where a visible label is
+// supplied, `<Select>` for the plain comboboxes).
+const Select = AppSelect
 
 /**
  * The shared Button exposes its element (`el`) and a `focus()`, so a toolbar
@@ -2731,7 +2751,8 @@ function persistLayoutOwnership(pipelineId: string, ownership: LayoutOwnership):
 // module initialisation: two mounted editors (or two tabs) can otherwise keep
 // disagreeing about the persisted provenance.
 const layoutOwnershipPipelines = new Map<string, LayoutOwnership>()
-// Kept as a compatibility/readability map for existing editor logic and tests.
+// Boolean projection of the map above (`ownership === 'user'`), kept so the
+// user-owned flag has one derivation instead of repeating the comparison.
 const userOwnedLayoutPipelines = new Map<string, boolean>()
 const layoutUserOwned = ref(false)
 const draftLayoutOwnership = ref<LayoutOwnership | undefined>(undefined)
@@ -3144,24 +3165,6 @@ const retryEventOptions = computed(() =>
   })),
 )
 
-const retryPolicyOptions = [
-  { value: 'stall', labelKey: 'views.PipelineEditorView.retry_policy_stall' },
-  { value: 'timeout', labelKey: 'views.PipelineEditorView.retry_policy_timeout' },
-  { value: 'failure', labelKey: 'views.PipelineEditorView.retry_policy_failure' },
-  { value: 'eval_failed', labelKey: 'views.PipelineEditorView.retry_policy_eval_failed' },
-]
-const retryPolicyEventValues = new Set(retryPolicyOptions.map((o) => o.value))
-
-interface RetryPolicy {
-  on?: string[]
-  max_retries?: number
-  [key: string]: unknown
-}
-
-type PipelineRetryPolicySource = {
-  retry_policy?: RetryPolicy | null
-}
-
 const retryPolicyNoRetriesWarning = computed(() => {
   const max = Number(retryPolicyMaxRetries.value) || 0
   // FAR-649: granular with ZERO events selected = retry effectively off —
@@ -3238,82 +3241,14 @@ function worstCaseText(worstCase: WorstCase): string {
   })
 }
 
-// FAR-649: coverage mode from the stored shape. An ABSENT `on` (key
-// missing or null) renders as All-errors — the runtime resolves it to all
-// retryable events. An explicit `on` list renders as granular (a stored
-// empty list is retry-effectively-off, surfaced by the zero-selected
-// warning). A malformed non-list `on` fail-closes at runtime (no retry),
-// so it renders as granular with nothing selected to surface the warning.
-function _coverageFromStored(rp: RetryPolicy): { mode: 'all' | 'specific'; events: string[] } {
-  const stored = rp as Record<string, unknown>
-  if (stored.on === undefined || stored.on === null) {
-    return { mode: 'all', events: [] }
-  }
-  if (Array.isArray(stored.on)) {
-    return {
-      mode: 'specific',
-      events: (stored.on as unknown[]).filter((e): e is string =>
-        retryPolicyEventValues.has(e as string),
-      ),
-    }
-  }
-  return { mode: 'specific', events: [] }
-}
-
-function _maxRetriesFromStored(rp: RetryPolicy): number {
-  const max = typeof rp.max_retries === 'number' ? Math.round(rp.max_retries) : 0
-  return Math.min(5, Math.max(0, max))
-}
-
-// FAR-525: the run-level backoff schedule. Out-of-range stored values are
-// clamped here for editing ONLY — the runtime resolver fails open to the
-// default 45s x 2.0 schedule, which the caller surfaces via `clamped`.
-function _scheduleFromStored(rp: RetryPolicy): {
-  delay: number
-  multiplier: number
-  clamped: boolean
-} {
-  const stored = rp as Record<string, unknown>
-  const schedule = stored.backoff_schedule
-  if (!schedule || typeof schedule !== 'object' || Array.isArray(schedule)) {
-    return { delay: 45, multiplier: 2, clamped: false }
-  }
-  const s = schedule as Record<string, unknown>
-  let clamped = false
-
-  const rawDelay = Number(s.delay_seconds)
-  let delay: number
-  if (Number.isFinite(rawDelay) && rawDelay >= 1 && rawDelay <= 300) {
-    delay = Math.round(rawDelay)
-  } else {
-    delay = Number.isFinite(rawDelay) ? Math.min(300, Math.max(1, Math.round(rawDelay))) : 45
-    clamped = true
-  }
-
-  let multiplier: number
-  if (s.multiplier === undefined) {
-    multiplier = 2
-  } else {
-    const rawMult = Number(s.multiplier)
-    if (Number.isFinite(rawMult) && rawMult >= 1 && rawMult <= 10) {
-      multiplier = rawMult
-    } else {
-      multiplier = Number.isFinite(rawMult) ? Math.min(10, Math.max(1, rawMult)) : 2
-      clamped = true
-    }
-  }
-
-  return { delay, multiplier, clamped }
-}
-
 function syncRetryPolicyFromPipeline() {
   const rp = (pipeline.value as PipelineRetryPolicySource | null)?.retry_policy
   retryPolicyScheduleWarning.value = null
   if (rp && typeof rp === 'object' && !Array.isArray(rp)) {
-    const coverage = _coverageFromStored(rp)
+    const coverage = coverageFromStored(rp)
     retryPolicyMode.value = coverage.mode
     retryPolicyEvents.value = coverage.events
-    retryPolicyMaxRetries.value = _maxRetriesFromStored(rp)
+    retryPolicyMaxRetries.value = maxRetriesFromStored(rp)
 
     // FAR-525: keep the legacy node-level inherited `backoff` so a save can
     // re-send it losslessly (the editor rebuilds the policy from a whitelist).
@@ -3321,7 +3256,7 @@ function syncRetryPolicyFromPipeline() {
     retryPolicyLegacyBackoff.value =
       typeof legacyBackoff === 'number' && Number.isFinite(legacyBackoff) ? legacyBackoff : undefined
 
-    const schedule = _scheduleFromStored(rp)
+    const schedule = scheduleFromStored(rp)
     retryPolicyDelaySeconds.value = schedule.delay
     retryPolicyMultiplier.value = schedule.multiplier
     if (schedule.clamped) {
@@ -3707,14 +3642,33 @@ const connectorNodeFiltersText = ref('')
 const connectorNodeDataText = ref('')
 const connectorNodeJsonError = ref<string | null>(null)
 
-function loadConnectorNodeFields(node: any | null): void {
+/**
+ * The connector binding as this editor mutates it, rather than the generated
+ * wire type: a draft can exist before `dispatch_action` is chosen, and both
+ * query payloads stay `unknown` because they are edited as unvalidated JSON
+ * text until they parse. Typed so these helpers stop widening to `any | null`
+ * (which is just `any`).
+ */
+interface EditableConnectorBinding {
+  type?: string
+  instance_id?: string
+  operation?: 'query' | 'write' | 'dispatch'
+  dispatch_action?: string
+  resource?: string
+  filters?: unknown
+  data?: unknown
+}
+
+function loadConnectorNodeFields(
+  node: { connector_binding?: EditableConnectorBinding | null } | null,
+): void {
   connectorNodeJsonError.value = null
   const binding = node?.connector_binding
   connectorNodeFiltersText.value = JSON.stringify(binding?.filters ?? {}, null, 2)
   connectorNodeDataText.value = JSON.stringify(binding?.data ?? {}, null, 2)
 }
 
-function ensureConnectorNodeBinding(): any | null {
+function ensureConnectorNodeBinding(): EditableConnectorBinding | null {
   const node = selectedNodeData.value
   if (!node) return null
   if (!node.connector_binding || typeof node.connector_binding !== 'object') {
@@ -3885,7 +3839,7 @@ function bindAgentToSelectedNode(agentId: unknown): void {
   if (graphReadOnly.value) return
   if (typeof agentId !== 'string' || !agentId) return
   const node = selectedNodeData.value
-  if (!node || node.node_type !== 'agent') return
+  if (node?.node_type !== 'agent') return
   node.agent_id = agentId
   syncNodeToFlow()
   // A binding clears the "cannot run yet: missing agent" refusal.
@@ -3984,7 +3938,7 @@ function onParamSetChange(value?: unknown) {
   // omitted argument keeps the current selection, which is how callers that
   // only need the side effect (and the pre-AppSelect contract) invoke it.
   if (value !== undefined) {
-    selectedNodeParamSetId.value = (value === null ? undefined : value) as string | undefined
+    selectedNodeParamSetId.value = (value ?? undefined) as string | undefined
   }
   if (!selectedNodeParamSetId.value) {
     selectedNodeOverrides.value = {}
@@ -4097,10 +4051,13 @@ function commitLayoutOwnership(ownershipOverride?: LayoutOwnership): void {
 function getLayoutOwnership(): LayoutOwnership | undefined {
   if (draftLayoutOwnership.value) return draftLayoutOwnership.value
   // A fresh storage read is authoritative: refreshPersistedLayoutOwnership
-  // syncs both compatibility caches and returns the persisted value. The old
-  // fallbacks here were unreachable because the refresh clears the caches when
-  // storage has no entry, so they could never return anything but undefined.
-  return refreshPersistedLayoutOwnership()
+  // reads storage and syncs the provenance cache to it (setting or deleting
+  // this pipeline's entry), so the cache is exactly the persisted value. The
+  // old direct `readLayoutOwnership()` fallbacks were unreachable because the
+  // refresh cleared them, so nothing but the persisted value could ever
+  // surface here.
+  refreshPersistedLayoutOwnership()
+  return layoutOwnershipPipelines.get(pipelineId)
 }
 
 function handleLayoutOwnershipStorage(event: StorageEvent): void {
@@ -4111,7 +4068,11 @@ function handleLayoutOwnershipStorage(event: StorageEvent): void {
   if (isGraphDirty.value || draftLayoutOwnership.value !== undefined) return
   const persisted = refreshPersistedLayoutOwnership()
   draftLayoutOwnership.value = persisted
-  layoutUserOwned.value = persisted === 'user'
+  // Derive the flag from the just-synced cache instead of re-comparing the
+  // value: the cache is the single place that knows "this pipeline's layout is
+  // user-owned" (it is set to boolean on every sync, so a cleared entry reads
+  // as not-user-owned).
+  layoutUserOwned.value = userOwnedLayoutPipelines.get(pipelineId) === true
 }
 
 function snapshotPositions(nodes: any[]): Record<string, PositionSnapshot> {
@@ -4715,17 +4676,28 @@ function isTypingTarget(target: EventTarget | null): boolean {
   return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT'
 }
 
+/**
+ * Signed unit component for one arrow key along one axis: +1 for the positive
+ * key, -1 for the negative key, 0 for any other key. Shared by focus movement
+ * and nudge so the two never disagree about which key is which direction.
+ */
+function arrowAxisDelta(key: string, positiveKey: string, negativeKey: string): number {
+  if (key === positiveKey) return 1
+  if (key === negativeKey) return -1
+  return 0
+}
+
 function canvasNodeElement(id: string): HTMLElement | null {
   const root = canvasRef.value
   if (!root) return null
   return Array.from(root.querySelectorAll<HTMLElement>('.vue-flow__node')).find(
-    (el) => el.getAttribute('data-id') === id,
+    (el) => el.dataset.id === id,
   ) ?? null
 }
 
 function focusedGraphNodeId(): string | null {
   const active = document.activeElement as HTMLElement | null
-  return active?.closest<HTMLElement>('.vue-flow__node')?.getAttribute('data-id') ?? null
+  return active?.closest<HTMLElement>('.vue-flow__node')?.dataset.id ?? null
 }
 
 function focusGraphNode(id: string): void {
@@ -4737,8 +4709,8 @@ function nodeIdInDirection(fromId: string, key: string): string | null {
   const nodes = displayNodes.value
   const from = nodes.find((node: any) => node.id === fromId)
   if (!from?.position) return null
-  const dx = key === 'ArrowRight' ? 1 : key === 'ArrowLeft' ? -1 : 0
-  const dy = key === 'ArrowDown' ? 1 : key === 'ArrowUp' ? -1 : 0
+  const dx = arrowAxisDelta(key, 'ArrowRight', 'ArrowLeft')
+  const dy = arrowAxisDelta(key, 'ArrowDown', 'ArrowUp')
   let best: { id: string; distance: number } | null = null
   for (const node of nodes as any[]) {
     if (node.id === fromId || !node.position) continue
@@ -4813,8 +4785,8 @@ function nudgeFocusedNode(key: string): void {
   if (graphReadOnly.value) return
   const id = focusedGraphNodeId() ?? selectedNodeData.value?.id ?? null
   if (!id) return
-  const dx = key === 'ArrowRight' ? 1 : key === 'ArrowLeft' ? -1 : 0
-  const dy = key === 'ArrowDown' ? 1 : key === 'ArrowUp' ? -1 : 0
+  const dx = arrowAxisDelta(key, 'ArrowRight', 'ArrowLeft')
+  const dy = arrowAxisDelta(key, 'ArrowDown', 'ArrowUp')
   let movedAny = false
   const nudge = (nodes: any[]): any[] =>
     nodes.map((node) => {
@@ -4970,7 +4942,9 @@ function handleCanvasArrow(event: KeyboardEvent): void {
 function activateFocusedCanvasEdge(event: KeyboardEvent): boolean {
   if (event.key !== 'Enter' && event.key !== ' ' && event.key !== 'Spacebar') return false
   const target = event.target instanceof Element ? event.target : null
-  const edgeId = target?.closest('.vue-flow__edge')?.getAttribute('data-id')
+  // Edges render as SVG <g class="vue-flow__edge" data-id="..."> (SVGElement
+  // carries `.dataset` just like HTMLElement does).
+  const edgeId = target?.closest<SVGElement>('.vue-flow__edge')?.dataset.id
   if (!edgeId) return false
   if (!inspectSourceEdges.value.some((edge: any) => edge.id === edgeId)) return false
   event.preventDefault()
@@ -5583,7 +5557,9 @@ async function resetCircuitBreaker() {
 
 async function updateMaxAutonomyLevel(selected: unknown) {
   if (!canUpdatePipeline.value) return
-  const raw = String(selected ?? '')
+  // The control emits a level string (or null); narrow explicitly so an object
+  // can never stringify into "[object Object]" as a level value.
+  const raw = typeof selected === 'string' ? selected : ''
   const val = raw === '' ? null : raw
   maxAutonomyInput.value = val
   try {
@@ -5692,7 +5668,9 @@ function ownerTeamLabelForId(id: string): string {
 
 async function updateOwnerTeam(selected: unknown) {
   if (!canUpdatePipeline.value) return
-  const raw = String(selected ?? '')
+  // The control emits a team id string (or null); narrow explicitly so an
+  // object can never stringify into "[object Object]" as a team id.
+  const raw = typeof selected === 'string' ? selected : ''
   const val = raw === '' ? null : raw
   ownerTeamInput.value = raw
   ownerTeamUpdateError.value = null
@@ -5810,7 +5788,9 @@ watch(
 
 async function updateEnvironmentProfile(selected: unknown) {
   if (!canUpdatePipeline.value) return
-  const raw = String(selected ?? '')
+  // The control emits a profile id string (or null); narrow explicitly so an
+  // object can never stringify into "[object Object]" as a profile id.
+  const raw = typeof selected === 'string' ? selected : ''
   // '' clears (explicit null on the wire); anything else binds that profile.
   const val = raw === '' ? null : raw
   environmentProfileInput.value = raw
@@ -5901,6 +5881,14 @@ onBeforeUnmount(() => {
 // sandbox-gated and the spread round-trips whatever the graph already
 // carried (FAR-488a syncs a bound Agent's row from a node-level command —
 // the editor must not fabricate one).
+/** One command row as text: strings stay verbatim, a nullish row is empty, and
+ * anything else (a structured row) is serialised so it round-trips. */
+function commandRowText(command: unknown): string {
+  if (typeof command === 'string') return command
+  if (command == null) return ''
+  return JSON.stringify(command)
+}
+
 function nodeCommandFields(n: any): {
   agent_commands?: string[] | null
   commands_concatenation_string?: string | null
@@ -5909,7 +5897,7 @@ function nodeCommandFields(n: any): {
     return {}
   }
   const rows = (Array.isArray(n.agent_commands) ? n.agent_commands : [])
-    .map((c: unknown) => (typeof c === 'string' ? c : c == null ? '' : JSON.stringify(c)))
+    .map(commandRowText)
     .filter((c: string) => c.trim() !== '')
   if (rows.length === 0) {
     return { agent_commands: null, commands_concatenation_string: null }
@@ -6021,6 +6009,42 @@ async function saveGraph() {
   }
 }
 
+/**
+ * Turn a failed pre-run graph save into a plain-language run error.
+ *
+ * FAR-2872: an agent node with no agent bound makes the graph write fail with a
+ * raw schema string ("body.nodes.0: Value error, Agent nodes require an
+ * agent"). Intercept that and name the node(s) instead of surfacing the schema
+ * message. A sandbox_agent is excluded: it requires a template_id, not an
+ * agent.
+ *
+ * FAR-2891: with no model backend configured, an operator cannot even create
+ * the agent this node needs, so name that prerequisite too (it changes the copy
+ * and offers the page that fixes it). With a backend present the existing
+ * picker guidance stands.
+ */
+function presentRunSaveFailure(message: string): void {
+  const missingAgentLabels = unboundAgentNodeLabels()
+  if (missingAgentLabels.length > 0 && AGENT_REQUIRED_MESSAGE.test(message)) {
+    // Plural-aware: one unbound node is "has / the node", several are
+    // "have / the nodes" (vue-i18n pluralisation on `count`).
+    const needsModelBackend = showModelBackendPrerequisite.value
+    runErrorNeedsModelBackend.value = needsModelBackend
+    runError.value = t(
+      needsModelBackend
+        ? 'views.PipelineEditorView.missing_agent_no_model_backend_before_run'
+        : 'views.PipelineEditorView.missing_agent_before_run',
+      {
+        count: missingAgentLabels.length,
+        nodes: missingAgentLabels.join(', '),
+      },
+    )
+    return
+  }
+  runErrorNeedsModelBackend.value = false
+  runError.value = t('views.PipelineEditorView.failed_to_save_graph', { error: message })
+}
+
 async function triggerRun() {
   if (isViewing.value || !canRunPipeline.value) return
   if (!pipeline.value) return
@@ -6041,35 +6065,7 @@ async function triggerRun() {
     // graph editor's run saves the canvas first.
     if (canEditGraph.value) await saveGraph()
     if (saveGraphError.value) {
-      // FAR-2872: an agent node with no agent bound makes the graph write fail
-      // with a raw schema string ("body.nodes.0: Value error, Agent nodes
-      // require an agent"). Intercept that and explain the real fix in plain
-      // language, naming the node(s) — never surface the schema message. A
-      // sandbox_agent is excluded: it requires a template_id, not an agent.
-      const missingAgentLabels = unboundAgentNodeLabels()
-      if (missingAgentLabels.length > 0 && AGENT_REQUIRED_MESSAGE.test(saveGraphError.value)) {
-        // Plural-aware: one unbound node is "has / the node", several are
-        // "have / the nodes" (vue-i18n pluralisation on `count`).
-        //
-        // FAR-2891: with no model backend configured, an operator cannot even
-        // create the agent this node needs, so name that prerequisite and
-        // offer the page that fixes it. With a backend present the existing
-        // picker guidance stands.
-        const needsModelBackend = showModelBackendPrerequisite.value
-        runErrorNeedsModelBackend.value = needsModelBackend
-        runError.value = t(
-          needsModelBackend
-            ? 'views.PipelineEditorView.missing_agent_no_model_backend_before_run'
-            : 'views.PipelineEditorView.missing_agent_before_run',
-          {
-            count: missingAgentLabels.length,
-            nodes: missingAgentLabels.join(', '),
-          },
-        )
-      } else {
-        runErrorNeedsModelBackend.value = false
-        runError.value = t('views.PipelineEditorView.failed_to_save_graph', { error: saveGraphError.value })
-      }
+      presentRunSaveFailure(saveGraphError.value)
       return
     }
     const { data } = await withTimeout((signal) => api.POST('/api/v1/runs', {

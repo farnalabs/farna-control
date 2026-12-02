@@ -13,6 +13,11 @@ runnable when:
    instance in the org).
 3. IF any node in the installed bundle's pipeline graph uses a model, the org
    has at least one model backend configured.
+4. IF the install recorded a tier → backend mapping step (an entry that ships
+   the risk-tiered review content, FAR-2958), every review tier on that install
+   is bound to a backend. A partial mapping is not ready and the requirement
+   NAMES each unbound tier, so a tier never silently falls back to whatever
+   backend its node happens to carry.
 
 Requirement 3 is derived from the GRAPH, not applied unconditionally (FAR-2840):
 a bundle of pure orchestration, deterministic-check or dispatch-only steps
@@ -49,6 +54,7 @@ from typing import Any
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from farna.core.library.risk_tiered_review import unmapped_review_tiers
 from farna.db.models.collection_install import CollectionInstall, CollectionInstallEntity
 from farna.db.models.model_backend import ModelBackend
 from farna.db.models.pipeline import Pipeline
@@ -68,6 +74,7 @@ logger = logging.getLogger(__name__)
 CODE_INSTALL_RETIRED = "install.retired"
 CODE_CONNECTOR_UNBOUND = "connector.unbound"
 CODE_MODEL_BACKEND_MISSING = "model_backend.missing"
+CODE_TIER_BACKEND_UNMAPPED = "tier_backend.unmapped"
 
 #: The node types that NEVER use a model, whatever else the node carries:
 #: ``manual`` (an operator step), ``router`` (a pure pass-through decision),
@@ -226,6 +233,27 @@ async def _org_has_model_backend(session: AsyncSession, org_id: uuid.UUID) -> bo
     return result.scalar_one_or_none() is not None
 
 
+def _unmet_tier_backend_requirements(
+    install: CollectionInstall,
+) -> list[ReadinessRequirement]:
+    """Return one unmet requirement per review tier with no backend bound.
+
+    The install-scoped tier → backend mapping is stored on the install record
+    (FAR-2958), never derived from the entry at read time, so an entry edit can
+    neither satisfy nor break this check. An install with no mapping step at all
+    (an ordinary entry) has nothing to satisfy. A present-but-partial mapping is
+    NOT ready, and each missing tier is named in its own requirement: a tier
+    must never silently fall back to whatever backend its node happens to carry.
+    """
+    return [
+        ReadinessRequirement(
+            code=CODE_TIER_BACKEND_UNMAPPED,
+            detail=f"Review tier '{tier}' has no model backend bound on this install; bind one before running",
+        )
+        for tier in unmapped_review_tiers(install.resolved_manifest or {})
+    ]
+
+
 def _unmet_connector_requirements(
     connector_checklist: list[dict[str, Any]] | None,
 ) -> list[ReadinessRequirement]:
@@ -271,7 +299,8 @@ async def compute_readiness(
 ) -> Readiness:
     """Determine whether an install is runnable, with one entry per unmet requirement.
 
-    Pure function on read: checks the connector checklist and, only when the
+    Pure function on read: checks the connector checklist, the install-scoped
+    tier → backend mapping (when the entry recorded one) and, only when the
     bundle's graph actually uses a model, org model-backend presence. A
     soft-deleted (uninstalled) install is retired history and is never runnable
     — ``session.get`` can resolve such a row from the session identity map,
@@ -285,6 +314,11 @@ async def compute_readiness(
         return _retired_readiness(install_id, deleted=True)
 
     unmet = _unmet_connector_requirements(install.connector_checklist)
+
+    # FAR-2958: a tier → backend mapping captured at install is part of what
+    # makes the pipeline runnable — an unbound tier would otherwise run on
+    # whatever backend its node carries, silently.
+    unmet.extend(_unmet_tier_backend_requirements(install))
 
     # FAR-2840: only require a model backend when the bundle's graph uses a
     # model. The graph read gates the backend read, so a model-free bundle

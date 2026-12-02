@@ -1,19 +1,20 @@
 name: "Merge: Queue"
 
-# --- Merge model: ONE PR per run ------------------------------------------
-# A run admits exactly one approved PR (the oldest eligible), builds `main` plus
-# that PR on a train branch, validates the combined tree, and squash-merges the
-# PR only when `origin/main^{tree}` is byte-for-byte the validated tree.
+# --- Merge model: a batch of four per run ---------------------------------
+# A run admits the oldest approved PRs, up to TRAIN_BATCH_SIZE (default 4),
+# builds `main` plus that batch on a train branch, validates the combined tree,
+# and squash-merges the PRs only when `origin/main^{tree}` is byte-for-byte the
+# validated tree.
 #
-# Why one PR:
-#   * exact attribution - the admitted PR is the only variable, so a validation
-#     failure is its failure; there is no composed failure to bisect and no
-#     attribution parser to trust;
-#   * the validated tree is the landed tree BY CONSTRUCTION - a single PR means
-#     "each PR's squash onto main" and "the composed train" cannot diverge;
-#   * simplicity over throughput - one PR per run is slower, and that is the
-#     accepted trade. When more approved PRs are waiting, the run chains the
-#     next one immediately (one at a time, back to back).
+# A failed batch is REPAIRED, not re-selected: the failure triage dispatches the
+# Branch Fixer at the same batch and the implicated PRs (the admitted PRs whose
+# changed files intersect the paths named in the failing log), all with no hold
+# label, so the fix is pushed onto the PR branches and the SAME batch is composed
+# and validated again. Only a SECOND failure of the same batch halves it: the
+# triage marks the newer half with `<!-- merge-train-halve -->`, which admission
+# treats as a one-hour deferral, so a permanently incompatible pair cannot stall
+# the queue. When more approved PRs are waiting, the run chains the next batch
+# immediately (back to back).
 #
 # --- PR conventions consumed by this workflow ---
 # 1. Linear tickets: include FAR-<number> in the PR title to auto-close on merge.
@@ -41,9 +42,9 @@ on:
   # ran on billed runners and produced ~7,000 runs/month (82% of all runs),
   # and the shared concurrency group displaced pending runs.
   repository_dispatch:
-    # Self-chaining (stateless, FAR-492): a run that LANDED its one PR dispatches
-    # 'merge-queue-chain' when another eligible PR is waiting, so the queue drains
-    # one PR at a time, back to back. The depth counter (event-gate) is capped so
+    # Self-chaining (stateless, FAR-492): a run that LANDED at least one PR
+    # dispatches 'merge-queue-chain' when another eligible PR is waiting, so the
+    # queue drains batch after batch, back to back. The depth counter (event-gate) is capped so
     # a chain re-anchors to the hourly cron rather than looping forever.
     # Deliberately repository_dispatch instead of `gh workflow run` because
     # GitHub has a caching bug where workflow_dispatch on a recently modified
@@ -339,20 +340,22 @@ jobs:
           ref: main
           persist-credentials: false
 
-      - name: Admit one PR onto the train manifest
+      - name: Admit a batch of PRs onto the train manifest
         id: collect
-        # No sizing knobs: the manifest admits exactly one PR (the oldest eligible).
+        # One sizing knob: TRAIN_BATCH_SIZE (repository variable, default 4).
         # Every eligibility rule lives in merge_train_admit.py.
         env:
           GH_TOKEN: ${{ github.token }}
+          TRAIN_BATCH_SIZE: ${{ vars.TRAIN_BATCH_SIZE }}
         shell: bash
         run: |
           python3 .github/scripts/merge_train_admit.py --out /tmp/train_manifest.json
           ADMITTED=$(jq '(.admitted // []) | length' /tmp/train_manifest.json 2>/dev/null || echo 0)
           DEFERRED=$(jq '.deferred_count // 0' /tmp/train_manifest.json 2>/dev/null || echo 0)
+          BATCH=$(jq '.batch_size // 0' /tmp/train_manifest.json 2>/dev/null || echo 0)
           echo "admitted=$ADMITTED" >> "$GITHUB_OUTPUT"
           echo "deferred=$DEFERRED" >> "$GITHUB_OUTPUT"
-          echo "Admitted ${ADMITTED} PR(s) onto the merge train (${DEFERRED} other eligible PR(s) deferred to the next run)."
+          echo "Admitted ${ADMITTED} PR(s) onto the merge train (batch size ${BATCH}; ${DEFERRED} other eligible PR(s) deferred to the next run)."
 
       - name: Upload train manifest
         if: always()
@@ -557,6 +560,81 @@ jobs:
             echo "manifest_present=false" >> "$GITHUB_ENV"
           fi
 
+      # --- No-op path: the admitted PR's content is already on main ----------
+      # A squash that produces no diff means the PR's content is ALREADY on
+      # `main` (e.g. it was landed by another path). The build records it in
+      # `no_changes_prs` instead of silently skipping it: a silent skip left the
+      # PR open with no label, so the next run admitted it again - a permanent
+      # livelock (observed PR #3851, run 46595546277). Close it as landed. This
+      # is NOT an exclusion (nothing is wrong with the PR), so it must never
+      # apply the merge-queue-failed hold label.
+      - name: Close admitted PRs that have no changes to merge
+        id: no_changes
+        if: always() && needs.build.result == 'success' && needs.build.outputs.should_validate != 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          NO_CHANGES=$(jq -r '(.no_changes_prs // []) | map(tostring) | join(" ")' /tmp/train_state.json 2>/dev/null || echo "")
+          if [ -z "$NO_CHANGES" ]; then
+            # No no-change PR: a build that SUCCEEDED but produced no branch is
+            # either the legitimate exclusion case (handled by the next step) or
+            # an unknown failure. The latter must FAIL, never end green as a
+            # silent no-op (the class the workflow-noop gate exists to catch).
+            EXCLUDED=$(jq -r '(.excluded_prs // []) | map(.number) | join(" ")' /tmp/train_state.json 2>/dev/null || echo "")
+            if [ -z "$EXCLUDED" ]; then
+              echo "::error::build succeeded but should_validate is not 'true', and train-state records no merged, excluded or no-change PR - the build produced no branch for an unknown reason (fail CLOSED)."
+              {
+                echo "## Merge train: FAILED - build produced no branch"
+                echo ""
+                echo "The build succeeded, but the train state records no merged PR, no"
+                echo "excluded PR and no no-change PR. Nothing would have validated or"
+                echo "merged, and staying green would be a silent no-op."
+              } >> "$GITHUB_STEP_SUMMARY"
+              exit 1
+            fi
+            echo "No PRs with no changes to merge this train."
+            exit 0
+          fi
+          RUN_URL="${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
+          CLOSED_COUNT=0
+          CLOSE_FAILED=0
+          for NUM in $NO_CHANGES; do
+            BODY=$(printf '%s\n' \
+              "The merge train found this PR's content **already present on \`main\`**, so there was nothing to merge." \
+              "" \
+              "It is being closed as **landed**: the change is on \`main\`, and leaving the PR open would make the train re-admit it every run (a livelock)." \
+              "" \
+              "Train run: ${RUN_URL}")
+            if gh pr comment "$NUM" --body "$BODY" > /dev/null 2>&1; then
+              echo "  PR #$NUM: posted the already-landed notice."
+            else
+              echo "::warning::PR #$NUM: could not post the already-landed notice (continuing)."
+            fi
+            # --delete-branch=false: the content is already on main; do not touch
+            # the head branch. NEVER apply the merge-queue-failed hold label -
+            # nothing is wrong with the PR.
+            if gh pr close "$NUM" --delete-branch=false > /dev/null 2>&1; then
+              echo "  PR #$NUM: closed as already-landed."
+              CLOSED_COUNT=$((CLOSED_COUNT + 1))
+            else
+              echo "::error::PR #$NUM: could not close a PR whose content is already on main - the livelock would repeat."
+              CLOSE_FAILED=1
+            fi
+          done
+          echo "closed_count=$CLOSED_COUNT" >> "$GITHUB_OUTPUT"
+          {
+            echo "## Merge train: PR(s) closed as already-landed"
+            echo ""
+            echo "The train found the content of PR(s) #${NO_CHANGES// /, #} already on \`main\` and closed them as landed (not excluded - nothing is wrong with them)."
+            echo ""
+            echo "- Closed: ${CLOSED_COUNT}"
+            echo "- Train run: ${RUN_URL}"
+          } >> "$GITHUB_STEP_SUMMARY"
+          if [ "$CLOSE_FAILED" = "1" ]; then
+            exit 1
+          fi
+
       # --- Failure path: the admitted PR was excluded at build time -----------
       # A build that SUCCEEDED can still have EXCLUDED its one admitted PR (a
       # migration collision or a conflict), leaving the train branch equal to
@@ -599,7 +677,7 @@ jobs:
               "" \
               "$THIS_DETAIL" \
               "" \
-              "The train admitted only this PR (one PR per run), so nothing was validated or merged this pass. This PR stays OPEN and is skipped for the next hour (the merge-queue-failed label cool-down); re-request a review once fixed." \
+              "The train excludes this PR from the current batch because it cannot be squash-applied (a migration collision or a textual conflict). This PR stays OPEN and is skipped for the next hour (the merge-queue-failed label cool-down); re-request a review once fixed." \
               "" \
               "Train run: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}")
             if gh pr comment "$NUM" --body "$BODY" > /dev/null 2>&1; then
@@ -626,19 +704,25 @@ jobs:
           fi
 
       # --- Failure path: build or validation failure -------------------------
-      # One PR per run, so attribution is exact: the admitted PR is the only
-      # variable and the composed tree is `main` + that PR. A validation failure
-      # is therefore ITS failure - there is nothing to bisect and no parser to
-      # trust. Hold the PR for the label's one-hour cool-down, comment the failing
-      # job names and the run URL, and hand it to the Branch Fixer.
+      # A failed batch is REPAIRED, not re-selected. The failing log is parsed
+      # for repo-relative paths, the admitted PRs whose changed files intersect
+      # those paths are the implicated set (no intersection -> the whole batch),
+      # and one durable comment per implicated PR names the failing jobs, the run
+      # URL and the files that implicated it. The Branch Fixer is dispatched once
+      # at the same batch + implicated set so the fix is pushed onto the PR
+      # branches, and the SAME batch is composed and validated again next run.
       #
-      # `main` can still be the real cause (it was red, or a shared fixture the
-      # PR exercises but does not edit). We do not try to detect that from the
-      # logs any more: the failing job list is attached for a human or the
-      # Branch Fixer to confirm, and the one PR stays held for the cool-down.
+      # No hold label is applied on a first failure. It is recorded with a
+      # `<!-- merge-train-retry:1 -->` comment on every admitted PR. If the same
+      # batch fails again (every admitted PR still carries retry:1), the train
+      # halves: it writes `<!-- merge-train-halve -->` on the newer half of the
+      # batch and admission defers those PRs for one hour (the same window as the
+      # hold label), so a permanently incompatible pair cannot stall the queue.
       #
-      # Nothing merges either way (there is only one PR).
+      # `main` can still be the real cause; the failing job list and the files
+      # named in the log are attached so a human or the Branch Fixer can confirm.
       - name: Triage build/validation failure
+        id: triage_failure
         # Any non-success/non-skipped upstream outcome (failure, cancelled,
         # timed_out) is a failed train. A skipped build/validate is the
         # legitimate no-work case.
@@ -648,18 +732,23 @@ jobs:
               || contains(fromJSON('["failure","cancelled","timed_out"]'), needs.validate.result))
         env:
           GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          RUN_ID: ${{ github.run_id }}
           FAILED_JOBS: ${{ needs.validate.outputs.failed_jobs }}
           DISPATCH_URL: ${{ secrets.FARNA_CONTROL_BRANCH_FIXER_WEBHOOK_URL }}
           DISPATCH_SECRET: ${{ secrets.FARNA_CONTROL_BRANCH_FIXER_HMAC_SECRET }}
           DISPATCH_LABEL: "Farna Control Branch Fixer"
           DISPATCH_BUDGET_SECONDS: 120
+          RETRY_ONE_MARKER: "<!-- merge-train-retry:1 -->"
+          RETRY_TWO_MARKER: "<!-- merge-train-retry:2 -->"
+          HALVE_MARKER: "<!-- merge-train-halve -->"
         shell: bash
         run: |
           FAILING="${FAILED_JOBS:-build}"
           TRAIN_BRANCH="${{ needs.build.outputs.branch_ref }}"
           RUN_URL="${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
-          # The admitted PR (exactly one) comes from the manifest; fall back to
-          # the build state's admitted_prs if the manifest artifact is missing.
+          # The admitted batch (oldest first) comes from the manifest; fall back
+          # to the build state's admitted_prs if the manifest artifact is missing.
           ADMITTED=""
           if [ "${manifest_present:-false}" = "true" ] && [ -f /tmp/train_manifest.json ]; then
             ADMITTED=$(jq -r '(.admitted // []) | map(.number) | join(" ")' /tmp/train_manifest.json 2>/dev/null || echo "")
@@ -668,28 +757,81 @@ jobs:
             ADMITTED=$(jq -r '(.admitted_prs // []) | join(" ")' /tmp/train_state.json 2>/dev/null || echo "")
           fi
           if [ -z "$ADMITTED" ]; then
-            echo "::error::Could not determine the admitted PR to notify about a failed train (failing job(s): ${FAILING})."
+            echo "::error::Could not determine the admitted PRs to notify about a failed train (failing job(s): ${FAILING})."
             exit 1
           fi
+          read -r -a ADMITTED_ARR <<< "$ADMITTED"
+          COUNT=${#ADMITTED_ARR[@]}
           echo "Train failed (failing job(s): ${FAILING}); admitted PR(s): ${ADMITTED}"
 
-          for NUM in $ADMITTED; do
-            # Label via gh api, never `gh pr edit --add-label` (FAR-1173). This is
-            # the one-hour admission cool-down, so the same PR is not re-admitted
-            # until it is fixed (or the label is removed by a human).
-            if gh api -X POST "repos/${{ github.repository }}/issues/$NUM/labels" -f "labels[]=merge-queue-failed" > /dev/null 2>&1; then
-              echo "  PR #$NUM: labelled merge-queue-failed."
-            else
-              echo "::warning::PR #$NUM: could not apply the merge-queue-failed label (continuing)."
+          # Paths named by the failing log, repo-relative with `backend/` stripped.
+          # Bound the read: only the tail of a very large failing log is parsed.
+          LOG_FILE="/tmp/train_failure.log"
+          LOG_TAIL="/tmp/train_failure_tail.log"
+          gh run view "$RUN_ID" --repo "$REPO" --log-failed > "$LOG_FILE" 2>/dev/null || true
+          tail -c 50000000 "$LOG_FILE" > "$LOG_TAIL" 2>/dev/null || cp "$LOG_FILE" "$LOG_TAIL"
+          mapfile -t FAIL_FILES_ARR < <(python3 .github/scripts/merge_train_failure_files.py < "$LOG_TAIL" 2>/dev/null || true)
+          FAIL_FILES=""
+          if [ "${#FAIL_FILES_ARR[@]}" -gt 0 ]; then
+            FAIL_FILES=$(printf '%s ' "${FAIL_FILES_ARR[@]}")
+          fi
+          if [ -z "$FAIL_FILES" ]; then
+            echo "No repo file path could be extracted from the failing log; the whole batch is implicated."
+          fi
+
+          # Implicated PRs: admitted PRs whose changed files intersect the paths
+          # named by the log. `backend/` is stripped on both sides so the two
+          # spellings match. An empty intersection implicates the whole batch.
+          IMPLICATED=""
+          for NUM in "${ADMITTED_ARR[@]}"; do
+            HIT=0
+            while IFS= read -r CHANGED; do
+              [ -z "$CHANGED" ] && continue
+              CHANGED="${CHANGED#backend/}"
+              for F in "${FAIL_FILES_ARR[@]}"; do
+                if [ "$F" = "$CHANGED" ]; then
+                  HIT=1
+                  break
+                fi
+              done
+              [ "$HIT" -eq 1 ] && break
+            done < <(gh api --paginate "repos/$REPO/pulls/$NUM/files?per_page=100" --jq '.[].filename' 2>/dev/null || true)
+            if [ "$HIT" -eq 1 ]; then
+              IMPLICATED="$IMPLICATED $NUM"
             fi
+          done
+          IMPLICATED=$(echo "$IMPLICATED" | xargs)
+          if [ -z "$IMPLICATED" ]; then
+            IMPLICATED="$ADMITTED"
+            echo "No admitted PR touched a named file; implicating the whole batch."
+          fi
+          echo "Implicated PR(s): ${IMPLICATED}"
+
+          # Implicated PRs already carry retry:1? Then this is the SAME batch
+          # failing a second time.
+          RETRIED=0
+          for NUM in "${ADMITTED_ARR[@]}"; do
+            # Capture then substring-match: `gh api | grep -q` can report a
+            # SIGPIPE (141) from the closed pipe under `-o pipefail`, which
+            # would silently decide a carrying PR is not carrying.
+            COMMENTS=$(gh api --paginate "repos/$REPO/issues/$NUM/comments?per_page=100" --jq '.[].body' 2>/dev/null || true)
+            if [[ "$COMMENTS" == *"$RETRY_ONE_MARKER"* ]]; then
+              RETRIED=$((RETRIED + 1))
+            fi
+          done
+
+          FILES_TEXT="${FAIL_FILES:-no specific file named in the failing log}"
+          for NUM in $IMPLICATED; do
             BODY=$(printf '%s\n' \
-              "The merge train did not merge this PR: validation of \`main\` + this PR (one PR per run) failed." \
+              "The merge train did not merge this PR: validation of \`main\` + the admitted batch failed." \
               "" \
               "**Failing job(s):** ${FAILING}" \
               "" \
+              "**Files that implicated this PR:** ${FILES_TEXT}" \
+              "" \
               "**Train run:** ${RUN_URL}" \
               "" \
-              "This PR carries the \`merge-queue-failed\` label, so it is skipped for the label's one-hour cool-down. Remove the label once it is fixed to re-admit it immediately." \
+              "This is a REPAIR, not a re-selection: this batch stays as-is and the Branch Fixer is dispatched at it, so the fix can be pushed onto the PR branches. There is no hold label on a first failure." \
               "" \
               "If the failing job list names no file this PR touches, \`main\` itself may be red: the failing job list above is attached for a human or the Branch Fixer to confirm." \
               "" \
@@ -701,32 +843,80 @@ jobs:
             fi
           done
 
+          HALVED="false"
+          if [ "$RETRIED" -ge "$COUNT" ]; then
+            # Second failure of the SAME batch: halve rather than re-select. The
+            # newer half is deferred for one hour by admission; the oldest half
+            # is validated on its own next run.
+            HALVED="true"
+            KEEP=$(( (COUNT + 1) / 2 ))
+            NEWER=("${ADMITTED_ARR[@]:KEEP}")
+            if [ "${#NEWER[@]}" -eq 0 ]; then
+              NEWER=("${ADMITTED_ARR[@]}")
+            fi
+            for NUM in "${ADMITTED_ARR[@]}"; do
+              if gh pr comment "$NUM" --body "$RETRY_TWO_MARKER" > /dev/null 2>&1; then
+                echo "  PR #$NUM: recorded retry 2."
+              else
+                echo "::warning::PR #$NUM: could not record retry 2."
+              fi
+            done
+            for NUM in "${NEWER[@]}"; do
+              HALVE_BODY=$(printf '%s\n' \
+                "$HALVE_MARKER" \
+                "This PR is in the newer half of a batch that failed validation twice. It is deferred for one hour so the older half can validate on its own; no hold label is applied and the PR stays open." \
+                "" \
+                "**Train run:** ${RUN_URL}")
+              if gh pr comment "$NUM" --body "$HALVE_BODY" > /dev/null 2>&1; then
+                echo "  PR #$NUM: halved (deferred one hour)."
+              else
+                echo "::warning::PR #$NUM: could not post the halve marker."
+              fi
+            done
+          else
+            for NUM in "${ADMITTED_ARR[@]}"; do
+              if gh pr comment "$NUM" --body "$RETRY_ONE_MARKER" > /dev/null 2>&1; then
+                echo "  PR #$NUM: recorded retry 1."
+              else
+                echo "::warning::PR #$NUM: could not record retry 1."
+              fi
+            done
+          fi
+          echo "halved=${HALVED}" >> "$GITHUB_OUTPUT"
+
           {
             echo "## Merge train failure triage"
             echo ""
             echo "- Failing job(s): ${FAILING}"
             echo "- Admitted PR(s): ${ADMITTED}"
-            echo "- Held PR(s): ${ADMITTED} (one-hour cool-down)"
+            echo "- Implicated PR(s): ${IMPLICATED}"
+            echo "- Files named by the failing log: ${FILES_TEXT}"
+            if [ "$HALVED" = "true" ]; then
+              echo "- This batch failed twice: halved for the next run (the oldest half is validated; the newer half is deferred one hour)."
+              echo ""
+              echo "${HALVE_MARKER}"
+            else
+              echo "- First failure of this batch: repaired in place, no hold label. The same batch is re-validated next run."
+            fi
             echo ""
-            echo "One PR per run: the admitted PR is the only variable, so this"
-            echo "failure is attributed to it. If the failing job list names no file"
-            echo "this PR touches, \`main\` itself may be red - the failing job list is"
-            echo "attached above for a human or the Branch Fixer to confirm."
+            echo "If the failing job list names no file an admitted PR touches, \`main\` itself may be red - the failing job list and the files above are attached for a human or the Branch Fixer to confirm."
           } >> "$GITHUB_STEP_SUMMARY"
 
           if [ -n "$DISPATCH_URL" ]; then
             BODY_PAYLOAD=$(jq -n \
-              --arg repo "${{ github.repository }}" \
+              --arg repo "$REPO" \
               --arg phase "ci-failure" \
               --arg branchName "$TRAIN_BRANCH" \
               --arg merged_prs "$ADMITTED" \
+              --arg implicated_prs "$IMPLICATED" \
+              --arg failure_files "$FAIL_FILES" \
               --arg failure_description "merge train validation failed (failing job(s): ${FAILING})" \
               --arg run_url "$RUN_URL" \
-              '{repository: $repo, phase: $phase, branchName: $branchName, mergedPrs: $merged_prs, failureDescription: $failure_description, runUrl: $run_url}')
+              '{repository: $repo, phase: $phase, branchName: $branchName, mergedPrs: $merged_prs, implicatedPrs: $implicated_prs, failureFiles: $failure_files, failureDescription: $failure_description, runUrl: $run_url}')
             DISPATCH_RESULT_FILE="/tmp/train_dispatch_failure.env"
             rm -f "${DISPATCH_RESULT_FILE}"
             if DISPATCH_RESULT_FILE="${DISPATCH_RESULT_FILE}" DISPATCH_BODY="${BODY_PAYLOAD}" bash scripts/dispatch_with_retry.sh; then
-              echo "Branch Fixer notified of the train failure."
+              echo "Branch Fixer notified to repair the same batch (implicated: ${IMPLICATED})."
             else
               echo "::warning::Branch Fixer dispatch for the train failure failed; the durable PR comments above remain the signal."
             fi
@@ -961,6 +1151,7 @@ jobs:
               MERGE_STATE=$(gh pr view "$NUM" --json mergeStateStatus --jq '.mergeStateStatus' 2>/dev/null || echo "")
               case "$MERGE_STATE" in
                 CLEAN|HAS_HOOKS|UNSTABLE) break ;;
+                *) ;;
               esac
               if [ "$ATTEMPT" -lt 6 ]; then
                 sleep 5
@@ -1339,13 +1530,16 @@ jobs:
           git push origin --delete "refs/heads/${{ needs.build.outputs.branch_ref }}" 2>/dev/null || true
           echo "Cleaned up the train branch."
 
-      # One PR per run: when this run LANDED its PR and another eligible PR is
-      # already waiting, chain the next run immediately (one at a time, back to
-      # back). Gated on success so a failed run never spins the chain; the
-      # event-gate's depth cap re-anchors a long chain to the hourly cron.
-      - name: Chain the next one-PR run while an approved PR is waiting
+      # When this run MADE PROGRESS - it landed at least one PR, or it closed a
+      # PR whose content was already on main - and another eligible PR is already
+      # waiting, chain the next batch immediately (back to back). Gated on
+      # success so a failed run never spins the chain; the event-gate's depth cap
+      # re-anchors a long chain to the hourly cron.
+      - name: Chain the next merge-train run while an approved PR is waiting
         if: >-
-          success() && steps.ghmerge.outputs.gh_merged_pr_nums != ''
+          success()
+          && (steps.ghmerge.outputs.gh_merged_pr_nums != ''
+              || (steps.no_changes.outputs.closed_count != '' && steps.no_changes.outputs.closed_count != '0'))
           && needs.admit.outputs.deferred != '' && needs.admit.outputs.deferred != '0'
         env:
           GH_TOKEN: ${{ github.token }}

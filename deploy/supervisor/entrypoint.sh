@@ -72,5 +72,24 @@ fi
 
 alembic upgrade heads
 
+# FAR-2911: the all-in-one image does not run the native launcher, so it mints
+# its own Ed25519 evidence signing key on first boot through the SAME
+# load_or_create_evidence_signing_key. The compose file mounts the
+# `evidence_data` named volume at /var/lib/farna/evidence (created and chowned
+# to www-data in the Dockerfile), so the key survives image replacement and is
+# shared by the API that signs (supervisord passes this process's environment to
+# every program). An operator inline key or key file wins and nothing is minted;
+# a mint that cannot write stops the boot instead of starting unable to sign.
+# Never prints key material.
+EVIDENCE_KEY_DIR="${FARNA_CONTROL_EVIDENCE_KEY_DIR:-/var/lib/farna/evidence}"
+EVIDENCE_KEY_FILE="$(python -m farna.launcher.evidence_key --key-dir "$EVIDENCE_KEY_DIR")" || {
+  echo "FATAL: evidence signing key could not be prepared (see the FATAL line above); refusing to start unable to sign evidence." >&2
+  exit 1
+}
+if [ -n "$EVIDENCE_KEY_FILE" ]; then
+  export FARNA_CONTROL_EVIDENCE_SIGNING_KEY_FILE="$EVIDENCE_KEY_FILE"
+  echo "Evidence signing key ready: $EVIDENCE_KEY_FILE"
+fi
+
 echo "Starting supervisord..."
 exec supervisord -c /etc/supervisor/conf.d/supervisord.conf

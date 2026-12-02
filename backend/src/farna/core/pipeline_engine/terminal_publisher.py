@@ -94,6 +94,22 @@ def _graph_nodes(graph_json: Any) -> list[dict[str, Any]]:
     return [node for node in nodes if isinstance(node, dict)]
 
 
+def _find_verdict_node(graph_json: Any, node_id: str) -> dict[str, Any]:
+    """Return the graph node named by *node_id*, or raise ``TerminalVerdictConfigError``."""
+    node = next((candidate for candidate in _graph_nodes(graph_json) if str(candidate.get("id")) == node_id), None)
+    if node is None:
+        raise _invalid(f"node_id {node_id!r} is not a node in the pipeline graph")
+    return node
+
+
+def _parse_binding_instance_id(node_id: str, raw_instance_id: Any) -> uuid.UUID:
+    """Parse the binding's ``instance_id``, or raise ``TerminalVerdictConfigError``."""
+    try:
+        return uuid.UUID(str(raw_instance_id))
+    except (AttributeError, TypeError, ValueError):
+        raise _invalid(f"node_id {node_id!r} connector_binding has no valid instance_id") from None
+
+
 def resolve_terminal_verdict_target(
     graph_json: Any,
     run_context_defaults: Any,
@@ -120,9 +136,7 @@ def resolve_terminal_verdict_target(
     node_id = raw.get("node_id")
     if not isinstance(node_id, str) or not node_id.strip():
         raise _invalid("must be an object with a string node_id")
-    node = next((candidate for candidate in _graph_nodes(graph_json) if str(candidate.get("id")) == node_id), None)
-    if node is None:
-        raise _invalid(f"node_id {node_id!r} is not a node in the pipeline graph")
+    node = _find_verdict_node(graph_json, node_id)
     node_type = node.get("node_type")
     if node_type != "connector":
         raise _invalid(f"node_id {node_id!r} is a {node_type!r} node; only a connector node can publish")
@@ -137,10 +151,7 @@ def resolve_terminal_verdict_target(
         supported = ", ".join(sorted(SUPPORTED_VERDICT_RESOURCES))
         raise _invalid(f"node_id {node_id!r} has resource {resource!r}; the only supported verdict resource is {supported!r}")
     raw_instance_id = binding.get("instance_id")
-    try:
-        instance_id = uuid.UUID(str(raw_instance_id))
-    except (AttributeError, TypeError, ValueError):
-        raise _invalid(f"node_id {node_id!r} connector_binding has no valid instance_id") from None
+    instance_id = _parse_binding_instance_id(node_id, raw_instance_id)
     connector_type = binding.get("type")
     return TerminalVerdictTarget(
         node_id=node_id,

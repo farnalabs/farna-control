@@ -472,7 +472,13 @@ def _admit_prs(
             state["excluded_prs"].append({"number": num, "reason": "merge conflict with main or an earlier PR"})
             continue
         if git("diff", "--cached", "--quiet", cwd=repo_root).returncode == 0:
-            # Nothing to merge (content already present) - not counted as merged.
+            # Nothing to merge (content already present). This is NOT an
+            # exclusion - nothing is wrong with the PR - so it must not land in
+            # `excluded_prs`. Record it in `no_changes_prs` so the merge job can
+            # close it as already-landed: silently skipping it left the PR open
+            # with no label, so the next run re-admitted it - a permanent
+            # livelock (PR #3851, run 46595546277).
+            state["no_changes_prs"].append(num)
             print(f"PR #{num}: no changes to merge (content already present) - skipped.")
             continue
         commit_squash(f"squash! Merge PR #{num}", repo_root)
@@ -618,6 +624,7 @@ def main() -> int:
         "base_sha": "",
         "merged_prs": [],
         "excluded_prs": [],
+        "no_changes_prs": [],
         "admitted_prs": [int(p["number"]) for p in admitted],
         "failure_description": "",
         "migration_collision_details": "",

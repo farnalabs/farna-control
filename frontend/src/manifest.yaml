@@ -708,6 +708,23 @@ routes:
         sidebar_order: 60
         type: list_page
         <<: *admin
+        # FAR-2911 - RECORDED DIVERGENCE (deliberate, not silent).
+        #
+        # The API is Community for a SINGLE run's signed evidence pack: GET
+        # /api/v1/admin/audit/evidence-pack and /verification-key require only
+        # audit.manage (no plan entitlement), per FAR-2903; list, batch-detail,
+        # export, scan and run retention remain gated by audit_evidence.
+        #
+        # This ROUTE and the page behind it stay gated on audit_evidence. The
+        # page (AdminAuditView.vue) wraps its ENTIRE template in
+        # <FeatureGate feature-name="audit_viewer">, so un-gating only the route
+        # would still render the locked overlay for the manager; and un-gating
+        # the FeatureGate would expose the list/export UI whose API calls return
+        # HTTP 402. Separating the single-run export control into its own
+        # ungated surface is a view redesign outside this change's scope, so the
+        # interface and the API disagree here ON PURPOSE and the divergence is
+        # stated rather than left implicit. The backend remains the authority:
+        # the single-run pack is reachable on Community by API today.
         required_entitlement: audit_evidence
         deprecated: false
 
@@ -7673,7 +7690,7 @@ features:
             - "[x] GET /scan is the server-side scan export companion to /export (same filters, audit_viewer + audit.manage gates, org-scoped RLS): it streams the WHOLE matching event set in ONE response (NDJSON by default, or a Content-Disposition CSV attachment with the scan columns) with no offset/limit pagination — the server keyset-paginates over the stable (created_at ASC, id ASC) order in fixed page-size batches so memory stays bounded for any org size, and an invalid user_id is 422 while pre-stream DB errors surface as a proper status (backend/src/farna/core/audit_logger/__init__.py stream_export_chain, backend/src/farna/api/routes/audit.py scan_chain_endpoint, test_audit_scan_route.py, TestScanChain in test_audit.py)"
 
             # Offline-verifiable evidence (FAR-1697)
-            - "[x] An audit export can be emitted as offline-verifiable evidence: GET /api/v1/admin/audit/evidence-pack (audit_viewer + audit.manage) returns a self-contained pack - the audit events as audit-events.ndjson, a canonical manifest (organisation id, exporter identity, created_at, run ids, per-file SHA-256 + size, and the re-derived chain summary valid/event_count/head_hash/first_gap_index/first_tampered_id/truncated), an Ed25519 signature over the canonical manifest, and the PEM verification key as an artefact - while GET /api/v1/admin/audit/verification-key publishes the org's public key + key_id fingerprint; a party holding ONLY the artefact + the pre-published key verifies authorship, re-derives every file digest and re-derives the embedded audit chain with no Modulo service and no login (the `farna-control evidence verify` CLI), and any tampered file, mutated event, falsified chain claim or swapped key fails as valid=false (backend/src/farna/core/evidence_pack/, backend/src/farna/api/routes/audit.py evidence_pack_endpoint + verification_key_endpoint, backend/src/farna/cli/evidence.py, test_evidence_pack.py)"
+            - "[x] An audit export can be emitted as offline-verifiable evidence: GET /api/v1/admin/audit/evidence-pack (audit.manage only; a single run's pack is Community, FAR-2903) returns a self-contained pack - the audit events as audit-events.ndjson, a canonical manifest (organisation id, exporter identity, created_at, run ids, per-file SHA-256 + size, and the re-derived chain summary valid/event_count/head_hash/first_gap_index/first_tampered_id/truncated), an Ed25519 signature over the canonical manifest, and the PEM verification key as an artefact - while GET /api/v1/admin/audit/verification-key (also audit.manage only) publishes the org's public key + key_id fingerprint; a party holding ONLY the artefact + the pre-published key verifies authorship, re-derives every file digest and re-derives the embedded audit chain with no Modulo service and no login (the `farna-control evidence verify` CLI), and any tampered file, mutated event, falsified chain claim or swapped key fails as valid=false (backend/src/farna/core/evidence_pack/, backend/src/farna/api/routes/audit.py evidence_pack_endpoint + verification_key_endpoint, backend/src/farna/cli/evidence.py, test_evidence_pack.py)"
 
             # Pipeline graph mutation audit (FAR-1471)
             - "[x] Every pipeline graph mutation is ALWAYS audited: each successful replace_pipeline_graph write and each rollback_to_snapshot appends one pipeline.graph_updated event in the SAME transaction as the write (a graph write can never commit without its event), carrying a concise before/after summary — node/edge counts plus the added/removed/agent_commands-changed node IDS ONLY, never node payloads, env_vars, context_files or parameter values, so no masked secret enters the chain; MCP graph writes attribute the event to the caller's account id as changed_by (a session without one records null, never a bogus id), replacing the prior HITL-only audit that left plain writes such as an agent_commands edit unattributable (backend/src/farna/db/crud/pipeline.py graph_update_audit_payload + GRAPH_UPDATED_EVENT, backend/src/farna/db/crud/pipeline_snapshot_versioning.py, backend/src/farna/api/mcp_server.py, test_pipeline_graph_updated_audit.py)"
@@ -7691,7 +7708,7 @@ features:
             - "[x] The team-tier audit log view verifies chain integrity, exports CSV and JSONL (client-side pagination over /export into audit-log-<date>.csv / .jsonl), and filters by actor user / date range / target entity type with previous/next pagination and filter reset"
         deferrals:
             - Verification is bounded to VERIFY_MAX_EVENTS=10,000 most-recent events — there is no incremental from-chain-head verify for very long chains
-            - "Evidence-pack signing is instance-scoped with no key rotation or revocation: the published verification key is derived from the single configured FARNA_CONTROL_EVIDENCE_SIGNING_KEY, and per-org keys are not implemented (FAR-1697 out of scope)"
+            - "Evidence-pack signing is instance-scoped with no key rotation or revocation: the published verification key is derived from the instance's single evidence signing key - an operator-supplied FARNA_CONTROL_EVIDENCE_SIGNING_KEY / FARNA_CONTROL_EVIDENCE_SIGNING_KEY_FILE, or the Ed25519 key minted on first boot that FARNA_CONTROL_EVIDENCE_SIGNING_KEY_FILE points at (FAR-2903 native launcher, FAR-2911 container installs) - and per-org keys are not implemented (FAR-1697 out of scope)"
     feat-connectors:
         description: External tool connectors
         status: covered
