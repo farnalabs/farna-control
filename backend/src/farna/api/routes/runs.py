@@ -531,7 +531,12 @@ def _deadline_triage_from_markers(
         if not isinstance(marker, dict) or marker.get("deadline_triage") is not True:
             continue
         raw_output = str(marker.get("raw_output") or "")
-        log_tail = str(marker.get("sandbox_log_tail") or "")
+        # Mask BEFORE truncating the bounded display slice: a credential that
+        # straddles the slice boundary would lose its prefix and escape the
+        # value patterns if truncated first. This covers tails stored by older
+        # releases (or any writer that bypassed the capture seam), so the
+        # REST/MCP triage surfaces agree with ``GET /runs/{id}/logs``.
+        log_tail = mask_secret_values_in_text(str(marker.get("sandbox_log_tail") or ""))
         payload_attempt_key = marker.get("attempt_key")
         entries.append(
             {

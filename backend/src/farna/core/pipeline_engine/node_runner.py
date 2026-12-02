@@ -1461,11 +1461,14 @@ async def _read_log_tail_via_provider(
     tokenized URLs (``https://x-access-token:<PAT>@github.com/...``). Every
     consumer persists this value (``sandbox_log_tail`` on the node telemetry /
     retention markers, and inside the no-output error message), so it is
-    masked HERE at the single capture seam with the canonical value masker —
-    the same guarantee the cancel path already applies downstream. Masking at
-    the seam means no caller can forget it; redacting a clean tail (or an
-    already-redacted one) is a no-op, so the existing cancel-path scrub is
-    idempotent.
+    masked HERE at the single capture seam with the canonical value masker,
+    which covers tokenized URLs and the canonical token formats before any
+    consumer persists the tail. It is NOT identical to the cancel path's
+    ``_redact_raw_output``: that remains a BROADER downstream scrub because it
+    also masks bare ``x-access-token:`` / ``token=`` labels this value masker
+    does not match outside a URL. The two passes are idempotent, so masking a
+    clean or already-redacted tail is a no-op and the existing cancel-path
+    scrub remains safe.
     """
     if not isinstance(sandbox_id, str) or not sandbox_id:
         return ""
