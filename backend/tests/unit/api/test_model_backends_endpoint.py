@@ -209,7 +209,7 @@ def test_list_model_backends_masks_nested_default_params_credentials(client: Tes
     assert resp.status_code == 200
     params = resp.json()["items"][0]["default_params"]
     assert sentinel not in json.dumps(params)
-    assert params["temperature"] == 0.2
+    assert params["temperature"] == pytest.approx(0.2)
 
 
 def test_get_model_backend_survives_secrets_backend_construction_failure(client: TestClient) -> None:
@@ -1988,7 +1988,7 @@ def test_update_default_params_merge_removes_a_key_on_explicit_null(client: Test
     params = updates["default_params"]
     assert isinstance(params, dict)
     assert "temperature" not in params
-    assert params["top_p"] == 0.9
+    assert params["top_p"] == pytest.approx(0.9)
 
 
 def test_update_rejects_migrating_a_plain_http_legacy_endpoint_without_opt_in(client: TestClient) -> None:
