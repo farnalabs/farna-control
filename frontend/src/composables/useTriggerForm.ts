@@ -71,6 +71,19 @@ export interface UseTriggerFormOptions {
   reload: () => Promise<void>
 }
 
+/** Parse a JSON string; returns the parsed object or an i18n error key on failure. */
+function parseJsonOrError(
+  value: string,
+  errorKey: string,
+): Record<string, unknown> | string {
+  if (!value) return {}
+  try {
+    return JSON.parse(value) as Record<string, unknown>
+  } catch {
+    return errorKey
+  }
+}
+
 export function useTriggerForm(options: UseTriggerFormOptions) {
   const { t } = useI18n()
   const { track } = useProductAnalytics()
@@ -152,19 +165,6 @@ export function useTriggerForm(options: UseTriggerFormOptions) {
   // ---------------------------------------------------------------------------
   // saveTrigger decomposition — helpers extracted to keep the orchestrator thin
   // ---------------------------------------------------------------------------
-
-  /** Parse a JSON string; returns the parsed object or an i18n error key on failure. */
-  function parseJsonOrError(
-    value: string,
-    errorKey: string,
-  ): Record<string, unknown> | string {
-    if (!value) return {}
-    try {
-      return JSON.parse(value) as Record<string, unknown>
-    } catch {
-      return errorKey
-    }
-  }
 
   /** Validate form fields before save; returns an i18n error key or '' on success. */
   function validateTriggerForm(): string {

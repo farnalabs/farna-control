@@ -473,7 +473,12 @@ class TestMarkRunFailedGuard:
         session.begin = MagicMock(return_value=begin_cm)
         with (
             patch.object(saq_hooks, "_open_factory", return_value=MagicMock(return_value=session)),
-            patch("farna.db.rls.set_rls_org", new_callable=AsyncMock),
+            # Stub the ONE background grant seam rather than ``rls.set_rls_org``:
+            # ``background_session`` imports the grant helpers into
+            # ``farna.db.background``, so patching the rls module no longer
+            # reaches it (and the real helpers would call ``in_transaction`` on
+            # this AsyncMock, leaking an un-awaited coroutine).
+            patch("farna.db.background.apply_background_grant", new_callable=AsyncMock),
         ):
             rowcount = await saq_hooks._mark_run_failed(
                 uuid.uuid4().hex,

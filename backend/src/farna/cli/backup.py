@@ -314,15 +314,14 @@ def _get_backend_dir() -> Path:
 
 def _get_schema_versions() -> list[str]:
     try:
-        from alembic.config import Config
         from alembic.script import ScriptDirectory
 
-        backend_dir = _get_backend_dir()
-        alembic_ini = backend_dir / _ALEMBIC_INI
+        from farna.db.health_checks import build_alembic_config
+
+        alembic_ini = _get_backend_dir() / _ALEMBIC_INI
         if not alembic_ini.exists():
             return ["unknown"]
-        cfg = Config(str(alembic_ini))
-        script = ScriptDirectory.from_config(cfg)
+        script = ScriptDirectory.from_config(build_alembic_config(alembic_ini))
         return sorted(script.get_heads())
     except Exception:
         _log.exception("Failed to read schema versions")
@@ -1759,14 +1758,14 @@ def _known_revisions() -> list[str] | None:
     archive — which is what made the documented recovery impossible.
     """
     try:
-        from alembic.config import Config
         from alembic.script import ScriptDirectory
 
-        backend_dir = _get_backend_dir()
-        alembic_ini = backend_dir / _ALEMBIC_INI
+        from farna.db.health_checks import build_alembic_config
+
+        alembic_ini = _get_backend_dir() / _ALEMBIC_INI
         if not alembic_ini.exists():
             return None
-        script = ScriptDirectory.from_config(Config(str(alembic_ini)))
+        script = ScriptDirectory.from_config(build_alembic_config(alembic_ini))
         return sorted({revision.revision for revision in script.walk_revisions()})
     except Exception:
         _log.exception("Failed to read this installation's migration tree")
@@ -1838,13 +1837,14 @@ def _known_revision_ancestry(head_revision: str) -> set[str] | None:
     the caller must then refuse rather than guess a lineage.
     """
     try:
-        from alembic.config import Config
         from alembic.script import ScriptDirectory
+
+        from farna.db.health_checks import build_alembic_config
 
         alembic_ini = _get_backend_dir() / _ALEMBIC_INI
         if not alembic_ini.exists():
             return None
-        script = ScriptDirectory.from_config(Config(str(alembic_ini)))
+        script = ScriptDirectory.from_config(build_alembic_config(alembic_ini))
         return {revision.revision for revision in script.iterate_revisions(head_revision, "base")}
     except Exception:
         _log.warning("restore_target_ancestry_unreadable head=%s", head_revision)

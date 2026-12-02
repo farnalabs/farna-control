@@ -1,7 +1,7 @@
 # Observability, SLOs and the smoke probe
 
 Scope: **Farnalabs-operated deployments only** - `staging-control.farna.dev` and
-`control.farna.dev`. Modulo itself is self-hosted and air-gap capable. No
+`control.farna.dev`. Farna Control itself is self-hosted and air-gap capable. No
 customer instance phones home, and no telemetry path in this document is active
 unless the operator explicitly configures it. Every default is "off".
 

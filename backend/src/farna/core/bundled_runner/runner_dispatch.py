@@ -45,7 +45,7 @@ import shlex
 import time
 import uuid
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, cast
 
 import jinja2
 
@@ -143,36 +143,34 @@ async def load_environment_profile(
     """Load the pipeline-level bound EnvironmentProfile row (same-org enforced).
 
     FAR-1598: the read is team-BLIND but org-scoped — dispatch is background
-    machinery, so it runs with ``set_rls_execution_context`` (the documented
-    ``db.rls`` seam for executor/cron/dispatch reads). Without that widened
-    context ``rls_team_isolation`` hides a team-owned profile row from this
-    org-only session, the lookup would return ``None`` for a binding that
-    demonstrably exists, and the dispatch would silently resolve the DEFAULT
-    route — precisely the silent fallback the FAR-1598 backstop exists to
-    prevent. A genuinely absent / cross-organisation id still resolves to
-    ``None`` (org scope unchanged), i.e. the historical default route.
+    machinery, so it runs with the background grant (org scope plus
+    ``app.execution_context``), the documented ``db.rls`` seam for
+    executor/cron/dispatch reads. Without that widened context
+    ``rls_team_isolation`` hides a team-owned profile row from this org-only
+    session, the lookup would return ``None`` for a binding that demonstrably
+    exists, and the dispatch would silently resolve the DEFAULT route —
+    precisely the silent fallback the FAR-1598 backstop exists to prevent. A
+    genuinely absent / cross-organisation id still resolves to ``None`` (org
+    scope unchanged), i.e. the historical default route.
 
-    The read runs in its OWN transaction (``session.begin()``): the
-    ``set_rls_*`` helpers require an active transaction, and a bare
-    ``async with session_factory() as session`` leaves none — with every
-    real session factory (the executor's is ``autobegin=False``) the missing
-    ``begin()`` raised ``RuntimeError: set_rls_* requires an active
-    transaction`` on the first dispatch that carried a bound profile id
-    (latent since FAR-1558 made the snapshot carry one; every unit double
-    hid it by reporting ``in_transaction() == True``). This is the same
-    ``async with session_factory() as session, session.begin():`` shape the
-    13 node_runner readers use.
+    The read runs in its OWN transaction, acquired from
+    ``background_session`` (ADR 070 §3) — the ``set_rls_*`` helpers require an
+    active transaction, and a bare ``async with session_factory() as session``
+    leaves none (with every real session factory — the executor's is
+    ``autobegin=False`` — the missing ``begin()`` raised ``RuntimeError:
+    set_rls_* requires an active transaction`` on the first dispatch that
+    carried a bound profile id; latent since FAR-1558 made the snapshot carry
+    one, and every unit double hid it by reporting ``in_transaction() ==
+    True``). Same one-transaction-per-read shape as the 13 node_runner readers.
     """
     from sqlalchemy import select
 
+    from farna.db.background import background_session
     from farna.db.models.environment_profile import EnvironmentProfile
-    from farna.db.rls import set_rls_execution_context, set_rls_org
 
     if session_factory is None or org_id is None or environment_profile_id is None:
         return None
-    async with session_factory() as session, session.begin():
-        await set_rls_org(session, org_id)
-        await set_rls_execution_context(session)
+    async with background_session(org_id, session_factory=cast("Any", session_factory)) as session:
         result = await session.execute(
             select(EnvironmentProfile).where(
                 EnvironmentProfile.id == environment_profile_id,
@@ -212,7 +210,8 @@ async def _pipeline_owner_team_for_dispatch(
       DRIFTED binding against exactly the quantity they enforce, live at
       dispatch time.
 
-    The row is read team-BLIND (``set_rls_execution_context``) because
+    The row is read team-BLIND via the background grant acquired from
+    ``background_session`` (org scope plus ``app.execution_context``) because
     ``rls_team_isolation`` would otherwise hide a team-private pipeline from
     this org-only session and turn a legal same-team binding into a refusal;
     ``include_soft_deleted`` matches the executor's in-flight-run posture
@@ -225,17 +224,15 @@ async def _pipeline_owner_team_for_dispatch(
     """
     from sqlalchemy import select
 
+    from farna.db.background import background_session
     from farna.db.models.pipeline import Pipeline
-    from farna.db.rls import set_rls_execution_context, set_rls_org
     from farna.db.soft_delete import include_soft_deleted
 
     pipeline_uuid = _parse_uuid(pipeline_id)
     if session_factory is None or org_id is None or pipeline_uuid is None:
         return None
     # Own transaction — the ``set_rls_*`` contract (see load_environment_profile).
-    async with session_factory() as session, session.begin():
-        await set_rls_org(session, org_id)
-        await set_rls_execution_context(session)
+    async with background_session(org_id, session_factory=cast("Any", session_factory)) as session:
         result = await session.execute(
             include_soft_deleted(
                 select(Pipeline.owner_team_id).where(

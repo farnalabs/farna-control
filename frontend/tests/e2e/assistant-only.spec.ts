@@ -48,7 +48,7 @@ test.describe('Assistant-only mode at /assistant', { tag: '@smoke' }, () => {
     // The mock login token is not a JWT — swap in one with org_role 'admin'
     // so the admin-role sidebar filter keeps /admin/assistant visible.
     await page.evaluate((token) => {
-      localStorage.setItem('modulo_access_token', token)
+      localStorage.setItem('farna_access_token', token)
     }, adminJwt())
 
     await page.goto('/')

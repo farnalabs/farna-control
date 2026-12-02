@@ -17,7 +17,16 @@ effects, no settings imports.
 
 from __future__ import annotations
 
+import re
 import shlex
+
+#: A resolved commit SHA: 40 hex chars (SHA-1) or 64 (SHA-256 repositories).
+#: ``resolve_movable_ref`` documents that a ``kind="sha"`` value is returned
+#: as-is "caller validates the hex shape", but the runtime caller
+#: (``workspace_input_orchestration._resolve_ref_with_retry``) returns any
+#: ``kind="sha"`` value verbatim when it is not hex-shaped. This builder is the
+#: last gate before the value becomes argv, so it validates the shape itself.
+_COMMIT_SHA_RE = re.compile(r"\A(?:[0-9A-Fa-f]{40}|[0-9A-Fa-f]{64})\Z")
 
 # ---------------------------------------------------------------------------
 # parse_ls_remote
@@ -145,7 +154,17 @@ def build_input_clone_script(*, url: str, dest: str, resolved_sha: str) -> str: 
       matches the resolved SHA; exit non-zero on mismatch.
     * **No credential material** in the script or the URL — credentials are
       supplied by a separate provisioning mechanism.
+    * *resolved_sha* must be a commit SHA (40 or 64 hex chars). ``shlex.quote``
+      keeps the value from being parsed as shell syntax, but it does NOT stop
+      ``git checkout`` from parsing a ``-``-prefixed value as an OPTION
+      (``resolved_sha="-Bmain"`` would render ``git ... checkout -Bmain``), so
+      a non-SHA value is refused here. This is the runtime sink for
+      ``workspace_inputs[].ref`` ``kind="sha"`` values, which reach the builder
+      unvalidated.
     """
+    if not _COMMIT_SHA_RE.match(resolved_sha):
+        msg = f"resolved_sha {resolved_sha!r} is not a commit SHA (40 or 64 hex characters) — refusing to build a clone script where git would parse the value as an option or a ref instead of a pinned commit"
+        raise ValueError(msg)
     quoted_url = shlex.quote(url)
     quoted_dest = shlex.quote(dest)
     quoted_sha = shlex.quote(resolved_sha)

@@ -58,10 +58,12 @@ from farna.settings import get_settings
 
 _log = logging.getLogger(__name__)
 
-# RLS set_config helper — same contract as pipeline_execution's sweep: the org
-# enumeration runs in system context (organisations is the root table), then
-# every per-org statement runs inside set_config('app.organisation_id', ...).
-_SQL_SET_ORG_ID = "SELECT set_config('app.organisation_id', :val, true)"
+# RLS scoping for the per-org sweep statements is ``db.rls.set_rls_org`` — the
+# ONE definition of the org scope, widened to accept the raw
+# ``AsyncConnection`` the sweeps hold. The literal ``set_config`` this module
+# used to restate lived beside the identical one in ``core.pipeline_execution``.
+# The org enumeration above it runs in system context (``organisations`` is the
+# root table), then every per-org statement runs inside the org scope.
 
 # FAR-1999: statuses that hold a TRIGGER concurrency slot regardless of age.
 # FAR-2705: imported from the run-lifecycle single source of truth — the active
@@ -655,9 +657,10 @@ async def _org_lock_bounded_conn(
     """
     async with async_engine.connect() as conn, conn.begin():
         from farna.db.crud.row_lock import set_mutation_row_lock_timeout
+        from farna.db.rls import set_rls_org
 
         await set_mutation_row_lock_timeout(conn)
-        await conn.execute(text(_SQL_SET_ORG_ID), {"val": str(org_id)})
+        await set_rls_org(conn, org_id)
         yield conn
 
 
