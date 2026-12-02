@@ -3157,3 +3157,94 @@ def test_frontend_lint_runs_the_frontend_ratchet_guards() -> None:
         elif guard_index < install_index:
             violations.append("  frontend-lint: the ratchet guard step runs before the dependency install")
     assert not violations, "ci.yml no longer runs the frontend ratchet guards on every frontend PR:\n" + "\n".join(violations)
+
+
+# --- The backend architecture suite runs on every backend PR ----------------
+#
+# 11 of the last 14 merge-train runs failed, and two classes dominated:
+# `Validation: backend non-unit suites` (this suite) and the coverage gate. A
+# violation discovered only at train time fails a 40-70 minute composed batch
+# and lands nothing, even though the suite is fully deterministic (~13 min with
+# -n 4). So it also runs per PR. The train keeps its own run on the composed
+# tree as the final proof; this pin is about the PR gate existing at all.
+
+
+def test_backend_architecture_suite_runs_on_every_backend_pr() -> None:
+    """`backend-architecture` must run `tests/architecture/` on a backend PR.
+
+    A pure architecture failure (e.g. a new file carrying the retired product
+    name, caught by ``test_brand_consistency``) used to surface only when the
+    train validated the composed batch, costing the whole cycle. The suite is
+    deterministic, so a PR-tier result is as trustworthy as the train's for the
+    source-scan checks. The job must stay gated on a BACKEND change (a
+    frontend/docs-only PR has nothing for the scan to prove) and on the
+    current-head gate (a superseded run must not start it).
+    """
+    jobs = _load_yaml(CI_YML).get("jobs") or {}
+    job = jobs.get("backend-architecture")
+    assert isinstance(job, dict), "ci.yml: `backend-architecture` job missing - the architecture suite is back to merge-train-only and every violation costs a full batch cycle"
+    violations: list[str] = []
+
+    if job.get("name") != "Test (Backend) architecture":
+        violations.append(f"  name must be 'Test (Backend) architecture' (got {job.get('name')!r})")
+
+    needs = job.get("needs") or []
+    if "current-head-gate" not in needs:
+        violations.append("  needs: must include `current-head-gate` - a superseded run must not start the suite")
+    if "changes" not in needs:
+        violations.append("  needs: must include `changes` - the backend path gate is read from it")
+
+    condition = str(job.get("if") or "")
+    if "needs.current-head-gate.outputs.current == 'true'" not in condition:
+        violations.append(f"  `if:` must require the current-head gate (`if:` = {condition!r})")
+    if "needs.changes.outputs.backend == 'true'" not in condition:
+        violations.append(f"  `if:` must require a backend change (`if:` = {condition!r})")
+    if "frontend" in condition:
+        violations.append(f"  `if:` must not gate on the frontend output (`if:` = {condition!r})")
+
+    if job.get("runs-on") != "ubicloud-standard-2":
+        violations.append(f"  runs-on must be `ubicloud-standard-2` (got {job.get('runs-on')!r})")
+    if job.get("timeout-minutes") != 25:
+        violations.append(f"  timeout-minutes must be 25 (got {job.get('timeout-minutes')!r})")
+
+    permissions = job.get("permissions") or {}
+    if str(permissions.get("contents", "")) != "read":
+        violations.append("  permissions must grant `contents: read`")
+
+    steps = [step for step in (job.get("steps") or []) if isinstance(step, dict)]
+    checkouts = [step for step in steps if str(step.get("uses") or "").startswith("actions/checkout@")]
+    if len(checkouts) != 1:
+        violations.append(f"  expected exactly one actions/checkout step, found {len(checkouts)}")
+    elif (checkouts[0].get("with") or {}).get("persist-credentials") is not False:
+        violations.append("  actions/checkout must set `persist-credentials: false`")
+
+    setup_uv = [step for step in steps if str(step.get("uses") or "").startswith("astral-sh/setup-uv@")]
+    if len(setup_uv) != 1:
+        violations.append(f"  expected exactly one astral-sh/setup-uv step, found {len(setup_uv)}")
+    elif str((setup_uv[0].get("with") or {}).get("python-version")) != "3.12":
+        violations.append("  astral-sh/setup-uv must pin `python-version: 3.12`, like backend-affected-tests")
+
+    sync_steps = [step for step in steps if "uv_sync_with_retry.sh" in str(step.get("run") or "")]
+    if len(sync_steps) != 1:
+        violations.append(f"  expected exactly one backend venv sync step (uv_sync_with_retry.sh), found {len(sync_steps)}")
+    elif str(sync_steps[0].get("working-directory")) != "backend":
+        violations.append("  the venv sync must run with `working-directory: backend`")
+    elif "--frozen" not in str(sync_steps[0].get("run") or ""):
+        violations.append("  the venv sync must pass `--frozen`, like backend-affected-tests")
+
+    suite_steps = [step for step in steps if "pytest tests/architecture/" in str(step.get("run") or "")]
+    if len(suite_steps) != 1:
+        violations.append(f"  expected exactly one step invoking `pytest tests/architecture/`, found {len(suite_steps)}")
+    else:
+        step = suite_steps[0]
+        run = str(step.get("run") or "")
+        if str(step.get("working-directory")) != "backend":
+            violations.append("  the suite must run with `working-directory: backend`")
+        if "uv run --no-build --no-sync" not in run:
+            violations.append("  the suite must run via `uv run --no-build --no-sync` against the synced venv")
+        if "-n 4" not in run:
+            violations.append("  the suite must run with `-n 4`")
+        if "--timeout=300" not in run:
+            violations.append("  the suite must carry `--timeout=300`")
+
+    assert not violations, "ci.yml no longer runs the backend architecture suite on every backend PR:\n" + "\n".join(violations)
