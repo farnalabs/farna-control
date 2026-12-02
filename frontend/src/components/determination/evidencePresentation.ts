@@ -74,7 +74,7 @@ const SECRET_ASSIGNMENT_NAMES: readonly string[] = [
 ]
 
 const SECRET_ASSIGNMENT = new RegExp(
-  `(?:${SECRET_ASSIGNMENT_NAMES.join('|')})\\s*[:=]\\s*\\S+`,
+  String.raw`(?:${SECRET_ASSIGNMENT_NAMES.join('|')})\s*[:=]\s*\S+`,
   'i',
 )
 
