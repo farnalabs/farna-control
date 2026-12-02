@@ -2269,6 +2269,46 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/activity-reports": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Activity Report
+         * @description Return a provenance-graded activity report for the requested period.
+         */
+        get: operations["get_activity_report_api_v1_activity_reports_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/activity-reports/schedules": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Create Activity Report Schedule
+         * @description Schedule the same report generator used by the on-demand view.
+         */
+        post: operations["create_activity_report_schedule_api_v1_activity_reports_schedules_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/dashboard/summary": {
         parameters: {
             query?: never;
@@ -11614,6 +11654,39 @@ export interface components {
             skipped: boolean;
             /** Progress Pct */
             progress_pct: number;
+        };
+        /** ActivityReportScheduleRequest */
+        ActivityReportScheduleRequest: {
+            /** Name */
+            name: string;
+            /** Cron Expression */
+            cron_expression: string;
+            /** Start */
+            start?: string | null;
+            /** End */
+            end?: string | null;
+            /**
+             * Format
+             * @default json
+             */
+            format: string;
+            /** Recipients */
+            recipients: string[];
+        };
+        /** ActivityReportScheduleResponse */
+        ActivityReportScheduleResponse: {
+            /** Id */
+            id: string;
+            /** Name */
+            name: string;
+            /** Report Type */
+            report_type: string;
+            /** Cron Expression */
+            cron_expression: string;
+            /** Next Send At */
+            next_send_at: string | null;
+            /** Active */
+            active: boolean;
         };
         /** AddMemberRequest */
         AddMemberRequest: {
@@ -29587,6 +29660,75 @@ export interface operations {
                 };
                 content: {
                     "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProblemDetail"];
+                };
+            };
+        };
+    };
+    get_activity_report_api_v1_activity_reports_get: {
+        parameters: {
+            query?: {
+                date_from?: string | null;
+                date_to?: string | null;
+                format?: string;
+                _fresh?: boolean;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProblemDetail"];
+                };
+            };
+        };
+    };
+    create_activity_report_schedule_api_v1_activity_reports_schedules_post: {
+        parameters: {
+            query?: {
+                _fresh?: boolean;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ActivityReportScheduleRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ActivityReportScheduleResponse"];
                 };
             };
             /** @description Validation Error */
