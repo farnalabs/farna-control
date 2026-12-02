@@ -27,6 +27,18 @@ stored backend. A stored environment profile on a substrate the mode rejects is
 likewise not deleted or invalidated — it is omitted from those listings while
 the mode is on and reappears when it is off.
 
+Execution-time refusal (FAR-2978). Retaining a record is not the same as
+permitting its use. While the mode is on, resolving a stored instance refuses it
+BEFORE use when its capability is not in-perimeter: ``ConnectorHub.get`` refuses
+a connector whose type is not in ``AIR_GAP_CAPABLE_CONNECTOR_TYPES``, and
+``ModelBackendHub.get`` / ``get_with_rotation`` refuse a backend (including a
+fallback they would return) whose provider is not in
+``AIR_GAP_CAPABLE_MODEL_PROVIDERS``. The record itself stays visible and
+undeleted; only its use is blocked, and turning the mode off restores use
+without recreating anything. The two predicates and refusal messages below are
+the single shared policy both hubs call, so the message and the membership test
+cannot drift apart.
+
 ``GET /api/v1/admin/air-gap/readiness`` reports the same curated registry per
 category (what the instance CAN offer in-perimeter, never what is configured).
 """
@@ -237,6 +249,53 @@ AIR_GAP_KNOWN_GAPS: dict[str, str] = {
         "not a connector type, so it sits outside this connector catalogue."
     ),
 }
+
+
+def connector_type_is_air_gap_capable(value: object) -> bool:
+    """Return True when a connector type is in the curated in-perimeter set.
+
+    Connector implementations expose :class:`ConnectorType`; accepting the
+    enum's canonical ``.value`` here avoids comparing a string representation
+    such as ``"ConnectorType.GITHUB"`` with the registry's ids.
+    """
+    try:
+        from farna.connectors.base import ConnectorType
+
+        if isinstance(value, ConnectorType):
+            value = value.value
+        return str(value).strip().lower() in AIR_GAP_CAPABLE_CONNECTOR_TYPES
+    except (TypeError, ValueError):
+        return False
+
+
+def model_provider_is_air_gap_capable(value: object) -> bool:
+    """Return True when a model provider is in the curated in-perimeter set."""
+    try:
+        return str(value).strip().lower() in AIR_GAP_CAPABLE_MODEL_PROVIDERS
+    except (TypeError, ValueError):
+        return False
+
+
+def connector_air_gap_refusal_message(connector_name: str, connector_type: object) -> str:
+    """Return the refusal message for a connector that cannot run in air-gap mode.
+
+    Pure message construction (no mode check): the callers decide whether to
+    refuse and raise it as a typed error. The message names the connector and
+    the remediation.
+    """
+    canonical = getattr(connector_type, "value", str(connector_type)).strip().lower()
+    return f"Air-gap mode is enabled, but connector '{connector_name}' uses connector type '{canonical}', which is not air-gap capable: it operates outside the network perimeter. Bind the node to an in-perimeter connector type, or turn air-gap mode off."
+
+
+def model_backend_air_gap_refusal_message(backend_name: str, provider: object) -> str:
+    """Return the refusal message for a model backend that cannot run in air-gap mode.
+
+    Pure message construction (no mode check): the callers decide whether to
+    refuse and raise it as a typed error. The message names the backend and the
+    remediation.
+    """
+    canonical = str(provider).strip().lower()
+    return f"Air-gap mode is enabled, but model backend '{backend_name}' uses model provider '{canonical}', which is not air-gap capable: it calls a vendor-hosted endpoint outside the network perimeter. Bind the agent to an in-perimeter model backend, or turn air-gap mode off."
 
 
 def is_air_gap_mode_enabled() -> bool:
