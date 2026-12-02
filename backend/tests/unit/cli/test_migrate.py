@@ -5,7 +5,7 @@ import json
 import uuid
 from pathlib import Path
 from types import SimpleNamespace
-from typing import ClassVar
+from typing import ClassVar, Self
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -31,17 +31,39 @@ from farna.cli.migrate import (
 from tests.unit.cli.conftest import MockModel
 
 
+class _NoOpTransaction:
+    """The transaction ``background_session`` enters on the caller's session.
+
+    The export/import commands now acquire their session from
+    ``farna.db.background.background_session`` (ADR 070 §3), which does
+    ``async with factory() as session, session.begin():``. The double models
+    that boundary the way a real ``AsyncSession`` does — entering and leaving a
+    clean body both succeed — WITHOUT being an ``AsyncMock`` member (a
+    coroutine returned from ``session.begin()`` is not an async context
+    manager, and the repo's never-awaited-coroutine filter rejects it).
+    """
+
+    async def __aenter__(self) -> Self:
+        return self
+
+    async def __aexit__(self, *exc_info: object) -> bool:
+        return False
+
+
 def _rls_aware_session() -> AsyncMock:
     """An AsyncMock session whose RLS-context members are synchronous.
 
-    ``_verify_admin_access`` now calls ``set_rls_org``, which reads
-    ``in_transaction``, ``get_bind`` and ``info`` synchronously. Typing them as
-    AsyncMock would return never-awaited coroutines (the repo's error filter
-    rejects those), so mirror the real ``AsyncSession`` contract here.
+    ``_verify_admin_access`` calls ``set_rls_org``, and ``background_session``
+    calls ``begin``/``set_rls_org``/``set_rls_execution_context``, all of which
+    read ``in_transaction``, ``get_bind``, ``begin`` and ``info``
+    synchronously. Typing them as AsyncMock would return never-awaited
+    coroutines (the repo's error filter rejects those), so mirror the real
+    ``AsyncSession`` contract here.
     """
     session = AsyncMock()
     session.in_transaction = MagicMock(return_value=True)
     session.get_bind = MagicMock(return_value=SimpleNamespace(dialect=SimpleNamespace(name="sqlite")))
+    session.begin = MagicMock(return_value=_NoOpTransaction())
     session.info = {}
     return session
 

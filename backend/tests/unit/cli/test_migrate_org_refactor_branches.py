@@ -7,6 +7,7 @@ row, and a table with no name-conflict field.
 """
 
 import uuid
+from types import SimpleNamespace
 from typing import Any, Self
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -42,16 +43,36 @@ class _NestedTx:
         return False
 
 
+class _OuterTx:
+    """The transaction ``background_session`` enters on the caller's session."""
+
+    async def __aenter__(self) -> Self:
+        return self
+
+    async def __aexit__(self, *exc_info: object) -> bool:
+        return False
+
+
 class _FakeSession:
     def __init__(self, results: list[_ScalarResult] | None = None) -> None:
         self._queue = list(results or [])
         self.added: list[Any] = []
         self.flushed = 0
+        self.info: dict[str, Any] = {}
+
+    def begin(self) -> _OuterTx:
+        return _OuterTx()
+
+    def in_transaction(self) -> bool:
+        return True
+
+    def get_bind(self) -> Any:
+        return SimpleNamespace(dialect=SimpleNamespace(name="sqlite"))
 
     def begin_nested(self) -> _NestedTx:
         return _NestedTx()
 
-    async def execute(self, stmt: object) -> _ScalarResult:
+    async def execute(self, stmt: object, _params: object | None = None) -> _ScalarResult:
         if not self._queue:
             return _ScalarResult()
         return self._queue.pop(0)

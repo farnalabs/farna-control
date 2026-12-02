@@ -14,11 +14,11 @@ import logging
 import uuid
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
-from typing import Any
+from typing import Any, cast
 
 from sqlalchemy import event, text
 from sqlalchemy.exc import InvalidRequestError
-from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
+from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine, AsyncSession
 from sqlalchemy.orm import ORMExecuteState
 from sqlalchemy.orm import Session as SASession
 
@@ -225,7 +225,25 @@ async def _ensure_active_transaction(session: AsyncSession) -> str:
     return bind.dialect.name
 
 
-async def set_rls_org(session: AsyncSession, org_id: uuid.UUID | None) -> None:
+async def _set_org_scope(target: AsyncSession | AsyncConnection, org_id: uuid.UUID | str) -> None:
+    """Issue the ONE ``app.organisation_id`` write on *target*.
+
+    ``set_config(name, value, is_local=true)`` is equivalent to SET LOCAL and
+    supports parameterised queries (bare SET LOCAL does not accept ``$1``
+    placeholders), so the scope dies at COMMIT/ROLLBACK by construction.
+
+    Private on purpose: this is the single STATEMENT the org scope is defined
+    by, and every public entry point below composes it rather than restating
+    the SQL. ``db.background`` and this module are the only modules allowed to
+    carry the literal (``tests/architecture/test_background_grants.py``).
+    """
+    await target.execute(
+        text("SELECT set_config('app.organisation_id', :oid, true)"),
+        {"oid": str(org_id)},
+    )
+
+
+async def set_rls_org(session: AsyncSession | AsyncConnection, org_id: uuid.UUID | str | None) -> None:
     """Activate RLS / tenant scoping for *org_id* within the current transaction.
 
     Requires an active transaction — raises RuntimeError otherwise so callers
@@ -237,21 +255,41 @@ async def set_rls_org(session: AsyncSession, org_id: uuid.UUID | None) -> None:
     Postgres: calls ``SELECT set_config('app.organisation_id', :oid, true)``.
     Generic backend (SQLite, test-only): stores *org_id* in ``session.info``
     for the ``do_orm_execute`` tenant-filter listener to pick up.
+
+    Accepts a raw ``AsyncConnection`` as well as an ``AsyncSession``: the
+    dispatch and sweep writers in ``core.pipeline_execution`` and
+    ``core.run_admission`` drive their per-org transaction off
+    ``engine.connect()``, not a session, and a real ``AsyncConnection`` has no
+    ``get_bind()`` and no ``session.info``. This is the same widening
+    ``db.crud.row_lock.set_mutation_row_lock_timeout`` took (FAR-1592), and it
+    is why those modules no longer restate the org-scope SQL themselves: the
+    statement is issued unchanged, `is_local => true` scopes it to the
+    connection's transaction (autobegin opens it when the scope is the first
+    statement), and the in-process tripwire markers are session-only by design
+    because raw SQL never reaches the ORM ``do_orm_execute`` listener.
+
+    The session/connection discriminator is ``get_bind`` (a METHOD, so
+    ``AsyncConnection`` does not proxy it — the same seam ``row_lock`` uses).
+    It is deliberately not an ``isinstance`` check on ``AsyncSession``: the
+    unit suites drive these helpers with lightweight session/connection
+    doubles, and the "has no ``get_bind``" shape is exactly the pre-existing
+    contract of the session branch below.
     """
     if org_id is None:
         return
 
-    dialect = await _ensure_active_transaction(session)
+    if not hasattr(session, "get_bind"):
+        await _set_org_scope(session, org_id)
+        return
+
+    session_obj = cast(AsyncSession, session)
+
+    dialect = await _ensure_active_transaction(session_obj)
 
     if dialect == "postgresql":
-        # set_config(name, value, is_local=true) is equivalent to SET LOCAL and
-        # supports parameterised queries; bare SET LOCAL does not accept $1 placeholders.
-        await session.execute(
-            text("SELECT set_config('app.organisation_id', :oid, true)"),
-            {"oid": str(org_id)},
-        )
+        await _set_org_scope(session_obj, org_id)
     else:
-        session.info[_TENANT_KEY] = org_id
+        session_obj.info[_TENANT_KEY] = org_id
 
 
 def _record_context_marker(session: AsyncSession, key: str, value: object) -> None:

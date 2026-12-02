@@ -1462,14 +1462,21 @@ class PipelineExecutor(_HitlMixin, _StreamingMixin, _RunExecuteMixin, _FinalizeM
         Failure-isolated (FAR-1175): any read error degrades to ``None`` so a
         transient DB failure can never seed a PIN of ``None`` — the caller then
         falls back to the pinned default. Cancellation still propagates.
+
+        The session MUST come from ``background_session`` (ADR 070 §3): the
+        pipeline row is team-scoped, so an org-only session reads ZERO rows once
+        Phase 1B flips the family predicate. That failure is silent by
+        construction — ``get_pipeline`` returns ``None``, this helper returns
+        ``None``, and the run pins the SNAPSHOT-DEFAULT autonomy level instead
+        of the live one: a wrong control value with no error anywhere. The
+        grant is what makes the read load-bearing (pinned by
+        ``tests/integration/test_read_live_earned_for_pin_grant.py``).
         """
         try:
+            from farna.db.background import background_session
             from farna.db.crud.pipeline import get_pipeline
 
-            async with self._session_factory() as session, session.begin():
-                from farna.db.rls import set_rls_org
-
-                await set_rls_org(session, org_id)
+            async with background_session(org_id, session_factory=self._session_factory) as session:
                 pipeline = await get_pipeline(session, pipeline_id, organisation_id=org_id)
                 if pipeline is not None:
                     earned = getattr(pipeline, "earned_autonomy_level", None)

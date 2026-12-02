@@ -190,7 +190,7 @@ class TestCollectOrgExport:
             "runs",
             "audit_events",
             "library_primitives",
-            # Library-cluster sections added by FAR-1758 item 6 — the archive
+            # Library-cluster sections added by FAR-1758 item 6 â€” the archive
             # claims to bundle ALL org-owned data, so each must be present.
             "composite_templates",
             "primitive_ratings",
@@ -229,12 +229,12 @@ class TestCollectOrgExportInSnapshot:
         session = _FakeSnapshotSession(org)
         export = {"organisation": [], "exported_at": "2026-01-01"}
         sessionmaker = MagicMock(return_value=MagicMock(return_value=session))
-        set_rls = AsyncMock()
+        grant = AsyncMock()
         collect = AsyncMock(return_value=export)
 
         with (
             patch.object(org_deletion, "async_sessionmaker", sessionmaker),
-            patch.object(org_deletion, "set_rls_org", set_rls),
+            patch.object(org_deletion, "apply_background_grant", grant),
             patch.object(org_deletion, "_collect_org_export", collect),
         ):
             assert await org_deletion._collect_org_export_in_snapshot(_ORG_ID, engine=engine) == export
@@ -243,7 +243,10 @@ class TestCollectOrgExportInSnapshot:
         assert len(conn.executed) == 1
         assert "SET TRANSACTION READ ONLY" in str(conn.executed[0])
         assert sessionmaker.call_args.kwargs["bind"] is conn
-        set_rls.assert_awaited_once_with(session, _ORG_ID)
+        # The WHOLE grant (org + execution context), not the org alone: the
+        # snapshot must see the same team-owned rows the org owns, or the
+        # archive silently loses them once Phase 1B flips the family predicate.
+        grant.assert_awaited_once_with(session, _ORG_ID)
         collect.assert_awaited_once_with(session, org)
         assert engine.connect_count == 1
 
@@ -258,7 +261,7 @@ class TestCollectOrgExportInSnapshot:
 
         with (
             patch.object(org_deletion, "async_sessionmaker", _snapshot_sessionmaker(session)),
-            patch.object(org_deletion, "set_rls_org", AsyncMock()),
+            patch.object(org_deletion, "apply_background_grant", AsyncMock()),
             patch.object(org_deletion, "_collect_org_export", AsyncMock(return_value=export)),
         ):
             assert await org_deletion._collect_org_export_in_snapshot(_ORG_ID, engine=engine) == export
@@ -278,7 +281,7 @@ class TestCollectOrgExportInSnapshot:
         with (
             patch.object(org_deletion, "get_shared_engine", shared_engine),
             patch.object(org_deletion, "async_sessionmaker", _snapshot_sessionmaker(session)),
-            patch.object(org_deletion, "set_rls_org", AsyncMock()),
+            patch.object(org_deletion, "apply_background_grant", AsyncMock()),
             patch.object(org_deletion, "_collect_org_export", AsyncMock(return_value=export)),
         ):
             assert await org_deletion._collect_org_export_in_snapshot(_ORG_ID) == export
@@ -295,7 +298,7 @@ class TestCollectOrgExportInSnapshot:
 
         with (
             patch.object(org_deletion, "async_sessionmaker", _snapshot_sessionmaker(session)),
-            patch.object(org_deletion, "set_rls_org", AsyncMock()),
+            patch.object(org_deletion, "apply_background_grant", AsyncMock()),
             patch.object(org_deletion, "_collect_org_export", collect),
             pytest.raises(ValueError, match="not found"),
         ):
@@ -675,7 +678,7 @@ class TestBatchDeleteLanggraphCheckpoints:
 
         A thread found by BOTH the run-expired select and a stale select must stay
         run-expired (whole-thread purge), not be downgraded to stale-only by the
-        second sighting — so the thread is deleted by the whole-thread template
+        second sighting â€” so the thread is deleted by the whole-thread template
         even though a stale select also returned it.
         """
         session = _FakeSweepSession(

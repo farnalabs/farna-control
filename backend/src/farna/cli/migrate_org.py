@@ -21,6 +21,7 @@ from typing import Any, Literal
 from sqlalchemy import select
 from tqdm import tqdm
 
+from farna.db.background import background_session
 from farna.db.models import (
     Account,
     Agent,
@@ -250,7 +251,16 @@ async def _do_export(org_id: uuid.UUID, _output: Path) -> dict[str, Any]:
     }
 
     try:
-        async with AsyncSessionLocal() as session:
+        # ADR 070 §3: the ONE way for background code to obtain a session.
+        # This lane previously opened the process factory with NO org scope at
+        # all, so under RLS it read zero rows (or, on a fail-open policy,
+        # everything); it also reads six team-scoped models (agents, pipelines,
+        # runs, connector_instances, model_backends, library_primitives), so an
+        # org-only session would omit every team-owned row once Phase 1B flips
+        # the family predicate. The factory is passed explicitly so this module
+        # keeps its single test seam, and the manager's transaction (commit on a
+        # clean exit, rollback on a raise) replaces the bare ``factory()`` block.
+        async with background_session(org_id, session_factory=AsyncSessionLocal) as session:
             org = await _export_organisation(session, org_id)
             bundle["organisation"] = org
             bundle["__meta__"]["org_name"] = org.get("name", "")
@@ -492,8 +502,15 @@ async def _do_import(
     id_map: dict[str, str] = {}
 
     try:
-        async with AsyncSessionLocal() as session:
+        # ADR 070 §3: same acquisition as the export above — org scope plus the
+        # execution-context arm, so the per-row "does this already exist" probes
+        # see (and cannot duplicate) the org's team-owned rows, and the writes
+        # are admitted by the team-scoped policies.
+        async with background_session(org_id, session_factory=AsyncSessionLocal) as session:
             await _import_tables(session, bundle, org_id, strategy, counts, id_map)
+            # ``background_session`` commits this transaction on a clean exit;
+            # the explicit commit keeps the durable write here, where the counts
+            # it reports are final.
             await session.commit()
     except asyncio.CancelledError:
         raise
