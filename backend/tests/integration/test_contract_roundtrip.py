@@ -401,6 +401,14 @@ CONTRACT_SAMPLED_ROUTES: tuple[dict[str, str], ...] = (
         "operation_id": "download_registry_primitive_endpoint_api_v1_registry_primitives__slug__download_post",
     },
     {
+        # FAR-2934 changed webhook intake validation and payload normalisation.
+        # A live delivery needs a seeded trigger and signed payload, so pin its
+        # accepted response shape deterministically.
+        "path": "/api/v1/triggers/{trigger_id}/webhook",
+        "method": "post",
+        "operation_id": "receive_webhook_api_v1_triggers__trigger_id__webhook_post",
+    },
+    {
         # FAR-2960 added the tracker event intake route. A live call needs a
         # seeded trigger with a provider secret and a signed body, so the wire
         # shape is pinned deterministically against ``TrackerIntakeResponse``.
@@ -586,6 +594,10 @@ SAMPLE_PAYLOADS: dict[str, Any] = {
         "event_id": "00000000-0000-0000-0000-000000000010",
         "run_id": None,
         "status": "test_event_created",
+    },
+    "/api/v1/triggers/{trigger_id}/webhook": {
+        "run_id": "00000000-0000-0000-0000-000000000010",
+        "status": "accepted",
     },
     "/api/v1/libraries/{primitive_id}/create-pipeline": {
         "id": "00000000-0000-0000-0000-000000000010",

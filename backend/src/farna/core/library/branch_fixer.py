@@ -39,6 +39,7 @@ from typing import Any
 
 #: Author recorded on every library primitive this module ships.
 AUTHOR = "Farna Control"
+AGENT_NAME = "Branch Fixer"
 
 # ---------------------------------------------------------------------------
 # push_mode: the validated privilege switch
@@ -185,7 +186,7 @@ _FAILURE_PATTERNS: tuple[tuple[FailureClass, re.Pattern[str]], ...] = (
     (FailureClass.INTEGRATION_TEST, re.compile(r"\b(?:integration|e2e|end[- ]to[- ]end|bdd|playwright)\b", re.IGNORECASE)),
     (FailureClass.FORMATTING, re.compile(r"\b(?:format|formatter|formatting|ruff format|prettier|black|gofmt)\b", re.IGNORECASE)),
     (FailureClass.LINT, re.compile(r"\b(?:lint|linter|eslint|ruff check|flake8|pylint)\b", re.IGNORECASE)),
-    (FailureClass.TYPE, re.compile(r"\b(?:mypy|type[- ]?check|typecheck|vue-tsc|tsc)\b", re.IGNORECASE)),
+    (FailureClass.TYPE, re.compile(r"\b(?:mypy|type[- ]?check|vue-tsc|tsc)\b", re.IGNORECASE)),
     (FailureClass.UNIT_TEST, re.compile(r"\b(?:unit test|unit tests|pytest|vitest|test suite|tests? failed)\b", re.IGNORECASE)),
     (FailureClass.BUILD, re.compile(r"\b(?:build|compile|compilation|bundl\w*)\b", re.IGNORECASE)),
 )
@@ -690,7 +691,7 @@ _FAILURE_CLASSIFIER_AGENT: dict[str, Any] = {
 }
 
 _FIXER_AGENT: dict[str, Any] = {
-    "name": "Branch Fixer",
+    "name": AGENT_NAME,
     "description": "Diagnoses the CI failure on the branch under review and applies the smallest correct fix, without editing tests or widening scope.",
     "prompt_template": (
         "You are the Branch Fixer fixing a failing pull request.\n\n"
@@ -812,7 +813,7 @@ def _pipeline_nodes() -> list[dict[str, Any]]:
             "id": NODE_FIXER,
             "node_type": "agent",
             "agent_index": 1,
-            "label": "Branch Fixer",
+            "label": AGENT_NAME,
             "position": {"x": 550, "y": 200},
             "output_schema_json": FIXER_RESULT_SCHEMA,
         },
@@ -895,7 +896,7 @@ def _pipeline_edges() -> list[dict[str, Any]]:
 
 
 BRANCH_FIXER_PIPELINE: dict[str, Any] = {
-    "name": "Branch Fixer",
+    "name": AGENT_NAME,
     "description": (
         "Fix a failing pull request, or escalate with the reason it stopped. Guards are first-class nodes: an attempt budget "
         "keyed by failure class, a no-test-edits guard, and a footprint check. push_mode routes the write: same_branch commits "
