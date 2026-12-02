@@ -514,6 +514,8 @@ RULES: tuple[Rule, ...] = (
 
 #: Replacement written over a secret found in an evidence file.
 REDACTED = "[REDACTED]"
+CREDENTIAL_PRESENTED = "credential presented"
+NO_CREDENTIAL = "no credential"
 
 #: Environment variable the `scrub` subcommand reads the secret from.
 SECRET_ENV_VAR = "FUZZ_JWT"
@@ -540,7 +542,7 @@ class Finding:
     detail: str | None = None
 
     def describe(self) -> str:
-        credential = "credential presented" if self.credential_sent else "no credential"
+        credential = CREDENTIAL_PRESENTED if self.credential_sent else NO_CREDENTIAL
         described = f"{self.status_code}  {self.operation}  ({credential}) x{self.count}"
         return f"{described}  - {self.detail}" if self.detail else described
 
@@ -556,7 +558,7 @@ class AllowanceHit:
     count: int = 1
 
     def describe(self) -> str:
-        credential = "credential presented" if self.credential_sent else "no credential"
+        credential = CREDENTIAL_PRESENTED if self.credential_sent else NO_CREDENTIAL
         return f"{self.status_code}  {self.operation}  ({credential}) x{self.count}  - {self.reason}"
 
 
@@ -611,7 +613,7 @@ class ShareAllowance:
         return self.matched * 100 > self.cap_percent * self.total
 
     def describe(self) -> str:
-        credential = "credential presented" if self.credential_sent else "no credential"
+        credential = CREDENTIAL_PRESENTED if self.credential_sent else NO_CREDENTIAL
         codes = "/".join(str(code) for code in sorted(self.status_codes))
         outcome = f"ABOVE the {self.cap_percent}% cap" if self.exceeds_cap() else f"within the {self.cap_percent}% cap"
         return f"{codes}  {PASS_WIDE_LABEL}  ({credential}): {self.matched} of {self.total} recorded responses ({self.share_percent():.2f}%) - {outcome}"
