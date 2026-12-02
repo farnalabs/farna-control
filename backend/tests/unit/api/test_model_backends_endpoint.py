@@ -1857,6 +1857,7 @@ def test_update_preserves_stored_default_params_behind_a_masked_echo(client: Tes
     backend.default_params = {"headers": {"Authorization": f"Bearer {stored_secret}"}}
     stub = _secrets_with({"api_key": "sk-old"})
     captured: dict[str, object] = {}
+    audit = AsyncMock(return_value=MagicMock())
 
     async def fake_update(session: object, backend_id: object, updates: dict[str, object]) -> MagicMock:
         captured["updates"] = updates
@@ -1868,6 +1869,7 @@ def test_update_preserves_stored_default_params_behind_a_masked_echo(client: Tes
         patch("farna.api.routes.model_backends.set_rls_org"),
         patch("farna.api.routes.model_backends.set_rls_user_context"),
         patch("farna.api.routes.model_backends.create_secrets_backend", return_value=stub),
+        patch("farna.core.audit_logger.append_audit_event", new=audit),
     ):
         resp = client.patch(
             f"/api/v1/model-backends/{_BACKEND_ID}",
@@ -1886,6 +1888,14 @@ def test_update_preserves_stored_default_params_behind_a_masked_echo(client: Tes
     assert isinstance(params, dict)
     assert params["headers"]["Authorization"] == f"Bearer {stored_secret}"
     assert params["temperature"] == 0.5
+    # The merged stored credential must never be written into the audit payload.
+    updated = [c.kwargs for c in audit.await_args_list if c.kwargs["event_type"] == "model_backend.updated"]
+    assert updated, "the edit must emit a model_backend.updated audit event"
+    payload = updated[0]["payload_json"]
+    assert stored_secret not in json.dumps(payload)
+    audited_params = payload["changed_fields"]["default_params"]
+    assert SENSITIVE_VALUE_MASK in audited_params["headers"]["Authorization"]
+    assert audited_params["temperature"] == 0.5
 
 
 def test_update_unchanged_legacy_endpoint_is_migrated_without_losing_the_key(client: TestClient) -> None:
@@ -1941,6 +1951,44 @@ def test_update_replacing_default_params_preserves_a_legacy_endpoint(client: Tes
     assert isinstance(updates, dict)
     assert "base_url" not in updates["default_params"]
     assert stub.set_calls == [(str(_BACKEND_ID), json.dumps({"api_key": "sk-legacy", "base_url": _LEGACY_BASE_URL}))]
+
+
+def test_update_default_params_merge_removes_a_key_on_explicit_null(client: TestClient) -> None:
+    """The masked-echo merge is intentional: PATCH merges, and an explicit null removes a key.
+
+    Deep-merging (rather than wholesale replace) is required so a GET->edit->PATCH
+    round-trip cannot clobber a stored credential with the echoed mask literal.
+    Removal stays possible: a JSON ``null`` value deletes the key, matching the
+    connector/trigger config PATCH semantics.
+    """
+    backend = _make_backend()
+    backend.default_params = {"temperature": 0.1, "top_p": 0.9}
+    stub = _secrets_with({"api_key": "sk-old"})
+    captured: dict[str, object] = {}
+
+    async def fake_update(session: object, backend_id: object, updates: dict[str, object]) -> MagicMock:
+        captured["updates"] = updates
+        return backend
+
+    with (
+        patch("farna.api.routes.model_backends.get_model_backend", return_value=backend),
+        patch("farna.api.routes.model_backends.update_model_backend", new=fake_update),
+        patch("farna.api.routes.model_backends.set_rls_org"),
+        patch("farna.api.routes.model_backends.set_rls_user_context"),
+        patch("farna.api.routes.model_backends.create_secrets_backend", return_value=stub),
+    ):
+        resp = client.patch(
+            f"/api/v1/model-backends/{_BACKEND_ID}",
+            json={"default_params": {"temperature": None}},
+        )
+
+    assert resp.status_code == 200
+    updates = captured["updates"]
+    assert isinstance(updates, dict)
+    params = updates["default_params"]
+    assert isinstance(params, dict)
+    assert "temperature" not in params
+    assert params["top_p"] == 0.9
 
 
 def test_update_rejects_migrating_a_plain_http_legacy_endpoint_without_opt_in(client: TestClient) -> None:

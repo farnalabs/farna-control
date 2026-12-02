@@ -493,12 +493,21 @@ async def _run_health_check_on_save_and_persist(
 
 
 def _audit_safe_backend_fields(updates: dict[str, Any]) -> dict[str, Any]:
-    """Return the non-credential update fields, UUID values stringified, for audit payloads."""
+    """Return the non-credential update fields, UUID values stringified, for audit payloads.
+
+    ``default_params`` is redacted with the canonical masker, not copied raw:
+    the update flow merges the stored value back in when the client echoes the
+    GET mask, so a normal masked-echo edit would otherwise write the real
+    ``headers.Authorization`` credential into the audit payload. Masking keeps
+    the non-secret changes visible while never persisting the credential.
+    """
     safe: dict[str, Any] = {}
     for key, value in updates.items():
         if key == "credentials_ciphertext":
             continue
-        if isinstance(value, uuid.UUID):
+        if key == "default_params" and isinstance(value, dict):
+            safe[key] = mask_config_json(value)
+        elif isinstance(value, uuid.UUID):
             safe[key] = str(value)
         else:
             safe[key] = value

@@ -33,6 +33,7 @@ from farna.api.mcp_server import (
     mcp,
     validate_parameter_schema,
 )
+from farna.api.middleware.sensitive_mask import SENSITIVE_VALUE_MASK
 from farna.db.crud.base import PageResult
 from tests.unit.api.mock_session import make_session_scope
 from tests.unit.mcp.helpers import ORG_ID, AuthContext, make_session_context
@@ -586,6 +587,45 @@ class TestListModelBackends(AuthContext):
     @patch("farna.api.mcp_server.validate_current_auth", return_value=True)
     @patch("farna.api.mcp_server._session")
     @patch("farna.db.crud.model_backend.list_model_backends")
+    async def test_masks_nested_default_params_credentials(
+        self,
+        mock_list: AsyncMock,
+        mock_session: AsyncMock,
+        mock_validate: AsyncMock,
+    ) -> None:
+        """A gateway's ``headers.Authorization`` must never reach LLM context raw."""
+        sentinel = "opaque-bearer-credential-123456"
+        mb = MagicMock()
+        mb.id = uuid.uuid4()
+        mb.name = "prod-gateway"
+        mb.display_name = "Prod Gateway"
+        mb.provider = "openai"
+        mb.model_id = "gpt-5"
+        mb.credentials_ciphertext = b"encrypted"
+        mb.default_params = {
+            "headers": {"Authorization": f"Bearer {sentinel}"},
+            "temperature": 0.2,
+        }
+        mb.visibility = "org"
+        mb.owner_team_id = None
+        mb.tier = "native"
+        mb.status = "active"
+        mb.created_at = NOW
+        mb.updated_at = NOW
+        mock_list.return_value = _page([mb])
+        mock_session.return_value = make_session_context(make_session_scope())
+
+        result = await list_model_backends()
+
+        (item,) = result["data"]
+        params = item["default_params"]
+        assert sentinel not in str(result)
+        assert params["temperature"] == 0.2
+        assert SENSITIVE_VALUE_MASK in params["headers"]["Authorization"]
+
+    @patch("farna.api.mcp_server.validate_current_auth", return_value=True)
+    @patch("farna.api.mcp_server._session")
+    @patch("farna.db.crud.model_backend.list_model_backends")
     async def test_generic_error_returns_tool_error(
         self,
         mock_list: AsyncMock,
@@ -674,6 +714,48 @@ class TestGetModelBackend(AuthContext):
         assert result["fallback_backend_ids"] == [str(fallback_id)]
         assert result["cost_tracking"] == "enabled"
         assert "credentials_ciphertext" not in result
+
+    @patch("farna.api.mcp_server.validate_current_auth", return_value=True)
+    @patch("farna.api.mcp_server._session")
+    @patch("farna.db.crud.model_backend.get_model_backend")
+    async def test_masks_nested_default_params_credentials(
+        self,
+        mock_get: AsyncMock,
+        mock_session: AsyncMock,
+        mock_validate: AsyncMock,
+    ) -> None:
+        """Single-backend read masks ``default_params.headers.Authorization`` too."""
+        sentinel = "opaque-bearer-credential-123456"
+        mb = MagicMock()
+        mb.id = uuid.uuid4()
+        mb.organisation_id = ORG_ID
+        mb.name = "prod-gateway"
+        mb.display_name = "Prod Gateway"
+        mb.provider = "openai"
+        mb.model_id = "gpt-5"
+        mb.credentials_ciphertext = b"encrypted"
+        mb.default_params = {
+            "headers": {"Authorization": f"Bearer {sentinel}"},
+            "temperature": 0.2,
+        }
+        mb.visibility = "org"
+        mb.owner_team_id = None
+        mb.tier = "native"
+        mb.status = "active"
+        mb.created_at = NOW
+        mb.updated_at = NOW
+        mb.fallback_backend_ids = None
+        mb.cost_tracking = "enabled"
+        mb.currency = "USD"
+        mock_get.return_value = mb
+        mock_session.return_value = make_session_context(make_session_scope())
+
+        result = await get_model_backend(model_backend_id=str(mb.id))
+
+        params = result["default_params"]
+        assert sentinel not in str(result)
+        assert params["temperature"] == 0.2
+        assert SENSITIVE_VALUE_MASK in params["headers"]["Authorization"]
 
     @patch("farna.api.mcp_server.validate_current_auth", return_value=True)
     @patch("farna.api.mcp_server._session")
