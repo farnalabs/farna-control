@@ -3,15 +3,15 @@
     <CardHeader heading-level="h2" :title="$t('views.EvalEditorView.existing_evals')" />
     <ErrorAlert v-if="evalsError" :message="evalsError" :on-retry="retry" compact class="mb-2" />
 
-    <div v-if="!selectedPipelineId" class="rounded-lg border bg-card p-6 text-center text-sm text-muted-foreground">
+    <BaseCard v-if="!selectedPipelineId" padding="lg" class="text-center text-sm text-muted-foreground">
       {{ $t('views.EvalEditorView.prompt_select_pipeline') }}
-    </div>
+    </BaseCard>
 
     <div v-else-if="evalsLoading" class="space-y-2" data-testid="eval-editor-loading-skeleton">
-      <div v-for="n in 3" :key="`eval-editor-skeleton-${n}`" class="rounded-lg border bg-card p-4">
+      <BaseCard v-for="n in 3" :key="`eval-editor-skeleton-${n}`" padding="md">
         <SkeletonBlock height-class="h-5 w-1/3" />
         <SkeletonBlock class="mt-2" height-class="h-4 w-2/3" />
-      </div>
+      </BaseCard>
     </div>
 
     <EmptyState
