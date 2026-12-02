@@ -14,13 +14,14 @@ import logging
 import uuid
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
-from typing import Any, cast
+from typing import Any
 
 from sqlalchemy import event, text
 from sqlalchemy.exc import InvalidRequestError
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine, AsyncSession
 from sqlalchemy.orm import ORMExecuteState
 from sqlalchemy.orm import Session as SASession
+from typing_extensions import TypeIs
 
 from farna.settings import get_settings
 
@@ -243,6 +244,35 @@ async def _set_org_scope(target: AsyncSession | AsyncConnection, org_id: uuid.UU
     )
 
 
+def _target_is_connection(target: AsyncSession | AsyncConnection) -> TypeIs[AsyncConnection]:
+    """Whether *target* is a raw connection rather than a session.
+
+    A real ``AsyncConnection`` is the production shape: the dispatch and sweep
+    writers in ``core.pipeline_execution`` and ``core.run_admission`` drive
+    their per-org transaction off ``engine.connect()``, not a session. It has no
+    session transaction guard (autobegin opens the transaction on the first
+    statement) and no writable ``session.info``, so it needs only the org-scope
+    write — never the session preamble (active-transaction check, bind dialect
+    lookup and ``session.info`` fallback).
+
+    The unit suites drive these helpers with lightweight doubles too. A double
+    that omits ``in_transaction`` is a connection (a raw connection has no
+    session guard), and a bare ``AsyncMock`` — as handed out by a mocked
+    ``engine.connect()`` — auto-creates an ASYNC ``in_transaction`` coroutine
+    function. A real session, or an ``AsyncMock`` spec'd to ``AsyncSession``,
+    carries the real SYNCHRONOUS ``in_transaction`` method, so it keeps the
+    session preamble. This is deliberately not ``isinstance(target,
+    AsyncSession)``: an ``AsyncMock`` (no spec) that stands in for a session
+    does not satisfy that check, but its sync ``in_transaction`` double does.
+    """
+    if isinstance(target, AsyncConnection):
+        return True
+    in_transaction = getattr(target, "in_transaction", None)
+    if in_transaction is None:
+        return True
+    return bool(asyncio.iscoroutinefunction(in_transaction))
+
+
 async def set_rls_org(session: AsyncSession | AsyncConnection, org_id: uuid.UUID | str | None) -> None:
     """Activate RLS / tenant scoping for *org_id* within the current transaction.
 
@@ -256,40 +286,28 @@ async def set_rls_org(session: AsyncSession | AsyncConnection, org_id: uuid.UUID
     Generic backend (SQLite, test-only): stores *org_id* in ``session.info``
     for the ``do_orm_execute`` tenant-filter listener to pick up.
 
-    Accepts a raw ``AsyncConnection`` as well as an ``AsyncSession``: the
-    dispatch and sweep writers in ``core.pipeline_execution`` and
-    ``core.run_admission`` drive their per-org transaction off
-    ``engine.connect()``, not a session, and a real ``AsyncConnection`` has no
-    ``get_bind()`` and no ``session.info``. This is the same widening
-    ``db.crud.row_lock.set_mutation_row_lock_timeout`` took (FAR-1592), and it
-    is why those modules no longer restate the org-scope SQL themselves: the
-    statement is issued unchanged, `is_local => true` scopes it to the
-    connection's transaction (autobegin opens it when the scope is the first
-    statement), and the in-process tripwire markers are session-only by design
-    because raw SQL never reaches the ORM ``do_orm_execute`` listener.
-
-    The session/connection discriminator is ``get_bind`` (a METHOD, so
-    ``AsyncConnection`` does not proxy it — the same seam ``row_lock`` uses).
-    It is deliberately not an ``isinstance`` check on ``AsyncSession``: the
-    unit suites drive these helpers with lightweight session/connection
-    doubles, and the "has no ``get_bind``" shape is exactly the pre-existing
-    contract of the session branch below.
+    Accepts a raw ``AsyncConnection`` as well as an ``AsyncSession``. This is
+    the same widening ``db.crud.row_lock.set_mutation_row_lock_timeout`` took
+    (FAR-1592), and it is why those modules no longer restate the org-scope SQL
+    themselves: the statement is issued unchanged, ``is_local => true`` scopes
+    it to the connection's transaction (autobegin opens it when the scope is the
+    first statement), and the in-process tripwire markers are session-only by
+    design because raw SQL never reaches the ORM ``do_orm_execute`` listener.
+    The connection/session split is decided by :func:`_target_is_connection`.
     """
     if org_id is None:
         return
 
-    if not hasattr(session, "get_bind"):
+    if _target_is_connection(session):
         await _set_org_scope(session, org_id)
         return
 
-    session_obj = cast(AsyncSession, session)
-
-    dialect = await _ensure_active_transaction(session_obj)
+    dialect = await _ensure_active_transaction(session)
 
     if dialect == "postgresql":
-        await _set_org_scope(session_obj, org_id)
+        await _set_org_scope(session, org_id)
     else:
-        session_obj.info[_TENANT_KEY] = org_id
+        session.info[_TENANT_KEY] = org_id
 
 
 def _record_context_marker(session: AsyncSession, key: str, value: object) -> None:
