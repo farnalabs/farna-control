@@ -156,6 +156,30 @@ class TestTriageFallbackRoute:
             )
         assert response.truncated is True
 
+    async def test_scoped_team_boundary_is_resolved_and_passed_to_the_query(self) -> None:
+        team = uuid.uuid4()
+        with (
+            patch.object(route, "_analytics_session_factory", return_value=_factory()),
+            patch.object(route, "set_rls_org", new=AsyncMock(return_value=None)),
+            patch.object(route, "_resolve_scoped_team_ids", new=AsyncMock(return_value=(team,))) as resolve,
+            patch.object(
+                route,
+                "query_fallback_rate",
+                new=AsyncMock(return_value=FallbackRate(total=1, fallbacks=1, auto_applied=0, rate=1.0)),
+            ) as query,
+        ):
+            await route.analytics_triage_fallback_rate(
+                pipeline_id=None,
+                date_from=None,
+                date_to=None,
+                limit=10,
+                settings=MagicMock(),
+                principal=_principal(),
+                _=None,
+            )
+        resolve.assert_awaited_once()
+        assert query.await_args.kwargs["team_ids"] == (team,)
+
     async def test_inverted_window_maps_to_422(self) -> None:
         with pytest.raises(HTTPException) as excinfo:
             await route.analytics_triage_fallback_rate(

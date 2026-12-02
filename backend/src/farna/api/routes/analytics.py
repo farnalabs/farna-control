@@ -912,6 +912,7 @@ async def analytics_triage_fallback_rate(
     effective_from, effective_to = _triage_bounds(date_from, date_to)
     factory = _analytics_session_factory(settings)
     try:
+        team_ids = await _resolve_scoped_team_ids(factory, org_id=org_id, principal=principal)
         async with factory() as session, session.begin():
             await set_rls_org(session, org_id)
             rate = await query_fallback_rate(
@@ -920,6 +921,7 @@ async def analytics_triage_fallback_rate(
                 date_from=effective_from,
                 date_to=effective_to,
                 pipeline_id=pipeline_id,
+                team_ids=team_ids,
                 limit=limit,
             )
     except Exception as exc:
