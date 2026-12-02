@@ -1111,13 +1111,13 @@ async function detectBlankOrErrorPage(page, config) {
   // the sequential walk did. A failed probe means "not present", the normal case.
   const errorPageSelectors = config.crawl?.error_page_selectors || []
   const visibleSelectors = await Promise.all(
-    errorPageSelectors.map((selector) =>
-      page
-        .locator(selector)
-        .first()
-        .isVisible({ timeout: 500 })
-        .catch(() => false),
-    ),
+    errorPageSelectors.map(async (selector) => {
+      try {
+        return await page.locator(selector).first().isVisible({ timeout: 500 })
+      } catch {
+        return false
+      }
+    }),
   )
   errorPageSelectors.forEach((selector, index) => {
     if (!visibleSelectors[index]) return
