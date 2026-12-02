@@ -31,7 +31,7 @@ from dataclasses import replace
 from typing import Any, cast
 
 from farna.connectors.base import ConnectorPayload, connector_binding_operation
-from farna.core.pipeline_engine.decorator import cancellable_node
+from farna.core.pipeline_engine.connector_write_factory import make_connector_write_node_fn
 from farna.core.triage import (
     DEFAULT_TRIAGE_CONFIDENCE_THRESHOLD,
     TRIAGE_RECORD_KEY,
@@ -356,23 +356,10 @@ def make_triage_apply_fn(
     session_factory: Any | None = None,
 ) -> Any:
     """Return the node function that applies a triage classification."""
-    node_id: str = str(node_def["id"])
-    binding = node_def.get("connector_binding") or {}
-    connector_type: str = str(binding.get("type", ""))
-    scope = node_def.get("capability_scope") or {}
-    allowed_connectors: list[str] | None = scope.get("allowed_connectors")
-
-    @cancellable_node(timeout=timeout)
-    async def _triage_apply_node(state: dict[str, Any]) -> dict[str, Any]:
-        return await _run_triage_apply_node(
-            state,
-            node_id=node_id,
-            binding=binding,
-            connector_type=connector_type,
-            allowed_connectors=allowed_connectors,
-            session_factory=session_factory,
-            node_def=node_def,
-        )
-
-    _triage_apply_node.__name__ = f"triage_apply_{node_id}"
-    return _triage_apply_node
+    return make_connector_write_node_fn(
+        node_def,
+        runner=_run_triage_apply_node,
+        name_prefix="triage_apply",
+        timeout=timeout,
+        session_factory=session_factory,
+    )

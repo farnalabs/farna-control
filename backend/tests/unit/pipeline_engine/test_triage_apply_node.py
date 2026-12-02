@@ -263,14 +263,14 @@ async def test_make_triage_apply_fn_runs_the_node(monkeypatch: pytest.MonkeyPatc
 
 def test_write_payloads_are_empty_below_threshold() -> None:
     decision = evaluate_triage({**_REPORT, "confidence": 0.1}, threshold=0.7)
-    assert tan._write_payloads(decision, {"repo": "o/r", "issue_number": 7}) == []
+    assert not tan._write_payloads(decision, {"repo": "o/r", "issue_number": 7})
 
 
 def test_write_payloads_skip_a_missing_comment() -> None:
     from farna.core.triage import TriageDecision
 
     decision = TriageDecision(confidence=0.9, threshold=0.7, auto_apply=True, requires_human=False, reason="above_threshold")
-    assert tan._write_payloads(decision, {"repo": "o/r", "issue_number": 7}) == []
+    assert not tan._write_payloads(decision, {"repo": "o/r", "issue_number": 7})
 
 
 async def test_above_threshold_without_labels_posts_only_a_comment(monkeypatch: pytest.MonkeyPatch) -> None:

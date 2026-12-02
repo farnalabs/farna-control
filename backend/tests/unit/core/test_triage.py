@@ -115,7 +115,7 @@ def test_triage_report_helpers_reject_malformed_records_and_payloads() -> None:
 def test_label_extraction_and_comment_cover_bounded_variants() -> None:
     from farna.core import triage
 
-    assert triage._extract_labels({"suggested_labels": "not-a-list"}) == ()
+    assert not triage._extract_labels({"suggested_labels": "not-a-list"})
     labels = triage._extract_labels({"suggested_labels": [f"label-{i}" for i in range(60)]})
     assert len(labels) == 50
     assert triage._build_comment({"summary": "summary"}, (), 0.8).startswith("Triaged with confidence")

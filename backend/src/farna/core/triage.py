@@ -7,7 +7,7 @@ threshold that was in force.
 
 The contract (FAR-2938 acceptance):
 
-* above the threshold, the classification may apply **labels and a triage
+* at or above the threshold, the classification may apply **labels and a triage
   comment** automatically;
 * **assignment and priority ALWAYS wait for a human** — never auto-applied at
   any confidence;
@@ -191,7 +191,7 @@ def _build_comment(report: Mapping[str, Any], labels: tuple[str, ...], confidenc
 class TriageDecision:
     """The deterministic outcome of evaluating one triage classification.
 
-    ``auto_apply`` is True only above the threshold with a usable confidence, in
+    ``auto_apply`` is True only at or above the threshold with a usable confidence, in
     which case ``labels`` and ``comment`` may be applied. ``requires_human`` is
     True in every other case, and ``human_fields`` is ALWAYS
     :data:`TRIAGE_HUMAN_FIELDS` — assignment and priority are never auto-applied.
