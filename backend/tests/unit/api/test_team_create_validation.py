@@ -266,6 +266,27 @@ class TestPrincipalTeamScopeOnTransition:
             )
         membership.assert_not_awaited()
 
+    async def test_org_level_reassignment_to_own_team_checks_team_exists(self) -> None:
+        """A team-scoped key may take an org-level resource into its own team.
+
+        ``current_owner_team_id`` is ``None`` while the new owner is the
+        credential's own team, so the boundary predicate permits it and the
+        new-team existence read must run.
+        """
+        session = configure_mock_session(AsyncMock())
+        result = MagicMock()
+        result.first.return_value = (_TEAM_ID,)
+        with patch.object(session, "execute", new=AsyncMock(return_value=result)) as execute:
+            await validate_team_transition_for_update(
+                session,
+                await _team_principal(_TEAM_ID),
+                current_owner_team_id=None,
+                current_visibility="org",
+                new_owner_team_id=_TEAM_ID,
+                new_visibility="team",
+            )
+        execute.assert_awaited_once()
+
 
 class TestPipelineCreateTeamGateEndpoint:
     """POST /pipelines must fail closed on a client-supplied foreign team."""
