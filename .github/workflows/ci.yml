@@ -671,12 +671,19 @@ jobs:
   backend-architecture:
     # The architecture suite runs on every backend PR as well as in the merge
     # train (merge-validate.yml `backend-non-unit`). That is a deliberate
-    # duplication, not drift: the suite is fully deterministic and takes about
-    # 13 minutes with -n 4, while a violation caught only at train time fails
-    # the whole composed batch (40-70 minutes) and lands nothing. Brand drift
+    # duplication, not drift: the suite is fully deterministic, while a
+    # violation caught only at train time fails the whole composed batch
+    # (40-70 minutes) and lands nothing. Brand drift
     # (`test_brand_consistency.py`) and the workflow/property structure checks
     # are pure source scans, so a PR result is as trustworthy as the train's;
     # the train still runs the suite on the composed tree as the final proof.
+    #
+    # Parallelism and timeout are chosen to match the merge tier. `-n auto`
+    # resolves to 2 workers on this 2-vCPU runner, exactly as the train's
+    # `backend-non-unit` job runs it; the previous `-n 4` oversubscribed the
+    # runner and the job was cancelled after 2.5-5 minutes with no pytest
+    # output (it also crashed xdist workers locally). The 40-minute timeout
+    # gives the lower-parallelism run headroom on top of the train's 30.
     #
     # Path-gated at JOB level: unlike the step-level gates used elsewhere in this
     # workflow, a frontend/docs-only PR has nothing at all for the job to do, so
@@ -688,7 +695,7 @@ jobs:
     needs: [current-head-gate, changes]
     if: needs.current-head-gate.outputs.current == 'true' && needs.changes.outputs.backend == 'true'
     runs-on: ubicloud-standard-2
-    timeout-minutes: 25
+    timeout-minutes: 40
     permissions:
       contents: read
     steps:
@@ -705,7 +712,7 @@ jobs:
       - name: Run architecture tests
         working-directory: backend
         shell: bash
-        run: uv run --no-build --no-sync pytest tests/architecture/ -q --tb=short --timeout=300 -n 4 -W "error::pytest.PytestUnraisableExceptionWarning" --disable-warnings
+        run: uv run --no-build --no-sync pytest tests/architecture/ -q --tb=short --timeout=300 -n auto -W "error::pytest.PytestUnraisableExceptionWarning" --disable-warnings
 
   frontend-lint:
     # The PR-tier frontend gate: ESLint, vue-tsc, and the two cheap ratchet

@@ -179,7 +179,10 @@ def _model_backend_item(mb: Any) -> dict[str, Any]:
     """Serialise a model backend row for the MCP read tools.
 
     Mirrors the REST ``model_backend.list`` surface: credential material is
-    NEVER included — only a boolean presence flag.
+    NEVER included — only a boolean presence flag. ``default_params`` can carry
+    a credential (a custom gateway's ``headers.Authorization``), so it goes
+    through the SAME canonical masker the REST read path uses; returning it raw
+    would leak the credential into agent/LLM context.
     """
     return {
         "id": str(mb.id),
@@ -188,7 +191,7 @@ def _model_backend_item(mb: Any) -> dict[str, Any]:
         "provider": mb.provider,
         "model_id": mb.model_id,
         "has_credentials": bool(mb.credentials_ciphertext),
-        "default_params": mb.default_params or {},
+        "default_params": mask_config_json(mb.default_params or {}),
         "visibility": mb.visibility,
         "owner_team_id": str(mb.owner_team_id) if mb.owner_team_id else None,
         "tier": mb.tier,
