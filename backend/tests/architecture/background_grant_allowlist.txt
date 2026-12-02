@@ -27,7 +27,7 @@
 # definition of each):
 #   request_scoped, preauth_ingress, caller_granted, self_granted,
 #   system_bypass, boot_seed, operator_cli, audit_only, team_blind_escape,
-#   not_a_team_table, pending_conversion
+#   raw_engine, not_a_team_table, pending_conversion
 #
 # THIS LIST ONLY SHRINKS
 # ----------------------
@@ -79,6 +79,7 @@ acquisition | core/runner_capacity.py | self_granted | Runners as a capacity res
 acquisition | core/trigger_streak.py | self_granted | Applies the grant through cron_helpers._set_rls_org, the documented alias of apply_background_grant, so it is routed through the one implementation.
 acquisition | db/crud/org_deletion.py | pending_conversion | The admin org export opens a READ ONLY REPEATABLE READ snapshot connection and re-applies the org only, so the caller's admin and user RLS arms are absent on it.
 acquisition | db/crud/pipeline.py | caller_granted | The dedicated step (a) read connection re-applies the caller's full RLS context (org and user) before reading.
+acquisition | db/crud/pipeline_snapshot.py | raw_engine | The one engine-level connection is used solely to hold and poll the per-pipeline advisory lock (pg_try_advisory_lock/pg_advisory_unlock); every team-scoped model read goes through the caller-supplied session.
 acquisition | db/crud/run.py | caller_granted | credential_issuer.issue_for_run supplies the session factory and this helper scopes it to the run's org.
 acquisition | db/seed.py | boot_seed | Boot seeder creates the default organisation and its org-wide rows before any tenant context exists; every tenant write is org-scoped with set_rls_org.
 acquisition | db/seed_demo.py | self_granted | Standalone demo seeder applies org plus execution context inline per organisation.
