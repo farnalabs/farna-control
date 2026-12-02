@@ -39,6 +39,9 @@ from farna.settings import Settings
 
 _log = logging.getLogger(__name__)
 
+#: Shared fail-open log message when Redis client construction fails (S1192).
+_REDIS_CLIENT_FAILED_MSG = "%s.redis_client_failed event_id=%s"
+
 _CONNECT_TIMEOUT_SECONDS = 2.0
 _SOCKET_TIMEOUT_SECONDS = 2.0
 
@@ -114,7 +117,7 @@ async def is_event_claimed(
     try:
         redis = _client(settings)
     except Exception:
-        _log.warning("%s.redis_client_failed event_id=%s", log_namespace, event_id, exc_info=True)
+        _log.warning(_REDIS_CLIENT_FAILED_MSG, log_namespace, event_id, exc_info=True)
         redis = None
     if redis is not None:
         try:
@@ -151,7 +154,7 @@ async def claim_event_id(
     try:
         redis = _client(settings)
     except Exception:
-        _log.warning("%s.redis_client_failed event_id=%s", log_namespace, event_id, exc_info=True)
+        _log.warning(_REDIS_CLIENT_FAILED_MSG, log_namespace, event_id, exc_info=True)
         redis = None
     if redis is not None:
         try:
@@ -203,7 +206,7 @@ async def acquire_lease(
     try:
         redis = _client(settings)
     except Exception:
-        _log.warning("%s.redis_client_failed event_id=%s", log_namespace, event_id, exc_info=True)
+        _log.warning(_REDIS_CLIENT_FAILED_MSG, log_namespace, event_id, exc_info=True)
         redis = None
     if redis is not None:
         try:
@@ -243,7 +246,7 @@ async def release_lease(
     try:
         redis = _client(settings)
     except Exception:
-        _log.warning("%s.redis_client_failed event_id=%s", log_namespace, event_id, exc_info=True)
+        _log.warning(_REDIS_CLIENT_FAILED_MSG, log_namespace, event_id, exc_info=True)
         return
     if redis is None:
         return
