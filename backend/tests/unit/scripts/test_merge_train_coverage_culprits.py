@@ -106,10 +106,34 @@ def test_branch_kind_uncovered_line_is_matched() -> None:
     assert result["culprits"]["501"] == [_uncovered("src/farna/x.py", 6, kind="branch")]
 
 
-def test_parse_added_ranges_reads_hunk_headers() -> None:
-    """Added ranges come from the ``+c,d`` hunk side; a pure deletion adds none."""
-    patch = "@@ -1,2 +1,3 @@\n a\n b\n+c\n@@ -10 +11,0 @@\n-x\n@@ -20,0 +21,2 @@\n+y\n+z\n"
-    assert culprits.parse_added_ranges(patch) == [(1, 3), (21, 22)]
+def test_parse_added_ranges_walks_the_hunk_body() -> None:
+    """Only lines the diff adds are recorded; context, deletions and the
+    ``\\ No newline`` marker are not."""
+    patch = "@@ -1,3 +1,4 @@\n context 1\n context 2\n+added 3\n context 4\n@@ -10,2 +11,1 @@\n-removed\n+kept\n\\ No newline at end of file\n"
+    assert culprits.parse_added_ranges(patch) == [(3, 3), (11, 11)]
+
+
+def test_context_line_in_a_hunk_does_not_implicate_the_pr() -> None:
+    """Regression: an uncovered CONTEXT line must not be attributed to the PR.
+
+    The hunk adds only line 3 and has context at lines 1, 2 and 4. The old
+    header-span parser returned ``(1, 4)``, so an uncovered line at 1, 2 or 4
+    wrongly held the PR that owns the hunk.
+    """
+    patch = "@@ -1,3 +1,4 @@\n context 1\n context 2\n+added 3\n context 4\n"
+    assert culprits.parse_added_ranges(patch) == [(3, 3)]
+    result = culprits.find_culprits(
+        [_uncovered("src/farna/x.py", 4)],
+        {801: {"backend/src/farna/x.py": culprits.parse_added_ranges(patch)}},
+    )
+    assert result["matched"] is False
+    assert result["innocent"] == ["801"]
+    context_hit = culprits.find_culprits(
+        [_uncovered("src/farna/x.py", 3)],
+        {801: {"backend/src/farna/x.py": culprits.parse_added_ranges(patch)}},
+    )
+    assert context_hit["matched"] is True
+    assert list(context_hit["culprits"]) == ["801"]
 
 
 def test_added_ranges_from_files_skips_missing_patch() -> None:
@@ -118,7 +142,7 @@ def test_added_ranges_from_files_skips_missing_patch() -> None:
         {"filename": "backend/src/farna/x.py", "patch": "@@ -1 +1,2 @@\n a\n+b\n"},
         {"filename": "backend/src/farna/binary.png"},
     ]
-    assert culprits.added_ranges_from_files(files) == {"src/farna/x.py": [(1, 2)]}
+    assert culprits.added_ranges_from_files(files) == {"src/farna/x.py": [(2, 2)]}
 
 
 def test_pair_input_is_accepted() -> None:

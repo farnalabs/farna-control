@@ -52,22 +52,57 @@ def normalise_path(path: str) -> str:
     return normalised.removeprefix("backend/")
 
 
-def parse_added_ranges(patch: str) -> list[Range]:
-    """Return the new-file line ranges a unified diff ``patch`` adds.
-
-    Only hunk headers are read, so this is independent of the hunk body. A hunk
-    that adds zero lines (a pure deletion) contributes no range.
-    """
+def _contiguous_ranges(lines: Iterable[int]) -> list[Range]:
+    """Collapse ascending added line numbers into inclusive contiguous ranges."""
     ranges: list[Range] = []
-    for line in patch.splitlines():
-        match = _HUNK.match(line)
-        if match is None:
-            continue
-        start = int(match.group(1))
-        count = int(match.group(2)) if match.group(2) is not None else 1
-        if count > 0:
-            ranges.append((start, start + count - 1))
+    for line in lines:
+        if ranges and line == ranges[-1][1] + 1:
+            ranges[-1] = (ranges[-1][0], line)
+        else:
+            ranges.append((line, line))
     return ranges
+
+
+def parse_added_ranges(patch: str) -> list[Range]:
+    """Return the exact new-file line ranges a unified diff ``patch`` adds.
+
+    The hunk BODY is walked, not just the header. The header's ``+c`` field gives
+    the first new-side line number; each subsequent raw line advances or records
+    against it:
+
+    * a line beginning with ``+`` (never the ``+++`` file header) is an added
+      line, recorded at the current new-side number;
+    * a context line (a leading space) advances the new-side number without
+      recording anything;
+    * a deletion (``-``) advances nothing on the new side;
+    * the ``\\ No newline at end of file`` marker is ignored.
+
+    Returning only truly added lines is what stops an uncovered CONTEXT line
+    inside a hunk from implicating the PR that owns the hunk. A hunk that adds
+    zero lines (a pure deletion) contributes no range.
+    """
+    added_lines: list[int] = []
+    new_line = 0
+    in_hunk = False
+    for line in patch.splitlines():
+        header = _HUNK.match(line)
+        if header is not None:
+            new_line = int(header.group(1))
+            in_hunk = True
+            continue
+        if not in_hunk:
+            continue
+        if line.startswith("+") and not line.startswith("+++"):
+            added_lines.append(new_line)
+            new_line += 1
+        elif line.startswith(("-", "\\")):
+            continue
+        elif line.startswith(" ") or line == "":
+            new_line += 1
+        else:
+            # Anything else (a new file header, etc.) ends this hunk's body.
+            in_hunk = False
+    return _contiguous_ranges(added_lines)
 
 
 def added_ranges_from_files(files: Iterable[object]) -> dict[str, list[Range]]:
