@@ -390,6 +390,13 @@ the model path was never exercised or the prompt was not delivered.
   only the OS packages, Node, and the pinned OpenCode CLI
   (`deploy/docker/runner-opencode.Dockerfile:53-111`); the acceptance test should
   assert the image contains no stub file, so an accidental bake is caught.
+  The post-release verifier (`scripts/verify_air_gap_runner_release.py`) enforces
+  this: it runs the LLM-mode rig alongside the script-mode rig in one pytest
+  invocation and a bounded `docker run --network none --entrypoint /bin/sh` probe
+  that fails if any injected path (`/home/user/stub/server.js`,
+  `/home/user/.config/opencode/opencode.json`, `/home/user/observe.js`) exists in
+  the image (see `docs/release-process.md`, "Post-release air-gap runner
+  verification").
 - It must **not weaken `network_policy: none`**. The stub binds `127.0.0.1`
   inside the already-isolated container and changes nothing about the network
   mode. The test keeps the deny-all assertions in the same run (section 2,

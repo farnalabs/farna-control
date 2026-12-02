@@ -12,7 +12,8 @@ Nothing in the release pipeline noticed - the smoke check only ran
 
 This script is the runnable check that closes that hole. It resolves the
 published digest, asserts the image contract the runtime provider depends on,
-and (unless ``--contract-only``) runs the merged deny-all-egress acceptance rig
+asserts the image bakes none of the LLM-mode rig's test-only artefacts, and
+(unless ``--contract-only``) runs the merged deny-all-egress acceptance rigs
 against the digest-pinned image:
 
     python scripts/verify_air_gap_runner_release.py --tag v0.3.332-rc2
@@ -32,6 +33,13 @@ the acceptance leg: it must pass exactly :data:`ACCEPTANCE_EXPECTED_TESTS`
 docker-marked tests, verified from a JUnit report rather than from pytest's exit
 code, because ``-q`` still exits 0 when a test is renamed, removed, xfailed or
 deselected.
+
+The acceptance leg runs two rigs in one pytest invocation: the script-mode rig
+(``test_air_gap_acceptance.py``) and the LLM-mode rig
+(``test_air_gap_llm_mode.py``, which proves a real model turn against a loopback
+stub under deny-all). The image-content check is a separate bounded ``docker run``
+probe that fails if the image bakes any of the LLM-mode rig's test-only artefacts
+(a stub server, an OpenCode config, or an observer script) - design section 7.
 
 A JSON evidence record (default ``air-gap-runner-verification.json``) is written
 on success *and* on failure, and a Markdown summary is printed to stdout. The
@@ -87,18 +95,40 @@ ACCEPTANCE_FLAG = "FARNA_CONTROL_AIR_GAP_ACCEPTANCE"
 #: Digest-pinned image reference variable the acceptance rig reads.
 ACCEPTANCE_IMAGE_ENV = "FARNA_CONTROL_AIR_GAP_RUNNER_IMAGE"
 
-#: The merged acceptance rig, relative to ``backend/``.
-ACCEPTANCE_TEST = "tests/docker/test_air_gap_acceptance.py"
+#: The merged acceptance rigs, relative to ``backend/``. The script-mode rig
+#: proves a live ``sandbox_agent`` under deny-all; the LLM-mode rig proves a real
+#: model turn on the same path under deny-all. Both run in one pytest invocation.
+ACCEPTANCE_TESTS: tuple[str, ...] = (
+    "tests/docker/test_air_gap_acceptance.py",
+    "tests/docker/test_air_gap_llm_mode.py",
+)
 
-#: The rig's five tests. The acceptance run writes a JUnit report and the pass
-#: count is asserted against this, because ``pytest -m docker -q`` still exits 0
-#: when a test is renamed, removed, xfailed or deselected - so without the count
-#: a partial collection would be reported as a clean 5-test pass.
-ACCEPTANCE_EXPECTED_TESTS = 5
+#: The two rigs' six tests (five script-mode, one LLM-mode). The acceptance run
+#: writes a JUnit report and the pass count is asserted against this, because
+#: ``pytest -m docker -q`` still exits 0 when a test is renamed, removed, xfailed
+#: or deselected - so without the count a partial collection would be reported as
+#: a clean pass.
+ACCEPTANCE_EXPECTED_TESTS = 6
 
 #: Wall-clock ceiling for the acceptance subprocess. The rig's own per-test
 #: ``--timeout`` is 900s; this is the outer bound for the whole module.
 ACCEPTANCE_TIMEOUT_SECONDS = 3600
+
+#: Wall-clock ceiling for the image-content probe. It runs ``/bin/sh`` against
+#: the image's own filesystem, so it is quick; the bound only guards a hung
+#: container start.
+IMAGE_CONTENT_TIMEOUT_SECONDS = 120
+
+#: Test-only artefacts the LLM-mode rig injects into the workspace at run time
+#: (``backend/tests/docker/test_air_gap_llm_mode.py``): the loopback stub server,
+#: the injected OpenCode config, and the observer script. Design section 7
+#: requires the production image to bake none of them, so an accidental bake is
+#: caught here rather than trusted to review.
+FORBIDDEN_IMAGE_PATHS: tuple[str, ...] = (
+    "/home/user/stub/server.js",
+    "/home/user/.config/opencode/opencode.json",
+    "/home/user/observe.js",
+)
 
 #: A digest pin: ``sha256:`` plus 64 lowercase hex characters.
 _DIGEST_RE = re.compile(r"^sha256:[0-9a-f]{64}$")
@@ -169,6 +199,31 @@ def image_config_command(image_ref: str) -> list[str]:
     return ["docker", "image", "inspect", "--format", "{{json .Config}}", image_ref]
 
 
+def image_content_command(image_ref: str) -> list[str]:
+    """A bounded in-image probe asserting the test-only artefacts are absent.
+
+    Runs ``/bin/sh`` under deny-all egress against the image's own filesystem
+    (the workspace ``$HOME`` tmpfs is a runtime mount, so it is not present
+    here), which is what makes it observe what the image bakes rather than what
+    a run injects. The loop exits non-zero and names the offending path if any
+    test-only artefact was baked in; it prints ``ABSENT`` and exits 0 otherwise.
+    """
+    checks = " ".join(f"if [ -e {path} ]; then echo 'PRESENT {path}'; exit 1; fi;" for path in FORBIDDEN_IMAGE_PATHS)
+    script = f"set -e; {checks} echo ABSENT"
+    return [
+        "docker",
+        "run",
+        "--rm",
+        "--network",
+        "none",
+        "--entrypoint",
+        "/bin/sh",
+        image_ref,
+        "-c",
+        script,
+    ]
+
+
 def git_commit_command() -> list[str]:
     """The repository commit recorded in the evidence."""
     return ["git", "rev-parse", "HEAD"]
@@ -177,17 +232,18 @@ def git_commit_command() -> list[str]:
 def build_acceptance_command(junit_xml: Path | None = None) -> list[str]:
     """The exact acceptance invocation (run from ``backend/``).
 
-    ``junit_xml`` appends ``--junitxml=<path>`` so the caller can assert the
-    number of tests that actually passed: ``-q`` still exits 0 for a partial
-    collection (a renamed, removed, xfailed or deselected test), so the exit
-    code alone cannot certify the full five-test pass.
+    Both rigs run in one pytest invocation so a single JUnit report and a single
+    pass count cover them. ``junit_xml`` appends ``--junitxml=<path>`` so the
+    caller can assert the number of tests that actually passed: ``-q`` still
+    exits 0 for a partial collection (a renamed, removed, xfailed or deselected
+    test), so the exit code alone cannot certify the full six-test pass.
     """
     command = [
         "uv",
         "run",
         "--no-sync",
         "pytest",
-        ACCEPTANCE_TEST,
+        *ACCEPTANCE_TESTS,
         "-m",
         "docker",
         "-q",
@@ -485,6 +541,36 @@ def _inspect_contract(
     return observed_contract(config), contract_failures(config)
 
 
+def _run_image_content(
+    *,
+    image_ref: str,
+    runner: CommandRunner,
+    image_content: dict[str, Any],
+    failures: list[str],
+) -> None:
+    """Assert the image bakes none of the LLM-mode rig's test-only artefacts.
+
+    The LLM-mode acceptance rig writes a stub server, an OpenCode config and an
+    observer script into the workspace at run time (design section 7); none may
+    ship in the production image. The probe runs ``/bin/sh`` against the image's
+    own filesystem under deny-all egress and fails, naming the offending path,
+    if any of them exists. A probe that cannot run (a non-zero ``docker run``
+    with no ``ABSENT`` marker) is a failure too - an unverifiable image must
+    never read as clean.
+    """
+    completed = runner(image_content_command(image_ref), timeout=IMAGE_CONTENT_TIMEOUT_SECONDS)
+    observed = (completed.stdout + completed.stderr).strip()
+    image_content["ran"] = True
+    image_content["exit_code"] = completed.returncode
+    image_content["observed"] = _tail(observed)
+    present = [path for path in FORBIDDEN_IMAGE_PATHS if path in observed]
+    absent = completed.returncode == 0 and "ABSENT" in completed.stdout and not present
+    image_content["absent"] = absent
+    if not absent:
+        detail = f"; found baked test-only artefact(s) {present!r}" if present else f": exit {completed.returncode}; {_tail(observed)}"
+        failures.append(f"runner image bakes a test-only air-gap artefact that must never ship{detail}. The LLM-mode stub, OpenCode config and observer are injected into the workspace at run time, never baked into the image (design section 7).")
+
+
 def _run_acceptance(
     *,
     image_ref: str,
@@ -516,12 +602,12 @@ def _run_acceptance(
     acceptance["exit_code"] = completed.returncode
     acceptance["summary"] = summary
     if completed.returncode != 0:
-        failures.append(f"air-gap acceptance rig failed: {ACCEPTANCE_TEST} exited {completed.returncode}; see the pytest output above. Expected {ACCEPTANCE_EXPECTED_TESTS} passing docker-marked tests.")
+        failures.append(f"air-gap acceptance rigs failed: {', '.join(ACCEPTANCE_TESTS)} exited {completed.returncode}; see the pytest output above. Expected {ACCEPTANCE_EXPECTED_TESTS} passing docker-marked tests.")
     elif summary is None:
-        failures.append(f"air-gap acceptance rig produced no readable JUnit report; cannot confirm {ACCEPTANCE_EXPECTED_TESTS} tests passed")
+        failures.append(f"air-gap acceptance rigs produced no readable JUnit report; cannot confirm {ACCEPTANCE_EXPECTED_TESTS} tests passed")
     elif summary["passed"] != ACCEPTANCE_EXPECTED_TESTS:
         failures.append(
-            f"air-gap acceptance rig passed {summary['passed']} test(s), expected exactly "
+            f"air-gap acceptance rigs passed {summary['passed']} test(s), expected exactly "
             f"{ACCEPTANCE_EXPECTED_TESTS} (collected={summary['total']}, failed={summary['failed']}, "
             f"errors={summary['errors']}, skipped={summary['skipped']}); a renamed, removed, "
             "xfailed or deselected test would otherwise be reported as a clean pass"
@@ -552,11 +638,14 @@ def _verify_image(
     failures: list[str],
     notes: list[str],
     acceptance: dict[str, Any],
+    image_content: dict[str, Any],
 ) -> tuple[dict[str, list[str] | None] | None, list[str]]:
-    """Resolve the image, check its contract, and run acceptance when asked.
+    """Resolve the image, check its contract, verify its content, and run acceptance.
 
     Returns the observed contract and the contract failures; both are empty when
     a digest could not be resolved or a tag/digest conflict short-circuited it.
+    The image-content check (no test-only artefacts baked in) runs before the
+    acceptance rig, and a failed content check skips acceptance.
     """
     observed: dict[str, list[str] | None] | None = None
     image_contract_failures: list[str] = []
@@ -565,8 +654,10 @@ def _verify_image(
         return observed, image_contract_failures
     if digest_conflict:
         acceptance["skipped_reason"] = "tag/digest mismatch; image not pulled and acceptance not run"
+        image_content["skipped_reason"] = "tag/digest mismatch; image not pulled and image-content check not run"
         return observed, image_contract_failures
     image_ref = f"{image_repo}@{resolved_digest}"
+    image_content["command"] = image_content_command(image_ref)
     _ensure_image_present(image_ref, runner, failures, notes)
     if failures:
         return observed, image_contract_failures
@@ -575,10 +666,16 @@ def _verify_image(
     contract_ok = observed is not None and not image_contract_failures
     if not contract_ok:
         acceptance["skipped_reason"] = "image contract check failed; acceptance not run"
+        image_content["skipped_reason"] = "image contract check failed; image-content check not run"
     elif contract_only:
         acceptance["skipped_reason"] = "--contract-only was requested"
+        image_content["skipped_reason"] = "--contract-only was requested"
     else:
-        _run_acceptance(image_ref=image_ref, repo_root=root, runner=runner, acceptance=acceptance, failures=failures)
+        _run_image_content(image_ref=image_ref, runner=runner, image_content=image_content, failures=failures)
+        if image_content["absent"] is not True:
+            acceptance["skipped_reason"] = "image-content check failed; acceptance not run"
+        else:
+            _run_acceptance(image_ref=image_ref, repo_root=root, runner=runner, acceptance=acceptance, failures=failures)
     return observed, image_contract_failures
 
 
@@ -619,6 +716,14 @@ def perform_verification(
         failures=failures,
     )
 
+    image_content: dict[str, Any] = {
+        "ran": False,
+        "command": [],
+        "forbidden_paths": list(FORBIDDEN_IMAGE_PATHS),
+        "exit_code": None,
+        "absent": None,
+        "observed": None,
+    }
     acceptance = _empty_acceptance_record()
     observed, image_contract_failures = _verify_image(
         resolved_digest=resolved_digest,
@@ -630,6 +735,7 @@ def perform_verification(
         failures=failures,
         notes=notes,
         acceptance=acceptance,
+        image_content=image_content,
     )
 
     git_commit = _resolve_git_commit(root, runner, notes)
@@ -650,6 +756,7 @@ def perform_verification(
             "observed": observed,
             "failures": image_contract_failures,
         },
+        "image_content": image_content,
         "acceptance": acceptance,
         "failures": failures,
         "notes": notes,
@@ -695,16 +802,24 @@ def _notes_section(notes: Sequence[str]) -> list[str]:
     return lines
 
 
-def render_markdown(evidence: Mapping[str, Any]) -> str:
-    """A concise Markdown summary of the evidence record."""
-    contract = evidence.get("contract") or {}
-    observed = contract.get("observed") or {}
-    acceptance = evidence.get("acceptance") or {}
-    summary = acceptance.get("summary") or {}
-    result = "PASS" if evidence.get("ok") else "FAIL"
-    acceptance_status = _acceptance_status(acceptance)
-    passed_line = _passed_tests_line(acceptance, summary)
-    lines = [
+def _image_content_status(image_content: Mapping[str, Any]) -> str:
+    """The one-line image-content status for the summary."""
+    if not image_content.get("ran"):
+        return f"not run ({image_content.get('skipped_reason', 'unknown reason')})"
+    if image_content.get("absent"):
+        return "PASS (no test-only artefacts)"
+    return "FAIL (a test-only artefact was baked in)"
+
+
+def _evidence_table(
+    evidence: Mapping[str, Any],
+    contract: Mapping[str, Any],
+    observed: Mapping[str, Any],
+    result: str,
+) -> list[str]:
+    """The title and identity/contract table at the top of the summary."""
+    expected = contract.get("expected") or {}
+    return [
         "# Air-gap runner verification",
         "",
         "| Field | Value |",
@@ -718,17 +833,50 @@ def render_markdown(evidence: Mapping[str, Any]) -> str:
         "",
         "## Image contract",
         "",
-        f"- Entrypoint: `{observed.get('entrypoint')}` (expected `{contract.get('expected', {}).get('entrypoint')}`)",
-        f"- Cmd: `{observed.get('cmd')}` (expected `{contract.get('expected', {}).get('cmd')}`)",
+        f"- Entrypoint: `{observed.get('entrypoint')}` (expected `{expected.get('entrypoint')}`)",
+        f"- Cmd: `{observed.get('cmd')}` (expected `{expected.get('cmd')}`)",
         f"- Contract: {'PASS' if contract.get('ok') else 'FAIL'}",
         "",
-        "## Air-gap acceptance rig",
+    ]
+
+
+def _image_content_section(image_content: Mapping[str, Any]) -> list[str]:
+    """The image-content (no test-only artefacts) section of the summary."""
+    return [
+        "## Image content (no test-only artefacts)",
         "",
-        f"- Status: {acceptance_status}",
+        f"- Status: {_image_content_status(image_content)}",
+        f"- Forbidden paths: {', '.join(image_content.get('forbidden_paths') or []) or '-'}",
+        f"- Command: `{' '.join(image_content.get('command') or []) or '-'}`",
+        "",
+    ]
+
+
+def _acceptance_section(acceptance: Mapping[str, Any], summary: Mapping[str, Any]) -> list[str]:
+    """The air-gap acceptance-rigs section of the summary."""
+    return [
+        "## Air-gap acceptance rigs",
+        "",
+        f"- Status: {_acceptance_status(acceptance)}",
         f"- Expected tests: {acceptance.get('expected_tests')}",
-        passed_line,
+        _passed_tests_line(acceptance, summary),
         f"- Command: `{' '.join(acceptance.get('command') or [])}`",
         "",
+    ]
+
+
+def render_markdown(evidence: Mapping[str, Any]) -> str:
+    """A concise Markdown summary of the evidence record."""
+    contract = evidence.get("contract") or {}
+    observed = contract.get("observed") or {}
+    image_content = evidence.get("image_content") or {}
+    acceptance = evidence.get("acceptance") or {}
+    summary = acceptance.get("summary") or {}
+    result = "PASS" if evidence.get("ok") else "FAIL"
+    lines = [
+        *_evidence_table(evidence, contract, observed, result),
+        *_image_content_section(image_content),
+        *_acceptance_section(acceptance, summary),
     ]
     lines.extend(_failures_section(evidence.get("failures") or []))
     lines.extend(_notes_section(evidence.get("notes") or []))
@@ -770,7 +918,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--digest", default=None, help="Image digest (sha256:<64 hex>); must match --tag when both are given.")
     parser.add_argument("--image-repo", default=DEFAULT_IMAGE_REPO, help=f"Image repository (default: {DEFAULT_IMAGE_REPO}).")
     parser.add_argument("--output", default=DEFAULT_OUTPUT, help=f"Evidence JSON path, relative to the current directory (default: {DEFAULT_OUTPUT}).")
-    parser.add_argument("--contract-only", action="store_true", help="Check the image contract only; skip the acceptance rig.")
+    parser.add_argument("--contract-only", action="store_true", help="Check the image contract only; skip the image-content check and the acceptance rigs.")
     return parser
 
 
