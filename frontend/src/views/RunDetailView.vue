@@ -336,8 +336,8 @@
           {{ copied ? $t('views.RunDetailView.copied') : $t('views.RunDetailView.copy') }}
         </Button>
         <a
-          v-if="run.trace_url"
-          :href="run.trace_url"
+          v-if="safeTraceUrl"
+          :href="safeTraceUrl"
           target="_blank"
           rel="noopener noreferrer"
           data-testid="run-detail-view-trace"
@@ -346,6 +346,9 @@
           <ExternalLink aria-hidden="true" class="h-3.5 w-3.5" />
           {{ $t('views.RunDetailView.view_trace') }}
         </a>
+        <span v-else-if="run.trace_url" class="text-xs text-muted-foreground">
+          {{ $t('views.RunDetailView.view_trace') }}
+        </span>
       </div>
 
       <DataCard
@@ -1103,6 +1106,7 @@ import { triggerTypeLabel, heartbeatAgeSeconds, heartbeatDisplayText, isHeartbea
 import { shortId, formatRun } from '../utils/format'
 import { prettyPrintLog, stripAnsi, hasAnsiSequences } from '../utils/logTransforms'
 import { formatMoney } from '../lib/money'
+import { safeExternalUrl } from '../lib/safeUrl'
 import { buildRunSupportReference } from '../lib/supportReference'
 import {
   attemptElapsedRows,
@@ -1194,6 +1198,9 @@ const router = useRouter()
 const { t, locale } = useI18n()
 const { currencyCode, loadCurrency } = useOrgCurrency()
 const run = ref<RunResponse | null>(null)
+// `trace_url` is backend-stored text, so it must be scheme-checked before it
+// reaches an href. `null` means "no safe link": render the label unlinked.
+const safeTraceUrl = computed(() => safeExternalUrl(run.value?.trace_url))
 const runIO = ref<RunIOResponse | null>(null)
 const expandedNodes = ref(new Set<string>())
 const expandedLogs = ref(new Set<string>())
