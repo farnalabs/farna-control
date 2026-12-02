@@ -380,6 +380,27 @@ async def test_dispatch_successful_delivery(notifier: Notifier) -> None:
     mock_reset.assert_called_once()
 
 
+async def test_dispatch_corrupt_signing_secret_fails_closed_without_sending(notifier: Notifier) -> None:
+    """A secret that cannot be decrypted must never produce an unsigned request."""
+    ep = _fake_endpoint(secret="test-secret")
+    ep.secret_ciphertext = b"not-valid-fernet-ciphertext"
+
+    with (
+        patch.object(notifier, "_record_delivery", AsyncMock()) as mock_record,
+        patch.object(notifier, "_increment_dead_letter", AsyncMock()) as mock_dead,
+    ):
+        async with respx.mock:
+            route = respx.post(ep.url).mock(Response(200))
+            result = await _do_dispatch(notifier, ep)
+
+    assert not route.called
+    assert result.status == "dead_lettered"
+    assert result.attempt_count == 0
+    assert result.last_error is not None
+    mock_record.assert_called_once()
+    mock_dead.assert_called_once()
+
+
 async def test_dispatch_retries_then_dead_letters(notifier: Notifier) -> None:
     """A 500 on every attempt walks the WHOLE backoff schedule, then dead-letters.
 

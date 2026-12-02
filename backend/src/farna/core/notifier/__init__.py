@@ -220,6 +220,11 @@ MAX_ATTEMPTS = 4  # 1 initial + 3 retries
 MAX_DEAD_LETTERS = 10
 RETRY_DELAYS = [1.0, 5.0, 30.0]
 
+#: Recorded as the delivery ``last_error`` when an endpoint HAS a signing secret
+#: but its ciphertext cannot be decrypted. The delivery fails closed (nothing is
+#: sent) rather than going out unsigned.
+SIGNING_SECRET_UNAVAILABLE = "signing_secret_unavailable"
+
 # Event type constants — single source of truth
 EVENT_HITL_AWAITING = "hitl_awaiting"
 EVENT_RUN_FAILED = "run_failed"
@@ -862,6 +867,34 @@ class Notifier:
     ) -> DispatchResult:
         """Send a single notification to one endpoint with retry logic."""
         signature = self._sign_payload(body, endpoint)
+        if endpoint.secret_ciphertext is not None and not signature:
+            # Fail closed: an endpoint configured with a secret must never be
+            # sent an unsigned request because its ciphertext could not be
+            # decrypted. ``_sign_payload`` returns "" for both "no secret"
+            # (secret_ciphertext is None) and "cannot decrypt"; only the latter
+            # reaches here, so no outbound request is made.
+            _log.error(
+                "notifier.signing_secret_unavailable",
+                extra={"endpoint_id": str(endpoint.id), "org_id": str(endpoint.organisation_id)},
+            )
+            await self._record_delivery(
+                endpoint,
+                event_type,
+                run_id,
+                "dead_lettered",
+                0,
+                None,
+                SIGNING_SECRET_UNAVAILABLE,
+                None,
+            )
+            await self._increment_dead_letter(endpoint)
+            return DispatchResult(
+                endpoint_id=endpoint.id,
+                status="dead_lettered",
+                attempt_count=0,
+                response_code=None,
+                last_error=SIGNING_SECRET_UNAVAILABLE,
+            )
 
         succeeded, attempt_count, response_code, last_error = await self._deliver_with_retries(client, endpoint, signature, body)
 
@@ -896,7 +929,8 @@ class Notifier:
     def _sign_payload(self, body: bytes, endpoint: NotificationEndpoint) -> str:
         """Build HMAC-SHA256 signature over the JSON body.
         Returns empty string if the endpoint has no secret configured.
-        Returns empty string and logs an error if the secret cannot be decrypted.
+        Returns empty string and logs an error if the secret cannot be decrypted;
+        the caller then FAILS CLOSED and never sends an unsigned request.
         """
         if endpoint.secret_ciphertext is None:
             return ""

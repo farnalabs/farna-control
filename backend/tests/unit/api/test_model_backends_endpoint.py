@@ -15,6 +15,7 @@ from fastapi.testclient import TestClient
 
 from farna.api.dependencies import _get_engine, get_db_session, get_plan_context
 from farna.api.main import app
+from farna.api.middleware.sensitive_mask import SENSITIVE_VALUE_MASK
 from farna.auth.dependencies import get_current_tenant_user_or_api_key, get_current_user
 from farna.auth.jwt import AuthenticatedPrincipal, TenantPrincipal
 from farna.settings import Settings, get_settings
@@ -188,6 +189,27 @@ def runner_client() -> Generator[TestClient, None, None]:
     app.dependency_overrides[get_plan_context] = lambda: mock_plan
     yield TestClient(app)
     app.dependency_overrides.clear()
+
+
+def test_list_model_backends_masks_nested_default_params_credentials(client: TestClient) -> None:
+    backend = _make_backend()
+    sentinel = "sk-1234567890abcdef1234"
+    backend.default_params = {
+        "headers": {"Authorization": f"Bearer {sentinel}"},
+        "temperature": 0.2,
+    }
+    page_result = MagicMock(items=[backend], total=1, page=1, page_size=20)
+    with (
+        patch("farna.api.routes.model_backends.list_model_backends", return_value=page_result),
+        patch("farna.api.routes.model_backends.set_rls_org"),
+        patch("farna.api.routes.model_backends.set_rls_user_context"),
+        patch("farna.api.routes.model_backends.create_secrets_backend", side_effect=ValueError("bad key")),
+    ):
+        resp = client.get("/api/v1/model-backends")
+    assert resp.status_code == 200
+    params = resp.json()["items"][0]["default_params"]
+    assert sentinel not in json.dumps(params)
+    assert params["temperature"] == 0.2
 
 
 def test_get_model_backend_survives_secrets_backend_construction_failure(client: TestClient) -> None:
@@ -1826,6 +1848,44 @@ def test_update_endpoint_change_with_api_key_rebinds_and_health_checks_new_host(
     assert change["credential_resupplied"] is True
     assert change["credential_kind"] == "literal"
     assert "sk-fresh" not in json.dumps(updated_payloads)
+
+
+def test_update_preserves_stored_default_params_behind_a_masked_echo(client: TestClient) -> None:
+    """A masked GET echo must not overwrite the real stored credential."""
+    stored_secret = "sk-1234567890abcdef1234"
+    backend = _make_backend()
+    backend.default_params = {"headers": {"Authorization": f"Bearer {stored_secret}"}}
+    stub = _secrets_with({"api_key": "sk-old"})
+    captured: dict[str, object] = {}
+
+    async def fake_update(session: object, backend_id: object, updates: dict[str, object]) -> MagicMock:
+        captured["updates"] = updates
+        return backend
+
+    with (
+        patch("farna.api.routes.model_backends.get_model_backend", return_value=backend),
+        patch("farna.api.routes.model_backends.update_model_backend", new=fake_update),
+        patch("farna.api.routes.model_backends.set_rls_org"),
+        patch("farna.api.routes.model_backends.set_rls_user_context"),
+        patch("farna.api.routes.model_backends.create_secrets_backend", return_value=stub),
+    ):
+        resp = client.patch(
+            f"/api/v1/model-backends/{_BACKEND_ID}",
+            json={
+                "default_params": {
+                    "headers": {"Authorization": f"Bearer {SENSITIVE_VALUE_MASK}"},
+                    "temperature": 0.5,
+                }
+            },
+        )
+
+    assert resp.status_code == 200
+    updates = captured["updates"]
+    assert isinstance(updates, dict)
+    params = updates["default_params"]
+    assert isinstance(params, dict)
+    assert params["headers"]["Authorization"] == f"Bearer {stored_secret}"
+    assert params["temperature"] == 0.5
 
 
 def test_update_unchanged_legacy_endpoint_is_migrated_without_losing_the_key(client: TestClient) -> None:

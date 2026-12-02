@@ -1093,6 +1093,15 @@ async def test_webhook(
             headers["X-Farna-Control-Signature"] = f"sha256={sig}"
         except Exception:
             logger.exception("Failed to sign test payload")
+            # Fail closed: an endpoint configured with a secret must never be
+            # sent an unsigned ping because its ciphertext could not be
+            # decrypted. The caller gets an error instead of a delivery.
+            return TestResult(
+                success=False,
+                status_code=None,
+                response_body=None,
+                error="Could not decrypt the endpoint signing secret; refusing to send an unsigned test request.",
+            )
 
     try:
         client = await pinned_async_client(ep.url)
