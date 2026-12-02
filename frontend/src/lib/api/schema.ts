@@ -38152,6 +38152,15 @@ export interface operations {
                     "application/json": components["schemas"]["EvidenceVerificationKeyResponse"];
                 };
             };
+            /** @description This instance has no evidence signing key configured, so it publishes no verification key. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProblemDetail"];
+                };
+            };
             /** @description Validation Error */
             422: {
                 headers: {

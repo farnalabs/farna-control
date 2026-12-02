@@ -69,6 +69,7 @@ from httpx import AsyncClient
 from sqlalchemy import text
 
 from farna.auth.jwt import create_access_token
+from farna.core.evidence_pack import EvidenceSigningError
 
 # The live case calls the REAL app through ``integration_client`` (an httpx
 # ``AsyncClient`` on ``ASGITransport``) rather than respx, so the strict
@@ -2472,6 +2473,36 @@ async def test_live_response_matches_openapi_and_generated_type(
     assert props, f"{type_name} has no top-level properties in the generated frontend type"
     frontend_problems = frontend_wire_mismatches(text, f'components["schemas"]["{type_name}"]', body)
     assert not frontend_problems, f"live body disagrees with generated frontend type {type_name}:\n  " + "\n  ".join(frontend_problems)
+
+
+async def test_verification_key_not_configured_is_a_rendered_problem_detail(
+    integration_client: AsyncClient,
+    test_org: uuid.UUID,
+    test_user: uuid.UUID,
+) -> None:
+    """The unconfigured-key 404 is checked as the wire body the app actually sends.
+
+    Regression for FAR-2992: the route raises ``HTTPException(404, detail={...})``
+    but the unit test calls the handler directly, so it never proves the body the
+    ASGI app emits. This case goes through the real app and the registered
+    exception handler and pins the RFC 9457 shape (and the machine-readable
+    ``code``) a client parses for a stable "no signing key configured" state -
+    not an outage, and not a caller error.
+    """
+    headers = {"Authorization": f"Bearer {_token(test_org, test_user)}"}
+    failing = patch(
+        "farna.api.routes.audit.configured_public_key_pem",
+        side_effect=EvidenceSigningError("No evidence signing key configured — set FARNA_CONTROL_EVIDENCE_SIGNING_KEY."),
+    )
+    with failing:
+        response = await integration_client.get("/api/v1/admin/audit/verification-key", headers=headers)
+
+    assert response.status_code == 404, response.text
+    body = response.json()
+    assert body["status"] == 404
+    assert body["type"] == "urn:problem:modulo:not_found"
+    assert body["code"] == "evidence_signing_not_configured"
+    assert "signing key is configured" in body["detail"]
 
 
 # ---------------------------------------------------------------------------

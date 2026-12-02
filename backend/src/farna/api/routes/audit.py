@@ -517,6 +517,15 @@ async def evidence_pack_endpoint(
     "/verification-key",
     dependencies=[require_permission(_CODE_AUDIT_MANAGE)],
     response_model=EvidenceVerificationKeyResponse,
+    # FAR-2992: an instance with no signing key configured returns 404, not a
+    # 5xx. Declare that status (and its RFC 9457 body) so the OpenAPI document
+    # and the generated frontend type state the same contract the handler does.
+    responses={
+        404: {
+            "description": "This instance has no evidence signing key configured, so it publishes no verification key.",
+            "content": {"application/json": {"schema": {"$ref": "#/components/schemas/ProblemDetail"}}},
+        },
+    },
 )
 async def verification_key_endpoint() -> dict[str, object]:
     """Publish the org's Ed25519 evidence verification key (public, not secret).
