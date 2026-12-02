@@ -30,6 +30,7 @@ from farna.core.run_log_correlation import (
     SOURCE_WORKSPACE_LOG_TAIL,
     correlate_run_logs,
 )
+from farna.core.secret_patterns import SENSITIVE_VALUE_MASK
 from farna.settings import Settings, get_settings
 from tests.unit.api.mock_session import configure_rls_preamble
 
@@ -181,6 +182,35 @@ def test_tail_excerpt_is_bounded() -> None:
     markers = {f"run:{_RUN_ID}:node:{_NODE_ID}:1": {"node_id": _NODE_ID, "sandbox_log_tail": long_tail}}
     entries = correlate_run_logs(markers=markers)
     assert len(entries[0].excerpt) == LOG_TAIL_EXCERPT_CHARS
+
+
+def test_straddling_credential_is_masked_before_the_tail_is_bounded() -> None:
+    """A credential crossing the display bound is masked, never served in part.
+
+    A stored tail longer than the display bound is truncated to its trailing
+    ``LOG_TAIL_EXCERPT_CHARS``. If masking ran AFTER that truncation, a
+    credential whose prefix falls just before the cut would lose its ``ghp_``
+    prefix and the surviving body would escape the value patterns. Masking at
+    the correlation seam, before bounding, keeps the credential whole: the
+    excerpt carries the mask and none of the token body.
+    """
+    token = "ghp_" + "Q" * 36
+    secret_url = f"https://x-access-token:{token}@github.com/o/r.git"
+    # Put >6000 chars after the credential and start the trailing window inside
+    # the token's ``ghp_`` prefix, so a truncate-first slice alone would lose
+    # ``ghp_`` and show only the surviving body, which no pattern matches.
+    suffix = "z" * (6024 - len(secret_url))
+    tail = ("a" * 100) + secret_url + suffix
+    assert "ghp_" not in tail[-LOG_TAIL_EXCERPT_CHARS:]
+    telemetry = {_NODE_ID: {"status": "failed", "sandbox_log_tail": tail, "provider": "e2b"}}
+
+    entries = correlate_run_logs(telemetry=telemetry)
+
+    assert len(entries) == 1
+    excerpt = entries[0].excerpt
+    assert len(excerpt) == LOG_TAIL_EXCERPT_CHARS
+    assert "Q" * 36 not in excerpt
+    assert SENSITIVE_VALUE_MASK in excerpt
 
 
 def test_non_mapping_marker_is_skipped() -> None:
