@@ -357,6 +357,19 @@ describe('PipelineEditorView', () => {
     }
   })
 
+  it('ignores a bind when no node is selected (FAR-2872)', async () => {
+    router.push('/pipelines/test-pipeline-id/editor')
+    await router.isReady()
+    const wrapper = mountEditor()
+    await flushPromises()
+
+    const vm = wrapper.vm as any
+    // A fresh editor has nothing selected; the optional-chained node guard must
+    // exit before dereferencing a null selection rather than throwing.
+    expect(vm.selectedNodeData).toBeNull()
+    expect(() => vm.bindAgentToSelectedNode('agent-9')).not.toThrow()
+  })
+
   it('does not require an agent for a sandbox_agent node (FAR-2872)', async () => {
     router.push('/pipelines/test-pipeline-id/editor')
     await router.isReady()

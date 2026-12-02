@@ -356,6 +356,14 @@ describe('LibraryPrimitiveCard', () => {
     expect(canCreatePipeline({ nodes: [{ id: 'n1' }], edges: ['n1->n1'] })).toBe(false)
   })
 
+  it('rejects an edge whose source is not a string', () => {
+    expect(canCreatePipeline({ nodes: [{ id: 'n1' }], edges: [{ source: 42, target: 'n1' }] })).toBe(false)
+  })
+
+  it('rejects an edge whose target is not a string', () => {
+    expect(canCreatePipeline({ nodes: [{ id: 'n1' }], edges: [{ source: 'n1', target: 42 }] })).toBe(false)
+  })
+
   it('prefers graph_nodes over nodes, so an empty graph_nodes is unusable even with nodes', () => {
     // The reader picks graph_nodes whenever the key is present, exactly as the
     // backend builder does; a valid `nodes` fallback must not rescue it.

@@ -266,6 +266,31 @@ class TestPrincipalTeamScopeOnTransition:
             )
         membership.assert_not_awaited()
 
+    async def test_org_resource_moved_to_own_team_checks_the_team_exists(self) -> None:
+        """Reassigning an org-level resource to the credential's own team validates it.
+
+        The boundary permits the move (the target is the credential's own team)
+        but the shared existence read must still run, so a team deleted out
+        from under the request fails closed instead of persisting.
+        """
+        session = configure_mock_session(AsyncMock())
+        result = MagicMock()
+        result.first.return_value = (_TEAM_ID,)
+        with (
+            patch.object(session, "execute", new=AsyncMock(return_value=result)) as execute,
+            patch("farna.api.team_scope.team_membership_exists", new=AsyncMock()) as membership,
+        ):
+            await validate_team_transition_for_update(
+                session,
+                await _team_principal(_TEAM_ID),
+                current_owner_team_id=None,
+                current_visibility="org",
+                new_owner_team_id=_TEAM_ID,
+                new_visibility="team",
+            )
+        execute.assert_awaited_once()
+        membership.assert_not_awaited()
+
 
 class TestPipelineCreateTeamGateEndpoint:
     """POST /pipelines must fail closed on a client-supplied foreign team."""
