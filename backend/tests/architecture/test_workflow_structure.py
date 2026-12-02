@@ -3168,6 +3168,13 @@ def test_frontend_lint_runs_the_frontend_ratchet_guards() -> None:
 # `-n auto` = 2 workers on the 2-vCPU runner, matching the train). So it also
 # runs per PR. The train keeps its own run on the composed tree as the final
 # proof; this pin is about the PR gate existing at all.
+#
+# `-n auto` is required rather than any fixed count: it resolves to 2 workers on
+# this 2-vCPU runner, exactly as the train's `backend-non-unit` job runs it. The
+# earlier `-n 4` oversubscribed the runner and the job was cancelled after
+# 2.5-5 minutes with no pytest output, so a numeric worker count is a failure,
+# not just one specific wrong number. The 40-minute timeout gives the lower
+# parallelism headroom over the train's 30.
 
 
 def test_backend_architecture_suite_runs_on_every_backend_pr() -> None:
@@ -3206,7 +3213,7 @@ def test_backend_architecture_suite_runs_on_every_backend_pr() -> None:
     if job.get("runs-on") != "ubicloud-standard-2":
         violations.append(f"  runs-on must be `ubicloud-standard-2` (got {job.get('runs-on')!r})")
     if job.get("timeout-minutes") != 40:
-        violations.append(f"  timeout-minutes must be 40 (got {job.get('timeout-minutes')!r})")
+        violations.append(f"  timeout-minutes must be 40, not {job.get('timeout-minutes')!r} - the 2-vCPU runner runs the suite with `-n auto`, so it needs headroom over the train tier's 30")
 
     permissions = job.get("permissions") or {}
     if str(permissions.get("contents", "")) != "read":
@@ -3244,7 +3251,10 @@ def test_backend_architecture_suite_runs_on_every_backend_pr() -> None:
         if "uv run --no-build --no-sync" not in run:
             violations.append("  the suite must run via `uv run --no-build --no-sync` against the synced venv")
         if "-n auto" not in run:
-            violations.append("  the suite must run with `-n auto`")
+            violations.append("  the suite must run with `-n auto` - it resolves to 2 workers on the 2-vCPU runner, matching the merge tier")
+        numeric_workers = re.search(r"-n\s+\d", run)
+        if numeric_workers is not None:
+            violations.append(f"  the suite must not pin a numeric worker count (`{numeric_workers.group(0)}`) - `-n 4` oversubscribed the 2-vCPU runner and the job was cancelled")
         if "--timeout=300" not in run:
             violations.append("  the suite must carry `--timeout=300`")
 
