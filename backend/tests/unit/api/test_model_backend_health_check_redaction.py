@@ -12,21 +12,13 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 
 from farna.api.routes import model_backends
+from tests.unit.api.mock_session import configure_mock_session
 
 _SENTINEL = "sk-1234567890abcdef1234"
 
 
 def _rls_capable_session(row: MagicMock) -> AsyncMock:
-    session = AsyncMock()
-    bind = MagicMock()
-    bind.dialect.name = "sqlite"
-    session.in_transaction = MagicMock(return_value=True)
-    session.get_bind = MagicMock(return_value=bind)
-    session.info = {}
-    begin_cm = AsyncMock()
-    begin_cm.__aenter__ = AsyncMock(return_value=None)
-    begin_cm.__aexit__ = AsyncMock(return_value=False)
-    session.begin = MagicMock(return_value=begin_cm)
+    session = configure_mock_session(AsyncMock(), allow_empty_execute=True)
     session.get = AsyncMock(return_value=row)
     return session
 

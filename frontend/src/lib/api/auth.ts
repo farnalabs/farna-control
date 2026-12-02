@@ -287,12 +287,17 @@ async function doRefresh(): Promise<RefreshOutcome> {
 // callback settles, allowing the next queued tab to run. The wait for the lock
 // is bounded too (another tab may hold it); giving up there sends no request.
 // Once the lock is granted, doRefresh's own limit applies instead.
+//
+// The lock name is exported so the cross-tab tests assert against the single
+// source of truth instead of repeating the literal.
+export const REFRESH_LOCK_NAME = 'modulo-auth-refresh'
+
 async function refreshUnderLock(): Promise<RefreshOutcome> {
   const lockWait = new AbortController()
   const timeoutId = setTimeout(() => lockWait.abort(), REFRESH_TIMEOUT_MS)
   try {
     return await navigator.locks!.request(
-      'modulo-auth-refresh',
+      REFRESH_LOCK_NAME,
       { mode: 'exclusive', signal: lockWait.signal },
       () => {
         clearTimeout(timeoutId)
