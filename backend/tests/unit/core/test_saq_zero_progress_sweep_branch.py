@@ -184,9 +184,11 @@ class TestSweepOrgSaqZeroProgressRuns:
 
         assert len(conn.statements) >= 2
         assert "lock_timeout" in conn.statements[0]
-        # The org set_config binds the org id (the lock bound binds the
-        # timeout value into its own set_config — both use a "val" param).
-        assert any(p.get("val") == str(org_id) for p in conn.params)
+        # The org set_config binds the org id under the shared "oid" key (the
+        # lock bound binds its timeout value into its own set_config under
+        # "val"). The org-scope params dict carries "oid" and nothing else,
+        # which separates it from the UPDATE's multi-key bind.
+        assert any(p.get("oid") == str(org_id) for p in conn.params if set(p) == {"oid"})
 
     async def test_counts_and_collects_terminalised_rows(self) -> None:
         """Rows returned by the UPDATE are counted and collected into the

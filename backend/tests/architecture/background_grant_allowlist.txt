@@ -59,10 +59,7 @@ acquisition | api/routes/system_maps.py | request_scoped | Route handlers build 
 acquisition | api/routes/webhooks.py | preauth_ingress | Webhook ingress: the org is resolved from the verified vendor payload plus the trigger row and then set explicitly, with no user identity.
 acquisition | auth/api_key.py | caller_granted | cron_helpers._sweep_run_api_keys supplies the cross-org system session factory and this module scopes each org with set_rls_org.
 acquisition | cli/backfill_model_backend_base_url.py | self_granted | Operator backfill CLI applies org plus execution context inline per organisation, because model_backends is team-scoped.
-acquisition | cli/migrate.py | pending_conversion | Operator export/import reads pipelines, runs, agents and connectors under set_rls_org only, so team-owned rows would vanish once Phase 1B flips the runs family.
-acquisition | cli/migrate_org.py | pending_conversion | Legacy export/import opens the process factory with NO org scope at all while reading six team-scoped models - a real org-less read path, not merely an un-granted one.
 acquisition | core/dispatch.py | self_granted | Applies org plus execution context inline on all five of its self-acquired sessions; converting would restructure five lock-timeout-sensitive admission transactions for no authorisation change.
-acquisition | core/pipeline_engine/executor.py | pending_conversion | The earned-autonomy pin opens its own session over self._session_factory and reads the team-scoped pipeline row with set_rls_org only, so it would silently fall back to the snapshot default once Phase 1B flips.
 acquisition | core/pipeline_engine/executor_parts/admission.py | self_granted | Run-executor admission lanes apply org plus execution context inline through the executor's db.rls seam: the run's own execution context.
 acquisition | core/pipeline_engine/executor_parts/finalize.py | self_granted | Run-executor finalize lanes apply org plus execution context inline through the executor's db.rls seam: the run's own execution context.
 acquisition | core/pipeline_engine/executor_parts/hubs.py | self_granted | Run-executor hub construction applies org plus execution context inline through the executor's db.rls seam: the run's own execution context.
@@ -75,7 +72,6 @@ acquisition | core/run_admission.py | audit_only | Its ONLY self-acquired SESSIO
 acquisition | core/runner_bindings.py | self_granted | Applies org plus execution context inline before resolving runner bindings.
 acquisition | core/runner_capacity.py | self_granted | Runners as a capacity resource: applies org plus execution context inline before touching the run and dispatch markers.
 acquisition | core/trigger_streak.py | self_granted | Applies the grant through cron_helpers._set_rls_org, the documented alias of apply_background_grant, so it is routed through the one implementation.
-acquisition | db/crud/org_deletion.py | pending_conversion | The admin org export opens a READ ONLY REPEATABLE READ snapshot connection and re-applies the org only, so the caller's admin and user RLS arms are absent on it.
 acquisition | db/crud/pipeline.py | caller_granted | The dedicated step (a) read connection re-applies the caller's full RLS context (org and user) before reading.
 acquisition | db/crud/pipeline_snapshot.py | caller_granted | Every team-scoped read (pipeline, edges, agents, connectors, model backends) runs on the caller-supplied AsyncSession; the module's only self-acquired connection is a dedicated engine.connect() that executes just pg_try_advisory_lock, so it reads no team-scoped row itself.
 acquisition | db/crud/run.py | caller_granted | credential_issuer.issue_for_run supplies the session factory and this helper scopes it to the run's org.
@@ -83,6 +79,4 @@ acquisition | db/seed.py | boot_seed | Boot seeder creates the default organisat
 acquisition | db/seed_demo.py | self_granted | Standalone demo seeder applies org plus execution context inline per organisation.
 acquisition | launcher/doctor.py | operator_cli | farna-control doctor builds its own engine from the operator's data directory and reads model_backends to test provider reachability.
 
-raw_org_scope | core/pipeline_execution.py | pending_conversion | Sweep transactions scope each org with a literal set_config statement; it should call db.rls.set_rls_org so the org scope has exactly one definition.
-raw_org_scope | core/run_admission.py | pending_conversion | Same literal org-scope statement as pipeline_execution; it should call db.rls.set_rls_org so the org scope has exactly one definition.
 raw_org_scope | db/crud/team_scope.py | team_blind_escape | The named team-blind read with save/restore that ADR 070 section 3 allows; the widening and the restore both stay inside app.organisation_id.
