@@ -356,6 +356,12 @@ describe('LibraryPrimitiveCard', () => {
     expect(canCreatePipeline({ nodes: [{ id: 'n1' }], edges: ['n1->n1'] })).toBe(false)
   })
 
+  it('rejects an edge whose source resolves to a non-string', () => {
+    // A missing source key falls through to `source_node_id`, also absent, so
+    // the string guard must refuse it rather than accept a dangling edge.
+    expect(canCreatePipeline({ nodes: [{ id: 'n1' }], edges: [{ target: 'n1' }] })).toBe(false)
+  })
+
   it('prefers graph_nodes over nodes, so an empty graph_nodes is unusable even with nodes', () => {
     // The reader picks graph_nodes whenever the key is present, exactly as the
     // backend builder does; a valid `nodes` fallback must not rescue it.
