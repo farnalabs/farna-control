@@ -978,11 +978,21 @@ async def test_shipped_install_persists_only_collection_row_under_sentinel_rls(
     install = install_result.install
     await db_session.commit()
 
-    # 1 + 2: exactly one sentinel-owned library_primitives row — the collection.
+    # 1 + 2: exactly one sentinel-owned library_primitives row for THIS
+    # collection — no per-pin rows are persisted. The assertion is scoped to the
+    # collection's (source, slug, version) rather than the whole sentinel org,
+    # because other integration modules that share this session database (the
+    # contract-roundtrip live samples install the built-in simplest-workflow)
+    # legitimately leave their own sentinel rows behind.
     async with db_engine.connect() as conn:
         rows = await conn.execute(
-            text("SELECT id, organisation_id, source, slug, version FROM library_primitives WHERE organisation_id = :oid"),
-            {"oid": str(BUILTIN_ORG_ID)},
+            text("SELECT id, organisation_id, source, slug, version FROM library_primitives WHERE organisation_id = :oid AND source = :source AND slug = :slug AND version = :version"),
+            {
+                "oid": str(BUILTIN_ORG_ID),
+                "source": collection.source,
+                "slug": collection.slug,
+                "version": collection.version,
+            },
         )
         sentinel_rows = rows.all()
     assert len(sentinel_rows) == 1
@@ -1015,8 +1025,13 @@ async def test_shipped_install_persists_only_collection_row_under_sentinel_rls(
     assert repeat.install.install_id == install.install_id
     async with db_engine.connect() as conn:
         count = await conn.execute(
-            text("SELECT count(*) FROM library_primitives WHERE organisation_id = :oid"),
-            {"oid": str(BUILTIN_ORG_ID)},
+            text("SELECT count(*) FROM library_primitives WHERE organisation_id = :oid AND source = :source AND slug = :slug AND version = :version"),
+            {
+                "oid": str(BUILTIN_ORG_ID),
+                "source": collection.source,
+                "slug": collection.slug,
+                "version": collection.version,
+            },
         )
         assert count.scalar_one() == 1
 
