@@ -19,8 +19,9 @@ import uuid
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock
 
-import pytest
 from sqlalchemy.ext.asyncio import AsyncSession
+
+from tests.unit.api.mock_session import configure_rls_preamble
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -115,10 +116,12 @@ async def test_load_claimed_guardrails_includes_deleted_at_filter():
     pipeline_id = uuid.uuid4()
     org_id = uuid.uuid4()
 
-    async def _noop_rls(session: Any, org_id: uuid.UUID) -> None:
-        return None
-
     session = _make_session(_scalars_result([]))
+    # The loader acquires its session from ``background_session`` (ADR 070 §3),
+    # which runs the REAL grant helpers: the double needs the AsyncSession
+    # preamble and a dict ``info`` for the transaction markers.
+    configure_rls_preamble(session)
+    session.info = {}
     session.begin = MagicMock(return_value=session)
 
     factory = MagicMock()
@@ -126,9 +129,7 @@ async def test_load_claimed_guardrails_includes_deleted_at_filter():
     factory.return_value.__aenter__ = AsyncMock(return_value=session)
     factory.return_value.__aexit__ = AsyncMock(return_value=None)
 
-    with pytest.MonkeyPatch.context() as mp:
-        mp.setattr(mod, "_set_rls", _noop_rls)
-        _claimed, load_failed = await mod.load_claimed_guardrails(factory, org_id=org_id, pipeline_id=pipeline_id)
+    _claimed, load_failed = await mod.load_claimed_guardrails(factory, org_id=org_id, pipeline_id=pipeline_id)
 
     assert load_failed is False
 
