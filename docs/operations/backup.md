@@ -594,8 +594,9 @@ uv run scripts/restore.py --input /backups/daily/backup-20260624.tar.gz.enc --fu
 #    Re-apply secrets.env values, then restart
 systemctl start modulo
 
-# 5. Check health
-curl https://farna-control.example.com/health
+# 5. Check health (the liveness endpoint is /healthz; /healthz/ready adds the
+#    readiness gates)
+curl https://farna-control.example.com/healthz
 ```
 
 ## Disaster Recovery Guide
