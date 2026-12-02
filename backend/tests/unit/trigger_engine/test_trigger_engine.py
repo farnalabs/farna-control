@@ -35,6 +35,8 @@ from fastapi.testclient import TestClient
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 
 from farna.auth.secret_storage import DecryptionError
+from farna.core.library import branch_fixer as b
+from farna.core.pipeline_engine.node_runner import make_router_node_fn
 from farna.core.trigger_engine import (
     _CI_FAILURE_COALESCE_WINDOW_MAX_SECONDS,
     _CI_FAILURE_COALESCE_WINDOW_SECONDS,
@@ -1002,6 +1004,47 @@ async def test_handle_webhook_applies_payload_mapping() -> None:
     called_payload = mock_create.call_args.kwargs["input_payload"]
     assert called_payload == {"action": "opened", "pr_num": 42}
     assert input_payload == called_payload
+
+
+async def test_handle_webhook_preserves_push_mode_under_payload_mapping() -> None:
+    """A non-empty payload_mapping must not drop the ``push_mode`` privilege switch.
+
+    The Branch Fixer router reads ``run_context.input.push_mode`` (seeded from the
+    persisted run input). A mapping that replaces the payload wholesale would
+    otherwise strip the validated switch, route to ``same_branch``, and diverge
+    from the ``new_branch`` recorded on the audit line.
+    """
+    mapping = {"action": "action", "pr_num": "number"}
+    trigger = _make_trigger(payload_mapping=mapping)
+    session = _make_session(trigger=trigger, active_run_count=0)
+    raw_payload = {**_RAW_PAYLOAD, "push_mode": "new_branch"}
+
+    run_mock = MagicMock()
+    run_mock.id = uuid.uuid4()
+
+    with (
+        patch("farna.core.trigger_engine.create_run", return_value=run_mock) as mock_create,
+        patch("farna.core.trigger_engine.time.time", return_value=_VALID_TS),
+    ):
+        _, _, input_payload = await TriggerEngine().handle_webhook(
+            session,
+            trigger_id=trigger.id,
+            org_id=_ORG,
+            raw_body=_RAW_BODY,
+            raw_payload=raw_payload,
+            hmac_signature=None,
+            modulo_timestamp=str(_VALID_TS),
+            snapshot_id=_SNAP,
+        )
+
+    called_payload = mock_create.call_args.kwargs["input_payload"]
+    # The mapped keys survive AND the engine-managed switch is stamped back on.
+    assert called_payload == {"action": "opened", "pr_num": 42, "push_mode": "new_branch"}
+    assert input_payload == called_payload
+
+    # The persisted run input routes the real router to the new-branch writer.
+    router = make_router_node_fn({"rules": b.build_push_mode_router_rules()}, node_id="guard")
+    assert router({"run_context": {"input": called_payload}}) == b.NODE_PUSH_NEW
 
 
 # ---------------------------------------------------------------------------
