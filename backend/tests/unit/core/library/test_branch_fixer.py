@@ -64,6 +64,15 @@ def _change_state(failure_class: b.FailureClass, changed_paths: list[str], **inp
 _SAFE_PATH = "backend/src/farna/api/routes/pipelines.py"
 _TEST_PATH = "backend/tests/unit/api/test_pipelines.py"
 _VENDORED_PATH = "node_modules/left-pad/index.js"
+#: Vendored/generated directories NESTED below the repo root. A root-only
+#: prefix check misses every one of these; segment matching must catch them.
+_NESTED_FORBIDDEN_PATHS = (
+    "frontend/node_modules/left-pad/index.js",
+    "frontend/dist/assets/app.js",
+    "backend/.venv/lib/python3.12/site-packages/x.py",
+    "frontend/vendor/lib.js",
+    "backend/build/out.py",
+)
 
 # ---------------------------------------------------------------------------
 # push_mode — the privilege switch
@@ -210,8 +219,10 @@ class TestFootprintGuard:
         assert verdict.allowed
         assert not verdict.reasons
 
-    def test_vendored_paths_are_refused(self) -> None:
-        verdict = b.evaluate_scoped_changes([_VENDORED_PATH], b.FailureClass.LINT)
+    @pytest.mark.parametrize("path", [_VENDORED_PATH, *_NESTED_FORBIDDEN_PATHS], ids=["root", "nested-node-modules", "nested-dist", "nested-venv", "nested-vendor", "nested-build"])
+    def test_root_and_nested_vendored_paths_are_refused(self, path: str) -> None:
+        assert b.is_forbidden_path(path)
+        verdict = b.evaluate_scoped_changes([path], b.FailureClass.LINT)
         assert not verdict.allowed
         assert any("vendored" in reason for reason in verdict.reasons)
 
@@ -394,8 +405,9 @@ class TestFootprintRouter:
         routed = _run_router(b.build_footprint_guard_rules(), _change_state(b.FailureClass.FORMATTING, many))
         assert routed == b.NODE_ESCALATE_FOOTPRINT
 
-    def test_vendored_path_routes_to_escalation(self) -> None:
-        routed = _run_router(b.build_footprint_guard_rules(), _change_state(b.FailureClass.LINT, [_VENDORED_PATH]))
+    @pytest.mark.parametrize("path", [_VENDORED_PATH, *_NESTED_FORBIDDEN_PATHS], ids=["root", "nested-node-modules", "nested-dist", "nested-venv", "nested-vendor", "nested-build"])
+    def test_root_and_nested_vendored_paths_route_to_escalation(self, path: str) -> None:
+        routed = _run_router(b.build_footprint_guard_rules(), _change_state(b.FailureClass.LINT, [path]))
         assert routed == b.NODE_ESCALATE_FOOTPRINT
 
     def test_a_scoped_fix_proceeds_to_the_push_mode_route(self) -> None:
@@ -506,7 +518,7 @@ class TestContentAndSeed:
         assert content["push_mode"]["default"] == "same_branch"
         assert set(content["push_mode"]["values"]) == {"same_branch", "new_branch"}
         assert set(content["attempt_budget"]["by_failure_class"]) == {item.value for item in b.FAILURE_CLASSES}
-        assert content["footprint"]["forbidden_path_prefixes"]
+        assert content["footprint"]["forbidden_path_segments"]
         assert set(content["escalation_record"]["reason_codes"]) == set(b.REASON_CODES)
         assert "failure_class" in content["evidence"]["run_record"]
 

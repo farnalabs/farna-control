@@ -280,15 +280,17 @@ _TEST_PATH_PREFIXES: tuple[str, ...] = ("test_",)
 #: ``pytest`` fixtures.
 _TEST_PATH_SUFFIXES: tuple[str, ...] = ("conftest.py",)
 
-#: Prefixes the fixer may never touch, whatever the failure: vendored and
-#: generated output is not the fixer's to rewrite.
-FORBIDDEN_PATH_PREFIXES: tuple[str, ...] = (
-    "node_modules/",
-    ".venv/",
-    "vendor/",
-    "dist/",
-    "build/",
-    ".pnpm-store/",
+#: Directory segments the fixer may never touch, at ANY depth: vendored and
+#: generated output is not the fixer's to rewrite. Matching on the segment
+#: (not the path prefix) catches a nested ``frontend/node_modules/...`` and a
+#: scoped package path as well as a repo-root ``node_modules/...``.
+FORBIDDEN_PATH_SEGMENTS: tuple[str, ...] = (
+    "node_modules",
+    ".venv",
+    "vendor",
+    "dist",
+    "build",
+    ".pnpm-store",
 )
 
 
@@ -307,12 +309,16 @@ def test_file_paths(paths: Iterable[str]) -> tuple[str, ...]:
     return tuple(path for path in _clean_paths(paths) if is_test_path(path))
 
 
+def _path_segments(path: str) -> tuple[str, ...]:
+    """Split a repo-relative path into its non-empty, lower-cased segments."""
+    return tuple(segment for segment in path.replace("\\", "/").lower().split("/") if segment)
+
+
 def is_forbidden_path(path: str) -> bool:
-    """True when *path* is vendored/generated output the fixer must not touch."""
+    """True when *path* contains a vendored/generated directory segment at any depth."""
     if not isinstance(path, str) or not path:
         return False
-    low = path.replace("\\", "/").lower()
-    return any(low.startswith(prefix) for prefix in FORBIDDEN_PATH_PREFIXES)
+    return any(segment in FORBIDDEN_PATH_SEGMENTS for segment in _path_segments(path))
 
 
 def _clean_paths(paths: Iterable[str]) -> tuple[str, ...]:
@@ -529,9 +535,24 @@ def _test_path_guard() -> str:
     return f"({CHANGED_PATHS_STATE_KEY} && type({CHANGED_PATHS_STATE_KEY}) == 'array' && length({CHANGED_PATHS_STATE_KEY}[? type(@) == 'string' && {predicate}]) > `0`)"
 
 
+def _forbidden_segment_clause(segment: str) -> str:
+    """JMESPath clause matching *segment* as a whole directory at any depth.
+
+    JMESPath has no ``split``, so a segment is matched by its boundaries: the
+    bare segment, a leading ``segment/``, an interior ``/segment/``, or a
+    trailing ``/segment``. The literals are built in Python so the expression
+    needs no string concatenation.
+    """
+    exact = _jm_literal(segment)
+    leading = _jm_literal(f"{segment}/")
+    interior = _jm_literal(f"/{segment}/")
+    trailing = _jm_literal(f"/{segment}")
+    return f"(lower(@) == {exact} || starts_with(lower(@), {leading}) || contains(lower(@), {interior}) || ends_with(lower(@), {trailing}))"
+
+
 def _forbidden_path_guard() -> str:
-    """JMESPath guard: the changed paths include a vendored/generated file."""
-    needles = " || ".join(f"starts_with(lower(@), {_jm_literal(prefix)})" for prefix in FORBIDDEN_PATH_PREFIXES)
+    """JMESPath guard: changed paths contain a forbidden directory segment at any depth."""
+    needles = " || ".join(_forbidden_segment_clause(segment) for segment in FORBIDDEN_PATH_SEGMENTS)
     return f"({CHANGED_PATHS_STATE_KEY} && type({CHANGED_PATHS_STATE_KEY}) == 'array' && length({CHANGED_PATHS_STATE_KEY}[? type(@) == 'string' && ({needles})]) > `0`)"
 
 
@@ -924,7 +945,7 @@ def _attempt_budget_content() -> dict[str, Any]:
 def _footprint_budget_content() -> dict[str, Any]:
     return {
         "by_failure_class": {failure_class.value: FOOTPRINT_BUDGETS[failure_class] for failure_class in FAILURE_CLASSES},
-        "forbidden_path_prefixes": list(FORBIDDEN_PATH_PREFIXES),
+        "forbidden_path_segments": list(FORBIDDEN_PATH_SEGMENTS),
         "note": "A fix may not change more files than its class allows, and may never touch vendored or generated output.",
     }
 
@@ -992,7 +1013,7 @@ __all__ = [
     "FAILURE_SCHEMA_SLUG",
     "FIXER_RESULT_SCHEMA",
     "FOOTPRINT_BUDGETS",
-    "FORBIDDEN_PATH_PREFIXES",
+    "FORBIDDEN_PATH_SEGMENTS",
     "PIPELINE_SLUG",
     "PUSH_MODE_KEY",
     "PUSH_MODE_TARGETS",
