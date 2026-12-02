@@ -385,6 +385,26 @@ describe('PipelineEditorView', () => {
     expect(vm.unboundAgentNodeLabels()).toEqual([])
   })
 
+  it('ignores a bind when no agent node is selected (FAR-2872)', async () => {
+    router.push('/pipelines/test-pipeline-id/editor')
+    await router.isReady()
+    const wrapper = mountEditor()
+    await flushPromises()
+
+    const vm = wrapper.vm as any
+    // No node selected: the optional chain short-circuits and the bind is a no-op.
+    vm.selectedNodeData = null
+    vm.bindAgentToSelectedNode('agent-9')
+    await nextTick()
+    expect(vm.selectedNodeData).toBeNull()
+
+    // A non-agent node is selected: the bind is refused, not written.
+    vm.selectedNodeData = { id: 'node-1', node_type: 'manual', label: 'Manual', description: '' }
+    vm.bindAgentToSelectedNode('agent-9')
+    await nextTick()
+    expect(vm.selectedNodeData.agent_id).toBeUndefined()
+  })
+
   it('translates the missing-agent save failure into plain language, never a raw schema string (FAR-2872)', async () => {
     router.push('/pipelines/test-pipeline-id/editor')
     await router.isReady()

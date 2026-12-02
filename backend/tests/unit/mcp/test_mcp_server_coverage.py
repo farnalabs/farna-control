@@ -60,6 +60,7 @@ from farna.api.mcp_server import (
     _validate_sandbox_nodes,
     _validate_trigger_numbers,
 )
+from farna.api.mcp_tools.pipelines import _ConnectorScope
 from farna.core.mcp.scope_validator import MCPAuthorizationError
 from farna.db.crud.team_scope import BlindPipelineScope
 from tests.unit.mcp.helpers import API_KEY, ORG_ID, USER_ID, AuthContext, make_session_context
@@ -1097,7 +1098,7 @@ class TestApplyNodeConnectorBinding:
             "linear",
             "conn-1",
             operation="dispatch",
-            connector_supports_dispatch=False,
+            connector=_ConnectorScope(supports_dispatch=False),
         )
         assert result is not None
         assert result["error"] == "validation_failed"

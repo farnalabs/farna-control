@@ -1151,6 +1151,7 @@ jobs:
               MERGE_STATE=$(gh pr view "$NUM" --json mergeStateStatus --jq '.mergeStateStatus' 2>/dev/null || echo "")
               case "$MERGE_STATE" in
                 CLEAN|HAS_HOOKS|UNSTABLE) break ;;
+                *) ;;
               esac
               if [ "$ATTEMPT" -lt 6 ]; then
                 sleep 5

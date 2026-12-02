@@ -409,6 +409,16 @@ CONTRACT_SAMPLED_ROUTES: tuple[dict[str, str], ...] = (
         "method": "post",
         "operation_id": "upload_zip_and_analyse_endpoint_api_v1_libraries_import_upload_zip_post",
     },
+    {
+        # FAR-366 changed ``update_policy_gate`` (the PUT extracted into small
+        # helpers). A live call needs a seeded eval plus its live gate and an
+        # advisory-lock-capable session, which a fixed-sample harness cannot
+        # seed without a per-route fixture, so the response wire shape is pinned
+        # deterministically against ``PolicyGateResponse``.
+        "path": "/api/v1/evals/{eval_id}/policy-gate",
+        "method": "put",
+        "operation_id": "update_policy_gate_api_v1_evals__eval_id__policy_gate_put",
+    },
 )
 
 #: REFUSAL samples: routes that carry NO success JSON body - they always refuse
@@ -926,6 +936,18 @@ SAMPLE_PAYLOADS: dict[str, Any] = {
     "/api/v1/triggers/{trigger_id}/tracker/{provider}": {
         "run_id": "00000000-0000-0000-0000-0000000000a5",
         "status": "accepted",
+    },
+    "/api/v1/evals/{eval_id}/policy-gate": {
+        "id": "00000000-0000-0000-0000-0000000000c1",
+        "eval_id": "00000000-0000-0000-0000-0000000000c2",
+        "action": "warn",
+        "evaluation_mode": "automatic",
+        "version": 2,
+        "pre_version_raw": {"action": "warn", "evaluation_mode": "automatic"},
+        "warnings": [],
+        "enabled": True,
+        "enabled_at": "2026-01-02T03:04:05Z",
+        "disabled_at": None,
     },
 }
 

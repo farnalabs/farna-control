@@ -596,9 +596,15 @@ def build_review_router_rules(
 # Install-time tier → backend mapping (item 5)
 # ---------------------------------------------------------------------------
 
-#: Key under which the install-scoped mapping is stored (e.g. in
+#: Key under which the install-scoped mapping is stored (in
 #: ``collection_install.resolved_manifest``). It is keyed separately from the
 #: entry content on purpose: editing the entry never rewrites an install.
+#:
+#: The SAME key is the entry's declaration key (an entry that ships the mapping
+#: step declares it under this key), deliberately: a single constant means the
+#: record a reader looks in and the step an entry declares cannot drift apart —
+#: two names for this string would let a rename record the mapping somewhere
+#: ``unmapped_review_tiers`` never reads, silently reporting "not applicable".
 INSTALL_CONFIG_KEY = "tier_backend_mapping"
 
 
@@ -642,14 +648,44 @@ def build_tier_backend_mapping(tier_to_backend_id: Mapping[str, str]) -> TierBac
     may be supplied. This refuses a partial mapping rather than letting a tier
     silently fall back to whatever backend the node happens to have.
     """
+    return _freeze_tier_backend_mapping(tier_to_backend_id, require_complete=True)
+
+
+def build_install_tier_backend_mapping(supplied: Mapping[str, Any] | None) -> TierBackendMapping:
+    """Validate and freeze the mapping SUPPLIED at install (may be partial).
+
+    Unlike :func:`build_tier_backend_mapping`, a missing tier is accepted on
+    purpose: an operator may install before every tier's backend is chosen, and
+    the readiness report then names each unbound tier rather than the install
+    silently defaulting one. An unknown tier, and an empty or non-string backend
+    id, are still refused loudly — those would persist a mapping no reader can
+    resolve.
+    """
+    return _freeze_tier_backend_mapping(supplied or {}, require_complete=False)
+
+
+def _freeze_tier_backend_mapping(
+    tier_to_backend_id: Mapping[str, Any],
+    *,
+    require_complete: bool,
+) -> TierBackendMapping:
+    """The one validator behind both the complete and the install-time freeze.
+
+    ``require_complete`` is the ONLY difference between the two public
+    builders: everything else (unknown tiers, non-string / blank ids, tier
+    ordering, the recorded model roles) is identical, so the two cannot drift.
+    """
     unknown = sorted(set(tier_to_backend_id) - set(TIER_ORDER))
     if unknown:
         raise TierBackendMappingError(f"unknown review tier(s) in mapping: {unknown}; expected one backend per tier {TIER_ORDER}")
-    missing = [tier for tier in TIER_ORDER if tier not in tier_to_backend_id]
-    if missing:
-        raise TierBackendMappingError(f"mapping is missing backend ids for tier(s) {missing}; every tier needs a backend")
+    if require_complete:
+        missing = [tier for tier in TIER_ORDER if tier not in tier_to_backend_id]
+        if missing:
+            raise TierBackendMappingError(f"mapping is missing backend ids for tier(s) {missing}; every tier needs a backend")
     resolved: dict[str, str] = {}
     for tier in TIER_ORDER:
+        if tier not in tier_to_backend_id:
+            continue
         backend_id = tier_to_backend_id[tier]
         if not isinstance(backend_id, str) or not backend_id.strip():
             raise TierBackendMappingError(f"tier {tier!r} is bound to an empty backend id")
@@ -658,6 +694,49 @@ def build_tier_backend_mapping(tier_to_backend_id: Mapping[str, str]) -> TierBac
         mapping=resolved,
         model_roles={tier: TIER_MODEL_ROLES[tier].role for tier in TIER_ORDER},
     )
+
+
+def entry_declares_tier_backend_mapping(content: Mapping[str, Any] | None) -> bool:
+    """Return True when a library entry's content declares the mapping step.
+
+    The DECLARATION lives on the shared entry; the BOUND backend ids live on the
+    install record, under the same key (:data:`INSTALL_CONFIG_KEY`). The install
+    service keys on this predicate to decide whether an install must carry a
+    mapping at all, so an entry with no such step is never marked not-ready for
+    want of one.
+    """
+    if not isinstance(content, Mapping):
+        return False
+    return isinstance(content.get(INSTALL_CONFIG_KEY), Mapping)
+
+
+def unmapped_review_tiers(config: Mapping[str, Any]) -> tuple[str, ...]:
+    """Return the review tiers this persisted install config leaves unbound.
+
+    *config* is the install record payload the mapping was written to (the
+    resolved manifest). No mapping key means the entry did not declare the step,
+    so nothing is unbound. A present-but-partial mapping names every tier the
+    operator has not bound yet, and a value that is not a usable backend id
+    counts as unbound rather than silently reading as bound.
+
+    Each tier is read through :meth:`TierBackendMapping.backend_for` — the
+    typed accessor — so this check agrees with what a consumer asking the
+    mapping for a tier would get.
+    """
+    if not isinstance(config, Mapping) or INSTALL_CONFIG_KEY not in config:
+        return ()
+    raw = config.get(INSTALL_CONFIG_KEY)
+    bound: dict[str, str] = {}
+    if isinstance(raw, Mapping):
+        bound = {tier: backend_id for tier, backend_id in raw.items() if isinstance(tier, str) and isinstance(backend_id, str) and backend_id.strip()}
+    mapping = TierBackendMapping(mapping=bound, model_roles={})
+    unbound: list[str] = []
+    for tier in TIER_ORDER:
+        try:
+            mapping.backend_for(tier)
+        except TierBackendMappingError:
+            unbound.append(tier)
+    return tuple(unbound)
 
 
 def tier_backend_mapping_from_install_config(config: Mapping[str, Any]) -> TierBackendMapping:
@@ -1031,7 +1110,7 @@ REVIEW_TIER_COLLECTION: dict[str, Any] = {
     ],
     # Item 5: the entry cannot pin a customer's model backend. It ships the
     # roles and a mapping step the install resolves per organisation.
-    "tier_backend_mapping": {
+    INSTALL_CONFIG_KEY: {
         "install_step": "Bind one model backend id per review tier at install (see TIER_MODEL_ROLES / build_tier_backend_mapping).",
         "config_key": INSTALL_CONFIG_KEY,
         "requires": list(TIER_ORDER),
@@ -1084,10 +1163,12 @@ __all__ = [
     "TierBackendMapping",
     "TierBackendMappingError",
     "TierCost",
+    "build_install_tier_backend_mapping",
     "build_review_router_rules",
     "build_route_record",
     "build_tier_backend_mapping",
     "classify_escalation_floor",
+    "entry_declares_tier_backend_mapping",
     "escalate_tier",
     "escalation_floor_prompt_text",
     "escalation_floor_tier",
@@ -1097,4 +1178,5 @@ __all__ = [
     "route_context",
     "tier_backend_mapping_from_install_config",
     "tier_rank",
+    "unmapped_review_tiers",
 ]

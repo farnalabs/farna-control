@@ -1531,10 +1531,8 @@ jobs:
             fail "resume_rc_tag_ambiguous" "version ${VERSION} has ${RC_AT_TARGET_COUNT} RC tags on origin ($(printf '%s' "$RC_AT_TARGET" | tr '\n' ' ')) pointing at the same cut commit ${TARGET_SHA}; a resume cannot say which tag it is reusing. Delete the duplicate tag or cut a new RC."
           fi
           RC_TAG="$(printf '%s\n' "$RC_AT_TARGET" | awk 'NF { print; exit }')"
-          if ! git cat-file -e "${TARGET_SHA}^{commit}" 2>/dev/null; then
-            if ! git fetch --quiet origin "$TARGET_SHA"; then
-              fail "resume_target_fetch_failed" "Could not fetch the resumed cut commit ${TARGET_SHA}; refusing to publish a tree this job did not fetch."
-            fi
+          if ! git cat-file -e "${TARGET_SHA}^{commit}" 2>/dev/null && ! git fetch --quiet origin "$TARGET_SHA"; then
+            fail "resume_target_fetch_failed" "Could not fetch the resumed cut commit ${TARGET_SHA}; refusing to publish a tree this job did not fetch."
           fi
           if ! git cat-file -e "${TARGET_SHA}^{commit}" 2>/dev/null; then
             fail "resume_target_missing" "The resumed cut commit ${TARGET_SHA} is not present in the release checkout; refusing to publish an unspecified tree."

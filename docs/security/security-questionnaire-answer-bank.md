@@ -276,16 +276,17 @@ events, recorded on every tier and read at `GET /api/v1/admin/audit` (Team-tier
 A: A hash-chained, append-only audit trail records every governance-relevant
 action with actor, resource, payload and outcome. **Recording is not
 license-gated**: the append-only triggers and hash chaining are always active,
-so a Community deployment records the trail too. **Reading it through the
-product is Team-tier**: browsing the trail, verifying the chain in place
-(`GET /api/v1/admin/audit/verify`, which checks up to 10,000 events per call and
-reports `truncated` when it stops short), exporting it, scanning it and taking
-the offline-verifiable, Ed25519-signed evidence pack all need the Team-tier
-`audit_viewer` feature plus the `audit.manage` permission. The signed evidence
-pack additionally needs a configured `FARNA_CONTROL_EVIDENCE_SIGNING_KEY`. On a
-Community install the events exist and are hash-chained in the customer's own
-database, but no admin route through the product can browse, verify or export
-them.
+so a Community deployment records the trail too. **Reading the org-wide trail
+through the product is Team-tier**: browsing, exporting and scanning it need the
+Team-tier `audit_viewer` feature plus the `audit.manage` permission. The chain
+verifier (`GET /api/v1/admin/audit/verify`, which checks up to 10,000 events per
+call and reports `truncated` when it stops short) and a single run's
+offline-verifiable, Ed25519-signed evidence pack need only `audit.manage` and
+are available on Community. The pack is signed by the key the install mints on
+first boot, so no manual key is required; signing returns HTTP 503 only when no
+key is configured and no persistent key directory was available. On a Community
+install an admin can verify the chain and export one run's pack, while browsing
+and exporting the whole trail remain Team-gated.
 
 Evidence: `docs/offline-verifiable-evidence.md`;
 `GET /api/v1/admin/audit`; `GET /api/v1/admin/audit/verify`;

@@ -30,6 +30,7 @@ import json
 import uuid
 from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
+from dataclasses import dataclass
 from decimal import Decimal
 from typing import Any, NamedTuple, cast
 
@@ -945,6 +946,58 @@ async def _apply_owner_team_simple(
     return previous, updated.owner_team_id
 
 
+def _parse_owner_team_target(
+    resource_type: str,
+    resource_id: str,
+    owner_team_id: str | None,
+) -> tuple[uuid.UUID, uuid.UUID | None] | dict[str, Any]:
+    """Parse and bound the owner-team write's UUID arguments (FAR-2781).
+
+    Returns ``(resource_id, new_owner_team_id)`` or a ready-to-return error
+    envelope. The team-scoped credential boundary on the NEW owner team is
+    enforced here so a team-A key cannot re-scope a resource into team B.
+    """
+    rid, rid_err = _parse_uuid_param(resource_id, "resource_id")
+    if rid_err:
+        return rid_err
+    # _parse_uuid_param returns (None, error) only on failure, already handled
+    # above; cast narrows for mypy without a dead branch or an assert inside the
+    # except-Exception block (SonarCloud S5779).
+    parsed_rid = cast(uuid.UUID, rid)
+    new_team, team_err = _parse_optional_uuid(owner_team_id, "owner_team_id")
+    if team_err is not None:
+        return team_err
+    if _team_scoped_key_mismatch(new_team):
+        return _team_scope_error(resource_type, resource_id)
+    return parsed_rid, new_team
+
+
+async def _dispatch_owner_team_update(
+    session: AsyncSession,
+    principal: Any,
+    resource_type: str,
+    rid: uuid.UUID,
+    new_team: uuid.UUID | None,
+    org_id: uuid.UUID,
+    resource_id: str,
+) -> tuple[uuid.UUID | None, uuid.UUID | None] | dict[str, Any]:
+    """Apply the owner-team change for the resource type (FAR-2298).
+
+    Returns the ``(previous, stored)`` pair, or a ready-to-return error
+    envelope when the resource is missing or a team-boundary check refuses it.
+    """
+    if resource_type == "pipeline":
+        current_owner = await _pipeline_owner_team_id(session, rid)
+        if _team_scoped_key_mismatch(current_owner):
+            return _team_scope_error("pipeline", resource_id)
+        outcome = await _apply_owner_team_pipeline(session, principal, rid, new_team, org_id)
+    else:
+        outcome = await _apply_owner_team_simple(session, principal, resource_type, rid, new_team, org_id)
+    if outcome is None:
+        return {"error": f"{resource_type}_not_found", "resource_id": resource_id}
+    return outcome
+
+
 @mcp.tool(
     description=(
         "Set (or clear) the owner team of a team-owned resource (FAR-2298). resource_type is "
@@ -981,24 +1034,16 @@ async def set_resource_owner_team(
             }
         _check_agent_tool_scope("set_resource_owner_team", action=resource_type)
 
-        rid, rid_err = _parse_uuid_param(resource_id, "resource_id")
-        if rid_err:
-            return rid_err
-        # _parse_uuid_param returns (None, error) only on failure, already handled
-        # above; cast narrows for mypy without a dead branch or an assert inside
-        # the except-Exception block (SonarCloud S5779).
-        rid = cast(uuid.UUID, rid)
-        new_team, team_err = _parse_optional_uuid(owner_team_id, "owner_team_id")
-        if team_err is not None:
-            return team_err
         # FAR-2781: a team-scoped credential is confined to its own team. The
         # owner-team validators below check the key OWNER's memberships, not the
         # credential's team, so the NEW owner team must be bounded here too —
         # a team-A key whose owner is a team-B member must not re-scope a
         # resource INTO team B. The typed envelope is the MCP surface's
         # established ``team_boundary_violation``.
-        if _team_scoped_key_mismatch(new_team):
-            return _team_scope_error(resource_type, resource_id)
+        parsed = _parse_owner_team_target(resource_type, resource_id, owner_team_id)
+        if isinstance(parsed, dict):
+            return parsed
+        rid, new_team = parsed
 
         org_id = _ctx_org_id_val()
         account_id = _ctx_user_id_val()
@@ -1012,22 +1057,16 @@ async def set_resource_owner_team(
             team_id=_ctx_team_id_val(),
         )
         async with _session(org_id) as s:
-            if resource_type == "pipeline":
-                current_owner = await _pipeline_owner_team_id(s, rid)
-                if _team_scoped_key_mismatch(current_owner):
-                    return _team_scope_error("pipeline", resource_id)
-                outcome = await _apply_owner_team_pipeline(s, principal, rid, new_team, org_id)
-            else:
-                outcome = await _apply_owner_team_simple(s, principal, resource_type, rid, new_team, org_id)
-            if outcome is None:
-                return {"error": f"{resource_type}_not_found", "resource_id": resource_id}
-            previous, stored = outcome
-            return {
-                "resource_type": resource_type,
-                "resource_id": resource_id,
-                "previous_owner_team_id": _owner_id_str(previous),
-                "owner_team_id": _owner_id_str(stored),
-            }
+            outcome = await _dispatch_owner_team_update(s, principal, resource_type, rid, new_team, org_id, resource_id)
+        if isinstance(outcome, dict):
+            return outcome
+        previous, stored = outcome
+        return {
+            "resource_type": resource_type,
+            "resource_id": resource_id,
+            "previous_owner_team_id": _owner_id_str(previous),
+            "owner_team_id": _owner_id_str(stored),
+        }
     except MCPAuthorizationError as exc:
         return {"error": "insufficient_scope", "detail": str(exc)}
     except _OwnerTeamScopeDeniedError:
@@ -2034,6 +2073,21 @@ def _patched_connector_binding(
     return binding
 
 
+@dataclass(frozen=True)
+class _ConnectorScope:
+    """The resolved connector instance's operation-scope inputs (FAR-1395).
+
+    Bundled so the bind helper carries one cohesive "resolved instance" value
+    instead of four separate keyword arguments (FAR-366 code-smell mop-up).
+    ``visibility=None`` skips the ACL gate (unit tests that do not exercise it).
+    """
+
+    supports_dispatch: bool | None = None
+    visibility: str | None = None
+    allowed_operations: object = None
+    type_id: str | None = None
+
+
 def _apply_node_connector_binding(
     pipeline: Any,
     nid: uuid.UUID,
@@ -2046,10 +2100,7 @@ def _apply_node_connector_binding(
     filters: dict[str, Any] | None = None,
     data: dict[str, Any] | None = None,
     *,
-    connector_supports_dispatch: bool | None = None,
-    connector_visibility: str | None = None,
-    connector_allowed_operations: object = None,
-    connector_type_id: str | None = None,
+    connector: _ConnectorScope | None = None,
 ) -> dict[str, Any] | None:
     """Bind the connector onto the matching node. Returns an error dict, or None.
 
@@ -2079,12 +2130,13 @@ def _apply_node_connector_binding(
     a job-firing binding is persisted ``idempotent=false`` exactly as the REST
     model forces it.
 
-    *connector_visibility* / *connector_allowed_operations* / *connector_type_id*
-    are the resolved instance row's operation-scope inputs (FAR-1395). The
-    production bind path always supplies them, which makes the write enforce the
-    same ``allowed_operations`` gate the run-time ``ConnectorACL`` will; passing
-    ``connector_visibility=None`` (the default, used by unit tests that are not
-    exercising the scope gate) skips it rather than assuming an allowlist.
+    *connector* carries the resolved instance row's operation-scope inputs
+    (FAR-1395): ``supports_dispatch``, ``visibility``, ``allowed_operations``
+    and ``type_id``. The production bind path always supplies them, which makes
+    the write enforce the same ``allowed_operations`` gate the run-time
+    ``ConnectorACL`` will; passing ``connector.visibility=None`` (the default,
+    used by unit tests that are not exercising the scope gate) skips it rather
+    than assuming an allowlist.
 
     A ``connector`` node with a ``query`` / ``write`` verb must end up with a
     non-empty ``resource`` — the same rule the REST ``PipelineGraphNode`` model
@@ -2094,6 +2146,7 @@ def _apply_node_connector_binding(
     validation_error = _validate_binding_arguments(operation, dispatch_action)
     if validation_error is not None:
         return validation_error
+    scope = connector if connector is not None else _ConnectorScope()
     # WORK ON A DEEP COPY — never mutate the ORM-loaded value in place.
     # ``pipelines.graph_nodes_json`` is a plain JSON column (no Mutable
     # wrapper), so an in-place edit of a loaded node dict is invisible to the
@@ -2158,7 +2211,7 @@ def _apply_node_connector_binding(
         target,
         effective_operation,
         connector_type,
-        connector_supports_dispatch,
+        scope.supports_dispatch,
     )
     if effective_error is not None:
         return effective_error
@@ -2168,15 +2221,15 @@ def _apply_node_connector_binding(
             "field": "resource",
             "detail": (f"Connector node {node_id} requires a non-empty 'resource' for a {effective_operation!r} operation — without one the connector is called with an empty resource at run time"),
         }
-    if connector_visibility is not None:
+    if scope.visibility is not None:
         # FAR-1395: the write enforces the instance's own ``allowed_operations``
         # with the SAME helper the run-time hub uses, so a binding this surface
         # persists can never be one the run then denies.
         denied = connector_binding_denied_acl_operations(
             probe,
-            visibility=connector_visibility,
-            allowed_operations=connector_allowed_operations,
-            connector_type_id=connector_type_id,
+            visibility=scope.visibility,
+            allowed_operations=scope.allowed_operations,
+            connector_type_id=scope.type_id,
         )
         if denied:
             return {
@@ -2340,13 +2393,15 @@ async def bind_connector_to_node(  # NOSONAR S3776 - orchestration endpoint dele
                 resource=resource,
                 filters=filters,
                 data=data,
-                connector_supports_dispatch=connector_type_supports_dispatch(connector.connector_type_id),
-                # FAR-1395: the instance's own operation scope is supplied from
-                # the resolved row, so this bind enforces the same
-                # ``allowed_operations`` allowlist the run-time hub does.
-                connector_visibility=connector.visibility,
-                connector_allowed_operations=connector.allowed_operations,
-                connector_type_id=connector.connector_type_id,
+                connector=_ConnectorScope(
+                    supports_dispatch=connector_type_supports_dispatch(connector.connector_type_id),
+                    # FAR-1395: the instance's own operation scope is supplied from
+                    # the resolved row, so this bind enforces the same
+                    # ``allowed_operations`` allowlist the run-time hub does.
+                    visibility=connector.visibility,
+                    allowed_operations=connector.allowed_operations,
+                    type_id=connector.connector_type_id,
+                ),
             )
             if bind_error is not None:
                 return bind_error

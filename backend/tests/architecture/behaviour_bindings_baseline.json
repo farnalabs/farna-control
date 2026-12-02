@@ -125,38 +125,6 @@
       "entry": "docs/product-map/infra/container-deployment.md",
       "reason": "behaviour text names no test; only code paths (or nothing) are cited"
     },
-    "costs-02": {
-      "entry": "docs/product-map/monitor/costs.md",
-      "reason": "behaviour text cites a test artefact that does not resolve to a proving test"
-    },
-    "costs-03": {
-      "entry": "docs/product-map/monitor/costs.md",
-      "reason": "behaviour text cites a test artefact that does not resolve to a proving test"
-    },
-    "costs-04": {
-      "entry": "docs/product-map/monitor/costs.md",
-      "reason": "behaviour text names no test; only code paths (or nothing) are cited"
-    },
-    "costs-05": {
-      "entry": "docs/product-map/monitor/costs.md",
-      "reason": "behaviour text names no test; only code paths (or nothing) are cited"
-    },
-    "costs-06": {
-      "entry": "docs/product-map/monitor/costs.md",
-      "reason": "behaviour text names no test; only code paths (or nothing) are cited"
-    },
-    "costs-12": {
-      "entry": "docs/product-map/monitor/costs.md",
-      "reason": "behaviour text names no test; only code paths (or nothing) are cited"
-    },
-    "costs-13": {
-      "entry": "docs/product-map/monitor/costs.md",
-      "reason": "behaviour text names no test; only code paths (or nothing) are cited"
-    },
-    "costs-16": {
-      "entry": "docs/product-map/monitor/costs.md",
-      "reason": "behaviour text names no test; only code paths (or nothing) are cited"
-    },
     "dashboard-02": {
       "entry": "docs/product-map/build/dashboard.md",
       "reason": "behaviour text names no test; only code paths (or nothing) are cited"

@@ -482,16 +482,6 @@ __all__ = [
     #     re-exported by executor.py for the mock.patch targets the bridge exists
     #     to keep intercepting. ---
     "set_model_backend_hub",  # hubs.py model-backend ContextVar setter
-    # --- FAR-2933 risk-tiered review: the tier-to-backend install mapping
-    #     object. An entry cannot pin a customer's model backend, so the mapping
-    #     is supplied and persisted by the install-service step (the ticket's
-    #     "tier-to-backend mapping step at install"), which is outside this
-    #     content ticket's allowed surface. ``backend_for`` is the typed
-    #     accessor and ``to_install_config`` the install-record serializer; both
-    #     are the documented install-config contract and are referenced by
-    #     tests/unit/core/library/test_risk_tiered_review.py. ---
-    "backend_for",
-    "to_install_config",
     # --- Pipeline JMESPath guard functions. jmespath resolves ``_func_*``
     #     methods BY NAME through its function registry, so there is no Python
     #     call site for vulture to follow; ``lower`` is used by the generated

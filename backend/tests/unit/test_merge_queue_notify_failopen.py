@@ -6,13 +6,14 @@ The legacy ``queue`` job was deleted when the merge train became the only merge
 path. The train's two triage steps inherit the same obligations, scoped to the
 train:
 
-* each triage step posts a DURABLE ``gh pr comment`` BEFORE it dispatches the
+* each triage step posts a DURABLE per-PR signal BEFORE it dispatches the
   Branch Fixer webhook, so a PR is never left with no record when the webhook is
-  undelivered; the excluded-PR step additionally applies the ``merge-queue-failed``
-  hold label (via ``gh api``), while the build/validation-failure step
-  deliberately does NOT apply it on the first failure - a repair, not a hold, so
-  a red ``main`` cannot cool innocent PRs down for an hour; the build/validation-
-  failure step also records the ``merge-train-retry:1`` marker before dispatch;
+  undelivered. The excluded-PR triage step applies the ``merge-queue-failed``
+  hold label via ``gh api`` plus a ``gh pr comment``; the build/validation-failure
+  step repairs the batch in place, so on a first failure it posts the durable
+  ``gh pr comment`` and ``merge-train-retry:1`` marker and deliberately applies
+  no hold label - a repair, not a hold, so a red ``main`` cannot cool innocent
+  PRs down for an hour;
 * if the Branch Fixer dispatch fails, the step emits a loud ``::warning::``
   naming the durable signal and does NOT discard it with an ``exit 1`` (an
   undelivered notification must not fail the pass - the 2026-10-21 defect); and

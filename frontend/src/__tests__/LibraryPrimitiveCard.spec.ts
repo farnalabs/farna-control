@@ -44,6 +44,25 @@ function mountCard(props: Record<string, unknown> = {}) {
   })
 }
 
+function graphWorkflow(contentJson: unknown) {
+  return {
+    id: 'prim-graph',
+    source: 'farna_control',
+    primitive_type: 'workflow',
+    name: 'Graph Workflow',
+    description: null,
+    tags: [],
+    forked_from: null,
+    auto_update: false,
+    content_json: contentJson,
+  }
+}
+
+function canCreatePipeline(contentJson: unknown): boolean {
+  const wrapper = mountCard({ prim: graphWorkflow(contentJson) })
+  return wrapper.find('[data-testid="library-create-pipeline"]').exists()
+}
+
 describe('LibraryPrimitiveCard', () => {
   it('renders the primitive name and description', () => {
     const wrapper = mountCard()
@@ -317,6 +336,41 @@ describe('LibraryPrimitiveCard', () => {
       },
     })
     expect(wrapper.find('[data-testid="library-create-pipeline"]').exists()).toBe(true)
+  })
+
+  it('rejects a node list whose entry is not a record', () => {
+    // collectNodeIds bails on a non-object node rather than calling `.id`.
+    expect(canCreatePipeline({ nodes: [{ id: 'n1' }, null], edges: [] })).toBe(false)
+    expect(canCreatePipeline({ nodes: ['n1'], edges: [] })).toBe(false)
+  })
+
+  it('rejects a node whose id is empty or not a string', () => {
+    for (const id of ['', 42, undefined]) {
+      expect(canCreatePipeline({ nodes: [{ id }], edges: [] })).toBe(false)
+    }
+    expect(canCreatePipeline({ nodes: [{ id: 'n1' }], edges: [] })).toBe(true)
+  })
+
+  it('rejects an edge list whose entry is not a record', () => {
+    expect(canCreatePipeline({ nodes: [{ id: 'n1' }], edges: [null] })).toBe(false)
+    expect(canCreatePipeline({ nodes: [{ id: 'n1' }], edges: ['n1->n1'] })).toBe(false)
+  })
+
+  it('rejects an edge whose source resolves to a non-string', () => {
+    // A missing source key falls through to `source_node_id`, also absent, so
+    // the string guard must refuse it rather than accept a dangling edge.
+    expect(canCreatePipeline({ nodes: [{ id: 'n1' }], edges: [{ target: 'n1' }] })).toBe(false)
+  })
+
+  it('prefers graph_nodes over nodes, so an empty graph_nodes is unusable even with nodes', () => {
+    // The reader picks graph_nodes whenever the key is present, exactly as the
+    // backend builder does; a valid `nodes` fallback must not rescue it.
+    expect(canCreatePipeline({ graph_nodes: [], nodes: [{ id: 'n1' }] })).toBe(false)
+  })
+
+  it('rejects a non-object content_json', () => {
+    expect(canCreatePipeline(null)).toBe(false)
+    expect(canCreatePipeline('graph')).toBe(false)
   })
 
   it('emits create-pipeline when the workflow graph action is clicked', async () => {
