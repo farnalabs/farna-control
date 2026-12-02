@@ -278,6 +278,20 @@ SAMPLED_ROUTES: tuple[dict[str, Any], ...] = (
         "seed": "variant_batch",
         "no_request_body": True,
     },
+    {
+        # FAR-2924 added the scheduled activity-report export. It is a live
+        # write against the fresh ``write_org`` (like the environment-profile
+        # create sample) and returns ``ActivityReportScheduleResponse``.
+        "path": "/api/v1/activity-reports/schedules",
+        "method": "post",
+        "operation_id": "create_activity_report_schedule_api_v1_activity_reports_schedules_post",
+        "request_json": {
+            "name": "Contract Roundtrip Activity Report",
+            "cron_expression": "0 9 * * 1",
+            "recipients": ["ops@example.com"],
+        },
+        "expected_status": 201,
+    },
 )
 
 #: CONTRACT-ONLY samples: routes covered by the deterministic OpenAPI +
@@ -433,18 +447,11 @@ CONTRACT_SAMPLED_ROUTES: tuple[dict[str, str], ...] = (
         # FAR-2924 added the provenance-graded activity report read. Its handler
         # returns a free-form dict (no response_model), so the generated type is
         # a bare ``unknown`` served inline; the deterministic case pins the wire
-        # shape of that free-form object without a per-route fixture.
+        # shape of that free-form object. Its live counterpart is the schedule
+        # POST below, which returns a named response model.
         "path": "/api/v1/activity-reports",
         "method": "get",
         "operation_id": "get_activity_report_api_v1_activity_reports_get",
-    },
-    {
-        # FAR-2924 added the scheduled activity-report export. A live call would
-        # need a seeded org plus write permission; the response wire shape is
-        # pinned deterministically against ``ActivityReportScheduleResponse``.
-        "path": "/api/v1/activity-reports/schedules",
-        "method": "post",
-        "operation_id": "create_activity_report_schedule_api_v1_activity_reports_schedules_post",
     },
 )
 

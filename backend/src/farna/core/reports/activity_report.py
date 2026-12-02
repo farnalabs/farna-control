@@ -54,20 +54,6 @@ PROVENANCE_GRADES: frozenset[str] = frozenset({PROVENANCE_OBSERVED, PROVENANCE_D
 _SUPPORTED_FORMATS: frozenset[str] = frozenset({"json", "csv"})
 _DEFAULT_PERIOD_DAYS = 7
 _MAX_PERIOD_DAYS = 366
-_TERMINAL_STATUSES: frozenset[str] = frozenset(
-    {
-        "complete",
-        "failed",
-        "cancelled",
-        "eval_failed",
-        "stalled",
-        "budget_exceeded",
-        "router_no_match",
-        "cost_ceiling_exceeded",
-        "compensation_failed",
-        "rejected",
-    }
-)
 _FAILED_STATUSES: frozenset[str] = frozenset({"failed", "stalled", "compensation_failed"})
 #: Statuses that mean a guardrail/eval gate (the policy in force) stopped or
 #: escalated the work rather than the agent failing on its own.

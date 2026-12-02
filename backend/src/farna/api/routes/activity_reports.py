@@ -10,7 +10,9 @@ from pydantic import BaseModel, Field
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from farna.api.dependencies import get_db_session, require_permission
+from farna.auth.dependencies import get_current_tenant_user
 from farna.auth.jwt import TenantPrincipal
+from farna.core.audit_coverage import audited
 from farna.core.reports.activity_report import (
     format_activity_report,
     generate_activity_report,
@@ -61,14 +63,22 @@ async def get_activity_report(
     config: dict[str, Any] = {"format": format, "start": start.isoformat() if start else None, "end": end.isoformat()}
     async with session.begin():
         await set_rls_org(session, principal.organisation_id)
-        report = await generate_activity_report(session, principal.organisation_id, config)
+        try:
+            report = await generate_activity_report(session, principal.organisation_id, config)
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from None
     if format == "csv":
         payload = format_activity_report({**report, "format": format})
         return Response(content=payload["body_text"], media_type="text/csv", headers={"Content-Disposition": 'attachment; filename="activity-report.csv"'})
     return report
 
 
-@router.post("/schedules", status_code=status.HTTP_201_CREATED, response_model=ActivityReportScheduleResponse)
+@router.post(
+    "/schedules",
+    status_code=status.HTTP_201_CREATED,
+    response_model=ActivityReportScheduleResponse,
+    dependencies=[Depends(audited("activity_report_scheduled", "activity_report", principal_dep=get_current_tenant_user))],
+)
 async def create_activity_report_schedule(
     request: ActivityReportScheduleRequest,
     principal: TenantPrincipal = require_permission("cost.manage"),

@@ -393,6 +393,26 @@ async def test_on_demand_route_returns_the_report(session: AsyncSession) -> None
     assert csv_response.body.decode().splitlines()[0].startswith("run_id")
 
 
+async def test_on_demand_route_rejects_an_invalid_period(session: AsyncSession) -> None:
+    from fastapi import HTTPException
+
+    from farna.api.routes.activity_reports import get_activity_report
+
+    await session.commit()
+    principal = SimpleNamespace(organisation_id=_ORG, account_id=_ACCOUNT)
+
+    with pytest.raises(HTTPException) as exc_info:
+        await get_activity_report(
+            date_from=_END,
+            date_to=_START,
+            format="json",
+            principal=principal,
+            session=session,
+        )
+
+    assert exc_info.value.status_code == 422
+
+
 async def test_schedule_route_stores_an_activity_report(session: AsyncSession) -> None:
     from farna.api.routes.activity_reports import (
         ActivityReportScheduleRequest,
