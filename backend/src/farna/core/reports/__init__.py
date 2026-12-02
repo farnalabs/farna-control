@@ -4,7 +4,7 @@ Registers built-in report generators on import. The scheduler module
 is loaded by the SAQ worker via ``include`` (Celery removed in PR C).
 """
 
-from farna.core.reports import cost_report, quality_report  # noqa: F401
+from farna.core.reports import activity_report, cost_report, quality_report  # noqa: F401
 from farna.core.reports.scheduler import register_report_type
 
 
@@ -38,5 +38,21 @@ def _register_cost_report() -> None:
     )
 
 
+def _register_activity_report() -> None:
+    from farna.core.reports.activity_report import (
+        deliver_activity_report,
+        format_activity_report,
+        generate_activity_report,
+    )
+
+    register_report_type(
+        report_type="activity",
+        generator=generate_activity_report,
+        formatter=format_activity_report,
+        deliverer=deliver_activity_report,
+    )
+
+
 _register_quality_report()
 _register_cost_report()
+_register_activity_report()

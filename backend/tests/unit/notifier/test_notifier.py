@@ -380,6 +380,29 @@ async def test_dispatch_successful_delivery(notifier: Notifier) -> None:
     mock_reset.assert_called_once()
 
 
+async def test_dispatch_corrupt_signing_secret_fails_closed_without_sending(notifier: Notifier) -> None:
+    """A secret that cannot be decrypted must never produce an unsigned request."""
+    ep = _fake_endpoint(secret="test-secret")
+    ep.secret_ciphertext = b"not-valid-fernet-ciphertext"
+
+    with (
+        patch.object(notifier, "_record_delivery", AsyncMock()) as mock_record,
+        patch.object(notifier, "_increment_dead_letter", AsyncMock()) as mock_dead,
+    ):
+        # No route is registered: ``respx.mock`` turns any outbound request into
+        # an unmatched-request failure, so this test passes only if NOTHING is
+        # sent. Registering a dead stub here would violate the strict transport
+        # policy (FAR-2702) with an ``unused_route`` finding.
+        async with respx.mock:
+            result = await _do_dispatch(notifier, ep)
+
+    assert result.status == "dead_lettered"
+    assert result.attempt_count == 0
+    assert result.last_error is not None
+    mock_record.assert_called_once()
+    mock_dead.assert_called_once()
+
+
 async def test_dispatch_retries_then_dead_letters(notifier: Notifier) -> None:
     """A 500 on every attempt walks the WHOLE backoff schedule, then dead-letters.
 

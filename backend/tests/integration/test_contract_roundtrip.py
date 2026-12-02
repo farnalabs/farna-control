@@ -72,6 +72,7 @@ from httpx import AsyncClient
 from sqlalchemy import text
 
 from farna.auth.jwt import create_access_token
+from farna.core.evidence_pack import EvidenceSigningError
 
 # The live case calls the REAL app through ``integration_client`` (an httpx
 # ``AsyncClient`` on ``ASGITransport``) rather than respx, so the strict
@@ -309,6 +310,20 @@ SAMPLED_ROUTES: tuple[dict[str, Any], ...] = (
         "sign_webhook": True,
         "no_request_body": True,
     },
+    {
+        # FAR-2924 added the scheduled activity-report export. It is a live
+        # write against the fresh ``write_org`` (like the environment-profile
+        # create sample) and returns ``ActivityReportScheduleResponse``.
+        "path": "/api/v1/activity-reports/schedules",
+        "method": "post",
+        "operation_id": "create_activity_report_schedule_api_v1_activity_reports_schedules_post",
+        "request_json": {
+            "name": "Contract Roundtrip Activity Report",
+            "cron_expression": "0 9 * * 1",
+            "recipients": ["ops@example.com"],
+        },
+        "expected_status": 201,
+    },
 )
 
 #: CONTRACT-ONLY samples: routes covered by the deterministic OpenAPI +
@@ -461,6 +476,30 @@ CONTRACT_SAMPLED_ROUTES: tuple[dict[str, str], ...] = (
         "operation_id": "update_policy_gate_api_v1_evals__eval_id__policy_gate_put",
     },
     {
+        # FAR-2924 added the provenance-graded activity report read. Its handler
+        # returns ``ActivityReportResponse`` (a named response model), so the
+        # generated type is validated deterministically here. Its live
+        # counterpart is the schedule POST below.
+        "path": "/api/v1/activity-reports",
+        "method": "get",
+        "operation_id": "get_activity_report_api_v1_activity_reports_get",
+    },
+    {
+        # The decrypt-failure fail-closed change (no unsigned webhook on a bad
+        # secret) altered ``test_webhook``. A live call needs a seeded
+        # notification endpoint, which a fixed-sample harness cannot seed
+        # without a per-route fixture, so the response wire shape is pinned
+        # deterministically against ``TestResult``.
+        "path": "/api/v1/admin/notifications/{webhook_id}/test",
+        "method": "post",
+        "operation_id": "test_webhook_api_v1_admin_notifications__webhook_id__test_post",
+    },
+    {
+        "path": "/api/v1/pipelines/{pipeline_id}/snapshots/by-version/{snapshot_version}",
+        "method": "get",
+        "operation_id": "get_snapshot_by_version_endpoint_api_v1_pipelines__pipeline_id__snapshots_by_version__snapshot_version__get",
+    },
+    {
         # The reveal handler changed (the audit trail plus the ADR 070 §5 team
         # boundary). A live call needs a seeded connector with an encrypted
         # field and a working Redis, which a fixed-sample harness cannot seed
@@ -540,6 +579,28 @@ SAMPLE_PAYLOADS: dict[str, Any] = {
     },
     "/api/v1/pipelines/{pipeline_id}/nodes/{node_id}/convert-to-agent": {"nodes": [], "edges": []},
     "/api/v1/pipelines/{pipeline_id}/nodes/{node_id}/revert-to-manual": {"nodes": [], "edges": []},
+    "/api/v1/pipelines/{pipeline_id}/snapshots/by-version/{snapshot_version}": {
+        "id": "00000000-0000-0000-0000-000000000022",
+        "pipeline_id": "00000000-0000-0000-0000-000000000021",
+        "snapshot_version": 1,
+        "tag": None,
+        "notes": None,
+        "created_at": "2026-01-02T03:04:05Z",
+        "created_by": None,
+        "version_kind": "run",
+        "created_kind": "run",
+        "draft": False,
+        "channel": "none",
+        "environment_profile_id": None,
+        "graph_json": None,
+        "connector_bindings_json": None,
+        "schema_pins_json": None,
+        "prompt_pins_json": None,
+        "model_backend_pins_json": None,
+        "default_autonomy_level": None,
+        "max_autonomy_level": None,
+        "run_context_defaults": None,
+    },
     "/api/v1/me": {
         "user": {"username": "someone"},
         "org": {"org_id": "00000000-0000-0000-0000-000000000001", "org_name": "Org", "settings": {}},
@@ -1043,6 +1104,41 @@ SAMPLE_PAYLOADS: dict[str, Any] = {
         "enabled_at": "2026-01-02T03:04:05Z",
         "disabled_at": None,
     },
+    # FAR-2924: the activity-report read returns ``ActivityReportResponse``.
+    # Every fact is a ``{value, provenance, source}`` object; the arrays carry
+    # free-form per-run projections.
+    "/api/v1/activity-reports": {
+        "report": "activity",
+        "organisation_id": "00000000-0000-0000-0000-0000000000a1",
+        "generated_at": "2026-01-08T00:00:00Z",
+        "period": {"start": "2026-01-01T00:00:00Z", "end": "2026-01-08T00:00:00Z"},
+        "summary": {
+            "total_runs": {"value": 0, "provenance": "derived", "source": "count of retained runs in the period"},
+        },
+        "runs": [],
+        "changes": [],
+        "failures": [],
+        "refusals": [],
+        "policy_stops": [],
+        "escalations": [],
+        "approvals": [],
+        "gaps": [],
+    },
+    # FAR-2924: the scheduled export returns the created row's projection.
+    "/api/v1/activity-reports/schedules": {
+        "id": "00000000-0000-0000-0000-0000000000d1",
+        "name": "Weekly activity report",
+        "report_type": "activity",
+        "cron_expression": "0 9 * * 1",
+        "next_send_at": "2026-01-05T09:00:00Z",
+        "active": True,
+    },
+    "/api/v1/admin/notifications/{webhook_id}/test": {
+        "success": True,
+        "status_code": 200,
+        "response_body": "OK",
+        "error": None,
+    },
     "/api/v1/admin/sensitive/reveal": {
         "token": "00000000-0000-0000-0000-0000000000d1",
         "value": "revealed-value",
@@ -1280,6 +1376,12 @@ def _ts_operation_response_type(text: str, operation_id: str) -> str | None:
     if match:
         return match.group(1)
     if '"application/json": {' in response_window:
+        return INLINE_RESPONSE_TYPE
+    # A handler returning ``Any`` (rather than ``dict[str, Any]``) publishes a
+    # bare ``unknown`` response. Like the inline object above it is a free-form
+    # JSON body with no named schema, so it is validated the same way: as an
+    # inline response whose shape the deterministic check can pin.
+    if re.search(r'"application/json":\s*unknown\b', response_window):
         return INLINE_RESPONSE_TYPE
     return None
 
@@ -2678,6 +2780,36 @@ async def test_live_response_matches_openapi_and_generated_type(
         assert body["resolved_manifest"]["tier_backend_mapping"] == expected_mapping
         assert body["runnable"] is True
         assert body["readiness"] == {"runnable": True, "unmet": []}
+
+
+async def test_verification_key_not_configured_is_a_rendered_problem_detail(
+    integration_client: AsyncClient,
+    test_org: uuid.UUID,
+    test_user: uuid.UUID,
+) -> None:
+    """The unconfigured-key 404 is checked as the wire body the app actually sends.
+
+    Regression for FAR-2992: the route raises ``HTTPException(404, detail={...})``
+    but the unit test calls the handler directly, so it never proves the body the
+    ASGI app emits. This case goes through the real app and the registered
+    exception handler and pins the RFC 9457 shape (and the machine-readable
+    ``code``) a client parses for a stable "no signing key configured" state -
+    not an outage, and not a caller error.
+    """
+    headers = {"Authorization": f"Bearer {_token(test_org, test_user)}"}
+    failing = patch(
+        "farna.api.routes.audit.configured_public_key_pem",
+        side_effect=EvidenceSigningError("No evidence signing key configured — set FARNA_CONTROL_EVIDENCE_SIGNING_KEY."),
+    )
+    with failing:
+        response = await integration_client.get("/api/v1/admin/audit/verification-key", headers=headers)
+
+    assert response.status_code == 404, response.text
+    body = response.json()
+    assert body["status"] == 404
+    assert body["type"] == "urn:problem:modulo:not_found"
+    assert body["code"] == "evidence_signing_not_configured"
+    assert "signing key is configured" in body["detail"]
 
 
 # ---------------------------------------------------------------------------

@@ -1817,21 +1817,29 @@ def test_schema_gate_waits_for_the_exact_commit_run_to_appear(tmp_path: Path) ->
 
 
 @pytest.mark.posix_only
-def test_schema_gate_aborts_when_the_exact_commit_run_fails(tmp_path: Path) -> None:
-    # A green Schema freshness job inside a run that concluded red does not
-    # prove the commit's CI passed: the whole run must be a success.
+def test_schema_gate_dispatches_a_fresh_run_when_a_green_job_sits_in_a_red_run(tmp_path: Path) -> None:
+    # A green Schema freshness job inside a run that concluded red for an
+    # UNRELATED reason (here a job cancelled mid-flight, which fails the whole
+    # run) must not permanently poison an otherwise schema-fresh commit. The
+    # gate treats that run as inconclusive and dispatches a fresh run; when that
+    # run is fully green the gate passes.
     env, log = _schema_gate_harness(
         tmp_path,
-        run_lookups=[(_run_payload({"databaseId": 123, "status": "completed", "conclusion": "failure"}), 0)],
+        run_lookups=[
+            (_run_payload({"databaseId": 123, "status": "completed", "conclusion": "failure"}), 0),
+            (_run_payload({"databaseId": 456, "status": "completed", "conclusion": "success"}), 0),
+        ],
     )
     result = _run_schema_gate(tmp_path, env)
     output = result.stdout + result.stderr
 
-    assert result.returncode != 0
-    assert "CI run 123 concluded 'failure', not success" in output
-    assert _SCHEMA_TARGET_SHA in output
-    # The failing run must never be turned into a verification tag.
-    assert "-X POST" not in log.read_text(encoding="utf-8")
+    assert result.returncode == 0, output
+    # The stale red run is named in a notice, not turned into a hard failure.
+    assert "::notice::CI run 123 concluded 'failure'" in output
+    assert "treating it as inconclusive" in output
+    assert f"Schema freshness passed on exact target {_SCHEMA_TARGET_SHA}" in output
+    # The inconclusive red run falls through to a fresh verification dispatch.
+    assert "-X POST" in log.read_text(encoding="utf-8")
 
 
 @pytest.mark.posix_only
