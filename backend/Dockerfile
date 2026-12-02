@@ -52,6 +52,10 @@ RUN useradd --create-home --uid 10001 appuser && \
     # entrypoint mints into it and exports FARNA_CONTROL_EVIDENCE_SIGNING_KEY_FILE.
     mkdir -p /var/lib/farna/evidence && \
     chown -R appuser:appuser /var/lib/farna
+# FAR-2911: the read-only `evidence public-key` command discovers the minted key
+# here in a `docker compose exec` shell. This does NOT drive the mint (that stays
+# FARNA_CONTROL_EVIDENCE_KEY_DIR in the entrypoints).
+ENV FARNA_CONTROL_EVIDENCE_CLI_KEY_DIR=/var/lib/farna/evidence
 USER appuser
 
 CMD ["./entrypoint.sh"]

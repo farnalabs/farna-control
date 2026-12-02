@@ -1,9 +1,14 @@
 # Farna Control
 
 <p align="center">
+  <img src="docs/assets/farna-control-lockup-card-light.svg" width="360" alt="Farna Control logo">
+</p>
+
+<p align="center">
   <a href="https://github.com/farnalabs/farna-control/actions"><img src="https://img.shields.io/github/actions/workflow/status/farnalabs/farna-control/ci.yml?branch=main&amp;label=CI&amp;logo=github" alt="CI"/></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-BSL%201.1-blue" alt="License"/></a>
   <a href="https://farna.dev/control/docs"><img src="https://img.shields.io/badge/docs-farna.dev-blue" alt="Docs"/></a>
+  <a href="https://farna.dev/control/"><img src="https://img.shields.io/badge/website-farna.dev-blue" alt="Website"/></a>
   <a href="https://control.farna.dev"><img src="https://img.shields.io/badge/app-control.farna.dev-blue" alt="App"/></a>
 </p>
 
@@ -44,7 +49,7 @@
 
 ## What it is
 
-Farna Control is a Delivery Governance Platform you run on your own infrastructure. It records, evaluates, controls, and improves the automated work in your software delivery lifecycle: code, dependencies and licensing, security, release, documentation, evidence, and remediation. Execution, approvals, audit data, and credentials stay under your control.
+[Farna Control](https://farna.dev/control/) is a Delivery Governance Platform you run on your own infrastructure. It records, evaluates, controls, and improves the automated work in your software delivery lifecycle: code, dependencies and licensing, security, release, documentation, evidence, and remediation. Execution, approvals, audit data, and credentials stay under your control.
 
 Every governed workflow follows one loop. Record what the automated work did. Evaluate the result and its evidence. Apply gates and human decisions. Use the results to improve the system. Issue to pull request is one workflow in that system, not the whole product.
 

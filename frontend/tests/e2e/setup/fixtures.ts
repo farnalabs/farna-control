@@ -271,6 +271,60 @@ const MOCK_PERMISSIONS = manifestRoutePermissions()
  */
 const MOCK_NOW = '2026-07-07T09:00:00Z'
 
+/**
+ * FAR-2707: the seeded pipeline, and one pipeline id the pipelines read does
+ * NOT return.
+ *
+ * `EvalsListView` joins each row's node label from its pipeline graph. An eval
+ * row outlives its pipeline (a delete removes the pipeline, not the evals bound
+ * to it), so the list can hold a row whose `pipeline_id` is gone. Seeding such
+ * a row is the whole point of the `/evals` regression in
+ * `tests/e2e/explorer-regressions.spec.ts`: without a row bound to a node the
+ * page requests no graph at all and the guard would pass vacuously.
+ *
+ * The mock answers the missing pipeline's graph with `404` - what the real
+ * backend does for a deleted pipeline - so a graph request for it is
+ * observable, and the spec fails against a build that still issues it.
+ */
+const MOCK_SEEDED_PIPELINE_ID = '1'
+const MOCK_STALE_PIPELINE_ID = '00000000-0000-4000-8000-00000000dea1'
+
+// GET /api/v1/pipelines/{pipeline_id}/graph - a graph request, never the
+// pipeline LIST. The generic `includes('/api/v1/pipelines')` handler below
+// would otherwise answer it with `{items, total}`, hiding a stale-binding 404
+// behind a 200 and making the regression guard untestable.
+const PIPELINE_GRAPH_PATH = /^\/api\/v1\/pipelines\/([^/]+)\/graph$/
+
+// GET /api/v1/evals - EvalResponse page (`{items, total}`). Two rows bound to a
+// NODE (not all-outputs), one of them to the stale pipeline above.
+const MOCK_EVALS_PAGE = {
+  items: [
+    {
+      id: '00000000-0000-4000-8000-00000000e5a1',
+      pipeline_id: MOCK_STALE_PIPELINE_ID,
+      node_id: 'node-stale-1',
+      name: 'Stale pipeline eval',
+      eval_type: 'exact_match',
+      pass_threshold: 0.8,
+      judge: null,
+      created_at: MOCK_NOW,
+    },
+    {
+      id: '00000000-0000-4000-8000-00000000e5a2',
+      pipeline_id: MOCK_SEEDED_PIPELINE_ID,
+      node_id: 'node-seeded-1',
+      name: 'Seeded pipeline eval',
+      eval_type: 'exact_match',
+      pass_threshold: 0.8,
+      judge: null,
+      created_at: MOCK_NOW,
+    },
+  ],
+  total: 2,
+  page: 1,
+  page_size: 20,
+}
+
 // GET /api/v1/evidence/redaction-rules → RedactionRuleResponse[] (bare array).
 // The seeded catch-all (`*` / viewer) mirrors migration 0320 / org creation.
 const MOCK_REDACTION_RULES = [
@@ -450,7 +504,53 @@ export async function setupLocalMockApi(page: Page) {
       // Sub-paths have their own handlers above.
       return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ id: '1', email: 'admin@example.com', display_name: 'Admin' }) })
     }
+    const graphMatch = PIPELINE_GRAPH_PATH.exec(new URL(url).pathname)
+    if (graphMatch && method === 'GET') {
+      // A deleted pipeline's graph is a 404 on the real backend. Modelling it
+      // here is what makes the stale-binding guard in
+      // tests/e2e/explorer-regressions.spec.ts meaningful: a build that still
+      // requests the missing pipeline's graph takes a real 404, and one that
+      // filters it out issues no request at all. Any other id answers a
+      // well-formed (empty) graph, as a live pipeline without nodes would.
+      if (graphMatch[1] === MOCK_STALE_PIPELINE_ID) {
+        return route.fulfill({
+          status: 404,
+          contentType: 'application/json',
+          body: JSON.stringify({ detail: 'Pipeline not found' }),
+        })
+      }
+      return route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({ nodes: [], edges: [] }),
+      })
+    }
+    if (new URL(url).pathname === '/api/v1/evals' && method === 'GET') {
+      // FAR-2707: a page of eval rows bound to nodes, including one bound to a
+      // pipeline the list read does not return (see MOCK_EVALS_PAGE). Without
+      // this the /evals route answered the generic empty page and its
+      // node-label join was never exercised.
+      //
+      // Honour the eval_type query filter. /settings/guardrails reads this SAME
+      // endpoint with `eval_type=guardrail` and the view projects each row via
+      // fieldLabel() -> config_json.field. MOCK_EVALS_PAGE rows are exact_match
+      // evals that carry no config_json, so returning them to the guardrails
+      // read crashed its render ("Cannot read properties of undefined (reading
+      // 'field')") and failed the WCAG contrast + render-error route scan. The
+      // real backend has no guardrails (settings-guardrails.spec.ts asserts the
+      // empty state), so answer the guardrail projection with an empty page.
+      if (new URL(url).searchParams.get('eval_type') === 'guardrail') {
+        return route.fulfill({
+          status: 200,
+          contentType: 'application/json',
+          body: JSON.stringify({ items: [], total: 0, page: 1, page_size: 100 }),
+        })
+      }
+      return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(MOCK_EVALS_PAGE) })
+    }
     if (url.includes('/api/v1/pipelines') && method === 'GET') {
+      // A graph request is handled ABOVE (PIPELINE_GRAPH_PATH) and never
+      // reaches here; this is the pipeline list / single-pipeline read.
       return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ items: [{ id: '1', name: 'Test Pipeline', organisation_id: '1', description: 'A test pipeline', visibility: 'org', status: 'idle', created_at: new Date().toISOString(), updated_at: new Date().toISOString(), archived_at: null }], total: 1 }) })
     }
     if (url.includes('/api/v1/plan')) {
@@ -804,7 +904,7 @@ export async function loginAsAdmin(page: Page, env: TestEnv) {
   await setupLocalMockApi(page)
   await page.goto('/login')
   await page.evaluate(([token, refresh]) => {
-    localStorage.setItem('modulo_access_token', token)
+    localStorage.setItem('farna_access_token', token)
     localStorage.setItem('modulo_refresh_token', refresh)
   }, [MOCK_ACCESS_TOKEN, MOCK_REFRESH_TOKEN])
 }
@@ -853,7 +953,7 @@ export async function loginForSystemRoute(page: Page, env: TestEnv): Promise<boo
   await loginAsAdmin(page, env)
   if (env.name !== 'local') return false
   await page.evaluate((token) => {
-    localStorage.setItem('modulo_access_token', token)
+    localStorage.setItem('farna_access_token', token)
   }, systemAdminJwt())
   return true
 }

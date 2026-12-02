@@ -105,6 +105,28 @@ async def test_a_request_without_a_query_string_passes_through() -> None:
     assert response.json() == {"trigger_type": None}
 
 
+async def test_a_non_http_scope_is_passed_through_untouched() -> None:
+    # Lifespan (and websocket) scopes carry no query string, and the guard must
+    # hand them to the wrapped app unchanged rather than inspect or answer them.
+    seen: list[dict[str, object]] = []
+
+    async def downstream(scope: dict[str, object], _receive: object, _send: object) -> None:
+        seen.append(scope)
+
+    async def _receive() -> dict[str, object]:
+        return {}
+
+    async def _send(_message: dict[str, object]) -> None:
+        return None
+
+    middleware = RejectNullByteQueryMiddleware(downstream)  # type: ignore[arg-type]
+    scope: dict[str, object] = {"type": "lifespan"}
+
+    await middleware(scope, _receive, _send)  # type: ignore[arg-type]
+
+    assert seen == [scope]
+
+
 async def test_the_body_is_never_inspected() -> None:
     # The guard is about the QUERY STRING; a NUL in a request body is the body
     # model's business. Observed on the ASGI stack: the middleware does not read

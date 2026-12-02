@@ -21,6 +21,7 @@ from typing import Any, Self, cast
 
 from langchain_core.messages import BaseMessage
 
+from farna.core import air_gap
 from farna.core.plugin_registry import get_plugin_registry
 from farna.core.secrets_backend import SecretsBackend
 from farna.model_backends.base import HealthResult, ModelBackendBase
@@ -72,6 +73,26 @@ class BackendDecryptError(ValueError):
         self.backend_id = backend_id
 
 
+class AirGapModelBackendRefusedError(BackendUnavailableError):
+    """Raised when air-gap mode blocks a configured model backend's use (FAR-2978).
+
+    Subclasses :class:`BackendUnavailableError` deliberately: every existing
+    handler of that family keeps catching it unchanged (the system-maps route
+    maps it to a 503, the judge path maps it to a coded no-verdict error), so an
+    air-gap refusal fails with the hub's normal "this backend is not usable"
+    semantics rather than escaping as a raw 500. It is a distinct class so the
+    refusal is still typed and identifiable.
+    """
+
+    def __init__(self, *, backend_id: uuid.UUID, backend_name: str, provider: str) -> None:
+        self.backend_name = backend_name
+        self.provider = provider
+        # The parent stores the requested id and an "unavailable" message; keep
+        # the id, replace the message with the refusal's named cause.
+        super().__init__(backend_id)
+        self.args = (air_gap.model_backend_air_gap_refusal_message(backend_name, provider),)
+
+
 class BackendCredentialsMissingError(BackendDecryptError):
     """Raised when a model backend has NO stored credentials at all (FAR-1526).
 
@@ -110,6 +131,13 @@ class ModelBackendHub:
         # provision-time binding resolution reads raw credential fields
         # (e.g. `api_key`) here. Cleared with everything else on __aexit__.
         self._creds: dict[uuid.UUID, dict[str, Any]] = {}
+        # FAR-2978: the provider and display name each backend was built from,
+        # so air-gap refusal can name the offending backend and decide against
+        # its provider before the backend is handed out (a backend object does
+        # not carry a reliable provider of its own — the stub does not even have
+        # a backend_id).
+        self._providers: dict[uuid.UUID, str] = {}
+        self._names: dict[uuid.UUID, str] = {}
 
     async def __aenter__(self) -> Self:
         return self
@@ -141,17 +169,49 @@ class ModelBackendHub:
         self._healthy.clear()
         self._fallbacks.clear()
         self._creds.clear()
+        self._providers.clear()
+        self._names.clear()
 
     def creds_for(self, backend_id: uuid.UUID) -> dict[str, Any] | None:
-        """Return the decrypted credential JSON for a registered backend."""
+        """Return the decrypted credential JSON for a registered backend.
+
+        FAR-2978: a provision-time caller injects these credentials into a
+        sandbox, so this is a USE of the backend. Under air-gap mode a
+        registered backend whose provider is not in-perimeter is refused with
+        the same typed error as :meth:`get` — otherwise a cloud-bound agent
+        would have its standing key provisioned while the mode is ON, bypassing
+        the execution-time refusal. A not-registered id keeps returning
+        ``None`` (there is nothing to refuse).
+        """
+        if backend_id in self._backends:
+            self._assert_air_gap_allows(backend_id)
         return self._creds.get(backend_id)
 
-    def register(self, backend_id: uuid.UUID, backend: ModelBackendBase) -> None:
-        """Register a pre-built backend (e.g. StubModelBackend adapter in tests)."""
+    def register(
+        self,
+        backend_id: uuid.UUID,
+        backend: ModelBackendBase,
+        *,
+        provider: str | None = None,
+        backend_name: str | None = None,
+    ) -> None:
+        """Register a pre-built backend (e.g. StubModelBackend adapter in tests).
+
+        ``provider`` and ``backend_name`` record what the backend was built from
+        so air-gap refusal (FAR-2978) can decide against the provider and name
+        the backend. They are optional to keep the test/pre-built registration
+        path source-compatible; when omitted the provider is derived from the
+        backend's ``backend_id`` if it exposes one, else left unknown.
+        """
         if backend_id in self._backends:
             logger.warning("Overwriting already registered backend %s", backend_id)
         self._backends[backend_id] = backend
         self._healthy[backend_id] = True
+        resolved_provider = provider if provider is not None else _backend_provider_hint(backend)
+        if resolved_provider is not None:
+            self._providers[backend_id] = resolved_provider
+        if backend_name is not None:
+            self._names[backend_id] = backend_name
 
     async def initialise(self, instances: Sequence[Any], secrets_backend: SecretsBackend) -> None:
         """Decrypt API keys and register backends. Call once at run start.
@@ -194,7 +254,12 @@ class ModelBackendHub:
                 return False
             self._creds[row.id] = creds
             backend = _instantiate_backend(row, creds)
-            self.register(row.id, backend)
+            self.register(
+                row.id,
+                backend,
+                provider=_row_provider(row),
+                backend_name=getattr(row, "name", None),
+            )
             registered = True
             fallback_ids = _parse_fallback_ids(row)
             if fallback_ids is not None:
@@ -217,14 +282,28 @@ class ModelBackendHub:
         return registered
 
     def _find_healthy_fallback(self, backend_id: uuid.UUID) -> uuid.UUID | None:
-        """Return the first healthy fallback ID, or None if none are healthy."""
+        """Return the first usable fallback ID, or None if none are healthy.
+
+        FAR-2978: while air-gap mode is ON, a healthy-but-incompatible fallback
+        is skipped in favour of a later healthy IN-PERIMETER one, so a usable
+        local fallback is not lost to an earlier cloud one. If NO fallback is
+        in-perimeter, the first healthy (incompatible) id is returned so the
+        caller's guard raises the typed air-gap refusal rather than a generic
+        "unavailable" — the operator sees the real cause. When air-gap is OFF
+        this returns the first healthy fallback unchanged.
+        """
+        first_healthy: uuid.UUID | None = None
         for fallback_id in self._fallbacks.get(backend_id, []):
             if fallback_id not in self._backends:
                 logger.warning("Fallback %s for backend %s is not registered", fallback_id, backend_id)
                 continue
-            if self._healthy.get(fallback_id, False):
+            if not self._healthy.get(fallback_id, False):
+                continue
+            if first_healthy is None:
+                first_healthy = fallback_id
+            if self._air_gap_refusal(fallback_id) is None:
                 return fallback_id
-        return None
+        return first_healthy
 
     async def _emit_failover_event(
         self,
@@ -252,6 +331,40 @@ class ModelBackendHub:
         except Exception:
             logger.exception("Audit logger failed during failover for backend %s", primary_id)
 
+    def _air_gap_refusal(self, backend_id: uuid.UUID) -> AirGapModelBackendRefusedError | None:
+        """Return the air-gap refusal for a backend, or ``None`` if it may run.
+
+        The single decision behind every guard (:meth:`get`,
+        :meth:`get_with_rotation`, :meth:`creds_for`, :meth:`health_check`,
+        :meth:`_find_healthy_fallback`). Returns ``None`` when the mode is off or
+        the backend's provider is in-perimeter. An UNKNOWN provider (a backend
+        registered without one) yields a refusal: under air-gap mode an
+        unverifiable backend cannot be assumed in-perimeter.
+        """
+        if not air_gap.is_air_gap_mode_enabled():
+            return None
+        provider = self._providers.get(backend_id) or _backend_provider_hint(self._backends[backend_id])
+        if provider is not None and air_gap.model_provider_is_air_gap_capable(provider):
+            return None
+        name = self._names.get(backend_id) or str(backend_id)
+        return AirGapModelBackendRefusedError(
+            backend_id=backend_id,
+            backend_name=name,
+            provider=provider or "unknown",
+        )
+
+    def _assert_air_gap_allows(self, backend_id: uuid.UUID) -> None:
+        """Refuse to hand out a backend that cannot run in air-gap mode (FAR-2978).
+
+        Called for the EXACT backend about to be returned — the primary when it
+        is healthy, otherwise the fallback the rotation selected — so a cloud
+        provider is refused whether it is the requested backend or a fallback.
+        The record stays registered and visible; only its use is blocked.
+        """
+        refusal = self._air_gap_refusal(backend_id)
+        if refusal is not None:
+            raise refusal
+
     async def get(
         self,
         backend_id: uuid.UUID,
@@ -262,16 +375,20 @@ class ModelBackendHub:
 
         Raises BackendNotFoundError if the backend is not registered.
         Raises BackendUnavailableError if no backend (primary or fallback) is healthy.
+        Raises AirGapModelBackendRefusedError if air-gap mode is on and the
+        backend that would be returned (primary or fallback) is not in-perimeter.
         If *audit_logger* is provided and a fallback is used, the logger is called
         with a dict containing event_type, primary_id, fallback_id.
         """
         if backend_id not in self._backends:
             raise BackendNotFoundError(backend_id)
         if self._healthy.get(backend_id, False):
+            self._assert_air_gap_allows(backend_id)
             return self._backends[backend_id]
 
         fallback_id = self._find_healthy_fallback(backend_id)
         if fallback_id is not None:
+            self._assert_air_gap_allows(fallback_id)
             await self._emit_failover_event(audit_logger, backend_id, fallback_id)
             return self._backends[fallback_id]
 
@@ -291,12 +408,16 @@ class ModelBackendHub:
         Returns a RotatedResult so the caller can detect when a fallback was used.
         Raises BackendUnavailableError if the backend is not registered.
         Raises BackendUnavailableError if no backend (primary or fallback) is healthy.
+        Raises AirGapModelBackendRefusedError if air-gap mode is on and the
+        backend that would be returned (primary, configured fallback, or the
+        first healthy backend found by the scan) is not in-perimeter.
         If *audit_logger* is provided and a fallback is used, the logger is called
         with a dict containing event_type, primary_id, fallback_id.
         """
         if backend_id not in self._backends:
             raise BackendUnavailableError(backend_id)
         if self._healthy.get(backend_id, False):
+            self._assert_air_gap_allows(backend_id)
             return RotatedResult(
                 backend=self._backends[backend_id],
                 rotated=False,
@@ -304,6 +425,7 @@ class ModelBackendHub:
             )
         fallback_id = self._find_healthy_fallback(backend_id)
         if fallback_id is not None:
+            self._assert_air_gap_allows(fallback_id)
             await self._emit_failover_event(audit_logger, backend_id, fallback_id)
             return RotatedResult(
                 backend=self._backends[fallback_id],
@@ -315,21 +437,46 @@ class ModelBackendHub:
             "No configured fallback healthy for backend %s; scanning all registered backends",
             backend_id,
         )
+        # FAR-2978: skip an incompatible healthy backend in favour of a later
+        # in-perimeter one, so a usable local backend is not lost to an earlier
+        # cloud backend in the scan. If EVERY healthy backend is incompatible,
+        # raise the first refusal so the cause is named (not a generic
+        # "unavailable").
+        first_refusal: AirGapModelBackendRefusedError | None = None
         for oid, backend in self._backends.items():
-            if self._healthy.get(oid, False):
-                await self._emit_failover_event(audit_logger, backend_id, oid)
-                return RotatedResult(
-                    backend=backend,
-                    rotated=True,
-                    original_id=backend_id,
-                    used_fallback_id=oid,
-                )
+            if not self._healthy.get(oid, False):
+                continue
+            refusal = self._air_gap_refusal(oid)
+            if refusal is not None:
+                if first_refusal is None:
+                    first_refusal = refusal
+                continue
+            await self._emit_failover_event(audit_logger, backend_id, oid)
+            return RotatedResult(
+                backend=backend,
+                rotated=True,
+                original_id=backend_id,
+                used_fallback_id=oid,
+            )
+        if first_refusal is not None:
+            raise first_refusal
         raise BackendUnavailableError(backend_id)
 
     async def health_check(self, backend_id: uuid.UUID) -> HealthResult:
-        """Check backend health via the backend's own lightweight health check."""
+        """Check backend health via the backend's own lightweight health check.
+
+        FAR-2978: a health check is a network USE of the backend, so under
+        air-gap mode an out-of-perimeter backend is not probed at all; it
+        reports unhealthy with the refusal as the detail (never raises — the
+        method's contract is a HealthResult). It is also marked unhealthy so a
+        subsequent rotation does not prefer it.
+        """
         if backend_id not in self._backends:
             return HealthResult(ok=False, detail="Backend not registered")
+        refusal = self._air_gap_refusal(backend_id)
+        if refusal is not None:
+            self._healthy[backend_id] = False
+            return HealthResult(ok=False, detail=str(refusal))
         backend = self._backends[backend_id]
         try:
             result = await asyncio.wait_for(
@@ -426,6 +573,20 @@ async def _resolve_backend_credentials(row: Any, secrets_backend: SecretsBackend
 def _row_provider(row: Any) -> str:
     """Return the row's provider name, normalised for comparison and logging."""
     return str(getattr(row, "provider", "") or "").lower()
+
+
+def _backend_provider_hint(backend: ModelBackendBase) -> str | None:
+    """Best-effort provider id for a pre-built backend (FAR-2978).
+
+    Real adapters expose ``backend_id`` as ``"<provider>/<model>"``; the test
+    stub has no ``backend_id`` at all, so this returns ``None`` rather than
+    guessing. ``register(..., provider=...)`` is the authoritative source when
+    the caller knows it.
+    """
+    backend_id = getattr(backend, "backend_id", None)
+    if isinstance(backend_id, str) and "/" in backend_id:
+        return backend_id.split("/", 1)[0].strip().lower() or None
+    return None
 
 
 def _require_stored_credentials_unless_local(row: Any, provider: str) -> None:

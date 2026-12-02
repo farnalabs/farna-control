@@ -24,6 +24,13 @@ name: "RC Validation (clean-host compose + upgrade matrix + own-stack fuzz)"
 #      foreign one is refused with 403. Without those, a 403 in the report could
 #      not be told apart from a correct role denial.
 #
+#      One allowance is CONDITIONAL (FAR-2957): a 429 means the sweep outran the
+#      API's own budget and the limiter answered correctly, so it is expected -
+#      but only while it stays under a share cap of the pass's recorded responses
+#      (RATE_LIMIT_SHARE_CAP_PERCENT in scripts/rc_fuzz_policy.py). The cap is
+#      re-checked from the findings JSON after the sweep, because a withdrawn
+#      allowance is invisible to Schemathesis' exit code.
+#
 # Why the fuzz leg targets the RC's own stack and never a deployed host: the
 # production deployment tracks main, so an RC tag - an ancestor of main - is a
 # downgrade there, and it cannot even start because main has already migrated
@@ -1092,6 +1099,21 @@ jobs:
           test -s "$evidence_dir/schemathesis/policy-report.txt"
           test -s "$evidence_dir/schemathesis/findings.json"
           cat "$evidence_dir/schemathesis/policy-report.txt"
+          # FAR-2957: re-read the pass's verdict from the findings JSON through the
+          # tested policy module, and let a recorded finding fail the step. This is
+          # NOT a restatement of Schemathesis' exit code: a share-capped allowance
+          # (429) is not a per-response finding, so a pass that blew its cap would
+          # otherwise exit 0 here and pass the gate. The extension records the
+          # withdrawn allowance as a finding at interpreter exit, so the JSON - not
+          # the shell - is where the decision is made.
+          verdict_file="$evidence_dir/schemathesis/verdict.txt"
+          if ! python3 "$GITHUB_WORKSPACE/rc-harness/scripts/rc_fuzz_policy.py" report \
+              --pass-name "$RC_FUZZ_PASS" \
+              --findings "$evidence_dir/schemathesis/findings.json" > "$verdict_file"; then
+            cat "$verdict_file"
+            echo "::error::the fuzz policy recorded findings for the ${RC_FUZZ_PASS} pass (see ${verdict_file}); a share-capped allowance over its cap is a finding here, not a Schemathesis failure."
+            exit 1
+          fi
 
       - name: Prove the org-scoped isolation contract
         # After the sweep, deliberately: a genuine defect here fails the leg, but
@@ -1161,11 +1183,9 @@ jobs:
             echo "::warning::the filtered schema was not written (an earlier step failed); skipping conformance evidence."
             exit 0
           fi
-          if ! command -v schemathesis >/dev/null 2>&1; then
-            if ! uv tool install --no-build "schemathesis==4.25.2"; then
-              echo "::warning::could not install schemathesis for the non-blocking conformance evidence pass; skipping it."
-              exit 0
-            fi
+          if ! command -v schemathesis >/dev/null 2>&1 && ! uv tool install --no-build "schemathesis==4.25.2"; then
+            echo "::warning::could not install schemathesis for the non-blocking conformance evidence pass; skipping it."
+            exit 0
           fi
           auth_args=()
           if [ "$RC_FUZZ_PASS" = "authenticated" ]; then

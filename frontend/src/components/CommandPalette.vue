@@ -59,7 +59,7 @@
 import { ref, computed, onMounted, onUnmounted, watch, nextTick } from 'vue'
 import { useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
-import { getNavGroups, getVisibleNavGroups } from '../config/navigation'
+import { getNavGroups, getVisibleNavGroups, type NavItem, type NavVisibilityContext } from '../config/navigation'
 import { api } from '../lib/api/client'
 import SvgIcon from './SvgIcon.vue'
 import Input from './ui/Input.vue'
@@ -162,6 +162,31 @@ watch(
   { immediate: true },
 )
 
+/**
+ * Whether a curated (non-sidebar) entry may appear, applying the SAME navbar
+ * rules the sidebar uses: if a path resolves to a sidebar item it must be in
+ * the visible set (group-level systemAdminOnly + item-level gates already
+ * applied), otherwise it stays hidden. An extra whose route the sidebar never
+ * lists (an instance-level system page) has no nav entry for that check to
+ * read, so it declares its own `systemAdminOnly` flag. A route the sidebar
+ * never lists keeps its gate on the manifest route, so an extra declares the
+ * same required permissions and is shown only when the caller holds at least
+ * one of them (any-of, as the router enforces).
+ */
+function extraIsVisible(
+  extra: SearchItem,
+  ctx: NavVisibilityContext,
+  seen: Set<string>,
+  rawItems: NavItem[],
+  visiblePaths: Set<string>,
+): boolean {
+  if (seen.has(extra.path)) return false
+  if (extra.systemAdminOnly && !ctx.isSystemAdmin) return false
+  if (extra.requiredPermissions && !extra.requiredPermissions.some((p) => ctx.userPermissions.includes(p))) return false
+  const hasNavItem = rawItems.some((i) => i.to === extra.path)
+  return !(hasNavItem && !visiblePaths.has(extra.path))
+}
+
 const searchItems = computed<SearchItem[]>(() => {
   const seen = new Set<string>()
   const items: SearchItem[] = []
@@ -181,23 +206,10 @@ const searchItems = computed<SearchItem[]>(() => {
       })
     }
   }
-  // Curated parent/landing routes that are not sidebar items in the manifest.
-  // Gate them with the SAME navbar rules: if a path resolves to a sidebar item
-  // it must appear in the visible set (group-level systemAdminOnly + item-level
-  // gates already applied), otherwise it stays hidden. An extra whose route the
-  // sidebar never lists (an instance-level system page) has no nav entry for
-  // that check to read, so it declares its own `systemAdminOnly` flag.
   const extras: SearchItem[] = [...paletteExtras, ...agentEditItems.value]
   const rawItems = getNavGroups().flatMap((g) => g.items)
   for (const extra of extras) {
-    if (seen.has(extra.path)) continue
-    if (extra.systemAdminOnly && !ctx.isSystemAdmin) continue
-    // A route the sidebar never lists keeps its gate on the manifest route, so
-    // an extra declares the same required permissions and is shown only when
-    // the caller holds at least one of them (any-of, as the router enforces).
-    if (extra.requiredPermissions && !extra.requiredPermissions.some((p) => ctx.userPermissions.includes(p))) continue
-    const hasNavItem = rawItems.some((i) => i.to === extra.path)
-    if (hasNavItem && !visiblePaths.has(extra.path)) continue
+    if (!extraIsVisible(extra, ctx, seen, rawItems, visiblePaths)) continue
     seen.add(extra.path)
     items.push(extra)
   }

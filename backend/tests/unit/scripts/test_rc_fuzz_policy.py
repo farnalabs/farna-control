@@ -11,6 +11,9 @@ rather than turning a release red (or green) for the wrong reason.
 from __future__ import annotations
 
 import json
+import os
+import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -20,12 +23,18 @@ from rc_fuzz_policy import (
     ORG_ID_ENV_VAR,
     ORG_SCOPED_OPERATIONS,
     PASS_NAMES,
+    PASS_WIDE_OPERATION,
+    RATE_LIMIT_SHARE_CAP_PERCENT,
+    RATE_LIMITED,
     REDACTED,
     RULES,
     UNAUTHENTICATED,
     AllowanceHit,
     Finding,
+    OperationShare,
+    ShareAllowance,
     Verdict,
+    capped_rules,
     classify,
     credential_matches,
     exclude_args,
@@ -35,11 +44,16 @@ from rc_fuzz_policy import (
     leaked_paths,
     main,
     matching_rule,
+    minimum_share_sample,
     org_scoped_target,
     render_report,
     route_allowances,
     scrub_text,
     scrub_tree,
+    share_allowance_from_payload,
+    share_allowance_payload,
+    share_allowance_summary,
+    share_cap_findings,
 )
 
 # ---------------------------------------------------------------------------
@@ -259,6 +273,306 @@ def test_route_allowances_are_consulted_before_the_pass_rows() -> None:
     rule = matching_rule(UNAUTHENTICATED, 400, credential_sent=False, operation="GET /api/v1/auth/saml/metadata")
     assert rule is not None
     assert rule.operations is not None
+
+
+# ---------------------------------------------------------------------------
+# The share-capped 429 allowance (FAR-2957)
+# ---------------------------------------------------------------------------
+
+
+def _responses(per_operation: dict[str, dict[int, int]], *, credential_sent: bool = True) -> dict[tuple[str, int, bool], int]:
+    """Build the recorder's ``(operation, status, credential)`` tally from a readable shape."""
+    return {(operation, status_code, credential_sent): count for operation, statuses in per_operation.items() for status_code, count in statuses.items()}
+
+
+def test_429_with_the_credential_is_expected_in_the_authenticated_pass() -> None:
+    # The limiter answering a sweep that outran the analytics budget is the
+    # limiter WORKING, so the status is not a per-response finding...
+    assert classify(AUTHENTICATED, 429, credential_sent=True, operation="GET /api/v1/analytics/query") is Verdict.EXPECTED
+    rule = matching_rule(AUTHENTICATED, 429, credential_sent=True, operation="GET /api/v1/analytics/query")
+    assert rule is not None
+    # ...and the rule that expected it carries the cap (see the structural tests).
+    assert rule.share_cap_percent == RATE_LIMIT_SHARE_CAP_PERCENT
+
+
+def test_429_is_expected_without_a_credential_in_the_unauthenticated_pass() -> None:
+    assert classify(UNAUTHENTICATED, 429, credential_sent=False, operation="GET /api/v1/auth/login-context") is Verdict.EXPECTED
+    rule = matching_rule(UNAUTHENTICATED, 429, credential_sent=False, operation="GET /api/v1/auth/login-context")
+    assert rule is not None
+    assert rule.share_cap_percent == RATE_LIMIT_SHARE_CAP_PERCENT
+
+
+def test_the_429_reason_says_the_limiter_is_answering_and_names_the_measured_share() -> None:
+    # The reason is what a reader sees in the report: it must say what is TRUE
+    # (the sweep outran the credential's budget and the limiter answered), not
+    # "known noise".
+    rule = matching_rule(AUTHENTICATED, 429, credential_sent=True, operation="GET /api/v1/analytics/query")
+    assert rule is not None
+    assert "limiter is answering correctly" in rule.reason
+    assert "60 requests per organisation per 60-second window" in rule.reason
+    assert "5 429s in 9563 recorded responses (0.05%)" in rule.reason
+    assert f"{RATE_LIMIT_SHARE_CAP_PERCENT}%" in rule.reason
+
+
+def test_429_without_the_credential_in_the_authenticated_pass_is_a_finding() -> None:
+    # The allowance is the CREDENTIAL's budget. A credential-less 429 in the
+    # authenticated pass is not covered, so the allowance cannot be widened by a
+    # coverage-phase header strip.
+    assert classify(AUTHENTICATED, 429, credential_sent=False, operation="GET /api/v1/analytics/query") is Verdict.FINDING
+
+
+def test_no_rule_allows_429_without_a_share_cap_and_a_named_credential_state() -> None:
+    offenders = [rule for rule in RULES if RATE_LIMITED in rule.status_codes and not rule.is_capped()]
+    assert offenders == [], "a rule may only allow 429 with a stated share cap"
+    for rule in RULES:
+        if RATE_LIMITED not in rule.status_codes:
+            continue
+        assert rule.credential_sent is not None, "a capped rule must name whose budget the allowance covers"
+        assert rule.status_codes == frozenset({RATE_LIMITED}), "the 429 allowance must not cover any other status"
+        assert rule.share_cap_percent is not None
+        assert 0 < rule.share_cap_percent <= 30, "the cap must stay under the 30% ceiling"
+
+
+def test_the_cap_is_pinned_and_has_headroom_over_the_measurement() -> None:
+    # 5 of 9563 recorded responses (0.05%) on v0.3.334-rc1; 5% is ~95x that, and
+    # deliberately far below the 30% ceiling. Pinned so widening it is a
+    # reviewed change with a fresh measurement behind it.
+    assert RATE_LIMIT_SHARE_CAP_PERCENT == 5
+
+
+def test_the_minimum_operation_sample_is_derived_from_the_cap() -> None:
+    # ceil(100 / cap): the smallest denominator in which ONE match reaches the
+    # cap. Derived, so there is no second number to keep in sync.
+    assert minimum_share_sample(5) == 20
+    assert minimum_share_sample(4) == 25
+    assert minimum_share_sample(30) == 4
+    for invalid in (0, -5, 101):
+        with pytest.raises(ValueError, match="between 1 and 100"):
+            minimum_share_sample(invalid)
+
+
+def test_a_429_share_below_the_cap_produces_no_finding() -> None:
+    shares = share_allowance_summary(AUTHENTICATED, _responses({"GET /api/v1/analytics/query": {200: 75, 429: 5, 422: 20}}))
+
+    assert share_cap_findings(shares) == []
+
+
+def test_a_429_share_above_the_cap_is_a_finding_that_names_the_cap() -> None:
+    # 12% of 100 recorded responses - far above the 5% cap. The throttled
+    # responses sit one each on thinly-fuzzed operations (8 responses apiece), so
+    # no single operation is judged: this finding is the PASS-WIDE share alone.
+    per_operation = {f"GET /api/v1/thin/{index}": {200: 7, 429: 1} for index in range(12)}
+    per_operation["GET /api/v1/steady"] = {200: 4}
+    shares = share_allowance_summary(AUTHENTICATED, _responses(per_operation))
+
+    findings = share_cap_findings(shares)
+
+    assert len(findings) == 1
+    described = findings[0].describe()
+    assert findings[0].operation == PASS_WIDE_OPERATION
+    assert findings[0].status_code == 429
+    assert "12 of 100 recorded responses" in described
+    assert f"above the {RATE_LIMIT_SHARE_CAP_PERCENT}% share cap" in described
+    assert "the allowance is withdrawn" in described
+    assert "12.00%" in described
+
+
+@pytest.mark.parametrize(("matched", "total", "expected_finding"), [(1, 20, False), (1, 19, True), (5, 100, False), (6, 100, True)])
+def test_the_share_arithmetic_is_exact_at_the_boundary(matched: int, total: int, expected_finding: bool) -> None:
+    # At the cap (5.00%) the allowance still holds; one response more is over it.
+    # Integer arithmetic, so the boundary cannot flip on a float rounding error.
+    share = OperationShare(operation="GET /api/v1/analytics/query", matched=matched, total=total)
+
+    assert share.exceeds_cap(RATE_LIMIT_SHARE_CAP_PERCENT) is expected_finding
+    assert share.exceeds_cap(RATE_LIMIT_SHARE_CAP_PERCENT) is (matched * 100 > RATE_LIMIT_SHARE_CAP_PERCENT * total)
+
+
+def test_the_pass_wide_share_is_judged_on_the_same_arithmetic() -> None:
+    at_cap = ShareAllowance(
+        status_codes=frozenset({429}),
+        credential_sent=True,
+        cap_percent=RATE_LIMIT_SHARE_CAP_PERCENT,
+        reason="why",
+        matched=1,
+        total=20,
+    )
+    over_cap = ShareAllowance(
+        status_codes=frozenset({429}),
+        credential_sent=True,
+        cap_percent=RATE_LIMIT_SHARE_CAP_PERCENT,
+        reason="why",
+        matched=2,
+        total=20,
+    )
+
+    assert at_cap.exceeds_cap() is False
+    assert over_cap.exceeds_cap() is True
+    assert "within the 5% cap" in at_cap.describe()
+    assert "ABOVE the 5% cap" in over_cap.describe()
+
+
+def test_one_endpoint_throttled_disproportionately_is_a_finding_even_when_the_pass_wide_share_is_small() -> None:
+    # A hot endpoint answering 429 on a quarter of its own responses while the
+    # rest of the sweep is fine: the pass-wide share is 2%, but the operation is
+    # throttled far beyond the cap and must still fail.
+    responses = _responses(
+        {
+            "GET /api/v1/analytics/query": {200: 75, 429: 25},
+            **{f"GET /api/v1/other/{index}": {200: 50} for index in range(50)},
+        }
+    )
+    shares = share_allowance_summary(AUTHENTICATED, responses)
+
+    findings = share_cap_findings(shares)
+
+    assert [finding.operation for finding in findings] == ["GET /api/v1/analytics/query"]
+    assert "25 of this operation's 100 recorded responses" in findings[0].describe()
+    assert "throttled disproportionately" in findings[0].describe()
+    # The pass-wide share alone was inside the cap - this is the per-operation guard.
+    assert shares[0].exceeds_cap() is False
+
+
+def test_an_operation_below_the_minimum_sample_is_not_judged() -> None:
+    # One 429 out of six responses is 16.7%, but six responses cannot distinguish
+    # a burst from a badly tuned limiter. The operation is reported, not judged.
+    responses = _responses({"GET /api/v1/analytics/scan": {200: 5, 429: 1}, **{f"GET /api/v1/other/{index}": {200: 200} for index in range(10)}})
+    shares = share_allowance_summary(AUTHENTICATED, responses)
+
+    assert share_cap_findings(shares) == []
+    report = render_report(AUTHENTICATED, [], {200: 2005, 429: 1}, (), shares)
+    assert "GET /api/v1/analytics/scan: 1 of 6 (16.67%) - not judged: fewer than the 20-response minimum sample" in report
+
+
+def test_the_report_lists_every_operation_that_produced_429_and_its_share() -> None:
+    # Requirement: a green run still shows what the allowance leaned on.
+    responses = _responses({"GET /api/v1/analytics/query": {200: 30, 429: 1}, "GET /api/v1/analytics/export": {200: 42, 429: 1}})
+    shares = share_allowance_summary(AUTHENTICATED, responses)
+
+    report = render_report(AUTHENTICATED, [], {200: 72, 429: 2}, (), shares)
+
+    assert "Conditional allowances under a share cap" in report
+    assert "429  (all operations)  (credential presented): 2 of 74 recorded responses (2.70%) - within the 5% cap" in report
+    assert "429  GET /api/v1/analytics/query: 1 of 31 (3.23%) - within the cap" in report
+    assert "429  GET /api/v1/analytics/export: 1 of 43 (2.33%) - within the cap" in report
+    # The reason is shown, exactly as the route-specific allowances show theirs.
+    assert "The limiter is answering correctly" in report
+
+
+def test_the_report_states_the_cap_even_when_the_allowance_was_not_relied_on() -> None:
+    shares = share_allowance_summary(AUTHENTICATED, _responses({"GET /api/v1/pipelines": {200: 10}}))
+
+    report = render_report(AUTHENTICATED, [], {200: 10}, (), shares)
+
+    assert "429  (all operations)  (credential presented): 0 of 10 recorded responses (0.00%) - within the 5% cap" in report
+
+
+def test_the_report_says_when_a_pass_has_no_share_capped_rule(monkeypatch: pytest.MonkeyPatch) -> None:
+    import rc_fuzz_policy
+
+    monkeypatch.setattr(rc_fuzz_policy, "RULES", tuple(rule for rule in rc_fuzz_policy.RULES if not rule.is_capped()))
+
+    report = rc_fuzz_policy.render_report(AUTHENTICATED, [], {200: 1}, (), rc_fuzz_policy.share_allowance_summary(AUTHENTICATED, _responses({"GET /api/v1/x": {200: 1}})))
+
+    assert "this pass has no share-capped rule" in report
+
+
+def test_the_conditional_allowance_is_never_promised_as_an_unconditional_expectation() -> None:
+    # 429 is expected only WITHIN its cap, so listing it among the pass-wide
+    # expectations would be a promise the policy does not make.
+    assert 429 not in expected_status_codes(AUTHENTICATED, credential_sent=True)
+    assert 429 not in expected_status_codes(UNAUTHENTICATED, credential_sent=False)
+    explanation = finding_explanation(AUTHENTICATED, 405, credential_sent=True, operation="GET /api/v1/x")
+    assert "429" not in explanation
+
+
+def test_the_capped_rules_are_one_per_pass() -> None:
+    assert [rule.pass_name for rule in capped_rules(AUTHENTICATED)] == [AUTHENTICATED]
+    assert [rule.pass_name for rule in capped_rules(UNAUTHENTICATED)] == [UNAUTHENTICATED]
+    assert capped_rules(AUTHENTICATED)[0].credential_sent is True
+    assert capped_rules(UNAUTHENTICATED)[0].credential_sent is False
+
+
+def test_the_share_allowance_round_trips_through_its_payload() -> None:
+    shares = share_allowance_summary(AUTHENTICATED, _responses({"GET /api/v1/analytics/query": {200: 30, 429: 1}}, credential_sent=True))
+
+    rebuilt = share_allowance_from_payload(json.loads(json.dumps(share_allowance_payload(shares[0]))))
+
+    assert rebuilt == shares[0]
+    assert rebuilt.operations == (OperationShare(operation="GET /api/v1/analytics/query", matched=1, total=31),)
+
+
+def test_the_findings_payload_carries_the_share_allowance_and_the_finding_detail() -> None:
+    responses = _responses({"GET /api/v1/analytics/query": {200: 90, 429: 10}})
+    shares = share_allowance_summary(AUTHENTICATED, responses)
+    findings = share_cap_findings(shares)
+
+    payload = json.loads(json.dumps(findings_payload(AUTHENTICATED, findings, {200: 90, 429: 10}, (), shares)))
+
+    assert payload["share_allowances"][0]["status_codes"] == [429]
+    assert payload["share_allowances"][0]["cap_percent"] == RATE_LIMIT_SHARE_CAP_PERCENT
+    assert payload["share_allowances"][0]["operations"] == [{"operation": "GET /api/v1/analytics/query", "matched": 10, "total": 100}]
+    assert payload["findings"][0]["detail"].startswith("429 accounted for 10 of 100 recorded responses")
+
+
+def test_a_per_response_finding_carries_no_detail() -> None:
+    # The detail field exists for the withdrawn allowance's sentence; a plain
+    # misclassified response must not grow one.
+    payload = findings_payload(AUTHENTICATED, [Finding(operation="GET /api/v1/x", status_code=500, credential_sent=True)], {500: 1})
+
+    assert "detail" not in payload["findings"][0]
+
+
+def test_the_report_command_fails_on_a_withdrawn_allowance_in_the_findings_json(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    # This is the gate: Schemathesis exits 0 for a capped allowance, so the
+    # withdrawn-allowance finding must make `report` exit non-zero.
+    responses = _responses({"GET /api/v1/analytics/query": {200: 90, 429: 10}})
+    shares = share_allowance_summary(AUTHENTICATED, responses)
+    findings = share_cap_findings(shares)
+    findings_file = tmp_path / "findings.json"
+    findings_file.write_text(json.dumps(findings_payload(AUTHENTICATED, findings, {200: 90, 429: 10}, (), shares)), encoding="utf-8")
+
+    exit_code = main(["report", "--pass-name", AUTHENTICATED, "--findings", str(findings_file)])
+
+    output = capsys.readouterr().out
+    assert exit_code == 1
+    assert "above the 5% share cap" in output
+    assert "Result: FINDINGS" in output
+
+
+def test_the_recorder_withdraws_the_allowance_when_the_cap_is_exceeded(tmp_path: Path) -> None:
+    # The end-to-end wiring: the extension's recorder measures the whole pass at
+    # interpreter exit and writes the withdrawn allowance as a finding. Proven by
+    # EXECUTING a small process rather than by reading the two modules.
+    findings_file = tmp_path / "findings.json"
+    script = """
+import os, sys
+sys.path.insert(0, os.environ["RC_FUZZ_SCRIPTS"])
+import rc_fuzz_reporting
+for index in range(40):
+    rc_fuzz_reporting.record(operation="GET /api/v1/analytics/query", status_code=200, credential_sent=True, is_finding=False)
+for index in range(10):
+    rc_fuzz_reporting.record(operation="GET /api/v1/analytics/query", status_code=429, credential_sent=True, is_finding=False)
+print("recorded", file=sys.stderr)
+"""
+    env = {
+        **os.environ,
+        "RC_FUZZ_PASS": AUTHENTICATED,
+        "RC_FUZZ_FINDINGS_JSON": str(findings_file),
+        "RC_FUZZ_SCRIPTS": str(Path(__file__).resolve().parents[4] / "scripts"),
+    }
+
+    completed = subprocess.run([sys.executable, "-c", script], env=env, capture_output=True, text=True, check=False)  # noqa: S603 - fixed argv, the repo module under test
+
+    assert completed.returncode == 0, completed.stderr
+    payload = json.loads(findings_file.read_text(encoding="utf-8"))
+    operations = [finding["operation"] for finding in payload["findings"]]
+    # Both the pass-wide share (20% of 50) and this operation's own share are over
+    # the cap, so both are findings - neither hides the other.
+    assert operations == [PASS_WIDE_OPERATION, "GET /api/v1/analytics/query"]
+    assert payload["findings"][0]["status_code"] == 429
+    assert "above the 5% share cap" in payload["findings"][0]["detail"]
+    assert payload["share_allowances"][0]["matched"] == 10
+    assert payload["share_allowances"][0]["total"] == 50
 
 
 # ---------------------------------------------------------------------------

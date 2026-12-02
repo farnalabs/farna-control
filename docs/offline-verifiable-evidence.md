@@ -3,6 +3,8 @@
 This document defines the product term **offline-verifiable evidence** and
 describes the mechanism that produces and checks it.
 
+The buyer-facing explanation is at https://farna.dev/control/docs/offline-verifiable-evidence.
+
 ## Definition
 
 **Offline-verifiable evidence** is an exported compliance artifact that a party
@@ -63,12 +65,12 @@ events (the chain summary is marked `scope: "run"`). A single run's own pack is
 (FAR-2903); it is gated by the existing `audit.manage` permission (an org
 admin). A run's events are a *subsequence* of the organization's hash chain, so
 the run-scoped chain re-anchors across interleaved events and records them as
-`gaps` — it proves the exported run events were authored and not mutated, not
+`gaps` - it proves the exported run events were authored and not mutated, not
 that no other event was omitted (that completeness is the estate's guarantee).
 
-The multi-run evidence **estate** — the whole-org chain (`/export`, `/scan`),
+The multi-run evidence **estate** - the whole-org chain (`/export`, `/scan`),
 the compliance evidence index, long-term retention, cross-run chaining and
-assembled/scheduled compliance packs — remains Team-licensed under the
+assembled/scheduled compliance packs - remains Team-licensed under the
 `audit_evidence` entitlement, which bundles the `audit_viewer` and
 `admin_run_retention` flags, plus the `audit.manage` permission.
 
@@ -79,8 +81,9 @@ ways:
 
 - **In the pack** - the `verification_key` section carries the PEM public key,
   so the artifact is self-describing.
-- **As an endpoint** - `GET /api/v1/admin/audit/verification-key` returns the
-  PEM public key and its `key_id` fingerprint.
+- **As an endpoint** - `GET /api/v1/admin/audit/verification-key` returns a JSON
+  object carrying the PEM public key in `public_key_pem` and its `key_id`
+  fingerprint.
 - **As a command** - `farna-control evidence public-key` prints the PEM public
   key, so an operator can hand it to an auditor without copying a secret:
 
@@ -118,12 +121,15 @@ is checked. The reproducible procedure is the
 of this document; the script it drives is
 `scripts/verify-evidence-airgapped.sh`.
 
-That run is executed on a Linux host, and its captured transcript is pasted
-into the runbook below. The transcript dated 2026-12-01 in
+That run is executed on a Linux host, and each capture is pasted into the
+runbook below as a dated transcript. The transcript dated 2026-12-01 in
 [the air-gapped verification runbook](#air-gapped-verification-runbook) is a
 real capture: a genuine evidence pack verified against the pre-published key
 while a connection attempt made from inside the isolated network namespace
-failed.
+failed. The container-install capture is dated 2026-12-02 and appears at the end
+of the runbook. Any sample output that is not inside a dated "Captured
+transcript" subsection is only the shape produced by the CLI's formatter, not
+evidence.
 
 An air-gapped run proves integrity and authorship: the pack is the one that was
 signed, its files are unmodified, and the embedded audit chain re-derives to the
@@ -134,20 +140,42 @@ move it.
 ## Key configuration
 
 A default install **mints its own signing key on first boot with no manual
-step** (FAR-2903): the native launcher generates an Ed25519 keypair, writes the
+step** (FAR-2903). The native launcher generates an Ed25519 keypair, writes the
 private key to `<data-dir>/evidence-signing-key.pem` with owner-only (`0600`)
-permissions, and points the app at it through the 0600 `config.env`. The key is
-reused on every later boot; it is never logged and never rotated automatically.
+permissions, and points the app at it through the 0600 `config.env`. A container
+install mints through the same function on first boot (FAR-2911): the Compose and
+Helm entrypoints write the key to the mounted evidence directory
+(`/var/lib/farna/evidence`, a named volume or a PVC) and export
+`FARNA_CONTROL_EVIDENCE_SIGNING_KEY_FILE` to the app. The key is reused on every
+later boot; it is never logged and never rotated automatically. On a container
+install the publish command reads the minted key from the mounted evidence
+directory. Images built with the container CLI fix set
+`FARNA_CONTROL_EVIDENCE_CLI_KEY_DIR`, so it works directly from a
+`docker compose exec backend` shell:
 
-Signing **fails closed**: if no key can be resolved (for example a container
-install with no launcher and no configured key), the export returns HTTP 503 and
-no unsigned pack is produced. On a native install the launcher mints the key at
+```bash
+docker compose exec backend farna-control evidence public-key
+```
+
+On an image that predates that fix, point the CLI at the same file explicitly:
+
+```bash
+docker compose exec backend sh -c \
+  'FARNA_CONTROL_EVIDENCE_SIGNING_KEY_FILE=/var/lib/farna/evidence/evidence-signing-key.pem \
+   farna-control evidence public-key'
+```
+
+Signing **fails closed**: if no key can be resolved or minted, the export returns
+HTTP 503 and no unsigned pack is produced, and a boot that cannot mint stops
+instead of starting unable to sign. On a native install the launcher mints at
 boot, so a filesystem that cannot be written makes the boot itself fail loudly
-(`load_or_create_evidence_signing_key` raises) rather than surfacing later as a
-per-request 503 — an instance never starts up silently unable to sign.
+(`load_or_create_evidence_signing_key` raises); the container entrypoints behave
+the same way and exit non-zero when the mint fails. An instance never starts up
+silently unable to sign.
 
-- `FARNA_CONTROL_EVIDENCE_SIGNING_KEY_FILE` - the path the launcher sets to the
-  minted key file; set it directly to use a key you manage yourself.
+- `FARNA_CONTROL_EVIDENCE_SIGNING_KEY_FILE` - the path the launcher or container
+  entrypoint sets to the minted key file; set it directly to use a key you manage
+  yourself.
 - `FARNA_CONTROL_EVIDENCE_SIGNING_KEY` - a PEM-encoded Ed25519 private key. Set
   it to override the launcher-minted key; the matching public key is derived and
   published automatically.
@@ -212,10 +240,12 @@ fetched over the API - both give the same key:
 # on the instance host
 farna-control evidence public-key > verification-key.pem
 
-# or over the API
+# or over the API: the response is a JSON object, so extract the PEM
 curl --silent --show-error --fail-with-body \
   --header "Authorization: Bearer ${FARNA_CONTROL_TOKEN}" \
-  "${FARNA_CONTROL_URL}/api/v1/admin/audit/verification-key"
+  "${FARNA_CONTROL_URL}/api/v1/admin/audit/verification-key" \
+  | python3 -c 'import json, sys; sys.stdout.write(json.load(sys.stdin)["public_key_pem"])' \
+  > verification-key.pem
 ```
 
 To also see the `key_id` fingerprint, inspect the key separately with
@@ -331,3 +361,88 @@ From `backend/src/farna/cli/evidence.py`:
 
 Neither command opens a database connection, a Redis connection or a Settings
 instance, so there is nothing for the missing network to break.
+
+### Captured transcript - container install (2026-12-02)
+
+This is a second capture, for the **container** install path. It was taken on a
+Linux host with Docker Engine 29.9.0 and Docker Compose v5.6.0, from the
+repository root `docker-compose.yml`. No signing key was configured anywhere:
+`FARNA_CONTROL_EVIDENCE_SIGNING_KEY` and
+`FARNA_CONTROL_EVIDENCE_SIGNING_KEY_FILE` were absent from the shell and from the
+resolved compose environment (a `grep -c` for each name returned `0` in both).
+The container minted its own key on first boot; the key was not copied or
+configured from outside it.
+
+```
+== the stack boots and mints its own key (no manual step) ==
+$ docker compose ... logs backend | grep -E "Evidence signing key|Migrations complete"
+backend-1  | Evidence signing key ready: /var/lib/farna/evidence/evidence-signing-key.pem
+backend-1  | Migrations complete. Starting uvicorn...
+
+== the key is in the evidence volume, owner-only, and the running API points at it ==
+$ docker compose ... exec -T backend sh -c 'ls -la /var/lib/farna/evidence; stat -c "mode=%a owner=%U:%G size=%s path=%n" /var/lib/farna/evidence/evidence-signing-key.pem; tr "\0" "\n" < /proc/1/environ | grep EVIDENCE'
+total 12
+drwxr-xr-x 2 appuser appuser 4096 Dec  2 07:18 .
+drwxr-xr-x 1 appuser appuser 4096 Dec  2 07:18 ..
+-rw------- 1 appuser appuser  119 Dec  2 07:18 evidence-signing-key.pem
+mode=600 owner=appuser:appuser size=119 path=/var/lib/farna/evidence/evidence-signing-key.pem
+FARNA_CONTROL_EVIDENCE_SIGNING_KEY_FILE=/var/lib/farna/evidence/evidence-signing-key.pem
+
+== the same file on the host side of the named volume ==
+$ sudo ls -ln /var/lib/docker/volumes/far2911_evidence_keys/_data
+total 4
+-rw------- 1 10001 10001 119 Dec  2 07:18 evidence-signing-key.pem
+
+== the published public key (the verification-key route) ==
+$ curl --silent --show-error --fail-with-body \
+    --header "Authorization: Bearer ${FARNA_CONTROL_TOKEN}" \
+    "http://localhost:8000/api/v1/admin/audit/verification-key"
+{
+    "algorithm": "ed25519",
+    "public_key_pem": "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEAxRVWXOj4QxxZt8e8Jp5e9K0MUELWt9EkGBdN3kqi0mM=\n-----END PUBLIC KEY-----\n",
+    "key_id": "2752bdf6bf20a9ad"
+}
+
+== the run: one agent node, one human approval gate, both nodes complete ==
+$ curl ... /api/v1/runs/1890293c-b618-49fb-9476-01458f22dbfb/io
+{"run_id":"1890293c-b618-49fb-9476-01458f22dbfb","run_number":1,"status":"complete","input_payload":{"prompt":"hello"},"outputs_json":{"369be098-54a6-4059-8dc4-e5db888d8947":{"text":"hello from the stub"},"b0a42520-ed84-4cf7-819d-c28d6e96f397":{"text":"hello from the stub"}},"node_telemetry":{"369be098-54a6-4059-8dc4-e5db888d8947":{"status":"completed","otel_span_id":"13e1d391c1ad77cc","otel_trace_id":"66b2bd9a18745b2b97d4db3296e74aa7"},"b0a42520-ed84-4cf7-819d-c28d6e96f397":{"status":"completed","otel_span_id":"7a8ca0affa169c5d","otel_trace_id":"66b2bd9a18745b2b97d4db3296e74aa7"}},"fixture_map":{"{'prompt': 'hello'}":"{'369be098-54a6-4059-8dc4-e5db888d8947': {'text': 'hello from the stub'}, 'b0a42520-ed84-4cf7-819d-c28d6e96f397': {'text': 'hello from the stub'}}"},"node_labels":{"369be098-54a6-4059-8dc4-e5db888d8947":"produce","b0a42520-ed84-4cf7-819d-c28d6e96f397":"after approval"},"stdout_total_length":0,"stderr_total_length":0}
+
+$ curl ... /api/v1/runs/1890293c-b618-49fb-9476-01458f22dbfb/hitl/hitl_review_369be098-54a6-4059-8dc4-e5db888d8947_b0a42520-ed84-4cf7-819d-c28d6e96f397/approve
+{"status":"approved","run_id":"1890293c-b618-49fb-9476-01458f22dbfb"}
+
+== the signed pack ==
+$ sha256sum pack.json
+e3f2079519f885ae4bfc96ce98b252eebdfcc96ff06c6e22bb1f7c4633be366d  pack.json
+
+manifest.exporter_identity: modulo
+manifest.run_ids: ["1890293c-b618-49fb-9476-01458f22dbfb"]
+manifest.audit_chain: {"event_count": 2, "head_hash": "dd7f495c411feedae14bcde390967a74ed9a793ed9bd174d2d7f9a3ea0976035", "valid": true, "scope": "run", "gaps": 0, "truncated": false}
+manifest.files: [{"path": "audit-events.ndjson", "sha256": "7f3a0bb5d147ff1626aed0cbd93f8830b5a147c14c50368e17ade893a21272b9", "size": 1331}]
+
+== air-gapped verification ==
+$ FARNA_CONTROL_BIN=/home/dev/Farna/Repos/modulo/backend/.venv/bin/farna-control \
+    scripts/verify-evidence-airgapped.sh pack.json verification-key.pem
+== air-gapped evidence verification (FAR-2966) ==
+pack:      /tmp/opencode/far-2911/pack.json
+key:       /tmp/opencode/far-2911/verification-key.pem
+cli:       /home/dev/Farna/Repos/modulo/backend/.venv/bin/farna-control
+isolation: sudo -n unshare --net (root)
+pack sha256 (before): e3f2079519f885ae4bfc96ce98b252eebdfcc96ff06c6e22bb1f7c4633be366d
+
+== inside the network namespace ==
+interfaces: lo
+network proof: TCP connect to 1.1.1.1:443 FAILED (python3 socket.create_connection) - no network
+
+== farna-control evidence verify ==
+VALID
+  authorship:  ok
+  files:       ok
+  audit chain: ok
+  manifest:    ok
+
+OK: the pack verified against the pre-published key with no network.
+
+pack sha256 (after):  e3f2079519f885ae4bfc96ce98b252eebdfcc96ff06c6e22bb1f7c4633be366d
+
+RESULT: valid, unmodified, and verified with no network.
+```

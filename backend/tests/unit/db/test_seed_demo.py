@@ -42,12 +42,19 @@ from farna.core.demo import DEMO_ORG_SLUG
 from farna.core.graph_validator import GraphValidator
 from farna.core.pipeline_engine.executor import _graph_is_interactive
 from farna.core.pipeline_engine.graph_cache import build_graph_from_json
+from farna.db.bundled_runner_template import (
+    BUNDLED_RUNNER_IMAGE_REF,
+    BUNDLED_RUNNER_PROVIDER_TYPE,
+    TEMPLATE_PROFILE_NAME,
+    is_placeholder_bundled_runner_image_ref,
+)
 from farna.db.crud import pipeline as pipeline_crud
 from farna.db.crud.run_node_outputs import read_run_node_outputs_raw, replace_run_node_outputs
 from farna.db.models.account import Account
 from farna.db.models.agent import Agent
 from farna.db.models.base import Base
 from farna.db.models.connector_instance import ConnectorInstance
+from farna.db.models.environment_profile import EnvironmentProfile
 from farna.db.models.eval import Eval
 from farna.db.models.eval_result import EvalResult
 from farna.db.models.evidence import Evidence
@@ -130,6 +137,8 @@ _SEED_TABLES = {
     "variant_groups",
     "feedback_records",
     "evidence",
+    # FAR-2987: the demo org now seeds the Bundled Runner profile too.
+    "environment_profiles",
 }
 
 
@@ -286,6 +295,49 @@ async def test_seed_creates_demo_entities(session: AsyncSession, monkeypatch: py
     assert terminal_fact.duration_ms is not None, "terminal fact must have duration_ms"
     assert terminal_fact.completed_at == terminal_run.completed_at
     assert terminal_fact.duration_ms == int((terminal_run.completed_at - terminal_run.started_at).total_seconds() * 1000)
+
+
+async def test_seed_demo_creates_the_bundled_runner_profile(session: AsyncSession, monkeypatch: pytest.MonkeyPatch) -> None:
+    """FAR-2987: the demo org gets the same Bundled Runner profile every other org gets."""
+    await _run_seed(session, monkeypatch, _demo_settings())
+
+    org = (await _orgs(session))[0]
+    account = (await session.execute(select(Account))).scalar_one()
+    profiles = list((await session.execute(select(EnvironmentProfile))).scalars())
+
+    assert len(profiles) == 1
+    profile = profiles[0]
+    assert profile.name == TEMPLATE_PROFILE_NAME
+    assert profile.provider_type == BUNDLED_RUNNER_PROVIDER_TYPE
+    assert profile.provider_type == "runner_docker"
+    assert profile.organisation_id == org.id
+    assert profile.account_id == account.id
+    assert profile.image_ref == BUNDLED_RUNNER_IMAGE_REF
+    assert profile.persistence_policy == "ephemeral"
+
+
+async def test_seed_demo_runner_profile_uses_the_release_image_constant(
+    session: AsyncSession,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The row must carry the injected release constant, never a baked placeholder."""
+    release_ref = "ghcr.io/farnalabs/farna-control/runner-opencode@sha256:" + "a" * 64
+    monkeypatch.setattr("farna.db.bundled_runner_template.BUNDLED_RUNNER_IMAGE_REF", release_ref)
+
+    await _run_seed(session, monkeypatch, _demo_settings())
+
+    profile = (await session.execute(select(EnvironmentProfile))).scalar_one()
+    assert profile.image_ref == release_ref
+    assert not is_placeholder_bundled_runner_image_ref(profile.image_ref)
+
+
+async def test_seed_demo_runner_profile_is_idempotent(session: AsyncSession, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A second boot re-seeds the demo org without duplicating the profile."""
+    settings = _demo_settings()
+    await _run_seed(session, monkeypatch, settings)
+    await _run_seed(session, monkeypatch, settings)
+
+    assert await _count(session, EnvironmentProfile) == 1
 
 
 def test_demo_eval_result_cutoff_matches_dashboard_rolling_window() -> None:

@@ -665,11 +665,36 @@ jobs:
       # @regression slice above never selects. Without this step the visual
       # regression coverage runs in no gate at all. The baselines under
       # tests/e2e/canvas.visual.spec.ts-snapshots/ are committed per platform,
-      # including the Linux set this runner uses.
+      # including the Linux set this runner uses. Playwright's default snapshot
+      # path template also injects the project name, so the filenames carry
+      # `-<project>-<platform>` and a project partition/rename renames every
+      # expected baseline; canvas-visual-baseline-guard.spec.ts pins that the
+      # committed names match the configured project and fails first with the
+      # cause when they do not.
       - name: Run canvas visual regression snapshots
         env:
           E2E_TARGET: local
-        run: pnpm exec playwright test --grep "@visual" --workers=1 --reporter=line
+        # `html` alongside `line`: the line reporter is the readable CI log, the
+        # html report (plus test-results/ actual and diff images) is uploaded on
+        # failure below so a snapshot mismatch is diagnosable without a rerun.
+        run: pnpm exec playwright test --grep "@visual" --workers=1 --reporter=line,html
+      - name: Upload Playwright artefacts on failure
+        # Covers this whole job: a failure in any slice (or in the canvas step)
+        # leaves test-results/ with the failed screenshots/actual images, and the
+        # canvas step also writes the HTML report. Without this the artefacts are
+        # discarded and a visual regression can only be diagnosed from the text
+        # log. `if: failure()` still runs after an earlier step failed.
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: playwright-frontend-e2e
+          # Paths are workspace-relative: `defaults.run.working-directory` does
+          # not apply to `uses:` steps.
+          path: |
+            frontend/playwright-report
+            frontend/test-results
+          retention-days: 7
+          if-no-files-found: ignore
 
   frontend-unit-parity:
     # FAR-1947: the `frontend` job runs the unit suite with `--maxWorkers=2` (a
@@ -768,12 +793,10 @@ jobs:
           BASE_REF_INPUT: ${{ inputs.base_ref }}
         run: |
           BASE_REF="${BASE_REF_INPUT:-main}"
-          if ! git rev-parse -q --verify "origin/${BASE_REF}" >/dev/null 2>&1; then
-            if ! git fetch --no-tags origin "+refs/heads/${BASE_REF}:refs/remotes/origin/${BASE_REF}"; then
-              echo "::warning::could not fetch base ref '${BASE_REF}'; building container images unconditionally (fail open)"
-              echo "changed=true" >> "$GITHUB_OUTPUT"
-              exit 0
-            fi
+          if ! git rev-parse -q --verify "origin/${BASE_REF}" >/dev/null 2>&1 && ! git fetch --no-tags origin "+refs/heads/${BASE_REF}:refs/remotes/origin/${BASE_REF}"; then
+            echo "::warning::could not fetch base ref '${BASE_REF}'; building container images unconditionally (fail open)"
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+            exit 0
           fi
           PATHS="frontend/Dockerfile frontend/Dockerfile.prod frontend/Dockerfile.mutation deploy/docker/Dockerfile.all-in-one backend/Dockerfile.fly frontend/package.json frontend/pnpm-lock.yaml frontend/pnpm-workspace.yaml frontend/.npmrc frontend/.dockerignore backend/.dockerignore .dockerignore .github/workflows/merge-validate.yml"
           # `rc=0; out=$(...)` survives Actions' `bash -e -o pipefail` so a
@@ -1178,7 +1201,17 @@ jobs:
             --compare-branch "origin/${TRAIN_BASE_REF}" \
             --python-report coverage.xml \
             --js-report ../frontend/coverage/lcov.info \
+            --violations-out "$PWD/coverage-violations.json" \
             "${EXTRA_ARGS[@]}"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        # if: always() so a FAILING gate still yields its uncovered-locations
+        # artifact: the merge-train triage reads it to hold only the PR that
+        # broke changed-lines coverage, not the whole batch (FAR-2949).
+        if: always()
+        with:
+          name: coverage-violations
+          path: backend/coverage-violations.json
+          if-no-files-found: warn
 
   bdd:
     # The full BDD/E2E suite from bdd.yml: real Postgres + Redis + a built

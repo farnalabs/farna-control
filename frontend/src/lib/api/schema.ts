@@ -5028,6 +5028,16 @@ export interface paths {
          *     ``deadline_triage`` surface, the workspace tail is available for **every**
          *     run, not only a deadline-killed one. Display excerpts stay bounded (6 KB
          *     tail); no raw payload is added.
+         *
+         *     Credential scrubbing: a retained workspace tail is agent-authored text from
+         *     a sandbox that runs with ``GITHUB_TOKEN`` / ``OPENCODE_API_KEY`` injected, so
+         *     it can embed a credential (a tokenized ``git push`` URL is the canonical
+         *     case). The tail is masked at capture
+         *     (``node_runner._read_log_tail_via_provider``), and the excerpt is ALSO
+         *     scrubbed here with the canonical value masker so a tail stored by an older
+         *     release — or by any writer that bypassed the seam — can never be served
+         *     verbatim. The same masker ``_mask_output_value`` applies to node output, so
+         *     the two read surfaces agree on what a secret looks like.
          */
         get: operations["get_run_logs_api_v1_runs__run_id__logs_get"];
         put?: never;
@@ -6614,6 +6624,11 @@ export interface paths {
          *
          *     Requires the AND union of: library.copy + schema.create + agent.create +
          *     pipeline.create (all resolve to 'operator' role).
+         *
+         *     An optional body binds one model backend per review tier for an entry that
+         *     ships the risk-tiered review content (entry 2); the mapping is stored on
+         *     the install record and a partial one makes the install report NOT READY
+         *     naming the unbound tier.
          */
         post: operations["install_collection_endpoint_api_v1_libraries_collections__primitive_id__install_post"];
         delete?: never;
@@ -11935,6 +11950,31 @@ export interface components {
             /** Gap */
             gap?: string | null;
         };
+        /**
+         * AirGapIncompatibleConfigured
+         * @description How many existing instances of each class air-gap mode cannot use.
+         *
+         *     These records are retained and remain visible for audit rather than hidden
+         *     or deleted. The counts are aggregate integers — no ids, names or
+         *     configuration cross the wire here.
+         */
+        AirGapIncompatibleConfigured: {
+            /**
+             * Connectors
+             * @default 0
+             */
+            connectors: number;
+            /**
+             * Model Backends
+             * @default 0
+             */
+            model_backends: number;
+            /**
+             * Environment Profiles
+             * @default 0
+             */
+            environment_profiles: number;
+        };
         /** AirGapReadinessResponse */
         AirGapReadinessResponse: {
             /** Enabled */
@@ -11945,6 +11985,7 @@ export interface components {
             known_gaps?: {
                 [key: string]: string;
             };
+            incompatible_configured?: components["schemas"]["AirGapIncompatibleConfigured"];
         };
         /** AnalyseBundleRequest */
         AnalyseBundleRequest: {
@@ -13363,6 +13404,28 @@ export interface components {
         CollectionInstallListResponse: {
             /** Items */
             items: components["schemas"]["CollectionInstallResponse"][];
+        };
+        /**
+         * CollectionInstallRequest
+         * @description Optional install-time configuration for a collection install (FAR-2958).
+         *
+         *     ``tier_backend_mapping`` binds one of the organisation's model backends to
+         *     each review tier of an entry that ships the risk-tiered review content
+         *     (entry 2), e.g. ``{"light": "<backend-id>", "standard": "...", "deep": "..."}``.
+         *     The mapping is stored on the install record, so editing the entry later
+         *     never rewrites it. A PARTIAL mapping is accepted on purpose — the install is
+         *     then reported NOT READY naming each unbound tier rather than a tier
+         *     silently falling back to whatever backend its node carries. An unknown tier
+         *     or a blank backend id is refused with 422.
+         */
+        CollectionInstallRequest: {
+            /**
+             * Tier Backend Mapping
+             * @description One of the organisation's model backend ids per review tier (light, standard, deep).
+             */
+            tier_backend_mapping?: {
+                [key: string]: string;
+            } | null;
         };
         /** CollectionInstallResponse */
         CollectionInstallResponse: {
@@ -38920,7 +38983,11 @@ export interface operations {
             };
             cookie?: never;
         };
-        requestBody?: never;
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["CollectionInstallRequest"] | null;
+            };
+        };
         responses: {
             /** @description Successful Response */
             201: {

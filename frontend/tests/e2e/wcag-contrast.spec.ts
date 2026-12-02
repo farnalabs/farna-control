@@ -372,7 +372,7 @@ test.describe('authenticated shell — sidebar profile links (FAR-1907)', { tag:
     // visible text is the UUID and an avatar whose initial is a digit — the
     // exact state in which label-content-name-mismatch fires.
     await page.goto('/runs')
-    await page.evaluate((token) => localStorage.setItem('modulo_access_token', token), systemAdminJwt('3f9a1b2c-4d5e-6f70-8192-a3b4c5d6e7f8'))
+    await page.evaluate((token) => localStorage.setItem('farna_access_token', token), systemAdminJwt('3f9a1b2c-4d5e-6f70-8192-a3b4c5d6e7f8'))
     await page.reload()
     await page.waitForFunction(() => (document.querySelector('#app')?.children.length ?? 0) > 0)
 
@@ -686,30 +686,20 @@ test.describe('keyboard focus indicator on a formerly agent-themed page (FAR-276
     // holds focus, so the browser applies `:focus-visible`. A programmatic
     // `.focus()` can leave `:focus-visible` unset (making the assertion vacuous
     // about keyboard focus), so Tab is the honest driver.
-    let reached = false
-    for (let i = 0; i < 120 && !reached; i++) {
-      await page.keyboard.press('Tab')
-      reached = await control.evaluate((el) => document.activeElement === el)
-    }
-    expect(reached, 'Tab must reach the sidebar link on /settings/mcp').toBe(true)
-
-    // activeElement flips a frame before the browser finishes the
-    // `:focus-visible` style recalc, so a read taken immediately after the last
-    // Tab can catch the element's *initial* outline (none / 3px / currentColor)
-    // even though the base rule lands on the next frame. That race made this
-    // test flake on PR #3523 (run 45694368651: got an outline colour equal to
-    // the link's own `--muted-foreground`).
     //
-    // The earlier fix polled `outlineStyle` alone and then took a SECOND read
-    // of the activeElement to build the indicator. The guard and the assertion
-    // therefore read at two different instants, and between them the focused
-    // element can still drop back to its initial outline (measured on run
-    // 45797202658 / PR #3559: the poll saw `solid`, the following read saw
-    // `none / 3px / rgb(141,151,165)`). Read ONE snapshot on the SAME element
-    // the Tab loop focused, and poll until that snapshot carries the base
-    // rule's signature, so the value asserted on is exactly the value that
-    // satisfied the guard. Deleting the base rule still times out and fails, so
-    // the guard keeps its teeth.
+    // Why ONE loop drives Tab AND reads the outline, instead of "Tab to reach,
+    // then poll": on the merge train this test intermittently timed out for 5 s
+    // AFTER Tab had reached the link (runs 46787450629 and 46804024517). The
+    // link was the activeElement a frame earlier, so the failure is a transient
+    // that drops keyboard focus or the `:focus-visible` repaint — not a missing
+    // base rule (a genuine removal paints no solid outline on ANY pass). The
+    // older "reach once, poll" shape could not recover from that transient: once
+    // focus was lost, every subsequent read saw the same un-focused element and
+    // the 5 s window expired. Re-driving Tab after a settled focus cycle
+    // re-acquires the link and re-applies `:focus-visible`, while a deleted base
+    // rule still never yields a solid >=2px outline, so the guard keeps its
+    // teeth. /settings/mcp has dozens of focus stops, so the 240-press bound
+    // leaves several full focus cycles of headroom for a slow CI runner.
     type FocusIndicator = {
       isActive: boolean
       tag: string
@@ -731,29 +721,25 @@ test.describe('keyboard focus indicator on a formerly agent-themed page (FAR-276
         }
       })
 
-    // A holder object (not a bare `let`) so TypeScript keeps the declared
-    // `FocusIndicator | null` type across the closure assignment instead of
-    // narrowing the outer variable to `null` (which collapses `indicator!` to
-    // `never`).
-    const captured: { value: FocusIndicator | null } = { value: null }
-    await expect
-      .poll(
-        async () => {
-          const snapshot = await readIndicator()
-          captured.value = snapshot
-          return snapshot.isActive && snapshot.outlineStyle === 'solid' && snapshot.outlineWidthPx >= 2
-        },
-        {
-          timeout: 5000,
-          message: 'the base :focus-visible outline must apply to the focused control (>=2px solid)',
-        },
-      )
-      .toBe(true)
+    // Read the snapshot on the SAME element the Tab press just focused, and
+    // stop only when that snapshot carries the base rule's signature (solid,
+    // >=2px). The last snapshot is reported on failure so a timeout names what
+    // the control actually showed instead of only that it never matched.
+    let indicator: FocusIndicator | null = null
+    let keepsBaseOutline = false
+    for (let i = 0; i < 240 && !keepsBaseOutline; i++) {
+      await page.keyboard.press('Tab')
+      indicator = await readIndicator()
+      keepsBaseOutline = indicator.isActive && indicator.outlineStyle === 'solid' && indicator.outlineWidthPx >= 2
+    }
+    expect(
+      keepsBaseOutline,
+      `a keyboard-focused sidebar link must keep the base :focus-visible outline (>=2px solid); last snapshot: ${JSON.stringify(indicator)}`,
+    ).toBe(true)
 
     // The base rule's signature: a >=2px solid outline. This is exactly what
     // disappears if style.css:10-13 is removed, so the test can fail for the
     // regression it documents (a 1px library outline would not satisfy it).
-    const indicator = captured.value
     expect(indicator, 'the sidebar link must hold keyboard focus').not.toBeNull()
     expect(
       indicator!.outlineStyle,

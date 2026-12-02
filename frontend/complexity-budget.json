@@ -1,20 +1,17 @@
 {
   "frontend/src/router/index.ts": {
-    "lines": 1419
+    "lines": 1402
   },
   "frontend/src/views/EvalEditorView.vue": {
-    "lines": 2250
+    "lines": 1842
   },
   "frontend/src/views/ParameterSchemasView.vue": {
-    "lines": 1230
+    "lines": 1226
   },
   "frontend/src/views/PipelineEditorView.vue": {
-    "lines": 6811
+    "lines": 6715
   },
   "frontend/src/views/RunDetailView.vue": {
-    "lines": 2575
-  },
-  "frontend/src/views/SettingsTriggersView.vue": {
-    "lines": 1327
+    "lines": 2574
   }
 }

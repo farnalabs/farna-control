@@ -64,35 +64,49 @@ const runIo = {
 
 interface MockOverrides {
   backendsTotal?: number
+  backendsDataUndefined?: boolean
+  backendsThrows?: boolean
   library?: unknown[]
-  materialised?: unknown
-  run?: unknown
-  runIo?: unknown
   libraryError?: boolean
+  libraryDataUndefined?: boolean
+  materialised?: unknown
+  materialiseError?: boolean
+  run?: unknown
+  runStatusError?: boolean
+  runPostError?: boolean
+  runIo?: unknown
+  runIoError?: boolean
 }
 
 function mockApi(over: MockOverrides = {}) {
   ;(api.GET as Mock).mockImplementation(async (url: string) => {
     if (url === '/api/v1/model-backends') {
+      if (over.backendsThrows) throw new Error('backend check offline')
+      if (over.backendsDataUndefined) return { data: {}, error: undefined }
       return { data: { total: over.backendsTotal ?? 1, items: [] }, error: undefined }
     }
     if (url === '/api/v1/libraries') {
       if (over.libraryError) return { data: undefined, error: { detail: 'library offline' } }
+      if (over.libraryDataUndefined) return { data: undefined, error: undefined }
       return { data: { items: over.library ?? [simplestWorkflow] }, error: undefined }
     }
     if (url === '/api/v1/runs/{run_id}') {
+      if (over.runStatusError) return { data: undefined, error: { detail: 'status offline' } }
       return { data: over.run ?? completedRun, error: undefined }
     }
     if (url === '/api/v1/runs/{run_id}/io') {
+      if (over.runIoError) return { data: undefined, error: { detail: 'io offline' } }
       return { data: over.runIo ?? runIo, error: undefined }
     }
     return { data: { items: [] }, error: undefined }
   })
   ;(api.POST as Mock).mockImplementation(async (url: string) => {
     if (url === '/api/v1/libraries/{primitive_id}/onboarding-pipeline') {
+      if (over.materialiseError) return { data: undefined, error: { detail: 'materialise failed' } }
       return { data: over.materialised ?? materialisedReady, error: undefined }
     }
     if (url === '/api/v1/runs') {
+      if (over.runPostError) return { data: undefined, error: { detail: 'run rejected' } }
       return { data: { run_id: 'run-1' }, error: undefined }
     }
     return { data: null, error: undefined }
@@ -205,6 +219,44 @@ describe('useFirstRun - fast path to a real run', () => {
     }
   })
 
+  it('keeps polling across consecutive live statuses before reaching a terminal one', async () => {
+    vi.useFakeTimers()
+    try {
+      let polls = 0
+      ;(api.GET as Mock).mockImplementation(async (url: string) => {
+        if (url === '/api/v1/libraries') {
+          return { data: { items: [simplestWorkflow] }, error: undefined }
+        }
+        if (url === '/api/v1/runs/{run_id}') {
+          polls += 1
+          return {
+            data: { ...completedRun, status: polls < 3 ? 'running' : 'complete' },
+            error: undefined,
+          }
+        }
+        if (url === '/api/v1/runs/{run_id}/io') {
+          return { data: runIo, error: undefined }
+        }
+        return { data: { items: [] }, error: undefined }
+      })
+
+      const firstRun = useFirstRun({ pollIntervalMs: 1000 })
+      await firstRun.startFirstRun('Add a greet function')
+
+      for (let i = 0; i < 6 && firstRun.phase.value !== 'done'; i += 1) {
+        await vi.advanceTimersByTimeAsync(1000)
+        await Promise.resolve()
+        await Promise.resolve()
+      }
+
+      expect(polls).toBe(3)
+      expect(firstRun.phase.value).toBe('done')
+      expect(firstRun.runResult.value?.outputs_json).toEqual(runIo.outputs_json)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   it('hands off instead of declaring done when the poll budget is exhausted', async () => {
     vi.useFakeTimers()
     try {
@@ -290,5 +342,175 @@ describe('useFirstRun - fast path to a real run', () => {
     expect(firstRun.phase.value).toBe('idle')
     expect(firstRun.runRecord.value).toBeNull()
     expect(firstRun.runResult.value).toBeNull()
+  })
+})
+
+describe('useFirstRun - backend check and starter resolution edges', () => {
+  it('reports missing when the backend response carries neither a total nor items', async () => {
+    mockApi({ backendsDataUndefined: true })
+    const firstRun = useFirstRun()
+    await firstRun.checkModelBackend()
+
+    expect(firstRun.modelBackendCheck.value).toBe('missing')
+  })
+
+  it('reports an error when the backend check throws', async () => {
+    mockApi({ backendsThrows: true })
+    const firstRun = useFirstRun()
+    await firstRun.checkModelBackend()
+
+    expect(firstRun.modelBackendCheck.value).toBe('error')
+    expect(firstRun.modelBackendError.value).toBeTruthy()
+  })
+
+  it('flags a missing starter when the library response carries no data', async () => {
+    mockApi({ libraryDataUndefined: true })
+    const firstRun = useFirstRun()
+    await firstRun.startFirstRun('Add a greet function')
+
+    expect(firstRun.phase.value).toBe('error')
+    expect(firstRun.missingWorkflow.value).toBe(true)
+  })
+
+  it('falls back to the shipped name when the slug is missing', async () => {
+    mockApi({
+      library: [
+        { ...simplestWorkflow, id: 'lib-renamed', slug: 'renamed-workflow' },
+      ],
+    })
+    const firstRun = useFirstRun()
+    await firstRun.startFirstRun('Add a greet function')
+
+    const onboardingCall = (api.POST as Mock).mock.calls.find(
+      ([url]) => url === '/api/v1/libraries/{primitive_id}/onboarding-pipeline',
+    )
+    expect(onboardingCall?.[1]?.params?.path).toEqual({ primitive_id: 'lib-renamed' })
+    expect(firstRun.phase.value).toBe('done')
+  })
+
+  it('does not treat a same-named primitive of another type as the starter', async () => {
+    mockApi({
+      library: [{ ...simplestWorkflow, id: 'lib-other', slug: 'other', primitive_type: 'pipeline_template' }],
+    })
+    const firstRun = useFirstRun()
+    await firstRun.startFirstRun('Add a greet function')
+
+    expect(firstRun.phase.value).toBe('error')
+    expect(firstRun.missingWorkflow.value).toBe(true)
+  })
+
+  it('records a null description when the primitive has none', async () => {
+    mockApi({ library: [{ ...simplestWorkflow, description: undefined }] })
+    const firstRun = useFirstRun()
+    await firstRun.startFirstRun('Add a greet function')
+
+    const onboardingCall = (api.POST as Mock).mock.calls.find(
+      ([url]) => url === '/api/v1/libraries/{primitive_id}/onboarding-pipeline',
+    )
+    expect(onboardingCall?.[1]?.body).toMatchObject({ description: null })
+  })
+})
+
+describe('useFirstRun - failure and disposal paths', () => {
+  it('keeps the run record when the result read fails', async () => {
+    mockApi({ runIoError: true })
+    const firstRun = useFirstRun()
+    await firstRun.startFirstRun('Add a greet function')
+
+    // The run record is observed truth; a missing IO read must not blank it.
+    expect(firstRun.phase.value).toBe('done')
+    expect(firstRun.runRecord.value?.status).toBe('complete')
+    expect(firstRun.runResult.value).toBeNull()
+  })
+
+  it('surfaces a status-poll failure as an error phase', async () => {
+    mockApi({ runStatusError: true })
+    const firstRun = useFirstRun()
+    await firstRun.startFirstRun('Add a greet function')
+
+    expect(firstRun.phase.value).toBe('error')
+    expect(firstRun.error.value).toBeTruthy()
+  })
+
+  it('surfaces a pipeline materialisation failure', async () => {
+    mockApi({ materialiseError: true })
+    const firstRun = useFirstRun()
+    await firstRun.startFirstRun('Add a greet function')
+
+    expect(firstRun.phase.value).toBe('error')
+    expect(firstRun.missingWorkflow.value).toBe(false)
+    expect(firstRun.error.value).toBeTruthy()
+  })
+
+  it('surfaces a run-start failure', async () => {
+    mockApi({ runPostError: true })
+    const firstRun = useFirstRun()
+    await firstRun.startFirstRun('Add a greet function')
+
+    expect(firstRun.phase.value).toBe('error')
+    expect(firstRun.error.value).toBeTruthy()
+  })
+
+  it('surfaces a thrown failure while starting', async () => {
+    ;(api.GET as Mock).mockImplementation(async () => {
+      throw new Error('transport exploded')
+    })
+    const firstRun = useFirstRun()
+    await firstRun.startFirstRun('Add a greet function')
+
+    expect(firstRun.phase.value).toBe('error')
+    expect(firstRun.error.value).toBeTruthy()
+  })
+
+  it('ignores a second start request while the first is materialising', async () => {
+    const firstRun = useFirstRun()
+    const first = firstRun.startFirstRun('first spec')
+    const second = firstRun.startFirstRun('second spec')
+    await second
+    await first
+
+    // Exactly one materialisation and one run: the second request was a no-op.
+    const materialiseCalls = (api.POST as Mock).mock.calls.filter(
+      ([url]) => url === '/api/v1/libraries/{primitive_id}/onboarding-pipeline',
+    )
+    expect(materialiseCalls).toHaveLength(1)
+    const runCalls = (api.POST as Mock).mock.calls.filter(([url]) => url === '/api/v1/runs')
+    expect(runCalls).toHaveLength(1)
+    expect(runCalls[0]?.[1]?.body).toMatchObject({ input_payload: { spec: 'first spec' } })
+    expect(firstRun.phase.value).toBe('done')
+  })
+
+  it('stops polling when disposed before the first status poll', async () => {
+    const firstRun = useFirstRun()
+    firstRun.dispose()
+    await firstRun.startFirstRun('Add a greet function')
+
+    // The run started, but no status poll may be issued after disposal.
+    expect(firstRun.phase.value).toBe('running')
+    const pollCalls = (api.GET as Mock).mock.calls.filter(([url]) => url === '/api/v1/runs/{run_id}')
+    expect(pollCalls).toHaveLength(0)
+  })
+
+  it('ignores a status response that arrives after disposal', async () => {
+    let resolveStatus: ((value: unknown) => void) | undefined
+    ;(api.GET as Mock).mockImplementation(async (url: string) => {
+      if (url === '/api/v1/libraries') return { data: { items: [simplestWorkflow] }, error: undefined }
+      if (url === '/api/v1/runs/{run_id}') {
+        return new Promise((resolve) => {
+          resolveStatus = resolve
+        })
+      }
+      return { data: { items: [] }, error: undefined }
+    })
+    const firstRun = useFirstRun()
+    const starting = firstRun.startFirstRun('Add a greet function')
+    await flushPromises()
+
+    firstRun.dispose()
+    resolveStatus?.({ data: completedRun, error: undefined })
+    await starting
+
+    expect(firstRun.phase.value).toBe('running')
+    expect(firstRun.runRecord.value).toBeNull()
   })
 })

@@ -34,7 +34,7 @@ vi.mock('../lib/api/client', () => ({
   api: { GET: apiGet, PUT: vi.fn(), DELETE: vi.fn(), POST: vi.fn(), PATCH: vi.fn() },
   // Read through the same storage key the real auth module writes, so the store
   // sees the token `setAccessToken` just installed.
-  getAccessToken: () => localStorage.getItem('modulo_access_token'),
+  getAccessToken: () => localStorage.getItem('farna_access_token'),
   isDemoSession: () => false,
 }))
 

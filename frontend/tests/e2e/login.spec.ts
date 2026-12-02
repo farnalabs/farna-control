@@ -78,7 +78,7 @@ test.describe('Login Flow', () => {
     await page.goto('/login')
     const ssoButton = page.getByTestId('login-sso-oidc-ci-idp')
     await expect(ssoButton).toBeVisible()
-    await expect(page.evaluate(() => localStorage.getItem('modulo_access_token'))).resolves.toBeNull()
+    await expect(page.evaluate(() => localStorage.getItem('farna_access_token'))).resolves.toBeNull()
 
     await ssoButton.click()
     await expect(page.getByText('Continue with fixture IdP')).toBeVisible()

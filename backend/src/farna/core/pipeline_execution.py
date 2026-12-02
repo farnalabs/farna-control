@@ -72,6 +72,7 @@ from farna.db.models.run_attempt import (
     ATTEMPT_TERMINAL_REASON_STALL,
     ATTEMPT_TERMINAL_REASON_WORKER_LOST,
 )
+from farna.db.rls import set_rls_org
 from farna.db.sqlstates import LOCK_NOT_AVAILABLE_SQLSTATE, sqlstate_of
 from farna.lifecycle import ACTIVE_RUN_STATUSES, HITL_ACTIONABLE_RUN_STATUSES, PIPELINE_CAPACITY_STATUSES, TERMINAL_STATUSES
 
@@ -373,10 +374,7 @@ class DispatchPhaseWriter:
     async def _bump_drop_counter(self) -> None:
         async with self._engine.connect() as c:
             # RLS org context — the runs policy matches zero rows without it.
-            await c.execute(
-                text(_SQL_SET_ORG_ID),
-                {"val": self._org_id},
-            )
+            await set_rls_org(c, self._org_id)
             await c.execute(
                 _DROP_COUNTER_UPDATE_SQL,
                 {"rid": self._run_id, "oid": self._org_id},
@@ -386,10 +384,7 @@ class DispatchPhaseWriter:
     async def _write(self, phase: str) -> None:
         async with self._engine.connect() as c:
             # RLS org context — the runs policy matches zero rows without it.
-            await c.execute(
-                text(_SQL_SET_ORG_ID),
-                {"val": self._org_id},
-            )
+            await set_rls_org(c, self._org_id)
             await c.execute(
                 _PHASE_UPDATE_SQL,
                 {
@@ -456,8 +451,11 @@ class DispatchPhaseTracker:
 # Claim staleness gates (configurable via settings).
 RUN_CLAIM_STALE_SECONDS = 450
 
-# RLS org-context SQL applied at the start of each run transaction (S1192).
-_SQL_SET_ORG_ID = "SELECT set_config('app.organisation_id', :val, true)"
+# The RLS org scope applied at the start of each run transaction used to be
+# restated here as a literal ``set_config('app.organisation_id', ...)``
+# (S1192). It is now ``db.rls.set_rls_org`` — the ONE definition of the org
+# scope, widened to accept the raw ``AsyncConnection`` these writers hold — so
+# a fix to the scope reaches them.
 
 
 async def _bound_hot_runs_row_lock(conn: AsyncConnection) -> None:
@@ -1010,10 +1008,7 @@ async def _maybe_alert_retry_storm(aengine: AsyncEngine, run_id: str, org_id: st
     """
     try:
         async with aengine.connect() as c:
-            await c.execute(
-                text(_SQL_SET_ORG_ID),
-                {"val": org_id},
-            )
+            await set_rls_org(c, org_id)
             result = await c.execute(text("SELECT claim_count FROM runs WHERE id=:rid"), {"rid": run_id})
             row = result.first()
         if row is None:
@@ -1063,10 +1058,7 @@ async def claim_run_async(
             # RLS policy ``organisation_id = current_setting('app.organisation_id')``
             # matches ZERO rows unless the org context is set on this connection
             # first. Under a NOBYPASSRLS role the claim silently returned None.
-            await c.execute(
-                text(_SQL_SET_ORG_ID),
-                {"val": org_id},
-            )
+            await set_rls_org(c, org_id)
             result = await c.execute(
                 build_claim_update(_stale_seconds=window, _claim_cap=cap, claim_token=claim_token),
                 _claim_params(run_id, org_id, window, cap, claim_token),
@@ -1128,10 +1120,7 @@ async def load_and_setup(aeng: AsyncEngine, rid: uuid.UUID, oid: uuid.UUID) -> t
 async def _read_current_claim_token(aeng: AsyncEngine, run_id: str, org_id: str) -> str | None:
     """Read the run's current ``claim_token`` from the DB (RLS-scoped)."""
     async with aeng.connect() as c:
-        await c.execute(
-            text(_SQL_SET_ORG_ID),
-            {"val": org_id},
-        )
+        await set_rls_org(c, org_id)
         result = await c.execute(text("SELECT claim_token FROM runs WHERE id=:rid"), {"rid": run_id})
         row = result.first()
         return str(row[0]) if row and row[0] else None
@@ -1205,10 +1194,7 @@ async def heartbeat_once(
         # FAR-1601: bound FIRST (autobegin starts here, so the bound, the RLS
         # set_config and the UPDATE share one transaction until commit()).
         await _bound_hot_runs_row_lock(c)
-        await c.execute(
-            text(_SQL_SET_ORG_ID),
-            {"val": org_id},
-        )
+        await set_rls_org(c, org_id)
         stmt = _HEARTBEAT_TOKEN_FENCED_SQL if claim_token is not None else _HEARTBEAT_SQL
         result = await c.execute(stmt, params)
         updated = result.fetchone() is not None
@@ -1581,10 +1567,7 @@ async def mark_complete(
         async with aeng.connect() as c, c.begin():
             # FAR-1601: bound FIRST, before the terminal write takes the lock.
             await _bound_hot_runs_row_lock(c)
-            await c.execute(
-                text(_SQL_SET_ORG_ID),
-                {"val": org_id},
-            )
+            await set_rls_org(c, org_id)
             result = await c.execute(
                 text("UPDATE runs SET status='complete', completed_at=now() WHERE id=:rid AND status='running' AND cancellation_requested = false AND (CAST(:tok AS text) IS NULL OR claim_token = CAST(:tok AS text)) RETURNING id"),
                 {"rid": run_id, "tok": claim_token},
@@ -1702,10 +1685,7 @@ async def fail_run_terminal(
     async with aeng.connect() as c, c.begin():
         # FAR-1601: bound FIRST, before the terminal write takes the lock.
         await _bound_hot_runs_row_lock(c)
-        await c.execute(
-            text(_SQL_SET_ORG_ID),
-            {"val": org_id},
-        )
+        await set_rls_org(c, org_id)
         result = await c.execute(
             text("UPDATE runs SET status='failed', error_code=:code, error_detail=:detail, completed_at=now() WHERE id=:rid AND status='running' AND cancellation_requested = false AND (CAST(:tok AS text) IS NULL OR claim_token = CAST(:tok AS text)) RETURNING id"),
             {
@@ -2301,10 +2281,7 @@ async def _record_node_deadline_watchdog_firing(
             # set_config and the increment share one transaction until commit).
             await _bound_hot_runs_row_lock(c)
             # RLS org context — the runs policy matches zero rows without it.
-            await c.execute(
-                text(_SQL_SET_ORG_ID),
-                {"val": org_id},
-            )
+            await set_rls_org(c, org_id)
             await c.execute(
                 text("UPDATE runs SET node_deadline_watchdog_fired_count = node_deadline_watchdog_fired_count + 1 WHERE id=:rid AND organisation_id=:oid"),
                 {"rid": run_id, "oid": org_id},
@@ -2955,10 +2932,7 @@ async def _node_deadline_step(
 async def _read_run_status(aeng: AsyncEngine, run_id: str, org_id: str) -> str | None:
     """Read the run's current status (RLS-scoped)."""
     async with aeng.connect() as c:
-        await c.execute(
-            text(_SQL_SET_ORG_ID),
-            {"val": org_id},
-        )
+        await set_rls_org(c, org_id)
         result = await c.execute(text("SELECT status FROM runs WHERE id=:rid"), {"rid": run_id})
         row = result.first()
         return str(row[0]) if row and row[0] else None
@@ -2973,10 +2947,7 @@ async def _kill_sandbox_best_effort(aeng: AsyncEngine, run_id: str, org_id: str)
     try:
         sandbox_id: str | None = None
         async with aeng.connect() as c:
-            await c.execute(
-                text(_SQL_SET_ORG_ID),
-                {"val": org_id},
-            )
+            await set_rls_org(c, org_id)
             result = await c.execute(text("SELECT sandbox_id FROM runs WHERE id=:rid"), {"rid": run_id})
             row = result.first()
             sandbox_id = str(row[0]) if row and row[0] else None
@@ -4018,10 +3989,7 @@ async def _sweep_org_stale_runs(
     # FAR-1601: bound FIRST — before the RLS set_config and before any of the
     # five UPDATEs take their row locks.
     await _bound_hot_runs_row_lock(conn)
-    await conn.execute(
-        text(_SQL_SET_ORG_ID),
-        {"val": str(org_id)},
-    )
+    await set_rls_org(conn, org_id)
     never_result = await conn.execute(
         text(
             "UPDATE runs "
@@ -4286,10 +4254,7 @@ async def _sweep_org_saq_zero_progress_runs(
     from farna.db.models.run_node_outputs import FINAL_ATTEMPT_KEY
 
     await _bound_hot_runs_row_lock(conn)
-    await conn.execute(
-        text(_SQL_SET_ORG_ID),
-        {"val": str(org_id)},
-    )
+    await set_rls_org(conn, org_id)
     assembled = _SAQ_ZERO_PROGRESS_SQL_TEMPLATE.replace(_ZERO_PROGRESS_SHAPE_TOKEN, _ZERO_PROGRESS_SHAPE_SQL)
     result = await conn.execute(
         text(assembled),
@@ -5050,10 +5015,7 @@ async def claim_resume_run_async(
             # LIVE-BUG FIX (C3): same RLS org-context requirement as
             # ``claim_run_async`` — without it the resume claim UPDATE matches
             # ZERO rows under a NOBYPASSRLS role and the claim returns None.
-            await c.execute(
-                text(_SQL_SET_ORG_ID),
-                {"val": org_id},
-            )
+            await set_rls_org(c, org_id)
             result = await c.execute(
                 build_resume_claim_update(_stale_seconds=stale_seconds, _claim_cap=cap, claim_token=claim_token),
                 _resume_claim_params(run_id, org_id, stale_seconds, cap, claim_token),

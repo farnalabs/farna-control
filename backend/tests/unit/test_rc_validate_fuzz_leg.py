@@ -663,6 +663,31 @@ def test_the_blocking_checks_keep_server_errors_and_real_auth_hard() -> None:
     assert _EVIDENCE_CHECKS.issubset(excluded)
 
 
+def test_a_withdrawn_share_capped_allowance_fails_the_leg() -> None:
+    """FAR-2957: a cap breach is invisible to Schemathesis, so the step re-reads it.
+
+    A share-capped allowance (429) is not a per-response finding: a single 429 is
+    the limiter answering correctly, and whether the allowance was EARNED is only
+    knowable once the whole pass has been recorded. The extension writes that
+    verdict into the findings JSON at interpreter exit, so the step must re-derive
+    it there - otherwise a pass over its cap exits 0 and the leg passes.
+    """
+    script = _run(_FUZZ_STEP)
+
+    assert 'rc-harness/scripts/rc_fuzz_policy.py" report' in script, "the pass verdict must be re-read through the tested policy module"
+    assert '--pass-name "$RC_FUZZ_PASS"' in script
+    assert '--findings "$evidence_dir/schemathesis/findings.json"' in script
+    # The verdict is read AFTER the sweep, and a recorded finding FAILS the step:
+    # no `|| true`, no swallowed exit code, no exit-0 tail.
+    assert script.index("schemathesis run") < script.index('rc_fuzz_policy.py" report')
+    assert "exit 1" in script
+    assert not script.rstrip().endswith("exit 0"), "the blocking fuzz step must not end by forcing success"
+    # The cap and the allowance live in the policy module, never in this workflow.
+    policy_source = POLICY_MODULE.read_text(encoding="utf-8")
+    assert "RATE_LIMIT_SHARE_CAP_PERCENT" in policy_source
+    assert "share_cap_percent=" in policy_source
+
+
 def test_non_proxied_paths_cannot_produce_an_auth_result(tmp_path: Path) -> None:
     # The filter is the mechanism: a /scim path is dropped BEFORE any check runs,
     # so no check - auth or otherwise - can classify it. Proven by executing the

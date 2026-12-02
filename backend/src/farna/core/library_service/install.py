@@ -41,6 +41,11 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from farna.core.connector_refs import connector_ref_type_id
+from farna.core.library.risk_tiered_review import (
+    TierBackendMapping,
+    build_install_tier_backend_mapping,
+    entry_declares_tier_backend_mapping,
+)
 from farna.core.library_service import get_primitive, get_primitive_by_slug
 from farna.core.library_service._seed_data import BUILTIN_ORG_ID
 from farna.core.workflow_import_export import BUNDLE_FORMAT_VERSION, materialize_import, resolve_connector_type
@@ -212,6 +217,36 @@ def copy_template_edge_fields(edge: dict[str, Any]) -> dict[str, Any]:
     return {key: copy.deepcopy(value) for key, value in edge.items() if key in TEMPLATE_GRAPH_EDGE_FIELDS}
 
 
+#: Router-rule / HITL-config keys whose value is a node id.
+_ROUTER_REFERENCE_KEYS: tuple[str, ...] = ("target", "target_port")
+_HITL_REFERENCE_KEYS: tuple[str, ...] = ("reject_target", "correction_target")
+
+
+def _remap_reference_keys(config: dict[str, Any], keys: tuple[str, ...], node_id_map: dict[str, str]) -> None:
+    """Remap the node-id references held under *keys* of *config*, in place.
+
+    A value that is not a known template node id is left unchanged.
+    """
+    for key in keys:
+        reference = config.get(key)
+        if isinstance(reference, str) and reference in node_id_map:
+            config[key] = node_id_map[reference]
+
+
+def _remap_router_rule_references(router_config: dict[str, Any], node_id_map: dict[str, str]) -> None:
+    """Remap every Router rule's ``target``/``target_port`` in place.
+
+    A non-list ``rules`` block or a non-dict rule is left untouched rather than
+    guessed at.
+    """
+    rules = router_config.get("rules")
+    if not isinstance(rules, list):
+        return
+    for rule in rules:
+        if isinstance(rule, dict):
+            _remap_reference_keys(rule, _ROUTER_REFERENCE_KEYS, node_id_map)
+
+
 def remap_template_node_references(node: dict[str, Any], node_id_map: dict[str, str]) -> None:
     """Remap node-id references inside a copied node's Router/HITL config.
 
@@ -229,21 +264,10 @@ def remap_template_node_references(node: dict[str, Any], node_id_map: dict[str, 
     """
     router_config = node.get("router_config")
     if isinstance(router_config, dict):
-        rules = router_config.get("rules")
-        if isinstance(rules, list):
-            for rule in rules:
-                if not isinstance(rule, dict):
-                    continue
-                for key in ("target", "target_port"):
-                    reference = rule.get(key)
-                    if isinstance(reference, str) and reference in node_id_map:
-                        rule[key] = node_id_map[reference]
+        _remap_router_rule_references(router_config, node_id_map)
     hitl_config = node.get("hitl_config")
     if isinstance(hitl_config, dict):
-        for key in ("reject_target", "correction_target"):
-            reference = hitl_config.get(key)
-            if isinstance(reference, str) and reference in node_id_map:
-                hitl_config[key] = node_id_map[reference]
+        _remap_reference_keys(hitl_config, _HITL_REFERENCE_KEYS, node_id_map)
 
 
 def template_declares_triggers(content: dict[str, Any]) -> bool:
@@ -1858,6 +1882,30 @@ def _build_connector_checklist(
     return list(seen.values())
 
 
+def _freeze_install_tier_backend_mapping(
+    primitive: LibraryPrimitive,
+    supplied: Mapping[str, str] | None,
+) -> TierBackendMapping | None:
+    """Validate and freeze the install-time tier → backend mapping, or ``None``.
+
+    Returns ``None`` when the entry does not declare the mapping step and the
+    caller supplied nothing — an ordinary entry carries no mapping config at all.
+    An entry that DOES declare the step always gets a frozen (possibly empty)
+    mapping, so the install record marks the requirement and the readiness check
+    reports every unbound tier instead of the step silently disappearing. A
+    caller-supplied mapping on any entry is recorded too: the operator asked for
+    it explicitly.
+
+    Called BEFORE any write by both install entry points, so an unknown tier or
+    a blank backend id refuses the whole install rather than leaving a persisted
+    collection row (or a materialised pipeline) behind.
+    """
+    declared = entry_declares_tier_backend_mapping(primitive.content_json)
+    if supplied is None and not declared:
+        return None
+    return build_install_tier_backend_mapping(supplied)
+
+
 async def _find_live_install(
     session: AsyncSession,
     org_id: uuid.UUID,
@@ -1943,16 +1991,18 @@ async def _materialise_install(
     resolved_pins: list[LibraryPrimitive],
     bundle: dict[str, Any],
     pipeline_name_override: str,
+    tier_backend_mapping: TierBackendMapping | None = None,
 ) -> CollectionInstall:
     """Create the install provenance row and materialise the bundle.
 
     The ONE materialisation body shared by :func:`install_collection` and
     :func:`install_library_item`. Callers have already resolved the primitive,
-    its pins and its bundle, and have refused an install that must not happen
-    (already-installed-version, unpublished collection); this helper does the
-    write: the ``CollectionInstall`` row, the ``materialize_import`` call,
-    entity stamping, the entity child rows, the FAR-759 fingerprint snapshot
-    and the connector checklist.
+    its pins and its bundle, have refused an install that must not happen
+    (already-installed-version, unpublished collection) and have frozen the
+    install-time ``tier_backend_mapping`` (FAR-2958); this helper does the write:
+    the ``CollectionInstall`` row, the ``materialize_import`` call, entity
+    stamping, the entity child rows, the FAR-759 fingerprint snapshot, the
+    connector checklist and the install-scoped tier mapping.
     """
     # Triggers are materialised HERE (after ``materialize_import`` gives us the
     # pipeline id), not by the import engine — pop them so the engine's bundle
@@ -2044,6 +2094,13 @@ async def _materialise_install(
         "pin_entity_ids": pin_entity_ids,
         "entity_fingerprints": fingerprints,
     }
+    # FAR-2958: the install-scoped tier → backend mapping. Written ONCE here,
+    # from the mapping frozen before any write — never re-derived from the
+    # entry — so editing the entry afterwards cannot change an install's
+    # mapping. Serialised through the mapping object's own install-config
+    # contract (``tier_backend_mapping`` + ``model_roles``).
+    if tier_backend_mapping is not None:
+        install.resolved_manifest.update(tier_backend_mapping.to_install_config())
     install.connector_checklist = connector_checklist
     # FAR-1754: the entity list is NOT duplicated onto the parent row. The
     # ``collection_install_entity`` child rows written by ``_record_entities``
@@ -2062,12 +2119,21 @@ async def install_collection(
     org_id: uuid.UUID,
     created_by: uuid.UUID,
     collection_id: uuid.UUID,
+    *,
+    tier_backend_mapping: Mapping[str, str] | None = None,
 ) -> CollectionInstall:
     """Install a published collection into the organisation.
 
     Resolves manifest pins to visible primitives, materialises entities via
     ``materialize_import``, stamps ``collection_install_id`` on all created
     entities, and creates the ``CollectionInstall`` provenance record.
+
+    ``tier_backend_mapping`` binds one of the organisation's model backends to
+    each review tier of an entry that ships the risk-tiered review content (entry
+    2). It is frozen and validated BEFORE any write, then stored on the install
+    record, so it survives later edits to the entry. A partial mapping is
+    accepted and surfaced by the readiness check naming each unbound tier; an
+    unknown tier or a blank backend id raises ``TierBackendMappingError``.
 
     Raises ``CollectionNotPublishedError`` if the collection is not published,
     ``CollectionInstallError`` if it is already installed,
@@ -2093,6 +2159,11 @@ async def install_collection(
     # on its own content in addition to those on its pins; both are installed.
     bundle = _build_bundle_from_pins(resolved_pins)
     bundle["triggers"] = [*collect_trigger_declarations(collection.content_json or {}, owner=collection.name), *bundle["triggers"]]
+
+    # 3b. Freeze the install-time tier → backend mapping BEFORE any write: an
+    # unknown tier or blank backend id must refuse the install, not leave a
+    # persisted collection row behind (FAR-2958).
+    tier_mapping = _freeze_install_tier_backend_mapping(collection, tier_backend_mapping)
 
     # 4. Validate every declared trigger BEFORE any write. Building the bundle
     # first lets the SAME declaration list the materialiser will use be checked;
@@ -2136,7 +2207,52 @@ async def install_collection(
         resolved_pins=resolved_pins,
         bundle=bundle,
         pipeline_name_override=f"Collection: {collection.name}",
+        tier_backend_mapping=tier_mapping,
     )
+
+
+async def _resolve_install_primitive(session: AsyncSession, org_id: uuid.UUID, primitive_id: uuid.UUID) -> tuple[LibraryPrimitive, list[LibraryPrimitive]]:
+    """Resolve and validate the primitive, returning the pins used to build it."""
+    primitive = await _resolve_visible_primitive(session, org_id, primitive_id)
+    if primitive is None:
+        raise CollectionInstallError(f"Library primitive {primitive_id} not found")
+    if primitive.primitive_type not in _INSTALLABLE_PRIMITIVE_TYPES:
+        accepted = ", ".join(_INSTALLABLE_PRIMITIVE_TYPES)
+        raise CollectionInstallError(f"Library primitive '{primitive.name}' has type '{primitive.primitive_type}', which cannot be installed as a pipeline. Accepted types: {accepted}")
+    if primitive.primitive_type == "library_collection" and primitive.status != "published":
+        raise CollectionNotPublishedError(f"Collection '{primitive.name}' must be published before installing (current status: {primitive.status})")
+    pins = await _resolve_manifest_pins(session, org_id, primitive) if primitive.primitive_type == "library_collection" else [primitive]
+    return primitive, pins
+
+
+async def _build_install_bundle(
+    session: AsyncSession,
+    org_id: uuid.UUID,
+    primitive: LibraryPrimitive,
+    resolved_pins: list[LibraryPrimitive],
+) -> dict[str, Any]:
+    """Build the install bundle for an installable primitive."""
+    if primitive.primitive_type == "library_collection":
+        bundle = _build_bundle_from_pins(resolved_pins)
+        # The collection's own content may declare triggers in addition to its pins.
+        bundle["triggers"] = [
+            *collect_trigger_declarations(primitive.content_json or {}, owner=primitive.name),
+            *bundle["triggers"],
+        ]
+        return bundle
+    if primitive.primitive_type == "pipeline_template":
+        return _build_bundle_from_pins([primitive])
+    return await _build_bundle_from_legacy_workflow(session, org_id, primitive)
+
+
+async def _check_existing_install(session: AsyncSession, org_id: uuid.UUID, primitive: LibraryPrimitive) -> LibraryItemInstallResult | None:
+    """Return the idempotent result or raise for a different installed version."""
+    existing = await _find_live_install_for_slug(session, org_id, primitive)
+    if existing is None:
+        return None
+    if existing.collection_version == primitive.version:
+        return LibraryItemInstallResult(install=existing, already_installed=True, primitive_type=primitive.primitive_type)
+    raise CollectionInstallError(f"'{primitive.name}' version {existing.collection_version or 'unknown'} is already installed; use the collection upgrade flow to install version {primitive.version}")
 
 
 async def install_library_item(
@@ -2147,6 +2263,7 @@ async def install_library_item(
     *,
     pipeline_name: str | None = None,
     pipeline_description: str | None = None,
+    tier_backend_mapping: Mapping[str, str] | None = None,
 ) -> LibraryItemInstallResult:
     """Install one library primitive as a real, materialised pipeline (FAR-2838).
 
@@ -2174,25 +2291,19 @@ async def install_library_item(
     description is ``pipeline_description`` when supplied, otherwise the
     primitive's own description. The result carries the resolved
     ``primitive_type`` so the caller can apply type-specific feature gating.
+
+    ``tier_backend_mapping`` is the same install-time tier → backend binding
+    :func:`install_collection` records (FAR-2958): frozen and validated before
+    any write, then stored on the install record so entry edits never rewrite
+    it. An entry that declares the mapping step and is installed without one is
+    kept, and its readiness report names each unbound tier.
     """
     # Resolve the primitive with the shared resolver: org-scoped DB row first,
-    # then the visible-everywhere built-in registry (ADR 032 §4).
-    primitive = await _resolve_visible_primitive(session, org_id, primitive_id)
-    if primitive is None:
-        raise CollectionInstallError(f"Library primitive {primitive_id} not found")
-    if primitive.primitive_type not in _INSTALLABLE_PRIMITIVE_TYPES:
-        accepted = ", ".join(_INSTALLABLE_PRIMITIVE_TYPES)
-        raise CollectionInstallError(f"Library primitive '{primitive.name}' has type '{primitive.primitive_type}', which cannot be installed as a pipeline. Accepted types: {accepted}")
-    if primitive.primitive_type == "library_collection" and primitive.status != "published":
-        raise CollectionNotPublishedError(f"Collection '{primitive.name}' must be published before installing (current status: {primitive.status})")
-
-    # A collection is judged on its resolved pins (a nested
-    # ``pipeline_template``/``workflow`` pin is where its triggers/agents/schemas
-    # live), so they are resolved here and reused below rather than twice.
-    if primitive.primitive_type == "library_collection":
-        resolved_pins = await _resolve_manifest_pins(session, org_id, primitive)
-    else:
-        resolved_pins = [primitive]
+    # then the visible-everywhere built-in registry (ADR 032 §4). A collection
+    # is judged on its resolved pins (a nested ``pipeline_template``/``workflow``
+    # pin is where its triggers/agents/schemas live), so they are resolved here
+    # and reused below rather than twice.
+    primitive, resolved_pins = await _resolve_install_primitive(session, org_id, primitive_id)
 
     # Key the idempotency/different-version check on the item's slug lineage,
     # not just this version's row id: a distinct version of the same primitive
@@ -2202,20 +2313,11 @@ async def install_library_item(
     # resolving the item's content (which may no longer resolve), and creates
     # nothing. The lineage lookup reads the slug's rows directly, so it does
     # not depend on ``_persist_collection_row`` having run first.
-    existing = await _find_live_install_for_slug(session, org_id, primitive)
-    if existing is not None:
-        if existing.collection_version == primitive.version:
-            return LibraryItemInstallResult(install=existing, already_installed=True, primitive_type=primitive.primitive_type)
-        raise CollectionInstallError(f"'{primitive.name}' version {existing.collection_version or 'unknown'} is already installed; use the collection upgrade flow to install version {primitive.version}")
+    already_installed = await _check_existing_install(session, org_id, primitive)
+    if already_installed is not None:
+        return already_installed
 
-    if primitive.primitive_type == "library_collection":
-        bundle = _build_bundle_from_pins(resolved_pins)
-        # The collection's own content may declare triggers in addition to its pins.
-        bundle["triggers"] = [*collect_trigger_declarations(primitive.content_json or {}, owner=primitive.name), *bundle["triggers"]]
-    elif primitive.primitive_type == "pipeline_template":
-        bundle = _build_bundle_from_pins([primitive])
-    else:
-        bundle = await _build_bundle_from_legacy_workflow(session, org_id, primitive)
+    bundle = await _build_install_bundle(session, org_id, primitive, resolved_pins)
 
     # Validate every declared trigger BEFORE any write: an invalid declaration
     # must refuse before ``_persist_collection_row`` writes the backing row or
@@ -2226,6 +2328,11 @@ async def install_library_item(
         declarations=bundle.get("triggers", []),
         owner=primitive.name,
     )
+
+    # Freeze the install-time tier → backend mapping BEFORE any write, next to
+    # the trigger validation: an unknown tier or blank backend id must refuse
+    # the install, not leave a persisted row or pipeline behind (FAR-2958).
+    tier_mapping = _freeze_install_tier_backend_mapping(primitive, tier_backend_mapping)
 
     # Persist the backing row (idempotent on the unique tuple) so the install
     # FK always targets a row that exists on disk.
@@ -2256,5 +2363,6 @@ async def install_library_item(
         resolved_pins=resolved_pins,
         bundle=bundle,
         pipeline_name_override=pipeline_name or primitive.name,
+        tier_backend_mapping=tier_mapping,
     )
     return LibraryItemInstallResult(install=install, already_installed=False, primitive_type=primitive.primitive_type)

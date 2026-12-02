@@ -181,6 +181,63 @@ describe('SettingsGuardrailsView', () => {
     expect(wrapper.text()).not.toContain(pattern)
   })
 
+  it('renders a guardrail whose config_json is null without crashing', async () => {
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {})
+    const wrapper = mountView(fakeJwt('admin'), {
+      list: {
+        items: [guardrailItem({ name: 'legacy_guardrail', config_json: null })],
+        total: 1,
+        page: 1,
+        page_size: 100,
+      },
+    })
+    await flush()
+
+    const rows = wrapper.findAll('tbody tr')
+    expect(rows.length).toBe(1)
+    // The row still renders its other cells...
+    expect(wrapper.text()).toContain('legacy_guardrail')
+    expect(wrapper.text()).toContain('My Pipeline')
+    // ...and the missing field falls back to the em dash.
+    expect(rows[0].findAll('td')[3].text()).toBe('\u2014')
+    // A null config must not produce a render TypeError.
+    const fieldCrash = errorSpy.mock.calls.some((args) =>
+      args.some((arg) => String(arg).includes("reading 'field'")),
+    )
+    expect(fieldCrash).toBe(false)
+    errorSpy.mockRestore()
+  })
+
+  it('renders a guardrail whose config_json key is missing without crashing', async () => {
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {})
+    const withoutConfig = guardrailItem({ name: 'unconfigured_guardrail' }) as Record<string, unknown>
+    delete withoutConfig.config_json
+
+    const wrapper = mountView(fakeJwt('admin'), {
+      list: {
+        items: [withoutConfig],
+        total: 1,
+        page: 1,
+        page_size: 100,
+      },
+    })
+    await flush()
+
+    const rows = wrapper.findAll('tbody tr')
+    expect(rows.length).toBe(1)
+    expect(wrapper.text()).toContain('unconfigured_guardrail')
+    expect(rows[0].findAll('td')[3].text()).toBe('\u2014')
+    // The other config-derived cells fall back to their defaults.
+    expect(rows[0].findAll('td')[1].text()).toContain('observe')
+    expect(rows[0].findAll('td')[2].text()).toContain('regex')
+
+    const fieldCrash = errorSpy.mock.calls.some((args) =>
+      args.some((arg) => String(arg).includes("reading 'field'")),
+    )
+    expect(fieldCrash).toBe(false)
+    errorSpy.mockRestore()
+  })
+
   it('shows the kill-switch banner for non-admin org members via the org-scoped read', async () => {
     const wrapper = mountView(fakeJwt('viewer'), {
       list: { items: [guardrailItem()], total: 1, page: 1, page_size: 100 },

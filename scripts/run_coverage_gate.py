@@ -1798,6 +1798,109 @@ def _get_diff_cover_json(report_path: Path, compare_branch: str) -> dict | None:
             json_report_path.unlink()
 
 
+def _as_int_lines(values: object) -> list[int]:
+    """Coerce an iterable of line numbers from a JSON report to ``int``.
+
+    A malformed element is skipped rather than crashing the artifact write: the
+    file is a diagnostic side-car, never the gate's verdict.
+    """
+    if not isinstance(values, (list, tuple)):
+        return []
+    out: list[int] = []
+    for value in values:
+        try:
+            out.append(int(value))
+        except (TypeError, ValueError):
+            continue
+    return out
+
+
+def _measured_lines_and_violations(
+    src_stats: dict[object, object],
+) -> tuple[dict[str, set[int]], list[dict[str, object]], set[tuple[str, int]]]:
+    measured: dict[str, set[int]] = {}
+    uncovered: list[dict[str, object]] = []
+    line_entries: set[tuple[str, int]] = set()
+    for path, stats in src_stats.items():
+        if not isinstance(path, str) or not isinstance(stats, dict):
+            continue
+        violation_lines = _as_int_lines(stats.get("violation_lines"))
+        measured[path] = set(_as_int_lines(stats.get("covered_lines"))) | set(violation_lines)
+        for line in violation_lines:
+            key = (path, line)
+            if key not in line_entries:
+                line_entries.add(key)
+                uncovered.append({"file": path, "line": line, "kind": "line"})
+    return measured, uncovered, line_entries
+
+
+def _uncovered_branch_entries(
+    report_path: Path,
+    language: str,
+    measured: dict[str, set[int]],
+    line_entries: set[tuple[str, int]],
+    js_src_root: str,
+) -> list[dict[str, object]]:
+    raw_branch = _parse_cobertura_branches(report_path) if language == "Python" else _parse_lcov_branches(report_path)
+    branch_data = _normalize_branch_data_keys(raw_branch, list(measured), language, js_src_root)
+    uncovered: list[dict[str, object]] = []
+    for path, line_branches in branch_data.items():
+        for line, (covered, total) in line_branches.items():
+            if total > 0 and covered < total and line in measured.get(path, set()) and (path, line) not in line_entries:
+                uncovered.append({"file": path, "line": line, "kind": "branch"})
+    return uncovered
+
+
+def _uncovered_locations(
+    json_data: dict | None,
+    report_path: Path | None,
+    language: str,
+    js_src_root: str = DEFAULT_JS_SRC_ROOT,
+) -> list[dict[str, object]]:
+    """Return uncovered ``(file, line, kind)`` entries for one language.
+
+    ``file`` keeps the diff-cover spelling (repo-relative POSIX, which may carry
+    a leading ``backend/``); the merge-train matcher normalises that on both
+    sides.  ``kind`` is ``"line"`` for a statement diff-cover reports as a
+    violation line and ``"branch"`` for a partially-covered branch line read
+    from the raw report.  diff-cover as invoked here does not enable its own
+    branch mode, so branch misses are not in its ``violation_lines``; they are
+    recovered from the raw report the gate already parses, restricted to the
+    lines diff-cover measured so the artifact stays within the changed-line
+    scope.
+
+    This never influences the gate's verdict — the caller writes it only when
+    ``--violations-out`` was supplied.
+    """
+    if not json_data or not isinstance(json_data.get("src_stats"), dict):
+        return []
+    measured, uncovered, line_entries = _measured_lines_and_violations(json_data["src_stats"])
+    if report_path is not None and report_path.exists():
+        uncovered.extend(_uncovered_branch_entries(report_path, language, measured, line_entries, js_src_root))
+    return uncovered
+
+
+def _write_violations_report(path: Path, uncovered_by_language: dict[str, list[dict[str, object]]]) -> None:
+    """Write the compact uncovered-locations artifact for the merge-train triage.
+
+    Shape: ``{"uncovered": [{"file", "line", "kind"}], "languages": {lang: n}}``.
+    Writing is best effort and never changes the gate's exit code: a failure is
+    surfaced as a loud warning, and the triage falls back to holding the whole
+    batch when the artifact is absent (FAR-2949).
+    """
+    uncovered: list[dict[str, object]] = []
+    languages: dict[str, int] = {}
+    for language, entries in uncovered_by_language.items():
+        uncovered.extend(entries)
+        languages[language] = len(entries)
+    payload = {"uncovered": uncovered, "languages": languages}
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(payload), encoding="utf-8")
+    except OSError as exc:
+        print(f"::warning::could not write the coverage-violations artifact to {path}: {exc}")
+
+
 def _production_coverage_from_json(changed_files: dict[str, int], json_data: dict | None) -> tuple[int, int] | None:
     """Return ``(covered_lines, measured_lines)`` over production files only.
 
@@ -2244,6 +2347,7 @@ def evaluate(
     branch_fail_under: int = BRANCH_COVERAGE_THRESHOLD,
     js_src_root: str = DEFAULT_JS_SRC_ROOT,
     allow_deletion_only: bool = False,
+    violations_sink: dict[str, list[dict[str, object]]] | None = None,
 ) -> GateResult:
     """Evaluate one language's changed-lines coverage (line + branch).
 
@@ -2336,6 +2440,8 @@ def evaluate(
 
     # --- Run diff-cover with JSON report to detect unmeasured lines ---
     json_data = _get_diff_cover_json(report_path.resolve(), compare_branch)
+    if violations_sink is not None:
+        violations_sink.setdefault(language, []).extend(_uncovered_locations(json_data, report_path, language, js_src_root))
     rc, output = _run_diff_cover(report_path.resolve(), compare_branch, fail_under)
 
     # --- diff-cover found no coverage data for the changed lines ---
@@ -2498,6 +2604,7 @@ class Args:
     allow_missing_reports: bool
     allow_missing_js_report: bool
     allow_deletion_only: bool
+    violations_out: Path | None
 
 
 @dataclass(frozen=True)
@@ -2585,6 +2692,17 @@ def _parse_args(argv: list[str]) -> Args:
             "keeps the human approval visible in the summary."
         ),
     )
+    parser.add_argument(
+        "--violations-out",
+        type=Path,
+        default=None,
+        help=(
+            "Write a compact JSON artifact of the uncovered (file, line, kind) locations "
+            "to this path (default: write nothing). Best effort: it never changes the "
+            "gate's exit code. Used by the merge train to hold only the PR that broke "
+            "changed-lines coverage (FAR-2949)."
+        ),
+    )
     parsed = parser.parse_args(argv)
     return Args(
         compare_branch=parsed.compare_branch,
@@ -2596,6 +2714,7 @@ def _parse_args(argv: list[str]) -> Args:
         allow_missing_reports=parsed.allow_missing_reports,
         allow_missing_js_report=parsed.allow_missing_js_report,
         allow_deletion_only=parsed.allow_deletion_only_approved,
+        violations_out=parsed.violations_out,
     )
 
 
@@ -2695,6 +2814,7 @@ def _evaluate_changed_lines(
     args: Args,
     python_report: Path | None,
     js_report: Path | None,
+    violations_sink: dict[str, list[dict[str, object]]] | None = None,
 ) -> list[GateResult]:
     """Evaluate the changed-lines gate (line + branch) for both languages.
 
@@ -2725,6 +2845,7 @@ def _evaluate_changed_lines(
                 branch_fail_under=args.branch_fail_under,
                 js_src_root=js_src_root,
                 allow_deletion_only=args.allow_deletion_only,
+                violations_sink=violations_sink,
             )
         )
         # JavaScript evaluation
@@ -2738,6 +2859,7 @@ def _evaluate_changed_lines(
                 branch_fail_under=args.branch_fail_under,
                 js_src_root=js_src_root,
                 allow_deletion_only=args.allow_deletion_only,
+                violations_sink=violations_sink,
             )
         )
     finally:
@@ -2825,10 +2947,16 @@ def main(argv: list[str] | None = None) -> int:
     args = _parse_args(sys.argv[1:] if argv is None else argv)
 
     python_report, js_report = _resolve_reports(args)
-    results = _evaluate_changed_lines(args, python_report, js_report)
+    # Only collect uncovered locations when an artifact was requested: the
+    # extraction re-parses the raw report, so a normal gate run must not pay it.
+    violations_sink: dict[str, list[dict[str, object]]] | None = {} if args.violations_out is not None else None
+    results = _evaluate_changed_lines(args, python_report, js_report, violations_sink)
 
     _print_changed_lines_summary(results)
     project_floor_failed = _check_project_floors(python_report, js_report)
+
+    if args.violations_out is not None and violations_sink is not None:
+        _write_violations_report(args.violations_out, violations_sink)
 
     return _exit_code(results, project_floor_failed)
 

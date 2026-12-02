@@ -24,7 +24,7 @@ from farna.db.models.organisation import (
     SYSTEM_ORG_ID,
     Organisation,
 )
-from farna.db.seed import seed_system_schemas
+from farna.db.seed import seed_bundled_runner_profile_guarded, seed_system_schemas
 from farna.settings import Settings
 
 _log = logging.getLogger(__name__)
@@ -172,12 +172,18 @@ async def create_organisation(
             await seed_system_schemas(session, org.id, created_by)
         except Exception:
             _log.warning("seed.system_schemas_failed_for_new_org", exc_info=True)
-        try:
-            from farna.db.seed import seed_bundled_runner_profile
-
-            await seed_bundled_runner_profile(session, org.id, created_by)
-        except Exception:
-            _log.warning("seed.bundled_runner_profile_failed_for_new_org", exc_info=True)
+        # Seed the Bundled Runner profile through the shared guarded helper so
+        # the failure isolation matches every other org-creation path (FAR-2987).
+        # The helper wraps the insert in a SAVEPOINT: on Postgres a failed INSERT
+        # would otherwise abort the whole transaction and make the caller's
+        # commit fail, turning a missing profile into a failed organisation
+        # creation. It logs and never raises (except cancellation).
+        await seed_bundled_runner_profile_guarded(
+            session,
+            org.id,
+            created_by,
+            log_key="seed.bundled_runner_profile_failed_for_new_org",
+        )
 
     return org
 
