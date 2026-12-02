@@ -150,6 +150,40 @@ test.describe('Pipeline editor Select overlays escape their clipping ancestors (
     await expect(page.getByTestId('pipeline-editor-toolbar')).toBeVisible({ timeout: EDITOR_READY_TIMEOUT })
   }
 
+  /**
+   * Open the edge inspector by clicking the rendered edge.
+   *
+   * FAR-2855 makes edges attach to a card's right/left handles, so two cards on
+   * the same row render a perfectly horizontal edge: its interaction path has a
+   * zero-height bounding box, which Playwright's actionability check reports as
+   * "not visible" even though the wide stroke is still a valid pointer target.
+   * Click a real point on the path's geometry instead of its bounding-box centre
+   * so the click is independent of that visibility heuristic.
+   *
+   * That screen point comes from the Vue Flow viewport transform, which can
+   * still be settling when the graph first renders. A point computed once and
+   * clicked can therefore miss the edge and leave the panel closed (the
+   * intermittent merge-train failure this guards). Recompute the point and
+   * retry the real pointer click until the inspector opens, rather than masking
+   * the race with a fixed sleep.
+   */
+  async function openEdgeInspector(page: Page): Promise<Locator> {
+    const edgeInteraction = page.locator('.vue-flow__edge-interaction').first()
+    await expect(edgeInteraction).toHaveCount(1, { timeout: EDITOR_READY_TIMEOUT })
+    const heading = page.getByText('Edge Properties')
+    await expect(async () => {
+      const edgePoint = await edgeInteraction.evaluate((el) => {
+        const path = el as SVGPathElement
+        const point = path.getPointAtLength(path.getTotalLength() / 2)
+        const screenPoint = new DOMPoint(point.x, point.y).matrixTransform(path.getScreenCTM()!)
+        return { x: screenPoint.x, y: screenPoint.y }
+      })
+      await page.mouse.click(edgePoint.x, edgePoint.y)
+      await expect(heading).toBeVisible({ timeout: 2_000 })
+    }).toPass({ timeout: 15_000 })
+    return page.locator('aside').filter({ hasText: 'Edge Properties' })
+  }
+
   test('toolbar node-type Select (site 1) portals its overlay out of the clipped editor column', { tag: '@regression' }, async ({ page }) => {
     await mockEditor(page, NODES, [])
     await openEditor(page)
@@ -177,25 +211,7 @@ test.describe('Pipeline editor Select overlays escape their clipping ancestors (
     await mockEditor(page, NODES, [EDGE])
     await openEditor(page)
 
-    // Open the edge inspector by clicking the rendered edge (its wide
-    // interaction path is the pointer target). FAR-2855 makes edges attach to
-    // a card's right/left handles, so two cards on the same row render a
-    // perfectly horizontal edge: its interaction path has a zero-height
-    // bounding box, which Playwright's actionability check reports as "not
-    // visible" even though the wide stroke is still a valid pointer target.
-    // Click a real point on the path's geometry instead of its bounding-box
-    // centre so the click is independent of that visibility heuristic.
-    const edgeInteraction = page.locator('.vue-flow__edge-interaction').first()
-    const edgePoint = await edgeInteraction.evaluate((el) => {
-      const path = el as SVGPathElement
-      const point = path.getPointAtLength(path.getTotalLength() / 2)
-      const screenPoint = new DOMPoint(point.x, point.y).matrixTransform(path.getScreenCTM()!)
-      return { x: screenPoint.x, y: screenPoint.y }
-    })
-    await page.mouse.click(edgePoint.x, edgePoint.y)
-    await expect(page.getByText('Edge Properties')).toBeVisible()
-
-    const panel = page.locator('aside').filter({ hasText: 'Edge Properties' })
+    const panel = await openEdgeInspector(page)
 
     // Site 3 — edge type.
     await expectOverlayEscapesClipping(
