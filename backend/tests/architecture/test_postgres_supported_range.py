@@ -34,6 +34,7 @@ from __future__ import annotations
 
 import json
 import re
+import urllib.parse
 from pathlib import Path
 
 import yaml
@@ -208,7 +209,21 @@ def test_backup_restore_covers_every_supported_major_with_matching_client() -> N
     assert "${{ matrix.pg }}" in prove_run
     assert "exit 1" in prove_run
     gate = next(step for step in job["steps"] if step.get("name") == "Run the backup / restore / upgrade gate")
-    assert "verify_backup_restore.py" in gate["run"]
+    run = gate["run"]
+    assert "verify_backup_restore.py" in run
+    # FAR-2799: the gate must exercise the production-shaped role split. The
+    # restore resolves its APPLICATION role from $DATABASE_URL, so that URL has
+    # to name the least-privilege app role; the privileged administration
+    # connection is passed explicitly through --database-url. Wire the superuser
+    # into both and the restore configures the superuser as the app role, so the
+    # posture assertion silently stops proving the real runtime posture.
+    env_url = gate["env"]["DATABASE_URL"]
+    assert urllib.parse.urlparse(env_url).username == "farna_control_app", f"gate DATABASE_URL must name the least-privilege app role, not {urllib.parse.urlparse(env_url).username!r}"
+    admin_match = re.search(r"--database-url\s+(\S+)", run)
+    assert admin_match is not None, "the gate no longer passes --database-url explicitly"
+    admin_url = admin_match.group(1)
+    assert urllib.parse.urlparse(admin_url).username == "farna_control_test", f"--database-url must carry the privileged admin role, not {urllib.parse.urlparse(admin_url).username!r}"
+    assert urllib.parse.urlparse(admin_url).username != urllib.parse.urlparse(env_url).username, "the gate must not point DATABASE_URL and --database-url at the same role - that is the pre-FAR-2799 wiring"
 
 
 def test_schemathesis_keeps_five_group_base_and_adds_non_16_representatives() -> None:
