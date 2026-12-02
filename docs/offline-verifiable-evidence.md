@@ -133,20 +133,26 @@ move it.
 ## Key configuration
 
 A default install **mints its own signing key on first boot with no manual
-step** (FAR-2903): the native launcher generates an Ed25519 keypair, writes the
+step** (FAR-2903). The native launcher generates an Ed25519 keypair, writes the
 private key to `<data-dir>/evidence-signing-key.pem` with owner-only (`0600`)
-permissions, and points the app at it through the 0600 `config.env`. The key is
-reused on every later boot; it is never logged and never rotated automatically.
+permissions, and points the app at it through the 0600 `config.env`. A container
+install mints through the same function on first boot (FAR-2911): the Compose and
+Helm entrypoints write the key to the mounted evidence directory
+(`/var/lib/farna/evidence`, a named volume or a PVC) and export
+`FARNA_CONTROL_EVIDENCE_SIGNING_KEY_FILE` to the app. The key is reused on every
+later boot; it is never logged and never rotated automatically.
 
-Signing **fails closed**: if no key can be resolved (for example a container
-install with no launcher and no configured key), the export returns HTTP 503 and
-no unsigned pack is produced. On a native install the launcher mints the key at
+Signing **fails closed**: if no key can be resolved or minted, the export returns
+HTTP 503 and no unsigned pack is produced, and a boot that cannot mint stops
+instead of starting unable to sign. On a native install the launcher mints at
 boot, so a filesystem that cannot be written makes the boot itself fail loudly
-(`load_or_create_evidence_signing_key` raises) rather than surfacing later as a
-per-request 503 - an instance never starts up silently unable to sign.
+(`load_or_create_evidence_signing_key` raises); the container entrypoints behave
+the same way and exit non-zero when the mint fails. An instance never starts up
+silently unable to sign.
 
-- `FARNA_CONTROL_EVIDENCE_SIGNING_KEY_FILE` - the path the launcher sets to the
-  minted key file; set it directly to use a key you manage yourself.
+- `FARNA_CONTROL_EVIDENCE_SIGNING_KEY_FILE` - the path the launcher or container
+  entrypoint sets to the minted key file; set it directly to use a key you manage
+  yourself.
 - `FARNA_CONTROL_EVIDENCE_SIGNING_KEY` - a PEM-encoded Ed25519 private key. Set
   it to override the launcher-minted key; the matching public key is derived and
   published automatically.
