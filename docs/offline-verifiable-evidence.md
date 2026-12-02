@@ -3,6 +3,8 @@
 This document defines the product term **offline-verifiable evidence** and
 describes the mechanism that produces and checks it.
 
+The buyer-facing explanation is at https://farna.dev/control/docs/offline-verifiable-evidence.
+
 ## Definition
 
 **Offline-verifiable evidence** is an exported compliance artifact that a party
