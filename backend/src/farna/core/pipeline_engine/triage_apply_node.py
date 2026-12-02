@@ -199,6 +199,101 @@ async def _apply_one(
     )
 
 
+async def _resolve_connector_for_apply(
+    node_runner: Any,
+    state: dict[str, Any],
+    *,
+    node_id: str,
+    binding: dict[str, Any],
+    connector_type: str,
+    allowed_connectors: list[str] | None,
+    node_def: dict[str, Any] | None,
+) -> tuple[Any, dict[str, Any] | None]:
+    """Run the conformance gate, then resolve the connector for the writes."""
+    instance_id = node_runner._parse_uuid_opt(binding.get("instance_id"))
+    await node_runner._run_conformance_gate(
+        state,
+        node_id=node_id,
+        connector_instance_ids=node_runner._conformance_instance_ids(instance_id),
+        node_def=node_def,
+    )
+    return cast(
+        "tuple[Any, dict[str, Any] | None]",
+        node_runner._connector_resolve_or_error(
+            binding,
+            node_id,
+            connector_type,
+            allowed_connectors,
+        ),
+    )
+
+
+async def _perform_writes(
+    node_runner: Any,
+    connector: Any,
+    state: dict[str, Any],
+    *,
+    node_id: str,
+    payloads: list[tuple[str, dict[str, Any]]],
+    session_factory: Any | None,
+) -> tuple[dict[str, Any] | None, list[str]]:
+    """Apply the writes in order; return (failure block, applied resources)."""
+    applied: list[str] = []
+    for resource, data in payloads:
+        block = await _apply_one(
+            node_runner,
+            connector,
+            state,
+            node_id=node_id,
+            resource=resource,
+            data=data,
+            session_factory=session_factory,
+        )
+        if block is not None:
+            return block, applied
+        applied.append(resource)
+    return None, applied
+
+
+async def _apply_above_threshold(
+    node_runner: Any,
+    state: dict[str, Any],
+    *,
+    node_id: str,
+    binding: dict[str, Any],
+    connector_type: str,
+    allowed_connectors: list[str] | None,
+    session_factory: Any | None,
+    node_def: dict[str, Any] | None,
+    decision: TriageDecision,
+) -> tuple[dict[str, Any] | None, list[str]]:
+    """Resolve the target/connector and apply an above-threshold decision."""
+    try:
+        target = _resolve_target(binding, state)
+    except ValueError as exc:
+        return _failed(node_id, str(exc)), []
+    payloads = _write_payloads(decision, target)
+    connector, error_artifact = await _resolve_connector_for_apply(
+        node_runner,
+        state,
+        node_id=node_id,
+        binding=binding,
+        connector_type=connector_type,
+        allowed_connectors=allowed_connectors,
+        node_def=node_def,
+    )
+    if error_artifact is not None:
+        return error_artifact, []
+    return await _perform_writes(
+        node_runner,
+        connector,
+        state,
+        node_id=node_id,
+        payloads=payloads,
+        session_factory=session_factory,
+    )
+
+
 async def _run_triage_apply_node(
     state: dict[str, Any],
     *,
@@ -227,40 +322,19 @@ async def _run_triage_apply_node(
     # a below-threshold classification must reach the human gate even if the
     # connector is unavailable, because it writes nothing.
     if decision.auto_apply:
-        try:
-            target = _resolve_target(binding, state)
-        except ValueError as exc:
-            return _failed(node_id, str(exc))
-        payloads = _write_payloads(decision, target)
-        if payloads:
-            instance_id = node_runner._parse_uuid_opt(binding.get("instance_id"))
-            await node_runner._run_conformance_gate(
-                state,
-                node_id=node_id,
-                connector_instance_ids=node_runner._conformance_instance_ids(instance_id),
-                node_def=node_def,
-            )
-            connector, error_artifact = node_runner._connector_resolve_or_error(
-                binding,
-                node_id,
-                connector_type,
-                allowed_connectors,
-            )
-            if error_artifact is not None:
-                return error_artifact
-            for resource, data in payloads:
-                block = await _apply_one(
-                    node_runner,
-                    connector,
-                    state,
-                    node_id=node_id,
-                    resource=resource,
-                    data=data,
-                    session_factory=session_factory,
-                )
-                if block is not None:
-                    return block
-                applied.append(resource)
+        block, applied = await _apply_above_threshold(
+            node_runner,
+            state,
+            node_id=node_id,
+            binding=binding,
+            connector_type=connector_type,
+            allowed_connectors=allowed_connectors,
+            session_factory=session_factory,
+            node_def=node_def,
+            decision=decision,
+        )
+        if block is not None:
+            return block
 
     record = _record_payload(decision, source)
     merged = dict(report)
