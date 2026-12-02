@@ -811,6 +811,114 @@ async def create_policy_gate(
     )
 
 
+def _validate_gate_binding_or_400(gate: Any, eval_row: Any, principal: TenantPrincipal) -> None:
+    """Refuse a binding the gate-to-eval linkage no longer satisfies (400)."""
+    pg_fields = {
+        "id": gate.id,
+        "organisation_id": principal.organisation_id,
+        "node_id": gate.node_id,
+    }
+    ev_fields = {
+        "id": eval_row.id,
+        "organisation_id": eval_row.organisation_id,
+        "node_id": eval_row.node_id,
+        "eval_type": eval_row.eval_type,
+    }
+    try:
+        validate_binding(pg_fields, ev_fields)
+    except PolicyGateBindingViolationError as exc:
+        _log.warning(
+            "Policy gate binding violation",
+            extra={"violations": exc.violations},
+        )
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Policy gate binding is invalid. Check the eval configuration.",
+        ) from exc
+
+
+def _resolve_gate_update_reason(
+    previous_action: str,
+    req: PolicyGateUpdateRequest,
+    principal: TenantPrincipal,
+) -> str | None:
+    """Enforce the weaken/raise permission and resolve the stored reason."""
+    if previous_action != req.action:
+        permission = _PERMISSION_GATE_WEAKEN if previous_action == "block" else _PERMISSION_GATE_RAISE
+        _require_gate_action_permission(principal, permission=permission)
+        if previous_action == "block" and req.action == "warn":
+            return _assert_gate_reason(req.reason)
+    return (req.reason or "").strip() or None
+
+
+def _apply_policy_gate_update(
+    gate: Any,
+    req: PolicyGateUpdateRequest,
+    principal: TenantPrincipal,
+) -> tuple[str, str | None, dict[str, Any]]:
+    """Mutate the live gate for the PUT. Returns ``(previous_action, reason, snapshot)``.
+
+    ``pre_version_raw`` captures the key set of mutable fields (criteria
+    17/18); the snapshot key set is derived from that same set, never a
+    hardcoded list.
+    """
+    mutable_fields = {"action", "evaluation_mode", "reason"}
+    snapshot = {field: getattr(gate, field) for field in mutable_fields}
+    previous_action = gate.action
+    reason = _resolve_gate_update_reason(previous_action, req, principal)
+    gate.pre_version_raw = snapshot
+    gate.version = (gate.version or 1) + 1
+    gate.action = req.action
+    gate.reason = reason
+    # §3.1 preserve-on-omit: an omitted field PRESERVES the live mode (the
+    # frontend gate write tracks only ``action``, so it must never reset a
+    # ``human`` gate); an explicit value — including ``"automatic"`` — writes it.
+    gate.evaluation_mode = req.evaluation_mode or gate.evaluation_mode or "automatic"
+    return previous_action, reason, snapshot
+
+
+async def _append_policy_gate_update_audit(
+    session: AsyncSession,
+    principal: TenantPrincipal,
+    eval_id: uuid.UUID,
+    gate: Any,
+    snapshot: dict[str, Any],
+    previous_action: str,
+    reason: str | None,
+) -> None:
+    """Best-effort audit event for a policy-gate update."""
+    try:
+        await append_audit_event(
+            session,
+            org_id=principal.organisation_id,
+            event_type="policy_gate.updated",
+            actor_user_id=principal.account_id,
+            resource_type="policy_gate",
+            resource_id=gate.id,
+            payload_json={
+                "eval_id": str(eval_id),
+                "action": gate.action,
+                "evaluation_mode": gate.evaluation_mode,
+                "version": gate.version,
+                "pre_version_raw": snapshot,
+                "previous_action": previous_action,
+                "new_action": gate.action,
+                "reason": reason,
+                # FAR-967 F6: record whether the gate this event updated is
+                # actively enforcing (see create event).
+                "enabled": gate.enabled,
+            },
+        )
+    except Exception:
+        _log.exception(
+            "policy_gate.update_audit_failed",
+            extra={
+                "org_id": str(principal.organisation_id),
+                "eval_id": str(eval_id),
+            },
+        )
+
+
 @router.put(
     "/evals/{eval_id}/policy-gate",
     dependencies=[
@@ -870,28 +978,7 @@ async def update_policy_gate(
             gate = await _load_live_gate_or_404(session, eval_id, principal)
 
             # Validate binding (cross-tenancy, guardrail, suite-scoped, node_id mismatch)
-            pg_fields = {
-                "id": gate.id,
-                "organisation_id": principal.organisation_id,
-                "node_id": gate.node_id,
-            }
-            ev_fields = {
-                "id": eval_row.id,
-                "organisation_id": eval_row.organisation_id,
-                "node_id": eval_row.node_id,
-                "eval_type": eval_row.eval_type,
-            }
-            try:
-                validate_binding(pg_fields, ev_fields)
-            except PolicyGateBindingViolationError as exc:
-                _log.warning(
-                    "Policy gate binding violation",
-                    extra={"violations": exc.violations},
-                )
-                raise HTTPException(
-                    status_code=status.HTTP_400_BAD_REQUEST,
-                    detail="Policy gate binding is invalid. Check the eval configuration.",
-                ) from exc
+            _validate_gate_binding_or_400(gate, eval_row, principal)
 
             # Author-warning checks (FAR-957 §3.2): advisory only, never
             # blocks binding.  Wired into the update path (F4) because a
@@ -899,59 +986,11 @@ async def update_policy_gate(
             # warnings as a fresh create.
             author_warnings = await _collect_author_warnings(session, principal, eval_row, eval_id)
 
-            # Snapshot pre_version_raw: KEY SET must equal the set of mutable
-            # fields (`action`, `evaluation_mode`, and `reason`) — not a
-            # hardcoded list (criteria 17/18).
-            mutable_fields = {"action", "evaluation_mode", "reason"}
-            snapshot = {field: getattr(gate, field) for field in mutable_fields}
-            previous_action = gate.action
-            if previous_action != req.action:
-                permission = _PERMISSION_GATE_WEAKEN if previous_action == "block" else _PERMISSION_GATE_RAISE
-                _require_gate_action_permission(principal, permission=permission)
-                reason = _assert_gate_reason(req.reason) if previous_action == "block" and req.action == "warn" else (req.reason or "").strip() or None
-            else:
-                reason = (req.reason or "").strip() or None
-            gate.pre_version_raw = snapshot
-            gate.version = (gate.version or 1) + 1
-            gate.action = req.action
-            gate.reason = reason
-            # §3.1 preserve-on-omit: an omitted field PRESERVES the live
-            # mode (the frontend gate write tracks only ``action``, so it
-            # must never reset a ``human`` gate); an explicit value —
-            # including ``"automatic"`` — writes it (the clear path).
-            gate.evaluation_mode = req.evaluation_mode or gate.evaluation_mode or "automatic"
+            # Snapshot pre_version_raw and apply the PUT's full-replace mutations.
+            previous_action, reason, snapshot = _apply_policy_gate_update(gate, req, principal)
 
             # Audit log (best-effort)
-            try:
-                await append_audit_event(
-                    session,
-                    org_id=principal.organisation_id,
-                    event_type="policy_gate.updated",
-                    actor_user_id=principal.account_id,
-                    resource_type="policy_gate",
-                    resource_id=gate.id,
-                    payload_json={
-                        "eval_id": str(eval_id),
-                        "action": gate.action,
-                        "evaluation_mode": gate.evaluation_mode,
-                        "version": gate.version,
-                        "pre_version_raw": snapshot,
-                        "previous_action": previous_action,
-                        "new_action": gate.action,
-                        "reason": reason,
-                        # FAR-967 F6: record whether the gate this event
-                        # updated is actively enforcing (see create event).
-                        "enabled": gate.enabled,
-                    },
-                )
-            except Exception:
-                _log.exception(
-                    "policy_gate.update_audit_failed",
-                    extra={
-                        "org_id": str(principal.organisation_id),
-                        "eval_id": str(eval_id),
-                    },
-                )
+            await _append_policy_gate_update_audit(session, principal, eval_id, gate, snapshot, previous_action, reason)
     except HTTPException:
         raise
     except ProgrammingError:

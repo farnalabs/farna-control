@@ -15,8 +15,9 @@ REAL step text so a refactor cannot silently drop them:
 * a failed status post fails CLOSED (``exit 1``) before any merge, rather than
   merging without the landing gate.
 
-Sizing is pinned at its new home, ``merge_train_admit.py``: the train target and
-ceiling, and the ``min(target, max)`` cap.
+Sizing is pinned at its new home, ``merge_train_admit.py``: the train admits the
+oldest eligible batch (``TRAIN_BATCH_SIZE``, default 4) and reports any further
+eligible PR as deferred, so there is no target/ceiling to configure.
 
 The old behaviour this module no longer covers - "a failed status post after an
 earlier PR already landed must not abort the step" - was the reverse of what the
@@ -47,19 +48,25 @@ def _ghmerge_run() -> str:
     raise AssertionError("merge-queue.yml has no 'ghmerge' step in the merge job")
 
 
-def test_the_train_sizes_from_the_admission_cap() -> None:
-    """Sizing moved from the deleted step's BATCH_LIMIT to the admission cap."""
+def test_the_train_admits_a_batch_of_four_by_default() -> None:
+    """Sizing moved from the deleted step's BATCH_LIMIT to the one admission knob."""
     source = ADMIT_SCRIPT.read_text(encoding="utf-8")
-    assert 'default=int(os.environ.get("TRAIN_TARGET", "6"))' in source, "the train target default is no longer 6"
-    assert 'default=int(os.environ.get("TRAIN_MAX", "8"))' in source, "the train ceiling default is no longer 8"
-    assert "cap = max(1, min(args.target, args.max))" in source, "the train cap is no longer min(target, max)"
+    assert "DEFAULT_BATCH_SIZE = 4" in source, "the train's default batch size is no longer 4"
+    assert "TRAIN_BATCH_SIZE" in source, "the train no longer reads the single TRAIN_BATCH_SIZE knob"
+    assert "eligible[:batch_size]" in source, "the train no longer admits the oldest batch_size eligible PRs"
+    assert "deferred_count" in source, "the manifest no longer reports deferred eligible PRs for self-chaining"
+    for knob in ("train_target", "train_max", "window_minutes"):
+        assert knob not in source, f"the removed multi-knob sizing is back ({knob})"
 
 
 def test_a_pr_that_fails_the_review_decision_recheck_is_skipped_not_fatal() -> None:
     """A non-APPROVED PR stays open; the batch keeps going (no fatal abort)."""
     run = _ghmerge_run()
     gate = run.index('if [ "$REVIEW_DECISION" != "APPROVED" ]; then')
-    branch = run[gate : run.index("fi", gate)]
+    # The skip arm now also comments (a real if/fi, so delimit on the outer arm's
+    # closing line rather than the first `fi`).
+    boundary = run.index("\n  fi", gate)
+    branch = run[gate:boundary]
     assert "continue" in branch, "a PR whose reviewDecision is not APPROVED no longer continues past the merge"
     assert "exit 1" not in branch, "a non-APPROVED PR now aborts the whole step instead of being skipped"
     assert "skipping merge (stays open)" in branch, "the skipped-PR reason is no longer named"

@@ -88,9 +88,17 @@ applied **after boot** through the app's real toggle: `index.html` ships
 script sets at `document_start`, so a pre-boot theme override silently renders
 dark for both runs. `canvas-visual-baseline-guard.spec.ts` (also `@visual`)
 fails when the light and dark PNGs for the same `(state, viewport, platform)`
-are byte-identical, so a vacuous theme axis can never be committed again. Only
-Linux baselines are committed; regenerate another platform's on that platform
-with `pnpm exec playwright test --grep "@visual" --update-snapshots`.
+are byte-identical, so a vacuous theme axis can never be committed again. It
+also pins the project segment of the filename: Playwright's default snapshot
+path template is
+`canvas-<state>-<viewport>-<theme>-<project>-<platform>.png`, so adding,
+renaming or re-partitioning a Playwright project renames every expected
+baseline, and the guard fails once with the cause instead of every capture
+failing with "A snapshot doesn't exist". Only Linux baselines are committed;
+regenerate another platform's on that platform, or regenerate after a project
+change, with
+`pnpm exec playwright test --grep "@visual" --update-snapshots`, then commit
+the renamed files.
 
 ## Docs validity sweep
 

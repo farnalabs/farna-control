@@ -9,6 +9,25 @@ python -m farna.db.bootstrap_role
 # non-zero exit is the legible refusal, and `set -e` stops the script there.
 python -m farna.db.alignment
 
+# FAR-2911: a container install must be able to sign one run's evidence pack
+# with no manual key handling, exactly like the native launcher. The compose and
+# Helm surfaces mount a persistent directory at /var/lib/farna/evidence (a named
+# volume / a PVC), so the minted key survives a restart and is shared by every
+# process that signs; the mint itself is the SAME load_or_create_evidence_signing_key
+# the launcher uses (exclusive create, 0600, adopt-on-race, never regenerate).
+# An operator inline key or key file wins and nothing is minted. A mint that
+# cannot write exits non-zero, and the `|| exit 1` below stops the container
+# rather than letting it start unable to sign. Never prints key material.
+EVIDENCE_KEY_DIR="${FARNA_CONTROL_EVIDENCE_KEY_DIR:-/var/lib/farna/evidence}"
+EVIDENCE_KEY_FILE="$(python -m farna.launcher.evidence_key --key-dir "$EVIDENCE_KEY_DIR")" || {
+  echo "FATAL: evidence signing key could not be prepared (see the FATAL line above); refusing to start unable to sign evidence." >&2
+  exit 1
+}
+if [ -n "$EVIDENCE_KEY_FILE" ]; then
+  export FARNA_CONTROL_EVIDENCE_SIGNING_KEY_FILE="$EVIDENCE_KEY_FILE"
+  echo "Evidence signing key ready: $EVIDENCE_KEY_FILE"
+fi
+
 # FAR-2667: optional pre-upgrade database snapshot. Enabled by pointing
 # FARNA_CONTROL_SNAPSHOT_DIR at a directory that survives the container
 # (deploy/compose/docker-compose.prod.yml does this via its snapshot volume).

@@ -1,4 +1,5 @@
 import { mount, type VueWrapper } from '@vue/test-utils'
+import { h } from 'vue'
 import { describe, expect, it } from 'vitest'
 import Listbox from '../components/ui/Listbox.vue'
 
@@ -231,5 +232,23 @@ describe('Listbox', () => {
     rows = options(wrapper)
     expect(rows[0].classes()).toContain('row-idle')
     expect(rows[1].classes()).toContain('row-active')
+  })
+
+  it('renders caller-slotted rich content inside each role=option row', () => {
+    // The listbox hosts arbitrary caller-rendered rows, which no native
+    // <select>/<datalist> can express - the justification for keeping the
+    // ARIA listbox/option roles rather than a native control.
+    const wrapper = mount(Listbox, {
+      props: { options: OPTIONS, activeIndex: 0, ariaLabel: 'Results' },
+      slots: {
+        option: ({ option }: { option: { label?: string } }) =>
+          h('strong', { class: 'rich-option' }, option.label),
+      },
+    })
+
+    const rows = options(wrapper)
+    expect(rows).toHaveLength(OPTIONS.length)
+    expect(rows[0].find('strong.rich-option').text()).toBe('Alpha')
+    expect(rows[1].find('strong.rich-option').text()).toBe('Bravo')
   })
 })

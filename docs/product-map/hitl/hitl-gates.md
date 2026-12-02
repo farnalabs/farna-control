@@ -77,10 +77,10 @@ The run statuses a gate is actionable under, and the statuses a claim may acquir
 from, are projections of the run-lifecycle transition table
 (`backend/src/farna/lifecycle.py`), not hand-maintained sets:
 
-- `HITL_CLAIMABLE_RUN_STATUSES` — exactly the `from_status` of a `claim_gate`
+- `HITL_CLAIMABLE_RUN_STATUSES` - exactly the `from_status` of a `claim_gate`
   transition (`awaiting_human`, `hitl_parked`); a parked run's gate stays open
   and claimable because park is not decide.
-- `HITL_ACTIONABLE_RUN_STATUSES` — the claimable statuses plus where a claim
+- `HITL_ACTIONABLE_RUN_STATUSES` - the claimable statuses plus where a claim
   leaves the run (`claimed`, `hitl_parked`), so every pending-gate surface lists
   the same population and an undecided gate on any other status is data rot.
 
@@ -98,7 +98,7 @@ transaction back, and leaves the run `awaiting_human` with the gate still open
 for a later claim once a slot frees. Claiming a `hitl_parked` run takes no slot
 (the run stays parked) and is always admitted; a `claimed` run already holds its
 slot. Without this check a reviewer claiming a gate could push a pipeline past
-its cap (reproduced at cap 2 with three capacity-holding runs) — the same class
+its cap (reproduced at cap 2 with three capacity-holding runs) - the same class
 as the 2026-09-04 capacity incident.
 
 `backend/tests/unit/core/test_run_lifecycle.py` and the stateful integration

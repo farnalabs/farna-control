@@ -661,9 +661,17 @@ jobs:
             --prepush --base "$BASE" --max-files 80 --time-budget-seconds 600
 
   frontend-lint:
-    # The PR-tier frontend gate: ESLint and vue-tsc only. Everything else the
-    # frontend needs (vitest with coverage, WCAG contrast, the production build)
-    # runs in merge-validate.yml on the composed train branch.
+    # The PR-tier frontend gate: ESLint, vue-tsc, and the two cheap ratchet
+    # guards (the complexity budget and the design-system baseline). Everything
+    # else the frontend needs (the full vitest suite with coverage, WCAG
+    # contrast, the production build) runs in merge-validate.yml on the composed
+    # train branch.
+    #
+    # The ratchet guards are vitest specs, but they are pure-JS file scans that
+    # finish in seconds, so the fast PR tier can afford them - and they must run
+    # here, because a frontend PR could otherwise grow a budgeted file or add a
+    # hand-rolled primitive and only fail when the merge train validated the
+    # whole batch, costing a full train cycle (merge-train run 46816628155).
     #
     # The type-check is the expensive half (~1 min) and the lint ~25 s, both
     # measured on ubicloud-standard-2; the dependency install is cached.
@@ -696,6 +704,9 @@ jobs:
         if: needs.changes.outputs.frontend == 'true'
       - run: pnpm run type-check
         if: needs.changes.outputs.frontend == 'true'
+      - name: Frontend architecture guards (complexity budget + design system)
+        if: needs.changes.outputs.frontend == 'true'
+        run: pnpm exec vitest run src/__tests__/complexity-budget.spec.ts src/__tests__/design-system-guard.spec.ts
 
   schema-freshness:
     # Regenerates frontend/src/lib/api/schema.ts from the backend's OpenAPI and

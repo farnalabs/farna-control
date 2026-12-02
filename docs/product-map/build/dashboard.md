@@ -58,8 +58,8 @@ org/`days` to keep the landing page fast.
 
 ## QA History
 - 2026-11-26: **run-lifecycle QA (FAR-2705)**: the summary's `idle` bucket is now
-  DERIVED from `farna.lifecycle` — the non-executing queued/parked statuses
-  (`pending` + `hitl_parked`) — instead of the hand-listed
+  DERIVED from `farna.lifecycle` - the non-executing queued/parked statuses
+  (`pending` + `hitl_parked`) - instead of the hand-listed
   `("pending", "claimed", "hitl_parked")`, which contradicted the transition table:
   `claimed` is IN FLIGHT (a reviewer holds the gate and the committed decision
   resumes straight into execution) and is therefore counted as its own status, not
