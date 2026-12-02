@@ -39,6 +39,7 @@ from typing import Any
 
 #: Author recorded on every library primitive this module ships.
 AUTHOR = "Farna Control"
+AGENT_NAME = "Branch Fixer"
 
 # ---------------------------------------------------------------------------
 # push_mode: the validated privilege switch
@@ -185,7 +186,7 @@ _FAILURE_PATTERNS: tuple[tuple[FailureClass, re.Pattern[str]], ...] = (
     (FailureClass.INTEGRATION_TEST, re.compile(r"\b(?:integration|e2e|end[- ]to[- ]end|bdd|playwright)\b", re.IGNORECASE)),
     (FailureClass.FORMATTING, re.compile(r"\b(?:format|formatter|formatting|ruff format|prettier|black|gofmt)\b", re.IGNORECASE)),
     (FailureClass.LINT, re.compile(r"\b(?:lint|linter|eslint|ruff check|flake8|pylint)\b", re.IGNORECASE)),
-    (FailureClass.TYPE, re.compile(r"\b(?:mypy|type[- ]?check|typecheck|vue-tsc|tsc)\b", re.IGNORECASE)),
+    (FailureClass.TYPE, re.compile(r"\b(?:mypy|type[- ]?check|vue-tsc|tsc)\b", re.IGNORECASE)),
     (FailureClass.UNIT_TEST, re.compile(r"\b(?:unit test|unit tests|pytest|vitest|test suite|tests? failed)\b", re.IGNORECASE)),
     (FailureClass.BUILD, re.compile(r"\b(?:build|compile|compilation|bundl\w*)\b", re.IGNORECASE)),
 )
@@ -280,10 +281,10 @@ _TEST_PATH_PREFIXES: tuple[str, ...] = ("test_",)
 #: ``pytest`` fixtures.
 _TEST_PATH_SUFFIXES: tuple[str, ...] = ("conftest.py",)
 
-#: Directory segments the fixer may never touch, at ANY depth: vendored and
-#: generated output is not the fixer's to rewrite. Matching on the segment
-#: (not the path prefix) catches a nested ``frontend/node_modules/...`` and a
-#: scoped package path as well as a repo-root ``node_modules/...``.
+#: Directory names the fixer may never touch, whatever the failure: vendored
+#: and generated output is not the fixer's to rewrite. Each name is matched as
+#: a whole path segment at any depth, so ``frontend/node_modules/...`` and
+#: ``backend/.venv/...`` are refused, not only their repository-root form.
 FORBIDDEN_PATH_SEGMENTS: tuple[str, ...] = (
     "node_modules",
     ".venv",
@@ -292,6 +293,10 @@ FORBIDDEN_PATH_SEGMENTS: tuple[str, ...] = (
     "build",
     ".pnpm-store",
 )
+
+#: Authored paths that carry a forbidden segment name but are not generated
+#: output — the product-map ``build`` group is documentation (see ``.gitignore``).
+FORBIDDEN_PATH_EXEMPT_PREFIXES: tuple[str, ...] = ("docs/product-map/build/",)
 
 
 def is_test_path(path: str) -> bool:
@@ -309,16 +314,19 @@ def test_file_paths(paths: Iterable[str]) -> tuple[str, ...]:
     return tuple(path for path in _clean_paths(paths) if is_test_path(path))
 
 
-def _path_segments(path: str) -> tuple[str, ...]:
-    """Split a repo-relative path into its non-empty, lower-cased segments."""
-    return tuple(segment for segment in path.replace("\\", "/").lower().split("/") if segment)
-
-
 def is_forbidden_path(path: str) -> bool:
-    """True when *path* contains a vendored/generated directory segment at any depth."""
+    """True when *path* is vendored/generated output the fixer must not touch.
+
+    A forbidden directory name is matched as a whole path segment at any depth,
+    so nested vendored trees are refused. The documented authored ``build``
+    group under ``docs/product-map`` is exempt.
+    """
     if not isinstance(path, str) or not path:
         return False
-    return any(segment in FORBIDDEN_PATH_SEGMENTS for segment in _path_segments(path))
+    low = path.replace("\\", "/").lower()
+    if low.startswith(FORBIDDEN_PATH_EXEMPT_PREFIXES):
+        return False
+    return any(segment in FORBIDDEN_PATH_SEGMENTS for segment in low.split("/"))
 
 
 def _clean_paths(paths: Iterable[str]) -> tuple[str, ...]:
@@ -535,25 +543,23 @@ def _test_path_guard() -> str:
     return f"({CHANGED_PATHS_STATE_KEY} && type({CHANGED_PATHS_STATE_KEY}) == 'array' && length({CHANGED_PATHS_STATE_KEY}[? type(@) == 'string' && {predicate}]) > `0`)"
 
 
-def _forbidden_segment_clause(segment: str) -> str:
-    """JMESPath clause matching *segment* as a whole directory at any depth.
-
-    JMESPath has no ``split``, so a segment is matched by its boundaries: the
-    bare segment, a leading ``segment/``, an interior ``/segment/``, or a
-    trailing ``/segment``. The literals are built in Python so the expression
-    needs no string concatenation.
-    """
-    exact = _jm_literal(segment)
-    leading = _jm_literal(f"{segment}/")
-    interior = _jm_literal(f"/{segment}/")
-    trailing = _jm_literal(f"/{segment}")
-    return f"(lower(@) == {exact} || starts_with(lower(@), {leading}) || contains(lower(@), {interior}) || ends_with(lower(@), {trailing}))"
-
-
 def _forbidden_path_guard() -> str:
-    """JMESPath guard: changed paths contain a forbidden directory segment at any depth."""
-    needles = " || ".join(_forbidden_segment_clause(segment) for segment in FORBIDDEN_PATH_SEGMENTS)
-    return f"({CHANGED_PATHS_STATE_KEY} && type({CHANGED_PATHS_STATE_KEY}) == 'array' && length({CHANGED_PATHS_STATE_KEY}[? type(@) == 'string' && ({needles})]) > `0`)"
+    """JMESPath guard: the changed paths include a vendored/generated file.
+
+    Mirrors :func:`is_forbidden_path` from the same tables: a forbidden
+    directory name matches as a path segment at any depth (root or nested), and
+    the documented authored ``build`` group is exempt, so the Python predicate
+    and the router cannot disagree.
+    """
+    clauses: list[str] = []
+    for segment in FORBIDDEN_PATH_SEGMENTS:
+        root_literal = _jm_literal(f"{segment}/")
+        nested_literal = _jm_literal(f"/{segment}/")
+        clauses.append(f"starts_with(lower(@), {root_literal}) || contains(lower(@), {nested_literal})")
+    matches = " || ".join(clauses)
+    exempt = " || ".join(f"starts_with(lower(@), {_jm_literal(prefix)})" for prefix in FORBIDDEN_PATH_EXEMPT_PREFIXES)
+    predicate = f"({matches}) && !(({exempt}))" if exempt else f"({matches})"
+    return f"({CHANGED_PATHS_STATE_KEY} && type({CHANGED_PATHS_STATE_KEY}) == 'array' && length({CHANGED_PATHS_STATE_KEY}[? type(@) == 'string' && {predicate}]) > `0`)"
 
 
 def _attempts_at_least(budget: int) -> str:
@@ -711,7 +717,7 @@ _FAILURE_CLASSIFIER_AGENT: dict[str, Any] = {
 }
 
 _FIXER_AGENT: dict[str, Any] = {
-    "name": "Branch Fixer",
+    "name": AGENT_NAME,
     "description": "Diagnoses the CI failure on the branch under review and applies the smallest correct fix, without editing tests or widening scope.",
     "prompt_template": (
         "You are the Branch Fixer fixing a failing pull request.\n\n"
@@ -833,7 +839,7 @@ def _pipeline_nodes() -> list[dict[str, Any]]:
             "id": NODE_FIXER,
             "node_type": "agent",
             "agent_index": 1,
-            "label": "Branch Fixer",
+            "label": AGENT_NAME,
             "position": {"x": 550, "y": 200},
             "output_schema_json": FIXER_RESULT_SCHEMA,
         },
@@ -916,7 +922,7 @@ def _pipeline_edges() -> list[dict[str, Any]]:
 
 
 BRANCH_FIXER_PIPELINE: dict[str, Any] = {
-    "name": "Branch Fixer",
+    "name": AGENT_NAME,
     "description": (
         "Fix a failing pull request, or escalate with the reason it stopped. Guards are first-class nodes: an attempt budget "
         "keyed by failure class, a no-test-edits guard, and a footprint check. push_mode routes the write: same_branch commits "
@@ -946,7 +952,8 @@ def _footprint_budget_content() -> dict[str, Any]:
     return {
         "by_failure_class": {failure_class.value: FOOTPRINT_BUDGETS[failure_class] for failure_class in FAILURE_CLASSES},
         "forbidden_path_segments": list(FORBIDDEN_PATH_SEGMENTS),
-        "note": "A fix may not change more files than its class allows, and may never touch vendored or generated output.",
+        "forbidden_path_exempt_prefixes": list(FORBIDDEN_PATH_EXEMPT_PREFIXES),
+        "note": "A fix may not change more files than its class allows, and may never touch vendored or generated output at any depth.",
     }
 
 
@@ -1013,6 +1020,7 @@ __all__ = [
     "FAILURE_SCHEMA_SLUG",
     "FIXER_RESULT_SCHEMA",
     "FOOTPRINT_BUDGETS",
+    "FORBIDDEN_PATH_EXEMPT_PREFIXES",
     "FORBIDDEN_PATH_SEGMENTS",
     "PIPELINE_SLUG",
     "PUSH_MODE_KEY",

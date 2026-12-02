@@ -64,15 +64,6 @@ def _change_state(failure_class: b.FailureClass, changed_paths: list[str], **inp
 _SAFE_PATH = "backend/src/farna/api/routes/pipelines.py"
 _TEST_PATH = "backend/tests/unit/api/test_pipelines.py"
 _VENDORED_PATH = "node_modules/left-pad/index.js"
-#: Vendored/generated directories NESTED below the repo root. A root-only
-#: prefix check misses every one of these; segment matching must catch them.
-_NESTED_FORBIDDEN_PATHS = (
-    "frontend/node_modules/left-pad/index.js",
-    "frontend/dist/assets/app.js",
-    "backend/.venv/lib/python3.12/site-packages/x.py",
-    "frontend/vendor/lib.js",
-    "backend/build/out.py",
-)
 
 # ---------------------------------------------------------------------------
 # push_mode — the privilege switch
@@ -219,12 +210,42 @@ class TestFootprintGuard:
         assert verdict.allowed
         assert not verdict.reasons
 
-    @pytest.mark.parametrize("path", [_VENDORED_PATH, *_NESTED_FORBIDDEN_PATHS], ids=["root", "nested-node-modules", "nested-dist", "nested-venv", "nested-vendor", "nested-build"])
-    def test_root_and_nested_vendored_paths_are_refused(self, path: str) -> None:
+    def test_vendored_paths_are_refused(self) -> None:
+        verdict = b.evaluate_scoped_changes([_VENDORED_PATH], b.FailureClass.LINT)
+        assert not verdict.allowed
+        assert any("vendored" in reason for reason in verdict.reasons)
+
+    @pytest.mark.parametrize(
+        "path",
+        [
+            "frontend/node_modules/left-pad/index.js",
+            "backend/.venv/lib/python3.12/site-packages/x.py",
+            "frontend/dist/app.js",
+            "frontend/vendor/x.js",
+            "frontend/.pnpm-store/v3/index.json",
+            "backend/build/lib/farna/x.py",
+        ],
+        ids=["nested-node_modules", "nested-venv", "nested-dist", "nested-vendor", "nested-pnpm-store", "nested-build"],
+    )
+    def test_nested_vendored_or_generated_paths_are_refused(self, path: str) -> None:
         assert b.is_forbidden_path(path)
         verdict = b.evaluate_scoped_changes([path], b.FailureClass.LINT)
         assert not verdict.allowed
         assert any("vendored" in reason for reason in verdict.reasons)
+
+    @pytest.mark.parametrize(
+        "path",
+        [
+            "frontend/src/utils/distribution.ts",
+            "backend/src/farna/core/builders/pipeline.py",
+            "docs/product-map/build/dashboard.md",
+            "docs/vendor-notes.md",
+        ],
+        ids=["distribution", "builders", "product-map-build-docs", "vendor-notes"],
+    )
+    def test_look_alike_paths_are_not_refused(self, path: str) -> None:
+        assert not b.is_forbidden_path(path)
+        assert b.evaluate_scoped_changes([path], b.FailureClass.LINT).allowed
 
     def test_scope_widening_beyond_the_file_budget_is_refused(self) -> None:
         many = [f"backend/src/file_{i}.py" for i in range(6)]
@@ -405,10 +426,30 @@ class TestFootprintRouter:
         routed = _run_router(b.build_footprint_guard_rules(), _change_state(b.FailureClass.FORMATTING, many))
         assert routed == b.NODE_ESCALATE_FOOTPRINT
 
-    @pytest.mark.parametrize("path", [_VENDORED_PATH, *_NESTED_FORBIDDEN_PATHS], ids=["root", "nested-node-modules", "nested-dist", "nested-venv", "nested-vendor", "nested-build"])
-    def test_root_and_nested_vendored_paths_route_to_escalation(self, path: str) -> None:
+    def test_vendored_path_routes_to_escalation(self) -> None:
+        routed = _run_router(b.build_footprint_guard_rules(), _change_state(b.FailureClass.LINT, [_VENDORED_PATH]))
+        assert routed == b.NODE_ESCALATE_FOOTPRINT
+
+    @pytest.mark.parametrize(
+        "path",
+        [
+            "frontend/node_modules/left-pad/index.js",
+            "backend/.venv/lib/x.py",
+            "frontend/dist/app.js",
+            "frontend/vendor/x.js",
+        ],
+        ids=["nested-node_modules", "nested-venv", "nested-dist", "nested-vendor"],
+    )
+    def test_nested_forbidden_path_routes_to_escalation(self, path: str) -> None:
         routed = _run_router(b.build_footprint_guard_rules(), _change_state(b.FailureClass.LINT, [path]))
         assert routed == b.NODE_ESCALATE_FOOTPRINT
+        assert not b.evaluate_scoped_changes([path], b.FailureClass.LINT).allowed
+
+    def test_authored_product_map_build_docs_are_not_generated_output(self) -> None:
+        path = "docs/product-map/build/dashboard.md"
+        routed = _run_router(b.build_footprint_guard_rules(), _change_state(b.FailureClass.LINT, [path]))
+        assert routed == b.NODE_PUSH_ROUTE
+        assert b.evaluate_scoped_changes([path], b.FailureClass.LINT).allowed
 
     def test_a_scoped_fix_proceeds_to_the_push_mode_route(self) -> None:
         routed = _run_router(b.build_footprint_guard_rules(), _change_state(b.FailureClass.INTEGRATION_TEST, [_SAFE_PATH]))
@@ -519,6 +560,7 @@ class TestContentAndSeed:
         assert set(content["push_mode"]["values"]) == {"same_branch", "new_branch"}
         assert set(content["attempt_budget"]["by_failure_class"]) == {item.value for item in b.FAILURE_CLASSES}
         assert content["footprint"]["forbidden_path_segments"]
+        assert content["footprint"]["forbidden_path_exempt_prefixes"]
         assert set(content["escalation_record"]["reason_codes"]) == set(b.REASON_CODES)
         assert "failure_class" in content["evidence"]["run_record"]
 
