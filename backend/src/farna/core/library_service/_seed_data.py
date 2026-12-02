@@ -37,7 +37,10 @@ _EPOCH = datetime(2024, 1, 1, tzinfo=UTC)
 # Repeated seed/label values (S1192). Pure aliases — the strings are part of
 # the seeded primitive content and the log-name contract.
 _SYSTEM_PROMPT_LABEL = "System Prompt"
-_EGRESS_GITHUB = "egress:github.com"
+# Single source for the GitHub egress capability literal: the branch-fixer
+# collection entry declares it, and every seeded primitive references it rather
+# than re-declaring the same contract string.
+_EGRESS_GITHUB = branch_fixer._EGRESS_GITHUB
 _CHANGELOG_AGENT_NAME = "Changelog Agent"
 _RELEASE_NOTES_AGENT_NAME = "Release Notes Agent"
 _PR_DESCRIPTION_AGENT_NAME = "PR Description Agent"

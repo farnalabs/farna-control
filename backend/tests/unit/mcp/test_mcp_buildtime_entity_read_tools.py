@@ -14,6 +14,7 @@ import uuid
 from datetime import UTC, datetime
 from unittest.mock import AsyncMock, MagicMock, patch
 
+import pytest
 from sqlalchemy.exc import ProgrammingError
 
 from farna.api.mcp_server import (
@@ -620,7 +621,7 @@ class TestListModelBackends(AuthContext):
         (item,) = result["data"]
         params = item["default_params"]
         assert sentinel not in str(result)
-        assert params["temperature"] == 0.2
+        assert params["temperature"] == pytest.approx(0.2)
         assert SENSITIVE_VALUE_MASK in params["headers"]["Authorization"]
 
     @patch("farna.api.mcp_server.validate_current_auth", return_value=True)
@@ -754,7 +755,7 @@ class TestGetModelBackend(AuthContext):
 
         params = result["default_params"]
         assert sentinel not in str(result)
-        assert params["temperature"] == 0.2
+        assert params["temperature"] == pytest.approx(0.2)
         assert SENSITIVE_VALUE_MASK in params["headers"]["Authorization"]
 
     @patch("farna.api.mcp_server.validate_current_auth", return_value=True)

@@ -37,6 +37,8 @@ from dataclasses import dataclass
 from enum import StrEnum
 from typing import Any
 
+from farna.core.library.risk_tiered_review import _as_paths
+
 #: Author recorded on every library primitive this module ships.
 AUTHOR = "Farna Control"
 AGENT_NAME = "Branch Fixer"
@@ -311,7 +313,7 @@ def is_test_path(path: str) -> bool:
 
 def test_file_paths(paths: Iterable[str]) -> tuple[str, ...]:
     """Return the changed paths that are test files (order preserved)."""
-    return tuple(path for path in _clean_paths(paths) if is_test_path(path))
+    return tuple(path for path in _as_paths(paths) if is_test_path(path))
 
 
 def is_forbidden_path(path: str) -> bool:
@@ -327,18 +329,6 @@ def is_forbidden_path(path: str) -> bool:
     if low.startswith(FORBIDDEN_PATH_EXEMPT_PREFIXES):
         return False
     return any(segment in FORBIDDEN_PATH_SEGMENTS for segment in low.split("/"))
-
-
-def _clean_paths(paths: Iterable[str]) -> tuple[str, ...]:
-    if isinstance(paths, str):
-        raise TypeError("changed paths must be a sequence of path strings, not a bare string")
-    cleaned: list[str] = []
-    for path in paths:
-        if not isinstance(path, str):
-            raise TypeError(f"changed path entries must be strings, got {type(path).__name__}")
-        if path:
-            cleaned.append(path)
-    return tuple(cleaned)
 
 
 def evaluate_attempt_budget(failure_class: FailureClass | str, attempts_used: int) -> GuardVerdict:
@@ -362,7 +352,7 @@ def evaluate_scoped_changes(
     Applies the test-edit guard first (absolute), then the footprint check. The
     reasons name every violation so the escalation record can carry them.
     """
-    paths = _clean_paths(changed_paths)
+    paths = _as_paths(changed_paths)
     reasons: list[str] = []
     violations: list[str] = []
 
@@ -460,7 +450,7 @@ def build_escalation_record(
     cls = _coerce_failure_class(failure_class)
     budget = attempt_budget_for(cls, attempts_used)
     mode = push_mode if isinstance(push_mode, PushMode) else validate_push_mode(push_mode)
-    paths = _clean_paths(changed_paths)
+    paths = _as_paths(changed_paths)
     reason = _escalation_reason_text(reason_code, budget, paths, detail)
     return EscalationRecord(
         reason_code=reason_code,

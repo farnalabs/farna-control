@@ -44,6 +44,8 @@
 {"constant": "_CODE_EVAL_DEFINITION_CREATE", "modules": ["api/routes/evals.py", "api/routes/guardrail_config.py"], "value": "eval.definition.create"}
 {"constant": "_CODE_GUARDRAIL_MANAGE", "modules": ["api/routes/guardrail_config.py", "api/routes/pipelines.py"], "value": "guardrail.manage"}
 {"constant": "_CODE_NOTIFICATIONS_ENDPOINT_TABLE_MISSING", "modules": ["api/routes/admin_notifications.py", "api/routes/notifications.py"], "value": "notifications.endpoint_table_missing"}
+{"constant": "_DECISION_APPROVED", "modules": ["core/hitl_manager/__init__.py", "core/reports/activity_report.py"], "value": "approved"}
+{"constant": "_DECISION_REJECTED", "modules": ["core/hitl_manager/__init__.py", "core/reports/activity_report.py"], "value": "rejected"}
 {"constant": "_DEFAULT_IMAGE", "modules": ["core/runtime_provider/docker.py", "core/runtime_provider/k8s.py"], "value": "python:3.13-slim"}
 {"constant": "_DEPLOYMENT_IDENTITY_ENV", "modules": ["core/runtime_provider/docker.py", "core/runtime_provider/e2b.py", "core/runtime_provider/k8s.py"], "value": "FARNA_CONTROL_RUNNER_MACHINE_ID"}
 {"constant": "_ERR_DATABASE_UNAVAILABLE", "modules": ["core/analytics/guardrails.py", "core/analytics/service.py"], "value": "Database temporarily unavailable."}
@@ -80,6 +82,7 @@
 {"near_body": ["core/cleanup_jobs/trigger_events_cleanup.py:cleanup_old_trigger_events", "core/cleanup_jobs/webhook_dedup_cleanup.py:cleanup_old_webhook_events"]}
 {"near_body": ["core/cron_helpers.py:compute_next_send", "core/reports/scheduler.py:compute_next_send"]}
 {"near_body": ["core/guardrails/policy_pack.py:_safe_input_path", "core/guardrails/sandbox_bridge.py:_safe_config_path"]}
+{"near_body": ["core/reports/activity_report.py:deliver_activity_report", "core/reports/cost_report.py:deliver_cost_report"]}
 {"near_body": ["core/rollback_thresholds.py:_graph_has_script_mode_node", "db/crud/run.py:_graph_contains_sandbox_agent"]}
 {"near_body": ["db/crud/pipeline_snapshot.py:_pipeline_lock_keys", "db/repositories/locks.py:_str_to_lock_keys"]}
 {"near_body": ["launcher/doctor.py:_probe_bundle_pg_version", "launcher/supervisor.py:_resolve_bundled_postgres_version"]}
