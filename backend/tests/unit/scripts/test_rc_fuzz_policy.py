@@ -561,14 +561,7 @@ print("recorded", file=sys.stderr)
         "RC_FUZZ_SCRIPTS": str(Path(__file__).resolve().parents[4] / "scripts"),
     }
 
-    completed = subprocess.run(  # noqa: S603 - fixed argv, the repo module under test
-        [sys.executable, "-c", script],
-        env=env,
-        capture_output=True,
-        text=True,
-        check=False,
-        timeout=120,
-    )
+    completed = subprocess.run([sys.executable, "-c", script], env=env, capture_output=True, text=True, check=False, timeout=120)  # noqa: S603 - fixed argv, the repo module under test
 
     assert completed.returncode == 0, completed.stderr
     payload = json.loads(findings_file.read_text(encoding="utf-8"))

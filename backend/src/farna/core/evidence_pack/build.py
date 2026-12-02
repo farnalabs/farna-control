@@ -38,7 +38,7 @@ def _exporter_identity(override: str | None) -> str:
     if override is not None:
         return override
     configured = get_settings().evidence_exporter_identity
-    return configured or "modulo"
+    return configured or "farna-control"
 
 
 def build_evidence_pack(

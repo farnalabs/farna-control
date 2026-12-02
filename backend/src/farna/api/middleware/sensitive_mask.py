@@ -20,6 +20,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from farna.api.dependencies import get_db_session, require_system_or_org_admin
 from farna.auth.jwt import TenantPrincipal
 from farna.auth.secret_storage import SecretStorageError, decode_stored_secret_scoped
+from farna.core.audit_logger import append_audit_event_isolated
 from farna.core.graph_validator.mask_sentinel import (
     GRAPH_NODE_SECRET_FIELDS,
     MASK_SENTINEL_ISSUE_CODE,
@@ -33,6 +34,7 @@ from farna.core.secret_patterns import (
     is_sensitive_key,
     mask_secret_values_in_text,
 )
+from farna.db.crud.team_scope import team_scope_clause
 from farna.db.models.sso_provider import SsoProvider
 from farna.db.rls import set_rls_org, set_rls_user_context
 from farna.settings import Settings, get_settings
@@ -260,15 +262,32 @@ async def _fetch_connector_value(
     resource_uuid: uuid.UUID,
     field: str | None,
 ) -> str:
-    """Reveal a connector's config field (or whole config) for its own org."""
+    """Reveal a connector's config field (or whole config) for its own org.
+
+    Applies the ADR 070 §5 team boundary — ``team_scope_clause`` over
+    ``owner_team_id``, the same predicate the connector list/get CRUD paths use
+    (``db.crud.connector_instance._connector_instance_filters``) — whenever the
+    caller's credential carries a team (``principal.team_id``). A team-scoped
+    credential can then reveal only org-level connectors and its own team's,
+    exactly as it can list them.
+
+    Today this route is guarded by ``require_system_or_org_admin``, which
+    resolves through the JWT-only ``get_current_tenant_user``; only the ``mk_``
+    API-key path (``_resolve_api_key_principal``) ever stamps ``team_id``, so
+    ``principal.team_id`` is ``None`` for every principal that can reach this
+    handler. The guard is therefore defence in depth: it keeps the reveal from
+    becoming a boundary bypass if the route's credential gate is ever widened to
+    any-credential, matching the MCP surface's ``_team_scoped_key_mismatch``.
+    """
     from farna.db.models.connector_instance import ConnectorInstance
 
-    connector_result = await session.execute(
-        select(ConnectorInstance).where(
-            ConnectorInstance.id == resource_uuid,
-            ConnectorInstance.organisation_id == principal.organisation_id,
-        )
-    )
+    clauses = [
+        ConnectorInstance.id == resource_uuid,
+        ConnectorInstance.organisation_id == principal.organisation_id,
+    ]
+    if principal.team_id is not None:
+        clauses.append(team_scope_clause(ConnectorInstance.owner_team_id, principal.team_id))
+    connector_result = await session.execute(select(ConnectorInstance).where(*clauses))
     ci = connector_result.scalar_one_or_none()
     if ci is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Connector not found")
@@ -354,6 +373,45 @@ async def _fetch_value(
     )
 
 
+async def _emit_reveal_audit(
+    session: AsyncSession,
+    principal: TenantPrincipal,
+    payload: RevealRequest,
+    *,
+    outcome: str,
+) -> None:
+    """Record a reveal attempt in the audit chain.
+
+    Every other privileged reveal/decrypt path in the repo leaves a trace; this
+    one previously left none. The event carries the resource type/id and the
+    field requested so the access is attributable — and deliberately NEVER the
+    revealed value or the reveal token. ``audited()`` records handler errors as
+    denials, so the explicit handler equivalent does the same for this route.
+
+    Written on a fresh post-commit transaction (``append_audit_event_isolated``)
+    so a broken audit append is logged and swallowed rather than changing the
+    response, and so it cannot disturb the route's own read transaction.
+    """
+    try:
+        resource_uuid: uuid.UUID | None = uuid.UUID(payload.resource_id)
+    except ValueError:
+        resource_uuid = None
+    await append_audit_event_isolated(
+        session,
+        principal,
+        resource_type=payload.resource_type,
+        resource_id=resource_uuid,
+        event_type="sensitive_value_revealed",
+        payload={
+            "resource_type": payload.resource_type,
+            "resource_id": payload.resource_id,
+            "field": payload.field,
+            "outcome": outcome,
+        },
+        log_key="middleware.sensitive_mask.sensitive_value_revealed.append_failed",
+    )
+
+
 @router.post("/reveal")
 async def reveal_sensitive_value(
     payload: RevealRequest,
@@ -367,7 +425,12 @@ async def reveal_sensitive_value(
             await set_rls_org(session, principal.organisation_id)
             await set_rls_user_context(session, principal.account_id, principal.org_role)
             actual_value = await _fetch_value(payload, session, principal, settings)
-
+    except HTTPException:
+        # Mirrors the audited() convention: a refused reveal is recorded as an
+        # errored attempt (the plan gate and invalid-UUID 400 run before the
+        # handler, so they are not reachable here). The response is unchanged.
+        await _emit_reveal_audit(session, principal, payload, outcome="error")
+        raise
     except ProgrammingError:
         _log.exception("middleware.sensitive_mask")
 
@@ -375,6 +438,8 @@ async def reveal_sensitive_value(
             status_code=status.HTTP_501_NOT_IMPLEMENTED,
             detail="This feature is not available. Run database migrations to enable it.",
         ) from None
+
+    await _emit_reveal_audit(session, principal, payload, outcome="success")
 
     try:
         redis = Redis.from_url(settings.redis_url, decode_responses=True)
