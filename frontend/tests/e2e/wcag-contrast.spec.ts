@@ -686,12 +686,23 @@ test.describe('keyboard focus indicator on a formerly agent-themed page (FAR-276
     // holds focus, so the browser applies `:focus-visible`. A programmatic
     // `.focus()` can leave `:focus-visible` unset (making the assertion vacuous
     // about keyboard focus), so Tab is the honest driver.
-    let reached = false
-    for (let i = 0; i < 120 && !reached; i++) {
-      await page.keyboard.press('Tab')
-      reached = await control.evaluate((el) => document.activeElement === el)
+    //
+    // Re-used below: focus can be stolen after the first pass. The sidebar
+    // re-renders while permissions/plan resolve (replacing the focused node),
+    // and AppLayout's transition `after-enter` runs `focusRouteContent`, which
+    // moves focus to the page heading/landmark once the incoming view settles.
+    // Either can land between the last Tab and the style read, so re-driving
+    // the same keyboard path recovers focus. The assertion keeps its teeth: a
+    // deleted base rule never paints an outline, so re-focusing cannot make it
+    // pass.
+    const tabUntilFocused = async (): Promise<boolean> => {
+      for (let i = 0; i < 240; i++) {
+        if (await control.evaluate((el) => document.activeElement === el)) return true
+        await page.keyboard.press('Tab')
+      }
+      return control.evaluate((el) => document.activeElement === el)
     }
-    expect(reached, 'Tab must reach the sidebar link on /settings/mcp').toBe(true)
+    expect(await tabUntilFocused(), 'Tab must reach the sidebar link on /settings/mcp').toBe(true)
 
     // activeElement flips a frame before the browser finishes the
     // `:focus-visible` style recalc, so a read taken immediately after the last
@@ -731,30 +742,36 @@ test.describe('keyboard focus indicator on a formerly agent-themed page (FAR-276
         }
       })
 
-    // A holder object (not a bare `let`) so TypeScript keeps the declared
-    // `FocusIndicator | null` type across the closure assignment instead of
-    // narrowing the outer variable to `null` (which collapses `indicator!` to
-    // `never`).
-    const captured: { value: FocusIndicator | null } = { value: null }
-    await expect
-      .poll(
-        async () => {
-          const snapshot = await readIndicator()
-          captured.value = snapshot
-          return snapshot.isActive && snapshot.outlineStyle === 'solid' && snapshot.outlineWidthPx >= 2
-        },
-        {
-          timeout: 5000,
-          message: 'the base :focus-visible outline must apply to the focused control (>=2px solid)',
-        },
-      )
-      .toBe(true)
-
-    // The base rule's signature: a >=2px solid outline. This is exactly what
-    // disappears if style.css:10-13 is removed, so the test can fail for the
-    // regression it documents (a 1px library outline would not satisfy it).
-    const indicator = captured.value
-    expect(indicator, 'the sidebar link must hold keyboard focus').not.toBeNull()
+    // Poll until a read on the FOCUSED element carries the base rule's
+    // signature. If focus was stolen (see `tabUntilFocused`), re-drive focus
+    // and keep polling instead of failing on a stale instant; the merge train
+    // run 46787450629 failed here after 60 passing tests when the sidebar
+    // re-rendered between the Tab pass and the read. The guard still fails if
+    // the base rule is deleted: a focused element then never reports a >=2px
+    // solid outline, so the deadline expires.
+    let indicator: FocusIndicator | null = null
+    let lastRead: FocusIndicator | null = null
+    const deadline = Date.now() + 15_000
+    while (Date.now() < deadline) {
+      if (!(await control.evaluate((el) => document.activeElement === el))) {
+        await tabUntilFocused()
+        continue
+      }
+      const snapshot = await readIndicator()
+      lastRead = snapshot
+      if (snapshot.outlineStyle === 'solid' && snapshot.outlineWidthPx >= 2) {
+        indicator = snapshot
+        break
+      }
+      // activeElement flips a frame before the browser finishes the
+      // `:focus-visible` style recalc, so wait a frame and re-read the SAME
+      // focused element rather than accepting the initial outline.
+      await page.waitForTimeout(50)
+    }
+    expect(
+      indicator,
+      `the base :focus-visible outline must apply to the focused control (>=2px solid); last read ${JSON.stringify(lastRead)}`,
+    ).not.toBeNull()
     expect(
       indicator!.outlineStyle,
       `keyboard-focused ${indicator?.tag} must use a solid outline; got ${JSON.stringify(indicator)}`,
