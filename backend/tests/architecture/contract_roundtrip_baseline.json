@@ -260,7 +260,6 @@
     "get /api/v1/pipelines/{pipeline_id}",
     "get /api/v1/pipelines/{pipeline_id}/graph",
     "get /api/v1/pipelines/{pipeline_id}/snapshots",
-    "get /api/v1/pipelines/{pipeline_id}/snapshots/by-version/{snapshot_version}",
     "get /api/v1/pipelines/{pipeline_id}/snapshots/{snapshot_id}",
     "get /api/v1/pipelines/{pipeline_id}/triggers",
     "get /api/v1/plan",
