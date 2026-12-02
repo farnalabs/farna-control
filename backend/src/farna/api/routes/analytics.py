@@ -158,6 +158,8 @@ class TriageFallbackRateResponse(BaseModel):
     ``rate`` is ``fallbacks / total`` and is ``None`` when no triage run recorded
     evidence in the window — never a misleading ``0.0``. ``auto_applied`` is the
     complement (runs above the threshold that applied labels + comment).
+    ``truncated`` is True when the scan hit its row cap, so the counts are a
+    lower bound rather than the exact rate.
     """
 
     date_from: str
@@ -167,6 +169,7 @@ class TriageFallbackRateResponse(BaseModel):
     fallbacks: int
     auto_applied: int
     rate: float | None = None
+    truncated: bool = False
 
 
 class CapacityLimits(BaseModel):
@@ -884,7 +887,7 @@ def _triage_bounds(date_from: datetime | None, date_to: datetime | None) -> tupl
     return effective_from, effective_to
 
 
-@router.get("/triage-fallback-rate", include_in_schema=False)
+@router.get("/triage-fallback-rate")
 async def analytics_triage_fallback_rate(
     pipeline_id: uuid.UUID | None = Query(None),
     date_from: datetime | None = Query(None),
@@ -901,13 +904,9 @@ async def analytics_triage_fallback_rate(
     threshold in force (or returned no usable confidence), so the ticket can be
     justified with evidence. ``date_from``/``date_to`` accept ISO datetimes or
     bare dates; the default window is the last 30 days. ``rate`` is ``None`` when
-    no triage run recorded evidence in the window.
-
-    Deliberately ``include_in_schema=False``: publishing an OpenAPI operation
-    changes ``frontend/src/lib/api/schema.ts``, which this change does not
-    regenerate (the generated file is outside its scope). The endpoint is fully
-    functional; surfacing it in the generated frontend contract is a follow-up
-    that regenerates the schema in the same commit.
+    no triage run recorded evidence in the window. ``truncated`` is True when the
+    scan hit its row cap, so the counts are a lower bound rather than the exact
+    rate.
     """
     org_id = _require_org(principal)
     effective_from, effective_to = _triage_bounds(date_from, date_to)
@@ -935,6 +934,7 @@ async def analytics_triage_fallback_rate(
         fallbacks=rate.fallbacks,
         auto_applied=rate.auto_applied,
         rate=rate.rate,
+        truncated=rate.truncated,
     )
 
 

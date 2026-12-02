@@ -7,14 +7,15 @@ classification to the human gate; assignment/priority are never written.
 
 from __future__ import annotations
 
-from typing import Any
+import asyncio
+from typing import Any, cast
 from unittest.mock import AsyncMock
 
 import pytest
 
 from farna.core.pipeline_engine import node_runner
 from farna.core.pipeline_engine import triage_apply_node as tan
-from farna.core.triage import TRIAGE_HUMAN_FIELDS
+from farna.core.triage import TRIAGE_HUMAN_FIELDS, evaluate_triage
 
 _REPORT: dict[str, Any] = {
     "category": "bug",
@@ -98,6 +99,22 @@ def test_is_triage_apply_binding_false_for_query() -> None:
     node = _node_def()
     node["connector_binding"]["operation"] = "query"
     assert not tan.is_triage_apply_binding(node)
+
+
+def test_is_triage_apply_binding_false_for_non_dict_node_def() -> None:
+    assert tan.is_triage_apply_binding(cast(Any, None)) is False
+    assert tan.is_triage_apply_binding(cast(Any, "not-a-node")) is False
+
+
+@pytest.mark.parametrize("binding", [None, {}, "not-a-binding"])
+def test_is_triage_apply_binding_false_without_a_usable_binding(binding: object) -> None:
+    assert tan.is_triage_apply_binding({"connector_binding": binding}) is False
+
+
+def test_is_triage_apply_binding_false_when_data_is_not_a_dict() -> None:
+    node = _node_def()
+    node["connector_binding"]["data"] = "not-a-dict"
+    assert tan.is_triage_apply_binding(node) is False
 
 
 # ---------------------------------------------------------------------------
@@ -235,6 +252,45 @@ def test_make_triage_apply_fn_carries_prefixed_name(monkeypatch: pytest.MonkeyPa
     assert fn.__name__ == "triage_apply_apply"
 
 
+async def test_make_triage_apply_fn_runs_the_node(monkeypatch: pytest.MonkeyPatch) -> None:
+    connector = _FakeConnector()
+    _patch_connector(monkeypatch, connector)
+    fn = tan.make_triage_apply_fn(_node_def())
+    result = await fn(_state(repo="o/r", issue_number=7))
+    assert result["artifacts"][0]["status"] == "completed"
+    assert [call.resource for call in connector.calls] == ["issue_label", "issue_comment"]
+
+
+def test_write_payloads_are_empty_below_threshold() -> None:
+    decision = evaluate_triage({**_REPORT, "confidence": 0.1}, threshold=0.7)
+    assert tan._write_payloads(decision, {"repo": "o/r", "issue_number": 7}) == []
+
+
+def test_write_payloads_skip_a_missing_comment() -> None:
+    from farna.core.triage import TriageDecision
+
+    decision = TriageDecision(confidence=0.9, threshold=0.7, auto_apply=True, requires_human=False, reason="above_threshold")
+    assert tan._write_payloads(decision, {"repo": "o/r", "issue_number": 7}) == []
+
+
+async def test_above_threshold_without_labels_posts_only_a_comment(monkeypatch: pytest.MonkeyPatch) -> None:
+    connector = _FakeConnector()
+    report = {"category": "bug", "confidence": 0.9, "summary": "Login fails on Safari."}
+    result = await _run(monkeypatch, _node_def(), _state(report, repo="o/r", issue_number=7), connector)
+    assert result["artifacts"][0]["status"] == "completed"
+    assert [call.resource for call in connector.calls] == ["issue_comment"]
+
+
+async def test_missing_target_with_non_mapping_run_input_fails(monkeypatch: pytest.MonkeyPatch) -> None:
+    result = await _run(
+        monkeypatch,
+        _node_def(target=False),
+        {"run_context": {"input": "not-a-mapping"}, "output": _REPORT},
+    )
+    assert result["artifacts"][0]["status"] == "failed"
+    assert "issue target" in result["artifacts"][0]["error"]
+
+
 async def test_write_suppression_envelope_is_returned(monkeypatch: pytest.MonkeyPatch) -> None:
     _patch_connector(monkeypatch, _FakeConnector())
     envelope = {"artifacts": [{"node_id": "apply", "status": "skipped", "output": {"suppressed": True}}]}
@@ -247,3 +303,50 @@ def test_node_runner_dispatches_a_triage_apply_binding() -> None:
     """``make_connector_fn`` must select the dedicated apply node, not a raw write."""
     fn = node_runner.make_connector_fn(_node_def())
     assert fn.__name__ == "triage_apply_apply"
+
+
+# ---------------------------------------------------------------------------
+# upstream report envelope handling
+# ---------------------------------------------------------------------------
+
+
+def test_upstream_report_unwraps_a_nested_output_envelope() -> None:
+    report = tan._upstream_report({"output": {"output": _REPORT}})
+    assert report == _REPORT
+
+
+def test_upstream_report_reads_a_manual_output() -> None:
+    report = tan._upstream_report({"manual_output": _REPORT})
+    assert report == _REPORT
+
+
+def test_upstream_report_returns_none_without_any_report() -> None:
+    assert tan._upstream_report({}) is None
+    assert tan._upstream_report({"output": "not-a-mapping"}) is None
+
+
+async def test_apply_reads_a_nested_envelope_report(monkeypatch: pytest.MonkeyPatch) -> None:
+    connector = _FakeConnector()
+    state = {"run_context": {"input": {"repo": "o/r", "issue_number": 7}}, "output": {"output": _REPORT}}
+    result = await _run(monkeypatch, _node_def(), state, connector)
+    assert result["artifacts"][0]["status"] == "completed"
+    assert [call.resource for call in connector.calls] == ["issue_label", "issue_comment"]
+
+
+async def test_cancellation_propagates_from_a_write(monkeypatch: pytest.MonkeyPatch) -> None:
+    connector = _FakeConnector(exc=asyncio.CancelledError())
+    with pytest.raises(asyncio.CancelledError):
+        await _run(monkeypatch, _node_def(), _state(repo="o/r", issue_number=7), connector)
+
+
+async def test_connector_resolution_error_artifact_is_returned(monkeypatch: pytest.MonkeyPatch) -> None:
+    error_artifact = {"artifacts": [{"node_id": "apply", "status": "failed", "error": "no connector"}]}
+    monkeypatch.setattr(node_runner, "_connector_resolve_or_error", lambda *a, **k: (None, error_artifact))
+    result = await tan._run_triage_apply_node(
+        _state(repo="o/r", issue_number=7),
+        node_id="apply",
+        binding=_node_def()["connector_binding"],
+        connector_type="github",
+        allowed_connectors=None,
+    )
+    assert result == error_artifact

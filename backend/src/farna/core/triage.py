@@ -11,7 +11,7 @@ The contract (FAR-2938 acceptance):
   comment** automatically;
 * **assignment and priority ALWAYS wait for a human** — never auto-applied at
   any confidence;
-* at or below the threshold (and when the model returns no usable confidence),
+* below the threshold (and when the model returns no usable confidence),
   **nothing is applied** and the run routes to a human for everything,
   labels included;
 * every recorded run carries the observed confidence and the threshold that was
@@ -252,12 +252,18 @@ class TriageRecord:
 
 @dataclass(frozen=True)
 class FallbackRate:
-    """Fallback-rate evidence over a period of recorded triage runs."""
+    """Fallback-rate evidence over a period of recorded triage runs.
+
+    ``truncated`` is True when the scan hit its row cap, so the counts are a
+    lower bound rather than a complete window — a consumer must not present a
+    truncated aggregate as the exact rate.
+    """
 
     total: int
     fallbacks: int
     auto_applied: int
     rate: float | None
+    truncated: bool = False
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -265,6 +271,7 @@ class FallbackRate:
             "fallbacks": self.fallbacks,
             "auto_applied": self.auto_applied,
             "rate": self.rate,
+            "truncated": self.truncated,
         }
 
 
@@ -356,34 +363,59 @@ def record_from_mapping(value: Any) -> TriageRecord | None:
 
 
 def _looks_like_triage_report(value: Any) -> bool:
-    """A node return that carries the documented triage contract.
+    """A raw node return that carries the documented triage contract.
 
-    A return qualifies when it carries a well-formed embedded ``triage`` record
-    (the apply node's authoritative evidence) OR a usable ``confidence`` plus one
-    of the identifying triage fields (``suggested_labels`` or ``category``).
-    The latter distinguishes a raw agent report from any other node output that
-    happens to carry a ``confidence`` key.
+    A return qualifies when it carries a usable ``confidence`` plus one of the
+    identifying triage fields (``suggested_labels`` or ``category``). The latter
+    distinguishes a raw agent report from any other node output that happens to
+    carry a ``confidence`` key. The apply node's embedded record is handled
+    separately by :func:`find_triage_report`, which prefers it across all nodes.
     """
     if not isinstance(value, Mapping):
         return False
-    if record_from_mapping(value.get(TRIAGE_RECORD_KEY)) is not None:
-        return True
     if extract_confidence(value) is None:
         return False
     return "suggested_labels" in value or "category" in value
 
 
+def _embedded_record_owner(value: Mapping[str, Any]) -> Mapping[str, Any] | None:
+    """Return the mapping that carries a well-formed embedded triage record.
+
+    Scoped to ONE node return (top level, or a single nested ``output``
+    envelope), so :func:`find_triage_report` can prefer the apply node's
+    authoritative record over a raw agent report anywhere in the outputs.
+    """
+    if record_from_mapping(value.get(TRIAGE_RECORD_KEY)) is not None:
+        return value
+    nested = value.get("output")
+    if isinstance(nested, Mapping) and record_from_mapping(nested.get(TRIAGE_RECORD_KEY)) is not None:
+        return nested
+    return None
+
+
 def find_triage_report(outputs: Mapping[str, Any] | None) -> Mapping[str, Any] | None:
     """Find the triage report in a run's per-node outputs, or ``None``.
 
-    Scans node returns in sorted node-id order for the documented triage shape.
+    Node returns are scanned in sorted node-id order. The apply node's
+    authoritative embedded ``triage`` record is preferred ACROSS ALL nodes
+    before any raw report is considered: in the shipped graph the
+    ``issue-triage-agent`` node sorts before ``triage-apply``, so a single-pass
+    first-match scan would return the raw agent report and discard the apply
+    node's record (threshold, source and the resources it actually wrote).
     Deterministic (sorted) so a run with more than one candidate resolves the
     same node every time.
     """
     if not isinstance(outputs, Mapping):
         return None
-    for node_id in sorted(outputs, key=str):
-        value = outputs[node_id]
+    ordered = [outputs[node_id] for node_id in sorted(outputs, key=str)]
+    # First: the apply node's authoritative record, from ANY node.
+    for value in ordered:
+        if isinstance(value, Mapping):
+            owner = _embedded_record_owner(value)
+            if owner is not None:
+                return owner
+    # Then: a raw triage report with no recorded apply evidence.
+    for value in ordered:
         if _looks_like_triage_report(value):
             return cast("Mapping[str, Any]", value)
         # A sandbox/agent envelope may nest the contract under ``output``.
@@ -413,16 +445,19 @@ def build_run_triage_record(
     if embedded is not None:
         return embedded
     threshold, source = coerce_confidence_threshold(config)
-    record = evaluate_triage(report, threshold=threshold).to_record()
-    # Attach how the threshold was resolved (configured / default / invalid).
+    recomputed = evaluate_triage(report, threshold=threshold)
+    # No apply-node record means nothing was actually written (the apply node
+    # failed or did not run), so never claim auto-application from confidence
+    # alone: the run fell back to a human for everything. The observed
+    # confidence and threshold in force are still recorded as evidence.
     return TriageRecord(
-        confidence=record.confidence,
-        threshold=record.threshold,
-        auto_applied=record.auto_applied,
-        requires_human=record.requires_human,
-        reason=record.reason,
-        labels=record.labels,
-        human_fields=record.human_fields,
+        confidence=recomputed.confidence,
+        threshold=recomputed.threshold,
+        auto_applied=False,
+        requires_human=True,
+        reason=recomputed.reason,
+        labels=recomputed.labels,
+        human_fields=recomputed.human_fields,
         threshold_source=source,
     )
 
@@ -472,12 +507,16 @@ async def query_fallback_rate(
     aggregation stays the one authority.
 
     The caller owns the session, the transaction and the RLS context. ``limit``
-    bounds the scan; it is a safety cap, not a paginator.
+    bounds the scan; it is a safety cap, not a paginator. When the scan reaches
+    the cap the returned :class:`FallbackRate` carries ``truncated=True`` so the
+    caller knows the counts are a lower bound rather than a silently
+    undercounted metric.
     """
     from sqlalchemy import select
 
     from farna.db.models.run import Run
 
+    effective_limit = max(1, limit)
     stmt = select(Run.run_classification).where(
         Run.organisation_id == org_id,
         Run.completed_at.is_not(None),
@@ -487,7 +526,7 @@ async def query_fallback_rate(
     )
     if pipeline_id is not None:
         stmt = stmt.where(Run.pipeline_id == pipeline_id)
-    stmt = stmt.order_by(Run.completed_at.desc()).limit(max(1, limit))
+    stmt = stmt.order_by(Run.completed_at.desc()).limit(effective_limit)
 
     result = await session.execute(stmt)
     rows = result.scalars().all()
@@ -497,4 +536,11 @@ async def query_fallback_rate(
             records.append(classification.get(TRIAGE_RECORD_KEY))
         else:
             records.append(None)
-    return compute_fallback_rate(records)
+    rate = compute_fallback_rate(records)
+    return FallbackRate(
+        total=rate.total,
+        fallbacks=rate.fallbacks,
+        auto_applied=rate.auto_applied,
+        rate=rate.rate,
+        truncated=len(rows) >= effective_limit,
+    )

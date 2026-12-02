@@ -120,6 +120,42 @@ class TestTriageFallbackRoute:
         assert response.pipeline_id == str(_PIPELINE)
         assert response.rate is None
 
+    def test_triage_bounds_defaults_to_the_last_30_days(self) -> None:
+        effective_from, effective_to = route._triage_bounds(None, None)
+        assert effective_to.tzinfo is route.UTC
+        assert effective_from.tzinfo is route.UTC
+        assert effective_to - effective_from == route.timedelta(days=30)
+
+    def test_triage_bounds_normalises_naive_datetimes_to_utc(self) -> None:
+        naive_from = route.datetime(2026, 1, 1)
+        naive_to = route.datetime(2026, 2, 1)
+        effective_from, effective_to = route._triage_bounds(naive_from, naive_to)
+        assert effective_from == route.datetime(2026, 1, 1, tzinfo=route.UTC)
+        assert effective_to == route.datetime(2026, 2, 1, tzinfo=route.UTC)
+        assert effective_from.tzinfo is route.UTC
+        assert effective_to.tzinfo is route.UTC
+
+    async def test_truncation_signal_is_returned(self) -> None:
+        with (
+            patch.object(route, "_analytics_session_factory", return_value=_factory()),
+            patch.object(route, "set_rls_org", new=AsyncMock(return_value=None)),
+            patch.object(
+                route,
+                "query_fallback_rate",
+                new=AsyncMock(return_value=FallbackRate(total=2, fallbacks=1, auto_applied=1, rate=0.5, truncated=True)),
+            ),
+        ):
+            response = await route.analytics_triage_fallback_rate(
+                pipeline_id=None,
+                date_from=None,
+                date_to=None,
+                limit=2,
+                settings=MagicMock(),
+                principal=_principal(),
+                _=None,
+            )
+        assert response.truncated is True
+
     async def test_inverted_window_maps_to_422(self) -> None:
         with pytest.raises(HTTPException) as excinfo:
             await route.analytics_triage_fallback_rate(

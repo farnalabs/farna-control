@@ -104,8 +104,9 @@ async def test_above_threshold_records_confidence_and_threshold(session: AsyncSe
     triage = classification[TRIAGE_RECORD_KEY]
     assert triage["confidence"] == pytest.approx(0.9)
     assert triage["threshold"] == pytest.approx(0.7)
-    assert triage["auto_applied"] is True
-    assert triage["requires_human"] is False
+    # No apply-node record: nothing was written, so never auto-applied.
+    assert triage["auto_applied"] is False
+    assert triage["requires_human"] is True
 
 
 async def test_below_threshold_records_human_fallback(session: AsyncSession) -> None:
@@ -207,3 +208,79 @@ async def test_terminalization_reuses_the_apply_node_record(session: AsyncSessio
     assert triage["threshold"] == pytest.approx(0.95)
     assert triage["threshold_source"] == "node_config"
     assert triage["requires_human"] is True
+
+
+async def test_terminalization_prefers_the_apply_record_when_the_agent_node_sorts_first(session: AsyncSession, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Regression: in the shipped graph ``issue-triage-agent`` sorts before
+    ``triage-apply``, so a first-match scan returned the raw agent report and
+    discarded the apply node's authoritative 0.95/node_config record."""
+    from farna.core.pipeline_engine import node_runner
+    from farna.core.pipeline_engine import triage_apply_node as tan
+
+    connector = _FakeTriageConnector()
+    monkeypatch.setattr(node_runner, "_connector_resolve_or_error", lambda *a, **k: (connector, None))
+    node_def = {
+        "id": "triage-apply",
+        "node_type": "connector",
+        "connector_binding": {
+            "type": "github",
+            "instance_id": "00000000-0000-0000-0000-000000000001",
+            "operation": "write",
+            "resource": "issue_label",
+            "data": {"triage": {"confidence_threshold": 0.95, "target": {"repo": "o/r", "issue_number": 4}}},
+        },
+    }
+    apply_output = await tan._run_triage_apply_node(
+        {"run_context": {"input": {}}, "output": _TRIAGE_REPORT},
+        node_id="triage-apply",
+        binding=node_def["connector_binding"],
+        connector_type="github",
+        allowed_connectors=None,
+    )
+
+    async with session.begin():
+        run = await _seed_run(
+            session,
+            outputs={"issue-triage-agent": _TRIAGE_REPORT, "triage-apply": apply_output},
+        )
+        await classify_and_persist_run(session, run)
+
+    classification = await _classification(session, run.id)
+    assert classification is not None
+    triage = classification[TRIAGE_RECORD_KEY]
+    assert triage["threshold"] == pytest.approx(0.95)
+    assert triage["threshold_source"] == "node_config"
+    assert triage["auto_applied"] is False
+    assert triage["requires_human"] is True
+
+
+async def test_agent_only_output_records_fallback_not_auto_applied(session: AsyncSession) -> None:
+    """No apply record means nothing was written: an above-threshold raw report
+    must record a human fallback, never a phantom auto-application."""
+    async with session.begin():
+        run = await _seed_run(session, outputs={"issue-triage-agent": _TRIAGE_REPORT})
+        await classify_and_persist_run(session, run)
+
+    classification = await _classification(session, run.id)
+    assert classification is not None
+    triage = classification[TRIAGE_RECORD_KEY]
+    assert triage["confidence"] == pytest.approx(0.9)
+    assert triage["auto_applied"] is False
+    assert triage["requires_human"] is True
+
+
+def test_triage_extra_swallows_a_recording_failure(monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture) -> None:
+    """The best-effort recording hook must not let a triage failure break the
+    run-outcome classification write."""
+    import logging
+
+    import farna.core.triage as triage_module
+    from farna.core.pipeline_engine import classify
+
+    def _boom(*_a: Any, **_k: Any) -> Any:
+        raise RuntimeError("record build failed")
+
+    monkeypatch.setattr(triage_module, "build_run_triage_record", _boom)
+    with caplog.at_level(logging.WARNING):
+        assert classify._triage_extra({"agent": _TRIAGE_REPORT}, None) is None
+    assert any("triage_record_failed" in record.getMessage() for record in caplog.records)

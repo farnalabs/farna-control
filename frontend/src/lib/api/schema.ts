@@ -2214,6 +2214,35 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/analytics/triage-fallback-rate": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Analytics Triage Fallback Rate
+         * @description Triage fallback rate over a period (FAR-2938), read from the run record.
+         *
+         *     Aggregates the per-run ``triage`` record written with terminalization: a run
+         *     counts as a fallback when its classification fell below the confidence
+         *     threshold in force (or returned no usable confidence), so the ticket can be
+         *     justified with evidence. ``date_from``/``date_to`` accept ISO datetimes or
+         *     bare dates; the default window is the last 30 days. ``rate`` is ``None`` when
+         *     no triage run recorded evidence in the window. ``truncated`` is True when the
+         *     scan hit its row cap, so the counts are a lower bound rather than the exact
+         *     rate.
+         */
+        get: operations["analytics_triage_fallback_rate_api_v1_analytics_triage_fallback_rate_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/analytics/export": {
         parameters: {
             query?: never;
@@ -24133,6 +24162,37 @@ export interface components {
             /** Failed */
             failed: number;
         };
+        /**
+         * TriageFallbackRateResponse
+         * @description The triage fallback rate over a period (FAR-2938).
+         *
+         *     ``rate`` is ``fallbacks / total`` and is ``None`` when no triage run recorded
+         *     evidence in the window — never a misleading ``0.0``. ``auto_applied`` is the
+         *     complement (runs above the threshold that applied labels + comment).
+         *     ``truncated`` is True when the scan hit its row cap, so the counts are a
+         *     lower bound rather than the exact rate.
+         */
+        TriageFallbackRateResponse: {
+            /** Date From */
+            date_from: string;
+            /** Date To */
+            date_to: string;
+            /** Pipeline Id */
+            pipeline_id?: string | null;
+            /** Total */
+            total: number;
+            /** Fallbacks */
+            fallbacks: number;
+            /** Auto Applied */
+            auto_applied: number;
+            /** Rate */
+            rate?: number | null;
+            /**
+             * Truncated
+             * @default false
+             */
+            truncated: boolean;
+        };
         /** TriggerCreate */
         TriggerCreate: {
             /** Trigger Type */
@@ -29515,6 +29575,41 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["GuardrailScorecardResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProblemDetail"];
+                };
+            };
+        };
+    };
+    analytics_triage_fallback_rate_api_v1_analytics_triage_fallback_rate_get: {
+        parameters: {
+            query?: {
+                pipeline_id?: string | null;
+                date_from?: string | null;
+                date_to?: string | null;
+                limit?: number;
+                _fresh?: boolean;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TriageFallbackRateResponse"];
                 };
             };
             /** @description Validation Error */

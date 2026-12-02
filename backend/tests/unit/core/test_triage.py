@@ -10,7 +10,7 @@ from __future__ import annotations
 import uuid
 from collections.abc import AsyncGenerator
 from datetime import UTC, datetime, timedelta
-from typing import cast
+from typing import Any, cast
 
 import pytest
 from sqlalchemy import StaticPool, Table
@@ -93,6 +93,33 @@ def test_extract_confidence_rejects_unusable(value: object) -> None:
 def test_extract_confidence_accepts_numeric_and_numeric_string() -> None:
     assert extract_confidence({"confidence": 0.8}) == pytest.approx(0.8)
     assert extract_confidence({"confidence": "0.25"}) == pytest.approx(0.25)
+    assert extract_confidence({"confidence": float("nan")}) is None
+
+
+def test_triage_report_helpers_reject_malformed_records_and_payloads() -> None:
+    from farna.core import triage
+
+    assert triage._looks_like_triage_report(None) is False
+    assert triage._looks_like_triage_report({"confidence": 0.8}) is False
+    assert triage._embedded_record_owner({"triage": {"threshold": 0.7}}) is None
+
+    malformed = [
+        {"threshold": "bad"},
+        {"threshold": 0.7, "confidence": "bad"},
+        {"threshold": 0.7, "confidence": 0.8, "auto_applied": "yes", "requires_human": True, "reason": "x"},
+        {"threshold": 0.7, "confidence": 0.8, "auto_applied": False, "requires_human": True, "reason": 3},
+    ]
+    assert all(triage.record_from_mapping(value) is None for value in malformed)
+
+
+def test_label_extraction_and_comment_cover_bounded_variants() -> None:
+    from farna.core import triage
+
+    assert triage._extract_labels({"suggested_labels": "not-a-list"}) == ()
+    labels = triage._extract_labels({"suggested_labels": [f"label-{i}" for i in range(60)]})
+    assert len(labels) == 50
+    assert triage._build_comment({"summary": "summary"}, (), 0.8).startswith("Triaged with confidence")
+    assert "Suggested labels" in triage._build_comment({}, ("bug",), 0.8)
 
 
 # ---------------------------------------------------------------------------
@@ -160,6 +187,16 @@ def test_find_triage_report_ignores_unrelated_confidence() -> None:
     assert find_triage_report(outputs) is None
 
 
+def test_find_triage_report_none_for_non_mapping_outputs() -> None:
+    assert find_triage_report(None) is None
+    assert find_triage_report(cast(Any, "not-outputs")) is None
+
+
+def test_find_triage_report_tolerates_non_mapping_node_values() -> None:
+    outputs = {"n0": "not-a-mapping", "n1": _REPORT}
+    assert find_triage_report(outputs) is _REPORT
+
+
 def test_find_triage_report_finds_nested_envelope() -> None:
     outputs = {"n1": {"output": _REPORT, "exit_code": 0}}
     found = find_triage_report(outputs)
@@ -192,8 +229,62 @@ def test_record_dict_carries_confidence_and_threshold() -> None:
     payload = record.to_dict()
     assert payload["confidence"] == pytest.approx(0.9)
     assert payload["threshold"] == pytest.approx(0.7)
-    assert payload["auto_applied"] is True
     assert payload["human_fields"] == list(TRIAGE_HUMAN_FIELDS)
+
+
+def test_recomputed_record_never_claims_auto_applied_without_apply_evidence() -> None:
+    """A raw agent report (no apply record) means nothing was written, so an
+    above-threshold confidence must NOT be recorded as auto-applied."""
+    record = build_run_triage_record({"issue-triage-agent": _REPORT}, None)
+    assert record is not None
+    assert record.confidence == pytest.approx(0.9)
+    assert record.auto_applied is False
+    assert record.requires_human is True
+
+
+_APPLY_RECORD = {
+    "confidence": 0.9,
+    "threshold": 0.95,
+    "auto_applied": False,
+    "requires_human": True,
+    "reason": REASON_BELOW_THRESHOLD,
+    "labels": [],
+    "human_fields": list(TRIAGE_HUMAN_FIELDS),
+    "threshold_source": "node_config",
+}
+
+
+def test_find_triage_report_prefers_embedded_record_from_a_later_node() -> None:
+    """The shipped graph's agent node sorts before the apply node; the apply
+    node's embedded record must still win over the earlier raw report."""
+    outputs = {
+        "issue-triage-agent": _REPORT,
+        "triage-apply": {**_REPORT, TRIAGE_RECORD_KEY: _APPLY_RECORD},
+    }
+    found = find_triage_report(outputs)
+    assert found is not None
+    assert found[TRIAGE_RECORD_KEY] == _APPLY_RECORD
+
+
+def test_find_triage_report_finds_embedded_record_in_nested_envelope() -> None:
+    outputs = {"apply": {"output": {**_REPORT, TRIAGE_RECORD_KEY: _APPLY_RECORD}}}
+    found = find_triage_report(outputs)
+    assert found is not None
+    assert found[TRIAGE_RECORD_KEY] == _APPLY_RECORD
+
+
+def test_build_record_prefers_the_apply_record_over_earlier_raw_report() -> None:
+    outputs = {
+        "issue-triage-agent": _REPORT,
+        "triage-apply": {**_REPORT, TRIAGE_RECORD_KEY: _APPLY_RECORD},
+    }
+    record = build_run_triage_record(outputs, {"confidence_threshold": 0.1})
+    assert record is not None
+    # The apply node's 0.95 / node_config wins over the run-input 0.1 recompute.
+    assert record.threshold == pytest.approx(0.95)
+    assert record.threshold_source == "node_config"
+    assert record.auto_applied is False
+    assert record.requires_human is True
 
 
 # ---------------------------------------------------------------------------
@@ -337,5 +428,54 @@ async def test_query_fallback_rate_filters_by_pipeline(session: AsyncSession) ->
 
     async with session.begin():
         rate = await query_fallback_rate(session, org_id=_ORG, date_from=window_from, date_to=now, pipeline_id=_PIPELINE)
+    assert rate.total == 1
+    assert rate.fallbacks == 1
+
+
+async def test_query_fallback_rate_signals_truncation_at_the_row_cap(session: AsyncSession) -> None:
+    now = datetime.now(UTC)
+    window_from = now - timedelta(days=7)
+    async with session.begin():
+        for days in (1, 2, 3):
+            await _add_run(
+                session,
+                completed_at=now - timedelta(days=days),
+                classification={"value": "no_delivery", TRIAGE_RECORD_KEY: {"requires_human": True}},
+            )
+
+    async with session.begin():
+        capped = await query_fallback_rate(session, org_id=_ORG, date_from=window_from, date_to=now, limit=2)
+    assert capped.truncated is True
+    assert capped.total == 2
+
+    async with session.begin():
+        uncapped = await query_fallback_rate(session, org_id=_ORG, date_from=window_from, date_to=now, limit=10)
+    assert uncapped.truncated is False
+    assert uncapped.total == 3
+
+
+def test_fallback_rate_dict_carries_truncation_signal() -> None:
+    rate = compute_fallback_rate([{"requires_human": True}])
+    assert rate.truncated is False
+    assert rate.to_dict()["truncated"] is False
+
+
+async def test_query_fallback_rate_skips_non_mapping_classification(session: AsyncSession) -> None:
+    now = datetime.now(UTC)
+    window_from = now - timedelta(days=7)
+    async with session.begin():
+        await _add_run(
+            session,
+            completed_at=now - timedelta(days=1),
+            classification=cast(Any, ["not", "a", "mapping"]),
+        )
+        await _add_run(
+            session,
+            completed_at=now - timedelta(days=2),
+            classification={"value": "no_delivery", TRIAGE_RECORD_KEY: {"requires_human": True}},
+        )
+
+    async with session.begin():
+        rate = await query_fallback_rate(session, org_id=_ORG, date_from=window_from, date_to=now)
     assert rate.total == 1
     assert rate.fallbacks == 1
