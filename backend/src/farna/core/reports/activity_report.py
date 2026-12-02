@@ -2,13 +2,13 @@
 
 The report answers "what did the agents change this period, under which model
 and policy, and who approved it" from Farna Control's own run records. It is a
-product surface, not a pipeline: every fact is read from a row Modulo already
-observed, and the report never reaches into an agent runtime or invents a field.
+product surface, not a pipeline: every fact is read from a row Farna Control
+already observed, and the report never reaches into an agent runtime or invents a field.
 
 Provenance is a first-class field of the report (FAR-2924). Every fact carries
 one of three grades:
 
-* :data:`PROVENANCE_OBSERVED` — Modulo itself recorded the value (a run status,
+* :data:`PROVENANCE_OBSERVED` — Farna Control itself recorded the value (a run status,
   the model and policy pinned into the run's immutable snapshot, an autonomy
   decision on the audit chain, a human decision on a HITL claim).
 * :data:`PROVENANCE_DERIVED` — the value is computed from observed rows (the
@@ -210,7 +210,7 @@ def _change_fact(run: Any) -> dict[str, Any]:
             "classification_reason": record.get("reason"),
         },
         PROVENANCE_DERIVED,
-        "runs.run_classification (Modulo's classifier over observed run data)",
+        "runs.run_classification (Farna Control's classifier over observed run data)",
     )
 
 

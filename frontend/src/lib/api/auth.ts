@@ -292,7 +292,7 @@ async function refreshUnderLock(): Promise<RefreshOutcome> {
   const timeoutId = setTimeout(() => lockWait.abort(), REFRESH_TIMEOUT_MS)
   try {
     return await navigator.locks!.request(
-      'modulo-auth-refresh',
+      'farna-control-auth-refresh',
       { mode: 'exclusive', signal: lockWait.signal },
       () => {
         clearTimeout(timeoutId)
