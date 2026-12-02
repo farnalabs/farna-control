@@ -371,9 +371,13 @@ class TestReconcilePipelineSlots:
         with patch.object(ra, "_advance_released_run", new_callable=AsyncMock):
             await reconcile_pipeline_slots(engine)  # type: ignore[arg-type]
 
-        set_config_vals = [p["val"] for p in engine.params_seen if "val" in p]
+        # The org scope is now issued by ``db.rls.set_rls_org`` on the raw
+        # connection, so it binds its org under the same ``oid`` key as the
+        # per-org UPDATEs. The GUC set_config is the params dict whose ONLY
+        # key is ``oid``; every UPDATE also carries window/status/detail keys.
+        set_config_vals = [p["oid"] for p in engine.params_seen if set(p) == {"oid"}]
         assert set_config_vals == [str(ORG_ID)], "the GUC must be set for the enumerated org only"
-        bound_oids = [p["oid"] for p in engine.params_seen if "oid" in p]
+        bound_oids = [p["oid"] for p in engine.params_seen if "oid" in p and set(p) != {"oid"}]
         # FAR-2005 added a second per-org UPDATE (the dead-heartbeat reap);
         # BOTH statements must bind only the enumerated org.
         assert bound_oids
@@ -2056,7 +2060,9 @@ class TestParkExpiredHitlRuns:
             result = await ra.park_expired_hitl_runs(engine)  # type: ignore[arg-type]
 
         assert result == {"parked": 2}
-        bound_oids = [p["oid"] for p in engine.params_seen if "oid" in p]
+        # The org scope statement (``db.rls.set_rls_org``) also binds ``oid``;
+        # isolate the park UPDATEs, whose params dicts carry extra keys.
+        bound_oids = [p["oid"] for p in engine.params_seen if "oid" in p and set(p) != {"oid"}]
         assert bound_oids == [str(ORG_ID), str(org2)]
         # The org predicate is defence-in-depth IN the statement (not just the
         # GUC): the park's WHERE and the correlated gate EXISTS clauses carry it.

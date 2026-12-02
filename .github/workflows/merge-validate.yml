@@ -1201,7 +1201,17 @@ jobs:
             --compare-branch "origin/${TRAIN_BASE_REF}" \
             --python-report coverage.xml \
             --js-report ../frontend/coverage/lcov.info \
+            --violations-out "$PWD/coverage-violations.json" \
             "${EXTRA_ARGS[@]}"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        # if: always() so a FAILING gate still yields its uncovered-locations
+        # artifact: the merge-train triage reads it to hold only the PR that
+        # broke changed-lines coverage, not the whole batch (FAR-2949).
+        if: always()
+        with:
+          name: coverage-violations
+          path: backend/coverage-violations.json
+          if-no-files-found: warn
 
   bdd:
     # The full BDD/E2E suite from bdd.yml: real Postgres + Redis + a built

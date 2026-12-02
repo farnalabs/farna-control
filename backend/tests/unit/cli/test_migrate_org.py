@@ -4,6 +4,7 @@ import json
 import runpy
 import uuid
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any, ClassVar, Self
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -544,12 +545,35 @@ class _NestedTx:
         return False
 
 
+class _OuterTx:
+    """The transaction ``background_session`` enters on the caller's session.
+
+    ``_do_export``/``_do_import`` now acquire their session from
+    ``farna.db.background.background_session`` (ADR 070 §3), which opens
+    ``async with factory() as session, session.begin():``. The double models
+    that boundary the way the real ``AsyncSession`` does: entering does nothing,
+    leaving with a clean body is the COMMIT the manager performs.
+    """
+
+    async def __aenter__(self) -> Self:
+        return self
+
+    async def __aexit__(self, *exc_info: object) -> bool:
+        return False
+
+
 class _FakeSession:
     """Scripted async SQLAlchemy session for exercising the DB-layer helpers.
 
     ``execute()`` pops results from ``results`` in call order, so tests can
     script the exact sequence of "find existing" / "rename probe" queries the
     import loop makes.
+
+    The synchronous members (``begin``, ``in_transaction``, ``get_bind``,
+    ``info``) mirror the real ``AsyncSession`` contract so the ADR 070 §3 grant
+    (``set_rls_org`` then ``set_rls_execution_context``) applies against the
+    double exactly as it does against the real session: a non-Postgres bind
+    records the tenant in ``info`` rather than issuing ``set_config``.
     """
 
     def __init__(
@@ -565,11 +589,21 @@ class _FakeSession:
         self.added: list[Any] = []
         self.flushed = 0
         self.committed = False
+        self.info: dict[str, Any] = {}
+
+    def begin(self) -> _OuterTx:
+        return _OuterTx()
+
+    def in_transaction(self) -> bool:
+        return True
+
+    def get_bind(self) -> Any:
+        return SimpleNamespace(dialect=SimpleNamespace(name="sqlite"))
 
     def begin_nested(self) -> _NestedTx:
         return _NestedTx()
 
-    async def execute(self, stmt: object) -> _ScalarResult:
+    async def execute(self, stmt: object, _params: object | None = None) -> _ScalarResult:
         if self.execute_error is not None:
             raise self.execute_error
         if not self._queue:

@@ -95,7 +95,7 @@ async function boot(page: Page, env: TestEnv): Promise<void> {
   if (env.name === 'local') {
     await setupLocalMockApi(page)
     await page.addInitScript(([token, refresh]) => {
-      localStorage.setItem('modulo_access_token', token)
+      localStorage.setItem('farna_access_token', token)
       localStorage.setItem('modulo_refresh_token', refresh)
     }, [MOCK_ACCESS_TOKEN, MOCK_REFRESH_TOKEN] as [string, string])
     await page.goto('/', { waitUntil: 'commit' })
@@ -200,11 +200,11 @@ async function readRailFlag(page: Page): Promise<FlagRead> {
     const result = await page.evaluate(async () => {
       let token: string | null
       try {
-        token = localStorage.getItem('modulo_access_token')
+        token = localStorage.getItem('farna_access_token')
       } catch (err) {
         return { status: 0, bodyText: '', error: `localStorage unavailable: ${err instanceof Error ? err.message : String(err)}` }
       }
-      if (!token) return { status: 0, bodyText: '', error: 'no modulo_access_token in localStorage' }
+      if (!token) return { status: 0, bodyText: '', error: 'no farna_access_token in localStorage' }
       try {
         const response = await fetch('/api/v1/plan', {
           headers: { Authorization: `Bearer ${token}` },

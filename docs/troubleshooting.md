@@ -283,9 +283,10 @@ loginctl disable-linger "$(id -un)" || true  # disabled linger so the unit canno
 ### Migrating from Docker Compose
 
 ```bash
-# on the Compose host: dump the database
-docker compose exec postgres pg_dump -U modulo --clean --if-exists \
-  --no-owner --no-acl modulo > modulo-backup.sql
+# on the Compose host: dump the database (the shipped Compose stack uses the
+# farna_control role and database)
+docker compose exec postgres pg_dump -U farna_control --clean --if-exists \
+  --no-owner --no-acl farna_control > farna-control-backup.sql
 docker compose down
 
 # install native, then restore the SQL into the fresh data dir

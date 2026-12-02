@@ -560,6 +560,29 @@ jobs:
             echo "manifest_present=false" >> "$GITHUB_ENV"
           fi
 
+      - name: Download coverage violations (best effort)
+        # Present only when the coverage job reached the changed-lines gate and
+        # wrote its artifact. Absent on any other failure, which the culprit step
+        # treats as "fall back to holding the whole batch" (FAR-2949).
+        if: always()
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_ID: ${{ github.run_id }}
+          REPO: ${{ github.repository }}
+        shell: bash
+        run: |
+          if gh run download "$RUN_ID" --repo "$REPO" --name coverage-violations --dir /tmp/coverage-violations > /dev/null 2>&1; then
+            if [ -f /tmp/coverage-violations/coverage-violations.json ]; then
+              cp /tmp/coverage-violations/coverage-violations.json /tmp/coverage-violations.json
+              echo "coverage_violations_present=true" >> "$GITHUB_ENV"
+            else
+              echo "::warning::coverage-violations artifact downloaded without its JSON file; the triage will hold the whole batch."
+              echo "coverage_violations_present=false" >> "$GITHUB_ENV"
+            fi
+          else
+            echo "coverage_violations_present=false" >> "$GITHUB_ENV"
+          fi
+
       # --- No-op path: the admitted PR's content is already on main ----------
       # A squash that produces no diff means the PR's content is ALREADY on
       # `main` (e.g. it was landed by another path). The build records it in
@@ -703,6 +726,140 @@ jobs:
             fi
           fi
 
+      # --- Coverage-only failure: hold ONLY the PR that broke the gate --------
+      # When the changed-lines coverage gate is the ONLY failing validation job,
+      # the uncovered locations are known exactly (the coverage job uploads them
+      # as `coverage-violations`). The PR that adds an uncovered line is the
+      # culprit; every other admitted PR is innocent and must keep its place in
+      # the next run. Holding the whole batch for one PR's missing test is what
+      # this step exists to stop (FAR-2949). It applies the hold label and the
+      # exact uncovered file:line list to CULPRITS only, tells the innocent PRs
+      # they are not implicated, records NO retry/halve penalty anywhere, and
+      # leaves the generic whole-batch repair to the step below when no PR can be
+      # matched (no artifact, unparsable report, or no intersection).
+      - name: Hold only PRs that broke changed-lines coverage
+        id: coverage_culprits
+        if: >-
+          always()
+          && contains(fromJSON('["failure","cancelled","timed_out"]'), needs.validate.result)
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          FAILED_JOBS: ${{ needs.validate.outputs.failed_jobs }}
+        shell: bash
+        run: |
+          echo "handled=false" >> "$GITHUB_OUTPUT"
+          if [ "${coverage_violations_present:-false}" != "true" ] || [ ! -f /tmp/coverage-violations.json ]; then
+            echo "No coverage-violations artifact; leaving the failure to the whole-batch triage."
+            exit 0
+          fi
+          if [ -z "${FAILED_JOBS:-}" ]; then
+            echo "No failing-job list; leaving the failure to the whole-batch triage."
+            exit 0
+          fi
+          COVERAGE_ONLY="true"
+          IFS=',' read -r -a FAIL_ARR <<< "$FAILED_JOBS"
+          for ENTRY in "${FAIL_ARR[@]}"; do
+            TRIMMED="$(printf '%s' "$ENTRY" | xargs)"
+            [ -z "$TRIMMED" ] && continue
+            case "$TRIMMED" in
+              coverage\ \(*\)|coverage) ;;
+              *) COVERAGE_ONLY="false"; break ;;
+            esac
+          done
+          if [ "$COVERAGE_ONLY" != "true" ]; then
+            echo "Failing job(s) are not coverage-only (${FAILED_JOBS}); leaving the failure to the whole-batch triage."
+            exit 0
+          fi
+
+          ADMITTED=""
+          if [ "${manifest_present:-false}" = "true" ] && [ -f /tmp/train_manifest.json ]; then
+            ADMITTED=$(jq -r '(.admitted // []) | map(.number) | join(" ")' /tmp/train_manifest.json 2>/dev/null || echo "")
+          fi
+          if [ -z "$ADMITTED" ] && [ -f /tmp/train_state.json ]; then
+            ADMITTED=$(jq -r '(.admitted_prs // []) | join(" ")' /tmp/train_state.json 2>/dev/null || echo "")
+          fi
+          if [ -z "$ADMITTED" ]; then
+            echo "::warning::Could not determine the admitted PRs for coverage attribution; falling back to the whole batch."
+            exit 0
+          fi
+          read -r -a ADMITTED_ARR <<< "$ADMITTED"
+
+          # Per-PR added line ranges from each PR's diff patch.
+          PR_PAYLOAD='{}'
+          for NUM in "${ADMITTED_ARR[@]}"; do
+            FILES_JSON="$(gh api --paginate --slurp "repos/$REPO/pulls/$NUM/files?per_page=100" 2>/dev/null | jq -c '[.[][] | {filename, patch}]' 2>/dev/null || echo '[]')"
+            PR_PAYLOAD=$(jq -c --arg num "$NUM" --argjson files "${FILES_JSON:-[]}" '. + {($num): $files}' <<<"$PR_PAYLOAD" 2>/dev/null || printf '%s' "$PR_PAYLOAD")
+          done
+          jq -n --argjson uncovered "$(jq -c '.uncovered // []' /tmp/coverage-violations.json 2>/dev/null || echo '[]')" \
+                --argjson prs "$PR_PAYLOAD" \
+                '{uncovered: $uncovered, prs: $prs}' > /tmp/coverage_culprit_input.json
+          RESULT="$(python3 .github/scripts/merge_train_coverage_culprits.py < /tmp/coverage_culprit_input.json 2>/dev/null || echo '')"
+          MATCHED=$(printf '%s' "$RESULT" | jq -r '.matched // false' 2>/dev/null || echo false)
+          CULPRITS=$(printf '%s' "$RESULT" | jq -r '.culprits // {} | keys[]' 2>/dev/null || true)
+          INNOCENT=$(printf '%s' "$RESULT" | jq -r '.innocent // [] | .[]' 2>/dev/null || true)
+          if [ "$MATCHED" != "true" ] || [ -z "$CULPRITS" ]; then
+            echo "No admitted PR's added lines intersect the uncovered locations; falling back to the whole-batch hold."
+            echo "- Coverage-only failure, but no admitted PR's added lines intersect the uncovered locations; falling back to the existing whole-batch hold." >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+
+          RUN_URL="${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
+          UNCOVERED_LIST=$(jq -r '.uncovered[] | "\(.file):\(.line) (\(.kind))"' /tmp/coverage-violations.json 2>/dev/null | head -50 || true)
+
+          for NUM in $CULPRITS; do
+            CULPRIT_LINES=$(printf '%s' "$RESULT" | jq -r --arg pr "$NUM" '.culprits[$pr][] | "\(.file):\(.line) (\(.kind))"' 2>/dev/null || true)
+            if gh api -X POST "repos/$REPO/issues/$NUM/labels" -f "labels[]=merge-queue-failed" > /dev/null 2>&1; then
+              echo "  PR #$NUM: labelled merge-queue-failed (coverage culprit)."
+            else
+              echo "::warning::PR #$NUM: could not apply the merge-queue-failed label (continuing)."
+            fi
+            BODY=$(printf '%s\n' \
+              "The merge train did not merge this PR: the changed-lines coverage gate failed, and this PR's diff is responsible." \
+              "" \
+              "**Uncovered location(s) this PR adds:**" \
+              "" \
+              "$CULPRIT_LINES" \
+              "" \
+              "**Train run:** ${RUN_URL}" \
+              "" \
+              "It is held for the next hour (the \`merge-queue-failed\` cool-down); add a test covering the line(s) above, remove the label, and it will be re-admitted. The other admitted PRs in this batch are not implicated and are re-admitted next run.")
+            if gh pr comment "$NUM" --body "$BODY" > /dev/null 2>&1; then
+              echo "  PR #$NUM: posted the coverage-culprit reason."
+            else
+              echo "::warning::PR #$NUM: could not post the coverage-culprit reason."
+            fi
+          done
+
+          for NUM in $INNOCENT; do
+            BODY=$(printf '%s\n' \
+              "The merge train did not merge this PR, but **this PR is not implicated**: the only failing validation job was the changed-lines coverage gate, and none of the uncovered locations fall inside a line this PR added." \
+              "" \
+              "This PR is **not held** (no \`merge-queue-failed\` label) and will be re-admitted on the next train run." \
+              "" \
+              "**Train run:** ${RUN_URL}")
+            if gh pr comment "$NUM" --body "$BODY" > /dev/null 2>&1; then
+              echo "  PR #$NUM: posted the not-implicated notice."
+            else
+              echo "::warning::PR #$NUM: could not post the not-implicated notice."
+            fi
+          done
+
+          echo "handled=true" >> "$GITHUB_OUTPUT"
+          {
+            echo "## Merge train: changed-lines coverage failure attributed to specific PR(s)"
+            echo ""
+            echo "- Failing job(s): ${FAILED_JOBS}"
+            echo "- Held (coverage culprit(s)): $(printf '%s\n' "$CULPRITS" | paste -sd, -)"
+            echo "- Not implicated, re-admitted next run: $(printf '%s\n' "${INNOCENT:-none}" | paste -sd, -)"
+            echo "- No \`merge-queue-failed\` label and no retry/halve penalty was applied to a non-culpable PR."
+            echo ""
+            echo "Uncovered locations (file:line (kind)):"
+            echo '```'
+            echo "${UNCOVERED_LIST:-none}"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
       # --- Failure path: build or validation failure -------------------------
       # A failed batch is REPAIRED, not re-selected. The failing log is parsed
       # for repo-relative paths, the admitted PRs whose changed files intersect
@@ -730,6 +887,7 @@ jobs:
           always()
           && (contains(fromJSON('["failure","cancelled","timed_out"]'), needs.build.result)
               || contains(fromJSON('["failure","cancelled","timed_out"]'), needs.validate.result))
+          && steps.coverage_culprits.outputs.handled != 'true'
         env:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}

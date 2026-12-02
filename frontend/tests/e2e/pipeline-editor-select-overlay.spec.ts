@@ -132,6 +132,50 @@ async function expectOverlayEscapesClipping(page: Page, trigger: Locator, label:
   await expect(page.locator('.p-select-overlay')).toBeHidden()
 }
 
+/**
+ * Open the edge inspector by clicking the rendered edge.
+ *
+ * FAR-2855 makes edges attach to a card's right/left handles, so two cards on
+ * the same row render a perfectly horizontal edge: its interaction path has a
+ * zero-height bounding box, which Playwright's actionability check reports as
+ * "not visible" even though the wide stroke is still a valid pointer target.
+ * Click a real point on the path's geometry instead of its bounding-box centre
+ * so the click is independent of that visibility heuristic.
+ *
+ * The canvas fit-view can still be animating node positions when the toolbar
+ * first renders, so a point sampled once can be stale by the time it is
+ * clicked and the click then lands on empty canvas. Re-sample and retry until
+ * the inspector opens rather than assuming the first derived point is final.
+ */
+async function openEdgeInspector(page: Page): Promise<Locator> {
+  const edgeInteraction = page.locator('.vue-flow__edge-interaction').first()
+  await expect(edgeInteraction).toBeAttached()
+
+  await expect
+    .poll(
+      async () => {
+        const point = await edgeInteraction.evaluate((el) => {
+          const path = el as SVGPathElement
+          const mid = path.getPointAtLength(path.getTotalLength() / 2)
+          const screen = new DOMPoint(mid.x, mid.y).matrixTransform(path.getScreenCTM()!)
+          return { x: screen.x, y: screen.y }
+        })
+        await page.mouse.click(point.x, point.y)
+        return page.getByText('Edge Properties').isVisible().catch(() => false)
+      },
+      {
+        message: 'edge inspector did not open after clicking the rendered edge',
+        timeout: 20_000,
+        intervals: [250, 500, 1000],
+      },
+    )
+    .toBe(true)
+
+  const panel = page.locator('aside').filter({ hasText: 'Edge Properties' })
+  await expect(panel).toBeVisible()
+  return panel
+}
+
 test.describe('Pipeline editor Select overlays escape their clipping ancestors (FAR-1946)', { tag: '@regression' }, () => {
   test.setTimeout(90_000)
 
@@ -177,25 +221,10 @@ test.describe('Pipeline editor Select overlays escape their clipping ancestors (
     await mockEditor(page, NODES, [EDGE])
     await openEditor(page)
 
-    // Open the edge inspector by clicking the rendered edge (its wide
-    // interaction path is the pointer target). FAR-2855 makes edges attach to
-    // a card's right/left handles, so two cards on the same row render a
-    // perfectly horizontal edge: its interaction path has a zero-height
-    // bounding box, which Playwright's actionability check reports as "not
-    // visible" even though the wide stroke is still a valid pointer target.
-    // Click a real point on the path's geometry instead of its bounding-box
-    // centre so the click is independent of that visibility heuristic.
-    const edgeInteraction = page.locator('.vue-flow__edge-interaction').first()
-    const edgePoint = await edgeInteraction.evaluate((el) => {
-      const path = el as SVGPathElement
-      const point = path.getPointAtLength(path.getTotalLength() / 2)
-      const screenPoint = new DOMPoint(point.x, point.y).matrixTransform(path.getScreenCTM()!)
-      return { x: screenPoint.x, y: screenPoint.y }
-    })
-    await page.mouse.click(edgePoint.x, edgePoint.y)
-    await expect(page.getByText('Edge Properties')).toBeVisible()
-
-    const panel = page.locator('aside').filter({ hasText: 'Edge Properties' })
+    // Open the edge inspector by clicking the rendered edge; see
+    // openEdgeInspector for why the point is derived from the path geometry and
+    // re-sampled until the inspector opens.
+    const panel = await openEdgeInspector(page)
 
     // Site 3 — edge type.
     await expectOverlayEscapesClipping(

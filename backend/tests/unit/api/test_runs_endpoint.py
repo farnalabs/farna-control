@@ -3537,6 +3537,29 @@ def test_deadline_triage_from_markers_projects_signed_markers_only() -> None:
     assert entry["delivery_done"] is False
 
 
+def test_deadline_triage_from_markers_masks_credentials_in_sandbox_log_tail() -> None:
+    """A retained tail can embed the sandbox's tokenized git URL — the pre-fix
+    leak. The triage projection masks it on the REST/MCP surface exactly as
+    ``GET /runs/{id}/logs`` does, so a tail stored by an older release (before
+    the capture seam was masked) is never served verbatim."""
+    token = "ghp_" + "a" * 40
+    markers = {
+        "k1": {
+            "deadline_triage": True,
+            "node_id": "n1",
+            "sandbox_log_tail": f"pushed with https://x-access-token:{token}@github.com/org/repo",
+        }
+    }
+
+    entries = runs_module._deadline_triage_from_markers(markers)
+
+    assert len(entries) == 1
+    tail = entries[0]["sandbox_log_tail"]
+    assert token not in tail
+    assert "https://x-access-token:" in tail
+    assert "@github.com/org/repo" in tail
+
+
 def test_deadline_triage_from_markers_prefers_payload_attempt_key() -> None:
     """FAR-2082/2083: a cancellation-triage row's storage key is NOT the attempt key.
 

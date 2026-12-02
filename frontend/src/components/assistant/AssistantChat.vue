@@ -287,6 +287,7 @@ import { useAssistantStore } from "@/composables/useAssistantStore";
 import { useAssistantStream } from "@/composables/useAssistantStream";
 import Button from '../ui/Button.vue'
 import { getAccessToken } from "@/lib/api/client";
+import { safeInternalPath } from "@/lib/safeUrl";
 import AnalyticsChart from "../analytics/AnalyticsChart.vue";
 import { MEASURES, type AnalyticsBucket, type AnalyticsMeasure } from "../../stores/analytics";
 import type { ChatMessage, ToolResult } from "@/types/assistant";
@@ -553,7 +554,10 @@ function analyticsGroupByFor(msg: ChatMessage): string {
 function analyticsDeepLinkFor(msg: ChatMessage): string | undefined {
   const result = (msg.tool_results_json as ToolResult | null)?.result
   if (!isAnalyticsToolResult(result) || !result.deep_link) return undefined
-  return result.deep_link
+  // Tool results are machine-produced and persisted, so the deep link is wire
+  // data: bind it only when it is a site-absolute path (never a javascript:/
+  // data: scheme) before it reaches :href (see lib/safeUrl.ts).
+  return safeInternalPath(result.deep_link) ?? undefined
 }
 function navigateToAnalytics(link: string | undefined): void {
   if (link) router.push(link)

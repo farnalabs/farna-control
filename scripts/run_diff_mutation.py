@@ -148,7 +148,7 @@ _DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 #: ``-`` and admits only SHAs, branch/tag names (``origin/main``), ancestor/range
 #: forms (``HEAD~3``, ``a..b``) and refspec punctuation, so a tainted value can
 #: never be read by git as an option or smuggled as a second argument (S8705).
-_GIT_REF_RE = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9._/~^@{}-]*$")
+_GIT_REF_RE = re.compile(r"^(?a:\w)(?a:[\w./~^@{}-])*$")
 
 
 class DiffParseError(ValueError):

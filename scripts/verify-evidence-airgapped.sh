@@ -180,14 +180,14 @@ PY
 # mount can still list the host's interfaces inside an unprivileged namespace
 # (FAR-2966), which made the check fail on every normal host.
 list_interfaces() {
-    local line name rendered=""
+    local file="$1" line name rendered=""
     while IFS= read -r line; do
         [[ "$line" == *:* ]] || continue
         name="${line%%:*}"
         name="${name//[[:space:]]/}"
         [[ -n "$name" ]] || continue
         rendered="${rendered}${rendered:+ }$name"
-    done < "$1"
+    done < "$file"
     printf '%s' "$rendered"
 }
 

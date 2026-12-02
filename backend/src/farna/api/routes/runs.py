@@ -531,7 +531,12 @@ def _deadline_triage_from_markers(
         if not isinstance(marker, dict) or marker.get("deadline_triage") is not True:
             continue
         raw_output = str(marker.get("raw_output") or "")
-        log_tail = str(marker.get("sandbox_log_tail") or "")
+        # Mask BEFORE truncating the bounded display slice: a credential that
+        # straddles the slice boundary would lose its prefix and escape the
+        # value patterns if truncated first. This covers tails stored by older
+        # releases (or any writer that bypassed the capture seam), so the
+        # REST/MCP triage surfaces agree with ``GET /runs/{id}/logs``.
+        log_tail = mask_secret_values_in_text(str(marker.get("sandbox_log_tail") or ""))
         payload_attempt_key = marker.get("attempt_key")
         entries.append(
             {
@@ -3100,6 +3105,16 @@ async def get_run_logs(
     ``deadline_triage`` surface, the workspace tail is available for **every**
     run, not only a deadline-killed one. Display excerpts stay bounded (6 KB
     tail); no raw payload is added.
+
+    Credential scrubbing: a retained workspace tail is agent-authored text from
+    a sandbox that runs with ``GITHUB_TOKEN`` / ``OPENCODE_API_KEY`` injected, so
+    it can embed a credential (a tokenized ``git push`` URL is the canonical
+    case). The tail is masked at capture
+    (``node_runner._read_log_tail_via_provider``), and the excerpt is ALSO
+    scrubbed here with the canonical value masker so a tail stored by an older
+    release — or by any writer that bypassed the seam — can never be served
+    verbatim. The same masker ``_mask_output_value`` applies to node output, so
+    the two read surfaces agree on what a secret looks like.
     """
     async with session.begin():
         await set_rls_org(session, principal.organisation_id)
@@ -3117,7 +3132,7 @@ async def get_run_logs(
                 provider=entry.provider,
                 provider_ref=entry.provider_ref,
                 recorded_at=entry.recorded_at.isoformat() if entry.recorded_at is not None else None,
-                excerpt=entry.excerpt,
+                excerpt=mask_secret_values_in_text(entry.excerpt),
             )
             for entry in entries
         ],

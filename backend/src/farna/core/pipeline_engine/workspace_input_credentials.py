@@ -327,6 +327,25 @@ async def assert_clone_credential_is_read_only(
 # ---------------------------------------------------------------------------
 
 
+# The heredoc terminator's fixed prefix. The per-script hex suffix is what
+# makes it unguessable; the prefix keeps the marker recognisable in a generated
+# script (and keeps the historic ``_CRED_EOF_`` shape that tests grep for).
+_CREDENTIAL_HEREDOC_PREFIX = "_CRED_EOF_"
+
+
+def _credential_heredoc_delimiter() -> str:
+    """Return an unguessable heredoc terminator for one generated script.
+
+    The setup script embeds a connector secret VERBATIM as a quoted-heredoc
+    body. A body line equal to the terminator ends the heredoc early, so every
+    line after it in the secret would be executed by the shell during
+    provisioning. Because the terminator is minted per build (random hex), a
+    value written into the credential store can never contain it, so the
+    secret stays data no matter what it holds.
+    """
+    return f"{_CREDENTIAL_HEREDOC_PREFIX}{uuid.uuid4().hex}"
+
+
 def build_provisioning_credential_scripts(  # vulture: ignore
     *,
     cred: CloneCredential | None,
@@ -346,11 +365,21 @@ def build_provisioning_credential_scripts(  # vulture: ignore
     written to a ``mktemp``-created file via a heredoc (embedded in the
     generated script text — not passed as an argument to any command), and
     git is configured to read it via ``GIT_ASKPASS``.
+
+    Injection boundary (the heredoc terminator): the secret is embedded
+    VERBATIM as the heredoc body, so the only way secret material can escape
+    that body is a line that matches the terminator exactly — it would end the
+    heredoc early and every remaining line of the credential would then run as
+    a shell command. The terminator is therefore generated FRESH for every
+    script (:func:`_credential_heredoc_delimiter`), so whoever controls the
+    secret value (an operator or the org vault) cannot know it in advance and
+    cannot carry it into the body.
     """
     if cred is None:
         return ("", "")
 
     quoted_username = shlex.quote(cred.username or "x-access-token")
+    cred_delimiter = _credential_heredoc_delimiter()
     # A unique state-file path, generated at script-build time so that the
     # setup and teardown scripts (which run in DIFFERENT processes) can share
     # the ephemeral mktemp paths without relying on shell variables that
@@ -369,9 +398,11 @@ def build_provisioning_credential_scripts(  # vulture: ignore
     quoted_state_path = shlex.quote(state_path)
 
     # The secret is embedded in the heredoc below (script text, not argv).
-    # The heredoc delimiter is quoted ('_CRED_EOF_') so the body is literal —
+    # The heredoc delimiter is quoted ('<delimiter>') so the body is literal —
     # the secret is never expanded by the shell and never appears as an
-    # argument to any command.
+    # argument to any command. The delimiter itself is per-script and
+    # unguessable so no line of the secret can terminate the heredoc (see the
+    # docstring's injection boundary).
     setup_script = (
         "#!/bin/sh\n"
         "set -e\n"
@@ -379,9 +410,9 @@ def build_provisioning_credential_scripts(  # vulture: ignore
         "_modulo_cred_file=$(mktemp /dev/shm/.modulo-cred.XXXXXX)\n"
         'chmod 600 "$_modulo_cred_file"\n'
         "# Write the secret via a quoted heredoc (never on argv).\n"
-        "cat > \"$_modulo_cred_file\" <<'_CRED_EOF_'\n"
+        f"cat > \"$_modulo_cred_file\" <<'{cred_delimiter}'\n"
         f"{cred.secret}\n"
-        "_CRED_EOF_\n"
+        f"{cred_delimiter}\n"
         "# GIT_ASKPASS helper: returns the username on the first call and\n"
         "# reads the password from the credential file on the second.  It\n"
         "# runs as a child of this shell, so the credential file path must\n"

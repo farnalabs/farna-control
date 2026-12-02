@@ -50,6 +50,16 @@ farna-control/
 - **All Node tooling** (`pnpm run lint` / `test:unit` / `vue-tsc`) runs from `frontend/` - never the repo root.
 - Reproduce the exact command and working directory CI uses when diagnosing a failure - do not add or drop flags.
 
+## Changed-lines coverage gate (before every backend PR)
+
+CI's merge train enforces 98% line and 98% branch coverage on changed production lines. Measure it locally before opening the PR - from the repo root after `uv sync --frozen` in `backend/`:
+
+```
+python3 scripts/check_changed_coverage.py
+```
+
+Full mode runs `tests/unit` with branch coverage and then the same `scripts/run_coverage_gate.py` CI uses, so exit 0 means the gate would pass. Fast iteration check: `--modules core/license --tests tests/unit/core/test_license.py` (only the selected tests run; unselected changed files are unmeasured). Never lower the gate or add `# pragma: no cover`; add tests for the reported uncovered lines or branches.
+
 ## Lessons Learned
 
 > **Scope: codebase only.** Lessons recorded here are about the product codebase

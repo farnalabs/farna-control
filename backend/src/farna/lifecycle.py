@@ -297,22 +297,28 @@ def transitions_for_action(action: str, transitions: tuple[Transition, ...] = TR
     return tuple(transition for transition in transitions if transition.action == action)
 
 
-def lifecycle_violations(statuses: tuple[Status, ...] = STATUSES, transitions: tuple[Transition, ...] = TRANSITIONS) -> list[str]:
-    """Return every structural inconsistency in the lifecycle data (empty = sound)."""
+def _duplicate_status_violations(names: list[str], known: frozenset[str]) -> list[str]:
+    """Every duplicated status name, named once in a single violation."""
+    if len(names) == len(known):
+        return []
+    duplicates = sorted(name for name in known if names.count(name) > 1)
+    return [f"duplicate status definitions: {duplicates}"]
+
+
+def _status_definition_violations(statuses: tuple[Status, ...]) -> list[str]:
+    """Every status whose class is unknown or whose description is blank."""
     violations: list[str] = []
-    names = [status.name for status in statuses]
-    known = frozenset(names)
-
-    if len(names) != len(known):
-        duplicates = sorted(name for name in known if names.count(name) > 1)
-        violations.append(f"duplicate status definitions: {duplicates}")
-
     for status in statuses:
         if status.cls not in ALL_CLASSES:
             violations.append(f"status {status.name!r} has unknown class {status.cls!r}")
         if not status.description.strip():
             violations.append(f"status {status.name!r} has no description")
+    return violations
 
+
+def _transition_definition_violations(transitions: tuple[Transition, ...], known: frozenset[str]) -> list[str]:
+    """Every transition naming an undefined status, action or description."""
+    violations: list[str] = []
     for transition in transitions:
         if transition.from_status is not None and transition.from_status not in known:
             violations.append(f"transition {transition.action!r} starts at undefined status {transition.from_status!r}")
@@ -324,35 +330,62 @@ def lifecycle_violations(statuses: tuple[Status, ...] = STATUSES, transitions: t
             violations.append(f"transition {transition.action!r} has no description")
         elif "\n" in transition.description.strip():
             violations.append(f"transition {transition.action!r} description is not one line")
+    return violations
 
-    terminal = frozenset(status.name for status in statuses if status.cls == TERMINAL)
-    non_terminal = known - terminal
-    violations.extend(f"non-terminal status {name!r} has no outgoing transition" for name in sorted(non_terminal) if not transitions_from(name, transitions))
+
+def _outgoing_transition_violations(transitions: tuple[Transition, ...], terminal: frozenset[str], non_terminal: frozenset[str]) -> list[str]:
+    """Every missing outgoing edge, or undeclared re-open of a terminal status."""
+    violations = [f"non-terminal status {name!r} has no outgoing transition" for name in sorted(non_terminal) if not transitions_from(name, transitions)]
     violations.extend(f"terminal status {name!r} has an outgoing transition that does not declare ``reopens_terminal``" for name in sorted(terminal) if any(not transition.reopens_terminal for transition in transitions_from(name, transitions)))
-    violations.extend(
+    return violations
+
+
+def _terminal_reopen_violations(transitions: tuple[Transition, ...]) -> list[str]:
+    """Every ``reopens_terminal`` edge to or from a status that may not re-open."""
+    violations = [
         f"transition {transition.action!r} declares ``reopens_terminal`` from {transition.from_status!r}; only operator-recoverable terminal statuses {sorted(RECOVERABLE_TERMINAL_STATUSES)} may be re-opened"
         for transition in transitions
         if transition.reopens_terminal and transition.from_status not in RECOVERABLE_TERMINAL_STATUSES
-    )
+    ]
     violations.extend(
         f"transition {transition.action!r} declares ``reopens_terminal`` into {transition.to_status!r}; a recovered run may only re-enter {sorted(RECOVERY_TARGET_STATUSES)}" for transition in transitions if transition.reopens_terminal and transition.to_status not in RECOVERY_TARGET_STATUSES
     )
+    return violations
 
-    # The non-terminal classes must be a pairwise-disjoint partition.
+
+def _partition_violations(statuses: tuple[Status, ...], non_terminal: frozenset[str]) -> list[str]:
+    """Every non-terminal status outside the non-terminal classes."""
     classes = {status.name: status.cls for status in statuses}
-    for name in sorted(non_terminal):
-        status_class = classes[name]
-        if status_class not in NON_TERMINAL_CLASSES:
-            violations.append(f"non-terminal status {name!r} is in class {status_class!r}, not a non-terminal class")
+    return [f"non-terminal status {name!r} is in class {classes[name]!r}, not a non-terminal class" for name in sorted(non_terminal) if classes[name] not in NON_TERMINAL_CLASSES]
 
-    # A run is never both executing and parked (the incident's double count).
+
+def _parked_overlap_violations(statuses: tuple[Status, ...]) -> list[str]:
+    """A run is never both executing and parked (the incident's double count)."""
     in_flight_or_recovering = frozenset(status.name for status in statuses if status.cls in (IN_FLIGHT, RECOVERING))
     parked = frozenset(status.name for status in statuses if status.cls == PARKED)
     overlap = in_flight_or_recovering & parked
-    if overlap:
-        violations.append(f"status(es) both executing and parked: {sorted(overlap)}")
+    if not overlap:
+        return []
+    return [f"status(es) both executing and parked: {sorted(overlap)}"]
 
-    return violations
+
+def lifecycle_violations(statuses: tuple[Status, ...] = STATUSES, transitions: tuple[Transition, ...] = TRANSITIONS) -> list[str]:
+    """Return every structural inconsistency in the lifecycle data (empty = sound)."""
+    names = [status.name for status in statuses]
+    known = frozenset(names)
+    terminal = frozenset(status.name for status in statuses if status.cls == TERMINAL)
+    non_terminal = known - terminal
+    # Order matters: the violations are reported in this sequence, and the
+    # unit test pins it.
+    return [
+        *_duplicate_status_violations(names, known),
+        *_status_definition_violations(statuses),
+        *_transition_definition_violations(transitions, known),
+        *_outgoing_transition_violations(transitions, terminal, non_terminal),
+        *_terminal_reopen_violations(transitions),
+        *_partition_violations(statuses, non_terminal),
+        *_parked_overlap_violations(statuses),
+    ]
 
 
 def derive_projections(statuses: tuple[Status, ...] = STATUSES, transitions: tuple[Transition, ...] = TRANSITIONS) -> dict[str, frozenset[str]]:
