@@ -142,10 +142,17 @@ Helm entrypoints write the key to the mounted evidence directory
 (`/var/lib/farna/evidence`, a named volume or a PVC) and export
 `FARNA_CONTROL_EVIDENCE_SIGNING_KEY_FILE` to the app. The key is reused on every
 later boot; it is never logged and never rotated automatically. On a container
-install the same publish command works from a `docker compose exec backend`
-shell: the image sets `FARNA_CONTROL_EVIDENCE_CLI_KEY_DIR` to the mounted
-evidence directory, so the CLI finds the minted key without a key variable being
-set in that shell.
+install, run the publish command from a `docker compose exec backend` shell with
+the key-file variable set explicitly to the mounted key:
+
+```bash
+docker compose exec backend sh -c \
+  'FARNA_CONTROL_EVIDENCE_SIGNING_KEY_FILE=/var/lib/farna/evidence/evidence-signing-key.pem \
+   farna-control evidence public-key'
+```
+
+The entrypoint exports that variable for the API process; setting it explicitly
+for `docker compose exec` makes the CLI resolve the same minted key.
 
 Signing **fails closed**: if no key can be resolved or minted, the export returns
 HTTP 503 and no unsigned pack is produced, and a boot that cannot mint stops
