@@ -718,6 +718,36 @@ def test_replay_webhook_event_not_accepted_returns_400(client: TestClient) -> No
     assert any(isinstance(c.args[0], TriggerEvent) and getattr(c.args[0], "validation_result", None) == "event_type_not_accepted" for c in session.add.call_args_list)
 
 
+def test_replay_webhook_binds_the_event_to_the_path_trigger(client: TestClient) -> None:
+    """The replay must be scoped to the trigger named in the path.
+
+    The route authenticates/authorises against ``{trigger_id}`` (its HMAC
+    secret for an unauthenticated replay, its pipeline's team gate for a
+    signed-in one), while ``replay_event`` loads the event's OWN trigger. The
+    engine is therefore handed the path trigger so it can refuse an event that
+    belongs to a different trigger in the same org — otherwise the run is
+    created on that other pipeline (past its team gate) with this trigger's
+    pipeline snapshot.
+    """
+    event_id = uuid.uuid4()
+    with (
+        patch("farna.api.routes.webhooks._trigger_engine.replay_event", new_callable=AsyncMock) as m,
+        patch("farna.api.routes.webhooks.set_rls_org"),
+        patch("farna.api.routes.webhooks.ensure_triggers_resumable", new_callable=AsyncMock),
+        patch("farna.api.routes.webhooks._dispatch_webhook_run", new_callable=AsyncMock),
+    ):
+        m.return_value = (_make_mock_run(), None, {})
+        resp = client.post(
+            f"/api/v1/triggers/{_TRIGGER_ID}/webhook/replay/{event_id}",
+            headers=_auth_headers("admin"),
+        )
+
+    assert resp.status_code == 202, resp.text
+    m.assert_awaited_once()
+    assert m.await_args.kwargs["trigger_id"] == _TRIGGER_ID
+    assert m.await_args.kwargs["event_id"] == event_id
+
+
 async def test_replay_busy_path_without_org_returns_none() -> None:
     """Defensive guard: without a resolved org the busy re-record has nothing to
     write against, so ``_replay_busy_path`` returns None and the route refuses

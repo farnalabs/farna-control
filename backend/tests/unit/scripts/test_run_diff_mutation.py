@@ -1025,3 +1025,34 @@ def test_the_committed_baseline_parses():
 
     assert "farna.db.rls" in baseline.kill_rate
     assert "farna.core.graph_validator" in baseline.kill_rate
+
+
+# ---------------------------------------------------------------------------
+# 10. Security: option-like refs are rejected and report paths are contained
+# ---------------------------------------------------------------------------
+def test_git_diff_rejects_an_option_like_base_revision():
+    """A base ref that looks like a git option must be refused before git runs (S8705)."""
+    with pytest.raises(RuntimeError, match="not a safe git revision name"):
+        mod._git_diff("--output=/tmp/evil", repo_root=REPO_ROOT)
+
+
+def test_git_diff_rejects_a_shell_metacharacter_base_revision():
+    """A base ref with shell metacharacters is not a revision name (S8705)."""
+    with pytest.raises(RuntimeError, match="not a safe git revision name"):
+        mod._git_diff("HEAD; rm -rf /", repo_root=REPO_ROOT)
+
+
+def test_git_diff_accepts_a_normal_revision():
+    """A plain revision name is passed through to git and returns its stdout."""
+    assert isinstance(mod._git_diff("HEAD", repo_root=REPO_ROOT), str)
+
+
+def test_run_diff_refuses_a_report_path_outside_the_permitted_roots(monkeypatch, tmp_path):
+    """A ``--json-out`` traversal is refused (fail closed), never written (S8707)."""
+    repo = _synthetic_repo(tmp_path)
+    monkeypatch.setattr(mod, "_git_diff", lambda base, *, repo_root: "")
+    escaping = tmp_path.joinpath(*([".."] * 40), "etc", "passwd")
+    lines, emit = _collect()
+
+    assert mod.run_diff(_Args(repo_root=str(repo), json_out=str(escaping)), emit=emit) == mod.EXIT_FAILED
+    assert any("FAILED CLOSED" in line for line in lines)

@@ -697,6 +697,7 @@ async def test_replay_event_pre_trigger_pass_is_detection_only() -> None:
     with patch("farna.core.trigger_engine.create_run", return_value=run_mock):
         run, te, _ = await TriggerEngine().replay_event(
             session,
+            trigger_id=event.trigger_id,
             event_id=event.id,
             org_id=_ORG,
             snapshot_id=_SNAP,

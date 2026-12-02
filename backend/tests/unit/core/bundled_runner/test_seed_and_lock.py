@@ -5,9 +5,9 @@ org-creation seeding hook (idempotent, template-valued, owned by the
 org's account).
 """
 
+import asyncio
 import uuid
-from types import SimpleNamespace
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
@@ -18,7 +18,10 @@ from farna.core.bundled_runner.profile import (
     build_bundled_runner_profile_values,
 )
 from farna.db.crud.environment_profile import validate_runner_docker_persistence
-from farna.db.seed import seed_bundled_runner_profile
+from farna.db.seed import (
+    seed_bundled_runner_profile,
+    seed_bundled_runner_profile_guarded,
+)
 
 _ORG = uuid.uuid4()
 _ACCOUNT = uuid.uuid4()
@@ -56,7 +59,11 @@ def test_lock_ignores_other_providers() -> None:
 
 def _session(existing: bool) -> MagicMock:
     session = MagicMock()
-    result = SimpleNamespace(fetchone=lambda: ("row",) if existing else None)
+    result = MagicMock()
+    # FAR-2981: the idempotency probe is an ORM ``select(...).limit(1)`` so the
+    # dialect renders the Uuid bind (a raw text bind misses on SQLite's hex
+    # storage); the mocked result therefore answers ``.first()``.
+    result.first = MagicMock(return_value=("row",) if existing else None)
     session.execute = AsyncMock(return_value=result)
     session.add = MagicMock()
     session.flush = AsyncMock()
@@ -105,3 +112,26 @@ async def test_seed_carries_current_template_values() -> None:
     assert profile.network_policy == values["network_policy"]
     assert profile.initialisation_strategy == values["initialisation_strategy"]
     assert profile.secret_refs_json == values["secret_refs_json"]
+
+
+# ---------------------------------------------------------------------------
+# Best-effort guarded seeding hook
+# ---------------------------------------------------------------------------
+
+
+async def test_guarded_seed_propagates_cancellation() -> None:
+    """A cancelled seed must stay cancelled: the guard re-raises, never logs.
+
+    ``seed_bundled_runner_profile_guarded`` swallows ordinary failures so the
+    caller's account grant survives, but ``CancelledError`` means the whole
+    operation is being torn down and must propagate rather than be absorbed.
+    """
+    session = _session(existing=False)
+    with (
+        patch(
+            "farna.db.seed.seed_bundled_runner_profile",
+            new=AsyncMock(side_effect=asyncio.CancelledError),
+        ),
+        pytest.raises(asyncio.CancelledError),
+    ):
+        await seed_bundled_runner_profile_guarded(session, _ORG, _ACCOUNT, log_key="test.seed_cancelled")

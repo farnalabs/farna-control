@@ -122,9 +122,23 @@ spec:
           volumeMounts:
             - name: tmp
               mountPath: /tmp
+            {{- if .Values.evidenceSigningKey.mint }}
+            # FAR-2911: the persisted Ed25519 evidence signing key. The backend
+            # entrypoint mints it here on first boot (shared launcher mint) and
+            # exports FARNA_CONTROL_EVIDENCE_SIGNING_KEY_FILE. Root filesystem is
+            # read-only, so this MUST be a real claim, not an emptyDir (an
+            # emptyDir gives every pod its own key and does not survive restart).
+            - name: evidence-key
+              mountPath: /var/lib/farna/evidence
+            {{- end }}
       volumes:
         - name: tmp
           emptyDir: {}
+        {{- if .Values.evidenceSigningKey.mint }}
+        - name: evidence-key
+          persistentVolumeClaim:
+            claimName: {{ .Values.evidenceSigningKey.existingClaim | default (printf "%s-evidence-key" (include "farna-control.fullname" .)) }}
+        {{- end }}
       {{- with .Values.backend.nodeSelector }}
       nodeSelector:
         {{- toYaml . | nindent 8 }}

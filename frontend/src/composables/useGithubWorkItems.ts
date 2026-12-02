@@ -49,6 +49,32 @@ function normalizeGithubKind(kind: string | null | undefined): string {
   return normalized
 }
 
+// Module-scoped (S7721): these three helpers read no reactive or closure state,
+// so they live at module scope rather than being re-created per composable call.
+function isGithubWorkItem(item: WorkItemRef): boolean {
+  return GITHUB_KINDS.includes(normalizeGithubKind(item.kind) as (typeof GITHUB_KINDS)[number])
+}
+
+function githubRefId(item: WorkItemRef): string {
+  return (item.ref || '').trim().replace(/^[^/\s]+\/[^/\s]+#/, '')
+}
+
+// Resolve an explicit `owner/repo#id` ref to its URL, or null when the ref is
+// not in that shape (or any of its three segments is malformed).
+function explicitGithubRefUrl(ref: string, kind: string): string | null {
+  const hashIndex = ref.indexOf('#')
+  if (hashIndex <= 0) return null
+  const slashIndex = ref.indexOf('/')
+  if (slashIndex <= 0 || slashIndex >= hashIndex) return null
+  const owner = ref.slice(0, slashIndex)
+  const repo = ref.slice(slashIndex + 1, hashIndex)
+  const id = ref.slice(hashIndex + 1)
+  if (!owner || !repo || !id || /\s/.test(owner) || /\s/.test(repo) || repo.includes('/')) return null
+  if (kind === 'github_pr') return `https://github.com/${owner}/${repo}/pull/${id}`
+  if (kind === 'github_issue') return `https://github.com/${owner}/${repo}/issues/${id}`
+  return `https://github.com/${owner}/${repo}`
+}
+
 /**
  * @param workItemRefs getter for the run's raw `work_item_refs` (the schema
  *   types it as `unknown[]`; it is narrowed to the local shape here, exactly as
@@ -64,10 +90,6 @@ export function useGithubWorkItems(
   const { t } = useI18n()
   const route = useRoute()
 
-  function isGithubWorkItem(item: WorkItemRef): boolean {
-    return GITHUB_KINDS.includes(normalizeGithubKind(item.kind) as (typeof GITHUB_KINDS)[number])
-  }
-
   function githubKindLabel(item: WorkItemRef): string {
     const kind = normalizeGithubKind(item.kind)
     const key =
@@ -75,26 +97,6 @@ export function useGithubWorkItems(
         ? `views.RunDetailView.work_item_kind_${kind}`
         : 'views.RunDetailView.work_item_kind_github_default'
     return t(key)
-  }
-
-  function githubRefId(item: WorkItemRef): string {
-    return (item.ref || '').trim().replace(/^[^/\s]+\/[^/\s]+#/, '')
-  }
-
-  // Resolve an explicit `owner/repo#id` ref to its URL, or null when the ref is
-  // not in that shape (or any of its three segments is malformed).
-  function explicitGithubRefUrl(ref: string, kind: string): string | null {
-    const hashIndex = ref.indexOf('#')
-    if (hashIndex <= 0) return null
-    const slashIndex = ref.indexOf('/')
-    if (slashIndex <= 0 || slashIndex >= hashIndex) return null
-    const owner = ref.slice(0, slashIndex)
-    const repo = ref.slice(slashIndex + 1, hashIndex)
-    const id = ref.slice(hashIndex + 1)
-    if (!owner || !repo || !id || /\s/.test(owner) || /\s/.test(repo) || repo.includes('/')) return null
-    if (kind === 'github_pr') return `https://github.com/${owner}/${repo}/pull/${id}`
-    if (kind === 'github_issue') return `https://github.com/${owner}/${repo}/issues/${id}`
-    return `https://github.com/${owner}/${repo}`
   }
 
   // Resolve a PR URL from the run payload's pull_request context when the ref

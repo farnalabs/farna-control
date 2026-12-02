@@ -3,6 +3,7 @@
 import asyncio
 import json
 import uuid
+from collections.abc import Generator
 from dataclasses import dataclass, field
 from typing import Any, Self
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -18,10 +19,13 @@ from farna.connectors.base import (
     ConnectorType,
     HealthResult,
 )
+from farna.core.air_gap import AIR_GAP_MODE_KEY
 from farna.core.connector_hub import (
+    AirGapConnectorRefusedError,
     ConnectorHub,
     ConnectorNotFoundError,
 )
+from farna.core.runtime_config.store import RuntimeConfigStore, get_runtime_config_store
 from farna.core.secrets_backend import create_secrets_backend
 
 from .secrets_helpers import SHARED_FERNET_KEY as _KEY
@@ -44,6 +48,7 @@ class _FakeCI:
     credentials_ciphertext: bytes = field(default_factory=lambda: encrypt_credentials({}))
     visibility: str = "org"
     allowed_operations: list[str] | None = None
+    name: str = "test-connector"
 
 
 # ---------------------------------------------------------------------------
@@ -1164,3 +1169,131 @@ async def test_aexit_awaits_async_connector_close_and_isolates_failures():
     assert bad.closed == 1
     assert ok_last.closed == 1  # a failing close must not abort the rest
     shared_redis.aclose.assert_awaited_once()
+
+
+# ---------------------------------------------------------------------------
+# FAR-2978: air-gap execution-time refusal of retained connector instances
+# ---------------------------------------------------------------------------
+
+
+@pytest.fixture
+def enable_air_gap() -> Generator[None, None, None]:
+    """Turn air-gap mode ON for one test, then restore the default."""
+    RuntimeConfigStore.reset()
+    get_runtime_config_store().set_override(AIR_GAP_MODE_KEY, "true")
+    yield
+    RuntimeConfigStore.reset()
+
+
+@pytest.fixture
+def disable_air_gap() -> Generator[None, None, None]:
+    """Guarantee air-gap mode is OFF for one test (the default)."""
+    RuntimeConfigStore.reset()
+    yield
+    RuntimeConfigStore.reset()
+
+
+async def _initialise_single(ci: _FakeCI, creds: dict[str, Any]) -> ConnectorHub:
+    """Initialise a hub holding exactly one connector instance."""
+    backend = create_secrets_backend(fernet_key=_KEY, backend_name="fernet")
+    with patch.object(backend, "get_secret", return_value=json.dumps(creds)):
+        hub = ConnectorHub(secrets_backend=backend)
+        await hub.initialise([ci])
+    return hub
+
+
+async def test_get_refuses_air_gap_incompatible_connector_when_mode_on(enable_air_gap):
+    """A retained cloud connector is refused at use, not silently returned."""
+    ci = _FakeCI(
+        id=uuid.uuid4(),
+        connector_type_id="github",
+        name="prod-github",
+        credentials_ciphertext=encrypt_credentials({"token": "ghp_test"}),
+    )
+    hub = await _initialise_single(ci, {"token": "ghp_test"})
+
+    # The record is retained and stays visible while its use is blocked.
+    assert ci.id in hub.connector_ids
+    with pytest.raises(AirGapConnectorRefusedError) as exc_info:
+        hub.get(ci.id)
+
+    err = exc_info.value
+    assert err.connector_name == "prod-github"
+    assert err.connector_type == "github"
+    assert "prod-github" in str(err)
+    assert "github" in str(err)
+    assert "air-gap mode" in str(err)
+    # The refusal must not masquerade as "not found" (the record exists).
+    assert not isinstance(err, ConnectorNotFoundError)
+
+
+async def test_get_returns_incompatible_connector_when_mode_off(disable_air_gap):
+    """OFF mode is unchanged: the same retained connector resolves normally."""
+    ci = _FakeCI(
+        id=uuid.uuid4(),
+        connector_type_id="github",
+        credentials_ciphertext=encrypt_credentials({"token": "ghp_test"}),
+    )
+    hub = await _initialise_single(ci, {"token": "ghp_test"})
+
+    assert hub.get(ci.id).connector_type == ConnectorType.GITHUB
+
+
+async def test_get_returns_capable_connector_when_mode_on(enable_air_gap, tmp_path):
+    """An in-perimeter connector type is still usable while the mode is ON."""
+    ci = _FakeCI(
+        id=uuid.uuid4(),
+        connector_type_id="filesystem",
+        config_json={"base_path": str(tmp_path)},
+        credentials_ciphertext=encrypt_credentials({}),
+    )
+    hub = await _initialise_single(ci, {})
+
+    assert hub.get(ci.id).connector_type == ConnectorType.FILESYSTEM
+
+
+@pytest.mark.parametrize(
+    ("connector_type_id", "should_be_allowed"),
+    [
+        # Both are ``ConnectorType.CI_RUNNER``. Only the INSTANCE type id can
+        # tell the self-hosted GitLab target from the cloud GitHub Actions one,
+        # so this pins the refusal decision to that id rather than the enum.
+        ("gitlab_ci", True),
+        ("github_actions_ci", False),
+    ],
+)
+async def test_get_air_gap_decision_distinguishes_ci_runner_types(enable_air_gap, connector_type_id, should_be_allowed):
+    ci = _FakeCI(
+        id=uuid.uuid4(),
+        connector_type_id=connector_type_id,
+        config_json={"base_url": "https://gitlab.example.com/api/v4"} if connector_type_id == "gitlab_ci" else {},
+        credentials_ciphertext=encrypt_credentials({"token": "ci_token"}),
+    )
+    hub = await _initialise_single(ci, {"token": "ci_token"})
+
+    if should_be_allowed:
+        connector = hub.get(ci.id)
+        assert connector.connector_type == ConnectorType.CI_RUNNER
+    else:
+        with pytest.raises(AirGapConnectorRefusedError):
+            hub.get(ci.id)
+
+
+async def test_get_air_gap_falls_back_to_the_wrapped_connector_type(enable_air_gap, tmp_path):
+    """With no instance type id recorded, the wrapped connector's enum decides.
+
+    The instance-type map is the precise source, but a hub can hold a connector
+    whose id is absent from it (for example one registered before the map was
+    populated). The fallback must still apply the policy rather than treating a
+    missing id as unknown and refusing a perfectly in-perimeter connector.
+    """
+    ci = _FakeCI(
+        id=uuid.uuid4(),
+        connector_type_id="filesystem",
+        config_json={"base_path": str(tmp_path)},
+        credentials_ciphertext=encrypt_credentials({}),
+    )
+    hub = await _initialise_single(ci, {})
+    del hub._connector_types[ci.id]
+
+    assert hub.get(ci.id).connector_type == ConnectorType.FILESYSTEM

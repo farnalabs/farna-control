@@ -17,12 +17,14 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
-from farna.core.model_backend_hub import BackendDecryptError
+from farna.core.air_gap import AIR_GAP_MODE_KEY
+from farna.core.model_backend_hub import AirGapModelBackendRefusedError, BackendDecryptError
 from farna.core.runner_bindings import (
     AgentBindingResolutionError,
     LocalProviderBindingsRefusedError,
     resolve_agent_bindings,
 )
+from farna.core.runtime_config.store import RuntimeConfigStore, get_runtime_config_store
 
 
 def _binding(model_backend_id: uuid.UUID, target_env_var: str, source_field: str) -> SimpleNamespace:
@@ -353,3 +355,56 @@ async def test_resolve_missing_backend_raises_typed_resolution_error() -> None:
         with pytest.raises(AgentBindingResolutionError) as exc_info:
             await resolve_agent_bindings(session_factory=session_factory, org_id=org_id, agent_id=agent_id)
     assert "no longer visible to the organisation" in str(exc_info.value)
+
+
+@pytest.mark.asyncio
+async def test_resolve_air_gap_refuses_cloud_bound_agent_when_mode_on() -> None:
+    """FAR-2978: an agent bound to a cloud backend is refused at provision time.
+
+    The real ModelBackendHub guards ``creds_for`` — the exact entry point this
+    resolver uses to inject the decrypted key into the sandbox env — so a
+    retained cloud backend's credential can never be provisioned while air-gap
+    mode is ON. The typed refusal must escape (NOT be wrapped as the retryable
+    ``AgentBindingResolutionError``) so the executor classifies it as the
+    deterministic ``model.air_gap_refused``.
+    """
+    RuntimeConfigStore.reset()
+    get_runtime_config_store().set_override(AIR_GAP_MODE_KEY, "true")
+    try:
+        org_id = uuid.uuid4()
+        agent_id = uuid.uuid4()
+        binding = _binding(uuid.uuid4(), "OPENCODE_API_KEY", "api_key")
+        backend = SimpleNamespace(
+            id=binding.model_backend_id,
+            name="cloud-openai",
+            organisation_id=org_id,
+            provider="openai",
+            model_id="gpt-4",
+            default_params=None,
+            credentials_ciphertext=None,
+        )
+        agent = SimpleNamespace(name="agent-x")
+        session_factory, _ = _make_session(
+            [
+                _make_result(rows=[binding]),
+                _make_result(rows=[backend]),
+                _make_result(scalar=agent),
+            ]
+        )
+        secrets_backend = MagicMock()
+        secrets_backend.get_secret = AsyncMock(return_value='{"api_key": "sk-cloud"}')
+        with (
+            patch("farna.db.rls.set_rls_org"),
+            patch("farna.db.rls.set_rls_execution_context"),
+            patch("farna.settings.get_settings") as get_settings,
+            patch("farna.core.secrets_backend.create_secrets_backend", return_value=secrets_backend),
+        ):
+            get_settings.return_value = SimpleNamespace(fernet_key="AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=")
+            with pytest.raises(AirGapModelBackendRefusedError) as exc_info:
+                await resolve_agent_bindings(session_factory=session_factory, org_id=org_id, agent_id=agent_id)
+
+        assert exc_info.value.provider == "openai"
+        assert exc_info.value.backend_name == "cloud-openai"
+        assert "cloud-openai" in str(exc_info.value)
+    finally:
+        RuntimeConfigStore.reset()

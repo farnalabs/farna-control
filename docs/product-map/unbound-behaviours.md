@@ -10,7 +10,7 @@ the stale-entry check until the entry is removed from the baseline.
 A behaviour whose intended test genuinely does not exist is a real coverage gap, not a
 paperwork gap. Write the test and bind it; do not delete the behaviour.
 
-Bound today: 591 of 931 ticked behaviours (204 node, 145 feature, 242 module strength).
+Bound today: 600 of 932 ticked behaviours (213 node, 145 feature, 242 module strength).
 Weak bindings (module-only): 242. This count is ratcheted shrink-only in the baseline.
 
 ## docs/product-map/admin/org.md
@@ -625,27 +625,6 @@ Derived status: `partial`
 - `license-18` - Both license scopes are durable and the precedence order is explicit
   - why: behaviour text names no test; only code paths (or nothing) are cited
 
-## docs/product-map/monitor/costs.md
-
-Derived status: `partial`
-
-- `costs-02` - The `/admin/costs` "Per-Team Cost Breakdown" card is supported and reads the
-  - why: behaviour text cites a test artefact that does not resolve to a proving test
-- `costs-03` - The four Costs pages are navigable from each other by CLICKING the page tabs
-  - why: behaviour text cites a test artefact that does not resolve to a proving test
-- `costs-04` - `GET/PUT /limits/org` and `PUT /limits/teams/{id}` read and set daily spend
-  - why: behaviour text names no test; only code paths (or nothing) are cited
-- `costs-05` - `GET/PUT /controls` read/update the full cost-controls payload: budget,
-  - why: behaviour text names no test; only code paths (or nothing) are cited
-- `costs-06` - `GET/PUT /ceiling` expose the dedicated FAR-391 hard-ceiling surface with
-  - why: behaviour text names no test; only code paths (or nothing) are cited
-- `costs-12` - `GET /export?period=this_month|last_month|7d|30d|90d&group_by=team|pipeline|model`
-  - why: behaviour text names no test; only code paths (or nothing) are cited
-- `costs-13` - Scheduled cost reports: `POST/GET/DELETE /reports` manage org-owned
-  - why: behaviour text names no test; only code paths (or nothing) are cited
-- `costs-16` - The verification canary (`cost_controller/probe.py`, spec §4.7) and system
-  - why: behaviour text names no test; only code paths (or nothing) are cited
-
 ## docs/product-map/monitor/evidence.md
 
 Derived status: `partial`
@@ -931,7 +910,7 @@ Every clean binding is one of three strengths:
 - `feature` - a registered BDD feature file whose scenarios execute; scenario-level proof.
 - `module` - the test module as a whole; the weak form, tolerated while backfilling.
 
-Node: 204  Feature: 145  Module (weak): 242
+Node: 213  Feature: 145  Module (weak): 242
 
 ### Weak (module-only) bindings
 

@@ -1183,11 +1183,9 @@ jobs:
             echo "::warning::the filtered schema was not written (an earlier step failed); skipping conformance evidence."
             exit 0
           fi
-          if ! command -v schemathesis >/dev/null 2>&1; then
-            if ! uv tool install --no-build "schemathesis==4.25.2"; then
-              echo "::warning::could not install schemathesis for the non-blocking conformance evidence pass; skipping it."
-              exit 0
-            fi
+          if ! command -v schemathesis >/dev/null 2>&1 && ! uv tool install --no-build "schemathesis==4.25.2"; then
+            echo "::warning::could not install schemathesis for the non-blocking conformance evidence pass; skipping it."
+            exit 0
           fi
           auth_args=()
           if [ "$RC_FUZZ_PASS" = "authenticated" ]; then

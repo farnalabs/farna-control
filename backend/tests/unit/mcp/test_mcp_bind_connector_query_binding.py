@@ -28,6 +28,7 @@ from farna.api.mcp_server import (
     _validate_binding_arguments,
     bind_connector_to_node,
 )
+from farna.api.mcp_tools.pipelines import _ConnectorScope
 
 _ORG_ID = uuid.UUID("00000000-0000-0000-0000-000000000001")
 _CONNECTOR_ID = "11111111-1111-1111-1111-111111111111"
@@ -168,9 +169,7 @@ def test_a_query_outside_the_allowlist_is_refused() -> None:
         _CONNECTOR_ID,
         operation="query",
         resource="pr_files",
-        connector_visibility="org",
-        connector_allowed_operations=["write"],
-        connector_type_id="github",
+        connector=_ConnectorScope(visibility="org", allowed_operations=["write"], type_id="github"),
     )
 
     assert error is not None
@@ -192,9 +191,7 @@ def test_a_query_inside_the_allowlist_is_accepted() -> None:
         _CONNECTOR_ID,
         operation="query",
         resource="pr_files",
-        connector_visibility="org",
-        connector_allowed_operations=["read"],
-        connector_type_id="github",
+        connector=_ConnectorScope(visibility="org", allowed_operations=["read"], type_id="github"),
     )
 
     assert error is None
@@ -214,9 +211,7 @@ def test_a_write_outside_the_allowlist_is_refused() -> None:
         _CONNECTOR_ID,
         operation="write",
         resource="issue",
-        connector_visibility="org",
-        connector_allowed_operations=["read"],
-        connector_type_id="github",
+        connector=_ConnectorScope(visibility="org", allowed_operations=["read"], type_id="github"),
     )
 
     assert error is not None
@@ -235,9 +230,7 @@ def test_an_unrestricted_allowlist_accepts_every_verb() -> None:
         _CONNECTOR_ID,
         operation="query",
         resource="pr_files",
-        connector_visibility="org",
-        connector_allowed_operations=[],
-        connector_type_id="github",
+        connector=_ConnectorScope(visibility="org", allowed_operations=[], type_id="github"),
     )
 
     assert error is None

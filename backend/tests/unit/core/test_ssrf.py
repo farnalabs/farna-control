@@ -410,6 +410,89 @@ def test_validate_outbound_url_syntax_rejects_noncanonical_encodings() -> None:
         ssrf.validate_outbound_url_syntax("ftp://example.com/")
 
 
+# --- IDNA: validate the host the HTTP client will actually connect to -------
+#
+# ``urlparse`` hands back the raw Unicode host, while httpx maps a non-ASCII
+# host through IDNA *before* it dials. The ideographic/fullwidth dot and
+# fullwidth-digit equivalents of an IPv4 literal are therefore an ordinary DNS
+# name to ``urlparse``/``getaddrinfo`` but the *literal* address to the client:
+# a validate-then-connect caller cleared against whatever that name resolves to
+# would connect to loopback. The guard must canonicalise the host to the same
+# ASCII form the client uses, so validation, the pin-map key and the connect
+# host are one and the same.
+
+_IDNA_LOOPBACK_URLS = [
+    "http://127\u30020\u30020\u30021/",  # ideographic full stops (U+3002)
+    "http://127\uff0e0\uff0e0\uff0e1/",  # fullwidth full stops (U+FF0E)
+]
+
+_IDNA_NUMERIC_ONLY_URL = "http://\uff11\uff12\uff17.0.0.1/"  # fullwidth digits (U+FF11..)
+
+_IDN_PUBLIC_URL = "https://m\u00fcnchen.example/v1"  # -> xn--mnchen-3ya.example
+
+
+@pytest.mark.parametrize("url", _IDNA_LOOPBACK_URLS)
+def test_httpx_treats_idn_host_as_the_loopback_literal(url: str) -> None:
+    """Pins the client-side half of the divergence.
+
+    Whatever the guard concludes about this URL, the request httpx sends is
+    aimed at ``127.0.0.1`` - not at a hostname it would resolve.
+    """
+    assert httpx.Request("GET", url).url.raw_host == b"127.0.0.1"
+
+
+@pytest.mark.parametrize("url", [*_IDNA_LOOPBACK_URLS, _IDNA_NUMERIC_ONLY_URL])
+def test_validate_outbound_url_blocks_all_numeric_idn_hosts(url: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Every all-numeric Unicode host is refused without a DNS round-trip."""
+    monkeypatch.setattr(ssrf, "_resolve_all_sync", lambda host: ["93.184.216.34"])
+    with pytest.raises(ValueError, match=r"private/internal|IP literal|IDNA"):
+        ssrf.validate_outbound_url(url)
+
+
+@pytest.mark.parametrize("url", [*_IDNA_LOOPBACK_URLS, _IDN_PUBLIC_URL])
+def test_parsed_host_matches_the_host_httpx_connects_to(url: str) -> None:
+    """The validated host is exactly the host the pinned client dials.
+
+    httpx hands httpcore ``URL.raw_host`` (IDNA-encoded bytes) and httpcore
+    decodes it for ``connect_tcp``, so that ASCII form - not httpx's
+    Unicode-decoded ``.host`` - is what reaches the pin map. The validated
+    host must equal it or the guard validates one destination while the client
+    dials another (and a legitimate IDN host is refused as unpinned).
+    """
+    connect_host = httpx.Request("GET", url).url.raw_host.decode("ascii")
+    assert ssrf._parse_url_target(url).host == connect_host
+
+
+def test_idn_host_is_canonicalised_to_punycode() -> None:
+    """A legitimate IDN host is validated in — and pinned by — its punycode form."""
+    assert ssrf._parse_url_target(_IDN_PUBLIC_URL).host == "xn--mnchen-3ya.example"
+
+
+# IDNA-2008 (httpx/httpcore) and the stdlib's legacy IDNA-2003 codec
+# (``str.encode("idna")``) disagree on valid hosts. ``faß.example`` and a
+# trailing-sigma label are the canonical examples: 2003 maps them to
+# ``fass.example`` / ``xn--4xa.example``, while 2008 (what the client dials)
+# keeps them as ``xn--fa-hia.example`` / ``xn--3xa.example``. Validating with
+# the legacy codec therefore pins a host the client never dials: the pin-map
+# lookup fails closed as unpinned, and for a host whose two spellings resolve
+# differently the validated destination is not the connected one.
+_IDNA_CODEC_DIVERGENCE_HOSTS = [
+    ("fa\u00df.example", "xn--fa-hia.example"),  # sharp s; IDNA-2003 -> fass.example
+    ("\u03c2.example", "xn--3xa.example"),  # final sigma; IDNA-2003 -> xn--4xa.example
+]
+
+
+@pytest.mark.parametrize(("host", "expected"), _IDNA_CODEC_DIVERGENCE_HOSTS)
+def test_idn_uses_the_client_codec_not_the_legacy_2003_codec(host: str, expected: str) -> None:
+    """The validated host uses the client's IDNA-2008 spelling, not IDNA-2003."""
+    connect_host = httpx.Request("GET", f"http://{host}/").url.raw_host.decode("ascii")
+    assert connect_host == expected
+    assert ssrf._parse_url_target(f"http://{host}/").host == expected
+    # A regression to the stdlib's IDNA-2003 codec spells these hosts
+    # differently from the client, which is exactly the bug this pins.
+    assert host.encode("idna").decode("ascii") != expected
+
+
 def test_validate_outbound_url_rejects_userinfo() -> None:
     with pytest.raises(ValueError, match="userinfo"):
         ssrf.validate_outbound_url("http://user:pw@example.com/")
