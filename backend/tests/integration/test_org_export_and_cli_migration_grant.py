@@ -231,7 +231,7 @@ async def _rls_login_engine(db_engine: AsyncEngine, migrated_db_url: str) -> Asy
     Production is unaffected: ``farna_control_app`` IS the engine URL user, so
     the snapshot connection runs as the app role there.
     """
-    role = "modulo_export_grant_login"
+    role = "farna_control_export_grant_login"
     password = "export-grant-pw"
     async with db_engine.begin() as conn:
         await conn.execute(text(f'DROP ROLE IF EXISTS "{role}"'))
