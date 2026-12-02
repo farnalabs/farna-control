@@ -8,6 +8,7 @@ mocked so the tests are fast and offline.
 
 from __future__ import annotations
 
+import json
 import os
 import posixpath
 import shutil
@@ -3438,3 +3439,56 @@ def test_no_js_report_flag_and_js_changed_lines_fails_closed(tmp_path, capsys):
     assert rc == 1
     assert "JavaScript" in out
     assert "missing coverage report" in out.lower()
+
+
+def test_violations_out_writes_uncovered_locations_artifact(tmp_path):
+    """``--violations-out`` writes line and branch misses in the compact shape.
+
+    Statement misses come from the diff-cover JSON; the partially-covered branch
+    line comes from the raw report the gate already parses (diff-cover as invoked
+    here does not surface branch misses in its own violation list). The artifact
+    is the merge train's input for holding only the culprit PR (FAR-2949), and
+    writing it must not change the gate's verdict.
+    """
+    py_report = tmp_path / "coverage.xml"
+    py_report.write_text('<coverage><packages><package><classes><class filename="src/farna/x.py"><lines><line number="4" hits="1"/><line number="8" hits="1" branch="true" condition-coverage="50% (1/2)"/><line number="10" hits="0"/></lines></class></classes></package></packages></coverage>')
+    out = tmp_path / "coverage-violations.json"
+    diff_cover_json = {
+        "src_stats": {
+            "backend/src/farna/x.py": {
+                "percent_covered": 66.7,
+                "covered_lines": [4, 8],
+                "violation_lines": [10],
+                "violations": [[10, None]],
+            }
+        }
+    }
+
+    def fake_changed(_compare_branch: str, language: str) -> dict[str, int]:
+        return {"backend/src/farna/x.py": 12} if language == "Python" else {}
+
+    with (
+        patch.object(mod, "_get_changed_production_files", side_effect=fake_changed),
+        patch.object(mod, "_get_diff_cover_json", return_value=diff_cover_json),
+        patch.object(mod, "_run_diff_cover", return_value=(0, "")),
+        patch.object(mod, "_compute_branch_coverage_from_raw", return_value=(0, 0, 0)),
+        patch.object(mod, "_check_project_floors", return_value=False),
+    ):
+        mod.main(
+            [
+                "--compare-branch",
+                "origin/main",
+                "--python-report",
+                str(py_report),
+                "--js-report",
+                str(tmp_path / "missing" / "lcov.info"),
+                "--allow-missing-js-report",
+                "--violations-out",
+                str(out),
+            ]
+        )
+
+    payload = json.loads(out.read_text())
+    assert {"file": "backend/src/farna/x.py", "line": 10, "kind": "line"} in payload["uncovered"]
+    assert {"file": "backend/src/farna/x.py", "line": 8, "kind": "branch"} in payload["uncovered"]
+    assert payload["languages"] == {"Python": 2}
