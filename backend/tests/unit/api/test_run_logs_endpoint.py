@@ -271,6 +271,38 @@ def test_logs_returns_provenance_typed_entries(client: TestClient, mock_session:
     assert classes == {PROVENANCE_OBSERVED, PROVENANCE_ATTESTED}
 
 
+_TAIL_SENTINEL = "ghp_" + "Q" * 36
+
+
+def test_logs_masks_credentials_in_a_retained_tail(client: TestClient, mock_session: AsyncMock) -> None:
+    """A credential embedded in a stored workspace tail is masked in the response.
+
+    The retained tail is agent-authored text captured from a sandbox that runs
+    with ``GITHUB_TOKEN`` injected; a tokenized ``git push`` URL is the
+    documented real-world source. ``GET /runs/{id}/nodes/{node_id}/output``
+    already masks node output — the run-logs projection must agree, including
+    for a tail stored by an older release (before capture-time masking).
+    """
+    mock_session.execute = AsyncMock(return_value=_audit_result([]))
+    leaky_tail = f"To https://x-access-token:{_TAIL_SENTINEL}@github.com/o/r.git\nremote: Permission denied\n"
+    telemetry = {_NODE_ID: {"status": "failed", "sandbox_log_tail": leaky_tail, "provider": "e2b"}}
+    with (
+        patch("farna.api.routes.runs.get_run", new_callable=AsyncMock) as mock_get_run,
+        patch("farna.api.routes.runs.read_run_markers", new_callable=AsyncMock) as mock_markers,
+        patch("farna.api.routes.runs.read_run_telemetry", new_callable=AsyncMock) as mock_telemetry,
+    ):
+        mock_get_run.return_value = MagicMock()
+        mock_markers.return_value = {}
+        mock_telemetry.return_value = telemetry
+        response = client.get(f"/api/v1/runs/{_RUN_ID}/logs")
+
+    assert response.status_code == 200
+    assert _TAIL_SENTINEL not in response.text
+    excerpts = [entry["excerpt"] for entry in response.json()["entries"]]
+    assert excerpts
+    assert "remote: Permission denied" in excerpts[0]
+
+
 def test_logs_audit_query_carries_org_predicate(client: TestClient, mock_session: AsyncMock) -> None:
     """The audit-event select is pinned to the caller's organisation_id."""
     mock_session.execute = AsyncMock(return_value=_audit_result([]))

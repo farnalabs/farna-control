@@ -78,7 +78,7 @@ from farna.core.runtime_provider import (
     ProviderCapabilityUnsupportedError,
     WorkspaceMetrics,
 )
-from farna.core.secret_patterns import AWS_ACCESS_KEY_PATTERN, GITHUB_PAT_PATTERN
+from farna.core.secret_patterns import AWS_ACCESS_KEY_PATTERN, GITHUB_PAT_PATTERN, mask_secret_values_in_text
 
 if TYPE_CHECKING:
     from farna.core.artifacts.streaming import StreamingArtifactWriter
@@ -1454,6 +1454,18 @@ async def _read_log_tail_via_provider(
     NEVER closed here; when the seam builds one, it closes it in the
     ``finally`` below so a probe can never leak a client. The legacy E2B
     arm ignores it entirely (unchanged).
+
+    Credential scrubbing: the returned tail is a LIVE WORKSPACE LOG — the
+    sandbox runs with ``GITHUB_TOKEN`` (a PAT) and ``OPENCODE_API_KEY``
+    injected, and agent ``git push``/``clone``/``gh`` output routinely embeds
+    tokenized URLs (``https://x-access-token:<PAT>@github.com/...``). Every
+    consumer persists this value (``sandbox_log_tail`` on the node telemetry /
+    retention markers, and inside the no-output error message), so it is
+    masked HERE at the single capture seam with the canonical value masker —
+    the same guarantee the cancel path already applies downstream. Masking at
+    the seam means no caller can forget it; redacting a clean tail (or an
+    already-redacted one) is a no-op, so the existing cancel-path scrub is
+    idempotent.
     """
     if not isinstance(sandbox_id, str) or not sandbox_id:
         return ""
@@ -1469,7 +1481,7 @@ async def _read_log_tail_via_provider(
         finally:
             if borrowed_provider is None:
                 await _close_seam_provider(profile_provider)
-        return bytes(profile_raw).decode("utf-8", errors="replace")
+        return mask_secret_values_in_text(bytes(profile_raw).decode("utf-8", errors="replace"))
     from farna.core.runtime_config.key_bridge import get_e2b_api_key
 
     api_key = get_e2b_api_key() or os.environ.get("E2B_API_KEY")
@@ -1480,7 +1492,7 @@ async def _read_log_tail_via_provider(
         if provider is None:
             return ""
         raw = await provider.read_log_tail(sandbox_id, max_bytes=max_bytes)
-        return raw.decode("utf-8", errors="replace")
+        return mask_secret_values_in_text(raw.decode("utf-8", errors="replace"))
     except Exception:
         return ""
 
