@@ -12,7 +12,7 @@ async function loginForMcp(page: Page, env: TestEnv) {
   await loginAsAdmin(page, env)
   if (env.name === 'local') {
     await page.evaluate((token) => {
-      localStorage.setItem('modulo_access_token', token)
+      localStorage.setItem('farna_access_token', token)
     }, systemAdminJwt())
   }
 }

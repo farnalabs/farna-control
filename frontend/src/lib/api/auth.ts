@@ -2,7 +2,7 @@ import { getAutoLoginConfig } from '../../config/runtime'
 import { clearFlagCache } from '../../config/flagCache'
 import { randomId } from '../randomId'
 
-const TOKEN_KEY = 'modulo_access_token'
+const TOKEN_KEY = 'farna_access_token'
 // FAR-1197: the refresh token is no longer persisted in localStorage. It rides
 // the httpOnly, Secure, SameSite=strict `modulo_refresh` cookie set by the
 // backend, so script-visible storage can never hold a long-lived token again.

@@ -904,7 +904,7 @@ export async function loginAsAdmin(page: Page, env: TestEnv) {
   await setupLocalMockApi(page)
   await page.goto('/login')
   await page.evaluate(([token, refresh]) => {
-    localStorage.setItem('modulo_access_token', token)
+    localStorage.setItem('farna_access_token', token)
     localStorage.setItem('modulo_refresh_token', refresh)
   }, [MOCK_ACCESS_TOKEN, MOCK_REFRESH_TOKEN])
 }
@@ -953,7 +953,7 @@ export async function loginForSystemRoute(page: Page, env: TestEnv): Promise<boo
   await loginAsAdmin(page, env)
   if (env.name !== 'local') return false
   await page.evaluate((token) => {
-    localStorage.setItem('modulo_access_token', token)
+    localStorage.setItem('farna_access_token', token)
   }, systemAdminJwt())
   return true
 }

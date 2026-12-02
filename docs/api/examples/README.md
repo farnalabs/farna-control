@@ -21,7 +21,7 @@ check: the `XSRF-TOKEN` cookie must be echoed in an `X-CSRF-Token` header,
 or the request fails with 403 (`csrf_enabled`, default on). Every
 authenticated call carries `Authorization: Bearer <access_token>`.
 
-Login and refresh both set fresh `modulo_session`, `modulo_refresh`, and
+Login and refresh both set fresh `farna_session`, `modulo_refresh`, and
 `XSRF-TOKEN` cookies on the response, so a client with a cookie jar needs no
 extra step beyond echoing the current `XSRF-TOKEN`. The Python examples use
 the `httpx` cookie jar; the curl examples use `-c`/`-b` with a jar file; the

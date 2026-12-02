@@ -14,7 +14,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 // FAR-1197 legacy scrub key — the module wipes any pre-upgrade refresh token
 // from script-visible storage on first load.
 const LEGACY_REFRESH_TOKEN_KEY = 'modulo_refresh_token'
-const TOKEN_KEY = 'modulo_access_token'
+const TOKEN_KEY = 'farna_access_token'
 
 class MockBroadcastChannel {
   static channels: MockBroadcastChannel[] = []

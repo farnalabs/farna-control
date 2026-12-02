@@ -25,7 +25,7 @@ class GhRecorder:
         if argv[1] == "list":
             return json.dumps(self.listed)
         if argv[1] == "create":
-            return "https://github.com/farnalabs/modulo/issues/7\n"
+            return "https://github.com/farnalabs/farna-control/issues/7\n"
         return ""
 
     def verbs(self) -> list[str]:
@@ -35,7 +35,7 @@ class GhRecorder:
 def test_upsert_issue_creates_when_nothing_matches() -> None:
     gh = GhRecorder()
 
-    outcome = explorer_main.upsert_issue(repo="farnalabs/modulo", prefix="[nightly-explorer]", title="t", body="b", run_gh=gh)
+    outcome = explorer_main.upsert_issue(repo="farnalabs/farna-control", prefix="[nightly-explorer]", title="t", body="b", run_gh=gh)
 
     assert outcome.startswith("created ")
     assert gh.verbs() == ["list", "create"]
@@ -46,7 +46,7 @@ def test_upsert_issue_creates_when_nothing_matches() -> None:
 def test_upsert_issue_reuses_one_match_with_a_comment_and_title_edit() -> None:
     gh = GhRecorder([{"number": 12, "title": "[nightly-explorer] 1 new finding", "state": "OPEN"}])
 
-    outcome = explorer_main.upsert_issue(repo="farnalabs/modulo", prefix="[nightly-explorer]", title="t2", body="b", run_gh=gh)
+    outcome = explorer_main.upsert_issue(repo="farnalabs/farna-control", prefix="[nightly-explorer]", title="t2", body="b", run_gh=gh)
 
     assert outcome == "updated #12"
     assert gh.verbs() == ["list", "comment", "edit"]
@@ -64,7 +64,7 @@ def test_upsert_issue_reuses_one_of_two_matches() -> None:
         ]
     )
 
-    outcome = explorer_main.upsert_issue(repo="farnalabs/modulo", prefix="[nightly-explorer]", title="t", body="b", run_gh=gh)
+    outcome = explorer_main.upsert_issue(repo="farnalabs/farna-control", prefix="[nightly-explorer]", title="t", body="b", run_gh=gh)
 
     assert outcome == "updated #9"
     assert "create" not in gh.verbs()
@@ -74,7 +74,7 @@ def test_upsert_issue_reuses_one_of_two_matches() -> None:
 def test_upsert_issue_reopens_a_closed_match_instead_of_duplicating() -> None:
     gh = GhRecorder([{"number": 4, "title": "[nightly-explorer] old", "state": "CLOSED"}])
 
-    outcome = explorer_main.upsert_issue(repo="farnalabs/modulo", prefix="[nightly-explorer]", title="t", body="b", run_gh=gh)
+    outcome = explorer_main.upsert_issue(repo="farnalabs/farna-control", prefix="[nightly-explorer]", title="t", body="b", run_gh=gh)
 
     assert outcome == "updated #4"
     assert gh.verbs() == ["list", "reopen", "comment", "edit"]
