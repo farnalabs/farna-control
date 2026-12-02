@@ -417,11 +417,25 @@ jobs:
         run: |
           set -euo pipefail
           export PATH="${HOME}/.local/bin:${PATH}"
+          # Documented native recovery (docs/operations/backup.md): the archive
+          # is restored INTO this installation's data dir, which carries the
+          # instance identity the restore verifies. Wiping the data dir would
+          # create a DIFFERENT instance - the restore then refuses by design
+          # unless --replace-cluster is confirmed on an interactive terminal,
+          # which CI must not fake. The destructive step is the restore itself:
+          # after it verifies the archive it DROPs and recreates the target's
+          # public schema and replays the dump in one transaction.
+          echo "backup/wipe/restore step 1/6: back up the serving install into smoke-backup"
           farna-control backup --data-dir "${DATA_DIR}" --output-dir smoke-backup
+          echo "backup/wipe/restore step 2/6: verify the archive (dry run, no side effects)"
+          farna-control restore smoke-backup --data-dir "${DATA_DIR}" --dry-run
+          echo "backup/wipe/restore step 3/6: stop the launcher and its bundled PostgreSQL"
           farna-control stop
-          rm -rf "${DATA_DIR}"
-          farna-control start --detach
+          echo "backup/wipe/restore step 4/6: restore - wipes the target schema and replays smoke-backup"
           farna-control restore smoke-backup --data-dir "${DATA_DIR}" --yes
+          echo "backup/wipe/restore step 5/6: start the restored release"
+          farna-control start --detach
+          echo "backup/wipe/restore step 6/6: doctor"
           farna-control doctor --json | tee doctor-restore.json > /dev/null
           echo "backup/wipe/restore round-trip OK"
 
@@ -899,11 +913,25 @@ jobs:
         run: |
           set -euo pipefail
           export PATH="${HOME}/.local/bin:${PATH}"
+          # Documented native recovery (docs/operations/backup.md): the archive
+          # is restored INTO this installation's data dir, which carries the
+          # instance identity the restore verifies. Wiping the data dir would
+          # create a DIFFERENT instance - the restore then refuses by design
+          # unless --replace-cluster is confirmed on an interactive terminal,
+          # which CI must not fake. The destructive step is the restore itself:
+          # after it verifies the archive it DROPs and recreates the target's
+          # public schema and replays the dump in one transaction.
+          echo "backup/wipe/restore step 1/6: back up the serving install into smoke-backup"
           farna-control backup --data-dir "${DATA_DIR}" --output-dir smoke-backup
+          echo "backup/wipe/restore step 2/6: verify the archive (dry run, no side effects)"
+          farna-control restore smoke-backup --data-dir "${DATA_DIR}" --dry-run
+          echo "backup/wipe/restore step 3/6: stop the launcher and its bundled PostgreSQL"
           farna-control stop
-          rm -rf "${DATA_DIR}"
-          farna-control start --detach
+          echo "backup/wipe/restore step 4/6: restore - wipes the target schema and replays smoke-backup"
           farna-control restore smoke-backup --data-dir "${DATA_DIR}" --yes
+          echo "backup/wipe/restore step 5/6: start the restored release"
+          farna-control start --detach
+          echo "backup/wipe/restore step 6/6: doctor"
           farna-control doctor --json | tee doctor-restore.json > /dev/null
           echo "backup/wipe/restore round-trip OK"
 

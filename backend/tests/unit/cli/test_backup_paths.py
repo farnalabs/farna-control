@@ -127,6 +127,10 @@ class TestURLAndVersionHelpers:
     def test_schema_versions_reads_heads(self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
         (tmp_path / "pyproject.toml").write_text("")
         (tmp_path / "alembic.ini").write_text("")
+        # The migration tree must exist beside the ini: the shared resolver
+        # pins an ABSOLUTE script_location (never the CWD-relative value in
+        # alembic.ini), and refuses when the tree is absent (FAR-2986).
+        (tmp_path / "src" / "farna" / "db" / "migrations").mkdir(parents=True)
         monkeypatch.setattr(backup_mod, "_get_backend_dir", lambda: tmp_path)
         fake_script = MagicMock()
         fake_script.get_heads.return_value = ["0199_split_head", "0171_runs"]

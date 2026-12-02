@@ -3784,6 +3784,78 @@ class TestNativeBackupDataDir:
         # resolves the same key) keeps validating against it.
         assert manifest["fernet_key_hash"] == _fernet_key_hash(_NATIVE_FERNET_KEY)
 
+    @patch("farna.cli.backup._print_size")
+    @patch("farna.cli.backup._export_checkpoint_writes_sync")
+    @patch("farna.cli.backup._export_checkpoints_sync")
+    @patch("farna.cli.backup._export_credentials_references_sync")
+    @patch("farna.cli.backup._export_checkpoint_blobs_sync")
+    @patch("farna.cli.backup._run_pg_dump")
+    @patch("farna.cli.backup._get_db_version")
+    @patch("farna.cli.backup._acquire_data_lock")
+    def test_backup_records_schema_versions_from_an_arbitrary_cwd(
+        self,
+        mock_acquire_lock: MagicMock,
+        mock_get_db_version: MagicMock,
+        mock_pg_dump: MagicMock,
+        mock_export_blobs: MagicMock,
+        mock_export_creds: MagicMock,
+        mock_export_cp: MagicMock,
+        mock_export_cw: MagicMock,
+        mock_print_size: MagicMock,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        request: pytest.FixtureRequest,
+    ) -> None:
+        """FAR-2986: a native ``backup`` resolves the migration tree, not the CWD.
+
+        ``alembic.ini`` records ``script_location`` relative to the process
+        working directory, so constructing the Config from the installed ini
+        used to fail from an operator's directory and record
+        ``Schema versions: unknown``. The manifest must carry the release's
+        real heads instead.
+        """
+        from alembic.config import Config
+        from alembic.script import ScriptDirectory
+
+        from farna import settings as settings_mod
+        from farna.db.health_checks import resolve_alembic_ini, resolve_migration_script_location
+
+        request.addfinalizer(settings_mod.get_settings.cache_clear)
+        self._simulate_native_shell(monkeypatch, tmp_path)
+        data_dir = self._native_data_dir(tmp_path)
+
+        mock_acquire_lock.return_value = MagicMock()
+        mock_get_db_version.return_value = "PostgreSQL 16.0"
+        mock_export_blobs.return_value = []
+        mock_export_creds.return_value = {"connector_instances": [], "model_backends": []}
+        mock_export_cp.return_value = []
+        mock_export_cw.return_value = []
+
+        def _fake_pg_dump(raw_url: str, output: Path, **kwargs: Any) -> None:
+            output.write_bytes(_COMPLETE_DUMP)
+
+        mock_pg_dump.side_effect = _fake_pg_dump
+
+        # The precondition: the operator's CWD is outside the repo, where
+        # alembic.ini's relative script_location cannot resolve.
+        assert Path.cwd().resolve() == tmp_path.resolve()
+
+        # The expected heads come from the SAME absolute resolution the rest of
+        # the boot guards use (never from the CWD-relative alembic.ini value).
+        alembic_ini = resolve_alembic_ini()
+        expected_config = Config(str(alembic_ini))
+        expected_config.set_main_option("script_location", str(resolve_migration_script_location(alembic_ini)))
+        expected_heads = sorted(ScriptDirectory.from_config(expected_config).get_heads())
+
+        backup_dir = tmp_path / "smoke-backup"
+        result = CliRunner().invoke(cli, ["backup", "--data-dir", str(data_dir), "--output-dir", str(backup_dir)])
+
+        assert result.exit_code == 0, f"native backup failed: {result.output}\n{result.exception!r}"
+        manifest = json.loads((backup_dir / "backup-info.json").read_text(encoding="utf-8"))
+        recorded_versions = manifest["schema_versions"]
+        assert recorded_versions != ["unknown"]
+        assert recorded_versions == expected_heads
+
     def test_the_environment_path_still_resolves_the_key_from_settings(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
         """The container/legacy path is unchanged: no data-dir key means Settings."""
         from farna.cli import backup as backup_mod

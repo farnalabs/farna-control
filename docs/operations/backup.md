@@ -234,8 +234,10 @@ encrypted media if the archive itself must be encrypted.
 `scripts/backup-prune.py` prunes only `modulo-backup-*.tar.gz.enc` files, so it
 does NOT prune `farna-control backup` directories - delete those yourself.
 
-The `farna-control` and `alembic` commands in this section run from `backend/`, where
-`alembic.ini` and the `farna-control` entry point live - run the commands below from it.
+`farna-control backup`/`restore` resolve the migration tree from the installation
+itself, so they work from any working directory. The `alembic` commands below still
+read the CWD-relative `script_location` in `backend/alembic.ini`, so run those from
+`backend/` (where `alembic.ini` lives).
 
 ### Native install: the launcher may keep serving
 
@@ -278,7 +280,8 @@ the live snapshot above.
 ### 1. Take the dump
 
 ```bash
-# Run from the backend/ directory (the fallback example above shows the path).
+# Works from any working directory: the migration tree (and so the recorded
+# schema versions) is resolved from the installation, not the CWD.
 uv run farna-control backup --output-dir "/backups/pre-upgrade-$(date +%Y%m%d-%H%M%S)"
 ```
 
