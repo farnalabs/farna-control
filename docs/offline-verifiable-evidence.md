@@ -118,10 +118,11 @@ is checked. The reproducible procedure is the
 of this document; the script it drives is
 `scripts/verify-evidence-airgapped.sh`.
 
-That run is executed on a Linux host, and its transcript is pasted into the
-runbook once it has been captured. Until that paste happens, no transcript in
-this document is a capture of a run - the sample output in the runbook is the
-shape produced by the CLI's formatter, not evidence.
+That run is executed on a Linux host, and each capture is pasted into the
+runbook as a dated transcript. The container-install capture is dated 2026-12-02
+and appears at the end of the runbook. Any sample output that is not inside a
+dated "Captured transcript" subsection is only the shape produced by the CLI's
+formatter, not evidence.
 
 An air-gapped run proves integrity and authorship: the pack is the one that was
 signed, its files are unmodified, and the embedded audit chain re-derives to the
@@ -327,3 +328,88 @@ From `backend/src/farna/cli/evidence.py`:
 
 Neither command opens a database connection, a Redis connection or a Settings
 instance, so there is nothing for the missing network to break.
+
+### Captured transcript - container install (2026-12-02)
+
+This is a second capture, for the **container** install path. It was taken on a
+Linux host with Docker Engine 29.9.0 and Docker Compose v5.6.0, from the
+repository root `docker-compose.yml`. No signing key was configured anywhere:
+`FARNA_CONTROL_EVIDENCE_SIGNING_KEY` and
+`FARNA_CONTROL_EVIDENCE_SIGNING_KEY_FILE` were absent from the shell and from the
+resolved compose environment (a `grep -c` for each name returned `0` in both).
+The container minted its own key on first boot; the key was not copied or
+configured from outside it.
+
+```
+== the stack boots and mints its own key (no manual step) ==
+$ docker compose ... logs backend | grep -E "Evidence signing key|Migrations complete"
+backend-1  | Evidence signing key ready: /var/lib/farna/evidence/evidence-signing-key.pem
+backend-1  | Migrations complete. Starting uvicorn...
+
+== the key is in the evidence volume, owner-only, and the running API points at it ==
+$ docker compose ... exec -T backend sh -c 'ls -la /var/lib/farna/evidence; stat -c "mode=%a owner=%U:%G size=%s path=%n" /var/lib/farna/evidence/evidence-signing-key.pem; tr "\0" "\n" < /proc/1/environ | grep EVIDENCE'
+total 12
+drwxr-xr-x 2 appuser appuser 4096 Dec  2 07:18 .
+drwxr-xr-x 1 appuser appuser 4096 Dec  2 07:18 ..
+-rw------- 1 appuser appuser  119 Dec  2 07:18 evidence-signing-key.pem
+mode=600 owner=appuser:appuser size=119 path=/var/lib/farna/evidence/evidence-signing-key.pem
+FARNA_CONTROL_EVIDENCE_SIGNING_KEY_FILE=/var/lib/farna/evidence/evidence-signing-key.pem
+
+== the same file on the host side of the named volume ==
+$ sudo ls -ln /var/lib/docker/volumes/far2911_evidence_keys/_data
+total 4
+-rw------- 1 10001 10001 119 Dec  2 07:18 evidence-signing-key.pem
+
+== the published public key (the verification-key route) ==
+$ curl --silent --show-error --fail-with-body \
+    --header "Authorization: Bearer ${FARNA_CONTROL_TOKEN}" \
+    "http://localhost:8000/api/v1/admin/audit/verification-key"
+{
+    "algorithm": "ed25519",
+    "public_key_pem": "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEAxRVWXOj4QxxZt8e8Jp5e9K0MUELWt9EkGBdN3kqi0mM=\n-----END PUBLIC KEY-----\n",
+    "key_id": "2752bdf6bf20a9ad"
+}
+
+== the run: one agent node, one human approval gate, both nodes complete ==
+$ curl ... /api/v1/runs/1890293c-b618-49fb-9476-01458f22dbfb/io
+{"run_id":"1890293c-b618-49fb-9476-01458f22dbfb","run_number":1,"status":"complete","input_payload":{"prompt":"hello"},"outputs_json":{"369be098-54a6-4059-8dc4-e5db888d8947":{"text":"hello from the stub"},"b0a42520-ed84-4cf7-819d-c28d6e96f397":{"text":"hello from the stub"}},"node_telemetry":{"369be098-54a6-4059-8dc4-e5db888d8947":{"status":"completed","otel_span_id":"13e1d391c1ad77cc","otel_trace_id":"66b2bd9a18745b2b97d4db3296e74aa7"},"b0a42520-ed84-4cf7-819d-c28d6e96f397":{"status":"completed","otel_span_id":"7a8ca0affa169c5d","otel_trace_id":"66b2bd9a18745b2b97d4db3296e74aa7"}},"fixture_map":{"{'prompt': 'hello'}":"{'369be098-54a6-4059-8dc4-e5db888d8947': {'text': 'hello from the stub'}, 'b0a42520-ed84-4cf7-819d-c28d6e96f397': {'text': 'hello from the stub'}}"},"node_labels":{"369be098-54a6-4059-8dc4-e5db888d8947":"produce","b0a42520-ed84-4cf7-819d-c28d6e96f397":"after approval"},"stdout_total_length":0,"stderr_total_length":0}
+
+$ curl ... /api/v1/runs/1890293c-b618-49fb-9476-01458f22dbfb/hitl/hitl_review_369be098-54a6-4059-8dc4-e5db888d8947_b0a42520-ed84-4cf7-819d-c28d6e96f397/approve
+{"status":"approved","run_id":"1890293c-b618-49fb-9476-01458f22dbfb"}
+
+== the signed pack ==
+$ sha256sum pack.json
+e3f2079519f885ae4bfc96ce98b252eebdfcc96ff06c6e22bb1f7c4633be366d  pack.json
+
+manifest.exporter_identity: modulo
+manifest.run_ids: ["1890293c-b618-49fb-9476-01458f22dbfb"]
+manifest.audit_chain: {"event_count": 2, "head_hash": "dd7f495c411feedae14bcde390967a74ed9a793ed9bd174d2d7f9a3ea0976035", "valid": true, "scope": "run", "gaps": 0, "truncated": false}
+manifest.files: [{"path": "audit-events.ndjson", "sha256": "7f3a0bb5d147ff1626aed0cbd93f8830b5a147c14c50368e17ade893a21272b9", "size": 1331}]
+
+== air-gapped verification ==
+$ FARNA_CONTROL_BIN=/home/dev/Farna/Repos/modulo/backend/.venv/bin/farna-control \
+    scripts/verify-evidence-airgapped.sh pack.json verification-key.pem
+== air-gapped evidence verification (FAR-2966) ==
+pack:      /tmp/opencode/far-2911/pack.json
+key:       /tmp/opencode/far-2911/verification-key.pem
+cli:       /home/dev/Farna/Repos/modulo/backend/.venv/bin/farna-control
+isolation: sudo -n unshare --net (root)
+pack sha256 (before): e3f2079519f885ae4bfc96ce98b252eebdfcc96ff06c6e22bb1f7c4633be366d
+
+== inside the network namespace ==
+interfaces: lo
+network proof: TCP connect to 1.1.1.1:443 FAILED (python3 socket.create_connection) - no network
+
+== farna-control evidence verify ==
+VALID
+  authorship:  ok
+  files:       ok
+  audit chain: ok
+  manifest:    ok
+
+OK: the pack verified against the pre-published key with no network.
+
+pack sha256 (after):  e3f2079519f885ae4bfc96ce98b252eebdfcc96ff06c6e22bb1f7c4633be366d
+
+RESULT: valid, unmodified, and verified with no network.
+```
