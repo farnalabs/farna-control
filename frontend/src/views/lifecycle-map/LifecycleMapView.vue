@@ -366,6 +366,7 @@ import type { JourneyRunHistoryItem, JourneySummary } from '../../types/lifecycl
 import type { LifecycleMapStage } from '../../stores/lifecycleMaps'
 import Select from '../../components/shared/AppSelect.vue'
 import { formatApiError } from '../../lib/api/formatError'
+import { safeExternalUrl } from '../../lib/safeUrl'
 
 const route = useRoute()
 const router = useRouter()
@@ -665,8 +666,11 @@ function handleModuloStageClick(stage: LifecycleMapStage): void {
 }
 
 function handleExternalStageClick(stage: LifecycleMapStage): void {
-  if (stage.external_url) {
-    window.open(stage.external_url, '_blank', 'noopener,noreferrer')
+  // `external_url` is user-authored map content, so it is scheme-checked
+  // before navigation. A non-http(s) value is a no-op, never a script sink.
+  const url = safeExternalUrl(stage.external_url)
+  if (url) {
+    window.open(url, '_blank', 'noopener,noreferrer')
   }
 }
 
