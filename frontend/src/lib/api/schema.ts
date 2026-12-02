@@ -11940,6 +11940,31 @@ export interface components {
             /** Gap */
             gap?: string | null;
         };
+        /**
+         * AirGapIncompatibleConfigured
+         * @description How many existing instances of each class air-gap mode cannot use.
+         *
+         *     These records are retained and remain visible for audit rather than hidden
+         *     or deleted. The counts are aggregate integers — no ids, names or
+         *     configuration cross the wire here.
+         */
+        AirGapIncompatibleConfigured: {
+            /**
+             * Connectors
+             * @default 0
+             */
+            connectors: number;
+            /**
+             * Model Backends
+             * @default 0
+             */
+            model_backends: number;
+            /**
+             * Environment Profiles
+             * @default 0
+             */
+            environment_profiles: number;
+        };
         /** AirGapReadinessResponse */
         AirGapReadinessResponse: {
             /** Enabled */
@@ -11950,6 +11975,7 @@ export interface components {
             known_gaps?: {
                 [key: string]: string;
             };
+            incompatible_configured?: components["schemas"]["AirGapIncompatibleConfigured"];
         };
         /** AnalyseBundleRequest */
         AnalyseBundleRequest: {
