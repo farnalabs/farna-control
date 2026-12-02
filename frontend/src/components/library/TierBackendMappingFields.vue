@@ -18,9 +18,12 @@
       {{ $t('components.TierBackendMappingFields.intro') }}
     </p>
 
-    <div
+    <Notice
       v-if="backends.length === 0"
-      class="rounded-lg border border-warning/30 bg-warning/10 p-3 text-sm text-warning-text"
+      variant="warning"
+      :icon="false"
+      padding="sm"
+      class="text-sm"
       data-testid="tier-backend-mapping-no-backends"
     >
       <p class="font-medium">{{ $t('components.TierBackendMappingFields.no_backends_title') }}</p>
@@ -32,7 +35,7 @@
       >
         {{ $t('components.TierBackendMappingFields.add_backend') }}
       </router-link>
-    </div>
+    </Notice>
 
     <div class="space-y-1">
       <label for="tier-backend-mapping-light" class="block text-sm font-medium text-foreground">
@@ -95,13 +98,16 @@
     </div>
 
     <div aria-live="polite" class="empty:sr-only" data-testid="tier-backend-mapping-unbound-live">
-      <p
+      <Notice
         v-if="unbound.length > 0"
-        class="rounded-lg border border-warning/30 bg-warning/10 p-3 text-sm text-warning-text"
+        variant="warning"
+        :icon="false"
+        padding="sm"
+        class="text-sm"
         data-testid="tier-backend-mapping-unbound"
       >
         {{ $t('components.TierBackendMappingFields.unbound_warning', { tiers: unboundLabels }) }}
-      </p>
+      </Notice>
     </div>
   </div>
 </template>
@@ -110,6 +116,7 @@
 import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
 import AppSelect from '../shared/AppSelect.vue'
+import Notice from '../shared/Notice.vue'
 import {
   type ModelBackendOption,
   type ReviewTier,

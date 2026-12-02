@@ -354,7 +354,10 @@ import {
   unboundReviewTiers,
 } from '../lib/reviewTiers'
 import { api } from '../lib/api/client'
+import type { components } from '../lib/api/client'
 import { formatApiError } from '../lib/api/formatError'
+
+type CollectionInstallResponse = components['schemas']['CollectionInstallResponse']
 
 interface ReadinessRequirement {
   code: string
@@ -524,11 +527,13 @@ async function saveTierMapping(): Promise<void> {
       return
     }
     // The response is the install as it now reads, so the card reflects the new
-    // readiness (and the unbound-tier action disappears) without a refetch.
-    const updated = data as unknown as CollectionInstall
+    // readiness (and the unbound-tier action disappears) without a refetch. The
+    // generated ``CollectionInstallResponse`` is the wire contract; the view's
+    // local ``CollectionInstall`` only narrows its nested shapes.
+    const updated: CollectionInstallResponse = data
     const idx = installs.value.findIndex((i) => i.install_id === installId)
     if (idx >= 0) {
-      installs.value[idx] = updated
+      installs.value[idx] = updated as CollectionInstall
     }
     tierMappingSaved.value = true
     tierMappingOpen.value = false

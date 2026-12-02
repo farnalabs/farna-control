@@ -316,6 +316,17 @@ CONTRACT_SAMPLED_ROUTES: tuple[dict[str, str], ...] = (
         "method": "get",
         "operation_id": "get_collection_update_endpoint_api_v1_libraries_collections__primitive_id__installs__install_id__update_get",
     },
+    {
+        # FAR-2973 added ``set_install_tier_backend_mapping_endpoint`` (the
+        # in-place tier → backend binding). A live PATCH needs a seeded
+        # published collection AND its install - the same fixture a fixed-sample
+        # harness cannot build for the sibling install/uninstall/upgrade routes
+        # above - so the response wire shape is pinned deterministically against
+        # ``CollectionInstallResponse`` here instead of being left uncovered.
+        "path": "/api/v1/libraries/collections/{primitive_id}/installs/{install_id}/tier-backend-mapping",
+        "method": "patch",
+        "operation_id": "set_install_tier_backend_mapping_endpoint_api_v1_libraries_collections__primitive_id__installs__install_id__tier_backend_mapping_patch",
+    },
     # ``/api/v1/runs/{run_id}/rerun`` is a LIVE sample (``_RERUN_ROUTE_PATH`` in
     # ``SAMPLED_ROUTES``) after merging main, so it must not also appear here -
     # the two sample sets are disjoint
@@ -561,6 +572,20 @@ SAMPLE_PAYLOADS: dict[str, Any] = {
         "current_version": "1.0",
         "available_version": None,
         "available_version_id": None,
+    },
+    # The PATCH returns the install as it now reads (``CollectionInstallResponse``),
+    # so its representative payload carries the response's required wire keys.
+    "/api/v1/libraries/collections/{primitive_id}/installs/{install_id}/tier-backend-mapping": {
+        "install_id": "00000000-0000-0000-0000-000000000010",
+        "collection_id": "00000000-0000-0000-0000-000000000011",
+        "collection_version": "1.0",
+        "organisation_id": "00000000-0000-0000-0000-000000000001",
+        "status": "installed",
+        "registry_sourced": False,
+        "agents_granted": False,
+        "runnable": True,
+        "update_available": False,
+        "created_at": "2026-01-02T03:04:05Z",
     },
     "/api/v1/runs": {
         "run_id": "00000000-0000-0000-0000-000000000010",

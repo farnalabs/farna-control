@@ -595,14 +595,10 @@ import SkeletonBlock from '../components/shared/SkeletonBlock.vue'
 import ErrorAlert from '../components/shared/ErrorAlert.vue'
 import Notice from '../components/shared/Notice.vue'
 import TierBackendMappingFields from '../components/library/TierBackendMappingFields.vue'
-import {
-  type TierBackendMapping,
-  declaresTierBackendMapping,
-  suggestTierBackendMapping,
-  toMappingPayload,
-} from '../lib/reviewTiers'
+import { declaresTierBackendMapping } from '../lib/reviewTiers'
 import { formatApiError } from '../lib/api/formatError'
 import { useProductAnalytics } from '../composables/useProductAnalytics'
+import { useTierBackendMapping } from '../composables/useTierBackendMapping'
 import { ANALYTICS_EVENTS } from '../composables/productAnalyticsEvents'
 import { useFirstRun } from '../composables/useFirstRun'
 import Button from '../components/ui/Button.vue'
@@ -778,52 +774,21 @@ const selectedDeclaresTierMapping = computed(
   () => declaresTierBackendMapping(selectedInstallableItem.value?.content_json),
 )
 
-// The operator's binding, keyed by review tier. A missing tier is unbound and
-// the readiness report then names it.
-const tierMapping = ref<TierBackendMapping>({})
-
-const modelBackends = ref<Array<{ id: string; name: string; display_name?: string | null }>>([])
-const loadingModelBackends = ref(false)
-const modelBackendsError = ref<string | null>(null)
-
-async function loadModelBackends() {
-  loadingModelBackends.value = true
-  modelBackendsError.value = null
-  try {
-    const { data, error: err } = await api.GET('/api/v1/model-backends', {
-      params: { query: { page_size: 100 } },
-    })
-    if (err) {
-      modelBackendsError.value = `${t('views.OnboardingWizard.failed_to_load_model_backends')}${formatApiError(err)}`
-    } else if (data) {
-      modelBackends.value = data.items.map((backend) => ({
-        id: backend.id,
-        name: backend.name,
-        display_name: backend.display_name,
-      }))
-    }
-  } catch (e: unknown) {
-    modelBackendsError.value = `${t('views.OnboardingWizard.failed_to_load_model_backends')}${formatApiError(e)}`
-  } finally {
-    loadingModelBackends.value = false
-  }
-}
-
-/**
- * Load the backends the operator can bind, then top up the SUGGESTION: any
- * tier still unbound takes the first available backend, and every choice the
- * operator already made is kept. This is a suggestion only, so clearing a tier
- * on purpose stays cleared until the step is re-entered.
- */
-async function primeTierMapping() {
-  if (modelBackends.value.length === 0 && !loadingModelBackends.value) {
-    await loadModelBackends()
-  }
-  tierMapping.value = suggestTierBackendMapping(
-    tierMapping.value,
-    modelBackends.value.map((backend) => backend.id),
-  )
-}
+// The operator's binding, the backends they can bind, and the suggestion that
+// tops up any unbound tier live in a composable so this view stays under the
+// frontend complexity-budget ceiling. Entering the Wire Pipeline step with a
+// mapping-declaring entry loads the backends and primes the suggestion; the
+// watch re-runs when the selection changes to (or away from) such an entry.
+const {
+  tierMapping,
+  modelBackends,
+  loadingModelBackends,
+  modelBackendsError,
+  tierBackendMappingPayload,
+} = useTierBackendMapping({
+  currentStep,
+  declaresTierMapping: () => selectedDeclaresTierMapping.value,
+})
 
 // A tier the install leaves unbound is reported by readiness naming that tier;
 // the fix lives on the collection's install list, which is the only place the
@@ -996,7 +961,7 @@ async function createPipeline() {
       // pipeline is ready. A partial mapping is accepted; a tier left out is
       // reported by readiness, which names it. Omitted entirely for an entry
       // that declares no mapping step.
-      const tierBackendMapping = toMappingPayload(tierMapping.value)
+      const tierBackendMapping = tierBackendMappingPayload.value
       const { data, error: err } = await api.POST('/api/v1/libraries/{primitive_id}/onboarding-pipeline', {
         params: { path: { primitive_id: installable.id } },
         body: {
@@ -1193,15 +1158,6 @@ watch(currentStep, (step) => {
     void loadTelemetryStatus()
   }
 })
-
-// FAR-2973: entering the Wire Pipeline step with a mapping-declaring entry
-// loads the operator's backends and primes the suggested binding. Re-runs when
-// the selection changes to (or away from) a mapping-declaring entry.
-watch([currentStep, selectedDeclaresTierMapping], ([step, declares]) => {
-  if (step === 5 && declares) {
-    void primeTierMapping()
-  }
-}, { immediate: true })
 
 onMounted(() => {
   void loadConnectors()

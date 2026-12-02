@@ -168,6 +168,7 @@ _CODE_LIBRARY_CREATE_PIPELINE_TEMPLATE = "library.create_pipeline_from_template_
 _CODE_LIBRARY_LIST_ABUSE_REPORTS = "library.list_abuse_reports_endpoint"
 _CODE_LIBRARY_REVIEW_ABUSE_REPORT = "library.review_abuse_report_endpoint"
 _MSG_ORGANISATION_ID_REQUIRED = "Organisation ID required"
+_TIER_BACKEND_MAPPING_DESCRIPTION = "One of the organisation's model backend ids per review tier (light, standard, deep)."
 
 
 _MAX_UPLOAD_SIZE: int = 50 * 1024 * 1024  # 50 MB
@@ -3237,7 +3238,7 @@ class CollectionInstallRequest(BaseModel):
 
     tier_backend_mapping: dict[str, str] | None = Field(
         default=None,
-        description="One of the organisation's model backend ids per review tier (light, standard, deep).",
+        description=_TIER_BACKEND_MAPPING_DESCRIPTION,
     )
 
 
@@ -3251,7 +3252,7 @@ class CollectionTierBackendMappingRequest(BaseModel):
 
     tier_backend_mapping: dict[str, str] = Field(
         ...,
-        description="One of the organisation's model backend ids per review tier (light, standard, deep).",
+        description=_TIER_BACKEND_MAPPING_DESCRIPTION,
     )
 
 
@@ -3687,7 +3688,7 @@ class OnboardingPipelineRequest(BaseModel):
     # mapping is accepted and reported by readiness naming each unbound tier.
     tier_backend_mapping: dict[str, str] | None = Field(
         default=None,
-        description="One of the organisation's model backend ids per review tier (light, standard, deep).",
+        description=_TIER_BACKEND_MAPPING_DESCRIPTION,
     )
 
 
