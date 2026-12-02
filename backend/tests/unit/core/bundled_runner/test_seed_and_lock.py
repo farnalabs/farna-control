@@ -6,7 +6,6 @@ org's account).
 """
 
 import uuid
-from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
@@ -56,7 +55,11 @@ def test_lock_ignores_other_providers() -> None:
 
 def _session(existing: bool) -> MagicMock:
     session = MagicMock()
-    result = SimpleNamespace(fetchone=lambda: ("row",) if existing else None)
+    result = MagicMock()
+    # FAR-2981: the idempotency probe is an ORM ``select(...).limit(1)`` so the
+    # dialect renders the Uuid bind (a raw text bind misses on SQLite's hex
+    # storage); the mocked result therefore answers ``.first()``.
+    result.first = MagicMock(return_value=("row",) if existing else None)
     session.execute = AsyncMock(return_value=result)
     session.add = MagicMock()
     session.flush = AsyncMock()
