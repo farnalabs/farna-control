@@ -385,7 +385,6 @@
     "post /api/v1/admin/notifications/{webhook_id}/deliveries/replay",
     "post /api/v1/admin/notifications/{webhook_id}/deliveries/{delivery_id}/retry",
     "post /api/v1/admin/notifications/{webhook_id}/re-enable",
-    "post /api/v1/admin/notifications/{webhook_id}/test",
     "post /api/v1/admin/org/journeys/dismiss",
     "post /api/v1/admin/org/journeys/restore",
     "post /api/v1/admin/org/regenerate-api-key",

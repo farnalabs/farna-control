@@ -439,6 +439,16 @@ CONTRACT_SAMPLED_ROUTES: tuple[dict[str, str], ...] = (
         "operation_id": "update_policy_gate_api_v1_evals__eval_id__policy_gate_put",
     },
     {
+        # The decrypt-failure fail-closed change (no unsigned webhook on a bad
+        # secret) altered ``test_webhook``. A live call needs a seeded
+        # notification endpoint, which a fixed-sample harness cannot seed
+        # without a per-route fixture, so the response wire shape is pinned
+        # deterministically against ``TestResult``.
+        "path": "/api/v1/admin/notifications/{webhook_id}/test",
+        "method": "post",
+        "operation_id": "test_webhook_api_v1_admin_notifications__webhook_id__test_post",
+    },
+    {
         "path": "/api/v1/pipelines/{pipeline_id}/snapshots/by-version/{snapshot_version}",
         "method": "get",
         "operation_id": "get_snapshot_by_version_endpoint_api_v1_pipelines__pipeline_id__snapshots_by_version__snapshot_version__get",
@@ -1041,6 +1051,12 @@ SAMPLE_PAYLOADS: dict[str, Any] = {
         "enabled": True,
         "enabled_at": "2026-01-02T03:04:05Z",
         "disabled_at": None,
+    },
+    "/api/v1/admin/notifications/{webhook_id}/test": {
+        "success": True,
+        "status_code": 200,
+        "response_body": "OK",
+        "error": None,
     },
     "/api/v1/admin/sensitive/reveal": {
         "token": "00000000-0000-0000-0000-0000000000d1",
