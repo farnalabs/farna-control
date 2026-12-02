@@ -61,9 +61,11 @@ from farna.auth.jwt import TenantPrincipal
 from farna.auth.permissions import PermissionDenied, assert_org_role
 from farna.auth.secret_storage import SecretStorageError
 from farna.core.audit_coverage import audited, audited_system, bind_audit_actor_source, bind_audit_org
+from farna.core.audit_logger import append_audit_event
 from farna.core.dispatch import dispatch_run
 from farna.core.error_tracking import ErrorIngestionService
 from farna.core.exceptions import PipelineNotRunnableError, SnapshotLockNotAvailableError, TriggersPausedError
+from farna.core.library.branch_fixer import PushMode, PushModeError, extract_push_mode
 from farna.core.logging_config import org_id_var
 
 # Deprecated private aliases — kept importable so legacy patch targets and
@@ -869,6 +871,7 @@ async def _receive_webhook_intake(
     modulo_timestamp: str,
     state: _WebhookState,
     github_signature: str | None = None,
+    push_mode: PushMode | None = None,
 ) -> None:
     """The receive route's in-transaction intake (bootstrap → auth → engine)."""
     # Bootstrap via the shared system-session helper (FAR-523): the trigger
@@ -928,6 +931,19 @@ async def _receive_webhook_intake(
             snapshot_id=snapshot.id,
             github_signature_verified=github_verified,
         )
+        # FAR-2934: record the requested push_mode on the audit chain so the
+        # privilege switch is attributable. The run payload already carries it;
+        # this is the audit line. Fail-closed: the switch is a security-shaped
+        # request, so a delivery whose request cannot be audited is not accepted.
+        if push_mode is not None and state.run is not None:
+            await append_audit_event(
+                session,
+                org_id=org_id,
+                event_type="branch_fixer.push_mode_requested",
+                resource_type="run",
+                resource_id=state.run.id,
+                payload_json={"push_mode": push_mode.value, "trigger_id": str(trigger_id)},
+            )
     except TriggersPausedError:
         # Safe event write: an orphan trigger whose org row was HARD-deleted
         # must not attempt the TriggerEvent INSERT (it would violate the
@@ -1508,6 +1524,24 @@ async def receive_webhook(
     github_signature = None if modulo_header_present else request.headers.get("X-Hub-Signature-256")
     modulo_timestamp = request.headers.get("X-Farna-Control-Timestamp") or str(int(time.time()))
     raw_payload = await _parse_webhook_body(request)
+    # FAR-2934: push_mode is a privilege switch, not a formatting option. It is
+    # validated as a strict enum here, on the webhook intake path only, and the
+    # wire value is normalised in the payload. The run is created only after the
+    # intake authenticates the delivery, so an unauthenticated request can never
+    # make the value take effect; an invalid value is refused before any run.
+    try:
+        requested_push_mode = extract_push_mode(raw_payload)
+    except PushModeError as exc:
+        _log.info(
+            "webhooks.receive_webhook.invalid_push_mode trigger=%s",
+            trigger_id,
+        )
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=str(exc),
+        ) from exc
+    if requested_push_mode is not None:
+        raw_payload["push_mode"] = requested_push_mode.value
     _require_system_engine(_CODE_WEBHOOKS_RECEIVE_WEBHOOK)
     state = _WebhookState()
 
@@ -1525,6 +1559,7 @@ async def receive_webhook(
                 modulo_timestamp=modulo_timestamp,
                 state=state,
                 github_signature=github_signature,
+                push_mode=requested_push_mode,
             )
     except (
         TriggerNotFoundError,
