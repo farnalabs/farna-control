@@ -3164,9 +3164,10 @@ def test_frontend_lint_runs_the_frontend_ratchet_guards() -> None:
 # 11 of the last 14 merge-train runs failed, and two classes dominated:
 # `Validation: backend non-unit suites` (this suite) and the coverage gate. A
 # violation discovered only at train time fails a 40-70 minute composed batch
-# and lands nothing, even though the suite is fully deterministic (~13 min with
-# -n 4). So it also runs per PR. The train keeps its own run on the composed
-# tree as the final proof; this pin is about the PR gate existing at all.
+# and lands nothing, even though the suite is fully deterministic (~10 min with
+# `-n auto` = 2 workers on the 2-vCPU runner, matching the train). So it also
+# runs per PR. The train keeps its own run on the composed tree as the final
+# proof; this pin is about the PR gate existing at all.
 
 
 def test_backend_architecture_suite_runs_on_every_backend_pr() -> None:
@@ -3204,8 +3205,8 @@ def test_backend_architecture_suite_runs_on_every_backend_pr() -> None:
 
     if job.get("runs-on") != "ubicloud-standard-2":
         violations.append(f"  runs-on must be `ubicloud-standard-2` (got {job.get('runs-on')!r})")
-    if job.get("timeout-minutes") != 25:
-        violations.append(f"  timeout-minutes must be 25 (got {job.get('timeout-minutes')!r})")
+    if job.get("timeout-minutes") != 40:
+        violations.append(f"  timeout-minutes must be 40 (got {job.get('timeout-minutes')!r})")
 
     permissions = job.get("permissions") or {}
     if str(permissions.get("contents", "")) != "read":
@@ -3242,8 +3243,8 @@ def test_backend_architecture_suite_runs_on_every_backend_pr() -> None:
             violations.append("  the suite must run with `working-directory: backend`")
         if "uv run --no-build --no-sync" not in run:
             violations.append("  the suite must run via `uv run --no-build --no-sync` against the synced venv")
-        if "-n 4" not in run:
-            violations.append("  the suite must run with `-n 4`")
+        if "-n auto" not in run:
+            violations.append("  the suite must run with `-n auto`")
         if "--timeout=300" not in run:
             violations.append("  the suite must carry `--timeout=300`")
 
