@@ -673,7 +673,6 @@ def test_scan_sees_the_known_ungranted_lanes() -> None:
     offenders = set(_current_offenders())
     expected = {
         "core/dispatch.py",
-        "core/hitl_manager/expiry_job.py",
         "core/pipeline_engine/node_runner.py",
         "db/crud/run.py",
     }
