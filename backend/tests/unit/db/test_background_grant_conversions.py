@@ -279,6 +279,18 @@ async def test_evidence_sandbox_resolver_uses_a_granted_session(caplog: pytest.L
     _assert_grant_and_negative_control(factory, caplog)
 
 
+async def test_evidence_output_json_loader_uses_a_granted_session(caplog: pytest.LogCaptureFixture) -> None:
+    factory = _GrantFactory(lambda: _scalar_one_or_none_result(None))
+    provider = build_default_evidence_provider(factory, uuid.uuid4())
+    loader = provider._output_json_loader
+    assert loader is not None
+
+    output = await loader(uuid.uuid4(), "node")
+    assert output is None
+
+    _assert_grant_and_negative_control(factory, caplog)
+
+
 class _FakeEvidenceProvider:
     async def git_diff_empty(self, _run_id: uuid.UUID, _node_id: str) -> EvidenceResult:
         return EvidenceResult.verified_empty
