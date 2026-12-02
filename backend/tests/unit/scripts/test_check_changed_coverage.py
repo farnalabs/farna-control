@@ -83,17 +83,6 @@ def test_select_fast_targets_merges_explicit_tests_and_resolved_modules() -> Non
     assert unresolved == ["missing/module"]
 
 
-def test_build_command_full_mode_uses_the_whole_unit_suite() -> None:
-    command = mod.build_command(mod.parse_args([]))
-
-    assert "tests/unit" in command
-    assert "pytest" in command
-    assert "-n" in command
-    assert "--cov=src/farna" in command
-    assert "--cov-branch" in command
-    assert "--cov-report=xml:coverage.xml" in command
-
-
 def test_build_command_fast_mode_uses_only_selected_targets() -> None:
     args = mod.parse_args(["--modules", "core/license", "--tests", "tests/unit/core/test_license.py"])
 
@@ -176,6 +165,84 @@ def test_uncovered_changed_lines_reports_uncovered_and_partial_branch(
         ("backend/src/farna/core/license.py", 10, "not covered"),
         ("backend/src/farna/core/license.py", 20, "branch 50%"),
     ]
+
+
+def test_build_command_full_mode_delegates_to_the_ci_threshold_runner() -> None:
+    command = mod.build_command(mod.parse_args([]))
+
+    assert command == ["bash", "../.github/scripts/coverage-thresholds.sh", "auto", "run"]
+
+
+def test_the_delegated_ci_runner_enforces_every_coverage_floor() -> None:
+    script = script_path.parent.parent / ".github" / "scripts" / "coverage-thresholds.sh"
+    text = script.read_text(encoding="utf-8")
+
+    # The whole-suite floor and each per-module floor live in the delegated
+    # script, so running it reproduces CI instead of duplicating the numbers.
+    assert "--fail-under=89" in text
+    assert "--fail-under=93" in text
+    assert "--fail-under=91" in text
+    assert "--fail-under=95" in text
+
+
+def test_main_full_mode_runs_the_threshold_runner_then_the_changed_lines_gate(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    calls: list[list[str]] = []
+
+    def fake_streaming(command: list[str]) -> int:
+        calls.append(command)
+        return 0
+
+    def fake_captured(command: list[str]) -> tuple[int, str]:
+        calls.append(command)
+        return 0, "ok\n"
+
+    monkeypatch.setattr(mod, "_run_streaming", fake_streaming)
+    monkeypatch.setattr(mod, "_run_captured", fake_captured)
+
+    assert mod.main([]) == 0
+
+    assert calls == [mod.build_full_command(), mod.build_gate_command("origin/main")]
+
+
+def test_main_full_mode_returns_a_coverage_failure_without_running_the_gate(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def fail_gate(command: list[str]) -> tuple[int, str]:
+        raise AssertionError("the changed-lines gate must not run after a coverage failure")
+
+    monkeypatch.setattr(mod, "_run_streaming", lambda command: 1)
+    monkeypatch.setattr(mod, "_run_captured", fail_gate)
+
+    assert mod.main([]) == 1
+
+
+def test_main_fast_mode_runs_selected_tests_then_the_fast_gate(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    calls: list[list[str]] = []
+
+    def fake_streaming(command: list[str]) -> int:
+        calls.append(command)
+        return 0
+
+    def fake_captured(command: list[str]) -> tuple[int, str]:
+        calls.append(command)
+        return 0, "ok\n"
+
+    monkeypatch.setattr(mod, "_run_streaming", fake_streaming)
+    monkeypatch.setattr(mod, "_run_captured", fake_captured)
+    monkeypatch.setattr(
+        mod,
+        "select_fast_targets",
+        lambda modules, tests: (["tests/unit/core/test_license.py"], []),
+    )
+    args = mod.parse_args(["--modules", "core/license"])
+
+    assert mod.main(["--modules", "core/license"]) == 0
+
+    assert calls == [mod.build_command(args), mod.build_fast_gate_command("origin/main")]
 
 
 def test_changed_lines_are_parsed_from_a_three_dot_diff(

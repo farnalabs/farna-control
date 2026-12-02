@@ -58,7 +58,7 @@ CI's merge train enforces 98% line and 98% branch coverage on changed production
 python3 scripts/check_changed_coverage.py
 ```
 
-Full mode runs `tests/unit` with branch coverage and then the same `scripts/run_coverage_gate.py` CI uses, so exit 0 means the gate would pass. Fast iteration check: `--modules core/license --tests tests/unit/core/test_license.py` (only the selected tests run; unselected changed files are unmeasured). Never lower the gate or add `# pragma: no cover`; add tests for the reported uncovered lines or branches.
+Full mode runs `tests/unit` with branch coverage, then the same `coverage-thresholds.sh auto combine` the coverage job runs (the 89% whole-suite floor plus the per-module floors: auth 93, pipeline_engine 91, rls 95), then the same `scripts/run_coverage_gate.py` changed-lines gate CI uses, so exit 0 means the coverage job would pass. Fast iteration check: `--modules core/license --tests tests/unit/core/test_license.py` (only the selected tests run; unselected changed files are unmeasured, and no floor is evaluated). Never lower the gate or add `# pragma: no cover`; add tests for the reported uncovered lines or branches.
 
 ## Lessons Learned
 

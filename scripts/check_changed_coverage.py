@@ -11,10 +11,11 @@ Full mode (default) is the CI-shaped check::
 
     python3 scripts/check_changed_coverage.py
 
-It runs ``pytest tests/unit -n auto --cov=src/farna --cov-branch
---cov-report=xml:coverage.xml`` from ``backend/`` and then
+It runs ``coverage-thresholds.sh auto run`` from ``backend/`` - the script's
+single-job mode, which runs the whole unit suite with branch coverage and
+enforces the 89% whole-suite floor and the per-module floors - then
 ``scripts/run_coverage_gate.py --compare-branch origin/main``. The verdict is
-the gate's verdict.
+the coverage job's verdict.
 
 Fast mode measures only the tests you select, which is useful while iterating::
 
@@ -40,6 +41,7 @@ import time
 from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
+from xml.etree.ElementTree import Element
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 BACKEND_ROOT = REPO_ROOT / "backend"
@@ -176,17 +178,13 @@ def select_fast_targets(
     return list(dict.fromkeys(targets)), unresolved
 
 
-def build_command(args: Arguments) -> list[str]:
-    """Build the backend pytest command for full or fast mode."""
-    targets: list[str]
-    if args.fast:
-        targets, unresolved = select_fast_targets(args.modules, args.tests)
-        if unresolved:
-            raise ValueError("no tests found for module(s): " + ", ".join(unresolved) + " — pass explicit --tests paths")
-        if not targets:
-            raise ValueError("fast mode selected no tests")
-    else:
-        targets = ["tests/unit"]
+def build_fast_command(args: Arguments) -> list[str]:
+    """Build the fast-mode pytest command for the selected targets."""
+    targets, unresolved = select_fast_targets(args.modules, args.tests)
+    if unresolved:
+        raise ValueError("no tests found for module(s): " + ", ".join(unresolved) + " — pass explicit --tests paths")
+    if not targets:
+        raise ValueError("fast mode selected no tests")
     return [
         "uv",
         "run",
@@ -204,6 +202,23 @@ def build_command(args: Arguments) -> list[str]:
         "error::pytest.PytestUnraisableExceptionWarning",
         "--disable-warnings",
     ]
+
+
+def build_full_command() -> list[str]:
+    """Build CI's single-job coverage command: whole suite plus every floor.
+
+    Full mode must enforce the same whole-suite 89% floor and per-module floors
+    (auth 93, pipeline_engine 91, rls 95) as CI, not just the changed-lines
+    gate. Delegating to ``coverage-thresholds.sh run`` - the script's documented
+    single-job/local mode - keeps this helper on the exact CI flow instead of
+    duplicating the thresholds, which could silently drift.
+    """
+    return ["bash", "../.github/scripts/coverage-thresholds.sh", "auto", "run"]
+
+
+def build_command(args: Arguments) -> list[str]:
+    """Build the coverage command for full or fast mode."""
+    return build_fast_command(args) if args.fast else build_full_command()
 
 
 def build_gate_command(base: str) -> list[str]:
@@ -331,16 +346,24 @@ def _normalise_report_path(filename: str) -> str:
     return f"backend/{path}"
 
 
-def uncovered_changed_lines(
-    report_path: Path,
+_CoverageEntry = tuple[int, bool, float | None]
+
+
+def _branch_percent(line_node: Element) -> float | None:
+    """Return a line's branch-completion percentage, or None when it has none."""
+    condition = line_node.get("condition-coverage")
+    if not condition:
+        return None
+    match = _PERCENT_RE.search(condition)
+    return float(match.group(1)) if match else None
+
+
+def _coverage_entries(
+    root: Element,
     lines_by_file: dict[str, set[int]],
-) -> list[tuple[str, int, str]]:
-    """Intersect the changed lines with coverage data, returning uncovered spots."""
-    if not report_path.exists():
-        return []
-    tree = _parse_coverage_tree(report_path)
-    root = tree.getroot()
-    coverage: dict[str, dict[int, tuple[int, bool, float | None]]] = {}
+) -> dict[str, dict[int, _CoverageEntry]]:
+    """Index the report's per-line data for the files that changed."""
+    coverage: dict[str, dict[int, _CoverageEntry]] = {}
     for class_node in root.iter("class"):
         filename = class_node.get("filename")
         if not filename:
@@ -353,26 +376,42 @@ def uncovered_changed_lines(
             number = line_node.get("number")
             if number is None:
                 continue
-            hits = int(line_node.get("hits", "0"))
-            has_branch = line_node.get("branch") == "true"
-            condition = line_node.get("condition-coverage")
-            percent = None
-            if condition:
-                match = _PERCENT_RE.search(condition)
-                percent = float(match.group(1)) if match else None
-            entries[int(number)] = (hits, has_branch, percent)
+            entries[int(number)] = (
+                int(line_node.get("hits", "0")),
+                line_node.get("branch") == "true",
+                _branch_percent(line_node),
+            )
+    return coverage
 
+
+def _uncovered_reason(entry: _CoverageEntry) -> str | None:
+    """Classify a changed line, or return None when it is fully covered."""
+    hits, has_branch, percent = entry
+    if hits == 0:
+        return "not covered"
+    if has_branch and percent is not None and percent < 100.0:
+        return f"branch {percent:g}%"
+    return None
+
+
+def uncovered_changed_lines(
+    report_path: Path,
+    lines_by_file: dict[str, set[int]],
+) -> list[tuple[str, int, str]]:
+    """Intersect the changed lines with coverage data, returning uncovered spots."""
+    if not report_path.exists():
+        return []
+    root = _parse_coverage_tree(report_path).getroot()
+    coverage = _coverage_entries(root, lines_by_file)
     uncovered: list[tuple[str, int, str]] = []
     for path, changed in sorted(lines_by_file.items()):
         for number in sorted(changed):
             entry = coverage.get(path, {}).get(number)
             if entry is None:
                 continue
-            hits, has_branch, percent = entry
-            if hits == 0:
-                uncovered.append((path, number, "not covered"))
-            elif has_branch and percent is not None and percent < 100.0:
-                uncovered.append((path, number, f"branch {percent:g}%"))
+            reason = _uncovered_reason(entry)
+            if reason is not None:
+                uncovered.append((path, number, reason))
     return uncovered
 
 
