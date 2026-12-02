@@ -281,16 +281,22 @@ _TEST_PATH_PREFIXES: tuple[str, ...] = ("test_",)
 #: ``pytest`` fixtures.
 _TEST_PATH_SUFFIXES: tuple[str, ...] = ("conftest.py",)
 
-#: Prefixes the fixer may never touch, whatever the failure: vendored and
-#: generated output is not the fixer's to rewrite.
-FORBIDDEN_PATH_PREFIXES: tuple[str, ...] = (
-    "node_modules/",
-    ".venv/",
-    "vendor/",
-    "dist/",
-    "build/",
-    ".pnpm-store/",
+#: Directory names the fixer may never touch, whatever the failure: vendored
+#: and generated output is not the fixer's to rewrite. Each name is matched as
+#: a whole path segment at any depth, so ``frontend/node_modules/...`` and
+#: ``backend/.venv/...`` are refused, not only their repository-root form.
+FORBIDDEN_PATH_SEGMENTS: tuple[str, ...] = (
+    "node_modules",
+    ".venv",
+    "vendor",
+    "dist",
+    "build",
+    ".pnpm-store",
 )
+
+#: Authored paths that carry a forbidden segment name but are not generated
+#: output — the product-map ``build`` group is documentation (see ``.gitignore``).
+FORBIDDEN_PATH_EXEMPT_PREFIXES: tuple[str, ...] = ("docs/product-map/build/",)
 
 
 def is_test_path(path: str) -> bool:
@@ -309,11 +315,18 @@ def test_file_paths(paths: Iterable[str]) -> tuple[str, ...]:
 
 
 def is_forbidden_path(path: str) -> bool:
-    """True when *path* is vendored/generated output the fixer must not touch."""
+    """True when *path* is vendored/generated output the fixer must not touch.
+
+    A forbidden directory name is matched as a whole path segment at any depth,
+    so nested vendored trees are refused. The documented authored ``build``
+    group under ``docs/product-map`` is exempt.
+    """
     if not isinstance(path, str) or not path:
         return False
     low = path.replace("\\", "/").lower()
-    return any(low.startswith(prefix) for prefix in FORBIDDEN_PATH_PREFIXES)
+    if low.startswith(FORBIDDEN_PATH_EXEMPT_PREFIXES):
+        return False
+    return any(segment in FORBIDDEN_PATH_SEGMENTS for segment in low.split("/"))
 
 
 def _clean_paths(paths: Iterable[str]) -> tuple[str, ...]:
@@ -531,9 +544,22 @@ def _test_path_guard() -> str:
 
 
 def _forbidden_path_guard() -> str:
-    """JMESPath guard: the changed paths include a vendored/generated file."""
-    needles = " || ".join(f"starts_with(lower(@), {_jm_literal(prefix)})" for prefix in FORBIDDEN_PATH_PREFIXES)
-    return f"({CHANGED_PATHS_STATE_KEY} && type({CHANGED_PATHS_STATE_KEY}) == 'array' && length({CHANGED_PATHS_STATE_KEY}[? type(@) == 'string' && ({needles})]) > `0`)"
+    """JMESPath guard: the changed paths include a vendored/generated file.
+
+    Mirrors :func:`is_forbidden_path` from the same tables: a forbidden
+    directory name matches as a path segment at any depth (root or nested), and
+    the documented authored ``build`` group is exempt, so the Python predicate
+    and the router cannot disagree.
+    """
+    clauses: list[str] = []
+    for segment in FORBIDDEN_PATH_SEGMENTS:
+        root_literal = _jm_literal(f"{segment}/")
+        nested_literal = _jm_literal(f"/{segment}/")
+        clauses.append(f"starts_with(lower(@), {root_literal}) || contains(lower(@), {nested_literal})")
+    matches = " || ".join(clauses)
+    exempt = " || ".join(f"starts_with(lower(@), {_jm_literal(prefix)})" for prefix in FORBIDDEN_PATH_EXEMPT_PREFIXES)
+    predicate = f"({matches}) && !(({exempt}))" if exempt else f"({matches})"
+    return f"({CHANGED_PATHS_STATE_KEY} && type({CHANGED_PATHS_STATE_KEY}) == 'array' && length({CHANGED_PATHS_STATE_KEY}[? type(@) == 'string' && {predicate}]) > `0`)"
 
 
 def _attempts_at_least(budget: int) -> str:
@@ -925,8 +951,9 @@ def _attempt_budget_content() -> dict[str, Any]:
 def _footprint_budget_content() -> dict[str, Any]:
     return {
         "by_failure_class": {failure_class.value: FOOTPRINT_BUDGETS[failure_class] for failure_class in FAILURE_CLASSES},
-        "forbidden_path_prefixes": list(FORBIDDEN_PATH_PREFIXES),
-        "note": "A fix may not change more files than its class allows, and may never touch vendored or generated output.",
+        "forbidden_path_segments": list(FORBIDDEN_PATH_SEGMENTS),
+        "forbidden_path_exempt_prefixes": list(FORBIDDEN_PATH_EXEMPT_PREFIXES),
+        "note": "A fix may not change more files than its class allows, and may never touch vendored or generated output at any depth.",
     }
 
 
@@ -993,7 +1020,8 @@ __all__ = [
     "FAILURE_SCHEMA_SLUG",
     "FIXER_RESULT_SCHEMA",
     "FOOTPRINT_BUDGETS",
-    "FORBIDDEN_PATH_PREFIXES",
+    "FORBIDDEN_PATH_EXEMPT_PREFIXES",
+    "FORBIDDEN_PATH_SEGMENTS",
     "PIPELINE_SLUG",
     "PUSH_MODE_KEY",
     "PUSH_MODE_TARGETS",
