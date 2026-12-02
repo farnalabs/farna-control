@@ -70,7 +70,8 @@ async def test_undecided_gate_on_expiring_run_gets_one_expiry_event() -> None:
     append = AsyncMock(return_value=True)
 
     with (
-        patch.object(review_expiry, "set_rls_org", new=AsyncMock()),
+        patch("farna.db.background.set_rls_org", new=AsyncMock()),
+        patch("farna.db.background.set_rls_execution_context", new=AsyncMock()),
         patch.object(review_expiry, "append_background_audit_event", append),
     ):
         recorded = await record_review_expiry_outcomes(factory, [(_RUN, _ORG)])
@@ -115,7 +116,8 @@ async def test_decided_gate_records_no_expiry_event() -> None:
     append = AsyncMock(return_value=True)
 
     with (
-        patch.object(review_expiry, "set_rls_org", new=AsyncMock()),
+        patch("farna.db.background.set_rls_org", new=AsyncMock()),
+        patch("farna.db.background.set_rls_execution_context", new=AsyncMock()),
         patch.object(review_expiry, "append_background_audit_event", append),
     ):
         recorded = await record_review_expiry_outcomes(factory, [(_RUN, _ORG)])
@@ -131,7 +133,8 @@ async def test_audit_failure_logs_under_the_dedicated_key_and_does_not_raise(
     factory = _factory([_undecided_gate()])
 
     with (
-        patch.object(review_expiry, "set_rls_org", new=AsyncMock()),
+        patch("farna.db.background.set_rls_org", new=AsyncMock()),
+        patch("farna.db.background.set_rls_execution_context", new=AsyncMock()),
         patch.object(
             review_expiry,
             "append_background_audit_event",
@@ -151,7 +154,8 @@ async def test_selection_failure_logs_and_does_not_raise(caplog: pytest.LogCaptu
     factory.return_value.__aenter__.return_value.execute = AsyncMock(side_effect=RuntimeError("read failed"))
 
     with (
-        patch.object(review_expiry, "set_rls_org", new=AsyncMock()),
+        patch("farna.db.background.set_rls_org", new=AsyncMock()),
+        patch("farna.db.background.set_rls_execution_context", new=AsyncMock()),
         caplog.at_level(logging.WARNING),
     ):
         recorded = await record_review_expiry_outcomes(factory, [(_RUN, _ORG)])
@@ -175,7 +179,8 @@ async def test_cancelled_error_during_selection_propagates() -> None:
     factory.return_value.__aenter__.return_value.execute = AsyncMock(side_effect=asyncio.CancelledError)
 
     with (
-        patch.object(review_expiry, "set_rls_org", new=AsyncMock()),
+        patch("farna.db.background.set_rls_org", new=AsyncMock()),
+        patch("farna.db.background.set_rls_execution_context", new=AsyncMock()),
         pytest.raises(asyncio.CancelledError),
     ):
         await record_review_expiry_outcomes(factory, [(_RUN, _ORG)])
@@ -186,7 +191,8 @@ async def test_cancelled_error_during_append_propagates() -> None:
     factory = _factory([_undecided_gate()])
 
     with (
-        patch.object(review_expiry, "set_rls_org", new=AsyncMock()),
+        patch("farna.db.background.set_rls_org", new=AsyncMock()),
+        patch("farna.db.background.set_rls_execution_context", new=AsyncMock()),
         patch.object(
             review_expiry,
             "append_background_audit_event",
@@ -203,7 +209,8 @@ async def test_append_returning_false_is_not_counted() -> None:
     append = AsyncMock(return_value=False)
 
     with (
-        patch.object(review_expiry, "set_rls_org", new=AsyncMock()),
+        patch("farna.db.background.set_rls_org", new=AsyncMock()),
+        patch("farna.db.background.set_rls_execution_context", new=AsyncMock()),
         patch.object(review_expiry, "append_background_audit_event", append),
     ):
         recorded = await record_review_expiry_outcomes(factory, [(_RUN, _ORG)])
