@@ -357,6 +357,24 @@ describe('PipelineEditorView', () => {
     }
   })
 
+  it('ignores an agent-binding event once no node is selected (FAR-2872)', async () => {
+    router.push('/pipelines/test-pipeline-id/editor')
+    await router.isReady()
+    const wrapper = mountEditor()
+    await flushPromises()
+
+    const vm = wrapper.vm as any
+    // The picker emits on `update:modelValue`; if the node is deselected before
+    // that event lands, `selectedNodeData` is null. The optional-chained guard
+    // must treat the missing node as "not an agent" and no-op, not throw.
+    vm.rawNodes = []
+    vm.onNodeClick({ node: { id: 'gone' } })
+    await nextTick()
+    expect(vm.selectedNodeData).toBeNull()
+
+    expect(() => vm.bindAgentToSelectedNode('agent-9')).not.toThrow()
+  })
+
   it('does not require an agent for a sandbox_agent node (FAR-2872)', async () => {
     router.push('/pipelines/test-pipeline-id/editor')
     await router.isReady()
