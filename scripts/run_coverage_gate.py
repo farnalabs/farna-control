@@ -2931,13 +2931,15 @@ def main(argv: list[str] | None = None) -> int:
     args = _parse_args(sys.argv[1:] if argv is None else argv)
 
     python_report, js_report = _resolve_reports(args)
-    violations_sink: dict[str, list[dict[str, object]]] = {}
+    # Only collect uncovered locations when an artifact was requested: the
+    # extraction re-parses the raw report, so a normal gate run must not pay it.
+    violations_sink: dict[str, list[dict[str, object]]] | None = {} if args.violations_out is not None else None
     results = _evaluate_changed_lines(args, python_report, js_report, violations_sink)
 
     _print_changed_lines_summary(results)
     project_floor_failed = _check_project_floors(python_report, js_report)
 
-    if args.violations_out is not None:
+    if args.violations_out is not None and violations_sink is not None:
         _write_violations_report(args.violations_out, violations_sink)
 
     return _exit_code(results, project_floor_failed)
