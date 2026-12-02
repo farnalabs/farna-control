@@ -626,6 +626,70 @@ class TestCollectionInstallIsNotGated:
         assert resp.status_code == 404
 
 
+class TestCollectionInstallTierBackendMapping:
+    """FAR-2958: the install route captures the optional tier → backend mapping.
+
+    The mapping is caller input (the entry cannot name a customer's backend), so
+    the route must forward it to the install service, keep the body optional for
+    every other entry, and answer an invalid mapping with 422 naming the fault.
+    """
+
+    def test_install_forwards_the_mapping_to_the_service(self) -> None:
+        client, _ = _build_client_flag(_principal(), enabled=True)
+        mock_install = _make_install_record()
+        mapping = {"light": "backend-cheap", "standard": "backend-mid", "deep": "backend-best"}
+        service = AsyncMock(return_value=mock_install)
+        with (
+            patch("farna.api.routes.library.install_collection", new=service),
+            _patch_readiness(),
+            _patch_no_newer_version(),
+        ):
+            resp = client.post(
+                f"/api/v1/libraries/collections/{mock_install.collection_id}/install",
+                json={"tier_backend_mapping": mapping},
+            )
+
+        assert resp.status_code == 201, resp.text
+        assert service.await_args is not None
+        assert service.await_args.kwargs["tier_backend_mapping"] == mapping
+
+    def test_install_without_a_body_passes_no_mapping(self) -> None:
+        client, _ = _build_client_flag(_principal(), enabled=True)
+        mock_install = _make_install_record()
+        service = AsyncMock(return_value=mock_install)
+        with (
+            patch("farna.api.routes.library.install_collection", new=service),
+            _patch_readiness(),
+            _patch_no_newer_version(),
+        ):
+            resp = client.post(f"/api/v1/libraries/collections/{mock_install.collection_id}/install")
+
+        assert resp.status_code == 201, resp.text
+        assert service.await_args is not None
+        assert service.await_args.kwargs["tier_backend_mapping"] is None
+
+    def test_an_invalid_mapping_is_422_naming_the_fault(self) -> None:
+        from farna.core.library.risk_tiered_review import TierBackendMappingError
+
+        client, _ = _build_client_flag(_principal(), enabled=True)
+        mock_install = _make_install_record()
+        with (
+            patch(
+                "farna.api.routes.library.install_collection",
+                new=AsyncMock(side_effect=TierBackendMappingError("unknown review tier(s) in mapping: ['paranoid']")),
+            ),
+            _patch_readiness(),
+            _patch_no_newer_version(),
+        ):
+            resp = client.post(
+                f"/api/v1/libraries/collections/{mock_install.collection_id}/install",
+                json={"tier_backend_mapping": {"light": "b", "paranoid": "x"}},
+            )
+
+        assert resp.status_code == 422, resp.text
+        assert "unknown review tier" in resp.json()["detail"]
+
+
 class TestCollectionUpdateAndUpgradeAreNotGated:
     """Update preview and upgrade are CONSUMPTION, so the flag never gates them.
 
@@ -2321,7 +2385,7 @@ class TestAllNewBundlesExist:
             assert coll.status == "published", f"Collection '{slug}' is not published"
 
     def test_all_collections_have_expected_tags(self) -> None:
-        from farna.core.library_service._seed_data import _BUILTIN_BY_SLUG
+        from farna.core.library_service._seed_data import _BUILTIN_BY_SLUG, NO_QUALITY_EVAL_TAG
 
         expected_tags = {
             "prompt-to-pr": {"library_collection", "code-generation", "pr", "github", "sandbox"},
@@ -2333,7 +2397,8 @@ class TestAllNewBundlesExist:
         }
         for slug, expected in expected_tags.items():
             coll = _BUILTIN_BY_SLUG[("library_collection", slug)]
-            assert set(coll.tags) == expected, f"Tags mismatch for '{slug}'"
+            # FAR-2940: every entry additionally carries the no-quality-eval label.
+            assert set(coll.tags) == expected | {NO_QUALITY_EVAL_TAG}, f"Tags mismatch for '{slug}'"
 
 
 class TestAllBundlePinsResolve:

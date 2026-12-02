@@ -13,6 +13,7 @@ the ``log_prefix`` used in structured logs, the structured 503 backstop record
 emitted on the ``SQLAlchemyError`` path, and success-path value passthrough.
 """
 
+import ast
 import asyncio
 import logging
 import uuid
@@ -723,14 +724,18 @@ class TestOrgDeletedMapping:
         assert excinfo.value.detail == f"Cannot create run: organisation {self._ORG} not found"
 
     def test_details_match_the_sibling_route_arms(self) -> None:
-        """Byte-parity with the route-local ``except OrgDeletedError`` arms.
+        """Byte-parity with the sibling routes' ``except OrgDeletedError`` arms.
 
-        There is no importable helper for this mapping (unlike
-        ``pipeline_not_runnable_http``), so parity is asserted against the
-        detail templates the sibling routes actually contain: if a route
-        rewords its detail, this fails and the shared arm must be updated with
-        it — the two must never drift apart.
+        ``_handle_org_deleted`` owns the decorator path; the detail templates
+        live in ``routes/runs.py::_org_deleted_http``, which the sibling routes
+        reuse rather than carry route-local copies (FAR-2960). Parity is
+        therefore asserted twice: the templates are present in the shared
+        helper and in the decorator arm, and ``routes/triggers.py`` both
+        imports and calls that helper, delegating to it. If a route stops
+        using the shared mapping, or either copy is reworded, this fails so the
+        two can never drift apart.
         """
+        import farna.api.db_error_handling as db_error_module
         import farna.api.routes.runs as runs_route
         import farna.api.routes.triggers as triggers_route
 
@@ -738,11 +743,19 @@ class TestOrgDeletedMapping:
         missing_template = 'detail=f"Cannot create run: organisation {exc.org_id} not found"'
 
         runs_src = Path(runs_route.__file__).read_text(encoding="utf-8")
+        decorator_src = Path(db_error_module.__file__).read_text(encoding="utf-8")
         triggers_src = Path(triggers_route.__file__).read_text(encoding="utf-8")
         assert deleted_template in runs_src, "routes/runs.py no longer answers this detail — update the shared arm"
         assert missing_template in runs_src, "routes/runs.py no longer answers this detail — update the shared arm"
-        assert deleted_template in triggers_src, "routes/triggers.py no longer answers this detail"
-        assert missing_template in triggers_src, "routes/triggers.py no longer answers this detail"
+        assert deleted_template in decorator_src, "db_error_handling.py no longer answers this detail"
+        assert missing_template in decorator_src, "db_error_handling.py no longer answers this detail"
+
+        triggers_tree = ast.parse(triggers_src)
+        imported_names = {alias.name for node in ast.walk(triggers_tree) if isinstance(node, ast.ImportFrom) and node.module == "farna.api.routes.runs" for alias in node.names}
+        assert "_org_deleted_http" in imported_names, "routes/triggers.py no longer imports the shared _org_deleted_http helper"
+        called_names = {node.func.id for node in ast.walk(triggers_tree) if isinstance(node, ast.Call) and isinstance(node.func, ast.Name)}
+        assert "_org_deleted_http" in called_names, "routes/triggers.py imports _org_deleted_http but never calls it"
+        assert "raise _org_deleted_http(exc)" in triggers_src, "routes/triggers.py no longer delegates to the shared _org_deleted_http mapping"
 
     async def test_route_that_translates_itself_is_not_double_handled(self) -> None:
         """A route-local ``except`` arm already raises HTTPException; the

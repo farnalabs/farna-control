@@ -2006,6 +2006,43 @@ async def _apply_spend_ceiling_gate(
         # Billable: hand the decision cents back so the ledger savepoint accrues
         # exactly the value this gate decided on, atomically with the ledger row.
         return False, total_cents
+    # REFUSED — the run has ALREADY incurred ``total``.
+    #
+    # Money-correctness (FAR-391 bypass): the lifetime ceiling is enforced at
+    # two surfaces — this terminal gate and the executor's PRE-DISPATCH gate,
+    # which halts only when ``cumulative + 1 > ceiling`` (i.e.
+    # ``cumulative >= ceiling``; see ``_check_spend_ceiling_gate``). A crossing
+    # run is refused here. Previously its cost was ALWAYS dropped, so when the
+    # org had NOT yet recorded reaching its ceiling (``cumulative < ceiling`` —
+    # the common case, because runs rarely land exactly on the ceiling) the
+    # persisted cumulative stayed strictly below it for ever: the pre-dispatch
+    # gate then admitted EVERY subsequent run, each of which executed billable
+    # work and was refused here again — an unbounded overshoot of the "hard"
+    # lifetime budget (and the GET /ceiling ``remaining_budget`` stayed
+    # permanently positive).
+    #
+    # When the org is not yet recorded at its ceiling, record the consumed cost
+    # so the cumulative exceeds it (a crossing run has ``total > remaining``)
+    # and the pre-dispatch gate trips for every later run. This covers BOTH
+    # refusal reasons: an ORG-ceiling crossing, and a PER-RUN cap that trips
+    # first while the org is still below its lifetime ceiling (the same
+    # unbounded-overshoot shape — the per-run cap refuses the run but the money
+    # is spent, so dropping it would keep the lifetime gate open). When the
+    # cumulative is already at/over the ceiling the pre-dispatch gate already
+    # halts, so we write nothing — preserving the documented "not incremented"
+    # contract for the already-at-ceiling case (the BDD scenario "Run above the
+    # org ceiling is refused and halts"). With no org ceiling there is nothing
+    # to protect, so the per-run-only refusal still writes nothing (its
+    # documented contract).
+    #
+    # This rides the SAME per-org cost-state advisory lock taken at the top of
+    # this gate, so concurrent finalisations for the org cannot interleave it,
+    # and a rollback of this transaction rolls the accrual back with the
+    # refusal. The ``ledger_refused_at`` guard keeps a re-finalisation from
+    # double-accruing.
+    cumulative_before = (state.org_cumulative_spend_cents or 0) if state is not None else 0
+    if spend_ceiling_cents is not None and cumulative_before < spend_ceiling_cents and total_cents:
+        await increment_org_cumulative_spend(session, org_id, delta_cents=total_cents)
     # Preserve an explicit terminal CANCEL (B6 / user-requested halt) so
     # the ceiling refuse does NOT overwrite it and feed the wrong status
     # to journey advancement. The ledger is still refused (the run is not

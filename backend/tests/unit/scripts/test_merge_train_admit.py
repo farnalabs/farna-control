@@ -144,6 +144,7 @@ def _evaluate_approved_pr(monkeypatch, *, commit_date: str, api_error: bool = Fa
     monkeypatch.setattr(admit, "_gh_json", lambda _args: detail)
     monkeypatch.setattr(admit, "same_repo_ok", lambda _repo, _number: (True, ""))
     monkeypatch.setattr(admit, "dropped_within_hour", lambda _repo, _number, _now: (False, ""))
+    monkeypatch.setattr(admit, "deferred_by_halve", lambda _repo, _number, _now: (False, ""))
     monkeypatch.setattr(admit, "fast_tier_state", lambda _branch, _sha: ("green", ""))
     return admit.evaluate("owner/name", {"number": 3648, "baseRefName": "main", "labels": []}, admit._utc_now())
 
@@ -270,31 +271,42 @@ def test_cooldown_reads_the_timeline_when_the_label_is_present(monkeypatch) -> N
     assert "within the 1h cooldown" in note
 
 
-# --- one PR per run (FAR-2949) ------------------------------------------------
+# --- a batch of four per run (FAR-2949) ---------------------------------------
 
 
 def _record(number: int, detail: str = "approved and fast-tier green at head") -> dict:
     return {"number": number, "title": f"PR {number}", "head_ref": f"branch-{number}", "detail": detail}
 
 
-def test_compose_manifest_admits_only_the_oldest_eligible_pr() -> None:
-    """Exactly one PR is admitted - the first (oldest) eligible one."""
-    manifest = admit.compose_manifest("owner/name", [_record(10), _record(11), _record(12)], [], [])
+def test_compose_manifest_admits_the_oldest_four_by_default() -> None:
+    """The oldest four eligible PRs are admitted, oldest first."""
+    eligible = [_record(number) for number in (10, 11, 12, 13, 14)]
+    manifest = admit.compose_manifest("owner/name", eligible, [], [])
 
-    assert [pr["number"] for pr in manifest["admitted"]] == [10]
-    assert manifest["eligible_count"] == 3
-    assert manifest["deferred_count"] == 2
+    assert [pr["number"] for pr in manifest["admitted"]] == [10, 11, 12, 13]
+    assert manifest["batch_size"] == 4
+    assert manifest["eligible_count"] == 5
+    assert manifest["deferred_count"] == 1
 
 
-def test_compose_manifest_reports_a_second_eligible_pr_as_waiting() -> None:
-    """A second eligible PR is deferred to the next run, not admitted or dropped."""
-    manifest = admit.compose_manifest("owner/name", [_record(10), _record(11)], [], [])
+def test_compose_manifest_reports_the_fifth_eligible_pr_as_waiting() -> None:
+    """A PR beyond the batch is deferred to the next run, not admitted or dropped."""
+    eligible = [_record(number) for number in (10, 11, 12, 13, 14)]
+    manifest = admit.compose_manifest("owner/name", eligible, [], [])
 
     waiting_numbers = [pr["number"] for pr in manifest["waiting"]]
-    assert 11 in waiting_numbers
-    deferred = next(pr for pr in manifest["waiting"] if pr["number"] == 11)
+    assert waiting_numbers == [14]
+    deferred = manifest["waiting"][0]
     assert deferred["detail"].startswith("eligible; waiting for the next run")
-    assert "one PR per run" in deferred["detail"]
+    assert "batch of 4" in deferred["detail"]
+
+
+def test_compose_manifest_records_the_batch_size() -> None:
+    """The manifest exposes the effective batch size for the caller/audit."""
+    manifest = admit.compose_manifest("owner/name", [_record(1)], [], [], batch_size=2)
+
+    assert manifest["batch_size"] == 2
+    assert [pr["number"] for pr in manifest["admitted"]] == [1]
 
 
 def test_compose_manifest_with_no_eligible_pr_admits_nothing() -> None:
@@ -307,11 +319,86 @@ def test_compose_manifest_with_no_eligible_pr_admits_nothing() -> None:
     assert manifest["skipped"] == [{"number": 4}]
 
 
-def test_compose_manifest_has_no_sizing_knobs() -> None:
-    """The train target/ceiling/window knobs are gone: one PR per run, no config."""
+def test_compose_manifest_has_no_multi_knob_config() -> None:
+    """Sizing is ONE knob: the target/ceiling/window knobs stay gone."""
     manifest = admit.compose_manifest("owner/name", [_record(1)], [], [])
 
     assert "train_target" not in manifest
     assert "train_max" not in manifest
     assert "window_minutes" not in manifest
     assert "cap" not in manifest
+    assert manifest["batch_size"] == admit.DEFAULT_BATCH_SIZE
+
+
+# --- batch size resolution ----------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("raw", "expected"),
+    [
+        (None, 4),
+        ("", 4),
+        ("   ", 4),
+        ("2", 2),
+        ("8", 8),
+        ("0", 4),
+        ("-3", 4),
+        ("four", 4),
+    ],
+    ids=["unset", "empty", "blank", "two", "eight", "zero", "negative", "not-a-number"],
+)
+def test_resolve_batch_size_defaults_to_four(raw, expected: int) -> None:
+    """TRAIN_BATCH_SIZE is optional; anything invalid falls back to 4."""
+    assert admit.resolve_batch_size(raw) == expected
+
+
+# --- the batch-halve deferral -------------------------------------------------
+
+
+def test_halve_marker_defers_a_pr_within_the_window(monkeypatch) -> None:
+    """A PR carrying a recent `merge-train-halve` comment is deferred one hour."""
+    monkeypatch.setattr(admit, "_halve_marker_events", lambda _repo, _number: ["2026-11-30T11:30:00Z"])
+    deferred, note = admit.deferred_by_halve("owner/name", 7, _NOW)
+    assert deferred is True
+    assert "within the 1h window" in note
+
+
+def test_halve_marker_releases_a_pr_outside_the_window(monkeypatch) -> None:
+    monkeypatch.setattr(admit, "_halve_marker_events", lambda _repo, _number: ["2026-11-30T10:00:00Z"])
+    deferred, note = admit.deferred_by_halve("owner/name", 7, _NOW)
+    assert deferred is False
+    assert "outside the 1h window" in note
+
+
+def test_halve_marker_absent_does_not_defer(monkeypatch) -> None:
+    monkeypatch.setattr(admit, "_halve_marker_events", lambda _repo, _number: [])
+    deferred, note = admit.deferred_by_halve("owner/name", 7, _NOW)
+    assert deferred is False
+    assert "no batch-halve marker" in note
+
+
+def test_halve_marker_read_error_fails_open(monkeypatch) -> None:
+    def _raise(_repo: str, _number: int) -> list[str]:
+        raise RuntimeError("HTTP 502")
+
+    monkeypatch.setattr(admit, "_halve_marker_events", _raise)
+    deferred, note = admit.deferred_by_halve("owner/name", 7, _NOW)
+    assert deferred is False
+    assert "fail open" in note
+
+
+def test_evaluate_skips_a_pr_carrying_the_halve_marker(monkeypatch) -> None:
+    """End-to-end: the halve deferral is one of `evaluate`'s admission gates."""
+    monkeypatch.setattr(admit, "same_repo_ok", lambda _repo, _number: (True, ""))
+    monkeypatch.setattr(admit, "dropped_within_hour", lambda _repo, _number, _now: (False, ""))
+    monkeypatch.setattr(admit, "deferred_by_halve", lambda _repo, _number, _now: (True, "deferred by the previous batch halve"))
+    monkeypatch.setattr(admit, "fast_tier_state", lambda _branch, _sha: ("green", ""))
+    monkeypatch.setattr(
+        admit,
+        "_gh_json",
+        lambda _args: {"reviewDecision": "APPROVED", "headRefOid": "abc", "reviews": [{"state": "APPROVED", "author": {"login": "farna-reviewbot"}}]},
+    )
+    monkeypatch.setattr(admit, "approval_covers_head", lambda _repo, _number: (True, ""))
+    state, detail = admit.evaluate("owner/name", {"number": 7, "baseRefName": "main", "labels": []}, _NOW)
+    assert state == "skip"
+    assert "halve" in detail
