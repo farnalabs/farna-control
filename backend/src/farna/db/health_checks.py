@@ -41,6 +41,28 @@ def resolve_migration_script_location(alembic_ini: Path) -> Path:
     return migration_path
 
 
+def build_alembic_config(alembic_ini: Path | None = None) -> Any:
+    """Build an Alembic ``Config`` whose ``script_location`` is absolute.
+
+    ``alembic.ini`` records ``script_location`` as a path relative to the
+    process working directory, so constructing ``Config`` straight from it
+    only works when the caller happens to run from ``backend/``. A native
+    install runs the CLI from wherever the operator is, which made the
+    canary's ``backup`` record ``Schema versions: unknown`` after
+    ``Path doesn't exist: src/farna/db/migrations`` (FAR-2986). Pinning the
+    resolved directory here keeps every caller - the boot fast-path used by
+    ``doctor`` and ``farna-control backup``/``restore`` - independent of the
+    working directory, and reuses the same module-relative ini lookup the
+    rest of the boot guards use.
+    """
+    from alembic.config import Config
+
+    ini_path = alembic_ini if alembic_ini is not None else resolve_alembic_ini()
+    config = Config(str(ini_path))
+    config.set_main_option("script_location", str(resolve_migration_script_location(ini_path)))
+    return config
+
+
 async def db_is_at_migration_head(engine: Any, alembic_ini: Path | None = None) -> bool:
     """Return True when the DB's ``alembic_version`` already equals the head.
 
@@ -54,15 +76,12 @@ async def db_is_at_migration_head(engine: Any, alembic_ini: Path | None = None) 
     Fail-safe: any failure (missing table, multiple heads, connection error)
     returns False so the caller proceeds through the normal retry/lock path.
     """
-    from alembic.config import Config
     from alembic.script import ScriptDirectory
     from sqlalchemy import text
 
     ini_path = alembic_ini if alembic_ini is not None else resolve_alembic_ini()
     try:
-        config = Config(str(ini_path))
-        config.set_main_option("script_location", str(resolve_migration_script_location(ini_path)))
-        head = ScriptDirectory.from_config(config).get_current_head()
+        head = ScriptDirectory.from_config(build_alembic_config(ini_path)).get_current_head()
     except Exception:
         return False
     if not head:

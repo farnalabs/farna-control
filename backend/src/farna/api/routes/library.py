@@ -164,6 +164,8 @@ _CODE_LIBRARY_MANAGE = "library.manage"
 _CODE_LIBRARY_CREATE_PIPELINE_TEMPLATE = "library.create_pipeline_from_template_endpoint"
 _CODE_LIBRARY_LIST_ABUSE_REPORTS = "library.list_abuse_reports_endpoint"
 _CODE_LIBRARY_REVIEW_ABUSE_REPORT = "library.review_abuse_report_endpoint"
+_CODE_LIBRARY_ONBOARDING_PIPELINE = "library.onboarding_pipeline_endpoint"
+_PERMISSION_PIPELINE_CREATE = "pipeline.create"
 _MSG_ORGANISATION_ID_REQUIRED = "Organisation ID required"
 
 
@@ -2890,7 +2892,7 @@ async def create_pipeline_from_template_endpoint(
     primitive_id: uuid.UUID,
     req: CreatePipelineFromTemplateRequest,
     session: AsyncSession = Depends(get_db_session),
-    principal: TenantPrincipal = require_permission("pipeline.create"),
+    principal: TenantPrincipal = require_permission(_PERMISSION_PIPELINE_CREATE),
     # FAR-2891: this path can materialise the workflow's companion Agent from a
     # library primitive, so it must enforce the agent authorization boundary
     # too. Without this a scoped key holding ``pipeline.create`` but not
@@ -3586,7 +3588,7 @@ async def install_collection_endpoint(
     primitive_id: uuid.UUID,
     payload: CollectionInstallRequest | None = None,
     session: AsyncSession = Depends(get_db_session),
-    principal: TenantPrincipal = require_permission("pipeline.create"),
+    principal: TenantPrincipal = require_permission(_PERMISSION_PIPELINE_CREATE),
 ) -> CollectionInstallResponse:
     """Install a published collection into the organisation.
 
@@ -3807,14 +3809,14 @@ async def _install_onboarding_pipeline_in_transaction(
     },
     dependencies=[Depends(audited("library_onboarding_pipeline_created", "library_primitive", principal_dep=get_current_tenant_user))],
 )
-@handle_db_errors("library.onboarding_pipeline_endpoint")
+@handle_db_errors(_CODE_LIBRARY_ONBOARDING_PIPELINE)
 async def onboarding_pipeline_endpoint(
     primitive_id: uuid.UUID,
     req: OnboardingPipelineRequest,
     request: Request,
     response: Response,
     session: AsyncSession = Depends(get_db_session),
-    principal: TenantPrincipal = require_permission("pipeline.create"),
+    principal: TenantPrincipal = require_permission(_PERMISSION_PIPELINE_CREATE),
 ) -> OnboardingPipelineResponse:
     """Materialise a library item into a real, runnable pipeline (FAR-2838).
 
@@ -3854,7 +3856,7 @@ async def onboarding_pipeline_endpoint(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail=str(exc),
         ) from None
-    except (PinResolutionError, CollectionInstallError) as exc:
+    except CollectionInstallError as exc:
         # Includes the already-installed-version mismatch: the fix is the
         # collection upgrade flow, not a silent second install.
         raise HTTPException(
@@ -3873,13 +3875,13 @@ async def onboarding_pipeline_endpoint(
             detail=str(exc),
         ) from None
     except IntegrityError:
-        _log.exception("library.onboarding_pipeline_endpoint")
+        _log.exception(_CODE_LIBRARY_ONBOARDING_PIPELINE)
         raise _conflict_error() from None
     except ProgrammingError:
-        _log.exception("library.onboarding_pipeline_endpoint")
+        _log.exception(_CODE_LIBRARY_ONBOARDING_PIPELINE)
         raise _not_implemented_error() from None
     except SQLAlchemyError as exc:
-        raise_session_contract_error(exc, "library.onboarding_pipeline_endpoint")
+        raise_session_contract_error(exc, _CODE_LIBRARY_ONBOARDING_PIPELINE)
         _log.exception("library.onboarding_pipeline_endpoint: SQLAlchemyError")
         raise _unavailable_error() from None
 

@@ -149,7 +149,7 @@ export const WRITE_METHODS = Object.freeze(['GET', 'HEAD', 'OPTIONS', 'POST', 'P
  * context's cookies but never script-visible storage, so without this header
  * `/api/v1/auth/me` answers 401.
  */
-export const ACCESS_TOKEN_STORAGE_KEY = 'modulo_access_token'
+export const ACCESS_TOKEN_STORAGE_KEY = 'farna_access_token'
 
 /**
  * Why a stored access token cannot be used as a Bearer credential, or '' when

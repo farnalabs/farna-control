@@ -300,7 +300,7 @@ interface GuardrailItem {
   node_id?: string | null
   name: string
   eval_type: string
-  config_json: Record<string, unknown>
+  config_json?: Record<string, unknown> | null
 }
 
 const { error, data: guardrailsData, load: loadGuardrails, fetched: guardrailsLoaded } = useDataFetch(
@@ -418,7 +418,7 @@ async function importConfig() {
 }
 
 function actionLabel(g: GuardrailItem): string {
-  const action = (g.config_json as Record<string, unknown>)?.action as string | undefined
+  const action = g.config_json?.action as string | undefined
   return action || 'observe'
 }
 
@@ -434,7 +434,7 @@ function actionBadgeClass(g: GuardrailItem): string {
 }
 
 function detectionTypeOf(g: GuardrailItem): string {
-  return ((g.config_json as Record<string, unknown>)?.type as string | undefined) || 'regex'
+  return (g.config_json?.type as string | undefined) || 'regex'
 }
 
 function detectionLabel(g: GuardrailItem): string {
@@ -446,9 +446,11 @@ function detectionBadgeClass(g: GuardrailItem): string {
 }
 
 function fieldLabel(g: GuardrailItem): string {
-  const cfg = g.config_json as Record<string, unknown>
-  const field = typeof cfg.field === 'string' ? cfg.field : ''
-  return field || '\u2014'
+  // A guardrail row can arrive without a config (a legacy/malformed row, or a
+  // non-guardrail eval leaked into this projection); a missing config must
+  // render the em dash, never crash the whole route.
+  const field = g.config_json?.field
+  return typeof field === 'string' && field ? field : '\u2014'
 }
 
 function isObserveMode(g: GuardrailItem): boolean {

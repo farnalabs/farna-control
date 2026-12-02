@@ -1124,6 +1124,32 @@ describe('SettingsTriggersView — FAR-617 create/delete/error-state coverage', 
     expect(vm.dialogOpen).toBe(false)
   })
 
+  it('create webhook: empty headers are omitted from the POSTed config', async () => {
+    const wrapper = mountWithApi(fakeJwt('admin'), baseListData)
+    await flush()
+
+    await wrapper.find('[data-testid="settings-triggers-create"]').trigger('click')
+    await flush()
+    const vm = wrapper.vm as any
+    vm.form = {
+      ...vm.defaultForm,
+      name: 'my-trigger',
+      pipeline_id: 'p1',
+      trigger_type: 'webhook',
+      webhook_url: 'https://hook.example/x',
+      webhook_method: 'POST',
+      webhook_headers: '',
+    }
+    await flush()
+
+    await wrapper.find('form').trigger('submit')
+    await flush()
+
+    expect(api.POST).toHaveBeenCalledTimes(1)
+    const [, options] = (api.POST as any).mock.calls[0]
+    expect(options.body.config_json).toEqual({ url: 'https://hook.example/x', method: 'POST' })
+  })
+
   it('create polling: full config (connector, query, condition) lands in the POST body', async () => {
     const wrapper = mountWithApi(fakeJwt('admin'), baseListData)
     await flush()

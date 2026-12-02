@@ -14,7 +14,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 // FAR-1197 legacy scrub key — the module wipes any pre-upgrade refresh token
 // from script-visible storage on first load.
 const LEGACY_REFRESH_TOKEN_KEY = 'modulo_refresh_token'
-const TOKEN_KEY = 'modulo_access_token'
+const TOKEN_KEY = 'farna_access_token'
 
 class MockBroadcastChannel {
   static channels: MockBroadcastChannel[] = []
@@ -158,6 +158,31 @@ describe('cross-tab auth listeners (FAR-1852)', () => {
     })
 
     expect(listener).toHaveBeenCalledWith('fresh-token')
+    unsubscribe()
+  })
+
+  it('does not throw when a sibling hint arrives after storage is gone', async () => {
+    // Teardown race: the async BroadcastChannel message can be delivered after
+    // a jsdom environment is destroyed, where the `localStorage` global no
+    // longer exists. Firing listeners there must be a no-op, not an unhandled
+    // TypeError that fails the whole run.
+    const auth = await loadAuth()
+    const listener = vi.fn()
+    const unsubscribe = auth.onAuthChange(listener)
+    listener.mockClear()
+
+    const sibling = MockBroadcastChannel.channels[0]
+
+    vi.stubGlobal('localStorage', undefined)
+
+    expect(() =>
+      new MockBroadcastChannel(sibling.name).postMessage({
+        type: 'refresh',
+        tabId: 'sibling',
+        ts: 1,
+      }),
+    ).not.toThrow()
+    expect(listener).not.toHaveBeenCalled()
     unsubscribe()
   })
 

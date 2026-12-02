@@ -1,12 +1,15 @@
 # Rebrand: migrating the remaining persisted and wire values
 
-Status: plan. This document changes no code and no data. It records what exists
-today, what each option would break, and the order in which a safe change can
-land.
+Status: values 2 and 4 shipped; value 3 is at R1 (dual-write); value 1 is kept
+permanently. This
+document started as a plan, records what each option would break, and keeps the
+safe-change order as the design record. The sections below are annotated where
+the code has since moved.
 
-Verified on 2026-11-24 against `origin/main` at commit `15e4c08fe` (backend
-version `0.3.329`). Line numbers drift; prefer the file path and symbol when a
-line has moved.
+Originally verified on 2026-11-24 against `origin/main` at commit `15e4c08fe`
+(backend version `0.3.329`); re-verified against the working tree on
+2026-12-02. Line numbers drift; prefer the file path and symbol when a line has
+moved.
 
 Abbreviations used below: API (application programming interface), CI
 (continuous integration), HITL (human in the loop), HMAC (Hash-based Message
@@ -23,16 +26,16 @@ the container images, the database object names, and most persisted row values.
 Two data migrations already rewrote the bulk of the stored text:
 `0357_rebrand_library_seed_copy.py` and `0364_rewrite_legacy_persisted_values.py`.
 
-Four lowercase values were deliberately left in place. They are listed below
-with the storage each one reaches. This document is the migration plan for
-those four values.
+These four lowercase values were the migration scope. Values 2, 3 and 4 have
+since shipped (phases R1/R2 as noted); value 1 is kept permanently. The table
+records the shipped state alongside the original recommendation.
 
-| # | Value | Where it lives | Recommendation |
-|---|-------|----------------|----------------|
-| 1 | `"source": "modulo"` inside a library built-in's `trust_header` | JSON in `library_primitives.content_json` | Keep permanently |
-| 2 | `modulo_minted` (`ISSUANCE_PROVENANCE_SELF_MINTED`) | Sandbox environment variable, OpenTelemetry (OTel) span event, in-memory credential handle | Add `self_minted`, keep the old value accepted |
-| 3 | `modulo_synthetic_failure` (`SYNTHETIC_FAILURE_MARKER`) | Persisted node telemetry in `run_node_outputs` | Add `synthetic_failure`, dual-write, dual-read, then drop the old key |
-| 4 | `Modulo-Notifier/1.0` (`NOTIFIER_USER_AGENT`) | Outbound Hypertext Transfer Protocol (HTTP) `User-Agent` header | Change to `Farna-Control-Notifier/1.0` before the first external install |
+| # | Value | Where it lives | Shipped state |
+|---|-------|----------------|---------------|
+| 1 | `"source": "modulo"` inside a library built-in's `trust_header` | JSON in `library_primitives.content_json` | Kept permanently (no change) |
+| 2 | `modulo_minted` (`ISSUANCE_PROVENANCE_SELF_MINTED_LEGACY`) | Sandbox environment variable, OpenTelemetry (OTel) span event, in-memory credential handle | New writes use `self_minted`; `modulo_minted` is still accepted as a legacy alias |
+| 3 | `modulo_synthetic_failure` (`LEGACY_SYNTHETIC_FAILURE_MARKERS`) | Persisted node telemetry in `run_node_outputs` | R1 shipped: dual-write `farna_control_synthetic_failure` plus the legacy key; readers accept both |
+| 4 | `Modulo-Notifier/1.0` | Outbound Hypertext Transfer Protocol (HTTP) `User-Agent` header | Shipped: the header is `Farna-Control-Notifier/1.0` |
 
 Terms used in this document:
 
@@ -214,26 +217,26 @@ A non-zero count after R2 is acceptable only for rows whose header was edited
 by an operator, which the equality guard deliberately preserves. Report them;
 do not rewrite them.
 
-## 4. Value 2: `modulo_minted`
+## 4. Value 2: the self-minted provenance token (`modulo_minted` -> `self_minted`)
 
 ### What it is
 
 `ISSUANCE_PROVENANCE_SELF_MINTED` names how a run-scoped credential was issued.
-The vocabulary has two values: `modulo_minted` means this product minted the
-credential itself, and `broker_issued` means an external broker did. The value
-is validated against a closed set at construction.
+The current write value is `self_minted` (this product minted the credential
+itself); `broker_issued` means an external broker did, and the legacy
+`modulo_minted` is still accepted on the read side. The value is validated
+against a closed set at construction.
 
-The constant is at `backend/src/farna/core/credential_issuer.py:55`. The set is
-`ISSUANCE_PROVENANCES` at `:58`. `IssuedRunCredential.__post_init__` rejects any
-value outside the set (`:97-100`), so the value and the set must change in the
-same commit.
+The constant is at `backend/src/farna/core/credential_issuer.py:58` and the
+legacy alias at `:65`. The set is `ISSUANCE_PROVENANCES` at `:67`.
+`IssuedRunCredential.__post_init__` rejects any value outside the set (`:111`).
 
-### Producers
+### Producers (shipped)
 
-- `backend/src/farna/core/credential_issuer.py:91` and `:201` construct the
-  handle with the value. `:147` sets `ModuloCredentialIssuer.name`, and `:93`
-  sets `IssuedRunCredential.issuer`, both to `"modulo"`. The same span event
-  carries those fields (see below).
+- `backend/src/farna/core/credential_issuer.py` constructs the handle with
+  `self_minted`. `CredentialIssuer.name` and `IssuedRunCredential.issuer` are
+  both `"farna_control"`, so the same span event no longer carries the retired
+  product name. The same span event carries those fields (see below).
 - `backend/src/farna/core/pipeline_engine/node_runner.py:12309` writes the value
   into the sandbox environment variable `FARNA_CONTROL_CREDENTIAL_PROVENANCE`.
 - `backend/src/farna/core/bundled_runner/runner_dispatch.py:1266` writes the same
@@ -287,25 +290,18 @@ exist.
   `:932` and `:1004`; `backend/tests/unit/core/test_credential_issuer.py:61`,
   `:135` and `:210`; `backend/tests/unit/core/test_node_runner_residual.py:2404`.
 
-### Recommendation: add `self_minted`, keep the old value accepted
+### Implemented: `self_minted` written, legacy alias accepted
 
-The constant is already named `ISSUANCE_PROVENANCE_SELF_MINTED`, but the value
-says `modulo_minted`. Aligning the value with the constant is a real
-improvement, and choosing a brand-free token prevents the next rebrand from
-touching it at all.
+Choosing a brand-free token prevents the next rebrand from touching it at all.
 
-Proposed pattern:
+Implemented pattern:
 
-1. **R1**: add `ISSUANCE_PROVENANCE_SELF_MINTED = "self_minted"` and keep
-   `"modulo_minted"` in the accepted set as a legacy value. Write the new value
-   only. There is no Modulo reader to dual-read, and no stored value to
-   backfill.
-2. **R1 companion**: decide the two other strings in the same span event:
-   `IssuedRunCredential.issuer` and `ModuloCredentialIssuer.name` are both
-   `"modulo"`. If the goal is telemetry that never names the retired product,
-   change them to `"farna_control"` in the same release. They are
-   telemetry-only, so no compatibility window is needed. If the goal is only
-   the provenance token, leave them and record that choice.
+1. **R1 (shipped)**: `ISSUANCE_PROVENANCE_SELF_MINTED = "self_minted"`, with
+   `"modulo_minted"` kept in the accepted set as a legacy value. New writes use
+   the new value only; there was no stored value to backfill.
+2. **R1 companion (shipped)**: the two other strings in the same span event,
+   `IssuedRunCredential.issuer` (the `CredentialIssuer` protocol field) and
+   `ModuloCredentialIssuer.name`, are both `"farna_control"`.
 3. **R2**: no further write change is needed. Keep the legacy value accepted.
 4. **R3**: optionally remove `"modulo_minted"` from the accepted set. Keeping it
    costs one tuple member and tolerates any replayed or imported telemetry, so
@@ -431,20 +427,20 @@ Also run a deliberate synthetic-failure case and assert the finalize log line
 `pipeline.masked_sandbox_failure_downgraded` fires. The log line is the
 observable proof that the predicate still works.
 
-## 6. Value 4: `Modulo-Notifier/1.0`
+## 6. Value 4: the notifier `User-Agent`
 
 ### What it is and where it goes
 
 `NOTIFIER_USER_AGENT` is the `User-Agent` header on every outbound notification
 POST. It is a wire identifier: a customer's webhook endpoint or an edge filter
-can match on it.
+can match on it. The shipped value is `Farna-Control-Notifier/1.0`; the former
+`Modulo-Notifier/1.0` token is retired.
 
-- Constant and docstring: `backend/src/farna/core/notifier/__init__.py:100-104`.
-- Real delivery path: `...:805` in `_deliver_with_retries`.
+- Constant and docstring: `backend/src/farna/core/notifier/__init__.py:105`.
+- Real delivery path: `...:811` in `_deliver_with_retries`.
 - Admin retry and test delivery: `backend/src/farna/api/routes/admin_notifications.py:640`
   and `:1086`.
-- Product map: `frontend/src/manifest.yaml:8183` states the header value
-  verbatim.
+- Product map: `frontend/src/manifest.yaml` states the header value verbatim.
 - Public docs: no page under `Repos/modulo-website/src/docs` mentions the header
   or the user agent.
 
@@ -460,16 +456,16 @@ agent, an edge firewall, or a logging pipeline.
 
 ### Test coverage
 
-No test pins the notifier user agent. A repository search for
-`NOTIFIER_USER_AGENT` in `backend/tests` returns nothing. The sibling
-`Modulo-Watchdog/1.0` value is pinned at
-`backend/tests/unit/core/watchdog/test_worker_liveness.py:1160`, which shows the
-pattern the notifier is missing.
+The notifier value is now pinned directly by
+`backend/tests/unit/notifier/test_notifier.py:1259`. The product map is pinned
+by `backend/tests/architecture/test_persisted_identifier_contract.py`, which
+asserts the manifest text carries the constant. The sibling watchdog value is
+pinned at `backend/tests/unit/core/watchdog/test_worker_liveness.py:1160`.
 
-### Recommendation: change it before the first external alpha install
+### Implemented: the token is `Farna-Control-Notifier/1.0`
 
-Change the product token to `Farna-Control-Notifier/1.0`. Keep the `1.0`
-version.
+The product token is `Farna-Control-Notifier/1.0`; the `1.0` version is
+unchanged.
 
 Reasoning:
 
@@ -489,9 +485,8 @@ Reasoning:
   configuration knob for this; announce the change in the release notes
   instead.
 
-Update `frontend/src/manifest.yaml:8183` in the same change. That line is the
-product map's record of the wire contract, and it must not describe the old
-value after the code changes.
+The product map (`frontend/src/manifest.yaml`) records the new value verbatim
+and no longer describes the old token.
 
 ### External compatibility cost
 
@@ -503,23 +498,20 @@ value after the code changes.
 
 ### The sibling user-agent family
 
-The notifier is not the only outbound user agent that still carries the retired
-name. A coherent decision should cover the family, even though only the
-notifier is in this plan's scope:
+The notifier was not the only outbound user agent that carried the retired
+name. The family has since been renamed with it:
 
 | Value | Location |
 |-------|----------|
-| `Modulo-Watchdog/1.0` | `backend/src/farna/core/watchdog/worker_liveness.py:353` |
-| `Modulo-MetricsDump/1.0` | `backend/src/farna/core/product_analytics/vendor_client.py:126` |
-| `Modulo-Error-Forwarder/1.0` | `backend/src/farna/core/error_tracking/forwarders/rollbar.py:79` and `.../sentry.py:157` |
-| `Modulo-Error-Alert/1.0` | `backend/src/farna/core/error_tracking/alert_dispatcher.py:319` and `:385` |
-| `modulo/{version}` | `backend/src/farna/model_backends/opencode/__init__.py:44` |
+| `Farna-Control-Watchdog/1.0` | `backend/src/farna/core/watchdog/worker_liveness.py:353` |
+| `Farna-Control-MetricsDump/1.0` | `backend/src/farna/core/product_analytics/vendor_client.py:261` |
+| `Farna-Control-Error-Forwarder/1.0` | `backend/src/farna/core/error_tracking/forwarders/rollbar.py:79` and `.../sentry.py:157` |
+| `Farna-Control-Error-Alert/1.0` | `backend/src/farna/core/error_tracking/alert_dispatcher.py:319` and `:385` |
+| `farna-control/{version}` | `backend/src/farna/model_backends/opencode/__init__.py:44` |
 
 Two of these are pinned by tests: the watchdog value at
 `backend/tests/unit/core/watchdog/test_worker_liveness.py:1160`, and the
-opencode value at `backend/tests/unit/model_backends/test_opencode.py:191`,
-`:226`, `:293` and `:339`. Changing them is mechanical, but each is a separate
-external identifier with its own consumer audience.
+opencode value at `backend/tests/unit/model_backends/test_opencode.py`.
 
 ## 7. Rollout and rollback
 
@@ -528,9 +520,9 @@ external identifier with its own consumer audience.
 | Value | R1 | R2 | R3 |
 |-------|----|----|----|
 | `trust_header` | Keep (no change) | n/a | n/a |
-| `modulo_minted` | Write `self_minted`; accept both | No write change | Optionally drop the legacy value from the accepted set |
-| `modulo_synthetic_failure` | Dual-write both keys; read both | Stop writing the old key; keep reading | Drop the old read, 24 hours or more after R2 |
-| `Modulo-Notifier/1.0` | Change the token; update the product map | n/a | n/a |
+| `modulo_minted` | Shipped: write `self_minted`; accept both | No write change | Optionally drop the legacy value from the accepted set |
+| `modulo_synthetic_failure` | Shipped R1: dual-write both keys; read both | Stop writing the old key; keep reading | Drop the old read, 24 hours or more after R2 |
+| notifier `User-Agent` | Shipped: changed the token; updated the product map | n/a | n/a |
 
 The two machine values may share one release if the target tokens are approved
 together. They must not share a release with a change that alters the finalize
@@ -572,13 +564,12 @@ the retired name per file and fails on a new file or a grown count
 raised. Together they stop new drift, but they do not stop an in-place swap
 (`modulo_minted` to `farna_control_minted`) because the count stays the same.
 
-Add these gates.
+The first three gates below have shipped; the rest record optional follow-ups.
 
-1. **A persisted-identifier contract test.** Add a module named
-   `test_persisted_identifier_contract.py` under `backend/tests/architecture/`
-   (it does not exist yet). It asserts the exact literal for each value, the
-   legacy alias while the window is open, and a comment naming this plan. At
-   minimum:
+1. **A persisted-identifier contract test (shipped).** The module is
+   `backend/tests/architecture/test_persisted_identifier_contract.py`. It
+   asserts the exact literal for each value, the legacy alias while the window
+   is open, and a comment naming this plan. At minimum:
    - `ISSUANCE_PROVENANCE_SELF_MINTED == "self_minted"` (or the approved value)
      and `"modulo_minted" in ISSUANCE_PROVENANCES` until R3.
    - `SYNTHETIC_FAILURE_MARKER == "farna_control_synthetic_failure"` and
@@ -589,28 +580,19 @@ Add these gates.
      equals the approved value.
    A constant test alone would not catch a change to the read path, so pair it
    with the next item.
-2. **Dual-read regression tests.** These are the tests that prove the old value
-   still works. Feed a stored telemetry view carrying the legacy key into
-   `_downgrade_masked_sandbox_failures` and assert the run is downgraded to
-   `failed`. Feed `IssuedRunCredential(provenance="modulo_minted")` and assert it
-   is accepted during the window. A constant test that only checks a string
-   does not exercise the code path that protects against a masked failure.
-3. **A user-agent wire test.** Use `httpx.MockTransport` or the existing
-   notifier test harness to capture the outbound request and assert the
-   `User-Agent` header. Add a second assertion that the manifest text contains
-   the `NOTIFIER_USER_AGENT` value, so the product map cannot drift from the
-   code. The sibling watchdog test shows the shape.
-4. **Brand baseline bookkeeping.** A new doc contains the retired name, so the
-   brand gate fails on a new file until the file is registered. Stage the file,
-   then add `docs/rebrand-persisted-values-migration.md<TAB><count>` to
-   `backend/tests/architecture/brand_consistency_baseline.txt`, where the count
-   comes from
-   `git grep -i -F -o -- modulo -- docs/rebrand-persisted-values-migration.md | wc -l`.
-   `git grep` reads tracked files, so the count is taken after `git add`; a
-   plain `grep -o -i -F modulo <path> | wc -l` gives the same number before
-   staging. The ratchet guard allows an entry for a path that does not exist at
-   the base revision, so a new file is legal. Lower the counts of any file
-   whose occurrences this work removes; never raise one.
+2. **Dual-read regression tests (shipped).** These prove the old value still
+   works: a stored telemetry view carrying the legacy key is fed into
+   `_downgrade_masked_sandbox_failures` and the run is downgraded to `failed`;
+   `IssuedRunCredential(provenance="modulo_minted")` is still accepted. They
+   live in `backend/tests/unit/core/test_persisted_value_migration.py` and
+   `backend/tests/unit/test_runner_bindings.py`.
+3. **A user-agent wire test (shipped).** `backend/tests/unit/notifier/test_notifier.py`
+   captures the outbound request and asserts the `User-Agent`; the contract test
+   asserts the manifest carries the constant.
+4. **Brand baseline bookkeeping.** This document contains the retired name, so
+   it is registered in `backend/tests/architecture/brand_consistency_baseline.txt`.
+   The baseline is shrink-only: when an edit lowers a count, the recorded count
+   may be lowered too, but never raised.
 5. **A Semgrep rule (optional, but preferred for the sweep guard).** Add a rule
    that forbids a new `Modulo-` string literal in a `User-Agent` header, and a
    new `modulo_` prefixed key in `backend/src`, with an explicit allowlist for
@@ -623,43 +605,36 @@ Add these gates.
    `backend/`, because that scanner only runs on changed test files when the
    full suite runs otherwise.
 
-## 9. Decision list for Duncan
+## 9. Decisions (resolved)
 
-Each item says whether it needs a decision or is mechanical once the decision
-is made.
+The decisions below are settled; all but the synthetic marker's R2/R3 are
+implemented.
 
-1. **`trust_header.source`: keep or migrate.** Your call. The recommendation is
-   keep: no product reader, operator-editable data, and the correct identity is
-   already on the `source` column. If you choose migrate, the work is
-   mechanical: new seed value, equality-guarded migration `0365`, dual-read,
-   tests.
-2. **Target token shape for the two machine values.** Decided: `self_minted`
-   is brand-free, but the synthetic marker must be namespaced
+1. **`trust_header.source`: keep.** No product reader depends on the value,
+   operator-editable data carries it, and the correct identity is already on
+   the `source` column. It stays permanently.
+2. **Target token shape for the two machine values.** `self_minted` is
+   brand-free; the synthetic marker is namespaced
    `farna_control_synthetic_failure`. A bare `synthetic_failure` collides with
    agent-authored JSON scanned by the finalize predicate (see section 5), so
    the product-prefixed alternative wins for that one value.
-3. **`modulo_synthetic_failure`: migrate or keep.** Decided: migrate with
-   dual-write and dual-read, using the namespaced new key. If you prefer zero
-   risk later, keep the legacy key permanently and add only the pin test.
-4. **`modulo_minted` companions.** Your call. The recommendation is to change
-   `issuer` and `ModuloCredentialIssuer.name` from `"modulo"` to
-   `"farna_control"` in the same release as the provenance token, because the
-   same span event carries all three. If you only want the provenance token
-   changed, record that the other two stay.
-5. **User agent: change now, and how far.** Your call. The recommendation is to
-   change the notifier token to `Farna-Control-Notifier/1.0` before the first
-   external alpha install, keep the `1.0` protocol version, and sweep the
-   sibling user-agent family in the same change. The alternative is to keep the
-   notifier value and accept the retired brand on the wire.
-6. **Release compression.** Your call. Because no external install exists, the
-   user-agent change needs no window. The two data values should still follow
-   R1, R2, R3, because our own staging and production databases are the
-   compatibility surface. Compressing them is possible only if staging and
-   production are rebuilt from scratch between releases.
+3. **`modulo_synthetic_failure`: migrate with dual-write and dual-read.** R1
+   shipped: both keys are written and both are read. R2 (stop writing the old
+   key) and R3 (drop the old read) remain, at least 24 hours apart.
+4. **`modulo_minted` companions: changed.** `issuer` and
+   `ModuloCredentialIssuer.name` are both `"farna_control"`, in the same release
+   as the provenance token, because the same span event carries all three.
+5. **User agent: changed.** The notifier token is
+   `Farna-Control-Notifier/1.0` and the sibling user-agent family was swept in
+   the same change.
+6. **Release sequencing.** The synthetic marker still follows R1, R2, R3,
+   because our own staging and production databases are the compatibility
+   surface. Compressing the steps is possible only if staging and production
+   are rebuilt from scratch between releases.
 
-Mechanical once the above are decided: the migrations, the dual-write and
-dual-read code, the pin tests, the user-agent wire test, the brand-baseline
-entry, and the product-map update.
+The migrations, the dual-write and dual-read code, the pin tests, the
+user-agent wire test, the brand-baseline entry, and the product-map update have
+all landed.
 
 ## 10. Adjacent values found during enumeration (not in this plan's scope)
 
@@ -677,17 +652,13 @@ sweep does not treat them as missed targets or, worse, change them by accident.
    deliberately left it. Keep it unless the whole registry is re-signed.
    `resolve_namespaced_slug` also defaults a bare slug to the `"modulo"` author
    (`...:524-534`), so a registry rename would change slug resolution.
-2. **`backend/scripts/gen_seed_sql.py` emits `source='modulo'`.** Lines 32 and
-   35 write `author='modulo'` and `source='modulo'`. The current CHECK
-   constraint rejects `source='modulo'` (migration `0364` narrowed it to
-   `local`, `registry`, `farna_control`, `community`), so the generated SQL
-   would fail if run today. This is a stale developer helper, not a production
-   path, but it should be fixed or retired.
-3. **`backend/scripts/seed_library_templates.py:49` writes `author="modulo"`**
-   with `source="local"` and a non-null `forked_from`. Migration `0357`'s author
-   rewrite does not match that shape (it matches `source="modulo"`, or
-   `source="local"` with a null `forked_from`), so this manual seed would
-   reintroduce the retired author. Fix or retire the script.
+2. **`backend/scripts/gen_seed_sql.py` (fixed).** It now emits the canonical
+   provenance `farna_control` and author `Farna Control`, matching
+   `core/library_service/_seed_data.py::_make_native`, so generated SQL passes
+   the current CHECK constraint.
+3. **`backend/scripts/seed_library_templates.py` (fixed).** It now writes the
+   canonical provenance and author in the same shape as the built-in seed, so a
+   manual run no longer reintroduces the retired author.
 4. **The UI badge discriminant is `"modulo"`.**
    `frontend/src/views/LibraryView.vue:116` passes `badge="modulo"` and
    `frontend/src/components/library/LibraryPrimitiveCard.vue:15` compares it.
@@ -716,9 +687,9 @@ sweep does not treat them as missed targets or, worse, change them by accident.
 | Value | Producers | Storage | Readers |
 |-------|-----------|---------|---------|
 | `trust_header.source = "modulo"` | `_seed_data.py:1129,1263,1380,1494,1583,1697,1824` | `library_primitives.content_json`, sentinel and tenant copies | REST `content_json`, MCP library resource, two tests |
-| `modulo_minted` | `credential_issuer.py:55,91,147,201`; `node_runner.py:8885-8890,12309`; `runner_dispatch.py:1266` | sandbox env `FARNA_CONTROL_CREDENTIAL_PROVENANCE`; OTel span `credential.issued`; in-memory handle. No database column, no API field | sandbox scripts; OTel backend; tests |
-| `modulo_synthetic_failure` | `node_runner.py:758,10042-10043,14915` | `run_node_outputs.node_telemetry_json` (and legacy mixed `outputs_json`) | `finalize.py:193-201,237-340`; `GET /runs/{id}/io`; `GET /runs/{id}/nodes/{node}/output`; tests |
-| `Modulo-Notifier/1.0` | `notifier/__init__.py:104,805`; `admin_notifications.py:640,1086` | none (outbound header) | customer webhook receivers; product map `manifest.yaml:8183` |
+| `self_minted` (legacy `modulo_minted` accepted) | `credential_issuer.py:58,65,108`; `node_runner.py` dispatch; `runner_dispatch.py` | sandbox env `FARNA_CONTROL_CREDENTIAL_PROVENANCE`; OTel span `credential.issued`; in-memory handle. No database column, no API field | sandbox scripts; OTel backend; tests |
+| `farna_control_synthetic_failure` (legacy `modulo_synthetic_failure` dual-written) | `node_runner.py:815,821`, the telemetry writer, and the generic-exception path | `run_node_outputs.node_telemetry_json` (and legacy mixed `outputs_json`) | `finalize.py` predicate and downgrade scan; `GET /runs/{id}/io`; `GET /runs/{id}/nodes/{node}/output`; tests |
+| `Farna-Control-Notifier/1.0` | `notifier/__init__.py:105,811`; `admin_notifications.py` | none (outbound header) | customer webhook receivers; product map `manifest.yaml` |
 
 ## Appendix B: verification commands
 

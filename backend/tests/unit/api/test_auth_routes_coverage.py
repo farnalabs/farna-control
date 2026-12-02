@@ -215,7 +215,7 @@ def test_login_happy_path_mints_tokens_and_cookies(client: tuple[TestClient, Asy
     assert "refresh_token" not in body
     assert REFRESH_COOKIE in resp.cookies
     assert body["requires_bootstrap"] is False
-    assert "modulo_session" in resp.cookies
+    assert "farna_session" in resp.cookies
 
 
 def test_login_system_admin_without_org_mints_via_bootstrap_grant(client: tuple[TestClient, AsyncMock]) -> None:
@@ -312,7 +312,7 @@ def test_demo_login_happy_path_mints_short_session(client: tuple[TestClient, Asy
 
     assert resp.status_code == 200, resp.text
     assert resp.json()["access_token"]
-    assert "modulo_session" in resp.cookies
+    assert "farna_session" in resp.cookies
 
 
 def test_demo_login_requires_demo_settings() -> None:
@@ -663,7 +663,7 @@ def test_refresh_reuse_within_window_mints_tokens(client: tuple[TestClient, Asyn
     assert body["access_token"]
     assert "refresh_token" not in body
     assert REFRESH_COOKIE in resp.cookies
-    assert "modulo_session" in resp.cookies
+    assert "farna_session" in resp.cookies
 
 
 def test_refresh_happy_path_rotates_tokens(client: tuple[TestClient, AsyncMock]) -> None:
@@ -681,7 +681,7 @@ def test_refresh_happy_path_rotates_tokens(client: tuple[TestClient, AsyncMock])
     assert body["access_token"]
     assert "refresh_token" not in body
     assert REFRESH_COOKIE in resp.cookies
-    assert "modulo_session" in resp.cookies
+    assert "farna_session" in resp.cookies
 
 
 def test_refresh_assert_error_matrix(client: tuple[TestClient, AsyncMock]) -> None:
@@ -904,7 +904,7 @@ def test_set_and_clear_auth_cookies() -> None:
     response = Response()
     _set_auth_cookies(response, "access-token-value", settings)
     all_set_headers = "; ".join(response.headers.getlist("set-cookie"))
-    assert "modulo_session=access-token-value" in all_set_headers
+    assert "farna_session=access-token-value" in all_set_headers
     assert "XSRF-TOKEN=" in all_set_headers
 
     cleared = Response()

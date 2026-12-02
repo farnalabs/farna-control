@@ -396,6 +396,16 @@ CONTRACT_SAMPLED_ROUTES: tuple[dict[str, str], ...] = (
         "operation_id": "list_run_evals_api_v1_runs__run_id__evals_get",
     },
     {
+        # The credential-scrubbing fix changed ``get_run_logs`` (the retained
+        # workspace tail is now masked at the response boundary). A live call
+        # needs a seeded run plus a retained tail on its markers/telemetry, which
+        # a fixed-sample harness cannot seed without a per-route fixture, so the
+        # wire shape is pinned deterministically against ``RunLogsResponse``.
+        "path": "/api/v1/runs/{run_id}/logs",
+        "method": "get",
+        "operation_id": "get_run_logs_api_v1_runs__run_id__logs_get",
+    },
+    {
         "path": "/api/v1/libraries/{primitive_id}/adapt",
         "method": "post",
         "operation_id": "copy_to_adapt_endpoint_api_v1_libraries__primitive_id__adapt_post",
@@ -924,6 +934,26 @@ SAMPLE_PAYLOADS: dict[str, Any] = {
         "total": 1,
         "page": 1,
         "page_size": 20,
+    },
+    # The changed ``get_run_logs`` handler masks a retained workspace tail at the
+    # response boundary. The entry carries every required wire key; ``excerpt``
+    # shows already-masked text, which is the shape the endpoint serves.
+    "/api/v1/runs/{run_id}/logs": {
+        "run_id": "00000000-0000-0000-0000-000000000004",
+        "entries": [
+            {
+                "run_id": "00000000-0000-0000-0000-000000000004",
+                "node_id": _RUN_START_NODE_ID,
+                "attempt_key": "attempt-1",
+                "source": "workspace_tail",
+                "provenance": "observed",
+                "witnessed_via": "e2b",
+                "provider": "e2b",
+                "provider_ref": "sandbox-0004",
+                "recorded_at": "2026-01-02T03:04:05Z",
+                "excerpt": "pushed with https://x-access-token:***@github.com/org/repo",
+            },
+        ],
     },
     # The changed upload handler returns the analysis of the extracted bundle.
     # ``pipeline_name`` and ``bundle_json`` are the required wire keys the

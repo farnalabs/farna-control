@@ -130,7 +130,7 @@ def _alembic_stubs(*, revisions: list[str] | None = None, ancestry: set[str] | N
             )
 
     return {
-        "alembic.config": SimpleNamespace(Config=lambda _path: object()),
+        "alembic.config": SimpleNamespace(Config=lambda _path: SimpleNamespace(set_main_option=lambda *_args: None)),
         "alembic.script": SimpleNamespace(ScriptDirectory=SimpleNamespace(from_config=_from_config)),
     }
 
@@ -142,6 +142,7 @@ class TestKnownRevisions:
 
     def test_every_revision_is_listed_and_sorted(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
         (tmp_path / "alembic.ini").write_text("", encoding="utf-8")
+        (tmp_path / "src" / "farna" / "db" / "migrations").mkdir(parents=True)
         monkeypatch.setattr(backup_mod, "_get_backend_dir", lambda: tmp_path)
         with pytest.MonkeyPatch.context() as mp:
             for name, module in _alembic_stubs(revisions=["rev_b", "rev_a", "rev_a"]).items():
@@ -150,6 +151,7 @@ class TestKnownRevisions:
 
     def test_an_unreadable_tree_is_none(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
         (tmp_path / "alembic.ini").write_text("", encoding="utf-8")
+        (tmp_path / "src" / "farna" / "db" / "migrations").mkdir(parents=True)
         monkeypatch.setattr(backup_mod, "_get_backend_dir", lambda: tmp_path)
         with pytest.MonkeyPatch.context() as mp:
             for name, module in _alembic_stubs(raises=True).items():
@@ -224,6 +226,7 @@ class TestKnownRevisionAncestry:
 
     def test_the_full_lineage_is_returned(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
         (tmp_path / "alembic.ini").write_text("", encoding="utf-8")
+        (tmp_path / "src" / "farna" / "db" / "migrations").mkdir(parents=True)
         monkeypatch.setattr(backup_mod, "_get_backend_dir", lambda: tmp_path)
         with pytest.MonkeyPatch.context() as mp:
             for name, module in _alembic_stubs(ancestry={"rev_a", "rev_b"}).items():
@@ -232,6 +235,7 @@ class TestKnownRevisionAncestry:
 
     def test_an_unreadable_tree_is_none(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
         (tmp_path / "alembic.ini").write_text("", encoding="utf-8")
+        (tmp_path / "src" / "farna" / "db" / "migrations").mkdir(parents=True)
         monkeypatch.setattr(backup_mod, "_get_backend_dir", lambda: tmp_path)
         with pytest.MonkeyPatch.context() as mp:
             for name, module in _alembic_stubs(raises=True).items():

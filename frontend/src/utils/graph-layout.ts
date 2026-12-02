@@ -249,6 +249,28 @@ function restackColumn(column: Box[], yPad: number): void {
 }
 
 /**
+ * Move every card sitting on one skipping edge's path below that edge; true
+ * when any card moved. One pass over all skipping edges.
+ */
+function moveCardsOffSkippingEdges(
+  skipping: ValidEdge[],
+  boxes: Map<string, Box>,
+  columns: string[][],
+  rank: Map<string, number>,
+  yPad: number,
+): boolean {
+  let moved = false
+  for (const edge of skipping) {
+    const between = columns.slice(rank.get(edge.source)! + 1, rank.get(edge.target)!)
+    for (const column of between) {
+      const stack = column.map((id) => boxes.get(id)!)
+      if (clearColumn(boxes.get(edge.source)!, boxes.get(edge.target)!, stack, yPad)) moved = true
+    }
+  }
+  return moved
+}
+
+/**
  * An edge that skips a rank passes the columns in between, where a card can sit
  * on its path (FAR-2859). Move each such card below both ends of the edge, and
  * the rest of its column with it. Cards only move down, and only when an edge
@@ -273,15 +295,7 @@ function clearSkippedColumns(
   const plain = [...boxes.values()].map((box) => ({ box, y: box.y }))
   const plainCrossings = findCrossings(boxes, edges)
   for (let pass = 0; pass < MAX_CLEARING_PASSES; pass += 1) {
-    let moved = false
-    for (const edge of skipping) {
-      const between = columns.slice(rank.get(edge.source)! + 1, rank.get(edge.target)!)
-      for (const column of between) {
-        const stack = column.map((id) => boxes.get(id)!)
-        if (clearColumn(boxes.get(edge.source)!, boxes.get(edge.target)!, stack, yPad)) moved = true
-      }
-    }
-    if (moved) continue
+    if (moveCardsOffSkippingEdges(skipping, boxes, columns, rank, yPad)) continue
     if ([...findCrossings(boxes, edges)].every((crossing) => plainCrossings.has(crossing))) return
     break
   }

@@ -134,12 +134,11 @@ jobs:
             # fetched full history for the composed branch, so origin/<base>
             # normally exists; fetch it if not. A fetch failure fails OPEN
             # loudly (never silently skips the gate).
-            if ! git rev-parse -q --verify "origin/${BASE_REF_INPUT}" >/dev/null 2>&1; then
-              if ! git fetch --no-tags origin "+refs/heads/${BASE_REF_INPUT}:refs/remotes/origin/${BASE_REF_INPUT}"; then
-                echo "::warning::could not fetch base ref '${BASE_REF_INPUT}'; running Bundled Runner harness unconditionally (fail open)"
-                echo "$CHANGED_TRUE" >> "$GITHUB_OUTPUT"
-                exit 0
-              fi
+            if ! git rev-parse -q --verify "origin/${BASE_REF_INPUT}" >/dev/null 2>&1 \
+              && ! git fetch --no-tags origin "+refs/heads/${BASE_REF_INPUT}:refs/remotes/origin/${BASE_REF_INPUT}"; then
+              echo "::warning::could not fetch base ref '${BASE_REF_INPUT}'; running Bundled Runner harness unconditionally (fail open)"
+              echo "$CHANGED_TRUE" >> "$GITHUB_OUTPUT"
+              exit 0
             fi
             BASE="origin/${BASE_REF_INPUT}"
           elif [ "$EVENT_NAME" = "pull_request" ]; then

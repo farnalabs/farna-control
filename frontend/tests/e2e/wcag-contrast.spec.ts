@@ -372,7 +372,7 @@ test.describe('authenticated shell — sidebar profile links (FAR-1907)', { tag:
     // visible text is the UUID and an avatar whose initial is a digit — the
     // exact state in which label-content-name-mismatch fires.
     await page.goto('/runs')
-    await page.evaluate((token) => localStorage.setItem('modulo_access_token', token), systemAdminJwt('3f9a1b2c-4d5e-6f70-8192-a3b4c5d6e7f8'))
+    await page.evaluate((token) => localStorage.setItem('farna_access_token', token), systemAdminJwt('3f9a1b2c-4d5e-6f70-8192-a3b4c5d6e7f8'))
     await page.reload()
     await page.waitForFunction(() => (document.querySelector('#app')?.children.length ?? 0) > 0)
 

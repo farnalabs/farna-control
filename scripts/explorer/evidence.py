@@ -83,19 +83,19 @@ _REDACTED = "[REDACTED]"
 
 _COOKIE_OR_HEADER_RE = re.compile(r"(?i)\b(authorization|proxy-authorization|set-cookie|cookie|x-api-key|x-auth-token)\s*:\s*[^\r\n]+")
 _USERINFO_RE = re.compile(r"(?i)\b(https?://)[^/\s:@]+:[^/\s@]+@")
-_BEARER_RE = re.compile(r"(?i)\bBearer\s+[A-Za-z0-9._~+/=-]+")
-_JWT_RE = re.compile(r"\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b")
+_BEARER_RE = re.compile(r"(?i)\bBearer\s+(?a:[\w._~+/=-]+)")
+_JWT_RE = re.compile(r"\beyJ(?a:[\w-]{8,})\.(?a:[\w-]{8,})\.(?a:[\w-]{8,})\b")
 _QUERY_SECRET_RE = re.compile(r"(?i)([?&](?:token|access_token|refresh_token|id_token|api_key|apikey|key|secret|password|passwd|code|session|sessionid|jwt|signature|sig)=)[^&#\s\"']+")
 #: Any query parameter whose NAME looks like a credential, in any casing, so
 #: ``?accessToken=...`` is caught as well as ``?access_token=...``.
-_QUERY_PAIR_RE = re.compile(r"([?&])([A-Za-z0-9_.\-]{1,60})=([^&#\s\"']*)")
+_QUERY_PAIR_RE = re.compile(r"([?&])((?a:[\w.\-]){1,60})=([^&#\s\"']*)")
 #: A one-time token in the PATH (reset / invite / verify / accept links).
 _PATH_TOKEN_RE = re.compile(r"(?i)(/(?:reset|invite|verify|accept)/)[^/?#\s\"']+")
 #: A quoted JSON key -> value pair. The key is inspected in code, so camelCase
 #: (accessToken), snake_case (access_token) and kebab-case (x-api-key) all land.
-_JSON_PAIR_RE = re.compile(r'"([A-Za-z0-9_.\-]{1,80})"\s*:\s*("(?:[^"\\]|\\.)*"|[^,}\]]+)')
+_JSON_PAIR_RE = re.compile(r'"((?a:[\w.\-]){1,80})"\s*:\s*("(?:[^"\\]|\\.)*"|[^,}\]]+)')
 #: A bare (unquoted) ``key=value`` / ``key: value`` assignment.
-_ASSIGN_PAIR_RE = re.compile(r'(?i)\b([A-Za-z_][A-Za-z0-9_.\-]{0,60})\s*[:=]\s*("(?:[^"\\]|\\.)*"|[^\s&,;}\]]+)')
+_ASSIGN_PAIR_RE = re.compile(r'(?i)\b([A-Za-z_](?a:[\w.\-]){0,60})\s*[:=]\s*("(?:[^"\\]|\\.)*"|[^\s&,;}\]]+)')
 
 #: Key fragments (camelCase-aware) that mark a credential.
 _SECRET_PARTS: frozenset[str] = frozenset(
@@ -151,13 +151,13 @@ _LONG_HEX_RE = re.compile(r"\b[0-9a-f]{12,}\b", re.IGNORECASE)
 #: Two signatures that differ only by the moment they were observed must
 #: fingerprint identically, or every nightly run reports a "new" defect.
 _ISO_TIMESTAMP_RE = re.compile(
-    r"\b\d{4}-\d{2}-\d{2}[t ]\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:z|[+-]\d{2}:?\d{2})?\b",
+    r"\b\d{4}-\d\d-\d\d[t ]\d\d:\d\d:\d\d(?:\.\d+)?(?:z|[+-]\d\d:?\d\d)?\b",
     re.IGNORECASE,
 )
 _EPOCH_MS_RE = re.compile(r"\b\d{13}\b")
 #: Any alphanumeric run of 6+ characters that contains a digit (cache busters,
 #: ULIDs, short ids, content hashes).
-_ALNUM_ID_RE = re.compile(r"\b(?=[a-z0-9]{6,}\b)(?=[a-z0-9]*[0-9])[a-z0-9]+")
+_ALNUM_ID_RE = re.compile(r"\b(?=[a-z0-9]{6,}\b)(?=[a-z0-9]*(?a:\d))[a-z0-9]+")
 _NUMBER_RE = re.compile(r"\b\d+\b")
 _QUERY_OR_FRAGMENT_RE = re.compile(r"[?#][^\s]*")
 _WHITESPACE_RE = re.compile(r"\s+")
