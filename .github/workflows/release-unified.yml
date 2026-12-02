@@ -352,6 +352,13 @@ jobs:
   # pinned at the exact commit when no run proves it, then wait (bounded) for
   # the Schema freshness job.
   #
+  # A completed run whose Schema freshness job SUCCEEDED but which concluded
+  # red for an UNRELATED reason (an environmental cancellation, or any other
+  # red job) is treated as INCONCLUSIVE, not as a gate failure: it must never
+  # permanently poison an otherwise schema-fresh commit, so the proof keeps
+  # looking and falls through to dispatch a fresh run. A genuine Schema
+  # freshness failure or skip still fails closed.
+  #
   # This lives in its OWN job so the tag-create / dispatch / delete privileges
   # (`contents: write` + `actions: write`) are granted to nothing but this
   # proof. The discovery gate in `preflight` below runs with `contents: read`
@@ -600,15 +607,30 @@ jobs:
                                   # Evidence for the gate is a COMPLETED RUN
                                   # THAT SUCCEEDED whose Schema freshness job is
                                   # green. A green job inside a red run does not
-                                  # prove the commit's CI passed.
+                                  # by itself prove the commit's CI passed, but a
+                                  # run that concluded red for an UNRELATED reason
+                                  # (for example a job cancelled mid-flight by the
+                                  # environment, or any other red job) must not
+                                  # permanently poison an otherwise schema-fresh
+                                  # commit: the gate is the Schema freshness job,
+                                  # not every other job in the run. Treat such a
+                                  # run as INCONCLUSIVE - keep looking, and fall
+                                  # through to dispatch a fresh run - rather than
+                                  # failing closed here. A genuine Schema freshness
+                                  # failure or skip still fails closed below.
                                   if schema_conclusion == "success":
                                       if run.get("conclusion") != "success":
-                                          fail(
-                                              "CI run " + run_number + " concluded '"
-                                              + str(run.get("conclusion"))
-                                              + "', not success, on exact target " + target_sha
-                                              + "; refusing to tag."
+                                          print(
+                                              "::notice::CI run " + run_number
+                                              + " concluded '" + str(run.get("conclusion"))
+                                              + "' on exact target " + target_sha
+                                              + " while its Schema freshness job succeeded;"
+                                              + " treating it as inconclusive (an unrelated"
+                                              + " red or cancelled job must not block the"
+                                              + " release) and continuing to find or dispatch"
+                                              + " a fully-green run."
                                           )
+                                          continue
                                       print(
                                           "Schema freshness passed on exact target "
                                           + target_sha + " (run " + run_number + ")."
@@ -1704,7 +1726,12 @@ jobs:
           # unchanged: a green Schema freshness job on the exact commit is
           # still required, and a run with no Schema freshness job (for
           # example a re-run of one unrelated failed job) is not evidence
-          # either way.
+          # either way. A completed run whose Schema freshness job succeeded but
+          # which concluded red for an unrelated reason (an environmental
+          # cancellation, or any other red job) is INCONCLUSIVE, not a gate
+          # failure: it must never permanently poison an otherwise schema-fresh
+          # commit, so the proof keeps looking and dispatches a fresh run. A
+          # genuine Schema freshness failure or skip still fails closed.
           #
           # Both knobs are overridable so the tests can drive the loop without
           # waiting; production uses the defaults.
@@ -1907,15 +1934,30 @@ jobs:
                                   # Evidence for the gate is a COMPLETED RUN
                                   # THAT SUCCEEDED whose Schema freshness job is
                                   # green. A green job inside a red run does not
-                                  # prove the commit's CI passed.
+                                  # by itself prove the commit's CI passed, but a
+                                  # run that concluded red for an UNRELATED reason
+                                  # (for example a job cancelled mid-flight by the
+                                  # environment, or any other red job) must not
+                                  # permanently poison an otherwise schema-fresh
+                                  # commit: the gate is the Schema freshness job,
+                                  # not every other job in the run. Treat such a
+                                  # run as INCONCLUSIVE - keep looking, and fall
+                                  # through to dispatch a fresh run - rather than
+                                  # failing closed here. A genuine Schema freshness
+                                  # failure or skip still fails closed below.
                                   if schema_conclusion == "success":
                                       if run.get("conclusion") != "success":
-                                          fail(
-                                              "CI run " + run_number + " concluded '"
-                                              + str(run.get("conclusion"))
-                                              + "', not success, on exact target " + target_sha
-                                              + "; refusing to tag."
+                                          print(
+                                              "::notice::CI run " + run_number
+                                              + " concluded '" + str(run.get("conclusion"))
+                                              + "' on exact target " + target_sha
+                                              + " while its Schema freshness job succeeded;"
+                                              + " treating it as inconclusive (an unrelated"
+                                              + " red or cancelled job must not block the"
+                                              + " release) and continuing to find or dispatch"
+                                              + " a fully-green run."
                                           )
+                                          continue
                                       print(
                                           "Schema freshness passed on exact target "
                                           + target_sha + " (run " + run_number + ")."

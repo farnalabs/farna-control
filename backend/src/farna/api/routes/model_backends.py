@@ -34,6 +34,7 @@ from farna.api.dependencies import (
     require_permission,
     require_permission_any_credential,
 )
+from farna.api.middleware.sensitive_mask import mask_config_json, merge_masked_config_json
 from farna.api.models.team_visibility import TeamVisibilityMixin
 from farna.api.pagination_params import validate_page
 from farna.api.run_scope import team_boundary_blocked
@@ -61,6 +62,7 @@ from farna.core.model_backend_hub import (
 )
 from farna.core.model_backend_presets import MODEL_BACKEND_PRESETS
 from farna.core.plugin_registry import get_plugin_registry
+from farna.core.secret_patterns import mask_secret_values_in_text
 from farna.core.secrets_backend import (
     CredentialReferenceError,
     SecretsBackend,
@@ -348,6 +350,21 @@ async def _resolve_credential_or_422(
     return resolved, secrets_backend
 
 
+def _redact_health_error_detail(detail: str | None) -> str | None:
+    """Scrub credential values from a health-check error before it is stored.
+
+    A provider SDK can echo the outbound request (including an
+    ``Authorization`` header) in an exception message, and
+    ``last_health_check_error`` is surfaced by the graph validator. Use the
+    canonical value masker, and cap only AFTER masking so a credential that
+    straddles the 500-char boundary is masked rather than truncated into a
+    partial value.
+    """
+    if not detail:
+        return detail
+    return mask_secret_values_in_text(detail)[:500]
+
+
 async def _run_health_check_on_save(
     provider: str,
     model_id: str,
@@ -394,13 +411,13 @@ async def _run_health_check_on_save(
         result = await asyncio.wait_for(backend.health_check(), timeout=HEALTH_CHECK_TIMEOUT)
         if result.ok:
             return "ok", None
-        return "unhealthy", result.detail
+        return "unhealthy", _redact_health_error_detail(result.detail)
     except asyncio.CancelledError:
         raise
     except HTTPException:
         raise
     except Exception as exc:
-        return "unhealthy", str(exc)[:500]
+        return "unhealthy", _redact_health_error_detail(str(exc))
 
 
 async def _persist_health_check_result(
@@ -422,6 +439,7 @@ async def _persist_health_check_result(
     the API cannot construct must never block runs as ``MODEL_BACKEND_UNHEALTHY``.
     """
     checked_at = datetime.now(UTC)
+    stored_detail = None if status_ != "unhealthy" else _redact_health_error_detail(detail)
     async with session.begin():
         await set_rls_org(session, org_id)
         await set_rls_user_context(session, user_id, org_role)
@@ -429,11 +447,11 @@ async def _persist_health_check_result(
         if row is None:
             return
         row.last_health_check_at = checked_at
-        row.last_health_check_error = None if status_ != "unhealthy" else detail
+        row.last_health_check_error = stored_detail
         row.validation_level = resolve_validation_level(
             model_backend_baseline_level(row.provider),
             last_health_check_at=checked_at,
-            last_health_check_error=None if status_ != "unhealthy" else detail,
+            last_health_check_error=stored_detail,
         )
 
 
@@ -475,12 +493,21 @@ async def _run_health_check_on_save_and_persist(
 
 
 def _audit_safe_backend_fields(updates: dict[str, Any]) -> dict[str, Any]:
-    """Return the non-credential update fields, UUID values stringified, for audit payloads."""
+    """Return the non-credential update fields, UUID values stringified, for audit payloads.
+
+    ``default_params`` is redacted with the canonical masker, not copied raw:
+    the update flow merges the stored value back in when the client echoes the
+    GET mask, so a normal masked-echo edit would otherwise write the real
+    ``headers.Authorization`` credential into the audit payload. Masking keeps
+    the non-secret changes visible while never persisting the credential.
+    """
     safe: dict[str, Any] = {}
     for key, value in updates.items():
         if key == "credentials_ciphertext":
             continue
-        if isinstance(value, uuid.UUID):
+        if key == "default_params" and isinstance(value, dict):
+            safe[key] = mask_config_json(value)
+        elif isinstance(value, uuid.UUID):
             safe[key] = str(value)
         else:
             safe[key] = value
@@ -655,6 +682,11 @@ def _to_response(
         legacy = default_params.get("base_url")
         if isinstance(legacy, str):
             default_params["base_url"] = _redact_base_url(legacy)
+    # A custom gateway can carry credential-bearing default params (notably
+    # ``headers.Authorization``). Connector ``config_json`` is masked on every
+    # read for exactly this reason; a model backend must use the SAME canonical
+    # masker so a non-secret value is never returned raw.
+    default_params = mask_config_json(default_params)
     return ModelBackendResponse(
         id=mb.id,
         organisation_id=mb.organisation_id,
@@ -1383,8 +1415,14 @@ async def _load_update_state(
 
     if req.default_params is not None:
         # Never persist the legacy endpoint key; it is migrated into the
-        # credential JSON (FAR-2046).
-        updates["default_params"] = _strip_legacy_base_url(req.default_params)
+        # credential JSON (FAR-2046). Masked placeholders echoed back from a
+        # GET must not clobber the stored credential (the read side masks
+        # ``headers.Authorization`` and friends with the connector masker), so
+        # merge exactly as the connector config path does.
+        updates["default_params"] = merge_masked_config_json(
+            _strip_legacy_base_url(dict(existing.default_params or {})),
+            _strip_legacy_base_url(req.default_params),
+        )
 
     secrets_backend = create_secrets_backend(fernet_key=settings.fernet_key, session=session)
     secret_payload = await _read_secret_payload(secrets_backend, backend_id)

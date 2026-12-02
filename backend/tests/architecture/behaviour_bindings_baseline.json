@@ -41,46 +41,6 @@
       "entry": "docs/product-map/configure/assistant.md",
       "reason": "behaviour text names no test; only code paths (or nothing) are cited"
     },
-    "auth-02": {
-      "entry": "docs/product-map/auth/auth.md",
-      "reason": "behaviour text names no test; only code paths (or nothing) are cited"
-    },
-    "auth-03": {
-      "entry": "docs/product-map/auth/auth.md",
-      "reason": "behaviour text names no test; only code paths (or nothing) are cited"
-    },
-    "auth-04": {
-      "entry": "docs/product-map/auth/auth.md",
-      "reason": "behaviour text names no test; only code paths (or nothing) are cited"
-    },
-    "auth-05": {
-      "entry": "docs/product-map/auth/auth.md",
-      "reason": "behaviour text names no test; only code paths (or nothing) are cited"
-    },
-    "auth-06": {
-      "entry": "docs/product-map/auth/auth.md",
-      "reason": "behaviour text names no test; only code paths (or nothing) are cited"
-    },
-    "auth-07": {
-      "entry": "docs/product-map/auth/auth.md",
-      "reason": "behaviour text names no test; only code paths (or nothing) are cited"
-    },
-    "auth-08": {
-      "entry": "docs/product-map/auth/auth.md",
-      "reason": "behaviour text names no test; only code paths (or nothing) are cited"
-    },
-    "auth-09": {
-      "entry": "docs/product-map/auth/auth.md",
-      "reason": "behaviour text names no test; only code paths (or nothing) are cited"
-    },
-    "auth-11": {
-      "entry": "docs/product-map/auth/auth.md",
-      "reason": "behaviour text names no test; only code paths (or nothing) are cited"
-    },
-    "auth-14": {
-      "entry": "docs/product-map/auth/auth.md",
-      "reason": "behaviour text names no test; only code paths (or nothing) are cited"
-    },
     "backup-restore-12": {
       "entry": "docs/product-map/infra/backup-restore.md",
       "reason": "behaviour text names no test; only code paths (or nothing) are cited"

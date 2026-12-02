@@ -494,7 +494,7 @@ def test_test_webhook_signs_payload_with_secret(api: tuple[TestClient, AsyncMock
     assert sent_headers["X-Farna-Control-Signature"] == f"sha256={expected_sig}"
 
 
-def test_test_webhook_sign_failure_still_posts(api: tuple[TestClient, AsyncMock], monkeypatch: pytest.MonkeyPatch) -> None:
+def test_test_webhook_sign_failure_returns_error_without_sending(api: tuple[TestClient, AsyncMock], monkeypatch: pytest.MonkeyPatch) -> None:
     client, session = api
     ep = _endpoint(secret_ciphertext=b"cipher")
     session.get = AsyncMock(return_value=ep)
@@ -503,8 +503,9 @@ def test_test_webhook_sign_failure_still_posts(api: tuple[TestClient, AsyncMock]
     monkeypatch.setattr(admin_notifications, "pinned_async_client", AsyncMock(return_value=http_client))
     resp = client.post(f"/api/v1/admin/notifications/{_WEBHOOK_ID}/test")
     assert resp.status_code == 200
-    sent_headers = http_client.post.call_args.kwargs["headers"]
-    assert "X-Farna-Control-Signature" not in sent_headers
+    assert resp.json()["success"] is False
+    assert resp.json()["error"]
+    http_client.post.assert_not_awaited()
 
 
 def test_test_webhook_not_found_404(api: tuple[TestClient, AsyncMock]) -> None:

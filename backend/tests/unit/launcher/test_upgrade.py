@@ -2314,21 +2314,22 @@ def test_resolve_upgrade_assets_darwin_tarball(tmp_path, monkeypatch):
 
 class TestAlembicHeads:
     def test_missing_ini_returns_unknown(self, monkeypatch, tmp_path, caplog):
-        # Point the module's __file__ so Path(__file__).resolve().parents[3]
-        # (the backend/ dir) lands under tmp_path, where no alembic.ini exists.
-        fake_file = tmp_path / "a" / "b" / "c" / "backend" / "src" / "farna" / "launcher" / "upgrade.py"
-        fake_file.parent.mkdir(parents=True)
-        fake_file.write_text("", encoding="utf-8")
-        monkeypatch.setattr(upgrade_module, "__file__", str(fake_file))
+        # The install's alembic.ini is located by the SHARED helper
+        # (farna.db.health_checks.resolve_alembic_ini) - the resolution that
+        # replaced this module's own backend-dir guess. Point that seam at a
+        # path that does not exist: the migration tree cannot be resolved, so
+        # the placeholder comes back instead of an exception escaping into the
+        # upgrade flow.
+        from farna.db import health_checks
+
+        monkeypatch.setattr(health_checks, "resolve_alembic_ini", lambda: tmp_path / "missing" / "alembic.ini")
         with caplog.at_level(logging.WARNING, logger="farna.launcher.upgrade"):
             result = upgrade_module._alembic_heads()
         assert result == ["unknown"]
-        # The early return (`if not alembic_ini.exists()`) returns the
-        # placeholder WITHOUT logging; only the `except Exception` fallback
-        # logs. Asserting the absence of that log token proves the early
-        # return fired — deleting it would fall through to the fallback and
-        # log, failing this test.
-        assert not any("alembic_heads_unresolved" in r.getMessage() for r in caplog.records)
+        # An unresolvable install is reported, never silently swallowed: the
+        # warning names the unresolved heads so a cwd/install fault is visible
+        # in the installer log rather than only as an "unknown" snapshot field.
+        assert any("alembic_heads_unresolved" in r.getMessage() for r in caplog.records)
 
     def test_exception_returns_unknown(self):
         with patch("alembic.config.Config", side_effect=RuntimeError("boom")):
