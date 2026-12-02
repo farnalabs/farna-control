@@ -1641,6 +1641,109 @@ describe('SettingsTriggersView — FAR-617 create/delete/error-state coverage', 
     expect(wrapper.text()).toContain('trigger busy')
     expect(vm.deleteDialogOpen).toBe(true)
   })
+
+  // FAR-617: the extracted composable's remaining branch arms. The logic moved
+  // out of the view's template into useTriggerForm.ts, so these paths must be
+  // exercised here or the changed-lines branch gate regresses (it failed the
+  // merge train at 93.8% < 98% before these cases were added).
+  it('edit: restores an ongoing trigger snapshot id onto the form (openEditDialog ternary)', async () => {
+    const wrapper = mountWithApi(fakeJwt('admin'), baseListData)
+    await flush()
+    const vm = wrapper.vm as any
+
+    vm.openEditDialog({
+      id: 'trig-ongoing-snap',
+      pipeline_id: 'p1',
+      name: 'Ongoing snapshot',
+      trigger_type: 'ongoing',
+      active: true,
+      config_json: { scan_interval_seconds: 300, snapshot_id: 'snap-9' },
+      max_concurrent_runs: 2,
+      daily_spend_limit: 10,
+    })
+
+    expect(vm.form.snapshot_id).toBe('snap-9')
+    await flush()
+  })
+
+  it('create: saving without a trigger type shows the trigger-type error and never POSTs', async () => {
+    const wrapper = mountWithApi(fakeJwt('admin'), baseListData)
+    await flush()
+    const vm = wrapper.vm as any
+    vm.form = { ...vm.defaultForm, name: 'my-trigger', pipeline_id: 'p1', trigger_type: '' }
+    await vm.saveTrigger()
+    await flush()
+
+    expect(vm.formError).toContain('Please select a trigger type')
+    expect(api.POST).not.toHaveBeenCalled()
+  })
+
+  it('create ongoing: a zero target run count is rejected before the POST', async () => {
+    const wrapper = mountWithApi(fakeJwt('admin'), baseListData)
+    await flush()
+    const vm = wrapper.vm as any
+    vm.form = {
+      ...vm.defaultForm,
+      name: 'my-trigger',
+      pipeline_id: 'p1',
+      trigger_type: 'ongoing',
+      daily_spend_limit: 10,
+      max_concurrent_runs: 0,
+      ongoing_scan_interval: 60,
+    }
+    await vm.saveTrigger()
+    await flush()
+
+    expect(vm.formError).toContain('Target runs must be between 1 and 20')
+    expect(api.POST).not.toHaveBeenCalled()
+  })
+
+  it('edit cron: an empty expression is omitted and an empty timezone defaults to UTC', async () => {
+    const wrapper = mountWithApi(fakeJwt('admin'), { ...baseListData, items: [cronTrigger] })
+    await flush()
+    const vm = wrapper.vm as any
+
+    vm.openEditDialog(cronTrigger)
+    await flush()
+    vm.form.cron_expression = ''
+    vm.form.cron_timezone = ''
+    await flush()
+
+    await wrapper.find('form').trigger('submit')
+    await flush()
+
+    expect(api.PUT).toHaveBeenCalledTimes(1)
+    const [, options] = (api.PUT as any).mock.calls[0]
+    expect(options.body.cron_expression).toBeUndefined()
+    expect(options.body.cron_timezone).toBe('UTC')
+  })
+
+  it('create cron: an empty expression is omitted and an empty timezone defaults to UTC', async () => {
+    const wrapper = mountWithApi(fakeJwt('admin'), baseListData)
+    await flush()
+
+    await wrapper.find('[data-testid="settings-triggers-create"]').trigger('click')
+    await flush()
+    const vm = wrapper.vm as any
+    vm.form = {
+      ...vm.defaultForm,
+      name: 'my-trigger',
+      pipeline_id: 'p1',
+      trigger_type: 'cron',
+      cron_expression: '',
+      cron_timezone: '',
+      input_template: '',
+    }
+    await flush()
+
+    await wrapper.find('form').trigger('submit')
+    await flush()
+
+    expect(api.POST).toHaveBeenCalledTimes(1)
+    const [, options] = (api.POST as any).mock.calls[0]
+    expect(options.body.cron_expression).toBeUndefined()
+    expect(options.body.cron_timezone).toBe('UTC')
+  })
 })
 
 describe('SettingsTriggersView — outcome badge classification', () => {
