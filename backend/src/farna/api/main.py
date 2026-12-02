@@ -46,6 +46,7 @@ from farna.api.middleware.request_timeout import RequestTimeoutMiddleware
 from farna.api.middleware.security_headers import SecurityHeadersMiddleware
 from farna.api.middleware.sensitive_mask import router as sensitive_router
 from farna.api.openapi import apply_error_response_schemas
+from farna.api.routes.activity_reports import router as activity_reports_router
 from farna.api.routes.admin import router as admin_router
 from farna.api.routes.admin_assistant import router as admin_assistant_router
 from farna.api.routes.admin_capacity import router as admin_capacity_router
@@ -1349,6 +1350,7 @@ app.include_router(auth_router)
 app.include_router(sso_router)
 app.include_router(org_login_router)
 app.include_router(analytics_router)
+app.include_router(activity_reports_router)
 app.include_router(dashboard_router)
 app.include_router(deployment_router)
 app.include_router(costs_router)

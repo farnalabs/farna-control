@@ -1,0 +1,119 @@
+"""Period activity reports and their scheduled exports."""
+
+from __future__ import annotations
+
+from datetime import UTC, datetime
+from typing import Any
+
+from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
+from pydantic import BaseModel, Field
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from farna.api.dependencies import get_db_session, require_permission
+from farna.auth.jwt import TenantPrincipal
+from farna.core.reports.activity_report import (
+    format_activity_report,
+    generate_activity_report,
+)
+from farna.core.reports.scheduler import compute_next_send
+from farna.db.models.scheduled_report import ScheduledReport
+from farna.db.rls import set_rls_org
+
+router = APIRouter(prefix="/api/v1/activity-reports", tags=["activity-reports"])
+
+
+class ActivityReportScheduleRequest(BaseModel):
+    name: str = Field(min_length=1, max_length=255)
+    cron_expression: str = Field(min_length=1, max_length=100)
+    start: datetime | None = None
+    end: datetime | None = None
+    format: str = "json"
+    recipients: list[str] = Field(min_length=1)
+
+
+class ActivityReportScheduleResponse(BaseModel):
+    id: str
+    name: str
+    report_type: str
+    cron_expression: str
+    next_send_at: str | None
+    active: bool
+
+
+def _normalise_dt(value: datetime | None) -> datetime | None:
+    if value is None:
+        return None
+    return value.replace(tzinfo=UTC) if value.tzinfo is None else value.astimezone(UTC)
+
+
+@router.get("")
+async def get_activity_report(
+    date_from: datetime | None = Query(None),
+    date_to: datetime | None = Query(None),
+    format: str = Query("json", pattern="^(json|csv)$"),
+    principal: TenantPrincipal = require_permission("analytics.query"),
+    session: AsyncSession = Depends(get_db_session),
+) -> Any:
+    """Return a provenance-graded activity report for the requested period."""
+    now = datetime.now(UTC)
+    end = _normalise_dt(date_to) or now
+    start = _normalise_dt(date_from)
+    config: dict[str, Any] = {"format": format, "start": start.isoformat() if start else None, "end": end.isoformat()}
+    async with session.begin():
+        await set_rls_org(session, principal.organisation_id)
+        report = await generate_activity_report(session, principal.organisation_id, config)
+    if format == "csv":
+        payload = format_activity_report({**report, "format": format})
+        return Response(content=payload["body_text"], media_type="text/csv", headers={"Content-Disposition": 'attachment; filename="activity-report.csv"'})
+    return report
+
+
+@router.post("/schedules", status_code=status.HTTP_201_CREATED, response_model=ActivityReportScheduleResponse)
+async def create_activity_report_schedule(
+    request: ActivityReportScheduleRequest,
+    principal: TenantPrincipal = require_permission("cost.manage"),
+    session: AsyncSession = Depends(get_db_session),
+) -> ActivityReportScheduleResponse:
+    """Schedule the same report generator used by the on-demand view."""
+    if request.format not in {"json", "csv"}:
+        raise HTTPException(status_code=422, detail="format must be json or csv")
+    recipients = [email for email in request.recipients if email]
+    if len(recipients) != len(request.recipients):
+        raise HTTPException(status_code=422, detail="recipients must be non-empty strings")
+    try:
+        first_send = compute_next_send(request.cron_expression)
+    except (TypeError, ValueError) as exc:
+        raise HTTPException(status_code=422, detail=f"invalid cron expression: {exc}") from None
+    start = _normalise_dt(request.start)
+    end = _normalise_dt(request.end)
+    if start is not None and end is not None and start >= end:
+        raise HTTPException(status_code=422, detail="start must be before end")
+    config: dict[str, Any] = {
+        "format": request.format,
+        "start": start.isoformat() if start else None,
+        "end": end.isoformat() if end else None,
+        "schedule_type": "recurring",
+    }
+    async with session.begin():
+        await set_rls_org(session, principal.organisation_id)
+        report = ScheduledReport(
+            organisation_id=principal.organisation_id,
+            name=request.name,
+            report_type="activity",
+            cron_expression=request.cron_expression,
+            config_json=config,
+            recipient_config={"type": "email", "emails": recipients},
+            created_by=principal.account_id,
+            next_send_at=first_send,
+            active=True,
+        )
+        session.add(report)
+        await session.flush()
+    return ActivityReportScheduleResponse(
+        id=str(report.id),
+        name=report.name,
+        report_type=report.report_type,
+        cron_expression=report.cron_expression,
+        next_send_at=report.next_send_at.isoformat() if report.next_send_at else None,
+        active=report.active,
+    )
