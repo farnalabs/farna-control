@@ -403,7 +403,6 @@
     "post /api/v1/admin/run-retention/purge",
     "post /api/v1/admin/runs/purge",
     "post /api/v1/admin/runtime-config/reload",
-    "post /api/v1/admin/sensitive/reveal",
     "post /api/v1/admin/sso/providers",
     "post /api/v1/admin/sso/providers/{provider_id}/test",
     "post /api/v1/admin/teams",

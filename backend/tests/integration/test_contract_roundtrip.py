@@ -419,6 +419,16 @@ CONTRACT_SAMPLED_ROUTES: tuple[dict[str, str], ...] = (
         "method": "put",
         "operation_id": "update_policy_gate_api_v1_evals__eval_id__policy_gate_put",
     },
+    {
+        # The reveal handler changed (the audit trail plus the ADR 070 §5 team
+        # boundary). A live call needs a seeded connector with an encrypted
+        # field and a working Redis, which a fixed-sample harness cannot seed
+        # without a per-route fixture, so the response wire shape is pinned
+        # deterministically against ``RevealResponse``.
+        "path": "/api/v1/admin/sensitive/reveal",
+        "method": "post",
+        "operation_id": "reveal_sensitive_value_api_v1_admin_sensitive_reveal_post",
+    },
 )
 
 #: REFUSAL samples: routes that carry NO success JSON body - they always refuse
@@ -948,6 +958,11 @@ SAMPLE_PAYLOADS: dict[str, Any] = {
         "enabled": True,
         "enabled_at": "2026-01-02T03:04:05Z",
         "disabled_at": None,
+    },
+    "/api/v1/admin/sensitive/reveal": {
+        "token": "00000000-0000-0000-0000-0000000000d1",
+        "value": "revealed-value",
+        "expires_in_seconds": 30,
     },
 }
 
