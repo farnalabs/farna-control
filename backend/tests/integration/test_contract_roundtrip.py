@@ -287,6 +287,20 @@ SAMPLED_ROUTES: tuple[dict[str, Any], ...] = (
         "seed": "variant_batch",
         "no_request_body": True,
     },
+    {
+        # FAR-2924 added the scheduled activity-report export. It is a live
+        # write against the fresh ``write_org`` (like the environment-profile
+        # create sample) and returns ``ActivityReportScheduleResponse``.
+        "path": "/api/v1/activity-reports/schedules",
+        "method": "post",
+        "operation_id": "create_activity_report_schedule_api_v1_activity_reports_schedules_post",
+        "request_json": {
+            "name": "Contract Roundtrip Activity Report",
+            "cron_expression": "0 9 * * 1",
+            "recipients": ["ops@example.com"],
+        },
+        "expected_status": 201,
+    },
 )
 
 #: CONTRACT-ONLY samples: routes covered by the deterministic OpenAPI +
@@ -437,6 +451,15 @@ CONTRACT_SAMPLED_ROUTES: tuple[dict[str, str], ...] = (
         "path": "/api/v1/evals/{eval_id}/policy-gate",
         "method": "put",
         "operation_id": "update_policy_gate_api_v1_evals__eval_id__policy_gate_put",
+    },
+    {
+        # FAR-2924 added the provenance-graded activity report read. Its handler
+        # returns ``ActivityReportResponse`` (a named response model), so the
+        # generated type is validated deterministically here. Its live
+        # counterpart is the schedule POST below.
+        "path": "/api/v1/activity-reports",
+        "method": "get",
+        "operation_id": "get_activity_report_api_v1_activity_reports_get",
     },
     {
         # The decrypt-failure fail-closed change (no unsigned webhook on a bad
@@ -1052,6 +1075,35 @@ SAMPLE_PAYLOADS: dict[str, Any] = {
         "enabled_at": "2026-01-02T03:04:05Z",
         "disabled_at": None,
     },
+    # FAR-2924: the activity-report read returns ``ActivityReportResponse``.
+    # Every fact is a ``{value, provenance, source}`` object; the arrays carry
+    # free-form per-run projections.
+    "/api/v1/activity-reports": {
+        "report": "activity",
+        "organisation_id": "00000000-0000-0000-0000-0000000000a1",
+        "generated_at": "2026-01-08T00:00:00Z",
+        "period": {"start": "2026-01-01T00:00:00Z", "end": "2026-01-08T00:00:00Z"},
+        "summary": {
+            "total_runs": {"value": 0, "provenance": "derived", "source": "count of retained runs in the period"},
+        },
+        "runs": [],
+        "changes": [],
+        "failures": [],
+        "refusals": [],
+        "policy_stops": [],
+        "escalations": [],
+        "approvals": [],
+        "gaps": [],
+    },
+    # FAR-2924: the scheduled export returns the created row's projection.
+    "/api/v1/activity-reports/schedules": {
+        "id": "00000000-0000-0000-0000-0000000000d1",
+        "name": "Weekly activity report",
+        "report_type": "activity",
+        "cron_expression": "0 9 * * 1",
+        "next_send_at": "2026-01-05T09:00:00Z",
+        "active": True,
+    },
     "/api/v1/admin/notifications/{webhook_id}/test": {
         "success": True,
         "status_code": 200,
@@ -1295,6 +1347,12 @@ def _ts_operation_response_type(text: str, operation_id: str) -> str | None:
     if match:
         return match.group(1)
     if '"application/json": {' in response_window:
+        return INLINE_RESPONSE_TYPE
+    # A handler returning ``Any`` (rather than ``dict[str, Any]``) publishes a
+    # bare ``unknown`` response. Like the inline object above it is a free-form
+    # JSON body with no named schema, so it is validated the same way: as an
+    # inline response whose shape the deterministic check can pin.
+    if re.search(r'"application/json":\s*unknown\b', response_window):
         return INLINE_RESPONSE_TYPE
     return None
 
