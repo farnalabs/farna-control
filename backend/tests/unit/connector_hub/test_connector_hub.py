@@ -1277,3 +1277,23 @@ async def test_get_air_gap_decision_distinguishes_ci_runner_types(enable_air_gap
     else:
         with pytest.raises(AirGapConnectorRefusedError):
             hub.get(ci.id)
+
+
+async def test_get_air_gap_falls_back_to_the_wrapped_connector_type(enable_air_gap, tmp_path):
+    """With no instance type id recorded, the wrapped connector's enum decides.
+
+    The instance-type map is the precise source, but a hub can hold a connector
+    whose id is absent from it (for example one registered before the map was
+    populated). The fallback must still apply the policy rather than treating a
+    missing id as unknown and refusing a perfectly in-perimeter connector.
+    """
+    ci = _FakeCI(
+        id=uuid.uuid4(),
+        connector_type_id="filesystem",
+        config_json={"base_path": str(tmp_path)},
+        credentials_ciphertext=encrypt_credentials({}),
+    )
+    hub = await _initialise_single(ci, {})
+    del hub._connector_types[ci.id]
+
+    assert hub.get(ci.id).connector_type == ConnectorType.FILESYSTEM

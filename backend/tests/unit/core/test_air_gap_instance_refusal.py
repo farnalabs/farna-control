@@ -71,6 +71,22 @@ def test_model_provider_predicate_is_case_and_whitespace_insensitive() -> None:
     assert model_provider_is_air_gap_capable("  OpenAI  ") is False
 
 
+class _Unstringable:
+    """A value whose string conversion fails, as an unrelated object can."""
+
+    def __str__(self) -> str:
+        raise ValueError("not stringifiable")
+
+
+@pytest.mark.parametrize(
+    "predicate",
+    [connector_type_is_air_gap_capable, model_provider_is_air_gap_capable],
+)
+def test_predicates_treat_an_unstringable_value_as_not_capable(predicate) -> None:
+    """A value whose ``str()`` raises must be refused, never crash the caller."""
+    assert predicate(_Unstringable()) is False
+
+
 def test_connector_refusal_message_names_the_connector_and_remediation() -> None:
     message = connector_air_gap_refusal_message("prod-github", "github")
     assert "prod-github" in message

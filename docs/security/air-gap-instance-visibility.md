@@ -41,7 +41,7 @@ Air-gap mode treats three kinds of configured record:
 | Environment profiles | A `provider_type` that is not in the curated in-perimeter substrate set (for example `e2b`). |
 
 The curated sets are the single source of truth in the air-gap capability
-registry. A type is in-perimeter only when Modulo can operate it against a
+registry. A type is in-perimeter only when Farna Control can operate it against a
 self-hosted or otherwise operator-controlled endpoint; accepting a `base_url`
 override is necessary but not sufficient, because some providers stay
 cloud-coupled for licensing or for other services they require.
