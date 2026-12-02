@@ -136,10 +136,8 @@ def test_deploy_workflow_routes_every_uv_sync_through_the_wrapper() -> None:
 
 def test_ci_workflow_routes_every_uv_sync_through_the_wrapper() -> None:
     ci = _assert_no_raw_uv_sync("ci.yml")
-    # 6 since the PR tier went fast and the full-suite backend jobs moved to
-    # merge-validate.yml (the merge tier owns the heavy dependency installs),
-    # plus 2 for the FAR-2702 transport-policy and contract-roundtrip jobs.
-    assert ci.count("uv_sync_with_retry.sh") == 8
+    # One install per CI job that needs the backend venv.
+    assert ci.count("uv_sync_with_retry.sh") == 9
 
 
 def test_merge_validate_workflow_routes_every_uv_sync_through_the_wrapper() -> None:
