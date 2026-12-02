@@ -393,26 +393,6 @@ async def test_on_demand_route_returns_the_report(session: AsyncSession) -> None
     assert csv_response.body.decode().splitlines()[0].startswith("run_id")
 
 
-async def test_on_demand_route_rejects_an_invalid_period(session: AsyncSession) -> None:
-    from fastapi import HTTPException
-
-    from farna.api.routes.activity_reports import get_activity_report
-
-    await session.commit()
-    principal = SimpleNamespace(organisation_id=_ORG, account_id=_ACCOUNT)
-
-    with pytest.raises(HTTPException) as exc_info:
-        await get_activity_report(
-            date_from=_END,
-            date_to=_START,
-            format="json",
-            principal=principal,
-            session=session,
-        )
-
-    assert exc_info.value.status_code == 422
-
-
 async def test_schedule_route_stores_an_activity_report(session: AsyncSession) -> None:
     from farna.api.routes.activity_reports import (
         ActivityReportScheduleRequest,
@@ -437,3 +417,323 @@ async def test_schedule_route_stores_an_activity_report(session: AsyncSession) -
     stored = (await session.execute(ScheduledReport.__table__.select())).all()
     assert len(stored) == 1
     assert stored[0].report_type == "activity"
+
+
+async def test_generator_carries_the_resolved_format_for_scheduled_export(session: AsyncSession) -> None:
+    config = {"start": _START.isoformat(), "end": _END.isoformat(), "format": "csv"}
+    generator = get_generator("activity")
+    formatter = get_formatter("activity")
+    assert generator is not None
+    assert formatter is not None
+
+    report = await generator(session, _ORG, dict(config))
+    assert report["format"] == "csv"
+
+    payload = formatter(report)
+    assert payload["body_text"].splitlines()[0].startswith("run_id")
+    # A scheduled CSV export must not silently send JSON.
+    assert not payload["body_text"].lstrip().startswith("{")
+
+
+async def test_approvals_are_scoped_to_the_decision_time(session: AsyncSession) -> None:
+    older_run_id = uuid.UUID("10000000-0000-0000-0000-000000000099")
+    session.add(
+        _run(
+            older_run_id,
+            status="complete",
+            run_number=99,
+            classification={},
+            created_at=datetime(2025, 12, 15, tzinfo=UTC),
+        )
+    )
+    session.add_all(
+        [
+            HitlClaim(
+                organisation_id=_ORG,
+                run_id=older_run_id,
+                pipeline_id=_PIPELINE,
+                review_id="hitl_older_run",
+                decision="approved",
+                decided_by=_ACCOUNT,
+                decision_at=datetime(2026, 1, 3, tzinfo=UTC),
+                expires_at=datetime(2026, 1, 5, tzinfo=UTC),
+            ),
+            HitlClaim(
+                organisation_id=_ORG,
+                run_id=_Ids.delivered,
+                pipeline_id=_PIPELINE,
+                review_id="hitl_after_period",
+                decision="approved",
+                decided_by=_ACCOUNT,
+                decision_at=datetime(2026, 2, 1, tzinfo=UTC),
+                expires_at=datetime(2026, 2, 5, tzinfo=UTC),
+            ),
+        ]
+    )
+    await session.flush()
+
+    report = await generate_activity_report(session, _ORG, {"start": _START.isoformat(), "end": _END.isoformat()})
+    approved_runs = {row["run_id"]["value"] for row in report["approvals"]}
+    # A decision recorded in the period on an older run is included; a decision
+    # recorded after the period on an in-period run is not.
+    assert str(older_run_id) in approved_runs
+    assert str(_Ids.delivered) not in approved_runs
+
+
+async def test_on_demand_route_normalises_naive_datetimes(session: AsyncSession) -> None:
+    from farna.api.routes.activity_reports import get_activity_report
+
+    await session.commit()
+    principal = SimpleNamespace(organisation_id=_ORG, account_id=_ACCOUNT)
+
+    report = await get_activity_report(
+        date_from=datetime(2026, 1, 1),
+        date_to=datetime(2026, 1, 8),
+        format="json",
+        principal=principal,
+        session=session,
+    )
+    assert report["summary"]["total_runs"]["value"] == 4
+
+
+async def test_on_demand_route_defaults_an_absent_period(session: AsyncSession) -> None:
+    from farna.api.routes.activity_reports import get_activity_report
+
+    await session.commit()
+    principal = SimpleNamespace(organisation_id=_ORG, account_id=_ACCOUNT)
+
+    report = await get_activity_report(
+        date_from=None,
+        date_to=None,
+        format="json",
+        principal=principal,
+        session=session,
+    )
+    assert report["summary"]["total_runs"]["value"] == 0
+
+
+async def test_on_demand_route_rejects_an_invalid_period(session: AsyncSession) -> None:
+    from fastapi import HTTPException
+
+    from farna.api.routes.activity_reports import get_activity_report
+
+    await session.commit()
+    principal = SimpleNamespace(organisation_id=_ORG, account_id=_ACCOUNT)
+
+    with pytest.raises(HTTPException) as after_end:
+        await get_activity_report(
+            date_from=_END,
+            date_to=_START,
+            format="json",
+            principal=principal,
+            session=session,
+        )
+    assert after_end.value.status_code == 422
+
+    with pytest.raises(HTTPException) as too_long:
+        await get_activity_report(
+            date_from=datetime(2025, 1, 1, tzinfo=UTC),
+            date_to=datetime(2026, 6, 1, tzinfo=UTC),
+            format="json",
+            principal=principal,
+            session=session,
+        )
+    assert too_long.value.status_code == 422
+
+
+async def test_schedule_route_rejects_invalid_input(session: AsyncSession) -> None:
+    from fastapi import HTTPException
+
+    from farna.api.routes.activity_reports import (
+        ActivityReportScheduleRequest,
+        create_activity_report_schedule,
+    )
+
+    await session.commit()
+    principal = SimpleNamespace(organisation_id=_ORG, account_id=_ACCOUNT)
+
+    def _request(**overrides: Any) -> Any:
+        fields: dict[str, Any] = {
+            "name": "Weekly agent activity",
+            "cron_expression": "0 9 * * 1",
+            "format": "json",
+            "recipients": ["ops@example.com"],
+        }
+        fields.update(overrides)
+        return ActivityReportScheduleRequest(**fields)
+
+    with pytest.raises(HTTPException) as bad_format:
+        await create_activity_report_schedule(request=_request(format="xml"), principal=principal, session=session)
+    assert bad_format.value.status_code == 422
+
+    with pytest.raises(HTTPException) as blank_email:
+        await create_activity_report_schedule(request=_request(recipients=[""]), principal=principal, session=session)
+    assert blank_email.value.status_code == 422
+
+    with pytest.raises(HTTPException) as bad_cron:
+        await create_activity_report_schedule(request=_request(cron_expression="not a cron"), principal=principal, session=session)
+    assert bad_cron.value.status_code == 422
+
+    with pytest.raises(HTTPException) as bad_window:
+        await create_activity_report_schedule(request=_request(start=_END, end=_START), principal=principal, session=session)
+    assert bad_window.value.status_code == 422
+
+
+async def test_create_activity_scheduled_report_rejects_a_naive_next_run(session: AsyncSession) -> None:
+    from farna.db.crud.scheduled_report import create_activity_scheduled_report
+
+    with pytest.raises(ValueError, match="timezone-aware"):
+        await create_activity_scheduled_report(
+            session,
+            organisation_id=_ORG,
+            name="Weekly agent activity",
+            cron_expression="0 9 * * 1",
+            config={"format": "json"},
+            recipients=["ops@example.com"],
+            account_id=_ACCOUNT,
+            next_run_at=datetime(2026, 1, 5, 9),
+        )
+
+
+async def test_report_accepts_datetime_bounds(session: AsyncSession) -> None:
+    report = await generate_activity_report(
+        session,
+        _ORG,
+        {"start": datetime(2026, 1, 1), "end": datetime(2026, 1, 8)},
+    )
+    assert report["summary"]["total_runs"]["value"] == 4
+
+
+async def test_report_defaults_to_the_last_week(session: AsyncSession) -> None:
+    report = await generate_activity_report(session, _ORG, {})
+    assert report["summary"]["total_runs"]["value"] == 0
+
+
+async def test_report_rejects_a_non_temporal_bound(session: AsyncSession) -> None:
+    with pytest.raises(ValueError, match="Invalid activity report start"):
+        await generate_activity_report(session, _ORG, {"start": 123, "end": _END.isoformat()})
+
+
+async def test_gaps_report_missing_model_and_policy(session: AsyncSession) -> None:
+    snapshot_id = uuid.UUID("00000000-0000-0000-0000-0000000000c2")
+    run_id = uuid.UUID("10000000-0000-0000-0000-000000000005")
+    session.add(
+        PipelineSnapshot(
+            id=snapshot_id,
+            organisation_id=_ORG,
+            pipeline_id=_PIPELINE,
+            snapshot_version=2,
+            graph_json={},
+            connector_bindings_json=[],
+            schema_pins_json=[],
+            prompt_pins_json=[],
+            model_backend_pins_json=[],
+            guardrail_pins_json=[],
+            policy_gate_pins_json=[],
+        )
+    )
+    run = _run(
+        run_id,
+        status="complete",
+        run_number=5,
+        classification={},
+        created_at=datetime(2026, 1, 6, tzinfo=UTC),
+    )
+    run.snapshot_id = snapshot_id
+    session.add(run)
+    await session.flush()
+
+    report = await generate_activity_report(session, _ORG, {"start": _START.isoformat(), "end": _END.isoformat()})
+    fields = {gap["field"] for gap in report["gaps"]}
+    assert {"model", "policy"} <= fields
+
+
+async def test_autonomy_fact_is_null_without_a_readable_event(session: AsyncSession) -> None:
+    session.add(
+        AuditEvent(
+            organisation_id=_ORG,
+            event_type="run.autonomy_level_applied",
+            resource_type="run",
+            resource_id=_Ids.failed,
+            payload_json=None,
+            created_at=datetime(2026, 1, 3, 1, tzinfo=UTC),
+        )
+    )
+    await session.flush()
+
+    report = await generate_activity_report(session, _ORG, {"start": _START.isoformat(), "end": _END.isoformat()})
+    row = _run_row(report, _Ids.failed)
+    assert row["autonomy"]["value"] is None
+
+
+async def test_approver_is_absent_for_a_decision_without_an_account(session: AsyncSession) -> None:
+    session.add(
+        HitlClaim(
+            organisation_id=_ORG,
+            run_id=_Ids.failed,
+            pipeline_id=_PIPELINE,
+            review_id="hitl_legacy_no_actor",
+            decision="approved",
+            decided_by=None,
+            decision_at=datetime(2026, 1, 3, 12, tzinfo=UTC),
+            expires_at=datetime(2026, 1, 5, tzinfo=UTC),
+        )
+    )
+    await session.flush()
+
+    report = await generate_activity_report(session, _ORG, {"start": _START.isoformat(), "end": _END.isoformat()})
+    approval = next(row for row in report["approvals"] if row["review_id"]["value"] == "hitl_legacy_no_actor")
+    assert approval["approver"]["value"] is None
+
+
+def test_fact_requires_a_source() -> None:
+    with pytest.raises(ProvenanceError, match="must name its source"):
+        make_fact(1, PROVENANCE_OBSERVED, "")
+
+
+def test_format_activity_report_rejects_an_unsupported_format() -> None:
+    with pytest.raises(ValueError, match="Unsupported activity report format"):
+        format_activity_report({"format": "xml"})
+
+
+async def test_deliver_activity_report_validates_recipients() -> None:
+    from farna.core.email_service import EmailSendingError
+    from farna.core.reports.activity_report import deliver_activity_report
+
+    payload = {"subject": "Weekly", "body_text": "text", "body_html": "<p>text</p>"}
+
+    with pytest.raises(ValueError, match="email recipient configuration"):
+        await deliver_activity_report(payload, {"type": "slack"})
+    with pytest.raises(ValueError, match="must be a list"):
+        await deliver_activity_report(payload, {"type": "email", "emails": "ops@example.com"})
+    with pytest.raises(ValueError, match="non-empty email strings"):
+        await deliver_activity_report(payload, {"type": "email", "emails": [""]})
+    with pytest.raises(ValueError, match="non-empty email strings"):
+        await deliver_activity_report(payload, {"type": "email", "emails": []})
+
+    class _Settings:
+        pass
+
+    def _delivered(*_args: Any) -> bool:
+        return True
+
+    import farna.core.reports.activity_report as activity_report_module
+
+    monkeypatch = pytest.MonkeyPatch()
+    monkeypatch.setattr(activity_report_module, "get_settings", lambda: _Settings())
+    monkeypatch.setattr(activity_report_module, "send_email", _delivered)
+    try:
+        result = await deliver_activity_report(payload, {"type": "email", "emails": ["ops@example.com"]})
+    finally:
+        monkeypatch.undo()
+    assert result == [{"type": "email", "status": "delivered", "recipient_count": 1}]
+
+    def _not_delivered(*_args: Any) -> bool:
+        return False
+
+    monkeypatch.setattr(activity_report_module, "send_email", _not_delivered)
+    try:
+        with pytest.raises(EmailSendingError):
+            await deliver_activity_report(payload, {"type": "email", "emails": ["ops@example.com"]})
+    finally:
+        monkeypatch.undo()

@@ -41,18 +41,24 @@ async def list_activity_approvals(
     session: AsyncSession,
     *,
     organisation_id: uuid.UUID,
-    run_ids: Sequence[uuid.UUID],
+    date_from: datetime,
+    date_to: datetime,
 ) -> Sequence[tuple[HitlClaim, Account | None]]:
-    """Return decisions and the account that made each decision."""
-    if not run_ids:
-        return []
+    """Return decisions recorded in the period and the account that made each.
+
+    Scoped by ``decision_at`` — the report's "recorded in the period" claim is
+    about when the human decided, so a later decision on an in-period run is
+    excluded and an in-period decision on an older run is included. A decision
+    with no timestamp cannot be placed in the period and is excluded.
+    """
     stmt = (
         select(HitlClaim, Account)
         .outerjoin(Account, Account.id == HitlClaim.decided_by)
         .where(
             HitlClaim.organisation_id == organisation_id,
-            HitlClaim.run_id.in_(run_ids),
             HitlClaim.decision.is_not(None),
+            HitlClaim.decision_at >= date_from,
+            HitlClaim.decision_at < date_to,
         )
         .order_by(HitlClaim.decision_at, HitlClaim.id)
     )

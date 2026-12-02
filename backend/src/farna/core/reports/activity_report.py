@@ -458,15 +458,17 @@ async def generate_activity_report(
     )
 
     resolved = config or {}
-    _resolve_format(resolved)
+    report_format = _resolve_format(resolved)
     date_from, date_to = _resolve_period(resolved, now=datetime.now(UTC))
 
     loaded = [_LoadedRun(run=run, snapshot=snapshot) for run, snapshot in await list_activity_runs(session, organisation_id=org_id, date_from=date_from, date_to=date_to)]
     run_ids = [item.run_id for item in loaded]
-    approvals = [_Approval(claim=claim, account=account) for claim, account in await list_activity_approvals(session, organisation_id=org_id, run_ids=run_ids)]
+    # Approvals are decisions recorded in the period, not merely decisions on
+    # runs that started in it, so they are bounded by ``decision_at`` directly.
+    approvals = [_Approval(claim=claim, account=account) for claim, account in await list_activity_approvals(session, organisation_id=org_id, date_from=date_from, date_to=date_to)]
     autonomy_events = await list_activity_autonomy_events(session, organisation_id=org_id, run_ids=run_ids)
 
-    return build_activity_report(
+    report = build_activity_report(
         loaded,
         approvals,
         autonomy_events,
@@ -474,6 +476,11 @@ async def generate_activity_report(
         date_from=date_from,
         date_to=date_to,
     )
+    # Carry the resolved format so a scheduled export formats with the same
+    # value the generator validated (the route used to inject it for on-demand
+    # calls only, so a scheduled CSV export silently fell back to JSON).
+    report["format"] = report_format
+    return report
 
 
 _CSV_COLUMNS: tuple[str, ...] = (

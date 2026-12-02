@@ -18,7 +18,7 @@ from farna.core.reports.activity_report import (
     generate_activity_report,
 )
 from farna.core.reports.scheduler import compute_next_send
-from farna.db.models.scheduled_report import ScheduledReport
+from farna.db.crud.scheduled_report import create_activity_scheduled_report
 from farna.db.rls import set_rls_org
 
 router = APIRouter(prefix="/api/v1/activity-reports", tags=["activity-reports"])
@@ -68,7 +68,7 @@ async def get_activity_report(
         except ValueError as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from None
     if format == "csv":
-        payload = format_activity_report({**report, "format": format})
+        payload = format_activity_report(report)
         return Response(content=payload["body_text"], media_type="text/csv", headers={"Content-Disposition": 'attachment; filename="activity-report.csv"'})
     return report
 
@@ -106,19 +106,16 @@ async def create_activity_report_schedule(
     }
     async with session.begin():
         await set_rls_org(session, principal.organisation_id)
-        report = ScheduledReport(
+        report = await create_activity_scheduled_report(
+            session,
             organisation_id=principal.organisation_id,
             name=request.name,
-            report_type="activity",
             cron_expression=request.cron_expression,
-            config_json=config,
-            recipient_config={"type": "email", "emails": recipients},
-            created_by=principal.account_id,
-            next_send_at=first_send,
-            active=True,
+            config=config,
+            recipients=recipients,
+            account_id=principal.account_id,
+            next_run_at=first_send,
         )
-        session.add(report)
-        await session.flush()
     return ActivityReportScheduleResponse(
         id=str(report.id),
         name=report.name,
