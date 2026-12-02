@@ -281,12 +281,22 @@ def _derive_github_clone_host(base_url: str) -> str:
 async def _resolve_url_from_connector_input(
     inp: dict[str, Any],
     session_factory: Any | None,
+    org_id: str,
 ) -> str:
     """Derive the clone URL from a connector instance when no explicit URL.
 
     Reads the ``ConnectorInstance`` row via the session factory and
     extracts the clone URL.  Raises :class:`ProvisioningError` on any
     failure (missing connector, unsupported type, transient errors).
+
+    ADR 070 §3: ``connector_instances`` is a TEAM-scoped table, so the read runs
+    under the background grant (org + execution context). The grant is applied
+    with ``apply_background_grant`` on the existing transaction rather than
+    ``background_session``: this function raises the frozen, slotted
+    ``ProvisioningError`` from INSIDE the block, and a frozen dataclass exception
+    cannot be re-raised through ``contextlib.asynccontextmanager`` (its
+    ``__aexit__`` assigns ``exc.__traceback__``, which the frozen dataclass
+    forbids). The transaction boundary and the grant are identical.
     """
     dest: str = inp.get("dest", "")
     connector_id_raw: Any = inp.get("connector_instance_id")
@@ -304,9 +314,12 @@ async def _resolve_url_from_connector_input(
             retryable=False,
         )
 
+    from farna.db.background import apply_background_grant
+
     connector_instance_id = uuid.UUID(str(connector_id_raw)) if not isinstance(connector_id_raw, uuid.UUID) else connector_id_raw
     try:
         async with session_factory() as session, session.begin():
+            await apply_background_grant(session, uuid.UUID(str(org_id)))
             resolved_url = await _derive_url_from_connector(session, connector_instance_id)
     except ProvisioningError:
         raise
@@ -398,18 +411,26 @@ async def _resolve_credential_scripts_for_input(
         CredentialResolutionError,
         resolve_clone_credential,
     )
+    from farna.db.background import apply_background_grant
     from farna.db.rls import set_rls_execution_context, set_rls_org
 
     # --- Tenancy check (FAR-801) ---
     # Validate the connector instance belongs to the same org as the run.
     # An RLS-scoped query against the ConnectorInstance table enforces this;
-    # fail CLOSED on mismatch.
+    # fail CLOSED on mismatch. ``connector_instances`` is TEAM-scoped (ADR 070),
+    # so the read carries the background grant (org + execution context). The
+    # grant is applied with ``apply_background_grant`` on the existing
+    # transaction rather than ``background_session`` because this function
+    # raises the frozen, slotted ``ProvisioningError`` from inside the block and
+    # a frozen dataclass exception cannot survive ``contextlib.asynccontextmanager``
+    # re-raising (it assigns ``exc.__traceback__``).
     try:
         from sqlalchemy import select as _sa_select
 
         from farna.db.models.connector_instance import ConnectorInstance
 
         async with session_factory() as _tenancy_session, _tenancy_session.begin():
+            await apply_background_grant(_tenancy_session, uuid.UUID(str(org_id)))
             _ci_row = (
                 await _tenancy_session.execute(
                     _sa_select(ConnectorInstance.id).where(
@@ -549,7 +570,7 @@ async def resolve_managed_inputs_host_side(
 
         # (0) Derive URL from connector when no explicit URL
         if not url:
-            url = await _resolve_url_from_connector_input(inp, session_factory)
+            url = await _resolve_url_from_connector_input(inp, session_factory, org_id)
 
         # (1) Resolve ref → SHA
         resolved_sha = await _resolve_sha_for_input(url, ref, dest, max_retries)
