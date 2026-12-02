@@ -9,7 +9,7 @@ test.describe('Admin Node Categories', { tag: "@regression" }, () => {
       // (required_roles: [admin]) cannot be evaluated and sends the route to
       // the dashboard. Swap in a decodable JWT carrying org_role admin.
       await page.evaluate((token) => {
-        localStorage.setItem('modulo_access_token', token)
+        localStorage.setItem('farna_access_token', token)
       }, systemAdminJwt())
     }
     await page.goto('/admin/node-categories')

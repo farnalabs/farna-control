@@ -535,7 +535,7 @@ async function preparePage(page: Page, route: string, env: TestEnv): Promise<Pag
     await setupLocalMockApi(page)
     if (route !== '/login') {
       await page.evaluate(([token, refresh]) => {
-        localStorage.setItem('modulo_access_token', token)
+        localStorage.setItem('farna_access_token', token)
         localStorage.setItem('modulo_refresh_token', refresh)
       }, [MOCK_ACCESS_TOKEN, MOCK_REFRESH_TOKEN])
       const remount = await page.goto(route)

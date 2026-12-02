@@ -82,13 +82,13 @@ describe('flagCache (FAR-1237 — org-scoped persisted flag map)', () => {
     it('removes every org bucket and leaves unrelated keys untouched', () => {
       localStorage.setItem(flagCacheKey('org-a'), serializeFlagCache({ a: true }))
       localStorage.setItem(flagCacheKey(null), serializeFlagCache({ a: true }))
-      localStorage.setItem('modulo_access_token', 'keep-me')
+      localStorage.setItem('farna_access_token', 'keep-me')
 
       clearFlagCache()
 
       expect(localStorage.getItem(flagCacheKey('org-a'))).toBeNull()
       expect(localStorage.getItem(flagCacheKey(null))).toBeNull()
-      expect(localStorage.getItem('modulo_access_token')).toBe('keep-me')
+      expect(localStorage.getItem('farna_access_token')).toBe('keep-me')
     })
 
     it('is a no-op when localStorage is unavailable', () => {

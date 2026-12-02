@@ -55,7 +55,7 @@ test.afterEach(async ({ page, env }) => {
   // visitor away from /login, which makes loginAsAdmin() throw.
   await page.goto('/admin/users').catch(() => {})
 
-  const token = await page.evaluate(() => localStorage.getItem('modulo_access_token') ?? '')
+  const token = await page.evaluate(() => localStorage.getItem('farna_access_token') ?? '')
   const base = page.url().replace(/\/admin\/users$/, '').replace(/\/$/, '')
   const headers = { Authorization: `Bearer ${token}` }
 
@@ -104,7 +104,7 @@ test.describe('SSO Allowlist + Invitation', { tag: '@regression' }, () => {
       // ── Step 1: Login as admin ──
       await loginAsAdmin(page, env)
 
-      const token = await page.evaluate(() => localStorage.getItem('modulo_access_token') ?? '')
+      const token = await page.evaluate(() => localStorage.getItem('farna_access_token') ?? '')
       const base = page.url().replace(/\/admin\/users$/, '').replace(/\/$/, '')
       const headers = { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` }
 
@@ -181,7 +181,7 @@ test.describe('SSO Allowlist + Invitation', { tag: '@regression' }, () => {
       //   router redirects an already-authenticated visitor away from /login,
       //   so re-driving the login form here would throw.
       await page.goto('/admin/users')
-      const tokenAfter = await page.evaluate(() => localStorage.getItem('modulo_access_token') ?? '')
+      const tokenAfter = await page.evaluate(() => localStorage.getItem('farna_access_token') ?? '')
 
       const invitationsResp = await page.request.get(
         `${base}/api/v1/admin/users/invitations?page=1&page_size=100`,

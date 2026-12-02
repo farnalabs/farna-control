@@ -1779,7 +1779,7 @@ async def csrf_token(
 
 # FAR-1197: the refresh token lives ONLY in an httpOnly cookie. The JS SPA can
 # never read it, so an XSS cannot exfiltrate a long-lived credential.
-SESSION_COOKIE = "modulo_session"
+SESSION_COOKIE = "farna_session"
 REFRESH_COOKIE = "modulo_refresh"
 
 
