@@ -15,6 +15,9 @@ Creates (idempotently, NO Alembic migrations):
   hierarchy viewer < runner < operator < admin is the enforcement boundary for
   every route via ``require_permission``; the seed also forces the role BACK to
   viewer if it drifted, and forces ``is_system_admin`` off),
+* the Bundled Runner (Docker) EnvironmentProfile, owned by the demo account and
+  seeded through the shared guarded helper so the demo org's pipelines have a
+  runner profile (FAR-2987),
 * three demo teams (Demo Engineering, Demo Platform, Demo Governance) with the
   demo user as a ``viewer`` member of each — team roles are capped by the org
   role, so a viewer org member can never hold an elevated team role,
@@ -116,6 +119,7 @@ from farna.db.models.trigger import Trigger
 from farna.db.models.trigger_event import TriggerEvent
 from farna.db.models.variant_group import VariantGroup
 from farna.db.rls import bootstrap_read, set_rls_execution_context, set_rls_org
+from farna.db.seed import seed_bundled_runner_profile_guarded
 from farna.db.soft_delete import include_soft_deleted
 from farna.settings import get_settings
 
@@ -3336,6 +3340,18 @@ async def seed_demo(session: AsyncSession) -> str | None:
     # Postgres RLS admits them (mirrors seed_cost_components_for_org).
     await set_rls_org(session, org.id)
     await set_rls_execution_context(session)
+    # Every other org-creation path seeds the Bundled Runner profile owned by
+    # the org's first account (FAR-590 D4). The demo org is built here directly,
+    # so seed it through the same guarded helper: without it a demo pipeline has
+    # no runner profile to display or dispatch to (FAR-2987). Idempotent — the
+    # helper's existence read makes a re-seed a no-op, and a failure is isolated
+    # in a savepoint and never aborts the demo seed.
+    await seed_bundled_runner_profile_guarded(
+        session,
+        org.id,
+        account.id,
+        log_key="seed.bundled_runner_profile_failed_for_demo_org",
+    )
     teams = await _seed_demo_team(session, org, account)
     await _seed_demo_schemas(session, org, account)
     agent_ids = await _seed_demo_agents(session, org, account)
