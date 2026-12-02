@@ -79,8 +79,9 @@ ways:
 
 - **In the pack** - the `verification_key` section carries the PEM public key,
   so the artifact is self-describing.
-- **As an endpoint** - `GET /api/v1/admin/audit/verification-key` returns the
-  PEM public key and its `key_id` fingerprint.
+- **As an endpoint** - `GET /api/v1/admin/audit/verification-key` returns a JSON
+  object carrying the PEM public key in `public_key_pem` and its `key_id`
+  fingerprint.
 - **As a command** - `farna-control evidence public-key` prints the PEM public
   key, so an operator can hand it to an auditor without copying a secret:
 
@@ -140,7 +141,11 @@ install mints through the same function on first boot (FAR-2911): the Compose an
 Helm entrypoints write the key to the mounted evidence directory
 (`/var/lib/farna/evidence`, a named volume or a PVC) and export
 `FARNA_CONTROL_EVIDENCE_SIGNING_KEY_FILE` to the app. The key is reused on every
-later boot; it is never logged and never rotated automatically.
+later boot; it is never logged and never rotated automatically. On a container
+install the same publish command works from a `docker compose exec backend`
+shell: the image sets `FARNA_CONTROL_EVIDENCE_CLI_KEY_DIR` to the mounted
+evidence directory, so the CLI finds the minted key without a key variable being
+set in that shell.
 
 Signing **fails closed**: if no key can be resolved or minted, the export returns
 HTTP 503 and no unsigned pack is produced, and a boot that cannot mint stops
@@ -217,10 +222,12 @@ fetched over the API - both give the same key:
 # on the instance host
 farna-control evidence public-key > verification-key.pem
 
-# or over the API
+# or over the API: the response is a JSON object, so extract the PEM
 curl --silent --show-error --fail-with-body \
   --header "Authorization: Bearer ${FARNA_CONTROL_TOKEN}" \
-  "${FARNA_CONTROL_URL}/api/v1/admin/audit/verification-key"
+  "${FARNA_CONTROL_URL}/api/v1/admin/audit/verification-key" \
+  | python3 -c 'import json, sys; sys.stdout.write(json.load(sys.stdin)["public_key_pem"])' \
+  > verification-key.pem
 ```
 
 To also see the `key_id` fingerprint, inspect the key separately with
