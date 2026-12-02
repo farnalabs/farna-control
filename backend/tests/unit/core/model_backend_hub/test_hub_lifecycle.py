@@ -7,17 +7,20 @@ from __future__ import annotations
 
 import asyncio
 import uuid
-from collections.abc import AsyncGenerator
-from unittest.mock import AsyncMock
+from collections.abc import AsyncGenerator, Generator
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
+from farna.core.air_gap import AIR_GAP_MODE_KEY
 from farna.core.model_backend_hub import (
+    AirGapModelBackendRefusedError,
     BackendDecryptError,
     BackendNotFoundError,
     BackendUnavailableError,
     ModelBackendHub,
 )
+from farna.core.runtime_config.store import RuntimeConfigStore, get_runtime_config_store
 from farna.model_backends.base import HealthResult
 from farna.model_backends.stub import StubModelBackend
 
@@ -268,3 +271,272 @@ async def test_get_propagates_audit_logger_cancellation(
 
     with pytest.raises(asyncio.CancelledError):
         await hub.get(primary, audit_logger=_cancel)
+
+
+# ---------------------------------------------------------------------------
+# FAR-2978: air-gap execution-time refusal of retained model backends
+# ---------------------------------------------------------------------------
+
+
+@pytest.fixture
+def enable_air_gap() -> Generator[None, None, None]:
+    """Turn air-gap mode ON for one test, then restore the default."""
+    RuntimeConfigStore.reset()
+    get_runtime_config_store().set_override(AIR_GAP_MODE_KEY, "true")
+    yield
+    RuntimeConfigStore.reset()
+
+
+@pytest.fixture
+def disable_air_gap() -> Generator[None, None, None]:
+    """Guarantee air-gap mode is OFF for one test (the default)."""
+    RuntimeConfigStore.reset()
+    yield
+    RuntimeConfigStore.reset()
+
+
+@pytest.mark.anyio
+async def test_get_refuses_non_capable_provider_when_air_gap_on(enable_air_gap) -> None:
+    """A retained cloud backend is refused at use, not silently returned."""
+    hub = ModelBackendHub()
+    bid = uuid.uuid4()
+    hub.register(bid, StubModelBackend(), provider="openai", backend_name="gpt-4")
+
+    # The record is retained and stays visible while its use is blocked.
+    assert bid in hub.backend_ids
+    with pytest.raises(AirGapModelBackendRefusedError) as exc_info:
+        await hub.get(bid)
+
+    err = exc_info.value
+    assert err.backend_id == bid
+    assert err.provider == "openai"
+    assert err.backend_name == "gpt-4"
+    assert "gpt-4" in str(err)
+    assert "openai" in str(err)
+    assert "air-gap mode" in str(err)
+
+
+@pytest.mark.anyio
+async def test_get_returns_non_capable_provider_when_air_gap_off(disable_air_gap) -> None:
+    """OFF mode is unchanged: the same retained cloud backend resolves normally."""
+    hub = ModelBackendHub()
+    bid = uuid.uuid4()
+    backend = StubModelBackend()
+    hub.register(bid, backend, provider="openai", backend_name="gpt-4")
+
+    assert await hub.get(bid) is backend
+
+
+@pytest.mark.anyio
+async def test_get_returns_capable_provider_when_air_gap_on(enable_air_gap) -> None:
+    """An in-perimeter provider is still usable while the mode is ON."""
+    hub = ModelBackendHub()
+    bid = uuid.uuid4()
+    backend = StubModelBackend()
+    hub.register(bid, backend, provider="ollama", backend_name="local-llama")
+
+    assert await hub.get(bid) is backend
+
+
+@pytest.mark.anyio
+async def test_get_refuses_cloud_fallback_when_air_gap_on(enable_air_gap) -> None:
+    """A cloud fallback must not be handed out when the primary is unhealthy."""
+    hub = ModelBackendHub()
+    primary, fallback = uuid.uuid4(), uuid.uuid4()
+    hub.register(primary, StubModelBackend(), provider="ollama", backend_name="local-llama")
+    hub.register(fallback, StubModelBackend(), provider="openai", backend_name="gpt-4")
+    hub.mark_unhealthy(primary)
+    hub._fallbacks[primary] = [fallback]
+
+    with pytest.raises(AirGapModelBackendRefusedError) as exc_info:
+        await hub.get(primary)
+
+    assert exc_info.value.provider == "openai"
+    assert exc_info.value.backend_id == fallback
+
+
+@pytest.mark.anyio
+async def test_get_with_rotation_refuses_non_capable_primary_when_air_gap_on(enable_air_gap) -> None:
+    hub = ModelBackendHub()
+    bid = uuid.uuid4()
+    hub.register(bid, StubModelBackend(), provider="openai", backend_name="gpt-4")
+
+    with pytest.raises(AirGapModelBackendRefusedError):
+        await hub.get_with_rotation(bid)
+
+
+@pytest.mark.anyio
+async def test_get_with_rotation_refuses_cloud_scan_fallback_when_air_gap_on(enable_air_gap) -> None:
+    """The scan-all rotation path must not return a cloud backend either."""
+    hub = ModelBackendHub()
+    primary = uuid.uuid4()
+    cloud = uuid.uuid4()
+    hub.register(primary, StubModelBackend(), provider="ollama", backend_name="local-llama")
+    hub.register(cloud, StubModelBackend(), provider="openai", backend_name="gpt-4")
+    hub.mark_unhealthy(primary)
+
+    with pytest.raises(AirGapModelBackendRefusedError) as exc_info:
+        await hub.get_with_rotation(primary)
+
+    assert exc_info.value.backend_id == cloud
+
+
+@pytest.mark.anyio
+async def test_get_with_rotation_returns_capable_fallback_when_air_gap_on(enable_air_gap) -> None:
+    """Rotation still works between two in-perimeter backends."""
+    hub = ModelBackendHub()
+    primary, fallback = uuid.uuid4(), uuid.uuid4()
+    hub.register(primary, StubModelBackend(), provider="ollama", backend_name="local-llama")
+    fallback_backend = StubModelBackend()
+    hub.register(fallback, fallback_backend, provider="vllm", backend_name="local-vllm")
+    hub.mark_unhealthy(primary)
+    hub._fallbacks[primary] = [fallback]
+
+    result = await hub.get_with_rotation(primary)
+
+    assert result.rotated is True
+    assert result.backend is fallback_backend
+
+
+@pytest.mark.anyio
+async def test_get_refuses_unknown_provider_when_air_gap_on(enable_air_gap) -> None:
+    """An unverifiable provider is refused (fail closed), never assumed capable."""
+    hub = ModelBackendHub()
+    bid = uuid.uuid4()
+    # StubModelBackend exposes no backend_id, so no provider can be derived.
+    hub.register(bid, StubModelBackend())
+
+    with pytest.raises(AirGapModelBackendRefusedError) as exc_info:
+        await hub.get(bid)
+
+    assert exc_info.value.provider == "unknown"
+
+
+@pytest.mark.anyio
+async def test_creds_for_refuses_non_capable_provider_when_air_gap_on(enable_air_gap) -> None:
+    """A provision-time credential read is a USE: the cloud key must be withheld."""
+    hub = ModelBackendHub()
+    bid = uuid.uuid4()
+    hub.register(bid, StubModelBackend(), provider="openai", backend_name="gpt-4")
+    hub._creds[bid] = {"api_key": "sk-cloud"}
+
+    # The record and its credentials are retained; only the read is refused.
+    assert bid in hub.backend_ids
+    with pytest.raises(AirGapModelBackendRefusedError) as exc_info:
+        hub.creds_for(bid)
+
+    assert exc_info.value.backend_id == bid
+    assert exc_info.value.provider == "openai"
+    assert "gpt-4" in str(exc_info.value)
+
+
+@pytest.mark.anyio
+async def test_creds_for_returns_credentials_when_air_gap_off(disable_air_gap) -> None:
+    """OFF mode is unchanged: the credentials resolve normally."""
+    hub = ModelBackendHub()
+    bid = uuid.uuid4()
+    hub.register(bid, StubModelBackend(), provider="openai", backend_name="gpt-4")
+    hub._creds[bid] = {"api_key": "sk-cloud"}
+
+    assert hub.creds_for(bid) == {"api_key": "sk-cloud"}
+
+
+@pytest.mark.anyio
+async def test_creds_for_returns_credentials_for_capable_provider_when_air_gap_on(enable_air_gap) -> None:
+    """An in-perimeter backend's credentials remain readable while ON."""
+    hub = ModelBackendHub()
+    bid = uuid.uuid4()
+    hub.register(bid, StubModelBackend(), provider="ollama", backend_name="local-llama")
+    hub._creds[bid] = {"api_key": ""}
+
+    assert hub.creds_for(bid) == {"api_key": ""}
+
+
+def test_creds_for_unregistered_backend_returns_none() -> None:
+    """An unknown id has nothing to refuse: the historical ``None`` is kept."""
+    assert ModelBackendHub().creds_for(uuid.uuid4()) is None
+
+
+@pytest.mark.anyio
+async def test_health_check_reports_refusal_without_probing_when_air_gap_on(enable_air_gap) -> None:
+    """A cloud backend is never probed (a network use) — it reports the refusal."""
+    hub = ModelBackendHub()
+    bid = uuid.uuid4()
+    backend = MagicMock()
+    backend.health_check = AsyncMock(return_value=HealthResult(ok=True, detail="probed"))
+    hub.register(bid, backend, provider="openai", backend_name="gpt-4")
+
+    result = await hub.health_check(bid)
+
+    assert result.ok is False
+    assert "gpt-4" in result.detail
+    assert "air-gap mode" in result.detail
+    # Not probed at all, and marked unhealthy so a later rotation skips it.
+    backend.health_check.assert_not_awaited()
+    assert hub._healthy[bid] is False
+
+
+@pytest.mark.anyio
+async def test_health_check_probes_capable_backend_when_air_gap_on(enable_air_gap) -> None:
+    """An in-perimeter backend is still probed normally while ON."""
+    hub = ModelBackendHub()
+    bid = uuid.uuid4()
+    backend = MagicMock()
+    backend.health_check = AsyncMock(return_value=HealthResult(ok=True, detail="ok"))
+    hub.register(bid, backend, provider="ollama", backend_name="local-llama")
+
+    result = await hub.health_check(bid)
+
+    assert result.ok is True
+    backend.health_check.assert_awaited_once()
+    assert hub._healthy[bid] is True
+
+
+@pytest.mark.anyio
+async def test_get_prefers_a_capable_fallback_over_an_earlier_cloud_one(enable_air_gap) -> None:
+    """A usable local fallback is not lost to an earlier incompatible fallback."""
+    hub = ModelBackendHub()
+    primary, cloud, local = uuid.uuid4(), uuid.uuid4(), uuid.uuid4()
+    hub.register(primary, StubModelBackend(), provider="ollama", backend_name="local-primary")
+    hub.register(cloud, StubModelBackend(), provider="openai", backend_name="gpt-4")
+    local_backend = StubModelBackend()
+    hub.register(local, local_backend, provider="vllm", backend_name="local-vllm")
+    hub.mark_unhealthy(primary)
+    hub._fallbacks[primary] = [cloud, local]
+
+    assert await hub.get(primary) is local_backend
+
+
+@pytest.mark.anyio
+async def test_get_with_rotation_scan_skips_cloud_for_a_later_capable_backend(enable_air_gap) -> None:
+    """The scan-all rotation path continues past an incompatible healthy backend."""
+    hub = ModelBackendHub()
+    primary, cloud, local = uuid.uuid4(), uuid.uuid4(), uuid.uuid4()
+    hub.register(primary, StubModelBackend(), provider="ollama", backend_name="local-primary")
+    hub.register(cloud, StubModelBackend(), provider="openai", backend_name="gpt-4")
+    local_backend = StubModelBackend()
+    hub.register(local, local_backend, provider="vllm", backend_name="local-vllm")
+    hub.mark_unhealthy(primary)
+
+    result = await hub.get_with_rotation(primary)
+
+    assert result.rotated is True
+    assert result.backend is local_backend
+    assert result.used_fallback_id == local
+
+
+@pytest.mark.anyio
+async def test_get_with_rotation_scan_raises_refusal_when_every_healthy_backend_is_cloud(enable_air_gap) -> None:
+    """With no capable healthy backend the scan raises the typed refusal (not 'unavailable')."""
+    hub = ModelBackendHub()
+    primary, cloud_a, cloud_b = uuid.uuid4(), uuid.uuid4(), uuid.uuid4()
+    hub.register(primary, StubModelBackend(), provider="ollama", backend_name="local-primary")
+    hub.register(cloud_a, StubModelBackend(), provider="openai", backend_name="gpt-4")
+    hub.register(cloud_b, StubModelBackend(), provider="anthropic", backend_name="claude")
+    hub.mark_unhealthy(primary)
+
+    with pytest.raises(AirGapModelBackendRefusedError) as exc_info:
+        await hub.get_with_rotation(primary)
+
+    # The first incompatible healthy backend in scan order names the cause.
+    assert exc_info.value.backend_id == cloud_a

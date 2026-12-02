@@ -905,112 +905,21 @@
           </DataCard>
         </div>
 
-        <section class="lg:col-span-2">
-          <CardHeader heading-level="h2" :title="$t('views.EvalEditorView.existing_evals')" />
-          <ErrorAlert v-if="evalsError" :message="evalsError" :on-retry="loadEvals" compact class="mb-2" />
-
-          <div v-if="!selectedPipelineId" class="rounded-lg border bg-card p-6 text-center text-sm text-muted-foreground">
-            {{ $t('views.EvalEditorView.prompt_select_pipeline') }}
-          </div>
-
-          <div v-else-if="evalsLoading" class="space-y-2" data-testid="eval-editor-loading-skeleton">
-            <div v-for="n in 3" :key="`eval-editor-skeleton-${n}`" class="rounded-lg border bg-card p-4">
-              <SkeletonBlock height-class="h-5 w-1/3" />
-              <SkeletonBlock class="mt-2" height-class="h-4 w-2/3" />
-            </div>
-          </div>
-
-          <EmptyState
-            v-else-if="evals.length === 0"
-            :title="$t('views.EvalEditorView.no_evals_yet')"
-          />
-
-          <div v-else class="space-y-2">
-            <BaseCard
-              v-for="ev in evals"
-              :key="ev.id"
-              variant="bordered"
-              padding="md"
-              elevation="sm"
-            >
-              <div class="flex items-start justify-between gap-2">
-                <div class="min-w-0 flex-1">
-                  <p class="truncate font-medium">{{ ev.name }}</p>
-                  <div class="mt-1 flex flex-wrap items-center gap-2">
-                    <span class="inline-block rounded bg-primary/10 px-2 py-0.5 text-xs font-medium text-primary-text">{{ ev.eval_type === 'model_judge' ? $t('views.EvalEditorView.judging.mechanismTyped') : ev.eval_type }}</span>
-                    <!-- ADR 066 §0: the judge display is composed by the backend
-                         naming module and rendered verbatim — never composed here. -->
-                    <span
-                      v-if="ev.judge?.display"
-                      class="inline-block rounded bg-muted px-2 py-0.5 text-xs text-muted-foreground"
-                      data-testid="eval-editor-judge-display"
-                    >{{ ev.judge.display }}</span>
-                    <span
-                      v-if="evalGateActions[ev.id]"
-                      class="inline-block rounded px-2 py-0.5 text-xs font-medium"
-                      :class="evalGateActions[ev.id] === 'block' ? 'bg-destructive/10 text-destructive-text' : 'bg-warning/10 text-warning-text'"
-                      data-testid="policy-gate-badge"
-                    >
-                      {{ evalGateActions[ev.id] === 'block' ? $t('views.EvalEditorView.policyGate.badgeBlock') : $t('views.EvalEditorView.policyGate.badgeWarn') }}
-                    </span>
-                    <span v-if="ev.pass_threshold != null" class="text-xs text-muted-foreground">
-                      {{ $t('views.EvalEditorView.threshold', { value: ev.pass_threshold.toFixed(2) }) }}
-                    </span>
-                    <span v-if="ev.node_id" class="text-xs text-muted-foreground font-mono">
-                      {{ $t('views.EvalEditorView.node_prefix', { id: shortId(ev.node_id) }) }}
-                    </span>
-                  </div>
-                </div>
-                <div class="flex shrink-0 items-center gap-1">
-                  <Button
-                    type="button"
-                    data-testid="eval-editor-edit"
-                    variant="secondary-text"
-                    size="xs"
-                    :aria-label="$t('common.edit')"
-                    :title="$t('common.edit')"
-                    @click="startEdit(ev)"
-                  >
-                    <template #icon><Pencil class="h-4 w-4" aria-hidden="true" /></template>
-                  </Button>
-                  <Button
-                    type="button"
-                    v-if="canDeleteEval && deletingEvalId !== ev.id"
-                    data-testid="eval-editor-delete"
-                    variant="danger-text"
-                    size="xs"
-                    :aria-label="$t('common.delete')"
-                    :title="$t('common.delete')"
-                    @click="confirmDelete(ev.id)"
-                  >
-                    <template #icon><Trash2 class="h-4 w-4" aria-hidden="true" /></template>
-                  </Button>
-                  <div v-else-if="canDeleteEval" class="flex items-center gap-1">
-                    <Button
-                      type="button"
-                      variant="danger"
-                      size="sm"
-                      :disabled="deleting"
-                      data-testid="eval-editor-confirm-delete"
-                      @click="deleteEval(ev.id)"
-                    >
-                      {{ deleting ? $t('common.deleting') : $t('common.confirm') }}
-                    </Button>
-                    <Button
-                      type="button"
-                      variant="plain"
-                      size="xs"
-                      data-testid="eval-editor-cancel-delete"
-                      @click="deletingEvalId = null"
-                    >
-                      {{ $t('common.no') }}
-                    </Button>
-                  </div>
-                </div>
-              </div>
-            </BaseCard>
-          </div>
-        </section>
+        <EvalList
+          :evals="evals"
+          :evals-error="evalsError"
+          :evals-loading="evalsLoading"
+          :selected-pipeline-id="selectedPipelineId"
+          :eval-gate-actions="evalGateActions"
+          :can-delete-eval="canDeleteEval"
+          :deleting-eval-id="deletingEvalId"
+          :deleting="deleting"
+          @edit="startEdit"
+          @confirm-delete="confirmDelete"
+          @delete="deleteEval"
+          @cancel-delete="deletingEvalId = null"
+          @retry="loadEvals"
+        />
       </div>
     </template>
   </div>
@@ -1018,10 +927,11 @@
 </template>
 
 <script setup lang="ts">
-import { ref, reactive, computed, onMounted, nextTick, watch } from 'vue'
+import { ref, reactive, computed, onMounted } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRoute, useRouter, type LocationQueryRaw } from 'vue-router'
 import { useDataFetch } from '../composables/useDataFetch'
+import { useEvalPolicyGate } from '../composables/useEvalPolicyGate'
 import LoadingSpinner from '../components/shared/LoadingSpinner.vue'
 import ErrorAlert from '../components/shared/ErrorAlert.vue'
 import Notice from '../components/shared/Notice.vue'
@@ -1029,11 +939,7 @@ import { shortId } from '../utils/format'
 import { formatApiError } from '../lib/api/formatError'
 import { useProductAnalytics } from '../composables/useProductAnalytics'
 import { ANALYTICS_EVENTS } from '../composables/productAnalyticsEvents'
-import EmptyState from '../components/shared/EmptyState.vue'
-import SkeletonBlock from '../components/shared/SkeletonBlock.vue'
 import DataCard from '../components/ui/DataCard.vue'
-import BaseCard from '../components/ui/BaseCard.vue'
-import CardHeader from '../components/ui/CardHeader.vue'
 import { usePlanStore } from '../stores/planStore'
 import { useCurrentUser } from '../composables/useCurrentUser'
 import FeatureGate from '../components/FeatureGate.vue'
@@ -1043,7 +949,8 @@ import Button from '../components/ui/Button.vue'
 import Checkbox from '../components/ui/Checkbox.vue'
 import Input from '../components/ui/Input.vue'
 import Select from '../components/shared/AppSelect.vue'
-import { Pencil, Trash2 } from '@lucide/vue'
+import EvalList from '../components/eval/EvalList.vue'
+import { Trash2 } from '@lucide/vue'
 import { api } from '../lib/api/client'
 import {
   MAX_CHOICE_OPTIONS,
@@ -1058,12 +965,6 @@ import {
   type QuestionType,
   type TypedJudgeDraft,
 } from '../components/eval/typedJudge'
-
-/**
- * The shared Button exposes its element and a `focus()`, so a confirm control
- * that used to hold a raw `<button>` ref keeps the same focus wiring.
- */
-type ButtonInstance = InstanceType<typeof Button>
 
 const { t } = useI18n()
 const route = useRoute()
@@ -1219,38 +1120,60 @@ const evalsLoading = ref(false)
 const deletingEvalId = ref<string | null>(null)
 const deleting = ref(false)
 
-// Policy Gate state (§3.2)
-const policyGate = reactive({
-  action: 'warn' as 'warn' | 'block',
-  exists: false,
-  id: null as string | null,
-  version: 1,
-  enabled: true as boolean,
-  enabledAt: null as string | null,
-  disabledAt: null as string | null,
-  reason: '',
-})
-const gateSnapshot = reactive({
-  action: 'warn' as 'warn' | 'block',
-})
-const gateError = ref(false)
-// Eval id whose gate write is pending a retry (set when phase 2 fails after a
-// create, where editingEvalId is still null — §3.3 retry mechanics).
-const gatePendingEvalId = ref<string | null>(null)
-const gateDeleteConfirming = ref(false)
+/**
+ * The shared Button exposes its element and a `focus()`, so a confirm control
+ * that used to hold a raw `<button>` ref keeps the same focus wiring.
+ */
+type ButtonInstance = InstanceType<typeof Button>
+
+// Template refs are view-level bindings (a `<script setup>` template ref binds
+// to them); the gate composable's auto-focus watchers drive these.
 const gateDeleteBtnRef = ref<ButtonInstance | null>(null)
 const gateDeleteConfirmBtnRef = ref<ButtonInstance | null>(null)
-const evalGateActions = ref<Record<string, string>>({})
-
-// Operator enable/disable toggle state (CO-5)
-const gateToggleBusy = ref(false)
-const gateToggleConfirming = ref(false)
 const gateToggleConfirmBtnRef = ref<ButtonInstance | null>(null)
-
-// §3.2 dirty-gate confirm dialog state
-const dirtyConfirmVisible = ref(false)
 const dirtyConfirmProceedBtnRef = ref<ButtonInstance | null>(null)
-let dirtyConfirmResolve: ((value: boolean) => void) | null = null
+
+// Policy Gate state, the two-phase save's gate half, the confirm strips, the
+// operator toggle, the retry path and the list badges (§3.2/§3.3/§6.1, CO-5).
+const {
+  policyGate,
+  gateSnapshot,
+  gateError,
+  gatePendingEvalId,
+  gateDeleteConfirming,
+  evalGateActions,
+  gateToggleBusy,
+  gateToggleConfirming,
+  dirtyConfirmVisible,
+  loadGateBadges,
+  fetchPolicyGate,
+  persistPolicyGateIfModified,
+  deletePolicyGate,
+  cancelGateDelete,
+  onGateDialogKeydown,
+  requestToggleGate,
+  onGateToggleDialogKeydown,
+  doToggleGate,
+  confirmGateDirty,
+  resolveDirtyConfirm,
+  onDirtyDialogKeydown,
+  confirmToggleGate,
+  cancelToggleGate,
+  retryPolicyGate,
+  resetGateState,
+} = useEvalPolicyGate({
+  evals,
+  editingEvalId,
+  formError,
+  gateDeleteBtnRef,
+  gateDeleteConfirmBtnRef,
+  gateToggleConfirmBtnRef,
+  dirtyConfirmProceedBtnRef,
+})
+
+// The toggle half is driven directly by the component instance in the
+// policy-gate spec (F9), so `doToggleGate` is exposed for it.
+defineExpose({ doToggleGate })
 
 const isTyped = computed(() => form.eval_type === 'model_judge')
 
@@ -1471,10 +1394,6 @@ async function loadModelBackends(): Promise<void> {
   }
 }
 
-// §3.2 dirty-gate guard: the gate is dirty when its action differs from the
-// snapshot taken on edit-start (or from the default 'warn' when creating).
-const isGateDirty = computed(() => policyGate.action !== gateSnapshot.action)
-
 function resetForm() {
   form.name = ''
   form.node_id = '__all__'
@@ -1491,27 +1410,7 @@ function resetForm() {
   formError.value = null
   formSuccess.value = null
   // Reset gate state (§3.2 — every lifecycle transition)
-  policyGate.action = 'warn'
-  policyGate.exists = false
-  policyGate.id = null
-  policyGate.version = 1
-  policyGate.enabled = true
-  policyGate.enabledAt = null
-  policyGate.disabledAt = null
-  policyGate.reason = ''
-  gateSnapshot.action = 'warn'
-  gateError.value = false
-  gateDeleteConfirming.value = false
-  gateDeleteBtnRef.value = null
-  gatePendingEvalId.value = null
-  gateToggleBusy.value = false
-  gateToggleConfirming.value = false
-  // Reset dirty-gate confirm dialog (§3.2)
-  dirtyConfirmVisible.value = false
-  if (dirtyConfirmResolve) {
-    dirtyConfirmResolve(false)
-    dirtyConfirmResolve = null
-  }
+  resetGateState()
 }
 
 const { loading, error: pageError, data: pipelinesResp, load: loadAll } = useDataFetch(
@@ -1572,72 +1471,6 @@ async function loadEvals() {
     evalsError.value = t('views.EvalEditorView.failed_to_load_evals')
   } finally {
     evalsLoading.value = false
-  }
-}
-
-async function loadGateBadges() {
-  const actions: Record<string, string> = {}
-  await Promise.all(
-    evals.value.map(async (ev) => {
-      try {
-        const { data } = await api.GET('/api/v1/evals/{eval_id}/policy-gate', {
-          params: { path: { eval_id: ev.id } },
-        })
-        if (data?.action) {
-          actions[ev.id] = data.action
-        }
-      } catch {
-        // 404 means no gate — skip silently
-      }
-    }),
-  )
-  evalGateActions.value = actions
-}
-
-async function fetchPolicyGate(evalId: string) {
-  gateError.value = false
-  gatePendingEvalId.value = null
-  let gate: {
-    action?: string
-    id?: string
-    version?: number
-    enabled?: boolean
-    enabled_at?: string | null
-    disabled_at?: string | null
-  } | null = null
-  try {
-    const res = await api.GET('/api/v1/evals/{eval_id}/policy-gate', {
-      params: { path: { eval_id: evalId } },
-    })
-    // openapi-fetch resolves non-2xx as { data: undefined, error } — it never
-    // throws, so the envelope error (404 etc.) must be handled here, not in a catch.
-    gate = res.data ?? null
-  } catch {
-    // Network-level failure only — treat as "no gate known".
-    gate = null
-  }
-  if (gate && typeof gate.action === 'string') {
-    policyGate.action = gate.action as 'warn' | 'block'
-    policyGate.exists = true
-    policyGate.id = gate.id ?? null
-    policyGate.version = gate.version ?? 1
-    policyGate.enabled = gate.enabled ?? true
-    policyGate.enabledAt = gate.enabled_at ?? null
-    policyGate.disabledAt = gate.disabled_at ?? null
-    policyGate.reason = ''
-    gateSnapshot.action = gate.action as 'warn' | 'block'
-  } else {
-    // 404 / no gate exists — reset to defaults so a previously viewed eval's
-    // gate identity never leaks into this one (§3.2, criteria 13/24).
-    policyGate.action = 'warn'
-    policyGate.exists = false
-    policyGate.id = null
-    policyGate.version = 1
-    policyGate.enabled = true
-    policyGate.enabledAt = null
-    policyGate.disabledAt = null
-    policyGate.reason = ''
-    gateSnapshot.action = 'warn'
   }
 }
 
@@ -1863,52 +1696,6 @@ async function persistEval(configParsed: Record<string, unknown>): Promise<Persi
   }
 }
 
-// Phase 2a: update the existing policy gate. Returns false on an envelope error.
-async function updatePolicyGate(evalId: string): Promise<boolean> {
-  const res = await api.PUT('/api/v1/evals/{eval_id}/policy-gate', {
-    params: { path: { eval_id: evalId } },
-    body: { action: policyGate.action, reason: policyGate.reason.trim() || undefined },
-  })
-  // openapi-fetch resolves non-2xx as { data: undefined, error } — it never
-  // throws, so the envelope error must be checked here.
-  if (res.error || !res.data) return false
-  const d = res.data
-  policyGate.id = d.id ?? policyGate.id
-  policyGate.version = d.version ?? policyGate.version + 1
-  gateSnapshot.action = policyGate.action
-  return true
-}
-
-// Phase 2b: create the policy gate. Returns false on an envelope error.
-async function createPolicyGate(evalId: string): Promise<boolean> {
-  const res = await api.POST('/api/v1/evals/{eval_id}/policy-gate', {
-    params: { path: { eval_id: evalId } },
-    body: { action: policyGate.action, reason: policyGate.reason.trim() || undefined },
-  })
-  if (res.error || !res.data) return false
-  const d = res.data
-  policyGate.id = d.id ?? null
-  policyGate.exists = true
-  policyGate.version = d.version ?? 1
-  gateSnapshot.action = policyGate.action
-  return true
-}
-
-// Phase 2: save the policy gate (if modified or new). Two-phase reporting
-// (§3.3): the eval half reports its own success even when the gate half fails,
-// and the form is NOT reset so the retry stays available.
-async function persistPolicyGateIfModified(savedEvalId: string): Promise<boolean> {
-  const gateModified = policyGate.action !== gateSnapshot.action || !policyGate.exists || (policyGate.action === 'warn' && gateSnapshot.action === 'block' && policyGate.reason.trim().length > 0)
-  if (!gateModified) return true
-  try {
-    if (policyGate.exists && policyGate.id) return await updatePolicyGate(savedEvalId)
-    return await createPolicyGate(savedEvalId)
-  } catch {
-    // Network-level failure — same two-phase reporting path.
-    return false
-  }
-}
-
 async function saveEval() {
   if (!canSave.value) return
 
@@ -2030,203 +1817,9 @@ async function deleteEval(id: string) {
   }
 }
 
-// These confirmation strips are inline (non-modal) elements inside the form:
-// Escape cancels them, but Tab stays in the document's natural order — a Tab
-// trap would strand keyboard users in a two-button strip. aria-modal is
-// likewise omitted because the form behind the strip is not inert.
-function onGateDialogKeydown(e: KeyboardEvent) {
-  if (e.key === 'Escape') {
-    cancelGateDelete()
-  }
-}
-
-// §3.3 auto-focus the confirm button when the delete-confirmation dialog opens
-watch(gateDeleteConfirming, (confirming) => {
-  if (confirming) {
-    nextTick(() => gateDeleteConfirmBtnRef.value?.focus())
-  }
-})
-
-// §3.2 auto-focus the proceed button when the dirty-confirm dialog opens
-watch(dirtyConfirmVisible, (visible) => {
-  if (visible) {
-    nextTick(() => dirtyConfirmProceedBtnRef.value?.focus())
-  }
-})
-
-// §3.2 dirty-gate guard: returns true if the gate is dirty and the user should
-// be prompted before discarding. Returns false if not dirty (proceed freely).
-async function confirmGateDirty(): Promise<boolean> {
-  if (!isGateDirty.value) return true
-  return new Promise<boolean>((resolve) => {
-    dirtyConfirmResolve = resolve
-    dirtyConfirmVisible.value = true
-  })
-}
-
-function resolveDirtyConfirm(proceed: boolean) {
-  dirtyConfirmVisible.value = false
-  if (dirtyConfirmResolve) {
-    dirtyConfirmResolve(proceed)
-    dirtyConfirmResolve = null
-  }
-}
-
-// Non-modal inline strip: Escape only (no Tab trap — see onGateDialogKeydown).
-function onDirtyDialogKeydown(e: KeyboardEvent) {
-  if (e.key === 'Escape') {
-    resolveDirtyConfirm(false)
-  }
-}
-
 async function handleCancel() {
   if (!(await confirmGateDirty())) return
   resetForm()
-}
-
-function cancelGateDelete() {
-  gateDeleteConfirming.value = false
-  nextTick(() => {
-    gateDeleteBtnRef.value?.focus()
-  })
-}
-
-async function deletePolicyGate() {
-  if (!editingEvalId.value) return
-  gateDeleteConfirming.value = false
-  try {
-    const res = await api.DELETE('/api/v1/evals/{eval_id}/policy-gate', {
-      params: { path: { eval_id: editingEvalId.value } },
-    })
-    // openapi-fetch resolves non-2xx as { data: undefined, error } without
-    // throwing — surface the envelope error so the 404 branch below runs.
-    if (res.error) throw res.error
-    policyGate.exists = false
-    policyGate.id = null
-    policyGate.action = 'warn'
-    policyGate.version = 1
-    policyGate.enabled = true
-    policyGate.enabledAt = null
-    policyGate.disabledAt = null
-    gateSnapshot.action = 'warn'
-    gateError.value = false
-    // Refresh badges
-    await loadGateBadges()
-  } catch (e: unknown) {
-    const errMsg = formatApiError(e)
-    if (errMsg.toLowerCase().includes('not found') || errMsg.includes('404')) {
-      // Gate already deleted
-      policyGate.exists = false
-      policyGate.id = null
-      policyGate.action = 'warn'
-      policyGate.version = 1
-      policyGate.enabled = true
-      policyGate.enabledAt = null
-      policyGate.disabledAt = null
-      gateSnapshot.action = 'warn'
-    } else {
-      formError.value = errMsg
-    }
-  }
-}
-
-// ---------------------------------------------------------------------------
-// Operator enable/disable toggle (CO-5)
-// ---------------------------------------------------------------------------
-
-function requestToggleGate() {
-  if (!policyGate.exists || gateToggleBusy.value) return
-  // Enabling: toggle immediately. Disabling a block gate: confirm first.
-  if (!policyGate.enabled) {
-    void doToggleGate(true)
-  } else if (policyGate.action === 'block') {
-    gateToggleConfirming.value = true
-  } else {
-    void doToggleGate(false)
-  }
-}
-
-async function doToggleGate(enabled: boolean) {
-  if (!editingEvalId.value || !policyGate.id) return
-  gateToggleConfirming.value = false
-  gateToggleBusy.value = true
-  try {
-    const res = await api.PATCH('/api/v1/evals/{eval_id}/policy-gate/toggle', {
-      params: { path: { eval_id: editingEvalId.value } },
-      body: { enabled },
-    })
-    if (res.error || !res.data) {
-      formError.value = t('views.EvalEditorView.policyGate.toggleError')
-      return
-    }
-    const d = res.data as { enabled?: boolean; enabled_at?: string | null; disabled_at?: string | null }
-    policyGate.enabled = d.enabled ?? enabled
-    policyGate.enabledAt = d.enabled_at ?? null
-    policyGate.disabledAt = d.disabled_at ?? null
-  } catch {
-    formError.value = t('views.EvalEditorView.policyGate.toggleError')
-  } finally {
-    gateToggleBusy.value = false
-  }
-}
-
-function confirmToggleGate() {
-  gateToggleConfirming.value = false
-  void doToggleGate(false)
-}
-
-function cancelToggleGate() {
-  gateToggleConfirming.value = false
-  nextTick(() => {
-    gateToggleConfirmBtnRef.value?.focus()
-  })
-}
-
-// Non-modal inline strip: Escape only (no Tab trap — see onGateDialogKeydown).
-function onGateToggleDialogKeydown(e: KeyboardEvent) {
-  if (e.key === 'Escape') {
-    cancelToggleGate()
-  }
-}
-
-// Auto-focus the confirm button when the toggle-disable dialog opens
-watch(gateToggleConfirming, (confirming) => {
-  if (confirming) {
-    nextTick(() => gateToggleConfirmBtnRef.value?.focus())
-  }
-})
-
-async function retryPolicyGate() {
-  // Retry target: the eval being edited, or — after a failed gate create on
-  // the create path, where editingEvalId is still null — the eval id created
-  // in phase 1 (§3.3).
-  const evalId = editingEvalId.value ?? gatePendingEvalId.value
-  if (!evalId) return
-  try {
-    // Always the update endpoint — even when the failed write was the create
-    // (spec: the retry re-issues the same action via the update route).
-    const res = await api.PUT('/api/v1/evals/{eval_id}/policy-gate', {
-      params: { path: { eval_id: evalId } },
-      body: { action: policyGate.action },
-    })
-    // openapi-fetch resolves non-2xx as { data: undefined, error } — a failed
-    // retry keeps the error state available (§3.3 — no backoff/circuit breaker).
-    if (res.error || !res.data) return
-    const d = res.data
-    policyGate.id = d.id ?? policyGate.id
-    policyGate.exists = true
-    policyGate.version = d.version ?? policyGate.version + 1
-    policyGate.enabled = d.enabled ?? policyGate.enabled
-    policyGate.enabledAt = d.enabled_at ?? policyGate.enabledAt
-    policyGate.disabledAt = d.disabled_at ?? policyGate.disabledAt
-    gateSnapshot.action = policyGate.action
-    gateError.value = false
-    gatePendingEvalId.value = null
-    // §6.1 refresh the eval-list badge after a successful retry
-    await loadGateBadges()
-  } catch {
-    // Network-level failure — keep error state available (§3.3)
-  }
 }
 
 onMounted(async () => {

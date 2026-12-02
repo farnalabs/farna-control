@@ -41,6 +41,11 @@ const readinessPayload = {
     secrets: 'No standalone in-perimeter secrets connector type exists yet.',
     notifications: 'No in-perimeter notification connector type exists in this registry.',
   },
+  incompatible_configured: {
+    connectors: 2,
+    model_backends: 3,
+    environment_profiles: 1,
+  },
 }
 
 function mountView() {
@@ -223,6 +228,64 @@ describe('AdminAirGapView', () => {
     const readOnly = wrapper.get('[data-testid="air-gap-read-only-note"]')
     expect(readOnly.text()).toContain('read-only')
     expect(readOnly.text()).toContain('Stored connector instances and model backends')
+  })
+
+  it('renders the incompatible configured counts and the retention policy', async () => {
+    resolveGet(readinessPayload)
+
+    const wrapper = mountView()
+    await flushPromises()
+
+    const section = wrapper.get('#air-gap-incompatible-section')
+    expect(section.text()).toContain('Configured instances that cannot run air-gapped')
+    expect(wrapper.get('#air-gap-incompatible-connectors').text()).toBe('2')
+    expect(wrapper.get('#air-gap-incompatible-model-backends').text()).toBe('3')
+    expect(wrapper.get('#air-gap-incompatible-environment-profiles').text()).toBe('1')
+
+    const policy = wrapper.get('#air-gap-incompatible-policy').text()
+    expect(policy).toContain('visible for audit')
+    expect(policy).toContain('not deleted')
+    expect(policy).toContain('blocked while air-gap mode is on')
+
+    expect(wrapper.find('#air-gap-incompatible-empty').exists()).toBe(false)
+  })
+
+  it('renders the counts unchanged while air-gap mode is off', async () => {
+    resolveGet({ ...readinessPayload, enabled: false })
+
+    const wrapper = mountView()
+    await flushPromises()
+
+    expect(wrapper.get('[data-testid="air-gap-state"]').text()).toContain('Air-gap mode is disabled')
+    expect(wrapper.get('#air-gap-incompatible-connectors').text()).toBe('2')
+    expect(wrapper.get('#air-gap-incompatible-model-backends').text()).toBe('3')
+    expect(wrapper.get('#air-gap-incompatible-environment-profiles').text()).toBe('1')
+  })
+
+  it('renders an empty state when every configured instance is compatible', async () => {
+    resolveGet({
+      ...readinessPayload,
+      incompatible_configured: { connectors: 0, model_backends: 0, environment_profiles: 0 },
+    })
+
+    const wrapper = mountView()
+    await flushPromises()
+
+    expect(wrapper.find('#air-gap-incompatible-empty').exists()).toBe(true)
+    expect(wrapper.text()).toContain('No incompatible configured instances')
+    expect(wrapper.find('#air-gap-incompatible-connectors').exists()).toBe(false)
+  })
+
+  it('renders zero counts when the payload omits incompatible_configured', async () => {
+    const legacyPayload = { ...readinessPayload }
+    delete (legacyPayload as Partial<typeof readinessPayload>).incompatible_configured
+    resolveGet(legacyPayload)
+
+    const wrapper = mountView()
+    await flushPromises()
+
+    expect(wrapper.find('#air-gap-incompatible-section').exists()).toBe(true)
+    expect(wrapper.find('#air-gap-incompatible-empty').exists()).toBe(true)
   })
 
   it('renders an empty state when no categories are reported', async () => {
