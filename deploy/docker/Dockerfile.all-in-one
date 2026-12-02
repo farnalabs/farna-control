@@ -105,6 +105,11 @@ RUN mkdir -p \
     && chown www-data:www-data /var/run/nginx.pid /var/run/supervisord.pid \
     && setcap 'cap_net_bind_service=+ep' "$(command -v nginx)"
 
+# FAR-2911: the read-only `evidence public-key` command discovers the minted key
+# here in a `docker compose exec` shell. This does NOT drive the mint (that stays
+# FARNA_CONTROL_EVIDENCE_KEY_DIR in the entrypoints).
+ENV FARNA_CONTROL_EVIDENCE_CLI_KEY_DIR=/var/lib/farna/evidence
+
 USER www-data
 
 EXPOSE 80
