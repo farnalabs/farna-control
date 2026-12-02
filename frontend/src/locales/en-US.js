@@ -478,6 +478,7 @@ export default {
       "create_lifecycle_map": "Create Lifecycle Map",
       "create_collection": "Create Collection",
       "collection_badge": "Collection",
+      "no_quality_eval_badge": "Check, not gate",
       "copy_to_adapt": "Copy to Adapt",
       "copy_to_adapt_creating": "Copying...",
       "view_details": "View Details",

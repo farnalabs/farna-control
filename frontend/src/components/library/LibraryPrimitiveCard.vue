@@ -10,6 +10,13 @@
           {{ prim.primitive_type }}
         </span>
         <h3 class="mt-2 text-base font-medium text-foreground">{{ prim.name }}</h3>
+        <span
+          v-if="badge === 'collection' && prim.tags?.includes('no-quality-eval')"
+          class="mt-1 inline-flex text-xs bg-muted text-muted-foreground px-2 py-0.5 rounded"
+          data-testid="library-collection-posture-label"
+        >
+          {{ $t('views.LibraryView.no_quality_eval_badge') }}
+        </span>
       </div>
       <span
         v-if="badge === 'modulo' && prim.source === 'farna_control'"
