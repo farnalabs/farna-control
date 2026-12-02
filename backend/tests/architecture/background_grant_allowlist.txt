@@ -61,16 +61,7 @@ acquisition | auth/api_key.py | caller_granted | cron_helpers._sweep_run_api_key
 acquisition | cli/backfill_model_backend_base_url.py | self_granted | Operator backfill CLI applies org plus execution context inline per organisation, because model_backends is team-scoped.
 acquisition | cli/migrate.py | pending_conversion | Operator export/import reads pipelines, runs, agents and connectors under set_rls_org only, so team-owned rows would vanish once Phase 1B flips the runs family.
 acquisition | cli/migrate_org.py | pending_conversion | Legacy export/import opens the process factory with NO org scope at all while reading six team-scoped models - a real org-less read path, not merely an un-granted one.
-acquisition | core/bundled_runner/runner_dispatch.py | pending_conversion | Reads environment_profiles and pipelines with set_rls_org only (batch 2 of the conversion report).
-acquisition | core/connector_hub/health_sweep.py | pending_conversion | The per-instance write session is org-scoped only; the cross-org listing above it runs on the system factory (batch 2 of the conversion report).
-acquisition | core/cost_controller/finalize.py | pending_conversion | Terminal-telemetry and reduced-escape lanes read runs and pipelines with set_rls_org only (batch 2 of the conversion report).
-acquisition | core/cost_controller/probe.py | pending_conversion | Probe lanes read runs with set_rls_org only (batch 2 of the conversion report).
 acquisition | core/dispatch.py | self_granted | Applies org plus execution context inline on all five of its self-acquired sessions; converting would restructure five lock-timeout-sensitive admission transactions for no authorisation change.
-acquisition | core/error_tracking/__init__.py | pending_conversion | SAQ retry-storm and missed-fire alert lanes read triggers with set_rls_org only (batch 2 of the conversion report).
-acquisition | core/guardrails/conformance.py | pending_conversion | Conformance reads the live team-scoped guardrail manifest with set_rls_org only (batch 2 of the conversion report).
-acquisition | core/hitl_manager/expiry_job.py | pending_conversion | ClaimExpiryJob builds its own sessionmaker over the injected engine and reads runs with set_rls_org only (batch 1 of the conversion report).
-acquisition | core/pipeline_engine/classify.py | pending_conversion | Classification reconcile reads runs and pipelines with set_rls_org only (batch 1 of the conversion report).
-acquisition | core/pipeline_engine/evidence.py | pending_conversion | Evidence probe and noop reconcile read runs with set_rls_org only (batch 1 of the conversion report).
 acquisition | core/pipeline_engine/executor.py | pending_conversion | The earned-autonomy pin opens its own session over self._session_factory and reads the team-scoped pipeline row with set_rls_org only, so it would silently fall back to the snapshot default once Phase 1B flips.
 acquisition | core/pipeline_engine/executor_parts/admission.py | self_granted | Run-executor admission lanes apply org plus execution context inline through the executor's db.rls seam: the run's own execution context.
 acquisition | core/pipeline_engine/executor_parts/finalize.py | self_granted | Run-executor finalize lanes apply org plus execution context inline through the executor's db.rls seam: the run's own execution context.
@@ -79,9 +70,7 @@ acquisition | core/pipeline_engine/executor_parts/run_execute.py | self_granted 
 acquisition | core/pipeline_engine/executor_parts/run_shape.py | self_granted | The script-lease probe applies org plus execution context inline through the executor's db.rls seam.
 acquisition | core/pipeline_engine/executor_parts/streaming.py | self_granted | The streaming lane applies org plus execution context inline through the executor's db.rls seam.
 acquisition | core/pipeline_engine/node_runner.py | self_granted | Node execution writes and gates apply org plus execution context inline through the executor's db.rls seam: the run's own execution context.
-acquisition | core/pipeline_engine/workspace_input_orchestration.py | pending_conversion | Workspace-input resolution reads connector_instances with set_rls_org only (batch 1 of the conversion report).
 acquisition | core/product_analytics/metrics_dump.py | system_bypass | Deliberately org-less cross-org aggregation on the BYPASSRLS system factory, which background_session refuses by construction.
-acquisition | core/rollback_thresholds.py | pending_conversion | The rollback-threshold sweep reads runs with set_rls_org only (batch 1 of the conversion report).
 acquisition | core/run_admission.py | audit_only | Its ONLY self-acquired SESSION is the async_sessionmaker handed to record_run_state_change_audits, which writes audit_events only (an ADR 070 non-goal); its engine.connect() sweeps are NOT covered by this entry - they read/write team-scoped runs org-only and are flagged separately as a raw_org_scope pending_conversion.
 acquisition | core/runner_bindings.py | self_granted | Applies org plus execution context inline before resolving runner bindings.
 acquisition | core/runner_capacity.py | self_granted | Runners as a capacity resource: applies org plus execution context inline before touching the run and dispatch markers.
