@@ -335,20 +335,7 @@
         >
           {{ copied ? $t('views.RunDetailView.copied') : $t('views.RunDetailView.copy') }}
         </Button>
-        <a
-          v-if="safeTraceUrl"
-          :href="safeTraceUrl"
-          target="_blank"
-          rel="noopener noreferrer"
-          data-testid="run-detail-view-trace"
-          class="inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs font-medium text-primary-text hover:bg-primary/10"
-        >
-          <ExternalLink aria-hidden="true" class="h-3.5 w-3.5" />
-          {{ $t('views.RunDetailView.view_trace') }}
-        </a>
-        <span v-else-if="run.trace_url" class="text-xs text-muted-foreground">
-          {{ $t('views.RunDetailView.view_trace') }}
-        </span>
+        <RunTraceLink v-if="run.trace_url" :trace-url="run.trace_url" />
       </div>
 
       <DataCard
@@ -1094,6 +1081,7 @@ import HitlReviewCard from '../components/hitl/HitlReviewCard.vue'
 import KnownFixesPanel from '../components/shared/KnownFixesPanel.vue'
 import AnalyzeRunButton from '../components/runs/AnalyzeRunButton.vue'
 import RunPipelineVersionLink from '../components/runs/RunPipelineVersionLink.vue'
+import RunTraceLink from '../components/runs/RunTraceLink.vue'
 import RunAttemptHistory from '../components/runs/RunAttemptHistory.vue'
 import { isAnalyzableFailure, type AnalyzeRunInfo } from '../components/runs/analyzeRun'
 import Dialog from 'primevue/dialog'
@@ -1106,7 +1094,6 @@ import { triggerTypeLabel, heartbeatAgeSeconds, heartbeatDisplayText, isHeartbea
 import { shortId, formatRun } from '../utils/format'
 import { prettyPrintLog, stripAnsi, hasAnsiSequences } from '../utils/logTransforms'
 import { formatMoney } from '../lib/money'
-import { safeExternalUrl } from '../lib/safeUrl'
 import { buildRunSupportReference } from '../lib/supportReference'
 import {
   attemptElapsedRows,
@@ -1117,7 +1104,7 @@ import {
   type WorstCase,
 } from '../lib/worstCase'
 import { useOrgCurrency } from '../composables/useOrgCurrency'
-import { Check, X, AlertTriangle, RotateCcw, Download, ChevronRight, CircleStop, Copy, ExternalLink, LoaderCircle } from '@lucide/vue'
+import { Check, X, AlertTriangle, RotateCcw, Download, ChevronRight, CircleStop, Copy, LoaderCircle } from '@lucide/vue'
 
 type RunResponse = components['schemas']['RunResponse'] & {
   created_at?: string | null
@@ -1198,9 +1185,6 @@ const router = useRouter()
 const { t, locale } = useI18n()
 const { currencyCode, loadCurrency } = useOrgCurrency()
 const run = ref<RunResponse | null>(null)
-// `trace_url` is backend-stored text, so it must be scheme-checked before it
-// reaches an href. `null` means "no safe link": render the label unlinked.
-const safeTraceUrl = computed(() => safeExternalUrl(run.value?.trace_url))
 const runIO = ref<RunIOResponse | null>(null)
 const expandedNodes = ref(new Set<string>())
 const expandedLogs = ref(new Set<string>())
