@@ -220,7 +220,13 @@ class TriageDecision:
 
 @dataclass(frozen=True)
 class TriageRecord:
-    """The persisted per-run triage evidence stored under ``run_classification``."""
+    """The persisted per-run triage evidence stored under ``run_classification``.
+
+    ``threshold_source`` states where the threshold came from:
+    ``"run_input"`` / ``"node_config"`` (the apply node's provenance) or
+    ``"default"`` / ``"configured"`` / ``"default_invalid_config"`` (the
+    terminalization recomputation's provenance when no apply record exists).
+    """
 
     confidence: float | None
     threshold: float
@@ -307,15 +313,61 @@ def evaluate_triage(
     )
 
 
+def record_from_mapping(value: Any) -> TriageRecord | None:
+    """Reconstruct a :class:`TriageRecord` from its persisted dict, or ``None``.
+
+    The apply node writes the authoritative record (including the threshold it
+    actually used) onto its output; terminalization must reuse that record rather
+    than recompute a different one from the run input. A malformed mapping is
+    rejected (returns ``None``) so a partial/foreign payload can never be trusted
+    as a decision.
+    """
+    if not isinstance(value, Mapping):
+        return None
+    threshold = _as_probability(value.get("threshold"))
+    if threshold is None:
+        return None
+    raw_confidence = value.get("confidence")
+    confidence = None if raw_confidence is None else _as_probability(raw_confidence)
+    if raw_confidence is not None and confidence is None:
+        return None
+    auto_applied = value.get("auto_applied")
+    requires_human = value.get("requires_human")
+    reason = value.get("reason")
+    if not isinstance(auto_applied, bool) or not isinstance(requires_human, bool):
+        return None
+    if not isinstance(reason, str):
+        return None
+    labels_raw = value.get("labels", [])
+    labels = tuple(str(item) for item in labels_raw) if isinstance(labels_raw, list | tuple) else ()
+    human_raw = value.get("human_fields", TRIAGE_HUMAN_FIELDS)
+    human_fields = tuple(str(item) for item in human_raw) if isinstance(human_raw, list | tuple) else TRIAGE_HUMAN_FIELDS
+    source = value.get("threshold_source", "configured")
+    return TriageRecord(
+        confidence=confidence,
+        threshold=threshold,
+        auto_applied=auto_applied,
+        requires_human=requires_human,
+        reason=reason,
+        labels=labels,
+        human_fields=human_fields,
+        threshold_source=source if isinstance(source, str) else "configured",
+    )
+
+
 def _looks_like_triage_report(value: Any) -> bool:
     """A node return that carries the documented triage contract.
 
-    Requires a usable ``confidence`` plus one of the identifying triage fields
-    (``suggested_labels`` or ``category``), which distinguishes it from any other
-    node output that happens to carry a ``confidence`` key.
+    A return qualifies when it carries a well-formed embedded ``triage`` record
+    (the apply node's authoritative evidence) OR a usable ``confidence`` plus one
+    of the identifying triage fields (``suggested_labels`` or ``category``).
+    The latter distinguishes a raw agent report from any other node output that
+    happens to carry a ``confidence`` key.
     """
     if not isinstance(value, Mapping):
         return False
+    if record_from_mapping(value.get(TRIAGE_RECORD_KEY)) is not None:
+        return True
     if extract_confidence(value) is None:
         return False
     return "suggested_labels" in value or "category" in value
@@ -354,6 +406,12 @@ def build_run_triage_record(
     report = find_triage_report(outputs)
     if report is None:
         return None
+    # Prefer the apply node's own record: it carries the threshold that was
+    # actually in force and the resources it wrote, so terminalization cannot
+    # record a divergent decision.
+    embedded = record_from_mapping(report.get(TRIAGE_RECORD_KEY))
+    if embedded is not None:
+        return embedded
     threshold, source = coerce_confidence_threshold(config)
     record = evaluate_triage(report, threshold=threshold).to_record()
     # Attach how the threshold was resolved (configured / default / invalid).

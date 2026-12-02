@@ -154,3 +154,56 @@ async def test_non_triage_run_gets_no_triage_record(session: AsyncSession) -> No
     # The run-outcome record keeps its documented keys.
     assert "value" in classification
     assert "reason" in classification
+
+
+# ---------------------------------------------------------------------------
+# the apply node's authoritative record wins over terminalization recomputation
+# ---------------------------------------------------------------------------
+
+
+class _FakeTriageConnector:
+    def __init__(self) -> None:
+        self.calls: list[Any] = []
+
+    async def write(self, payload: Any) -> dict[str, Any]:
+        self.calls.append(payload)
+        return {"ok": True}
+
+
+async def test_terminalization_reuses_the_apply_node_record(session: AsyncSession, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The apply node used a 0.95 node-config threshold; terminalization must
+    record THAT, not recompute 0.7 from the (absent) run-input config."""
+    from farna.core.pipeline_engine import node_runner
+    from farna.core.pipeline_engine import triage_apply_node as tan
+
+    connector = _FakeTriageConnector()
+    monkeypatch.setattr(node_runner, "_connector_resolve_or_error", lambda *a, **k: (connector, None))
+    node_def = {
+        "id": "apply",
+        "node_type": "connector",
+        "connector_binding": {
+            "type": "github",
+            "instance_id": "00000000-0000-0000-0000-000000000001",
+            "operation": "write",
+            "resource": "issue_label",
+            "data": {"triage": {"confidence_threshold": 0.95, "target": {"repo": "o/r", "issue_number": 4}}},
+        },
+    }
+    apply_output = await tan._run_triage_apply_node(
+        {"run_context": {"input": {}}, "output": _TRIAGE_REPORT},
+        node_id="apply",
+        binding=node_def["connector_binding"],
+        connector_type="github",
+        allowed_connectors=None,
+    )
+
+    async with session.begin():
+        run = await _seed_run(session, outputs={"apply": apply_output})
+        await classify_and_persist_run(session, run)
+
+    classification = await _classification(session, run.id)
+    assert classification is not None
+    triage = classification[TRIAGE_RECORD_KEY]
+    assert triage["threshold"] == pytest.approx(0.95)
+    assert triage["threshold_source"] == "node_config"
+    assert triage["requires_human"] is True

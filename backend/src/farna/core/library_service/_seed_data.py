@@ -17,6 +17,7 @@ from typing import Any
 
 from farna.core.library import risk_tiered_review as risk_review
 from farna.core.library_service.primitive_types import ENTRY_PRIMITIVE_TYPES
+from farna.core.triage import DEFAULT_TRIAGE_CONFIDENCE_THRESHOLD
 from farna.db.models.library_primitive import LibraryPrimitive
 
 # Fixed sentinel used as organisation_id for built-in primitives.
@@ -1676,10 +1677,10 @@ _BUILTIN_PRIMITIVES.extend(
             ),
             content_json={
                 "default_config": {
-                    "confidence_threshold": 0.7,
+                    "confidence_threshold": DEFAULT_TRIAGE_CONFIDENCE_THRESHOLD,
                 },
                 "triage_contract": {
-                    "confidence_threshold": 0.7,
+                    "confidence_threshold": DEFAULT_TRIAGE_CONFIDENCE_THRESHOLD,
                     "auto_apply_above_threshold": ["labels", "comment"],
                     "always_human": ["assignment", "priority"],
                     "fallback_below_threshold": "everything, including labels",
@@ -1712,10 +1713,31 @@ _BUILTIN_PRIMITIVES.extend(
                         "position": {"x": 50, "y": 100},
                     },
                     {
+                        # FAR-2938: the deterministic apply step. At/above the
+                        # threshold it posts the suggested labels and a triage
+                        # comment through the GitHub connector; below it writes
+                        # nothing. The `triage` marker selects the dedicated
+                        # apply node (never a raw connector write).
+                        "id": "triage-apply",
+                        "node_type": "connector",
+                        "label": "Apply Triage",
+                        "position": {"x": 350, "y": 100},
+                        "connector_binding": {
+                            "type": "github",
+                            "operation": "write",
+                            "resource": "issue_label",
+                            "data": {
+                                "triage": {
+                                    "confidence_threshold": DEFAULT_TRIAGE_CONFIDENCE_THRESHOLD,
+                                }
+                            },
+                        },
+                    },
+                    {
                         "id": "hitl-gate",
                         "node_type": "manual",
                         "label": "Triage Review Gate",
-                        "position": {"x": 350, "y": 100},
+                        "position": {"x": 650, "y": 100},
                         "output_schema_json": {
                             "type": "object",
                             "description": _REVIEW_DECISION_DESCRIPTION,
@@ -1725,11 +1747,19 @@ _BUILTIN_PRIMITIVES.extend(
                 "edges": [
                     {
                         "source_node_id": "issue-triage-agent",
+                        "target_node_id": "triage-apply",
+                        "edge_type": "normal",
+                    },
+                    {
+                        # The human gate runs after the apply step: above the
+                        # threshold it confirms assignment and priority; below
+                        # it reviews the whole classification (nothing applied).
+                        "source_node_id": "triage-apply",
                         "target_node_id": "hitl-gate",
                         "edge_type": "normal",
                         "hitl_review_config": {
-                            "label": "Approve Triage",
-                            "description": "Review the triage report before applying labels to the issue.",
+                            "label": "Confirm Triage",
+                            "description": "Confirm assignment and priority. If this run fell below the confidence threshold, no labels or comment were applied and the whole classification needs human review.",
                             "claim_expiry_minutes": 60,
                             "human_only": True,
                         },
