@@ -156,11 +156,21 @@ describe('PipelineEditorView toolbar & fit-on-load', () => {
 
     expect(toolbar.attributes('role')).toBeUndefined()
     expect(toolbar.attributes('aria-label')).toBe('Pipeline editor actions')
-    for (const group of ['identity', 'file', 'run', 'settings', 'canvas']) {
+    // Each group is a native named group (fieldset + legend), not an ARIA
+    // role="group": the legend supplies the accessible name the aria-label
+    // used to, and native grouping semantics replace the ARIA role.
+    const groupLegends: Record<string, string> = {
+      identity: 'Pipeline identity',
+      file: 'Primary actions',
+      run: 'Run actions',
+      settings: 'Pipeline settings',
+      canvas: 'Canvas actions',
+    }
+    for (const [group, legend] of Object.entries(groupLegends)) {
       const groupElement = wrapper.find(`[data-testid="pipeline-editor-toolbar-group-${group}"]`)
       expect(groupElement.exists(), `toolbar group ${group}`).toBe(true)
-      expect(groupElement.attributes('role')).toBe('group')
-      expect(groupElement.attributes('aria-label')).toBeTruthy()
+      expect(groupElement.element.tagName, `toolbar group ${group}`).toBe('FIELDSET')
+      expect(groupElement.get('legend').text(), `toolbar group ${group}`).toBe(legend)
     }
     expect(wrapper.find('[data-testid="pipeline-editor-settings-toggle"]').exists()).toBe(true)
 
