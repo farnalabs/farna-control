@@ -38,6 +38,7 @@ from __future__ import annotations
 import asyncio
 import uuid
 from collections.abc import Awaitable, Callable, Sequence
+from dataclasses import dataclass
 from datetime import datetime
 from inspect import isawaitable
 from typing import TYPE_CHECKING, Any
@@ -65,6 +66,27 @@ from farna.db.models.run import Run
 from farna.otel_bridge import LangGraphOtelBridge
 
 from .support import GraphValidationError, RunNotFoundError, _ExecuteStreamInputs, _log, _ref, _ResumeStreamRequest, _RunScope, _StreamConfig
+
+
+@dataclass(frozen=True)
+class RequeueGateFacts:
+    """The retry-gate facts judged by ``_can_fenced_requeue`` (FAR-366 bundling).
+
+    Bundled so ``_try_transient_requeue`` carries one value instead of nine
+    separate keyword arguments; the fields are exactly what the gate and the
+    attempt-reset record read.
+    """
+
+    execution_attempt_count: int
+    retries: int
+    superseded: bool
+    stalled: bool
+    script_lease_ok: bool
+    graph_idempotent: bool
+    failure_code: str | None
+    failure_class_code: str | None
+    transient_retry: bool
+
 
 if TYPE_CHECKING:
     from farna.core.pipeline_engine.runaway_protection import RunawayGuard
@@ -1416,15 +1438,17 @@ class RunExecuteMixin(_ExecutorHost):
             org_id=org_id,
             model_backend_hub=model_backend_hub,
             connector_hub=connector_hub,
-            execution_attempt_count=execution_attempt_count,
-            retries=retries,
-            superseded=superseded,
-            stalled=stalled,
-            script_lease_ok=script_lease_ok,
-            graph_idempotent=graph_idempotent,
-            failure_code=failure_code,
-            failure_class_code=failure_class_code,
-            transient_retry=transient_retry,
+            gate=RequeueGateFacts(
+                execution_attempt_count=execution_attempt_count,
+                retries=retries,
+                superseded=superseded,
+                stalled=stalled,
+                script_lease_ok=script_lease_ok,
+                graph_idempotent=graph_idempotent,
+                failure_code=failure_code,
+                failure_class_code=failure_class_code,
+                transient_retry=transient_retry,
+            ),
         ):
             return {"decision": "requeue"}
         if superseded or stalled:
@@ -1583,15 +1607,7 @@ class RunExecuteMixin(_ExecutorHost):
         org_id: uuid.UUID,
         model_backend_hub: ModelBackendHub | None,
         connector_hub: Any | None,
-        execution_attempt_count: int,
-        retries: int,
-        superseded: bool,
-        stalled: bool,
-        script_lease_ok: bool,
-        graph_idempotent: bool,
-        failure_code: str | None,
-        failure_class_code: str | None,
-        transient_retry: bool,
+        gate: RequeueGateFacts,
     ) -> bool:
         """Fence the run back to ``pending`` when a retry is still allowed.
 
@@ -1600,15 +1616,15 @@ class RunExecuteMixin(_ExecutorHost):
         refused and the caller must continue down the decision chain.
         """
         if _can_fenced_requeue(
-            execution_attempt_count,
-            retries,
-            superseded,
-            stalled,
-            script_lease_ok,
-            graph_idempotent,
-            error_code=failure_code,
-            failure_class_code=failure_class_code,
-            transient_retry=transient_retry,
+            gate.execution_attempt_count,
+            gate.retries,
+            gate.superseded,
+            gate.stalled,
+            gate.script_lease_ok,
+            gate.graph_idempotent,
+            error_code=gate.failure_code,
+            failure_class_code=gate.failure_class_code,
+            transient_retry=gate.transient_retry,
         ):
             # Fenced pending-reset: a conditional UPDATE guarded by OUR
             # captured claim token + status='running' so a superseded
@@ -1636,7 +1652,7 @@ class RunExecuteMixin(_ExecutorHost):
                 await self._record_attempt_reset(
                     run_id=run_id,
                     org_id=org_id,
-                    error_code=failure_code or type(exc).__name__,
+                    error_code=gate.failure_code or type(exc).__name__,
                 )
             # The caller's re-raise propagates out of execute() BEFORE the
             # post-stream try/finally, so run its cleanup here: clear the

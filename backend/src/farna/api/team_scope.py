@@ -552,6 +552,69 @@ async def validate_owner_team_for_create(
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=_CREATE_DENIAL_DETAIL)
 
 
+async def _assert_team_exists_in_org(
+    session: AsyncSession,
+    principal: Any,
+    team_id: uuid.UUID,
+) -> None:
+    """404 unless *team_id* is a live team in the caller's organisation."""
+    exists = await session.execute(
+        select(Team.id).where(
+            Team.id == team_id,
+            Team.organisation_id == principal.organisation_id,
+            Team.deleted_at.is_(None),
+        )
+    )
+    if exists.first() is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=_FOREIGN_ORG_DETAIL.format(team_id=team_id),
+        )
+
+
+async def _assert_new_team_exists(
+    session: AsyncSession,
+    principal: Any,
+    new_team: uuid.UUID | None,
+    current_team: uuid.UUID | None,
+) -> None:
+    """Validate a NEW owner team that differs from the current one, if any."""
+    if new_team is None or new_team == current_team:
+        return
+    await _assert_team_exists_in_org(session, principal, new_team)
+
+
+def _assert_team_visibility_has_owner(
+    new_visibility: str | None,
+    new_owner_team_id: uuid.UUID | None,
+    requires_owner_team: bool,
+) -> None:
+    """422 when a team-visibility assignment carries no owner team."""
+    if new_visibility == "team" and requires_owner_team and new_owner_team_id is None:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail="owner_team_id is required when visibility is 'team'",
+        )
+
+
+async def _assert_reassignment_to_team_allowed(
+    session: AsyncSession,
+    principal: Any,
+    new_team: uuid.UUID | None,
+    current_team: uuid.UUID | None,
+) -> None:
+    """A non-admin may only reassign to a team they belong to (404/403)."""
+    if new_team is None or new_team == current_team:
+        return
+    await _assert_team_exists_in_org(session, principal, new_team)
+    is_member = await team_membership_exists(session, account_id=principal.account_id, team_id=new_team)
+    if not is_member:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Cannot reassign a resource to a team you are not a member of",
+        )
+
+
 async def validate_team_transition_for_update(
     session: AsyncSession,
     principal: Any,
@@ -584,28 +647,12 @@ async def validate_team_transition_for_update(
     team_scoped = enforce_principal_team_scope(principal, current_owner_team_id)
     if team_scoped and new_owner_team_id is not None and new_owner_team_id != current_owner_team_id:
         enforce_principal_team_scope(principal, new_owner_team_id)
-    if new_visibility == "team" and requires_owner_team_for_team_visibility and new_owner_team_id is None:
-        raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
-            detail="owner_team_id is required when visibility is 'team'",
-        )
+    _assert_team_visibility_has_owner(new_visibility, new_owner_team_id, requires_owner_team_for_team_visibility)
     if team_scoped:
         # The credential is confined to its own team. A new owner team it may
         # take (its own) necessarily exists; an org-level (None) owner stays
         # allowed, matching the shared boundary predicate.
-        if new_owner_team_id is not None and new_owner_team_id != current_owner_team_id:
-            exists = await session.execute(
-                select(Team.id).where(
-                    Team.id == new_owner_team_id,
-                    Team.organisation_id == principal.organisation_id,
-                    Team.deleted_at.is_(None),
-                )
-            )
-            if exists.first() is None:
-                raise HTTPException(
-                    status_code=status.HTTP_404_NOT_FOUND,
-                    detail=_FOREIGN_ORG_DETAIL.format(team_id=new_owner_team_id),
-                )
+        await _assert_new_team_exists(session, principal, new_owner_team_id, current_owner_team_id)
         return
     if getattr(principal, "org_role", None) == "admin":
         return
@@ -621,22 +668,4 @@ async def validate_team_transition_for_update(
                 detail=_MSG_NOT_TEAM_MEMBER,
             )
 
-    if new_owner_team_id is not None and new_owner_team_id != current_owner_team_id:
-        exists = await session.execute(
-            select(Team.id).where(
-                Team.id == new_owner_team_id,
-                Team.organisation_id == principal.organisation_id,
-                Team.deleted_at.is_(None),
-            )
-        )
-        if exists.first() is None:
-            raise HTTPException(
-                status_code=status.HTTP_404_NOT_FOUND,
-                detail=_FOREIGN_ORG_DETAIL.format(team_id=new_owner_team_id),
-            )
-        is_member = await team_membership_exists(session, account_id=principal.account_id, team_id=new_owner_team_id)
-        if not is_member:
-            raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN,
-                detail="Cannot reassign a resource to a team you are not a member of",
-            )
+    await _assert_reassignment_to_team_allowed(session, principal, new_owner_team_id, current_owner_team_id)

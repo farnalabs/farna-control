@@ -884,9 +884,10 @@ async def _lifespan(_app: FastAPI) -> AsyncIterator[None]:
     # detached handshake closed.
     _signal_startup_ready()
 
-    yield
-
-    await _teardown_tasks(tasks)
+    try:
+        yield
+    finally:
+        await _teardown_tasks(tasks)
 
 
 def _configure_license_and_otel(settings: Settings) -> None:
