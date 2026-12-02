@@ -768,12 +768,10 @@ jobs:
           BASE_REF_INPUT: ${{ inputs.base_ref }}
         run: |
           BASE_REF="${BASE_REF_INPUT:-main}"
-          if ! git rev-parse -q --verify "origin/${BASE_REF}" >/dev/null 2>&1; then
-            if ! git fetch --no-tags origin "+refs/heads/${BASE_REF}:refs/remotes/origin/${BASE_REF}"; then
-              echo "::warning::could not fetch base ref '${BASE_REF}'; building container images unconditionally (fail open)"
-              echo "changed=true" >> "$GITHUB_OUTPUT"
-              exit 0
-            fi
+          if ! git rev-parse -q --verify "origin/${BASE_REF}" >/dev/null 2>&1 && ! git fetch --no-tags origin "+refs/heads/${BASE_REF}:refs/remotes/origin/${BASE_REF}"; then
+            echo "::warning::could not fetch base ref '${BASE_REF}'; building container images unconditionally (fail open)"
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+            exit 0
           fi
           PATHS="frontend/Dockerfile frontend/Dockerfile.prod frontend/Dockerfile.mutation deploy/docker/Dockerfile.all-in-one backend/Dockerfile.fly frontend/package.json frontend/pnpm-lock.yaml frontend/pnpm-workspace.yaml frontend/.npmrc frontend/.dockerignore backend/.dockerignore .dockerignore .github/workflows/merge-validate.yml"
           # `rc=0; out=$(...)` survives Actions' `bash -e -o pipefail` so a
