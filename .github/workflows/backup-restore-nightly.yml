@@ -137,5 +137,14 @@ jobs:
       - name: Run the backup / restore / upgrade gate
         timeout-minutes: 20
         env:
-          DATABASE_URL: postgresql+asyncpg://farna_control_test:farna_control_test@localhost:5432/farna_control_test
-        run: uv run --project backend --no-sync --no-build python scripts/verify_backup_restore.py
+          # Keep DATABASE_URL production-shaped: the restore posture check
+          # must exercise the least-privilege application role, not the
+          # superuser that owns the scratch database and runs the dump/restore.
+          # The gate passes that privileged URL explicitly for its
+          # cluster/database administration work below.
+          DATABASE_URL: postgresql+asyncpg://farna_control_app:apppass@localhost:5432/farna_control_test
+        run: >-
+          uv run --project backend --no-sync --no-build python
+          scripts/verify_backup_restore.py
+          --database-url
+          postgresql://farna_control_test:farna_control_test@localhost:5432/farna_control_test
