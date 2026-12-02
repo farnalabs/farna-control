@@ -42,7 +42,7 @@ import uuid
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from datetime import datetime
-from typing import Any, Final, cast
+from typing import Any, Final
 
 DEFAULT_TRIAGE_CONFIDENCE_THRESHOLD: Final[float] = 0.7
 """Default triage confidence threshold when no configuration is supplied."""
@@ -373,24 +373,63 @@ def _looks_like_triage_report(value: Any) -> bool:
     return "suggested_labels" in value or "category" in value
 
 
-def find_triage_report(outputs: Mapping[str, Any] | None) -> Mapping[str, Any] | None:
-    """Find the triage report in a run's per-node outputs, or ``None``.
+def _record_holder(value: Any) -> Mapping[str, Any] | None:
+    """The mapping in *value* that carries a well-formed embedded triage record.
 
-    Scans node returns in sorted node-id order for the documented triage shape.
-    Deterministic (sorted) so a run with more than one candidate resolves the
-    same node every time.
+    Checks the value itself and, for a sandbox/agent envelope, its nested
+    ``output``. Returns ``None`` when neither carries a record.
+    """
+    if not isinstance(value, Mapping):
+        return None
+    if record_from_mapping(value.get(TRIAGE_RECORD_KEY)) is not None:
+        return value
+    nested = value.get("output")
+    if isinstance(nested, Mapping) and record_from_mapping(nested.get(TRIAGE_RECORD_KEY)) is not None:
+        return nested
+    return None
+
+
+def _raw_report_holder(value: Any) -> Mapping[str, Any] | None:
+    """The mapping in *value* that looks like a raw triage report, or ``None``.
+
+    Requires a usable confidence plus an identifying triage field, so an
+    unrelated node output carrying a ``confidence`` key never qualifies.
+    """
+    if not isinstance(value, Mapping):
+        return None
+    if _looks_like_triage_report(value):
+        return value
+    nested = value.get("output")
+    if isinstance(nested, Mapping) and _looks_like_triage_report(nested):
+        return nested
+    return None
+
+
+def find_triage_report(outputs: Mapping[str, Any] | None) -> Mapping[str, Any] | None:
+    """Find the authoritative triage report in a run's per-node outputs.
+
+    The apply node's output carries an embedded ``triage`` record (the threshold
+    and decision it actually used). That record is AUTHORITATIVE and must win
+    over the agent's raw report regardless of node-id sort order: a normal run
+    has BOTH nodes, and returning the earlier-sorting agent report would make
+    terminalization recompute at the run-input/default threshold and discard the
+    apply node's decision. So this is a two-pass scan — every embedded record
+    first, then a raw agent report only when no record exists.
+
+    Within each pass the node ids are walked in sorted order, so a run with more
+    than one candidate of the same kind resolves the same node every time.
     """
     if not isinstance(outputs, Mapping):
         return None
-    for node_id in sorted(outputs, key=str):
-        value = outputs[node_id]
-        if _looks_like_triage_report(value):
-            return cast("Mapping[str, Any]", value)
-        # A sandbox/agent envelope may nest the contract under ``output``.
-        if isinstance(value, Mapping):
-            nested = value.get("output")
-            if _looks_like_triage_report(nested):
-                return cast("Mapping[str, Any]", nested)
+    node_ids = sorted(outputs, key=str)
+    for node_id in node_ids:
+        holder = _record_holder(outputs[node_id])
+        if holder is not None:
+            return holder
+    for node_id in node_ids:
+        holder = _raw_report_holder(outputs[node_id])
+        if holder is not None:
+            return holder
     return None
 
 

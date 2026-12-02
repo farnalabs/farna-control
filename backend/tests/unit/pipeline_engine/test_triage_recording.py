@@ -207,3 +207,52 @@ async def test_terminalization_reuses_the_apply_node_record(session: AsyncSessio
     assert triage["threshold"] == pytest.approx(0.95)
     assert triage["threshold_source"] == "node_config"
     assert triage["requires_human"] is True
+
+
+async def test_terminalization_prefers_apply_record_when_agent_report_also_present(session: AsyncSession, monkeypatch: pytest.MonkeyPatch) -> None:
+    """REGRESSION (PR #3956): a normal run has BOTH node outputs.
+
+    The agent report (confidence 0.9) sorts before the apply node output, so the
+    old single-pass scan returned the raw report and recomputed at the default
+    0.7 (source default, requires_human false), discarding the apply node's
+    authoritative 0.95 decision. The recorded evidence must be the apply
+    record: threshold 0.95, source node_config, decision preserved.
+    """
+    from farna.core.pipeline_engine import node_runner
+    from farna.core.pipeline_engine import triage_apply_node as tan
+
+    connector = _FakeTriageConnector()
+    monkeypatch.setattr(node_runner, "_connector_resolve_or_error", lambda *a, **k: (connector, None))
+    node_def = {
+        "id": "apply",
+        "node_type": "connector",
+        "connector_binding": {
+            "type": "github",
+            "instance_id": "00000000-0000-0000-0000-000000000001",
+            "operation": "write",
+            "resource": "issue_label",
+            "data": {"triage": {"confidence_threshold": 0.95, "target": {"repo": "o/r", "issue_number": 4}}},
+        },
+    }
+    apply_output = await tan._run_triage_apply_node(
+        {"run_context": {"input": {}}, "output": _TRIAGE_REPORT},
+        node_id="apply",
+        binding=node_def["connector_binding"],
+        connector_type="github",
+        allowed_connectors=None,
+    )
+    assert apply_output["triage_record"]["requires_human"] is True
+    assert not connector.calls
+
+    async with session.begin():
+        run = await _seed_run(session, outputs={"agent": _TRIAGE_REPORT, "apply": apply_output})
+        await classify_and_persist_run(session, run)
+
+    classification = await _classification(session, run.id)
+    assert classification is not None
+    triage = classification[TRIAGE_RECORD_KEY]
+    assert triage["threshold"] == pytest.approx(0.95)
+    assert triage["threshold_source"] == "node_config"
+    assert triage["requires_human"] is True
+    assert triage["auto_applied"] is False
+    assert not triage["labels"]
