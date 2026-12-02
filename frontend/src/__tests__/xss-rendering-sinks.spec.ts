@@ -368,6 +368,20 @@ describe('safeUrl scheme guards', () => {
       expect(safeInternalPath(value)).toBeNull()
     },
   )
+
+  it('rejects internal paths that the URL parser resolves to another origin', () => {
+    // Each of these starts with "/" but not "//", so a naive prefix check
+    // passes it; the WHATWG parser rewrites the backslash / strips the control
+    // character and resolves the result to //evil.example (off-site).
+    const bypasses = ['/\\evil.example', '/\t/evil.example', '/\n/evil.example', '/\r/evil.example']
+    for (const value of bypasses) {
+      expect(safeInternalPath(value), `expected ${JSON.stringify(value)} to be rejected`).toBeNull()
+    }
+    // Sanity: prove the parser really does escape the origin for the two
+    // variants the reviewer named, so this guard is not vacuous.
+    expect(new URL('/\\evil.example', 'https://app.farna.dev').href).toBe('https://evil.example/')
+    expect(new URL('/\t/evil.example', 'https://app.farna.dev').href).toBe('https://evil.example/')
+  })
 })
 
 // ---------------------------------------------------------------------------
