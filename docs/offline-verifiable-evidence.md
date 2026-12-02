@@ -176,7 +176,7 @@ silently unable to sign.
   it to override the launcher-minted key; the matching public key is derived and
   published automatically.
 - `FARNA_CONTROL_EVIDENCE_EXPORTER_IDENTITY` - an optional human-readable identity
-  stamped into the signed manifest (defaults to `modulo`).
+  stamped into the signed manifest (defaults to `farna-control`).
 
 Key rotation is out of scope for this capability.
 
@@ -409,17 +409,18 @@ $ sha256sum pack.json
 e3f2079519f885ae4bfc96ce98b252eebdfcc96ff06c6e22bb1f7c4633be366d  pack.json
 
 manifest.exporter_identity: modulo
+(This pack was recorded before the exporter-identity default became `farna-control`; the identity and hash are unchanged historical output.)
 manifest.run_ids: ["1890293c-b618-49fb-9476-01458f22dbfb"]
 manifest.audit_chain: {"event_count": 2, "head_hash": "dd7f495c411feedae14bcde390967a74ed9a793ed9bd174d2d7f9a3ea0976035", "valid": true, "scope": "run", "gaps": 0, "truncated": false}
 manifest.files: [{"path": "audit-events.ndjson", "sha256": "7f3a0bb5d147ff1626aed0cbd93f8830b5a147c14c50368e17ade893a21272b9", "size": 1331}]
 
 == air-gapped verification ==
-$ FARNA_CONTROL_BIN=/home/dev/Farna/Repos/modulo/backend/.venv/bin/farna-control \
+$ FARNA_CONTROL_BIN=<repo-root>/backend/.venv/bin/farna-control \
     scripts/verify-evidence-airgapped.sh pack.json verification-key.pem
 == air-gapped evidence verification (FAR-2966) ==
 pack:      /tmp/opencode/far-2911/pack.json
 key:       /tmp/opencode/far-2911/verification-key.pem
-cli:       /home/dev/Farna/Repos/modulo/backend/.venv/bin/farna-control
+cli:       <repo-root>/backend/.venv/bin/farna-control
 isolation: sudo -n unshare --net (root)
 pack sha256 (before): e3f2079519f885ae4bfc96ce98b252eebdfcc96ff06c6e22bb1f7c4633be366d
 
