@@ -253,7 +253,7 @@ def test_the_deterministic_driver_is_told_the_schema_version(monkeypatch: pytest
     monkeypatch.setattr(explorer_main, "_run_process", fake_run)
     args = explorer_main.build_parser().parse_args([])
 
-    assert explorer_main._run_deterministic_driver(args, {}, tmp_path / "raw.jsonl", tmp_path / "shots") == 0
+    assert explorer_main._run_deterministic_driver(args, tmp_path / "raw.jsonl", tmp_path / "shots") == 0
     argv = captured["argv"]
     assert "--schema-version" in argv
     assert argv[argv.index("--schema-version") + 1] == str(explorer_main.evidence.SCHEMA_VERSION)

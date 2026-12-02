@@ -310,7 +310,7 @@ def _fully_unquote(value: str) -> str:
     for _ in range(3):
         try:
             next_value = unquote(decoded)
-        except (UnicodeDecodeError, ValueError):  # pragma: no cover - defensive
+        except ValueError:  # pragma: no cover - defensive
             break
         if next_value == decoded:
             break
