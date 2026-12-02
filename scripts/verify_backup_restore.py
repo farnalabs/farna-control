@@ -59,11 +59,12 @@ worktree-unique-port principle the local e2e harness applies::
         -e POSTGRES_DB=farna_control_test -p 0:5432 postgres:16-alpine
     PORT=$(docker port "$NAME" 5432/tcp | tail -1 | sed 's/.*://')
 
-    # Production-shaped split: DATABASE_URL names the least-privilege
-    # application role the restore's posture step configures, while the
-    # privileged cluster/database administration connection is passed
-    # explicitly with --database-url (see docs/operations/backup.md).
-    export DATABASE_URL=postgresql+asyncpg://farna_control_app:apppass@localhost:$PORT/farna_control_test
+    # Production-shaped split (see docs/operations/backup.md for the full,
+    # runnable command): set DATABASE_URL to the least-privilege application
+    # role the restore's posture step configures - its fixed scratch password
+    # is `_APP_ROLE_PASSWORD` in this file - and pass the privileged
+    # cluster/database administration connection explicitly with
+    # --database-url.
     uv run --project backend python scripts/verify_backup_restore.py \\
         --database-url postgresql://farna_control_test:farna_control_test@localhost:$PORT/farna_control_test
 
