@@ -135,7 +135,8 @@ async def _run_expire_once(
             "farna.core.hitl_manager.expiry_job.append_audit_event",
             new=AsyncMock(side_effect=audit_side_effect),
         ) as mock_audit,
-        patch("farna.core.hitl_manager.expiry_job.set_rls_org", new=AsyncMock()),
+        patch("farna.db.background.set_rls_org", new=AsyncMock()),
+        patch("farna.db.background.set_rls_execution_context", new=AsyncMock()),
     ):
         expired = await job._expire_once()
 
@@ -486,7 +487,8 @@ async def test_org_list_query_runs_inside_begin() -> None:
     factory = MagicMock(return_value=_FakeSessionCtx(fake_session))
 
     with (
-        patch("farna.core.hitl_manager.expiry_job.set_rls_org", new=AsyncMock()),
+        patch("farna.db.background.set_rls_org", new=AsyncMock()),
+        patch("farna.db.background.set_rls_execution_context", new=AsyncMock()),
         patch("farna.core.hitl_manager.expiry_job.append_audit_event", new=AsyncMock()),
     ):
         expired = await expire_stale_claims(factory, notifier=None)
