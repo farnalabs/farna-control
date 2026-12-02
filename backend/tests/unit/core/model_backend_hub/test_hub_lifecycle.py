@@ -412,8 +412,7 @@ async def test_get_refuses_unknown_provider_when_air_gap_on(enable_air_gap) -> N
     assert exc_info.value.provider == "unknown"
 
 
-@pytest.mark.anyio
-async def test_creds_for_refuses_non_capable_provider_when_air_gap_on(enable_air_gap) -> None:
+def test_creds_for_refuses_non_capable_provider_when_air_gap_on(enable_air_gap) -> None:
     """A provision-time credential read is a USE: the cloud key must be withheld."""
     hub = ModelBackendHub()
     bid = uuid.uuid4()
@@ -430,8 +429,7 @@ async def test_creds_for_refuses_non_capable_provider_when_air_gap_on(enable_air
     assert "gpt-4" in str(exc_info.value)
 
 
-@pytest.mark.anyio
-async def test_creds_for_returns_credentials_when_air_gap_off(disable_air_gap) -> None:
+def test_creds_for_returns_credentials_when_air_gap_off(disable_air_gap) -> None:
     """OFF mode is unchanged: the credentials resolve normally."""
     hub = ModelBackendHub()
     bid = uuid.uuid4()
@@ -441,8 +439,7 @@ async def test_creds_for_returns_credentials_when_air_gap_off(disable_air_gap) -
     assert hub.creds_for(bid) == {"api_key": "sk-cloud"}
 
 
-@pytest.mark.anyio
-async def test_creds_for_returns_credentials_for_capable_provider_when_air_gap_on(enable_air_gap) -> None:
+def test_creds_for_returns_credentials_for_capable_provider_when_air_gap_on(enable_air_gap) -> None:
     """An in-perimeter backend's credentials remain readable while ON."""
     hub = ModelBackendHub()
     bid = uuid.uuid4()
