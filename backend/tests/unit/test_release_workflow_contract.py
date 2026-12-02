@@ -2122,22 +2122,54 @@ def test_release_schema_freshness_proof_fails_closed_when_the_query_fails(tmp_pa
     assert not _dispatches(calls)
 
 
-def test_release_schema_freshness_proof_requires_a_successful_run_not_only_a_green_job(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    # A green Schema freshness job inside a run that concluded red is not proof
-    # the commit's CI passed: the whole run must be a success.
+def test_release_schema_freshness_proof_treats_a_green_job_in_a_red_run_as_inconclusive(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    # A green Schema freshness job inside a run that concluded red for an
+    # UNRELATED reason (here a job cancelled mid-flight, which fails the whole
+    # run) must not permanently poison an otherwise schema-fresh commit. The
+    # proof treats that run as inconclusive and dispatches a fresh run, which -
+    # when fully green - proves the gate.
+    stale_red_run = {"databaseId": 21, "status": "completed", "conclusion": "failure"}
     calls: list[list[str]] = []
     gh = _fake_gh(
         calls,
-        runs=[{"databaseId": 21, "status": "completed", "conclusion": "failure"}],
+        runs=[stale_red_run],
         jobs={"21": [{"name": "Schema freshness", "status": "completed", "conclusion": "success"}]},
+        runs_after_dispatch=[_SCHEMA_GREEN_RUN],
+        jobs_after_dispatch=_SCHEMA_GREEN_JOBS,
     )
 
     code, stdout = _run_schema_proof(tmp_path, monkeypatch, gh)
 
-    assert code == 1
-    assert "concluded 'failure', not success" in stdout
+    assert code == 0, stdout
+    # The stale red run is named in a notice, never turned into a hard failure.
+    assert "::notice::CI run 21 concluded 'failure'" in stdout
+    assert "treating it as inconclusive" in stdout
+    assert "Schema freshness passed on exact target " + _SCHEMA_PROOF_TARGET in stdout
+    # It falls through to a fresh verification dispatch rather than tagging red.
+    assert _tag_calls(calls), "the inconclusive red run must fall through to a fresh dispatch"
+    assert _dispatches(calls)
+
+
+def test_release_schema_freshness_proof_does_not_pass_a_green_job_inside_a_red_run(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    # The pass condition is unchanged: only a completed run whose conclusion is
+    # success AND whose Schema freshness job is success may pass. A red run with
+    # a green Schema freshness job is never itself turned into a pass, even
+    # though it is no longer a hard failure - with no fresh green run appearing,
+    # the proof times out and refuses to tag.
+    stale_red_run = {"databaseId": 22, "status": "completed", "conclusion": "failure"}
+    calls: list[list[str]] = []
+    gh = _fake_gh(
+        calls,
+        runs=[stale_red_run],
+        jobs={"22": [{"name": "Schema freshness", "status": "completed", "conclusion": "success"}]},
+    )
+
+    code, stdout = _run_schema_proof(tmp_path, monkeypatch, gh)
+
+    assert code == 1, stdout
+    assert "Schema freshness passed on exact target" not in stdout
+    assert "Timed out after 2s waiting for a green Schema freshness job" in stdout
     assert "refusing to tag" in stdout
-    assert not _tag_calls(calls), "a red run must never be turned into a verification tag"
 
 
 def test_release_schema_freshness_proof_tolerates_a_lost_create_response(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
