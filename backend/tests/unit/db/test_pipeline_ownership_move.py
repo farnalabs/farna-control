@@ -45,6 +45,7 @@ from farna.db.pipeline_ownership import restamp_pipeline_children
 #: other three resources ``reassign_team_resources_to_org`` bulk-rewrites.
 _TABLE_NAMES = {
     "accounts",
+    "collection_install",
     "connector_instances",
     "library_primitives",
     "model_backends",
@@ -284,12 +285,14 @@ async def test_an_insert_after_the_move_stamps_the_new_owner(session: tuple[Asyn
 
 
 def test_the_fixture_covers_every_table_the_move_paths_touch() -> None:
-    """``reassign_team_resources_to_org`` writes four models; all must be creatable.
+    """``reassign_team_resources_to_org`` owns every table it rewrites.
 
-    Without this, adding a fifth reassigned model would make the bulk path raise
-    ``no such table`` in the fixture above rather than fail on its own terms.
+    Without this, adding another reassigned model would make the bulk path
+    raise ``no such table`` in the fixture above rather than fail on its own
+    terms. FAR-2883 added the owner-only ``collection_install`` sweep.
     """
-    from farna.db.crud.team import _REASSIGN_MODELS
+    from farna.db.crud.team import _REASSIGN_MODELS, _REASSIGN_OWNER_ONLY_MODELS
 
     assert {model.__tablename__ for model, _label in _REASSIGN_MODELS} <= _TABLE_NAMES
+    assert {model.__tablename__ for model, _label in _REASSIGN_OWNER_ONLY_MODELS} <= _TABLE_NAMES
     assert {"triggers", "pipeline_edges"} <= _TABLE_NAMES

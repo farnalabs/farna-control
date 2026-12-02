@@ -795,15 +795,16 @@ class TestInstallCollectionPaths:
             await install_collection(session, _ORG_ID, _USER_ID, uuid.uuid4())
 
     async def test_already_installed(self) -> None:
+        # FAR-2883: a repeat of the SAME version is idempotent, not an error.
         existing = MagicMock()
+        existing.collection_version = "1.0"
         coll = _collection(manifest_pins=[{"slug": "my-schema", "version": "1.0"}])
         session = _mock_session(collection=coll, existing_install=existing)
         pin = _prim(uuid.uuid4(), primitive_type="schema", slug="my-schema", version="1.0")
-        with (
-            patch.object(install_mod, "_resolve_pin", new=AsyncMock(return_value=pin)),
-            pytest.raises(CollectionInstallError, match="already installed"),
-        ):
-            await install_collection(session, _ORG_ID, _USER_ID, uuid.uuid4())
+        with patch.object(install_mod, "_resolve_pin", new=AsyncMock(return_value=pin)):
+            result = await install_collection(session, _ORG_ID, _USER_ID, uuid.uuid4())
+        assert result.already_installed is True
+        assert result.install is existing
 
     async def test_success_with_mixed_pins(self) -> None:
         schema_pid = uuid.uuid4()
@@ -836,8 +837,10 @@ class TestInstallCollectionPaths:
             patch.object(install_mod, "_stamp_install_id", new=AsyncMock(return_value=[])),
             patch.object(install_mod, "_record_entities", new=MagicMock()),
         ):
-            install = await install_collection(session, _ORG_ID, _USER_ID, uuid.uuid4())
+            result = await install_collection(session, _ORG_ID, _USER_ID, uuid.uuid4())
 
+        assert result.already_installed is False
+        install = result.install
         assert install.status == "installed"
         assert install.organisation_id == _ORG_ID
         assert install.collection_id == coll.id
@@ -884,7 +887,7 @@ async def _install_workflow_collection(pin: LibraryPrimitive) -> Any:
         patch.object(wix, "create_pipeline", new=AsyncMock(return_value=SimpleNamespace(id=uuid.uuid4()))),
         patch.object(wix, "create_library_primitive", new=AsyncMock(return_value=SimpleNamespace(id=uuid.uuid4()))),
     ):
-        return await install_collection(session, _ORG_ID, _USER_ID, uuid.uuid4())
+        return (await install_collection(session, _ORG_ID, _USER_ID, uuid.uuid4())).install
 
 
 class TestInstallCollectionRedactionWarning:
@@ -1020,7 +1023,7 @@ async def _install_live_field_template(pin: LibraryPrimitive, *, connector_insta
         patch.object(wix, "create_pipeline", new=AsyncMock(return_value=created)),
         patch.object(wix, "create_library_primitive", new=AsyncMock(return_value=SimpleNamespace(id=uuid.uuid4()))),
     ):
-        install = await install_collection(session, _ORG_ID, _USER_ID, uuid.uuid4())
+        install = (await install_collection(session, _ORG_ID, _USER_ID, uuid.uuid4())).install
 
     edges = [call.args[0] for call in session.add.call_args_list if call.args and isinstance(call.args[0], PipelineEdge)]
     return created, edges, install, instance_id
@@ -1106,6 +1109,17 @@ class TestTemplateNodeReferenceRemap:
         remap_template_node_references(no_targets, {"x": "y"})
         assert no_targets["router_config"] == {"mode": "classifier"}
         assert no_targets["hitl_config"] == {"mode": "manual"}
+
+    def test_router_rules_must_be_a_list_to_be_remapped(self) -> None:
+        # The extracted router-rule helper only walks a ``rules`` LIST; a
+        # mapping (or any other malformed shape) is passed through untouched
+        # rather than guessed at.
+        node: dict[str, Any] = {
+            "id": "router",
+            "router_config": {"mode": "classifier", "rules": {"target": "hitl"}},
+        }
+        remap_template_node_references(node, {"hitl": "h-uuid"})
+        assert node["router_config"]["rules"] == {"target": "hitl"}
 
 
 class TestTemplateGraphFieldPreservation:

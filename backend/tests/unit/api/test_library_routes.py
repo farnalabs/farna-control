@@ -56,6 +56,13 @@ def _validation_error() -> pydantic.ValidationError:
     return excinfo.value
 
 
+def _install_result(install: MagicMock, *, already_installed: bool = False):
+    """Wrap a route-seeded install in the FAR-2883 explicit result object."""
+    from farna.core.library_service.install import CollectionInstallResult
+
+    return CollectionInstallResult(install=install, already_installed=already_installed)
+
+
 def _make_settings() -> Settings:
     return Settings(
         database_url="postgresql+asyncpg://localhost/test",
@@ -1035,7 +1042,7 @@ def test_install_collection_malformed_manifest_pipeline_id_returns_500(client: T
     with patch(
         "farna.api.routes.library.install_collection",
         new_callable=AsyncMock,
-        return_value=install,
+        return_value=_install_result(install),
     ):
         resp = client.post(f"/api/v1/libraries/collections/{uuid.uuid4()}/install")
     assert resp.status_code == 500, resp.text

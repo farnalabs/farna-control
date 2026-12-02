@@ -34,7 +34,7 @@ async function boot(page: Page, env: TestEnv, path: string): Promise<void> {
       route.fulfill({ status: 200, contentType: 'application/json', body: '[]' }),
     )
     await page.addInitScript(([token, refresh]) => {
-      localStorage.setItem('modulo_access_token', token)
+      localStorage.setItem('farna_access_token', token)
       localStorage.setItem('modulo_refresh_token', refresh)
     }, [MOCK_ACCESS_TOKEN, MOCK_REFRESH_TOKEN] as [string, string])
     await page.goto(path, { waitUntil: 'commit' })

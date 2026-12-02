@@ -3248,3 +3248,135 @@ def test_backend_architecture_suite_runs_on_every_backend_pr() -> None:
             violations.append("  the suite must carry `--timeout=300`")
 
     assert not violations, "ci.yml no longer runs the backend architecture suite on every backend PR:\n" + "\n".join(violations)
+
+
+# --- FAR-2949: a coverage-only train failure holds ONLY the culprit PR ------
+#
+# The changed-lines coverage gate is one of the two dominant merge-train
+# failure causes. Holding every admitted PR for one PR's missing test burns a
+# cycle for the innocent ones. These pins keep the two halves wired: the
+# coverage job must emit the uncovered locations as an artifact, and the merge
+# job must use it to label only the culprits, leaving the innocent PRs unlabelled
+# and free of the retry/halve penalty.
+
+COVERAGE_ARTIFACT_NAME = "coverage-violations"
+COVERAGE_ARTIFACT_FILE = "coverage-violations.json"
+COVERAGE_CULPRIT_STEP_NAME = "Hold only PRs that broke changed-lines coverage"
+COVERAGE_CULPRITS_HELPER = ".github/scripts/merge_train_coverage_culprits.py"
+
+
+def _coverage_job() -> dict:
+    """The merge-validate job that runs the changed-lines coverage gate."""
+    workflow = _load_yaml(VALIDATE_YML)
+    for job in (workflow.get("jobs") or {}).values():
+        if isinstance(job, dict) and job.get("name") == "Validation: coverage + changed lines":
+            return job
+    raise AssertionError("merge-validate.yml: the 'Validation: coverage + changed lines' job is missing")
+
+
+def _step_with_run_prefix(steps: list[dict], needle: str) -> list[dict]:
+    return [step for step in steps if needle in str(step.get("run") or "")]
+
+
+def _shell_loop_body(run: str, header: str) -> str:
+    """The text of a ``for ... do`` loop body, up to its closing ``done``."""
+    start = run.find(header)
+    if start == -1:
+        return ""
+    end = run.find("\ndone", start)
+    return run[start:] if end == -1 else run[start:end]
+
+
+def test_coverage_gate_writes_and_uploads_the_violations_artifact() -> None:
+    """The coverage job must emit uncovered locations the train can attribute.
+
+    Without ``--violations-out`` (and an ``if: always()`` upload) a failing gate
+    leaves the merge-train triage with no machine-readable input, so it can only
+    hold the whole batch (FAR-2949).
+    """
+    job = _coverage_job()
+    steps = [step for step in job.get("steps") or [] if isinstance(step, dict)]
+    gate = _step_with_run_prefix(steps, "run_coverage_gate.py")
+    violations: list[str] = []
+    if len(gate) != 1:
+        violations.append(f"  expected exactly one coverage-gate step, found {len(gate)}")
+    else:
+        gate_run = str(gate[0].get("run") or "")
+        if "--violations-out" not in gate_run:
+            violations.append("  the coverage gate does not pass --violations-out, so no artifact is produced")
+        if COVERAGE_ARTIFACT_FILE not in gate_run:
+            violations.append(f"  the coverage gate does not name the {COVERAGE_ARTIFACT_FILE} output")
+
+    uploads = [step for step in steps if str(step.get("uses", "")).startswith("actions/upload-artifact@") and (step.get("with") or {}).get("name") == COVERAGE_ARTIFACT_NAME]
+    if len(uploads) != 1:
+        violations.append(f"  expected exactly one '{COVERAGE_ARTIFACT_NAME}' artifact upload, found {len(uploads)}")
+    else:
+        upload = uploads[0]
+        if "always()" not in str(upload.get("if") or ""):
+            violations.append("  the coverage-violations upload is not `if: always()` - a failing gate would not yield the artifact")
+        if COVERAGE_ARTIFACT_FILE not in str((upload.get("with") or {}).get("path") or ""):
+            violations.append(f"  the coverage-violations upload does not upload {COVERAGE_ARTIFACT_FILE}")
+
+    assert not violations, "merge-validate.yml does not emit the coverage-violations artifact (FAR-2949):\n" + "\n".join(violations)
+
+
+def test_coverage_only_failure_holds_only_the_culprit() -> None:
+    """A coverage-only failure must hold the culprit PR, never the whole batch.
+
+    The step reads the artifact, computes each admitted PR's added line ranges
+    from its diff, and labels + comments only the PR whose added lines contain an
+    uncovered location. Innocent PRs are told they are not implicated and are
+    NOT labelled, and the retry/halve markers are never written on this path.
+    """
+    steps = _merge_job_steps()
+    step = _merge_step_named(steps, COVERAGE_CULPRIT_STEP_NAME)
+    run = step.get("run") or ""
+    condition = step.get("if") or ""
+    violations: list[str] = []
+
+    if step.get("id") != "coverage_culprits":
+        violations.append(f"  {COVERAGE_CULPRIT_STEP_NAME!r}: id is {step.get('id')!r}, expected 'coverage_culprits' (the generic triage gates on its output)")
+    if "needs.validate.result" not in condition:
+        violations.append(f"  {COVERAGE_CULPRIT_STEP_NAME!r}: `if:` does not require a failed validation ({condition!r})")
+    if not any(str(s.get("name", "")).startswith("Download coverage violations") for s in steps):
+        violations.append("  merge-queue.yml: no step downloads the coverage-violations artifact")
+    if "coverage_violations_present" not in run:
+        violations.append(f"  {COVERAGE_CULPRIT_STEP_NAME!r}: does not check for the downloaded artifact")
+    if COVERAGE_CULPRITS_HELPER not in run:
+        violations.append(f"  {COVERAGE_CULPRIT_STEP_NAME!r}: does not call {COVERAGE_CULPRITS_HELPER}")
+    if "pulls/$NUM/files" not in run:
+        violations.append(f"  {COVERAGE_CULPRIT_STEP_NAME!r}: does not read each admitted PR's diff for its added ranges")
+    if "falling back" not in run.lower():
+        violations.append(f"  {COVERAGE_CULPRIT_STEP_NAME!r}: no explicit fall-back message when no PR can be matched")
+    if "handled=true" not in run:
+        violations.append(f"  {COVERAGE_CULPRIT_STEP_NAME!r}: does not set handled=true when it holds the culprit")
+    if "merge-train-retry:1" in run or "merge-train-retry:2" in run or "merge-train-halve" in run:
+        violations.append(f"  {COVERAGE_CULPRIT_STEP_NAME!r}: writes a retry/halve marker - innocent PRs must not be penalised on this path")
+
+    culprits_arm = _shell_loop_body(run, "for NUM in $CULPRITS; do")
+    innocent_arm = _shell_loop_body(run, "for NUM in $INNOCENT; do")
+    if "issues/$NUM/labels" not in culprits_arm:
+        violations.append(f"  {COVERAGE_CULPRIT_STEP_NAME!r}: the culprit loop does not apply the hold label")
+    if "merge-queue-failed" not in culprits_arm:
+        violations.append(f"  {COVERAGE_CULPRIT_STEP_NAME!r}: the culprit loop does not use the merge-queue-failed label")
+    if "gh pr comment" not in culprits_arm:
+        violations.append(f"  {COVERAGE_CULPRIT_STEP_NAME!r}: the culprit loop does not comment the uncovered locations")
+    if "gh pr comment" not in innocent_arm:
+        violations.append(f"  {COVERAGE_CULPRIT_STEP_NAME!r}: the innocent loop does not tell the PR it is not implicated")
+    if "issues/$NUM/labels" in innocent_arm:
+        violations.append(f"  {COVERAGE_CULPRIT_STEP_NAME!r}: the innocent loop labels a non-culpable PR - only culprits may be held")
+
+    assert not violations, "merge-queue.yml does not hold only the coverage culprit (FAR-2949):\n" + "\n".join(violations)
+
+
+def test_generic_triage_is_skipped_when_the_coverage_culprit_path_handles_it() -> None:
+    """The whole-batch repair must not also run for a handled coverage failure."""
+    steps = _merge_job_steps()
+    triage = _merge_step_named(steps, TRIAGE_FAILURE_STEP_NAME)
+    condition = triage.get("if") or ""
+    violations: list[str] = []
+    if "steps.coverage_culprits.outputs.handled" not in condition:
+        violations.append(f"  {TRIAGE_FAILURE_STEP_NAME!r}: `if:` does not consult the coverage-culprit outcome, so the whole batch is still repaired/hold-commented")
+    if "!= 'true'" not in condition:
+        violations.append(f"  {TRIAGE_FAILURE_STEP_NAME!r}: `if:` does not skip when handled == 'true'")
+    assert not violations, "merge-queue.yml runs the whole-batch triage on a handled coverage failure (FAR-2949):\n" + "\n".join(violations)

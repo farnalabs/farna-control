@@ -92,13 +92,14 @@ async def _run_entry_two_install(collection: Any, mapping: dict[str, str] | None
         patch.object(install_mod, "_stamp_install_id", new=AsyncMock(return_value=[])),
         patch.object(install_mod, "_record_entities", new=MagicMock()),
     ):
-        return await install_collection(
+        result = await install_collection(
             session,
             org_id=_ORG_ID,
             created_by=_USER_ID,
             collection_id=collection.id,
             tier_backend_mapping=mapping,
         )
+        return result.install
 
 
 async def _install_entry_two(mapping: dict[str, str] | None) -> Any:
@@ -220,3 +221,199 @@ class TestAnUnmappedTierIsNotReady:
         assert len(readiness.unmet) == len(r.TIER_ORDER)
         for requirement in readiness.unmet:
             assert requirement.code == "tier_backend.unmapped"
+
+
+class TestCompletingAnExistingInstall:
+    """The in-place remedy for an install that landed with a tier unbound."""
+
+    def _session(self, *, install: Any, primitive: Any) -> AsyncMock:
+        session = AsyncMock()
+
+        async def _get(model: Any, _identifier: Any) -> Any:
+            if model is install_mod.CollectionInstall:
+                return install
+            if model is install_mod.LibraryPrimitive:
+                return primitive
+            return None
+
+        session.get = AsyncMock(side_effect=_get)
+        session.flush = AsyncMock()
+        return session
+
+    def _install(self, *, mapping: dict[str, str] | None = None, **over: Any) -> MagicMock:
+        install = MagicMock()
+        install.install_id = uuid.uuid4()
+        install.collection_id = uuid.uuid4()
+        install.organisation_id = _ORG_ID
+        install.resolved_manifest = {"tier_backend_mapping": mapping if mapping is not None else {r.TIER_LIGHT: "backend-cheap"}}
+        # A bare MagicMock auto-creates deleted_at as a truthy mock.
+        install.deleted_at = None
+        for key, value in over.items():
+            setattr(install, key, value)
+        return install
+
+    def _declaring_primitive(self) -> MagicMock:
+        primitive = MagicMock()
+        primitive.content_json = _entry_two().content_json
+        return primitive
+
+    def _plain_primitive(self) -> MagicMock:
+        primitive = MagicMock()
+        primitive.content_json = {"agents": []}
+        return primitive
+
+    async def test_the_patch_completes_the_mapping_and_readiness_flips(self) -> None:
+        install = self._install(mapping={r.TIER_LIGHT: "backend-cheap"})
+        session = self._session(install=install, primitive=self._declaring_primitive())
+
+        written = await install_mod.set_install_tier_backend_mapping(
+            session,
+            org_id=_ORG_ID,
+            install_id=install.install_id,
+            collection_id=install.collection_id,
+            tier_backend_mapping=_BACKENDS,
+        )
+
+        assert written is install
+        assert install.resolved_manifest[r.INSTALL_CONFIG_KEY] == _BACKENDS
+        assert not r.unmapped_review_tiers(install.resolved_manifest)
+        session.flush.assert_awaited_once()
+
+    async def test_the_patch_keeps_every_other_manifest_key(self) -> None:
+        install = self._install()
+        install.resolved_manifest = {"pipeline_id": "pipe-1", "warnings": ["w"], r.INSTALL_CONFIG_KEY: {}}
+        session = self._session(install=install, primitive=self._declaring_primitive())
+
+        await install_mod.set_install_tier_backend_mapping(
+            session,
+            org_id=_ORG_ID,
+            install_id=install.install_id,
+            collection_id=install.collection_id,
+            tier_backend_mapping=_BACKENDS,
+        )
+
+        assert install.resolved_manifest["pipeline_id"] == "pipe-1"
+        assert install.resolved_manifest["warnings"] == ["w"]
+
+    async def test_an_omitted_tier_becomes_unbound(self) -> None:
+        install = self._install(mapping=_BACKENDS)
+        session = self._session(install=install, primitive=self._declaring_primitive())
+
+        await install_mod.set_install_tier_backend_mapping(
+            session,
+            org_id=_ORG_ID,
+            install_id=install.install_id,
+            collection_id=install.collection_id,
+            tier_backend_mapping={r.TIER_LIGHT: "backend-cheap"},
+        )
+
+        assert r.unmapped_review_tiers(install.resolved_manifest) == (r.TIER_STANDARD, r.TIER_DEEP)
+
+    async def test_an_unknown_tier_is_refused_and_nothing_is_written(self) -> None:
+        install = self._install(mapping=_BACKENDS)
+        session = self._session(install=install, primitive=self._declaring_primitive())
+
+        with pytest.raises(r.TierBackendMappingError, match="unknown review tier"):
+            await install_mod.set_install_tier_backend_mapping(
+                session,
+                org_id=_ORG_ID,
+                install_id=install.install_id,
+                collection_id=install.collection_id,
+                tier_backend_mapping={**_BACKENDS, "paranoid": "x"},
+            )
+
+        assert install.resolved_manifest[r.INSTALL_CONFIG_KEY] == _BACKENDS
+        session.flush.assert_not_awaited()
+
+    async def test_a_blank_backend_id_is_refused(self) -> None:
+        install = self._install()
+        session = self._session(install=install, primitive=self._declaring_primitive())
+
+        with pytest.raises(r.TierBackendMappingError, match="empty backend id"):
+            await install_mod.set_install_tier_backend_mapping(
+                session,
+                org_id=_ORG_ID,
+                install_id=install.install_id,
+                collection_id=install.collection_id,
+                tier_backend_mapping={r.TIER_STANDARD: "   "},
+            )
+
+    async def test_a_missing_install_is_not_found(self) -> None:
+        session = self._session(install=None, primitive=self._declaring_primitive())
+
+        with pytest.raises(install_mod.InstallTierBackendMappingNotFoundError):
+            await install_mod.set_install_tier_backend_mapping(
+                session,
+                org_id=_ORG_ID,
+                install_id=uuid.uuid4(),
+                collection_id=uuid.uuid4(),
+                tier_backend_mapping=_BACKENDS,
+            )
+
+    async def test_a_retired_install_is_not_found(self) -> None:
+        install = self._install(deleted_at=object())
+        session = self._session(install=install, primitive=self._declaring_primitive())
+
+        with pytest.raises(install_mod.InstallTierBackendMappingNotFoundError):
+            await install_mod.set_install_tier_backend_mapping(
+                session,
+                org_id=_ORG_ID,
+                install_id=install.install_id,
+                collection_id=install.collection_id,
+                tier_backend_mapping=_BACKENDS,
+            )
+
+    async def test_an_install_of_another_collection_is_not_found(self) -> None:
+        install = self._install()
+        session = self._session(install=install, primitive=self._declaring_primitive())
+
+        with pytest.raises(install_mod.InstallTierBackendMappingNotFoundError):
+            await install_mod.set_install_tier_backend_mapping(
+                session,
+                org_id=_ORG_ID,
+                install_id=install.install_id,
+                collection_id=uuid.uuid4(),
+                tier_backend_mapping=_BACKENDS,
+            )
+
+    async def test_an_install_of_another_organisation_is_not_found(self) -> None:
+        install = self._install()
+        session = self._session(install=install, primitive=self._declaring_primitive())
+
+        with pytest.raises(install_mod.InstallTierBackendMappingNotFoundError):
+            await install_mod.set_install_tier_backend_mapping(
+                session,
+                org_id=uuid.UUID("00000000-0000-0000-0000-0000000000ff"),
+                install_id=install.install_id,
+                collection_id=install.collection_id,
+                tier_backend_mapping=_BACKENDS,
+            )
+
+    async def test_an_entry_without_the_step_is_not_applicable(self) -> None:
+        install = self._install()
+        install.resolved_manifest = {"pipeline_id": "pipe-1"}
+        session = self._session(install=install, primitive=self._plain_primitive())
+
+        with pytest.raises(install_mod.TierBackendMappingNotApplicableError):
+            await install_mod.set_install_tier_backend_mapping(
+                session,
+                org_id=_ORG_ID,
+                install_id=install.install_id,
+                collection_id=install.collection_id,
+                tier_backend_mapping=_BACKENDS,
+            )
+
+    async def test_an_install_that_already_carries_a_mapping_is_patchable(self) -> None:
+        """The record is the authority: a stored mapping is completed even if the entry since dropped the step."""
+        install = self._install(mapping={})
+        session = self._session(install=install, primitive=self._plain_primitive())
+
+        await install_mod.set_install_tier_backend_mapping(
+            session,
+            org_id=_ORG_ID,
+            install_id=install.install_id,
+            collection_id=install.collection_id,
+            tier_backend_mapping=_BACKENDS,
+        )
+
+        assert install.resolved_manifest[r.INSTALL_CONFIG_KEY] == _BACKENDS

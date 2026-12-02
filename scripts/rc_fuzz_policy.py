@@ -38,6 +38,28 @@ Pass-wide expectations:
   ``negative_data_rejection``'s job, and whether a VALID request was wrongly
   rejected is ``positive_data_acceptance``'s job - both still run).
 
+One expectation is **conditional**, and it is the only one:
+
+* ``429`` in either pass - a share-capped allowance. The sweep issues requests at
+  roughly three and a half per second, which is faster than the API's analytics
+  budget (60 requests per organisation per 60-second window, shared by every
+  analytics surface), so the limiter answers ``429`` instead of serving. That is
+  the limiter working, not a defect; but "the limiter answered" is only a
+  correct answer while it stays RARE. The allowance therefore carries a cap
+  (:data:`RATE_LIMIT_SHARE_CAP_PERCENT`): it holds only while ``429`` stays at or
+  below that share of the responses recorded in the pass, and, for any single
+  operation with at least a minimum sample, at or below the same share of that
+  operation's responses. Above either, the allowance is withdrawn and every
+  ``429`` becomes a finding
+  (:func:`share_cap_findings`). A limiter that trips on ordinary volume, or one
+  endpoint that is throttled disproportionately, therefore still fails the gate.
+
+  A capped row is deliberately NOT part of :func:`expected_status_codes` and is
+  never a per-response finding: whether it was earned is decided once, from the
+  whole pass's recorded responses, at report time. The fuzz step re-reads that
+  verdict from the findings JSON (``report``), so a withdrawn allowance fails the
+  leg even though Schemathesis itself exited 0.
+
 Everything else is a finding. In particular:
 
 * ``401`` **with the token presented** is the invariant this policy exists for:
@@ -98,6 +120,12 @@ Usage
 ``scrub`` reads the secret from ``FUZZ_JWT`` and exits non-zero when it is still
 present. ``exclude-args`` prints the ``--exclude-path`` arguments the sweep must
 carry, one array element per line, derived from :data:`EXCLUDED_OPERATIONS`.
+
+``report`` re-renders a pass's report from the findings JSON the extension wrote
+and exits non-zero when that pass recorded ANY finding - including a withdrawn
+share-capped allowance, which Schemathesis cannot see because a ``429`` is not a
+per-response finding. The fuzz step runs it after the sweep for exactly that
+reason: without it a pass over its ``429`` cap would exit 0 and pass the gate.
 """
 
 from __future__ import annotations
@@ -118,6 +146,42 @@ UNAUTHENTICATED = "unauthenticated"
 AUTHENTICATED = "authenticated"
 
 PASS_NAMES: tuple[str, ...] = (UNAUTHENTICATED, AUTHENTICATED)
+
+#: The status the API's rate limiter answers with when the caller exceeds its
+#: budget (the rate-limited problem URN).
+RATE_LIMITED = 429
+
+#: The share cap on the ``429`` allowance, in whole percent of the responses
+#: recorded in the pass. CHOSEN FROM MEASUREMENT, not from taste.
+#:
+#: Measured on v0.3.334-rc1 (RC validation run 46744899769, the run that made
+#: this allowance necessary):
+#:
+#: * authenticated pass: 5 of 9563 recorded responses were ``429`` = **0.05%**,
+#:   spread over five analytics operations (concurrency, export, guardrails,
+#:   query, scan), one ``429`` each;
+#: * unauthenticated pass: 0 of 10285 recorded responses = **0.00%** (no
+#:   credential, so the analytics budget is never reached).
+#:
+#: 5% is therefore ~95x the observed authenticated share: the sweep at ~3.5
+#: requests/second can keep leaning on the allowance without approaching the cap,
+#: while a limiter that fires on ordinary volume (one response in twenty) is far
+#: outside what the observed load produces. It is deliberately well under the
+#: 30% ceiling Duncan set, because a cap near 30% would let a badly-tuned limiter
+#: through: a third of the sweep answering "slow down" is not a working limiter.
+#:
+#: The SAME number caps a single operation's share, so an endpoint throttled
+#: disproportionately fails even while the pass-wide share looks small. That
+#: judgement needs a minimum sample (:func:`minimum_share_sample`), otherwise one
+#: ``429`` out of the six responses a thinly-fuzzed operation gets would read as
+#: 16.7% and withdraw the allowance on sampling noise alone.
+RATE_LIMIT_SHARE_CAP_PERCENT = 5
+
+#: The operation label a finding about the WHOLE pass carries (no single
+#: operation is responsible for a pass-wide share breach).
+PASS_WIDE_OPERATION = "<all operations>"
+#: The operation label a report line about the WHOLE pass carries.
+PASS_WIDE_LABEL = "(all operations)"
 
 
 class Verdict(StrEnum):
@@ -141,6 +205,12 @@ class Rule:
 
     ``reason`` is rendered in the report and in a failure message, so a reader
     can always see WHY an expected status was expected.
+
+    ``share_cap_percent`` makes the allowance CONDITIONAL: it holds only while
+    the status stays at or below that share of the responses recorded in the
+    pass (see :func:`share_allowance_summary`). ``None`` means unconditional.
+    A capped rule must name the credential state it covers, because a finding
+    the withdrawn allowance produces has to report which credential was in play.
     """
 
     pass_name: str
@@ -148,6 +218,7 @@ class Rule:
     status_codes: frozenset[int]
     operations: tuple[str, ...] | None
     reason: str
+    share_cap_percent: int | None = None
 
     def covers(self, operation: str) -> bool:
         return self.operations is None or operation in self.operations
@@ -157,6 +228,9 @@ class Rule:
 
     def describe_codes(self) -> str:
         return "/".join(str(code) for code in sorted(self.status_codes))
+
+    def is_capped(self) -> bool:
+        return self.share_cap_percent is not None
 
 
 # ---------------------------------------------------------------------------
@@ -278,6 +352,32 @@ _DEV_MODE_REASON = (
 #: specific one). Widening a row to make a run green is exactly what FAR-2800
 #: forbids; every change here is a reviewed test change (see
 #: ``backend/tests/unit/scripts/test_rc_fuzz_policy.py``).
+
+#: Reason for the share-capped 429 allowance, authenticated pass. States what is
+#: true (the limiter is working) and what is proven (the measured share on the RC
+#: that made the allowance necessary), and names the cap the allowance is bound to.
+_RATE_LIMIT_REASON_AUTHENTICATED = (
+    "The limiter is answering correctly, not failing: this sweep issues about 3.5 requests per second, "
+    "faster than the analytics budget the API enforces (60 requests per organisation per 60-second window, "
+    "shared by every analytics surface), so the limiter answers 429 instead of serving the query. "
+    f"Expected ONLY while 429 stays at or below {RATE_LIMIT_SHARE_CAP_PERCENT}% of this pass's recorded "
+    f"responses, and at or below {RATE_LIMIT_SHARE_CAP_PERCENT}% of any single operation's responses once "
+    "that operation has enough of them to judge (see the report). Measured on v0.3.334-rc1: 5 429s in 9563 "
+    "recorded responses (0.05%). Above the cap the allowance is WITHDRAWN and every 429 is a finding, so a "
+    "limiter that trips on ordinary volume, or one endpoint throttled disproportionately, still fails."
+)
+
+#: Reason for the same allowance in the unauthenticated pass. No credential is
+#: presented there, so the budget that can fire is the client-keyed one; the cap
+#: is identical so the allowance can never be leaned on harder in one pass.
+_RATE_LIMIT_REASON_UNAUTHENTICATED = (
+    "Same allowance, same cap, for the same reason: the sweep issues requests faster than the API's budgets, "
+    "and 429 says the limiter answered. No credential is presented in this pass, so the budget that can fire "
+    "is the client-keyed one (the anonymous GET rules answer 429 at 60 requests per minute per client). "
+    f"Expected ONLY while 429 stays at or below {RATE_LIMIT_SHARE_CAP_PERCENT}% of this pass's recorded "
+    "responses; measured on v0.3.334-rc1: 0 of 10285 (0.00%). Above the cap every 429 is a finding."
+)
+
 RULES: tuple[Rule, ...] = (
     # -- Route-specific allowances --------------------------------------------
     Rule(
@@ -368,7 +468,23 @@ RULES: tuple[Rule, ...] = (
         operations=None,
         reason="Same pre-auth validation ordering as 401 above: the schema rejected the request before auth ran.",
     ),
+    Rule(
+        pass_name=UNAUTHENTICATED,
+        credential_sent=False,
+        status_codes=frozenset({RATE_LIMITED}),
+        operations=None,
+        reason=_RATE_LIMIT_REASON_UNAUTHENTICATED,
+        share_cap_percent=RATE_LIMIT_SHARE_CAP_PERCENT,
+    ),
     # -- The seeded token presented -------------------------------------------
+    Rule(
+        pass_name=AUTHENTICATED,
+        credential_sent=True,
+        status_codes=frozenset({RATE_LIMITED}),
+        operations=None,
+        reason=_RATE_LIMIT_REASON_AUTHENTICATED,
+        share_cap_percent=RATE_LIMIT_SHARE_CAP_PERCENT,
+    ),
     Rule(
         pass_name=AUTHENTICATED,
         credential_sent=True,
@@ -398,6 +514,8 @@ RULES: tuple[Rule, ...] = (
 
 #: Replacement written over a secret found in an evidence file.
 REDACTED = "[REDACTED]"
+CREDENTIAL_PRESENTED = "credential presented"
+NO_CREDENTIAL = "no credential"
 
 #: Environment variable the `scrub` subcommand reads the secret from.
 SECRET_ENV_VAR = "FUZZ_JWT"
@@ -408,16 +526,25 @@ ORG_ID_ENV_VAR = "RC_FUZZ_ORG_ID"
 
 @dataclass(frozen=True, slots=True)
 class Finding:
-    """One distinct finding: an operation, a status, and the credential state."""
+    """One distinct finding: an operation, a status, and the credential state.
+
+    ``detail`` carries the policy's own sentence for a finding that is not a
+    single misclassified response - today only a withdrawn share-capped
+    allowance, whose message must name the cap and the measured share. It is
+    ``None`` for a per-response finding, where the operation, status and
+    credential state say everything there is to say.
+    """
 
     operation: str
     status_code: int
     credential_sent: bool
     count: int = 1
+    detail: str | None = None
 
     def describe(self) -> str:
-        credential = "credential presented" if self.credential_sent else "no credential"
-        return f"{self.status_code}  {self.operation}  ({credential}) x{self.count}"
+        credential = CREDENTIAL_PRESENTED if self.credential_sent else NO_CREDENTIAL
+        described = f"{self.status_code}  {self.operation}  ({credential}) x{self.count}"
+        return f"{described}  - {self.detail}" if self.detail else described
 
 
 @dataclass(frozen=True, slots=True)
@@ -431,8 +558,175 @@ class AllowanceHit:
     count: int = 1
 
     def describe(self) -> str:
-        credential = "credential presented" if self.credential_sent else "no credential"
+        credential = CREDENTIAL_PRESENTED if self.credential_sent else NO_CREDENTIAL
         return f"{self.status_code}  {self.operation}  ({credential}) x{self.count}  - {self.reason}"
+
+
+@dataclass(frozen=True, slots=True)
+class OperationShare:
+    """How much of ONE operation's traffic a conditional allowance covered."""
+
+    operation: str
+    matched: int
+    total: int
+
+    def share_percent(self) -> float:
+        return 100.0 * self.matched / self.total if self.total else 0.0
+
+    def is_judged(self, minimum_sample: int) -> bool:
+        """Whether this operation has enough responses for its share to mean anything."""
+        return self.total >= minimum_sample
+
+    def exceeds_cap(self, cap_percent: int) -> bool:
+        """Exact integer comparison: ``matched / total > cap / 100``.
+
+        Integer arithmetic so the boundary (exactly ``cap`` percent) cannot flip
+        on a float rounding error.
+        """
+        return self.matched * 100 > cap_percent * self.total
+
+
+@dataclass(frozen=True, slots=True)
+class ShareAllowance:
+    """How much of a pass's traffic ONE conditional allowance covered.
+
+    One row per share-capped rule of the pass, whether or not it was used, so the
+    report can state the cap even on a pass that never saw the status.
+    """
+
+    status_codes: frozenset[int]
+    credential_sent: bool
+    cap_percent: int
+    reason: str
+    matched: int
+    total: int
+    operations: tuple[OperationShare, ...] = ()
+
+    def minimum_operation_sample(self) -> int:
+        return minimum_share_sample(self.cap_percent)
+
+    def share_percent(self) -> float:
+        return 100.0 * self.matched / self.total if self.total else 0.0
+
+    def exceeds_cap(self) -> bool:
+        """Exact integer comparison of the pass-wide share against the cap."""
+        return self.matched * 100 > self.cap_percent * self.total
+
+    def describe(self) -> str:
+        credential = CREDENTIAL_PRESENTED if self.credential_sent else NO_CREDENTIAL
+        codes = "/".join(str(code) for code in sorted(self.status_codes))
+        outcome = f"ABOVE the {self.cap_percent}% cap" if self.exceeds_cap() else f"within the {self.cap_percent}% cap"
+        return f"{codes}  {PASS_WIDE_LABEL}  ({credential}): {self.matched} of {self.total} recorded responses ({self.share_percent():.2f}%) - {outcome}"
+
+
+def minimum_share_sample(cap_percent: int) -> int:
+    """The smallest number of responses in which ONE match can reach ``cap_percent``.
+
+    Below that sample a single matched response reads as a share larger than the
+    cap purely because the denominator is tiny (one 429 out of six responses is
+    16.7%), so an operation with fewer responses is not judged - the report says
+    so for each one. The floor is DERIVED from the cap rather than chosen
+    separately: ``ceil(100 / cap)``, i.e. 20 responses for a 5% cap.
+    """
+    if cap_percent <= 0 or cap_percent > 100:
+        raise ValueError(f"a share cap must be between 1 and 100 percent, got {cap_percent}")
+    return -(-100 // cap_percent)
+
+
+def capped_rules(pass_name: str) -> tuple[Rule, ...]:
+    """The share-capped rows of one pass, in table order."""
+    return tuple(rule for rule in RULES if rule.pass_name == pass_name and rule.is_capped())
+
+
+def share_allowance_summary(pass_name: str, responses: Mapping[tuple[str, int, bool], int]) -> tuple[ShareAllowance, ...]:
+    """Measure every share-capped allowance of ``pass_name`` against the pass's responses.
+
+    ``responses`` maps ``(operation, status_code, credential_sent)`` to the number
+    of recorded responses with that shape - the same data the status tally is
+    built from, kept at full resolution so a pass-wide share and a per-operation
+    share are the SAME arithmetic over the same denominators.
+
+    Returns one :class:`ShareAllowance` per capped rule of the pass, in table
+    order, including a rule the pass never used (``matched`` 0) so the report can
+    state the cap a green pass leaned on without leaning on it at all.
+    """
+    total = sum(responses.values())
+    per_operation_total: dict[str, int] = {}
+    for (operation, _status, _credential), count in responses.items():
+        per_operation_total[operation] = per_operation_total.get(operation, 0) + count
+    allowances: list[ShareAllowance] = []
+    for rule in capped_rules(pass_name):
+        if rule.credential_sent is None:
+            raise ValueError(f"the share-capped rule for {rule.describe_codes()} must name the credential state it covers")
+        cap_percent = rule.share_cap_percent
+        if cap_percent is None:  # unreachable through capped_rules(); stated so the type narrowing is a real check
+            raise ValueError(f"the rule for {rule.describe_codes()} is not share-capped")
+        matched_by_operation: dict[str, int] = {}
+        for (operation, status_code, credential_sent), count in responses.items():
+            if status_code in rule.status_codes and rule.matches_credential(credential_sent):
+                matched_by_operation[operation] = matched_by_operation.get(operation, 0) + count
+        operations = tuple(
+            OperationShare(operation=operation, matched=matched, total=per_operation_total[operation]) for operation, matched in sorted(matched_by_operation.items())
+        )
+        allowances.append(
+            ShareAllowance(
+                status_codes=rule.status_codes,
+                credential_sent=bool(rule.credential_sent),
+                cap_percent=cap_percent,
+                reason=rule.reason,
+                matched=sum(matched_by_operation.values()),
+                total=total,
+                operations=operations,
+            )
+        )
+    return tuple(allowances)
+
+
+def share_cap_findings(allowances: Sequence[ShareAllowance]) -> list[Finding]:
+    """The findings a WITHDRAWN share-capped allowance produces (FAR-2957).
+
+    Nothing here when every allowance stayed within its cap. Above the cap the
+    pass-wide share is a finding, and so is every operation whose own share is
+    over the cap once it has at least :func:`minimum_share_sample` responses - so
+    a limiter that trips on ordinary volume and a single endpoint throttled
+    disproportionately both fail, even though neither looks like a defect on any
+    one response.
+    """
+    findings: list[Finding] = []
+    for allowance in allowances:
+        codes = "/".join(str(code) for code in sorted(allowance.status_codes))
+        if allowance.exceeds_cap():
+            findings.append(
+                Finding(
+                    operation=PASS_WIDE_OPERATION,
+                    status_code=min(allowance.status_codes),
+                    credential_sent=allowance.credential_sent,
+                    count=allowance.matched,
+                    detail=(
+                        f"{codes} accounted for {allowance.matched} of {allowance.total} recorded responses in this pass "
+                        f"({allowance.share_percent():.2f}%), above the {allowance.cap_percent}% share cap the "
+                        f"{codes} allowance states - the allowance is withdrawn, so every {codes} is a finding."
+                    ),
+                )
+            )
+        minimum_sample = allowance.minimum_operation_sample()
+        for operation in allowance.operations:
+            if not operation.is_judged(minimum_sample) or not operation.exceeds_cap(allowance.cap_percent):
+                continue
+            findings.append(
+                Finding(
+                    operation=operation.operation,
+                    status_code=min(allowance.status_codes),
+                    credential_sent=allowance.credential_sent,
+                    count=operation.matched,
+                    detail=(
+                        f"{codes} accounted for {operation.matched} of this operation's {operation.total} recorded responses "
+                        f"({operation.share_percent():.2f}%), above the {allowance.cap_percent}% share cap the {codes} allowance "
+                        f"states for a single operation with at least {minimum_sample} recorded responses - throttled disproportionately."
+                    ),
+                )
+            )
+    return findings
 
 
 def matching_rule(pass_name: str, status_code: int, *, credential_sent: bool, operation: str) -> Rule | None:
@@ -449,10 +743,16 @@ def matching_rule(pass_name: str, status_code: int, *, credential_sent: bool, op
 
 
 def expected_status_codes(pass_name: str, *, credential_sent: bool) -> frozenset[int]:
-    """Every status the pass-wide rows expect, for the failure message."""
+    """Every status the UNCONDITIONAL pass-wide rows expect, for the failure message.
+
+    A share-capped row is excluded: it is expected only while the pass stays
+    within its cap, so naming it as an expectation would promise something the
+    policy does not promise. Its cap and its measured share are reported
+    separately (:func:`render_report`).
+    """
     codes: set[int] = set()
     for rule in RULES:
-        if rule.pass_name == pass_name and rule.matches_credential(credential_sent) and rule.operations is None:
+        if rule.pass_name == pass_name and rule.matches_credential(credential_sent) and rule.operations is None and not rule.is_capped():
             codes.update(rule.status_codes)
     return frozenset(codes)
 
@@ -535,7 +835,43 @@ def org_scoped_target(operation: str, own_org_id: str) -> str | None:
     return own_org_id
 
 
-def render_report(pass_name: str, findings: Sequence[Finding], status_tally: Mapping[int, int], allowances: Sequence[AllowanceHit] = ()) -> str:
+def _render_share_section(pass_name: str, shares: Sequence[ShareAllowance]) -> list[str]:
+    """The report's share-capped-allowance section (FAR-2957).
+
+    Always states the cap, so a green run shows what the allowance was and - when
+    it was used - which operations produced the status and their share, exactly as
+    the route-specific allowances section shows which allowance was leaned on.
+    """
+    capped = capped_rules(pass_name)
+    if not capped:
+        return ["Conditional allowances under a share cap: none (this pass has no share-capped rule)"]
+    lines = ["Conditional allowances under a share cap (above it the allowance is withdrawn and every such status is a finding):"]
+    if not shares:
+        lines.append("  (none relied on: no share-capped allowance was measured for this pass)")
+        return lines
+    for share in shares:
+        lines.append(f"  {share.describe()}")
+        minimum_sample = share.minimum_operation_sample()
+        for operation in share.operations:
+            judged = operation.is_judged(minimum_sample)
+            outcome = (
+                ("ABOVE the cap" if operation.exceeds_cap(share.cap_percent) else "within the cap")
+                if judged
+                else f"not judged: fewer than the {minimum_sample}-response minimum sample"
+            )
+            codes = "/".join(str(code) for code in sorted(share.status_codes))
+            lines.append(f"    {codes}  {operation.operation}: {operation.matched} of {operation.total} ({operation.share_percent():.2f}%) - {outcome}")
+        lines.append(f"  reason: {share.reason}")
+    return lines
+
+
+def render_report(
+    pass_name: str,
+    findings: Sequence[Finding],
+    status_tally: Mapping[int, int],
+    allowances: Sequence[AllowanceHit] = (),
+    shares: Sequence[ShareAllowance] = (),
+) -> str:
     """Render the per-pass failure report (the artefact, and the CI log entry)."""
     lines = [
         f"RC validation fuzz - pass: {pass_name}",
@@ -560,6 +896,8 @@ def render_report(pass_name: str, findings: Sequence[Finding], status_tally: Map
     else:
         lines.append("Route-specific allowances this run relied on: none")
     lines.append("")
+    lines.extend(_render_share_section(pass_name, shares))
+    lines.append("")
     lines.append("Status tally (every recorded response):")
     if status_tally:
         for status_code, count in sorted(status_tally.items()):
@@ -569,24 +907,81 @@ def render_report(pass_name: str, findings: Sequence[Finding], status_tally: Map
     return "\n".join(lines) + "\n"
 
 
+def share_allowance_payload(allowance: ShareAllowance) -> dict[str, object]:
+    """The machine-readable form of one share-capped allowance's measurement."""
+    return {
+        "status_codes": sorted(allowance.status_codes),
+        "credential_sent": allowance.credential_sent,
+        "cap_percent": allowance.cap_percent,
+        "reason": allowance.reason,
+        "matched": allowance.matched,
+        "total": allowance.total,
+        "operations": [{"operation": operation.operation, "matched": operation.matched, "total": operation.total} for operation in allowance.operations],
+    }
+
+
+def _payload_int(value: object) -> int:
+    """Coerce one JSON scalar to ``int``; 0 for anything that is not a whole number.
+
+    The findings JSON is written by this module and re-read by the ``report``
+    command, so the shapes are ours - but a hand-edited or truncated artefact must
+    not raise a ``TypeError`` out of the gate and hide the verdict.
+    """
+    if isinstance(value, int):
+        return value
+    if isinstance(value, float):
+        return int(value)
+    if isinstance(value, str):
+        try:
+            return int(value.strip())
+        except ValueError:
+            return 0
+    return 0
+
+
+def share_allowance_from_payload(item: Mapping[str, object]) -> ShareAllowance:
+    """Rebuild a :class:`ShareAllowance` from :func:`share_allowance_payload` output."""
+    raw_operations = item.get("operations")
+    operations: list[OperationShare] = []
+    for entry in raw_operations if isinstance(raw_operations, list) else ():
+        if not isinstance(entry, Mapping):
+            continue
+        operations.append(OperationShare(operation=str(entry.get("operation") or ""), matched=_payload_int(entry.get("matched")), total=_payload_int(entry.get("total"))))
+    raw_codes = item.get("status_codes")
+    codes = [code for code in (_payload_int(value) for value in (raw_codes if isinstance(raw_codes, list) else ())) if code]
+    return ShareAllowance(
+        status_codes=frozenset(codes),
+        credential_sent=bool(item.get("credential_sent")),
+        cap_percent=_payload_int(item.get("cap_percent")),
+        reason=str(item.get("reason") or ""),
+        matched=_payload_int(item.get("matched")),
+        total=_payload_int(item.get("total")),
+        operations=tuple(operations),
+    )
+
+
 def findings_payload(
     pass_name: str,
     findings: Iterable[Finding],
     status_tally: Mapping[int, int],
     allowances: Iterable[AllowanceHit] = (),
+    shares: Iterable[ShareAllowance] = (),
 ) -> dict[str, object]:
     """Machine-readable form of the same report, for the uploaded artefact."""
+    rendered_findings: list[dict[str, object]] = []
+    for finding in sorted(findings, key=lambda item: (item.operation, item.status_code, item.credential_sent)):
+        entry: dict[str, object] = {
+            "operation": finding.operation,
+            "status_code": finding.status_code,
+            "credential_sent": finding.credential_sent,
+            "count": finding.count,
+        }
+        if finding.detail:
+            entry["detail"] = finding.detail
+        rendered_findings.append(entry)
     return {
         "pass": pass_name,
-        "findings": [
-            {
-                "operation": finding.operation,
-                "status_code": finding.status_code,
-                "credential_sent": finding.credential_sent,
-                "count": finding.count,
-            }
-            for finding in sorted(findings, key=lambda item: (item.operation, item.status_code, item.credential_sent))
-        ],
+        "findings": rendered_findings,
         "route_allowances": [
             {
                 "operation": allowance.operation,
@@ -597,6 +992,7 @@ def findings_payload(
             }
             for allowance in sorted(allowances, key=lambda item: (item.operation, item.status_code))
         ],
+        "share_allowances": [share_allowance_payload(allowance) for allowance in shares],
         "status_tally": {str(status_code): count for status_code, count in sorted(status_tally.items())},
     }
 
@@ -685,8 +1081,9 @@ def _render_command(pass_name: str, findings_path: Path) -> int:
     payload = json.loads(findings_path.read_text(encoding="utf-8"))  # NOSONAR pythonsecurity:S8707
     findings = [Finding(**item) for item in payload.get("findings", [])]
     allowances = [AllowanceHit(**item) for item in payload.get("route_allowances", [])]
+    shares = [share_allowance_from_payload(item) for item in payload.get("share_allowances", []) if isinstance(item, Mapping)]
     tally = {int(code): count for code, count in (payload.get("status_tally") or {}).items()}
-    report = render_report(pass_name, findings, tally, allowances)
+    report = render_report(pass_name, findings, tally, allowances, shares)
     sys.stdout.write(report)
     return 0 if not findings else 1
 

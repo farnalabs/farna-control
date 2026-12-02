@@ -486,6 +486,25 @@ describe('AdminModelBackendsView — preset picker', () => {
     expect(docsLink.attributes('rel')).toBe('noopener noreferrer')
   })
 
+  it.each([
+    'javascript:alert(1)',
+    'data:text/html,<script>alert(1)</script>',
+    'vbscript:msgbox(1)',
+    ' javascript:alert(1)',
+    ' JaVaScRiPt:alert(1)',
+  ])('renders an unsafe preset docs URL as plain text: %s', async (docsUrl) => {
+    mockBackendsGet([backend('mb-1')], [preset('openai', { api_key_docs_url: docsUrl })])
+    const wrapper = mountView()
+    await nextTick()
+    await nextTick()
+    await openAddForm(wrapper)
+    await wrapper.find('[data-testid="admin-model-backends-preset-openai"]').trigger('click')
+    await nextTick()
+
+    expect(wrapper.find('[data-testid="admin-model-backends-preset-docs-link"]').exists()).toBe(false)
+    expect(wrapper.text()).toContain('Get an API key')
+  })
+
   it('clears preset selection and shows picker again', async () => {
     mockBackendsGet([backend('mb-1')], [preset('openai')])
     const wrapper = mountView()

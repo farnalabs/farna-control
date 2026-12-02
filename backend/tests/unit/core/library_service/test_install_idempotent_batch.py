@@ -1,14 +1,14 @@
 """FAR-2883: idempotent, per-item collection install.
 
-Covers the three acceptance behaviours at the unit level, without Docker:
+Unit coverage for the three acceptance behaviours:
 
 * two consecutive installs return ``installed`` then ``already_installed`` with
-  the SAME install id (and the second creates nothing);
+  the SAME install id, expressed as an explicit result object (never an ORM
+  marker);
 * a batch of three with one already installed returns three per-item outcomes
   and leaves the other two installed, each in its own savepoint;
 * a team-visible install records its owner team and is refused to a reader
-  outside that team. The read boundary is the SAME predicate the list/get routes
-  use (``_install_visible_to``), imported here so a future drift fails a test.
+  outside that team, through the SAME shared predicate core and REST use.
 """
 
 from __future__ import annotations
@@ -32,6 +32,7 @@ from farna.core.library_service.install import (
     install_collection_batch,
 )
 from farna.core.library_service.runnability import Readiness
+from farna.core.team_visibility import install_visible_to_viewer
 from farna.db.models.collection_install import CollectionInstall
 from farna.db.models.library_primitive import LibraryPrimitive
 
@@ -80,8 +81,6 @@ def _install_row(
     )
     install.owner_team_id = owner_team_id
     install.connector_checklist = checklist
-    # Server defaults are not applied until a flush; the real route reads a
-    # flushed row, so mirror the persisted booleans here.
     install.registry_sourced = False
     install.agents_granted = False
     return install
@@ -133,17 +132,37 @@ class TestInstallCollectionIdempotency:
             patch.object(install_mod, "_materialise_install", new=materialise),
         ):
             first = await install_collection(session, _ORG_ID, _USER_ID, collection.id)
-            first_already_installed = first.already_installed
-            existing[0] = first
+            existing[0] = first.install
             second = await install_collection(session, _ORG_ID, _USER_ID, collection.id)
 
-        assert first_already_installed is False
+        assert first.already_installed is False
         assert second.already_installed is True
-        assert second.install_id == first.install_id
+        assert second.install.install_id == first.install.install_id
         # A repeat creates nothing: the materialiser ran once.
         assert materialise.await_count == 1
         # A team-visible collection's owner team is stamped onto its install.
         assert materialise.await_args.kwargs["owner_team_id"] == _TEAM_A
+
+    async def test_a_different_live_version_directs_to_the_upgrade_flow(self) -> None:
+        collection = _primitive(version="2.0")
+        existing = _install_row(collection_id=collection.id)
+        existing.collection_version = "1.0"
+        session = MagicMock(name="session")
+
+        with (
+            patch.object(install_mod, "_resolve_visible_primitive", new=AsyncMock(return_value=collection)),
+            patch.object(install_mod, "_resolve_manifest_pins", new=AsyncMock(return_value=[])),
+            patch.object(
+                install_mod,
+                "_build_bundle_from_pins",
+                return_value={"pipeline": {"graph_nodes_json": []}, "triggers": [], "agents": []},
+            ),
+            patch.object(install_mod, "_validate_trigger_declarations_pre_write", new=AsyncMock()),
+            patch.object(install_mod, "_persist_collection_row", new=AsyncMock(return_value=collection.id)),
+            patch.object(install_mod, "_find_live_install", new=AsyncMock(return_value=existing)),
+            pytest.raises(CollectionInstallError, match="upgrade flow"),
+        ):
+            await install_collection(session, _ORG_ID, _USER_ID, collection.id)
 
     async def test_materialise_stamps_the_owner_team_on_the_provenance_row(self) -> None:
         primitive = _primitive(primitive_type="pipeline_template")
@@ -265,26 +284,31 @@ class TestInstallCollectionBatch:
 
 
 # ---------------------------------------------------------------------------
-# Team visibility on read
+# Team visibility on read — shared predicate used by core AND REST
 # ---------------------------------------------------------------------------
 
 
 class TestTeamScopedInstallVisibility:
     def test_owner_team_is_readable_only_by_that_team(self) -> None:
         install = _install_row(owner_team_id=_TEAM_A)
+        assert install_visible_to_viewer(install.owner_team_id, _TEAM_A) is True
+        assert install_visible_to_viewer(install.owner_team_id, _TEAM_B) is False
+        # The REST wrapper delegates to the SAME predicate.
         assert _install_visible_to(install, SimpleNamespace(team_id=_TEAM_A)) is True
         assert _install_visible_to(install, SimpleNamespace(team_id=_TEAM_B)) is False
 
     def test_org_scoped_install_is_readable_by_everyone(self) -> None:
         install = _install_row(owner_team_id=None)
+        assert install_visible_to_viewer(None, _TEAM_B) is True
+        assert install_visible_to_viewer(None, None) is True
         assert _install_visible_to(install, SimpleNamespace(team_id=_TEAM_B)) is True
-        assert _install_visible_to(install, SimpleNamespace(team_id=None)) is True
 
     def test_unbound_credential_sees_a_team_owned_install(self) -> None:
         install = _install_row(owner_team_id=_TEAM_A)
+        assert install_visible_to_viewer(install.owner_team_id, None) is True
         assert _install_visible_to(install, SimpleNamespace(team_id=None)) is True
 
-    def test_response_reports_already_installed_without_changing_stored_status(self) -> None:
+    def test_response_reports_already_installed_boolean(self) -> None:
         install = _install_row()
         facts = SimpleNamespace(
             runnable=False,
@@ -293,15 +317,14 @@ class TestTeamScopedInstallVisibility:
             available_version=None,
         )
 
-        fresh = _install_response(install, [], facts)
-        install.already_installed = True
-        repeat = _install_response(install, [], facts)
+        fresh = _install_response(install, [], facts, already_installed=False)
+        repeat = _install_response(install, [], facts, already_installed=True)
 
-        assert fresh.status == "installed"
-        assert repeat.status == "already_installed"
+        assert fresh.already_installed is False
+        assert repeat.already_installed is True
         assert repeat.install_id == fresh.install_id
-        # The provenance row itself is untouched by the response marker.
-        assert install.status == "installed"
+        # The stored status is untouched by the response marker.
+        assert repeat.status == "installed"
 
 
 @pytest.mark.parametrize("failed_type", [CollectionInstallError, ValueError])

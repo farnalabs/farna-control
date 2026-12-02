@@ -10,6 +10,7 @@ from sqlalchemy.exc import ProgrammingError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from farna.db.crud.base import PageResult, apply_updates
+from farna.db.models.collection_install import CollectionInstall
 from farna.db.models.connector_instance import ConnectorInstance
 from farna.db.models.library_primitive import LibraryPrimitive
 from farna.db.models.model_backend import ModelBackend
@@ -151,6 +152,15 @@ _REASSIGN_MODELS: list[tuple[Any, str]] = [
     (LibraryPrimitive, "library primitive"),
 ]
 
+#: Resources that carry ``owner_team_id`` but NO ``visibility`` column. They are
+#: reassigned by clearing the owner only (there is nothing to flip), so they
+#: cannot join ``_REASSIGN_MODELS``' paired UPDATE. ``CollectionInstall`` is the
+#: install provenance record: a team-owned install must move to org scope when
+#: its team is deleted, exactly like the visibility-bearing resources.
+_REASSIGN_OWNER_ONLY_MODELS: list[tuple[Any, str]] = [
+    (CollectionInstall, "collection install"),
+]
+
 
 async def reassign_team_resources_to_org(
     session: AsyncSession,
@@ -185,6 +195,22 @@ async def reassign_team_resources_to_org(
         if count:
             reassigned += count
             touched.append(label)
+    # Resources with an owner but no visibility column (FAR-2883). Like the
+    # pipeline children below, a single owner-clearing UPDATE moves them to org
+    # scope; they ARE counted because an owned install now blocks team deletion.
+    for model_cls, label in _REASSIGN_OWNER_ONLY_MODELS:
+        owner_result = await session.execute(
+            update(model_cls)
+            .where(
+                model_cls.organisation_id == org_id,
+                model_cls.owner_team_id == team_id,
+            )
+            .values(owner_team_id=None)
+        )
+        owner_count = max(int(owner_result.rowcount or 0), 0)  # type: ignore[attr-defined]
+        if owner_count:
+            reassigned += owner_count
+            touched.append(label)
     # ADR 070 Phase 1A: the moved pipelines' live definition follows them. The
     # children are not part of the four-way delete-blocking set (they are not in
     # ``_REASSIGN_MODELS`` and carry no ``visibility`` column), so their owner is
@@ -218,7 +244,7 @@ async def count_owned_resources(
     from farna.db.models.pipeline import Pipeline
 
     counts: dict[uuid.UUID, int] = {}
-    for model_cls in (Pipeline, ConnectorInstance, ModelBackend, LibraryPrimitive):
+    for model_cls in (Pipeline, ConnectorInstance, ModelBackend, LibraryPrimitive, CollectionInstall):
         owner_col = model_cls.__table__.c.owner_team_id
         rows = (await session.execute(select(owner_col, func.count()).where(owner_col.in_(team_ids)).group_by(owner_col))).all()
         for team_id, cnt in rows:

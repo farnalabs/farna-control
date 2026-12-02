@@ -25,7 +25,7 @@ test.afterEach(async ({ page, env }) => {
   // Guarantee cleanup even on failure — delete the provider we created.
   if (!createdProviderId || env.name === 'local') return
   try {
-    const token = await page.evaluate(() => localStorage.getItem('modulo_access_token') ?? '')
+    const token = await page.evaluate(() => localStorage.getItem('farna_access_token') ?? '')
     const base = page.url().replace(/\/settings\/sso$/, '').replace(/\/$/, '')
     await page.request.delete(`${base}/api/v1/admin/sso/providers/${createdProviderId}`, {
       headers: { Authorization: `Bearer ${token}` },
@@ -50,7 +50,7 @@ test.describe('Settings SSO Provider Config', { tag: '@regression' }, () => {
     // ── Seed provider via API with enabled=false ──
     // This ensures the provider NEVER appears on the login page, eliminating
     // the enabled window that concurrent login-page specs would observe.
-    const token = await page.evaluate(() => localStorage.getItem('modulo_access_token') ?? '')
+    const token = await page.evaluate(() => localStorage.getItem('farna_access_token') ?? '')
     const base = page.url().replace(/\/settings\/sso$/, '').replace(/\/$/, '')
     const createResp = await page.request.post(`${base}/api/v1/admin/sso/providers`, {
       headers: { Authorization: `Bearer ${token}` },

@@ -122,7 +122,7 @@ def _run_process(argv: Sequence[str], *, env: dict[str, str] | None = None, time
     return int(completed.returncode)
 
 
-def _run_deterministic_driver(args: argparse.Namespace, config: dict[str, Any], raw_path: Path, screenshot_dir: Path) -> int:
+def _run_deterministic_driver(args: argparse.Namespace, raw_path: Path, screenshot_dir: Path) -> int:
     node = shutil.which("node")
     if node is None:
         raise ExplorerError("node is not installed; the deterministic driver needs Node and Playwright")
@@ -308,7 +308,7 @@ def run_stage(args: argparse.Namespace) -> int:  # NOSONAR python:S3776 - one li
 
     raw_path = Path(args.raw_jsonl) if args.raw_jsonl else evidence_dir / "raw.jsonl"
     if not args.raw_jsonl:
-        exit_code = _run_agent_driver(args, raw_path) if args.driver == "agent" else _run_deterministic_driver(args, config, raw_path, screenshots_dir)
+        exit_code = _run_agent_driver(args, raw_path) if args.driver == "agent" else _run_deterministic_driver(args, raw_path, screenshots_dir)
         if exit_code != 0:
             raise ExplorerError(f"driver exited {exit_code}; evidence may be partial at {raw_path}")
 
@@ -406,7 +406,12 @@ def triage_stage(args: argparse.Namespace) -> int:  # NOSONAR python:S3776 - one
     store = evidence.load_store(store_path)
     if args.list_findings:
         for finding in sorted(store.get("findings", {}).values(), key=lambda item: (item.get("route", ""), item.get("error_signature", ""))):
-            verdict = "accepted" if finding.get("accepted") else ("confirmed" if finding.get("confirmed") else "untriaged")
+            if finding.get("accepted"):
+                verdict = "accepted"
+            elif finding.get("confirmed"):
+                verdict = "confirmed"
+            else:
+                verdict = "untriaged"
             sys.stdout.write(f"{finding.get('fingerprint')}  {verdict}  {finding.get('route')}  {finding.get('error_signature')}\n")
         return EXIT_OK
     if not args.accept and not args.confirm:

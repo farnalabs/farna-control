@@ -1,6 +1,10 @@
 # Farna Control
 
 <p align="center">
+  <img src="docs/assets/farna-control-lockup-card-light.svg" width="360" alt="Farna Control logo">
+</p>
+
+<p align="center">
   <a href="https://github.com/farnalabs/farna-control/actions"><img src="https://img.shields.io/github/actions/workflow/status/farnalabs/farna-control/ci.yml?branch=main&amp;label=CI&amp;logo=github" alt="CI"/></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-BSL%201.1-blue" alt="License"/></a>
   <a href="https://farna.dev/control/docs"><img src="https://img.shields.io/badge/docs-farna.dev-blue" alt="Docs"/></a>

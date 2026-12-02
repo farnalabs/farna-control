@@ -108,6 +108,30 @@ class ConnectorTeamMismatch:
     node_id: str | None = None
 
 
+def install_visible_to_viewer(
+    owner_team_id: uuid.UUID | None,
+    viewer_team_id: uuid.UUID | None,
+) -> bool:
+    """Whether a team-bound caller may READ a team-owned resource (FAR-2883).
+
+    THE single boundary predicate for team-owned collection installs. It is the
+    same boundary ``api.run_scope.team_boundary_blocked`` expresses, stated
+    positively so both surfaces can share one implementation without ``core``
+    importing ``api``:
+
+    * an unbound caller (``viewer_team_id is None`` — JWT, org-wide key) sees
+      every resource;
+    * an org-scoped resource (``owner_team_id is None``) is visible to everyone;
+    * otherwise a caller sees only its own team's resources.
+
+    Used by the install batch primitive (core) and by every install-scoped REST
+    route, so the boundary cannot drift between the mutations and the reads.
+    """
+    if viewer_team_id is None:
+        return True
+    return owner_team_id is None or owner_team_id == viewer_team_id
+
+
 def connector_team_mismatch(
     visibility: str | None,
     connector_owner_team_id: uuid.UUID | None,

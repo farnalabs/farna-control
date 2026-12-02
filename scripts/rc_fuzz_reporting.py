@@ -22,7 +22,7 @@ import threading
 from collections import Counter
 from pathlib import Path
 
-from rc_fuzz_policy import PASS_NAMES, AllowanceHit, Finding, findings_payload, render_report
+from rc_fuzz_policy import PASS_NAMES, AllowanceHit, Finding, findings_payload, render_report, share_allowance_summary, share_cap_findings
 
 PASS = os.environ.get("RC_FUZZ_PASS", "")
 if PASS not in PASS_NAMES:
@@ -30,6 +30,11 @@ if PASS not in PASS_NAMES:
 
 _LOCK = threading.Lock()
 _TALLY: Counter[int] = Counter()
+#: Every recorded response at full resolution - (operation, status, credential
+#: presented) - so a share-capped allowance can be measured on the SAME
+#: denominators as the status tally (FAR-2957). Credential-free by construction:
+#: the third field is a boolean, never a token.
+_RESPONSES: Counter[tuple[str, int, bool]] = Counter()
 _FINDINGS: Counter[tuple[str, int, bool]] = Counter()
 #: Route-specific allowances the run relied on, keyed by (operation, status,
 #: credential_sent, reason) so the report can show WHY an expected answer was
@@ -41,26 +46,33 @@ def record(*, operation: str, status_code: int, credential_sent: bool, is_findin
     """Record one classified response."""
     with _LOCK:
         _TALLY[status_code] += 1
+        _RESPONSES[(operation, status_code, credential_sent)] += 1
         if is_finding:
             _FINDINGS[(operation, status_code, credential_sent)] += 1
         elif allowance_reason is not None:
             _ALLOWANCES[(operation, status_code, credential_sent, allowance_reason)] += 1
 
 
-def snapshot() -> tuple[list[Finding], dict[int, int], list[AllowanceHit]]:
-    """The distinct findings, the status tally and the allowances relied on so far."""
+def snapshot() -> tuple[list[Finding], dict[int, int], list[AllowanceHit], dict[tuple[str, int, bool], int]]:
+    """The distinct findings, the status tally, the allowances relied on, and every response shape."""
     with _LOCK:
         findings = [Finding(operation=operation, status_code=status_code, credential_sent=credential_sent, count=count) for (operation, status_code, credential_sent), count in _FINDINGS.items()]
         allowances = [
             AllowanceHit(operation=operation, status_code=status_code, credential_sent=credential_sent, reason=reason, count=count)
             for (operation, status_code, credential_sent, reason), count in _ALLOWANCES.items()
         ]
-        return findings, dict(_TALLY), allowances
+        return findings, dict(_TALLY), allowances, dict(_RESPONSES)
 
 
 def _write_reports() -> None:
-    findings, tally, allowances = snapshot()
-    report = render_report(PASS, findings, tally, allowances)
+    findings, tally, allowances, responses = snapshot()
+    # A share-capped allowance is decided ONCE, from the whole pass: a single 429
+    # is not a finding on its own (the limiter answering is the correct answer to
+    # a sweep that outruns the budget), so its withdrawal can only be judged here,
+    # after every response has been recorded (FAR-2957).
+    shares = share_allowance_summary(PASS, responses)
+    findings = [*findings, *share_cap_findings(shares)]
+    report = render_report(PASS, findings, tally, allowances, shares)
     # The report is printed as well as written: the CI log then carries the
     # verdict even if the artefact upload is the step that fails.
     sys.stdout.write(report)
@@ -70,7 +82,7 @@ def _write_reports() -> None:
         Path(report_path).write_text(report, encoding="utf-8")
     findings_path = os.environ.get("RC_FUZZ_FINDINGS_JSON")
     if findings_path:
-        payload = findings_payload(PASS, findings, tally, allowances)
+        payload = findings_payload(PASS, findings, tally, allowances, shares)
         Path(findings_path).write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
 
 

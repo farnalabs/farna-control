@@ -69,7 +69,7 @@ test.describe('Settings License', { tag: "@regression" }, () => {
         route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ permissions: ['org.license.manage', 'system.config.manage'] }) })
       })
       await page.evaluate((token) => {
-        localStorage.setItem('modulo_access_token', token)
+        localStorage.setItem('farna_access_token', token)
       }, systemAdminJwt())
       await page.goto('/settings/license')
       await expect(page.locator('h1')).toContainText('License')

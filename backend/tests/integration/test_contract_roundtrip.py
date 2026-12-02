@@ -188,6 +188,14 @@ SAMPLED_ROUTES: tuple[dict[str, Any], ...] = (
         "seed_template": True,
     },
     {
+        "path": "/api/v1/libraries/collections/{primitive_id}/installs/{install_id}/tier-backend-mapping",
+        "method": "patch",
+        "operation_id": "set_install_tier_backend_mapping_endpoint_api_v1_libraries_collections__primitive_id__installs__install_id__tier_backend_mapping_patch",
+        "request_json": {"tier_backend_mapping": {"light": "backend-light", "standard": "backend-standard", "deep": "backend-deep"}},
+        "expected_status": 200,
+        "seed": "tier_backend_mapping",
+    },
+    {
         # FAR-2919 changed ``create_profile`` (the owner-team gate).
         "path": "/api/v1/environment-profiles",
         "method": "post",
@@ -316,6 +324,19 @@ CONTRACT_SAMPLED_ROUTES: tuple[dict[str, str], ...] = (
         "method": "get",
         "operation_id": "get_collection_update_endpoint_api_v1_libraries_collections__primitive_id__installs__install_id__update_get",
     },
+    {
+        # FAR-2883 changed ``grant_collection_agents_endpoint`` (the install team
+        # boundary) and ``install_collection_endpoint``'s 200/201 contract.
+        "path": "/api/v1/libraries/collections/{primitive_id}/installs/{install_id}/grant",
+        "method": "post",
+        "operation_id": "grant_collection_agents_endpoint_api_v1_libraries_collections__primitive_id__installs__install_id__grant_post",
+    },
+    {
+        # FAR-2883 added the N-bundle primitive; this is its production caller.
+        "path": "/api/v1/libraries/collections/batch-install",
+        "method": "post",
+        "operation_id": "install_collection_batch_endpoint_api_v1_libraries_collections_batch_install_post",
+    },
     # ``/api/v1/runs/{run_id}/rerun`` is a LIVE sample (``_RERUN_ROUTE_PATH`` in
     # ``SAMPLED_ROUTES``) after merging main, so it must not also appear here -
     # the two sample sets are disjoint
@@ -381,6 +402,16 @@ CONTRACT_SAMPLED_ROUTES: tuple[dict[str, str], ...] = (
         "operation_id": "list_run_evals_api_v1_runs__run_id__evals_get",
     },
     {
+        # The credential-scrubbing fix changed ``get_run_logs`` (the retained
+        # workspace tail is now masked at the response boundary). A live call
+        # needs a seeded run plus a retained tail on its markers/telemetry, which
+        # a fixed-sample harness cannot seed without a per-route fixture, so the
+        # wire shape is pinned deterministically against ``RunLogsResponse``.
+        "path": "/api/v1/runs/{run_id}/logs",
+        "method": "get",
+        "operation_id": "get_run_logs_api_v1_runs__run_id__logs_get",
+    },
+    {
         "path": "/api/v1/libraries/{primitive_id}/adapt",
         "method": "post",
         "operation_id": "copy_to_adapt_endpoint_api_v1_libraries__primitive_id__adapt_post",
@@ -418,6 +449,16 @@ CONTRACT_SAMPLED_ROUTES: tuple[dict[str, str], ...] = (
         "path": "/api/v1/evals/{eval_id}/policy-gate",
         "method": "put",
         "operation_id": "update_policy_gate_api_v1_evals__eval_id__policy_gate_put",
+    },
+    {
+        # The reveal handler changed (the audit trail plus the ADR 070 §5 team
+        # boundary). A live call needs a seeded connector with an encrypted
+        # field and a working Redis, which a fixed-sample harness cannot seed
+        # without a per-route fixture, so the response wire shape is pinned
+        # deterministically against ``RevealResponse``.
+        "path": "/api/v1/admin/sensitive/reveal",
+        "method": "post",
+        "operation_id": "reveal_sensitive_value_api_v1_admin_sensitive_reveal_post",
     },
 )
 
@@ -540,6 +581,8 @@ SAMPLE_PAYLOADS: dict[str, Any] = {
         # The generated frontend type marks these defaulted booleans as
         # required (openapi-typescript does not emit ``?`` for a field that has
         # an OpenAPI ``default``), so a representative response must carry them.
+        "already_installed": False,
+        "owner_team_id": None,
         "registry_sourced": False,
         "agents_granted": False,
         "runnable": False,
@@ -561,6 +604,51 @@ SAMPLE_PAYLOADS: dict[str, Any] = {
         "current_version": "1.0",
         "available_version": None,
         "available_version_id": None,
+    },
+    "/api/v1/libraries/collections/{primitive_id}/installs/{install_id}/grant": {
+        "install_id": "00000000-0000-0000-0000-000000000010",
+        "collection_id": "00000000-0000-0000-0000-000000000011",
+        "collection_version": "1.0",
+        "organisation_id": "00000000-0000-0000-0000-000000000001",
+        "status": "installed",
+        "already_installed": False,
+        "owner_team_id": None,
+        "registry_sourced": True,
+        "agents_granted": True,
+        "runnable": True,
+        "update_available": False,
+        "created_at": "2026-01-02T03:04:05Z",
+    },
+    "/api/v1/libraries/collections/batch-install": {
+        "items": [
+            {
+                "collection_id": "00000000-0000-0000-0000-000000000011",
+                "outcome": "installed",
+                "install_id": "00000000-0000-0000-0000-000000000010",
+                "owner_team_id": None,
+                "reason": None,
+                "pending_prerequisites": [],
+            }
+        ]
+    },
+    # The PATCH returns the install as it now reads (``CollectionInstallResponse``),
+    # so its representative payload carries the response's required wire keys.
+    "/api/v1/libraries/collections/{primitive_id}/installs/{install_id}/tier-backend-mapping": {
+        "install_id": "00000000-0000-0000-0000-000000000010",
+        "collection_id": "00000000-0000-0000-0000-000000000011",
+        "collection_version": "1.0",
+        "organisation_id": "00000000-0000-0000-0000-000000000001",
+        "status": "installed",
+        "already_installed": False,
+        "owner_team_id": None,
+        "registry_sourced": False,
+        "agents_granted": False,
+        "resolved_manifest": {"tier_backend_mapping": {"light": "backend-light", "standard": "backend-standard", "deep": "backend-deep"}},
+        "installed_entities": [],
+        "runnable": True,
+        "readiness": {"runnable": True, "unmet": []},
+        "update_available": False,
+        "created_at": "2026-01-02T03:04:05Z",
     },
     "/api/v1/runs": {
         "run_id": "00000000-0000-0000-0000-000000000010",
@@ -882,6 +970,26 @@ SAMPLE_PAYLOADS: dict[str, Any] = {
         "page": 1,
         "page_size": 20,
     },
+    # The changed ``get_run_logs`` handler masks a retained workspace tail at the
+    # response boundary. The entry carries every required wire key; ``excerpt``
+    # shows already-masked text, which is the shape the endpoint serves.
+    "/api/v1/runs/{run_id}/logs": {
+        "run_id": "00000000-0000-0000-0000-000000000004",
+        "entries": [
+            {
+                "run_id": "00000000-0000-0000-0000-000000000004",
+                "node_id": _RUN_START_NODE_ID,
+                "attempt_key": "attempt-1",
+                "source": "workspace_tail",
+                "provenance": "observed",
+                "witnessed_via": "e2b",
+                "provider": "e2b",
+                "provider_ref": "sandbox-0004",
+                "recorded_at": "2026-01-02T03:04:05Z",
+                "excerpt": "pushed with https://x-access-token:***@github.com/org/repo",
+            },
+        ],
+    },
     # The changed upload handler returns the analysis of the extracted bundle.
     # ``pipeline_name`` and ``bundle_json`` are the required wire keys the
     # generated frontend type marks non-optional; the rest default to empty.
@@ -948,6 +1056,11 @@ SAMPLE_PAYLOADS: dict[str, Any] = {
         "enabled": True,
         "enabled_at": "2026-01-02T03:04:05Z",
         "disabled_at": None,
+    },
+    "/api/v1/admin/sensitive/reveal": {
+        "token": "00000000-0000-0000-0000-0000000000d1",
+        "value": "revealed-value",
+        "expires_in_seconds": 30,
     },
 }
 
@@ -2310,6 +2423,53 @@ def accepting_run_dispatch() -> Generator[None, None, None]:
         yield
 
 
+async def _seed_tier_backend_mapping_install(
+    url: str,
+    db_engine: Any,
+    org_id: uuid.UUID,
+    account_id: uuid.UUID,
+) -> str:
+    """Seed a published risk-tiered collection install for the live PATCH."""
+    from farna.core.library import risk_tiered_review
+    from farna.core.library_service._seed_data import _BUILTIN_BY_SLUG
+
+    collection = _BUILTIN_BY_SLUG[("library_collection", risk_tiered_review.COLLECTION_SLUG)]
+    collection_id = uuid.uuid4()
+    install_id = uuid.uuid4()
+    async with db_engine.connect() as conn, conn.begin():
+        await conn.execute(
+            text(
+                "INSERT INTO library_primitives "
+                "(id, organisation_id, source, primitive_type, name, slug, author, version, tags, content_json, visibility, tier, status, manifest_pins) "
+                "VALUES (:id, :oid, 'local', 'library_collection', :name, :slug, :author, :version, '[]'::json, :content, 'org', 'native', 'published', :pins)"
+            ),
+            {
+                "id": str(collection_id),
+                "oid": str(org_id),
+                "name": collection.name,
+                "slug": f"{collection.slug}-{uuid.uuid4().hex[:8]}",
+                "author": collection.author,
+                "version": collection.version,
+                "content": json.dumps(collection.content_json),
+                "pins": json.dumps(collection.content_json.get("manifest_pins") or []),
+            },
+        )
+        await conn.execute(
+            text(
+                "INSERT INTO collection_install (install_id, collection_id, collection_version, organisation_id, status, registry_sourced, agents_granted, resolved_manifest, connector_checklist, created_by) VALUES (:iid, :cid, :version, :oid, 'installed', false, false, :manifest, '[]'::json, :uid)"
+            ),
+            {
+                "iid": str(install_id),
+                "cid": str(collection_id),
+                "version": collection.version,
+                "oid": str(org_id),
+                "manifest": json.dumps({risk_tiered_review.INSTALL_CONFIG_KEY: {risk_tiered_review.TIER_LIGHT: "old-light"}}),
+                "uid": str(account_id),
+            },
+        )
+    return url.replace("{primitive_id}", str(collection_id)).replace("{install_id}", str(install_id))
+
+
 async def _seed_run_start(
     seed: str,
     url: str,
@@ -2420,7 +2580,12 @@ async def test_live_response_matches_openapi_and_generated_type(
         )
         assert seeded.status_code == 201, f"seed POST /api/v1/environment-profiles -> {seeded.status_code}: {seeded.text}"
         url = url.replace("{profile_id}", seeded.json()["id"])
-    if "seed" in sample:
+    if sample.get("seed") == "tier_backend_mapping":
+        # Seed a published risk-tiered collection install whose stored mapping is
+        # PARTIAL (light bound only), so the response's readiness verdict must
+        # flip to runnable only because this PATCH completed it.
+        url = await _seed_tier_backend_mapping_install(url, db_engine, org_id, account_id)
+    elif "seed" in sample:
         url = await _seed_run_start(sample["seed"], url, integration_client, db_engine, org_id, account_id, headers)
     if sample["method"] == "get":
         response = await integration_client.get(url, headers=headers, params=sample.get("params"))
@@ -2445,6 +2610,14 @@ async def test_live_response_matches_openapi_and_generated_type(
     assert props, f"{type_name} has no top-level properties in the generated frontend type"
     frontend_problems = frontend_wire_mismatches(text, f'components["schemas"]["{type_name}"]', body)
     assert not frontend_problems, f"live body disagrees with generated frontend type {type_name}:\n  " + "\n  ".join(frontend_problems)
+
+    if sample.get("seed") == "tier_backend_mapping":
+        # The one thing the wire-shape checks cannot assert is SEMANTICS: the
+        # route must persist the supplied mapping and reflect it in readiness.
+        expected_mapping = sample["request_json"]["tier_backend_mapping"]
+        assert body["resolved_manifest"]["tier_backend_mapping"] == expected_mapping
+        assert body["runnable"] is True
+        assert body["readiness"] == {"runnable": True, "unmet": []}
 
 
 # ---------------------------------------------------------------------------

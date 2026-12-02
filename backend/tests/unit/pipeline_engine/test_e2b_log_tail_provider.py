@@ -375,3 +375,43 @@ async def test_helper_decodes_provider_bytes(monkeypatch: pytest.MonkeyPatch) ->
     )
     assert await _read_log_tail_via_provider("sbx-1", max_bytes=128) == "héllo tail"
     assert fake.calls == [("sbx-1", 128)]
+
+
+# A GitHub-PAT-shaped sentinel: the sandbox runs with ``GITHUB_TOKEN`` injected,
+# and agent ``git push`` output is the documented real-world source of this shape
+# (see ``node_runner._redact_raw_output``). The canonical value masker replaces
+# both ``gh[pousr]_<36+>`` and a tokenized ``scheme://user:password@host`` URL.
+_TAIL_SENTINEL = "ghp_" + "Z" * 36
+_LEAKY_TAIL = f"To https://x-access-token:{_TAIL_SENTINEL}@github.com/o/r.git\nremote: Permission denied\n"
+
+
+async def test_helper_masks_credentials_in_the_e2b_tail(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A PAT embedded in the provider's log tail must never be returned.
+
+    Every consumer persists this value (``sandbox_log_tail`` on node telemetry
+    and retention markers, and inside the no-output error message), so the
+    capture seam is the one place the credential must not survive. Before the
+    fix the sentinel came back verbatim and reached ``GET /runs/{id}/logs``.
+    """
+    monkeypatch.setenv("E2B_API_KEY", "test-key")
+    fake = FakeRuntimeProvider(_LEAKY_TAIL.encode())
+    monkeypatch.setattr(
+        "farna.core.pipeline_engine.node_runner._build_log_tail_provider",
+        MagicMock(return_value=fake),
+    )
+
+    tail = await _read_log_tail_via_provider("sbx-1", max_bytes=6000)
+
+    assert _TAIL_SENTINEL not in tail
+    # Non-secret diagnostic content is preserved, not truncated away.
+    assert "remote: Permission denied" in tail
+
+
+async def test_helper_masks_credentials_in_the_profile_tail() -> None:
+    """The profile-provider arm of the seam masks too (no per-arm gap)."""
+    provider = FakeRuntimeProvider(_LEAKY_TAIL.encode())
+
+    tail = await _read_log_tail_via_provider("farna-ws-1", provider_type="kubernetes", borrowed_provider=provider)
+
+    assert _TAIL_SENTINEL not in tail
+    assert "remote: Permission denied" in tail
