@@ -72,6 +72,7 @@ from farna.core.guardrails import (
     GuardrailAction,
     derive_conformance_state,
 )
+from farna.db.background import background_session
 
 _log = logging.getLogger(__name__)
 
@@ -881,13 +882,19 @@ async def load_claimed_guardrails(
     Returns ``(claimed, load_failed)``. ``load_failed`` is True when the load
     could not be completed — the caller MUST fail CLOSED (treat as unknown for
     block-action claims), never silently skip claims.
+
+    The read acquires its session from ``background_session`` (ADR 070 §3):
+    guardrails are bound to pipelines, and the live manifest resolves
+    team-scoped rows, so the mid-run re-check runs with org scope PLUS the
+    execution-context grant. Org-only context would read those rows team-blind
+    once the team predicate lands — and a check that cannot see a binding fails
+    open on the very capability it exists to verify.
     """
     from farna.core.guardrails import to_engine_definition
     from farna.db.models.eval import Eval
 
     try:
-        async with session_factory() as session, session.begin():
-            await _set_rls(session, org_id)
+        async with background_session(org_id, session_factory=session_factory) as session:
             stmt = select(Eval).where(
                 Eval.pipeline_id == pipeline_id,
                 Eval.organisation_id == org_id,
@@ -940,8 +947,10 @@ async def check_node_start(
     """Full node-start re-check: load guardrails, build live manifest, decide.
 
     This is the single seam the node runner invokes at node start. It performs
-    its own short-lived, org-scoped DB session (RLS set inside the
-    transaction). A manifest/DB failure degrades to ``unknown`` for block
+    its own short-lived DB session through ``background_session`` (ADR 070 §3:
+    org scope plus the execution-context grant), because the guardrail rows and
+    the live manifest both resolve team-scoped data. A manifest/DB failure
+    degrades to ``unknown`` for block
     guardrails (fail CLOSED — never fail open) via ``build_live_manifest``'s
     unreadable handling. A failure to LOAD guardrails entirely is also fail
     CLOSED: we cannot confirm whether a block claim exists, so the node is
@@ -978,8 +987,7 @@ async def check_node_start(
         # Filter to THIS node's bindings in memory — no per-node DB round-trip.
         claimed = _claims_for_node(claimed_guardrails, node_id)
     else:
-        async with session_factory() as session, session.begin():
-            await _set_rls(session, org_id)
+        async with background_session(org_id, session_factory=session_factory) as session:
             try:
                 guardrails = await load_node_guardrails(
                     session,
@@ -1005,8 +1013,7 @@ async def check_node_start(
         # Zero-claim fast path — no manifest round-trip needed.
         return ConformanceRecheckResult(blocked=False, review_id=None, detail="", state="present", warned=False)
 
-    async with session_factory() as session, session.begin():
-        await _set_rls(session, org_id)
+    async with background_session(org_id, session_factory=session_factory) as session:
         registered = await build_live_manifest(
             session,
             org_id=org_id,
@@ -1016,13 +1023,6 @@ async def check_node_start(
             node_def=node_def,
         )
     return evaluate_conformance(claimed, registered)
-
-
-async def _set_rls(session: Any, org_id: uuid.UUID) -> None:
-    from farna.db.rls import set_rls_execution_context, set_rls_org
-
-    await set_rls_org(session, org_id)
-    await set_rls_execution_context(session)
 
 
 __all__ = [

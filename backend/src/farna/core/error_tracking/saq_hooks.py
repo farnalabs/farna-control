@@ -23,12 +23,13 @@ import os
 import re
 import threading
 import uuid
-from typing import Any
+from typing import Any, cast
 
 from saq import Status
-from sqlalchemy import text
+from sqlalchemy import CursorResult, text
 from sqlalchemy.ext.asyncio import AsyncEngine, async_sessionmaker, create_async_engine
 
+from farna.db.background import background_session
 from farna.db.models.organisation import SYSTEM_ORG_ID
 from farna.db.url_utils import split_engine_sslmode
 from farna.version import get_version
@@ -206,8 +207,10 @@ async def _mark_run_failed(
     ``Settings.mutation_row_lock_timeout_ms`` instead of disabling the bound:
     this write runs INSIDE the SAQ worker's after_process hook, where an
     unbounded row-lock wait would wedge job-outcome reconciliation for the
-    whole worker. The caller opens its OWN session via ``_open_factory``; the
-    SET LOCAL is transaction-local and rolls back with it.
+    whole worker. The session is acquired from ``background_session`` (ADR 070
+    §3), which applies org scope plus the execution-context grant this
+    team-scoped ``runs`` write needs; the SET LOCAL is transaction-local and
+    rolls back with it.
 
     A bounded wait that expires (SQLSTATE 55P03) is NOT swallowed here: it
     propagates to :func:`after_process`, which logs it as a distinct
@@ -261,10 +264,7 @@ async def _mark_run_failed(
     else:
         params["detail"] = None
 
-    async with _open_factory()() as session, session.begin():
-        from farna.db.rls import set_rls_org
-
-        await set_rls_org(session, uuid.UUID(org_id))
+    async with background_session(uuid.UUID(org_id), session_factory=_open_factory()) as session:
         bind = session.get_bind()
         if asyncio.iscoroutine(bind):
             bind = await bind
@@ -289,7 +289,11 @@ async def _mark_run_failed(
             text(statement),
             params,
         )
-        return int(result.rowcount)
+        # ``AsyncSession.execute`` is typed as returning ``Result``; a text()
+        # UPDATE yields a ``CursorResult``, whose ``rowcount`` is the affected
+        # count this guard depends on (unchanged behaviour — the session used to
+        # be an ``Any``-typed double, which hid the narrowing).
+        return int(cast("CursorResult[Any]", result).rowcount)
 
 
 async def _record_task_failure_facts(run_id: str, org_id: str) -> None:
@@ -303,13 +307,11 @@ async def _record_task_failure_facts(run_id: str, org_id: str) -> None:
     fail-open via the shared :func:`record_fact_for_terminal_failed_run`
     helper (the same one the sweep / dispatcher terminalizers use — the
     split that reviewers flagged as the weakest design point of #1166 is gone).
+    The session comes from ``background_session`` (ADR 070 §3) because the
+    re-read and the fact both target the team-scoped runs family.
     """
     try:
-        async with _open_factory()() as session, session.begin():
-            from farna.db.rls import set_rls_org
-
-            await set_rls_org(session, uuid.UUID(org_id))
-
+        async with background_session(uuid.UUID(org_id), session_factory=_open_factory()) as session:
             from farna.core.analytics import record_fact_for_terminal_failed_run
             from farna.db.crud.run import get_run
 
