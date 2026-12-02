@@ -140,7 +140,6 @@ async def session(engine: AsyncEngine) -> AsyncGenerator[AsyncSession, None]:
                         "value": "delivered",
                         "reason": "pr_delivered",
                         "delivered_pr_urls": ["https://github.com/acme/repo/pull/7"],
-                        "delivered_commit_refs": ["abc123"],
                         "delivery_confidence": "agent_reported",
                         "pr_url_provenance": {"https://github.com/acme/repo/pull/7": "declared"},
                     },
@@ -286,7 +285,7 @@ async def test_gaps_explain_what_could_not_be_observed(session: AsyncSession) ->
     report = await generate_activity_report(session, _ORG, {"start": _START.isoformat(), "end": _END.isoformat()})
 
     fields = {gap["field"] for gap in report["gaps"]}
-    assert "delivery.pr_urls / delivery.commit_refs" in fields
+    assert "delivery.pr_urls" in fields
     assert "commit_links" in fields
     delivery_gap = next(gap for gap in report["gaps"] if gap["field"].startswith("delivery."))
     assert delivery_gap["run_count"] == 1

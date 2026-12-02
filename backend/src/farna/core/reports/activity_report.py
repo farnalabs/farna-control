@@ -14,10 +14,10 @@ one of three grades:
 * :data:`PROVENANCE_DERIVED` — the value is computed from observed rows (the
   terminal classification verdict, the summary counts, the section buckets).
 * :data:`PROVENANCE_SELF_REPORTED` — the value is the agent's own account of
-  what it did. The pull-request and commit links in ``run_classification`` are
-  harvested from the agent's output and are never verified against an SCM of
-  record, so they stay self-reported and :class:`Fact` refuses to surface them
-  as observed.
+  what it did. The pull-request URLs in ``run_classification`` are harvested
+  from the agent's output and are never verified against an SCM of record, so
+  they stay self-reported and :class:`Fact` refuses to surface them as observed.
+  The run record carries no commit reference; that is listed in the gaps.
 
 The report is also honest about what it cannot see: :func:`build_gaps` lists the
 fields that were unobservable in the period and why.
@@ -89,8 +89,8 @@ class Fact:
     ``as_observed`` is the only accessor that returns the raw value, and it
     raises unless the fact is genuinely observed. That is the structural guard
     behind the acceptance rule "a self-reported field cannot render as
-    observed": the PR/commit links are self-reported, so asking this report for
-    their observed value fails loudly instead of mislabelling the agent's claim.
+    observed": the PR links are self-reported, so asking this report for their
+    observed value fails loudly instead of mislabelling the agent's claim.
     """
 
     value: Any
@@ -208,12 +208,11 @@ def _delivery_fact(run: Any) -> dict[str, Any]:
     return make_fact(
         {
             "pr_urls": list(record.get("delivered_pr_urls") or []),
-            "commit_refs": list(record.get("delivered_commit_refs") or []),
             "delivery_confidence": record.get("delivery_confidence"),
             "pr_url_provenance": dict(record.get("pr_url_provenance") or {}),
         },
         PROVENANCE_SELF_REPORTED,
-        "runs.run_classification (agent output, unverified against an SCM)",
+        "runs.run_classification.delivered_pr_urls (agent output, unverified against an SCM)",
     )
 
 
@@ -329,12 +328,12 @@ def build_gaps(
                 "provenance_grade_of_gap": PROVENANCE_OBSERVED,
             }
         )
-    with_pr_claims = [str(item.run_id) for item in runs if (_classification(item.run).get("delivered_pr_urls") or _classification(item.run).get("delivered_commit_refs"))]
+    with_pr_claims = [str(item.run_id) for item in runs if _classification(item.run).get("delivered_pr_urls")]
     if with_pr_claims:
         gaps.append(
             {
-                "field": "delivery.pr_urls / delivery.commit_refs",
-                "reason": "agent-reported and never verified against an SCM of record; graded self-reported",
+                "field": "delivery.pr_urls",
+                "reason": "agent-reported pull-request URLs, never verified against an SCM of record; graded self-reported",
                 "run_count": len(with_pr_claims),
                 "run_ids": with_pr_claims[:50],
                 "provenance_grade_of_gap": PROVENANCE_OBSERVED,
@@ -353,7 +352,7 @@ def build_gaps(
     gaps.append(
         {
             "field": "commit_links",
-            "reason": "no platform-side commit-to-run link exists; the row links to its run and surfaces the agent-reported commit refs",
+            "reason": "the run record carries no commit reference and there is no platform-side commit-to-run link; only agent-reported pull-request URLs exist, so the row links to its run",
             "run_count": 0,
             "run_ids": [],
             "provenance_grade_of_gap": PROVENANCE_OBSERVED,
