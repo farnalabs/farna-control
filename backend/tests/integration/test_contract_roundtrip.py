@@ -445,10 +445,9 @@ CONTRACT_SAMPLED_ROUTES: tuple[dict[str, str], ...] = (
     },
     {
         # FAR-2924 added the provenance-graded activity report read. Its handler
-        # returns a free-form dict (no response_model), so the generated type is
-        # a bare ``unknown`` served inline; the deterministic case pins the wire
-        # shape of that free-form object. Its live counterpart is the schedule
-        # POST below, which returns a named response model.
+        # returns ``ActivityReportResponse`` (a named response model), so the
+        # generated type is validated deterministically here. Its live
+        # counterpart is the schedule POST below.
         "path": "/api/v1/activity-reports",
         "method": "get",
         "operation_id": "get_activity_report_api_v1_activity_reports_get",
@@ -1003,12 +1002,24 @@ SAMPLE_PAYLOADS: dict[str, Any] = {
         "enabled_at": "2026-01-02T03:04:05Z",
         "disabled_at": None,
     },
-    # FAR-2924: the activity-report read is a free-form object, so any honest
-    # representative shape satisfies the deterministic ``unknown`` response.
+    # FAR-2924: the activity-report read returns ``ActivityReportResponse``.
+    # Every fact is a ``{value, provenance, source}`` object; the arrays carry
+    # free-form per-run projections.
     "/api/v1/activity-reports": {
+        "report": "activity",
+        "organisation_id": "00000000-0000-0000-0000-0000000000a1",
+        "generated_at": "2026-01-08T00:00:00Z",
         "period": {"start": "2026-01-01T00:00:00Z", "end": "2026-01-08T00:00:00Z"},
-        "summary": {"run_count": 0},
+        "summary": {
+            "total_runs": {"value": 0, "provenance": "derived", "source": "count of retained runs in the period"},
+        },
         "runs": [],
+        "changes": [],
+        "failures": [],
+        "refusals": [],
+        "policy_stops": [],
+        "escalations": [],
+        "approvals": [],
         "gaps": [],
     },
     # FAR-2924: the scheduled export returns the created row's projection.

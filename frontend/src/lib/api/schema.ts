@@ -11665,6 +11665,68 @@ export interface components {
             /** Progress Pct */
             progress_pct: number;
         };
+        /** ActivityReportFactResponse */
+        ActivityReportFactResponse: {
+            /** Value */
+            value: unknown;
+            /** Provenance */
+            provenance: string;
+            /** Source */
+            source: string;
+        };
+        /** ActivityReportPeriodResponse */
+        ActivityReportPeriodResponse: {
+            /** Start */
+            start: string;
+            /** End */
+            end: string;
+        };
+        /** ActivityReportResponse */
+        ActivityReportResponse: {
+            /** Report */
+            report: string;
+            /** Organisation Id */
+            organisation_id: string;
+            /** Generated At */
+            generated_at: string;
+            period: components["schemas"]["ActivityReportPeriodResponse"];
+            /** Summary */
+            summary: {
+                [key: string]: components["schemas"]["ActivityReportFactResponse"];
+            };
+            /** Runs */
+            runs: {
+                [key: string]: unknown;
+            }[];
+            /** Changes */
+            changes: {
+                [key: string]: unknown;
+            }[];
+            /** Failures */
+            failures: {
+                [key: string]: unknown;
+            }[];
+            /** Refusals */
+            refusals: {
+                [key: string]: unknown;
+            }[];
+            /** Policy Stops */
+            policy_stops: {
+                [key: string]: unknown;
+            }[];
+            /** Escalations */
+            escalations: {
+                [key: string]: unknown;
+            }[];
+            /** Approvals */
+            approvals: {
+                [key: string]: unknown;
+            }[];
+            /** Gaps */
+            gaps: {
+                [key: string]: unknown;
+            }[];
+        };
         /** ActivityReportScheduleRequest */
         ActivityReportScheduleRequest: {
             /** Name */
@@ -29703,7 +29765,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": unknown;
+                    "application/json": components["schemas"]["ActivityReportResponse"];
                 };
             };
             /** @description Validation Error */

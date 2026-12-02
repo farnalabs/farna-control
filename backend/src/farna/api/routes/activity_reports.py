@@ -33,6 +33,33 @@ class ActivityReportScheduleRequest(BaseModel):
     recipients: list[str] = Field(min_length=1)
 
 
+class ActivityReportFactResponse(BaseModel):
+    value: Any
+    provenance: str
+    source: str
+
+
+class ActivityReportPeriodResponse(BaseModel):
+    start: str
+    end: str
+
+
+class ActivityReportResponse(BaseModel):
+    report: str
+    organisation_id: str
+    generated_at: str
+    period: ActivityReportPeriodResponse
+    summary: dict[str, ActivityReportFactResponse]
+    runs: list[dict[str, Any]]
+    changes: list[dict[str, Any]]
+    failures: list[dict[str, Any]]
+    refusals: list[dict[str, Any]]
+    policy_stops: list[dict[str, Any]]
+    escalations: list[dict[str, Any]]
+    approvals: list[dict[str, Any]]
+    gaps: list[dict[str, Any]]
+
+
 class ActivityReportScheduleResponse(BaseModel):
     id: str
     name: str
@@ -48,14 +75,14 @@ def _normalise_dt(value: datetime | None) -> datetime | None:
     return value.replace(tzinfo=UTC) if value.tzinfo is None else value.astimezone(UTC)
 
 
-@router.get("")
+@router.get("", response_model=ActivityReportResponse)
 async def get_activity_report(
     date_from: datetime | None = Query(None),
     date_to: datetime | None = Query(None),
     format: str = Query("json", pattern="^(json|csv)$"),
     principal: TenantPrincipal = require_permission("analytics.query"),
     session: AsyncSession = Depends(get_db_session),
-) -> Any:
+) -> dict[str, Any] | Response:
     """Return a provenance-graded activity report for the requested period."""
     now = datetime.now(UTC)
     end = _normalise_dt(date_to) or now
