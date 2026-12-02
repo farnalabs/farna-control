@@ -961,3 +961,11 @@ backend/src/farna/core/library/risk_tiered_review.py	1
 # Prometheus metric named by the FAR-2704 HITL metric test.
 backend/tests/integration/test_contract_roundtrip.py	1
 backend/tests/unit/hitl_manager/test_hitl_manager.py	1
+
+# Retained internal identifiers (not brand copy): the nightly-explorer driver
+# reads the persisted access token from the same ``modulo_access_token``
+# localStorage key the app writes (frontend/src/lib/api/auth.ts TOKEN_KEY), and
+# its proof harness seeds that key plus a ``modulo_session`` stub cookie. Renaming
+# either would break authentication against the real app (FAR-2707).
+scripts/explorer/drive.mjs	1
+scripts/explorer/proof/drive-proof.mjs	3

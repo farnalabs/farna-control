@@ -530,6 +530,16 @@ export async function setupLocalMockApi(page: Page) {
       // pipeline the list read does not return (see MOCK_EVALS_PAGE). Without
       // this the /evals route answered the generic empty page and its
       // node-label join was never exercised.
+      //
+      // The Settings Guardrails page reads its list from the SAME endpoint with
+      // `eval_type=guardrail`. Its table renders each row's `config_json`;
+      // MOCK_EVALS_PAGE items carry no `config_json`, so answering the
+      // guardrails query with them crashes the view. Answer the guardrail
+      // filter with an empty page (the seeded org has none) and every other
+      // eval query with MOCK_EVALS_PAGE.
+      if (new URL(url).searchParams.get('eval_type') === 'guardrail') {
+        return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ items: [], total: 0 }) })
+      }
       return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(MOCK_EVALS_PAGE) })
     }
     if (url.includes('/api/v1/pipelines') && method === 'GET') {
