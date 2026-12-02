@@ -304,6 +304,31 @@
           <p class="text-sm font-medium">{{ selectedInstallableItem.name }}</p>
           <p v-if="selectedInstallableItem.description" class="text-xs text-muted-foreground">{{ selectedInstallableItem.description }}</p>
         </div>
+        <!--
+          FAR-2973: this entry reviews changes at three risk levels, and the
+          shared entry cannot pin a customer's model backend. The operator binds
+          one of their own backends per tier here, so the install lands ready
+          instead of not ready with every tier unbound and no way to fix it.
+        -->
+        <DataCard
+          v-if="selectedDeclaresTierMapping"
+          :title="$t('views.OnboardingWizard.review_tier_mapping')"
+          heading-level="h3"
+        >
+          <p v-if="modelBackendsError" class="text-sm text-destructive" role="alert" aria-live="assertive">
+            {{ modelBackendsError }}
+          </p>
+          <div v-else-if="loadingModelBackends" class="space-y-3 py-2" aria-hidden="true">
+            <SkeletonBlock height-class="h-10 w-full" />
+            <SkeletonBlock height-class="h-10 w-full" />
+            <SkeletonBlock height-class="h-10 w-full" />
+          </div>
+          <TierBackendMappingFields
+            v-else
+            v-model="tierMapping"
+            :backends="modelBackends"
+          />
+        </DataCard>
         <div class="flex items-center gap-2">
           <Button :disabled="!wizardState.pipelineName.trim() || creatingPipeline" data-testid="onboarding-wizard-create-pipeline" @click="createPipeline">
             {{ creatingPipeline ? $t('views.OnboardingWizard.creating') : $t('views.OnboardingWizard.create_pipeline') }}
@@ -324,6 +349,15 @@
               {{ requirement.detail }}
             </li>
           </ul>
+          <p v-if="tierMappingFixTarget" class="mt-2">
+            <router-link
+              :to="tierMappingFixTarget"
+              class="font-medium underline"
+              data-testid="onboarding-wizard-complete-tier-mapping"
+            >
+              {{ $t('views.OnboardingWizard.complete_tier_mapping') }}
+            </router-link>
+          </p>
         </div>
         <div v-if="wizardState.materialisedWarnings.length > 0" class="rounded-lg border border-warning/30 bg-warning/10 p-3 text-sm text-warning-text" aria-live="polite">
           <p class="font-medium">{{ $t('views.CollectionDetail.install_warnings_title') }}</p>
@@ -453,6 +487,15 @@
               {{ requirement.detail }}
             </li>
           </ul>
+          <p v-if="tierMappingFixTarget" class="mt-2">
+            <router-link
+              :to="tierMappingFixTarget"
+              class="font-medium underline"
+              data-testid="onboarding-wizard-done-complete-tier-mapping"
+            >
+              {{ $t('views.OnboardingWizard.complete_tier_mapping') }}
+            </router-link>
+          </p>
         </div>
         <div v-if="wizardState.materialisedWarnings.length > 0" class="rounded-lg border border-warning/30 bg-warning/10 p-3 text-left text-sm text-warning-text" aria-live="polite">
           <p class="font-medium">{{ $t('views.CollectionDetail.install_warnings_title') }}</p>
@@ -551,6 +594,13 @@ import EmptyState from '../components/shared/EmptyState.vue'
 import SkeletonBlock from '../components/shared/SkeletonBlock.vue'
 import ErrorAlert from '../components/shared/ErrorAlert.vue'
 import Notice from '../components/shared/Notice.vue'
+import TierBackendMappingFields from '../components/library/TierBackendMappingFields.vue'
+import {
+  type TierBackendMapping,
+  declaresTierBackendMapping,
+  suggestTierBackendMapping,
+  toMappingPayload,
+} from '../lib/reviewTiers'
 import { formatApiError } from '../lib/api/formatError'
 import { useProductAnalytics } from '../composables/useProductAnalytics'
 import { ANALYTICS_EVENTS } from '../composables/productAnalyticsEvents'
@@ -651,6 +701,7 @@ interface LibraryPrimitive {
   description: string | null
   tags: string[]
   visibility: string
+  content_json?: Record<string, unknown>
 }
 
 // Only these primitive types can be materialised into a pipeline by the
@@ -718,6 +769,71 @@ const selectedInstallableItem = computed(() => {
     ? libraryItems.value.find(i => i.id === wizardState.selectedLibraryItemId)
     : undefined
   return selected && isInstallableItem(selected) ? selected : null
+})
+
+// FAR-2973: the install-time tier → backend mapping. Only an entry whose
+// content declares the mapping step (entry 2, the risk-tiered review) needs
+// one; every other entry installs exactly as before.
+const selectedDeclaresTierMapping = computed(
+  () => declaresTierBackendMapping(selectedInstallableItem.value?.content_json),
+)
+
+// The operator's binding, keyed by review tier. A missing tier is unbound and
+// the readiness report then names it.
+const tierMapping = ref<TierBackendMapping>({})
+
+const modelBackends = ref<Array<{ id: string; name: string; display_name?: string | null }>>([])
+const loadingModelBackends = ref(false)
+const modelBackendsError = ref<string | null>(null)
+
+async function loadModelBackends() {
+  loadingModelBackends.value = true
+  modelBackendsError.value = null
+  try {
+    const { data, error: err } = await api.GET('/api/v1/model-backends', {
+      params: { query: { page_size: 100 } },
+    })
+    if (err) {
+      modelBackendsError.value = `${t('views.OnboardingWizard.failed_to_load_model_backends')}${formatApiError(err)}`
+    } else if (data) {
+      modelBackends.value = data.items.map((backend) => ({
+        id: backend.id,
+        name: backend.name,
+        display_name: backend.display_name,
+      }))
+    }
+  } catch (e: unknown) {
+    modelBackendsError.value = `${t('views.OnboardingWizard.failed_to_load_model_backends')}${formatApiError(e)}`
+  } finally {
+    loadingModelBackends.value = false
+  }
+}
+
+/**
+ * Load the backends the operator can bind, then top up the SUGGESTION: any
+ * tier still unbound takes the first available backend, and every choice the
+ * operator already made is kept. This is a suggestion only, so clearing a tier
+ * on purpose stays cleared until the step is re-entered.
+ */
+async function primeTierMapping() {
+  if (modelBackends.value.length === 0 && !loadingModelBackends.value) {
+    await loadModelBackends()
+  }
+  tierMapping.value = suggestTierBackendMapping(
+    tierMapping.value,
+    modelBackends.value.map((backend) => backend.id),
+  )
+}
+
+// A tier the install leaves unbound is reported by readiness naming that tier;
+// the fix lives on the collection's install list, which is the only place the
+// patch endpoint's action is exposed. Only link there when THIS is the gap.
+const tierMappingFixTarget = computed(() => {
+  const item = selectedInstallableItem.value
+  const readiness = wizardState.materialisedReadiness
+  if (!item || item.primitive_type !== 'library_collection' || !readiness) return null
+  if (!(readiness.unmet ?? []).some((requirement) => requirement.code === 'tier_backend.unmapped')) return null
+  return { name: 'library-collection-detail', params: { id: item.id } }
 })
 
 // A materialised pipeline carries a readiness verdict; the legacy empty-pipeline
@@ -876,11 +992,19 @@ async function createPipeline() {
   try {
     const installable = selectedInstallableItem.value
     if (installable) {
+      // FAR-2973: the mapping travels with the install so the materialised
+      // pipeline is ready. A partial mapping is accepted; a tier left out is
+      // reported by readiness, which names it. Omitted entirely for an entry
+      // that declares no mapping step.
+      const tierBackendMapping = toMappingPayload(tierMapping.value)
       const { data, error: err } = await api.POST('/api/v1/libraries/{primitive_id}/onboarding-pipeline', {
         params: { path: { primitive_id: installable.id } },
         body: {
           name: wizardState.pipelineName.trim(),
           description: wizardState.pipelineDescription.trim() || null,
+          ...(selectedDeclaresTierMapping.value && Object.keys(tierBackendMapping).length > 0
+            ? { tier_backend_mapping: tierBackendMapping }
+            : {}),
         },
       })
       if (err) {
@@ -1069,6 +1193,15 @@ watch(currentStep, (step) => {
     void loadTelemetryStatus()
   }
 })
+
+// FAR-2973: entering the Wire Pipeline step with a mapping-declaring entry
+// loads the operator's backends and primes the suggested binding. Re-runs when
+// the selection changes to (or away from) a mapping-declaring entry.
+watch([currentStep, selectedDeclaresTierMapping], ([step, declares]) => {
+  if (step === 5 && declares) {
+    void primeTierMapping()
+  }
+}, { immediate: true })
 
 onMounted(() => {
   void loadConnectors()

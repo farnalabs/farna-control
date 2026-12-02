@@ -692,7 +692,11 @@ OWNED_PAGES = {
         "frontend/src/components/LockIcon.vue",
     ),
     "/admin/trigger-events": "frontend/src/views/SettingsTriggerEventLogView.vue",
-    "/library/collections/:id": "frontend/src/views/CollectionDetailView.vue",
+    "/library/collections/:id": (
+        "frontend/src/views/CollectionDetailView.vue",
+        # FAR-2973: the same tier -> backend control the install step uses.
+        "frontend/src/components/library/TierBackendMappingFields.vue",
+    ),
     "/library/:id/create-pipeline": "frontend/src/views/LibraryPipelineWizard.vue",
     "/composites/:id/editor": "frontend/src/views/pipeline/CompositeEditorView.vue",
     "/pipelines/:id/editor": (
@@ -876,7 +880,11 @@ OWNED_PAGES = {
         "frontend/src/components/shared/FilterBar.vue",
     ),
     "/notifications": "frontend/src/views/NotificationsPage.vue",
-    "/onboarding": "frontend/src/views/OnboardingWizard.vue",
+    "/onboarding": (
+        "frontend/src/views/OnboardingWizard.vue",
+        # FAR-2973: the install-time tier -> backend mapping step.
+        "frontend/src/components/library/TierBackendMappingFields.vue",
+    ),
     "/pipelines/copy": (
         "frontend/src/views/CopyPipelineWizard.vue",
         "frontend/src/components/shared/FilterBar.vue",

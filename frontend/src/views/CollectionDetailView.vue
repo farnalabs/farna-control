@@ -249,12 +249,88 @@
             <div v-if="install.runnable" class="text-xs text-success-text">
               {{ $t('views.CollectionDetail.runnable') }}
             </div>
-            <div v-else class="text-xs text-muted-foreground">
-              {{ $t('views.CollectionDetail.not_runnable') }}
+            <div v-else class="space-y-2">
+              <p class="text-xs text-muted-foreground">
+                {{ $t('views.CollectionDetail.not_runnable') }}
+              </p>
+              <!--
+                FAR-2973: readiness names every unmet requirement, including one
+                per review tier with no model backend bound, so an operator can
+                see exactly what is missing instead of a generic "not runnable".
+              -->
+              <ul
+                v-if="installUnmet(install).length > 0"
+                class="list-disc space-y-1 pl-5 text-xs text-warning-text"
+                data-testid="collection-install-unmet"
+              >
+                <li v-for="requirement in installUnmet(install)" :key="`${requirement.code}-${requirement.detail}`">
+                  {{ requirement.detail }}
+                </li>
+              </ul>
+              <!-- The fix, in place: complete the mapping without uninstalling. -->
+              <Button
+                v-if="installUnboundTiers(install).length > 0"
+                size="sm"
+                data-testid="collection-complete-tier-mapping"
+                @click="openTierMapping(install)"
+              >
+                {{ $t('views.CollectionDetail.complete_tier_mapping') }}
+              </Button>
             </div>
           </div>
         </DataCard>
       </div>
+
+      <!--
+        FAR-2973: complete an existing install's tier → backend mapping without
+        uninstalling. FormDialog is the shared modal, so focus moves into the
+        dialog on open and returns to the triggering button on close, and Escape
+        closes it (no keyboard trap).
+      -->
+      <Notice
+        v-if="tierMappingSaved"
+        variant="success"
+        live="polite"
+        :icon="false"
+        padding="sm"
+        class="text-sm"
+        data-testid="collection-tier-mapping-saved"
+      >
+        {{ $t('views.CollectionDetail.tier_mapping_saved') }}
+      </Notice>
+      <FormDialog
+        v-model:open="tierMappingOpen"
+        :title="$t('views.CollectionDetail.tier_mapping_title')"
+        :description="$t('views.CollectionDetail.tier_mapping_description')"
+        :confirm-text="$t('views.CollectionDetail.tier_mapping_save')"
+        :confirm-loading-text="$t('views.CollectionDetail.tier_mapping_saving')"
+        :confirm-disabled="tierMappingBackends.length === 0"
+        :loading="tierMappingSaving"
+        cancel-test-id="collection-tier-mapping-cancel"
+        confirm-test-id="collection-tier-mapping-save"
+        width="32rem"
+        @confirm="saveTierMapping"
+      >
+        <ErrorAlert
+          v-if="tierMappingError"
+          class="mb-3"
+          :message="tierMappingError"
+          :retryable="false"
+          role="alert"
+          aria-live="assertive"
+        />
+        <div v-if="tierMappingBackendsLoading" class="space-y-3 py-2" aria-hidden="true">
+          <SkeletonBlock height-class="h-10 w-full" />
+          <SkeletonBlock height-class="h-10 w-full" />
+          <SkeletonBlock height-class="h-10 w-full" />
+        </div>
+        <TierBackendMappingFields
+          v-else
+          v-model="tierMappingDraft"
+          :backends="tierMappingBackends"
+          :disabled="tierMappingSaving"
+        />
+      </FormDialog>
     </div>
   </div>
 </template>
@@ -268,8 +344,33 @@ import PageHeader from '../components/shared/PageHeader.vue'
 import ErrorAlert from '../components/shared/ErrorAlert.vue'
 import Notice from '../components/shared/Notice.vue'
 import DataCard from '../components/ui/DataCard.vue'
+import FormDialog from '../components/shared/FormDialog.vue'
+import SkeletonBlock from '../components/shared/SkeletonBlock.vue'
+import TierBackendMappingFields from '../components/library/TierBackendMappingFields.vue'
+import {
+  type TierBackendMapping,
+  suggestTierBackendMapping,
+  toMappingPayload,
+  unboundReviewTiers,
+} from '../lib/reviewTiers'
 import { api } from '../lib/api/client'
 import { formatApiError } from '../lib/api/formatError'
+
+interface ReadinessRequirement {
+  code: string
+  detail: string
+}
+
+interface InstallReadiness {
+  runnable: boolean
+  unmet: ReadinessRequirement[]
+}
+
+interface ModelBackendOption {
+  id: string
+  name: string
+  display_name?: string | null
+}
 
 interface CollectionPin {
   slug: string
@@ -297,6 +398,7 @@ interface CollectionInstall {
   connector_checklist: ConnectorChecklistEntry[] | null
   installed_entities: Record<string, unknown> | null
   runnable: boolean
+  readiness?: InstallReadiness | null
   update_available?: boolean
   available_version?: string | null
   created_at: string
@@ -326,6 +428,117 @@ const installError = ref<string | null>(null)
 const installWarnings = ref<string[]>([])
 const upgrading = ref<string | null>(null)
 const upgradeError = ref<string | null>(null)
+
+// FAR-2973: complete an existing install's tier → backend mapping in place.
+const tierMappingOpen = ref(false)
+const tierMappingInstallId = ref<string | null>(null)
+const tierMappingDraft = ref<TierBackendMapping>({})
+const tierMappingBackends = ref<ModelBackendOption[]>([])
+const tierMappingBackendsLoading = ref(false)
+const tierMappingSaving = ref(false)
+const tierMappingError = ref<string | null>(null)
+const tierMappingSaved = ref(false)
+
+/**
+ * The mapping an install RECORDED, or null when its entry declared no mapping
+ * step. Mirrors the backend's guard: a missing key means nothing is unbound, so
+ * an ordinary entry never grows a mapping requirement from this view.
+ */
+function installMapping(install: CollectionInstall): TierBackendMapping | null {
+  const raw = install.resolved_manifest?.tier_backend_mapping
+  if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) return null
+  return raw as TierBackendMapping
+}
+
+function installUnmet(install: CollectionInstall): ReadinessRequirement[] {
+  return install.readiness?.unmet ?? []
+}
+
+function installUnboundTiers(install: CollectionInstall): string[] {
+  const mapping = installMapping(install)
+  return mapping === null ? [] : unboundReviewTiers(mapping)
+}
+
+async function loadTierMappingBackends(): Promise<void> {
+  if (tierMappingBackends.value.length > 0 || tierMappingBackendsLoading.value) return
+  tierMappingBackendsLoading.value = true
+  try {
+    const { data, error: err } = await api.GET('/api/v1/model-backends', {
+      params: { query: { page_size: 100 } },
+    })
+    if (err) {
+      tierMappingError.value = formatApiError(err)
+      return
+    }
+    tierMappingBackends.value = (data?.items ?? []).map((backend) => ({
+      id: backend.id,
+      name: backend.name,
+      display_name: backend.display_name,
+    }))
+  } catch (e) {
+    tierMappingError.value = formatApiError(e)
+  } finally {
+    tierMappingBackendsLoading.value = false
+  }
+}
+
+/**
+ * Open the editor for one install, seeded from what the install ALREADY binds
+ * so saving never silently changes a tier the operator had chosen. Any tier the
+ * install leaves unbound takes the first backend as a SUGGESTION.
+ */
+async function openTierMapping(install: CollectionInstall): Promise<void> {
+  tierMappingInstallId.value = install.install_id
+  tierMappingDraft.value = { ...(installMapping(install) ?? {}) }
+  tierMappingError.value = null
+  tierMappingSaved.value = false
+  tierMappingOpen.value = true
+  await loadTierMappingBackends()
+  tierMappingDraft.value = suggestTierBackendMapping(
+    tierMappingDraft.value,
+    tierMappingBackends.value.map((backend) => backend.id),
+  )
+}
+
+async function saveTierMapping(): Promise<void> {
+  const installId = tierMappingInstallId.value
+  if (!installId || tierMappingSaving.value) return
+  tierMappingSaving.value = true
+  tierMappingError.value = null
+  tierMappingSaved.value = false
+  try {
+    const { data, error: err } = await api.PATCH(
+      '/api/v1/libraries/collections/{primitive_id}/installs/{install_id}/tier-backend-mapping',
+      {
+        params: {
+          path: {
+            primitive_id: String(route.params.id),
+            install_id: installId,
+          },
+        },
+        body: { tier_backend_mapping: toMappingPayload(tierMappingDraft.value) },
+      },
+    )
+    if (err || !data) {
+      tierMappingError.value = err ? formatApiError(err) : t('views.CollectionDetail.tier_mapping_error')
+      return
+    }
+    // The response is the install as it now reads, so the card reflects the new
+    // readiness (and the unbound-tier action disappears) without a refetch.
+    const updated = data as unknown as CollectionInstall
+    const idx = installs.value.findIndex((i) => i.install_id === installId)
+    if (idx >= 0) {
+      installs.value[idx] = updated
+    }
+    tierMappingSaved.value = true
+    tierMappingOpen.value = false
+    tierMappingInstallId.value = null
+  } catch (e) {
+    tierMappingError.value = formatApiError(e)
+  } finally {
+    tierMappingSaving.value = false
+  }
+}
 
 function resolvedManifestWarnings(manifest: ResolvedManifest | null | undefined): string[] {
   const warnings = manifest?.warnings
