@@ -619,10 +619,16 @@ class TestSaqAlerting:
 
 
 class _Session:
-    """Fake async session: __aenter__/begin + execute returning canned rows."""
+    """Fake async session: __aenter__/begin + execute returning canned rows.
+
+    Models the synchronous members ``background_session`` relies on
+    (``in_transaction``/``get_bind``/``info``) so the real RLS grant helpers run
+    against it exactly as they do against an ``AsyncSession``.
+    """
 
     def __init__(self, rows: list[Any] | None = None) -> None:
         self._rows = rows or []
+        self.info: dict[str, Any] = {}
 
     async def __aenter__(self) -> Self:
         return self
@@ -632,6 +638,14 @@ class _Session:
 
     def begin(self) -> Self:
         return self
+
+    def in_transaction(self) -> bool:
+        return True
+
+    def get_bind(self) -> Any:
+        # Non-Postgres dialect: the grant helpers take the generic-backend arm
+        # (``session.info``) and issue no ``set_config`` execute.
+        return SimpleNamespace(dialect=SimpleNamespace(name="sqlite"))
 
     async def execute(self, stmt: object, params: dict[str, Any] | None = None) -> Any:
         result = MagicMock()
