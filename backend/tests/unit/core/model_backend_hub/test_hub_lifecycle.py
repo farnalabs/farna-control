@@ -421,10 +421,8 @@ def test_creds_for_refuses_non_capable_provider_when_air_gap_on(enable_air_gap) 
 
     # The record and its credentials are retained; only the read is refused.
     assert bid in hub.backend_ids
-    # ``creds_for`` is synchronous and is called off-loop exactly as the async
-    # dispatch path does (see ``runner_bindings._resolve_binding_values``).
     with pytest.raises(AirGapModelBackendRefusedError) as exc_info:
-        await asyncio.to_thread(hub.creds_for, bid)
+        hub.creds_for(bid)
 
     assert exc_info.value.backend_id == bid
     assert exc_info.value.provider == "openai"
@@ -438,7 +436,7 @@ def test_creds_for_returns_credentials_when_air_gap_off(disable_air_gap) -> None
     hub.register(bid, StubModelBackend(), provider="openai", backend_name="gpt-4")
     hub._creds[bid] = {"api_key": "sk-cloud"}
 
-    assert await asyncio.to_thread(hub.creds_for, bid) == {"api_key": "sk-cloud"}
+    assert hub.creds_for(bid) == {"api_key": "sk-cloud"}
 
 
 def test_creds_for_returns_credentials_for_capable_provider_when_air_gap_on(enable_air_gap) -> None:
@@ -448,7 +446,7 @@ def test_creds_for_returns_credentials_for_capable_provider_when_air_gap_on(enab
     hub.register(bid, StubModelBackend(), provider="ollama", backend_name="local-llama")
     hub._creds[bid] = {"api_key": ""}
 
-    assert await asyncio.to_thread(hub.creds_for, bid) == {"api_key": ""}
+    assert hub.creds_for(bid) == {"api_key": ""}
 
 
 def test_creds_for_unregistered_backend_returns_none() -> None:
