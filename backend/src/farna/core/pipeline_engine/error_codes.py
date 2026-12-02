@@ -133,6 +133,13 @@ _CODE_SANDBOX_WORKSPACE_INPUTS_DISABLED = "sandbox.workspace_inputs_disabled"
 # raw class name, so without this code the run resolved through
 # ``harness.unknown`` ("Unknown error") with the cause only in the detail.
 _CODE_SANDBOX_DISPATCH_UNBOUND = "sandbox.dispatch_unbound"
+# FAR-2977: air-gap mode refused an E2B sandbox probe (log tail, file
+# read/write/stat/list) for a retained sandbox. A deterministic config/mode
+# refusal raised by node_runner's probe entrypoints as the typed
+# ``AirGapProbeRefusedError``; its raw class name publishes through
+# ``type(exc).__name__``, so this registered code (plus the LEGACY_ALIASES
+# entry below) keeps it out of the ``harness.unknown`` slice.
+_CODE_SANDBOX_PROBE_REFUSED = "sandbox.probe_refused"
 _CODE_CAPACITY_ORG = "capacity.org"
 # FAR-410: a connector write was cancelled mid-send (per-attempt timeout), so
 # the upstream side-effect state is unknowable. This is a DISTINCT terminal
@@ -145,6 +152,22 @@ _CODE_CONNECTOR_UNKNOWN = "connector.side_effect_unknown"
 # failed operation, so this is distinct from ``connector.side_effect_unknown``
 # (a raised/cancelled write whose upstream effect is unknowable).
 _CODE_CONNECTOR_FAILED = "connector.failed"
+# FAR-2978: air-gap mode refuses a RETAINED connector instance whose type is not
+# in the curated in-perimeter set. The refusal is raised at hub resolution
+# (``ConnectorHub.get``) as a typed ``AirGapConnectorRefusedError``. The
+# connector node catches it and builds a clear failed-node envelope, but any
+# path whose generic catch publishes ``type(exc).__name__`` (determination,
+# health sweep, a future caller) must resolve it here instead of
+# ``harness.unknown``. Config fault, like the sibling air-gap substrate
+# refusal: the operator re-creates the connector in-perimeter, so it is terminal
+# and never retried.
+_CODE_CONNECTOR_AIR_GAP_REFUSED = "connector.air_gap_refused"
+# FAR-2978: air-gap mode refuses a RETAINED model backend whose provider is not
+# in the curated in-perimeter set, including a fallback the rotation would
+# otherwise return. Raised at hub resolution as the typed
+# ``AirGapModelBackendRefusedError`` (a ``BackendUnavailableError`` subclass);
+# the class name is what the executor publishes, so it needs this alias.
+_CODE_MODEL_AIR_GAP_REFUSED = "model.air_gap_refused"
 _CODE_SCOPE_VIOLATION = "scope.violation"
 
 
@@ -591,6 +614,17 @@ ERROR_CODE_REGISTRY: dict[str, ErrorCodeSpec] = {
         alert_severity="warning",
         guidance=("Environment profile is not dispatch-relevant (inert provider or missing dispatch binding); re-bind the pipeline to a dispatch-capable profile."),
     ),
+    # FAR-2977: air-gap mode refused an E2B sandbox probe for a retained
+    # sandbox. A deterministic config/mode refusal — the operator either
+    # destroys the retained sandbox or disables air-gap mode — so terminal and
+    # never retried. Config class so analytics sorts it with the other air-gap
+    # boundary refusals rather than as a sandbox-infra failure.
+    _CODE_SANDBOX_PROBE_REFUSED: ErrorCodeSpec(
+        error_class="config",
+        retryable=False,
+        alert_severity="warning",
+        guidance=("Air-gap mode refused an E2B sandbox probe (log tail / file read, write, stat or list) for a retained sandbox: the probe would contact the vendor-hosted E2B API, outside the perimeter. Destroy the retained sandbox, or turn air-gap mode off, to probe it."),
+    ),
     # --- node guard codes ------------------------------------------------
     _CODE_NODE_TIMEOUT: ErrorCodeSpec(
         error_class="node",
@@ -702,6 +736,16 @@ ERROR_CODE_REGISTRY: dict[str, ErrorCodeSpec] = {
         retryable=False,
         alert_severity="critical",
         guidance="Connector reported that its operation failed.",
+    ),
+    # FAR-2978: an instance-level policy refusal, not a connector-reported
+    # operation failure. ``error_class="config"`` (like the air-gap substrate
+    # refusal, ``sandbox.dispatch_unbound``) because the operator must fix the
+    # configuration; terminal, warning-level.
+    _CODE_CONNECTOR_AIR_GAP_REFUSED: ErrorCodeSpec(
+        error_class="config",
+        retryable=False,
+        alert_severity="warning",
+        guidance=("A stored connector instance was refused because air-gap mode is on and its connector type is not in-perimeter. Re-create it with an in-perimeter connector type, or turn air-gap mode off."),
     ),
     "connector.invalid_key": ErrorCodeSpec(
         error_class="connector",
@@ -819,6 +863,18 @@ ERROR_CODE_REGISTRY: dict[str, ErrorCodeSpec] = {
         retryable=False,
         alert_severity="critical",
         guidance=("The model provider refused the request for lack of funds (HTTP 402) — top up the provider account balance, then re-run; retrying cannot succeed."),
+    ),
+    # FAR-2978: an instance-level policy refusal, not a provider-reported model
+    # failure. ``error_class="config"`` (like the air-gap substrate refusal)
+    # because the operator must fix the binding; terminal, warning-level. The
+    # executor's generic catch publishes ``AirGapModelBackendRefusedError``, so
+    # this registry entry plus its LEGACY_ALIASES entry is what keeps a refusal
+    # out of the ``harness.unknown`` "Unknown error" slice.
+    _CODE_MODEL_AIR_GAP_REFUSED: ErrorCodeSpec(
+        error_class="config",
+        retryable=False,
+        alert_severity="warning",
+        guidance=("A stored model backend was refused because air-gap mode is on and its provider is not in-perimeter. Bind the agent to an in-perimeter provider, or turn air-gap mode off."),
     ),
     # --- capacity codes --------------------------------------------------
     _CODE_CAPACITY_ORG: ErrorCodeSpec(
@@ -1087,6 +1143,12 @@ LEGACY_ALIASES: dict[str, str] = {
     # "Unknown error" just as its parent did before FAR-1558. Shares the parent's
     # canonical code so analytics sorts it with the dispatch-time refusal.
     "AirGapSubstrateRefusedError": _CODE_SANDBOX_DISPATCH_UNBOUND,
+    # FAR-2977: the air-gap probe refusal is a ``RuntimeProviderError`` subclass
+    # raised by node_runner's probe entrypoints (log tail, file read/write/stat/
+    # list) when a retained sandbox's E2B route would contact the vendor. Same
+    # class-name publication path; map it to its own registered code so a
+    # surfaced probe refusal is bucketed apart from dispatch refusals.
+    "AirGapProbeRefusedError": _CODE_SANDBOX_PROBE_REFUSED,
     "executor_setup_failed": _CODE_HARNESS_EXECUTOR_FAILED,
     "executor_failed": _CODE_HARNESS_EXECUTOR_FAILED,
     "executor_heartbeat_lost": "harness.executor_heartbeat_lost",
@@ -1116,6 +1178,16 @@ LEGACY_ALIASES: dict[str, str] = {
     "ConnectorNodeFailedError": _CODE_CONNECTOR_UNKNOWN,
     "connector_failed": _CODE_CONNECTOR_FAILED,
     "ConnectorReportedFailure": _CODE_CONNECTOR_FAILED,
+    # FAR-2978: the air-gap connector refusal's exception class name — the
+    # connector node catches it and fails the node with a clear message, but any
+    # generic catch that publishes ``type(exc).__name__`` canonicalizes here
+    # rather than to ``harness.unknown``. Config fault, terminal.
+    "AirGapConnectorRefusedError": _CODE_CONNECTOR_AIR_GAP_REFUSED,
+    # FAR-2978: the air-gap model-backend refusal's exception class name, which
+    # the executor's generic catch publishes as ``runs.error_code`` on the agent
+    # path (the subtype of ``BackendUnavailableError`` escapes the hub). Config
+    # fault, terminal.
+    "AirGapModelBackendRefusedError": _CODE_MODEL_AIR_GAP_REFUSED,
     # Provider (model backend) exception class names published by executor's
     # generic catch (``type(exc).__name__``) on LLM-node failures.
     "RateLimitError": "provider.rate_limited",
