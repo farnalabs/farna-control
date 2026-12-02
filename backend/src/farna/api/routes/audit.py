@@ -517,6 +517,15 @@ async def evidence_pack_endpoint(
     "/verification-key",
     dependencies=[require_permission(_CODE_AUDIT_MANAGE)],
     response_model=EvidenceVerificationKeyResponse,
+    # FAR-2992: an instance with no signing key configured returns 404, not a
+    # 5xx. Declare that status (and its RFC 9457 body) so the OpenAPI document
+    # and the generated frontend type state the same contract the handler does.
+    responses={
+        404: {
+            "description": "This instance has no evidence signing key configured, so it publishes no verification key.",
+            "content": {"application/json": {"schema": {"$ref": "#/components/schemas/ProblemDetail"}}},
+        },
+    },
 )
 async def verification_key_endpoint() -> dict[str, object]:
     """Publish the org's Ed25519 evidence verification key (public, not secret).
@@ -527,9 +536,19 @@ async def verification_key_endpoint() -> dict[str, object]:
     try:
         public_key_pem = configured_public_key_pem()
     except EvidenceSigningError as exc:
+        # FAR-2992: "this instance has no signing key configured" is NOT a
+        # database/service outage — it is a stable configuration state, and a
+        # 503 for a well-formed authenticated GET reads as an outage (and is a
+        # release-blocking fuzz finding). The key resource simply does not exist
+        # on an instance that cannot sign evidence, so answer 404 with its own
+        # machine-readable ``code`` — distinguishable from both a caller error
+        # and a missing route, and never a 5xx.
         raise HTTPException(
-            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail=str(exc),
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail={
+                "error": "evidence_signing_not_configured",
+                "detail": (f"This instance does not publish an evidence verification key because no signing key is configured. {exc}"),
+            },
         ) from None
     return {
         "algorithm": "ed25519",

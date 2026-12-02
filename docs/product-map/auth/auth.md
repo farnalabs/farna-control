@@ -26,7 +26,7 @@ bdd:
   - backend/tests/bdd/features/auth/sso_saml.feature
   - backend/tests/bdd/features/auth/sso_team_mapping.feature
 depends-on: []
-status: partial
+status: covered
 ---
 
 # Auth
@@ -46,7 +46,7 @@ clients.
       <!-- behaviour: auth-01 | tests: backend/tests/unit/api/test_auth_routes_coverage.py -->
 - [x] Demo auto-login mints short-lived tokens (2h TTL, 4h hard cap) with no
       refresh token; all failures return 404 to hide the feature
-      <!-- behaviour: auth-02 | tests: none -->
+      <!-- behaviour: auth-02 | tests: backend/tests/unit/auth/test_demo_login_endpoint.py::test_demo_login_success_mints_short_lived_demo_token, backend/tests/unit/auth/test_demo_login_endpoint.py::test_demo_login_sets_session_cookie_with_demo_ttl, backend/tests/unit/auth/test_demo_login_endpoint.py::test_demo_login_kill_switch_answers_plain_404 -->
 - [x] Token rotation validates refresh claims, detects token theft (reused sequence
       numbers blacklist the family), and returns new access+refresh tokens. A stale
       sequence presented within the FAR-819 reuse grace window (inside
@@ -55,7 +55,7 @@ clients.
       (reuse_replay=True for logging). Reuse outside the window, ahead of max, or
       from a blacklisted family blacklists the family as theft
       (`backend/src/farna/db/crud/token_family.py`)
-      <!-- behaviour: auth-03 | tests: none -->
+      <!-- behaviour: auth-03 | tests: backend/tests/unit/api/test_auth_routes_coverage.py::test_refresh_claim_shape_401s, backend/tests/unit/api/test_auth_routes_coverage.py::test_refresh_theft_detected_returns_401, backend/tests/unit/api/test_auth_routes_coverage.py::test_refresh_happy_path_rotates_tokens, backend/tests/unit/api/test_auth_routes_coverage.py::test_refresh_reuse_within_window_mints_tokens -->
 - [x] Cross-tab refresh serialization: the refresh token rides the httpOnly
       `modulo_refresh` cookie (FAR-1197 - no longer persisted in localStorage),
       which the browser shares across tabs, so a rotation by one tab is
@@ -65,7 +65,7 @@ clients.
       single-flight promise, falling back to a direct refresh when Web Locks are
       unavailable (older browsers, test environments)
       (`frontend/src/lib/api/auth.ts`)
-      <!-- behaviour: auth-04 | tests: none -->
+      <!-- behaviour: auth-04 | tests: frontend/src/__tests__/auth-web-locks.spec.ts::acquires the exclusive modulo-auth-refresh lock and releases it when the refresh settles, frontend/src/__tests__/auth-web-locks.spec.ts::re-acquires the lock on a later refresh after releasing it, frontend/src/__tests__/auth-web-locks.spec.ts::sends no request and returns unavailable when the bounded lock wait times out, frontend/src/__tests__/auth-cross-tab.spec.ts::opens a BroadcastChannel and posts a refresh hint after a successful refresh, frontend/src/__tests__/auth-cross-tab.spec.ts::sends no JSON body — the token rides the httpOnly cookie automatically, frontend/src/__tests__/api-auth.spec.ts::deduplicates concurrent refresh attempts into a single request -->
 - [x] Reuse-interval refresh (client view): a within-window stale refresh token
       is accepted by the server, so the frontend does not retry or re-mint –
       `attemptTokenRefresh` POSTs once and consumes the returned pair; outside
@@ -74,20 +74,20 @@ clients.
       blacklisted on a within-window reuse
       (`backend/src/farna/db/crud/token_family.py`,
       `backend/src/farna/api/routes/auth.py`)
-      <!-- behaviour: auth-05 | tests: none -->
+      <!-- behaviour: auth-05 | tests: frontend/src/__tests__/api-auth.spec.ts::POSTs bodyless and sends the CSRF double-submit header from the cookie, frontend/src/__tests__/api-auth.spec.ts::returns false and keeps the access token when the refresh endpoint is non-ok, backend/tests/unit/api/test_auth_routes_coverage.py::test_refresh_reuse_within_window_mints_tokens -->
 - [x] Logout blacklists the token family so all tokens from that session are
       invalidated
-      <!-- behaviour: auth-06 | tests: none -->
+      <!-- behaviour: auth-06 | tests: backend/tests/unit/api/test_auth_routes_coverage.py::test_logout_happy_path_blacklists_family -->
 - [x] `/me` returns the authenticated user's profile with `must_change_password`
       flag for forced password change on first login
-      <!-- behaviour: auth-07 | tests: none -->
+      <!-- behaviour: auth-07 | tests: backend/tests/unit/auth/test_login_endpoint.py::test_me_reports_must_change_password, backend/tests/unit/api/test_auth_routes_coverage.py::test_me_happy_path_returns_live_role -->
 - [x] Invitation enrollment handles four account-resolution branches: new account,
       SSO rejection (409), local account without password adopts password, local
       account with password reports existing_account=true
-      <!-- behaviour: auth-08 | tests: none -->
+      <!-- behaviour: auth-08 | tests: backend/tests/unit/api/test_auth_routes_coverage.py::test_accept_invite_new_account_creates_membership, backend/tests/unit/api/test_auth_routes_coverage.py::test_accept_invite_non_local_account_returns_409, backend/tests/unit/api/test_auth_routes_coverage.py::test_accept_invite_passwordless_account_adopts_password, backend/tests/unit/api/test_auth_routes_coverage.py::test_accept_invite_existing_local_account_keeps_password -->
 - [x] Password change clears `must_change_password`, invalidates refresh-token
       families, and records an audit event
-      <!-- behaviour: auth-09 | tests: none -->
+      <!-- behaviour: auth-09 | tests: backend/tests/bdd/features/auth/change_password.feature -->
 - [x] The forced (admin-reset) change flow is BDD-covered: the same
       `PUT /api/v1/me/password` clears the `must_change_password` admin-reset
       flag in the same transaction as the hash swap, so App.vue's forced
@@ -95,7 +95,7 @@ clients.
       "Forced password change clears the admin-reset flag" scenario)
       <!-- behaviour: auth-10 | tests: backend/tests/bdd/features/auth/change_password.feature -->
 - [x] OAuth consent screen authorizes third-party MCP applications via PKCE flow
-      <!-- behaviour: auth-11 | tests: none -->
+      <!-- behaviour: auth-11 | tests: backend/tests/unit/api/test_mcp_oauth_bdd.py::test_authorize_redirects_to_spa_consent_route, backend/tests/unit/api/test_mcp_oauth_bdd.py::test_authorize_rejects_plain_pkce_method, frontend/src/__tests__/OAuthConsentView.spec.ts::excludes a toggled-off scope from the approve payload, frontend/src/__tests__/OAuthConsentView.spec.ts::shows the success state and redirects to the client on approve -->
 - [x] All auth endpoints are org-RLS scoped; tenant isolation prevents cross-org
       pipeline access (`backend/tests/bdd/features/auth/tenant_isolation.feature`)
       <!-- behaviour: auth-12 | tests: backend/tests/bdd/features/auth/tenant_isolation.feature -->
@@ -113,9 +113,25 @@ clients.
       (`backend/src/farna/auth/dependencies.py` `_verify_identity` /
       `get_current_tenant_user`, `backend/src/farna/api/routes/auth.py`
       `_advance_refresh_sequence`, `backend/src/farna/db/crud/org_membership.py`)
-      <!-- behaviour: auth-14 | tests: none -->
+      <!-- behaviour: auth-14 | tests: backend/tests/bdd/features/personas/marcus-ciso.feature, backend/tests/unit/api/test_auth_routes_coverage.py::test_refresh_inactive_account_returns_401, backend/tests/unit/api/test_auth_routes_coverage.py::test_refresh_missing_membership_returns_401, backend/tests/unit/api/test_auth_routes_coverage.py::test_ws_token_removed_member_denied -->
 
 ## QA History
+- 2026-12-02: **Improve Architecture product-map walk**: bound the ten ticked
+  auth behaviours that carried `tests: none` to the proving tests that already
+  exercise them - demo auto-login's short TTL / no-refresh-token / stealth-404
+  contract (`auth-02`, `test_demo_login_endpoint.py`), refresh claim validation,
+  theft detection and rotation (`auth-03`, `test_auth_routes_coverage.py`),
+  cross-tab cookie transport and single-flight refresh (`auth-04`,
+  `auth-cross-tab.spec.ts` / `api-auth.spec.ts`), the within-window reuse
+  contract from both server and client (`auth-05`), logout family blacklisting
+  (`auth-06`), `/me` `must_change_password` and live role (`auth-07`), all four
+  invitation enrollment branches (`auth-08`), the password-change session /
+  audit / admin-reset clearing scenarios (`auth-09`,
+  `change_password.feature`), the OAuth PKCE authorize/consent flow (`auth-11`,
+  `test_mcp_oauth_bdd.py` / `OAuthConsentView.spec.ts`), and immediate access
+  revocation (`auth-14`, the real-seam offboarding persona journey plus the
+  refresh/ws-token rejection tests). No product behaviour changed; the
+  shrink-only baseline and generated unbound report were regenerated.
 - 2026-10-02: **Improve Architecture product-map walk**: closed
   the `personas/marcus-ciso.feature` "Marcus confirms offboarding immediately
   revokes access" persona-journey gap (pinned `@awaiting-implementation` since

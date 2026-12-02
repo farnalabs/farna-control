@@ -32,6 +32,24 @@ _R = TypeVar("_R")
 # and invite a client retry storm against the very lock that is busy.
 _MSG_LOCK_TIMEOUT = "Timed out waiting for a lock on this resource; another change is in progress. Re-issue the request once the other change completes."
 
+# A Postgres DATA EXCEPTION (SQLSTATE class 22) is a VALUE the database could not
+# accept or represent — for example a bind parameter outside the column's numeric
+# domain (``22000``: "value out of int32 range"), a malformed timestamp (``22007``)
+# or a bad textual representation (``22P02``). It is NOT a transient outage: the
+# identical request fails identically until the VALUE changes, so telling the
+# caller to "retry" is wrong. It is also not a constraint conflict (a genuine
+# integrity violation is SQLSTATE class 23 and keeps its 409 arm).
+#
+# FAR-2992: this class used to fall through to the generic ``SQLAlchemyError`` ->
+# 503 arm, so ``GET /pipelines/{id}/snapshots/by-version/316136245612711232``
+# answered "Database temporarily unavailable." for a number that simply does not
+# fit the int32 column. Mapping it here distinguishes a value/type defect (500,
+# server-side) from a database outage (503) — and because it is still a 5xx it
+# stays a fuzz finding, so an endpoint that lets an unrepresentable value reach
+# the database is still surfaced rather than whitewashed into a caller 4xx.
+MSG_DATA_EXCEPTION = "Internal server error: a value could not be stored because it is outside the database column's range or type. This is a data/input defect, not a database outage; retrying the identical request will not help."
+_DATA_EXCEPTION_SQLSTATE_CLASS = "22"
+
 # ``InvalidRequestError`` is a SQLAlchemy SESSION-CONTRACT violation (e.g. a
 # query issued on an ``autobegin=False`` session before ``session.begin()``) —
 # a local programming error, never a database outage. The detail must say
@@ -130,17 +148,41 @@ def _handle_invalid_request(_exc: InvalidRequestError, log_prefix: str) -> NoRet
     ) from None
 
 
-def _handle_sqlalchemy_error(exc: SQLAlchemyError, log_prefix: str) -> NoReturn:
-    """Map a generic database error to 503, except a bounded lock timeout (409).
+def _handle_data_exception(exc: SQLAlchemyError, log_prefix: str) -> NoReturn:
+    """Map a SQLSTATE class-22 data exception to 500 (a value/type defect).
 
-    SQLSTATE 55P03 (``lock_not_available`` - a bounded ``lock_timeout``
+    Not an outage (retrying the identical request cannot help) and not a
+    constraint conflict, so neither the 503 nor the 409 arm is honest. It stays
+    a 5xx on purpose: an endpoint that lets an unrepresentable value reach the
+    database is a defect the fuzz policy must keep seeing, and the correct
+    long-term fix is boundary validation that answers a typed 4xx naming the
+    field (as the FAR-2992 snapshot-version route now does). Unlike the outage
+    arm this does NOT call ``log_service_unavailable`` — nothing is unavailable.
+    """
+    state = sqlstate_of(exc)
+    _log.exception("%s.data_exception sqlstate=%s", log_prefix, state)
+    raise HTTPException(
+        status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+        detail=MSG_DATA_EXCEPTION,
+    ) from None
+
+
+def _handle_sqlalchemy_error(exc: SQLAlchemyError, log_prefix: str) -> NoReturn:
+    """Map a generic database error to 503, except a data defect or lock timeout.
+
+    SQLSTATE class 22 (a data exception — see ``MSG_DATA_EXCEPTION``) is a
+    value/type defect rather than an outage, so it answers 500 before anything
+    else. SQLSTATE 55P03 (``lock_not_available`` - a bounded ``lock_timeout``
     expiring) is a busy-row conflict rather than an outage: the engine is
     healthy and re-issuing may succeed, so it answers 409 (see
     ``_MSG_LOCK_TIMEOUT``) instead of the generic 503 the rest of this arm
-    returns. Only the status for that one SQLSTATE differs; the class ordering
-    above is unchanged.
+    returns. Only the status for those two SQLSTATE classes differs; the class
+    ordering above is unchanged.
     """
-    if sqlstate_of(exc) == LOCK_NOT_AVAILABLE_SQLSTATE:
+    state = sqlstate_of(exc)
+    if state is not None and state.startswith(_DATA_EXCEPTION_SQLSTATE_CLASS):
+        _handle_data_exception(exc, log_prefix)
+    if state == LOCK_NOT_AVAILABLE_SQLSTATE:
         _log.warning("%s.lock_timeout", log_prefix)
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,

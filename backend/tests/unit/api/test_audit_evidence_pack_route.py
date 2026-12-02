@@ -184,7 +184,7 @@ class TestVerificationKeyRoute:
         assert payload["public_key_pem"] == public_pem
         assert isinstance(payload["key_id"], str)
 
-    async def test_unconfigured_key_maps_to_503(self) -> None:
+    async def test_unconfigured_key_is_a_typed_not_found(self) -> None:
         def _raise() -> str:
             raise EvidenceSigningError("No evidence signing key configured — set FARNA_CONTROL_EVIDENCE_SIGNING_KEY.")
 
@@ -193,4 +193,7 @@ class TestVerificationKeyRoute:
             pytest.raises(HTTPException) as exc_info,
         ):
             await route.verification_key_endpoint()
-        assert exc_info.value.status_code == 503
+
+        assert exc_info.value.status_code == 404
+        assert exc_info.value.detail["error"] == "evidence_signing_not_configured"
+        assert "signing key is configured" in exc_info.value.detail["detail"]
