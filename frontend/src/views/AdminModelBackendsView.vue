@@ -92,7 +92,8 @@
             </div>
             <p class="mt-1 text-xs text-muted-foreground">{{ selectedPreset.description }}</p>
             <a
-              :href="selectedPreset.api_key_docs_url"
+              v-if="safePresetDocsUrl"
+              :href="safePresetDocsUrl"
               target="_blank"
               rel="noopener noreferrer"
               class="mt-2 inline-flex items-center gap-1 text-xs text-primary-text hover:underline"
@@ -101,6 +102,9 @@
               {{ $t('views.AdminModelBackendsView.preset_get_api_key') }}
               <span aria-hidden="true">&rarr;</span>
             </a>
+            <span v-else class="mt-2 inline-flex items-center gap-1 text-xs text-muted-foreground">
+              {{ $t('views.AdminModelBackendsView.preset_get_api_key') }}
+            </span>
             <p class="mt-2 text-xs text-muted-foreground">{{ $t('views.AdminModelBackendsView.preset_selected_description') }}</p>
           </div>
           <form @submit.prevent="createBackend">
@@ -551,6 +555,7 @@ import Input from '../components/ui/Input.vue'
 import Checkbox from '../components/ui/Checkbox.vue'
 import Textarea from '../components/ui/Textarea.vue'
 import { formatApiError } from '../lib/api/formatError'
+import { safeExternalUrl } from '../lib/safeUrl'
 import { useProductAnalytics } from '../composables/useProductAnalytics'
 import { ANALYTICS_EVENTS } from '../composables/productAnalyticsEvents'
 import Button from '../components/ui/Button.vue'
@@ -727,6 +732,7 @@ const selectedPreset = computed(() => {
   if (!selectedPresetId.value) return null
   return presets.value.find(p => p.id === selectedPresetId.value) ?? null
 })
+const safePresetDocsUrl = computed(() => safeExternalUrl(selectedPreset.value?.api_key_docs_url))
 
 const nativeBackends = computed(() => (backendsResp.value?.items ?? []).filter(b => (b.tier ?? 'native') !== 'preview' && (b.tier ?? 'native') !== 'in_dev'))
 const previewBackends = computed(() => (backendsResp.value?.items ?? []).filter(b => b.tier === 'preview'))

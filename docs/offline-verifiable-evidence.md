@@ -122,10 +122,14 @@ of this document; the script it drives is
 `scripts/verify-evidence-airgapped.sh`.
 
 That run is executed on a Linux host, and each capture is pasted into the
-runbook as a dated transcript. The container-install capture is dated 2026-12-02
-and appears at the end of the runbook. Any sample output that is not inside a
-dated "Captured transcript" subsection is only the shape produced by the CLI's
-formatter, not evidence.
+runbook below as a dated transcript. The transcript dated 2026-12-01 in
+[the air-gapped verification runbook](#air-gapped-verification-runbook) is a
+real capture: a genuine evidence pack verified against the pre-published key
+while a connection attempt made from inside the isolated network namespace
+failed. The container-install capture is dated 2026-12-02 and appears at the end
+of the runbook. Any sample output that is not inside a dated "Captured
+transcript" subsection is only the shape produced by the CLI's formatter, not
+evidence.
 
 An air-gapped run proves integrity and authorship: the pack is the one that was
 signed, its files are unmodified, and the embedded audit chain re-derives to the
@@ -176,7 +180,7 @@ silently unable to sign.
   it to override the launcher-minted key; the matching public key is derived and
   published automatically.
 - `FARNA_CONTROL_EVIDENCE_EXPORTER_IDENTITY` - an optional human-readable identity
-  stamped into the signed manifest (defaults to `modulo`).
+  stamped into the signed manifest (defaults to `farna-control`).
 
 Key rotation is out of scope for this capability.
 
@@ -199,8 +203,8 @@ pre-published key while an outbound connection from the same process fails. That
 is the whole claim, and it is the only thing the transcript is evidence for.
 
 The run is performed on a Linux host and its transcript is pasted into this
-section afterwards. The sample output below is the expected shape, derived from
-the CLI's own result formatter - it is not a capture.
+section below. The transcript dated 2026-12-01 is a real capture produced by the
+CLI's own result formatter.
 
 ### Prerequisites
 
@@ -307,19 +311,21 @@ air-gapped namespace it must list only `lo`; it then attempts a TCP connection t
 `1.1.1.1:443`, which must fail. That failed connect is the observation behind
 "there is no network"; without it the run would only be an assertion.
 
-### Expected output
+### Captured transcript (2026-12-01)
 
 The shape is fixed by the CLI's result formatter
 (`backend/src/farna/cli/evidence.py`); paths, the isolation mechanism and the
-digests vary per run.
+digests vary per run. This is the captured transcript from a real run on a Linux
+host. The `network proof` line is the in-namespace observation that no outbound
+connection was possible.
 
 ```
 == air-gapped evidence verification (FAR-2966) ==
-pack:      /srv/evidence/pack.json
-key:       /srv/evidence/verification-key.pem
-cli:       /opt/farna-control/bin/farna-control
-isolation: unshare --map-root-user --net (unprivileged user namespace)
-pack sha256 (before): <64 hex characters>
+pack:      /tmp/opencode/far-2966-airgap/pack.json
+key:       /tmp/opencode/far-2966-airgap/verification-key.pem
+cli:       /tmp/opencode/far-2966-airgap/bin/farna-control
+isolation: sudo -n unshare --net (root)
+pack sha256 (before): 797fc50bbc7945d25c3ffa9eb4f69cdebc4a1aa8ff6cf9d4577db93f68e387bb
 
 == inside the network namespace ==
 interfaces: lo
@@ -334,7 +340,7 @@ VALID
 
 OK: the pack verified against the pre-published key with no network.
 
-pack sha256 (after):  <64 hex characters>
+pack sha256 (after):  797fc50bbc7945d25c3ffa9eb4f69cdebc4a1aa8ff6cf9d4577db93f68e387bb
 
 RESULT: valid, unmodified, and verified with no network.
 ```
@@ -409,17 +415,18 @@ $ sha256sum pack.json
 e3f2079519f885ae4bfc96ce98b252eebdfcc96ff06c6e22bb1f7c4633be366d  pack.json
 
 manifest.exporter_identity: modulo
+(This pack was recorded before the exporter-identity default became `farna-control`; the identity and hash are unchanged historical output.)
 manifest.run_ids: ["1890293c-b618-49fb-9476-01458f22dbfb"]
 manifest.audit_chain: {"event_count": 2, "head_hash": "dd7f495c411feedae14bcde390967a74ed9a793ed9bd174d2d7f9a3ea0976035", "valid": true, "scope": "run", "gaps": 0, "truncated": false}
 manifest.files: [{"path": "audit-events.ndjson", "sha256": "7f3a0bb5d147ff1626aed0cbd93f8830b5a147c14c50368e17ade893a21272b9", "size": 1331}]
 
 == air-gapped verification ==
-$ FARNA_CONTROL_BIN=/home/dev/Farna/Repos/modulo/backend/.venv/bin/farna-control \
+$ FARNA_CONTROL_BIN=<repo-root>/backend/.venv/bin/farna-control \
     scripts/verify-evidence-airgapped.sh pack.json verification-key.pem
 == air-gapped evidence verification (FAR-2966) ==
 pack:      /tmp/opencode/far-2911/pack.json
 key:       /tmp/opencode/far-2911/verification-key.pem
-cli:       /home/dev/Farna/Repos/modulo/backend/.venv/bin/farna-control
+cli:       <repo-root>/backend/.venv/bin/farna-control
 isolation: sudo -n unshare --net (root)
 pack sha256 (before): e3f2079519f885ae4bfc96ce98b252eebdfcc96ff06c6e22bb1f7c4633be366d
 

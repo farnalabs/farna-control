@@ -175,6 +175,22 @@ describe('LifecycleMapView handleExternalStageClick', () => {
     expect(openSpy).toHaveBeenCalledWith('https://example.com', '_blank', 'noopener,noreferrer')
     openSpy.mockRestore()
   })
+  it.each([
+    'javascript:alert(1)',
+    'data:text/html,<script>alert(1)</script>',
+    'vbscript:msgbox(1)',
+    ' javascript:alert(1)',
+    ' JaVaScRiPt:alert(1)',
+  ])('does not open an unsafe external_url: %s', async (externalUrl) => {
+    const openSpy = vi.spyOn(window, 'open').mockImplementation(() => null)
+    const wrapper = mountView()
+    await flushPromises()
+    const vm = wrapper.vm as unknown as { handleExternalStageClick: (s: { external_url?: string | null }) => void }
+    vm.handleExternalStageClick({ external_url: externalUrl })
+    expect(openSpy).not.toHaveBeenCalled()
+    openSpy.mockRestore()
+  })
+
   it('does nothing when no external_url', async () => {
     const openSpy = vi.spyOn(window, 'open').mockImplementation(() => null)
     const wrapper = mountView()

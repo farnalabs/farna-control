@@ -1,4 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
+import type { Mock } from 'vitest'
 import { flushPromises, mount } from '@vue/test-utils'
 import { createRouter, createWebHistory } from 'vue-router'
 import { nextTick as vueNextTick } from 'vue'
@@ -886,6 +887,136 @@ describe('CollectionDetailView connector checklist', () => {
     await nextTick()
     await nextTick()
 
-    expect(wrapper.text()).toContain('Not yet runnable')
+    expect(wrapper.text()).toContain('Not ready to run')
+  })
+})
+
+// FAR-2973: an install whose review tiers are not all bound is not ready, the
+// readiness report names each unbound tier, and the fix is applied in place on
+// the install record (no uninstall / reinstall).
+const unmappedInstall = (over: Record<string, unknown> = {}) => ({
+  ...makeInstall(),
+  runnable: false,
+  resolved_manifest: { tier_backend_mapping: { light: 'b1', standard: 'b1' } },
+  readiness: {
+    runnable: false,
+    unmet: [
+      { code: 'tier_backend.unmapped', detail: "Review tier 'deep' has no model backend bound on this install; bind one before running" },
+    ],
+  },
+  ...over,
+})
+
+function mockWithBackends(installItems: unknown[]) {
+  getMock.mockImplementation(async (path: string) => {
+    if (String(path).includes('/installs')) return { items: installItems }
+    if (String(path).includes('/model-backends')) {
+      return {
+        total: 2,
+        items: [
+          { id: 'b1', name: 'backend-one', display_name: 'Backend One' },
+          { id: 'b2', name: 'backend-two', display_name: null },
+        ],
+      }
+    }
+    return makeCollection({ status: 'published' })
+  })
+}
+
+describe('CollectionDetailView - review tier mapping (FAR-2973)', () => {
+  it('names every unmet requirement with the backend, not a generic reason', async () => {
+    mockPublishedCollection([unmappedInstall()])
+    router.push('/library/collections/col-1')
+    await router.isReady()
+    const wrapper = mount(CollectionDetailView, { global: { plugins: [router] } })
+    await nextTick()
+    await nextTick()
+
+    const unmet = wrapper.find('[data-testid="collection-install-unmet"]')
+    expect(unmet.exists()).toBe(true)
+    expect(unmet.text()).toContain("Review tier 'deep' has no model backend bound")
+  })
+
+  it('offers the completion action only when a review tier is unbound', async () => {
+    mockPublishedCollection([
+      unmappedInstall(),
+      // An ordinary entry: no mapping key, so nothing is unbound for it.
+      { ...makeInstall(), install_id: 'install-2', runnable: false, resolved_manifest: { warnings: [] } },
+    ])
+    router.push('/library/collections/col-1')
+    await router.isReady()
+    const wrapper = mount(CollectionDetailView, { global: { plugins: [router] } })
+    await nextTick()
+    await nextTick()
+
+    expect(wrapper.findAll('[data-testid="collection-complete-tier-mapping"]')).toHaveLength(1)
+  })
+
+  it('saves the mapping in place and reflects the new readiness', async () => {
+    mockWithBackends([unmappedInstall()])
+    ;(api.PATCH as Mock).mockResolvedValue({
+      data: {
+        ...makeInstall(),
+        runnable: true,
+        resolved_manifest: { tier_backend_mapping: { light: 'b1', standard: 'b1', deep: 'b1' } },
+        readiness: { runnable: true, unmet: [] },
+      },
+      error: undefined,
+    })
+    router.push('/library/collections/col-1')
+    await router.isReady()
+    const wrapper = mount(CollectionDetailView, {
+      global: { plugins: [router], stubs: { teleport: true } },
+    })
+    await nextTick()
+    await nextTick()
+
+    await wrapper.find('[data-testid="collection-complete-tier-mapping"]').trigger('click')
+    await nextTick()
+    await nextTick()
+
+    // The dialog seeds the tiers the install already binds and suggests the
+    // first backend for the unbound one.
+    expect(wrapper.find('[data-testid="tier-backend-mapping-light"]').exists()).toBe(true)
+
+    await wrapper.find('[data-testid="collection-tier-mapping-save"]').trigger('click')
+    await nextTick()
+    await flushPromises()
+
+    expect(api.PATCH).toHaveBeenCalledWith(
+      '/api/v1/libraries/collections/{primitive_id}/installs/{install_id}/tier-backend-mapping',
+      {
+        params: { path: { primitive_id: 'col-1', install_id: 'install-1' } },
+        body: { tier_backend_mapping: { light: 'b1', standard: 'b1', deep: 'b1' } },
+      },
+    )
+    // The card now reads the install the PATCH returned.
+    expect(wrapper.text()).toContain('Ready to run')
+    expect(wrapper.find('[data-testid="collection-tier-mapping-saved"]').exists()).toBe(true)
+  })
+
+  it('surfaces a refused mapping and keeps the editor open', async () => {
+    mockWithBackends([unmappedInstall()])
+    ;(api.PATCH as Mock).mockResolvedValue({
+      data: undefined,
+      error: { detail: 'Collection does not declare a review-tier backend mapping' },
+    })
+    router.push('/library/collections/col-1')
+    await router.isReady()
+    const wrapper = mount(CollectionDetailView, {
+      global: { plugins: [router], stubs: { teleport: true } },
+    })
+    await nextTick()
+    await nextTick()
+
+    await wrapper.find('[data-testid="collection-complete-tier-mapping"]').trigger('click')
+    await nextTick()
+    await nextTick()
+    await wrapper.find('[data-testid="collection-tier-mapping-save"]').trigger('click')
+    await nextTick()
+    await flushPromises()
+
+    expect(wrapper.text()).toContain('does not declare a review-tier backend mapping')
+    expect(wrapper.find('[data-testid="collection-tier-mapping-saved"]').exists()).toBe(false)
   })
 })

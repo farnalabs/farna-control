@@ -12,8 +12,9 @@ const i18n = createI18n({
         LibraryView: {
           modulo_badge: 'modulo',
           preview_badge: 'preview',
-          collection_badge: 'Collection',
-          create_pipeline: 'Create Pipeline',
+           collection_badge: 'Collection',
+           no_quality_eval_badge: 'Check, not gate',
+           create_pipeline: 'Create Pipeline',
           view_details: 'View Details',
           auto_update: 'Auto update',
           copy_to_adapt: 'Copy to Adapt',
@@ -92,6 +93,62 @@ describe('LibraryPrimitiveCard', () => {
     const wrapper = mountCard({ badge: 'collection' })
     expect(wrapper.find('[data-testid="library-collection-badge"]').exists()).toBe(true)
     expect(wrapper.text()).toContain('Collection')
+  })
+
+  it('renders the check-not-gate posture label on a collection card even when tags are hidden (FAR-2972)', () => {
+    const wrapper = mountCard({
+      badge: 'collection',
+      showTags: false,
+      prim: {
+        id: 'collection-1',
+        source: 'farna_control',
+        primitive_type: 'library_collection',
+        name: 'Risky Release',
+        description: null,
+        tags: ['no-quality-eval', 'release'],
+        forked_from: null,
+        auto_update: false,
+      },
+    })
+    const label = wrapper.find('[data-testid="library-collection-posture-label"]')
+    expect(label.exists()).toBe(true)
+    expect(label.text()).toBe('Check, not gate')
+  })
+
+  it('does not render the posture label on a collection without the no-quality-eval tag (FAR-2972)', () => {
+    const wrapper = mountCard({
+      badge: 'collection',
+      showTags: false,
+      prim: {
+        id: 'collection-2',
+        source: 'local',
+        primitive_type: 'library_collection',
+        name: 'User Collection',
+        description: null,
+        tags: ['release'],
+        forked_from: null,
+        auto_update: false,
+      },
+    })
+    expect(wrapper.find('[data-testid="library-collection-posture-label"]').exists()).toBe(false)
+  })
+
+  it('keeps the posture label visible when more than three tags are present (FAR-2972)', () => {
+    const wrapper = mountCard({
+      badge: 'collection',
+      showTags: false,
+      prim: {
+        id: 'collection-3',
+        source: 'farna_control',
+        primitive_type: 'library_collection',
+        name: 'Many Tags',
+        description: null,
+        tags: ['no-quality-eval', 'a', 'b', 'c', 'd'],
+        forked_from: null,
+        auto_update: false,
+      },
+    })
+    expect(wrapper.find('[data-testid="library-collection-posture-label"]').exists()).toBe(true)
   })
 
   it('renders tags and hides them when disabled', async () => {

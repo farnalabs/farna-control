@@ -188,7 +188,7 @@ export const NAME_SOURCES = Object.freeze(['aria_label', 'inner_text', 'title', 
 const QUERY_SECRET = /([?&](?:token|access_token|refresh_token|id_token|api_key|apikey|key|secret|password|passwd|code|session|sessionid|jwt|signature|sig)=)[^&#\s"']+/gi
 const QUERY_PAIR = /([?&])([A-Za-z0-9_.-]{1,60})=([^&#\s"']*)/g
 const JSON_PAIR = /"([A-Za-z0-9_.-]{1,80})"\s*:\s*("(?:[^"\\]|\\.)*"|[^,}\]]+)/g
-const ASSIGN_SECRET = /\b([A-Za-z_][A-Za-z0-9_.-]{0,60})\s*[:=]\s*(["']?)[^\s&,;}\]]+/gi
+const ASSIGN_SECRET = /\b([a-z_][a-z0-9_.-]{0,60})\s*[:=]\s*(["']?)[^\s&,;}\]]+/gi
 const SECRET_KEYS = new Set([
   'token',
   'tokens',
@@ -216,7 +216,7 @@ const SECRET_SUFFIXES = /(token|secret|password|passwd|credential|session|jwt|si
 const AUTH_HEADER = /\b(authorization|proxy-authorization|x-api-key|x-auth-token)\s*:\s*[^\r\n]+/gi
 const COOKIE_HEADER = /\b(set-cookie|cookie)\s*:\s*[^\r\n]+/gi
 const USERINFO = /\b(https?:\/\/)[^/\s:@]+:[^/\s@]+@/gi
-const BEARER = /\bBearer\s+[A-Za-z0-9._~+/=-]+/gi
+const BEARER = /\bBearer\s+[a-z0-9._~+/=-]+/gi
 const JWT = /\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b/g
 const PATH_TOKEN = /(\/(?:reset|invite|verify|accept)\/)[^/?#\s"']+/gi
 
@@ -362,7 +362,7 @@ function validateAllowedGetPaths(value) {
 function validateAllowedWritePaths(value) {
   if (value === undefined) return
   if (!Array.isArray(value)) {
-    throw new Error('config.guard.allowed_write_paths must be an array of "<METHOD> <path>" entries')
+    throw new TypeError('config.guard.allowed_write_paths must be an array of "<METHOD> <path>" entries')
   }
   for (const entry of value) {
     if (parseAllowedWritePath(entry) === null) {
@@ -430,16 +430,32 @@ export function checkRoutes(routes) {
   return safetyCli(['--check-routes'], { routes }).violations || []
 }
 
+/**
+ * Strip every trailing run of ``char`` in one pass, without a regex.
+ *
+ * ``/x+$/`` backtracks one character at a time when the run does not reach the
+ * end of the string, which is super-linear on a long run (S8786). Walking back
+ * from the end is the same transform with no backtracking at all.
+ */
+function stripTrailingRuns(value, char) {
+  const text = String(value)
+  let end = text.length
+  while (end > 0 && text[end - 1] === char) end -= 1
+  return text.slice(0, end)
+}
+
 function slug(value) {
-  return String(value || 'route')
+  const collapsed = String(value || 'route')
     .replace(/^\//, '')
     .replace(/[^a-zA-Z0-9]+/g, '-')
-    .replace(/^-+|-+$/g, '')
-    .slice(0, 60) || 'root'
+  // The collapse above turns every run of non-alphanumerics into ONE '-', so at
+  // most one dash can sit at either edge. Trimming exactly that is identical to
+  // the old /^-+|-+$/g and keeps the backtracking quantifier out (S8786).
+  return collapsed.replace(/^-/, '').replace(/-$/, '').slice(0, 60) || 'root'
 }
 
 function normalisePath(value) {
-  const trimmed = String(value || '/').replace(/\/+$/, '')
+  const trimmed = stripTrailingRuns(value || '/', '/')
   return trimmed === '' ? '/' : trimmed
 }
 
@@ -467,8 +483,7 @@ export function isOnAllowedRoute(path, allowedPaths) {
 }
 
 function stripTrailingSlash(value) {
-  const trimmed = String(value || '/').replace(/\/+$/, '')
-  return trimmed === '' ? '/' : trimmed
+  return normalisePath(value)
 }
 
 /**
@@ -992,7 +1007,7 @@ export function filterIgnoredEvents(events, ignorePatterns) {
     const haystack = eventHaystack(event)
     if (patterns.some((pattern) => haystack.includes(pattern))) return false
     if (matchedStatuses.size > 0) {
-      const mentionsStatus = [...matchedStatuses].some((status) => new RegExp(`\\b${status}\\b`).test(haystack))
+      const mentionsStatus = [...matchedStatuses].some((status) => new RegExp(String.raw`\b${status}\b`).test(haystack))
       if (mentionsStatus && /(failed to load|status of|forbidden|unauthorized|bad request|http error)/.test(haystack)) return false
     }
     if (matchedRequests.size > 0) {
@@ -1064,7 +1079,7 @@ async function takeScreenshot(page, ctx, label) {
 }
 
 async function collectToasts(page, selectors) {
-  const joined = selectors && selectors.length ? selectors.join(',') : DEFAULT_ERROR_SELECTORS.join(',')
+  const joined = selectors?.length ? selectors.join(',') : DEFAULT_ERROR_SELECTORS.join(',')
   try {
     return await page.$$eval(
       joined,
@@ -1091,15 +1106,23 @@ async function detectBlankOrErrorPage(page, config) {
   } catch {
     findings.push({ signature: 'blank_page body_unreadable', network: 'page: body_unreadable' })
   }
-  for (const selector of config.crawl?.error_page_selectors || []) {
-    try {
-      if (await page.locator(selector).first().isVisible({ timeout: 500 })) {
-        findings.push({ signature: `error_page selector=${selector}`, network: `page: error_page_selector=${selector}` })
+  // Each probe is independent of the others, so they run together rather than
+  // one after another; findings are then appended in selector order, exactly as
+  // the sequential walk did. A failed probe means "not present", the normal case.
+  const errorPageSelectors = config.crawl?.error_page_selectors || []
+  const visibleSelectors = await Promise.all(
+    errorPageSelectors.map(async (selector) => {
+      try {
+        return await page.locator(selector).first().isVisible({ timeout: 500 })
+      } catch {
+        return false
       }
-    } catch {
-      // Not present is the normal case.
-    }
-  }
+    }),
+  )
+  errorPageSelectors.forEach((selector, index) => {
+    if (!visibleSelectors[index]) return
+    findings.push({ signature: `error_page selector=${selector}`, network: `page: error_page_selector=${selector}` })
+  })
   return findings
 }
 
@@ -1530,7 +1553,7 @@ async function stampAndClick(page, ctx, match, config) {
   const expectedKey = controlKey(match)
   const stampedKey = await page.evaluate(
     ({ selector, expectedKey: wanted, tokenValue, nameSources }) => {
-      for (const node of document.querySelectorAll('[data-explorer-target]')) node.removeAttribute('data-explorer-target')
+      for (const node of document.querySelectorAll('[data-explorer-target]')) delete node.dataset.explorerTarget
       const readText = (node, childSelector) => {
         const found = childSelector ? node.querySelector(childSelector) : null
         return found ? String(found.textContent || '') : ''
@@ -1564,7 +1587,7 @@ async function stampAndClick(page, ctx, match, config) {
       const nodes = Array.from(document.querySelectorAll(selector)).filter((node) => node.getClientRects().length > 0)
       const node = nodes.find((candidate) => keyOf(candidate) === wanted)
       if (!node) return null
-      node.setAttribute('data-explorer-target', tokenValue)
+      node.dataset.explorerTarget = tokenValue
       return keyOf(node)
     },
     { selector: CONTROL_SELECTOR, expectedKey, tokenValue: token, nameSources: NAME_SOURCES },
@@ -1656,10 +1679,12 @@ async function crawlRoute(page, ctx, config, route, allowedPaths) {  // NOSONAR 
     if (planned.allowed !== true) {
       throw new Error(`safety plan handed the driver a non-allowed control: ${planned.label}`)
     }
-    await page.goto(routeUrl, { waitUntil: 'domcontentloaded' })
-    await page.waitForTimeout(settle)
-    await assertLocation(page, ctx, { expectedPath: route.path, route: route.path, action: 'navigate', selector: route.path })
-    const fresh = await discoverControls(page)
+    // Each control starts from a fresh navigation on the one shared page, in
+    // vetted order, and every later step below reads the state this one produced.
+    await page.goto(routeUrl, { waitUntil: 'domcontentloaded' }) // NOSONAR javascript:S9382 - vetted order, one shared page
+    await page.waitForTimeout(settle) // NOSONAR javascript:S9382 - settle must precede the DOM read
+    await assertLocation(page, ctx, { expectedPath: route.path, route: route.path, action: 'navigate', selector: route.path }) // NOSONAR javascript:S9382 - observes the navigation just completed
+    const fresh = await discoverControls(page) // NOSONAR javascript:S9382 - reads the DOM the previous step loaded
     const match = fresh.find((control) => controlKey(control) === controlKey(planned))
     if (!match) {
       ctx.emit(
@@ -1690,21 +1715,21 @@ async function crawlRoute(page, ctx, config, route, allowedPaths) {  // NOSONAR 
       continue
     }
     // The reload's own errors belong to this step; never clear them silently.
-    for (const finding of await detectBlankOrErrorPage(page, config)) ctx.pending.push(finding)
-    await flushStep(page, ctx, { route: route.path, action: 'navigate', selector: route.path, kind: 'ok' })
+    for (const finding of await detectBlankOrErrorPage(page, config)) ctx.pending.push(finding) // NOSONAR javascript:S9382 - one probe before the flush
+    await flushStep(page, ctx, { route: route.path, action: 'navigate', selector: route.path, kind: 'ok' }) // NOSONAR javascript:S9382 - buffer drains before the click
 
     const selector = planned.label || planned.href || `index=${planned.index}`
     try {
-      const clicked = await stampAndClick(page, ctx, match, config)
+      const clicked = await stampAndClick(page, ctx, match, config) // NOSONAR javascript:S9382 - click mutates the shared page
       if (!clicked) throw new Error('the vetted node disappeared before the click')
       ctx.clicksPerformed += 1
-      await page.waitForTimeout(settle)
+      await page.waitForTimeout(settle) // NOSONAR javascript:S9382 - settle must precede the result read
     } catch (error) {
       ctx.pending.push({ signature: `click_failed: ${error.message}`, network: `click: ${error.message}` })
     }
-    await assertLocation(page, ctx, { expectedPath: route.path, allowedPaths, route: route.path, action: 'click', selector })
-    for (const finding of await detectBlankOrErrorPage(page, config)) ctx.pending.push(finding)
-    await flushStep(page, ctx, {
+    await assertLocation(page, ctx, { expectedPath: route.path, allowedPaths, route: route.path, action: 'click', selector }) // NOSONAR javascript:S9382 - click navigation checked before the next control
+    for (const finding of await detectBlankOrErrorPage(page, config)) ctx.pending.push(finding) // NOSONAR javascript:S9382 - one probe before the flush
+    await flushStep(page, ctx, { // NOSONAR javascript:S9382 - per-control evidence flushes in crawl order
       route: route.path,
       action: 'click',
       selector,
@@ -1886,7 +1911,9 @@ export async function main(argv = process.argv.slice(2)) {  // NOSONAR javascrip
         }),
       )
       for (const route of crawlRoutes) {
-        await crawlRoute(page, ctx, config, route, allowedPaths)
+        // Route crawls share browser/context buffers and emitted evidence;
+        // preserving route order is part of the read-only contract.
+        await crawlRoute(page, ctx, config, route, allowedPaths) // NOSONAR javascript:S9382 - shared crawl state is intentionally sequential
       }
       // Probe an authenticated endpoint AFTER the crawl: a session that died
       // mid-run would otherwise leave every route recorded as ok.
@@ -1933,10 +1960,10 @@ function writeEmpty(path) {
 
 const invokedDirectly = process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)
 if (invokedDirectly) {
-  main()
-    .then((code) => process.exit(code))
-    .catch((error) => {
-      process.stderr.write(`nightly-explorer driver failed: ${error.stack || error.message}\n`)
-      process.exit(2)
-    })
+  try {
+    process.exit(await main())
+  } catch (error) {
+    process.stderr.write(`nightly-explorer driver failed: ${error.stack || error.message}\n`)
+    process.exit(2)
+  }
 }

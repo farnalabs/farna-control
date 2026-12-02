@@ -411,7 +411,7 @@ async def test_helper_masks_credentials_in_the_profile_tail() -> None:
     """The profile-provider arm of the seam masks too (no per-arm gap)."""
     provider = FakeRuntimeProvider(_LEAKY_TAIL.encode())
 
-    tail = await _read_log_tail_via_provider("modulo-ws-1", provider_type="kubernetes", borrowed_provider=provider)
+    tail = await _read_log_tail_via_provider("farna-ws-1", provider_type="kubernetes", borrowed_provider=provider)
 
     assert _TAIL_SENTINEL not in tail
     assert "remote: Permission denied" in tail

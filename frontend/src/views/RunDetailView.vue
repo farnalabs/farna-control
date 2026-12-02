@@ -335,17 +335,7 @@
         >
           {{ copied ? $t('views.RunDetailView.copied') : $t('views.RunDetailView.copy') }}
         </Button>
-        <a
-          v-if="run.trace_url"
-          :href="run.trace_url"
-          target="_blank"
-          rel="noopener noreferrer"
-          data-testid="run-detail-view-trace"
-          class="inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs font-medium text-primary-text hover:bg-primary/10"
-        >
-          <ExternalLink aria-hidden="true" class="h-3.5 w-3.5" />
-          {{ $t('views.RunDetailView.view_trace') }}
-        </a>
+        <RunTraceLink v-if="run.trace_url" :trace-url="run.trace_url" />
       </div>
 
       <DataCard
@@ -1091,6 +1081,7 @@ import HitlReviewCard from '../components/hitl/HitlReviewCard.vue'
 import KnownFixesPanel from '../components/shared/KnownFixesPanel.vue'
 import AnalyzeRunButton from '../components/runs/AnalyzeRunButton.vue'
 import RunPipelineVersionLink from '../components/runs/RunPipelineVersionLink.vue'
+import RunTraceLink from '../components/runs/RunTraceLink.vue'
 import RunAttemptHistory from '../components/runs/RunAttemptHistory.vue'
 import { isAnalyzableFailure, type AnalyzeRunInfo } from '../components/runs/analyzeRun'
 import Dialog from 'primevue/dialog'
@@ -1113,7 +1104,7 @@ import {
   type WorstCase,
 } from '../lib/worstCase'
 import { useOrgCurrency } from '../composables/useOrgCurrency'
-import { Check, X, AlertTriangle, RotateCcw, Download, ChevronRight, CircleStop, Copy, ExternalLink, LoaderCircle } from '@lucide/vue'
+import { Check, X, AlertTriangle, RotateCcw, Download, ChevronRight, CircleStop, Copy, LoaderCircle } from '@lucide/vue'
 
 type RunResponse = components['schemas']['RunResponse'] & {
   created_at?: string | null

@@ -705,7 +705,7 @@ class TestBuildProvisioningScripts:
         minted per script, so a value written into the credential store can
         never contain it.
         """
-        injected = "touch /tmp/modulo-pwned"
+        injected = "touch /tmp/farna-pwned"
         secret = f"ghp_legit\n_CRED_EOF_\n{injected}\n"
         setup, _ = build_provisioning_credential_scripts(cred=_make_cred(secret=secret), host="github.com")
 
@@ -723,7 +723,7 @@ class TestBuildProvisioningScripts:
         assert lines.index(injected) < lines.index(terminator)
         tail = lines[lines.index(terminator) + 1 :]
         assert injected not in tail
-        assert not any("modulo-pwned" in line for line in tail)
+        assert not any("farna-pwned" in line for line in tail)
 
         # The terminator is unguessable to whoever wrote the secret.
         assert terminator not in secret.splitlines()

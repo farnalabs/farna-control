@@ -1021,6 +1021,19 @@ describe('RunDetailView', () => {
     wrapper.unmount()
   })
 
+  it.each([
+    'javascript:alert(1)',
+    'data:text/html,<script>alert(1)</script>',
+    'vbscript:msgbox(1)',
+    ' javascript:alert(1)',
+    ' JaVaScRiPt:alert(1)',
+  ])('renders an unsafe trace_url as plain text: %s', async (traceUrl) => {
+    const wrapper = await mountWithDetail({ ...baseDetail(), trace_id: 'abc123', trace_url: traceUrl })
+    expect(wrapper.find('[data-testid="run-detail-view-trace"]').exists()).toBe(false)
+    expect(wrapper.text()).toContain('View trace')
+    wrapper.unmount()
+  })
+
   it('renders no View trace link when trace_url is absent', async () => {
     const wrapper = await mountWithDetail({ ...baseDetail(), trace_id: 'abc123' })
     expect(wrapper.find('[data-testid="run-detail-view-trace"]').exists()).toBe(false)

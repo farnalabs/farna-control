@@ -564,8 +564,14 @@ docker run -d --rm --name "$NAME" \
   -e POSTGRES_DB=farna_control_test -p 0:5432 postgres:16-alpine
 PORT=$(docker port "$NAME" 5432/tcp | tail -1 | sed 's/.*://')
 
-export DATABASE_URL=postgresql+asyncpg://farna_control_test:farna_control_test@localhost:$PORT/farna_control_test
-uv run --project backend python scripts/verify_backup_restore.py
+# Production-shaped split: DATABASE_URL names the least-privilege application
+# role (the restore posture step resolves the app role from it), while the
+# privileged cluster/database administration connection is passed explicitly.
+# Wiring DATABASE_URL to the bootstrap superuser makes the restore try to
+# demote that superuser, which PostgreSQL refuses.
+export DATABASE_URL=postgresql+asyncpg://farna_control_app:apppass@localhost:$PORT/farna_control_test
+uv run --project backend python scripts/verify_backup_restore.py \
+  --database-url postgresql://farna_control_test:farna_control_test@localhost:$PORT/farna_control_test
 ```
 
 Let Docker assign the host port and give the container a unique name: a fixed
