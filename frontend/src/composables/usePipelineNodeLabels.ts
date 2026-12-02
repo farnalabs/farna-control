@@ -7,7 +7,9 @@ import { api } from '../lib/api/client'
  * An eval row carries a `node_id`, not the node's human label — labels live in
  * each pipeline's graph. This composable joins them for the rows currently on
  * screen with a BOUNDED read: at most one graph request per distinct pipeline
- * represented on the page, cached per pipeline id and reused across re-renders.
+ * represented on the page AND present in the pipeline list the caller loaded,
+ * cached per pipeline id and reused across re-renders. A row bound to a
+ * deleted pipeline is skipped rather than requested: that read could only 404.
  *
  * It never throws to the caller: a failed graph read leaves that pipeline's rows
  * on their short-id fallback (the view adds a title attribute) and the list
@@ -96,9 +98,23 @@ export function usePipelineNodeLabels() {
    *
    * One request per DISTINCT pipeline, no request for a pipeline already cached
    * or already failed, and the cache is pruned only when the set changes.
+   *
+   * `knownPipelineIds` is the pipeline set the caller has actually loaded (the
+   * eval page's pipeline list). An eval row outlives its pipeline - the row
+   * keeps its `pipeline_id` after the pipeline is deleted - so a row bound to
+   * an id the caller did not load is treated as ABSENT: its graph is never
+   * requested (a stale id can only 404, which would be reported as a failure),
+   * it is not cached as failed, and its cells keep the short-id fallback. Omit
+   * the argument to join every id (a caller with no list to check against).
    */
-  async function ensureNodeLabels(pipelineIds: string[]): Promise<void> {
-    const distinct = Array.from(new Set(pipelineIds.filter(id => id !== '')))
+  async function ensureNodeLabels(
+    pipelineIds: string[],
+    knownPipelineIds?: Iterable<string>,
+  ): Promise<void> {
+    const known = knownPipelineIds === undefined ? null : new Set(knownPipelineIds)
+    const distinct = Array.from(
+      new Set(pipelineIds.filter(id => id !== '' && (known === null || known.has(id)))),
+    )
     if (setChanged(distinct)) pruneTo(distinct)
     await Promise.all(distinct.map(loadPipelineLabels))
   }

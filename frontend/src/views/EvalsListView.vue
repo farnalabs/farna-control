@@ -310,7 +310,11 @@ function refreshNodeLabels(): void {
   const pipelineIds = items.value
     .filter(item => typeof item.node_id === 'string' && item.node_id !== '')
     .map(item => item.pipeline_id)
-  void ensureNodeLabels(pipelineIds)
+  // An eval row can outlive its pipeline (the row keeps its pipeline_id after
+  // a delete). A graph read for such an id can only 404, so request graphs only
+  // for pipelines the loaded pipeline list actually returned; a stale row keeps
+  // its short-id fallback.
+  void ensureNodeLabels(pipelineIds, pipelines.value.map(p => p.id))
 }
 
 function evalTypeLabel(evalType: string): string {
@@ -336,6 +340,10 @@ async function loadPipelines(): Promise<void> {
     // swallowed into the outer catch's "network only" assumption.
     if (apiError) throw apiError
     pipelines.value = (data?.items ?? []) as PipelineItem[]
+    // The eval rows may already have landed while this read was in flight;
+    // re-run the join now that the known pipeline set exists, so a slow
+    // pipeline read does not leave every node on its short id.
+    refreshNodeLabels()
   } catch (e) {
     // Best-effort join: the eval list still renders with short pipeline ids,
     // but the failure is logged rather than silently swallowed.
