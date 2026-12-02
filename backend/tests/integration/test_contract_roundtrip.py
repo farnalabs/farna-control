@@ -419,6 +419,23 @@ CONTRACT_SAMPLED_ROUTES: tuple[dict[str, str], ...] = (
         "method": "put",
         "operation_id": "update_policy_gate_api_v1_evals__eval_id__policy_gate_put",
     },
+    {
+        # FAR-2924 added the provenance-graded activity report read. Its handler
+        # returns a free-form dict (no response_model), so the generated type is
+        # a bare ``unknown`` served inline; the deterministic case pins the wire
+        # shape of that free-form object without a per-route fixture.
+        "path": "/api/v1/activity-reports",
+        "method": "get",
+        "operation_id": "get_activity_report_api_v1_activity_reports_get",
+    },
+    {
+        # FAR-2924 added the scheduled activity-report export. A live call would
+        # need a seeded org plus write permission; the response wire shape is
+        # pinned deterministically against ``ActivityReportScheduleResponse``.
+        "path": "/api/v1/activity-reports/schedules",
+        "method": "post",
+        "operation_id": "create_activity_report_schedule_api_v1_activity_reports_schedules_post",
+    },
 )
 
 #: REFUSAL samples: routes that carry NO success JSON body - they always refuse
@@ -949,6 +966,23 @@ SAMPLE_PAYLOADS: dict[str, Any] = {
         "enabled_at": "2026-01-02T03:04:05Z",
         "disabled_at": None,
     },
+    # FAR-2924: the activity-report read is a free-form object, so any honest
+    # representative shape satisfies the deterministic ``unknown`` response.
+    "/api/v1/activity-reports": {
+        "period": {"start": "2026-01-01T00:00:00Z", "end": "2026-01-08T00:00:00Z"},
+        "summary": {"run_count": 0},
+        "runs": [],
+        "gaps": [],
+    },
+    # FAR-2924: the scheduled export returns the created row's projection.
+    "/api/v1/activity-reports/schedules": {
+        "id": "00000000-0000-0000-0000-0000000000d1",
+        "name": "Weekly activity report",
+        "report_type": "activity",
+        "cron_expression": "0 9 * * 1",
+        "next_send_at": "2026-01-05T09:00:00Z",
+        "active": True,
+    },
 }
 
 
@@ -1181,6 +1215,12 @@ def _ts_operation_response_type(text: str, operation_id: str) -> str | None:
     if match:
         return match.group(1)
     if '"application/json": {' in response_window:
+        return INLINE_RESPONSE_TYPE
+    # A handler returning ``Any`` (rather than ``dict[str, Any]``) publishes a
+    # bare ``unknown`` response. Like the inline object above it is a free-form
+    # JSON body with no named schema, so it is validated the same way: as an
+    # inline response whose shape the deterministic check can pin.
+    if re.search(r'"application/json":\s*unknown\b', response_window):
         return INLINE_RESPONSE_TYPE
     return None
 
