@@ -38,6 +38,7 @@ from farna.core.spend_ceiling import ORG_CEILING_EXCEEDED, RUN_CEILING_EXCEEDED
 from farna.db.models.organisation import Organisation
 from farna.db.models.organisation_cost_state import OrganisationCostState
 from farna.db.models.run import Run
+from tests.unit.api.mock_session import configure_rls_preamble
 
 
 @asynccontextmanager
@@ -641,12 +642,16 @@ async def test_non_lock_whole_tx_abort_reduced_escapes_with_bounded_fresh_txn() 
 
     fresh = AsyncMock()
     fresh.begin = MagicMock(return_value=_acm(None))
+    # The reduced escape now acquires ``fresh`` from ``background_session``
+    # (ADR 070 §3), so the REAL grant helpers run on it and need the
+    # AsyncSession preamble plus a dict ``info`` for the transaction markers.
+    configure_rls_preamble(fresh)
+    fresh.info = {}
     escape_factory = MagicMock(return_value=_acm(fresh))
     lock_bound = AsyncMock()
 
     with (
         _cost_state(spend_ceiling_cents=10_000, org_cumulative_spend_cents=500),
-        patch("farna.core.cost_controller.finalize.set_rls_org", new=AsyncMock()),
         patch("farna.core.cost_controller.finalize.set_mutation_row_lock_timeout", new=lock_bound),
         patch("farna.core.cost_controller.finalize.guard_dual_write", new=lambda _s: _acm(None)),
         patch(
