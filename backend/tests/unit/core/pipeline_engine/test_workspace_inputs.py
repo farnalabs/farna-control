@@ -245,6 +245,49 @@ class TestBuildInputCloneScript:
         )
         assert f"checkout {sha}" in script
 
+    @pytest.mark.parametrize(
+        "flag_payload",
+        [
+            "-Bmain",
+            "--orphan=main",
+            "--detach",
+            "--recurse-submodules",
+            "--pathspec-from-file=/home/user/input.json",
+        ],
+    )
+    def test_rejects_a_flag_shaped_resolved_sha(self, flag_payload: str) -> None:
+        """Argument injection: a ``-`` value must never reach git as an OPTION.
+
+        ``shlex.quote`` neutralises shell metacharacters but leaves a
+        ``-``-prefixed word intact, so ``git -C <dest> checkout <value>`` would
+        parse it as a checkout OPTION rather than the pinned commit. The
+        runtime caller (``workspace_input_orchestration``) returns a
+        ``ref.kind == "sha"`` value verbatim when it is not hex-shaped, so a
+        pipeline author's ``workspace_inputs[].ref.value`` reaches this builder
+        unvalidated. The builder is the last gate before argv, so it refuses.
+        """
+        with pytest.raises(ValueError, match="commit SHA"):
+            build_input_clone_script(
+                url="https://example.com/repo.git",
+                dest="/home/user/repo",
+                resolved_sha=flag_payload,
+            )
+
+    def test_rejects_a_short_sha(self) -> None:
+        """An abbreviated SHA is not a pinned commit — the assertion guard needs the full one."""
+        with pytest.raises(ValueError, match="commit SHA"):
+            build_input_clone_script(
+                url="https://example.com/repo.git",
+                dest="/home/user/repo",
+                resolved_sha="abc1234",
+            )
+
+    def test_accepts_a_sha256_length_commit(self) -> None:
+        """SHA-256 repositories resolve to 64-hex commits; they must still build."""
+        sha = "0123456789abcdef" * 4
+        script = build_input_clone_script(url="https://example.com/repo.git", dest="/home/user/repo", resolved_sha=sha)
+        assert f"checkout {sha}" in script
+
 
 # ---------------------------------------------------------------------------
 # Local bare-repo proof test (end-to-end via sh)

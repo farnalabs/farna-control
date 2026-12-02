@@ -128,6 +128,27 @@ describe('layoutNodes', () => {
     expect(nodes.child.position.x).toBe(240)
   })
 
+  it('pushes the intermediate cards below an edge that skips their ranks', () => {
+    const result = layoutNodes(
+      [{ id: 'a' }, { id: 'b' }, { id: 'c' }, { id: 'd' }, { id: 'e' }],
+      [
+        { source: 'a', target: 'b' },
+        { source: 'b', target: 'c' },
+        { source: 'c', target: 'd' },
+        { source: 'd', target: 'e' },
+        { source: 'a', target: 'e' },
+      ],
+    )
+    const nodes = byId(result)
+    // The a -> e edge skips ranks 1-3, so the cards it would cross (b, c, d)
+    // are moved down out of its path; the edge's own endpoints stay put.
+    expect(nodes.a.position.y).toBe(0)
+    expect(nodes.e.position.y).toBe(0)
+    expect(nodes.b.position.y).toBeGreaterThan(0)
+    expect(nodes.c.position.y).toBeGreaterThan(0)
+    expect(nodes.d.position.y).toBeGreaterThan(0)
+  })
+
   it('handles cycles without hanging and keeps the forward chain left to right', () => {
     const result = layoutNodes(
       [{ id: 'a' }, { id: 'b' }, { id: 'c' }],

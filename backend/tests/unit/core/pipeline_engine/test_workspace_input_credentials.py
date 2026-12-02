@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import logging
 import os
+import re
 import shlex
 import shutil
 import subprocess
@@ -693,6 +694,50 @@ class TestBuildProvisioningScripts:
         cred = _make_cred()
         setup, _ = build_provisioning_credential_scripts(cred=cred, host="github.com")
         assert _ADVERSARIAL_SECRET in setup
+
+    def test_secret_cannot_terminate_the_credential_heredoc(self) -> None:
+        """A secret line equal to the heredoc terminator must stay DATA.
+
+        The secret is embedded verbatim as a QUOTED heredoc body, so the only
+        escape is a line matching the terminator exactly — it would end the
+        heredoc early and every remaining line of the credential would run as
+        a shell command during in-sandbox provisioning. The terminator is
+        minted per script, so a value written into the credential store can
+        never contain it.
+        """
+        injected = "touch /tmp/farna-pwned"
+        secret = f"ghp_legit\n_CRED_EOF_\n{injected}\n"
+        setup, _ = build_provisioning_credential_scripts(cred=_make_cred(secret=secret), host="github.com")
+
+        # Structural proof: the declared terminator occurs exactly once in the
+        # script — only the real closing line terminates the heredoc. Pre-fix
+        # the secret's own `_CRED_EOF_` line terminated it early (count == 2).
+        match = re.search(r"<<'([^']+)'\n", setup)
+        assert match is not None
+        terminator = match.group(1)
+        lines = setup.splitlines()
+        assert lines.count(terminator) == 1
+
+        # Behaviour-level proof: the injected line stays INSIDE the credential
+        # body (before the single terminator), so the shell never runs it.
+        assert lines.index(injected) < lines.index(terminator)
+        tail = lines[lines.index(terminator) + 1 :]
+        assert injected not in tail
+        assert not any("farna-pwned" in line for line in tail)
+
+        # The terminator is unguessable to whoever wrote the secret.
+        assert terminator not in secret.splitlines()
+
+    def test_heredoc_terminator_is_minted_per_script(self) -> None:
+        """The terminator is random per build, never a fixed literal to embed."""
+        cred = _make_cred()
+        first, _ = build_provisioning_credential_scripts(cred=cred, host="github.com")
+        second, _ = build_provisioning_credential_scripts(cred=cred, host="github.com")
+        first_terminator = re.search(r"<<'([^']+)'\n", first)
+        second_terminator = re.search(r"<<'([^']+)'\n", second)
+        assert first_terminator is not None
+        assert second_terminator is not None
+        assert first_terminator.group(1) != second_terminator.group(1)
 
     def test_teardown_removes_files(self) -> None:
         _, teardown = build_provisioning_credential_scripts(cred=_make_cred(), host="github.com")

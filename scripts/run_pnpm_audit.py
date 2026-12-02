@@ -107,7 +107,7 @@ def parse_audit_json(stdout: str) -> dict | None:
         return None
     try:
         parsed = json.loads(text)
-    except (json.JSONDecodeError, ValueError):
+    except ValueError:
         parsed = None
     if isinstance(parsed, dict):
         return parsed
@@ -117,7 +117,7 @@ def parse_audit_json(stdout: str) -> dict | None:
         return None
     try:
         spliced = json.loads(text[start : end + 1])
-    except (json.JSONDecodeError, ValueError):
+    except ValueError:
         return None
     return spliced if isinstance(spliced, dict) else None
 

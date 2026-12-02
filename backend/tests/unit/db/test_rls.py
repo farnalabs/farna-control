@@ -9,7 +9,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 from sqlalchemy.exc import UnboundExecutionError
-from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.ext.asyncio import AsyncConnection, AsyncSession
 
 from farna.db.rls import (
     _RLS_CONFIG_NAMES,
@@ -17,6 +17,7 @@ from farna.db.rls import (
     BOOTSTRAP_CONTEXT_GUC,
     _read_guc_org,
     _set_config_statement,
+    _target_is_connection,
     clear_rls_bootstrap_context,
     read_rls_org,
     register_rls_reset_hook,
@@ -54,8 +55,9 @@ class TestSetRlsOrg:
         session.execute.assert_awaited_once()
         call_args = session.execute.await_args
         assert call_args is not None
-        compiled = call_args[0][0].compile()
-        assert "set_config" in str(compiled)
+        # Exact statement, not just a substring: a case change or a bookending
+        # string mutation must be noticed (the org scope SQL is a contract).
+        assert str(call_args[0][0]) == "SELECT set_config('app.organisation_id', :oid, true)"
         assert call_args[0][1]["oid"] == str(_ORG_ID)
 
     async def test_raises_without_active_transaction(self) -> None:
@@ -71,6 +73,86 @@ class TestSetRlsOrg:
         await set_rls_org(session, None)
 
         session.execute.assert_not_called()
+
+
+class _RecordingConnection:
+    """A raw-connection double: async ``execute``, no session transaction guard.
+
+    A real ``AsyncConnection`` exposes ``dialect``/``info`` but NOT a session
+    ``in_transaction`` guard or ``get_bind``, so it must take the connection
+    branch and issue the scope statement directly.
+    """
+
+    def __init__(self) -> None:
+        self.calls: list[tuple[object, dict[str, object] | None]] = []
+
+    async def execute(self, stmt: object, params: dict[str, object] | None = None) -> MagicMock:
+        self.calls.append((stmt, params))
+        return MagicMock()
+
+
+class TestSetRlsOrgOnConnection:
+    """The dispatch/sweep writers hold a raw ``AsyncConnection``, not a session.
+
+    They must get the org-scope statement issued directly — with no
+    active-transaction guard and no ``session.info`` write — so the scope dies
+    at the connection's COMMIT/ROLLBACK exactly as the old inline literal did.
+    """
+
+    async def test_connection_without_transaction_guard_gets_org_scope(self) -> None:
+        conn = _RecordingConnection()
+
+        await set_rls_org(conn, _ORG_ID)
+
+        assert len(conn.calls) == 1
+        stmt, params = conn.calls[0]
+        assert str(stmt) == "SELECT set_config('app.organisation_id', :oid, true)"
+        assert params == {"oid": str(_ORG_ID)}
+
+    async def test_real_async_connection_type_gets_org_scope(self) -> None:
+        conn = MagicMock(spec=AsyncConnection)
+        conn.execute = AsyncMock()
+
+        await set_rls_org(conn, _ORG_ID)
+
+        conn.execute.assert_awaited_once()
+        stmt, params = conn.execute.await_args.args
+        assert str(stmt) == "SELECT set_config('app.organisation_id', :oid, true)"
+        assert params == {"oid": str(_ORG_ID)}
+
+    async def test_bare_asyncmock_connection_gets_org_scope(self) -> None:
+        """A mocked ``engine.connect()`` hands out a bare ``AsyncMock`` whose
+        auto-created ``in_transaction`` is ASYNC. It is a connection, not a
+        session: calling the session guard here would leak an un-awaited
+        coroutine and never issue the scope."""
+        conn = AsyncMock()
+
+        await set_rls_org(conn, _ORG_ID)
+
+        conn.execute.assert_awaited_once()
+        stmt, params = conn.execute.await_args.args
+        assert str(stmt) == "SELECT set_config('app.organisation_id', :oid, true)"
+        assert params == {"oid": str(_ORG_ID)}
+
+    async def test_connection_skips_the_write_for_none_org(self) -> None:
+        conn = MagicMock(spec=AsyncConnection)
+        conn.execute = AsyncMock()
+
+        await set_rls_org(conn, None)
+
+        conn.execute.assert_not_called()
+
+    @pytest.mark.parametrize(
+        ("target", "expected"),
+        [
+            (MagicMock(spec=AsyncConnection), True),
+            (_RecordingConnection(), True),
+            (AsyncMock(), True),
+            (_make_session(), False),
+        ],
+    )
+    def test_connection_shape_is_detected(self, target: Any, expected: bool) -> None:
+        assert _target_is_connection(target) is expected
 
 
 class TestSetRlsUserContext:

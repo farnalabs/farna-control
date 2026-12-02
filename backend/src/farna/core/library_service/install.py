@@ -42,6 +42,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from farna.core.connector_refs import connector_ref_type_id
 from farna.core.library.risk_tiered_review import (
+    INSTALL_CONFIG_KEY,
     TierBackendMapping,
     build_install_tier_backend_mapping,
     entry_declares_tier_backend_mapping,
@@ -58,12 +59,15 @@ from farna.db.models.trigger import Trigger
 from farna.db.rls import set_rls_org
 
 __all__ = [
+    "InstallTierBackendMappingNotFoundError",
     "LibraryItemInstallResult",
+    "TierBackendMappingNotApplicableError",
     "agent_entity_fingerprint",
     "collect_trigger_declarations",
     "compute_entity_fingerprint",
     "install_collection",
     "install_library_item",
+    "set_install_tier_backend_mapping",
     "snapshot_entity_fingerprints",
     "template_declares_triggers",
 ]
@@ -217,6 +221,36 @@ def copy_template_edge_fields(edge: dict[str, Any]) -> dict[str, Any]:
     return {key: copy.deepcopy(value) for key, value in edge.items() if key in TEMPLATE_GRAPH_EDGE_FIELDS}
 
 
+#: Router-rule / HITL-config keys whose value is a node id.
+_ROUTER_REFERENCE_KEYS: tuple[str, ...] = ("target", "target_port")
+_HITL_REFERENCE_KEYS: tuple[str, ...] = ("reject_target", "correction_target")
+
+
+def _remap_reference_keys(config: dict[str, Any], keys: tuple[str, ...], node_id_map: dict[str, str]) -> None:
+    """Remap the node-id references held under *keys* of *config*, in place.
+
+    A value that is not a known template node id is left unchanged.
+    """
+    for key in keys:
+        reference = config.get(key)
+        if isinstance(reference, str) and reference in node_id_map:
+            config[key] = node_id_map[reference]
+
+
+def _remap_router_rule_references(router_config: dict[str, Any], node_id_map: dict[str, str]) -> None:
+    """Remap every Router rule's ``target``/``target_port`` in place.
+
+    A non-list ``rules`` block or a non-dict rule is left untouched rather than
+    guessed at.
+    """
+    rules = router_config.get("rules")
+    if not isinstance(rules, list):
+        return
+    for rule in rules:
+        if isinstance(rule, dict):
+            _remap_reference_keys(rule, _ROUTER_REFERENCE_KEYS, node_id_map)
+
+
 def remap_template_node_references(node: dict[str, Any], node_id_map: dict[str, str]) -> None:
     """Remap node-id references inside a copied node's Router/HITL config.
 
@@ -234,21 +268,10 @@ def remap_template_node_references(node: dict[str, Any], node_id_map: dict[str, 
     """
     router_config = node.get("router_config")
     if isinstance(router_config, dict):
-        rules = router_config.get("rules")
-        if isinstance(rules, list):
-            for rule in rules:
-                if not isinstance(rule, dict):
-                    continue
-                for key in ("target", "target_port"):
-                    reference = rule.get(key)
-                    if isinstance(reference, str) and reference in node_id_map:
-                        rule[key] = node_id_map[reference]
+        _remap_router_rule_references(router_config, node_id_map)
     hitl_config = node.get("hitl_config")
     if isinstance(hitl_config, dict):
-        for key in ("reject_target", "correction_target"):
-            reference = hitl_config.get(key)
-            if isinstance(reference, str) and reference in node_id_map:
-                hitl_config[key] = node_id_map[reference]
+        _remap_reference_keys(hitl_config, _HITL_REFERENCE_KEYS, node_id_map)
 
 
 def template_declares_triggers(content: dict[str, Any]) -> bool:
@@ -868,6 +891,26 @@ def _schema_bundle_entry(pin: LibraryPrimitive) -> dict[str, Any]:
 
 class CollectionInstallError(Exception):
     """Base error for collection install failures."""
+
+
+class InstallTierBackendMappingNotFoundError(LookupError):
+    """The install a tier → backend mapping patch targets does not exist.
+
+    Deliberately its own type rather than a subclass of ``CollectionInstallError``
+    (the install-REFUSAL family, which maps to 400): a patch aimed at an absent,
+    retired, or foreign install is a 404, not a refused install. It is also
+    deliberately distinct from the uninstall/grant modules' same-named
+    ``InstallNotFoundError`` classes, whose handlers live in those flows.
+    """
+
+
+class TierBackendMappingNotApplicableError(ValueError):
+    """The install's entry does not declare a tier → backend mapping step.
+
+    A patch would persist a mapping requirement the entry never declared, which
+    then makes an otherwise-ready install report NOT READY for a reason the
+    operator cannot see. Refused as caller error (400) naming the reason.
+    """
 
 
 class CollectionNotPublishedError(CollectionInstallError):
@@ -2192,6 +2235,50 @@ async def install_collection(
     )
 
 
+async def _resolve_install_primitive(session: AsyncSession, org_id: uuid.UUID, primitive_id: uuid.UUID) -> tuple[LibraryPrimitive, list[LibraryPrimitive]]:
+    """Resolve and validate the primitive, returning the pins used to build it."""
+    primitive = await _resolve_visible_primitive(session, org_id, primitive_id)
+    if primitive is None:
+        raise CollectionInstallError(f"Library primitive {primitive_id} not found")
+    if primitive.primitive_type not in _INSTALLABLE_PRIMITIVE_TYPES:
+        accepted = ", ".join(_INSTALLABLE_PRIMITIVE_TYPES)
+        raise CollectionInstallError(f"Library primitive '{primitive.name}' has type '{primitive.primitive_type}', which cannot be installed as a pipeline. Accepted types: {accepted}")
+    if primitive.primitive_type == "library_collection" and primitive.status != "published":
+        raise CollectionNotPublishedError(f"Collection '{primitive.name}' must be published before installing (current status: {primitive.status})")
+    pins = await _resolve_manifest_pins(session, org_id, primitive) if primitive.primitive_type == "library_collection" else [primitive]
+    return primitive, pins
+
+
+async def _build_install_bundle(
+    session: AsyncSession,
+    org_id: uuid.UUID,
+    primitive: LibraryPrimitive,
+    resolved_pins: list[LibraryPrimitive],
+) -> dict[str, Any]:
+    """Build the install bundle for an installable primitive."""
+    if primitive.primitive_type == "library_collection":
+        bundle = _build_bundle_from_pins(resolved_pins)
+        # The collection's own content may declare triggers in addition to its pins.
+        bundle["triggers"] = [
+            *collect_trigger_declarations(primitive.content_json or {}, owner=primitive.name),
+            *bundle["triggers"],
+        ]
+        return bundle
+    if primitive.primitive_type == "pipeline_template":
+        return _build_bundle_from_pins([primitive])
+    return await _build_bundle_from_legacy_workflow(session, org_id, primitive)
+
+
+async def _check_existing_install(session: AsyncSession, org_id: uuid.UUID, primitive: LibraryPrimitive) -> LibraryItemInstallResult | None:
+    """Return the idempotent result or raise for a different installed version."""
+    existing = await _find_live_install_for_slug(session, org_id, primitive)
+    if existing is None:
+        return None
+    if existing.collection_version == primitive.version:
+        return LibraryItemInstallResult(install=existing, already_installed=True, primitive_type=primitive.primitive_type)
+    raise CollectionInstallError(f"'{primitive.name}' version {existing.collection_version or 'unknown'} is already installed; use the collection upgrade flow to install version {primitive.version}")
+
+
 async def install_library_item(
     session: AsyncSession,
     org_id: uuid.UUID,
@@ -2236,23 +2323,11 @@ async def install_library_item(
     kept, and its readiness report names each unbound tier.
     """
     # Resolve the primitive with the shared resolver: org-scoped DB row first,
-    # then the visible-everywhere built-in registry (ADR 032 §4).
-    primitive = await _resolve_visible_primitive(session, org_id, primitive_id)
-    if primitive is None:
-        raise CollectionInstallError(f"Library primitive {primitive_id} not found")
-    if primitive.primitive_type not in _INSTALLABLE_PRIMITIVE_TYPES:
-        accepted = ", ".join(_INSTALLABLE_PRIMITIVE_TYPES)
-        raise CollectionInstallError(f"Library primitive '{primitive.name}' has type '{primitive.primitive_type}', which cannot be installed as a pipeline. Accepted types: {accepted}")
-    if primitive.primitive_type == "library_collection" and primitive.status != "published":
-        raise CollectionNotPublishedError(f"Collection '{primitive.name}' must be published before installing (current status: {primitive.status})")
-
-    # A collection is judged on its resolved pins (a nested
-    # ``pipeline_template``/``workflow`` pin is where its triggers/agents/schemas
-    # live), so they are resolved here and reused below rather than twice.
-    if primitive.primitive_type == "library_collection":
-        resolved_pins = await _resolve_manifest_pins(session, org_id, primitive)
-    else:
-        resolved_pins = [primitive]
+    # then the visible-everywhere built-in registry (ADR 032 §4). A collection
+    # is judged on its resolved pins (a nested ``pipeline_template``/``workflow``
+    # pin is where its triggers/agents/schemas live), so they are resolved here
+    # and reused below rather than twice.
+    primitive, resolved_pins = await _resolve_install_primitive(session, org_id, primitive_id)
 
     # Key the idempotency/different-version check on the item's slug lineage,
     # not just this version's row id: a distinct version of the same primitive
@@ -2262,20 +2337,11 @@ async def install_library_item(
     # resolving the item's content (which may no longer resolve), and creates
     # nothing. The lineage lookup reads the slug's rows directly, so it does
     # not depend on ``_persist_collection_row`` having run first.
-    existing = await _find_live_install_for_slug(session, org_id, primitive)
-    if existing is not None:
-        if existing.collection_version == primitive.version:
-            return LibraryItemInstallResult(install=existing, already_installed=True, primitive_type=primitive.primitive_type)
-        raise CollectionInstallError(f"'{primitive.name}' version {existing.collection_version or 'unknown'} is already installed; use the collection upgrade flow to install version {primitive.version}")
+    already_installed = await _check_existing_install(session, org_id, primitive)
+    if already_installed is not None:
+        return already_installed
 
-    if primitive.primitive_type == "library_collection":
-        bundle = _build_bundle_from_pins(resolved_pins)
-        # The collection's own content may declare triggers in addition to its pins.
-        bundle["triggers"] = [*collect_trigger_declarations(primitive.content_json or {}, owner=primitive.name), *bundle["triggers"]]
-    elif primitive.primitive_type == "pipeline_template":
-        bundle = _build_bundle_from_pins([primitive])
-    else:
-        bundle = await _build_bundle_from_legacy_workflow(session, org_id, primitive)
+    bundle = await _build_install_bundle(session, org_id, primitive, resolved_pins)
 
     # Validate every declared trigger BEFORE any write: an invalid declaration
     # must refuse before ``_persist_collection_row`` writes the backing row or
@@ -2324,3 +2390,54 @@ async def install_library_item(
         tier_backend_mapping=tier_mapping,
     )
     return LibraryItemInstallResult(install=install, already_installed=False, primitive_type=primitive.primitive_type)
+
+
+async def set_install_tier_backend_mapping(
+    session: AsyncSession,
+    *,
+    org_id: uuid.UUID,
+    install_id: uuid.UUID,
+    collection_id: uuid.UUID,
+    tier_backend_mapping: Mapping[str, Any],
+) -> CollectionInstall:
+    """Replace an EXISTING install's tier → backend mapping (FAR-2973).
+
+    The remedy for an install created before every tier was bound: an operator
+    can complete the mapping on the live install record instead of uninstalling
+    and reinstalling (the install may already own materialised entities, a
+    pipeline and a trigger contract).
+
+    Contract:
+
+    * The mapping REPLACES the stored one — the request is the operator's
+      complete desired binding, so a tier omitted here becomes unbound and the
+      readiness check names it. :func:`build_install_tier_backend_mapping` still
+      refuses an unknown tier or a blank backend id (``TierBackendMappingError``).
+    * Nothing is re-derived from the entry: the value is written onto the
+      install's ``resolved_manifest`` under :data:`INSTALL_CONFIG_KEY`, exactly
+      where :func:`unmapped_review_tiers` reads it, so the readiness verdict
+      flips (or stays not-ready) on the next read.
+    * Only an install whose entry DECLARES the mapping step (or that already
+      carries one) can be patched. Refusing the rest keeps an ordinary entry
+      from acquiring a mapping requirement it never shipped.
+    """
+    install = await session.get(CollectionInstall, install_id)
+    # A soft-deleted (uninstalled) install is retired history: ``session.get``
+    # can resolve it from the session identity map, bypassing the global
+    # ``deleted_at IS NULL`` filter, so the guard is explicit (same rule as the
+    # install-detail route).
+    if install is None or install.deleted_at is not None or install.collection_id != collection_id or install.organisation_id != org_id:
+        raise InstallTierBackendMappingNotFoundError(f"Install {install_id} not found for collection {collection_id}")
+
+    existing_config = dict(install.resolved_manifest or {})
+    primitive = await session.get(LibraryPrimitive, install.collection_id)
+    if not entry_declares_tier_backend_mapping(primitive.content_json if primitive is not None else None) and INSTALL_CONFIG_KEY not in existing_config:
+        raise TierBackendMappingNotApplicableError(f"Collection {collection_id} does not declare a review-tier backend mapping; there is none to complete on install {install_id}")
+
+    frozen = build_install_tier_backend_mapping(tier_backend_mapping)
+    # Reassign rather than mutate: ``resolved_manifest`` is a plain JSONB column
+    # (no MutableDict wrapper), so an in-place update is not change-tracked and
+    # would be silently dropped on commit.
+    install.resolved_manifest = {**existing_config, **frozen.to_install_config()}
+    await session.flush()
+    return install

@@ -10,7 +10,9 @@ Two commands:
   same key published by the admin verification-key endpoint and embedded in
   every exported pack). On a native install the launcher mints this key on first
   boot; this command reads it from the data dir's 0600 ``config.env`` when the
-  process environment does not carry it.
+  process environment does not carry it. In a container image that sets
+  ``FARNA_CONTROL_EVIDENCE_CLI_KEY_DIR``, it also works from a ``docker compose
+  exec`` shell by discovering the minted key in the advertised directory.
 
 To hand a pack to an outside auditor, publish the key once and give them the two
 commands::
@@ -26,6 +28,7 @@ needs a database, Redis or a Settings instance — it is genuinely offline.
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -37,6 +40,32 @@ if TYPE_CHECKING:
 _CONFIG_ENV_FILENAME = "config.env"
 _INLINE_KEY_ENV = "FARNA_CONTROL_EVIDENCE_SIGNING_KEY"
 _KEY_FILE_ENV = "FARNA_CONTROL_EVIDENCE_SIGNING_KEY_FILE"
+_MINT_KEY_DIR_ENV = "FARNA_CONTROL_EVIDENCE_KEY_DIR"
+_CLI_KEY_DIR_ENV = "FARNA_CONTROL_EVIDENCE_CLI_KEY_DIR"
+
+
+def _private_key_from_container_key_dir() -> str | None:
+    """Read a minted key from the directory a container image advertises.
+
+    The container entrypoints export the key-file PATH into PID 1's environment,
+    which a ``docker compose exec`` shell does not inherit. The images set
+    ``FARNA_CONTROL_EVIDENCE_CLI_KEY_DIR`` so this read-only command can still
+    find the minted key from the mounted evidence directory. A missing file
+    yields ``None`` (the caller then reports the configured-key error); an
+    unreadable file is a real operator error and is surfaced.
+    """
+    from farna.launcher.evidence_key import EVIDENCE_SIGNING_KEY_FILENAME
+
+    key_dir = os.environ.get(_MINT_KEY_DIR_ENV) or os.environ.get(_CLI_KEY_DIR_ENV)
+    if not key_dir:
+        return None
+    path = Path(key_dir) / EVIDENCE_SIGNING_KEY_FILENAME
+    try:
+        return path.read_text(encoding="utf-8")
+    except FileNotFoundError:
+        return None
+    except OSError as exc:
+        raise click.ClickException(f"could not read the evidence signing key file {str(path)!r}: {exc}") from exc
 
 
 def _format_result(result: OfflineVerificationResult) -> str:
@@ -117,7 +146,9 @@ def evidence() -> None:
 
     Publish the key for an auditor with ``evidence public-key`` and have them run
     ``evidence verify <pack.json> --public-key <key.pem>`` — no Farna Control
-    service, no network and no login is needed.
+    service, no network and no login is needed. Container images that set
+    ``FARNA_CONTROL_EVIDENCE_CLI_KEY_DIR`` also support this command from a
+    ``docker compose exec`` shell.
     """
 
 
@@ -169,8 +200,11 @@ def public_key(data_dir: Path | None, as_json: bool) -> None:
 
     Reads the configured key first (environment / Settings); on a native install
     with no environment key it reads the key the launcher minted on first boot
-    from the data dir's 0600 ``config.env``. Only the PUBLIC key is printed — the
-    private key is never read out to stdout.
+    from the data dir's 0600 ``config.env``. A container image that sets
+    ``FARNA_CONTROL_EVIDENCE_CLI_KEY_DIR`` also works here (the compose and
+    all-in-one images do), so it can be run from a ``docker compose exec``
+    shell. Only the PUBLIC key is printed — the private key is never read out to
+    stdout.
     """
     from farna.core.evidence_pack import (
         EvidenceSigningError,
@@ -183,6 +217,11 @@ def public_key(data_dir: Path | None, as_json: bool) -> None:
         public_key_pem = configured_public_key_pem()
     except EvidenceSigningError as configured_error:
         private_pem = _private_key_from_data_dir(data_dir)
+        if private_pem is None and data_dir is None:
+            # A container image has no launcher data dir; discover the minted key
+            # from the directory the image advertises. An explicit --data-dir is
+            # authoritative and never falls through to this.
+            private_pem = _private_key_from_container_key_dir()
         if private_pem is None:
             raise click.ClickException(str(configured_error)) from configured_error
         try:
