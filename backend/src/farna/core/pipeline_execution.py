@@ -455,7 +455,7 @@ RUN_CLAIM_STALE_SECONDS = 450
 # restated here as a literal ``set_config('app.organisation_id', ...)``
 # (S1192). It is now ``db.rls.set_rls_org`` — the ONE definition of the org
 # scope, widened to accept the raw ``AsyncConnection`` these writers hold — so
-# a fix to the scope reaches them (tests/architecture/test_background_grants.py).
+# a fix to the scope reaches them.
 
 
 async def _bound_hot_runs_row_lock(conn: AsyncConnection) -> None:

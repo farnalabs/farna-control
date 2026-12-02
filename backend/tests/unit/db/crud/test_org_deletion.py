@@ -190,7 +190,7 @@ class TestCollectOrgExport:
             "runs",
             "audit_events",
             "library_primitives",
-            # Library-cluster sections added by FAR-1758 item 6 â€” the archive
+            # Library-cluster sections added by FAR-1758 item 6 — the archive
             # claims to bundle ALL org-owned data, so each must be present.
             "composite_templates",
             "primitive_ratings",
@@ -678,7 +678,7 @@ class TestBatchDeleteLanggraphCheckpoints:
 
         A thread found by BOTH the run-expired select and a stale select must stay
         run-expired (whole-thread purge), not be downgraded to stale-only by the
-        second sighting â€” so the thread is deleted by the whole-thread template
+        second sighting — so the thread is deleted by the whole-thread template
         even though a stale select also returned it.
         """
         session = _FakeSweepSession(

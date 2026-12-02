@@ -61,10 +61,9 @@ _log = logging.getLogger(__name__)
 # RLS scoping for the per-org sweep statements is ``db.rls.set_rls_org`` — the
 # ONE definition of the org scope, widened to accept the raw
 # ``AsyncConnection`` the sweeps hold. The literal ``set_config`` this module
-# used to restate lived beside the identical one in ``core.pipeline_execution``
-# (tests/architecture/test_background_grants.py). The org enumeration above it
-# runs in system context (``organisations`` is the root table), then every
-# per-org statement runs inside the org scope.
+# used to restate lived beside the identical one in ``core.pipeline_execution``.
+# The org enumeration above it runs in system context (``organisations`` is the
+# root table), then every per-org statement runs inside the org scope.
 
 # FAR-1999: statuses that hold a TRIGGER concurrency slot regardless of age.
 # FAR-2705: imported from the run-lifecycle single source of truth — the active

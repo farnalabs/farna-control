@@ -29,6 +29,7 @@ from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from pathlib import Path
 
+import click
 import pytest
 from sqlalchemy import text
 from sqlalchemy.engine import make_url
@@ -36,7 +37,6 @@ from sqlalchemy.ext.asyncio import AsyncEngine, async_sessionmaker, create_async
 from sqlalchemy.pool import NullPool
 
 from farna.cli import migrate, migrate_org
-from farna.db.background import background_session
 from farna.db.crud import org_deletion
 from farna.db.models.pipeline import Pipeline
 from farna.db.rls import set_rls_org
@@ -128,8 +128,16 @@ async def test_the_click_migration_export_includes_team_owned_rows_through_the_g
     app_engine: AsyncEngine,
     test_org: uuid.UUID,
     test_user: uuid.UUID,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
 ) -> None:
-    """``_collect_org_data`` (the export body) under the grant vs org-only."""
+    """The real ``export-org`` lane (``_async_export_org``) files the team-owned row.
+
+    Drives the click entrypoint itself rather than calling the export body with a
+    hand-built session, so the session acquisition inside ``_async_export_org``
+    is the code under test: revert it to the org-only factory and the team-owned
+    pipeline disappears from the written bundle.
+    """
     team_id = await _seed_team(db_engine, test_org, test_user, "click")
     pipeline_id = await _insert_team_private_pipeline(db_engine, test_org, test_user, team_id)
 
@@ -145,10 +153,22 @@ async def test_the_click_migration_export_includes_team_owned_rows_through_the_g
             await _close_org_only_session(org_only)
         assert str(pipeline_id) not in _pipeline_ids(org_only_bundle["pipelines"])
 
-        # THE LANE — export-org now acquires its session from background_session.
-        async with background_session(test_org, engine=app_engine) as session:
-            bundle = await migrate._collect_org_data(session, test_org, pipelines_only=True)
-        assert str(pipeline_id) in _pipeline_ids(bundle["pipelines"])
+        # THE LANE — drive the real ``export-org`` entrypoint over the RLS
+        # engine. It must acquire its session from ``background_session``; an
+        # org-only acquisition drops the team-owned pipeline from the file.
+        monkeypatch.setattr(
+            migrate,
+            "AsyncSessionLocal",
+            async_sessionmaker(app_engine, expire_on_commit=False, autobegin=False),
+        )
+        ctx = click.Context(migrate.export_org)
+        ctx.obj = {"admin_user_id": "__admin_secret__"}
+        output = tmp_path / "export.jsonl"
+        await migrate._async_export_org(ctx, test_org, output, migrate._ScopeFlags(pipelines_only=True))
+
+        _meta, records = migrate._read_jsonl_sync(output)
+        exported_pipeline_ids = {str(rec["id"]) for rec in records if rec.get("__table__") == "pipelines"}
+        assert str(pipeline_id) in exported_pipeline_ids
     finally:
         await _cleanup(db_engine, pipeline_id=pipeline_id, team_id=team_id)
 

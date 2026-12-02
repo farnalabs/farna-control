@@ -236,7 +236,7 @@ async def _set_org_scope(target: AsyncSession | AsyncConnection, org_id: uuid.UU
     Private on purpose: this is the single STATEMENT the org scope is defined
     by, and every public entry point below composes it rather than restating
     the SQL. ``db.background`` and this module are the only modules allowed to
-    carry the literal (``tests/architecture/test_background_grants.py``).
+    carry the literal.
     """
     await target.execute(
         text("SELECT set_config('app.organisation_id', :oid, true)"),
