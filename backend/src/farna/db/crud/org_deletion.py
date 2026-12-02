@@ -26,6 +26,7 @@ from sqlalchemy import bindparam, func, select, text
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine, AsyncSession, async_sessionmaker
 
+from farna.db.background import apply_background_grant
 from farna.db.crud.run import batch_delete_old_terminal_runs
 from farna.db.models.audit_event import AuditEvent
 from farna.db.models.collection_install import CollectionInstall
@@ -40,7 +41,6 @@ from farna.db.models.primitive_abuse_report import PrimitiveAbuseReport
 from farna.db.models.primitive_rating import PrimitiveRating
 from farna.db.models.publisher import Publisher
 from farna.db.models.run import TERMINAL_STATUSES, Run
-from farna.db.rls import set_rls_org
 from farna.db.soft_delete import include_soft_deleted
 
 _log = logging.getLogger(__name__)
@@ -396,6 +396,17 @@ async def _collect_org_export_in_snapshot(org_id: uuid.UUID, engine: AsyncEngine
     ORM object. This ensures the export reflects a consistent point-in-time
     view without blocking concurrent writers.
 
+    It re-applies the WHOLE RLS context, not just the org: ``apply_background_grant``
+    (org, then ``app.execution_context`` — the ONE definition of a background
+    grant, ADR 070 §3). Org context ALONE is a silent under-read once Phase 1B
+    puts the team predicate on the runs family and the other team-scoped tables
+    this bundle carries: a team-owned pipeline, run, connector, model backend or
+    library primitive would simply be absent from the archive. This bundle is
+    the org's only copy of that data — the module docstring's contract is that a
+    table missing from it is data the org never gets back — so an export that
+    silently omits team-owned rows is worse than a failed one. The grant is
+    transaction-local, so it dies with the snapshot on COMMIT/ROLLBACK.
+
     NOTE: this function holds a SECOND pooled connection for the export
     duration. The endpoint is admin-only and bounded by pool_timeout.
     """
@@ -422,9 +433,10 @@ async def _collect_org_export_in_snapshot(org_id: uuid.UUID, engine: AsyncEngine
 
         async with snapshot_factory() as session, session.begin():
             # The transaction starts on the session (joins the connection's transaction).
-            # Set RLS org context so tenant-scoped reads (pipelines, runs, etc.)
-            # return data on Postgres (RLS) and generic backends (session.info filter).
-            await set_rls_org(session, org_id)
+            # Re-apply the WHOLE grant (org + execution context) so tenant-scoped
+            # reads (pipelines, runs, connectors, ...) return the org's team-owned
+            # rows on Postgres (RLS) and generic backends (session.info filter).
+            await apply_background_grant(session, org_id)
 
             # Read the org with include_soft_deleted visibility (same as caller).
             result = await session.execute(include_soft_deleted(select(Organisation).where(Organisation.id == org_id)))

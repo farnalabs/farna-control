@@ -18,7 +18,8 @@ ADR-042 — the single vocabulary in :mod:`farna.core.provenance`):
   (ADR-042 forecloses ``attested`` — attested never implies the substrate's
   data is true).
 
-This module is a core leaf: it imports only :mod:`farna.core.provenance` and
+This module is a core leaf: it imports only :mod:`farna.core.provenance`,
+:mod:`farna.core.secret_patterns` (itself a leaf with no ``farna.*`` imports) and
 the stdlib, so both ``api`` and ``core`` may compose it (``core`` may not import
 ``api``; the reverse is allowed). The projection is pure — callers fetch the
 raw rows and hand them here — so it is unit-testable without a database.
@@ -38,6 +39,7 @@ from farna.core.provenance import (
     PROVENANCE_REPORTED,
     WITNESSED_VIA_KEY,
 )
+from farna.core.secret_patterns import mask_secret_values_in_text
 
 #: Display-side bound for a tail excerpt — parity with the FAR-704 triage tail
 #: (``runs._TRIAGE_LOG_TAIL_CHARS``). The retained marker stays authoritative;
@@ -87,6 +89,23 @@ def _bounded(text: Any, limit: int) -> str:
     return value[-limit:] if value else ""
 
 
+def _masked_tail(text: Any, limit: int) -> str:
+    """Mask secret values in *text* BEFORE truncating to the trailing *limit*.
+
+    A retained tail is agent-authored sandbox output that can embed a credential
+    (a tokenized ``git push`` URL is the canonical case). Masking AFTER the
+    bound — as the route used to do on the already-truncated excerpt — drops the
+    prefix of a credential that straddles the slice boundary, so the remainder
+    would escape the value patterns. Mask the whole tail first (matching
+    ``runs._deadline_triage_from_markers``), then bound, so the stored tail's
+    credential is always seen whole.
+    """
+    value = "" if text is None else str(text)
+    if not value:
+        return ""
+    return mask_secret_values_in_text(value)[-limit:]
+
+
 def _telemetry_refs(telemetry: Mapping[str, Any]) -> tuple[str | None, str | None]:
     """The (provider, provider_ref) attribution carried by node telemetry."""
     provider = telemetry.get("provider")
@@ -108,7 +127,7 @@ def marker_tail_entries(markers: Mapping[str, Any] | None) -> list[RunLogEntry]:
     for attempt_key, marker in markers.items():
         if not isinstance(marker, Mapping):
             continue
-        excerpt = _bounded(marker.get("sandbox_log_tail"), LOG_TAIL_EXCERPT_CHARS)
+        excerpt = _masked_tail(marker.get("sandbox_log_tail"), LOG_TAIL_EXCERPT_CHARS)
         if not excerpt:
             continue
         entries.append(
@@ -158,7 +177,7 @@ def telemetry_entries(telemetry: Mapping[str, Any] | None) -> list[RunLogEntry]:
                 )
             )
             continue
-        excerpt = _bounded(node.get("sandbox_log_tail"), LOG_TAIL_EXCERPT_CHARS)
+        excerpt = _masked_tail(node.get("sandbox_log_tail"), LOG_TAIL_EXCERPT_CHARS)
         if excerpt:
             entries.append(
                 RunLogEntry(

@@ -223,7 +223,7 @@ async function boot(page: Page, opts: { rail: boolean; cachedRail?: boolean; wai
   void response.catch(() => undefined)
 
   await page.addInitScript(([token, refresh]) => {
-    localStorage.setItem('modulo_access_token', token)
+    localStorage.setItem('farna_access_token', token)
     localStorage.setItem('modulo_refresh_token', refresh)
   }, [MOCK_ACCESS_TOKEN, MOCK_REFRESH_TOKEN] as [string, string])
 

@@ -27,6 +27,26 @@ URL fields in `_COMPOSED_FIELDS`; the four launcher-owned keys reach
 For those four keys the per-key precedence is operator environment > value
 already persisted in `config.env` > launcher-derived value (FAR-2581).
 
+Those eight keys are the composed minimum, not the full contents of
+`config.env`. The pinned file can also carry keys that `compose_config` does
+not derive:
+
+- the product-analytics opt-in (`FARNA_CONTROL_PRODUCT_ANALYTICS_ENDPOINT_URL`,
+  `FARNA_CONTROL_PRODUCT_ANALYTICS_ENABLED`, and the launcher-minted
+  `FARNA_CONTROL_PRODUCT_ANALYTICS_INSTANCE_SECRET`) written by the installers
+  when the operator opts in (FAR-2741/FAR-2747). The launcher mints the
+  instance secret when an endpoint is configured and nothing supplied one;
+- `FARNA_CONTROL_EVIDENCE_SIGNING_KEY_FILE`, pointing at the Ed25519 key the
+  launcher mints on first boot when no inline key or key file is supplied
+  (FAR-2903). An operator-supplied inline
+  `FARNA_CONTROL_EVIDENCE_SIGNING_KEY` wins and is never persisted.
+
+These keys follow the same per-key precedence (operator environment > persisted
+`config.env` > installer/launcher value). `LauncherConfigSource` does not
+resolve them in-process: they reach `Settings` through the pinned dotenv, and
+the analytics values are additionally exported to the process environment for
+the workers and the consent resolver.
+
 Implementation: `backend/src/farna/launcher/config_source.py`
 (`compose_config`, `write_pinned_env_file`). The pin lands through
 `farna.settings.pin_env_file`, so every `get_settings()` call in the API,

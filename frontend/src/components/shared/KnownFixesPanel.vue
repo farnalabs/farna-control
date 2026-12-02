@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed } from 'vue'
+import { safeExternalUrl } from '../../lib/safeUrl'
 
 /**
  * One curated known-fix entry matched server-side against the run's raw
@@ -35,7 +36,10 @@ const validFixes = computed<RenderableKnownFix[]>(() => {
       fix_id: typeof fix.fix_id === 'string' && fix.fix_id ? fix.fix_id : null,
       title: fix.title,
       body: fix.body,
-      link: typeof fix.link === 'string' && fix.link ? fix.link : null,
+      // A curated link is still a wire string until it reaches the DOM: bind
+      // only an absolute http(s) URL so a javascript:/data: value can never
+      // become a clickable script sink (see lib/safeUrl.ts).
+      link: safeExternalUrl(fix.link),
     })
   }
   return out

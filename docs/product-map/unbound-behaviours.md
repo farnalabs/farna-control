@@ -10,7 +10,7 @@ the stale-entry check until the entry is removed from the baseline.
 A behaviour whose intended test genuinely does not exist is a real coverage gap, not a
 paperwork gap. Write the test and bind it; do not delete the behaviour.
 
-Bound today: 600 of 932 ticked behaviours (213 node, 145 feature, 242 module strength).
+Bound today: 605 of 932 ticked behaviours (218 node, 145 feature, 242 module strength).
 Weak bindings (module-only): 242. This count is ratcheted shrink-only in the baseline.
 
 ## docs/product-map/admin/org.md
@@ -526,20 +526,10 @@ Derived status: `partial`
 
 Derived status: `partial`
 
-- `variants-04` - Variant groups can be listed, fetched, updated, deleted and restored
-  - why: behaviour text names no test; only code paths (or nothing) are cited
-- `variants-05` - Comparison surfaces include coverage gaps, prompt diffs and the batch-compare
-  - why: behaviour text names no test; only code paths (or nothing) are cited
 - `variants-08` - The variant batch-compare UI at `/variants/compare/:batchId` is ungated
   - why: behaviour text names no test; only code paths (or nothing) are cited
-- `variants-09` - Variant groups are created and batch-fired from the inline builder on
-  - why: behaviour text names no test; only code paths (or nothing) are cited
-- `variants-11` - `/variants/compare` lists comparison groups in the shared `DataTable`
-  - why: behaviour text cites a test artefact that does not resolve to a proving test
 - `variants-12` - User-visible copy on the variants surface standardises on "comparison"
   - why: behaviour text names no test; only code paths (or nothing) are cited
-- `variants-13` - The comparison builder exposes the group-level `degraded_evals` flag
-  - why: behaviour text cites a test artefact that does not resolve to a proving test
 
 ## docs/product-map/infra/backup-restore.md
 
@@ -910,7 +900,7 @@ Every clean binding is one of three strengths:
 - `feature` - a registered BDD feature file whose scenarios execute; scenario-level proof.
 - `module` - the test module as a whole; the weak form, tolerated while backfilling.
 
-Node: 213  Feature: 145  Module (weak): 242
+Node: 218  Feature: 145  Module (weak): 242
 
 ### Weak (module-only) bindings
 

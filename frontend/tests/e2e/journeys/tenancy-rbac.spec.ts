@@ -75,7 +75,7 @@ async function rotateForcedPasswordAndSignIn(
   // The SPA persists the session token before routing; read it defensively.
   let token: string | null = null
   for (let attempt = 0; attempt < 10 && !token; attempt += 1) {
-    token = await page.evaluate(() => localStorage.getItem('modulo_access_token'))
+    token = await page.evaluate(() => localStorage.getItem('farna_access_token'))
     if (!token) await new Promise((resolve) => setTimeout(resolve, 500))
   }
   if (!token) throw new Error('[realstack] viewer session did not mint an access token')

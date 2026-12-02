@@ -197,9 +197,10 @@ pg_dump -Fc -f /tmp/pre-emergency-$(date +%Y%m%dT%H%M%S).dump "$DATABASE_URL"
 # Stop the application
 systemctl stop modulo
 
-# Drop and recreate the database
-dropdb modulo
-createdb modulo
+# Drop and recreate the database (farna_control is the shipped default name;
+# use the database named in DATABASE_URL if you chose another).
+dropdb farna_control
+createdb farna_control
 
 # Restore
 pg_restore -d "$DATABASE_URL" /tmp/pre-emergency-*.dump

@@ -446,6 +446,80 @@ class TestWritersUseDeclaredEdges:
         assert not allowed_from_for_target("no_such_status")
 
 
+class TestViolationReporting:
+    """``lifecycle_violations`` names every structural defect in the data.
+
+    Each case injects ONE malformity into an otherwise sound two-status model
+    and asserts the named violation is reported. These are the arms a new
+    status/transition author relies on to be told what is wrong (the import-time
+    ``derive_projections`` gate is only as useful as the messages it emits).
+    """
+
+    @staticmethod
+    def _sound_model() -> tuple[tuple[Status, ...], tuple[Transition, ...]]:
+        statuses = (
+            Status(lifecycle.STATUS_PENDING, lifecycle.QUEUED, "admitted and waiting"),
+            Status(lifecycle.STATUS_COMPLETE, lifecycle.TERMINAL, "finished"),
+        )
+        transitions = (
+            Transition(None, lifecycle.ACTION_CREATE, lifecycle.STATUS_PENDING, "create_run admits a run"),
+            Transition(lifecycle.STATUS_PENDING, lifecycle.ACTION_COMPLETE, lifecycle.STATUS_COMPLETE, "the run finishes"),
+        )
+        return statuses, transitions
+
+    def test_the_baseline_model_is_sound(self) -> None:
+        statuses, transitions = self._sound_model()
+        assert not lifecycle_violations(statuses, transitions)
+
+    def test_a_duplicate_status_definition_is_reported(self) -> None:
+        statuses, transitions = self._sound_model()
+        duplicated = (*statuses, Status(lifecycle.STATUS_PENDING, lifecycle.QUEUED, "a second pending"))
+        violations = lifecycle_violations(duplicated, transitions)
+        assert any("duplicate status definitions" in violation for violation in violations), violations
+
+    def test_a_status_without_a_description_is_reported(self) -> None:
+        statuses, transitions = self._sound_model()
+        undescribed = (Status(lifecycle.STATUS_PENDING, lifecycle.QUEUED, "   "), statuses[1])
+        violations = lifecycle_violations(undescribed, transitions)
+        assert any("has no description" in violation for violation in violations), violations
+
+    def test_a_transition_from_an_undefined_status_is_reported(self) -> None:
+        statuses, transitions = self._sound_model()
+        with_ghost = (*transitions, Transition("ghost_state", "appear", lifecycle.STATUS_PENDING, "from nowhere"))
+        violations = lifecycle_violations(statuses, with_ghost)
+        assert any("starts at undefined status 'ghost_state'" in violation for violation in violations), violations
+
+    def test_a_transition_without_an_action_is_reported(self) -> None:
+        statuses, transitions = self._sound_model()
+        actionless = (*transitions, Transition(None, "   ", lifecycle.STATUS_PENDING, "no action named"))
+        violations = lifecycle_violations(statuses, actionless)
+        assert any("has no action" in violation for violation in violations), violations
+
+    def test_a_transition_without_a_description_is_reported(self) -> None:
+        statuses, transitions = self._sound_model()
+        undescribed = (*transitions, Transition(None, "create_again", lifecycle.STATUS_PENDING, "   "))
+        violations = lifecycle_violations(statuses, undescribed)
+        assert any("'create_again' has no description" in violation for violation in violations), violations
+
+    def test_a_multi_line_transition_description_is_reported(self) -> None:
+        statuses, transitions = self._sound_model()
+        wrapped = (*transitions, Transition(None, "create_again", lifecycle.STATUS_PENDING, "first line\nsecond line"))
+        violations = lifecycle_violations(statuses, wrapped)
+        assert any("description is not one line" in violation for violation in violations), violations
+
+    def test_a_status_that_is_both_executing_and_parked_is_reported(self) -> None:
+        # The 2026-09-04 shape: one status name classified BOTH executing and
+        # parked, so two projections count it as live work and as parked.
+        statuses = (
+            Status(lifecycle.STATUS_PENDING, lifecycle.IN_FLIGHT, "counted as executing"),
+            Status(lifecycle.STATUS_PENDING, lifecycle.PARKED, "counted as parked"),
+            Status(lifecycle.STATUS_COMPLETE, lifecycle.TERMINAL, "finished"),
+        )
+        _, transitions = self._sound_model()
+        violations = lifecycle_violations(statuses, transitions)
+        assert any("both executing and parked" in violation for violation in violations), violations
+
+
 def _call_name(node: ast.Call) -> str | None:
     func = node.func
     if isinstance(func, ast.Name):

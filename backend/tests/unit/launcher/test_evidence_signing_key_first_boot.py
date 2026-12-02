@@ -188,6 +188,88 @@ class TestFirstBootMintsAndSigns:
         assert "BEGIN PRIVATE KEY" not in result.output
 
 
+class TestContainerKeyDirDiscovery:
+    """FAR-2911: a `docker compose exec` shell discovers the minted key.
+
+    The image exports the key-file PATH into PID 1's environment, which an exec
+    shell does not inherit. The image sets FARNA_CONTROL_EVIDENCE_CLI_KEY_DIR so
+    the read-only command can find the key in the mounted evidence directory.
+    """
+
+    @staticmethod
+    def _configured_key_raises(monkeypatch: pytest.MonkeyPatch) -> None:
+        def _no_configured_key() -> str:
+            raise EvidenceSigningError("No evidence signing key configured")
+
+        monkeypatch.setattr("farna.core.evidence_pack.configured_public_key_pem", _no_configured_key)
+
+    @staticmethod
+    def _clear_key_dir_env(monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.delenv("FARNA_CONTROL_EVIDENCE_KEY_DIR", raising=False)
+        monkeypatch.delenv("FARNA_CONTROL_EVIDENCE_CLI_KEY_DIR", raising=False)
+
+    def test_public_key_reads_the_minted_key_from_the_container_key_dir(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        from farna.cli import evidence as evidence_module
+
+        key_dir = tmp_path / "evidence"
+        key_dir.mkdir()
+        private_pem, _ = generate_keypair()
+        (key_dir / EVIDENCE_SIGNING_KEY_FILENAME).write_text(private_pem, encoding="utf-8")
+        expected_public = public_key_pem_from_private(private_pem)
+
+        # A container image has no launcher data dir.
+        monkeypatch.setattr(evidence_module, "_default_data_dir", lambda: None)
+        self._configured_key_raises(monkeypatch)
+        self._clear_key_dir_env(monkeypatch)
+        monkeypatch.setenv("FARNA_CONTROL_EVIDENCE_CLI_KEY_DIR", str(key_dir))
+
+        result = CliRunner().invoke(evidence_cli, ["public-key"])
+
+        assert result.exit_code == 0
+        assert expected_public.strip() in result.output
+        assert "BEGIN PRIVATE KEY" not in result.output
+
+    def test_explicit_data_dir_wins_over_the_container_key_dir(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        dir_a = tmp_path / "container-key-dir"
+        dir_a.mkdir()
+        private_a, _ = generate_keypair()
+        (dir_a / EVIDENCE_SIGNING_KEY_FILENAME).write_text(private_a, encoding="utf-8")
+
+        dir_b = tmp_path / "data"
+        write_pinned_env_file(dir_b, _state(), _secrets())
+        key_b = dir_b / EVIDENCE_SIGNING_KEY_FILENAME
+        expected_public_b = public_key_pem_from_private(key_b.read_text(encoding="utf-8"))
+        public_a = public_key_pem_from_private(private_a)
+        assert public_a != expected_public_b
+
+        self._configured_key_raises(monkeypatch)
+        self._clear_key_dir_env(monkeypatch)
+        monkeypatch.setenv("FARNA_CONTROL_EVIDENCE_CLI_KEY_DIR", str(dir_a))
+
+        result = CliRunner().invoke(evidence_cli, ["public-key", "--data-dir", str(dir_b)])
+
+        assert result.exit_code == 0
+        assert expected_public_b.strip() in result.output
+        assert public_a.strip() not in result.output
+
+    def test_container_key_dir_without_a_minted_key_still_fails_closed(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        from farna.cli import evidence as evidence_module
+
+        empty_dir = tmp_path / "empty-evidence"
+        empty_dir.mkdir()
+
+        monkeypatch.setattr(evidence_module, "_default_data_dir", lambda: None)
+        self._configured_key_raises(monkeypatch)
+        self._clear_key_dir_env(monkeypatch)
+        monkeypatch.setenv("FARNA_CONTROL_EVIDENCE_CLI_KEY_DIR", str(empty_dir))
+
+        result = CliRunner().invoke(evidence_cli, ["public-key"])
+
+        assert result.exit_code != 0
+        assert "No evidence signing key configured" in result.output
+        assert "BEGIN PUBLIC KEY" not in result.output
+
+
 class TestAdoptRace:
     """A concurrent first boot may be mid-write when the loser tries to adopt."""
 
