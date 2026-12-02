@@ -823,6 +823,7 @@ OWNED_PAGES = {
     ),
     "/library": (
         "frontend/src/views/LibraryView.vue",
+        "frontend/src/components/library/LibraryPrimitiveCard.vue",
         "frontend/src/components/shared/PageHeader.vue",
         "frontend/src/components/shared/FilterBar.vue",
     ),

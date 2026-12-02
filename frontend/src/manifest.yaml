@@ -4519,6 +4519,9 @@ elements:
       - testid: library-collection-badge
         type: element
         dynamic_testid: false
+      - testid: library-collection-posture-label
+        type: element
+        dynamic_testid: false
       - testid: library-section-collections
         type: button
         dynamic_testid: false
