@@ -260,7 +260,7 @@ class TestAfterProcessTaskFailureFacts:
         """set_rls_org is invoked on BOTH the mark session and the separate
         facts session — the compensating write is org-scoped on its own
         connection (P6')."""
-        import farna.db.rls as rls_mod
+        import farna.db.background as background_mod
 
         run_id = await _insert_running_run(
             db_session,
@@ -272,13 +272,16 @@ class TestAfterProcessTaskFailureFacts:
         await db_session.commit()
 
         calls: list[uuid.UUID] = []
-        real = rls_mod.set_rls_org
+        real = background_mod.set_rls_org
 
         async def _spy(session: object, org_id: uuid.UUID) -> None:
             calls.append(org_id)
             await real(session, org_id)  # type: ignore[misc]
 
-        monkeypatch.setattr("farna.db.rls.set_rls_org", _spy)
+        # ``background_session`` resolves ``set_rls_org`` from
+        # ``farna.db.background``'s namespace, so the spy must patch it there;
+        # patching ``farna.db.rls`` no longer intercepts the background grant.
+        monkeypatch.setattr("farna.db.background.set_rls_org", _spy)
         await saq_hooks.after_process({"job": _failed_job(run_id, org, "tok-abc", "boom")})
 
         # mark session + facts session each set the org context.

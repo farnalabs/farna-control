@@ -619,10 +619,18 @@ class TestSaqAlerting:
 
 
 class _Session:
-    """Fake async session: __aenter__/begin + execute returning canned rows."""
+    """Fake async session: __aenter__/begin + execute returning canned rows.
+
+    The missed-fire probe reads its triggers through ``background_session``
+    (ADR 070 §3), which runs the REAL grant helpers, so the double also carries
+    the sync AsyncSession preamble (``in_transaction`` / ``get_bind``) and a
+    dict ``info`` for the transaction-scoped markers.
+    """
 
     def __init__(self, rows: list[Any] | None = None) -> None:
         self._rows = rows or []
+        self.info: dict[str, Any] = {}
+        self._bind = SimpleNamespace(dialect=SimpleNamespace(name="sqlite"))
 
     async def __aenter__(self) -> Self:
         return self
@@ -632,6 +640,12 @@ class _Session:
 
     def begin(self) -> Self:
         return self
+
+    def in_transaction(self) -> bool:
+        return True
+
+    def get_bind(self) -> SimpleNamespace:
+        return self._bind
 
     async def execute(self, stmt: object, params: dict[str, Any] | None = None) -> Any:
         result = MagicMock()

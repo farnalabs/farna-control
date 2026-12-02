@@ -49,6 +49,7 @@ from farna.db.models.base import Base
 from farna.db.models.organisation import Organisation
 from farna.db.models.run import TERMINAL_STATUSES, Run
 from farna.db.models.run_node_outputs import RunNodeOutput
+from tests.unit.api.mock_session import configure_rls_preamble
 
 _ORG = uuid.uuid4()
 _PIPELINE = uuid.uuid4()
@@ -461,7 +462,15 @@ class TestMarkRunFailedGuard:
     async def test_lock_timeout_is_skipped_on_sqlite(self, sqlite_sessionmaker: Any) -> None:
         # The SET LOCAL is Postgres-only; on SQLite it must be skipped without
         # touching the mock session's execute count.
-        session = AsyncMock()
+        #
+        # ``_mark_run_failed`` now acquires its session through
+        # ``background_session`` (ADR 070 §3), which runs the REAL grant
+        # helpers: they need the sync AsyncSession preamble
+        # (``in_transaction`` / ``get_bind``) and a dict ``info`` for the
+        # transaction-scoped markers, or a bare AsyncMock leaks never-awaited
+        # coroutines.
+        session = configure_rls_preamble(AsyncMock())
+        session.info = {}
         result = AsyncMock()
         result.rowcount = 0
         session.execute.return_value = result
@@ -471,10 +480,7 @@ class TestMarkRunFailedGuard:
         begin_cm.__aenter__ = AsyncMock(return_value=None)
         begin_cm.__aexit__ = AsyncMock(return_value=False)
         session.begin = MagicMock(return_value=begin_cm)
-        with (
-            patch.object(saq_hooks, "_open_factory", return_value=MagicMock(return_value=session)),
-            patch("farna.db.rls.set_rls_org", new_callable=AsyncMock),
-        ):
+        with patch.object(saq_hooks, "_open_factory", return_value=MagicMock(return_value=session)):
             rowcount = await saq_hooks._mark_run_failed(
                 uuid.uuid4().hex,
                 _ORG.hex,
