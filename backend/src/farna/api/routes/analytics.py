@@ -23,7 +23,7 @@ import json
 import logging
 import uuid
 from collections.abc import AsyncIterator
-from datetime import datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Response
@@ -60,6 +60,7 @@ from farna.core.analytics.service import (
     run_concurrency_query,
     stream_export_facts,
 )
+from farna.core.triage import query_fallback_rate
 from farna.db.models.team_membership import TeamMembership
 from farna.db.rls import set_rls_org
 from farna.settings import Settings, get_settings
@@ -149,6 +150,23 @@ class ConcurrencyResponse(BaseModel):
     date_to: str | None = None
     pool_reference: int | None = None
     buckets: list[ConcurrencyBucket]
+
+
+class TriageFallbackRateResponse(BaseModel):
+    """The triage fallback rate over a period (FAR-2938).
+
+    ``rate`` is ``fallbacks / total`` and is ``None`` when no triage run recorded
+    evidence in the window — never a misleading ``0.0``. ``auto_applied`` is the
+    complement (runs above the threshold that applied labels + comment).
+    """
+
+    date_from: str
+    date_to: str
+    pipeline_id: str | None = None
+    total: int
+    fallbacks: int
+    auto_applied: int
+    rate: float | None = None
 
 
 class CapacityLimits(BaseModel):
@@ -848,6 +866,76 @@ async def analytics_guardrails(
             raise
         raise _map_service_error(exc) from None
     return GuardrailScorecardResponse(**result)
+
+
+def _triage_bounds(date_from: datetime | None, date_to: datetime | None) -> tuple[datetime, datetime]:
+    """Normalise the triage-metric window to aware UTC (default: last 30 days)."""
+    effective_to = date_to or datetime.now(UTC)
+    effective_from = date_from or (effective_to - timedelta(days=30))
+    if effective_from.tzinfo is None:
+        effective_from = effective_from.replace(tzinfo=UTC)
+    if effective_to.tzinfo is None:
+        effective_to = effective_to.replace(tzinfo=UTC)
+    if effective_from > effective_to:
+        raise HTTPException(
+            status_code=http_status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="date_from must be <= date_to",
+        )
+    return effective_from, effective_to
+
+
+@router.get("/triage-fallback-rate", include_in_schema=False)
+async def analytics_triage_fallback_rate(
+    pipeline_id: uuid.UUID | None = Query(None),
+    date_from: datetime | None = Query(None),
+    date_to: datetime | None = Query(None),
+    limit: int = Query(10_000, ge=1, le=50_000),
+    settings: Settings = Depends(get_settings),
+    principal: TenantPrincipal = require_permission(_CODE_ANALYTICS_QUERY),
+    _: object = require_feature("analytics_page"),
+) -> TriageFallbackRateResponse:
+    """Triage fallback rate over a period (FAR-2938), read from the run record.
+
+    Aggregates the per-run ``triage`` record written with terminalization: a run
+    counts as a fallback when its classification fell below the confidence
+    threshold in force (or returned no usable confidence), so the ticket can be
+    justified with evidence. ``date_from``/``date_to`` accept ISO datetimes or
+    bare dates; the default window is the last 30 days. ``rate`` is ``None`` when
+    no triage run recorded evidence in the window.
+
+    Deliberately ``include_in_schema=False``: publishing an OpenAPI operation
+    changes ``frontend/src/lib/api/schema.ts``, which this change does not
+    regenerate (the generated file is outside its scope). The endpoint is fully
+    functional; surfacing it in the generated frontend contract is a follow-up
+    that regenerates the schema in the same commit.
+    """
+    org_id = _require_org(principal)
+    effective_from, effective_to = _triage_bounds(date_from, date_to)
+    factory = _analytics_session_factory(settings)
+    try:
+        async with factory() as session, session.begin():
+            await set_rls_org(session, org_id)
+            rate = await query_fallback_rate(
+                session,
+                org_id=org_id,
+                date_from=effective_from,
+                date_to=effective_to,
+                pipeline_id=pipeline_id,
+                limit=limit,
+            )
+    except Exception as exc:
+        if isinstance(exc, HTTPException):
+            raise
+        raise _map_service_error(exc) from None
+    return TriageFallbackRateResponse(
+        date_from=effective_from.isoformat(),
+        date_to=effective_to.isoformat(),
+        pipeline_id=str(pipeline_id) if pipeline_id is not None else None,
+        total=rate.total,
+        fallbacks=rate.fallbacks,
+        auto_applied=rate.auto_applied,
+        rate=rate.rate,
+    )
 
 
 @router.get("/export", response_model=AnalyticsExportResponse)

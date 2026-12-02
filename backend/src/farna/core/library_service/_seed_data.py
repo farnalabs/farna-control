@@ -1645,8 +1645,13 @@ _BUILTIN_PRIMITIVES.extend(
                     "- priority: P0 (critical/blocker), P1 (high), P2 (medium), P3 (low)\n"
                     "- acceptance_criteria: list of conditions that must be met to close this issue\n"
                     "- suggested_labels: list of labels to apply (e.g. bug, enhancement, help-wanted)\n"
+                    "- confidence: a number between 0 and 1 expressing how confident you are\n"
+                    "  in the category and suggested labels\n"
                     "- summary: 1-2 sentence summary of the issue\n"
-                    "- reasoning: brief explanation of your categorization and priority\n\n"
+                    "- reasoning: brief explanation of your categorization\n\n"
+                    "Assignment and priority always wait for a human to confirm; never state\n"
+                    "them as final. A confidence below the configured triage threshold sends\n"
+                    "the whole classification, labels included, to a human.\n\n"
                     "Issue:\n{{ input }}"
                 ),
                 "connector_type_refs": [
@@ -1664,14 +1669,33 @@ _BUILTIN_PRIMITIVES.extend(
             primitive_type="pipeline_template",
             name="Issue Triage Pipeline",
             slug="issue-triage-pipeline",
-            description=("Triages new issues with categorization, priority, and label suggestions, with a HITL gate before applying labels."),
+            description=(
+                "Triages new issues with categorization, priority, and label suggestions. Labels and a triage comment"
+                " apply automatically above a configurable confidence threshold; assignment and priority always wait"
+                " for a human, and a classification below the threshold sends everything, labels included, to a human."
+            ),
             content_json={
+                "default_config": {
+                    "confidence_threshold": 0.7,
+                },
+                "triage_contract": {
+                    "confidence_threshold": 0.7,
+                    "auto_apply_above_threshold": ["labels", "comment"],
+                    "always_human": ["assignment", "priority"],
+                    "fallback_below_threshold": "everything, including labels",
+                },
                 "agents": [
                     {
                         "name": _ISSUE_TRIAGE_AGENT_NAME,
                         "description": "Categorizes issues and suggests priority, labels, and acceptance criteria.",
                         "prompt_template": (
-                            "You are an issue triage specialist. Read the following new issue and produce a structured triage report.\n\nDetermine: category (bug/feature/question/docs), priority (P0-P3), acceptance criteria, suggested labels, summary, and reasoning.\n\nIssue:\n{{ input }}"
+                            "You are an issue triage specialist. Read the following new issue and produce a structured triage report.\n\n"
+                            "Determine: category (bug/feature/question/docs), priority (P0-P3), acceptance criteria, "
+                            "suggested labels, confidence (a number between 0 and 1 for the category and labels), "
+                            "summary, and reasoning.\n\n"
+                            "Assignment and priority always wait for a human to confirm; never state them as final. "
+                            "A confidence below the configured triage threshold sends the whole classification, labels included, to a human.\n\n"
+                            "Issue:\n{{ input }}"
                         ),
                         "connector_type_refs": [
                             {"connector_type": "github", "capabilities": ["read", "write"]},
