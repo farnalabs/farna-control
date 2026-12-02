@@ -2325,6 +2325,7 @@ async def _check_existing_install(session: AsyncSession, org_id: uuid.UUID, prim
     if existing is None:
         return None
     if existing.collection_version == primitive.version:
+        # The outcome is the explicit result field, never an ORM instance marker.
         return LibraryItemInstallResult(install=existing, already_installed=True, primitive_type=primitive.primitive_type)
     raise CollectionInstallError(f"'{primitive.name}' version {existing.collection_version or 'unknown'} is already installed; use the collection upgrade flow to install version {primitive.version}")
 

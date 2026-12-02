@@ -205,8 +205,6 @@
     "get /api/v1/hitl/reviews",
     "get /api/v1/libraries",
     "get /api/v1/libraries/admin/abuse-reports",
-    "get /api/v1/libraries/collections/{primitive_id}/installs",
-    "get /api/v1/libraries/collections/{primitive_id}/installs/{install_id}",
     "get /api/v1/libraries/ping",
     "get /api/v1/libraries/{primitive_id}",
     "get /api/v1/libraries/{primitive_id}/ratings",

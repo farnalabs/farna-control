@@ -337,6 +337,21 @@ CONTRACT_SAMPLED_ROUTES: tuple[dict[str, str], ...] = (
         "method": "post",
         "operation_id": "install_collection_batch_endpoint_api_v1_libraries_collections_batch_install_post",
     },
+    {
+        # FAR-2883 changed ``list_collection_installs_endpoint`` (the owner-team
+        # visibility filter). The live case needs a seeded collection + install,
+        # so the wire shape is pinned deterministically here.
+        "path": "/api/v1/libraries/collections/{primitive_id}/installs",
+        "method": "get",
+        "operation_id": "list_collection_installs_endpoint_api_v1_libraries_collections__primitive_id__installs_get",
+    },
+    {
+        # Same FAR-2883 filter on ``get_collection_install_endpoint`` (a 404 for
+        # an out-of-team reader), same seeded-state limitation.
+        "path": "/api/v1/libraries/collections/{primitive_id}/installs/{install_id}",
+        "method": "get",
+        "operation_id": "get_collection_install_endpoint_api_v1_libraries_collections__primitive_id__installs__install_id__get",
+    },
     # ``/api/v1/runs/{run_id}/rerun`` is a LIVE sample (``_RERUN_ROUTE_PATH`` in
     # ``SAMPLED_ROUTES``) after merging main, so it must not also appear here -
     # the two sample sets are disjoint
@@ -604,6 +619,38 @@ SAMPLE_PAYLOADS: dict[str, Any] = {
         "current_version": "1.0",
         "available_version": None,
         "available_version_id": None,
+    },
+    "/api/v1/libraries/collections/{primitive_id}/installs": {
+        "items": [
+            {
+                "install_id": "00000000-0000-0000-0000-000000000010",
+                "collection_id": "00000000-0000-0000-0000-000000000011",
+                "collection_version": "1.0",
+                "organisation_id": "00000000-0000-0000-0000-000000000001",
+                "status": "installed",
+                "already_installed": False,
+                "owner_team_id": None,
+                "registry_sourced": False,
+                "agents_granted": False,
+                "runnable": False,
+                "update_available": False,
+                "created_at": "2026-01-02T03:04:05Z",
+            }
+        ],
+    },
+    "/api/v1/libraries/collections/{primitive_id}/installs/{install_id}": {
+        "install_id": "00000000-0000-0000-0000-000000000010",
+        "collection_id": "00000000-0000-0000-0000-000000000011",
+        "collection_version": "1.0",
+        "organisation_id": "00000000-0000-0000-0000-000000000001",
+        "status": "installed",
+        "already_installed": False,
+        "owner_team_id": None,
+        "registry_sourced": False,
+        "agents_granted": False,
+        "runnable": False,
+        "update_available": False,
+        "created_at": "2026-01-02T03:04:05Z",
     },
     "/api/v1/libraries/collections/{primitive_id}/installs/{install_id}/grant": {
         "install_id": "00000000-0000-0000-0000-000000000010",
