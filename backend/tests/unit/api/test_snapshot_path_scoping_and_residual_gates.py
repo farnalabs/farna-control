@@ -656,6 +656,30 @@ def test_get_snapshot_by_version_non_integer_is_422() -> None:
     assert not session.snapshot_sql, session.snapshot_sql
 
 
+@pytest.mark.parametrize("version", [0, -1, 2**31])
+def test_get_snapshot_by_version_out_of_int32_domain_is_typed_422(version: int) -> None:
+    """A version asyncpg cannot bind is rejected as caller input, before any DB work.
+
+    Regression for FAR-2992. The fuzzer sent
+    ``snapshots/by-version/316136245612711232``; ``snapshot_version`` is a
+    Postgres ``INTEGER`` (int32), so asyncpg refused the bind ("value out of
+    int32 range") and the DB-error backstop reported it as a 503 "Database
+    temporarily unavailable". A value outside the column's domain is malformed
+    input, so the route must answer 422 and name ``snapshot_version`` without
+    issuing a statement. Values below 1 (versions are allocated 1-based) and the
+    first int32 overflow (2**31) are rejected the same way.
+    """
+    session = _make_session(snapshot_pipeline_id=_PATH_PIPELINE_ID, snapshot_version=7)
+    with _client_for(session, role="operator") as http:
+        resp = http.get(_by_version_url(version))
+
+    assert resp.status_code == 422, resp.text
+    # The RFC 9457 renderer joins each error as ``<dotted.path>: <message>``, so
+    # the rejected FIELD must be named in the detail.
+    assert "snapshot_version" in resp.json()["detail"], resp.text
+    assert not session.snapshot_sql, session.snapshot_sql
+
+
 async def test_crud_get_snapshot_by_version_scopes_on_pipeline_and_version() -> None:
     """Both predicate legs of the real CRUD resolve independently.
 

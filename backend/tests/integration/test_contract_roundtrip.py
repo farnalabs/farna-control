@@ -69,6 +69,7 @@ from httpx import AsyncClient
 from sqlalchemy import text
 
 from farna.auth.jwt import create_access_token
+from farna.core.evidence_pack import EvidenceSigningError
 
 # The live case calls the REAL app through ``integration_client`` (an httpx
 # ``AsyncClient`` on ``ASGITransport``) rather than respx, so the strict
@@ -448,6 +449,11 @@ CONTRACT_SAMPLED_ROUTES: tuple[dict[str, str], ...] = (
         "operation_id": "test_webhook_api_v1_admin_notifications__webhook_id__test_post",
     },
     {
+        "path": "/api/v1/pipelines/{pipeline_id}/snapshots/by-version/{snapshot_version}",
+        "method": "get",
+        "operation_id": "get_snapshot_by_version_endpoint_api_v1_pipelines__pipeline_id__snapshots_by_version__snapshot_version__get",
+    },
+    {
         # The reveal handler changed (the audit trail plus the ADR 070 §5 team
         # boundary). A live call needs a seeded connector with an encrypted
         # field and a working Redis, which a fixed-sample harness cannot seed
@@ -527,6 +533,28 @@ SAMPLE_PAYLOADS: dict[str, Any] = {
     },
     "/api/v1/pipelines/{pipeline_id}/nodes/{node_id}/convert-to-agent": {"nodes": [], "edges": []},
     "/api/v1/pipelines/{pipeline_id}/nodes/{node_id}/revert-to-manual": {"nodes": [], "edges": []},
+    "/api/v1/pipelines/{pipeline_id}/snapshots/by-version/{snapshot_version}": {
+        "id": "00000000-0000-0000-0000-000000000022",
+        "pipeline_id": "00000000-0000-0000-0000-000000000021",
+        "snapshot_version": 1,
+        "tag": None,
+        "notes": None,
+        "created_at": "2026-01-02T03:04:05Z",
+        "created_by": None,
+        "version_kind": "run",
+        "created_kind": "run",
+        "draft": False,
+        "channel": "none",
+        "environment_profile_id": None,
+        "graph_json": None,
+        "connector_bindings_json": None,
+        "schema_pins_json": None,
+        "prompt_pins_json": None,
+        "model_backend_pins_json": None,
+        "default_autonomy_level": None,
+        "max_autonomy_level": None,
+        "run_context_defaults": None,
+    },
     "/api/v1/me": {
         "user": {"username": "someone"},
         "org": {"org_id": "00000000-0000-0000-0000-000000000001", "org_name": "Org", "settings": {}},
@@ -2591,6 +2619,36 @@ async def test_live_response_matches_openapi_and_generated_type(
         assert body["resolved_manifest"]["tier_backend_mapping"] == expected_mapping
         assert body["runnable"] is True
         assert body["readiness"] == {"runnable": True, "unmet": []}
+
+
+async def test_verification_key_not_configured_is_a_rendered_problem_detail(
+    integration_client: AsyncClient,
+    test_org: uuid.UUID,
+    test_user: uuid.UUID,
+) -> None:
+    """The unconfigured-key 404 is checked as the wire body the app actually sends.
+
+    Regression for FAR-2992: the route raises ``HTTPException(404, detail={...})``
+    but the unit test calls the handler directly, so it never proves the body the
+    ASGI app emits. This case goes through the real app and the registered
+    exception handler and pins the RFC 9457 shape (and the machine-readable
+    ``code``) a client parses for a stable "no signing key configured" state -
+    not an outage, and not a caller error.
+    """
+    headers = {"Authorization": f"Bearer {_token(test_org, test_user)}"}
+    failing = patch(
+        "farna.api.routes.audit.configured_public_key_pem",
+        side_effect=EvidenceSigningError("No evidence signing key configured — set FARNA_CONTROL_EVIDENCE_SIGNING_KEY."),
+    )
+    with failing:
+        response = await integration_client.get("/api/v1/admin/audit/verification-key", headers=headers)
+
+    assert response.status_code == 404, response.text
+    body = response.json()
+    assert body["status"] == 404
+    assert body["type"] == "urn:problem:modulo:not_found"
+    assert body["code"] == "evidence_signing_not_configured"
+    assert "signing key is configured" in body["detail"]
 
 
 # ---------------------------------------------------------------------------

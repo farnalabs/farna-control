@@ -25,6 +25,7 @@ import pydantic
 import pytest
 from fastapi import HTTPException, status
 from sqlalchemy.exc import (
+    DBAPIError,
     IntegrityError,
     InvalidRequestError,
     OperationalError,
@@ -385,6 +386,53 @@ class TestLockTimeoutMapping:
         endpoint = _endpoint(OperationalError("stmt", {}, _DriverError("query canceled", "57014")))
         with pytest.raises(HTTPException) as excinfo:
             await endpoint()
+        assert excinfo.value.status_code == status.HTTP_503_SERVICE_UNAVAILABLE
+        assert excinfo.value.detail == "Database temporarily unavailable."
+
+
+class TestDataExceptionMapping:
+    """SQLSTATE class 22 (a data exception) -> 500, never a 503 outage (FAR-2992).
+
+    A value the database cannot represent — on Postgres the real shape is a
+    generic ``DBAPIError`` whose ``orig`` carries SQLSTATE ``22000`` ("value out
+    of int32 range"), verified against a live Postgres 16 — used to fall through
+    to the generic ``SQLAlchemyError`` -> 503 arm, so
+    ``GET /pipelines/{id}/snapshots/by-version/316136245612711232`` told the
+    caller the database was temporarily unavailable. A data exception is a
+    value/type defect: the identical request fails identically, so it must not
+    carry the outage message OR write the ``db_transient`` service-unavailability
+    record. It stays a 5xx (a fuzz finding) so the endpoint's missing boundary
+    validation is still surfaced.
+    """
+
+    async def test_data_exception_maps_to_500_not_503(self) -> None:
+        exc = DBAPIError("stmt", {}, _DriverError("invalid input for query argument $1 (value out of int32 range)", "22000"))
+        with pytest.raises(HTTPException) as excinfo:
+            await _endpoint(exc)()
+
+        assert excinfo.value.status_code == status.HTTP_500_INTERNAL_SERVER_ERROR
+        detail = excinfo.value.detail
+        assert detail != "Database temporarily unavailable.", detail
+        assert "not a database outage" in detail, detail
+
+    async def test_data_exception_does_not_emit_the_structured_503_record(self, caplog: pytest.LogCaptureFixture) -> None:
+        exc = DBAPIError("stmt", {}, _DriverError("invalid text representation", "22P02"))
+        with (
+            caplog.at_level(logging.ERROR),
+            pytest.raises(HTTPException) as excinfo,
+        ):
+            await _endpoint(exc)()
+
+        assert excinfo.value.status_code == status.HTTP_500_INTERNAL_SERVER_ERROR
+        records = [r for r in caplog.records if r.name == "farna.api.db_error_reporting"]
+        assert not records, f"a data exception must not write a service_unavailable record: {records}"
+
+    async def test_a_genuine_connection_failure_still_maps_to_503(self) -> None:
+        """The narrowing is scoped to class 22: an outage still reads as one."""
+        endpoint = _endpoint(OperationalError("stmt", {}, _DriverError("connection failure", "08006")))
+        with pytest.raises(HTTPException) as excinfo:
+            await endpoint()
+
         assert excinfo.value.status_code == status.HTTP_503_SERVICE_UNAVAILABLE
         assert excinfo.value.detail == "Database temporarily unavailable."
 

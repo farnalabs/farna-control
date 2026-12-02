@@ -29,7 +29,7 @@ from datetime import datetime
 from decimal import Decimal
 from typing import Annotated, Any, Literal, NoReturn, cast
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
+from fastapi import APIRouter, Depends, HTTPException, Path, Query, Request, status
 from pydantic import (
     BaseModel,
     Field,
@@ -212,6 +212,16 @@ _MSG_NODE_NOT_FOUND = "Node not found"
 # requires the same org-admin permission as the circuit-breaker reset.
 _CODE_COST_MANAGE = "cost.manage"
 _MSG_SNAPSHOT_NOT_FOUND = "Snapshot not found"
+
+# FAR-2992: ``pipeline_snapshots.snapshot_version`` is a Postgres ``INTEGER``
+# (int32) and versions are allocated 1-based (``max(version) + 1``). FastAPI
+# parses the path segment as an unbounded Python int, so an out-of-range value
+# (e.g. 316136245612711232) previously reached asyncpg, which refused it ("value
+# out of int32 range"); the DB-error backstop then reported the caller's number
+# as a 503 database outage. Bounding the parameter to the column's own domain
+# makes FastAPI answer a typed 422 that names ``snapshot_version`` before any DB
+# work, so malformed input is never mistaken for an outage.
+_SnapshotVersion = Annotated[int, Path(ge=1, le=2**31 - 1)]
 
 
 logger = logging.getLogger(__name__)
@@ -6149,7 +6159,7 @@ async def save_edit_snapshot_endpoint(
 @handle_db_errors("pipelines.get_snapshot_by_version")
 async def get_snapshot_by_version_endpoint(
     pipeline_id: uuid.UUID,
-    snapshot_version: int,
+    snapshot_version: _SnapshotVersion,
     session: Annotated[AsyncSession, Depends(get_db_session)],
     principal: TenantPrincipal = require_permission(_CODE_PIPELINE_LIST),
     _: TenantPrincipal = require_team_membership_or_admin(resolve_pipeline_team_scope),
