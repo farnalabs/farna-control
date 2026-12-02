@@ -409,6 +409,12 @@ class TestFootprintRouter:
         )
         assert routed == b.NODE_ESCALATE_FOOTPRINT
 
+    def test_a_missing_failure_class_uses_the_default_footprint(self) -> None:
+        many = {"output": {"changed_paths": [f"backend/src/file_{i}.py" for i in range(4)]}, "run_context": {"input": {}}}
+        assert _run_router(b.build_footprint_guard_rules(), many) == b.NODE_ESCALATE_FOOTPRINT
+        few = {"output": {"changed_paths": many["output"]["changed_paths"][:2]}, "run_context": {"input": {}}}
+        assert _run_router(b.build_footprint_guard_rules(), few) == b.NODE_PUSH_ROUTE
+
 
 class TestPushModeRouter:
     def test_new_branch_routes_to_the_new_branch_writer(self) -> None:

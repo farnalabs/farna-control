@@ -551,9 +551,16 @@ def _footprint_exceeded_for_class(failure_class: FailureClass) -> str:
 
 
 def _max_changed_files_guard() -> str:
-    """JMESPath guard: a per-class OR a caller-supplied max-changed-files cap."""
+    """JMESPath guard: a per-class OR fallback OR caller-supplied max-files cap.
+
+    The fallback applies the conservative default cap when the failure class is
+    missing or unknown, so a malformed classifier result cannot silently widen
+    the fix's footprint.
+    """
     per_class = " || ".join(_footprint_exceeded_for_class(failure_class) for failure_class in FAILURE_CLASSES)
-    return f"({CHANGED_PATHS_STATE_KEY} && type({CHANGED_PATHS_STATE_KEY}) == 'array' && (({per_class}) || ({MAX_CHANGED_FILES_STATE_KEY} && length({CHANGED_PATHS_STATE_KEY}) > {MAX_CHANGED_FILES_STATE_KEY})))"
+    unknown_class = " && ".join(f"{FAILURE_CLASS_STATE_KEY} != {_jm_literal(failure_class.value)}" for failure_class in FAILURE_CLASSES)
+    fallback = f"({unknown_class} && length({CHANGED_PATHS_STATE_KEY}) > `{DEFAULT_FOOTPRINT_BUDGET}`)"
+    return f"({CHANGED_PATHS_STATE_KEY} && type({CHANGED_PATHS_STATE_KEY}) == 'array' && (({per_class}) || ({fallback}) || ({MAX_CHANGED_FILES_STATE_KEY} && length({CHANGED_PATHS_STATE_KEY}) > {MAX_CHANGED_FILES_STATE_KEY})))"
 
 
 def build_budget_guard_rules() -> list[dict[str, Any]]:
