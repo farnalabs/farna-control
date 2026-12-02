@@ -304,10 +304,12 @@ export interface paths {
          * @description Bulk-reassign every resource owned by ``team_id`` to org-wide.
          *
          *     PRD §9.3 team-deletion flow: before deleting a team, the admin reassigns
-         *     all team-owned resources to org-wide (``owner_team_id -> NULL``,
-         *     ``visibility -> 'org'``), after which deletion is no longer blocked by
-         *     ``team_has_resources``. Idempotent: a team with no owned resources returns
-         *     ``reassigned=0``; reassigning already-org resources succeeds.
+         *     all team-owned resources to org-wide (``owner_team_id -> NULL``, plus
+         *     ``visibility -> 'org'`` on the resource classes that carry a visibility
+         *     column; a collection install has none), after which deletion is no longer
+         *     blocked by ``team_has_resources``. Idempotent: a team with no owned
+         *     resources returns ``reassigned=0``; reassigning already-org resources
+         *     succeeds.
          */
         post: operations["admin_reassign_all_team_resources_api_v1_admin_teams__team_id__reassign_all_post"];
         delete?: never;
@@ -2814,9 +2816,10 @@ export interface paths {
          *
          *     Sets ``owner_team_id = NULL`` (and flips ``visibility`` to ``'org'``, keeping
          *     the ``ck_*_team_owner`` CHECK constraints satisfied) on every pipeline,
-         *     connector instance, model backend and library primitive currently owned by
-         *     the team, so the team can then be deleted (deletion is blocked while
-         *     ``owner_team_id`` references the team). Admin-only (``team.delete``).
+         *     connector instance, model backend, library primitive and collection install
+         *     currently owned by the team, so the team can then be deleted (deletion is
+         *     blocked while ``owner_team_id`` references the team). Admin-only
+         *     (``team.delete``).
          *     Idempotent: re-running after a successful reassignment finds zero owned
          *     rows and returns ``reassigned=0``.
          */
@@ -6631,6 +6634,44 @@ export interface paths {
          *     naming the unbound tier.
          */
         post: operations["install_collection_endpoint_api_v1_libraries_collections__primitive_id__install_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/libraries/collections/install-batch": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Install Collection Batch Endpoint
+         * @description Install several collections, reporting an INDEPENDENT outcome per collection.
+         *
+         *     The batch counterpart of :func:`install_collection_endpoint` (FAR-2883):
+         *     each collection is materialised through the ONE shared installer inside its
+         *     own SAVEPOINT, so one bad bundle is reported as ``failed`` with its reason
+         *     while the rest install. A repeat of an already-installed version is
+         *     reported as ``already_installed`` with its existing install id instead of
+         *     aborting the selection.
+         *
+         *     The credential's team boundary is applied on the read of an
+         *     already-installed bundle (``viewer_team_id``), and the FAR-1515
+         *     connector-team gate runs for every freshly installed bundle exactly as the
+         *     single install route does — a team-private connector binding fails the
+         *     whole request closed rather than committing a graph that bypasses the gate.
+         *
+         *     Requires the same permission as a single install (library.copy +
+         *     schema.create + agent.create + pipeline.create ⇒ operator). The route is
+         *     CONSUMPTION, so it is deliberately ungated by the authoring-only
+         *     ``library_collection`` flag (FAR-2839).
+         */
+        post: operations["install_collection_batch_endpoint_api_v1_libraries_collections_install_batch_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -13386,6 +13427,45 @@ export interface components {
             errors: {
                 [key: string]: string;
             }[];
+        };
+        /**
+         * CollectionBatchInstallItem
+         * @description One independent per-collection outcome from a batch install.
+         *
+         *     ``status`` is ``installed``, ``already_installed`` or ``failed`` — the
+         *     vocabulary :class:`CollectionInstallBatchItem` uses — so a caller can act on
+         *     each collection without parsing an error out of the others.
+         */
+        CollectionBatchInstallItem: {
+            /**
+             * Collection Id
+             * Format: uuid
+             */
+            collection_id: string;
+            /** Status */
+            status: string;
+            install?: components["schemas"]["CollectionInstallResponse"] | null;
+            /** Reason */
+            reason?: string | null;
+            /** Pending Prerequisites */
+            pending_prerequisites?: {
+                [key: string]: unknown;
+            }[] | null;
+        };
+        /**
+         * CollectionBatchInstallRequest
+         * @description The collections to install in one request (FAR-2883).
+         *
+         *     Bounded so one request cannot drive an unbounded materialisation loop.
+         */
+        CollectionBatchInstallRequest: {
+            /** Collection Ids */
+            collection_ids: string[];
+        };
+        /** CollectionBatchInstallResponse */
+        CollectionBatchInstallResponse: {
+            /** Results */
+            results: components["schemas"]["CollectionBatchInstallItem"][];
         };
         /** CollectionCreateRequest */
         CollectionCreateRequest: {
@@ -39051,6 +39131,41 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["CollectionInstallResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProblemDetail"];
+                };
+            };
+        };
+    };
+    install_collection_batch_endpoint_api_v1_libraries_collections_install_batch_post: {
+        parameters: {
+            query?: {
+                _fresh?: boolean;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CollectionBatchInstallRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CollectionBatchInstallResponse"];
                 };
             };
             /** @description Validation Error */

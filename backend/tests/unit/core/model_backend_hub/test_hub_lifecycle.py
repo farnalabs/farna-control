@@ -412,7 +412,8 @@ async def test_get_refuses_unknown_provider_when_air_gap_on(enable_air_gap) -> N
     assert exc_info.value.provider == "unknown"
 
 
-def test_creds_for_refuses_non_capable_provider_when_air_gap_on(enable_air_gap) -> None:
+@pytest.mark.anyio
+async def test_creds_for_refuses_non_capable_provider_when_air_gap_on(enable_air_gap) -> None:
     """A provision-time credential read is a USE: the cloud key must be withheld."""
     hub = ModelBackendHub()
     bid = uuid.uuid4()
@@ -421,32 +422,36 @@ def test_creds_for_refuses_non_capable_provider_when_air_gap_on(enable_air_gap) 
 
     # The record and its credentials are retained; only the read is refused.
     assert bid in hub.backend_ids
+    # ``creds_for`` is synchronous and is called off-loop exactly as the async
+    # dispatch path does (see ``runner_bindings._resolve_binding_values``).
     with pytest.raises(AirGapModelBackendRefusedError) as exc_info:
-        hub.creds_for(bid)
+        await asyncio.to_thread(hub.creds_for, bid)
 
     assert exc_info.value.backend_id == bid
     assert exc_info.value.provider == "openai"
     assert "gpt-4" in str(exc_info.value)
 
 
-def test_creds_for_returns_credentials_when_air_gap_off(disable_air_gap) -> None:
+@pytest.mark.anyio
+async def test_creds_for_returns_credentials_when_air_gap_off(disable_air_gap) -> None:
     """OFF mode is unchanged: the credentials resolve normally."""
     hub = ModelBackendHub()
     bid = uuid.uuid4()
     hub.register(bid, StubModelBackend(), provider="openai", backend_name="gpt-4")
     hub._creds[bid] = {"api_key": "sk-cloud"}
 
-    assert hub.creds_for(bid) == {"api_key": "sk-cloud"}
+    assert await asyncio.to_thread(hub.creds_for, bid) == {"api_key": "sk-cloud"}
 
 
-def test_creds_for_returns_credentials_for_capable_provider_when_air_gap_on(enable_air_gap) -> None:
+@pytest.mark.anyio
+async def test_creds_for_returns_credentials_for_capable_provider_when_air_gap_on(enable_air_gap) -> None:
     """An in-perimeter backend's credentials remain readable while ON."""
     hub = ModelBackendHub()
     bid = uuid.uuid4()
     hub.register(bid, StubModelBackend(), provider="ollama", backend_name="local-llama")
     hub._creds[bid] = {"api_key": ""}
 
-    assert hub.creds_for(bid) == {"api_key": ""}
+    assert await asyncio.to_thread(hub.creds_for, bid) == {"api_key": ""}
 
 
 def test_creds_for_unregistered_backend_returns_none() -> None:

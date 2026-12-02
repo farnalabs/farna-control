@@ -428,7 +428,7 @@ async def test_membership_round_trip(db_engine: AsyncEngine) -> None:
 
 
 async def test_count_owned_resources_reflects_resource_ownership(db_engine: AsyncEngine) -> None:
-    """count_owned_resources sums the 4-way delete-blocking resource set per team."""
+    """count_owned_resources sums the 5-way delete-blocking resource set per team."""
     org = await _create_org(db_engine, f"owned-cnt-{uuid.uuid4().hex[:8]}")
     user = await _create_user(db_engine, org, "owned-cnt@test.com")
 

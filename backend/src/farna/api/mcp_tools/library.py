@@ -53,10 +53,10 @@ from farna.api.mcp_tools._patch_surface import (
     validate_current_auth,
 )
 from farna.api.middleware.sensitive_mask import mask_pipeline_graph_node
-from farna.api.run_scope import team_boundary_blocked
 from farna.core.library_service import AirGapIntegrationImportError
 from farna.core.library_service.primitive_types import PRIMITIVE_TYPES
 from farna.core.mcp.scope_validator import MCPAuthorizationError
+from farna.db.crud.team_scope import team_boundary_blocked
 
 
 @mcp.tool(

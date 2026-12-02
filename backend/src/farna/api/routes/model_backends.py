@@ -36,7 +36,6 @@ from farna.api.dependencies import (
 )
 from farna.api.models.team_visibility import TeamVisibilityMixin
 from farna.api.pagination_params import validate_page
-from farna.api.run_scope import team_boundary_blocked
 from farna.api.team_scope import validate_owner_team_for_create, validate_team_transition_for_update
 from farna.auth.dependencies import get_current_tenant_user, get_current_tenant_user_or_api_key
 from farna.auth.jwt import TenantPrincipal
@@ -78,6 +77,7 @@ from farna.db.crud.model_backend import (
     update_model_backend,
 )
 from farna.db.crud.row_lock import set_mutation_row_lock_timeout
+from farna.db.crud.team_scope import team_boundary_blocked
 from farna.db.models.model_backend import ModelBackend
 from farna.db.models.pipeline_snapshot import PipelineSnapshot
 from farna.db.models.run import TERMINAL_STATUSES, Run

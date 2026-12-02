@@ -31,6 +31,8 @@ from tests.unit.api.mock_session import configure_mock_session
 _VALID_32 = "a" * 32
 _ORG_ID = uuid.UUID("00000000-0000-0000-0000-000000000001")
 _USER_ID = uuid.UUID("00000000-0000-0000-0000-000000000002")
+_TEAM_A = uuid.UUID("00000000-0000-0000-0000-00000000000a")
+_TEAM_B = uuid.UUID("00000000-0000-0000-0000-00000000000b")
 _NOW = datetime(2025, 1, 1, tzinfo=UTC)
 
 
@@ -1026,6 +1028,7 @@ def _make_install_record(
     # Explicit None: a bare MagicMock auto-creates deleted_at as a truthy mock,
     # which the endpoint's retired-install (soft-delete) guard would 404.
     rec.deleted_at = None
+    rec.owner_team_id = None
     return rec
 
 
@@ -1212,6 +1215,29 @@ class TestInstallCollectionEndpoint:
 
 
 class TestUninstallCollectionEndpoint:
+    def test_team_bound_credential_cannot_uninstall_another_team_install(self) -> None:
+        principal = _principal()
+        principal = AuthenticatedPrincipal(
+            username=principal.username,
+            organisation_id=principal.organisation_id,
+            account_id=principal.account_id,
+            org_role=principal.org_role,
+            team_id=_TEAM_A,
+        )
+        test_client, mock_session = _build_client(principal)
+        install_id = uuid.uuid4()
+        install = _make_install_record(install_id=install_id)
+        install.owner_team_id = _TEAM_B
+        mock_session.get = AsyncMock(return_value=install)
+        try:
+            response = test_client.post(
+                f"/api/v1/libraries/collections/{install.collection_id}/uninstall",
+                json={"install_id": str(install_id)},
+            )
+        finally:
+            app.dependency_overrides.clear()
+        assert response.status_code == 404
+
     def test_uninstall_success(self, client: TestClient) -> None:
         install_id = uuid.uuid4()
         coll_id = uuid.uuid4()
@@ -1857,6 +1883,28 @@ def _make_install_record_with_grant(
 
 
 class TestGrantCollectionAgentsEndpoint:
+    def test_team_bound_credential_cannot_grant_another_team_install(self) -> None:
+        principal = _principal()
+        principal = AuthenticatedPrincipal(
+            username=principal.username,
+            organisation_id=principal.organisation_id,
+            account_id=principal.account_id,
+            org_role=principal.org_role,
+            team_id=_TEAM_A,
+        )
+        test_client, mock_session = _build_client(principal)
+        install_id = uuid.uuid4()
+        install = _make_install_record(install_id=install_id)
+        install.owner_team_id = _TEAM_B
+        mock_session.get = AsyncMock(return_value=install)
+        try:
+            response = test_client.post(
+                f"/api/v1/libraries/collections/{install.collection_id}/installs/{install_id}/grant",
+            )
+        finally:
+            app.dependency_overrides.clear()
+        assert response.status_code == 404
+
     def test_grant_success(self, client: TestClient) -> None:
         # A successful grant flips agents_granted to True — assert the real
         # post-grant response shape, not the pre-grant default.
@@ -2099,6 +2147,28 @@ class TestCreateCollectionVersionEndpoint:
 
 
 class TestGetCollectionUpdateEndpoint:
+    def test_team_bound_credential_cannot_read_another_team_install_update(self) -> None:
+        principal = _principal()
+        principal = AuthenticatedPrincipal(
+            username=principal.username,
+            organisation_id=principal.organisation_id,
+            account_id=principal.account_id,
+            org_role=principal.org_role,
+            team_id=_TEAM_A,
+        )
+        test_client, mock_session = _build_client(principal)
+        install_id = uuid.uuid4()
+        install = _make_install_record(install_id=install_id)
+        install.owner_team_id = _TEAM_B
+        mock_session.get = AsyncMock(return_value=install)
+        try:
+            response = test_client.get(
+                f"/api/v1/libraries/collections/{install.collection_id}/installs/{install_id}/update",
+            )
+        finally:
+            app.dependency_overrides.clear()
+        assert response.status_code == 404
+
     def test_update_available_with_delta(self, client: TestClient) -> None:
         install_id = uuid.uuid4()
         coll_id = uuid.uuid4()
@@ -2177,6 +2247,28 @@ class TestGetCollectionUpdateEndpoint:
 
 
 class TestUpgradeCollectionEndpoint:
+    def test_team_bound_credential_cannot_upgrade_another_team_install(self) -> None:
+        principal = _principal()
+        principal = AuthenticatedPrincipal(
+            username=principal.username,
+            organisation_id=principal.organisation_id,
+            account_id=principal.account_id,
+            org_role=principal.org_role,
+            team_id=_TEAM_A,
+        )
+        test_client, mock_session = _build_client(principal)
+        install_id = uuid.uuid4()
+        install = _make_install_record(install_id=install_id)
+        install.owner_team_id = _TEAM_B
+        mock_session.get = AsyncMock(return_value=install)
+        try:
+            response = test_client.post(
+                f"/api/v1/libraries/collections/{install.collection_id}/installs/{install_id}/upgrade",
+            )
+        finally:
+            app.dependency_overrides.clear()
+        assert response.status_code == 404
+
     def test_upgrade_success(self, client: TestClient) -> None:
         report = {
             "install_id": str(uuid.uuid4()),

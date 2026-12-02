@@ -34,6 +34,8 @@ from tests.unit.api.mock_session import configure_mock_session
 _VALID_32 = "a" * 32
 _ORG_ID = uuid.UUID("00000000-0000-0000-0000-000000000001")
 _USER_ID = uuid.UUID("00000000-0000-0000-0000-000000000002")
+_TEAM_A = uuid.UUID("00000000-0000-0000-0000-00000000000a")
+_TEAM_B = uuid.UUID("00000000-0000-0000-0000-00000000000b")
 _NOW = datetime(2025, 1, 1, tzinfo=UTC)
 
 _MAPPING = {"light": "b-light", "standard": "b-standard", "deep": "b-deep"}
@@ -99,6 +101,7 @@ def _install_record(*, mapping: dict[str, str] | None = None) -> MagicMock:
     record.created_at = _NOW
     # Explicit None: a bare MagicMock auto-creates deleted_at as a truthy mock.
     record.deleted_at = None
+    record.owner_team_id = None
     return record
 
 
@@ -260,3 +263,36 @@ class TestSetTierBackendMappingEndpoint:
         resp = runner_client.patch(_url(install), json={"tier_backend_mapping": _MAPPING})
 
         assert resp.status_code == 403, resp.text
+
+
+def test_team_bound_credential_cannot_patch_another_team_install() -> None:
+    """FAR-2883: the install-scoped team boundary applies to this PATCH too."""
+    session = configure_mock_session(AsyncMock())
+    principal = AuthenticatedPrincipal(
+        username="team-a",
+        organisation_id=_ORG_ID,
+        account_id=_USER_ID,
+        org_role="admin",
+        team_id=_TEAM_A,
+    )
+
+    async def override_session() -> AsyncGenerator[AsyncMock, None]:
+        yield session
+
+    app.dependency_overrides[get_settings] = _make_settings
+    app.dependency_overrides[get_db_session] = override_session
+    app.dependency_overrides[_get_engine] = lambda: MagicMock()
+    app.dependency_overrides[get_current_user] = lambda: principal
+    plan = MagicMock()
+    plan.feature_enabled.return_value = True
+    app.dependency_overrides[get_plan_context] = lambda: plan
+
+    install = _install_record()
+    install.owner_team_id = _TEAM_B
+    session.get = AsyncMock(return_value=install)
+    try:
+        response = TestClient(app).patch(_url(install), json={"tier_backend_mapping": _MAPPING})
+    finally:
+        app.dependency_overrides.clear()
+
+    assert response.status_code == 404

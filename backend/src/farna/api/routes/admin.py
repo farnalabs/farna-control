@@ -2428,10 +2428,12 @@ async def admin_reassign_all_team_resources(
     """Bulk-reassign every resource owned by ``team_id`` to org-wide.
 
     PRD §9.3 team-deletion flow: before deleting a team, the admin reassigns
-    all team-owned resources to org-wide (``owner_team_id -> NULL``,
-    ``visibility -> 'org'``), after which deletion is no longer blocked by
-    ``team_has_resources``. Idempotent: a team with no owned resources returns
-    ``reassigned=0``; reassigning already-org resources succeeds.
+    all team-owned resources to org-wide (``owner_team_id -> NULL``, plus
+    ``visibility -> 'org'`` on the resource classes that carry a visibility
+    column; a collection install has none), after which deletion is no longer
+    blocked by ``team_has_resources``. Idempotent: a team with no owned
+    resources returns ``reassigned=0``; reassigning already-org resources
+    succeeds.
     """
     _require_admin(current_user, "reassign team resources")
 

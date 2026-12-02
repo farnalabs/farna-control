@@ -31,6 +31,7 @@ from sqlalchemy.orm import DeclarativeBase
 
 from farna.api.team_scope import TEAM_SCOPED_RESOLVERS
 from farna.db.models import (
+    CollectionInstall,
     Evidence,
     Journey,
     Node,
@@ -105,6 +106,15 @@ MODELS_WITH_OWNER_TEAM_ID_NO_VISIBILITY: list[tuple[type[Any], str]] = [
     # the visibility column - the child must not grow a second one.
     (Trigger, "Trigger access derives from its parent pipeline (ADR 070 Phase 1A); no own visibility column"),
     (PipelineEdge, "PipelineEdge access derives from its parent pipeline (ADR 070 Phase 1A); no own visibility column"),
+    # FAR-2883: a collection install stamps the owner team at install time so a
+    # historical install stays unambiguous after a collection is re-scoped. It
+    # carries NO visibility column: an install is exactly as visible as its
+    # collection, and its team boundary is the credential predicate applied by
+    # the install-scoped routes (not an RLS visibility policy).
+    (
+        CollectionInstall,
+        "CollectionInstall access derives from its collection + the install-scoped credential boundary (FAR-2883); no own visibility column",
+    ),
 ]
 
 # ---------------------------------------------------------------------------

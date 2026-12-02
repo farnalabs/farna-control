@@ -38,7 +38,7 @@ from typing import TYPE_CHECKING, Any
 from farna.auth.jwt import AuthenticatedPrincipal
 from farna.db.crud import team_scope
 from farna.db.crud.run import get_run
-from farna.db.crud.team_scope import team_blind_org_scope, viewer_run_scope_visible
+from farna.db.crud.team_scope import team_blind_org_scope, team_boundary_blocked, viewer_run_scope_visible
 
 if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession
@@ -53,22 +53,10 @@ RunFetcher = Callable[..., Awaitable["Run | None"]]
 #: owner must fail CLOSED, never be treated as org-level (FAR-1513).
 OWNER_UNRESOLVED: Any = object()
 
-
-def team_boundary_blocked(
-    credential_team_id: uuid.UUID | None,
-    owner_team_id: uuid.UUID | None,
-) -> bool:
-    """True when a team-bound credential must not access a resource.
-
-    The single predicate behind both surfaces' team boundary: the REST clamp
-    below and the MCP guard (``mcp_server._team_scoped_key_mismatch``, whose
-    credential team is a request contextvar rather than a principal field).
-    An unbound credential (``None``) is never blocked, and a resource with no
-    owning team is visible to every team-bound credential.
-    """
-    if credential_team_id is None:
-        return False
-    return owner_team_id is not None and owner_team_id != credential_team_id
+# ``team_boundary_blocked`` lives in the DB-layer team-scope module (so
+# ``farna.core`` can share it without importing ``farna.api``); this module
+# imports it for its own run clamp, and every other surface imports the same
+# function from the shared module so there is ONE implementation.
 
 
 async def effective_run_owner_team_id(session: AsyncSession, run: Run) -> uuid.UUID | None:

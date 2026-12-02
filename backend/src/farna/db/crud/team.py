@@ -10,6 +10,7 @@ from sqlalchemy.exc import ProgrammingError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from farna.db.crud.base import PageResult, apply_updates
+from farna.db.models.collection_install import CollectionInstall
 from farna.db.models.connector_instance import ConnectorInstance
 from farna.db.models.library_primitive import LibraryPrimitive
 from farna.db.models.model_backend import ModelBackend
@@ -167,8 +168,9 @@ async def reassign_team_resources_to_org(
     ``reassigned=0``; reassigning already-org resources succeeds.
 
     Returns a ``(reassigned, resource_types)`` tuple; ``resource_types`` lists
-    the labels (pipeline / connector / model backend / library primitive) of
-    the model classes that had at least one row reassigned.
+    the labels (pipeline / connector / model backend / library primitive /
+    collection install) of the resource classes that had at least one row
+    reassigned.
     """
     reassigned = 0
     touched: list[str] = []
@@ -186,13 +188,32 @@ async def reassign_team_resources_to_org(
             reassigned += count
             touched.append(label)
     # ADR 070 Phase 1A: the moved pipelines' live definition follows them. The
-    # children are not part of the four-way delete-blocking set (they are not in
+    # children are not part of the delete-blocking set (they are not in
     # ``_REASSIGN_MODELS`` and carry no ``visibility`` column), so their owner is
     # rewritten by one UPDATE per child table and they are NOT counted in the
     # returned totals - the endpoint's contract (how many blockers were cleared)
     # is unchanged. Bounded on the child's own denormalised owner, so a re-run is
     # a no-op and it cannot touch another team's children.
     await reassign_pipeline_children_to_org(session, org_id=org_id, team_id=team_id)
+    # ``collection_install`` also carries ``owner_team_id`` but has NO
+    # ``visibility`` column, so it cannot join ``_REASSIGN_MODELS`` (which sets
+    # both). Its FK is ``ON DELETE RESTRICT``, so an install owned by the team
+    # genuinely BLOCKS deletion: rewrite it with the same child-style UPDATE
+    # (one statement, bounded on the org + denormalised owner, so a re-run is a
+    # no-op) and count it in the totals, unlike the non-blocking pipeline
+    # children.
+    install_result = await session.execute(
+        update(CollectionInstall)
+        .where(
+            CollectionInstall.organisation_id == org_id,
+            CollectionInstall.owner_team_id == team_id,
+        )
+        .values(owner_team_id=None)
+    )
+    install_count = max(int(install_result.rowcount or 0), 0)  # type: ignore[attr-defined]
+    if install_count:
+        reassigned += install_count
+        touched.append("collection install")
     return reassigned, touched
 
 
@@ -201,24 +222,26 @@ async def count_owned_resources(
     *,
     team_ids: list[uuid.UUID],
 ) -> dict[uuid.UUID, int]:
-    """Count owned resources (the 4-way delete-blocking set) per team.
+    """Count owned resources (the 5-way delete-blocking set) per team.
 
     Mirrors the resource check in the delete endpoints: a resource blocks
     deletion when its ``owner_team_id`` points at the team. The set is the
-    same 4 types — pipeline, connector, model backend, library primitive —
-    so the count shown in the team list is always consistent with what would
-    block a delete.
+    same resource classes reassigned before deletion — pipeline, connector,
+    model backend, library primitive and collection install (whose FK is
+    ``ON DELETE RESTRICT``) — so the count shown in the team list is always
+    consistent with what would block a delete.
     """
     if not team_ids:
         return {}
 
+    from farna.db.models.collection_install import CollectionInstall
     from farna.db.models.connector_instance import ConnectorInstance
     from farna.db.models.library_primitive import LibraryPrimitive
     from farna.db.models.model_backend import ModelBackend
     from farna.db.models.pipeline import Pipeline
 
     counts: dict[uuid.UUID, int] = {}
-    for model_cls in (Pipeline, ConnectorInstance, ModelBackend, LibraryPrimitive):
+    for model_cls in (Pipeline, ConnectorInstance, ModelBackend, LibraryPrimitive, CollectionInstall):
         owner_col = model_cls.__table__.c.owner_team_id
         rows = (await session.execute(select(owner_col, func.count()).where(owner_col.in_(team_ids)).group_by(owner_col))).all()
         for team_id, cnt in rows:

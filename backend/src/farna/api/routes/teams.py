@@ -838,9 +838,10 @@ async def reassign_team_resources_endpoint(
 
     Sets ``owner_team_id = NULL`` (and flips ``visibility`` to ``'org'``, keeping
     the ``ck_*_team_owner`` CHECK constraints satisfied) on every pipeline,
-    connector instance, model backend and library primitive currently owned by
-    the team, so the team can then be deleted (deletion is blocked while
-    ``owner_team_id`` references the team). Admin-only (``team.delete``).
+    connector instance, model backend, library primitive and collection install
+    currently owned by the team, so the team can then be deleted (deletion is
+    blocked while ``owner_team_id`` references the team). Admin-only
+    (``team.delete``).
     Idempotent: re-running after a successful reassignment finds zero owned
     rows and returns ``reassigned=0``.
     """

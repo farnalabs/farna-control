@@ -65,7 +65,7 @@ from fastapi import HTTPException, Request, status
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from farna.api.run_scope import team_boundary_blocked
+from farna.db.crud.team_scope import team_boundary_blocked
 from farna.db.models.connector_instance import ConnectorInstance
 from farna.db.models.environment_profile import EnvironmentProfile
 from farna.db.models.eval_dataset import EvalDataset

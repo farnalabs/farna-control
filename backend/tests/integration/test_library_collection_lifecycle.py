@@ -22,11 +22,13 @@ from starlette.requests import Request
 from starlette.responses import Response
 
 from farna.api.routes.library import (
+    CollectionBatchInstallRequest,
     OnboardingPipelineRequest,
     _install_response,
     _load_install_facts,
     _load_installed_entities,
     get_collection_install_endpoint,
+    install_collection_batch_endpoint,
     onboarding_pipeline_endpoint,
 )
 from farna.auth.jwt import TenantPrincipal
@@ -952,8 +954,9 @@ async def test_shipped_install_persists_only_collection_row_under_sentinel_rls(
     4. The sentinel-owned collection row is readable by ``farna_control_app`` ONLY
        under the sentinel org's RLS context (library_primitives RLS is
        org-scoped) — proving the install path's RLS-context switch is real.
-    5. A second install in the same org is refused ("already installed") and
-       does not duplicate the sentinel row.
+    5. A second install of the SAME version is idempotent: it returns the
+       EXISTING provenance row with ``already_installed=True`` (the same install
+       id), does not raise, and does not duplicate the sentinel row.
     """
     from farna.core.library_service._seed_data import _BUILTIN_PRIMITIVES
 
@@ -993,10 +996,13 @@ async def test_shipped_install_persists_only_collection_row_under_sentinel_rls(
         assert row is not None
         assert row.slug == collection.slug
 
-    # 5: re-install is refused and does not duplicate the sentinel row.
+    # 5: a repeat install of the same version is idempotent — it returns the
+    # EXISTING row (same install id) marked ``already_installed``, raises
+    # nothing, and does not duplicate the sentinel row.
     try:
-        with pytest.raises(CollectionInstallError, match="already installed"):
-            await install_collection(db_session, org, user, collection.id)
+        again = await install_collection(db_session, org, user, collection.id)
+        assert again.already_installed is True
+        assert again.install_id == install.install_id
     finally:
         await db_session.rollback()
     async with db_engine.connect() as conn:
@@ -1450,3 +1456,53 @@ async def test_onboarding_pipeline_endpoint_round_trips_a_real_materialisation(
     # particular container shape.
     nodes = stored_graph.get("nodes") if isinstance(stored_graph, dict) else stored_graph
     assert nodes, "the endpoint round-trip produced an EMPTY pipeline graph"
+
+
+async def test_install_collection_batch_endpoint_reports_per_item_outcomes(
+    db_engine: AsyncEngine,
+    db_session: AsyncSession,
+    org: uuid.UUID,
+    user: uuid.UUID,
+    model_backend: uuid.UUID,
+) -> None:
+    """FAR-2883: the REAL batch route wires ``install_collection_batch`` end to end.
+
+    Drives ``install_collection_batch_endpoint`` against a migrated Postgres so
+    the primitive is proven WIRED, not merely unit-tested in isolation. One
+    request installs a shipped collection, repeats it (idempotent — same install
+    id, ``already_installed``), and includes an unknown id (``failed`` with a
+    reason), proving a single bad bundle neither aborts nor discards the others.
+    """
+    from farna.core.library_service._seed_data import _BUILTIN_PRIMITIVES
+
+    collection = next(p for p in _BUILTIN_PRIMITIVES if p.slug == "github-pr-reviewer")
+    unknown = uuid.uuid4()
+    principal = TenantPrincipal(
+        username="testuser",
+        organisation_id=org,
+        account_id=user,
+        org_role="admin",
+    )
+
+    result = await install_collection_batch_endpoint(
+        req=CollectionBatchInstallRequest(collection_ids=[collection.id, collection.id, unknown]),
+        session=db_session,
+        principal=principal,
+    )
+
+    assert [item.status for item in result.results] == ["installed", "already_installed", "failed"]
+    installed, already, failed = result.results
+    assert installed.install is not None
+    assert already.install is not None
+    # Idempotent repeat reports the SAME provenance row, not a second install.
+    assert already.install.install_id == installed.install.install_id
+    assert failed.install is None
+    assert failed.reason
+
+    # Exactly one live install row was persisted for the org.
+    async with db_engine.connect() as conn:
+        count = await conn.execute(
+            text("SELECT count(*) FROM collection_install WHERE organisation_id = :oid AND deleted_at IS NULL"),
+            {"oid": str(org)},
+        )
+        assert count.scalar_one() == 1

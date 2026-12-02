@@ -51,6 +51,7 @@ from farna.core.library.risk_tiered_review import (
 from farna.core.library_service import get_primitive, get_primitive_by_slug
 from farna.core.library_service._seed_data import BUILTIN_ORG_ID
 from farna.core.workflow_import_export import BUNDLE_FORMAT_VERSION, materialize_import, resolve_connector_type
+from farna.db.crud.team_scope import team_boundary_blocked
 from farna.db.models.agent import Agent
 from farna.db.models.collection_install import CollectionInstall, CollectionInstallEntity
 from farna.db.models.library_primitive import LibraryPrimitive
@@ -2429,15 +2430,15 @@ async def install_library_item(
 def _install_visible_to_viewer(install: CollectionInstall, viewer_team_id: uuid.UUID | None) -> bool:
     """Whether a team-bound caller may see *install* (FAR-2883).
 
-    Mirrors the single boundary predicate used by the REST read routes
-    (``api.run_scope.team_boundary_blocked``): an unbound caller sees every
-    install, and an org-scoped install (``owner_team_id IS NULL``) is visible
-    to every caller. This copy exists because ``core`` must not import ``api``;
-    the predicate is a pure comparison, so drift is a one-line change.
+    Delegates to the SHARED pure boundary predicate
+    (``farna.db.crud.team_scope.team_boundary_blocked``) that every other
+    team-scoped surface uses — the REST read routes reach it through
+    ``api.run_scope``. Keeping one implementation (in the DB layer, which
+    ``core`` may import) removes the previous drifting copy: an unbound caller
+    sees every install, and an org-scoped install (``owner_team_id IS NULL``) is
+    visible to every caller.
     """
-    if viewer_team_id is None:
-        return True
-    return install.owner_team_id is None or install.owner_team_id == viewer_team_id
+    return not team_boundary_blocked(viewer_team_id, install.owner_team_id)
 
 
 def _pending_prerequisites(install: CollectionInstall) -> list[dict[str, Any]]:

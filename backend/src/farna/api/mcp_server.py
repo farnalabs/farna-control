@@ -87,7 +87,6 @@ from farna.api.routes.triggers import (
     _require_unique_trigger_name,  # noqa: F401
     _streak_status_for,  # noqa: F401
 )
-from farna.api.run_scope import team_boundary_blocked
 
 # Re-exported for the documented patch surface: `api/mcp_tools/secrets_api_keys.py`
 # resolves these names from THIS module at call time, so
@@ -228,6 +227,7 @@ from farna.db.crud.run_node_outputs import read_run_blobs  # noqa: F401
 from farna.db.crud.schema import create_schema as db_create_schema  # noqa: F401
 from farna.db.crud.schema import get_schema  # noqa: F401
 from farna.db.crud.schema import list_schemas as db_list_schemas  # noqa: F401
+from farna.db.crud.team_scope import team_boundary_blocked
 from farna.db.models.account import KIND_HUMAN
 from farna.db.models.run import Run
 from farna.db.rls import bootstrap_read, set_rls_org, set_rls_user_context

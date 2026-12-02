@@ -27,11 +27,13 @@ from farna.core.library_service.install import (
     CollectionInstallBatchItem,
     CollectionInstallError,
     LibraryItemInstallResult,
+    _install_visible_to_viewer,
     _materialise_install,
     install_collection,
     install_collection_batch,
 )
 from farna.core.library_service.runnability import Readiness
+from farna.db.crud.team_scope import team_boundary_blocked
 from farna.db.models.collection_install import CollectionInstall
 from farna.db.models.library_primitive import LibraryPrimitive
 
@@ -283,6 +285,25 @@ class TestTeamScopedInstallVisibility:
     def test_unbound_credential_sees_a_team_owned_install(self) -> None:
         install = _install_row(owner_team_id=_TEAM_A)
         assert _install_visible_to(install, SimpleNamespace(team_id=None)) is True
+
+    @pytest.mark.parametrize("owner_team_id", [_TEAM_A, _TEAM_B, None])
+    @pytest.mark.parametrize("viewer_team_id", [_TEAM_A, _TEAM_B, None])
+    def test_rest_and_core_share_one_predicate(
+        self,
+        owner_team_id: uuid.UUID | None,
+        viewer_team_id: uuid.UUID | None,
+    ) -> None:
+        """The REST helper, the core helper and the shared predicate agree.
+
+        Both surfaces now delegate to ``farna.db.crud.team_scope``; this pins
+        that they cannot drift: every boundary case yields the SAME answer from
+        ``_install_visible_to`` (REST), ``_install_visible_to_viewer`` (core) and
+        ``not team_boundary_blocked`` (the shared source of truth).
+        """
+        install = _install_row(owner_team_id=owner_team_id)
+        expected = not team_boundary_blocked(viewer_team_id, owner_team_id)
+        assert _install_visible_to(install, SimpleNamespace(team_id=viewer_team_id)) is expected
+        assert _install_visible_to_viewer(install, viewer_team_id) is expected
 
     def test_response_reports_already_installed_without_changing_stored_status(self) -> None:
         install = _install_row()

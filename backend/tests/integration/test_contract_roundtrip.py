@@ -339,6 +339,37 @@ CONTRACT_SAMPLED_ROUTES: tuple[dict[str, str], ...] = (
         "method": "get",
         "operation_id": "get_collection_install_endpoint_api_v1_libraries_collections__primitive_id__installs__install_id__get",
     },
+    {
+        # FAR-2883 added the batch install route (per-item outcomes). A live case
+        # would need seeded collections, so its wire shape is pinned
+        # deterministically here; the route's wiring is proven end to end by the
+        # integration test in test_library_collection_lifecycle.py.
+        "path": "/api/v1/libraries/collections/install-batch",
+        "method": "post",
+        "operation_id": "install_collection_batch_endpoint_api_v1_libraries_collections_install_batch_post",
+    },
+    {
+        # FAR-2883: the team-reassignment docstrings changed (collection installs
+        # joined the sweep). A live case needs a team + owned resources, so the
+        # response wire shape is pinned deterministically here.
+        "path": "/api/v1/admin/teams/{team_id}/reassign-all",
+        "method": "post",
+        "operation_id": "admin_reassign_all_team_resources_api_v1_admin_teams__team_id__reassign_all_post",
+    },
+    {
+        # Same FAR-2883 docstring change on the team-scoped reassign route.
+        "path": "/api/v1/teams/{team_id}/reassign-org",
+        "method": "post",
+        "operation_id": "reassign_team_resources_endpoint_api_v1_teams__team_id__reassign_org_post",
+    },
+    {
+        # FAR-2883 applied the install-scoped team boundary to the grant route.
+        # A live case needs a registry-sourced install, so the response wire
+        # shape is pinned deterministically here.
+        "path": "/api/v1/libraries/collections/{primitive_id}/installs/{install_id}/grant",
+        "method": "post",
+        "operation_id": "grant_collection_agents_endpoint_api_v1_libraries_collections__primitive_id__installs__install_id__grant_post",
+    },
     # ``/api/v1/runs/{run_id}/rerun`` is a LIVE sample (``_RERUN_ROUTE_PATH`` in
     # ``SAMPLED_ROUTES``) after merging main, so it must not also appear here -
     # the two sample sets are disjoint
@@ -649,6 +680,46 @@ SAMPLE_PAYLOADS: dict[str, Any] = {
         "readiness": {"runnable": True, "unmet": []},
         "update_available": False,
         "created_at": "2026-01-02T03:04:05Z",
+    },
+    # FAR-2883 batch install: an independent outcome per collection. A failed
+    # item carries a reason and no install; the shape below exercises both the
+    # top-level ``results`` envelope and the nullable per-item fields.
+    "/api/v1/libraries/collections/install-batch": {
+        "results": [
+            {
+                "collection_id": "00000000-0000-0000-0000-000000000011",
+                "status": "installed",
+                "install": None,
+                "reason": None,
+                "pending_prerequisites": None,
+            }
+        ],
+    },
+    # FAR-2883: team reassignment now also sweeps collection installs. The
+    # response shapes are unchanged, so these pin the wire contract after the
+    # handler docstrings changed.
+    # FAR-2883 applied the team boundary to the grant route; it returns the
+    # standard install record (same required wire keys as the other reads).
+    "/api/v1/libraries/collections/{primitive_id}/installs/{install_id}/grant": {
+        "install_id": "00000000-0000-0000-0000-000000000010",
+        "collection_id": "00000000-0000-0000-0000-000000000011",
+        "collection_version": "1.0",
+        "organisation_id": "00000000-0000-0000-0000-000000000001",
+        "status": "installed",
+        "registry_sourced": True,
+        "agents_granted": True,
+        "runnable": True,
+        "readiness": {"runnable": True, "unmet": []},
+        "update_available": False,
+        "created_at": "2026-01-02T03:04:05Z",
+    },
+    "/api/v1/admin/teams/{team_id}/reassign-all": {
+        "reassigned": 3,
+        "resource_types": ["pipeline", "collection install"],
+    },
+    "/api/v1/teams/{team_id}/reassign-org": {
+        "team_id": "00000000-0000-0000-0000-000000000010",
+        "reassigned": 3,
     },
     "/api/v1/runs": {
         "run_id": "00000000-0000-0000-0000-000000000010",

@@ -175,6 +175,12 @@ async def get_current_tenant_user(
         # through decode_principal (via_api_key=False); only the mk_ branch
         # below sets it True.
         via_api_key=current_user.via_api_key,
+        # FAR-2883: do not silently strip a team boundary. JWT decoding never
+        # sets ``team_id`` (a browser session is not team-bound), but when the
+        # supplied principal already carries one (a team-scoped credential, or a
+        # test stand-in) it MUST survive this narrowing or every downstream
+        # team-scoped read would fail open.
+        team_id=current_user.team_id,
         # FAR-634: propagate the JWT's credential class (browser for legacy
         # tokens without the claim). The human_only gate reads this instead
         # of hardcoding a credential-type assumption.

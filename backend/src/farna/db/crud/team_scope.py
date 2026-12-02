@@ -55,6 +55,35 @@ _RLS_WIDEN_SQL = "SELECT set_config('app.organisation_id', :oid, true), set_conf
 _RLS_RESTORE_SQL = "SELECT set_config('app.organisation_id', :oid, true), set_config('app.execution_context', :exec_ctx, true)"
 
 
+def team_boundary_blocked(
+    credential_team_id: uuid.UUID | None,
+    owner_team_id: uuid.UUID | None,
+) -> bool:
+    """True when a team-bound credential must not access a resource.
+
+    The single PURE boundary predicate behind every team-scoped surface: the
+    REST run clamp (``api.run_scope``), the MCP guards, the team-gate
+    chokepoint (``api.team_scope.enforce_principal_team_scope``), the library
+    read routes (``api.routes.library``) and the collection-install service
+    (``core.library_service.install``). It lives HERE, in the DB-layer
+    team-scope module, so ``farna.core`` can call the same function without
+    importing ``farna.api`` (``farna.db`` must not import ``farna.core``, but
+    ``farna.core`` may import ``farna.db``). Every surface that needs the
+    decision therefore shares ONE implementation instead of a drifting copy.
+
+    Semantics:
+
+    * an unbound credential (``None`` - a browser JWT, an org-wide ``mk_`` key,
+      a user-scoped key) is never blocked;
+    * a resource owned by another team is blocked;
+    * an org-level resource (``owner_team_id is None``) stays visible to every
+      team-bound credential.
+    """
+    if credential_team_id is None:
+        return False
+    return owner_team_id is not None and owner_team_id != credential_team_id
+
+
 def team_scope_clause(owner_team_id_col: Any, team_id: Any) -> ColumnElement[bool]:
     """Build the team-boundary WHERE predicate for *team_id*.
 

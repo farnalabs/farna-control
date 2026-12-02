@@ -182,15 +182,22 @@ class TestReassignTeamResourcesToOrg:
         The pipeline children follow their parent in the same call (ADR 070
         Phase 1A): one UPDATE per child table whose only set value is
         ``owner_team_id = NULL``, and whose row counts are deliberately NOT added
-        to the returned blocker total.
+        to the returned blocker total. ``collection_install`` has no visibility
+        column either, so it moves with the same child-style UPDATE — but its FK
+        is ``ON DELETE RESTRICT``, so its count IS a cleared blocker and is added
+        to the total.
         """
         from sqlalchemy.sql import Update
 
         updates: list[Update] = []
-        child_tables = {"triggers", "pipeline_edges"}
-        # 4 delete-blocking models, then the 2 pipeline-child tables. Their large
-        # counts (5, 7) prove a child row is never added to ``count``.
-        rowcounts = iter([3, 1, 0, 2, 5, 7])
+        # Tables that have no ``visibility`` column: the two pipeline children
+        # plus ``collection_install``.
+        no_visibility_tables = {"triggers", "pipeline_edges", "collection_install"}
+        pipeline_child_tables = {"triggers", "pipeline_edges"}
+        # 4 owner+visibility models, then the 2 pipeline-child tables, then the
+        # collection-install child-style UPDATE. The children's large counts
+        # (5, 7) prove a child row is never added to ``count``.
+        rowcounts = iter([3, 1, 0, 2, 5, 7, 4])
 
         async def _execute(stmt, *_args: object, **_kwargs: object):
             if isinstance(stmt, Update):
@@ -206,21 +213,24 @@ class TestReassignTeamResourcesToOrg:
             org_id=_ORG_ID,
             team_id=_TEAM_ID,
         )
-        assert count == 6
-        assert touched == ["pipeline", "connector", "library primitive"]
-        assert len(updates) == 6
-        parent_updates = [stmt for stmt in updates if stmt.table.name not in child_tables]
-        child_updates = [stmt for stmt in updates if stmt.table.name in child_tables]
+        # 3 + 1 + 0 + 2 owner/visibility rows + 4 collection installs.
+        assert count == 10
+        assert touched == ["pipeline", "connector", "library primitive", "collection install"]
+        assert len(updates) == 7
+        parent_updates = [stmt for stmt in updates if stmt.table.name not in no_visibility_tables]
+        child_updates = [stmt for stmt in updates if stmt.table.name in pipeline_child_tables]
+        install_updates = [stmt for stmt in updates if stmt.table.name == "collection_install"]
         assert len(parent_updates) == 4
-        assert {stmt.table.name for stmt in child_updates} == child_tables
+        assert {stmt.table.name for stmt in child_updates} == pipeline_child_tables
+        assert len(install_updates) == 1
         for stmt in parent_updates:
             values = {column.key: bind.value for column, bind in stmt._values.items()}
             assert values["owner_team_id"] is None
             assert values["visibility"] == "org"
-        for stmt in child_updates:
+        for stmt in [*child_updates, *install_updates]:
             values = {column.key: bind.value for column, bind in stmt._values.items()}
             assert values["owner_team_id"] is None
-            # The children have no ``visibility`` column: the move must not write one.
+            # These tables have no ``visibility`` column: the move must not write one.
             assert "visibility" not in values
 
     async def test_idempotent_when_team_owns_nothing(self, mock_session: AsyncMock) -> None:
@@ -265,8 +275,8 @@ class TestGetTeamByName:
 
 
 class TestCountOwnedResources:
-    async def test_sums_across_all_four_resource_types(self, mock_session: AsyncMock) -> None:
-        """count_owned_resources sums pipelines, connectors, model backends, and library primitives."""
+    async def test_sums_across_all_five_resource_types(self, mock_session: AsyncMock) -> None:
+        """count_owned_resources sums pipelines, connectors, model backends, library primitives and collection installs."""
         from farna.db.crud.team import count_owned_resources
 
         team_a = uuid.uuid4()
@@ -283,12 +293,13 @@ class TestCountOwnedResources:
                 _result([(team_a, 1)]),  # connectors
                 _result([(team_a, 3)]),  # model backends
                 _result([(team_b, 4)]),  # library primitives
+                _result([(team_b, 2)]),  # collection installs
             ]
         )
 
         counts = await count_owned_resources(mock_session, team_ids=[team_a, team_b])
         assert counts[team_a] == 6
-        assert counts[team_b] == 5
+        assert counts[team_b] == 7
 
     async def test_returns_empty_dict_for_no_teams(self, mock_session: AsyncMock) -> None:
         from farna.db.crud.team import count_owned_resources
@@ -311,6 +322,7 @@ class TestCountOwnedResources:
                 _result([]),
                 _result([]),
                 _result([]),
+                _result([]),  # collection installs
             ]
         )
 
