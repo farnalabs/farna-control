@@ -15,6 +15,24 @@ export type ReviewTier = (typeof REVIEW_TIERS)[number]
 
 export type TierBackendMapping = Partial<Record<ReviewTier, string>>
 
+/** A model backend the operator can bind a review tier to. */
+export interface ModelBackendOption {
+  id: string
+  name: string
+  display_name?: string | null
+}
+
+/**
+ * How a backend reads in the picker: the organisation's own label when it set
+ * one, with the backend name in parentheses so two similarly named backends
+ * stay distinguishable.
+ */
+export function backendOptionLabel(backend: ModelBackendOption): string {
+  const label = backend.display_name?.trim() || backend.name
+  const suffix = backend.display_name?.trim() ? ` (${backend.name})` : ''
+  return `${label}${suffix}`
+}
+
 /** True when the primitive's content declares the install-time mapping step. */
 export function declaresTierBackendMapping(content: unknown): boolean {
   if (content === null || typeof content !== 'object' || Array.isArray(content)) return false

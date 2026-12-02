@@ -1,8 +1,10 @@
 import { describe, it, expect } from 'vitest'
 import { mount } from '@vue/test-utils'
 import TierBackendMappingFields from '../../components/library/TierBackendMappingFields.vue'
+import AppSelect from '../../components/shared/AppSelect.vue'
 import {
   REVIEW_TIERS,
+  backendOptionLabel,
   declaresTierBackendMapping,
   suggestTierBackendMapping,
   toMappingPayload,
@@ -18,6 +20,11 @@ function mountFields(modelValue: Record<string, string> = {}, list = backends) {
   return mount(TierBackendMappingFields, {
     props: { modelValue, backends: list },
   })
+}
+
+/** The three tier pickers, in escalation order (light, standard, deep). */
+function selects(wrapper: ReturnType<typeof mountFields>) {
+  return wrapper.findAllComponents(AppSelect)
 }
 
 describe('TierBackendMappingFields (FAR-2973)', () => {
@@ -55,20 +62,16 @@ describe('TierBackendMappingFields (FAR-2973)', () => {
   })
 
   it('shows the organisation label and the backend name when they differ', () => {
-    const wrapper = mountFields({})
-
-    // PrimeVue renders options into an overlay only when opened, so the
-    // computed option list is asserted directly.
-    expect(wrapper.vm.options).toEqual([
-      { value: 'backend-cheap', label: 'Cheap (cheap-1)' },
-      { value: 'backend-mid', label: 'mid-1' },
-    ])
+    // PrimeVue renders options into an overlay only when opened, so the label
+    // composition is exercised directly.
+    expect(backendOptionLabel(backends[0])).toBe('Cheap (cheap-1)')
+    expect(backendOptionLabel(backends[1])).toBe('mid-1')
   })
 
   it('emits the whole mapping with the changed tier', async () => {
     const wrapper = mountFields({ light: 'backend-cheap' })
 
-    wrapper.vm.setTier('deep', 'backend-mid')
+    selects(wrapper)[2].vm.$emit('update:modelValue', 'backend-mid')
     await wrapper.vm.$nextTick()
 
     expect(wrapper.emitted('update:modelValue')?.at(-1)?.[0]).toEqual({
@@ -80,7 +83,7 @@ describe('TierBackendMappingFields (FAR-2973)', () => {
   it('deletes a tier when it is cleared rather than storing a blank id', async () => {
     const wrapper = mountFields({ light: 'backend-cheap', deep: 'backend-mid' })
 
-    wrapper.vm.setTier('light', '')
+    selects(wrapper)[0].vm.$emit('update:modelValue', '')
     await wrapper.vm.$nextTick()
 
     expect(wrapper.emitted('update:modelValue')?.at(-1)?.[0]).toEqual({ deep: 'backend-mid' })

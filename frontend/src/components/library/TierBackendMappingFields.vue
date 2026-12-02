@@ -111,22 +111,18 @@ import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
 import AppSelect from '../shared/AppSelect.vue'
 import {
+  type ModelBackendOption,
   type ReviewTier,
   type TierBackendMapping,
+  backendOptionLabel,
   unboundReviewTiers,
 } from '../../lib/reviewTiers'
-
-interface TierBackendOption {
-  id: string
-  name: string
-  display_name?: string | null
-}
 
 const props = withDefaults(defineProps<{
   /** The current binding, keyed by review tier. A missing tier is unbound. */
   modelValue: TierBackendMapping
   /** The organisation's own model backends (never the entry's). */
-  backends: TierBackendOption[]
+  backends: ModelBackendOption[]
   disabled?: boolean
 }>(), { disabled: false })
 
@@ -137,13 +133,10 @@ const emit = defineEmits<{
 const { t } = useI18n()
 
 const options = computed(() =>
-  props.backends.map((backend) => {
-    const label = backend.display_name?.trim() || backend.name
-    // Show the organisation's own label AND the backend name when they differ,
-    // so two similarly named backends stay distinguishable.
-    const suffix = backend.display_name?.trim() ? ` (${backend.name})` : ''
-    return { value: backend.id, label: `${label}${suffix}` }
-  }),
+  props.backends.map((backend) => ({
+    value: backend.id,
+    label: backendOptionLabel(backend),
+  })),
 )
 
 const unbound = computed(() => unboundReviewTiers(props.modelValue))
