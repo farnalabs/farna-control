@@ -118,8 +118,10 @@ class TestResolveScopedTeamIds:
         The account belongs to teams A and B (the membership read returns both)
         while the credential is bound to team A. The resolved boundary must be
         team A alone: resolving membership only would hand a team-A credential
-        team B's analytics rows, and that is currently prevented only by every
-        analytics route happening to be JWT-only (a JWT carries ``team_id=None``).
+        team B's analytics rows. The credential clamp is what prevents that, and
+        it holds regardless of which dependency guards the route, including the
+        ``mk_``-capable triage fallback-rate route where a team-scoped ``mk_``
+        key really does carry a ``team_id``.
         """
         factory = _factory()
         principal = _team_scoped_principal(_TEAM_A)
@@ -146,8 +148,10 @@ class TestResolveScopedTeamIds:
     async def test_org_wide_jwt_principal_is_unchanged(self) -> None:
         """A browser JWT / org-wide credential carries ``team_id=None`` — no clamp.
 
-        Every analytics route is JWT-guarded today, so this is the production
-        path: it must keep resolving the full membership set.
+        Most analytics routes are JWT-only, so a JWT with ``team_id=None`` is
+        their common production path: it must keep resolving the full
+        membership set. The ``mk_``-capable triage fallback-rate route reaches
+        this same no-clamp branch for an org-wide key with no team binding.
         """
         factory = _factory()
         principal = _principal()
