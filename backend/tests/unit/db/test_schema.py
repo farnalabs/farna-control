@@ -23,10 +23,11 @@ _ORG_SCOPED_EXEMPT_TABLES: frozenset[str] = frozenset(
         # collection_install table; access is always via the parent's
         # install_id, so it deliberately carries no organisation_id of its own.
         "collection_install_entity",
-        # licence_gate_baselines / licence_gate_verdicts / licence_gate_waivers
-        # (FAR-2935) are children of the org-scoped collection_install row,
-        # keyed by collection_install_id — the same shape as
-        # collection_install_entity, so they carry no organisation_id.
+        # licence_gate_baselines / _waivers / _verdicts (FAR-2935) are
+        # aggregate children of the org-scoped collection_install table, the
+        # same shape as collection_install_entity: every read resolves the
+        # install under the caller's organisation context first, so they carry
+        # no organisation_id of their own.
         "licence_gate_baselines",
         "licence_gate_verdicts",
         "licence_gate_waivers",
