@@ -517,10 +517,12 @@ tools. Against a throwaway server of each major it:
    `database.sql` is non-empty;
 5. runs `farna-control restore` into a second, empty database and asserts the seeded
    rows and all three checkpoint rows are intact;
-6. re-applies the promoted first-boot posture path with the real `farna_control_app`
-   role and asserts `NOBYPASSRLS` plus the expected schema, table and column
-   grants (the posture is deliberately broken before the restore, so this
-   assertion cannot pass vacuously);
+6. asserts the role posture the restore itself left behind: the restore re-runs
+   the promoted first-boot path for the least-privilege `farna_control_app` role
+   (the gate passes that role explicitly with `--app-db-url`, never the
+   privileged admin connection), and the gate then asserts `NOBYPASSRLS` plus
+   the expected schema, table and column grants (the posture is deliberately
+   broken before the restore, so this assertion cannot pass vacuously);
 7. runs `alembic downgrade -1` and asserts the recorded revision is the head's
    parent - a downgrade that was skipped fails the gate rather than passing
    silently;
@@ -538,6 +540,11 @@ tools. Against a throwaway server of each major it:
 
 A `downgrade()` that cannot run, a dump that cannot be restored, or data lost
 in either direction fails the job.
+
+The script also keeps a step ledger: every one of its legs must COMPLETE before
+it prints its success line, so a leg that is skipped (a conditional branch, an
+early return, a future edit) fails the run and names what never ran instead of
+reporting success while that verification was never done.
 
 ### Run the gate by hand
 
@@ -565,10 +572,11 @@ docker run -d --rm --name "$NAME" \
 PORT=$(docker port "$NAME" 5432/tcp | tail -1 | sed 's/.*://')
 
 # Production-shaped split: DATABASE_URL names the least-privilege application
-# role (the restore posture step resolves the app role from it), while the
-# privileged cluster/database administration connection is passed explicitly.
-# Wiring DATABASE_URL to the bootstrap superuser makes the restore try to
-# demote that superuser, which PostgreSQL refuses.
+# role, while the privileged cluster/database administration connection is
+# passed explicitly with --database-url. The script also derives that application
+# role itself and passes it with --app-db-url, so the restore's posture leg does
+# not depend on DATABASE_URL. Wiring the admin superuser in as the application
+# role makes the restore try to demote that superuser, which PostgreSQL refuses.
 export DATABASE_URL=postgresql+asyncpg://farna_control_app:apppass@localhost:$PORT/farna_control_test
 uv run --project backend python scripts/verify_backup_restore.py \
   --database-url postgresql://farna_control_test:farna_control_test@localhost:$PORT/farna_control_test
