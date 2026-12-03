@@ -18,6 +18,7 @@ ticket's acceptance:
 
 from __future__ import annotations
 
+import asyncio
 import uuid
 from datetime import UTC, datetime
 from types import SimpleNamespace
@@ -26,10 +27,17 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 from fastapi import HTTPException
+from sqlalchemy.exc import ProgrammingError
 
 from farna.api.mcp_server import mcp
 from farna.api.mcp_tools import library as library_mod
-from farna.core.library_service.grant import NotRegistrySourcedError
+from farna.core.library_service.grant import (
+    GrantError,
+    NotRegistrySourcedError,
+)
+from farna.core.library_service.grant import (
+    InstallNotFoundError as GrantInstallNotFoundError,
+)
 from farna.core.library_service.install import (
     CollectionInstallError,
     CollectionNotPublishedError,
@@ -43,7 +51,7 @@ from farna.core.library_service.preflight import (
     PreflightIssue,
 )
 from farna.core.library_service.runnability import Readiness, ReadinessRequirement
-from farna.core.mcp.scope_validator import READ_ONLY_TOOLS, TOOL_SCOPE_REQUIREMENTS
+from farna.core.mcp.scope_validator import READ_ONLY_TOOLS, TOOL_SCOPE_REQUIREMENTS, MCPAuthorizationError
 from farna.db.models.collection_install import CollectionInstall
 from farna.db.models.library_primitive import LibraryPrimitive
 
@@ -484,3 +492,256 @@ class TestToolRegistrationAndScope:
         assert "preflight_bundle" not in READ_ONLY_TOOLS
         assert "get_bundle_install" not in READ_ONLY_TOOLS
         assert "grant_bundle_agents" not in READ_ONLY_TOOLS
+
+
+class TestAppendBundleAudit:
+    """Direct coverage of the best-effort audit helper (patched out by ``tool_env``)."""
+
+    def _patch_session(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setattr(library_mod, "_session", MagicMock(return_value=_session_context(MagicMock(name="audit-session"))))
+
+    async def test_success_attributes_the_authenticated_actor(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        self._patch_session(monkeypatch)
+        append = AsyncMock()
+        monkeypatch.setattr("farna.core.audit_logger.append_audit_event", append)
+
+        await library_mod._append_bundle_audit(
+            "bundle_installed",
+            org_id=_ORG_ID,
+            resource_type="library_bundle",
+            resource_id=uuid.uuid4(),
+            payload={"tool": "install_bundle"},
+        )
+
+        assert append.await_count == 1
+        assert append.await_args.kwargs["event_type"] == "bundle_installed"
+        assert append.await_args.kwargs["actor_user_id"] == _USER_ID
+
+    async def test_missing_actor_context_is_recorded_as_null(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        from farna.api.mcp_server import _ctx_user_id
+
+        _ctx_user_id.set(None)
+        self._patch_session(monkeypatch)
+        append = AsyncMock()
+        monkeypatch.setattr("farna.core.audit_logger.append_audit_event", append)
+
+        await library_mod._append_bundle_audit(
+            "bundle_installed",
+            org_id=_ORG_ID,
+            resource_type="library_bundle",
+            resource_id=None,
+            payload={},
+        )
+
+        assert append.await_args.kwargs["actor_user_id"] is None
+
+    async def test_append_failure_is_swallowed(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        self._patch_session(monkeypatch)
+        append = AsyncMock(side_effect=RuntimeError("audit down"))
+        monkeypatch.setattr("farna.core.audit_logger.append_audit_event", append)
+
+        await library_mod._append_bundle_audit(
+            "bundle_installed",
+            org_id=_ORG_ID,
+            resource_type="library_bundle",
+            resource_id=None,
+            payload={},
+        )
+
+        assert append.await_count == 1
+
+    async def test_cancellation_propagates(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        self._patch_session(monkeypatch)
+        monkeypatch.setattr("farna.core.audit_logger.append_audit_event", AsyncMock(side_effect=asyncio.CancelledError))
+
+        with pytest.raises(asyncio.CancelledError):
+            await library_mod._append_bundle_audit(
+                "bundle_installed",
+                org_id=_ORG_ID,
+                resource_type="library_bundle",
+                resource_id=None,
+                payload={},
+            )
+
+
+class TestInstallBundleErrorPaths:
+    async def test_auth_failure_returns_auth_expired(self, monkeypatch: pytest.MonkeyPatch, tool_env: SimpleNamespace) -> None:
+        monkeypatch.setattr("farna.api.mcp_server.validate_current_auth", AsyncMock(return_value=False))
+
+        result = await library_mod.install_bundle(bundle="my-bundle")
+
+        assert result["error"] == "auth_expired"
+
+    async def test_scope_failure_returns_insufficient_scope(self, monkeypatch: pytest.MonkeyPatch, tool_env: SimpleNamespace) -> None:
+        monkeypatch.setattr("farna.api.mcp_server._check_agent_tool_scope", MagicMock(side_effect=MCPAuthorizationError("no scope")))
+
+        result = await library_mod.install_bundle(bundle="my-bundle")
+
+        assert result["error"] == "insufficient_scope"
+
+    async def test_programming_error_returns_migration_required(self, monkeypatch: pytest.MonkeyPatch, tool_env: SimpleNamespace) -> None:
+        monkeypatch.setattr(library_mod, "_run_bundle_install_core", AsyncMock(side_effect=ProgrammingError("stmt", {}, Exception("boom"))))
+
+        result = await library_mod.install_bundle(bundle="my-bundle")
+
+        assert result["error"] == "migration_required"
+
+    async def test_unexpected_error_returns_server_error(self, monkeypatch: pytest.MonkeyPatch, tool_env: SimpleNamespace) -> None:
+        monkeypatch.setattr(library_mod, "_run_bundle_install_core", AsyncMock(side_effect=RuntimeError("boom")))
+
+        result = await library_mod.install_bundle(bundle="my-bundle")
+
+        assert result["error"] == "server_error"
+
+    async def test_invalid_team_id_returns_invalid_id(self, monkeypatch: pytest.MonkeyPatch, tool_env: SimpleNamespace) -> None:
+        _patch_install(monkeypatch, _install_row(), already_installed=False)
+
+        result = await library_mod.install_bundle(bundle="my-bundle", team_id="not-a-uuid")
+
+        assert result["error"] == "invalid_id"
+
+
+class TestPreflightBundleErrorPaths:
+    async def test_auth_failure_returns_auth_expired(self, monkeypatch: pytest.MonkeyPatch, tool_env: SimpleNamespace) -> None:
+        monkeypatch.setattr("farna.api.mcp_server.validate_current_auth", AsyncMock(return_value=False))
+
+        result = await library_mod.preflight_bundle(bundle="my-bundle")
+
+        assert result["error"] == "auth_expired"
+
+    async def test_unresolvable_bundle_returns_its_envelope(self, monkeypatch: pytest.MonkeyPatch, tool_env: SimpleNamespace) -> None:
+        monkeypatch.setattr(library_mod, "resolve_bundle_primitive", AsyncMock(return_value=None))
+
+        result = await library_mod.preflight_bundle(bundle="missing")
+
+        assert result["error"] == "bundle_not_found"
+
+    async def test_scope_failure_returns_insufficient_scope(self, monkeypatch: pytest.MonkeyPatch, tool_env: SimpleNamespace) -> None:
+        monkeypatch.setattr("farna.api.mcp_server._check_agent_tool_scope", MagicMock(side_effect=MCPAuthorizationError("no scope")))
+
+        result = await library_mod.preflight_bundle(bundle="my-bundle")
+
+        assert result["error"] == "insufficient_scope"
+
+    async def test_programming_error_returns_migration_required(self, monkeypatch: pytest.MonkeyPatch, tool_env: SimpleNamespace) -> None:
+        monkeypatch.setattr(library_mod, "resolve_bundle_primitive", AsyncMock(return_value=_primitive()))
+        monkeypatch.setattr(library_mod, "_preflight_bundle_primitive", AsyncMock(side_effect=ProgrammingError("stmt", {}, Exception("boom"))))
+
+        result = await library_mod.preflight_bundle(bundle="my-bundle")
+
+        assert result["error"] == "migration_required"
+
+    async def test_unexpected_error_returns_server_error(self, monkeypatch: pytest.MonkeyPatch, tool_env: SimpleNamespace) -> None:
+        monkeypatch.setattr(library_mod, "resolve_bundle_primitive", AsyncMock(return_value=_primitive()))
+        monkeypatch.setattr(library_mod, "_preflight_bundle_primitive", AsyncMock(side_effect=RuntimeError("boom")))
+
+        result = await library_mod.preflight_bundle(bundle="my-bundle")
+
+        assert result["error"] == "server_error"
+
+
+class TestGetBundleInstallErrorPaths:
+    async def test_auth_failure_returns_auth_expired(self, monkeypatch: pytest.MonkeyPatch, tool_env: SimpleNamespace) -> None:
+        monkeypatch.setattr("farna.api.mcp_server.validate_current_auth", AsyncMock(return_value=False))
+
+        result = await library_mod.get_bundle_install(install_id=str(uuid.uuid4()))
+
+        assert result["error"] == "auth_expired"
+
+    async def test_invalid_install_id_returns_invalid_id(self, tool_env: SimpleNamespace) -> None:
+        result = await library_mod.get_bundle_install(install_id="not-a-uuid")
+
+        assert result["error"] == "invalid_id"
+
+    async def test_scope_failure_returns_insufficient_scope(self, monkeypatch: pytest.MonkeyPatch, tool_env: SimpleNamespace) -> None:
+        monkeypatch.setattr("farna.api.mcp_server._check_agent_tool_scope", MagicMock(side_effect=MCPAuthorizationError("no scope")))
+
+        result = await library_mod.get_bundle_install(install_id=str(uuid.uuid4()))
+
+        assert result["error"] == "insufficient_scope"
+
+    async def test_programming_error_returns_migration_required(self, monkeypatch: pytest.MonkeyPatch, tool_env: SimpleNamespace) -> None:
+        monkeypatch.setattr(library_mod, "load_install", AsyncMock(side_effect=ProgrammingError("stmt", {}, Exception("boom"))))
+
+        result = await library_mod.get_bundle_install(install_id=str(uuid.uuid4()))
+
+        assert result["error"] == "migration_required"
+
+    async def test_unexpected_error_returns_server_error(self, monkeypatch: pytest.MonkeyPatch, tool_env: SimpleNamespace) -> None:
+        monkeypatch.setattr(library_mod, "load_install", AsyncMock(side_effect=RuntimeError("boom")))
+
+        result = await library_mod.get_bundle_install(install_id=str(uuid.uuid4()))
+
+        assert result["error"] == "server_error"
+
+
+class TestGrantBundleAgentsErrorPaths:
+    async def test_auth_failure_returns_auth_expired(self, monkeypatch: pytest.MonkeyPatch, tool_env: SimpleNamespace) -> None:
+        monkeypatch.setattr("farna.api.mcp_server.validate_current_auth", AsyncMock(return_value=False))
+
+        result = await library_mod.grant_bundle_agents(install_id=str(uuid.uuid4()))
+
+        assert result["error"] == "auth_expired"
+
+    async def test_invalid_install_id_returns_invalid_id(self, tool_env: SimpleNamespace) -> None:
+        result = await library_mod.grant_bundle_agents(install_id="not-a-uuid")
+
+        assert result["error"] == "invalid_id"
+
+    async def test_missing_install_returns_install_not_found(self, monkeypatch: pytest.MonkeyPatch, tool_env: SimpleNamespace) -> None:
+        monkeypatch.setattr(library_mod, "load_install", AsyncMock(return_value=None))
+
+        result = await library_mod.grant_bundle_agents(install_id=str(uuid.uuid4()))
+
+        assert result["error"] == "install_not_found"
+
+    async def test_install_hidden_from_the_callers_team_returns_not_found(self, monkeypatch: pytest.MonkeyPatch, tool_env: SimpleNamespace) -> None:
+        from farna.api.mcp_server import _ctx_team_id
+
+        install = _install_row()
+        install.owner_team_id = _TEAM_A
+        _ctx_team_id.set(_TEAM_B)
+        monkeypatch.setattr(library_mod, "load_install", AsyncMock(return_value=install))
+
+        result = await library_mod.grant_bundle_agents(install_id=str(install.install_id))
+
+        assert result["error"] == "install_not_found"
+
+    async def test_grant_install_not_found_maps_to_install_not_found(self, monkeypatch: pytest.MonkeyPatch, tool_env: SimpleNamespace) -> None:
+        install = _install_row()
+        monkeypatch.setattr(library_mod, "load_install", AsyncMock(return_value=install))
+        monkeypatch.setattr(library_mod, "grant_collection_agents", AsyncMock(side_effect=GrantInstallNotFoundError("gone")))
+
+        result = await library_mod.grant_bundle_agents(install_id=str(install.install_id))
+
+        assert result["error"] == "install_not_found"
+
+    async def test_grant_error_maps_to_grant_failed(self, monkeypatch: pytest.MonkeyPatch, tool_env: SimpleNamespace) -> None:
+        install = _install_row()
+        monkeypatch.setattr(library_mod, "load_install", AsyncMock(return_value=install))
+        monkeypatch.setattr(library_mod, "grant_collection_agents", AsyncMock(side_effect=GrantError("nope")))
+
+        result = await library_mod.grant_bundle_agents(install_id=str(install.install_id))
+
+        assert result["error"] == "grant_failed"
+
+    async def test_scope_failure_returns_insufficient_scope(self, monkeypatch: pytest.MonkeyPatch, tool_env: SimpleNamespace) -> None:
+        monkeypatch.setattr("farna.api.mcp_server._check_agent_tool_scope", MagicMock(side_effect=MCPAuthorizationError("no scope")))
+
+        result = await library_mod.grant_bundle_agents(install_id=str(uuid.uuid4()))
+
+        assert result["error"] == "insufficient_scope"
+
+    async def test_programming_error_returns_migration_required(self, monkeypatch: pytest.MonkeyPatch, tool_env: SimpleNamespace) -> None:
+        monkeypatch.setattr(library_mod, "load_install", AsyncMock(side_effect=ProgrammingError("stmt", {}, Exception("boom"))))
+
+        result = await library_mod.grant_bundle_agents(install_id=str(uuid.uuid4()))
+
+        assert result["error"] == "migration_required"
+
+    async def test_unexpected_error_returns_server_error(self, monkeypatch: pytest.MonkeyPatch, tool_env: SimpleNamespace) -> None:
+        monkeypatch.setattr(library_mod, "load_install", AsyncMock(side_effect=RuntimeError("boom")))
+
+        result = await library_mod.grant_bundle_agents(install_id=str(uuid.uuid4()))
+
+        assert result["error"] == "server_error"

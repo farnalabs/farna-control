@@ -338,3 +338,201 @@ class TestPreflightIssueRendering:
         # PreflightIssue is a value object, not mutated by rendering.
         assert PreflightIssue(code="x", detail="y").code == "x"
         assert ModelBackendRequirement(needs_model_backend=True, present=False).present is False
+
+
+# ---------------------------------------------------------------------------
+# Direct coverage of the module's helpers (the decision-logic tests above
+# monkeypatch these at the boundary, so their own branches need their own
+# tests to satisfy the changed-lines coverage gate).
+# ---------------------------------------------------------------------------
+
+from datetime import UTC, datetime  # noqa: E402
+
+from farna.core.library_service.install import CollectionInstallError  # noqa: E402
+from farna.core.library_service.preflight import (  # noqa: E402
+    SlugCollision,
+    _build_preflight_bundle,
+    _graph_nodes,
+    _slug_collisions,
+    _unresolvable_connector_types,
+    load_install,
+    resolve_bundle_primitive,
+)
+
+
+class TestResolveBundlePrimitive:
+    async def test_uuid_reference_resolves_a_visible_primitive(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        primitive = _primitive()
+        monkeypatch.setattr(preflight_mod, "_resolve_visible_primitive", AsyncMock(return_value=primitive))
+
+        result = await resolve_bundle_primitive(MagicMock(), _ORG_ID, str(primitive.id))
+
+        assert result is primitive
+
+    async def test_uuid_reference_that_is_missing_returns_none(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setattr(preflight_mod, "_resolve_visible_primitive", AsyncMock(return_value=None))
+
+        result = await resolve_bundle_primitive(MagicMock(), _ORG_ID, str(uuid.uuid4()))
+
+        assert result is None
+
+    async def test_soft_deleted_uuid_reference_returns_none(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        primitive = _primitive()
+        primitive.deleted_at = datetime.now(UTC)
+        monkeypatch.setattr(preflight_mod, "_resolve_visible_primitive", AsyncMock(return_value=primitive))
+
+        result = await resolve_bundle_primitive(MagicMock(), _ORG_ID, str(primitive.id))
+
+        assert result is None
+
+    async def test_slug_reference_resolves_through_the_type_order(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        primitive = _primitive()
+        by_slug = AsyncMock(return_value=primitive)
+        monkeypatch.setattr(preflight_mod, "get_primitive_by_slug", by_slug)
+
+        result = await resolve_bundle_primitive(MagicMock(), _ORG_ID, "my-bundle", "1.0")
+
+        assert result is primitive
+        assert by_slug.await_args.kwargs["version"] == "1.0"
+
+    async def test_unknown_slug_returns_none(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setattr(preflight_mod, "get_primitive_by_slug", AsyncMock(return_value=None))
+
+        result = await resolve_bundle_primitive(MagicMock(), _ORG_ID, "missing")
+
+        assert result is None
+
+    async def test_soft_deleted_slug_falls_through_and_returns_none(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        primitive = _primitive()
+        primitive.deleted_at = datetime.now(UTC)
+        monkeypatch.setattr(preflight_mod, "get_primitive_by_slug", AsyncMock(return_value=primitive))
+
+        result = await resolve_bundle_primitive(MagicMock(), _ORG_ID, "my-bundle")
+
+        assert result is None
+
+
+class TestGraphNodes:
+    def test_non_dict_pipeline_yields_no_nodes(self) -> None:
+        assert not _graph_nodes({"pipeline": []})
+
+    def test_non_list_graph_nodes_yields_no_nodes(self) -> None:
+        assert not _graph_nodes({"pipeline": {"graph_nodes_json": "not-a-list"}})
+
+    def test_non_dict_node_entries_are_filtered_out(self) -> None:
+        nodes = _graph_nodes({"pipeline": {"graph_nodes_json": [{"node_type": "manual"}, "bad"]}})
+
+        assert nodes == [{"node_type": "manual"}]
+
+
+class TestUnresolvableConnectorTypes:
+    async def test_missing_untyped_and_duplicate_bindings_are_skipped(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        resolve = AsyncMock(side_effect=lambda _s, _o, ctid, prefer_org_visibility: {"instance_id": f"id-{ctid}"})
+        monkeypatch.setattr(preflight_mod, "resolve_connector_type", resolve)
+        nodes = [
+            {"label": "no-binding"},
+            {"connector_binding": {}},
+            {"connector_binding": {"connector_type_id": "github"}},
+            {"connector_binding": {"connector_type_id": "github"}},
+        ]
+
+        result = await _unresolvable_connector_types(MagicMock(), _ORG_ID, nodes)
+
+        assert not result
+        assert resolve.await_count == 1
+
+    async def test_unresolved_type_is_returned(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setattr(preflight_mod, "resolve_connector_type", AsyncMock(return_value={"instance_id": None}))
+
+        result = await _unresolvable_connector_types(MagicMock(), _ORG_ID, [{"connector_binding": {"connector_type_id": "jira"}}])
+
+        assert result == ["jira"]
+
+
+class TestSlugCollisions:
+    async def test_agent_and_pipeline_collisions_are_reported(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        primitive = _primitive()
+        monkeypatch.setattr(preflight_mod, "get_existing_agent_names", AsyncMock(return_value={"Existing Agent"}))
+        monkeypatch.setattr(preflight_mod, "get_existing_pipeline_names", AsyncMock(return_value={primitive.name}))
+        bundle = {"agents": [{"name": "Existing Agent"}, "not-a-dict", {"name": 123}]}
+
+        collisions = await _slug_collisions(MagicMock(), _ORG_ID, primitive, bundle)
+
+        assert SlugCollision(entity_type="agent", slug="Existing Agent") in collisions
+        assert SlugCollision(entity_type="pipeline", slug=primitive.name) in collisions
+
+    async def test_no_collisions_returns_empty(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setattr(preflight_mod, "get_existing_agent_names", AsyncMock(return_value=set()))
+        monkeypatch.setattr(preflight_mod, "get_existing_pipeline_names", AsyncMock(return_value=set()))
+
+        collisions = await _slug_collisions(MagicMock(), _ORG_ID, _primitive(), {"agents": [{"name": "New Agent"}]})
+
+        assert not collisions
+
+
+class TestBuildPreflightBundle:
+    async def test_unsupported_primitive_type_is_an_issue(self) -> None:
+        bundle, issues = await _build_preflight_bundle(MagicMock(), _ORG_ID, _primitive(primitive_type="schema"))
+
+        assert bundle is None
+        assert issues[0].code == "bundle_not_installable"
+
+    async def test_collection_bundle_resolves_its_pins(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        pins = [_primitive()]
+        monkeypatch.setattr(preflight_mod, "_resolve_manifest_pins", AsyncMock(return_value=pins))
+        built = {"pipeline": {"graph_nodes_json": []}}
+        build = AsyncMock(return_value=built)
+        monkeypatch.setattr(preflight_mod, "_build_install_bundle", build)
+
+        bundle, issues = await _build_preflight_bundle(MagicMock(), _ORG_ID, _primitive())
+
+        assert bundle is built
+        assert not issues
+        assert build.await_args.args[3] == pins
+
+    async def test_template_bundle_uses_the_primitive_as_its_own_pin(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        build = AsyncMock(return_value={"pipeline": {}})
+        monkeypatch.setattr(preflight_mod, "_build_install_bundle", build)
+        primitive = _primitive(primitive_type="pipeline_template")
+
+        bundle, issues = await _build_preflight_bundle(MagicMock(), _ORG_ID, primitive)
+
+        assert bundle == {"pipeline": {}}
+        assert not issues
+        assert build.await_args.args[3] == [primitive]
+
+    async def test_unbuildable_bundle_is_an_issue(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setattr(preflight_mod, "_resolve_manifest_pins", AsyncMock(return_value=[_primitive()]))
+        monkeypatch.setattr(preflight_mod, "_build_install_bundle", AsyncMock(side_effect=CollectionInstallError("bad pins")))
+
+        bundle, issues = await _build_preflight_bundle(MagicMock(), _ORG_ID, _primitive())
+
+        assert bundle is None
+        assert issues[0].code == "bundle_unbuildable"
+
+
+class TestLoadInstall:
+    async def test_live_install_in_org_is_returned(self) -> None:
+        session = MagicMock()
+        install = SimpleNamespace(deleted_at=None, organisation_id=_ORG_ID)
+        session.get = AsyncMock(return_value=install)
+
+        assert await load_install(session, _ORG_ID, uuid.uuid4()) is install
+
+    async def test_missing_install_returns_none(self) -> None:
+        session = MagicMock()
+        session.get = AsyncMock(return_value=None)
+
+        assert await load_install(session, _ORG_ID, uuid.uuid4()) is None
+
+    async def test_soft_deleted_install_returns_none(self) -> None:
+        session = MagicMock()
+        session.get = AsyncMock(return_value=SimpleNamespace(deleted_at=datetime.now(UTC), organisation_id=_ORG_ID))
+
+        assert await load_install(session, _ORG_ID, uuid.uuid4()) is None
+
+    async def test_foreign_org_install_returns_none(self) -> None:
+        session = MagicMock()
+        session.get = AsyncMock(return_value=SimpleNamespace(deleted_at=None, organisation_id=uuid.uuid4()))
+
+        assert await load_install(session, _ORG_ID, uuid.uuid4()) is None

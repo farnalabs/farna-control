@@ -710,22 +710,25 @@ async def _run_bundle_install_core(
             "idempotency_key": idempotency_key,
         }
 
-    if install_id is not None:
-        await _append_bundle_audit(
-            event_type,
-            org_id=org_id,
-            resource_type="library_bundle",
-            resource_id=install_id,
-            payload={
-                "tool": "install_bundle",
-                "bundle_id": str(bundle_id) if bundle_id is not None else None,
-                "bundle_slug": bundle_slug,
-                "bundle_version": bundle_version,
-                "status": status,
-                "idempotency_key": idempotency_key,
-                "pending_connector_count": len(response.get("pending_prerequisites", [])),
-            },
-        )
+    # Reaching here means the transaction completed with a successful install
+    # (every refusal returned above), so the install id is always present. The
+    # audit runs on its own fresh session AFTER the install committed, so an
+    # audit failure can never roll back a successful install.
+    await _append_bundle_audit(
+        event_type,
+        org_id=org_id,
+        resource_type="library_bundle",
+        resource_id=install_id,
+        payload={
+            "tool": "install_bundle",
+            "bundle_id": str(bundle_id) if bundle_id is not None else None,
+            "bundle_slug": bundle_slug,
+            "bundle_version": bundle_version,
+            "status": status,
+            "idempotency_key": idempotency_key,
+            "pending_connector_count": len(response.get("pending_prerequisites", [])),
+        },
+    )
     return response
 
 
@@ -863,7 +866,7 @@ async def get_bundle_install(install_id: str) -> dict[str, Any]:
             return parse_error
         parsed_install_id = cast(uuid.UUID, parsed_install_id)
 
-        readiness: Readiness | None = None
+        audit_payload: dict[str, Any] = {}
         response: dict[str, Any] = {}
         async with _session(org_id) as s:
             install = await load_install(s, org_id, parsed_install_id)
@@ -871,6 +874,12 @@ async def get_bundle_install(install_id: str) -> dict[str, Any]:
                 return {"error": "install_not_found", "install_id": install_id}
             entities = await load_install_entities(s, install.install_id)
             readiness = await compute_readiness(s, install.install_id)
+            audit_payload = {
+                "tool": "get_bundle_install",
+                "install_id": str(parsed_install_id),
+                "runnable": readiness.runnable,
+                "unmet_codes": [requirement.code for requirement in readiness.unmet],
+            }
             response = {
                 "install_id": str(install.install_id),
                 "collection_id": str(install.collection_id),
@@ -887,19 +896,16 @@ async def get_bundle_install(install_id: str) -> dict[str, Any]:
                 "created_at": install.created_at.isoformat() if install.created_at is not None else None,
             }
 
-        if readiness is not None:
-            await _append_bundle_audit(
-                "bundle_readiness_checked",
-                org_id=org_id,
-                resource_type="library_bundle",
-                resource_id=parsed_install_id,
-                payload={
-                    "tool": "get_bundle_install",
-                    "install_id": str(parsed_install_id),
-                    "runnable": readiness.runnable,
-                    "unmet_codes": [requirement.code for requirement in readiness.unmet],
-                },
-            )
+        # Reaching here means the install was found (the not-found path returned
+        # above), so the audit payload is always populated; emit it
+        # unconditionally on its own post-commit session.
+        await _append_bundle_audit(
+            "bundle_readiness_checked",
+            org_id=org_id,
+            resource_type="library_bundle",
+            resource_id=parsed_install_id,
+            payload=audit_payload,
+        )
         return response
     except MCPAuthorizationError as exc:
         return {"error": "insufficient_scope", "detail": str(exc)}
