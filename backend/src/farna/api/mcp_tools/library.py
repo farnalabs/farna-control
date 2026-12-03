@@ -19,10 +19,13 @@ from this module (the test suite's stated patch contract).
 
 from __future__ import annotations
 
+import asyncio
 import json
+import uuid
 from typing import Any
 
 from sqlalchemy.exc import ProgrammingError
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from farna.api.mcp_audit import mcp_audited
 from farna.api.mcp_server import (
@@ -31,6 +34,7 @@ from farna.api.mcp_server import (
     _MSG_TOKEN_REVOKED,
     _RETRY_DB,
     _check_node_allowed_tools,
+    _ctx_key_grants,
     _ctx_team_id_val,
     _mcp_internal_lifecycle_map_access,
     _require_mcp_internal_lifecycle_map_access,
@@ -42,6 +46,8 @@ from farna.api.mcp_server import (
 from farna.api.mcp_tools._patch_surface import (
     _check_agent_tool_scope,
     _ctx_org_id_val,
+    _ctx_role_val,
+    _ctx_user_id_val,
     _get_doc_index,
     _log,
     _parse_uuid_param,
@@ -55,8 +61,35 @@ from farna.api.mcp_tools._patch_surface import (
 from farna.api.middleware.sensitive_mask import mask_pipeline_graph_node
 from farna.api.run_scope import team_boundary_blocked
 from farna.core.library_service import AirGapIntegrationImportError
+from farna.core.library_service.grant import (
+    GrantError,
+    NotRegistrySourcedError,
+    grant_collection_agents,
+)
+from farna.core.library_service.grant import (
+    InstallNotFoundError as GrantInstallNotFoundError,
+)
+from farna.core.library_service.install import (
+    CollectionInstallError,
+    CollectionNotPublishedError,
+    ConnectorBindingUnresolvedError,
+    PinResolutionError,
+    install_library_item,
+)
+from farna.core.library_service.preflight import (
+    load_install,
+    load_install_entities,
+    resolve_bundle_primitive,
+)
+from farna.core.library_service.preflight import (
+    preflight_bundle as _preflight_bundle_primitive,
+)
 from farna.core.library_service.primitive_types import PRIMITIVE_TYPES
+from farna.core.library_service.runnability import Readiness, compute_readiness
 from farna.core.mcp.scope_validator import MCPAuthorizationError
+from farna.core.team_visibility import install_visible_to_viewer
+from farna.db.models.collection_install import CollectionInstall
+from farna.db.models.team import Team
 
 
 @mcp.tool(
@@ -421,3 +454,420 @@ async def resource_library_detail(primitive_type: str, slug: str) -> str:
     except Exception:
         _log.exception("resource_library_detail failed")
         return "error: Failed to get library primitive detail"
+
+
+# ---------------------------------------------------------------------------
+# FAR-2841: library-bundle onboarding over MCP (install / preflight / read /
+# grant). Every tool wraps the SAME server-side primitive the UI uses
+# (``install_library_item`` / ``install_collection_batch`` /
+# ``compute_readiness`` / ``grant_collection_agents``); nothing here is a
+# second installer.
+# ---------------------------------------------------------------------------
+
+
+def _readiness_payload(readiness: Readiness) -> dict[str, Any]:
+    """Render a ``Readiness`` verdict as a plain MCP payload."""
+    return {
+        "runnable": readiness.runnable,
+        "unmet": [{"code": requirement.code, "detail": requirement.detail} for requirement in readiness.unmet],
+    }
+
+
+def _pending_prerequisites(install: CollectionInstall) -> list[dict[str, Any]]:
+    """Return an install's pending connector work (post-install actions)."""
+    return [dict(entry) for entry in (install.connector_checklist or []) if isinstance(entry, dict) and entry.get("status") == "pending"]
+
+
+async def _append_bundle_audit(
+    event_type: str,
+    *,
+    org_id: uuid.UUID,
+    resource_type: str,
+    resource_id: uuid.UUID | None,
+    payload: dict[str, Any],
+) -> None:
+    """Append one bundle audit event on a fresh session, best-effort.
+
+    Runs AFTER the tool's own transaction has committed (the same policy as
+    ``mcp_audited``), so a failed audit append can neither roll back a
+    successful install nor mask the result the caller is about to receive. A
+    failure is logged loudly; cancellation always propagates.
+    """
+    try:
+        from farna.core.audit_logger import append_audit_event
+
+        try:
+            actor_user_id: uuid.UUID | None = _ctx_user_id_val()
+        except Exception:
+            actor_user_id = None
+        async with _session(org_id) as audit_session:
+            await append_audit_event(
+                audit_session,
+                org_id=org_id,
+                event_type=event_type,
+                actor_user_id=actor_user_id,
+                resource_type=resource_type,
+                resource_id=resource_id,
+                payload_json=payload,
+            )
+    except asyncio.CancelledError:
+        raise
+    except Exception:
+        _log.exception(
+            "mcp.bundle_audit_append_failed",
+            extra={"audit_event_type": event_type, "org_id": str(org_id)},
+        )
+
+
+def _capture_bundle_identity(primitive: Any) -> tuple[uuid.UUID, str, str, str]:
+    """Capture a primitive's identity scalars while its session is live."""
+    return primitive.id, primitive.slug, primitive.name, primitive.version
+
+
+async def _resolve_explicit_team(
+    session: AsyncSession,
+    org_id: uuid.UUID,
+    team_id: str | None,
+    viewer_team_id: uuid.UUID | None,
+) -> tuple[uuid.UUID | None, dict[str, Any] | None]:
+    """Validate an explicit team assignment, or return ``(None, error)``.
+
+    A team-scoped credential may only install into its own team; the team must
+    exist in the caller's organisation and be live.
+    """
+    if team_id is None:
+        return None, None
+    parsed, parse_error = _parse_uuid_param(team_id, "team_id")
+    if parse_error is not None:
+        return None, parse_error
+    assert parsed is not None  # nosec B101 -- _parse_uuid_param returns (None, error) only on failure
+    if viewer_team_id is not None and parsed != viewer_team_id:
+        return None, {"error": "insufficient_scope", "detail": "A team-scoped credential cannot install a bundle into another team"}
+    team = await session.get(Team, parsed)
+    if team is None or team.organisation_id != org_id or getattr(team, "deleted_at", None) is not None:
+        return None, {"error": "invalid_id", "field": "team_id", "detail": f"Team {parsed} was not found in this organisation"}
+    return parsed, None
+
+
+@mcp.tool(
+    description=(
+        "Install a library bundle (collection, pipeline template or legacy workflow) into "
+        "your organisation and materialise its pipeline/agents/schemas. Accepts a bundle id "
+        "or slug plus an optional version. Idempotent on (organisation, bundle, version): a "
+        "repeat returns status='already_installed' with the same install id, never an error. "
+        "Optional create_triggers (default true) and trigger_presets tune the triggers the "
+        "bundle declares (non-secret scheduling fields only). Optional team_id assigns the "
+        "install (and its materialised entities) to a team."
+    ),
+)
+@_RETRY_DB
+async def install_bundle(
+    bundle: str,
+    version: str | None = None,
+    idempotency_key: str | None = None,
+    create_triggers: bool = True,
+    trigger_presets: dict[str, dict[str, Any]] | None = None,
+    team_id: str | None = None,
+) -> dict[str, Any]:
+    try:
+        if not await validate_current_auth():
+            return _tool_auth_error(_MSG_TOKEN_REVOKED)
+        _check_agent_tool_scope("install_bundle")
+
+        org_id = _ctx_org_id_val()
+        user_id = _ctx_user_id_val()
+        viewer_team_id = _ctx_team_id_val()
+
+        install_id: uuid.UUID | None = None
+        bundle_id: uuid.UUID | None = None
+        bundle_slug = ""
+        bundle_version = ""
+        event_type = "bundle_installed"
+        status = "installed"
+        response: dict[str, Any] = {}
+
+        async with _session(org_id) as s:
+            primitive = await resolve_bundle_primitive(s, org_id, bundle, version)
+            if primitive is None:
+                return {"error": "bundle_not_found", "bundle": bundle, "version": version}
+            if version is not None and primitive.version != version:
+                return {"error": "version_mismatch", "detail": f"Bundle '{primitive.slug}' resolves to version {primitive.version}, not {version}"}
+            if not install_visible_to_viewer(primitive.owner_team_id, viewer_team_id):
+                return {"error": "bundle_not_found", "bundle": bundle, "version": version}
+
+            explicit_team_id, team_error = await _resolve_explicit_team(s, org_id, team_id, viewer_team_id)
+            if team_error is not None:
+                return team_error
+
+            bundle_id, bundle_slug, _bundle_name, bundle_version = _capture_bundle_identity(primitive)
+
+            try:
+                result = await install_library_item(
+                    s,
+                    org_id,
+                    user_id,
+                    primitive.id,
+                    owner_team_id=explicit_team_id,
+                    viewer_team_id=viewer_team_id,
+                    create_triggers=create_triggers,
+                    trigger_presets=trigger_presets,
+                )
+            except CollectionNotPublishedError as exc:
+                return {"error": "bundle_not_published", "detail": str(exc)}
+            except PinResolutionError as exc:
+                return {"error": "pin_resolution_failed", "detail": str(exc)}
+            except ConnectorBindingUnresolvedError as exc:
+                return {"error": "connector_unresolved", "detail": str(exc)}
+            except CollectionInstallError as exc:
+                return {"error": "install_failed", "detail": str(exc)}
+
+            install = result.install
+            install_id = install.install_id
+            status = "already_installed" if result.already_installed else "installed"
+            event_type = "bundle_already_installed" if result.already_installed else "bundle_installed"
+            entities = await load_install_entities(s, install.install_id)
+            readiness = await compute_readiness(s, install.install_id)
+            pending = _pending_prerequisites(install)
+            manifest = dict(install.resolved_manifest or {})
+            response = {
+                "status": status,
+                "bundle_id": str(bundle_id),
+                "bundle_slug": bundle_slug,
+                "bundle_version": bundle_version,
+                "install_id": str(install.install_id),
+                "collection_id": str(install.collection_id),
+                "collection_version": install.collection_version,
+                "owner_team_id": str(install.owner_team_id) if install.owner_team_id is not None else None,
+                "registry_sourced": install.registry_sourced,
+                "agents_granted": install.agents_granted,
+                "pipeline_id": manifest.get("pipeline_id"),
+                "trigger_ids": list(manifest.get("trigger_ids") or []),
+                "installed_entities": entities,
+                "readiness": _readiness_payload(readiness),
+                "pending_prerequisites": pending,
+                "warnings": list(manifest.get("warnings") or []),
+                "idempotency_key": idempotency_key,
+            }
+
+        if install_id is not None:
+            await _append_bundle_audit(
+                event_type,
+                org_id=org_id,
+                resource_type="library_bundle",
+                resource_id=install_id,
+                payload={
+                    "tool": "install_bundle",
+                    "bundle_id": str(bundle_id) if bundle_id is not None else None,
+                    "bundle_slug": bundle_slug,
+                    "bundle_version": bundle_version,
+                    "status": status,
+                    "idempotency_key": idempotency_key,
+                    "pending_connector_count": len(response.get("pending_prerequisites", [])),
+                },
+            )
+        return response
+    except MCPAuthorizationError as exc:
+        return {"error": "insufficient_scope", "detail": str(exc)}
+    except ProgrammingError:
+        _log.exception("install_bundle failed")
+        return {"error": "migration_required", "detail": _MSG_DB_MIGRATION_REQUIRED}
+    except Exception as exc:
+        _log.exception("install_bundle failed")
+        return _tool_exception_error("Failed to install library bundle", exc, "mcp.install_bundle")
+
+
+@mcp.tool(
+    description=(
+        "Preflight a library bundle before installing it. Reports whether it is published, "
+        "its library-collection flag state, the caller's install-permission shortfall, "
+        "entity-name slug collisions, team visibility, node-level connector types with no "
+        "active local instance, and agent-level connector prerequisites. A model backend is "
+        "reported ONLY when the bundle's graph actually uses a model. installable=False means "
+        "the install would be refused; the issues list names every blocking reason."
+    ),
+)
+@_RETRY_DB
+async def preflight_bundle(
+    bundle: str,
+    version: str | None = None,
+) -> dict[str, Any]:
+    try:
+        if not await validate_current_auth():
+            return _tool_auth_error(_MSG_TOKEN_REVOKED)
+        _check_agent_tool_scope("preflight_bundle")
+
+        org_id = _ctx_org_id_val()
+        viewer_team_id = _ctx_team_id_val()
+        role = _ctx_role_val()
+        grants = _ctx_key_grants.get(None)
+
+        async with _session(org_id) as s:
+            primitive = await resolve_bundle_primitive(s, org_id, bundle, version)
+            if primitive is None:
+                return {"error": "bundle_not_found", "bundle": bundle, "version": version}
+            if version is not None and primitive.version != version:
+                return {"error": "version_mismatch", "detail": f"Bundle '{primitive.slug}' resolves to version {primitive.version}, not {version}"}
+            if not install_visible_to_viewer(primitive.owner_team_id, viewer_team_id):
+                return {"error": "bundle_not_found", "bundle": bundle, "version": version}
+
+            report = await _preflight_bundle_primitive(
+                s,
+                org_id,
+                primitive,
+                viewer_team_id=viewer_team_id,
+                role=role,
+                grants=grants,
+            )
+            payload = report.to_dict()
+
+        if not report.installable:
+            await _append_bundle_audit(
+                "bundle_install_preflight_failed",
+                org_id=org_id,
+                resource_type="library_bundle",
+                resource_id=report.bundle_id,
+                payload={
+                    "tool": "preflight_bundle",
+                    "bundle_id": str(report.bundle_id),
+                    "bundle_slug": report.bundle_slug,
+                    "bundle_version": report.bundle_version,
+                    "issue_codes": [issue.code for issue in report.issues],
+                    "permission_shortfall": list(report.permission_shortfall),
+                    "unresolvable_connector_types": list(report.unresolvable_connector_types),
+                },
+            )
+        return payload
+    except MCPAuthorizationError as exc:
+        return {"error": "insufficient_scope", "detail": str(exc)}
+    except ProgrammingError:
+        _log.exception("preflight_bundle failed")
+        return {"error": "migration_required", "detail": _MSG_DB_MIGRATION_REQUIRED}
+    except Exception as exc:
+        _log.exception("preflight_bundle failed")
+        return _tool_exception_error("Failed to preflight library bundle", exc, "mcp.preflight_bundle")
+
+
+@mcp.tool(
+    description=("Read one library-bundle install: its entities, connector checklist, owner team and current runnability verdict (with one entry per unmet requirement). Emits a bundle_readiness_checked audit event."),
+)
+@_RETRY_DB
+async def get_bundle_install(install_id: str) -> dict[str, Any]:
+    try:
+        if not await validate_current_auth():
+            return _tool_auth_error(_MSG_TOKEN_REVOKED)
+        _check_agent_tool_scope("get_bundle_install")
+
+        org_id = _ctx_org_id_val()
+        viewer_team_id = _ctx_team_id_val()
+        parsed_install_id, parse_error = _parse_uuid_param(install_id, "install_id")
+        if parse_error is not None:
+            return parse_error
+        assert parsed_install_id is not None  # nosec B101 -- _parse_uuid_param returns (None, error) only on failure
+
+        readiness: Readiness | None = None
+        response: dict[str, Any] = {}
+        async with _session(org_id) as s:
+            install = await load_install(s, org_id, parsed_install_id)
+            if install is None or not install_visible_to_viewer(install.owner_team_id, viewer_team_id):
+                return {"error": "install_not_found", "install_id": install_id}
+            entities = await load_install_entities(s, install.install_id)
+            readiness = await compute_readiness(s, install.install_id)
+            response = {
+                "install_id": str(install.install_id),
+                "collection_id": str(install.collection_id),
+                "collection_version": install.collection_version,
+                "status": install.status,
+                "owner_team_id": str(install.owner_team_id) if install.owner_team_id is not None else None,
+                "registry_sourced": install.registry_sourced,
+                "agents_granted": install.agents_granted,
+                "connector_checklist": [dict(entry) for entry in (install.connector_checklist or []) if isinstance(entry, dict)],
+                "pending_prerequisites": _pending_prerequisites(install),
+                "installed_entities": entities,
+                "readiness": _readiness_payload(readiness),
+                "warnings": list((install.resolved_manifest or {}).get("warnings") or []),
+                "created_at": install.created_at.isoformat() if install.created_at is not None else None,
+            }
+
+        if readiness is not None:
+            await _append_bundle_audit(
+                "bundle_readiness_checked",
+                org_id=org_id,
+                resource_type="library_bundle",
+                resource_id=parsed_install_id,
+                payload={
+                    "tool": "get_bundle_install",
+                    "install_id": str(parsed_install_id),
+                    "runnable": readiness.runnable,
+                    "unmet_codes": [requirement.code for requirement in readiness.unmet],
+                },
+            )
+        return response
+    except MCPAuthorizationError as exc:
+        return {"error": "insufficient_scope", "detail": str(exc)}
+    except ProgrammingError:
+        _log.exception("get_bundle_install failed")
+        return {"error": "migration_required", "detail": _MSG_DB_MIGRATION_REQUIRED}
+    except Exception as exc:
+        _log.exception("get_bundle_install failed")
+        return _tool_exception_error("Failed to read library bundle install", exc, "mcp.get_bundle_install")
+
+
+@mcp.tool(
+    description=("Grant tool/connector access for a registry-sourced library-bundle install's agents (flips agents_granted). Idempotent: granting an already-granted install returns it unchanged. Only applies to registry-sourced installs."),
+)
+@_RETRY_DB
+async def grant_bundle_agents(install_id: str) -> dict[str, Any]:
+    try:
+        if not await validate_current_auth():
+            return _tool_auth_error(_MSG_TOKEN_REVOKED)
+        _check_agent_tool_scope("grant_bundle_agents")
+
+        org_id = _ctx_org_id_val()
+        viewer_team_id = _ctx_team_id_val()
+        parsed_install_id, parse_error = _parse_uuid_param(install_id, "install_id")
+        if parse_error is not None:
+            return parse_error
+        assert parsed_install_id is not None  # nosec B101 -- _parse_uuid_param returns (None, error) only on failure
+
+        readiness: Readiness | None = None
+        response: dict[str, Any] = {}
+        async with _session(org_id) as s:
+            install = await load_install(s, org_id, parsed_install_id)
+            if install is None or not install_visible_to_viewer(install.owner_team_id, viewer_team_id):
+                return {"error": "install_not_found", "install_id": install_id}
+            try:
+                granted = await grant_collection_agents(s, org_id, parsed_install_id)
+            except GrantInstallNotFoundError:
+                return {"error": "install_not_found", "install_id": install_id}
+            except NotRegistrySourcedError as exc:
+                return {"error": "not_registry_sourced", "detail": str(exc)}
+            except GrantError as exc:
+                return {"error": "grant_failed", "detail": str(exc)}
+            entities = await load_install_entities(s, granted.install_id)
+            readiness = await compute_readiness(s, granted.install_id)
+            response = {
+                "install_id": str(granted.install_id),
+                "collection_id": str(granted.collection_id),
+                "agents_granted": granted.agents_granted,
+                "registry_sourced": granted.registry_sourced,
+                "owner_team_id": str(granted.owner_team_id) if granted.owner_team_id is not None else None,
+                "installed_entities": entities,
+                "readiness": _readiness_payload(readiness),
+            }
+
+        await _append_bundle_audit(
+            "collection_agents_granted",
+            org_id=org_id,
+            resource_type="library_collection",
+            resource_id=parsed_install_id,
+            payload={"tool": "grant_bundle_agents", "install_id": str(parsed_install_id)},
+        )
+        return response
+    except MCPAuthorizationError as exc:
+        return {"error": "insufficient_scope", "detail": str(exc)}
+    except ProgrammingError:
+        _log.exception("grant_bundle_agents failed")
+        return {"error": "migration_required", "detail": _MSG_DB_MIGRATION_REQUIRED}
+    except Exception as exc:
+        _log.exception("grant_bundle_agents failed")
+        return _tool_exception_error("Failed to grant library bundle agents", exc, "mcp.grant_bundle_agents")
