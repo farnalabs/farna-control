@@ -40,7 +40,7 @@ from farna.api.dependencies import (
     require_system_permission,
 )
 from farna.api.models.problem import ProblemException, ProblemType
-from farna.api.pagination_params import validate_page
+from farna.api.pagination_params import MAX_PAGE, validate_page
 from farna.api.routes._org_settings import apply_org_settings_patch_or_404
 from farna.api.routes.library import _can_access_lifecycle_map_primitives
 from farna.auth.dependencies import get_current_tenant_user
@@ -729,7 +729,7 @@ async def global_search(
     q: str = Query(min_length=1),
     type_filter: str = Query(default="all", alias="type", pattern=r"^(all|pipeline|run|audit|library)$"),
     limit: int = Query(default=20, ge=1, le=100),
-    offset: int = Query(default=0, ge=0),
+    offset: int = Query(default=0, ge=0, le=MAX_PAGE),
     current_user: TenantPrincipal = Depends(get_current_tenant_user),
     session: AsyncSession = Depends(get_db_session),
 ) -> SearchResponse:

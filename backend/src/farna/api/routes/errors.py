@@ -35,6 +35,7 @@ from farna.api.models.error import (
     SchedulerStarvationResponse,
     SessionKeyResponse,
 )
+from farna.api.pagination_params import MAX_PAGE
 from farna.auth.dependencies import get_current_tenant_user
 from farna.auth.jwt import TenantPrincipal
 from farna.core.audit_coverage import audited, audited_system, bind_audit_org
@@ -66,6 +67,16 @@ _CODE_ERRORS_LIST_ERROR_GROUPS = "errors.list_error_groups"
 _CODE_ERRORS_GET_ERROR_GROUP_DETAIL = "errors.get_error_group_detail"
 _CODE_ERRORS_PATCH_ERROR_GROUP = "errors.patch_error_group"
 _CODE_ERRORS_LIST_ERROR_EVENTS = "errors.list_error_events"
+
+# FAR-3009: every error-list route takes a caller-controlled ``offset`` and
+# binds it straight into the SQL ``OFFSET``. A value above PostgreSQL's int64
+# range makes asyncpg reject the bind with a data exception (SQLSTATE 22000,
+# "value out of int64 range"); the route-local ``except SQLAlchemyError`` arms
+# answer that as 503 "temporarily unavailable" for a request that can never
+# succeed. Bound ``offset`` at the boundary to the same MAX_PAGE ceiling the
+# FAR-2860 pagination guard uses, so an out-of-range value is a typed 422 before
+# any query runs rather than a 5xx. ``MAX_PAGE`` (int32 max) is far inside the
+# int64 OFFSET domain, so the bound can never overflow at the database.
 
 # Scheduler-starvation surfacing (FAR-604). Pending runs blocked on a capacity
 # cap carry a RAW marker in ``runs.error_code`` (``error_codes.LEGACY_ALIASES``
@@ -772,7 +783,7 @@ async def list_error_groups(
     environment: str | None = Query(None),
     search: str | None = Query(None),
     limit: int = Query(20, ge=1, le=100),
-    offset: int = Query(0, ge=0),
+    offset: int = Query(0, ge=0, le=MAX_PAGE),
     session: AsyncSession = Depends(get_db_session),
     principal: TenantPrincipal = require_permission(_CODE_ERRORS_RESOLVE),
 ) -> dict[str, Any]:
@@ -913,7 +924,7 @@ async def list_instance_error_groups(
     environment: str | None = Query(None),
     search: str | None = Query(None),
     limit: int = Query(20, ge=1, le=100),
-    offset: int = Query(0, ge=0),
+    offset: int = Query(0, ge=0, le=MAX_PAGE),
     session: AsyncSession = Depends(get_db_session),
 ) -> dict[str, Any]:
     """List the instance-scope (unattributed) error groups — system admin only."""
@@ -959,7 +970,7 @@ async def get_instance_error_group_detail(
 async def list_instance_error_events(
     error_id: uuid.UUID,
     limit: int = Query(20, ge=1, le=100),
-    offset: int = Query(0, ge=0),
+    offset: int = Query(0, ge=0, le=MAX_PAGE),
     session: AsyncSession = Depends(get_db_session),
 ) -> dict[str, Any]:
     """List the raw events of one instance-scope error group — system admin only."""
@@ -1082,7 +1093,7 @@ async def patch_error_group(
 async def list_error_events(
     error_id: uuid.UUID,
     limit: int = Query(20, ge=1, le=100),
-    offset: int = Query(0, ge=0),
+    offset: int = Query(0, ge=0, le=MAX_PAGE),
     session: AsyncSession = Depends(get_db_session),
     principal: TenantPrincipal = require_permission(_CODE_ERRORS_RESOLVE),
 ) -> dict[str, Any]:
