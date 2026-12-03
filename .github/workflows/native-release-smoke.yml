@@ -494,6 +494,8 @@ jobs:
           farna-control upgrade "${TAG}" --from-file "${TARBALL}" 2>refusal.txt
           refusal_code=$?
           set -e
+          echo "--- farna-control upgrade refusal (exit ${refusal_code}) ---"
+          sed -e 's/^/  /' refusal.txt || true
           if [ "${refusal_code}" -eq 0 ]; then
             echo "::error::upgrade succeeded WITHOUT a verified pre-upgrade dump - the dump gate leaked"; exit 1
           fi
@@ -993,6 +995,8 @@ jobs:
           farna-control upgrade "${TAG}" --from-file "${TARBALL}" 2>refusal.txt
           refusal_code=$?
           set -e
+          echo "--- farna-control upgrade refusal (exit ${refusal_code}) ---"
+          sed -e 's/^/  /' refusal.txt || true
           if [ "${refusal_code}" -eq 0 ]; then
             echo "::error::upgrade succeeded WITHOUT a verified pre-upgrade dump - the dump gate leaked"; exit 1
           fi
