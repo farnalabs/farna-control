@@ -1,12 +1,18 @@
 name: "Deploy: Staging + Prod"
 
 on:
-  push:
-    branches: [main]
+  # Run every six hours instead of on every push to main. A tick with no new
+  # commits behind production must cost seconds, not a full pipeline: the first
+  # job (deploy-throttle) gates on a production-vs-origin/main SHA comparison and
+  # skips cleanly when they match. The old per-push trigger fired on every merge
+  # and skipped ~7 of 8 runs on the interval throttle, burning ~33 runner-minutes
+  # each to deploy nothing.
+  schedule:
+    - cron: '0 */6 * * *'
   workflow_dispatch:
     inputs:
       force_deploy:
-        description: 'Bypass deploy throttle (3h interval)'
+        description: 'Bypass the SHA gate and throttle (deploy even if production already matches main)'
         required: false
         default: false
         type: boolean
@@ -203,18 +209,29 @@ jobs:
           # Other steps keep FARNA_CONTROL_REVIEWBOT_TOKEN (PR Reviewer needs that
           # identity for cross-identity PR comments).
           GH_TOKEN: ${{ github.token }}
-          INTERVAL_HOURS: ${{ vars.DEPLOY_INTERVAL_HOURS || 3 }}
+          # The SHA gate is the PRIMARY "is there work?" decision; this interval
+          # is a secondary rate-limit only. It is raised to 6h to match the
+          # six-hourly schedule so a scheduled tick never trips it - a 3h
+          # interval under a 6h schedule is dead weight. A mid-cycle manual
+          # dispatch can still force.
+          INTERVAL_HOURS: ${{ vars.DEPLOY_INTERVAL_HOURS || 6 }}
           FORCE_DEPLOY: ${{ github.event.inputs.force_deploy }}
           REPOSITORY: ${{ github.repository }}
           REF_NAME: ${{ github.ref_name }}
           RUN_ID: ${{ github.run_id }}
+          # Production build identity (the authoritative "which commit is live"
+          # signal). deployment -> git_sha with healthz/ready -> version as a
+          # fallback. Read-only, unauthenticated, short timeout.
+          PROD_DEPLOYMENT_URL: 'https://control.farna.dev/api/v1/deployment'
+          PROD_HEALTH_URL: 'https://control.farna.dev/healthz/ready'
         run: |
-          # Legibility only - the throttle POLICY (interval batching, the
-          # in-progress check, force_deploy / deploy-fix bypasses) is untouched
-          # below. A throttled run still exits 0 with every downstream job
-          # skipped, so this verdict summary is where a reader learns "this run
-          # deployed nothing, why, and when the next deploy is expected"
-          # without digging through the log.
+          # Decision policy below: force_deploy bypass (first) -> the production
+          # vs origin/main SHA gate (primary "is there work?") -> the in-progress
+          # batching check -> the deploy/CI-fix commit bypass -> the interval
+          # rate-limit (secondary). A run that deploys nothing still exits 0 with
+          # every downstream job skipped, so this verdict summary is where a
+          # reader learns "this run deployed nothing, why, and when the next
+          # deploy is expected" without digging through the log.
           write_verdict() {
             # $1 = will this run deploy (YES.../NO...), $2 = reason,
             # $3 = next deploy expected ('' when this run is deploying)
@@ -228,7 +245,7 @@ jobs:
                 echo "**Next deploy expected:** $next_deploy"
               fi
               echo ""
-              echo "_Throttle policy unchanged: ${INTERVAL_HOURS}h interval, in-progress batching, force_deploy and deploy/CI-fix bypasses._"
+              echo "_Decision policy: production-vs-origin/main SHA gate (primary), plus a ${INTERVAL_HOURS}h interval rate-limit, in-progress batching, and the force_deploy / deploy-CI-fix bypasses._"
             } >> "$GITHUB_STEP_SUMMARY"
           }
 
@@ -262,6 +279,59 @@ jobs:
             write_verdict "YES (forced - throttle bypassed)" "workflow_dispatch force_deploy=true" ""
             exit 0
           fi
+
+          # ---------------------------------------------------------------------
+          # SHA gate - the PRIMARY "is there work?" decision.
+          # ---------------------------------------------------------------------
+          # A six-hourly schedule fires this workflow whether or not main has
+          # moved, so the cheapest decision runs FIRST, before the anchor scan's
+          # 1 + up to 50 Actions reads below: read production's running build SHA
+          # and compare it with origin/main HEAD. Equal -> nothing to deploy; skip
+          # in seconds. This is what makes a no-op tick cost one short job instead
+          # of a full pipeline. (force_deploy already exited above, so the
+          # emergency bypass still deploys even when this read fails.)
+          #
+          # FAR-528-class rule: an unreadable production SHA must NEVER become a
+          # silent skip - a deploy workflow that concludes success without
+          # deploying is the worst failure mode. Fail LOUD (red, ::error::).
+          PROD_SHA=""
+          for attempt in 1 2 3; do
+            PROD_JSON="$(curl -fsS -m 10 "$PROD_DEPLOYMENT_URL" 2>/dev/null || true)"
+            if [ -n "$PROD_JSON" ]; then
+              PROD_SHA="$(printf '%s' "$PROD_JSON" | python3 -c 'import json,sys; print((json.load(sys.stdin) or {}).get("git_sha") or "")' 2>/dev/null || true)"
+            fi
+            if [ -z "$PROD_SHA" ]; then
+              PROD_JSON="$(curl -fsS -m 10 "$PROD_HEALTH_URL" 2>/dev/null || true)"
+              if [ -n "$PROD_JSON" ]; then
+                PROD_SHA="$(printf '%s' "$PROD_JSON" | python3 -c 'import json,sys; print((json.load(sys.stdin) or {}).get("version") or "")' 2>/dev/null || true)"
+              fi
+            fi
+            if [ -n "$PROD_SHA" ]; then break; fi
+            if [ "$attempt" -lt 3 ]; then sleep $((attempt * 2)); fi
+          done
+          MAIN_SHA="$(gh api "repos/$REPOSITORY/commits/main" --jq '.sha // empty' 2>/dev/null || true)"
+
+          if [ -z "$PROD_SHA" ] || [ -z "$MAIN_SHA" ]; then
+            echo "::error::Deploy gate could not read production SHA ('${PROD_SHA:-<empty>}') or origin/main SHA ('${MAIN_SHA:-<empty>}'). Failing LOUD rather than silently skipping - a deploy workflow that concludes success without deploying is the worst failure mode. Re-run the schedule, or dispatch with force_deploy=true to deploy regardless."
+            exit 1
+          fi
+
+          echo "Deploy gate: production=${PROD_SHA:0:12} origin/main=${MAIN_SHA:0:12}"
+          if [ "$PROD_SHA" = "$MAIN_SHA" ]; then
+            {
+              echo "should_deploy=false"
+              echo "deployed=false"
+              echo "skip_reason=up_to_date"
+              echo "next_deploy=next scheduled run (production already matches origin/main)"
+              echo "last_deploy=${LAST}"
+            } >> "$GITHUB_OUTPUT"
+            echo "DEPLOY VERDICT: NO DEPLOY — production already matches origin/main (SHA gate)"
+            log_detail
+            echo "::notice::Production already runs ${PROD_SHA:0:12}, which is origin/main HEAD - nothing to deploy. This run will NOT deploy; the next scheduled run re-checks."
+            write_verdict "NO DEPLOY — production already matches origin/main (SHA gate)" "production build SHA equals origin/main HEAD; nothing new to deploy" "next scheduled run (production already matches origin/main)"
+            exit 0
+          fi
+          echo "Deploy gate: production is behind origin/main - a deploy is needed."
 
           # Anchor the throttle on the most recent run that ACTUALLY deployed to
           # production — the "Deploy to control.farna.dev" job concluded with success.
@@ -4341,7 +4411,7 @@ jobs:
           COMMITS_BEHIND: ${{ steps.state.outputs.commits_behind }}
           FORCE_DEPLOY: ${{ github.event.inputs.force_deploy }}
           DEPLOY_SHA: ${{ github.sha }}
-          TRIGGERED_BY: ${{ github.event_name == 'push' && 'push to main' || 'manual dispatch' }}
+          TRIGGERED_BY: ${{ github.event_name == 'schedule' && 'scheduled (six-hourly)' || 'manual dispatch' }}
         run: |
           SHORT_SHA="${DEPLOY_SHA:0:7}"
           short() { printf '%s' "${1:-}" | cut -c1-7; }
@@ -4438,6 +4508,9 @@ jobs:
             # it explicitly instead of falling into the generic "reason not
             # recorded" bucket - the throttle decision itself is unchanged.
             case "$SKIP_REASON" in
+              up_to_date)
+                REASON="Production already runs origin/main HEAD; there is nothing new to deploy (SHA gate)."
+                ;;
               in_progress)
                 REASON="Another deploy run is already in progress; this run was batched behind it instead of competing."
                 ;;
@@ -4529,6 +4602,7 @@ jobs:
           - **ALL deploy-stage failures** (FAR-912): `notify-deploy-failure` now fires on ANY downstream failure (pre-deploy-gate, deploy-staging, staging-e2e, deploy-production, prod-smoke) — the broad catch-all dispatch for the Branch Fixer; the per-stage notify-* jobs add stage-specific feedback
           - **Notification-only jobs** (notify-*): always succeed; their purpose IS the signal
           - **Throttled runs** (FAR-954 / FAR-2152): when `deploy-throttle` outputs `deployed=false`, every downstream job is gated off and skipped (including `deploy-production` - its `always()` condition now requires `deployed == 'true'`). The `deploy-throttle-status` job leads the summary with `NO DEPLOY — throttled (FAR-954)`. No notification dispatches fire (nothing to fix). A throttled run still concludes SUCCESS, so never read the run conclusion as "deployed" - read `deploy-throttle.outputs.deployed` or production's build SHA.
+          - **SHA gate** (six-hourly schedule): the primary "is there work?" check. `deploy-throttle` compares production's running build SHA with origin/main HEAD; when they match it skips with `skip_reason=up_to_date` (a no-op tick costs seconds). An unreadable production/main SHA FAILS the gate loudly (never a silent skip); `force_deploy=true` bypasses it.
 
           ### Adding a new job?
           1. If it can fail and block a deploy, ensure `notify-deploy-failure` covers it (FAR-912: this job now fires on ANY downstream failure)

@@ -1,0 +1,155 @@
+#!/usr/bin/env python3
+"""Cheap merge-train eligibility gate (the first, seconds-long decision).
+
+The merge-queue workflow fires on a two-hourly schedule AND on event-driven
+``repository_dispatch`` (PR approval, the merge-queue watchdog, and the train's
+own self-chain). Before this gate, every such tick ran ``freeze-gate`` ->
+``event-gate`` -> ``admit`` and then, only if admission found something, the
+heavy train (build -> validate -> merge). An idle tick was cheap-ish but still
+paid for admission's per-PR GitHub reads; an approval whose checks were red or
+pending could still reach the train.
+
+This gate answers ONE question in seconds: **is there at least one open PR the
+train could act on right now?** If not, every heavy job is gated off and the
+tick costs seconds. It is deliberately coarse and conservative - it only decides
+"definitely nothing to do" vs "maybe something, let the train decide". It never
+merges, labels, comments, or mutates anything.
+
+Eligibility (all must hold for at least one PR):
+  * the PR is open and not a draft;
+  * ``reviewDecision`` is ``APPROVED``;
+  * every required check is passing - none pending, none failing - EXCEPT the
+    merge queue's own ``merge-gate/verified`` status, which is posted only at
+    merge time (treating it as a precondition would deadlock the queue);
+  * it is not held with ``manual-delivery`` or ``modulo-cannot-fix``.
+
+Fails LOUD (non-zero exit + ``::error::``) when the PR list cannot be read: a
+transient API error must never be read as "nothing to do" and silently strand
+approved work. The next scheduled tick retries.
+
+Outputs (written to ``$GITHUB_OUTPUT``): ``eligible=true|false`` and
+``eligible_count=<n>``. Exits 0 for both the eligible and the not-eligible case.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+#: The merge queue's own commit statuses. ``merge-gate/verified`` is a required
+#: check posted only immediately before ``gh pr merge``; ``merge-train/validated``
+#: is posted on ``main``. Neither can be a precondition for running the queue.
+EXCLUDED_CHECKS = frozenset({"merge-gate/verified", "merge-train/validated"})
+
+#: Check-run conclusions / commit-status states that count as "passing".
+PASSING = frozenset({"SUCCESS", "NEUTRAL", "SKIPPED"})
+
+#: Labels that hold a PR out of the train (a human is driving it, or the Branch
+#: Fixer could not resolve it).
+HELD_LABELS = frozenset({"manual-delivery", "modulo-cannot-fix"})
+
+
+def _gh_json(*args: str) -> object:
+    """Run ``gh`` with JSON output; raise on a non-zero exit (fail loud)."""
+    proc = subprocess.run(["gh", *args], capture_output=True, text=True, check=False)
+    if proc.returncode != 0:
+        raise RuntimeError(f"gh {' '.join(args)} exited {proc.returncode}: {proc.stderr.strip()[:500]}")
+    return json.loads(proc.stdout) if proc.stdout.strip() else []
+
+
+def checks_all_passing(rollup: object) -> bool:
+    """True only when every (non-excluded) check is completed and passing.
+
+    An empty/absent rollup is NOT passing: checks have not reported yet, so the
+    PR is not ready. This mirrors the merge train's fast-tier gate (a PR is only
+    admitted once its checks are green at the head SHA).
+    """
+    if not isinstance(rollup, list) or not rollup:
+        return False
+    for entry in rollup:
+        if not isinstance(entry, dict):
+            continue
+        name = str(entry.get("context") or entry.get("name") or "")
+        if name in EXCLUDED_CHECKS:
+            continue
+        # A StatusContext carries a ``state``; a CheckRun carries status+conclusion.
+        if "state" in entry or entry.get("__typename") == "StatusContext":
+            if str(entry.get("state") or "").upper() not in PASSING:
+                return False
+        else:
+            if str(entry.get("status") or "").upper() != "COMPLETED":
+                return False
+            if str(entry.get("conclusion") or "").upper() not in PASSING:
+                return False
+    return True
+
+
+def is_held(labels: object) -> bool:
+    names = {str(lbl.get("name")) for lbl in (labels or []) if isinstance(lbl, dict) and lbl.get("name")}
+    return bool(names & HELD_LABELS)
+
+
+def eligible_pr_numbers(prs: object) -> list[int]:
+    """Return the numbers of open PRs eligible for the train."""
+    eligible: list[int] = []
+    if not isinstance(prs, list):
+        return eligible
+    for pr in prs:
+        if not isinstance(pr, dict):
+            continue
+        if pr.get("isDraft"):
+            continue
+        if pr.get("reviewDecision") != "APPROVED":
+            continue
+        if is_held(pr.get("labels")):
+            continue
+        if not checks_all_passing(pr.get("statusCheckRollup")):
+            continue
+        number = pr.get("number")
+        if isinstance(number, int):
+            eligible.append(number)
+    return eligible
+
+
+def main() -> int:
+    try:
+        prs = _gh_json(
+            "pr",
+            "list",
+            "--state",
+            "open",
+            "--limit",
+            "100",
+            "--json",
+            "number,isDraft,reviewDecision,labels,statusCheckRollup",
+        )
+    except Exception as exc:  # fail loud: never read an API error as "nothing to do"
+        print(f"::error::merge-train eligibility gate could not list open PRs: {exc}", file=sys.stderr)
+        return 1
+
+    eligible = eligible_pr_numbers(prs)
+    open_count = len(prs) if isinstance(prs, list) else 0
+
+    output_path = os.environ.get("GITHUB_OUTPUT")
+    if output_path:
+        with Path(output_path).open("a", encoding="utf-8") as fh:
+            fh.write(f"eligible={'true' if eligible else 'false'}\n")
+            fh.write(f"eligible_count={len(eligible)}\n")
+
+    listed = ", ".join(f"#{n}" for n in eligible)
+    print(f"Eligibility gate: {len(eligible)} eligible PR(s) of {open_count} open{(' - ' + listed) if listed else ''}.")
+
+    if not eligible:
+        summary_path = os.environ.get("GITHUB_STEP_SUMMARY")
+        if summary_path:
+            with Path(summary_path).open("a", encoding="utf-8") as fh:
+                fh.write("## Merge train: NO ELIGIBLE PR (eligibility gate)\n\n")
+                fh.write("No open PR is eligible right now (none approved with all required checks passing and not held), so the merge train was skipped. This tick cost seconds, not a train.\n")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
