@@ -102,17 +102,17 @@ def extract_confidence(report: Mapping[str, Any] | None) -> float | None:
     return _as_probability(report.get("confidence"))
 
 
-def _raw_confidence_threshold(config: Mapping[str, Any]) -> Any:
-    """The supplied threshold value, or ``None`` when none is configured.
+def _configured_threshold_value(config: Mapping[str, Any] | None) -> Any:
+    """The raw ``confidence_threshold`` value, or ``None`` when it is absent.
 
-    Reads ``confidence_threshold`` at the top level, falling back to the same
-    key inside a ``triage`` mapping. ``None`` means "not supplied" (an absent
-    key, or an explicit ``None``), matching the historical contract; a
-    present-but-unusable number is returned as-is for the caller to validate.
-    This is the ONE presence check, so :func:`resolve_confidence_threshold` and
-    :func:`coerce_confidence_threshold` cannot disagree on what "configured"
-    means.
+    Reads ``confidence_threshold`` at the top level, falling back to the same key
+    inside a ``triage`` mapping. This is the single precedence chain shared by
+    :func:`resolve_confidence_threshold` and :func:`coerce_confidence_threshold`,
+    so a caller can never disagree with the resolver about whether a value was
+    configured.
     """
+    if not isinstance(config, Mapping):
+        return None
     raw = config.get(TRIAGE_CONFIDENCE_THRESHOLD_KEY)
     if raw is None:
         nested = config.get(TRIAGE_CONFIG_KEY)
@@ -133,9 +133,7 @@ def resolve_confidence_threshold(config: Mapping[str, Any] | None) -> float:
     never raise (the terminalization recording hook) use
     :func:`coerce_confidence_threshold`.
     """
-    if not isinstance(config, Mapping):
-        return DEFAULT_TRIAGE_CONFIDENCE_THRESHOLD
-    raw = _raw_confidence_threshold(config)
+    raw = _configured_threshold_value(config)
     if raw is None:
         return DEFAULT_TRIAGE_CONFIDENCE_THRESHOLD
     resolved = _as_probability(raw)
@@ -152,18 +150,19 @@ def coerce_confidence_threshold(config: Mapping[str, Any] | None) -> tuple[float
     value). The invalid case fails safe to the default while still being
     distinguishable in the recorded record.
 
-    An **absent** key is labelled ``"default"``, never ``"configured"``: the
-    default value was used because nothing was supplied, and recording it as
-    configured evidence would misstate what an operator set.
+    An ABSENT ``confidence_threshold`` (in both the top level and a nested
+    ``triage`` mapping) reports ``"default"``: the ``0.7`` came from the code,
+    not from the run's configuration. Reporting ``"configured"`` there would
+    label the default as configured evidence.
     """
     if not isinstance(config, Mapping):
         return DEFAULT_TRIAGE_CONFIDENCE_THRESHOLD, "default"
+    if _configured_threshold_value(config) is None:
+        return DEFAULT_TRIAGE_CONFIDENCE_THRESHOLD, "default"
     try:
-        threshold = resolve_confidence_threshold(config)
+        return resolve_confidence_threshold(config), "configured"
     except ValueError:
         return DEFAULT_TRIAGE_CONFIDENCE_THRESHOLD, "default_invalid_config"
-    source = "default" if _raw_confidence_threshold(config) is None else "configured"
-    return threshold, source
 
 
 def _extract_labels(report: Mapping[str, Any]) -> tuple[str, ...]:
