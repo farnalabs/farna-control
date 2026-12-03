@@ -2333,6 +2333,35 @@ def test_deploy_throttle_declares_and_emits_last_deploy_on_every_branch() -> Non
     assert not violations, "deploy.yml throttle does not emit last_deploy on every branch:\n" + "\n".join(violations)
 
 
+def test_deploy_throttle_targets_the_resolved_run_sha_not_github_sha() -> None:
+    """A manual RC dispatch deploys ``release_sha``, so the SHA gate must use run_sha.
+
+    ``github.sha`` is only the dispatch ref's HEAD (usually main). When a manual
+    RC dispatch supplies ``release_sha``, the deploy target is that SHA, resolved
+    once by the run_identity step as ``run_sha``. Comparing production against
+    ``github.sha`` reports a spurious ``up_to_date`` (and skips the RC deploy)
+    whenever the dispatch ref already matches production.
+    """
+    env = _step_named(DEPLOY_YML, THROTTLE_CHECK_STEP).get("env") or {}
+    target = env.get("TARGET_SHA")
+    assert target == "${{ steps.run_identity.outputs.run_sha }}", f"TARGET_SHA must be the resolved run SHA (release_sha when supplied), got {target!r}"
+
+
+def test_deploy_throttle_ignores_a_non_sha_healthz_version_fallback() -> None:
+    """The healthz fallback returns a semver version, never a commit SHA.
+
+    ``ReadinessResponse.version`` is semver (e.g. ``0.3.335``), so accepting it as
+    ``PROD_SHA`` makes it impossible to ever match ``TARGET_SHA``: an unreadable
+    ``/api/v1/deployment`` would look like "production is behind" and silently
+    redeploy instead of failing loud. Only a SHA-shaped value may be used.
+    """
+    script = _throttle_script()
+    assert 'get("version")' in script, "the healthz fallback must read ReadinessResponse.version"
+    assert 'PROD_HEALTH_VERSION="$(printf' in script, "the version must be captured before any SHA-shape check"
+    assert "grep -Eq '^[0-9a-fA-F]{7,40}$'" in script, "the version fallback must be gated on a commit-SHA shape"
+    assert 'PROD_SHA="$PROD_HEALTH_VERSION"' in script, "only the shape-checked version may populate PROD_SHA"
+
+
 def test_production_deploy_is_unreachable_with_deployed_false() -> None:
     """`deploy-production` must be hard-gated on `deployed == 'true'`.
 
