@@ -516,6 +516,19 @@ async def query_fallback_rate(
     team-scoped viewer can never read another team's fallback metric. An empty
     team tuple deliberately degrades to org-level rows only (fail closed).
 
+    **The ``pipelines`` fallback is read TEAM-BLIND.** ``pipelines`` carries
+    ``rls_team_isolation``, so a plain caller-facing session (org set only)
+    cannot see another team's ``visibility='team'`` pipeline. The outer join
+    would then yield NULL, ``coalesce`` would degrade to NULL, and a legacy
+    NULL-stamp run would be miscounted as org-level for every team-scoped
+    viewer - the FAR-1513 fail-open shape ``api.run_scope`` warns about. The
+    scoped read therefore runs inside
+    :func:`farna.db.crud.team_scope.team_blind_org_scope` (the same mechanism
+    the runs-family resolver uses), so the real pipeline owner is visible while
+    the explicit :func:`team_scope_condition` remains the boundary. Legacy
+    rows marked ``owner_unresolved IS TRUE`` are admin-only by ADR 070 §4 and
+    are excluded from every scoped read, independently of the pipeline read.
+
     The caller owns the session, the transaction and the RLS context. ``limit``
     bounds the scan; it is a safety cap, not a paginator. The scan fetches one
     row beyond the cap so a window holding exactly ``limit`` rows is NOT
@@ -526,6 +539,7 @@ async def query_fallback_rate(
     from sqlalchemy import select
 
     from farna.core.analytics.builder import team_scope_condition
+    from farna.db.crud.team_scope import team_blind_org_scope
     from farna.db.models.pipeline import Pipeline
     from farna.db.models.run import Run
 
@@ -540,7 +554,9 @@ async def query_fallback_rate(
     if pipeline_id is not None:
         stmt = stmt.where(Run.pipeline_id == pipeline_id)
     bind: dict[str, Any] = {}
-    if team_ids is not None:
+    scoped = team_ids is not None
+    if scoped:
+        stmt = stmt.where(Run.owner_unresolved.is_not(True))
         stmt = stmt.outerjoin(Pipeline, Pipeline.id == Run.pipeline_id)
         condition = team_scope_condition(
             sa.func.coalesce(Run.owner_team_id, Pipeline.owner_team_id),
@@ -551,7 +567,13 @@ async def query_fallback_rate(
         stmt = stmt.where(condition)
     stmt = stmt.order_by(Run.completed_at.desc()).limit(effective_limit + 1)
 
-    result = await session.execute(stmt, bind)
+    if scoped:
+        # Read the pipeline owner team-blind so the coalesce fallback cannot
+        # degrade to NULL (and thus to "org-level") when RLS hides the row.
+        async with team_blind_org_scope(session, org_id):
+            result = await session.execute(stmt, bind)
+    else:
+        result = await session.execute(stmt, bind)
     scanned = list(result.scalars().all())
     truncated = len(scanned) > effective_limit
     rows = scanned[:effective_limit]
