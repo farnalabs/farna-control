@@ -220,15 +220,18 @@ jobs:
           REPOSITORY: ${{ github.repository }}
           REF_NAME: ${{ github.ref_name }}
           RUN_ID: ${{ github.run_id }}
-          # The commit THIS run would deploy. A schedule fires on main HEAD; a
-          # workflow_dispatch fires on the requested ref (which may differ from
-          # main - e.g. a release ref). The SHA gate must compare production
-          # against this, never unconditionally against main, or a deliberate
-          # dispatch of another ref is wrongly reported as "nothing to deploy".
-          TARGET_SHA: ${{ github.sha }}
+          # The commit THIS run would ACTUALLY deploy. `github.sha` is only the
+          # ref the run fired on (main for a schedule, the dispatch ref for a
+          # workflow_dispatch); when a manual RC dispatch supplies release_sha,
+          # the deploy target is that SHA, resolved once by the run_identity
+          # step above as run_sha. Comparing production against github.sha would
+          # report a spurious up_to_date (and skip the RC deploy) whenever the
+          # dispatch ref already matches production.
+          TARGET_SHA: ${{ steps.run_identity.outputs.run_sha }}
           # Production build identity (the authoritative "which commit is live"
-          # signal). deployment -> git_sha with healthz/ready -> version as a
-          # fallback. Read-only, unauthenticated, short timeout.
+          # signal). deployment -> git_sha; healthz/ready -> version is a
+          # fallback ONLY when it is SHA-shaped (version is a semver, never a
+          # commit SHA). Read-only, unauthenticated, short timeout.
           PROD_DEPLOYMENT_URL: 'https://control.farna.dev/api/v1/deployment'
           PROD_HEALTH_URL: 'https://control.farna.dev/healthz/ready'
         run: |
@@ -294,8 +297,8 @@ jobs:
           # moved, so the cheapest decision runs FIRST, before the anchor scan's
           # 1 + up to 50 Actions reads below: read production's running build SHA
           # and compare it with the target commit this run would deploy
-          # (github.sha: main HEAD for a schedule, the requested ref for a
-          # dispatch). Equal -> nothing to deploy; skip
+          # (run_sha: main HEAD for a schedule, release_sha for a manual RC
+          # dispatch, otherwise the dispatch ref). Equal -> nothing to deploy; skip
           # in seconds. This is what makes a no-op tick cost one short job instead
           # of a full pipeline. (force_deploy already exited above, so the
           # emergency bypass still deploys even when this read fails.)
@@ -312,16 +315,26 @@ jobs:
             if [ -z "$PROD_SHA" ]; then
               PROD_JSON="$(curl -fsS -m 10 "$PROD_HEALTH_URL" 2>/dev/null || true)"
               if [ -n "$PROD_JSON" ]; then
-                PROD_SHA="$(printf '%s' "$PROD_JSON" | python3 -c 'import json,sys; print((json.load(sys.stdin) or {}).get("version") or "")' 2>/dev/null || true)"
+                # ``ReadinessResponse.version`` is a semver (e.g. 0.3.335), not a
+                # commit SHA: accepting it here makes it impossible to ever match
+                # TARGET_SHA, so an unreadable /api/v1/deployment would look like
+                # "production is behind" and silently redeploy instead of failing
+                # loud. Accept the fallback ONLY when it is SHA-shaped.
+                PROD_HEALTH_VERSION="$(printf '%s' "$PROD_JSON" | python3 -c 'import json,sys; print((json.load(sys.stdin) or {}).get("version") or "")' 2>/dev/null || true)"
+                if printf '%s' "$PROD_HEALTH_VERSION" | grep -Eq '^[0-9a-fA-F]{7,40}$'; then
+                  PROD_SHA="$PROD_HEALTH_VERSION"
+                elif [ -n "$PROD_HEALTH_VERSION" ]; then
+                  echo "::warning::healthz/ready reports version '${PROD_HEALTH_VERSION}', which is not a commit SHA; ignoring it as a production-identity fallback."
+                fi
               fi
             fi
             if [ -n "$PROD_SHA" ]; then break; fi
             if [ "$attempt" -lt 3 ]; then sleep $((attempt * 2)); fi
           done
-          # Compare against the commit THIS run would deploy (github.sha), not
-          # unconditionally origin/main: a schedule passes main HEAD, but a
-          # workflow_dispatch may target a different ref (e.g. a release branch).
-          # Fall back to the main API only if the context SHA is somehow empty.
+          # Compare against the commit THIS run would deploy (run_sha: main HEAD
+          # for a schedule, release_sha for a manual RC dispatch), never
+          # unconditionally against github.sha or origin/main. Fall back to the
+          # main API only if the resolved run SHA is somehow empty.
           if [ -z "${TARGET_SHA:-}" ]; then
             TARGET_SHA="$(gh api "repos/$REPOSITORY/commits/main" --jq '.sha // empty' 2>/dev/null || true)"
           fi
