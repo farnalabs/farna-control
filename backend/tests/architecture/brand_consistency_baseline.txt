@@ -652,7 +652,7 @@ backend/tests/unit/test_saq_worker.py	5
 backend/tests/unit/test_saq_worker_startup.py	2
 backend/tests/unit/test_security_headers.py	16
 backend/tests/unit/test_trigger_engine_pre_guardrail.py	16
-backend/tests/unit/trigger_engine/test_trigger_engine.py	30
+backend/tests/unit/trigger_engine/test_trigger_engine.py	29
 backend/tests/unit/workflow_import_export/test_import_export.py	19
 configs/grafana/dashboards/cost-tracking.json	13
 configs/grafana/dashboards/hitl-review.json	15

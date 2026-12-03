@@ -74,6 +74,7 @@ class TestPushMode:
     def test_accepts_exactly_the_two_values(self) -> None:
         assert b.validate_push_mode("same_branch") is b.PushMode.SAME_BRANCH
         assert b.validate_push_mode("new_branch") is b.PushMode.NEW_BRANCH
+        assert b.validate_push_mode(b.PushMode.NEW_BRANCH) is b.PushMode.NEW_BRANCH
 
     @pytest.mark.parametrize("bad", ["sideways", "same-branch", "NEW_BRANCH", "", 1, True, None])
     def test_refuses_anything_else(self, bad: object) -> None:
@@ -94,8 +95,21 @@ class TestPushMode:
         assert b.new_branch_name(42, sha) == "fixer/42-0123456"
         assert b.new_branch_name("42", sha) == b.new_branch_name(42, sha)
 
-    @pytest.mark.parametrize(("pr", "sha"), [(0, "0123456"), (-1, "0123456"), (1, "zzzzzzz"), (1, "abc")])
-    def test_new_branch_name_refuses_bad_input(self, pr: object, sha: str) -> None:
+    @pytest.mark.parametrize(
+        ("pr", "sha"),
+        [
+            (0, "0123456"),
+            (-1, "0123456"),
+            (1, "zzzzzzz"),
+            (1, "abc"),
+            (True, "0123456"),
+            ("abc", "0123456"),
+            ("0", "0123456"),
+            (1, 1234567),
+        ],
+        ids=["zero", "negative", "non-hex-sha", "short-sha", "bool", "non-digit", "zero-string", "non-string-sha"],
+    )
+    def test_new_branch_name_refuses_bad_input(self, pr: object, sha: object) -> None:
         with pytest.raises(ValueError, match="must be"):
             b.new_branch_name(pr, sha)  # type: ignore[arg-type]
 
@@ -195,6 +209,10 @@ class TestNoTestEditsGuard:
     def test_non_test_paths_are_not_flagged(self, path: str) -> None:
         assert not b.is_test_path(path)
 
+    @pytest.mark.parametrize("bad", [None, "", 123], ids=["none", "empty", "non-string"])
+    def test_non_path_values_are_not_test_paths(self, bad: object) -> None:
+        assert not b.is_test_path(bad)  # type: ignore[arg-type]
+
     def test_test_file_paths_lists_only_tests(self) -> None:
         assert b.test_file_paths([_SAFE_PATH, _TEST_PATH]) == (_TEST_PATH,)
 
@@ -246,6 +264,10 @@ class TestFootprintGuard:
     def test_look_alike_paths_are_not_refused(self, path: str) -> None:
         assert not b.is_forbidden_path(path)
         assert b.evaluate_scoped_changes([path], b.FailureClass.LINT).allowed
+
+    @pytest.mark.parametrize("bad", [None, "", 123], ids=["none", "empty", "non-string"])
+    def test_non_path_values_are_not_forbidden(self, bad: object) -> None:
+        assert not b.is_forbidden_path(bad)  # type: ignore[arg-type]
 
     def test_scope_widening_beyond_the_file_budget_is_refused(self) -> None:
         many = [f"backend/src/file_{i}.py" for i in range(6)]
