@@ -85,6 +85,28 @@ def test_coerce_configured_threshold_marks_source() -> None:
     assert source == "configured"
 
 
+@pytest.mark.parametrize(
+    "config",
+    [
+        None,
+        {},
+        {"unrelated": "value"},
+        {"triage": {"unrelated": "value"}},
+        "not-a-mapping",
+    ],
+)
+def test_coerce_absent_threshold_reports_default_not_configured(config: object) -> None:
+    threshold, source = coerce_confidence_threshold(config)  # type: ignore[arg-type]
+    assert threshold == pytest.approx(0.7)
+    assert source == "default"
+
+
+def test_coerce_nested_configured_threshold_marks_source() -> None:
+    threshold, source = coerce_confidence_threshold({"triage": {"confidence_threshold": 0.42}})
+    assert threshold == pytest.approx(0.42)
+    assert source == "configured"
+
+
 @pytest.mark.parametrize("value", [True, "abc", -1, 2, None])
 def test_extract_confidence_rejects_unusable(value: object) -> None:
     assert extract_confidence({"confidence": value}) is None

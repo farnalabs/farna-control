@@ -102,6 +102,25 @@ def extract_confidence(report: Mapping[str, Any] | None) -> float | None:
     return _as_probability(report.get("confidence"))
 
 
+def _configured_threshold_value(config: Mapping[str, Any] | None) -> Any:
+    """The raw ``confidence_threshold`` value, or ``None`` when it is absent.
+
+    Reads ``confidence_threshold`` at the top level, falling back to the same key
+    inside a ``triage`` mapping. This is the single precedence chain shared by
+    :func:`resolve_confidence_threshold` and :func:`coerce_confidence_threshold`,
+    so a caller can never disagree with the resolver about whether a value was
+    configured.
+    """
+    if not isinstance(config, Mapping):
+        return None
+    raw = config.get(TRIAGE_CONFIDENCE_THRESHOLD_KEY)
+    if raw is None:
+        nested = config.get(TRIAGE_CONFIG_KEY)
+        if isinstance(nested, Mapping):
+            raw = nested.get(TRIAGE_CONFIDENCE_THRESHOLD_KEY)
+    return raw
+
+
 def resolve_confidence_threshold(config: Mapping[str, Any] | None) -> float:
     """Resolve the effective threshold from a configuration mapping.
 
@@ -114,13 +133,7 @@ def resolve_confidence_threshold(config: Mapping[str, Any] | None) -> float:
     never raise (the terminalization recording hook) use
     :func:`coerce_confidence_threshold`.
     """
-    if not isinstance(config, Mapping):
-        return DEFAULT_TRIAGE_CONFIDENCE_THRESHOLD
-    raw = config.get(TRIAGE_CONFIDENCE_THRESHOLD_KEY)
-    if raw is None:
-        nested = config.get(TRIAGE_CONFIG_KEY)
-        if isinstance(nested, Mapping):
-            raw = nested.get(TRIAGE_CONFIDENCE_THRESHOLD_KEY)
+    raw = _configured_threshold_value(config)
     if raw is None:
         return DEFAULT_TRIAGE_CONFIDENCE_THRESHOLD
     resolved = _as_probability(raw)
@@ -136,8 +149,15 @@ def coerce_confidence_threshold(config: Mapping[str, Any] | None) -> tuple[float
     ``"default"``, or ``"default_invalid_config"`` (a present-but-unusable
     value). The invalid case fails safe to the default while still being
     distinguishable in the recorded record.
+
+    An ABSENT ``confidence_threshold`` (in both the top level and a nested
+    ``triage`` mapping) reports ``"default"``: the ``0.7`` came from the code,
+    not from the run's configuration. Reporting ``"configured"`` there would
+    label the default as configured evidence.
     """
     if not isinstance(config, Mapping):
+        return DEFAULT_TRIAGE_CONFIDENCE_THRESHOLD, "default"
+    if _configured_threshold_value(config) is None:
         return DEFAULT_TRIAGE_CONFIDENCE_THRESHOLD, "default"
     try:
         return resolve_confidence_threshold(config), "configured"
