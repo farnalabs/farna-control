@@ -23,12 +23,19 @@ dependency answers authentication - which FastAPI resolves before the route's
 parameter validation. The two halves together are the contract; neither alone
 is.
 
-Which guards count is deliberately an explicit list,
-:func:`farna.api.middleware.query_guard.query_guard_would_reject` (imported, not
-re-derived, so the rule cannot drift). A future pre-routing guard must be added
-here in the same change; the behavioural test that walks every guarded API route
-with a NUL query is what makes a silently unregistered guard visible as a 422
-where a 401 is required.
+Which guards count is deliberately an explicit pair, both imported rather than
+re-derived so the rules cannot drift:
+
+* :func:`farna.api.middleware.query_guard.query_guard_would_reject` - the
+  NUL-byte query guard;
+* :func:`farna.api.middleware.query_param_strictness.undeclared_query_parameters`
+  - the strict undeclared-query-parameter guard (FAR-2957), which must also see
+  only an authenticated request or it would answer 422 before FAR-2952's 401.
+
+A future pre-routing guard must be added here in the same change; the
+behavioural test that walks every guarded API route with both a NUL query and an
+undeclared parameter is what makes a silently unregistered guard visible as a
+422 where a 401 is required.
 
 WHAT IT DELIBERATELY DOES NOT DO
 --------------------------------
@@ -83,7 +90,9 @@ from jwt import InvalidTokenError as JWTError
 from starlette.datastructures import Headers
 from starlette.types import ASGIApp, Receive, Scope, Send
 
+from farna.api.constants import API_PATH_PREFIX
 from farna.api.middleware.query_guard import query_guard_would_reject
+from farna.api.middleware.query_param_strictness import undeclared_query_parameters
 from farna.api.models.problem import ProblemDetail, ProblemType
 from farna.auth.jwt import decode_principal
 from farna.settings import get_settings
@@ -97,12 +106,6 @@ __all__ = [
 ]
 
 _log = logging.getLogger(__name__)
-
-#: Every REST API route lives under this prefix (verified against the generated
-#: OpenAPI document: 518 of 520 documented paths; the other two are /healthz
-#: probes). The MCP sub-app (/mcp), SCIM (/scim), the OAuth discovery metadata
-#: (/.well-known) and the docs surface are outside it and keep their own auth.
-API_PATH_PREFIX: Final = "/api/v1"
 
 #: Machine-readable 401 detail for a request that presented no credential. The
 #: wording matches ``HTTPBearer(auto_error=True)``'s own answer so the contract
@@ -206,6 +209,18 @@ def is_pre_auth_route(method: str, path: str) -> bool:
     return any(looked_up == candidate and pattern.match(path) for candidate, pattern in _PRE_AUTH_MATCHERS)
 
 
+def pre_routing_shape_guard_would_reject(scope: Scope) -> bool:
+    """Whether a pre-routing request-shape guard would answer this request itself.
+
+    The single place that names the guards the authentication order protects.
+    Both predicates are imported from the guard modules, so the auth guard and
+    the shape guard cannot disagree about what a guard rejects.
+    """
+    if query_guard_would_reject(scope):
+        return True
+    return bool(undeclared_query_parameters(scope, scope.get("app")))
+
+
 def _request_id(scope: Scope) -> str | None:
     """The correlation id bound by ``CorrelationIdMiddleware`` (an outer layer)."""
     state = scope.get("state")
@@ -262,7 +277,7 @@ class AuthenticationOrderMiddleware:
         self.app = app
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
-        if scope.get("type") != "http" or not query_guard_would_reject(scope):
+        if scope.get("type") != "http" or not pre_routing_shape_guard_would_reject(scope):
             await self.app(scope, receive, send)
             return
         path = scope.get("path", "")

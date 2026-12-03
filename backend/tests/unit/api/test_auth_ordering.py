@@ -188,13 +188,14 @@ def _concrete_path(template: str) -> str:
 
 
 def test_every_guarded_api_route_refuses_an_unauthenticated_request() -> None:
-    """The guard is prefix-wide: no API route can be missed by a new registration.
+    """The guard covers every pre-routing shape refusal on every API route.
 
     Exercises EVERY live ``/api/v1`` route that is not on the pre-auth allowlist
-    with an unauthenticated request shaped to trip every downstream request-shape
-    guard (a NUL byte in the query). Pre-fix, the NUL-byte middleware answered
-    422 before authentication on every one of these routes; post-fix every one
-    answers 401.
+    with an unauthenticated request shaped to trip both pre-routing request-shape
+    guards: a NUL byte in the query (the FAR-2952 defect this file exists for)
+    and an undeclared query parameter (the FAR-2957 guard, which must never
+    answer 422 before authentication). Pre-fix, both shapes answered 422 on
+    every one of these routes; post-fix every one answers 401.
     """
     client = TestClient(app)
     checked = 0
@@ -205,10 +206,11 @@ def test_every_guarded_api_route_refuses_an_unauthenticated_request() -> None:
         for method in sorted((route.methods or set()) - {"HEAD", "OPTIONS"}):
             if is_pre_auth_route(method, route.path):
                 continue
-            checked += 1
-            response = client.request(method, f"{_concrete_path(route.path)}?probe=%00")
-            if response.status_code != 401:
-                violations.append(f"{method} {route.path} -> {response.status_code}")
+            for shape, query in (("nul", "probe=%00"), ("undeclared", "probe=1")):
+                checked += 1
+                response = client.request(method, f"{_concrete_path(route.path)}?{query}")
+                if response.status_code != 401:
+                    violations.append(f"{method} {route.path} ({shape}) -> {response.status_code}")
 
-    assert checked > 400, f"expected the whole guarded API surface, saw {checked} routes"
+    assert checked > 800, f"expected the whole guarded API surface twice, saw {checked} checks"
     assert not violations, "API routes that did not refuse an unauthenticated request:\n" + "\n".join(violations)

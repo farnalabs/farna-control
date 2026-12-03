@@ -42,6 +42,7 @@ from farna.api.middleware.cors_logging import CorsLoggingMiddleware
 from farna.api.middleware.csrf import CsrfMiddleware
 from farna.api.middleware.deprecation_headers import DeprecationHeaderMiddleware
 from farna.api.middleware.query_guard import RejectNullByteQueryMiddleware
+from farna.api.middleware.query_param_strictness import StrictQueryParameterMiddleware
 from farna.api.middleware.rate_limiter import AuthRateLimitMiddleware, RateLimitMiddleware, shutdown_rate_limiters
 from farna.api.middleware.request_timeout import RequestTimeoutMiddleware
 from farna.api.middleware.security_headers import SecurityHeadersMiddleware
@@ -1297,13 +1298,20 @@ app.add_middleware(
 # X-Request-ID header) as every other error, and the guard still runs before any
 # route - including its auth dependency and any database access.
 app.add_middleware(RejectNullByteQueryMiddleware)
+# FAR-2957: reject query parameters the OpenAPI document does not declare, with a
+# typed 422 naming them. Registered here, i.e. OUTSIDE the NUL-byte guard (an
+# unknown parameter is named before the coarser shape refusal) and INSIDE
+# AuthenticationOrderMiddleware below (so an unauthenticated caller is answered
+# 401 first - FAR-2952's contract).
+app.add_middleware(StrictQueryParameterMiddleware)
 # FAR-2952: authentication must answer before request validation on the API
 # surface. This middleware is registered BEFORE CorrelationIdMiddleware so it
 # ends up OUTSIDE the NUL-byte query guard (rejecting `?cursor=%00` with 401
 # instead of 422 for an unauthenticated caller) and INSIDE the correlation id
 # (so its 401 carries the same request_id / X-Request-ID as every other error).
 # Starlette wraps in reverse registration order, so the order here reads
-# innermost-first: NUL guard, then authentication, then correlation id.
+# innermost-first: NUL guard, strict query parameters, authentication, then
+# correlation id.
 app.add_middleware(AuthenticationOrderMiddleware)
 app.add_middleware(CorrelationIdMiddleware)
 app.add_middleware(CsrfMiddleware)
@@ -1564,7 +1572,36 @@ class _UploadLimitMiddleware(BaseHTTPMiddleware):
         return await call_next(request)
 
 
-class _SpaFallbackStaticFiles(StaticFiles):
+class _AllowHeaderStaticFiles(StaticFiles):
+    """StaticFiles that states this application's own 405 decision (FAR-2957).
+
+    DECISION: a non-GET/HEAD request to the SPA or to its assets is answered
+    ``405 Method Not Allowed`` with ``Allow: GET, HEAD`` - not 404. The SPA
+    serves the same ``index.html`` document at every client-side route, so the
+    resource exists and only the method is unsupported; RFC 9110 section 15.5.6
+    then requires an ``Allow`` header on the 405. Choosing 405-with-Allow (over
+    404) also keeps the non-API layer consistent with every API 405, which
+    advertises its documented methods through ``union_allow_header``.
+
+    Starlette 1.10.0's ``StaticFiles`` already answers ``Allow: GET, HEAD``.
+    It is set here explicitly, via ``setdefault`` so a more precise dependency
+    value survives, because a 405 without ``Allow`` is exactly the defect this
+    ticket exists to close and the header should not depend on a dependency
+    default that can change on upgrade.
+    """
+
+    async def get_response(self, path: str, scope: MutableMapping[str, Any]) -> Response:
+        try:
+            return await super().get_response(path, scope)
+        except StarletteHTTPException as exc:
+            if exc.status_code != 405:
+                raise
+            headers = dict(exc.headers or {})
+            headers.setdefault("Allow", "GET, HEAD")
+            raise StarletteHTTPException(status_code=405, detail=exc.detail, headers=headers) from exc
+
+
+class _SpaFallbackStaticFiles(_AllowHeaderStaticFiles):
     """StaticFiles whose 404s fall back to index.html (SPA deep links)."""
 
     async def get_response(self, path: str, scope: MutableMapping[str, Any]) -> Response:
@@ -1620,8 +1657,9 @@ def _init_once_mount_spa(app: FastAPI, env: Mapping[str, str] | None = None) -> 
         )
 
     if assets_dir.is_dir():
-        app.mount("/assets", StaticFiles(directory=assets_dir), name="spa-assets")
-    # SPA fallback registered LAST (nothing above may be shadowed).
+        app.mount("/assets", _AllowHeaderStaticFiles(directory=assets_dir), name="spa-assets")
+    # SPA fallback registered LAST (nothing above may be shadowed). Non-GET
+    # methods are refused 405 + `Allow: GET, HEAD` (see _AllowHeaderStaticFiles).
     app.mount("/", _SpaFallbackStaticFiles(directory=dist, html=True), name="spa")
     app.add_middleware(_UploadLimitMiddleware, limit_bytes=_UPLOAD_LIMIT_BYTES)
     app.add_middleware(_SpaCacheHeadersMiddleware)
