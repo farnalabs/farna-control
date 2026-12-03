@@ -8,7 +8,7 @@ dialect-parity approach the run-classification suite uses).
 from __future__ import annotations
 
 import uuid
-from collections.abc import AsyncGenerator
+from collections.abc import AsyncGenerator, Mapping
 from datetime import UTC, datetime, timedelta
 from typing import Any, cast
 
@@ -82,6 +82,20 @@ def test_coerce_invalid_threshold_fails_safe_with_source() -> None:
 def test_coerce_configured_threshold_marks_source() -> None:
     threshold, source = coerce_confidence_threshold({"confidence_threshold": 0.6})
     assert threshold == pytest.approx(0.6)
+    assert source == "configured"
+
+
+@pytest.mark.parametrize("config", [None, {}, {"other": 1}, {"triage": {}}, {"triage": {"other": 1}}])
+def test_coerce_absent_threshold_is_labelled_default(config: Mapping[str, Any] | None) -> None:
+    """An absent key uses the default and must NOT be recorded as configured."""
+    threshold, source = coerce_confidence_threshold(config)
+    assert threshold == pytest.approx(0.7)
+    assert source == "default"
+
+
+def test_coerce_present_nested_threshold_is_labelled_configured() -> None:
+    threshold, source = coerce_confidence_threshold({"triage": {"confidence_threshold": 0.42}})
+    assert threshold == pytest.approx(0.42)
     assert source == "configured"
 
 
