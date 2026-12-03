@@ -47,6 +47,13 @@ __all__ = [
     "make_triage_apply_fn",
 ]
 
+#: The connector type the apply node's writes target. The resources below are
+#: GitHub issue operations, so the node is GitHub-only: a non-GitHub binding
+#: carrying a ``triage`` marker must not be routed here (it would call
+#: ``issue_label`` / ``issue_comment`` against a connector that has no such
+#: resources and fail at run time). The save-time model rejects that shape too.
+_TRIAGE_CONNECTOR_TYPE = "github"
+
 #: The write resources the apply node performs, in order. Labels first so a
 #: comment's reference to the applied labels is accurate.
 _LABEL_RESOURCE = "issue_label"
@@ -56,14 +63,18 @@ _COMMENT_RESOURCE = "issue_comment"
 def is_triage_apply_binding(node_def: dict[str, Any]) -> bool:
     """Whether *node_def* is a triage apply node.
 
-    Requires a ``write`` connector binding plus a ``triage`` dict in the binding
-    data — the explicit marker that keeps an ordinary ``issue_label`` write node
-    (one supplying its own labels) on the generic connector path.
+    Requires a ``github`` ``write`` connector binding plus a ``triage`` dict in
+    the binding data — the explicit marker that keeps an ordinary ``issue_label``
+    write node (one supplying its own labels) on the generic connector path, and
+    the connector-type check that keeps a non-GitHub binding off this
+    GitHub-resource node.
     """
     if not isinstance(node_def, dict):
         return False
     binding = node_def.get("connector_binding")
     if not isinstance(binding, dict) or not binding:
+        return False
+    if binding.get("type") != _TRIAGE_CONNECTOR_TYPE:
         return False
     if connector_binding_operation(node_def) != "write":
         return False

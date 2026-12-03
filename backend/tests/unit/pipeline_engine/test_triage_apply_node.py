@@ -101,6 +101,13 @@ def test_is_triage_apply_binding_false_for_query() -> None:
     assert not tan.is_triage_apply_binding(node)
 
 
+def test_is_triage_apply_binding_false_for_non_github_connector() -> None:
+    """The node hardcodes GitHub resources, so a non-GitHub binding must not route here."""
+    node = _node_def()
+    node["connector_binding"]["type"] = "linear"
+    assert not tan.is_triage_apply_binding(node)
+
+
 def test_is_triage_apply_binding_false_for_non_dict_node_def() -> None:
     assert tan.is_triage_apply_binding(cast(Any, None)) is False
     assert tan.is_triage_apply_binding(cast(Any, "not-a-node")) is False

@@ -25,12 +25,13 @@ _ACCOUNT = uuid.UUID("00000000-0000-0000-0000-0000000000c2")
 _PIPELINE = uuid.UUID("00000000-0000-0000-0000-0000000000c3")
 
 
-def _principal() -> TenantPrincipal:
+def _principal(*, org_role: str = "admin", team_id: uuid.UUID | None = None) -> TenantPrincipal:
     return TenantPrincipal(
         username="triage-user",
         organisation_id=_ORG,
         account_id=_ACCOUNT,
-        org_role="admin",
+        org_role=org_role,
+        team_id=team_id,
     )
 
 
@@ -51,6 +52,32 @@ class _FakeSession:
 
     async def __aexit__(self, *exc: object) -> bool:
         return False
+
+
+class _Scalars:
+    def __init__(self, values: list[uuid.UUID]) -> None:
+        self._values = values
+
+    def all(self) -> list[uuid.UUID]:
+        return list(self._values)
+
+
+class _ExecuteResult:
+    def __init__(self, values: list[uuid.UUID]) -> None:
+        self._values = values
+
+    def scalars(self) -> _Scalars:
+        return _Scalars(self._values)
+
+
+class _MembershipSession(_FakeSession):
+    """Session whose membership query returns the caller's team ids."""
+
+    def __init__(self, team_ids: list[uuid.UUID]) -> None:
+        self._team_ids = team_ids
+
+    async def execute(self, *args: object, **kwargs: object) -> _ExecuteResult:
+        return _ExecuteResult(self._team_ids)
 
 
 def _factory() -> MagicMock:
@@ -179,6 +206,62 @@ class TestTriageFallbackRoute:
             )
         resolve.assert_awaited_once()
         assert query.await_args.kwargs["team_ids"] == (team,)
+
+    async def test_non_admin_viewer_is_scoped_to_own_team_memberships(self) -> None:
+        """A viewer's boundary is their own membership set, never another team's.
+
+        The admin-only principal used by the other tests proves nothing about
+        the cross-team case; this resolves the REAL team boundary for a viewer
+        and asserts another team's id can never reach the query.
+        """
+        own_team = uuid.uuid4()
+        other_team_pipeline = uuid.uuid4()
+        session = _MembershipSession([own_team])
+        with (
+            patch.object(route, "_analytics_session_factory", return_value=MagicMock(return_value=session)),
+            patch.object(route, "set_rls_org", new=AsyncMock(return_value=None)),
+            patch.object(
+                route,
+                "query_fallback_rate",
+                new=AsyncMock(return_value=FallbackRate(total=0, fallbacks=0, auto_applied=0, rate=None)),
+            ) as query,
+        ):
+            await route.analytics_triage_fallback_rate(
+                # The caller asks for a pipeline they do not own; the boundary
+                # must stay their own team set, not widen to the pipeline's.
+                pipeline_id=other_team_pipeline,
+                date_from=None,
+                date_to=None,
+                limit=10,
+                settings=MagicMock(),
+                principal=_principal(org_role="viewer"),
+                _=None,
+            )
+        assert query.await_args.kwargs["team_ids"] == (own_team,)
+        assert query.await_args.kwargs["pipeline_id"] == other_team_pipeline
+
+    async def test_admin_is_not_team_scoped(self) -> None:
+        """An org admin resolves to no team boundary (None = unconstrained)."""
+        session = _MembershipSession([uuid.uuid4()])
+        with (
+            patch.object(route, "_analytics_session_factory", return_value=MagicMock(return_value=session)),
+            patch.object(route, "set_rls_org", new=AsyncMock(return_value=None)),
+            patch.object(
+                route,
+                "query_fallback_rate",
+                new=AsyncMock(return_value=FallbackRate(total=0, fallbacks=0, auto_applied=0, rate=None)),
+            ) as query,
+        ):
+            await route.analytics_triage_fallback_rate(
+                pipeline_id=None,
+                date_from=None,
+                date_to=None,
+                limit=10,
+                settings=MagicMock(),
+                principal=_principal(org_role="admin"),
+                _=None,
+            )
+        assert query.await_args.kwargs["team_ids"] is None
 
     async def test_inverted_window_maps_to_422(self) -> None:
         with pytest.raises(HTTPException) as excinfo:

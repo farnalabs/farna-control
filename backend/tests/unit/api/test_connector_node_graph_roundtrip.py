@@ -137,6 +137,39 @@ def test_a_connector_node_cannot_reference_an_agent() -> None:
     assert "Connector nodes cannot reference an agent" in str(exc_info.value)
 
 
+def _triage_binding(connector_type: str) -> dict[str, Any]:
+    return {
+        "type": connector_type,
+        "instance_id": str(_CONNECTOR_ID),
+        "operation": "write",
+        "resource": "issue_label",
+        "data": {"triage": {"confidence_threshold": 0.7}},
+    }
+
+
+def test_a_triage_marker_on_a_non_github_connector_is_refused() -> None:
+    """FAR-2938: the triage apply node hardcodes GitHub issue resources.
+
+    A non-GitHub binding carrying the marker would be rejected by the dedicated
+    node and fall through to a generic ``issue_label`` write no connector has,
+    so the shape is rejected at save time instead of failing a run.
+    """
+    payload = _connector_node(connector_binding=_triage_binding("linear"))
+
+    with pytest.raises(ValidationError) as exc_info:
+        PipelineGraphNode.model_validate(payload)
+
+    assert "must bind a 'github' connector" in str(exc_info.value)
+
+
+def test_a_triage_marker_on_a_github_connector_is_accepted() -> None:
+    """The gate is GitHub-specific, not a blanket rejection of the marker."""
+    node = PipelineGraphNode.model_validate(_connector_node(connector_binding=_triage_binding("github")))
+
+    assert node.connector_binding is not None
+    assert node.connector_binding.type == "github"
+
+
 def test_a_connector_node_may_still_pin_its_output_schema() -> None:
     """Output-schema pinning is NOT forbidden: a connector returns an artifact."""
     payload = _connector_node(output_schema_id=str(uuid.uuid4()))

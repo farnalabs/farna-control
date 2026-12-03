@@ -530,6 +530,74 @@ async def test_query_fallback_rate_scopes_to_the_callers_teams(session: AsyncSes
     assert unscoped.total == 4
 
 
+async def test_query_fallback_rate_cannot_reach_another_teams_pipeline(session: AsyncSession) -> None:
+    """A team-scoped viewer cannot read another team's runs, even via pipeline_id.
+
+    The route forwards the caller's ``pipeline_id`` verbatim, so the boundary
+    must hold in the query itself: a viewer may pass another team's pipeline id
+    without that parameter widening what they can read.
+    """
+    now = datetime.now(UTC)
+    window_from = now - timedelta(days=7)
+    team_a = uuid.uuid4()
+    team_b = uuid.uuid4()
+    team_b_pipeline = uuid.uuid4()
+    async with session.begin():
+        session.add(
+            Pipeline(
+                id=team_b_pipeline,
+                organisation_id=_ORG,
+                name="team-b-pipeline",
+                account_id=uuid.uuid4(),
+                owner_team_id=team_b,
+            )
+        )
+        await session.flush()
+        await _add_run(
+            session,
+            completed_at=now - timedelta(days=1),
+            classification={TRIAGE_RECORD_KEY: {"requires_human": True}},
+            owner_team_id=team_a,
+        )
+        await _add_run(
+            session,
+            completed_at=now - timedelta(days=2),
+            classification={TRIAGE_RECORD_KEY: {"requires_human": False}},
+            owner_team_id=team_b,
+        )
+        # Legacy team-B run: no owner stamp, but its pipeline belongs to team B.
+        await _add_run(
+            session,
+            completed_at=now - timedelta(days=3),
+            classification={TRIAGE_RECORD_KEY: {"requires_human": True}},
+            owner_team_id=None,
+            pipeline_id=team_b_pipeline,
+        )
+
+    async with session.begin():
+        scoped = await query_fallback_rate(session, org_id=_ORG, date_from=window_from, date_to=now, team_ids=(team_a,))
+    assert scoped.total == 1
+    assert scoped.fallbacks == 1
+
+    async with session.begin():
+        escaped = await query_fallback_rate(
+            session,
+            org_id=_ORG,
+            date_from=window_from,
+            date_to=now,
+            team_ids=(team_a,),
+            pipeline_id=team_b_pipeline,
+        )
+    assert escaped.total == 0
+    assert escaped.rate is None
+
+    # Sanity: the same pipeline IS readable by an unscoped (admin) caller, so
+    # the zero above is the boundary, not an empty pipeline.
+    async with session.begin():
+        unscoped = await query_fallback_rate(session, org_id=_ORG, date_from=window_from, date_to=now, pipeline_id=team_b_pipeline)
+    assert unscoped.total == 1
+
+
 async def test_query_fallback_rate_empty_team_boundary_sees_org_level_only(session: AsyncSession) -> None:
     """An empty membership tuple fails closed to org-level runs only."""
     now = datetime.now(UTC)
