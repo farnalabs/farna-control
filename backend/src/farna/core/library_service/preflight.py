@@ -10,9 +10,10 @@ MCP surface can share one preflight if the UI ever needs it.
 The report is deliberately split into two kinds of finding:
 
 * ``issues`` — things that make the bundle NOT installable (unpublished, hidden
-  from the caller's team, a missing install permission, an unbuildable bundle,
-  or a node-level connector binding with no active local instance). The tool
-  emits ``bundle_install_preflight_failed`` when this list is non-empty.
+  from the caller's team, a missing install permission, an unbuildable or
+  empty-graph bundle, or a node-level connector binding that names no type or
+  has no active local instance). The tool emits
+  ``bundle_install_preflight_failed`` when this list is non-empty.
 * everything else — informational gaps that do NOT block an install: the
   ``library_collection`` flag state (install is ungated, FAR-2839), entity-name
   slug collisions the importer auto-suffixes, agent-level connector
@@ -43,6 +44,7 @@ from farna.core.library_service.install import (
     _build_connector_checklist,
     _build_install_bundle,
     _find_live_install_for_slug,
+    _reject_empty_pipeline_graph,
     _resolve_manifest_pins,
     _resolve_visible_primitive,
     connector_binding_type_id,
@@ -231,26 +233,45 @@ def _graph_nodes(bundle: dict[str, Any]) -> list[dict[str, Any]]:
     return [node for node in nodes if isinstance(node, dict)]
 
 
-async def _unresolvable_connector_types(
+@dataclass(frozen=True)
+class _ConnectorBindingGaps:
+    """Node connector-binding gaps a preflight found, split by refusal cause."""
+
+    unresolvable_connector_types: list[str]
+    untyped_node_names: list[str]
+
+
+async def _connector_binding_gaps(
     session: AsyncSession,
     org_id: uuid.UUID,
     nodes: list[dict[str, Any]],
-) -> list[str]:
-    """Return the node-level connector types with no active local instance."""
+) -> _ConnectorBindingGaps:
+    """Return every node connector-binding gap the installer would refuse on.
+
+    Mirrors :func:`farna.core.library_service.install.resolve_connector_types_for_nodes`:
+    a ``connector_binding`` dict that names no connector type is a hard refusal
+    (the installer raises ``ConnectorBindingUnresolvedError``), NOT a skip, and a
+    named type with no active local instance is likewise a refusal. Reporting
+    both keeps preflight's verdict equal to what ``install_library_item`` does.
+    """
     unresolvable: list[str] = []
+    untyped: list[str] = []
     seen: set[str] = set()
     for node in nodes:
         binding = node.get("connector_binding")
         if not isinstance(binding, dict):
             continue
         connector_type_id = connector_binding_type_id(binding)
-        if not connector_type_id or connector_type_id in seen:
+        if connector_type_id is None:
+            untyped.append(str(node.get("label") or node.get("id") or "?"))
+            continue
+        if connector_type_id in seen:
             continue
         seen.add(connector_type_id)
         resolved = await resolve_connector_type(session, org_id, connector_type_id, prefer_org_visibility=True)
         if not resolved.get("instance_id"):
             unresolvable.append(connector_type_id)
-    return unresolvable
+    return _ConnectorBindingGaps(unresolvable_connector_types=unresolvable, untyped_node_names=untyped)
 
 
 async def _slug_collisions(
@@ -295,6 +316,14 @@ async def _build_preflight_bundle(
         bundle = await _build_install_bundle(session, org_id, primitive, resolved_pins)
     except CollectionInstallError as exc:
         return None, [PreflightIssue(code="bundle_unbuildable", detail=str(exc))]
+    # Mirror install_library_item: a bundle with no graph nodes would install an
+    # unusable, empty pipeline and is refused before any write. Preflight must
+    # report that same refusal, or it would claim installable=true for a bundle
+    # the installer rejects.
+    try:
+        _reject_empty_pipeline_graph(bundle, primitive.name)
+    except CollectionInstallError as exc:
+        return None, [PreflightIssue(code="bundle_empty_pipeline", detail=str(exc))]
     return bundle, []
 
 
@@ -367,13 +396,21 @@ async def preflight_bundle(
     model_backend: ModelBackendRequirement | None = None
     if bundle is not None:
         nodes = _graph_nodes(bundle)
-        unresolvable_connector_types = await _unresolvable_connector_types(session, org_id, nodes)
+        connector_gaps = await _connector_binding_gaps(session, org_id, nodes)
+        unresolvable_connector_types = connector_gaps.unresolvable_connector_types
         issues.extend(
             PreflightIssue(
                 code="connector_unresolved",
                 detail=f"Connector type '{connector_type_id}' has no active instance in this organisation",
             )
             for connector_type_id in unresolvable_connector_types
+        )
+        issues.extend(
+            PreflightIssue(
+                code="connector_binding_untyped",
+                detail=f"Node '{node_name}' declares a connector binding with no connector type; add a 'connector_type_id' (or 'type') naming the connector to bind",
+            )
+            for node_name in connector_gaps.untyped_node_names
         )
         pending_connector_requirements = _build_connector_checklist(bundle)
         slug_collisions = await _slug_collisions(session, org_id, primitive, bundle)

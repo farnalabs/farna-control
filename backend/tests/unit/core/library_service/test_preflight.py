@@ -69,6 +69,7 @@ def _patch_preflight(
     *,
     bundle: dict[str, Any] | None,
     unresolvable: list[str] | None = None,
+    untyped: list[str] | None = None,
     checklist: list[dict[str, Any]] | None = None,
     uses_model: bool = False,
     backend_present: bool = True,
@@ -77,7 +78,16 @@ def _patch_preflight(
 ) -> None:
     monkeypatch.setattr(preflight_mod, "get_registry", lambda: SimpleNamespace(resolve_flag=AsyncMock(return_value=flag_on)))
     monkeypatch.setattr(preflight_mod, "_build_preflight_bundle", AsyncMock(return_value=(bundle, [])))
-    monkeypatch.setattr(preflight_mod, "_unresolvable_connector_types", AsyncMock(return_value=list(unresolvable or [])))
+    monkeypatch.setattr(
+        preflight_mod,
+        "_connector_binding_gaps",
+        AsyncMock(
+            return_value=preflight_mod._ConnectorBindingGaps(
+                unresolvable_connector_types=list(unresolvable or []),
+                untyped_node_names=list(untyped or []),
+            )
+        ),
+    )
     monkeypatch.setattr(preflight_mod, "_build_connector_checklist", MagicMock(return_value=list(checklist or [])))
     monkeypatch.setattr(preflight_mod, "_slug_collisions", AsyncMock(return_value=[]))
     monkeypatch.setattr(preflight_mod, "_graph_uses_model", MagicMock(return_value=uses_model))
@@ -159,6 +169,23 @@ class TestPreflightBlockingFindings:
         assert not report.installable
         assert report.unresolvable_connector_types == ["github"]
         assert "connector_unresolved" in {issue.code for issue in report.issues}
+
+    async def test_untyped_connector_binding_blocks(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        # The installer raises ConnectorBindingUnresolvedError for a binding
+        # dict naming no type; preflight must not report that bundle installable.
+        _patch_preflight(monkeypatch, bundle=_bundle(uses_model=False), untyped=["n1"])
+        report = await preflight_bundle(
+            MagicMock(),
+            _ORG_ID,
+            _primitive(),
+            viewer_team_id=None,
+            role="operator",
+            grants=None,
+        )
+
+        assert not report.installable
+        assert "connector_binding_untyped" in {issue.code for issue in report.issues}
+        assert any("n1" in issue.detail for issue in report.issues)
 
     async def test_pipeline_template_with_no_status_is_not_publish_blocked(self, monkeypatch: pytest.MonkeyPatch) -> None:
         # Built-in pipeline_template/workflow rows carry status=None; the
@@ -352,9 +379,9 @@ from farna.core.library_service.install import CollectionInstallError  # noqa: E
 from farna.core.library_service.preflight import (  # noqa: E402
     SlugCollision,
     _build_preflight_bundle,
+    _connector_binding_gaps,
     _graph_nodes,
     _slug_collisions,
-    _unresolvable_connector_types,
     load_install,
     resolve_bundle_primitive,
 )
@@ -425,28 +452,45 @@ class TestGraphNodes:
         assert nodes == [{"node_type": "manual"}]
 
 
-class TestUnresolvableConnectorTypes:
-    async def test_missing_untyped_and_duplicate_bindings_are_skipped(self, monkeypatch: pytest.MonkeyPatch) -> None:
+class TestConnectorBindingGaps:
+    async def test_missing_and_duplicate_typed_bindings_are_skipped(self, monkeypatch: pytest.MonkeyPatch) -> None:
         resolve = AsyncMock(side_effect=lambda _s, _o, ctid, prefer_org_visibility: {"instance_id": f"id-{ctid}"})
         monkeypatch.setattr(preflight_mod, "resolve_connector_type", resolve)
         nodes = [
             {"label": "no-binding"},
-            {"connector_binding": {}},
             {"connector_binding": {"connector_type_id": "github"}},
             {"connector_binding": {"connector_type_id": "github"}},
         ]
 
-        result = await _unresolvable_connector_types(MagicMock(), _ORG_ID, nodes)
+        gaps = await _connector_binding_gaps(MagicMock(), _ORG_ID, nodes)
 
-        assert not result
+        assert not gaps.unresolvable_connector_types
+        assert not gaps.untyped_node_names
         assert resolve.await_count == 1
+
+    async def test_untyped_binding_is_reported_by_label_id_and_fallback(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        # A binding dict that names no type is a refusal in the installer
+        # (ConnectorBindingUnresolvedError), so preflight must report the node
+        # rather than silently skip it. The label/id/"?" fallback names it.
+        monkeypatch.setattr(preflight_mod, "resolve_connector_type", AsyncMock(return_value={"instance_id": "id"}))
+        nodes = [
+            {"label": "labelled", "connector_binding": {}},
+            {"id": "node-id", "connector_binding": {"operation": "x"}},
+            {"connector_binding": {}},
+        ]
+
+        gaps = await _connector_binding_gaps(MagicMock(), _ORG_ID, nodes)
+
+        assert not gaps.unresolvable_connector_types
+        assert gaps.untyped_node_names == ["labelled", "node-id", "?"]
 
     async def test_unresolved_type_is_returned(self, monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.setattr(preflight_mod, "resolve_connector_type", AsyncMock(return_value={"instance_id": None}))
 
-        result = await _unresolvable_connector_types(MagicMock(), _ORG_ID, [{"connector_binding": {"connector_type_id": "jira"}}])
+        gaps = await _connector_binding_gaps(MagicMock(), _ORG_ID, [{"connector_binding": {"connector_type_id": "jira"}}])
 
-        assert result == ["jira"]
+        assert gaps.unresolvable_connector_types == ["jira"]
+        assert not gaps.untyped_node_names
 
 
 class TestSlugCollisions:
@@ -480,7 +524,7 @@ class TestBuildPreflightBundle:
     async def test_collection_bundle_resolves_its_pins(self, monkeypatch: pytest.MonkeyPatch) -> None:
         pins = [_primitive()]
         monkeypatch.setattr(preflight_mod, "_resolve_manifest_pins", AsyncMock(return_value=pins))
-        built = {"pipeline": {"graph_nodes_json": []}}
+        built = {"pipeline": {"graph_nodes_json": [{"node_type": "manual"}]}}
         build = AsyncMock(return_value=built)
         monkeypatch.setattr(preflight_mod, "_build_install_bundle", build)
 
@@ -491,15 +535,38 @@ class TestBuildPreflightBundle:
         assert build.await_args.args[3] == pins
 
     async def test_template_bundle_uses_the_primitive_as_its_own_pin(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        build = AsyncMock(return_value={"pipeline": {}})
+        built = {"pipeline": {"graph_nodes_json": [{"node_type": "manual"}]}}
+        build = AsyncMock(return_value=built)
         monkeypatch.setattr(preflight_mod, "_build_install_bundle", build)
         primitive = _primitive(primitive_type="pipeline_template")
 
         bundle, issues = await _build_preflight_bundle(MagicMock(), _ORG_ID, primitive)
 
-        assert bundle == {"pipeline": {}}
+        assert bundle is built
         assert not issues
         assert build.await_args.args[3] == [primitive]
+
+    async def test_schema_only_empty_graph_is_an_issue(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        # Mirrors install_library_item's _reject_empty_pipeline_graph: a
+        # schema-only collection assembles zero nodes and the installer refuses
+        # it, so preflight must report the same refusal, not installable=true.
+        monkeypatch.setattr(preflight_mod, "_resolve_manifest_pins", AsyncMock(return_value=[_primitive()]))
+        monkeypatch.setattr(preflight_mod, "_build_install_bundle", AsyncMock(return_value={"pipeline": {"graph_nodes_json": []}}))
+
+        bundle, issues = await _build_preflight_bundle(MagicMock(), _ORG_ID, _primitive())
+
+        assert bundle is None
+        assert issues[0].code == "bundle_empty_pipeline"
+        assert "empty pipeline" in issues[0].detail
+
+    async def test_empty_pipeline_template_is_an_issue(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setattr(preflight_mod, "_build_install_bundle", AsyncMock(return_value={"pipeline": {}}))
+        primitive = _primitive(primitive_type="pipeline_template")
+
+        bundle, issues = await _build_preflight_bundle(MagicMock(), _ORG_ID, primitive)
+
+        assert bundle is None
+        assert issues[0].code == "bundle_empty_pipeline"
 
     async def test_unbuildable_bundle_is_an_issue(self, monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.setattr(preflight_mod, "_resolve_manifest_pins", AsyncMock(return_value=[_primitive()]))
