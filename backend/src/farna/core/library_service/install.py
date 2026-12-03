@@ -2402,13 +2402,13 @@ async def install_library_item(
     created_by: uuid.UUID,
     primitive_id: uuid.UUID,
     *,
+    create_triggers: bool = True,
+    trigger_presets: Mapping[str, Mapping[str, Any]] | None = None,
     pipeline_name: str | None = None,
     pipeline_description: str | None = None,
     tier_backend_mapping: Mapping[str, str] | None = None,
     owner_team_id: uuid.UUID | None = None,
     viewer_team_id: uuid.UUID | None = None,
-    create_triggers: bool = True,
-    trigger_presets: Mapping[str, Mapping[str, Any]] | None = None,
 ) -> LibraryItemInstallResult:
     """Install one library primitive as a real, materialised pipeline (FAR-2838).
 
