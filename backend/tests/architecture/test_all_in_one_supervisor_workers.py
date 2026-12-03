@@ -180,3 +180,51 @@ def test_the_compose_wires_the_system_database_url_the_system_worker_requires():
     # this URL when it creates/alters the role, so both sides must reference the
     # ONE operator secret (FARNA_CONTROL_DB_PASSWORD) rather than two literals drifting.
     assert "${FARNA_CONTROL_DB_PASSWORD" in value, f"FARNA_CONTROL_SYSTEM_DATABASE_URL must interpolate ${{FARNA_CONTROL_DB_PASSWORD}} so the role password and the URL agree, got {value!r}"
+
+
+def test_the_all_in_one_boot_bootstraps_the_runtime_roles_before_any_worker():
+    """FAR-2997: the system role must exist before the system worker's first tick.
+
+    The all-in-one image's own entrypoint (``deploy/supervisor/entrypoint.sh``)
+    runs the alignment guard, the pre-upgrade snapshot and ``alembic upgrade
+    heads``, then ``exec supervisord`` — it does NOT run the role bootstrap
+    (unlike ``backend/entrypoint.sh`` and ``deploy/fly/entrypoint.sh``). The
+    backend lifespan only creates/reconciles ``farna_control_system`` after
+    uvicorn starts, while supervisord starts the SAQ system worker at the same
+    moment. Observed on a fresh packaged compose install: the worker's first
+    ``dispatcher_reconcile`` / ``runner_health_probe`` tick ran ~35s before the
+    role existed and failed with ``password authentication failed for user
+    "farna_control_system"``, so both checks reported degraded and readiness
+    stayed degraded for the next tick (up to 60s).
+
+    The compose file therefore wraps the image entrypoint: it bootstraps the
+    roles first and only then execs ``/entrypoint.sh``. ``bootstrap_role`` takes
+    the password from ``FARNA_CONTROL_SYSTEM_DATABASE_URL`` (the same
+    ``FARNA_CONTROL_DB_PASSWORD`` the URL carries), so the role is created with
+    the password the app connects with, on a fresh install and on an upgrade.
+
+    Deleting the ``entrypoint:`` wrapper reintroduces the race and fails here.
+    """
+    compose_path = _REPO_ROOT / "deploy" / "compose" / "docker-compose.prod.yml"
+    if not compose_path.exists():
+        pytest.skip("prod compose not present (running outside repo checkout)")
+    compose = yaml.safe_load(compose_path.read_text(encoding="utf-8"))
+    service = compose.get("services", {}).get(_APP_SERVICE, {})
+    entrypoint = service.get("entrypoint")
+    assert entrypoint, (
+        f"services.{_APP_SERVICE} in deploy/compose/docker-compose.prod.yml has no `entrypoint:` wrapper. "
+        "The all-in-one image's own entrypoint does not bootstrap the runtime DB roles, so on a fresh "
+        "install supervisord starts the SAQ system worker before the backend lifespan creates "
+        "`farna_control_system`; its first dispatcher_reconcile / runner_health_probe tick then fails with "
+        '`password authentication failed for user "farna_control_system"` (FAR-2997).'
+    )
+    argv = shlex.split(entrypoint) if isinstance(entrypoint, str) else [str(part) for part in entrypoint]
+    assert len(argv) >= 3, f"the {_APP_SERVICE} entrypoint wrapper must be /bin/sh -c <script>, got {argv!r}"
+    assert argv[0] in {"/bin/sh", "sh"}, f"the {_APP_SERVICE} entrypoint wrapper must run a POSIX shell, got {argv[0]!r}"
+    assert argv[1] == "-c", f"the {_APP_SERVICE} entrypoint wrapper must pass its commands with -c, got {argv[1]!r}"
+    script = argv[2]
+    bootstrap_call = "python -m farna.db.bootstrap_role"
+    image_entrypoint = "exec /entrypoint.sh"
+    assert bootstrap_call in script, f"the {_APP_SERVICE} entrypoint wrapper must call `{bootstrap_call}` (the SAME bootstrap the backend lifespan runs), got {script!r}"
+    assert image_entrypoint in script, f"the {_APP_SERVICE} entrypoint wrapper must still exec the image's own entrypoint (`{image_entrypoint}`) after the bootstrap, got {script!r} - otherwise the alignment guard, snapshot, migrations and supervisord never run"
+    assert script.index(bootstrap_call) < script.index(image_entrypoint), f"the {_APP_SERVICE} entrypoint wrapper must bootstrap the roles BEFORE exec-ing the image entrypoint, got {script!r}"
