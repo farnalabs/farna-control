@@ -51,6 +51,10 @@ from farna.settings import get_settings
 #: a busy week can never exceed that or the per-section text limit.
 _MAX_LIST_ROWS = 10
 
+#: Closing tag for every ``<ul>`` in the HTML body; one constant avoids repeating
+#: the literal at each list end.
+_HTML_LIST_CLOSE = "</ul>"
+
 _EMAIL_RECIPIENT_CONFIG = "email"
 _SLACK_RECIPIENT_CONFIG = "slack_webhook"
 _DIGEST_RECIPIENT_CONFIG = "digest"
@@ -332,6 +336,13 @@ def _human_change_lines(digest: Mapping[str, Any], base_url: str) -> list[str]:
     return lines
 
 
+def _base_url_from_report_url(report_url: Any) -> str:
+    """Derive the origin used for absolute run links from the full-report URL."""
+    if isinstance(report_url, str) and "://" in report_url:
+        return report_url.split("/api/v1/", 1)[0]
+    return ""
+
+
 def _summary_fields(summary: Mapping[str, Any]) -> list[dict[str, str]]:
     return [
         {"type": "mrkdwn", "text": f"*Agent changes*\n{_fact_text(summary['agent_changes'])}"},
@@ -352,10 +363,8 @@ def _summary_fields(summary: Mapping[str, Any]) -> list[dict[str, str]]:
 def _slack_blocks(digest: Mapping[str, Any], subject: str) -> list[dict[str, Any]]:
     period = digest.get("period") or {}
     links = digest.get("links") or {}
-    base_url = ""
     report_url = links.get("activity_report")
-    if isinstance(report_url, str) and "://" in report_url:
-        base_url = report_url.split("/api/v1/", 1)[0]
+    base_url = _base_url_from_report_url(report_url)
 
     blocks: list[dict[str, Any]] = [
         {"type": "header", "text": {"type": "plain_text", "text": subject}},
@@ -466,10 +475,8 @@ def format_weekly_digest(digest: Mapping[str, Any]) -> dict[str, Any]:
     summary = digest["summary"]
     subject = f"Farna Control weekly digest {period.get('start', '')} to {period.get('end', '')}"
 
-    base_url = ""
     report_url = links.get("activity_report")
-    if isinstance(report_url, str) and "://" in report_url:
-        base_url = report_url.split("/api/v1/", 1)[0]
+    base_url = _base_url_from_report_url(report_url)
 
     metric_lines = [
         f"Runs in period: {_fact_text(summary['runs_total'])}",
@@ -518,23 +525,23 @@ def format_weekly_digest(digest: Mapping[str, Any]) -> dict[str, Any]:
         "<ul>",
     ]
     html_parts.extend(f"<li>{html.escape(line)}</li>" for line in metric_lines)
-    html_parts.append("</ul>")
+    html_parts.append(_HTML_LIST_CLOSE)
     if merged:
         html_parts.append("<h3>Delivered / merged (agent-reported PR links)</h3><ul>")
         html_parts.extend(f"<li>{html.escape(line)}</li>" for line in merged)
-        html_parts.append("</ul>")
+        html_parts.append(_HTML_LIST_CLOSE)
     if human:
         html_parts.append("<h3>Human changes (deliver_manual)</h3><ul>")
         html_parts.extend(f"<li>{html.escape(line)}</li>" for line in human)
-        html_parts.append("</ul>")
+        html_parts.append(_HTML_LIST_CLOSE)
     if blocked:
         html_parts.append("<h3>Gates that blocked</h3><ul>")
         html_parts.extend(f"<li>{html.escape(line)}</li>" for line in blocked)
-        html_parts.append("</ul>")
+        html_parts.append(_HTML_LIST_CLOSE)
     if escalations:
         html_parts.append("<h3>Escalations</h3><ul>")
         html_parts.extend(f"<li>{html.escape(line)}</li>" for line in escalations)
-        html_parts.append("</ul>")
+        html_parts.append(_HTML_LIST_CLOSE)
     if isinstance(report_url, str):
         html_parts.append(f'<p>Full record: <a href="{html.escape(report_url)}">{html.escape(report_url)}</a></p>')
     if isinstance(export_url, str):

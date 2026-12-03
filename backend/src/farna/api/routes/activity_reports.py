@@ -112,6 +112,21 @@ def _split_digest_recipients(recipients: list[str]) -> tuple[list[str], list[str
     return emails, webhook_urls
 
 
+def _build_digest_recipient_config(recipients: list[str]) -> dict[str, Any]:
+    """Build the stored recipient config for a digest schedule.
+
+    Kept beside :func:`_split_digest_recipients` so the route body only handles
+    persistence and the branch-per-channel lives in one tested place.
+    """
+    emails, webhook_urls = _split_digest_recipients(recipients)
+    config: dict[str, Any] = {"type": "digest"}
+    if emails:
+        config["emails"] = emails
+    if webhook_urls:
+        config["webhook_urls"] = webhook_urls
+    return config
+
+
 @router.get(
     "",
     response_model=ActivityReportResponse,
@@ -169,12 +184,7 @@ async def create_activity_report_schedule(
         # OpenAPI contract does not change. A digest schedule is always
         # trailing-window: no fixed start/end is stored, so each weekly fire
         # reports that week rather than re-sending a stale one.
-        emails, webhook_urls = _split_digest_recipients(request.recipients)
-        recipient_config: dict[str, Any] = {"type": "digest"}
-        if emails:
-            recipient_config["emails"] = emails
-        if webhook_urls:
-            recipient_config["webhook_urls"] = webhook_urls
+        recipient_config = _build_digest_recipient_config(request.recipients)
         async with session.begin():
             await set_rls_org(session, principal.organisation_id)
             report = await create_weekly_digest_scheduled_report(
