@@ -632,6 +632,40 @@ jobs:
           cp pyproject.toml uv.lock alembic.ini "$BUNDLE/backend/"
           cp -a .venv "$BUNDLE/backend/.venv"
 
+          # FAR-3008: a uv venv's bin/python is an ABSOLUTE symlink into
+          # UV_PYTHON_INSTALL_DIR on the build runner (for example
+          # /home/runner/work/_temp/uv-python-dir/.../bin/python3.12), and
+          # `cp -a` preserves it. The launcher executes the bundle's own
+          # runtime/bin/python3, but `farna-control upgrade` extracts the
+          # tarball with tarfile filter="data", which correctly refuses an
+          # absolute symlink -- so a published bundle could be installed and
+          # never upgraded. Repoint the interpreter link at the interpreter the
+          # bundle already ships, RELATIVE to the venv's bin directory, and
+          # prove it resolves inside the bundle. Never relax the extractor's
+          # filter: the artifact is what must be relocatable.
+          BUNDLE_ABS="$(cd "$BUNDLE" && pwd)"
+          VENV_BIN="$BUNDLE/backend/.venv/bin"
+          BUNDLED_PYTHON="$BUNDLE/runtime/bin/python3.12"
+          [ -e "$BUNDLED_PYTHON" ] || {
+            echo "::error::bundled CPython interpreter missing: ${BUNDLED_PYTHON}" >&2
+            exit 1
+          }
+          [ -L "$VENV_BIN/python" ] || {
+            echo "::error::expected the venv interpreter ${VENV_BIN}/python to be a symlink" >&2
+            exit 1
+          }
+          relative_python="$(realpath --relative-to="$VENV_BIN" "$BUNDLED_PYTHON")"
+          ln -sfn "$relative_python" "$VENV_BIN/python"
+          resolved_python="$(readlink -f "$VENV_BIN/python")"
+          case "$resolved_python" in
+            "$BUNDLE_ABS"/*) : ;;
+            *)
+              echo "::error::venv interpreter resolves outside the bundle: ${VENV_BIN}/python -> ${resolved_python}" >&2
+              exit 1
+              ;;
+          esac
+          echo "repointed venv interpreter: ${VENV_BIN}/python -> ${relative_python} (${resolved_python})"
+
       - name: Smoke the bundled launcher
         run: |
           set -euo pipefail
@@ -723,6 +757,45 @@ jobs:
           sha256sum "${TARBALL_NAME}" > SHA256SUMS
           cat SHA256SUMS
           ls -lh "${TARBALL_NAME}"
+
+      # FAR-3008 packaging gate: `farna-control upgrade` extracts the tarball
+      # with tarfile filter="data", which refuses any symlink whose target is
+      # an absolute path. A bundle that carries one is installable but NOT
+      # upgradable, so fail the build here (before signing and publishing) and
+      # name every offender. The fix is always to repoint the link at a path
+      # INSIDE the bundle; never relax the extractor.
+      - name: Assert the tarball contains no absolute symlinks
+        run: |
+          set -euo pipefail
+          python3 - "build/${TARBALL_NAME}" <<'PY'
+          import os
+          import sys
+          import tarfile
+
+          tarball = sys.argv[1]
+          offenders = []
+          with tarfile.open(tarball, "r:gz") as archive:
+              for member in archive.getmembers():
+                  if member.issym() and os.path.isabs(member.linkname):
+                      offenders.append((member.name, member.linkname))
+
+          if not offenders:
+              print(f"OK: no absolute symlinks in {tarball}")
+              raise SystemExit(0)
+
+          for name, target in offenders:
+              print(
+                  f"::error file={tarball}::absolute symlink in the bundle: {name} -> {target}",
+                  file=sys.stderr,
+              )
+          print(
+              "::error::the upgrade extractor uses tarfile filter=\"data\" and refuses absolute "
+              "symlinks, so this bundle could be installed but never upgraded. Repoint each link "
+              "at a path INSIDE the bundle (a relative link); never relax the extractor.",
+              file=sys.stderr,
+          )
+          raise SystemExit(1)
+          PY
 
       # FAR-675 (ADR 031 Decision 3, P1b): build -> SIGN the release manifest ->
       # publish (the chain of custody). The manifest covers every shipped
