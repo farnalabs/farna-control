@@ -25,6 +25,7 @@ from farna.core.continuous_improvement.runtime import (
     ROLE_IMPROVE_CODEBASE_OUTPUT,
 )
 from farna.core.pipeline_engine.continuous_improvement_nodes import wrap_continuous_improvement_node
+from farna.core.pipeline_engine.graph_cache import _maybe_wrap_continuous_improvement
 from farna.core.pipeline_engine.node_runner import set_conformance_ctx
 from farna.db.models.base import Base
 from farna.db.models.continuous_improvement import (
@@ -156,3 +157,22 @@ async def test_persistence_failure_does_not_fail_the_node(engine: AsyncEngine) -
 
     assert result["output"]["title"] == "IndexError on empty input"
     assert calls["count"] == 1
+
+
+def test_graph_cache_wraps_only_the_continuous_improvement_roles() -> None:
+    async def _base(_state: dict) -> dict:
+        return {"output": {}}
+
+    assert _maybe_wrap_continuous_improvement(_base, {"id": "n"}, role=None, session_factory=None) is _base
+    assert _maybe_wrap_continuous_improvement(_base, {"id": "n"}, role="some-other-role", session_factory=None) is _base
+    wrapped = _maybe_wrap_continuous_improvement(_base, {"id": "n"}, role=ROLE_COVERAGE, session_factory=None)
+    assert wrapped is not _base
+
+
+@pytest.mark.asyncio
+async def test_a_wrapped_node_without_a_session_still_returns_its_output() -> None:
+    async def _base(_state: dict) -> dict:
+        return {"output": {"summary": "done"}}
+
+    wrapped = _maybe_wrap_continuous_improvement(_base, {"id": "n"}, role=ROLE_COVERAGE, session_factory=None)
+    assert await wrapped({}) == {"output": {"summary": "done"}}
