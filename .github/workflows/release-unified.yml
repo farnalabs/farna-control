@@ -534,6 +534,44 @@ jobs:
                   # tag server-side. Returns a diagnostic when it survives.
                   return delete_tag(tag)
 
+              def verification_ref_problem(run, run_number):
+                  # FAR-2998: a CI run dispatched on a temporary ci-verify-*
+                  # tag is reusable evidence ONLY while that exact tag still
+                  # exists. Once the tag is reclaimed, every job on the run
+                  # fails at checkout with "couldn't find remote ref", so a
+                  # failure it reports says nothing about the commit - it is a
+                  # DEAD run, not a red gate. Treat such a run as inconclusive
+                  # and fall through to a fresh dispatch instead of failing
+                  # closed on evidence that can never be re-run. A run on a
+                  # real branch (headBranch not ci-verify-*, or the field
+                  # absent) is trusted unchanged, so this never weakens the
+                  # ordinary gate.
+                  head_branch = str(run.get("headBranch") or "").strip()
+                  if not head_branch.startswith("ci-verify-"):
+                      return None
+                  names = list_tags(head_branch)
+                  if names is None:
+                      # Could not confirm the ref either way: never claim
+                      # absence from a failed query, but an unverifiable ref is
+                      # not trustworthy evidence and a fresh dispatch re-proves
+                      # the gate, so skip rather than poison the release.
+                      return (
+                          "CI run " + run_number + " ran on temporary ref "
+                          + head_branch + " that could not be verified; treating "
+                          + "it as inconclusive and continuing to find or dispatch "
+                          + "a fresh run."
+                      )
+                  if head_branch in names:
+                      return None
+                  return (
+                      "CI run " + run_number + " ran on temporary ref "
+                      + head_branch + " whose exact verification tag has been "
+                      + "reclaimed (it no longer exists on origin); the run is "
+                      + "invalid (its jobs can never re-checkout that ref), so "
+                      + "treating it as inconclusive and continuing to find or "
+                      + "dispatch a fresh run."
+                  )
+
               proof_succeeded = False
               try:
                   sweep_stale_tags()
@@ -548,7 +586,7 @@ jobs:
                       pending = False
                       listing = gh(
                           "run", "list", "--workflow", "ci.yml", "--commit", target_sha,
-                          "--limit", "100", "--json", "databaseId,status,conclusion",
+                          "--limit", "100", "--json", "databaseId,status,conclusion,headBranch",
                       )
                       runs = None
                       if listing.returncode != 0:
@@ -573,6 +611,10 @@ jobs:
                           for run in runs:
                               run_number = str(run.get("databaseId") or "")
                               if not run_number:
+                                  continue
+                              ref_problem = verification_ref_problem(run, run_number)
+                              if ref_problem:
+                                  print("::notice::" + ref_problem)
                                   continue
                               jobs_call = gh(
                                   "api", "repos/" + repo + "/actions/runs/" + run_number + "/jobs?per_page=100"
@@ -1861,6 +1903,44 @@ jobs:
                   # tag server-side. Returns a diagnostic when it survives.
                   return delete_tag(tag)
 
+              def verification_ref_problem(run, run_number):
+                  # FAR-2998: a CI run dispatched on a temporary ci-verify-*
+                  # tag is reusable evidence ONLY while that exact tag still
+                  # exists. Once the tag is reclaimed, every job on the run
+                  # fails at checkout with "couldn't find remote ref", so a
+                  # failure it reports says nothing about the commit - it is a
+                  # DEAD run, not a red gate. Treat such a run as inconclusive
+                  # and fall through to a fresh dispatch instead of failing
+                  # closed on evidence that can never be re-run. A run on a
+                  # real branch (headBranch not ci-verify-*, or the field
+                  # absent) is trusted unchanged, so this never weakens the
+                  # ordinary gate.
+                  head_branch = str(run.get("headBranch") or "").strip()
+                  if not head_branch.startswith("ci-verify-"):
+                      return None
+                  names = list_tags(head_branch)
+                  if names is None:
+                      # Could not confirm the ref either way: never claim
+                      # absence from a failed query, but an unverifiable ref is
+                      # not trustworthy evidence and a fresh dispatch re-proves
+                      # the gate, so skip rather than poison the release.
+                      return (
+                          "CI run " + run_number + " ran on temporary ref "
+                          + head_branch + " that could not be verified; treating "
+                          + "it as inconclusive and continuing to find or dispatch "
+                          + "a fresh run."
+                      )
+                  if head_branch in names:
+                      return None
+                  return (
+                      "CI run " + run_number + " ran on temporary ref "
+                      + head_branch + " whose exact verification tag has been "
+                      + "reclaimed (it no longer exists on origin); the run is "
+                      + "invalid (its jobs can never re-checkout that ref), so "
+                      + "treating it as inconclusive and continuing to find or "
+                      + "dispatch a fresh run."
+                  )
+
               proof_succeeded = False
               try:
                   sweep_stale_tags()
@@ -1875,7 +1955,7 @@ jobs:
                       pending = False
                       listing = gh(
                           "run", "list", "--workflow", "ci.yml", "--commit", target_sha,
-                          "--limit", "100", "--json", "databaseId,status,conclusion",
+                          "--limit", "100", "--json", "databaseId,status,conclusion,headBranch",
                       )
                       runs = None
                       if listing.returncode != 0:
@@ -1900,6 +1980,10 @@ jobs:
                           for run in runs:
                               run_number = str(run.get("databaseId") or "")
                               if not run_number:
+                                  continue
+                              ref_problem = verification_ref_problem(run, run_number)
+                              if ref_problem:
+                                  print("::notice::" + ref_problem)
                                   continue
                               jobs_call = gh(
                                   "api", "repos/" + repo + "/actions/runs/" + run_number + "/jobs?per_page=100"
