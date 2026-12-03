@@ -54,6 +54,11 @@
       "note": "Post-merge audit of the fast lane. Every 6 hours; two intervals (720 min) plus an hour of slack."
     },
     {
+      "workflow": "deploy.yml",
+      "expected_max_silence_minutes": 780,
+      "note": "Staging + prod deploy. Every 6 hours (:00); two intervals (720 min) plus an hour of slack. Also runs on workflow_dispatch; only a schedule or workflow_dispatch run counts as evidence."
+    },
+    {
       "workflow": "main-integration.yml",
       "expected_max_silence_minutes": 3000,
       "note": "Daily integration suite against main (05:17). Two days (2880 min) plus two hours of slack, so one skipped day does not alert."
