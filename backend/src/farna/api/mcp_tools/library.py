@@ -615,6 +615,32 @@ async def _run_bundle_install(
     return result, None
 
 
+async def _enforce_installed_pipeline_connector_gate(
+    session: AsyncSession,
+    org_id: uuid.UUID,
+    install: Any,
+    pipeline_id_value: Any,
+) -> None:
+    """Apply the REST-parity connector-team gate to a just-materialised graph.
+
+    FAR-1515 parity with the REST install paths: a team-owned install must not
+    persist a graph pinning another team's team-private connector. The gate
+    raises the named 409 INSIDE this transaction, so the whole install rolls
+    back rather than leaving a half-written pipeline behind.
+    """
+    if not pipeline_id_value:
+        return
+    installed_pipeline = await get_pipeline(session, uuid.UUID(str(pipeline_id_value)), organisation_id=org_id)
+    if installed_pipeline is None:
+        return
+    await enforce_connector_team_gate(
+        session,
+        org_id=org_id,
+        owner_team_id=install.owner_team_id,
+        bindings=extract_connector_bindings(list(installed_pipeline.graph_nodes_json or [])),
+    )
+
+
 async def _run_bundle_install_core(
     *,
     org_id: uuid.UUID,
@@ -659,22 +685,8 @@ async def _run_bundle_install_core(
         install_id = install.install_id
         status = "already_installed" if result.already_installed else "installed"
         event_type = "bundle_already_installed" if result.already_installed else "bundle_installed"
-        # FAR-1515 parity with the REST install paths: the just-materialised
-        # graph runs the same connector-team gate. A team-owned install must not
-        # persist a graph pinning another team's team-private connector. The gate
-        # raises the named 409 INSIDE this transaction, so the whole install rolls
-        # back rather than leaving a half-written pipeline behind.
         manifest = dict(install.resolved_manifest or {})
-        pipeline_id_value = manifest.get("pipeline_id")
-        if pipeline_id_value:
-            installed_pipeline = await get_pipeline(s, uuid.UUID(str(pipeline_id_value)), organisation_id=org_id)
-            if installed_pipeline is not None:
-                await enforce_connector_team_gate(
-                    s,
-                    org_id=org_id,
-                    owner_team_id=install.owner_team_id,
-                    bindings=extract_connector_bindings(list(installed_pipeline.graph_nodes_json or [])),
-                )
+        await _enforce_installed_pipeline_connector_gate(s, org_id, install, manifest.get("pipeline_id"))
         entities = await load_install_entities(s, install.install_id)
         readiness = await compute_readiness(s, install.install_id)
         pending = _pending_prerequisites(install)
