@@ -137,6 +137,17 @@ _TOOL_REQUIREMENTS: dict[str, ToolRequirement] = {
     "review_hitl:reject": ToolRequirement("hitl.reject"),
     "review_hitl:deliver_manual": ToolRequirement("hitl.deliver_manual"),
     "copy_library_primitive": ToolRequirement("library.copy"),
+    # FAR-2841: MCP parity for library-bundle onboarding. Each tool maps to the
+    # SAME permission key as the REST twin it wraps (see api/routes/library.py):
+    # install_bundle mirrors POST /collections/{id}/install and the batch /
+    # onboarding installs (pipeline.create, operator); preflight_bundle and
+    # get_bundle_install are reads over the same surface as
+    # GET /collections/{id}/installs/{id} (library.search, viewer); and
+    # grant_bundle_agents mirrors POST .../grant (library.manage, operator).
+    "install_bundle": ToolRequirement("pipeline.create"),
+    "preflight_bundle": ToolRequirement("library.search"),
+    "get_bundle_install": ToolRequirement("library.search"),
+    "grant_bundle_agents": ToolRequirement("library.manage"),
     "list_pending_hitl": ToolRequirement(_SCOPE_HITL_LIST),
     "list_hitl_reviews": ToolRequirement(_SCOPE_HITL_LIST),
     "get_hitl_review": ToolRequirement(_SCOPE_HITL_LIST),

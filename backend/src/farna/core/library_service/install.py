@@ -630,6 +630,46 @@ def _initial_next_fire_at(fields: Mapping[str, Any]) -> datetime | None:
     return None
 
 
+# Non-secret trigger fields a caller-supplied preset may override (FAR-2841).
+# Deliberately excludes ``name`` / ``trigger_type`` (identity) and
+# ``config_json`` (which can carry credentials) so a preset can tune schedule
+# and activation but can never smuggle a credential-bearing configuration into
+# a trigger the install auto-creates (a ticket out-of-scope item).
+_TRIGGER_PRESET_FIELDS: frozenset[str] = frozenset({"active", "cron_expression", "cron_timezone", "max_concurrent_runs", "daily_spend_limit"})
+
+
+def _apply_trigger_options(
+    declarations: list[dict[str, Any]],
+    *,
+    create_triggers: bool,
+    presets: Mapping[str, Mapping[str, Any]] | None,
+) -> list[dict[str, Any]]:
+    """Apply the caller's trigger choices to a bundle's declared triggers.
+
+    ``create_triggers=False`` suppresses every declared trigger (returns an
+    empty list). Otherwise each declaration whose ``name`` appears in
+    ``presets`` is shallow-merged with that preset, restricted to
+    :data:`_TRIGGER_PRESET_FIELDS`; a declaration with no preset is returned
+    untouched, so the caller cannot drift the shipped declaration. A preset for
+    an unknown trigger name is ignored.
+    """
+    if not create_triggers:
+        return []
+    if not presets:
+        return declarations
+    merged_declarations: list[dict[str, Any]] = []
+    for declaration in declarations:
+        name = str(declaration.get("name") or "").strip()
+        preset = presets.get(name)
+        if not isinstance(preset, Mapping):
+            merged_declarations.append(declaration)
+            continue
+        merged = dict(declaration)
+        merged.update({field_name: value for field_name, value in preset.items() if field_name in _TRIGGER_PRESET_FIELDS})
+        merged_declarations.append(merged)
+    return merged_declarations
+
+
 async def _materialise_bundle_triggers(
     session: AsyncSession,
     *,
@@ -2367,6 +2407,8 @@ async def install_library_item(
     tier_backend_mapping: Mapping[str, str] | None = None,
     owner_team_id: uuid.UUID | None = None,
     viewer_team_id: uuid.UUID | None = None,
+    create_triggers: bool = True,
+    trigger_presets: Mapping[str, Mapping[str, Any]] | None = None,
 ) -> LibraryItemInstallResult:
     """Install one library primitive as a real, materialised pipeline (FAR-2838).
 
@@ -2405,6 +2447,14 @@ async def install_library_item(
     owned by another team is answered as not-found on both the fresh and the
     idempotent path, so neither materialises nor reveals content outside the
     caller's team.
+
+    ``create_triggers`` (default True) and ``trigger_presets`` let a caller
+    control the triggers the entry DECLARES (FAR-2931), without a second
+    installer: ``False`` suppresses them entirely, and ``trigger_presets``
+    overrides non-secret scheduling fields per declared trigger name (see
+    :func:`_apply_trigger_options`). Both default to the existing behaviour, so
+    every prior caller is unchanged; credential-bearing trigger configuration
+    can never be supplied through a preset.
     """
     # Resolve the primitive with the shared resolver: org-scoped DB row first,
     # then the visible-everywhere built-in registry (ADR 032 §4). A collection
@@ -2433,6 +2483,14 @@ async def install_library_item(
         return already_installed
 
     bundle = await _build_install_bundle(session, org_id, primitive, resolved_pins)
+    # FAR-2841: apply the caller's trigger choices BEFORE validation, so a
+    # suppressed trigger is neither validated nor materialised and a preset is
+    # part of the declaration the validator checks.
+    bundle["triggers"] = _apply_trigger_options(
+        bundle.get("triggers", []),
+        create_triggers=create_triggers,
+        presets=trigger_presets,
+    )
 
     # Validate every declared trigger BEFORE any write: an invalid declaration
     # must refuse before ``_persist_collection_row`` writes the backing row or

@@ -79,6 +79,7 @@ from farna.core.library_service.install import (
     set_install_tier_backend_mapping,
     template_declares_triggers,
 )
+from farna.core.library_service.preflight import load_install_entities
 from farna.core.library_service.primitive_types import (
     COLLECTION_PIN_TYPES,
     MAX_COLLECTION_PINS,
@@ -149,7 +150,7 @@ from farna.db.crud.rating import (
     submit_rating,
     update_primitive_ratings_aggregate,
 )
-from farna.db.models.collection_install import CollectionInstall, CollectionInstallEntity
+from farna.db.models.collection_install import CollectionInstall
 from farna.db.models.library_primitive import LibraryPrimitive
 from farna.db.models.pipeline_edge import PipelineEdge
 from farna.db.models.team import Team
@@ -3485,9 +3486,7 @@ async def _load_installed_entities(
     post-transaction call would silently see zero rows on Postgres. Callers
     thread the loaded list into :func:`_install_response`.
     """
-    stmt = select(CollectionInstallEntity).where(CollectionInstallEntity.install_id == install_id).order_by(CollectionInstallEntity.entity_type, CollectionInstallEntity.entity_id)
-    rows = (await session.execute(stmt)).scalars().all()
-    return [{"entity_type": row.entity_type, "entity_id": str(row.entity_id)} for row in rows]
+    return await load_install_entities(session, install_id)
 
 
 @dataclass(frozen=True)
