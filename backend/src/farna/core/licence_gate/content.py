@@ -42,6 +42,13 @@ INSTALL_CONFIG_KEY = "licence_gate_baseline"
 #: The run-input key that carries the scanner's verdict to the summary agent.
 VERDICT_INPUT_KEY = "licence_gate_verdict"
 
+#: Optional run-input key carrying explicit package -> licence metadata.
+INVENTORY_INPUT_KEY = "licence_inventory"
+
+#: Stable node ids in the seeded graph (the scanner runs before the reporter).
+SCANNER_NODE_ID = "licence-gate-scanner"
+REPORTER_NODE_ID = "licence-gate-reporter"
+
 #: The run-input key that carries the manifest map to the deterministic scanner.
 MANIFEST_INPUT_KEY = "dependency_manifests"
 
@@ -103,7 +110,7 @@ AGENT: dict[str, Any] = {
     "role": "reporter",
     "prompt_template": (
         "You are reporting the result of a deterministic licence and dependency gate.\n\n"
-        "The scanner has ALREADY parsed the dependency manifests and applied the licence policy. "
+        "The deterministic scanner node has ALREADY parsed the dependency manifests and applied the licence policy, and it already recorded the verdict. "
         "Do NOT re-scan the manifests, guess a licence, or change any severity or verdict. "
         "A model reading a manifest is not a scanner; your only job is to explain the result below.\n\n"
         "Report, in this order:\n"
@@ -157,16 +164,26 @@ PIPELINE: dict[str, Any] = {
     ],
     "graph_nodes": [
         {
-            "id": "licence-gate-reporter",
+            "id": SCANNER_NODE_ID,
+            "node_type": "licence_gate",
+            "label": "Licence and Dependency Gate",
+            "position": {"x": 50, "y": 100},
+            "manifest_input_key": MANIFEST_INPUT_KEY,
+            "licence_inventory_input_key": INVENTORY_INPUT_KEY,
+        },
+        {
+            "id": REPORTER_NODE_ID,
             "node_type": "agent",
             "agent_index": 0,
             "label": AGENT["name"],
-            "position": {"x": 50, "y": 100},
+            "position": {"x": 350, "y": 100},
             "input_schema_json": AGENT["input_schema"],
             "output_schema_json": VERDICT_SCHEMA,
         },
     ],
-    "edges": [],
+    "edges": [
+        {"source_node_id": SCANNER_NODE_ID, "target_node_id": REPORTER_NODE_ID, "edge_type": "normal"},
+    ],
     "connector_type_refs": ["github"],
     "schema_refs": [],
     "category": "security",
@@ -211,6 +228,7 @@ COLLECTION: dict[str, Any] = {
             "composer.json",
             "licence-inventory.json",
         ],
+        "run_input_keys": {"manifests": MANIFEST_INPUT_KEY, "licence_inventory": INVENTORY_INPUT_KEY},
         "severities": [SEVERITY_CRITICAL, SEVERITY_HIGH],
         "model_role": "summarise the verdict only; never re-classify a licence",
     },

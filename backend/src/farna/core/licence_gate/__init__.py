@@ -35,6 +35,11 @@ from farna.core.licence_gate.content import (
     VERDICT_SCHEMA,
     entry_declares_licence_gate_baseline,
 )
+from farna.core.licence_gate.errors import (
+    LicenceGateBlockedError,
+    LicenceGateConfigurationError,
+    LicenceGateError,
+)
 from farna.core.licence_gate.policy import (
     DEFAULT_FORBIDDEN_LICENCES,
     SEVERITY_CRITICAL,
@@ -88,6 +93,9 @@ __all__ = [
     "Dependency",
     "Finding",
     "GateVerdict",
+    "LicenceGateBlockedError",
+    "LicenceGateConfigurationError",
+    "LicenceGateError",
     "LicencePolicy",
     "ManifestParseError",
     "WaiverView",
