@@ -68,6 +68,24 @@ services:
     # guarantees they receive exactly the environment below, and it is what
     # makes this artifact "all-in-one" rather than an API-only image.
     image: ghcr.io/farnalabs/farna-control:${TAG:?TAG is required - set the Farna Control version you intend to run}
+    # FAR-2997: create/reconcile the runtime DB roles BEFORE the image starts
+    # supervisord. The all-in-one entrypoint does not do this (unlike
+    # backend/entrypoint.sh and deploy/fly/entrypoint.sh); on a fresh install the
+    # roles were created by the backend lifespan only after uvicorn had started,
+    # while supervisord starts the SAQ system worker at the same moment. The
+    # worker's first dispatcher_reconcile / runner_health_probe tick therefore
+    # raced the role creation and failed with `password authentication failed
+    # for user "farna_control_system"` until a later 60s tick - on a fresh
+    # install the system sweeps were degraded and stranded runs were not
+    # re-dispatched for that window. bootstrap_role takes the password from
+    # FARNA_CONTROL_SYSTEM_DATABASE_URL (the same FARNA_CONTROL_DB_PASSWORD the
+    # URL carries), so this both creates the role before any worker connects and
+    # repairs upgrade-in-place password drift on every boot. It needs
+    # DATABASE_ADMIN_URL, which this service already sets. It runs before
+    # /entrypoint.sh (alignment guard, snapshot, migrations) exactly as the
+    # backend image's entrypoint does; a bootstrap failure aborts the boot
+    # instead of starting workers that cannot reach the system role.
+    entrypoint: ["/bin/sh", "-c", "python -m farna.db.bootstrap_role && exec /entrypoint.sh"]
     ports:
       - "${PORT:-80}:80"
     # The project-directory .env is BOTH compose's interpolation source (for
