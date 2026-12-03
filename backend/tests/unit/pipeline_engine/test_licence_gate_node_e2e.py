@@ -33,7 +33,7 @@ from farna.core.licence_gate.policy import default_policy
 from farna.core.licence_gate.scanner import Dependency
 from farna.core.licence_gate.verdict import evaluate
 from farna.core.pipeline_engine.graph_cache import build_graph_from_json
-from farna.core.pipeline_engine.node_runner import set_conformance_ctx
+from farna.core.pipeline_engine.node_runner import _conformance_ctx_cv, make_licence_gate_fn, set_conformance_ctx
 from farna.db.models.account import Account
 from farna.db.models.base import Base
 from farna.db.models.collection_install import CollectionInstall
@@ -209,3 +209,54 @@ async def _count_verdicts(engine: AsyncEngine) -> int:
     maker = async_sessionmaker(engine, expire_on_commit=False)
     async with maker() as session:
         return int((await session.execute(select(func.count()).select_from(LicenceGateVerdict))).scalar_one())
+
+
+def _gate_node_fn():
+    return make_licence_gate_fn({"id": "gate", "manifest_input_key": MANIFEST_INPUT_KEY, "licence_inventory_input_key": INVENTORY_INPUT_KEY})
+
+
+def _input_state(input_value: object) -> dict:
+    return {"run_context": {"cancelled": False, "input": input_value}, "artifacts": []}
+
+
+class TestLicenceGateNodeConfig:
+    async def test_input_must_be_an_object(self) -> None:
+        with pytest.raises(LicenceGateConfigurationError, match="not an object"):
+            await _gate_node_fn()(_input_state(["not-an-object"]))
+
+    async def test_manifest_key_must_be_a_non_empty_mapping(self) -> None:
+        with pytest.raises(LicenceGateConfigurationError, match="non-empty"):
+            await _gate_node_fn()(_input_state({}))
+
+    async def test_manifest_values_must_be_strings(self) -> None:
+        with pytest.raises(LicenceGateConfigurationError, match="strings to strings"):
+            await _gate_node_fn()(_input_state({MANIFEST_INPUT_KEY: {"package": 1}}))
+
+    async def test_inventory_must_be_a_mapping(self) -> None:
+        with pytest.raises(LicenceGateConfigurationError, match="licence_inventory' must be a mapping"):
+            await _gate_node_fn()(_input_state({MANIFEST_INPUT_KEY: {"package": "MIT"}, INVENTORY_INPUT_KEY: ["bad"]}))
+
+    async def test_no_conformance_context_fails_closed(self) -> None:
+        _conformance_ctx_cv.set(None)
+        with pytest.raises(LicenceGateConfigurationError, match="no run conformance context"):
+            await _gate_node_fn()(_input_state({MANIFEST_INPUT_KEY: {"package": "MIT"}}))
+
+    async def test_an_unknown_pipeline_fails_closed(self, engine: AsyncEngine) -> None:
+        await _seed(engine, baseline=True)
+        maker = async_sessionmaker(engine, expire_on_commit=False)
+        set_conformance_ctx(maker, _ORG_ID, None, uuid.uuid4(), [], False)
+
+        with pytest.raises(LicenceGateConfigurationError, match="cannot resolve the pipeline"):
+            await _gate_node_fn()(_input_state({MANIFEST_INPUT_KEY: {"package": "MIT"}}))
+
+    async def test_a_pipeline_not_bound_to_an_install_fails_closed(self, engine: AsyncEngine) -> None:
+        await _seed(engine, baseline=True)
+        maker = async_sessionmaker(engine, expire_on_commit=False)
+        async with maker() as session, session.begin():
+            pipeline = await session.get(Pipeline, _PIPELINE_ID)
+            assert pipeline is not None
+            pipeline.collection_install_id = None
+        set_conformance_ctx(maker, _ORG_ID, None, _PIPELINE_ID, [], False)
+
+        with pytest.raises(LicenceGateConfigurationError, match="not bound to a collection install"):
+            await _gate_node_fn()(_input_state({MANIFEST_INPUT_KEY: {"package": "MIT"}}))

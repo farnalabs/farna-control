@@ -170,6 +170,9 @@ TEMPLATE_GRAPH_NODE_FIELDS: frozenset[str] = frozenset(
         "watch_globs",
         "router_config",
         "hitl_config",
+        # FAR-2935: licence_gate run-input key config (a live node field).
+        "manifest_input_key",
+        "licence_inventory_input_key",
         # Kept in the bundle so materialize_import strips it with its existing
         # FAR-1666 warning/audit semantics; template install must not drop the
         # declaration silently before the shared importer sees it.
