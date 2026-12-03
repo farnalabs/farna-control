@@ -96,7 +96,7 @@ def test_contract_is_built_from_the_document() -> None:
 
 
 def test_declared_parameter_is_accepted() -> None:
-    assert undeclared_query_parameters(_scope("/api/v1/pipelines", "GET", "page_size=20&page=1"), app) == ()
+    assert not undeclared_query_parameters(_scope("/api/v1/pipelines", "GET", "page_size=20&page=1"), app)
 
 
 def test_unknown_parameter_is_reported_by_name() -> None:
@@ -108,8 +108,8 @@ def test_head_is_matched_through_the_get_operation() -> None:
 
 
 def test_unmatched_path_and_non_api_path_are_not_judged() -> None:
-    assert undeclared_query_parameters(_scope("/api/v1/no-such-route", "GET", "nonsense=1"), app) == ()
-    assert undeclared_query_parameters(_scope("/healthz", "GET", "cache_buster=1"), app) == ()
+    assert not undeclared_query_parameters(_scope("/api/v1/no-such-route", "GET", "nonsense=1"), app)
+    assert not undeclared_query_parameters(_scope("/healthz", "GET", "cache_buster=1"), app)
 
 
 def test_path_item_level_parameters_are_merged() -> None:
@@ -274,7 +274,7 @@ _SHIPPED_CALLER_QUERIES: tuple[tuple[str, str, str], ...] = (
 
 @pytest.mark.parametrize(("method", "path", "query"), _SHIPPED_CALLER_QUERIES)
 def test_every_shipped_caller_query_set_is_declared(method: str, path: str, query: str) -> None:
-    assert undeclared_query_parameters(_scope(path, method, query), app) == (), f"{method} {path}?{query} sends an undeclared query parameter"
+    assert not undeclared_query_parameters(_scope(path, method, query), app), f"{method} {path}?{query} sends an undeclared query parameter"
 
 
 def test_the_parameters_removed_from_shipped_callers_are_undeclared() -> None:
