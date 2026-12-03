@@ -343,7 +343,8 @@ async def test_full_install_verify_uninstall_round_trip(
     collection_id = await _seed_collection(db_engine, org, pins)
 
     # --- Install ---
-    install = await install_collection(db_session, org, user, collection_id)
+    install_result = await install_collection(db_session, org, user, collection_id)
+    install = install_result.install
     await db_session.commit()
 
     assert install.status == "installed"
@@ -486,7 +487,9 @@ async def test_install_response_entity_list_matches_child_rows(
     ]
     collection_id = await _seed_collection(db_engine, org, pins)
 
-    install = await install_collection(db_session, org, user, collection_id)
+    install_result = await install_collection(db_session, org, user, collection_id)
+
+    install = install_result.install
     await db_session.commit()
     install_id = install.install_id
 
@@ -607,7 +610,9 @@ async def test_install_facts_read_under_org_rls_not_post_transaction(
             {"newer": str(newer_id), "installed": str(collection_id)},
         )
 
-    install = await install_collection(db_session, org, user, collection_id)
+    install_result = await install_collection(db_session, org, user, collection_id)
+
+    install = install_result.install
     await db_session.commit()
     install_id = install.install_id
 
@@ -680,7 +685,9 @@ async def test_uninstall_detaches_modified_entity(
     ]
     collection_id = await _seed_collection(db_engine, org, pins)
 
-    install = await install_collection(db_session, org, user, collection_id)
+    install_result = await install_collection(db_session, org, user, collection_id)
+
+    install = install_result.install
     await db_session.commit()
     install_id = install.install_id
 
@@ -756,7 +763,8 @@ async def test_reinstall_same_version_idempotent(
     collection_id = await _seed_collection(db_engine, org, pins)
 
     # First install
-    install1 = await install_collection(db_session, org, user, collection_id)
+    install1_result = await install_collection(db_session, org, user, collection_id)
+    install1 = install1_result.install
     await db_session.commit()
     install_id1 = install1.install_id
 
@@ -778,7 +786,8 @@ async def test_reinstall_same_version_idempotent(
         )
 
     # Second install (re-install same version)
-    install2 = await install_collection(db_session, org, user, collection_id)
+    install2_result = await install_collection(db_session, org, user, collection_id)
+    install2 = install2_result.install
     await db_session.commit()
     install_id2 = install2.install_id
 
@@ -818,7 +827,9 @@ async def test_grant_registry_collection_agents(
         source="registry",
     )
 
-    install = await install_collection(db_session, org, user, collection_id)
+    install_result = await install_collection(db_session, org, user, collection_id)
+
+    install = install_result.install
     await db_session.commit()
 
     assert install.registry_sourced is True
@@ -861,7 +872,9 @@ async def test_install_shipped_github_pr_reviewer_collection(
 
     collection = next(p for p in _BUILTIN_PRIMITIVES if p.slug == "github-pr-reviewer")
 
-    install = await install_collection(db_session, org, user, collection.id)
+    install_result = await install_collection(db_session, org, user, collection.id)
+
+    install = install_result.install
     await db_session.commit()
 
     assert install.status == "installed"
@@ -952,21 +965,34 @@ async def test_shipped_install_persists_only_collection_row_under_sentinel_rls(
     4. The sentinel-owned collection row is readable by ``farna_control_app`` ONLY
        under the sentinel org's RLS context (library_primitives RLS is
        org-scoped) — proving the install path's RLS-context switch is real.
-    5. A second install in the same org is refused ("already installed") and
-       does not duplicate the sentinel row.
+    5. A second install in the same org is IDEMPOTENT (FAR-2883): it returns
+       ``already_installed`` with the SAME install id and does not duplicate
+       the sentinel row.
     """
     from farna.core.library_service._seed_data import _BUILTIN_PRIMITIVES
 
     collection = next(p for p in _BUILTIN_PRIMITIVES if p.slug == "github-pr-reviewer")
 
-    install = await install_collection(db_session, org, user, collection.id)
+    install_result = await install_collection(db_session, org, user, collection.id)
+
+    install = install_result.install
     await db_session.commit()
 
-    # 1 + 2: exactly one sentinel-owned library_primitives row — the collection.
+    # 1 + 2: exactly one sentinel-owned library_primitives row for THIS
+    # collection — no per-pin rows are persisted. The assertion is scoped to the
+    # collection's (source, slug, version) rather than the whole sentinel org,
+    # because other integration modules that share this session database (the
+    # contract-roundtrip live samples install the built-in simplest-workflow)
+    # legitimately leave their own sentinel rows behind.
     async with db_engine.connect() as conn:
         rows = await conn.execute(
-            text("SELECT id, organisation_id, source, slug, version FROM library_primitives WHERE organisation_id = :oid"),
-            {"oid": str(BUILTIN_ORG_ID)},
+            text("SELECT id, organisation_id, source, slug, version FROM library_primitives WHERE organisation_id = :oid AND source = :source AND slug = :slug AND version = :version"),
+            {
+                "oid": str(BUILTIN_ORG_ID),
+                "source": collection.source,
+                "slug": collection.slug,
+                "version": collection.version,
+            },
         )
         sentinel_rows = rows.all()
     assert len(sentinel_rows) == 1
@@ -993,16 +1019,19 @@ async def test_shipped_install_persists_only_collection_row_under_sentinel_rls(
         assert row is not None
         assert row.slug == collection.slug
 
-    # 5: re-install is refused and does not duplicate the sentinel row.
-    try:
-        with pytest.raises(CollectionInstallError, match="already installed"):
-            await install_collection(db_session, org, user, collection.id)
-    finally:
-        await db_session.rollback()
+    # 5: re-install is idempotent and does not duplicate the sentinel row.
+    repeat = await install_collection(db_session, org, user, collection.id)
+    assert repeat.already_installed is True
+    assert repeat.install.install_id == install.install_id
     async with db_engine.connect() as conn:
         count = await conn.execute(
-            text("SELECT count(*) FROM library_primitives WHERE organisation_id = :oid"),
-            {"oid": str(BUILTIN_ORG_ID)},
+            text("SELECT count(*) FROM library_primitives WHERE organisation_id = :oid AND source = :source AND slug = :slug AND version = :version"),
+            {
+                "oid": str(BUILTIN_ORG_ID),
+                "source": collection.source,
+                "slug": collection.slug,
+                "version": collection.version,
+            },
         )
         assert count.scalar_one() == 1
 
@@ -1043,7 +1072,9 @@ async def test_collection_upgrade_surfaces_delta_reconciles_and_preserves_modifi
     ]
     collection_v1 = await _seed_collection(db_engine, org, pins_v1, slug="upgrade-collection")
 
-    install = await install_collection(db_session, org, user, collection_v1)
+    install_result = await install_collection(db_session, org, user, collection_v1)
+
+    install = install_result.install
     await db_session.commit()
     install_id = install.install_id
 

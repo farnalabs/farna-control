@@ -35,7 +35,7 @@ from farna.core.library_service.grant import (
     NotRegistrySourcedError,
 )
 from farna.core.library_service.install import (
-    CollectionInstallError,
+    CollectionInstallResult,
     CollectionNotPublishedError,
     PinResolutionError,
 )
@@ -70,6 +70,7 @@ def _mk_install(*, registry_sourced: bool = False, agents_granted: bool = False)
     inst.collection_version = "1.0"
     inst.organisation_id = ORG_ID
     inst.status = "installed"
+    inst.owner_team_id = None
     inst.registry_sourced = registry_sourced
     inst.agents_granted = agents_granted
     inst.resolved_manifest = {
@@ -153,6 +154,14 @@ def _start_route_patches(
     # ``library_collection`` flag is AUTHORING-ONLY, so there is no flag gate to
     # bypass for these routes.
     patches.append(patch(f"{_ROUTE}._set_rls_context", new=AsyncMock()))
+    # FAR-2883: every install-scoped mutation now resolves the row through the
+    # shared team-boundary resolver before calling its service. The BDD client
+    # has no real DB, so stub the resolver as an org-visible install; the
+    # boundary itself is unit-tested directly.
+    resolver_install = MagicMock(name="resolver-install")
+    resolver_install.owner_team_id = None
+    resolver_install.deleted_at = None
+    patches.append(patch(f"{_ROUTE}._resolve_visible_install", new=AsyncMock(return_value=resolver_install)))
     patches.append(patch(f"{_ROUTE}.install_collection", new=install_collection))
     patches.append(
         patch(
@@ -203,7 +212,9 @@ def _collection_pins_unresolved(ctx: dict[str, Any]) -> None:
 
 @given("the collection is already installed in the organisation")
 def _collection_already_installed(ctx: dict[str, Any]) -> None:
-    ctx["install_error"] = CollectionInstallError("Collection 'Test Collection' is already installed in this organisation")
+    # FAR-2883: a repeat install is idempotent — the service returns the SAME
+    # provenance row in an explicit result object, not an error.
+    ctx["install_result"] = CollectionInstallResult(install=ctx["install"], already_installed=True)
 
 
 @given("the collection is installed")
@@ -259,7 +270,8 @@ def _install_already_granted(ctx: dict[str, Any]) -> None:
 def _install_collection(ctx: dict[str, Any], request: pytest.FixtureRequest, patches: list[Any]) -> None:
     client = _active_client(request)
     error = ctx.get("install_error")
-    install = AsyncMock(side_effect=error) if error else AsyncMock(return_value=ctx["install"])
+    result = ctx.get("install_result") or CollectionInstallResult(install=ctx["install"], already_installed=False)
+    install = AsyncMock(side_effect=error) if error else AsyncMock(return_value=result)
     _start_route_patches(patches, install_collection=install)
     resp = client.post(f"/api/v1/libraries/collections/{ctx['collection_id']}/install")
     _store_response(request, ctx, resp)
@@ -320,6 +332,12 @@ def _grant_collection_agents(ctx: dict[str, Any], request: pytest.FixtureRequest
 def _install_response_has_status(ctx: dict[str, Any], expected: str) -> None:
     data = ctx["response"].json()
     assert data.get("status") == expected, f"Expected install status '{expected}', got {data.get('status')!r}"
+
+
+@then("the install response reports already_installed")
+def _install_response_already_installed(ctx: dict[str, Any]) -> None:
+    data = ctx["response"].json()
+    assert data.get("already_installed") is True, f"Expected already_installed True, got {data.get('already_installed')!r}"
 
 
 @then("the install response is runnable")

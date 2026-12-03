@@ -72,6 +72,7 @@ from farna.core.library_service.install import (
     copy_template_edge_fields,
     copy_template_node_fields,
     install_collection,
+    install_collection_batch,
     install_library_item,
     materialise_connector_bindings,
     remap_template_node_references,
@@ -106,7 +107,7 @@ from farna.core.lifecycle_map.import_export import (
 )
 from farna.core.lifecycle_map.validation import LifecycleMapContentError, LifecycleMapPipelineConflictError
 from farna.core.pipeline_engine.git_content import GitContentRefError, validate_agent_git_content_values
-from farna.core.team_visibility import extract_connector_bindings
+from farna.core.team_visibility import extract_connector_bindings, install_visible_to_viewer
 from farna.core.workflow_import_export import (
     export_pipeline_bundle,
     export_pipeline_bundle_v2,
@@ -230,6 +231,45 @@ def _primitive_visible_to(
         getattr(principal, "team_id", None),
         primitive.owner_team_id,
     )
+
+
+def _install_visible_to(
+    install: CollectionInstall,
+    principal: TenantPrincipal,
+) -> bool:
+    """Whether *install* is readable by the caller (FAR-2883).
+
+    Delegates to the ONE shared boundary predicate
+    (``core.team_visibility.install_visible_to_viewer``) so the core batch
+    primitive and every REST route cannot drift. An org-scoped install
+    (``owner_team_id IS NULL``) stays visible to everyone; a team-bound
+    credential outside the owning team is refused.
+    """
+    return install_visible_to_viewer(install.owner_team_id, getattr(principal, "team_id", None))
+
+
+async def _resolve_visible_install(
+    session: AsyncSession,
+    principal: TenantPrincipal,
+    install_id: uuid.UUID,
+    *,
+    org_id: uuid.UUID,
+    collection_id: uuid.UUID | None = None,
+) -> CollectionInstall:
+    """Load an install and enforce the org, collection and team boundary.
+
+    THE shared resolver for the install-scoped routes (FAR-2883). A row that is
+    absent, soft-deleted, in another organisation, for another collection, or
+    owned by a team the caller cannot see answers the SAME 404, so a caller
+    cannot probe for the existence of a team-private install it may not read.
+    """
+    install = await session.get(CollectionInstall, install_id)
+    if install is None or install.deleted_at is not None or install.organisation_id != org_id or (collection_id is not None and install.collection_id != collection_id) or not _install_visible_to(install, principal):
+        detail = f"Install {install_id} not found"
+        if collection_id is not None:
+            detail = f"Install {install_id} not found for collection {collection_id}"
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=detail)
+    return install
 
 
 async def _require_readable_primitive(
@@ -3225,6 +3265,34 @@ class CollectionUninstallRequest(BaseModel):
     install_id: uuid.UUID
 
 
+class CollectionInstallBatchRequest(BaseModel):
+    """Independent collection installs in one call (FAR-2883).
+
+    ``collection_ids`` are library primitive ids (collections, templates or
+    legacy workflows); each is installed independently and reports its own
+    outcome. ``owner_team_id``, when supplied, assigns the whole batch to that
+    team through the same create-path team gate every team-owned resource uses.
+    """
+
+    collection_ids: list[uuid.UUID] = Field(..., min_length=1, max_length=50)
+    owner_team_id: uuid.UUID | None = None
+
+
+class CollectionInstallBatchItemResponse(BaseModel):
+    """One bundle's independent outcome from a batch install (FAR-2883)."""
+
+    collection_id: uuid.UUID
+    outcome: Literal["installed", "already_installed", "failed"]
+    install_id: uuid.UUID | None = None
+    owner_team_id: uuid.UUID | None = None
+    reason: str | None = None
+    pending_prerequisites: list[dict[str, Any]] = Field(default_factory=list)
+
+
+class CollectionInstallBatchResponse(BaseModel):
+    items: list[CollectionInstallBatchItemResponse]
+
+
 class CollectionInstallRequest(BaseModel):
     """Optional install-time configuration for a collection install (FAR-2958).
 
@@ -3289,6 +3357,8 @@ class CollectionInstallResponse(BaseModel):
     collection_version: str | None
     organisation_id: uuid.UUID
     status: str
+    already_installed: bool = False
+    owner_team_id: uuid.UUID | None = None
     registry_sourced: bool = False
     agents_granted: bool = False
     resolved_manifest: dict[str, Any] | None = None
@@ -3473,6 +3543,8 @@ def _install_response(
     install: CollectionInstall,
     installed_entities: list[dict[str, Any]],
     facts: _InstallFacts,
+    *,
+    already_installed: bool = False,
 ) -> CollectionInstallResponse:
     """Build the standard install response (runnability + update surfacing).
 
@@ -3489,7 +3561,12 @@ def _install_response(
         collection_id=install.collection_id,
         collection_version=install.collection_version,
         organisation_id=install.organisation_id,
+        # A repeat install is reported distinctly without changing the stored
+        # status: the provenance row stays "installed", the response says
+        # "already_installed" (FAR-2883).
         status=install.status,
+        already_installed=already_installed,
+        owner_team_id=install.owner_team_id,
         registry_sourced=install.registry_sourced,
         agents_granted=install.agents_granted,
         resolved_manifest=install.resolved_manifest,
@@ -3509,7 +3586,7 @@ async def _install_collection_in_transaction(
     org_id: uuid.UUID,
     primitive_id: uuid.UUID,
     tier_backend_mapping: dict[str, str] | None = None,
-) -> tuple[CollectionInstall, list[dict[str, Any]], _InstallFacts]:
+) -> tuple[CollectionInstall, bool, list[dict[str, Any]], _InstallFacts]:
     """Install a collection and run the post-install gates in one transaction.
 
     Extracted from :func:`install_collection_endpoint` so the route keeps a
@@ -3523,20 +3600,23 @@ async def _install_collection_in_transaction(
     """
     async with session.begin():
         await _set_rls_context(session, principal)
-        install = await install_collection(
+        result = await install_collection(
             session,
             org_id=org_id,
             created_by=principal.account_id,
             collection_id=primitive_id,
             tier_backend_mapping=tier_backend_mapping,
+            viewer_team_id=getattr(principal, "team_id", None),
         )
+        install = result.install
         # FAR-1515 MAJOR 4: a collection install materialises the same
         # rewired graph as a workflow import — run the same connector-team
-        # gate (collection installs carry no owner team, so only the
-        # team-private-connector direction can fire). Rolls the whole
-        # install back with the import it guards. The freshly-created
-        # pipeline is read back inside the same transaction; a manifest
-        # without a pipeline id (test doubles, partial provenance) has
+        # gate. FAR-2883: the install now carries its resolved owner team
+        # (stamped from the source collection or an explicit assignment), so
+        # the gate is judged against it rather than the old always-None.
+        # Rolls the whole install back with the import it guards. The
+        # freshly-created pipeline is read back inside the same transaction; a
+        # manifest without a pipeline id (test doubles, partial provenance) has
         # nothing to gate.
         installed_pipeline_id = (install.resolved_manifest or {}).get("pipeline_id")
         if installed_pipeline_id:
@@ -3562,7 +3642,7 @@ async def _install_collection_in_transaction(
             await _enforce_imported_connector_team_gate(
                 session,
                 org_id=org_id,
-                owner_team_id=None,
+                owner_team_id=install.owner_team_id,
                 bindings=(extract_connector_bindings(list(installed_pipeline.graph_nodes_json or [])) if installed_pipeline is not None else []),
             )
         # FAR-1754: load the entity list while the org RLS context is
@@ -3573,7 +3653,7 @@ async def _install_collection_in_transaction(
         # they touch org-RLS'd tables and must be evaluated in this
         # transaction, never after it.
         facts = await _load_install_facts(session, install)
-    return install, installed_entities, facts
+    return install, result.already_installed, installed_entities, facts
 
 
 @router.post(
@@ -3584,6 +3664,8 @@ async def _install_collection_in_transaction(
 @handle_db_errors("library.install_collection_endpoint")
 async def install_collection_endpoint(
     primitive_id: uuid.UUID,
+    request: Request,
+    response: Response,
     payload: CollectionInstallRequest | None = None,
     session: AsyncSession = Depends(get_db_session),
     principal: TenantPrincipal = require_permission(_PERMISSION_PIPELINE_CREATE),
@@ -3604,7 +3686,7 @@ async def install_collection_endpoint(
     # installable on a default organisation, so install stays ungated.
     tier_backend_mapping = payload.tier_backend_mapping if payload is not None else None
     try:
-        install, installed_entities, facts = await _install_collection_in_transaction(
+        install, already_installed, installed_entities, facts = await _install_collection_in_transaction(
             session,
             principal,
             org_id,
@@ -3667,9 +3749,67 @@ async def install_collection_endpoint(
         _log.exception("library.install_collection_endpoint: SQLAlchemyError")
         raise _unavailable_error() from None
 
+    if already_installed:
+        # FAR-2883: a repeat install wrote nothing, so answer 200 with the
+        # boolean marker instead of 201 Created, and do not record a "created"
+        # success event (the audited dependency still records failures).
+        request.state.audit_no_change = True
+        response.status_code = status.HTTP_200_OK
+
     # Compute runnability on read + update-available surfacing (FAR-759); both
     # were derived inside the transaction above (FAR-1782).
-    return _install_response(install, installed_entities, facts)
+    return _install_response(install, installed_entities, facts, already_installed=already_installed)
+
+
+@router.post(
+    "/collections/batch-install",
+    status_code=status.HTTP_200_OK,
+    dependencies=[Depends(audited("library_collections_batch_installed", "library_collection", principal_dep=get_current_tenant_user))],
+)
+@handle_db_errors("library.install_collection_batch_endpoint")
+async def install_collection_batch_endpoint(
+    req: CollectionInstallBatchRequest,
+    session: AsyncSession = Depends(get_db_session),
+    principal: TenantPrincipal = require_permission(_PERMISSION_PIPELINE_CREATE),
+) -> CollectionInstallBatchResponse:
+    """Install several library bundles independently and report one outcome each (FAR-2883).
+
+    The production caller of :func:`install_collection_batch` (the same
+    primitive the UI and MCP will share). Each bundle runs in its own savepoint,
+    so an already-installed or failing bundle never aborts the others. The
+    response carries one item per requested collection in request order:
+    ``installed``, ``already_installed`` (with the existing install id) or
+    ``failed`` with a reason, plus pending connector prerequisites.
+    """
+    org_id = _require_organisation_id(principal)
+    async with session.begin():
+        await _set_rls_context(session, principal)
+        if req.owner_team_id is not None:
+            # An explicit batch assignment is caller input: enforce the same
+            # create-path team gate every other team-owned resource uses.
+            await validate_owner_team_for_create(session, principal, req.owner_team_id)
+        results = await install_collection_batch(
+            session,
+            org_id,
+            principal.account_id,
+            req.collection_ids,
+            owner_team_id=req.owner_team_id,
+            viewer_team_id=getattr(principal, "team_id", None),
+        )
+
+    return CollectionInstallBatchResponse(
+        items=[
+            CollectionInstallBatchItemResponse(
+                collection_id=item.collection_id,
+                outcome=cast("Literal['installed', 'already_installed', 'failed']", item.outcome),
+                install_id=item.install.install_id if item.install is not None else None,
+                owner_team_id=item.install.owner_team_id if item.install is not None else None,
+                reason=item.reason,
+                pending_prerequisites=item.pending_prerequisites or [],
+            )
+            for item in results
+        ]
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -3775,6 +3915,7 @@ async def _install_onboarding_pipeline_in_transaction(
             pipeline_name=req.name,
             pipeline_description=req.description,
             tier_backend_mapping=req.tier_backend_mapping,
+            viewer_team_id=getattr(principal, "team_id", None),
         )
         install = result.install
         installed_entities = await _load_installed_entities(session, install.install_id)
@@ -3788,12 +3929,14 @@ async def _install_onboarding_pipeline_in_transaction(
             # name fallback, so refuse it clearly instead.
             raise CollectionInstallError("The installed pipeline for this bundle has been deleted; uninstall the collection and reinstall it")
         # FAR-1515 MAJOR 4 parity with the collection install: the just
-        # materialised graph runs the same connector-team gate. A rolled-back
-        # install is the correct outcome for a team-private connector binding.
+        # materialised graph runs the same connector-team gate. FAR-2883: the
+        # gate judges the install's resolved owner team, not the old always-None.
+        # A rolled-back install is the correct outcome for a team-private
+        # connector binding.
         await _enforce_imported_connector_team_gate(
             session,
             org_id=org_id,
-            owner_team_id=None,
+            owner_team_id=install.owner_team_id,
             bindings=extract_connector_bindings(list(pipeline.graph_nodes_json or [])),
         )
     return _OnboardingInstall(
@@ -3946,6 +4089,14 @@ async def uninstall_collection_endpoint(
     try:
         async with session.begin():
             await _set_rls_context(session, principal)
+            # FAR-2883: uninstall is install-scoped, so the same team boundary
+            # as the read routes applies before anything is removed.
+            await _resolve_visible_install(
+                session,
+                principal,
+                req.install_id,
+                org_id=org_id,
+            )
             result = await uninstall_collection(
                 session,
                 org_id=org_id,
@@ -4005,6 +4156,10 @@ async def list_collection_installs_endpoint(
                 .order_by(CollectionInstall.created_at.desc())
             )
             installs = list((await session.execute(stmt)).scalars())
+            # FAR-2883: a team-visible install is only listed to a caller whose
+            # credential may see that team. The team predicate is evaluated here
+            # (not in SQL) so an org-level row stays visible to every team.
+            installs = [install for install in installs if _install_visible_to(install, principal)]
             # FAR-1754: load each install's entity list while the org RLS
             # context is still live (the child policy fails closed outside
             # the transaction) — one query per install, mirroring the
@@ -4052,6 +4207,14 @@ async def grant_collection_agents_endpoint(
     try:
         async with session.begin():
             await _set_rls_context(session, principal)
+            # FAR-2883: installing/granting is install-scoped; enforce the team
+            # boundary before the service flips any state.
+            await _resolve_visible_install(
+                session,
+                principal,
+                install_id,
+                org_id=org_id,
+            )
             install = await grant_collection_agents(
                 session,
                 org_id=org_id,
@@ -4107,18 +4270,15 @@ async def get_collection_install_endpoint(
     try:
         async with session.begin():
             await _set_rls_context(session, principal)
-            from farna.db.models.collection_install import CollectionInstall
-
-            install = await session.get(CollectionInstall, install_id)
-            # A soft-deleted (uninstalled) install is retired history: treat it
-            # exactly like an absent row. ``session.get`` can resolve it from
-            # the session identity map, bypassing the global ``deleted_at IS
-            # NULL`` filter, so the guard is explicit.
-            if install is None or install.deleted_at is not None or install.collection_id != primitive_id or install.organisation_id != org_id:
-                raise HTTPException(
-                    status_code=status.HTTP_404_NOT_FOUND,
-                    detail=f"Install {install_id} not found for collection {primitive_id}",
-                )
+            # The shared resolver owns the absent / soft-deleted / foreign-org /
+            # wrong-collection / team-boundary checks, all answered as one 404.
+            install = await _resolve_visible_install(
+                session,
+                principal,
+                install_id,
+                org_id=org_id,
+                collection_id=primitive_id,
+            )
             # FAR-1754: load the entity list while the org RLS context is
             # still live (the child policy fails closed outside the
             # transaction); thread it into the response below.
@@ -4170,6 +4330,19 @@ async def set_install_tier_backend_mapping_endpoint(
     try:
         async with session.begin():
             await _set_rls_context(session, principal)
+            # FAR-2883: completing an install's configuration is install-scoped,
+            # so the SAME team boundary the read/install/uninstall routes apply
+            # runs before the mapping is rewritten. The service below still
+            # validates org + collection; this resolves the owner-team boundary
+            # (and absent/soft-deleted) as one 404 so a team-bound credential
+            # outside the owner team cannot read or rewrite another team's
+            # mapping.
+            await _resolve_visible_install(
+                session,
+                principal,
+                install_id,
+                org_id=org_id,
+            )
             install = await set_install_tier_backend_mapping(
                 session,
                 org_id=org_id,
@@ -4347,6 +4520,14 @@ async def get_collection_update_endpoint(
     try:
         async with session.begin():
             await _set_rls_context(session, principal)
+            # FAR-2883: the update preview is install-scoped; enforce the team
+            # boundary before reporting any delta.
+            await _resolve_visible_install(
+                session,
+                principal,
+                install_id,
+                org_id=org_id,
+            )
             report = await detect_collection_update(
                 session,
                 org_id=org_id,
@@ -4404,6 +4585,14 @@ async def upgrade_collection_endpoint(
     try:
         async with session.begin():
             await _set_rls_context(session, principal)
+            # FAR-2883: upgrade is install-scoped; enforce the team boundary
+            # before the engine reconciles any entity.
+            await _resolve_visible_install(
+                session,
+                principal,
+                install_id,
+                org_id=org_id,
+            )
             report = await upgrade_collection(
                 session,
                 org_id=org_id,

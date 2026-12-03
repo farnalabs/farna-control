@@ -34,12 +34,13 @@ Feature: Library collection authoring / install / uninstall / grant lifecycle
     Then the response status is 422
     And the error mentions "does not resolve"
 
-  Scenario: Installing a collection twice is refused
+  Scenario: Installing a collection twice is idempotent
     Given a published library collection exists
     And the collection is already installed in the organisation
     When the user installs the collection
-    Then the response status is 400
-    And the error mentions "already installed"
+    Then the response status is 200
+    And the install response has status "installed"
+    And the install response reports already_installed
 
   Scenario: Uninstall deletes unmodified entities
     Given a published library collection exists

@@ -31,6 +31,7 @@ from sqlalchemy.orm import DeclarativeBase
 
 from farna.api.team_scope import TEAM_SCOPED_RESOLVERS
 from farna.db.models import (
+    CollectionInstall,
     Evidence,
     Journey,
     Node,
@@ -105,6 +106,14 @@ MODELS_WITH_OWNER_TEAM_ID_NO_VISIBILITY: list[tuple[type[Any], str]] = [
     # the visibility column - the child must not grow a second one.
     (Trigger, "Trigger access derives from its parent pipeline (ADR 070 Phase 1A); no own visibility column"),
     (PipelineEdge, "PipelineEdge access derives from its parent pipeline (ADR 070 Phase 1A); no own visibility column"),
+    # FAR-2883: an install derives its visibility from the collection it
+    # installs. ``owner_team_id`` is stamped at install time (never inferred on
+    # read) and enforced through ``core.team_visibility.install_visible_to_viewer``
+    # on every install-scoped read, so no second visibility column is needed.
+    (
+        CollectionInstall,
+        "CollectionInstall access derives from its collection (FAR-2883); owner_team_id is stamped at install time and enforced by install_visible_to_viewer, not a visibility column",
+    ),
 ]
 
 # ---------------------------------------------------------------------------
@@ -483,6 +492,10 @@ _EXPECTED_OWNER_MEMBERSHIP_CALL_SITES: frozenset[str] = frozenset(
         "library.copy_to_adapt_endpoint",
         "library.confirm_import_endpoint",
         "library.create_collection_endpoint",
+        # FAR-2883: the N-bundle batch install accepts a client-supplied
+        # ``owner_team_id`` for the whole batch and gates it through the same
+        # create-path validator before any bundle is materialised.
+        "library.install_collection_batch_endpoint",
         "mcp_tools_pipelines._apply_owner_team_pipeline",
         "mcp_tools_pipelines._apply_owner_team_simple",
     }

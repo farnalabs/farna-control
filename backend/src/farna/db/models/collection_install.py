@@ -109,6 +109,15 @@ class CollectionInstall(SoftDeleteMixin, Base):
         nullable=True,
         index=True,
     )
+    # Team ownership is stamped at install time, rather than inferred from the
+    # current collection. This keeps historical installs unambiguous when a
+    # collection is later re-scoped.
+    owner_team_id: Mapped[UUID | None] = mapped_column(
+        Uuid(),
+        ForeignKey("teams.id", ondelete="RESTRICT", name="fk_collection_install_owner_team_id"),
+        nullable=True,
+        index=True,
+    )
 
     __table_args__ = (
         ForeignKeyConstraint(

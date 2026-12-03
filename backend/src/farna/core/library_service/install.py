@@ -38,6 +38,7 @@ from typing import Any
 
 from sqlalchemy import inspect as sa_inspect
 from sqlalchemy import select
+from sqlalchemy.exc import ProgrammingError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from farna.core.connector_refs import connector_ref_type_id
@@ -49,6 +50,7 @@ from farna.core.library.risk_tiered_review import (
 )
 from farna.core.library_service import get_primitive, get_primitive_by_slug
 from farna.core.library_service._seed_data import BUILTIN_ORG_ID
+from farna.core.team_visibility import install_visible_to_viewer
 from farna.core.workflow_import_export import BUNDLE_FORMAT_VERSION, materialize_import, resolve_connector_type
 from farna.db.models.agent import Agent
 from farna.db.models.collection_install import CollectionInstall, CollectionInstallEntity
@@ -59,6 +61,8 @@ from farna.db.models.trigger import Trigger
 from farna.db.rls import set_rls_org
 
 __all__ = [
+    "CollectionInstallBatchItem",
+    "CollectionInstallResult",
     "InstallTierBackendMappingNotFoundError",
     "LibraryItemInstallResult",
     "TierBackendMappingNotApplicableError",
@@ -66,6 +70,7 @@ __all__ = [
     "collect_trigger_declarations",
     "compute_entity_fingerprint",
     "install_collection",
+    "install_collection_batch",
     "install_library_item",
     "set_install_tier_backend_mapping",
     "snapshot_entity_fingerprints",
@@ -943,6 +948,32 @@ class LibraryItemInstallResult:
     install: CollectionInstall
     already_installed: bool
     primitive_type: str
+
+
+@dataclass(frozen=True)
+class CollectionInstallResult:
+    """Outcome of :func:`install_collection`.
+
+    ``already_installed`` is an explicit non-persisted result field: a repeat of
+    the same version returns the existing provenance row in ``install`` with
+    this flag True and the same install id. The ORM instance carries no
+    transient marker, so nothing can leak the idempotency decision into a
+    database write.
+    """
+
+    install: CollectionInstall
+    already_installed: bool
+
+
+@dataclass(frozen=True)
+class CollectionInstallBatchItem:
+    """One independent result from :func:`install_collection_batch`."""
+
+    collection_id: uuid.UUID
+    outcome: str
+    install: CollectionInstall | None = None
+    reason: str | None = None
+    pending_prerequisites: list[dict[str, Any]] | None = None
 
 
 async def _resolve_visible_primitive(
@@ -1930,27 +1961,6 @@ def _freeze_install_tier_backend_mapping(
     return build_install_tier_backend_mapping(supplied)
 
 
-async def _find_live_install(
-    session: AsyncSession,
-    org_id: uuid.UUID,
-    collection_row_id: uuid.UUID,
-) -> CollectionInstall | None:
-    """Return the LIVE install of a primitive in this organisation, or None.
-
-    No manual ``deleted_at IS NULL`` predicate: since 0309 ``CollectionInstall``
-    inherits ``SoftDeleteMixin``, so the global ``do_orm_execute`` filter
-    already hides soft-deleted (uninstalled) rows — a reinstall after uninstall
-    passes this check, and the partial unique index on
-    (organisation_id, collection_id) WHERE deleted_at IS NULL lets the new row
-    coexist with the retired one.
-    """
-    existing_stmt = select(CollectionInstall).where(
-        CollectionInstall.organisation_id == org_id,
-        CollectionInstall.collection_id == collection_row_id,
-    )
-    return (await session.execute(existing_stmt)).scalar_one_or_none()
-
-
 async def _find_live_install_for_slug(
     session: AsyncSession,
     org_id: uuid.UUID,
@@ -1959,11 +1969,15 @@ async def _find_live_install_for_slug(
     """Return the LIVE install of ANY version of this primitive's slug.
 
     ``CollectionInstall.collection_id`` references the per-version
-    ``library_primitives`` row, so :func:`_find_live_install` (keyed on that id)
+    ``library_primitives`` row, so keying the lookup on this version's row id
     cannot see an install of a DIFFERENT version of the same library item — a
     distinct row with its own id — which let a second version install as a new
     pipeline instead of answering the documented 422. The install lineage is
-    the ``(organisation, source, slug)`` tuple.
+    the ``(organisation, source, slug)`` tuple. No manual ``deleted_at IS NULL``
+    predicate is needed: ``CollectionInstall`` inherits ``SoftDeleteMixin``, so
+    the global ``do_orm_execute`` filter hides soft-deleted (uninstalled) rows;
+    the partial unique index on (organisation_id, collection_id) WHERE
+    deleted_at IS NULL lets a reinstall coexist with the retired row.
 
     The two sides of that lineage live under DIFFERENT RLS contexts for a
     built-in item: the install row belongs to the installing org, while the
@@ -2016,6 +2030,7 @@ async def _materialise_install(
     bundle: dict[str, Any],
     pipeline_name_override: str,
     tier_backend_mapping: TierBackendMapping | None = None,
+    owner_team_id: uuid.UUID | None = None,
 ) -> CollectionInstall:
     """Create the install provenance row and materialise the bundle.
 
@@ -2047,6 +2062,7 @@ async def _materialise_install(
         status="installed",
         registry_sourced=primitive.source == "registry",
         created_by=created_by,
+        owner_team_id=owner_team_id,
     )
     session.add(install)
     await session.flush()
@@ -2061,6 +2077,12 @@ async def _materialise_install(
             bundle=bundle,
             pipeline_name_override=pipeline_name_override,
             warnings=warnings,
+            # FAR-2883: the install's owner team is stamped onto the
+            # materialised pipeline/agents/schemas too. Without this the
+            # provenance row is team-owned while the entities it creates stay
+            # org-scoped — a content leak past the very boundary the install
+            # record declares.
+            owner_team_id=owner_team_id,
         )
     except Exception:
         logger.exception(
@@ -2145,12 +2167,25 @@ async def install_collection(
     collection_id: uuid.UUID,
     *,
     tier_backend_mapping: Mapping[str, str] | None = None,
-) -> CollectionInstall:
+    owner_team_id: uuid.UUID | None = None,
+    viewer_team_id: uuid.UUID | None = None,
+) -> CollectionInstallResult:
     """Install a published collection into the organisation.
 
     Resolves manifest pins to visible primitives, materialises entities via
     ``materialize_import``, stamps ``collection_install_id`` on all created
     entities, and creates the ``CollectionInstall`` provenance record.
+
+    Idempotent on (organisation, bundle, version): a repeat of the SAME version
+    returns ``CollectionInstallResult(install=<existing>, already_installed=True)``
+    with the SAME install id and creates nothing. A different installed version
+    raises ``CollectionInstallError`` pointing at the upgrade flow.
+
+    ``viewer_team_id`` is the caller's team boundary (FAR-2883). A collection
+    (or an existing install) owned by a team the caller cannot see is answered
+    as not-found, so a fresh install of another team's collection cannot
+    materialise org-scoped content and a repeat cannot leak the install id,
+    manifest or entities.
 
     ``tier_backend_mapping`` binds one of the organisation's model backends to
     each review tier of an entry that ships the risk-tiered review content (entry
@@ -2160,7 +2195,7 @@ async def install_collection(
     unknown tier or a blank backend id raises ``TierBackendMappingError``.
 
     Raises ``CollectionNotPublishedError`` if the collection is not published,
-    ``CollectionInstallError`` if it is already installed,
+    ``CollectionInstallError`` for a different installed version,
     ``PinResolutionError`` if a pin cannot be resolved, and propagates any
     ``materialize_import`` errors (which rollback all-or-nothing).
     """
@@ -2170,6 +2205,12 @@ async def install_collection(
     # per ADR 032 §4.
     collection = await _resolve_visible_primitive(session, org_id, collection_id)
     if collection is None:
+        raise CollectionInstallError(f"Collection {collection_id} not found")
+    # FAR-2883: the team boundary applies to the collection itself, not just to
+    # an existing install. A caller outside the collection's owner team must not
+    # materialise it (which would stamp its entities with another team's owner
+    # team) and must not be told the collection exists.
+    if not install_visible_to_viewer(collection.owner_team_id, viewer_team_id):
         raise CollectionInstallError(f"Collection {collection_id} not found")
     if collection.primitive_type != "library_collection":
         raise CollectionInstallError(f"Primitive {collection_id} is not a collection")
@@ -2210,9 +2251,25 @@ async def install_collection(
     # row already existed under a different id).
     collection_row_id = await _persist_collection_row(session, org_id, collection)
 
-    # 6. Refuse if the collection is already installed in this organisation.
-    if await _find_live_install(session, org_id, collection_row_id) is not None:
-        raise CollectionInstallError(f"Collection '{collection.name}' is already installed in this organisation")
+    # 6. Idempotency on (org, slug, version): a live install of this item's
+    # slug means a version is already installed, so return the existing
+    # provenance row in an explicit result object. A repeat is not an error and
+    # creates nothing; a different version directs to the upgrade.
+    #
+    # FAR-2883: keyed on the item's SLUG lineage, not this version's row id, so
+    # a live install of a DIFFERENT version is detected (a distinct
+    # library_primitives row) and the upgrade flow is offered instead of a
+    # second pipeline being materialised. The branch below is therefore
+    # reachable. The boundary is re-applied to the found install: an
+    # out-of-team caller's repeat must not receive another team's install id,
+    # manifest or entities, and answers exactly like a missing collection.
+    existing = await _find_live_install_for_slug(session, org_id, collection)
+    if existing is not None:
+        if not install_visible_to_viewer(existing.owner_team_id, viewer_team_id):
+            raise CollectionInstallError(f"Collection {collection_id} not found")
+        if existing.collection_version == collection.version:
+            return CollectionInstallResult(install=existing, already_installed=True)
+        raise CollectionInstallError(f"Collection '{collection.name}' version {existing.collection_version or 'unknown'} is already installed in this organisation; use the collection upgrade flow to install version {collection.version}")
 
     # 7. Resolve every declared connector binding to a real, ACTIVE instance in
     # THIS organisation before the write. A template's binding names a type, not
@@ -2221,8 +2278,11 @@ async def install_collection(
     # refuses the whole install, before any write.
     await materialise_connector_bindings(session, org_id, bundle["pipeline"]["graph_nodes_json"], item_name=collection.name)
 
-    # 8. Materialise.
-    return await _materialise_install(
+    # 8. Materialise. The owner team is stamped from an explicit assignment or,
+    # when omitted, from the SOURCE collection's owner team. Stamping here (not
+    # deriving on read) keeps a historical install unambiguous after the
+    # collection is re-scoped.
+    install = await _materialise_install(
         session,
         org_id=org_id,
         created_by=created_by,
@@ -2232,7 +2292,9 @@ async def install_collection(
         bundle=bundle,
         pipeline_name_override=f"Collection: {collection.name}",
         tier_backend_mapping=tier_mapping,
+        owner_team_id=owner_team_id if owner_team_id is not None else collection.owner_team_id,
     )
+    return CollectionInstallResult(install=install, already_installed=False)
 
 
 async def _resolve_install_primitive(session: AsyncSession, org_id: uuid.UUID, primitive_id: uuid.UUID) -> tuple[LibraryPrimitive, list[LibraryPrimitive]]:
@@ -2269,12 +2331,27 @@ async def _build_install_bundle(
     return await _build_bundle_from_legacy_workflow(session, org_id, primitive)
 
 
-async def _check_existing_install(session: AsyncSession, org_id: uuid.UUID, primitive: LibraryPrimitive) -> LibraryItemInstallResult | None:
-    """Return the idempotent result or raise for a different installed version."""
+async def _check_existing_install(
+    session: AsyncSession,
+    org_id: uuid.UUID,
+    primitive: LibraryPrimitive,
+    *,
+    viewer_team_id: uuid.UUID | None = None,
+) -> LibraryItemInstallResult | None:
+    """Return the idempotent result or raise for a different installed version.
+
+    ``viewer_team_id`` (FAR-2883) applies the shared team boundary to the found
+    install: a repeat call from a caller outside the install's owner team must
+    not receive its id, manifest or entities, and answers as not-found — exactly
+    like the batch primitive and the install-scoped REST routes.
+    """
     existing = await _find_live_install_for_slug(session, org_id, primitive)
     if existing is None:
         return None
+    if not install_visible_to_viewer(existing.owner_team_id, viewer_team_id):
+        raise CollectionInstallError(f"Library primitive {primitive.id} not found")
     if existing.collection_version == primitive.version:
+        # The outcome is the explicit result field, never an ORM instance marker.
         return LibraryItemInstallResult(install=existing, already_installed=True, primitive_type=primitive.primitive_type)
     raise CollectionInstallError(f"'{primitive.name}' version {existing.collection_version or 'unknown'} is already installed; use the collection upgrade flow to install version {primitive.version}")
 
@@ -2288,6 +2365,8 @@ async def install_library_item(
     pipeline_name: str | None = None,
     pipeline_description: str | None = None,
     tier_backend_mapping: Mapping[str, str] | None = None,
+    owner_team_id: uuid.UUID | None = None,
+    viewer_team_id: uuid.UUID | None = None,
 ) -> LibraryItemInstallResult:
     """Install one library primitive as a real, materialised pipeline (FAR-2838).
 
@@ -2321,6 +2400,11 @@ async def install_library_item(
     any write, then stored on the install record so entry edits never rewrite
     it. An entry that declares the mapping step and is installed without one is
     kept, and its readiness report names each unbound tier.
+
+    ``viewer_team_id`` is the caller's team boundary (FAR-2883): a primitive
+    owned by another team is answered as not-found on both the fresh and the
+    idempotent path, so neither materialises nor reveals content outside the
+    caller's team.
     """
     # Resolve the primitive with the shared resolver: org-scoped DB row first,
     # then the visible-everywhere built-in registry (ADR 032 §4). A collection
@@ -2328,6 +2412,13 @@ async def install_library_item(
     # pin is where its triggers/agents/schemas live), so they are resolved here
     # and reused below rather than twice.
     primitive, resolved_pins = await _resolve_install_primitive(session, org_id, primitive_id)
+
+    # FAR-2883: the fresh-install path applies the same team boundary the
+    # idempotent path and the batch primitive apply. A caller outside the
+    # primitive's owner team must not materialise it (the created entities would
+    # be stamped with another team's owner team) and answers as not-found.
+    if not install_visible_to_viewer(primitive.owner_team_id, viewer_team_id):
+        raise CollectionInstallError(f"Library primitive {primitive_id} not found")
 
     # Key the idempotency/different-version check on the item's slug lineage,
     # not just this version's row id: a distinct version of the same primitive
@@ -2337,7 +2428,7 @@ async def install_library_item(
     # resolving the item's content (which may no longer resolve), and creates
     # nothing. The lineage lookup reads the slug's rows directly, so it does
     # not depend on ``_persist_collection_row`` having run first.
-    already_installed = await _check_existing_install(session, org_id, primitive)
+    already_installed = await _check_existing_install(session, org_id, primitive, viewer_team_id=viewer_team_id)
     if already_installed is not None:
         return already_installed
 
@@ -2388,8 +2479,110 @@ async def install_library_item(
         bundle=bundle,
         pipeline_name_override=pipeline_name or primitive.name,
         tier_backend_mapping=tier_mapping,
+        owner_team_id=owner_team_id if owner_team_id is not None else primitive.owner_team_id,
     )
     return LibraryItemInstallResult(install=install, already_installed=False, primitive_type=primitive.primitive_type)
+
+
+def _pending_prerequisites(install: CollectionInstall) -> list[dict[str, Any]]:
+    """Pending connector work recorded on an install, for a per-item outcome."""
+    return [dict(entry) for entry in (install.connector_checklist or []) if isinstance(entry, dict) and entry.get("status") == "pending"]
+
+
+class _InstallHiddenFromViewerError(Exception):
+    """Internal control-flow: a per-item install is outside the viewer's team.
+
+    Raised INSIDE the per-bundle savepoint so a fresh install that lands under
+    another team is rolled back rather than merely withheld, while an
+    already-installed row (no writes to undo) is simply reported as failed. It
+    is caught in the batch loop and never escapes.
+    """
+
+
+async def install_collection_batch(
+    session: AsyncSession,
+    org_id: uuid.UUID,
+    created_by: uuid.UUID,
+    collection_ids: list[uuid.UUID],
+    *,
+    owner_team_id: uuid.UUID | None = None,
+    viewer_team_id: uuid.UUID | None = None,
+) -> list[CollectionInstallBatchItem]:
+    """Install N library bundles and report an independent outcome per bundle.
+
+    This is the server-side primitive the multi-install UI and a future MCP
+    tool share (FAR-2883). Each bundle is materialised through the ONE existing
+    installer (:func:`install_library_item`, itself the shared
+    ``materialize_import`` body), and each runs inside its own SAVEPOINT, so:
+
+    * entity materialisation stays atomic PER bundle — a failure rolls that
+      bundle back and leaves the rest of the batch installed;
+    * an already-installed bundle is reported as ``already_installed`` with its
+      existing install id instead of aborting the selection;
+    * a bundle that cannot be installed is reported as ``failed`` with its
+      reason, never an exception that discards the other results.
+
+    ``owner_team_id`` is the explicit team assignment for the whole batch; when
+    omitted each bundle falls back to its own collection's owner team.
+    ``viewer_team_id`` is the caller's team boundary, applied to EVERY per-item
+    outcome — a repeat AND a fresh install. A repeat owned by another team is
+    reported as ``failed`` rather than leaking its install id, and a fresh
+    install stamped with another team is rolled back inside its savepoint
+    rather than returned to the caller.
+
+    Outcomes are returned in request order. ``pending_prerequisites`` names the
+    connector work still outstanding for a successful install.
+    """
+    results: list[CollectionInstallBatchItem] = []
+    for collection_id in collection_ids:
+        try:
+            async with session.begin_nested():
+                result = await install_library_item(
+                    session,
+                    org_id,
+                    created_by,
+                    collection_id,
+                    owner_team_id=owner_team_id,
+                )
+                install = result.install
+                # FAR-2883: the boundary covers a FRESH install too, not only a
+                # repeat. A fresh install is stamped with the collection's owner
+                # team, so returning it to an outside caller leaks its
+                # id/manifest/entities. Raising here rolls a fresh install back;
+                # an already-installed row has no writes to undo.
+                if not install_visible_to_viewer(install.owner_team_id, viewer_team_id):
+                    raise _InstallHiddenFromViewerError
+        except ProgrammingError:
+            # A missing table / un-migrated schema is an environment fault, not
+            # a per-bundle outcome: surface it instead of reporting N identical
+            # "failed" items and letting the caller believe the bundles were bad.
+            raise
+        except _InstallHiddenFromViewerError:
+            results.append(
+                CollectionInstallBatchItem(
+                    collection_id=collection_id,
+                    outcome="failed",
+                    reason=f"Collection {collection_id} is installed under a team you cannot see",
+                )
+            )
+            continue
+        except Exception as exc:
+            # This is the ONE place a batch swallows an error: each bundle is
+            # independently atomic, and the alternative (abort the whole
+            # selection) is the defect this primitive exists to remove. The
+            # failure is returned with its reason and logged for the operator.
+            logger.exception("install_collection_batch: bundle %s failed", collection_id)
+            results.append(CollectionInstallBatchItem(collection_id=collection_id, outcome="failed", reason=str(exc)))
+            continue
+        results.append(
+            CollectionInstallBatchItem(
+                collection_id=collection_id,
+                outcome="already_installed" if result.already_installed else "installed",
+                install=install,
+                pending_prerequisites=_pending_prerequisites(install),
+            )
+        )
+    return results
 
 
 async def set_install_tier_backend_mapping(

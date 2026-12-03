@@ -707,16 +707,16 @@ def _mock_session(
     *,
     tuple_row: Any = None,
     pk_row: Any = None,
-    existing_install: Any = None,
 ) -> MagicMock:
     """Contract-correct session mock for the install_collection flow.
 
     ``get`` dispatches on the model class: the Organisation lookup in
     _persist_collection_row finds the sentinel, the LibraryPrimitive lookups
     (collection resolution + PK guard) find ``collection`` / ``pk_row``.
-    ``execute`` dispatches on the statement text: the collection_installs
-    existence check returns ``existing_install``, the library_primitives
-    tuple lookup in _persist_collection_row returns ``tuple_row``.
+    ``execute`` serves the library_primitives tuple lookup in
+    _persist_collection_row from ``tuple_row``. The slug-lineage existing-install
+    lookup returns no rows (a fresh install); a test that needs an existing
+    install patches ``_find_live_install_for_slug`` directly.
     """
     session = MagicMock(name="session")
     no_autoflush = MagicMock()
@@ -737,8 +737,7 @@ def _mock_session(
 
     async def _execute(stmt: Any, *args: Any, **kwargs: Any) -> Any:
         result = MagicMock()
-        is_install_check = "collection_install" in str(stmt)
-        result.scalar_one_or_none = MagicMock(return_value=existing_install if is_install_check else tuple_row)
+        result.scalar_one_or_none = MagicMock(return_value=tuple_row)
         return result
 
     session.execute = AsyncMock(side_effect=_execute)
@@ -795,15 +794,21 @@ class TestInstallCollectionPaths:
             await install_collection(session, _ORG_ID, _USER_ID, uuid.uuid4())
 
     async def test_already_installed(self) -> None:
+        # FAR-2883: a repeat of the SAME version is idempotent, not an error.
         existing = MagicMock()
+        existing.collection_version = "1.0"
         coll = _collection(manifest_pins=[{"slug": "my-schema", "version": "1.0"}])
-        session = _mock_session(collection=coll, existing_install=existing)
+        session = _mock_session(collection=coll)
         pin = _prim(uuid.uuid4(), primitive_type="schema", slug="my-schema", version="1.0")
         with (
             patch.object(install_mod, "_resolve_pin", new=AsyncMock(return_value=pin)),
-            pytest.raises(CollectionInstallError, match="already installed"),
+            # Idempotency is keyed on the slug lineage, so the lookup returns
+            # the live install of the same slug/version.
+            patch.object(install_mod, "_find_live_install_for_slug", new=AsyncMock(return_value=existing)),
         ):
-            await install_collection(session, _ORG_ID, _USER_ID, uuid.uuid4())
+            result = await install_collection(session, _ORG_ID, _USER_ID, uuid.uuid4())
+        assert result.already_installed is True
+        assert result.install is existing
 
     async def test_success_with_mixed_pins(self) -> None:
         schema_pid = uuid.uuid4()
@@ -816,7 +821,7 @@ class TestInstallCollectionPaths:
                 {"slug": "my-tpl", "version": "1.0"},
             ]
         )
-        session = _mock_session(collection=coll, existing_install=None)
+        session = _mock_session(collection=coll)
 
         async def _resolve(s: Any, org: Any, slug: str, version: str) -> LibraryPrimitive:
             if slug == "my-schema":
@@ -836,8 +841,10 @@ class TestInstallCollectionPaths:
             patch.object(install_mod, "_stamp_install_id", new=AsyncMock(return_value=[])),
             patch.object(install_mod, "_record_entities", new=MagicMock()),
         ):
-            install = await install_collection(session, _ORG_ID, _USER_ID, uuid.uuid4())
+            result = await install_collection(session, _ORG_ID, _USER_ID, uuid.uuid4())
 
+        assert result.already_installed is False
+        install = result.install
         assert install.status == "installed"
         assert install.organisation_id == _ORG_ID
         assert install.collection_id == coll.id
@@ -870,7 +877,7 @@ async def _install_workflow_collection(pin: LibraryPrimitive) -> Any:
     so the assertion below observes what an operator would actually get back.
     """
     coll = _collection(manifest_pins=[{"slug": pin.slug, "version": pin.version}])
-    session = _mock_session(collection=coll, existing_install=None)
+    session = _mock_session(collection=coll)
     session.begin_nested = MagicMock(return_value=_AsyncNoopContext())
 
     with (
@@ -884,7 +891,7 @@ async def _install_workflow_collection(pin: LibraryPrimitive) -> Any:
         patch.object(wix, "create_pipeline", new=AsyncMock(return_value=SimpleNamespace(id=uuid.uuid4()))),
         patch.object(wix, "create_library_primitive", new=AsyncMock(return_value=SimpleNamespace(id=uuid.uuid4()))),
     ):
-        return await install_collection(session, _ORG_ID, _USER_ID, uuid.uuid4())
+        return (await install_collection(session, _ORG_ID, _USER_ID, uuid.uuid4())).install
 
 
 class TestInstallCollectionRedactionWarning:
@@ -997,7 +1004,7 @@ async def _install_live_field_template(pin: LibraryPrimitive, *, connector_insta
     """
     instance_id = connector_instance_id or uuid.uuid4()
     coll = _collection(manifest_pins=[{"slug": pin.slug, "version": pin.version}])
-    session = _mock_session(collection=coll, existing_install=None)
+    session = _mock_session(collection=coll)
     session.begin_nested = MagicMock(return_value=_AsyncNoopContext())
     created = MagicMock()
     created.id = uuid.uuid4()
@@ -1020,7 +1027,7 @@ async def _install_live_field_template(pin: LibraryPrimitive, *, connector_insta
         patch.object(wix, "create_pipeline", new=AsyncMock(return_value=created)),
         patch.object(wix, "create_library_primitive", new=AsyncMock(return_value=SimpleNamespace(id=uuid.uuid4()))),
     ):
-        install = await install_collection(session, _ORG_ID, _USER_ID, uuid.uuid4())
+        install = (await install_collection(session, _ORG_ID, _USER_ID, uuid.uuid4())).install
 
     edges = [call.args[0] for call in session.add.call_args_list if call.args and isinstance(call.args[0], PipelineEdge)]
     return created, edges, install, instance_id
@@ -1177,7 +1184,7 @@ class TestTemplateGraphFieldPreservation:
     async def test_unresolvable_connector_type_refuses_the_install(self) -> None:
         """No ACTIVE local instance of the type refuses the install, loudly."""
         coll = _collection(manifest_pins=[{"slug": "live-fields", "version": "1.0"}])
-        session = _mock_session(collection=coll, existing_install=None)
+        session = _mock_session(collection=coll)
         with (
             patch.object(install_mod, "_resolve_pin", new=AsyncMock(return_value=_live_field_template())),
             patch.object(

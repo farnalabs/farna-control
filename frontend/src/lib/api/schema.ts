@@ -6677,6 +6677,33 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/libraries/collections/batch-install": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Install Collection Batch Endpoint
+         * @description Install several library bundles independently and report one outcome each (FAR-2883).
+         *
+         *     The production caller of :func:`install_collection_batch` (the same
+         *     primitive the UI and MCP will share). Each bundle runs in its own savepoint,
+         *     so an already-installed or failing bundle never aborts the others. The
+         *     response carries one item per requested collection in request order:
+         *     ``installed``, ``already_installed`` (with the existing install id) or
+         *     ``failed`` with a reason, plus pending connector prerequisites.
+         */
+        post: operations["install_collection_batch_endpoint_api_v1_libraries_collections_batch_install_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/libraries/{primitive_id}/onboarding-pipeline": {
         parameters: {
             query?: never;
@@ -13566,6 +13593,52 @@ export interface components {
             /** Entities */
             entities?: components["schemas"]["CollectionUpdateEntity"][];
         };
+        /**
+         * CollectionInstallBatchItemResponse
+         * @description One bundle's independent outcome from a batch install (FAR-2883).
+         */
+        CollectionInstallBatchItemResponse: {
+            /**
+             * Collection Id
+             * Format: uuid
+             */
+            collection_id: string;
+            /**
+             * Outcome
+             * @enum {string}
+             */
+            outcome: "installed" | "already_installed" | "failed";
+            /** Install Id */
+            install_id?: string | null;
+            /** Owner Team Id */
+            owner_team_id?: string | null;
+            /** Reason */
+            reason?: string | null;
+            /** Pending Prerequisites */
+            pending_prerequisites?: {
+                [key: string]: unknown;
+            }[];
+        };
+        /**
+         * CollectionInstallBatchRequest
+         * @description Independent collection installs in one call (FAR-2883).
+         *
+         *     ``collection_ids`` are library primitive ids (collections, templates or
+         *     legacy workflows); each is installed independently and reports its own
+         *     outcome. ``owner_team_id``, when supplied, assigns the whole batch to that
+         *     team through the same create-path team gate every team-owned resource uses.
+         */
+        CollectionInstallBatchRequest: {
+            /** Collection Ids */
+            collection_ids: string[];
+            /** Owner Team Id */
+            owner_team_id?: string | null;
+        };
+        /** CollectionInstallBatchResponse */
+        CollectionInstallBatchResponse: {
+            /** Items */
+            items: components["schemas"]["CollectionInstallBatchItemResponse"][];
+        };
         /** CollectionInstallListResponse */
         CollectionInstallListResponse: {
             /** Items */
@@ -13614,6 +13687,13 @@ export interface components {
             organisation_id: string;
             /** Status */
             status: string;
+            /**
+             * Already Installed
+             * @default false
+             */
+            already_installed: boolean;
+            /** Owner Team Id */
+            owner_team_id?: string | null;
             /**
              * Registry Sourced
              * @default false
@@ -39260,6 +39340,41 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["CollectionInstallResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProblemDetail"];
+                };
+            };
+        };
+    };
+    install_collection_batch_endpoint_api_v1_libraries_collections_batch_install_post: {
+        parameters: {
+            query?: {
+                _fresh?: boolean;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CollectionInstallBatchRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CollectionInstallBatchResponse"];
                 };
             };
             /** @description Validation Error */
