@@ -28,7 +28,15 @@ The wire shape is the repository's RFC 9457 problem object with the route's
 machine-readable ``error`` code carried in ``code`` (see
 ``farna.api.models.problem``), so a client can branch on the code instead of
 the English detail. One implementation serves every list route: do not add a
-second per-route ``except ValueError`` mapping or a per-route ``le=`` bound.
+second per-route ``except ValueError`` mapping, and do not add a per-route
+bounds check for ``page`` - route a page bound through :func:`validate_page`.
+
+``offset`` pagination is the boundary declaration, not another validator. Because
+a caller-controlled ``offset`` is bound straight into the SQL ``OFFSET``, every
+list route that accepts one bounds it at the request boundary with
+``Query(ge=0, le=MAX_PAGE)`` - the same int64-safe ceiling - so an above-int64
+value is a typed 422 before any query runs instead of reaching the database and
+surfacing as a 503.
 """
 
 from fastapi import HTTPException, status

@@ -16,10 +16,10 @@ unavailable" - an outage-shaped reply to a request that can never succeed.
 The fix bounds ``offset`` at the request boundary (``le=MAX_PAGE``, the ceiling
 the FAR-2860 pagination guard already uses) on every error-list route, and the
 same boundary is extended to the other list surfaces the next fuzz leg reached:
-the error-notification-rule list, admin global search and the analytics export.
-An out-of-range value is now a typed 422 produced before the endpoint runs, so
-the database is never reached. These tests pin the fuzz's exact value on every
-route and assert the DB layer is not called.
+the error-notification-rule list, admin global search, the analytics export and
+the admin run-retention candidate list. An out-of-range value is now a typed 422
+produced before the endpoint runs, so the database is never reached. These tests
+pin the fuzz's exact value on every route and assert the DB layer is not called.
 """
 
 from __future__ import annotations
@@ -37,6 +37,7 @@ from sqlalchemy.exc import DBAPIError
 from farna.api.dependencies import get_db_session, get_plan_context
 from farna.api.pagination_params import MAX_PAGE
 from farna.api.routes.admin import router as admin_router
+from farna.api.routes.admin_run_retention import router as run_retention_router
 from farna.api.routes.analytics import router as analytics_router
 from farna.api.routes.error_notification_rules import router as rules_router
 from farna.api.routes.errors import router as errors_router
@@ -218,10 +219,12 @@ def test_instance_error_events_huge_offset_is_422(system_client: TestClient) -> 
 
 # ── the sweep: every remaining caller-controlled ``offset`` in a list route ──
 #
-# The same unbounded-offset shape reached three more list surfaces. These tests
+# The same unbounded-offset shape reached four more list surfaces. These tests
 # pin the boundary on each: an offset above int64 is refused as a typed 422
 # before the route body (and therefore before any SQL OFFSET bind), and the
-# inclusive MAX_PAGE value is still accepted.
+# inclusive MAX_PAGE value is still accepted. This closes the sweep - every
+# caller-controlled ``offset`` bound into a SQL ``OFFSET`` is now declared with
+# ``Query(ge=0, le=MAX_PAGE)``.
 
 _TENANT_PRINCIPAL = TenantPrincipal(
     username="far-3009",
@@ -367,3 +370,74 @@ def test_analytics_export_offset_at_the_bound_is_accepted() -> None:
 
     assert resp.status_code == 200, resp.text
     assert export_facts.await_count == 1
+
+
+def _make_run_retention_app(session: Any) -> FastAPI:
+    """An app carrying only the admin run-retention router.
+
+    ``GET /admin/run-retention/candidates`` is the last list route that bound a
+    caller-controlled ``offset`` into SQL ``OFFSET``; it sits behind the
+    ``audit_evidence`` entitlement plus an org/system admin role, so both are
+    satisfied here (the entitlement by the permissive plan stub).
+    """
+    app = FastAPI()
+    app.include_router(run_retention_router)
+
+    async def _override_tenant() -> TenantPrincipal:
+        return _TENANT_PRINCIPAL
+
+    async def _override_db() -> Any:
+        return session
+
+    app.dependency_overrides[get_current_tenant_user] = _override_tenant
+    app.dependency_overrides[get_db_session] = _override_db
+    app.dependency_overrides[get_plan_context] = lambda: all_features()
+    return app
+
+
+def test_run_retention_candidates_huge_offset_is_422() -> None:
+    """``GET /admin/run-retention/candidates`` refuses an int64-overflowing offset.
+
+    The candidates handler binds ``offset`` into the SQL ``OFFSET`` under a
+    route-local ``except SQLAlchemyError`` arm, so without the boundary an
+    above-int64 value reaches the database and surfaces as a 503; with it,
+    FastAPI answers 422 before the route body (and ``list_retention_candidates``)
+    runs.
+    """
+    session = _permissive_session()
+    list_candidates = AsyncMock(side_effect=_int64_overflow_error())
+    set_rls = AsyncMock()
+    with (
+        TestClient(_make_run_retention_app(session)) as client,
+        patch("farna.api.routes.admin_run_retention.set_rls_org", set_rls),
+        patch("farna.api.routes.admin_run_retention.list_retention_candidates", list_candidates),
+    ):
+        resp = client.get(f"/api/v1/admin/run-retention/candidates?offset={_FUZZ_HUGE_OFFSET}")
+
+    assert resp.status_code == 422, resp.text
+    assert "offset" in resp.text
+    assert list_candidates.await_count == 0, "an out-of-range offset must be refused before any query runs"
+    assert set_rls.await_count == 0, "the route body must not run for an out-of-range offset"
+
+
+def test_run_retention_candidates_offset_at_the_bound_is_accepted() -> None:
+    """The candidate list still accepts the inclusive MAX_PAGE bound."""
+    session = _permissive_session()
+    list_candidates = AsyncMock(
+        return_value={
+            "runs": [],
+            "total_count": 0,
+            "total_estimated_bytes": 0,
+            "terminal_total": 0,
+            "terminal_estimated_bytes": 0,
+        }
+    )
+    with (
+        TestClient(_make_run_retention_app(session)) as client,
+        patch("farna.api.routes.admin_run_retention.set_rls_org", AsyncMock()),
+        patch("farna.api.routes.admin_run_retention.list_retention_candidates", list_candidates),
+    ):
+        resp = client.get(f"/api/v1/admin/run-retention/candidates?offset={MAX_PAGE}")
+
+    assert resp.status_code == 200, resp.text
+    assert list_candidates.await_count == 1

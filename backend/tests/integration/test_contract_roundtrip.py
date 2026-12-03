@@ -586,6 +586,15 @@ CONTRACT_SAMPLED_ROUTES: tuple[dict[str, str], ...] = (
         "method": "get",
         "operation_id": "list_error_events_api_v1_errors__error_id__events_get",
     },
+    # FAR-3009 bounded the last caller-controlled ``offset`` on
+    # ``GET /admin/run-retention/candidates``; the handler change demands a case.
+    # A live call needs seeded run rows, so pin the success wire shape against
+    # the named response model deterministically.
+    {
+        "path": "/api/v1/admin/run-retention/candidates",
+        "method": "get",
+        "operation_id": "candidates_api_v1_admin_run_retention_candidates_get",
+    },
 )
 
 #: REFUSAL samples: routes that carry NO success JSON body - they always refuse
@@ -1400,6 +1409,23 @@ SAMPLE_PAYLOADS: dict[str, Any] = {
         "total": 1,
         "limit": 20,
         "offset": 0,
+    },
+    "/api/v1/admin/run-retention/candidates": {
+        "runs": [
+            {
+                "id": "00000000-0000-0000-0000-0000000000e8",
+                "created_at": "2026-01-02T03:04:05Z",
+                "status": "complete",
+                "pipeline_id": "00000000-0000-0000-0000-0000000000e9",
+                "thread_id": "contract-roundtrip-thread",
+                "estimated_bytes": 1024,
+            }
+        ],
+        "total_count": 1,
+        "total_estimated_bytes": 1024,
+        "terminal_total": 1,
+        "terminal_estimated_bytes": 1024,
+        "estimate_degraded": False,
     },
 }
 
