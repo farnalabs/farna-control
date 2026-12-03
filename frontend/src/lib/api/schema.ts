@@ -29903,14 +29903,12 @@ export interface operations {
                     "application/json": components["schemas"]["ActivityReportResponse"];
                 };
             };
-            /** @description Validation Error */
+            /** @description Invalid report parameters */
             422: {
                 headers: {
                     [name: string]: unknown;
                 };
-                content: {
-                    "application/json": components["schemas"]["ProblemDetail"];
-                };
+                content?: never;
             };
         };
     };
@@ -29938,14 +29936,12 @@ export interface operations {
                     "application/json": components["schemas"]["ActivityReportScheduleResponse"];
                 };
             };
-            /** @description Validation Error */
+            /** @description Invalid schedule parameters */
             422: {
                 headers: {
                     [name: string]: unknown;
                 };
-                content: {
-                    "application/json": components["schemas"]["ProblemDetail"];
-                };
+                content?: never;
             };
         };
     };

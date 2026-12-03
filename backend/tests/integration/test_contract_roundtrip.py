@@ -52,10 +52,13 @@ FAR-2703.
 from __future__ import annotations
 
 import ast
+import hashlib
+import hmac
 import json
 import os
 import re
 import subprocess
+import time
 import uuid
 from collections.abc import Generator
 from dataclasses import dataclass
@@ -131,6 +134,10 @@ _SIMPLEST_WORKFLOW_ID = "00000000-0000-0000-0000-000000000071"
 #: source run by the ``rerun_source_run`` fixture; its request body is empty by
 #: design (the rerun copies the source payload server-side).
 _RERUN_ROUTE_PATH = "/api/v1/runs/{run_id}/rerun"
+
+#: The HMAC secret the live webhook sample stores on its trigger (plaintext
+#: legacy value, accepted by the shared resolver's dated shim) and signs with.
+_WEBHOOK_HMAC_SECRET = "contract-hmac-secret"
 
 #: A single flat ``manual`` node (no agent_id) - enough for
 #: ``create_snapshot_from_live_graph`` and the input validation on rerun.
@@ -285,6 +292,22 @@ SAMPLED_ROUTES: tuple[dict[str, Any], ...] = (
         "method": "post",
         "operation_id": "re_fire_batch_api_v1_variant_batches__batch_id__re_fire_post",
         "seed": "variant_batch",
+        "no_request_body": True,
+    },
+    {
+        # FAR-2934 changed ``receive_webhook`` (push_mode validation + audit).
+        # The route declares no requestBody (it parses ``Request`` manually) and
+        # an inline 202 response, so this live case seeds a real webhook trigger
+        # and posts a signed delivery, then checks the live body against both
+        # contracts. ``no_request_body`` keeps the generic write-body guard out;
+        # ``sign_webhook`` makes the call send the HMAC headers and raw bytes.
+        "path": "/api/v1/triggers/{trigger_id}/webhook",
+        "method": "post",
+        "operation_id": "receive_webhook_api_v1_triggers__trigger_id__webhook_post",
+        "request_json": {"event": "contract-roundtrip", "push_mode": "same_branch"},
+        "expected_status": 202,
+        "seed": "webhook_trigger",
+        "sign_webhook": True,
         "no_request_body": True,
     },
     {
@@ -772,6 +795,12 @@ SAMPLE_PAYLOADS: dict[str, Any] = {
         "event_id": "00000000-0000-0000-0000-000000000010",
         "run_id": None,
         "status": "test_event_created",
+    },
+    # FAR-2934: the webhook ack is an inline free-form object; the live body is
+    # ``{"run_id": <uuid>, "status": "accepted"}``.
+    "/api/v1/triggers/{trigger_id}/webhook": {
+        "run_id": "00000000-0000-0000-0000-000000000010",
+        "status": "accepted",
     },
     "/api/v1/libraries/{primitive_id}/create-pipeline": {
         "id": "00000000-0000-0000-0000-000000000010",
@@ -2619,6 +2648,53 @@ async def _seed_tier_backend_mapping_install(
     return url.replace("{primitive_id}", str(collection_id)).replace("{install_id}", str(install_id))
 
 
+async def _seed_webhook_trigger(
+    url: str,
+    db_engine: Any,
+    org_id: uuid.UUID,
+    account_id: uuid.UUID,
+) -> str:
+    """Seed a runnable pipeline + an HMAC-protected webhook trigger.
+
+    The pipeline carries the minimal manual node ``create_snapshot_from_live_graph``
+    needs; the trigger stores the sample's HMAC secret so the signed delivery
+    authenticates. Returns the sample URL with ``{trigger_id}`` filled in.
+    """
+    pipeline_id = uuid.uuid4()
+    trigger_id = uuid.uuid4()
+    async with db_engine.connect() as conn, conn.begin():
+        await conn.execute(
+            text(
+                "INSERT INTO pipelines (id, organisation_id, name, account_id, "
+                "max_concurrent_runs, lock_wait_timeout_seconds, node_timeout_seconds, "
+                "run_context_defaults, graph_nodes_json, default_autonomy_level, visibility) "
+                "VALUES (:id, :oid, :name, :uid, 50, 120, 300, "
+                "'{}'::json, (:graph)::json, 'manual_approval', 'org')",
+            ),
+            {
+                "id": str(pipeline_id),
+                "oid": str(org_id),
+                "name": f"contract-webhook-{pipeline_id.hex[:8]}",
+                "uid": str(account_id),
+                "graph": json.dumps(_MINIMAL_GRAPH_NODES),
+            },
+        )
+        await conn.execute(
+            text(
+                "INSERT INTO triggers (id, organisation_id, pipeline_id, name, trigger_type, active, max_concurrent_runs, config_json, account_id, run_kind) VALUES (:id, :oid, :pid, :name, 'webhook', true, 1, (:config)::jsonb, :uid, 'run')",
+            ),
+            {
+                "id": str(trigger_id),
+                "oid": str(org_id),
+                "pid": str(pipeline_id),
+                "name": f"contract-webhook-{trigger_id.hex[:8]}",
+                "config": json.dumps({"hmac_secret": _WEBHOOK_HMAC_SECRET}),
+                "uid": str(account_id),
+            },
+        )
+    return url.replace("{trigger_id}", str(trigger_id))
+
+
 async def _seed_run_start(
     seed: str,
     url: str,
@@ -2734,9 +2810,29 @@ async def test_live_response_matches_openapi_and_generated_type(
         # PARTIAL (light bound only), so the response's readiness verdict must
         # flip to runnable only because this PATCH completed it.
         url = await _seed_tier_backend_mapping_install(url, db_engine, org_id, account_id)
+    elif sample.get("seed") == "webhook_trigger":
+        url = await _seed_webhook_trigger(url, db_engine, org_id, account_id)
     elif "seed" in sample:
         url = await _seed_run_start(sample["seed"], url, integration_client, db_engine, org_id, account_id, headers)
-    if sample["method"] == "get":
+    if sample.get("sign_webhook"):
+        # The delivery must be HMAC-signed over the exact raw bytes. Background
+        # dispatch is stubbed so no Redis/SAQ is needed.
+        raw_body = json.dumps(sample["request_json"]).encode()
+        timestamp = str(int(time.time()))
+        signature = "sha256=" + hmac.new(_WEBHOOK_HMAC_SECRET.encode(), f"{timestamp}.".encode() + raw_body, hashlib.sha256).hexdigest()
+        with patch("farna.api.routes.webhooks.dispatch_run", new=AsyncMock(return_value=("enqueued", "contract-job"))):
+            response = await integration_client.request(
+                sample["method"].upper(),
+                url,
+                content=raw_body,
+                headers={
+                    **headers,
+                    "Content-Type": "application/json",
+                    "X-Farna-Control-Timestamp": timestamp,
+                    "X-Farna-Control-Webhook-Secret": signature,
+                },
+            )
+    elif sample["method"] == "get":
         response = await integration_client.get(url, headers=headers, params=sample.get("params"))
     else:
         # A sample that declares no request body (``no_request_body``) or carries
@@ -2755,9 +2851,16 @@ async def test_live_response_matches_openapi_and_generated_type(
     text = _frontend_schema_text()
     type_name = _ts_operation_response_type(text, sample["operation_id"])
     assert type_name is not None, f"{sample['operation_id']} has no generated frontend type"
-    props = _ts_interface_props(text, type_name)
-    assert props, f"{type_name} has no top-level properties in the generated frontend type"
-    frontend_problems = frontend_wire_mismatches(text, f'components["schemas"]["{type_name}"]', body)
+    if type_name == INLINE_RESPONSE_TYPE:
+        # A free-form (``dict[str, Any]``) response has no named generated model;
+        # the inline expression is still checked, so the route's wire shape is
+        # validated rather than skipped.
+        frontend_expr = _ts_inline_response_expression(text, sample["operation_id"])
+    else:
+        props = _ts_interface_props(text, type_name)
+        assert props, f"{type_name} has no top-level properties in the generated frontend type"
+        frontend_expr = f'components["schemas"]["{type_name}"]'
+    frontend_problems = frontend_wire_mismatches(text, frontend_expr, body)
     assert not frontend_problems, f"live body disagrees with generated frontend type {type_name}:\n  " + "\n  ".join(frontend_problems)
 
     if sample.get("seed") == "tier_backend_mapping":
