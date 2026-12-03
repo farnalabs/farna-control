@@ -4130,14 +4130,33 @@ def set_conformance_ctx(
     pipeline_id: Any,
     claimed_guardrails: list[Any] | None = None,
     claims_load_failed: bool = False,
+    run_id: Any = None,
 ) -> None:
     """Set the run-scoped conformance context (executor calls before streaming).
 
     *claimed_guardrails* is the hoisted per-run list of claimed guardrail DTOs
     (computed once by the executor); ``claims_load_failed`` marks a run-start
     load failure so the node gate fails CLOSED rather than skipping claims.
+
+    *run_id* is appended for the continuous-improvement node wrappers (FAR-2939),
+    which record findings and coverage against the run. It is optional and last
+    so every existing positional caller is unchanged; a wrapper that needs it
+    treats its absence as "not in a run" and logs rather than guessing.
     """
-    _conformance_ctx_cv.set((session_factory, org_id, environment_profile_id, pipeline_id, claimed_guardrails, claims_load_failed))
+    _conformance_ctx_cv.set((session_factory, org_id, environment_profile_id, pipeline_id, claimed_guardrails, claims_load_failed, run_id))
+
+
+def get_run_id_from_conformance_ctx() -> Any:
+    """Return the run id from the conformance context, or ``None`` when absent.
+
+    Older contexts (and unit tests that build a six-element tuple) have no
+    run id; the continuous-improvement wrappers then skip persistence with a
+    log rather than fabricating one.
+    """
+    ctx = _conformance_ctx_cv.get()
+    if ctx is None or len(ctx) < 7:
+        return None
+    return ctx[6]
 
 
 def get_conformance_ctx() -> tuple[Any, ...] | None:

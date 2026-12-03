@@ -1007,13 +1007,18 @@ def _make_node_fn(
         # (injected at compile time in build_graph_from_json). The gate path is
         # identical to the legacy edge-level HITL gate.
         if node_def.get("agent_id"):
-            return make_node_fn(
+            return _maybe_wrap_continuous_improvement(
+                make_node_fn(
+                    node_def,
+                    role=role,
+                    timeout=timeout,
+                    max_input_length=max_input_length,
+                    token_budget=token_budget,
+                    dag_ancestor_ids=dag_ancestor_ids,
+                ),
                 node_def,
                 role=role,
-                timeout=timeout,
-                max_input_length=max_input_length,
-                token_budget=token_budget,
-                dag_ancestor_ids=dag_ancestor_ids,
+                session_factory=session_factory,
             )
         if connector_binding:
             return make_connector_fn(node_def, timeout=timeout, session_factory=session_factory)
@@ -1025,14 +1030,42 @@ def _make_node_fn(
         return make_manual_node_fn(node_def, timeout=timeout)
     # agent nodes (with or without a frozen agent_id) and connector nodes
     # without a binding default to the general agent node factory.
-    return make_node_fn(
+    return _maybe_wrap_continuous_improvement(
+        make_node_fn(
+            node_def,
+            role=role,
+            timeout=timeout,
+            max_input_length=max_input_length,
+            token_budget=token_budget,
+            dag_ancestor_ids=dag_ancestor_ids,
+        ),
         node_def,
         role=role,
-        timeout=timeout,
-        max_input_length=max_input_length,
-        token_budget=token_budget,
-        dag_ancestor_ids=dag_ancestor_ids,
+        session_factory=session_factory,
     )
+
+
+def _maybe_wrap_continuous_improvement(
+    node_fn: Any,
+    node_def: dict[str, Any],
+    *,
+    role: str | None,
+    session_factory: Callable[..., Any] | None,
+) -> Any:
+    """Wrap a continuous-improvement agent node with its record step (FAR-2939).
+
+    Only the two catalogue pipelines' agent nodes carry these roles, so every
+    other graph is unaffected. The import is lazy to keep the engine's import
+    graph unchanged for the common path.
+    """
+    from farna.core.pipeline_engine.continuous_improvement_nodes import (
+        is_continuous_improvement_role,
+        wrap_continuous_improvement_node,
+    )
+
+    if role is None or not is_continuous_improvement_role(role):
+        return node_fn
+    return wrap_continuous_improvement_node(node_fn, node_def, role=role, session_factory=session_factory)
 
 
 def make_scatter_node_fn(
