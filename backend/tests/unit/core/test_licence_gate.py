@@ -278,6 +278,44 @@ class TestScanner:
         assert len(dependencies) == 1
         assert dependencies[0].licence == "MIT"
 
+    def test_nested_lockfile_copy_with_a_different_licence_is_not_dropped(self) -> None:
+        # A tree can lock the same package at two locations with different
+        # licences (for example a nested copy that could not be deduped).
+        # Merging by name alone kept the MIT row and silently dropped the
+        # forbidden AGPL copy, so the gate passed a tree containing AGPL.
+        text = '{"lockfileVersion": 3, "packages": {"node_modules/foo": {"version": "1.0.0", "license": "MIT"}, "node_modules/z/node_modules/foo": {"version": "2.0.0", "license": "AGPL-3.0"}}}'
+
+        dependencies = collect_dependencies({"package-lock.json": text})
+
+        rows = {(dependency.name, dependency.version, dependency.licence) for dependency in dependencies}
+        assert ("foo", "1.0.0", "MIT") in rows
+        assert ("foo", "2.0.0", "AGPL-3.0") in rows
+
+    def test_merge_keeps_one_row_when_no_licence_metadata_is_present(self) -> None:
+        # Two manifests describe the same package but neither carries a
+        # licence, so the name collapses to a single fail-closed (unknown) row.
+        manifests = {
+            "package.json": '{"dependencies": {"left-pad": "^1.0.0"}}',
+            "requirements.txt": "left-pad==1.3.0\n",
+        }
+
+        dependencies = collect_dependencies(manifests)
+
+        rows = [dependency for dependency in dependencies if dependency.name == "left-pad"]
+        assert len(rows) == 1
+        assert not rows[0].licence
+
+    def test_duplicate_same_licence_rows_collapse_to_one(self) -> None:
+        # Two lock locations for one package with the SAME licence are one
+        # obligation, so they collapse; only distinct licences stay separate.
+        text = '{"lockfileVersion": 3, "packages": {"node_modules/foo": {"version": "1.0.0", "license": "MIT"}, "node_modules/z/node_modules/foo": {"version": "2.0.0", "license": "MIT"}}}'
+
+        dependencies = collect_dependencies({"package-lock.json": text})
+
+        rows = [dependency for dependency in dependencies if dependency.name == "foo"]
+        assert len(rows) == 1
+        assert rows[0].licence == "MIT"
+
     def test_explicit_inventory_wins_over_lockfile_metadata(self) -> None:
         manifests = {
             "package.json": '{"dependencies": {"left-pad": "^1.0.0"}}',

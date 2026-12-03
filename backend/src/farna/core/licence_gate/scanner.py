@@ -379,25 +379,40 @@ def collect_dependencies(
     if licence_inventory:
         explicit.update({_normalise_name(key): value.strip() for key, value in licence_inventory.items()})
 
-    # Collapse to one row per package NAME. A manifest and its lockfile describe
-    # the same package, and a licence gate judges the package's obligation, not
-    # how many files mention it. Manifest text is scanned in sorted filename
-    # order and ``package-lock.json`` sorts before ``package.json``, so the
-    # lockfile's resolved version/licence wins when both rows carry metadata.
-    merged: dict[str, Dependency] = {}
+    # Collapse rows per package NAME, but never discard a distinct licence for a
+    # package. A manifest and its lockfile describe the same package, so one
+    # name plus one licence is one row, and a lockfile licence fills in a
+    # manifest row that carries none. A package locked at two locations with
+    # different licences (for example ``node_modules/foo`` MIT and a nested
+    # ``node_modules/z/node_modules/foo`` AGPL-3.0) is NOT one package: merging
+    # by name alone would silently keep the MIT row and let a forbidden AGPL
+    # copy through the gate. Group by name and retain one representative per
+    # distinct non-empty licence so the most restrictive obligation survives.
+    # Manifest text is scanned in sorted filename order so lockfile metadata is
+    # preferred over a bare manifest spec.
+    by_name: dict[str, list[Dependency]] = {}
     for dependency in parsed:
-        licence = explicit.get(dependency.name, dependency.licence)
         resolved = Dependency(
             name=dependency.name,
             version=dependency.version,
-            licence=licence,
+            licence=explicit.get(dependency.name, dependency.licence),
             manifest=dependency.manifest,
         )
-        existing = merged.get(resolved.name)
-        if existing is None or (not existing.licence and resolved.licence):
-            merged[resolved.name] = resolved
+        by_name.setdefault(resolved.name, []).append(resolved)
 
-    return tuple(sorted(merged.values(), key=lambda dep: (dep.name, dep.version, dep.licence, dep.manifest)))
+    merged: list[Dependency] = []
+    for rows in by_name.values():
+        licences = [row for row in rows if row.licence]
+        if not licences:
+            merged.append(rows[0])
+            continue
+        seen: set[str] = set()
+        for row in licences:
+            if row.licence not in seen:
+                seen.add(row.licence)
+                merged.append(row)
+
+    return tuple(sorted(merged, key=lambda dep: (dep.name, dep.version, dep.licence, dep.manifest)))
 
 
 def manifest_fingerprint(dependencies: Iterable[Dependency]) -> str:

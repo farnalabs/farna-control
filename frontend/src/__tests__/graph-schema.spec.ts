@@ -123,6 +123,26 @@ describe('canonical pipeline graph schema', () => {
     expect(parsed.edges).toHaveLength(1)
   })
 
+  it('accepts the seeded licence_gate node and its run-input key overrides', () => {
+    // The installed licence-gate pipeline seeds this exact node shape (FAR-2935).
+    // validateCanonicalGraph runs on arrange/save, so a missing node_type or
+    // field entry makes the installed gate unsaveable.
+    const licenceGateNode = {
+      id: NODE_ID,
+      node_type: 'licence_gate',
+      label: 'Licence gate',
+      position: { x: 50, y: 100 },
+      manifest_input_key: 'dependency_manifests',
+      licence_inventory_input_key: 'licence_inventory',
+    }
+
+    const parsed = validateCanonicalGraph({ nodes: [licenceGateNode], edges: [] })
+
+    expect(parsed.nodes[0].node_type).toBe('licence_gate')
+    expect(parsed.nodes[0].manifest_input_key).toBe('dependency_manifests')
+    expect(parsed.nodes[0].licence_inventory_input_key).toBe('licence_inventory')
+  })
+
   it('labels a node with a non-string id by its index instead of stringifying it', () => {
     const result = safeValidateCanonicalGraph({
       nodes: [{ id: 42, position: { x: 0, y: 0 }, rawNodes: [] }],
