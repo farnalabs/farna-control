@@ -17,7 +17,7 @@ const NODE_FIELDS = new Set([
   'delivery_sentinel', 'single_pr_per_run', 'env_vars', 'context_files', 'timeout_seconds',
   'output_schema_json', 'schema_profile', 'description', 'stall_timeout_seconds', 'enable_heartbeat',
   'watch_log_path', 'stdout_percentage_delta', 'watch_globs', 'router_config', 'hitl_config', 'policy_gate',
-  // FAR-2935: deterministic licence/dependency gate run-input keys.
+  // FAR-2935: licence_gate node run-input key overrides (engine defaults them).
   'manifest_input_key', 'licence_inventory_input_key',
   'fan_out', 'collect', 'aggregate', 'join_partial_policy', 'inputs', 'outputs', 'stdout_retention_mode',
   'stdout_max_bytes', 'workspace_inputs', 'await_completion', 'wait_timeout',
