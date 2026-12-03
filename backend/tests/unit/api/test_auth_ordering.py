@@ -19,11 +19,12 @@ from fastapi.testclient import TestClient
 from farna.api.dependencies import get_db_session
 from farna.api.main import app
 from farna.api.middleware.auth_ordering import API_PATH_PREFIX, is_pre_auth_route
+from farna.api.models.problem import ProblemDetail, ProblemType
 from farna.auth.dependencies import get_current_tenant_user_or_api_key
 from farna.auth.jwt import CLIENT_KIND_BROWSER, TenantPrincipal, create_access_token
+from farna.settings import get_settings
 from tests.unit.api.route_introspection import get_all_apiroutes
 
-_SECRET = "a" * 32
 _ORG_ID = uuid.UUID("00000000-0000-0000-0000-000000000001")
 _ACCOUNT_ID = uuid.UUID("00000000-0000-0000-0000-000000000002")
 
@@ -55,10 +56,22 @@ def _principal() -> TenantPrincipal:
     )
 
 
+def _problem_type(problem_type: ProblemType) -> str:
+    """The wire ``type`` the API emits for *problem_type* (never hardcoded)."""
+    return ProblemDetail.from_type(problem_type=problem_type, detail="probe").type
+
+
 def _bearer() -> dict[str, str]:
+    """A real access token, signed with the SAME key the middleware verifies.
+
+    The authentication-ordering middleware is an ASGI layer, not a dependency, so
+    a dependency override cannot bypass it: it decodes the Bearer token with
+    ``get_settings().secret_key``. The token must therefore be minted with that
+    key, not a test constant.
+    """
     token = create_access_token(
         "admin@example.test",
-        _SECRET,
+        get_settings().secret_key,
         organisation_id=str(_ORG_ID),
         account_id=str(_ACCOUNT_ID),
         org_role="admin",
@@ -99,7 +112,7 @@ def test_unauthenticated_invalid_input_is_refused_with_401(route: str, query: st
     response = TestClient(app).get(f"{route}?{query}")
 
     assert response.status_code == 401, response.text
-    assert response.json()["type"] == "urn:problem:modulo:unauthorized"
+    assert response.json()["type"] == _problem_type(ProblemType.UNAUTHORIZED)
     assert response.headers["WWW-Authenticate"] == "Bearer"
 
 
@@ -135,7 +148,7 @@ def test_authenticated_invalid_input_still_returns_the_typed_422(authenticated_a
 
     assert response.status_code == 422, response.text
     body = response.json()
-    assert body["type"] == "urn:problem:modulo:validation_error"
+    assert body["type"] == _problem_type(ProblemType.VALIDATION_ERROR)
     assert body["status"] == 422
     assert body["detail"].startswith("query.page:")
 
@@ -145,7 +158,7 @@ def test_authenticated_nul_byte_query_still_returns_422(authenticated_app: TestC
     response = authenticated_app.get("/api/v1/pipelines?cursor=%00", headers=_bearer())
 
     assert response.status_code == 422, response.text
-    assert response.json()["type"] == "urn:problem:modulo:validation_error"
+    assert response.json()["type"] == _problem_type(ProblemType.VALIDATION_ERROR)
 
 
 @pytest.mark.parametrize(

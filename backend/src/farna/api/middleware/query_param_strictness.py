@@ -123,6 +123,8 @@ def build_query_contracts(schema: Mapping[str, Any]) -> dict[str, tuple[_Operati
     for template, path_item in paths.items():
         if not isinstance(template, str) or not isinstance(path_item, Mapping):
             continue
+        if template in _EXEMPT_TEMPLATES:
+            continue
         path_item_parameters = path_item.get("parameters")
         pattern = _compile_path_template(template)
         for method, operation in path_item.items():
@@ -135,6 +137,22 @@ def build_query_contracts(schema: Mapping[str, Any]) -> dict[str, tuple[_Operati
                 )
             )
     return {method: tuple(contracts) for method, contracts in per_method.items()}
+
+
+#: Documented operations whose query string is composed by a THIRD PARTY at a
+#: browser navigation, not by our API client, so the closed-parameter-set
+#: contract cannot apply. The OIDC authorization-server callback is the concrete
+#: case: per RFC 6749 the authorisation server appends ``code``/``state`` on
+#: success and ``error``/``error_description``/``error_uri``/``iss``/
+#: ``session_state`` (and provider-specific extras) on failure, and the route
+#: reads them from ``request.query_params`` because the set is not ours to
+#: enumerate. Rejecting an undeclared name there would answer the browser 422
+#: instead of completing (or redirecting) the SSO flow.
+_EXEMPT_TEMPLATES: Final[frozenset[str]] = frozenset(
+    {
+        "/api/v1/auth/oidc/{provider}/callback",
+    }
+)
 
 
 #: Per-app contract cache. Keyed weakly so a test app can be collected.

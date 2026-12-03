@@ -27,10 +27,11 @@ from farna.api.middleware.query_param_strictness import (
     build_query_contracts,
     undeclared_query_parameters,
 )
+from farna.api.models.problem import ProblemDetail, ProblemType
 from farna.auth.dependencies import get_current_tenant_user_or_api_key
 from farna.auth.jwt import CLIENT_KIND_BROWSER, TenantPrincipal, create_access_token
+from farna.settings import get_settings
 
-_SECRET = "a" * 32
 _ORG_ID = uuid.UUID("00000000-0000-0000-0000-000000000001")
 _ACCOUNT_ID = uuid.UUID("00000000-0000-0000-0000-000000000002")
 
@@ -44,10 +45,21 @@ def _scope(path: str, method: str, query: str) -> dict[str, object]:
     }
 
 
+def _problem_type(problem_type: ProblemType) -> str:
+    """The wire ``type`` the API emits for *problem_type* (never hardcoded)."""
+    return ProblemDetail.from_type(problem_type=problem_type, detail="probe").type
+
+
 def _bearer() -> dict[str, str]:
+    """A real access token, signed with the key the auth-ordering ASGI layer uses.
+
+    The authentication-ordering middleware decodes the Bearer token with
+    ``get_settings().secret_key`` and is not bypassable by a dependency override,
+    so the token must be minted with that key rather than a test constant.
+    """
     token = create_access_token(
         "admin@example.test",
-        _SECRET,
+        get_settings().secret_key,
         organisation_id=str(_ORG_ID),
         account_id=str(_ACCOUNT_ID),
         org_role="admin",
@@ -112,6 +124,18 @@ def test_unmatched_path_and_non_api_path_are_not_judged() -> None:
     assert not undeclared_query_parameters(_scope("/healthz", "GET", "cache_buster=1"), app)
 
 
+def test_idp_controlled_callback_query_is_not_judged() -> None:
+    """The OIDC callback's query string is composed by the IdP, not our client.
+
+    Success carries ``code``/``state``; failure carries ``error`` and friends.
+    The authorisation server owns that set (RFC 6749), so the closed-parameter
+    contract cannot apply - refusing an undeclared name here would 422 the
+    browser mid-SSO instead of completing or redirecting the flow.
+    """
+    assert not undeclared_query_parameters(_scope("/api/v1/auth/oidc/google/callback", "GET", "code=authcode123&state=signed"), app)
+    assert not undeclared_query_parameters(_scope("/api/v1/auth/oidc/google/callback", "GET", "error=access_denied&error_description=no"), app)
+
+
 def test_path_item_level_parameters_are_merged() -> None:
     schema = {
         "paths": {
@@ -143,7 +167,7 @@ def test_authenticated_undeclared_parameter_is_the_typed_422(authenticated_app: 
 
     assert response.status_code == 422, response.text
     body = response.json()
-    assert body["type"] == "urn:problem:modulo:validation_error"
+    assert body["type"] == _problem_type(ProblemType.VALIDATION_ERROR)
     assert body["detail"] == "query.nonsense: Extra inputs are not permitted"
 
 
@@ -232,7 +256,7 @@ _SHIPPED_CALLER_QUERIES: tuple[tuple[str, str, str], ...] = (
     ("GET", "/api/v1/admin/run-retention/candidates", "limit=500&date_from=a&date_to=b&pipeline_id=x&status=completed"),
     ("GET", "/api/v1/feedback/inbox", "status=open&pipeline_id=x&date_from=a&date_to=b"),
     ("GET", "/api/v1/admin/trigger-events", "limit=50&cursor=abc&trigger_type=webhook&validation_result=accepted"),
-    # --- CLI (`modulo apply`) --------------------------------------------
+    # --- CLI (`farna-control apply`) --------------------------------------
     ("GET", "/api/v1/schemas", "page=1&page_size=100"),
     ("GET", "/api/v1/model-backends", "page=1&page_size=100&include_in_dev=true"),
     ("GET", "/api/v1/system-maps", "page=1&page_size=100"),

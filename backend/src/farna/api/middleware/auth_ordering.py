@@ -81,7 +81,6 @@ from __future__ import annotations
 
 import logging
 import re
-from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any, Final
 
@@ -92,7 +91,11 @@ from starlette.types import ASGIApp, Receive, Scope, Send
 
 from farna.api.constants import API_PATH_PREFIX
 from farna.api.middleware.query_guard import query_guard_would_reject
-from farna.api.middleware.query_param_strictness import undeclared_query_parameters
+from farna.api.middleware.query_param_strictness import (
+    _compile_path_template,
+    _request_id,
+    undeclared_query_parameters,
+)
 from farna.api.models.problem import ProblemDetail, ProblemType
 from farna.auth.jwt import decode_principal
 from farna.settings import get_settings
@@ -179,25 +182,6 @@ PRE_AUTH_API_ROUTES: Final[tuple[PreAuthRoute, ...]] = (
     PreAuthRoute("POST", "/api/v1/webhooks/stripe", "Stripe webhook (Stripe-Signature HMAC of the raw body)"),
 )
 
-_TEMPLATE_PARAM = re.compile(r"\{([^{}]+)\}")
-
-
-def _compile_path_template(template: str) -> re.Pattern[str]:
-    """Compile an OpenAPI path template into an anchored path regex.
-
-    ``{param}`` matches exactly one path segment; ``{param:path}`` (the
-    ``path`` converter) matches across segments. Everything else is literal.
-    """
-    parts = _TEMPLATE_PARAM.split(template)
-    compiled: list[str] = []
-    for index, part in enumerate(parts):
-        if index % 2 == 0:
-            compiled.append(re.escape(part))
-        else:
-            compiled.append(".+" if part.endswith(":path") else "[^/]+")
-    return re.compile("^" + "".join(compiled) + "$")
-
-
 #: ``(method, regex)`` pairs, compiled once at import. A HEAD request is matched
 #: through its GET entry because Starlette serves HEAD from a GET route.
 _PRE_AUTH_MATCHERS: Final[tuple[tuple[str, re.Pattern[str]], ...]] = tuple((route.method, _compile_path_template(route.path)) for route in PRE_AUTH_API_ROUTES)
@@ -219,13 +203,6 @@ def pre_routing_shape_guard_would_reject(scope: Scope) -> bool:
     if query_guard_would_reject(scope):
         return True
     return bool(undeclared_query_parameters(scope, scope.get("app")))
-
-
-def _request_id(scope: Scope) -> str | None:
-    """The correlation id bound by ``CorrelationIdMiddleware`` (an outer layer)."""
-    state = scope.get("state")
-    value = state.get("request_id") if isinstance(state, Mapping) else None
-    return value if isinstance(value, str) else None
 
 
 def _problem_response(scope: Scope, detail: str) -> Any:
