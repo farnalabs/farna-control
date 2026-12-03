@@ -409,6 +409,22 @@ def test_activity_report_read_accepts_mk_api_keys() -> None:
     assert get_credential_kind(reads[0]) == CREDENTIAL_ANY, "the activity-report read must accept an `mk_` org API key"
 
 
+def test_triage_fallback_rate_read_accepts_mk_api_keys() -> None:
+    """The triage fallback-rate read accepts an `mk_` org API key, not just a user JWT.
+
+    FAR-2938 added this GET with the JWT-only ``require_permission`` /
+    ``require_feature`` gates, so the FAR-2727 read-credential guard flagged it
+    as a new ``jwt_only`` read not declared in the allowlist and broke the
+    merge-train backend unit suite. The handler only scopes on the principal's
+    organisation, so an ``mk_`` org API key resolves the same org-scoped
+    metric — proven here against the real app: with the old gates the route
+    derives ``jwt_only`` and this assertion fails.
+    """
+    reads = [route for route in get_read_routes(app) if route.path == "/api/v1/analytics/triage-fallback-rate"]
+    assert len(reads) == 1, f"expected exactly one triage-fallback-rate read route, got {[r.path for r in reads]}"
+    assert get_credential_kind(reads[0]) == CREDENTIAL_ANY, "the triage-fallback-rate read must accept an `mk_` org API key"
+
+
 def test_read_credential_allowlist_entries_are_live_and_jwt_only() -> None:
     """No stale read-credential entry, and no entry that now accepts an `mk_` key.
 

@@ -36,7 +36,13 @@ from starlette.responses import StreamingResponse
 
 from farna.api.constants import MSG_DATABASE_TEMPORARILY_UNAVAILABLE, MSG_UNEXPECTED_ERROR
 from farna.api.db_error_handling import prime_stream, raise_session_contract_error, reemit_primed_stream
-from farna.api.dependencies import get_or_create_engine, require_feature, require_permission
+from farna.api.dependencies import (
+    get_or_create_engine,
+    require_feature,
+    require_feature_any_credential,
+    require_permission,
+    require_permission_any_credential,
+)
 from farna.auth.jwt import TenantPrincipal
 from farna.core.analytics.builder import (
     AnalyticsDimension,
@@ -894,8 +900,8 @@ async def analytics_triage_fallback_rate(
     date_to: datetime | None = Query(None),
     limit: int = Query(10_000, ge=1, le=50_000),
     settings: Settings = Depends(get_settings),
-    principal: TenantPrincipal = require_permission(_CODE_ANALYTICS_QUERY),
-    _: object = require_feature("analytics_page"),
+    principal: TenantPrincipal = require_permission_any_credential(_CODE_ANALYTICS_QUERY),
+    _: object = require_feature_any_credential("analytics_page"),
 ) -> TriageFallbackRateResponse:
     """Triage fallback rate over a period (FAR-2938), read from the run record.
 
