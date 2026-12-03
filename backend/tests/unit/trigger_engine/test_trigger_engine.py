@@ -1074,8 +1074,8 @@ async def test_handle_webhook_strips_a_mapped_push_mode_without_a_top_level_one(
             raw_body=_RAW_BODY,
             raw_payload=raw_payload,
             hmac_signature=None,
-            modulo_timestamp=str(_VALID_TS),
             snapshot_id=_SNAP,
+            github_signature_verified=True,
         )
 
     called_payload = mock_create.call_args.kwargs["input_payload"]
