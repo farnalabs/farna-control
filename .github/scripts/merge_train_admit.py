@@ -385,6 +385,35 @@ def fast_tier_state(branch: str, head_sha: str) -> tuple[str, str]:
     return "failed", f"fast tier conclusion {conclusion}"
 
 
+def _label_skip_reason(labels: set) -> str | None:
+    """Return why a PR carrying these labels is not a train candidate, or None.
+
+    Hold labels are enforced HERE as well as in the eligibility gate: the gate
+    only decides whether ANY PR is worth a train, so without this a held PR
+    could still be admitted on a tick another PR makes eligible. Share the
+    label set from the eligibility gate so the two can never drift.
+    """
+    if HOTFIX_LABEL in labels:
+        return "carries the hotfix label (a hotfix is not a train candidate)"
+    if labels & eligibility.HELD_LABELS:
+        return "carries a hold label (manual-delivery / Branch Fixer escalation)"
+    return None
+
+
+def _review_skip_reason(detail: dict) -> str | None:
+    """Return why a PR's review state blocks admission, or None when approved.
+
+    Requires an APPROVED review decision and at least one APPROVED review from a
+    trusted approver, matching the branch-protection review rule.
+    """
+    if detail.get("reviewDecision") != "APPROVED":
+        return f"reviewDecision is '{detail.get('reviewDecision')}'"
+    approvers = {(r.get("author") or {}).get("login") for r in (detail.get("reviews") or []) if r.get("state") == "APPROVED"}
+    if not (approvers & APPROVER_LOGINS):
+        return f"no APPROVED review from {'/'.join(sorted(APPROVER_LOGINS))}"
+    return None
+
+
 def evaluate(repo: str, pr: dict, now: dt.datetime) -> tuple[str, str]:
     """Return (state, detail) for one PR: state is admit | waiting | skip."""
     number = int(pr["number"])
@@ -393,15 +422,9 @@ def evaluate(repo: str, pr: dict, now: dt.datetime) -> tuple[str, str]:
     if pr.get("baseRefName") != "main":
         return "skip", f"base branch '{pr.get('baseRefName')}' is not main"
 
-    if HOTFIX_LABEL in labels:
-        return "skip", "carries the hotfix label (a hotfix is not a train candidate)"
-
-    # Hold labels are enforced HERE as well as in the eligibility gate: the gate
-    # only decides whether ANY PR is worth a train, so without this a held PR
-    # could still be admitted on a tick another PR makes eligible. Share the
-    # label set from the eligibility gate so the two can never drift.
-    if labels & eligibility.HELD_LABELS:
-        return "skip", "carries a hold label (manual-delivery / Branch Fixer escalation)"
+    label_skip = _label_skip_reason(labels)
+    if label_skip is not None:
+        return "skip", label_skip
 
     ok, reason = same_repo_ok(repo, number)
     if not ok:
@@ -410,12 +433,9 @@ def evaluate(repo: str, pr: dict, now: dt.datetime) -> tuple[str, str]:
     detail = _gh_json(["pr", "view", str(number), "--json", "reviews,reviewDecision,headRefOid"])
     if not isinstance(detail, dict):
         return "waiting", "could not read review/head detail"
-    if detail.get("reviewDecision") != "APPROVED":
-        return "waiting", f"reviewDecision is '{detail.get('reviewDecision')}'"
-
-    approvers = {(r.get("author") or {}).get("login") for r in (detail.get("reviews") or []) if r.get("state") == "APPROVED"}
-    if not (approvers & APPROVER_LOGINS):
-        return "waiting", f"no APPROVED review from {'/'.join(sorted(APPROVER_LOGINS))}"
+    review_skip = _review_skip_reason(detail)
+    if review_skip is not None:
+        return "waiting", review_skip
 
     covered, guard_note = approval_covers_head(repo, number)
     if not covered:

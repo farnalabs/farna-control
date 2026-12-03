@@ -115,19 +115,19 @@ def test_eligible_pr_numbers_includes_an_approved_green_unheld_pr() -> None:
 
 
 def test_eligible_pr_numbers_excludes_a_held_pr() -> None:
-    assert eligibility.eligible_pr_numbers([_pr(1, labels=["manual-delivery"])]) == []
+    assert not eligibility.eligible_pr_numbers([_pr(1, labels=["manual-delivery"])])
 
 
 def test_eligible_pr_numbers_excludes_a_draft() -> None:
-    assert eligibility.eligible_pr_numbers([_pr(1, draft=True)]) == []
+    assert not eligibility.eligible_pr_numbers([_pr(1, draft=True)])
 
 
 def test_eligible_pr_numbers_excludes_a_non_approved_pr() -> None:
-    assert eligibility.eligible_pr_numbers([_pr(1, review="CHANGES_REQUESTED")]) == []
+    assert not eligibility.eligible_pr_numbers([_pr(1, review="CHANGES_REQUESTED")])
 
 
 def test_eligible_pr_numbers_excludes_a_pr_with_a_red_fast_tier() -> None:
-    assert eligibility.eligible_pr_numbers([_pr(1, rollup=[_check("Lint (Backend)", conclusion="FAILURE")])]) == []
+    assert not eligibility.eligible_pr_numbers([_pr(1, rollup=[_check("Lint (Backend)", conclusion="FAILURE")])])
 
 
 def test_eligible_pr_numbers_skips_malformed_entries() -> None:
@@ -135,8 +135,8 @@ def test_eligible_pr_numbers_skips_malformed_entries() -> None:
 
 
 def test_eligible_pr_numbers_returns_empty_for_non_list() -> None:
-    assert eligibility.eligible_pr_numbers(None) == []
-    assert eligibility.eligible_pr_numbers({"number": 1}) == []
+    assert not eligibility.eligible_pr_numbers(None)
+    assert not eligibility.eligible_pr_numbers({"number": 1})
 
 
 # --- main(): fail loud + output -----------------------------------------------
