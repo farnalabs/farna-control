@@ -362,6 +362,34 @@ CONTRACT_SAMPLED_ROUTES: tuple[dict[str, str], ...] = (
         "method": "get",
         "operation_id": "get_collection_update_endpoint_api_v1_libraries_collections__primitive_id__installs__install_id__update_get",
     },
+    {
+        # FAR-2883 changed ``grant_collection_agents_endpoint`` (the install team
+        # boundary) and ``install_collection_endpoint``'s 200/201 contract.
+        "path": "/api/v1/libraries/collections/{primitive_id}/installs/{install_id}/grant",
+        "method": "post",
+        "operation_id": "grant_collection_agents_endpoint_api_v1_libraries_collections__primitive_id__installs__install_id__grant_post",
+    },
+    {
+        # FAR-2883 added the N-bundle primitive; this is its production caller.
+        "path": "/api/v1/libraries/collections/batch-install",
+        "method": "post",
+        "operation_id": "install_collection_batch_endpoint_api_v1_libraries_collections_batch_install_post",
+    },
+    {
+        # FAR-2883 changed ``list_collection_installs_endpoint`` (the owner-team
+        # visibility filter). The live case needs a seeded collection + install,
+        # so the wire shape is pinned deterministically here.
+        "path": "/api/v1/libraries/collections/{primitive_id}/installs",
+        "method": "get",
+        "operation_id": "list_collection_installs_endpoint_api_v1_libraries_collections__primitive_id__installs_get",
+    },
+    {
+        # Same FAR-2883 filter on ``get_collection_install_endpoint`` (a 404 for
+        # an out-of-team reader), same seeded-state limitation.
+        "path": "/api/v1/libraries/collections/{primitive_id}/installs/{install_id}",
+        "method": "get",
+        "operation_id": "get_collection_install_endpoint_api_v1_libraries_collections__primitive_id__installs__install_id__get",
+    },
     # ``/api/v1/runs/{run_id}/rerun`` is a LIVE sample (``_RERUN_ROUTE_PATH`` in
     # ``SAMPLED_ROUTES``) after merging main, so it must not also appear here -
     # the two sample sets are disjoint
@@ -458,7 +486,7 @@ CONTRACT_SAMPLED_ROUTES: tuple[dict[str, str], ...] = (
     {
         # The hostile-node-id fix changed ``upload_zip_and_analyse_endpoint``
         # (the decompressed-size cap now maps a bad archive to 400). A live call
-        # needs a real multipart .modulo.zip upload plus seeded org state, so the
+        # needs a real multipart collection-archive upload plus seeded org state, so the
         # response wire shape is pinned deterministically against
         # ``ImportBundleResponse``.
         "path": "/api/v1/libraries/import/upload-zip",
@@ -652,6 +680,8 @@ SAMPLE_PAYLOADS: dict[str, Any] = {
         # The generated frontend type marks these defaulted booleans as
         # required (openapi-typescript does not emit ``?`` for a field that has
         # an OpenAPI ``default``), so a representative response must carry them.
+        "already_installed": False,
+        "owner_team_id": None,
         "registry_sourced": False,
         "agents_granted": False,
         "runnable": False,
@@ -674,6 +704,64 @@ SAMPLE_PAYLOADS: dict[str, Any] = {
         "available_version": None,
         "available_version_id": None,
     },
+    "/api/v1/libraries/collections/{primitive_id}/installs": {
+        "items": [
+            {
+                "install_id": "00000000-0000-0000-0000-000000000010",
+                "collection_id": "00000000-0000-0000-0000-000000000011",
+                "collection_version": "1.0",
+                "organisation_id": "00000000-0000-0000-0000-000000000001",
+                "status": "installed",
+                "already_installed": False,
+                "owner_team_id": None,
+                "registry_sourced": False,
+                "agents_granted": False,
+                "runnable": False,
+                "update_available": False,
+                "created_at": "2026-01-02T03:04:05Z",
+            }
+        ],
+    },
+    "/api/v1/libraries/collections/{primitive_id}/installs/{install_id}": {
+        "install_id": "00000000-0000-0000-0000-000000000010",
+        "collection_id": "00000000-0000-0000-0000-000000000011",
+        "collection_version": "1.0",
+        "organisation_id": "00000000-0000-0000-0000-000000000001",
+        "status": "installed",
+        "already_installed": False,
+        "owner_team_id": None,
+        "registry_sourced": False,
+        "agents_granted": False,
+        "runnable": False,
+        "update_available": False,
+        "created_at": "2026-01-02T03:04:05Z",
+    },
+    "/api/v1/libraries/collections/{primitive_id}/installs/{install_id}/grant": {
+        "install_id": "00000000-0000-0000-0000-000000000010",
+        "collection_id": "00000000-0000-0000-0000-000000000011",
+        "collection_version": "1.0",
+        "organisation_id": "00000000-0000-0000-0000-000000000001",
+        "status": "installed",
+        "already_installed": False,
+        "owner_team_id": None,
+        "registry_sourced": True,
+        "agents_granted": True,
+        "runnable": True,
+        "update_available": False,
+        "created_at": "2026-01-02T03:04:05Z",
+    },
+    "/api/v1/libraries/collections/batch-install": {
+        "items": [
+            {
+                "collection_id": "00000000-0000-0000-0000-000000000011",
+                "outcome": "installed",
+                "install_id": "00000000-0000-0000-0000-000000000010",
+                "owner_team_id": None,
+                "reason": None,
+                "pending_prerequisites": [],
+            }
+        ]
+    },
     # The PATCH returns the install as it now reads (``CollectionInstallResponse``),
     # so its representative payload carries the response's required wire keys.
     "/api/v1/libraries/collections/{primitive_id}/installs/{install_id}/tier-backend-mapping": {
@@ -682,6 +770,8 @@ SAMPLE_PAYLOADS: dict[str, Any] = {
         "collection_version": "1.0",
         "organisation_id": "00000000-0000-0000-0000-000000000001",
         "status": "installed",
+        "already_installed": False,
+        "owner_team_id": None,
         "registry_sourced": False,
         "agents_granted": False,
         "resolved_manifest": {"tier_backend_mapping": {"light": "backend-light", "standard": "backend-standard", "deep": "backend-deep"}},

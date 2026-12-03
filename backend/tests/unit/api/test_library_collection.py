@@ -8,6 +8,7 @@ import asyncio
 import uuid
 from collections.abc import AsyncGenerator, Generator
 from datetime import UTC, datetime
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -16,8 +17,8 @@ from sqlalchemy.exc import IntegrityError, InvalidRequestError, ProgrammingError
 
 from farna.api.dependencies import _get_engine, get_db_session, get_plan_context
 from farna.api.main import app
-from farna.auth.dependencies import get_current_user
-from farna.auth.jwt import AuthenticatedPrincipal
+from farna.auth.dependencies import get_current_tenant_user, get_current_user
+from farna.auth.jwt import AuthenticatedPrincipal, TenantPrincipal
 from farna.auth.permissions import PERMISSIONS
 from farna.core.feature_flags import DEFAULT_OFF_FLAGS, FeatureFlagRegistry, get_registry
 from farna.core.library_service.primitive_types import (
@@ -25,6 +26,7 @@ from farna.core.library_service.primitive_types import (
     MAX_COLLECTION_PINS,
     PRIMITIVE_TYPES,
 )
+from farna.core.library_service.runnability import Readiness
 from farna.settings import Settings, get_settings
 from tests.unit.api.mock_session import configure_mock_session
 
@@ -32,6 +34,8 @@ _VALID_32 = "a" * 32
 _ORG_ID = uuid.UUID("00000000-0000-0000-0000-000000000001")
 _USER_ID = uuid.UUID("00000000-0000-0000-0000-000000000002")
 _NOW = datetime(2025, 1, 1, tzinfo=UTC)
+_TEAM_A = uuid.UUID("00000000-0000-0000-0000-00000000000a")
+_TEAM_B = uuid.UUID("00000000-0000-0000-0000-00000000000b")
 
 
 def _make_settings() -> Settings:
@@ -49,16 +53,25 @@ def _make_mock_session() -> AsyncMock:
     begin_cm.__aenter__ = AsyncMock(return_value=None)
     begin_cm.__aexit__ = AsyncMock(return_value=False)
     session.begin = MagicMock(return_value=begin_cm)
+    # FAR-2883: the shared install resolver loads the row by id before every
+    # install-scoped mutation. Serve an org-visible, live install by default;
+    # tests that care about the row stub ``session.get`` explicitly.
+    visible_install = MagicMock(name="visible-install")
+    visible_install.deleted_at = None
+    visible_install.organisation_id = _ORG_ID
+    visible_install.owner_team_id = None
+    session.get = AsyncMock(return_value=visible_install)
     return session
 
 
-def _principal(*, is_system_admin: bool = False) -> AuthenticatedPrincipal:
+def _principal(*, is_system_admin: bool = False, team_id: uuid.UUID | None = None) -> AuthenticatedPrincipal:
     return AuthenticatedPrincipal(
         username="testuser",
         organisation_id=_ORG_ID,
         account_id=_USER_ID,
         org_role="admin",
         is_system_admin=is_system_admin,
+        team_id=team_id,
     )
 
 
@@ -526,7 +539,7 @@ class TestCollectionInstallIsNotGated:
             patch(
                 "farna.api.routes.library.install_collection",
                 new_callable=AsyncMock,
-                return_value=mock_install,
+                return_value=_install_result(mock_install),
             ),
             patch(
                 "farna.api.routes.library.compute_readiness",
@@ -588,7 +601,7 @@ class TestCollectionInstallIsNotGated:
             patch(
                 "farna.api.routes.library.install_collection",
                 new_callable=AsyncMock,
-                return_value=mock_install,
+                return_value=_install_result(mock_install),
             ),
             patch(
                 "farna.api.routes.library.compute_readiness",
@@ -638,7 +651,7 @@ class TestCollectionInstallTierBackendMapping:
         client, _ = _build_client_flag(_principal(), enabled=True)
         mock_install = _make_install_record()
         mapping = {"light": "backend-cheap", "standard": "backend-mid", "deep": "backend-best"}
-        service = AsyncMock(return_value=mock_install)
+        service = AsyncMock(return_value=_install_result(mock_install))
         with (
             patch("farna.api.routes.library.install_collection", new=service),
             _patch_readiness(),
@@ -656,7 +669,7 @@ class TestCollectionInstallTierBackendMapping:
     def test_install_without_a_body_passes_no_mapping(self) -> None:
         client, _ = _build_client_flag(_principal(), enabled=True)
         mock_install = _make_install_record()
-        service = AsyncMock(return_value=mock_install)
+        service = AsyncMock(return_value=_install_result(mock_install))
         with (
             patch("farna.api.routes.library.install_collection", new=service),
             _patch_readiness(),
@@ -1020,6 +1033,7 @@ def _make_install_record(
     rec.collection_version = "1.0"
     rec.organisation_id = _ORG_ID
     rec.status = status
+    rec.owner_team_id = None
     rec.resolved_manifest = {"schemas": {}, "agents": {}}
     rec.connector_checklist = []
     rec.created_at = _NOW
@@ -1027,6 +1041,18 @@ def _make_install_record(
     # which the endpoint's retired-install (soft-delete) guard would 404.
     rec.deleted_at = None
     return rec
+
+
+def _install_result(install: MagicMock, *, already_installed: bool = False):
+    """Wrap a route-seeded ``CollectionInstall`` in the service result object.
+
+    FAR-2883: ``install_collection`` returns ``CollectionInstallResult`` so the
+    already-installed decision is an explicit field, never an ORM instance
+    attribute.
+    """
+    from farna.core.library_service.install import CollectionInstallResult
+
+    return CollectionInstallResult(install=install, already_installed=already_installed)
 
 
 def _patch_no_newer_version():
@@ -1058,7 +1084,7 @@ class TestInstallCollectionEndpoint:
             patch(
                 "farna.api.routes.library.install_collection",
                 new_callable=AsyncMock,
-                return_value=mock_install,
+                return_value=_install_result(mock_install),
             ),
             _patch_readiness(),
             _patch_no_newer_version(),
@@ -1074,9 +1100,14 @@ class TestInstallCollectionEndpoint:
 
     def test_install_runs_the_connector_team_gate(self, client: TestClient) -> None:
         """FAR-1515 MAJOR 4: an installed collection's pipeline is read back and
-        its rewired bindings run through the connector-team gate."""
+        its rewired bindings run through the connector-team gate.
+
+        FAR-2883: the gate is judged against the INSTALL's resolved owner team
+        (previously always passed as None), not a hard-coded org scope.
+        """
         pipeline_id = uuid.uuid4()
         mock_install = _make_install_record()
+        mock_install.owner_team_id = _TEAM_A
         mock_install.resolved_manifest = {"schemas": {}, "agents": {}, "pipeline_id": str(pipeline_id)}
         installed = MagicMock()
         installed.graph_nodes_json = [
@@ -1091,7 +1122,7 @@ class TestInstallCollectionEndpoint:
             patch(
                 "farna.api.routes.library.install_collection",
                 new_callable=AsyncMock,
-                return_value=mock_install,
+                return_value=_install_result(mock_install),
             ),
             patch(
                 "farna.api.routes.library.get_pipeline",
@@ -1110,6 +1141,7 @@ class TestInstallCollectionEndpoint:
             )
         assert resp.status_code == 201, resp.text
         gate.assert_awaited_once()
+        assert gate.await_args.kwargs["owner_team_id"] == _TEAM_A
 
     def test_install_not_published(self, client: TestClient) -> None:
         from farna.core.library_service.install import CollectionNotPublishedError
@@ -1204,6 +1236,135 @@ class TestInstallCollectionEndpoint:
                 f"/api/v1/libraries/collections/{coll_id}/install",
             )
         assert resp.status_code == 503
+
+
+class TestInstallIdempotentHttpContract:
+    """FAR-2883: the endpoint contract, not just the service.
+
+    A first install is 201 with ``already_installed=False``; a repeat of the
+    same version is 200 with ``already_installed=True`` and the SAME id.
+    """
+
+    def test_first_install_201_repeat_200_with_already_installed(self, client: TestClient) -> None:
+        from farna.core.library_service.install import CollectionInstallResult
+
+        mock_install = _make_install_record()
+        service = AsyncMock(
+            side_effect=[
+                CollectionInstallResult(install=mock_install, already_installed=False),
+                CollectionInstallResult(install=mock_install, already_installed=True),
+            ]
+        )
+        with (
+            patch("farna.api.routes.library.install_collection", new=service),
+            _patch_readiness(),
+            _patch_no_newer_version(),
+        ):
+            first = client.post(f"/api/v1/libraries/collections/{mock_install.collection_id}/install")
+            second = client.post(f"/api/v1/libraries/collections/{mock_install.collection_id}/install")
+
+        assert first.status_code == 201, first.text
+        assert first.json()["already_installed"] is False
+        assert second.status_code == 200, second.text
+        assert second.json()["already_installed"] is True
+        assert second.json()["install_id"] == first.json()["install_id"]
+
+
+class TestInstallTeamVisibilityOnRoutes:
+    """FAR-2883: list omits and get 404s an install owned by another team."""
+
+    def _visible_install(self, owner_team_id: uuid.UUID | None) -> MagicMock:
+        install = _make_install_record()
+        install.owner_team_id = owner_team_id
+        install.registry_sourced = False
+        install.agents_granted = False
+        return install
+
+    def _team_client(self, team_id: uuid.UUID) -> tuple[TestClient, AsyncMock]:
+        """A client whose TENANT principal carries a team boundary.
+
+        Browser JWTs are team-less by design; the team boundary is a
+        team-scoped API-key attribute. Overriding ``get_current_tenant_user``
+        (which ``require_permission`` depends on) models that principal.
+        """
+        client, mock_session = _build_client(_principal(team_id=team_id))
+        tenant = TenantPrincipal(
+            username="testuser",
+            organisation_id=_ORG_ID,
+            account_id=_USER_ID,
+            org_role="admin",
+            team_id=team_id,
+        )
+        app.dependency_overrides[get_current_tenant_user] = lambda: tenant
+        return client, mock_session
+
+    def test_list_omits_an_out_of_team_install(self) -> None:
+        client, mock_session = self._team_client(_TEAM_B)
+        try:
+            in_team = self._visible_install(_TEAM_B)
+            org_level = self._visible_install(None)
+            out_of_team = self._visible_install(_TEAM_A)
+            result = MagicMock()
+            result.scalars.return_value = [in_team, org_level, out_of_team]
+            mock_session.execute = AsyncMock(return_value=result)
+            with (
+                patch("farna.api.routes.library._load_installed_entities", new=AsyncMock(return_value=[])),
+                patch("farna.api.routes.library._load_install_facts", new=AsyncMock(return_value=SimpleNamespace(runnable=False, readiness=Readiness(runnable=False, unmet=[]), update_available=False, available_version=None))),
+            ):
+                resp = client.get(f"/api/v1/libraries/collections/{in_team.collection_id}/installs")
+        finally:
+            app.dependency_overrides.clear()
+
+        assert resp.status_code == 200, resp.text
+        returned = {item["install_id"] for item in resp.json()["items"]}
+        assert returned == {str(in_team.install_id), str(org_level.install_id)}
+        assert str(out_of_team.install_id) not in returned
+
+    def test_get_404s_an_out_of_team_install(self) -> None:
+        client, mock_session = self._team_client(_TEAM_B)
+        try:
+            out_of_team = self._visible_install(_TEAM_A)
+            mock_session.get = AsyncMock(return_value=out_of_team)
+            resp = client.get(f"/api/v1/libraries/collections/{out_of_team.collection_id}/installs/{out_of_team.install_id}")
+        finally:
+            app.dependency_overrides.clear()
+
+        assert resp.status_code == 404, resp.text
+
+    def test_get_returns_an_in_team_install(self) -> None:
+        client, mock_session = self._team_client(_TEAM_B)
+        try:
+            in_team = self._visible_install(_TEAM_B)
+            mock_session.get = AsyncMock(return_value=in_team)
+            with (
+                patch("farna.api.routes.library._load_installed_entities", new=AsyncMock(return_value=[])),
+                patch("farna.api.routes.library._load_install_facts", new=AsyncMock(return_value=SimpleNamespace(runnable=False, readiness=Readiness(runnable=False, unmet=[]), update_available=False, available_version=None))),
+            ):
+                resp = client.get(f"/api/v1/libraries/collections/{in_team.collection_id}/installs/{in_team.install_id}")
+        finally:
+            app.dependency_overrides.clear()
+
+        assert resp.status_code == 200, resp.text
+        assert resp.json()["install_id"] == str(in_team.install_id)
+
+    def test_install_passes_the_callers_team_boundary_to_the_service(self) -> None:
+        """FAR-2883 finding 3: the singular install route hands the caller's team
+        to the service, which refuses a collection owned by another team."""
+        client, _mock_session = self._team_client(_TEAM_B)
+        install = self._visible_install(_TEAM_B)
+        service = AsyncMock(return_value=_install_result(install))
+        try:
+            with (
+                patch("farna.api.routes.library.install_collection", new=service),
+                _patch_readiness(),
+                _patch_no_newer_version(),
+            ):
+                resp = client.post(f"/api/v1/libraries/collections/{install.collection_id}/install")
+        finally:
+            app.dependency_overrides.clear()
+
+        assert resp.status_code == 201, resp.text
+        assert service.await_args.kwargs["viewer_team_id"] == _TEAM_B
 
 
 # ---------------------------------------------------------------------------
@@ -1470,13 +1631,14 @@ class TestInstallCollectionService:
         with pytest.raises(CollectionInstallError, match="no manifest pins"):
             asyncio.run(run())
 
-    def test_install_refuses_when_already_installed(self) -> None:
-        from farna.core.library_service.install import (
-            CollectionInstallError,
-            install_collection,
-        )
+    def test_install_returns_already_installed_for_the_same_version(self) -> None:
+        from farna.core.library_service.install import install_collection
 
-        async def run() -> None:
+        existing = MagicMock()
+        existing.install_id = uuid.uuid4()
+        existing.collection_version = "1.0"
+
+        async def run() -> object:
             mock_session = AsyncMock()
             mock_collection = MagicMock()
             mock_collection.organisation_id = _ORG_ID
@@ -1493,8 +1655,6 @@ class TestInstallCollectionService:
             # set_rls_org raises "requires an active transaction".
             mock_session.in_transaction = MagicMock(return_value=True)
 
-            existing = MagicMock()
-            existing.install_id = uuid.uuid4()
             existing_result = MagicMock()
             existing_result.scalar_one_or_none = MagicMock(return_value=existing)
 
@@ -1505,15 +1665,25 @@ class TestInstallCollectionService:
             pin_stub = MagicMock()
             pin_stub.primitive_type = "schema"
             pin_stub.content_json = {}
-            with patch(
-                "farna.core.library_service.install._resolve_pin",
-                new_callable=AsyncMock,
-                return_value=pin_stub,
+            with (
+                patch(
+                    "farna.core.library_service.install._resolve_pin",
+                    new_callable=AsyncMock,
+                    return_value=pin_stub,
+                ),
+                # FAR-2883: idempotency is keyed on the slug lineage, so the
+                # lookup returns the live install of the same slug/version.
+                patch(
+                    "farna.core.library_service.install._find_live_install_for_slug",
+                    new_callable=AsyncMock,
+                    return_value=existing,
+                ),
             ):
-                await install_collection(mock_session, _ORG_ID, _USER_ID, uuid.uuid4())
+                return await install_collection(mock_session, _ORG_ID, _USER_ID, uuid.uuid4())
 
-        with pytest.raises(CollectionInstallError, match="already installed"):
-            asyncio.run(run())
+        result = asyncio.run(run())
+        assert result.already_installed is True
+        assert result.install.install_id == existing.install_id
 
     def test_install_collection_success_builds_provenance(self) -> None:
         from farna.core.library_service.install import install_collection
@@ -1572,7 +1742,8 @@ class TestInstallCollectionService:
                     new_callable=MagicMock,
                 ),
             ):
-                return await install_collection(mock_session, _ORG_ID, _USER_ID, uuid.uuid4())
+                result = await install_collection(mock_session, _ORG_ID, _USER_ID, uuid.uuid4())
+                return result.install
 
         install = asyncio.run(run())
         assert install is not None
@@ -1940,7 +2111,7 @@ class TestGrantCollectionAgentsEndpoint:
             patch(
                 "farna.api.routes.library.install_collection",
                 new_callable=AsyncMock,
-                return_value=mock_install,
+                return_value=_install_result(mock_install),
             ),
             _patch_readiness(),
             _patch_no_newer_version(),
