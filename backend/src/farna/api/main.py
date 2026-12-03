@@ -35,6 +35,7 @@ from farna.api.exception_handlers import (
     validation_exception_handler,
 )
 from farna.api.mcp_server import build_mcp_asgi_app
+from farna.api.middleware.auth_ordering import AuthenticationOrderMiddleware
 from farna.api.middleware.catch_all import CatchAllMiddleware
 from farna.api.middleware.correlation_id import CorrelationIdMiddleware
 from farna.api.middleware.cors_logging import CorsLoggingMiddleware
@@ -1296,6 +1297,14 @@ app.add_middleware(
 # X-Request-ID header) as every other error, and the guard still runs before any
 # route - including its auth dependency and any database access.
 app.add_middleware(RejectNullByteQueryMiddleware)
+# FAR-2952: authentication must answer before request validation on the API
+# surface. This middleware is registered BEFORE CorrelationIdMiddleware so it
+# ends up OUTSIDE the NUL-byte query guard (rejecting `?cursor=%00` with 401
+# instead of 422 for an unauthenticated caller) and INSIDE the correlation id
+# (so its 401 carries the same request_id / X-Request-ID as every other error).
+# Starlette wraps in reverse registration order, so the order here reads
+# innermost-first: NUL guard, then authentication, then correlation id.
+app.add_middleware(AuthenticationOrderMiddleware)
 app.add_middleware(CorrelationIdMiddleware)
 app.add_middleware(CsrfMiddleware)
 app.add_middleware(RateLimitMiddleware)  # type: ignore[arg-type]
