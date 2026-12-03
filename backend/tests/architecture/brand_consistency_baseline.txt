@@ -958,3 +958,6 @@ backend/src/farna/core/library/branch_fixer.py	1
 # HITL metric test.
 backend/tests/integration/test_contract_roundtrip.py	2
 backend/tests/unit/hitl_manager/test_hitl_manager.py	1
+# The auth-web-locks spec sets the real shared ``modulo_refresh`` cookie; that
+# cookie name is an internal identifier, not brand copy.
+frontend/src/__tests__/auth-web-locks.spec.ts	1
