@@ -30,6 +30,9 @@ from farna.core.licence_gate.policy import (
 
 AUTHOR = "Farna Control"
 
+#: Display name shared by the pipeline, its scanner node and the collection.
+ENTRY_NAME = "Licence and Dependency Gate"
+
 AGENT_SLUG = "licence-dependency-gate-summary-agent"
 PIPELINE_SLUG = "licence-dependency-gate-pipeline"
 COLLECTION_SLUG = "licence-dependency-gate"
@@ -144,7 +147,7 @@ AGENT: dict[str, Any] = {
 }
 
 PIPELINE: dict[str, Any] = {
-    "name": "Licence and Dependency Gate",
+    "name": ENTRY_NAME,
     "description": (
         "Blocks a change that introduces a forbidden licence or a blocking severity. A deterministic scanner "
         "parses manifests and lockfiles locally, a versioned policy decides, and baseline waivers accept only the "
@@ -166,7 +169,7 @@ PIPELINE: dict[str, Any] = {
         {
             "id": SCANNER_NODE_ID,
             "node_type": "licence_gate",
-            "label": "Licence and Dependency Gate",
+            "label": ENTRY_NAME,
             "position": {"x": 50, "y": 100},
             "manifest_input_key": MANIFEST_INPUT_KEY,
             "licence_inventory_input_key": INVENTORY_INPUT_KEY,
@@ -190,7 +193,7 @@ PIPELINE: dict[str, Any] = {
 }
 
 COLLECTION: dict[str, Any] = {
-    "name": "Licence and Dependency Gate",
+    "name": ENTRY_NAME,
     "description": (
         "Block a change that introduces a forbidden licence or a blocking severity. The scanner is deterministic "
         "and offline (manifests, lockfiles and licence metadata), the policy is versioned and recorded with every "
