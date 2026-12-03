@@ -407,7 +407,7 @@ async def load_install(
 async def load_install_entities(
     session: AsyncSession,
     install_id: uuid.UUID,
-) -> list[dict[str, str]]:
+) -> list[dict[str, Any]]:
     """Return an install's entity child rows as ``{entity_type, entity_id}`` dicts.
 
     MUST be called inside the org-scoped transaction: the child table's RLS

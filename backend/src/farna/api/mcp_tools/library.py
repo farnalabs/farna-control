@@ -22,7 +22,7 @@ from __future__ import annotations
 import asyncio
 import json
 import uuid
-from typing import Any
+from typing import Any, cast
 
 from sqlalchemy.exc import ProgrammingError
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -549,6 +549,61 @@ async def _resolve_explicit_team(
     return parsed, None
 
 
+async def _resolve_installable_bundle(
+    session: AsyncSession,
+    org_id: uuid.UUID,
+    bundle: str,
+    version: str | None,
+    viewer_team_id: uuid.UUID | None,
+) -> tuple[Any, dict[str, Any] | None]:
+    """Resolve a bundle and apply the not-found / version / visibility checks.
+
+    Shared by install and preflight so the two surfaces cannot drift. Returns
+    ``(primitive, None)`` on success or ``(None, error_envelope)`` on refusal.
+    """
+    primitive = await resolve_bundle_primitive(session, org_id, bundle, version)
+    if primitive is None:
+        return None, {"error": "bundle_not_found", "bundle": bundle, "version": version}
+    if version is not None and primitive.version != version:
+        return None, {"error": "version_mismatch", "detail": f"Bundle '{primitive.slug}' resolves to version {primitive.version}, not {version}"}
+    if not install_visible_to_viewer(primitive.owner_team_id, viewer_team_id):
+        return None, {"error": "bundle_not_found", "bundle": bundle, "version": version}
+    return primitive, None
+
+
+async def _run_bundle_install(
+    session: AsyncSession,
+    org_id: uuid.UUID,
+    user_id: uuid.UUID,
+    primitive: Any,
+    explicit_team_id: uuid.UUID | None,
+    viewer_team_id: uuid.UUID | None,
+    create_triggers: bool,
+    trigger_presets: dict[str, dict[str, Any]] | None,
+) -> tuple[Any, dict[str, Any] | None]:
+    """Run the install, mapping each domain refusal to its MCP error envelope."""
+    try:
+        result = await install_library_item(
+            session,
+            org_id,
+            user_id,
+            primitive.id,
+            owner_team_id=explicit_team_id,
+            viewer_team_id=viewer_team_id,
+            create_triggers=create_triggers,
+            trigger_presets=trigger_presets,
+        )
+    except CollectionNotPublishedError as exc:
+        return None, {"error": "bundle_not_published", "detail": str(exc)}
+    except PinResolutionError as exc:
+        return None, {"error": "pin_resolution_failed", "detail": str(exc)}
+    except ConnectorBindingUnresolvedError as exc:
+        return None, {"error": "connector_unresolved", "detail": str(exc)}
+    except CollectionInstallError as exc:
+        return None, {"error": "install_failed", "detail": str(exc)}
+    return result, None
+
+
 @mcp.tool(
     description=(
         "Install a library bundle (collection, pipeline template or legacy workflow) into "
@@ -587,13 +642,9 @@ async def install_bundle(
         response: dict[str, Any] = {}
 
         async with _session(org_id) as s:
-            primitive = await resolve_bundle_primitive(s, org_id, bundle, version)
-            if primitive is None:
-                return {"error": "bundle_not_found", "bundle": bundle, "version": version}
-            if version is not None and primitive.version != version:
-                return {"error": "version_mismatch", "detail": f"Bundle '{primitive.slug}' resolves to version {primitive.version}, not {version}"}
-            if not install_visible_to_viewer(primitive.owner_team_id, viewer_team_id):
-                return {"error": "bundle_not_found", "bundle": bundle, "version": version}
+            primitive, bundle_error = await _resolve_installable_bundle(s, org_id, bundle, version, viewer_team_id)
+            if bundle_error is not None:
+                return bundle_error
 
             explicit_team_id, team_error = await _resolve_explicit_team(s, org_id, team_id, viewer_team_id)
             if team_error is not None:
@@ -601,25 +652,9 @@ async def install_bundle(
 
             bundle_id, bundle_slug, _bundle_name, bundle_version = _capture_bundle_identity(primitive)
 
-            try:
-                result = await install_library_item(
-                    s,
-                    org_id,
-                    user_id,
-                    primitive.id,
-                    owner_team_id=explicit_team_id,
-                    viewer_team_id=viewer_team_id,
-                    create_triggers=create_triggers,
-                    trigger_presets=trigger_presets,
-                )
-            except CollectionNotPublishedError as exc:
-                return {"error": "bundle_not_published", "detail": str(exc)}
-            except PinResolutionError as exc:
-                return {"error": "pin_resolution_failed", "detail": str(exc)}
-            except ConnectorBindingUnresolvedError as exc:
-                return {"error": "connector_unresolved", "detail": str(exc)}
-            except CollectionInstallError as exc:
-                return {"error": "install_failed", "detail": str(exc)}
+            result, install_error = await _run_bundle_install(s, org_id, user_id, primitive, explicit_team_id, viewer_team_id, create_triggers, trigger_presets)
+            if install_error is not None:
+                return install_error
 
             install = result.install
             install_id = install.install_id
@@ -702,13 +737,9 @@ async def preflight_bundle(
         grants = _ctx_key_grants.get(None)
 
         async with _session(org_id) as s:
-            primitive = await resolve_bundle_primitive(s, org_id, bundle, version)
-            if primitive is None:
-                return {"error": "bundle_not_found", "bundle": bundle, "version": version}
-            if version is not None and primitive.version != version:
-                return {"error": "version_mismatch", "detail": f"Bundle '{primitive.slug}' resolves to version {primitive.version}, not {version}"}
-            if not install_visible_to_viewer(primitive.owner_team_id, viewer_team_id):
-                return {"error": "bundle_not_found", "bundle": bundle, "version": version}
+            primitive, bundle_error = await _resolve_installable_bundle(s, org_id, bundle, version, viewer_team_id)
+            if bundle_error is not None:
+                return bundle_error
 
             report = await _preflight_bundle_primitive(
                 s,
@@ -762,7 +793,7 @@ async def get_bundle_install(install_id: str) -> dict[str, Any]:
         parsed_install_id, parse_error = _parse_uuid_param(install_id, "install_id")
         if parse_error is not None:
             return parse_error
-        assert parsed_install_id is not None  # nosec B101 -- _parse_uuid_param returns (None, error) only on failure
+        parsed_install_id = cast(uuid.UUID, parsed_install_id)
 
         readiness: Readiness | None = None
         response: dict[str, Any] = {}
@@ -827,7 +858,7 @@ async def grant_bundle_agents(install_id: str) -> dict[str, Any]:
         parsed_install_id, parse_error = _parse_uuid_param(install_id, "install_id")
         if parse_error is not None:
             return parse_error
-        assert parsed_install_id is not None  # nosec B101 -- _parse_uuid_param returns (None, error) only on failure
+        parsed_install_id = cast(uuid.UUID, parsed_install_id)
 
         readiness: Readiness | None = None
         response: dict[str, Any] = {}

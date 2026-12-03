@@ -30,8 +30,11 @@ from farna.api.mcp_server import mcp
 from farna.api.mcp_tools import library as library_mod
 from farna.core.library_service.grant import NotRegistrySourcedError
 from farna.core.library_service.install import (
+    CollectionInstallError,
     CollectionNotPublishedError,
+    ConnectorBindingUnresolvedError,
     LibraryItemInstallResult,
+    PinResolutionError,
 )
 from farna.core.library_service.preflight import (
     BundlePreflightReport,
@@ -221,6 +224,44 @@ class TestInstallBundle:
         result = await library_mod.install_bundle(bundle="my-bundle")
 
         assert result["error"] == "bundle_not_published"
+
+    async def test_version_mismatch_returns_version_mismatch(self, monkeypatch: pytest.MonkeyPatch, tool_env: SimpleNamespace) -> None:
+        monkeypatch.setattr(library_mod, "resolve_bundle_primitive", AsyncMock(return_value=_primitive()))
+
+        result = await library_mod.install_bundle(bundle="my-bundle", version="2.0")
+
+        assert result["error"] == "version_mismatch"
+        assert not tool_env.audit.await_count
+
+    async def test_bundle_not_visible_returns_bundle_not_found(self, monkeypatch: pytest.MonkeyPatch, tool_env: SimpleNamespace) -> None:
+        monkeypatch.setattr(library_mod, "resolve_bundle_primitive", AsyncMock(return_value=_primitive()))
+        monkeypatch.setattr(library_mod, "install_visible_to_viewer", MagicMock(return_value=False))
+
+        result = await library_mod.install_bundle(bundle="my-bundle")
+
+        assert result["error"] == "bundle_not_found"
+
+    @pytest.mark.parametrize(
+        ("error", "expected"),
+        [
+            (CollectionInstallError("failed"), "install_failed"),
+            (PinResolutionError("pin"), "pin_resolution_failed"),
+            (ConnectorBindingUnresolvedError("connector"), "connector_unresolved"),
+        ],
+    )
+    async def test_install_domain_errors_map_to_error_envelopes(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        tool_env: SimpleNamespace,
+        error: CollectionInstallError,
+        expected: str,
+    ) -> None:
+        monkeypatch.setattr(library_mod, "resolve_bundle_primitive", AsyncMock(return_value=_primitive()))
+        monkeypatch.setattr(library_mod, "install_library_item", AsyncMock(side_effect=error))
+
+        result = await library_mod.install_bundle(bundle="my-bundle")
+
+        assert result["error"] == expected
 
 
 class TestPreflightBundle:
