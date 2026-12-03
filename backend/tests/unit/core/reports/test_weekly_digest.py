@@ -27,6 +27,15 @@ from farna.core.reports.activity_report import (
     generate_activity_report,
 )
 from farna.core.reports.weekly_digest import (
+    _absolute_run_url,
+    _blocked_lines,
+    _escalation_lines,
+    _format_usd,
+    _human_change_lines,
+    _merged_lines,
+    _run_path,
+    _run_text,
+    _valid_webhook_urls,
     deliver_weekly_digest,
     format_weekly_digest,
     generate_weekly_digest,
@@ -560,3 +569,210 @@ async def test_weekly_digest_schedule_fires_through_the_scheduler(
     assert delivered["email"][1] == {"type": "email", "emails": ["ops@example.com"]}
     assert delivered["slack"][0] == ["https://hooks.slack.com/services/x"]
     assert "Agent changes" in json.dumps(delivered["slack"][1]["blocks"])
+
+
+async def test_empty_digest_renders_every_empty_section(session: AsyncSession) -> None:
+    digest = await generate_weekly_digest(
+        session,
+        _ORG,
+        {
+            "start": datetime(2025, 1, 1, tzinfo=UTC).isoformat(),
+            "end": datetime(2025, 1, 8, tzinfo=UTC).isoformat(),
+            "base_url": _BASE_URL,
+        },
+    )
+
+    assert digest["summary"]["cost_usd"]["value"] == 0.0
+    payload = format_weekly_digest(digest)
+    assert "Agent changes: 0 (derived)" in payload["body_text"]
+    assert "Delivered / merged (agent-reported PR links):" not in payload["body_text"]
+    assert "Human changes (deliver_manual):\n" not in payload["body_text"]
+    assert "Gates that blocked:\n" not in payload["body_text"]
+    assert "Escalations:\n" not in payload["body_text"]
+    blocks = json.dumps(payload["slack_blocks"])
+    assert "Delivered / merged" not in blocks
+    assert "Full record" in blocks
+
+
+def test_render_helpers_tolerate_missing_or_malformed_rows() -> None:
+    assert not _run_path({})
+    assert not _run_path({"links": "not-a-mapping"})
+    assert not _run_path({"links": {"value": "not-a-mapping"}})
+    assert not _run_path({"links": {"value": {"run": 123}}})
+    assert _absolute_run_url({"links": {"value": {"run": "/runs/1"}}}, "") == "/runs/1"
+    assert _run_text({}) == "run #? — ?"
+    assert _format_usd("not-a-number") == "$0.00"
+
+    merged = _merged_lines({"merged": [{"delivery": {"value": "not-a-mapping"}, "links": {}}]}, "")
+    assert merged == ["• run #? — ? — no PR link reported (self-reported)"]
+
+    blocked = _blocked_lines({"gates_blocked": {"policy_stops": [{"links": {}}], "refusals": []}}, "")
+    assert "no error code" in blocked[0]
+
+    human = _human_change_lines({"human_changes": [{"approver": None, "links": {}}]}, "")
+    assert "an unknown account" in human[0]
+
+    empty_slack = _escalation_lines({"escalations": []}, "")
+    assert not empty_slack
+
+
+async def test_render_helpers_cap_long_lists(session: AsyncSession) -> None:
+    digest = await generate_weekly_digest(session, _ORG, _config())
+
+    merged_rows = digest["merged"] * 12
+    assert "more (see the full record)" in _merged_lines({"merged": merged_rows}, _BASE_URL)[-1]
+
+    human_rows = digest["human_changes"] * 12
+    assert "more (see the full record)" in _human_change_lines({"human_changes": human_rows}, _BASE_URL)[-1]
+
+    blocked_rows = digest["gates_blocked"]["policy_stops"] * 12
+    blocked = _blocked_lines({"gates_blocked": {"policy_stops": blocked_rows, "refusals": []}}, _BASE_URL)
+    assert "more (see the full record)" in blocked[-1]
+
+    escalation_rows = digest["escalations"] * 12
+    assert "more (see the full record)" in _escalation_lines({"escalations": escalation_rows}, _BASE_URL)[-1]
+
+
+def test_valid_webhook_urls_rejects_empty_and_malformed() -> None:
+    assert not _valid_webhook_urls("not-a-list")
+    assert not _valid_webhook_urls([])
+    assert not _valid_webhook_urls([""])
+    assert not _valid_webhook_urls(["https://hooks.slack.com/x", 123])
+    assert _valid_webhook_urls(["https://hooks.slack.com/x"])
+
+
+async def test_deliverer_supports_email_and_generic_webhook_types(monkeypatch: pytest.MonkeyPatch) -> None:
+    from farna.core.reports import weekly_digest as weekly_digest_module
+
+    payload = {"subject": "s", "body_text": "b", "body_html": "<p>b</p>", "slack_text": "s", "slack_blocks": []}
+
+    async def fake_email(_payload: dict[str, str], _config: dict[str, Any], *, report_kind: str) -> list[dict[str, Any]]:
+        return [{"type": "email", "status": "delivered", "report_kind": report_kind}]
+
+    async def fake_urls(
+        urls: list[str],
+        body: dict[str, Any],
+        headers: dict[str, str] | None = None,
+        *,
+        request_timeout: float | None = None,
+        signing_secret: str | None = None,
+    ) -> list[dict[str, Any]]:
+        return [{"url": url, "status": "delivered", "format": body.get("format")} for url in urls]
+
+    monkeypatch.setattr(weekly_digest_module, "deliver_email_report", fake_email)
+    monkeypatch.setattr(weekly_digest_module, "_deliver_to_urls", fake_urls)
+
+    email_results = await deliver_weekly_digest(payload, {"type": "email", "emails": ["ops@example.com"]})
+    assert email_results[0]["report_kind"] == "weekly digest"
+
+    with pytest.raises(ValueError, match="email recipients must be a list"):
+        await deliver_weekly_digest(payload, {"type": "email", "emails": "ops@example.com"})
+
+    webhook_results = await deliver_weekly_digest(payload, {"type": "webhook", "urls": ["https://example.com/hook"]})
+    assert webhook_results[0]["format"] == "weekly_digest"
+
+    with pytest.raises(ValueError, match="webhook recipients"):
+        await deliver_weekly_digest(payload, {"type": "webhook", "urls": []})
+
+
+async def test_create_digest_schedule_rejects_a_naive_next_run(session: AsyncSession) -> None:
+    from farna.db.crud.digest_report import create_weekly_digest_scheduled_report
+
+    with pytest.raises(ValueError, match="timezone-aware"):
+        await create_weekly_digest_scheduled_report(
+            session,
+            organisation_id=_ORG,
+            name="Weekly digest",
+            cron_expression="0 9 * * 1",
+            recipient_config={"type": "digest", "emails": ["ops@example.com"]},
+            account_id=_ACCOUNT,
+            next_run_at=datetime(2026, 1, 5, 9),
+        )
+
+
+async def test_route_creates_email_only_and_slack_only_digest_schedules(session: AsyncSession) -> None:
+    from farna.api.routes.activity_reports import (
+        ActivityReportScheduleRequest,
+        create_activity_report_schedule,
+    )
+
+    await session.commit()
+    principal = SimpleNamespace(organisation_id=_ORG, account_id=_ACCOUNT)
+
+    email_only = await create_activity_report_schedule(
+        request=ActivityReportScheduleRequest(
+            name="Digest by email",
+            cron_expression="0 9 * * 1",
+            format="digest",
+            recipients=["ops@example.com"],
+        ),
+        principal=principal,
+        session=session,
+    )
+    slack_only = await create_activity_report_schedule(
+        request=ActivityReportScheduleRequest(
+            name="Digest by Slack",
+            cron_expression="0 9 * * 1",
+            format="digest",
+            recipients=["https://hooks.slack.com/services/x"],
+        ),
+        principal=principal,
+        session=session,
+    )
+
+    assert email_only.report_type == "weekly_digest"
+    assert slack_only.report_type == "weekly_digest"
+    stored = (await session.execute(ScheduledReport.__table__.select().order_by(ScheduledReport.__table__.c.created_at))).all()
+    assert len(stored) == 2
+    assert stored[0].recipient_config == {"type": "digest", "emails": ["ops@example.com"]}
+    assert stored[1].recipient_config == {"type": "digest", "webhook_urls": ["https://hooks.slack.com/services/x"]}
+
+
+async def test_route_rejects_a_blank_digest_recipient(session: AsyncSession) -> None:
+    from fastapi import HTTPException
+
+    from farna.api.routes.activity_reports import (
+        ActivityReportScheduleRequest,
+        create_activity_report_schedule,
+    )
+
+    await session.commit()
+    principal = SimpleNamespace(organisation_id=_ORG, account_id=_ACCOUNT)
+    request = ActivityReportScheduleRequest(
+        name="Weekly digest",
+        cron_expression="0 9 * * 1",
+        format="digest",
+        recipients=["   "],
+    )
+
+    with pytest.raises(HTTPException) as rejected:
+        await create_activity_report_schedule(request=request, principal=principal, session=session)
+    assert rejected.value.status_code == 422
+
+
+def test_split_digest_recipients_rejects_an_empty_recipient_list() -> None:
+    from fastapi import HTTPException
+
+    from farna.api.routes.activity_reports import _split_digest_recipients
+
+    with pytest.raises(HTTPException) as rejected:
+        _split_digest_recipients([])
+    assert rejected.value.status_code == 422
+
+
+async def test_formatter_omits_link_sections_when_links_are_absent(session: AsyncSession) -> None:
+    digest = await generate_weekly_digest(
+        session,
+        _ORG,
+        {
+            "start": datetime(2025, 1, 1, tzinfo=UTC).isoformat(),
+            "end": datetime(2025, 1, 8, tzinfo=UTC).isoformat(),
+        },
+    )
+    digest["links"] = {}
+
+    payload = format_weekly_digest(digest)
+
+    assert "Full record" not in payload["body_text"]
+    assert "CSV export" not in payload["body_text"]
+    assert "Full record" not in json.dumps(payload["slack_blocks"])
