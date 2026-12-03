@@ -39,6 +39,10 @@ from typing import Any
 
 _REQUIREMENT_NAME = re.compile(r"^\s*([A-Za-z0-9][A-Za-z0-9._-]*)(?:\[[^\]]*\])?\s*(.*)$")
 
+#: The canonical inventory filename and its US-spelling alias.
+_LICENCE_INVENTORY_FILENAME = "licence-inventory.json"
+_LICENCE_INVENTORY_FILENAMES = frozenset({_LICENCE_INVENTORY_FILENAME, "license-inventory.json"})
+
 
 class ManifestParseError(ValueError):
     """A manifest could not be parsed; the gate refuses rather than guessing."""
@@ -185,25 +189,36 @@ def _legacy_lock_dependencies(filename: str, block: Mapping[str, Any]) -> list[D
     return found
 
 
+def _pyproject_project_dependencies(filename: str, project: Any) -> list[Dependency]:
+    """PEP 621 ``[project]`` dependencies and optional groups."""
+    if not isinstance(project, dict):
+        return []
+    found = list(_dependencies_from_requirement_list(filename, project.get("dependencies")))
+    optional = project.get("optional-dependencies")
+    if isinstance(optional, dict):
+        for group in optional.values():
+            found.extend(_dependencies_from_requirement_list(filename, group))
+    return found
+
+
+def _pyproject_poetry_dependencies(filename: str, poetry: Any) -> list[Dependency]:
+    """Poetry's dependency block and its per-group dependencies."""
+    if not isinstance(poetry, dict):
+        return []
+    found = list(_dependencies_from_mapping(filename, poetry.get("dependencies")))
+    groups = poetry.get("group")
+    if isinstance(groups, dict):
+        for group in groups.values():
+            if isinstance(group, dict):
+                found.extend(_dependencies_from_mapping(filename, group.get("dependencies")))
+    return found
+
+
 def _dependencies_from_pyproject(filename: str, text: str) -> list[Dependency]:
     data = _load_toml(filename, text)
-    found: list[Dependency] = []
-    project = data.get("project")
-    if isinstance(project, dict):
-        found.extend(_dependencies_from_requirement_list(filename, project.get("dependencies")))
-        optional = project.get("optional-dependencies")
-        if isinstance(optional, dict):
-            for group in optional.values():
-                found.extend(_dependencies_from_requirement_list(filename, group))
-    poetry = (data.get("tool") or {}).get("poetry") if isinstance(data.get("tool"), dict) else None
-    if isinstance(poetry, dict):
-        found.extend(_dependencies_from_mapping(filename, poetry.get("dependencies")))
-        groups = poetry.get("group")
-        if isinstance(groups, dict):
-            for group in groups.values():
-                if isinstance(group, dict):
-                    found.extend(_dependencies_from_mapping(filename, group.get("dependencies")))
-    return found
+    tool = data.get("tool")
+    poetry = tool.get("poetry") if isinstance(tool, dict) else None
+    return [*_pyproject_project_dependencies(filename, data.get("project")), *_pyproject_poetry_dependencies(filename, poetry)]
 
 
 def _dependencies_from_requirement_list(filename: str, block: Any) -> list[Dependency]:
@@ -319,14 +334,14 @@ def parse_manifest(filename: str, text: str) -> list[Dependency]:
         return _dependencies_from_go_mod(filename, text)
     if base == "composer.json":
         return _dependencies_from_composer_json(filename, text)
-    if base in {"licence-inventory.json", "license-inventory.json"}:
+    if base in _LICENCE_INVENTORY_FILENAMES:
         # The inventory is consumed by ``collect_dependencies``; parsing it as a
         # manifest would double-count it.
         return []
     raise ManifestParseError(f"{filename}: unsupported manifest type; the gate will not silently skip it")
 
 
-def parse_licence_inventory(text: str, *, filename: str = "licence-inventory.json") -> dict[str, str]:
+def parse_licence_inventory(text: str, *, filename: str = _LICENCE_INVENTORY_FILENAME) -> dict[str, str]:
     """Parse an explicit ``{package: licence}`` inventory."""
     data = _load_json(filename, text)
     if not isinstance(data, dict):
@@ -357,7 +372,7 @@ def collect_dependencies(
     parsed: list[Dependency] = []
     for filename in sorted(manifests):
         text = manifests[filename]
-        if _basename(filename).lower() in {"licence-inventory.json", "license-inventory.json"}:
+        if _basename(filename).lower() in _LICENCE_INVENTORY_FILENAMES:
             explicit.update(parse_licence_inventory(text, filename=filename))
             continue
         parsed.extend(parse_manifest(filename, text))

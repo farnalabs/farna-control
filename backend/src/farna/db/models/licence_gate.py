@@ -51,6 +51,11 @@ from sqlalchemy.orm import Mapped, mapped_column
 
 from farna.db.models.base import Base
 
+# Repeated DDL literals kept in ONE place so the model and the migration stay
+# obviously aligned and Sonar's duplicated-literal rule has a single source.
+_UUID_DEFAULT_SQL = "gen_random_uuid()"
+_COLLECTION_INSTALL_INSTALL_ID = "collection_install.install_id"
+
 
 class LicenceGateBaseline(Base):
     """The accepted baseline captured when the gate entry is installed."""
@@ -61,12 +66,12 @@ class LicenceGateBaseline(Base):
         Uuid(),
         primary_key=True,
         default=uuid.uuid4,
-        server_default=text("gen_random_uuid()"),
+        server_default=text(_UUID_DEFAULT_SQL),
     )
     collection_install_id: Mapped[uuid.UUID] = mapped_column(
         Uuid(),
         ForeignKey(
-            "collection_install.install_id",
+            _COLLECTION_INSTALL_INSTALL_ID,
             ondelete="CASCADE",
             name="fk_licence_gate_baselines_collection_install_id",
         ),
@@ -118,7 +123,7 @@ class LicenceGateWaiver(Base):
         Uuid(),
         primary_key=True,
         default=uuid.uuid4,
-        server_default=text("gen_random_uuid()"),
+        server_default=text(_UUID_DEFAULT_SQL),
     )
     baseline_id: Mapped[uuid.UUID | None] = mapped_column(
         Uuid(),
@@ -133,7 +138,7 @@ class LicenceGateWaiver(Base):
     collection_install_id: Mapped[uuid.UUID] = mapped_column(
         Uuid(),
         ForeignKey(
-            "collection_install.install_id",
+            _COLLECTION_INSTALL_INSTALL_ID,
             ondelete="CASCADE",
             name="fk_licence_gate_waivers_collection_install_id",
         ),
@@ -182,12 +187,12 @@ class LicenceGateVerdict(Base):
         Uuid(),
         primary_key=True,
         default=uuid.uuid4,
-        server_default=text("gen_random_uuid()"),
+        server_default=text(_UUID_DEFAULT_SQL),
     )
     collection_install_id: Mapped[uuid.UUID] = mapped_column(
         Uuid(),
         ForeignKey(
-            "collection_install.install_id",
+            _COLLECTION_INSTALL_INSTALL_ID,
             ondelete="CASCADE",
             name="fk_licence_gate_verdicts_collection_install_id",
         ),

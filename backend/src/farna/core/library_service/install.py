@@ -1953,6 +1953,61 @@ class _FrozenLicenceGateBaseline:
     expires_at: datetime | None
 
 
+def _licence_gate_manifests(supplied: Mapping[str, Any]) -> dict[str, str]:
+    """Validate the manifest snapshot being accepted."""
+    manifests = supplied.get("manifests")
+    if not isinstance(manifests, Mapping) or not manifests:
+        raise CollectionInstallError("licence gate baseline requires a non-empty 'manifests' mapping")
+    for path, text in manifests.items():
+        if not isinstance(path, str) or not isinstance(text, str):
+            raise CollectionInstallError("licence gate baseline 'manifests' must map path strings to file text strings")
+    return dict(manifests.items())
+
+
+def _licence_gate_inventory(supplied: Mapping[str, Any]) -> dict[str, str] | None:
+    """Validate the optional explicit package -> licence metadata."""
+    inventory = supplied.get("licence_inventory")
+    if inventory is None:
+        return None
+    if not isinstance(inventory, Mapping):
+        raise CollectionInstallError("licence gate baseline 'licence_inventory' must map package names to licence strings")
+    for inventory_key, inventory_value in inventory.items():
+        if not isinstance(inventory_key, str) or not isinstance(inventory_value, str):
+            raise CollectionInstallError("licence gate baseline 'licence_inventory' must map package names to licence strings")
+    return dict(inventory.items())
+
+
+def _licence_gate_reason(supplied: Mapping[str, Any]) -> str:
+    """Validate the operator's reason for accepting the baseline."""
+    reason = supplied.get("reason")
+    if not isinstance(reason, str) or not reason.strip():
+        raise CollectionInstallError("licence gate baseline requires a non-empty 'reason'")
+    return reason.strip()
+
+
+def _licence_gate_expires_at(supplied: Mapping[str, Any]) -> datetime | None:
+    """Validate the optional baseline expiry."""
+    expires_at = supplied.get("expires_at")
+    if expires_at is not None and not isinstance(expires_at, datetime):
+        raise CollectionInstallError("licence gate baseline 'expires_at' must be a datetime")
+    return expires_at
+
+
+def _scan_licence_gate_baseline(
+    manifests: Mapping[str, str],
+    inventory: Mapping[str, str] | None,
+    policy: LicencePolicy,
+    accepted_at: datetime,
+) -> tuple[Finding, ...]:
+    """Run the deterministic scan the operator is accepting."""
+    try:
+        dependencies = collect_dependencies(manifests, licence_inventory=inventory)
+        provisional = evaluate(dependencies, policy, (), now=accepted_at)
+    except ValueError as exc:
+        raise CollectionInstallError(f"licence gate baseline could not scan the supplied manifests: {exc}") from exc
+    return provisional.findings
+
+
 def _freeze_licence_gate_baseline(
     primitive: LibraryPrimitive,
     supplied: Mapping[str, Any] | None,
@@ -1966,50 +2021,27 @@ def _freeze_licence_gate_baseline(
     NOT read here: it is the install's ``created_by``, resolved (and required to
     be a real human account) by :func:`capture_baseline`.
     """
-    declared = entry_declares_licence_gate_baseline(primitive.content_json)
     if supplied is None:
         return None
-    if not declared:
+    if not entry_declares_licence_gate_baseline(primitive.content_json):
         raise CollectionInstallError("licence gate baseline supplied for an entry that does not declare it")
     if not isinstance(supplied, Mapping):
         raise CollectionInstallError("licence gate baseline config must be an object")
-    accepted = supplied.get("accepted")
-    if accepted is not True:
+    if supplied.get("accepted") is not True:
         # No explicit acceptance: no baseline. This is the fail-closed path, not
         # an error - the operator declined to accept the existing violations.
         return None
-    manifests = supplied.get("manifests")
-    if not isinstance(manifests, Mapping) or not manifests:
-        raise CollectionInstallError("licence gate baseline requires a non-empty 'manifests' mapping")
-    for path, text in manifests.items():
-        if not isinstance(path, str) or not isinstance(text, str):
-            raise CollectionInstallError("licence gate baseline 'manifests' must map path strings to file text strings")
-    inventory = supplied.get("licence_inventory")
-    if inventory is not None:
-        if not isinstance(inventory, Mapping):
-            raise CollectionInstallError("licence gate baseline 'licence_inventory' must map package names to licence strings")
-        for inventory_key, inventory_value in inventory.items():
-            if not isinstance(inventory_key, str) or not isinstance(inventory_value, str):
-                raise CollectionInstallError("licence gate baseline 'licence_inventory' must map package names to licence strings")
-    reason = supplied.get("reason")
-    if not isinstance(reason, str) or not reason.strip():
-        raise CollectionInstallError("licence gate baseline requires a non-empty 'reason'")
-    expires_at = supplied.get("expires_at")
-    if expires_at is not None and not isinstance(expires_at, datetime):
-        raise CollectionInstallError("licence gate baseline 'expires_at' must be a datetime")
+    manifests = _licence_gate_manifests(supplied)
+    inventory = _licence_gate_inventory(supplied)
     policy = default_policy()
     accepted_at = datetime.now(UTC)
-    try:
-        dependencies = collect_dependencies(manifests, licence_inventory=inventory)
-        provisional = evaluate(dependencies, policy, (), now=accepted_at)
-    except ValueError as exc:
-        raise CollectionInstallError(f"licence gate baseline could not scan the supplied manifests: {exc}") from exc
+    findings = _scan_licence_gate_baseline(manifests, inventory, policy, accepted_at)
     return _FrozenLicenceGateBaseline(
-        findings=provisional.findings,
+        findings=findings,
         policy=policy,
-        reason=reason.strip(),
+        reason=_licence_gate_reason(supplied),
         accepted_at=accepted_at,
-        expires_at=expires_at,
+        expires_at=_licence_gate_expires_at(supplied),
     )
 
 
