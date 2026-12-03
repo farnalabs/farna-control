@@ -568,6 +568,30 @@ class TestBuildPreflightBundle:
         assert bundle is None
         assert issues[0].code == "bundle_empty_pipeline"
 
+    async def test_schema_only_collection_is_rejected_by_real_bundle_assembly(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        # Mirrors TestEmptyPipelineGraphGuard.test_schema_only_collection_is_rejected:
+        # the REAL pin walker assembles a schema-only collection into a bundle
+        # with zero graph nodes, and the shared installer guard must make
+        # preflight report the same refusal (no mocked empty bundle here).
+        schema_pin = _primitive(primitive_type="schema")
+        monkeypatch.setattr(preflight_mod, "_resolve_manifest_pins", AsyncMock(return_value=[schema_pin]))
+
+        bundle, issues = await _build_preflight_bundle(MagicMock(), _ORG_ID, _primitive())
+
+        assert bundle is None
+        assert issues[0].code == "bundle_empty_pipeline"
+        assert "would install an empty pipeline" in issues[0].detail
+
+    async def test_empty_pipeline_template_is_rejected_by_real_bundle_assembly(self) -> None:
+        # Mirrors TestEmptyPipelineGraphGuard.test_pipeline_template_with_no_graph_is_rejected:
+        # an empty content_json assembles zero nodes through the real pin walker.
+        primitive = _primitive(primitive_type="pipeline_template")
+
+        bundle, issues = await _build_preflight_bundle(MagicMock(), _ORG_ID, primitive)
+
+        assert bundle is None
+        assert issues[0].code == "bundle_empty_pipeline"
+
     async def test_unbuildable_bundle_is_an_issue(self, monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.setattr(preflight_mod, "_resolve_manifest_pins", AsyncMock(return_value=[_primitive()]))
         monkeypatch.setattr(preflight_mod, "_build_install_bundle", AsyncMock(side_effect=CollectionInstallError("bad pins")))
